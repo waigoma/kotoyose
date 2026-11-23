@@ -51,6 +51,11 @@ pub const COMPONENT_CLI_CHANGED: &str = "CLI preference saved. Reconnecting to t
 pub const COMPONENT_UNKNOWN: &str = "Unknown provider.";
 pub const COMPONENT_BUSY: &str = "A component change is already in progress.";
 
+pub const LOGIN_START_FAILED: &str = "Could not start local login.";
+pub const LOGIN_NOT_RUNNING: &str = "No local login is running.";
+pub const LOGIN_NOT_WAITING: &str = "No local login is waiting for input.";
+pub const LOGIN_CODE_INVALID: &str = "Enter the authorization code from the sign-in page.";
+
 pub fn enrolled(name: &str) -> String {
     format!("Enrolled {name}.")
 }

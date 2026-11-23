@@ -158,7 +158,7 @@ async def test_no_arguments_starts_unregistered_child_on_enrollment_page(binary,
             origin = {"Origin": str(client.base_url).rstrip("/")}
             session = await client.post("/api/session", headers=origin, json={"code": url.fragment})
             assert session.status_code == 200
-            assert session.json()["start_page"] == "enrollment"
+            assert session.json()["start_page"] == "home"
             token = session.json()["token"]
             assert (await client.post("/api/session", headers=origin, json={"code": url.fragment})).status_code == 401
             status = await client.get("/api/status", headers={"Authorization": f"Bearer {token}"})
@@ -201,7 +201,7 @@ async def test_ui_starts_settings_and_link_for_an_enrolled_child(binary, host, c
             assert style.status_code == 200 and "--font-ui" in style.text
             origin = {"Origin": str(client.base_url).rstrip("/")}
             session = await client.post("/api/session", headers=origin, json={"code": url.fragment})
-            assert session.json()["start_page"] == "status"
+            assert session.json()["start_page"] == "home"
         assert not (home / "starts").exists()
 
 
@@ -756,3 +756,193 @@ async def test_components_stream_packages_and_refresh_hello(binary, host, child_
             assert (await status("codex"))["choice"] == "system"
             await operation("remove", "Removing the fake SDK", provider="codex")
             assert (await status("codex"))["packages"] == {"openai-codex": None, "openai-codex-cli-bin": None}
+
+
+async def test_settings_local_login_uses_the_pinned_cli_without_a_host(binary, child_env, tmp_path):
+    home, env = child_env
+    home.mkdir(mode=0o700)
+    (home / "app.json").write_text('{"claude_cli":"system"}')
+    tools = tmp_path / "fake-bin"
+    tools.mkdir()
+    calls = tmp_path / "calls"
+    rejected = tmp_path / "rejected"
+    release_probe = tmp_path / "release-probe"
+    cli = tools / "claude"
+    cli.write_text(
+        f"#!{sys.executable}\n" + dedent(f'''
+        import json
+        import os
+        from pathlib import Path
+        import sys
+        import time
+
+        calls = Path({str(calls)!r})
+        args = sys.argv[1:]
+        with calls.open("a") as output:
+            output.write(json.dumps(args) + "\\n")
+        if args == ["auth", "login", "--claudeai"]:
+            assert all(os.isatty(fd) for fd in (0, 1, 2))
+            print("unrelated CLI output", flush=True)
+            print("https://claude.ai/authorize?state=fake", flush=True)
+            while input() != "fake-code":
+                Path({str(rejected)!r}).touch()
+                print("private rejection detail", flush=True)
+            sys.exit(0)
+        if args == ["auth", "status", "--json"]:
+            while not Path({str(release_probe)!r}).exists():
+                time.sleep(0.01)
+            print(json.dumps({{"loggedIn": len(calls.read_text().splitlines()) == 3, "account": "private"}}))
+            sys.exit(0)
+        sys.exit(99)
+        '''),
+    )
+    cli.chmod(0o700)
+    env = {**env, "PATH": str(tools), "KOTOYOSE_CHILD_PYTHON": sys.executable}
+    async with running(binary, env, "ui", capture_url=True) as (proc, _):
+        url = await read_settings_url(proc)
+        async with httpx.AsyncClient(base_url=f"http://{url.netloc}", trust_env=False) as client:
+            origin = {"Origin": str(client.base_url).rstrip("/")}
+            session = await client.post("/api/session", headers=origin, json={"code": url.fragment})
+            headers = {**origin, "Authorization": f"Bearer {session.json()['token']}"}
+            endpoint = "/api/login/claude"
+            status_endpoint = "/api/login/status/claude"
+            assert (await client.post(endpoint, headers=origin, json={})).status_code == 401
+            assert (await client.delete(endpoint, headers=origin)).status_code == 401
+            assert (await client.delete(endpoint, headers={**headers, "Origin": "http://localhost"})).status_code == 403
+            assert (await client.post(endpoint, headers=headers, json={"argv": ["--version"]})).status_code == 422
+            assert (await client.post("/api/login/unknown", headers=headers, json={})).status_code == 404
+
+            check = asyncio.create_task(client.post(status_endpoint, headers=headers, json={}))
+            await eventually(calls.exists)
+            duplicates = [asyncio.create_task(client.post(status_endpoint, headers=headers, json={})) for _ in range(3)]
+            starting = asyncio.create_task(client.post(endpoint, headers=headers, json={}))
+            await asyncio.sleep(0.2)
+            assert not starting.done() and not any(request.done() for request in duplicates)
+            assert len(calls.read_text().splitlines()) == 1
+            release_probe.touch()
+            assert [result.json() for result in await asyncio.gather(check, *duplicates)] == [{"state": "logged_out"}] * 4
+            assert (await starting).json() == {"state": "running"}
+
+            async def progress(predicate):
+                async with asyncio.timeout(10):
+                    while True:
+                        response = await client.get(endpoint, headers=headers)
+                        view = response.json()
+                        if predicate(view):
+                            return view
+                        await asyncio.sleep(0.02)
+
+            prompt = await progress(lambda view: view.get("needs_code") or view["state"] != "running")
+            assert prompt == {"state": "running", "url": "https://claude.ai/authorize?state=fake", "needs_code": True}
+            duplicate = await client.post(endpoint, headers=headers, json={})
+            assert duplicate.json() == prompt
+            assert (await client.post(status_endpoint, headers=headers, json={})).json() == prompt
+            assert (await client.post(f"{endpoint}/code", headers=headers, json={"code": "wrong-code"})).status_code == 200
+            await eventually(rejected.exists)
+            assert await progress(lambda view: view.get("needs_code")) == prompt
+            result = await client.post(f"{endpoint}/code", headers=headers, json={"code": "fake-code"})
+            assert result.status_code == 200
+            assert await progress(lambda view: view["state"] != "running") == {"state": "logged_in"}
+
+            assert (await client.post(endpoint, headers=headers, json={})).json() == {"state": "running"}
+            assert await progress(lambda view: view.get("needs_code")) == prompt
+            assert (await client.delete(endpoint, headers=headers)).json() == {"state": "cancelled"}
+            assert (await client.get(endpoint, headers=headers)).json() == {"state": "cancelled"}
+
+    assert [json.loads(line) for line in calls.read_text().splitlines()] == [
+        ["auth", "status", "--json"], ["auth", "login", "--claudeai"], ["auth", "status", "--json"],
+        ["auth", "login", "--claudeai"],
+    ]
+
+
+async def test_malformed_login_helper_is_reaped_before_the_next_login(binary, child_env, tmp_path):
+    _home, env = child_env
+    started = tmp_path / "helper-pids"
+    cleaning = tmp_path / "cleaning"
+    stdin_closed = tmp_path / "stdin-closed"
+    helper = tmp_path / "fake-python"
+    helper.write_text(f"#!{sys.executable}\n" + dedent(f"""
+        import os
+        from pathlib import Path
+        import signal
+        import sys
+        import time
+
+        started = Path({str(started)!r})
+        if started.exists():
+            print('{{"state":"logged_out"}}', flush=True)
+            sys.exit(0)
+
+        def terminate(signal, frame):
+            Path({str(cleaning)!r}).touch()
+            if not sys.stdin.read():
+                Path({str(stdin_closed)!r}).touch()
+            time.sleep(60)
+
+        signal.signal(signal.SIGTERM, terminate)
+        started.write_text(str(os.getpid()))
+        print("not json", flush=True)
+        time.sleep(60)
+        """))
+    helper.chmod(0o700)
+    env["KOTOYOSE_CHILD_PYTHON"] = str(helper)
+    async with running(binary, env, "ui", capture_url=True) as (proc, _):
+        url = await read_settings_url(proc)
+        async with httpx.AsyncClient(base_url=f"http://{url.netloc}", trust_env=False) as client:
+            origin = {"Origin": str(client.base_url).rstrip("/")}
+            session = await client.post("/api/session", headers=origin, json={"code": url.fragment})
+            headers = {**origin, "Authorization": f"Bearer {session.json()['token']}"}
+            endpoint = "/api/login/claude"
+            assert (await client.post(endpoint, headers=headers, json={})).json() == {"state": "running"}
+            await eventually(cleaning.exists)
+            await eventually(stdin_closed.exists)
+            pid = int(started.read_text())
+            assert not reaped(pid)
+            assert (await client.post(endpoint, headers=headers, json={})).json() == {"state": "running"}
+            assert (await client.post("/api/login/status/claude", headers=headers, json={})).json() == {"state": "running"}
+
+            async with asyncio.timeout(5):
+                while (await client.get(endpoint, headers=headers)).json() != {"state": "failed"}:
+                    await asyncio.sleep(0.02)
+            assert reaped(pid)
+            assert (await client.post(endpoint, headers=headers, json={})).json() == {"state": "running"}
+            async with asyncio.timeout(5):
+                while (await client.get(endpoint, headers=headers)).json() != {"state": "logged_out"}:
+                    await asyncio.sleep(0.02)
+
+
+async def test_runner_idle_shutdown_preserves_local_login(binary, host, child_env, tmp_path):
+    home, env = child_env
+    _policy(home, tmp_path)
+    await enroll_child(issue(host), home, name="dev")
+    (home / "app.json").write_text('{"runner_idle_seconds":1}')
+    helper = tmp_path / "fake-python"
+    helper.write_text(f"#!{sys.executable}\n" + dedent(f"""
+        import os
+        import sys
+
+        if sys.argv[1:4] != ["-I", "-m", "kotoyose.child_local_login"]:
+            os.execv({env["KOTOYOSE_CHILD_PYTHON"]!r}, [{env["KOTOYOSE_CHILD_PYTHON"]!r}, *sys.argv[1:]])
+        print('{{"state":"running","url":"https://claude.ai/authorize","needs_code":true}}', flush=True)
+        sys.stdin.read()
+        """))
+    helper.chmod(0o700)
+    env["KOTOYOSE_CHILD_PYTHON"] = str(helper)
+    config = HarnessConfig.model_validate(_host_config(tmp_path))
+
+    async with running(binary, env, "ui", capture_url=True) as (proc, _):
+        url = await read_settings_url(proc)
+        await eventually(lambda: host.live_for("dev"))
+        async with httpx.AsyncClient(base_url=f"http://{url.netloc}", trust_env=False) as client:
+            origin = {"Origin": str(client.base_url).rstrip("/")}
+            session = await client.post("/api/session", headers=origin, json={"code": url.fragment})
+            client.headers.update({**origin, "Authorization": f"Bearer {session.json()['token']}"})
+            endpoint = "/api/login/claude"
+            assert (await client.post(endpoint, json={})).json() == {"state": "running"}
+            assert (await child_turn(config, tmp_path, "warm").ask("done")).text == "こんにちは"
+            runner, = pids(home / "starts")
+            await eventually(lambda: reaped(runner))
+            assert (await client.get(endpoint)).json() == {
+                "state": "running", "url": "https://claude.ai/authorize", "needs_code": True,
+            }
+            assert (await client.delete(endpoint)).json() == {"state": "cancelled"}

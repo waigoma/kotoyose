@@ -52,6 +52,94 @@ wine "$installed/python/python.exe" -I -c \
     "$version"
 wine "$installed/python/python.exe" -I -m kotoyose.child_runner --home "$custom" --components availability \
     | python3 -c 'import json, sys; rows = {row["id"]: row for row in json.load(sys.stdin)}; assert rows["claude"]["turns_supported"]; assert rows["codex"]["turns_supported"]; assert not any(row["sdk_importable"] or row["bundled_cli"] for row in rows.values())'
+# Open the installed settings UI and log in with a fake CLI that requires console handles.
+mkdir -p "$WINEPREFIX/drive_c/kotoyose-smoke-child" "$WINEPREFIX/drive_c/kotoyose-fake-bin"
+printf '%s\n' '{"claude_cli":"system"}' > "$WINEPREFIX/drive_c/kotoyose-smoke-child/app.json"
+x86_64-w64-mingw32-gcc -Wall -Wextra -Werror "$root/tests/fixtures/child_login_windows.c" \
+    -o "$WINEPREFIX/drive_c/kotoyose-fake-bin/claude.exe"
+KOTOYOSE_CHILD_HOME='C:\kotoyose-smoke-child' WINEPATH='C:\kotoyose-fake-bin' \
+    wine "$installed/bin/kotoyose-child-app.exe" ui > "$scratch/settings-url" &
+ui_pid=$!
+python3 - "$scratch/settings-url" "$WINEPREFIX/drive_c/kotoyose-fake-bin" <<'PYUI'
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+from urllib.request import Request, build_opener, ProxyHandler
+
+settings_url = Path(sys.argv[1])
+for _ in range(150):
+    source = settings_url.read_text().strip() if settings_url.exists() else ""
+    if source.startswith("http://127.0.0.1:"):
+        break
+    time.sleep(0.1)
+else:
+    raise SystemExit("Settings did not open")
+
+url = urlsplit(source)
+origin = f"http://{url.netloc}"
+opener = build_opener(ProxyHandler({}))
+headers = {"Origin": origin, "Content-Type": "application/json"}
+
+def request(path, payload=None, method=None):
+    body = json.dumps(payload).encode() if payload is not None else None
+    with opener.open(Request(origin + path, data=body, headers=headers, method=method), timeout=20) as response:
+        return response.read().decode()
+
+html = request("/")
+assert re.findall(r'data-page="([^"]+)"', html) == ["home", "providers", "workspace", "settings"]
+assert 'id="home-enrollment"' in html and 'id="codex-sandbox"' in html
+assert request("/providers.js")
+session = json.loads(request("/api/session", {"code": url.fragment}))
+assert session["start_page"] == "home"
+headers["Authorization"] = f"Bearer {session['token']}"
+state = json.loads(request("/api/status"))
+assert not state["enrolled"] and state["link"]["connection"] == "unregistered"
+
+checked = json.loads(request("/api/login/status/claude", {}))
+assert checked == {"state": "logged_out"}, checked
+assert json.loads(request("/api/login/claude", {})) == {"state": "running"}
+for _ in range(150):
+    view = json.loads(request("/api/login/claude"))
+    if view["state"] != "running":
+        break
+    time.sleep(0.1)
+assert view == {"state": "logged_in"}, view
+
+fake_bin = Path(sys.argv[2])
+(fake_bin / "hold").touch()
+marker = fake_bin / "pids"
+
+def start_held_login():
+    marker.unlink(missing_ok=True)
+    assert json.loads(request("/api/login/claude", {})) == {"state": "running"}
+    for _ in range(150):
+        if marker.exists() and len(pids := marker.read_text().split()) == 2:
+            return pids
+        time.sleep(0.1)
+    raise AssertionError("Console CLI did not start its descendant")
+
+def assert_stopped(pids):
+    for pid in pids:
+        subprocess.run(["wine", str(fake_bin / "claude.exe"), "--stopped", pid], check=True, timeout=15)
+
+pids = start_held_login()
+assert json.loads(request("/api/login/claude", method="DELETE")) == {"state": "cancelled"}
+assert_stopped(pids)
+
+pids = start_held_login()
+subprocess.run(["wine", "taskkill", "/F", "/IM", "kotoyose-child-app.exe"], check=True, timeout=15)
+assert_stopped(pids)
+PYUI
+if wait "$ui_pid"; then
+    echo 'The link app should have been forcibly stopped.' >&2
+    exit 1
+fi
+echo 'Wine local console login, cancellation, and forced-exit cleanup smoke passed.'
+
 wine reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v KotoyoseChild \
     | grep -F "$expected_exe"
 wine reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\KotoyoseChild' /v UninstallString \

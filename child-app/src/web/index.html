@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/console.css">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
+  <script src="/providers.js" defer></script>
 </head>
 <body class="child">
   <div class="shell">
@@ -18,11 +19,10 @@
       <div class="sidebar-drawer" id="child-nav">
         <nav data-aria="settingsNavigation">
           <ul class="nav-list">
-            <li><button type="button" class="nav-link" data-page="status" aria-current="page" data-text="status"></button></li>
-            <li><button type="button" class="nav-link" data-page="enrollment" data-text="enrollment"></button></li>
-            <li><button type="button" class="nav-link" data-page="policy" data-text="policy"></button></li>
-            <li><button type="button" class="nav-link" data-page="components" data-text="components"></button></li>
-            <li><button type="button" class="nav-link" data-page="settings" data-text="settings"></button></li>
+            <li><button type="button" class="nav-link" data-page="home" aria-current="page" data-text="home"></button></li>
+            <li><button type="button" class="nav-link" data-page="providers" data-text="providers"></button></li>
+            <li><button type="button" class="nav-link" data-page="workspace" data-text="workspace"></button></li>
+            <li class="nav-settings"><button type="button" class="nav-link" data-page="settings" data-text="settings"></button></li>
           </ul>
         </nav>
       </div>
@@ -30,70 +30,68 @@
 
     <main class="main">
       <p id="closed" class="card card-body" role="alert" hidden data-text="sessionClosed"></p>
-      <section id="status" class="page">
+      <section id="home" class="page">
         <header class="page-head">
-          <h1 class="page-title" data-text="status"></h1>
-          <button type="button" class="btn btn-sm" id="refresh-status" data-text="refresh"></button>
+          <h1 class="page-title" data-text="home"></h1>
+          <button type="button" class="btn btn-sm" id="refresh-status" hidden data-text="refresh"></button>
         </header>
-        <section class="card card-body form" data-aria="hostConnection">
+        <article id="connected-card" class="card card-body form" hidden>
           <div class="status-row">
-            <div class="row-main">
-              <span class="row-title" data-text="hostConnection"></span>
-              <span id="host" class="row-sub mono" hidden></span>
+            <div class="provider-heading">
+              <span class="provider-mark" aria-hidden="true"><span class="dot positive"></span></span>
+              <div class="provider-title">
+                <h2 id="host" class="card-title"></h2>
+                <p id="versions" class="row-sub"></p>
+              </div>
             </div>
-            <span class="row-status"><span id="connection-dot" class="dot" aria-hidden="true"></span><span id="connection" data-text="loading"></span></span>
           </div>
-          <p id="last-error" class="exception" hidden><span class="dot negative" aria-hidden="true"></span><span id="error-text"></span></p>
+          <div class="row-status">
+            <span id="runner-dot" class="dot" aria-hidden="true"></span>
+            <span id="runner"></span>
+            <span id="memory" class="mono" hidden></span>
+          </div>
+          <p id="last-error" class="exception" hidden></p>
           <p id="applying-policy" class="hint" hidden data-text="applyingPolicy"></p>
+        </article>
+        <article id="reconnecting-card" class="card card-body form" hidden>
+          <div class="row-status"><span class="dot warning" aria-hidden="true"></span><h2 id="reconnecting" class="card-title"></h2></div>
+          <p id="reconnect-reason" class="exception" role="alert" hidden></p>
+        </article>
+        <section id="home-enrollment" hidden>
+          <p id="enrollment-reason" class="exception" role="alert" hidden></p>
+          <form id="enroll-form" class="card card-body form enroll-card" autocomplete="off">
+            <p class="hint" data-text="enrollmentHint"></p>
+            <label class="field">
+              <span class="field-label" data-text="childName"></span>
+              <input id="child-name" class="input" type="text" required maxlength="64" spellcheck="false">
+            </label>
+            <label class="field">
+              <span class="field-label" data-text="enrollmentCode"></span>
+              <input id="enroll-code" class="input input-mono" type="password" required spellcheck="false">
+            </label>
+            <div class="form-actions"><button class="btn btn-primary" id="enroll-submit" data-text="enroll"></button></div>
+            <p id="enroll-message" role="status"></p>
+          </form>
         </section>
-
-        <section class="card card-body form" data-aria="runner">
-          <div class="status-row">
-            <div class="row-main">
-              <span class="row-title" data-text="runner"></span>
-              <span class="row-sub">
-                <span id="work" hidden><span id="work-count" class="mono"></span><span id="work-label"></span></span>
-                <span id="memory" hidden></span>
-              </span>
-            </div>
-            <span class="row-status"><span id="runner-dot" class="dot" aria-hidden="true"></span><span id="runner" data-text="loading"></span></span>
-          </div>
-        </section>
-
-        <details class="card">
-          <summary class="card-head card-title" data-text="versions"></summary>
-          <dl class="card-body metadata">
-            <dt data-text="child"></dt><dd id="version" class="mono" data-text="missing"></dd>
-            <dt id="host-version-label" hidden data-text="host"></dt><dd id="host-version" class="mono" hidden></dd>
-          </dl>
-        </details>
-        <p id="status-message" role="status"></p>
+        <p id="status-message" role="status" data-text="loading"></p>
       </section>
 
-      <section id="enrollment" class="page" hidden>
+      <section id="providers" class="page" hidden>
         <header class="page-head">
-          <div>
-            <h1 class="page-title" data-text="enrollment"></h1>
-            <p class="page-sub" data-text="enrollmentHint"></p>
-          </div>
+          <h1 class="page-title" data-text="providers"></h1>
+          <button type="button" class="btn btn-sm" id="refresh-components" data-text="check"></button>
         </header>
-        <form id="enroll-form" class="card card-body form" autocomplete="off">
-          <label class="field">
-            <span class="field-label" data-text="childName"></span>
-            <input id="child-name" class="input" type="text" required maxlength="64" spellcheck="false">
-          </label>
-          <label class="field">
-            <span class="field-label" data-text="enrollmentCode"></span>
-            <input id="enroll-code" class="input input-mono" type="password" required spellcheck="false">
-          </label>
-          <div class="form-actions"><button class="btn btn-primary" data-text="enroll"></button></div>
-          <p id="enroll-message" role="status"></p>
-        </form>
+        <p id="components-warning" class="hint"></p>
+        <p id="provider-policy-error" role="status"></p>
+        <p id="provider-policy-message" role="status"></p>
+        <div id="component-rows" class="form"></div>
+        <p id="components-message" role="status"></p>
+        <pre id="component-progress" tabindex="0" hidden></pre>
       </section>
 
-      <section id="policy" class="page" hidden>
+      <section id="workspace" class="page" hidden>
         <header class="page-head">
-          <h1 class="page-title" data-text="policy"></h1>
+          <h1 class="page-title" data-text="workspace"></h1>
           <button type="button" class="btn btn-sm" id="reload-policy" data-text="reload"></button>
         </header>
         <p id="policy-load-error" role="status"></p>
@@ -109,21 +107,16 @@
               </div>
             </section>
 
-            <section class="card" aria-labelledby="adapters-title">
-              <div class="card-head"><h2 class="card-title" id="adapters-title" data-text="adapters"></h2></div>
-              <div id="adapters" class="rows"></div>
-              <p class="card-body hint empty-state" data-text="noAdapters"></p>
-            </section>
-
-            <details class="card">
-              <summary class="card-head card-title" data-text="loginAndUsage"></summary>
-              <div class="card-body form">
-                <p class="hint" data-text="loginHint"></p>
-                <div id="logins" class="form"></div>
-                <p class="hint empty-state" data-text="noLoginProviders"></p>
-                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-login" data-text="addProvider"></button></div>
-              </div>
-            </details>
+            <div class="card card-body sandbox-card">
+              <label class="field">
+                <span class="field-label" data-text="codexSandbox"></span>
+                <select id="codex-sandbox" class="input">
+                  <option value="read-only" data-text="sandboxRead"></option>
+                  <option value="workspace-write" selected data-text="sandboxWrite"></option>
+                  <option value="danger-full-access" data-text="sandboxFull"></option>
+                </select>
+              </label>
+            </div>
 
             <details class="card">
               <summary class="card-head card-title" data-text="mcp"></summary>
@@ -141,20 +134,6 @@
           </fieldset>
         </form>
         <p id="policy-message" role="status"></p>
-      </section>
-
-      <section id="components" class="page" hidden>
-        <header class="page-head">
-          <div>
-            <h1 class="page-title" data-text="components"></h1>
-            <p class="page-sub" data-text="componentsHint"></p>
-          </div>
-          <button type="button" class="btn btn-sm" id="refresh-components" data-text="check"></button>
-        </header>
-        <p id="components-warning" class="hint"></p>
-        <div id="component-rows" class="form"></div>
-        <p id="components-message" role="status"></p>
-        <pre id="component-progress" tabindex="0" hidden></pre>
       </section>
 
       <section id="settings" class="page" hidden>
@@ -204,6 +183,10 @@
             <pre id="logs" hidden></pre>
             <p id="logs-message" role="status"></p>
           </div>
+        </details>
+        <details id="re-enroll" class="card" hidden>
+          <summary class="card-head card-title" data-text="enrollAgain"></summary>
+          <div id="settings-enrollment" class="card-body"></div>
         </details>
       </section>
     </main>

@@ -44,7 +44,6 @@
 
 .page { display: grid; gap: 16px; }
 .page-head { margin-bottom: 8px; }
-#enrollment > form { width: min(100%, 560px); }
 p, pre, dl, dd { margin: 0; }
 p:empty, .row-sub:has(> [hidden]):not(:has(> :not([hidden]))) { display: none; }
 [role="status"], .exception { font-size: 12px; overflow-wrap: anywhere; }
@@ -59,20 +58,16 @@ p:empty, .row-sub:has(> [hidden]):not(:has(> :not([hidden]))) { display: none; }
 .status-row, .actions { flex-wrap: wrap; }
 .status-row { justify-content: space-between; }
 .status-row .row-main { flex: 1 1 140px; }
-#work-count { margin-inline-end: 3px; }
 #policy-warnings { white-space: pre-line; }
 
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 fieldset:disabled > .card, fieldset:disabled > .form-actions { opacity: 0.6; }
 .input-row { align-items: end; }
 .input-row .field { flex: 1; }
-.input-row .provider-mark { margin-bottom: 2px; }
 .mcp-entry { display: grid; gap: 12px; }
 .mcp-item { display: grid; gap: 8px; justify-items: start; }
 .mcp-item > .mcp-entry { width: 100%; }
 #idle { width: 160px; max-width: 100%; }
-.metadata { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; }
-.metadata dt { color: var(--text-3); font-size: 12px; }
 
 summary.card-head {
   justify-content: flex-start;
@@ -111,12 +106,6 @@ summary.card-head:focus-visible { outline-offset: -3px; }
   .input-row:has(.field + .field) .field { flex-basis: 100%; }
 }
 
-.component-title {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
 .component-details {
   margin: 0;
   padding-inline-start: 20px;
@@ -130,3 +119,20 @@ summary.card-head:focus-visible { outline-offset: -3px; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.child #child-nav > nav, .child .nav-list { flex: 1; display: flex; flex-direction: column; }
+.child .nav-settings { margin-top: auto; padding-top: 16px; }
+.provider-heading { display: flex; align-items: center; gap: 10px; }
+.provider-heading .card-title { overflow-wrap: anywhere; }
+.provider-card .card-head { align-items: center; }
+.provider-card .form { gap: 12px; }
+.provider-card details > summary { cursor: pointer; color: var(--text-2); }
+.provider-card details[open] > summary { margin-bottom: 8px; }
+.provider-card .checks { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.provider-card .login-form { margin-top: 8px; }
+.provider-card .login-link { color: var(--text); }
+.sandbox-card select { width: fit-content; max-width: 100%; }
+#home-enrollment { max-width: 560px; }
+#enrollment-reason, #reconnect-reason { color: var(--negative); font-weight: 600; }
+#enrollment-reason { margin-bottom: 12px; }
+#settings-enrollment .enroll-card { border: 0; padding: 0; }

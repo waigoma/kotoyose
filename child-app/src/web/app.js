@@ -4,20 +4,15 @@ const text = {
   appName: "Kotoyose Child",
   menu: "Menu",
   settingsNavigation: "Settings navigation",
-  status: "Status",
-  enrollment: "Enrollment",
-  policy: "Policy",
+  home: "Home",
+  providers: "Providers",
+  workspace: "Workspace",
+  enrollAgain: "Enroll again",
   settings: "Settings",
   sessionClosed: "The Settings session ended. Open Settings again from the tray.",
   refresh: "Refresh",
-  hostConnection: "Host connection",
   loading: "Loading…",
   applyingPolicy: "Applying policy",
-  runner: "Runner",
-  versions: "Versions",
-  child: "Child",
-  host: "Host",
-  missing: "—",
   enrollmentHint: "Use an enrollment code issued in the host console.",
   childName: "Child name",
   enrollmentCode: "Enrollment code",
@@ -26,12 +21,6 @@ const text = {
   workspaceFolders: "Workspace folders",
   noWorkspaceFolders: "No workspace folders added.",
   addWorkspaceFolder: "Add workspace folder",
-  adapters: "Adapters",
-  noAdapters: "No adapters detected.",
-  loginAndUsage: "Login and usage",
-  loginHint: "On Windows, sign in with the official CLI. The host can check usage for the providers you allow here.",
-  noLoginProviders: "No providers allowed.",
-  addProvider: "Add provider",
   mcp: "MCP",
   noMcp: "No MCP servers configured.",
   addMcp: "Add MCP server",
@@ -49,15 +38,14 @@ const text = {
   stop: "Stop",
   recentLogs: "Recent logs",
   openLogFolder: "Open log folder",
-  connected: "Connected",
-  trying: "Connecting",
-  waiting: "Waiting to reconnect",
-  unregistered: "Enrollment required",
-  stopped: "Disconnected",
+  connecting: "Connecting",
+  reconnecting: "Reconnecting",
+  connectedTo: (host) => host ? `Connected to ${host}` : "Connected",
+  versionLine: (child, host) => `Child ${child} · Host ${host ?? "—"}`,
   connectionLost: "The Settings connection was lost.",
   reopenSettings: "Open Settings again from the tray.",
-  running: "Running",
-  idle: "Idle",
+  running: "Runner running",
+  idle: "Runner idle",
   noMemory: "Memory usage unavailable",
   remove: "Remove",
   variableName: "Variable name",
@@ -72,8 +60,6 @@ const text = {
   addArgument: "Add argument",
   addVariable: "Add environment variable",
   duplicateMcpVariable: "MCP environment variable names must be unique.",
-  providerName: "Provider name",
-  notDetected: "Not detected on this machine",
   absolutePath: "Absolute path",
   duplicateMcp: "MCP names must be unique.",
   noLogs: "No logs yet.",
@@ -81,8 +67,6 @@ const text = {
   enrolling: "Enrolling…",
   policySaved: "Policy saved. The child will reconnect when active work finishes.",
   idleSaved: "Idle timeout saved. It takes effect the next time the runner starts.",
-  components: "Components",
-  componentsHint: "Manage the official provider packages in the bundled Python runtime.",
   packageUnavailable: "Install or repair the bundled Python runtime to manage packages.",
   install: "Install",
   update: "Update",
@@ -93,22 +77,40 @@ const text = {
   checkingComponents: "Checking components…",
   applyingComponent: "Applying change…",
   notInstalled: "Not installed",
-  turnsAvailable: "Child turns supported",
-  turnsComing: "Child turns are not available",
   cliFound: "System CLI",
   noSystemCli: "System CLI not found",
   bundledCli: "Bundled CLI",
   bundledMissing: "Bundled CLI unavailable",
   sdkUnavailable: "SDK could not be imported",
   progressEnded: "The progress stream ended before a result was received. Refresh to check the installed packages.",
-  providerBrands: {
-    claude: ['Anthropic', 'claude'],
-    codex: ['OpenAI', 'openai'],
-    antigravity: ['Google', 'google'],
-    cursor: ['Cursor', 'cursor'],
-    grok: ['xAI', 'xai'],
+  codexSandbox: "Codex sandbox limit",
+  sandboxRead: "read-only",
+  sandboxWrite: "workspace-write",
+  sandboxFull: "danger-full-access",
+  useOnChild: "Use on this child",
+  showQuota: "Show quota to host",
+  quotaHint: "On Linux, this also allows host-initiated CLI login.",
+  adapterUnavailable: "Install the SDK and select an available CLI to use this provider.",
+  packageDetails: "SDK packages",
+  packageSummary: (version) => `SDK · ${version}`,
+  logIn: "Log in",
+  loggedIn: "Logged in",
+  loggedOut: "Not logged in",
+  loginStarting: "Login in progress",
+  cancelLogin: "Cancel",
+  loginCancelled: "Login cancelled",
+  loginUnavailable: "The selected CLI is unavailable.",
+  loginFailed: "Could not check local login.",
+  loginUnknown: "Login status unchecked",
+  repairPolicy: "Open Workspace to repair the policy before changing provider access.",
+  loginInstructions: {
+    claude: "Sign in with the official Claude Code CLI using claude auth login --claudeai.",
+    codex: "Sign in with the official Codex CLI using codex login --device-auth.",
   },
-  unknownProvider: "?",
+  loginLink: "Open the official sign-in page",
+  loginDeviceCode: (code) => `Enter this device code on the sign-in page: ${code}`,
+  authorizationCode: "Authorization code",
+  submitCode: "Submit code",
   workOne: "job",
   workOther: "jobs",
   httpError: (status) => `The request failed (HTTP ${status}).`,
@@ -122,13 +124,14 @@ for (const element of document.querySelectorAll('[data-aria]')) element.setAttri
 
 let token = '';
 const byId = (id) => document.getElementById(id);
-const connectionTones = { connected: 'positive', trying: 'warning', waiting: 'warning', stopped: 'negative' };
-let initialPage = 'status';
+let activePage = 'home';
 let revision;
 let settingsRevision;
 let policyDirty = false;
 let policyBusy = false;
-let codexSandboxMax;
+let savedPolicy;
+let policyError;
+let availableAdapters = [];
 let idleBusy = false;
 let closed = false;
 let heartbeatTimer;
@@ -148,7 +151,7 @@ function closeSession() {
   token = '';
   closed = true;
   stopHeartbeat();
-  document.querySelectorAll('main button, main input, main textarea').forEach((control) => {
+  document.querySelectorAll('main button, main input, main select, main textarea').forEach((control) => {
     control.disabled = true;
   });
 }
@@ -158,12 +161,12 @@ function disconnected() {
   byId('closed').hidden = false;
 }
 
-async function request(path, data, stream = false) {
+async function request(path, data, stream = false, method = data === undefined ? 'GET' : 'POST') {
   const headers = token ? { Authorization: `Bearer ${token}` } : {};
   let response;
   try {
-    response = await fetch(`/api/${path}`, data === undefined ? { headers, credentials: 'omit' } : {
-      method: 'POST',
+    response = await fetch(`/api/${path}`, data === undefined ? { method, headers, credentials: 'omit' } : {
+      method,
       credentials: 'omit',
       headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -189,17 +192,16 @@ async function openSession() {
   try {
     const session = await request('session', { code });
     token = session.token;
-    initialPage = session.start_page;
   } catch (error) {
     disconnected();
     message('status-message', error.message, true);
   }
 }
 
-async function api(path, data) {
+async function api(path, data, method) {
   await sessionReady;
   if (!token) throw new Error(text.reopenSettings);
-  return request(path, data);
+  return request(path, data, false, method);
 }
 
 async function operate(id, target, task) {
@@ -219,44 +221,44 @@ function show(id, value) {
   byId(id).hidden = value == null;
 }
 
-function renderStatus(result) {
-  const link = result.link;
-  message('connection', text[link.connection]);
-  byId('connection-dot').className = `dot ${connectionTones[link.connection] || ''}`;
-  show('host', link.host);
-  byId('last-error').hidden = !link.error;
-  message('error-text', link.error);
-  byId('applying-policy').hidden = !link.applying_policy;
+function renderStatus({ link, enrolled, version, runner_bytes: bytes }) {
+  const connected = enrolled && link.connection === 'connected';
+  const needsEnrollment = !enrolled || ['unregistered', 'stopped'].includes(link.connection);
+  const form = byId('enroll-form');
+  const enrollment = byId(needsEnrollment ? 'home-enrollment' : 'settings-enrollment');
+  if (form.parentElement !== enrollment) enrollment.append(form);
+  byId('home-enrollment').hidden = !needsEnrollment;
+  byId('re-enroll').hidden = !enrolled || needsEnrollment;
+  message('enroll-submit', enrolled ? text.enrollAgain : text.enroll);
+  byId('connected-card').hidden = !connected;
+  byId('reconnecting-card').hidden = connected || needsEnrollment;
+  byId('refresh-status').hidden = needsEnrollment;
 
+  message('host', text.connectedTo(link.host));
+  message('versions', text.versionLine(version, link.host_version));
+  show('last-error', link.error);
+  byId('applying-policy').hidden = !link.applying_policy;
+  message('reconnecting', link.connection === 'waiting' || link.error ? text.reconnecting : text.connecting);
+  show('reconnect-reason', link.error);
+  show('enrollment-reason', link.error);
   message('runner', link.runner ? text.running : text.idle);
   byId('runner-dot').className = link.runner ? 'dot positive' : 'dot';
-  byId('work').hidden = !link.work;
-  message('work-count', link.work);
-  message('work-label', link.work === 1 ? text.workOne : text.workOther);
-  const memory = result.runner_bytes == null
-    ? null
-    : text.memoryMiB(result.runner_bytes);
-  byId('memory').className = memory ? 'mono' : '';
-  show('memory', link.runner ? (memory ?? text.noMemory) : null);
-
-  message('version', result.version);
-  byId('host-version-label').hidden = !link.host_version;
-  show('host-version', link.host_version);
-  message('interrupt-hint', link.work
-    ? text.exitInterrupt(link.work)
-    : '');
+  show('memory', link.runner ? (bytes == null ? text.noMemory : text.memoryMiB(bytes)) : null);
+  message('interrupt-hint', link.work ? text.exitInterrupt(link.work) : '');
   return link;
 }
 
-async function refreshStatus() {
-  return renderStatus(await api('status'));
+let statusRequest;
+function refreshStatus() {
+  statusRequest ??= api('status').then(renderStatus).finally(() => { statusRequest = undefined; });
+  return statusRequest;
 }
 
 function updateHeartbeat() {
   stopHeartbeat();
   if (closed || !token || document.visibilityState !== 'visible') return;
-  const heartbeat = () => refreshStatus().catch((error) => message('status-message', error.message, true));
-  heartbeatTimer = setInterval(heartbeat, 60_000);
+  const heartbeat = () => operate('status-message', null, refreshStatus);
+  heartbeatTimer = setInterval(heartbeat, activePage === 'home' ? 5_000 : 60_000);
   heartbeat();
 }
 
@@ -368,61 +370,12 @@ function addMcp(name = '', entry = { args: [] }) {
   return nameField.input;
 }
 
-function updateProviderMark(mark, provider) {
-  const [company, tone] = Object.hasOwn(text.providerBrands, provider) ? text.providerBrands[provider] : [provider, 'other'];
-  mark.className = `provider-mark is-${tone}`;
-  mark.textContent = company.slice(0, 1).toUpperCase() || text.unknownProvider;
-  return company;
-}
-
-function addLogin(name = '') {
-  const control = field(text.providerName, name, { required: true });
-  const mark = document.createElement('span');
-  mark.setAttribute('aria-hidden', 'true');
-  const update = () => updateProviderMark(mark, control.input.value.trim());
-  update();
-  control.input.addEventListener('input', update);
-  listRow(byId('logins'), [mark, control.label]);
-  return control.input;
-}
-
-function adapterRow(name, enabled, available) {
-  const checkbox = document.createElement('input');
-  checkbox.type = 'checkbox';
-  checkbox.value = name;
-  checkbox.checked = enabled;
-  const mark = document.createElement('span');
-  mark.setAttribute('aria-hidden', 'true');
-  const company = updateProviderMark(mark, name.split('.')[0]);
-
-  const title = document.createElement('span');
-  title.className = 'row-title';
-  title.textContent = company;
-  const key = document.createElement('span');
-  key.className = 'mono';
-  key.textContent = name;
-  const meta = document.createElement('span');
-  meta.className = 'row-sub';
-  meta.append(key);
-  if (!available) {
-    const exception = document.createElement('span');
-    exception.textContent = text.notDetected;
-    meta.append(exception);
-  }
-  const body = document.createElement('span');
-  body.className = 'row-main';
-  body.append(title, meta);
-  const label = document.createElement('label');
-  label.className = 'row';
-  label.append(mark, body, checkbox);
-  return label;
-}
-
 async function editPolicy(task) {
   if (policyBusy) return;
   policyBusy = true;
   byId('policy-inputs').disabled = true;
   byId('reload-policy').disabled = true;
+  updateProviderPolicyControls();
   try {
     await task();
   } finally {
@@ -430,6 +383,7 @@ async function editPolicy(task) {
     if (!closed) {
       byId('policy-inputs').disabled = !revision;
       byId('reload-policy').disabled = false;
+      updateProviderPolicyControls();
     }
   }
 }
@@ -437,20 +391,19 @@ async function editPolicy(task) {
 async function loadPolicy() {
   await editPolicy(async () => {
     const result = await api('policy');
-    const { workspace_roots: roots, adapters, mcp, logins } = result.policy;
-    // TODO(方針 UI): Codex sandbox の上限を編集する欄を追加する。
-    codexSandboxMax = result.policy.codex_sandbox_max;
-    const supported = new Set(result.available_adapters);
-    for (const id of ['roots', 'adapters', 'mcp', 'logins']) byId(id).replaceChildren();
-    for (const root of roots) addText(byId('roots'), text.absolutePath, root, { required: true, mono: true });
-    for (const name of logins) addLogin(name);
-    for (const name of new Set([...supported, ...adapters])) {
-      byId('adapters').append(adapterRow(name, adapters.includes(name), supported.has(name)));
+    savedPolicy = result.policy;
+    availableAdapters = result.available_adapters;
+    for (const id of ['roots', 'mcp']) byId(id).replaceChildren();
+    for (const root of savedPolicy.workspace_roots) {
+      addText(byId('roots'), text.absolutePath, root, { required: true, mono: true });
     }
-    for (const [name, entry] of Object.entries(mcp)) addMcp(name, entry || undefined);
+    for (const [name, entry] of Object.entries(savedPolicy.mcp)) addMcp(name, entry || undefined);
+    byId('codex-sandbox').value = savedPolicy.codex_sandbox_max ?? 'workspace-write';
     revision = result.revision;
     policyDirty = false;
-    message('policy-load-error', result.error, Boolean(result.error));
+    policyError = result.error;
+    message('policy-load-error', policyError, Boolean(policyError));
+    message('provider-policy-error', policyError && text.repairPolicy, Boolean(policyError));
     message('policy-warnings', result.warnings.join('\n'));
   });
 }
@@ -462,14 +415,22 @@ function readPolicy() {
     if (Object.hasOwn(mcp, name)) throw new Error(text.duplicateMcp);
     mcp[name] = entry;
   }
-  const values = (selector) => Array.from(document.querySelectorAll(selector), (input) => input.value);
   return {
-    workspace_roots: values('#roots input'),
-    adapters: values('#adapters input:checked'),
-    logins: values('#logins input').map((value) => value.trim()),
-    codex_sandbox_max: codexSandboxMax,
+    ...savedPolicy,
+    workspace_roots: Array.from(byId('roots').querySelectorAll('input'), (input) => input.value),
+    codex_sandbox_max: byId('codex-sandbox').value,
     mcp,
   };
+}
+
+async function savePolicy(policy) {
+  const result = await api('policy', { revision, policy });
+  revision = result.revision;
+  savedPolicy = policy;
+  policyError = null;
+  message('policy-load-error');
+  message('provider-policy-error');
+  message('policy-warnings', result.warnings.join('\n'));
 }
 
 async function loadSettings() {
@@ -505,142 +466,6 @@ async function loadLogs() {
   show('logs-empty', logs.length ? null : text.noLogs);
 }
 
-let componentsBusy = false;
-
-function renderComponents({ providers, installed, can_manage_packages: canManage, needs_reinstall: needsReinstall, error }) {
-  const container = byId('component-rows');
-  container.replaceChildren();
-  message('components-warning', error || (canManage ? '' : text.packageUnavailable));
-
-  for (const provider of providers) {
-    const state = installed.find((row) => row.id === provider.id);
-    const needsRepair = needsReinstall.includes(provider.id);
-    const row = document.createElement('article');
-    row.className = 'card card-body form';
-
-    const heading = document.createElement('div');
-    heading.className = 'component-title';
-    const mark = document.createElement('span');
-    mark.className = `provider-mark is-${provider.tone}`;
-    mark.textContent = provider.initial;
-    mark.setAttribute('aria-hidden', 'true');
-    const name = document.createElement('h2');
-    name.className = 'card-title';
-    name.textContent = provider.name;
-    const driver = document.createElement('span');
-    driver.className = 'mono';
-    driver.textContent = provider.driver;
-    heading.append(mark, name, driver);
-
-    const details = document.createElement('ul');
-    details.className = 'component-details';
-    const items = state ? [
-      ...provider.packages.map((pkg) => `${pkg} · ${state.packages[pkg] ?? text.notInstalled}`),
-      state.bundled_cli ? text.bundledCli : text.bundledMissing,
-      state.system_cli ? [text.cliFound, state.system_version].filter(Boolean).join(' · ') : text.noSystemCli,
-      state.turns_supported ? text.turnsAvailable : text.turnsComing,
-    ] : [];
-    if (needsRepair) items.unshift(text.needsReinstall);
-    if (state?.packages[provider.packages[0]] && !state.sdk_importable) items.push(text.sdkUnavailable);
-    for (const item of items) {
-      const line = document.createElement('li');
-      line.textContent = item;
-      details.append(line);
-    }
-
-    const controls = document.createElement('div');
-    controls.className = 'actions';
-    const anyInstalled = provider.packages.some((pkg) => state?.packages[pkg]);
-    const install = button(needsRepair ? text.repair : (anyInstalled ? text.update : text.install),
-      () => changeComponent(provider.id, 'install'));
-    const remove = button(text.remove, () => changeComponent(provider.id, 'remove'));
-    install.disabled = !canManage || (!state && !needsRepair);
-    remove.disabled = !canManage || !anyInstalled;
-
-    const choice = document.createElement('label');
-    choice.className = 'check';
-    const system = document.createElement('input');
-    system.type = 'checkbox';
-    system.checked = state?.choice === 'system';
-    system.disabled = !state || (!state.system_cli && !system.checked);
-    system.onchange = () => {
-      const useCli = system.checked ? 'system' : 'bundled';
-      system.checked = !system.checked;
-      changeComponent(provider.id, { use_cli: useCli });
-    };
-    choice.append(system, text.useInstalledCli);
-    controls.append(install, remove, choice);
-
-    row.append(heading, details, controls);
-    container.append(row);
-  }
-}
-
-async function loadComponents(endpoint = 'components') {
-  renderComponents(await api(endpoint));
-}
-
-async function streamComponentChange(provider, change, interrupt) {
-  const response = await request('components', { provider, change, interrupt }, true);
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  const lines = [];
-  let pending = '';
-  let result;
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    pending += value;
-    const events = pending.split('\n');
-    pending = events.pop();
-    for (const line of events) {
-      const event = JSON.parse(line);
-      if (event.event === 'result') result = event;
-      else if (event.event === 'progress') lines.push(event.message);
-    }
-    if (lines.length > 100) lines.splice(0, lines.length - 100);
-    const progress = byId('component-progress');
-    show('component-progress', lines.length ? lines.join('\n') : null);
-    progress.scrollTop = progress.scrollHeight;
-  }
-  if (!result) throw new Error(text.progressEnded);
-  message('components-message', result.message, !result.ok);
-}
-
-function changeComponent(provider, change) {
-  if (componentsBusy) return;
-  componentsBusy = true;
-  const refresh = byId('refresh-components');
-  refresh.disabled = true;
-  const controls = [...byId('component-rows').querySelectorAll('button, input')].filter((control) => !control.disabled);
-  for (const control of controls) control.disabled = true;
-  operate('components-message', null, async () => {
-    try {
-      const interrupt = await confirmInterruption();
-      if (interrupt === null) return;
-      message('components-message', text.applyingComponent);
-      show('component-progress', null);
-      await streamComponentChange(provider, change, interrupt);
-      await loadComponents();
-    } finally {
-      componentsBusy = false;
-      if (!closed) {
-        refresh.disabled = false;
-        for (const control of controls) control.disabled = false;
-      }
-    }
-  });
-}
-
-function refreshComponents(endpoint) {
-  if (!componentsBusy) {
-    operate('components-message', byId('refresh-components'), async () => {
-      message('components-message', text.checkingComponents);
-      await loadComponents(endpoint);
-      message('components-message');
-    });
-  }
-}
-
 function showMenu(open) {
   byId('sidebar').classList.toggle('is-menu-open', open);
   byId('menu').setAttribute('aria-expanded', String(open));
@@ -650,18 +475,19 @@ const tabs = [...document.querySelectorAll('nav button')];
 function selectPage(tab) {
   if (closed) return;
   const page = tab.dataset.page;
+  const changed = page !== activePage;
+  activePage = page;
   document.querySelectorAll('.page').forEach((section) => { section.hidden = section.id !== page; });
   for (const item of tabs) {
     if (item === tab) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
   }
   showMenu(false);
-  if (page === 'status') operate('status-message', null, refreshStatus);
-  if (page === 'policy' && !policyDirty) operate('policy-message', null, loadPolicy);
-  if (page === 'components') refreshComponents();
+  updateHeartbeat();
+  if (page === 'workspace' && !policyDirty) operate('policy-message', null, loadPolicy);
+  if (page === 'providers' && changed) enterProviders();
   if (page === 'settings') {
     operate('idle-message', null, loadSettings);
-    operate('action-message', null, refreshStatus);
   }
 }
 
@@ -671,7 +497,6 @@ byId('log-panel').addEventListener('toggle', (event) => {
   if (event.currentTarget.open && !closed) operate('logs-message', null, loadLogs);
 });
 
-byId('refresh-components').onclick = () => refreshComponents('components/check');
 byId('refresh-status').onclick = (event) => operate('status-message', event.currentTarget, refreshStatus);
 byId('refresh-logs').onclick = (event) => operate('logs-message', event.currentTarget, loadLogs);
 byId('open-logs').onclick = (event) => operate('logs-message', event.currentTarget, () => api('open-logs', {}));
@@ -691,10 +516,6 @@ byId('add-root').onclick = () => {
   addText(byId('roots'), text.absolutePath, '', { required: true, mono: true }).focus();
   policyDirty = true;
 };
-byId('add-login').onclick = () => {
-  addLogin().focus();
-  policyDirty = true;
-};
 byId('add-mcp').onclick = () => {
   addMcp().focus();
   policyDirty = true;
@@ -710,6 +531,7 @@ byId('enroll-form').onsubmit = (event) => {
     try {
       const result = await api('enroll', { code: code.value, name: byId('child-name').value, interrupt });
       message('enroll-message', result.message);
+      selectPage(tabs.find((tab) => tab.dataset.page === 'home'));
     } finally {
       code.value = '';
     }
@@ -718,11 +540,8 @@ byId('enroll-form').onsubmit = (event) => {
 byId('policy-form').onsubmit = (event) => {
   event.preventDefault();
   operate('policy-message', null, () => editPolicy(async () => {
-    const result = await api('policy', { revision, policy: readPolicy() });
-    revision = result.revision;
+    await savePolicy(readPolicy());
     policyDirty = false;
-    message('policy-load-error');
-    message('policy-warnings', result.warnings.join('\n'));
     message('policy-message', text.policySaved);
   }));
 };
@@ -762,7 +581,4 @@ for (const id of ['restart', 'stop']) {
 
 const sessionReady = openSession();
 document.addEventListener('visibilitychange', updateHeartbeat);
-sessionReady.then(() => {
-  if (initialPage === 'enrollment') selectPage(tabs.find((tab) => tab.dataset.page === 'enrollment'));
-  updateHeartbeat();
-});
+sessionReady.then(updateHeartbeat);

@@ -39,6 +39,9 @@ use crate::{
     state::{self, Policy, SAVE_LOCK, Settings},
 };
 
+mod login;
+pub(super) use login::Jobs as LoginJobs;
+
 const IDLE: Duration = Duration::from_secs(600);
 const CODE_TTL: Duration = Duration::from_secs(120);
 const MAX_CONNECTIONS: usize = 16;
@@ -151,9 +154,12 @@ impl Access {
         }
         match *request.method() {
             Method::GET => Ok(true),
-            Method::POST => {
+            Method::POST | Method::DELETE => {
                 if single(headers, header::ORIGIN) != Some(&self.origin) {
                     return Err(StatusCode::FORBIDDEN);
+                }
+                if request.method() == Method::DELETE {
+                    return Ok(true);
                 }
                 let mime = single(headers, header::CONTENT_TYPE)
                     .and_then(|value| value.split(';').next())
@@ -183,6 +189,7 @@ struct Web {
     access: Arc<Access>,
     activity: watch::Sender<Instant>,
     component_runtime: Option<components::Runtime>,
+    login: login::Jobs,
 }
 
 async fn guard(State(web): State<Web>, request: Request, next: Next) -> Response {
@@ -242,6 +249,15 @@ fn router(web: Web) -> Router {
                 )
             }),
         )
+        .route(
+            "/providers.js",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("web/providers.js"),
+                )
+            }),
+        )
         .route("/api/status", get(status))
         .route("/api/session", post(exchange_session))
         .route("/api/policy", get(load_policy).post(save_policy))
@@ -251,6 +267,14 @@ fn router(web: Web) -> Router {
             get(component_status).post(change_component),
         )
         .route("/api/components/check", get(check_components))
+        .route("/api/login/status/{provider}", post(login::check))
+        .route(
+            "/api/login/{provider}",
+            get(login::progress)
+                .post(login::start)
+                .delete(login::cancel),
+        )
+        .route("/api/login/{provider}/code", post(login::submit_code))
         .route("/api/logs", get(logs))
         .route("/api/enroll", post(enroll))
         .route("/api/action", post(action))
@@ -269,10 +293,11 @@ pub struct Server {
 }
 
 impl Server {
-    pub async fn start(
+    pub(super) async fn start(
         home: PathBuf,
         state: Arc<Control>,
         commands: mpsc::Sender<Command>,
+        login: LoginJobs,
     ) -> io::Result<Self> {
         let socket = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let access = Arc::new(Access::new(socket.local_addr()?.port()));
@@ -285,6 +310,7 @@ impl Server {
             access: access.clone(),
             activity: activity.clone(),
             component_runtime: components::Runtime::installed(),
+            login,
         };
         let task = tokio::spawn(serve(
             socket,
@@ -423,12 +449,7 @@ async fn exchange_session(
         .map_err(|_| ApiError::internal(messages::SETTINGS_OPEN))?
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, messages::INVALID_CODE))?;
     web.activity.send_replace(now);
-    let start_page = if crate::enrollment::needed(&web.home) {
-        "enrollment"
-    } else {
-        "status"
-    };
-    Ok(Json(json!({ "token": token, "start_page": start_page })))
+    Ok(Json(json!({ "token": token, "start_page": "home" })))
 }
 
 async fn status(State(web): State<Web>) -> Json<serde_json::Value> {
@@ -440,7 +461,10 @@ async fn status(State(web): State<Web>) -> Json<serde_json::Value> {
             .flatten(),
         None => (!state.runner).then_some(0),
     };
-    Json(json!({ "link": state, "version": VERSION, "runner_bytes": bytes }))
+    Json(json!({
+        "link": state, "version": VERSION, "runner_bytes": bytes,
+        "enrolled": !crate::enrollment::needed(&web.home),
+    }))
 }
 
 async fn policy_adapters(

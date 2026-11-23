@@ -86,6 +86,7 @@ pub async fn run(
     notify: impl Fn(Notice),
 ) -> Result<bool> {
     let mut server = None::<web::Server>;
+    let login = web::LoginJobs::default();
     loop {
         let (stop, mut stopping) = watch::channel(false);
         let link_task = async {
@@ -126,8 +127,13 @@ pub async fn run(
                 None => break None,
                 Some(Request::Open) => {
                     if server.as_ref().is_none_or(web::Server::finished) {
-                        match web::Server::start(home.clone(), state.clone(), commands.clone())
-                            .await
+                        match web::Server::start(
+                            home.clone(),
+                            state.clone(),
+                            commands.clone(),
+                            login.clone(),
+                        )
+                        .await
                         {
                             Ok(live) => server = Some(live),
                             Err(error) => {

@@ -18,17 +18,17 @@ use windows_sys::Win32::{
     System::{
         Console::GetConsoleCP,
         JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
             QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
         },
         Threading::{
-            CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
-            EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, InitializeProcThreadAttributeList,
-            LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
-            ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-            UpdateProcThreadAttribute, WaitForSingleObject,
+            CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList,
+            EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
+            InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
+            STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };
@@ -50,6 +50,22 @@ impl Process {
         self.pid
     }
 
+    pub(crate) async fn wait(&self) -> io::Result<bool> {
+        loop {
+            match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
+                WAIT_TIMEOUT => tokio::time::sleep(Duration::from_millis(5)).await,
+                windows_sys::Win32::Foundation::WAIT_OBJECT_0 => {
+                    let mut code = 0;
+                    checked(
+                        unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } != 0,
+                    )?;
+                    return Ok(code == 0);
+                }
+                _ => return Err(io::Error::last_os_error()),
+            }
+        }
+    }
+
     pub async fn stop(&mut self) -> Result<()> {
         tokio::time::timeout(STOP_TIMEOUT, self.stop_job())
             .await
@@ -58,12 +74,11 @@ impl Process {
 
     async fn stop_job(&mut self) {
         if let Some(job) = self.job.take() {
-            let handle = job.as_raw_handle();
-            if unsafe { TerminateJobObject(handle, 1) } != 0 {
+            if unsafe { TerminateJobObject(job.as_raw_handle(), 1) } != 0 {
                 let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
                 while unsafe {
                     QueryInformationJobObject(
-                        handle,
+                        job.as_raw_handle(),
                         JobObjectBasicAccountingInformation,
                         (&raw mut accounting).cast(),
                         size_of_val(&accounting) as u32,
@@ -160,30 +175,39 @@ struct Attributes {
 }
 
 impl Attributes {
-    fn handles(handles: &[HANDLE]) -> Result<Self> {
+    fn process(handles: &[HANDLE], jobs: &[HANDLE]) -> Result<Self> {
+        const ATTRIBUTE_COUNT: u32 = 2;
         let mut size = 0;
         // The first call returns the required size. The second uses aligned storage.
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
+        unsafe { InitializeProcThreadAttributeList(null_mut(), ATTRIBUTE_COUNT, 0, &mut size) };
         let mut storage = vec![0; size.div_ceil(size_of::<usize>())];
         let address = storage.as_mut_ptr().cast();
-        checked(unsafe { InitializeProcThreadAttributeList(address, 1, 0, &mut size) } != 0)?;
+        checked(
+            unsafe { InitializeProcThreadAttributeList(address, ATTRIBUTE_COUNT, 0, &mut size) }
+                != 0,
+        )?;
         let attributes = Self {
             address,
             _storage: storage,
         };
-        checked(
-            unsafe {
-                UpdateProcThreadAttribute(
-                    attributes.address,
-                    0,
-                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                    handles.as_ptr().cast(),
-                    size_of_val(handles),
-                    null_mut(),
-                    null_mut(),
-                )
-            } != 0,
-        )?;
+        for (kind, values) in [
+            (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles),
+            (PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs),
+        ] {
+            checked(
+                unsafe {
+                    UpdateProcThreadAttribute(
+                        attributes.address,
+                        0,
+                        kind as usize,
+                        values.as_ptr().cast(),
+                        size_of_val(values),
+                        null_mut(),
+                        null_mut(),
+                    )
+                } != 0,
+            )?;
+        }
         Ok(attributes)
     }
 }
@@ -217,7 +241,21 @@ fn quote(output: &mut Vec<u16>, arg: &OsStr) {
 }
 
 pub fn spawn(python: &Path, home: &Path, temp: &Path) -> Result<(Process, Input, Output)> {
-    let job = job().context("cannot create runner job")?;
+    spawn_in_job(
+        python,
+        ["-I", "-m", "kotoyose.child_runner", "--home"]
+            .map(OsStr::new)
+            .into_iter()
+            .chain([home.as_os_str(), OsStr::new("--temp"), temp.as_os_str()]),
+    )
+}
+
+/// Create the process in a link-owned job so it is covered even during startup.
+pub(crate) fn spawn_in_job<'a>(
+    program: &Path,
+    args: impl IntoIterator<Item = &'a OsStr>,
+) -> Result<(Process, Input, Output)> {
+    let job = job().context("cannot create process job")?;
     let (child_input, input) = io::pipe()?;
     let (output, child_output) = io::pipe()?;
     let stderr = OpenOptions::new().write(true).open("NUL")?;
@@ -229,7 +267,8 @@ pub fn spawn(python: &Path, home: &Path, temp: &Path) -> Result<(Process, Input,
         child_output.as_raw_handle(),
         stderr.as_raw_handle(),
     ];
-    let attributes = Attributes::handles(&handles)?;
+    let jobs = [job.as_raw_handle()];
+    let attributes = Attributes::process(&handles, &jobs)?;
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of_val(&startup) as u32;
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -237,19 +276,15 @@ pub fn spawn(python: &Path, home: &Path, temp: &Path) -> Result<(Process, Input,
     startup.StartupInfo.hStdOutput = handles[1];
     startup.StartupInfo.hStdError = handles[2];
     startup.lpAttributeList = attributes.address;
-    let path: Vec<u16> = python.as_os_str().encode_wide().chain([0]).collect();
+    let path: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
     let mut command = Vec::new();
-    quote(&mut command, python.as_os_str());
-    for argument in ["-I", "-m", "kotoyose.child_runner", "--home"]
-        .map(OsStr::new)
-        .into_iter()
-        .chain([home.as_os_str(), OsStr::new("--temp"), temp.as_os_str()])
-    {
+    quote(&mut command, program.as_os_str());
+    for argument in args {
         command.push(b' ' as u16);
         quote(&mut command, argument);
     }
     command.push(0);
-    let mut flags = CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
+    let mut flags = EXTENDED_STARTUPINFO_PRESENT;
     if unsafe { GetConsoleCP() } == 0 {
         flags |= CREATE_NO_WINDOW;
     }
@@ -270,25 +305,9 @@ pub fn spawn(python: &Path, home: &Path, temp: &Path) -> Result<(Process, Input,
             )
         } != 0,
     )
-    .context("cannot start runner")?;
+    .context("cannot start process")?;
     let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
-    let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
-    let start = checked(
-        unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } != 0,
-    )
-    .context("cannot assign runner job")
-    .and_then(|()| {
-        checked(unsafe { ResumeThread(thread.as_raw_handle()) } != u32::MAX)
-            .context("cannot resume runner")
-    });
-    if let Err(error) = start {
-        // Assignment failure leaves the process suspended outside the job.
-        unsafe {
-            TerminateProcess(process.as_raw_handle(), 1);
-            WaitForSingleObject(process.as_raw_handle(), 5000);
-        }
-        return Err(error);
-    }
+    drop(unsafe { OwnedHandle::from_raw_handle(info.hThread) });
     let input = std::fs::File::from(OwnedHandle::from(input));
     let output = std::fs::File::from(OwnedHandle::from(output));
     Ok((

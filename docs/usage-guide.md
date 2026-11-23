@@ -654,16 +654,16 @@ uv run python scripts/rotate_master_key.py --old-key /etc/kotoyose/master.key --
 
 1. Kotoyose の [GitHub Releases](https://github.com/waigoma/kotoyose/releases) から、host と同じ版の `KotoyoseChild-Setup-<version>.exe` をダウンロードし、ダブルクリックします。Python、uv、PowerShell の準備は不要です。インストーラーは未署名です。SmartScreen が表示された場合は、取得元と添付の SHA-256 を確認してください。
 2. セットアップでインストール先を選びます。既定は `%LOCALAPPDATA%\Programs\Kotoyose Child` です。基本の実行部品は公式 PyPI から取得します。インターネット接続が必要です。**Start at sign-in** は既定で有効です。
-3. 完了画面で **Launch now** を選び、タスクトレイから **Open Settings** を開きます。**Components** で使う provider の **Install** を選びます。
-4. **Enrollment** で、host の管理コンソールの **Children** が発行したコードと child 名を入力します。**Policy** で作業フォルダーと使用する adapter を選びます。
+3. 完了画面で **Launch now** を選び、タスクトレイから **Open Settings** を開きます。**Home** に、host の管理コンソールの **Children** が発行したコードと child 名を入力します。
+4. **Providers** で使う provider の **SDK** を開いて **Install** を選び、**Log in** と **Use on this child** を設定します。**Workspace** で作業フォルダーを追加します。
 
-**Components** には同梱 Python 内の SDK のバージョンと、既存の公式 CLI が見つかったかが表示されます。CLI のバージョンは **Check** で確認します。SDK の **Install**、**Update**、**Remove**、入れ直しの **Repair** を選ぶと進捗が表示されます。実行中の仕事がある場合は、変更する前に中断の確認が出ます。
+**Providers** には同梱 Python 内の SDK のバージョンと、既存の公式 CLI が見つかったかが表示されます。CLI のバージョンは **Check** で確認します。SDK の **Install**、**Update**、**Remove**、入れ直しの **Repair** を選ぶと進捗が表示されます。実行中の仕事がある場合は、変更する前に中断の確認が出ます。
 
 Claude は、既定で Claude Agent SDK の wheel に含まれる CLI を使います。別に入れた公式 CLI を使う場合は **Use the installed CLI** を有効にします。Windows では PATH と `%USERPROFILE%\.local\bin\claude.exe` を探します。どちらの場合も SDK の導入と、同じ Windows ユーザーでの通常の CLI ログインが必要です。Codex も SDK と同梱 CLI を管理でき、child で turn を実行できます。PATH 上の公式 CLI を使うときは **Use the installed CLI** を有効にします。
 
 基本の実行部品の取得に失敗した場合は、トレイから Kotoyose Child を終了し、接続を確認してセットアップを開き直します。選んだインストール先の `<version>\bin` で `kotoyose-child-app.exe repair` を実行する方法もあります。
 
-更新するときはトレイの **Exit** を選び、新しい版のセットアップを起動します。前の版で入っていた provider は、新しい版のピンで入れ直します。PyPI に届かない場合は **Components** の **Repair** から入れ直します。削除する場合はトレイを終了し、Windows の **インストールされているアプリ** から Kotoyose Child をアンインストールします。**Settings and logs** を選ぶと登録情報・方針・ログも削除します。別のフォルダーに既に入っている場合、セットアップはそのフォルダーを使うか、先にアンインストールするかを尋ねます。
+更新するときはトレイの **Exit** を選び、新しい版のセットアップを起動します。前の版で入っていた provider は、新しい版のピンで入れ直します。PyPI に届かない場合は **Providers** の **Repair** から入れ直します。削除する場合はトレイを終了し、Windows の **インストールされているアプリ** から Kotoyose Child をアンインストールします。**Settings and logs** を選ぶと登録情報・方針・ログも削除します。別のフォルダーに既に入っている場合、セットアップはそのフォルダーを使うか、先にアンインストールするかを尋ねます。
 
 ### child の状態と host 側の準備
 
@@ -674,7 +674,8 @@ child の状態は、Linux では `~/.local/share/kotoyose-child`、Windows で�
 - `workspace_roots`: 作業場として許す絶対パスの配列
 - `adapters`: 許す adapter 名の配列 (例: `claude.agent-sdk`)
 - `mcp`: 名前から stdio の起動定義への対応。`command` と `args` が必要で、`description` と `env` は任意です。
-- `logins`: console からのログインと残量確認を許す provider 名の配列 (例: `["claude"]`)。省略または空配列の場合は両方を拒否します。`claude` と `anthropic` は同じ provider として扱います。
+- `logins` は、host の残量確認と、対応する Linux child の既存のログイン中継を許す provider 名の配列です (例 `["claude"]`)。省略または空配列の場合は両方を拒否します。`claude` と `anthropic` は同じ provider として扱います。
+- `codex_sandbox_max` は Codex の実行時に child が許す sandbox の上限です。`read-only`、`workspace-write`、`danger-full-access` から選べます。既定は `workspace-write` です。
 
 host では、child からの待ち受けを公開 API とは別の port で開きます。未設定のときは待ち受けません。
 
@@ -759,22 +760,17 @@ Python Runner は `KOTOYOSE_CHILD_PYTHON`、有効な venv、`uv tool install` �
 
 ### Windows のタスクトレイと設定画面
 
-タスクトレイの Kotoyose Child から **Open Settings** を選ぶと、既定のブラウザーが開きます。登録済みなら **Status** に接続先と Runner の情報が表示されます。初回または再登録では、**Enrollment** に host が発行した登録コードと child 名を入力します。
-エクスプローラーで `kotoyose-child-app.exe` または `kotoyose-child-background.exe` をダブルクリックしても、タスクトレイに Kotoyose Child が起動します。
-未登録なら既定のブラウザーが **Enrollment** タブを開きます。
-すでに起動している場合は、そのプロセスの設定画面が開きます。
+タスクトレイの Kotoyose Child から **Open Settings** を選ぶと、既定のブラウザーで **Home** が開きます。
+接続中は接続先、両方のバージョン、Runner の状態が表示されます。
+初回またはリンクが停止した場合は、host の登録コードと child 名をその場で入力します。
+停止理由があるときは、登録フォームの上に表示されます。
+登録済みの child で再登録するときは **Enroll again** を使います。接続中は **Settings** にあります。
 
-タスクトレイの **Open Settings** からも画面を開けます。
-登録済みなら **Status** に接続先と Runner の情報が表示されます。
-初回登録や再登録では、**Enrollment** に host が発行した登録コードと child 名を入力します。
+**Providers** では、**Use on this child** で turn に使う provider、**Show quota to host** で host に残量確認を許す provider を選べます。**Workspace** では、エクスプローラーからコピーした絶対パスを貼り付けて作業フォルダーを追加できます。MCP の起動定義と **Codex sandbox limit** もここで設定します。方針を保存すると、実行中の仕事が終わったあとに host に再接続します。
 
-**Policy** ではエクスプローラーからコピーした作業フォルダーの絶対パスをそのまま貼り付けられます。adapter、残量確認を許可する provider、MCP の起動定義も編集できます。方針を保存すると、実行中の仕事が終わったあとに host に再接続します。待機時間の変更は接続を維持し、次の Runner から適用されます。既定は 600 秒で、0 秒では仕事の後始末が済み次第、温存 session を解放して Runner が終了します。
+**Settings** には Runner の待機時間、サインイン時の自動起動、**Recent logs** と **Open log folder**、再起動と停止の操作があります。待機時間の変更は接続を維持し、次の Runner から適用されます。既定は 600 秒です。0 秒では仕事の後始末が済み次第、Runner が終了します。再起動や停止で実行中・起動待ちの仕事が中断される場合は確認が出ます。未登録でアプリを起動すると、設定画面が自動で開きます。
 
-**Settings** の **Recent logs** には `child.log` の英語の記録がそのまま表示されます。
-トレイからはログフォルダーを開けます。
-**App controls** から再起動や停止を選び、実行中・起動待ちの仕事が中断される場合は確認に答えます。
-設定画面に 10 分間リクエストがなければ待受が終了します。
-再読み込みした場合や待受が終了した場合は、新しい設定 URL で開き直します。
+設定画面に 10 分間リクエストがなければ待受が終了します。ブラウザーで再読み込みした場合や待受が終了した場合は、トレイから再度 **Open Settings** を選びます。
 
 #### Windows のサインイン時に起動する
 
@@ -792,9 +788,15 @@ Python Runner は `KOTOYOSE_CHILD_PYTHON`、有効な venv、`uv tool install` �
 
 ### child のログイン・残量確認と alias
 
-Linux child でログインするには、child 側で公式 CLI を用意し、`policy.json` の `logins` に connection の provider 名を追加します。管理コンソールの **Providers** で connection を開き、**Log in** から公式のサインイン画面へ進みます。コードが表示された場合は公式画面へ入力し、console に入力欄が出た場合は公式画面の認証コードを貼り付けます。資格情報は child に保存されます。ログインは **Cancel**、切断、または 10 分の経過で終了します。
+child の設定画面で **Providers** を開き、Claude または Codex の **Log in** を選びます。
+Windows は公式 CLI のコンソールを開くので、そこで指示に従います。
+Linux では設定画面に公式サインインページへのリンクが出ます。
+Codex のデバイスコードは公式ページに入力し、Claude の入力欄が出た場合は公式ページの認証コードを設定画面に貼り付けます。
+コードが受理されずログインが続いている場合は、入力欄から再送できます。
+どちらの OS でも、進行中のログインは **Cancel** で終了できます。
+ログイン状態は **Providers** を開いたときと、CLI のログインが終了したときに更新されます。
 
-残量の取得に対応し、`logins` に含まれる provider は、child が online のときに定期確認または **Check now** で残量を取得します。offline の間は残量が不明と表示されます。Windows child は、child の端末で公式 CLI にログインし、`logins` に provider 名を追加すると残量を確認できます。
+**Show quota to host** を有効にすると、対応する provider の残量を、child が接続している間に host から定期確認または **Check now** で取得できます。対応する Linux child の既存の host 経由ログインも、この許可を参照します。ローカルの **Log in** はこの設定にかかわらず使えます。
 
 child で動かす alias は、connection と同じ `on: child:<名前>` を書きます。この版では subscription だけです。secret も `config_dir` も書きません。ログインは child を起動した OS ユーザーの、公式 CLI の普段のログインを使います。`mcp_refs` は child の `policy.json` にある名前だけを書きます。host の MCP の起動定義は送りません。`mcp_refs: [kotoyose]` はまだ使えません。
 
@@ -832,7 +834,7 @@ kotoyose-acp --model dev --forward-cwd
 
 ### Codex の alias を child に追加する
 
-child を起動する OS ユーザーで、公式の `codex login` を済ませます。同梱 CLI を使う場合は、Runner と同じ Python で `python -c "from codex_cli_bin import bundled_codex_path; print(bundled_codex_path())"` を実行し、表示された CLI に `login` を渡します。child は起動環境の `CODEX_HOME` を使い、指定がなければ通常の `~/.codex` を使います。host の connection に認証用のパスや secret を書く必要はありません。
+child の **Providers** で Codex の **Log in** を選びます。端末から設定する場合は、child を起動する OS ユーザーで公式の `codex login` を済ませます。同梱 CLI を使う場合は、Runner と同じ Python で `python -c "from codex_cli_bin import bundled_codex_path; print(bundled_codex_path())"` を実行し、表示された CLI に `login` を渡します。child は起動環境の `CODEX_HOME` を使い、指定がなければ通常の `~/.codex` を使います。host の connection に認証用のパスや secret を書く必要はありません。
 
 child の Python 環境に `openai-codex` と Codex CLI を用意し、`policy.json` の `adapters` に `codex.app-server` を追加して接続し直します。通常の Kotoyose の Python インストールには SDK と CLI wheel が含まれます。Windows のセットアップで入れた Link app を使う場合は、Runner 用の Python に同じ版の SDK と CLI wheel を追加します。通常は SDK 同梱の CLI を優先します。PATH 上の Codex を指定する場合は、child の状態ディレクトリにある `app.json` に `"codex_cli": "system"` を追加して再起動します。接続後、host の **Children** で `codex.app-server` の表示を確認できます。
 
@@ -871,7 +873,7 @@ Python 3.13 と uv を入れたあと、Kotoyose をツールとして入れま�
 uv tool install <wheel or git URL>
 ```
 
-Claude には、公式の手順でログインします。npm の `claude.cmd` は使いません。Kotoyose は、Claude Agent SDK の wheel に同梱された `claude.exe`、または **Components** で選んだ既存の公式 `claude.exe` を `cli_path` に渡します。
+Claude には、公式の手順でログインします。npm の `claude.cmd` は使いません。Kotoyose は、Claude Agent SDK の wheel に同梱された `claude.exe`、または **Providers** で選んだ既存の公式 `claude.exe` を `cli_path` に渡します。
 
 登録コードは host のコンソールで発行します。child では次のように登録し、方針ファイルを書きます。`workspace_roots` は、その機械の作業場の絶対パスです。
 

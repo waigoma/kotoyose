@@ -1,11 +1,37 @@
 #[cfg(target_os = "linux")]
-use std::time::Duration;
+use std::{collections::BTreeSet, sync::Mutex, time::Duration};
 use std::{io, path::Path, process::Stdio};
 
 use anyhow::{Context, Result};
 use tokio::process::{Child, Command};
 
 use super::{Input, Output, STOP_TIMEOUT};
+
+#[cfg(target_os = "linux")]
+static LOGIN_CHILDREN: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
+
+/// Keep a directly managed login helper out of the runner's orphan cleanup.
+#[cfg(target_os = "linux")]
+pub(crate) struct LoginChild(i32);
+
+#[cfg(target_os = "linux")]
+impl LoginChild {
+    pub(crate) fn track(pid: u32) -> Self {
+        let pid = pid as i32;
+        LOGIN_CHILDREN.lock().expect("login child PIDs").insert(pid);
+        Self(pid)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LoginChild {
+    fn drop(&mut self) {
+        LOGIN_CHILDREN
+            .lock()
+            .expect("login child PIDs")
+            .remove(&self.0);
+    }
+}
 
 pub fn prepare() -> io::Result<()> {
     // PTY logins, quota and some adapters create new sessions. Adopt their
@@ -120,7 +146,7 @@ fn tree_rss(root: i32, parent_children: Option<&Path>) -> Option<u64> {
     use std::fs::{read_dir, read_to_string};
 
     let mut seen = HashSet::new();
-    let mut pending = parent_children.map_or_else(Vec::new, children);
+    let mut pending = parent_children.map_or_else(Vec::new, runner_children);
     pending.push(root);
     let mut bytes = 0;
     while let Some(pid) = pending.pop() {
@@ -153,21 +179,27 @@ fn tree_rss(root: i32, parent_children: Option<&Path>) -> Option<u64> {
 
 #[cfg(target_os = "linux")]
 async fn stop_adopted() -> io::Result<()> {
-    // 親を回収するたびに、孤児になった子孫がこのスレッドの子になる。
-    // procfs を読んでいる途中でプロセスが終了することがあるため、ECHILD まで回収する。
+    // 子を回収すると、その子孫がこのスレッドに引き取られる場合がある。
+    // waitpid(-1) は他の処理が所有する子も回収するため、対象 PID ごとに待つ。
     loop {
-        for pid in adopted() {
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+        let children = adopted();
+        if children.is_empty() {
+            return Ok(());
         }
-        let reaped = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
-        if reaped < 0 {
-            match io::Error::last_os_error() {
-                error if error.raw_os_error() == Some(libc::ECHILD) => return Ok(()),
-                error if error.kind() == io::ErrorKind::Interrupted => {}
-                error => return Err(error),
+        let mut waiting = false;
+        for pid in children {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            match unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) } {
+                0 => waiting = true,
+                -1 => match io::Error::last_os_error() {
+                    error if error.raw_os_error() == Some(libc::ECHILD) => {}
+                    error if error.kind() == io::ErrorKind::Interrupted => waiting = true,
+                    error => return Err(error),
+                },
+                _ => {}
             }
         }
-        if reaped == 0 {
+        if waiting {
             tokio::time::sleep(Duration::from_millis(5)).await;
         } else {
             tokio::task::yield_now().await;
@@ -177,7 +209,16 @@ async fn stop_adopted() -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn adopted() -> Vec<i32> {
-    children(Path::new("/proc/thread-self/children"))
+    runner_children(Path::new("/proc/thread-self/children"))
+}
+
+#[cfg(target_os = "linux")]
+fn runner_children(path: &Path) -> Vec<i32> {
+    let excluded = LOGIN_CHILDREN.lock().expect("login child PIDs");
+    children(path)
+        .into_iter()
+        .filter(|pid| !excluded.contains(pid))
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
