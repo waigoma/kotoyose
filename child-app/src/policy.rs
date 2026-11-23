@@ -44,7 +44,7 @@ pub fn load(home: &Path) -> Versioned {
         warnings: root_warnings(&policy),
         policy,
         revision,
-        available_adapters: state::available_adapters(state::python().ok().as_deref()),
+        available_adapters: state::available_adapters(home, state::python().ok().as_deref()),
         error,
     }
 }
@@ -183,6 +183,7 @@ pub fn validate(home: &Path, mut policy: Policy) -> Result<(Vec<u8>, Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::fs;
 
     #[test]
@@ -193,6 +194,31 @@ mod tests {
             pasted(r#" "\\server/share/project" "#, true),
             r"\\server\share\project"
         );
+    }
+
+    #[test]
+    fn codex_sandbox_max_defaults_and_round_trips() {
+        let home = tempfile::tempdir().unwrap();
+        let defaults = Policy::parse(state::EMPTY_POLICY).unwrap();
+        assert_eq!(
+            serde_json::to_value(defaults).unwrap()["codex_sandbox_max"],
+            "workspace-write"
+        );
+        for sandbox in ["read-only", "workspace-write", "danger-full-access"] {
+            let mut policy = serde_json::from_str::<Value>(state::EMPTY_POLICY).unwrap();
+            policy["codex_sandbox_max"] = sandbox.into();
+            let (raw, _) =
+                validate(home.path(), Policy::parse(&policy.to_string()).unwrap()).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&raw).unwrap()["codex_sandbox_max"],
+                sandbox
+            );
+        }
+        let mut policy = serde_json::from_str::<Value>(state::EMPTY_POLICY).unwrap();
+        for invalid in [serde_json::json!("full-access"), Value::Null] {
+            policy["codex_sandbox_max"] = invalid;
+            assert!(Policy::parse(&policy.to_string()).is_err());
+        }
     }
 
     #[test]

@@ -684,6 +684,7 @@ def _prepared(tmp_path: Path) -> dict:
         "dirs": [],
         "cleanup": lambda: None,
         "alias": "a",
+        "provider": "stub",
         "config": None,
         "cwd": str(tmp_path),
     }

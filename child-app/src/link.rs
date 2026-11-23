@@ -452,6 +452,7 @@ pub fn hello_frame(home: &Path, python: Option<&Path>) -> Result<Frame> {
         "hello",
         json!({
             "protocol":2, "version":VERSION, "adapters":adapters, "mcp":mcp,
+            "features":["codex-turns"],
         }),
     )
 }

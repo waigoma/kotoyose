@@ -27,7 +27,7 @@ from . import delegation
 from .data_policy import alias_data_policy, configured_capabilities, training_binding
 from .execution_resources import ExecutionError, NativeExecutionConfig
 from .child_registry import child_on_name
-from .child_server import active_child_hub, child_generation
+from .child_server import child_generation
 from .config import (
     SESSION_TTL_SECONDS,
     ClaudeSubscriptionAuthError,
@@ -50,7 +50,7 @@ from .runtime.print_cli import build_print_cli_session
 from .runtime.base import (
     RuntimePrompt, RuntimeProviderSpec, RuntimeResult, RuntimeSession, prompt_text,
 )
-from .runtime.child import ChildRuntimeSession
+from .runtime.child import ChildRuntimeSession, require_child_link
 from .runtime.claude import ClaudeRuntimeSession, ClaudeToolApprovals
 from .runtime.claude_auth import validate_auth_options
 from .runtime.claude_options import claude_approval_scope
@@ -316,15 +316,14 @@ async def get_or_resume_client(
                     )
             discard_runtime(lookup_key, cached)
         else:
-            if child_name is not None and not _child_is_online(child_name):
-                raise SDKConnectionError(f"child {child_name} is offline")
+            if child_name is not None:
+                require_child_link(child_name, provider)
             _touch(lookup_key)
             log.info("session.cache_hit", conversation_key=lookup_key, provider=provider)
             return cached, False
 
     if child_name is not None:
-        if not _child_is_online(child_name):
-            raise SDKConnectionError(f"child {child_name} is offline")
+        require_child_link(child_name, provider)
         client = ChildRuntimeSession(
             name=child_name, provider=provider, alias=model, config=config, preset=preset,
             conversation_key=lookup_key, cwd=cwd_override,
@@ -406,11 +405,6 @@ def _bind_delegation_runtime(runtime: RuntimeSession, grant: delegation.Delegati
         return runtime
     grant.runtime = runtime
     return delegation.DelegationRuntime(runtime, grant)
-
-
-def _child_is_online(name: str) -> bool:
-    hub = active_child_hub()
-    return hub is not None and hub.live_for(name) is not None
 
 
 def delegation_identity(identity: tuple[str, str, str], client_id: str) -> tuple[str, str, str]:

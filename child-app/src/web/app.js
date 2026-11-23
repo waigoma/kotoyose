@@ -22,6 +22,7 @@ let revision;
 let settingsRevision;
 let policyDirty = false;
 let policyBusy = false;
+let codexSandboxMax;
 let idleBusy = false;
 let closed = false;
 let heartbeatTimer;
@@ -329,6 +330,8 @@ async function loadPolicy() {
   await editPolicy(async () => {
     const result = await api('policy');
     const { workspace_roots: roots, adapters, mcp, logins } = result.policy;
+    // TODO(方針 UI): Codex sandbox の上限を編集する欄を追加する。
+    codexSandboxMax = result.policy.codex_sandbox_max;
     const supported = new Set(result.available_adapters);
     for (const id of ['roots', 'adapters', 'mcp', 'logins']) byId(id).replaceChildren();
     for (const root of roots) addText(byId('roots'), '絶対パス', root, { required: true, mono: true });
@@ -356,6 +359,7 @@ function readPolicy() {
     workspace_roots: values('#roots input'),
     adapters: values('#adapters input:checked'),
     logins: values('#logins input').map((value) => value.trim()),
+    codex_sandbox_max: codexSandboxMax,
     mcp,
   };
 }

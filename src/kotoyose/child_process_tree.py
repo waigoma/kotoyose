@@ -11,10 +11,13 @@ import os
 import signal
 import subprocess
 import sys
+from threading import Lock
 from typing import Any, Callable
 
 # この turn task が起動した pid。テストプロセス自体は追わない。
 TURN_PIDS: ContextVar[set[int] | None] = ContextVar("kotoyose_child_turn_pids", default=None)
+# SDK が Popen に指定できない POSIX のセッション分離を、app-server 起動時だけ適用する。
+TURN_NEW_SESSION: ContextVar[bool] = ContextVar("kotoyose_child_turn_new_session", default=False)
 STRICT_WINDOWS_JOBS: ContextVar[bool] = ContextVar("kotoyose_child_strict_jobs", default=False)
 
 
@@ -24,6 +27,8 @@ class _TrackedPids(set[int]):
     def __init__(self) -> None:
         super().__init__()
         self.killed = False
+        self.lock = Lock()
+        self.process_groups: set[int] = set()
 
 
 def new_turn_pids() -> _TrackedPids:
@@ -123,13 +128,17 @@ class Kernel32Adapter:
 
     def taskkill(self, pid: int) -> None:
         """待たない。event loop の中から呼んでも、taskkill の終了を待って止めない。"""
-        subprocess.Popen(
-            taskkill_argv(pid),
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        token = TURN_PIDS.set(None)
+        try:
+            subprocess.Popen(
+                taskkill_argv(pid),
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        finally:
+            TURN_PIDS.reset(token)
 
 
 class TurnJob:
@@ -240,10 +249,23 @@ def tracking_type(base: type) -> type:
 
     class TrackingPopen(base):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            super().__init__(*args, **kwargs)
             pids = TURN_PIDS.get()
-            pid = getattr(self, "pid", None)
-            if pids is not None and pid:
+            if isinstance(pids, _TrackedPids):
+                # Codex SDK の Popen は worker thread で動く。取消後の起動と pid の登録漏れを防ぐ。
+                with pids.lock:
+                    if pids.killed:
+                        raise OSError("child turn has stopped")
+                    separate_group = sys.platform != "win32" and TURN_NEW_SESSION.get()
+                    if separate_group:
+                        kwargs["start_new_session"] = True
+                    super().__init__(*args, **kwargs)
+                    if self.pid:
+                        pids.add(self.pid)
+                        if separate_group:
+                            pids.process_groups.add(self.pid)
+                return
+            super().__init__(*args, **kwargs)
+            if pids is not None and (pid := getattr(self, "pid", None)):
                 pids.add(pid)
 
     return TrackingPopen
@@ -374,16 +396,18 @@ def kill_pids(pids: set[int]) -> None:
     Windows では集合に紐づく Job を終わらせる。Job に入れ損ねた pid だけ、その Job の
     taskkill が控えになる。Job を持たない集合を taskkill で掃かない。番号は再利用されている。
     """
-    if getattr(pids, "killed", False):
-        return
-    try:
-        pids.killed = True
-    except AttributeError:
-        pass
+    if isinstance(pids, _TrackedPids):
+        with pids.lock:
+            if pids.killed:
+                return
+            pids.killed = True
     if sys.platform == "win32":
         job = _JOBS.pop(id(pids), None)
         if job is not None:
             job.kill()
         return
     for pid in list(pids):
-        kill_pid(pid)
+        if isinstance(pids, _TrackedPids) and pid in pids.process_groups:
+            kill_process_group(pid)
+        else:
+            kill_pid(pid)

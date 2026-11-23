@@ -3,7 +3,7 @@
 child は config.yml を持たない。host から来た alias と route と connection で
 メモリ上の HarnessConfig を組み、`use_config` の間だけ builder に見せる。
 login は `kotoyose-child run` を動かしている OS user の CLI login で、
-connection の `config_dir` はその user の普段の Claude の場所に置く。
+Claude と Codex はその user の普段のログイン先を使う。
 """
 
 from __future__ import annotations
@@ -22,9 +22,13 @@ from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
+from .agent_spec import driver_manifest
+from .child_codex import CODEX_CHILD_DRIVER, child_codex_turn_options, resolve_child_codex
 from .child_identity import load_policy
+from .child_output import ChildOutputGuard
 from .child_process_tree import TURN_PIDS as _TURN_PIDS
 from .child_process_tree import install_turn_popen, kill_pids, new_turn_pids, uninstall_turn_popen
+from .child_protocol import CHILD_CONNECTION_FIELDS
 from .child_windows import normalize_windows_path, resolve_windows_shim, windows_path_key
 from .config import SESSION_TTL_SECONDS, HarnessConfig, use_config
 from .registry import registry
@@ -260,6 +264,7 @@ class ChildTurns:
                 await self._emit_error(stream, str(exc), RuntimeResult(text=""))
                 return
             timing.mark("prepare")
+            guard = _output_guard(prepared["provider"], Path(prepared["cwd"]))
             warm = self._warm.get(key) if key else None
             reused = warm is not None and warm.fingerprint == prepared["fingerprint"]
             if reused:
@@ -289,7 +294,7 @@ class ChildTurns:
                 except Exception as exc:
                     self._release_pids(pids)
                     prepared["cleanup"]()
-                    await self._emit_error(stream, str(exc), RuntimeResult(text=""))
+                    await self._emit_error(stream, str(exc), RuntimeResult(text=""), guard=guard)
                     return
                 warm = _Warm(
                     key=key or "",
@@ -310,24 +315,27 @@ class ChildTurns:
                     if self._down:
                         return
                     if isinstance(item, str):
-                        await self._send(stream, "delta", {"text": item})
+                        if text := guard.delta(item):
+                            await self._send(stream, "delta", {"text": text})
                     elif isinstance(item, RuntimeEvent):
-                        await self._send(stream, "event", {
+                        await self._send(stream, "event", guard.redact({
                             "kind": item.kind,
                             "tool_name": item.tool_name,
                             "summary": item.summary,
                             "payload": item.payload if isinstance(item.payload, dict) else {},
-                        })
+                        }))
                     elif isinstance(item, RuntimeResult):
                         timing.outcome = "ok"
-                        await self._send(stream, "result", _result_payload(item))
+                        if tail := guard.flush():
+                            await self._send(stream, "delta", {"text": tail})
+                        await self._send(stream, "result", guard.redact(_result_payload(item)))
                         if key:
                             warm.touched = time.monotonic()
                             keep_warm = True
                         return
             except RuntimeTurnError as exc:
                 timing.outcome = "error"
-                await self._emit_error(stream, str(exc), exc.partial_result, exc.diagnostics, exc.retryable)
+                await self._emit_error(stream, str(exc), exc.partial_result, exc.diagnostics, exc.retryable, guard=guard)
             except asyncio.CancelledError:
                 timing.outcome = "cancelled"
                 # A cancelled send can leave the runtime suspended at its last yield.
@@ -352,17 +360,20 @@ class ChildTurns:
         partial: RuntimeResult,
         diagnostics: dict | None = None,
         retryable: bool | None = None,
+        *,
+        guard: ChildOutputGuard | None = None,
     ) -> None:
         safe: dict[str, str | int | bool] = {}
         for name, value in (diagnostics or {}).items():
             if isinstance(value, (str, int, bool)):
                 safe[str(name)] = value
-        await self._send(stream, "error", {
+        payload = {
             "message": message,
             "partial_result": _result_payload(partial),
             "diagnostics": safe,
             "retryable": bool(retryable) if retryable is not None else False,
-        })
+        }
+        await self._send(stream, "error", guard.redact(payload) if guard is not None else payload)
 
     async def _drop(self, key: str) -> None:
         warm = self._warm.pop(key, None)
@@ -422,7 +433,10 @@ def _prompt_from_payload(payload: object) -> RuntimePrompt:
 
 def _prepare(home: Path, payload: dict) -> dict:
     """方針に合う cwd と MCP 名だけを残し、builder 用の設定をメモリ上に組む。"""
-    policy = load_policy(home / "policy.json")
+    try:
+        policy = load_policy(home / "policy.json")
+    except ValueError as exc:
+        raise ChildTurnError(str(exc)) from exc
     preset = _mapping(payload.get("preset"))
     route = _mapping(payload.get("route"))
     connection = _use_local_cli_login(_strip_connection(_mapping(payload.get("connection"))))
@@ -430,10 +444,21 @@ def _prepare(home: Path, payload: dict) -> dict:
     driver = str(route.get("driver") or "")
     if driver not in policy.adapters:
         raise ChildTurnError(f"adapter '{driver}' is not allowed")
+    codex_launch = None
+    if driver == CODEX_CHILD_DRIVER:
+        if connection.get("kind") != "subscription" or connection.get("provider") != "codex":
+            raise ChildTurnError("child Codex requires a subscription connection")
+        route.pop("model_provider", None)
+        try:
+            preset["codex"] = child_codex_turn_options(preset.get("codex"), policy.codex_sandbox_max)
+            codex_launch = resolve_child_codex(home)
+        except (ValueError, FileNotFoundError) as exc:
+            raise ChildTurnError(str(exc)) from exc
     mcp_refs = [str(name) for name in preset.get("mcp_refs") or []]
     for name in mcp_refs:
         if name not in policy.mcp:
             raise ChildTurnError(f"unknown MCP '{name}'")
+    mcps = {name: _policy_mcp(policy.mcp[name]) for name in mcp_refs}
     temps: list[tempfile.TemporaryDirectory[str]] = []
     dirs: list[Path] = []
     cwd_text = payload.get("cwd")
@@ -461,7 +486,7 @@ def _prepare(home: Path, payload: dict) -> dict:
         "connections": {connection_name: connection},
         "routes": {route_name: {**route, "connection": connection_name}},
         "models": {alias: preset_body},
-        "mcps": {name: _policy_mcp(policy.mcp[name]) for name in mcp_refs},
+        "mcps": mcps,
         "prompt_files": prompt_files,
         "skill_definitions": _skill_definitions(plugin, skill_refs),
     }
@@ -472,13 +497,14 @@ def _prepare(home: Path, payload: dict) -> dict:
         raise ChildTurnError(str(exc)) from exc
     fingerprint = hashlib.sha256(json.dumps({
         "alias": alias,
-        "cwd": str(resolved),
+        "cwd": str(resolved) if cwd_text else None,
         "preset": {key: value for key, value in preset.items() if key not in _PRESET_DROP},
         "route": route,
         "connection": connection,
         "prompts": prompts,
         "skills": skills,
-        "mcp_refs": mcp_refs,
+        "mcps": mcps,
+        "codex_launch": codex_launch,
     }, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
     def cleanup() -> None:
@@ -486,8 +512,10 @@ def _prepare(home: Path, payload: dict) -> dict:
 
     return {
         "alias": alias,
+        "provider": driver_manifest(driver).provider,
         "config": config,
         "cwd": str(resolved),
+        "builder_options": {"child_launch": codex_launch} if codex_launch is not None else {},
         "fingerprint": fingerprint,
         "temps": temps,
         "dirs": dirs,
@@ -527,7 +555,7 @@ async def _build_runtime(prepared: dict):
             session_mod = importlib.import_module("kotoyose.session")
             spec = registry.runtime_providers.get(effective.provider)
         if spec is not None:
-            built = spec.builder(effective, prepared["cwd"], None, None)
+            built = spec.builder(effective, prepared["cwd"], None, None, **prepared.get("builder_options", {}))
             if asyncio.iscoroutine(built):
                 return await built
             return built
@@ -539,14 +567,13 @@ async def _build_runtime(prepared: dict):
         )
 
 
-def _inside_any(resolved_key: str, roots) -> bool:
+def _inside_any(resolved: Path, roots) -> bool:
     for root in roots:
         try:
             root_resolved = Path(root).resolve(strict=True)
         except (OSError, TypeError):
             continue
-        root_key = os.path.normcase(str(root_resolved)).casefold()
-        if resolved_key == root_key or resolved_key.startswith(root_key.rstrip(os.sep) + os.sep):
+        if resolved.is_relative_to(root_resolved):
             return True
     return False
 
@@ -573,7 +600,10 @@ def _long_path(path: str) -> str:
 
 def _realpath(path: str) -> str:
     """junction を含む実体の path。存在しなければ OSError。"""
-    return str(Path(path).resolve(strict=True))
+    resolved = Path(path).resolve(strict=True)
+    if not resolved.is_dir():
+        raise NotADirectoryError(path)
+    return str(resolved)
 
 
 def _normalize_windows_cwd(path: str) -> str:
@@ -614,10 +644,11 @@ def _resolve_cwd(requested: str, policy, *, alias_roots=()) -> Path:
         resolved = path.resolve(strict=True)
     except OSError as exc:
         raise ChildTurnError(f"cwd does not exist: {requested}") from exc
-    resolved_key = os.path.normcase(str(resolved)).casefold()
-    if not _inside_any(resolved_key, policy.workspace_roots):
+    if not resolved.is_dir():
+        raise ChildTurnError(f"cwd is not a directory: {requested}")
+    if not _inside_any(resolved, policy.workspace_roots):
         raise ChildTurnError(f"cwd is outside workspace_roots: {requested}")
-    if not _inside_any(resolved_key, alias_roots):
+    if not _inside_any(resolved, alias_roots):
         raise ChildTurnError(f"cwd is outside the alias cwd_allowed_roots: {requested}")
     return resolved
 
@@ -643,21 +674,19 @@ def _local_claude_config_dir() -> str:
 
 
 def _use_local_cli_login(connection: dict) -> dict:
-    """child の Claude のサブスクは、この OS user の普段の Claude のログインの場所を使う。
-
-    host は secret もログインの場所も送らないので、そのままでは token を探して失敗する。
-    場所は child の process の CLAUDE_CONFIG_DIR、無ければ普段の ~/.claude。host から届く値は使わない。
-    """
+    """Claude はローカルの設定先を補い、Codex は CLI が自身の環境からログイン先を解決する。"""
     if connection.get("provider") == "claude" and connection.get("kind") == "subscription":
         connection["config_dir"] = _local_claude_config_dir()
     return connection
 
 
+def _output_guard(provider: str, cwd: Path) -> ChildOutputGuard:
+    return ChildOutputGuard(provider)
+
+
 def _strip_connection(connection: dict) -> dict:
     """host が紛れ込ませた secret と login の場所は、child の設定に入れない。"""
-    for key in ("secret", "config_dir", "auth_file", "endpoint"):
-        connection.pop(key, None)
-    return connection
+    return {key: value for key, value in connection.items() if key in CHILD_CONNECTION_FIELDS}
 
 
 def _reject_launch_definitions(preset: dict) -> None:

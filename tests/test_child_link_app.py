@@ -206,6 +206,41 @@ async def test_ui_starts_settings_and_link_for_an_enrolled_child(binary, host, c
         assert not (home / "starts").exists()
 
 
+async def test_codex_hello_requires_sdk_and_selected_cli(binary, host, child_env, tmp_path):
+    home, env = child_env
+    system_path = tmp_path / "system-cli"
+    system_path.mkdir()
+    env["PATH"] = str(system_path)
+    driver = "codex.app-server"
+    _policy(home, tmp_path, adapters=[driver])
+    status, _, stderr = await invoke(binary, env, "enroll", issue(host), "--name", "dev")
+    assert status == 0, stderr
+    sites = tmp_path / "venv/lib/python3/site-packages"
+    package = sites / "codex_cli_bin"
+    (package / "bin").mkdir(parents=True)
+    (package / "codex-package.json").write_text("{}")
+    wheel_cli = package / "bin/codex"
+    system_cli = system_path / "codex"
+
+    async def advertised(expected):
+        async with running(binary, env):
+            await eventually(lambda: host.live_for("dev"))
+            assert host.hello_payloads[-1]["adapters"] == expected
+            assert not (home / "starts").exists()
+        await eventually(lambda: host.live_for("dev") is None)
+
+    wheel_cli.touch(mode=0o700)
+    await advertised([])
+    (sites / "openai_codex-0.170.0.dist-info").mkdir()
+    await advertised([driver])
+    (home / "app.json").write_text('{"codex_cli":"system"}')
+    await advertised([])
+    system_cli.touch(mode=0o700)
+    await advertised([driver])
+    _policy(home, tmp_path, adapters=[])
+    await advertised([])
+
+
 async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_env, tmp_path, monkeypatch):
     home, env = child_env
     _policy(home, tmp_path)
@@ -250,6 +285,7 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
         await eventually(lambda: live.last_mono > stamp + 0.3)
         assert host.hello_payloads[-1] == {
             "protocol": 2, "version": current_package_version(), "adapters": ["claude.agent-sdk"],
+            "features": ["codex-turns"],
             "mcp": [{"name": "files", "description": "workspace files"}],
         }
         status, stdout, _ = await invoke(binary, env, "status")

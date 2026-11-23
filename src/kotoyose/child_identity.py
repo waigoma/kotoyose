@@ -20,12 +20,14 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from .child_codex import CODEX_SANDBOX_MODES, DEFAULT_CODEX_SANDBOX_MAX
 from .config_paths import default_data_dir
 from .remote_worker_identity import certificate_file_fingerprint, certificate_fingerprint
 
 CHILD_HOME_ENV = "KOTOYOSE_CHILD_HOME"
 HOST_HOME_ENV = "KOTOYOSE_CHILD_HOST_HOME"
-_POLICY_KEYS = frozenset({"workspace_roots", "adapters", "mcp", "logins"})
+_OPTIONAL_POLICY_KEYS = {"logins", "codex_sandbox_max"}
+_POLICY_KEYS = {"workspace_roots", "adapters", "mcp"} | _OPTIONAL_POLICY_KEYS
 
 
 def default_child_home(environ: Mapping[str, str] | None = None) -> Path:
@@ -198,6 +200,7 @@ class ChildPolicy:
     adapters: tuple[str, ...]
     mcp: dict
     logins: tuple[str, ...]
+    codex_sandbox_max: str = DEFAULT_CODEX_SANDBOX_MAX
 
 
 def default_policy_text() -> str:
@@ -266,12 +269,15 @@ def load_policy(path: Path) -> ChildPolicy:
         data = parse_policy_text(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError("policy.json is not readable json") from exc
-    if not isinstance(data, dict) or set(data) | {"logins"} != _POLICY_KEYS:
-        raise ValueError("policy.json must contain workspace_roots, adapters, and mcp (logins is optional)")
+    if not isinstance(data, dict) or set(data) | _OPTIONAL_POLICY_KEYS != _POLICY_KEYS:
+        raise ValueError("policy.json must contain workspace_roots, adapters, and mcp (logins and codex_sandbox_max are optional)")
     roots = data["workspace_roots"]
     adapters = data["adapters"]
     mcp = data["mcp"]
     logins = data.get("logins", [])
+    codex_sandbox_max = data.get("codex_sandbox_max", DEFAULT_CODEX_SANDBOX_MAX)
+    if codex_sandbox_max not in CODEX_SANDBOX_MODES:
+        raise ValueError("policy.json codex_sandbox_max must be read-only, workspace-write, or danger-full-access")
     if not isinstance(roots, list) or not all(isinstance(item, str) and Path(item).is_absolute() for item in roots):
         raise ValueError("policy.json workspace_roots must be absolute paths")
     if not isinstance(adapters, list) or not all(isinstance(item, str) and item for item in adapters):
@@ -302,7 +308,7 @@ def load_policy(path: Path) -> ChildPolicy:
         raise ValueError("policy.json logins must be provider names")
     if len({item.casefold() for item in logins}) != len(logins):
         raise ValueError("policy.json logins must be unique")
-    return ChildPolicy(tuple(roots), tuple(adapters), dict(mcp), tuple(logins))
+    return ChildPolicy(tuple(roots), tuple(adapters), dict(mcp), tuple(logins), codex_sandbox_max)
 
 
 @dataclass(frozen=True, slots=True)

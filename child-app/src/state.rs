@@ -234,6 +234,8 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
 pub struct Settings {
     #[serde(default = "default_idle")]
     pub runner_idle_seconds: u32,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 fn default_idle() -> u32 {
@@ -244,11 +246,16 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             runner_idle_seconds: default_idle(),
+            extra: Map::new(),
         }
     }
 }
 
 impl Settings {
+    fn system_codex(&self) -> bool {
+        self.extra.get("codex_cli").and_then(Value::as_str) == Some("system")
+    }
+
     pub fn save(&self, home: &Path, expected: &str) -> Result<String> {
         let path = home.join("app.json");
         let contents = serde_json::to_vec_pretty(self)?;
@@ -331,6 +338,16 @@ pub fn parse_policy_text(text: &str) -> serde_json::Result<Value> {
 }
 
 #[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+/// `policy.json` で child の所有者が指定する Codex sandbox の上限。
+pub enum CodexSandbox {
+    ReadOnly,
+    #[default]
+    WorkspaceWrite,
+    DangerFullAccess,
+}
+
+#[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub workspace_roots: Vec<PathBuf>,
@@ -338,6 +355,8 @@ pub struct Policy {
     pub mcp: Map<String, Value>,
     #[serde(default)]
     pub logins: Vec<String>,
+    #[serde(default)]
+    pub codex_sandbox_max: CodexSandbox,
 }
 
 pub fn catalog(home: &Path, python: Option<&Path>) -> Result<(Vec<String>, Vec<Value>)> {
@@ -356,11 +375,12 @@ pub fn catalog(home: &Path, python: Option<&Path>) -> Result<(Vec<String>, Vec<V
         })
         .collect();
     let sites = python.map_or_else(Vec::new, site_packages);
+    let system_codex = settings(home)?.system_codex();
     Ok((
         policy
             .adapters
             .into_iter()
-            .filter(|name| installed(name, &sites))
+            .filter(|name| installed(name, &sites, system_codex))
             .collect(),
         mcp,
     ))
@@ -415,8 +435,9 @@ impl Policy {
     }
 }
 
-pub fn available_adapters(python: Option<&Path>) -> Vec<&'static str> {
+pub fn available_adapters(home: &Path, python: Option<&Path>) -> Vec<&'static str> {
     let sites = python.map_or_else(Vec::new, site_packages);
+    let system_codex = settings(home).is_ok_and(|settings| settings.system_codex());
     [
         "claude.agent-sdk",
         "codex.app-server",
@@ -426,7 +447,7 @@ pub fn available_adapters(python: Option<&Path>) -> Vec<&'static str> {
         "cli.print",
     ]
     .into_iter()
-    .filter(|name| installed(name, &sites))
+    .filter(|name| installed(name, &sites, system_codex))
     .collect()
 }
 
@@ -453,35 +474,26 @@ fn site_packages(python: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn installed(name: &str, sites: &[PathBuf]) -> bool {
+fn installed(name: &str, sites: &[PathBuf], system_codex: bool) -> bool {
+    if name == "codex.app-server" {
+        return sites
+            .iter()
+            .any(|site| has_distribution(site, "openai_codex"))
+            && ((!system_codex && sites.iter().any(|site| bundled_codex(site)))
+                || system_codex_installed());
+    }
     let (distribution, binary) = match name {
         "claude.agent-sdk" => ("claude_agent_sdk", None),
-        "codex.app-server" if cfg!(unix) => ("openai_codex", Some("codex")),
         "cursor.sdk" if cfg!(unix) => ("cursor_sdk", Some("cursor-agent")),
         "antigravity.sdk" if cfg!(unix) => ("google_antigravity", Some("agy")),
         "cli.acp" if cfg!(unix) => ("", Some("agy")),
         "cli.print" if cfg!(unix) => ("kotoyose", None),
         _ => return false,
     };
-    let metadata = |site: &Path| {
-        fs::read_dir(site)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|entry| {
-                let file = entry.file_name();
-                let file = file.to_string_lossy();
-                (file.ends_with(".dist-info") || file.ends_with(".egg-info"))
-                    && (file
-                        .strip_prefix(distribution)
-                        .is_some_and(|s| s.starts_with('-'))
-                        || file == format!("{distribution}.egg-info"))
-            })
-    };
     binary.is_some_and(|name| path_executable(name).is_some())
         || (!distribution.is_empty()
             && sites.iter().any(|site| {
-                metadata(site)
+                has_distribution(site, distribution)
                     && (!cfg!(windows)
                         || site
                             .join("claude_agent_sdk")
@@ -489,6 +501,79 @@ fn installed(name: &str, sites: &[PathBuf]) -> bool {
                             .join("claude.exe")
                             .is_file())
             }))
+}
+
+fn has_distribution(site: &Path, distribution: &str) -> bool {
+    fs::read_dir(site)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let file = entry.file_name();
+            let file = file.to_string_lossy();
+            (file.ends_with(".dist-info") || file.ends_with(".egg-info"))
+                && (file
+                    .strip_prefix(distribution)
+                    .is_some_and(|s| s.starts_with('-'))
+                    || file == format!("{distribution}.egg-info"))
+        })
+}
+
+fn bundled_codex(site: &Path) -> bool {
+    let package = site.join("codex_cli_bin");
+    let exe = if cfg!(windows) { "codex.exe" } else { "codex" };
+    package.join("codex-package.json").is_file() && executable(&package.join("bin").join(exe))
+}
+
+#[cfg(unix)]
+fn system_codex_installed() -> bool {
+    path_executable("codex").is_some()
+}
+
+#[cfg(windows)]
+fn system_codex_installed() -> bool {
+    path_executable("codex.exe").is_some()
+        || ["codex.cmd", "codex.bat"]
+            .into_iter()
+            .any(|name| path_executable(name).is_some_and(|shim| codex_shim_installed(&shim)))
+}
+
+// Runner の child_windows.resolve_windows_shim と同じ npm の起動先を確認する。
+#[cfg(windows)]
+fn codex_shim_installed(shim: &Path) -> bool {
+    let Ok(text) = fs::read(shim) else {
+        return false;
+    };
+    let Some(parent) = shim.parent() else {
+        return false;
+    };
+    let dir = format!("{}\\", parent.display());
+    let mut exe = None;
+    for part in String::from_utf8_lossy(&text).split('"').skip(1).step_by(2) {
+        let mut target = part.to_owned();
+        for marker in ["%~dp0", "%dp0%"] {
+            for (index, _) in target.to_ascii_lowercase().rmatch_indices(marker) {
+                target.replace_range(index..index + marker.len(), &dir);
+            }
+        }
+        if target.contains(['%', '=']) {
+            continue;
+        }
+        let ext = Path::new(&target)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("");
+        match ext.to_ascii_lowercase().as_str() {
+            "js" | "mjs" | "cjs" => {
+                return Path::new(&target).is_file()
+                    && (executable(&parent.join("node.exe"))
+                        || path_executable("node.exe").is_some());
+            }
+            "exe" if exe.is_none() => exe = Some(target),
+            _ => (),
+        }
+    }
+    exe.is_some_and(|name| executable(Path::new(&name)) || path_executable(&name).is_some())
 }
 
 pub fn path_executable(name: &str) -> Option<PathBuf> {
@@ -624,6 +709,7 @@ mod tests {
         assert_eq!(idle(home.path()).unwrap(), Duration::from_secs(600));
         Settings {
             runner_idle_seconds: 0,
+            ..Settings::default()
         }
         .save(home.path(), &revision(&app).0)
         .unwrap();
@@ -631,6 +717,7 @@ mod tests {
         assert!(idle(home.path()).unwrap().is_zero());
         Settings {
             runner_idle_seconds: 617,
+            ..Settings::default()
         }
         .save(home.path(), &revision(&app).0)
         .unwrap();

@@ -18,7 +18,9 @@ from importlib.metadata import PackageNotFoundError, version
 from .connection_state_store import VALID_AUTH_STATES, VALID_QUOTA_SOURCES
 
 PROTOCOL_VERSION = 2
+CODEX_TURNS_FEATURE = "codex-turns"
 CONTROL_STREAM = 0
+CHILD_CONNECTION_FIELDS = frozenset({"provider", "kind", "data_policy", "on", "profile"})
 # data stream の frame の上限。溢れたら黙って捨てず、その stream を失敗にする (本文が欠けるため)。
 STREAM_QUEUE_LIMIT = 4096
 # ログインの PTY 出力と、残量の解析結果。token のファイルは載せない。

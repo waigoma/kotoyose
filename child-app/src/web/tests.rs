@@ -435,6 +435,24 @@ async fn router_enforces_authentication_and_update_methods() {
     .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert!(state::idle(home.path()).unwrap().is_zero());
+
+    std::fs::write(home.path().join("app.json"), r#"{"codex_cli":"system"}"#).unwrap();
+    let (revision, _) = state::settings_revision(home.path());
+    let body = format!(r#"{{"revision":"{revision}","runner_idle_seconds":1}}"#);
+    let response = send(
+        Method::POST,
+        "/api/settings",
+        &access.host,
+        Some(&bearer),
+        Some(&access.origin),
+        &body,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let settings = state::settings(home.path()).unwrap();
+    assert_eq!(settings.runner_idle_seconds, 1);
+    assert_eq!(settings.extra["codex_cli"], "system");
 }
 
 async fn raw_request(address: &str, message: &str) -> String {

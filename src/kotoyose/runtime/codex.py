@@ -51,9 +51,11 @@ from openai_codex.models import (
 )
 
 from ..activity import emit_runtime_event
+from ..child_codex import ChildCodexLaunch
 from ..logging_setup import log
 from ..output_guard import guard_enabled, redact_event
 from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTextInput, RuntimeTurnError
+from .codex_child import child_sdk_config, start_child_sdk
 from .translation import RuntimeSkill, apply_common_timeout, translate_runtime_config
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (turn がハングした場合の上限)
@@ -253,6 +255,7 @@ class CodexRuntimeSession:
     output_schema: dict[str, Any] | None = None
     # preset.codex_home を展開したもの。指定時は CODEX_HOME としてのみ渡す。
     codex_home: str | None = None
+    child_launch: ChildCodexLaunch | None = None
     _codex: Any = field(default=None, init=False, repr=False)  # AsyncCodex
     _thread: Any = field(default=None, init=False, repr=False)  # AsyncThread
 
@@ -411,14 +414,9 @@ class CodexRuntimeSession:
             return self._thread
         try:
             if self._codex is None:
-                self._codex = AsyncCodex(
-                    CodexConfig(
-                        codex_bin=_resolve_codex_bin(self.config),
-                        cwd=self.cwd,
-                        config_overrides=self._build_config_overrides(),
-                        env={"CODEX_HOME": self.codex_home} if self.codex_home else None,
-                    )
-                )
+                self._codex = AsyncCodex(self._sdk_config())
+                if self.child_launch is not None:
+                    await start_child_sdk(self._codex, self.cwd, self.mcp_servers)
             sandbox = _map_sandbox(self.config.get("sandbox"), self.config)
             approval_mode = _map_approval_mode(self.config)
             # ThreadStartParams / ThreadResumeParams の serviceTier。省略すると既定速度。
@@ -450,6 +448,15 @@ class CodexRuntimeSession:
         self.session_id = self._thread.id
         return self._thread
 
+    def _sdk_config(self) -> CodexConfig:
+        if self.child_launch is not None:
+            return child_sdk_config(self.child_launch, self.cwd, self._build_config_overrides(), self.mcp_servers)
+        return CodexConfig(
+            codex_bin=_resolve_codex_bin(self.config), cwd=self.cwd,
+            config_overrides=self._build_config_overrides(),
+            env={"CODEX_HOME": self.codex_home} if self.codex_home else None,
+        )
+
     def _build_config_overrides(self) -> tuple[str, ...]:
         """CodexConfig.config_overrides ('key=value' 文字列群) を組み立てる。
 
@@ -466,9 +473,10 @@ class CodexRuntimeSession:
         if isinstance(profile, str) and profile:
             overrides.append(f"profile={_tomlish_value(profile)}")
 
-        for name, server in self.mcp_servers.items():
-            for key, value in _codex_mcp_config_entries(name, server):
-                overrides.append(f"{key}={value}")
+        if self.child_launch is None:
+            for name, server in self.mcp_servers.items():
+                for key, value in _codex_mcp_config_entries(name, server):
+                    overrides.append(f"{key}={value}")
 
         overrides.extend(_model_provider_overrides(self.config))
         # Codex 自身の multi-agent は使わない。委譲は Kotoyose の MCP だけ。
@@ -486,6 +494,7 @@ def build_codex_session(
     *,
     effort_override: str | None = None,
     service_tier: str | None = None,
+    child_launch: ChildCodexLaunch | None = None,
 ) -> CodexRuntimeSession:
     """ModelPreset から CodexRuntimeSession を構築する。
 
@@ -529,6 +538,7 @@ def build_codex_session(
         codex_home=(
             str(Path(preset.codex_home).expanduser()) if preset.codex_home else None
         ),
+        child_launch=child_launch,
     )
 
 

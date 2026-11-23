@@ -81,6 +81,7 @@ class _Live:
     mux: StreamMux
     name: str
     generation: int
+    features: frozenset[str]
     connected: bool = True
     last_mono: float = 0.0
 
@@ -119,7 +120,7 @@ def _clean_mcp(value) -> list[dict]:
     return cleaned
 
 
-def _clean_adapters(value) -> list[str]:
+def _clean_names(value) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, str)]
@@ -264,13 +265,15 @@ class ChildHub:
             self._next_stream = 1
         return stream
 
-    async def send_frame(self, name: str, stream: int, kind: str, payload: dict) -> bool:
-        """live な child へ 1 frame 送る。offline や切断では False。"""
+    async def send_frame(self, name: str, stream: int, kind: str, payload: dict, *, link: _Live | None = None) -> bool:
+        """live な child へ 1 frame 送る。link を渡した場合は、その接続に限る。"""
         live = self.live_for(name)
-        if live is None:
+        if live is None or (link is not None and live is not link):
             return False
         try:
             async with live.lock:
+                if not live.connected:
+                    return False
                 await live.ws.send(encode_frame(stream, kind, payload))
         except ConnectionClosed:
             return False
@@ -387,12 +390,13 @@ class ChildHub:
             return
         self.hello_payloads.append({
             "adapters": payload.get("adapters"),
+            "features": payload.get("features"),
             "mcp": payload.get("mcp"),
             "protocol": protocol,
             "version": theirs,
         })
         self.hello_count += 1
-        adapters = _clean_adapters(payload.get("adapters"))
+        adapters = _clean_names(payload.get("adapters"))
         catalog = _clean_mcp(payload.get("mcp"))
         self.registry.record_hello(
             record["name"],
@@ -403,6 +407,7 @@ class ChildHub:
         )
         live = _Live(
             ws=ws, lock=asyncio.Lock(), mux=mux, name=record["name"],
+            features=frozenset(_clean_names(payload.get("features"))),
             generation=int(record.get("generation") or 0), last_mono=time.monotonic(),
         )
         previous = self._live.get(fingerprint)

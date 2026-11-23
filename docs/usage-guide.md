@@ -825,9 +825,40 @@ kotoyose-child run
 kotoyose-acp --model dev --forward-cwd
 ```
 
+### Codex の alias を child に追加する
+
+child を起動する OS ユーザーで、公式の `codex login` を済ませます。同梱 CLI を使う場合は、Runner と同じ Python で `python -c "from codex_cli_bin import bundled_codex_path; print(bundled_codex_path())"` を実行し、表示された CLI に `login` を渡します。child は起動環境の `CODEX_HOME` を使い、指定がなければ通常の `~/.codex` を使います。host の connection に認証用のパスや secret を書く必要はありません。
+
+child の Python 環境に `openai-codex` と Codex CLI を用意し、`policy.json` の `adapters` に `codex.app-server` を追加して接続し直します。通常の Kotoyose の Python インストールには SDK と CLI wheel が含まれます。Windows のセットアップで入れた Link app を使う場合は、Runner 用の Python に同じ版の SDK と CLI wheel を追加します。通常は SDK 同梱の CLI を優先します。PATH 上の Codex を指定する場合は、child の状態ディレクトリにある `app.json` に `"codex_cli": "system"` を追加して再起動します。接続後、host の **Children** で `codex.app-server` の表示を確認できます。
+
+host の設定例です。`dev` は登録済み child 名、`/home/dev/projects` は child 上のパスです。
+
+```yaml
+connections:
+  dev-codex:
+    provider: codex
+    kind: subscription
+    data_policy: no_training
+    on: child:dev
+routes:
+  dev-codex:
+    driver: codex.app-server
+    model: gpt-5
+    connection: dev-codex
+models:
+  codex-dev:
+    route: dev-codex
+    on: child:dev
+    description: child の Codex
+    allow_cwd_override: true
+    cwd_allowed_roots: [/home/dev/projects]
+```
+
+child の `policy.json` の `workspace_roots` に同じ作業場を許可すると、`kotoyose-acp --model codex-dev --forward-cwd` で cwd を渡せます。MCP を使う場合は child の `policy.json` の `mcp` に起動定義を置き、alias の `mcp_refs` にその名前を書きます。Codex の有効な MCP 構成に方針外のサーバーや競合する定義が残る場合は、thread の起動前にエラーを返します。
+
 ### Windows で Python 版の child を使う (開発者向け)
 
-Windows 11 では、WSL ではなくその機械の Python 3.13 で child を動かします。この版で Windows から使える adapter は Claude の Agent SDK だけです。ログインは、そのユーザーが普段どおり Claude に入ったものを使います。token をファイルから抜き出して Kotoyose に渡す手順はありません。
+Windows 11 では、その機械の Python 3.13 で child を動かします。Claude Agent SDK と Codex のチャットに対応します。ログインは child を起動するユーザーの通常の CLI ログインを使います。
 
 Python 3.13 と uv を入れたあと、Kotoyose をツールとして入れます。配布物の URL は、host と同じ版の wheel か git の URL に読み替えてください。
 

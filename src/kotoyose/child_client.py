@@ -10,12 +10,14 @@ import sys
 from contextlib import asynccontextmanager, suppress
 import importlib.metadata
 import logging
+from pathlib import Path
 import shutil
 import ssl
 
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
+from .child_codex import CODEX_CHILD_DRIVER, child_codex_installed
 from .child_identity import (
     ChildPolicy,
     ChildRejectedNotEnrolled,
@@ -31,6 +33,7 @@ from .child_identity import (
 )
 from .child_ops import ChildOps
 from .child_protocol import (
+    CODEX_TURNS_FEATURE,
     PROTOCOL_VERSION,
     ChildRejected,
     HostFingerprintMismatch,
@@ -46,7 +49,6 @@ from .remote_worker_identity import certificate_fingerprint
 
 _ADAPTER_PROBES: dict[str, tuple[str | None, tuple[str, ...]]] = {
     "claude.agent-sdk": ("claude-agent-sdk", ()),
-    "codex.app-server": ("openai-codex", ("codex",)),
     "cursor.sdk": ("cursor-sdk", ("cursor-agent",)),
     "antigravity.sdk": ("google-antigravity", ("agy",)),
     "cli.acp": (None, ("agy",)),
@@ -61,8 +63,10 @@ def _quiet_logger() -> logging.Logger:
     return logger
 
 
-def adapter_installed(name: str) -> bool:
+def adapter_installed(name: str, home: Path) -> bool:
     """SDK を import せず、配布物か実行ファイルがあるかだけを見る。"""
+    if name == CODEX_CHILD_DRIVER:
+        return child_codex_installed(home)
     spec = _ADAPTER_PROBES.get(name)
     if spec is None:
         return False
@@ -76,8 +80,9 @@ def adapter_installed(name: str) -> bool:
     return any(shutil.which(binary) for binary in binaries)
 
 
-def available_adapters(names: tuple[str, ...] | list[str]) -> list[str]:
-    return [name for name in names if adapter_installed(name)]
+def available_adapters(names: tuple[str, ...] | list[str], home: Path) -> list[str]:
+    """方針で許可された adapter のうち、この child で使える名前を返す。"""
+    return [name for name in names if adapter_installed(name, home)]
 
 
 def mcp_catalog(policy: ChildPolicy) -> list[dict]:
@@ -198,10 +203,10 @@ async def enroll_child(code: str, home, *, name: str) -> None:
 
 
 class ChildSession:
-    def __init__(self):
+    def __init__(self, *, received_turns: list[dict] | None = None):
         self.ready = asyncio.Event()
         self.generation = 0
-        self.received_turns: list[dict] = []
+        self._received_turns = received_turns
         self.turns: ChildTurns | None = None
         self.ops: ChildOps | None = None
         self._write_lock = asyncio.Lock()
@@ -241,14 +246,15 @@ class ChildSession:
         )
         self._ws, _peer = await _connect_pinned(pin.address, pin.fingerprint, context)
         self._mux = StreamMux()
-        self.turns = ChildTurns(home, self.send_frame, self.received_turns)
+        self.turns = ChildTurns(home, self.send_frame, self._received_turns)
         self.turns.start()
         self.ops = ChildOps(home, self.send_frame)
         self._reader = asyncio.create_task(self._read())
         try:
             version = package_version or current_package_version()
             await self._ws.send(encode_frame(0, "hello", {
-                "adapters": available_adapters(policy.adapters),
+                "adapters": available_adapters(policy.adapters, home),
+                "features": [CODEX_TURNS_FEATURE],
                 "mcp": mcp_catalog(policy),
                 "protocol": PROTOCOL_VERSION,
                 "version": version,
@@ -363,8 +369,12 @@ class ChildSession:
 
 
 @asynccontextmanager
-async def child_session(home, *, heartbeat_interval: float = 20.0, package_version: str | None = None):
-    session = ChildSession()
+async def child_session(
+    home, *, heartbeat_interval: float = 20.0, package_version: str | None = None,
+    received_turns: list[dict] | None = None,
+):
+    """child のリンクを開く。受信 turn の採取はテスト用のリストを渡した場合に限る。"""
+    session = ChildSession(received_turns=received_turns)
     try:
         await session.open(home, heartbeat_interval=heartbeat_interval, package_version=package_version)
         yield session

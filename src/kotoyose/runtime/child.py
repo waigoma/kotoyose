@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, NoReturn
 
+from ..child_codex import CODEX_CHILD_DRIVER, codex_turn_options
+from ..child_protocol import CHILD_CONNECTION_FIELDS, CODEX_TURNS_FEATURE
 from ..child_server import active_child_hub
 from ..config import HarnessConfig, ModelPreset, resolve_prompt_texts, resolve_skill_fallback_texts
 from .base import (
@@ -26,6 +28,23 @@ _DROP_KEYS = frozenset({
     "secret", "config_dir", "auth_file", "mcp_servers", "plugins", "codex_home", "cwd",
     "anthropic_auth_token", "anthropic_auth_token_env", "anthropic_auth_token_secret",
 })
+
+
+def require_child_link(name: str, provider: str):
+    """接続中の child を取得し、Codex では hello の capability を要求する。"""
+    hub = active_child_hub()
+    live = hub.live_for(name) if hub is not None else None
+    if live is None:
+        _offline(name)
+    if provider == "codex" and CODEX_TURNS_FEATURE not in live.features:
+        from ..session import SDKConnectionError
+        raise SDKConnectionError(f"child {name} does not advertise Codex turn support")
+    return hub, live
+
+
+def _offline(name: str) -> NoReturn:
+    from ..session import SDKConnectionError
+    raise SDKConnectionError(f"child {name} is offline")
 
 
 class ChildRuntimeSession:
@@ -70,26 +89,23 @@ class ChildRuntimeSession:
         return self._stream(prompt)
 
     async def _stream(self, prompt: RuntimePrompt) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
-        self._require_online()
-        hub = active_child_hub()
-        assert hub is not None
-        live = hub.live_for(self.name)
-        if live is None:
-            self._offline()
+        if self._closed:
+            _offline(self.name)
+        hub, live = require_child_link(self.name, self.provider)
         stream = hub.allocate_stream()
         queue = live.mux.queue(stream)
         payload = build_turn_payload(
             alias=self.alias, config=self.config, preset=self.preset,
             conversation_key=self.conversation_key, cwd=self.cwd, prompt=prompt,
         )
-        if not await hub.send_frame(self.name, stream, "turn", payload):
-            self._offline()
+        if not await hub.send_frame(self.name, stream, "turn", payload, link=live):
+            _offline(self.name)
         finished = False
         try:
             while True:
                 frame = await queue.get()
                 if frame is None or frame.kind == "closed":
-                    self._offline()
+                    _offline(self.name)
                 if frame.kind == "delta":
                     yield str(frame.payload.get("text") or "")
                 elif frame.kind == "event":
@@ -110,18 +126,10 @@ class ChildRuntimeSession:
                     raise _turn_error(frame.payload, self.provider)
         finally:
             if not finished:
-                send = asyncio.create_task(hub.send_frame(self.name, stream, "cancel", {}))
+                send = asyncio.create_task(hub.send_frame(self.name, stream, "cancel", {}, link=live))
                 current = asyncio.current_task()
                 if current is None or not current.cancelling():
                     await send
-
-    def _require_online(self) -> None:
-        if self._closed or active_child_hub() is None or active_child_hub().live_for(self.name) is None:
-            self._offline()
-
-    def _offline(self) -> None:
-        from ..session import SDKConnectionError
-        raise SDKConnectionError(f"child {self.name} is offline")
 
 
 def build_turn_payload(
@@ -147,8 +155,11 @@ def build_turn_payload(
         route_model = config.routes[preset.route]
         route = _scrub(route_model.model_dump(mode="json"))
         connection_model = config.connections[route_model.connection]
-        connection = _scrub(connection_model.model_dump(mode="json"))
+        connection = connection_model.model_dump(mode="json", include=CHILD_CONNECTION_FIELDS)
     preset_body = _scrub(preset.model_dump(mode="json"))
+    if route.get("driver") == CODEX_CHILD_DRIVER:
+        route.pop("model_provider", None)
+        preset_body["codex"] = codex_turn_options(preset_body.get("codex"))
     return {
         "alias": alias,
         "conversation_key": conversation_key,

@@ -549,17 +549,16 @@ async fn save_settings(
             ));
         }
         let seconds = edit.settings.runner_idle_seconds;
-        let changed = previous.ok().map(|s| s.runner_idle_seconds) != Some(seconds);
-        let revision = edit
-            .settings
-            .save(&web.home, &edit.revision)
-            .map_err(|error| {
-                save_error(
-                    error,
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "app.json を保存できません。".into(),
-                )
-            })?;
+        let changed = previous.as_ref().ok().map(|s| s.runner_idle_seconds) != Some(seconds);
+        let mut settings = previous.unwrap_or_default();
+        settings.runner_idle_seconds = seconds;
+        let revision = settings.save(&web.home, &edit.revision).map_err(|error| {
+            save_error(
+                error,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "app.json を保存できません。".into(),
+            )
+        })?;
         if changed {
             web.state.update_idle(Duration::from_secs(seconds.into()));
             local_log::record(&web.home, local_log::Event::IdleSaved);

@@ -288,7 +288,8 @@ async def test_turn_streams_text_events_and_reuses_the_child_runtime(hub: ChildH
     config = HarnessConfig.model_validate(_host_config(tmp_path))
     requested = str(nested / ".." / "proj")
     prompt = [RuntimeTextInput("see"), RuntimeImageInput("data:image/png;base64,AAAA", "auto")]
-    async with child_session(home, heartbeat_interval=0.05) as child:
+    received = []
+    async with child_session(home, heartbeat_interval=0.05, received_turns=received):
         await _wait_child(hub, "dev", online=True)
         client, resumed = await get_or_resume_client("conv-dev", "dev", requested, config_snapshot=config)
         assert resumed is False
@@ -304,7 +305,7 @@ async def test_turn_streams_text_events_and_reuses_the_child_runtime(hub: ChildH
     assert len(built) == 1
     assert built[0].cwd == str(nested.resolve())
     assert built[0].prompts[0] == prompt
-    raw = json.dumps(child.received_turns)
+    raw = json.dumps(received)
     assert "PROMPT_BODY_UNIQUE" in raw
     assert "SKILL_BODY_UNIQUE" in raw
     assert requested in raw
