@@ -366,7 +366,13 @@ pub struct Policy {
     pub codex_sandbox_max: CodexSandbox,
 }
 
-pub async fn catalog(home: &Path, python: Option<&Path>) -> Result<(Vec<String>, Vec<Value>)> {
+pub struct Catalog {
+    pub adapters: Vec<String>,
+    pub mcp: Vec<Value>,
+    pub quota_providers: Vec<String>,
+}
+
+pub async fn catalog(home: &Path, python: Option<&Path>) -> Result<Catalog> {
     let source = fs::read_to_string(home.join("policy.json")).context("cannot read policy.json")?;
     let policy = Policy::parse(&source)?;
     policy.validate()?;
@@ -393,14 +399,15 @@ pub async fn catalog(home: &Path, python: Option<&Path>) -> Result<(Vec<String>,
             item
         })
         .collect();
-    Ok((
-        policy
+    Ok(Catalog {
+        adapters: policy
             .adapters
             .into_iter()
             .filter(|name| available.contains(name))
             .collect(),
         mcp,
-    ))
+        quota_providers: policy.logins,
+    })
 }
 
 impl Policy {

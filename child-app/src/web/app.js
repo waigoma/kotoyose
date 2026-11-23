@@ -4,7 +4,7 @@ const text = {
   appName: "Kotoyose Child",
   menu: "Menu",
   settingsNavigation: "Settings navigation",
-  home: "Home",
+  connectionDetails: "Connection details",
   providers: "Providers",
   workspace: "Workspace",
   enrollAgain: "Enroll again",
@@ -38,9 +38,11 @@ const text = {
   stop: "Stop",
   recentLogs: "Recent logs",
   openLogFolder: "Open log folder",
-  connecting: "Connecting",
+  connected: "Connected",
   reconnecting: "Reconnecting",
-  connectedTo: (host) => host ? `Connected to ${host}` : "Connected",
+  notConnected: "Not connected",
+  notEnrolled: "Not enrolled",
+  connectionSummary: (state, host) => host ? `${state} · ${host}` : state,
   versionLine: (child, host) => `Child ${child} · Host ${host ?? "—"}`,
   connectionLost: "The Settings connection was lost.",
   reopenSettings: "Open Settings again from the tray.",
@@ -88,7 +90,8 @@ const text = {
   sandboxWrite: "workspace-write",
   sandboxFull: "danger-full-access",
   useOnChild: "Use on this child",
-  showQuota: "Show quota to host",
+  showQuota: "Share quota with host",
+  adapterHint: "The host can check the CLI login state while this provider is enabled.",
   quotaHint: "On Linux, this also allows host-initiated CLI login.",
   adapterUnavailable: "Install the SDK and select an available CLI to use this provider.",
   packageDetails: "SDK packages",
@@ -124,7 +127,8 @@ for (const element of document.querySelectorAll('[data-aria]')) element.setAttri
 
 let token = '';
 const byId = (id) => document.getElementById(id);
-let activePage = 'home';
+let activePage = 'connection';
+let enrollmentNeeded;
 let revision;
 let settingsRevision;
 let policyDirty = false;
@@ -222,29 +226,48 @@ function show(id, value) {
 }
 
 function renderStatus({ link, enrolled, version, runner_bytes: bytes }) {
-  const connected = enrolled && link.connection === 'connected';
   const needsEnrollment = !enrolled || ['unregistered', 'stopped'].includes(link.connection);
+  let state = text.notEnrolled;
+  let tone = '';
+  if (enrolled) {
+    if (link.connection === 'connected') {
+      state = text.connected;
+      tone = ' positive';
+    } else if (needsEnrollment) {
+      state = text.notConnected;
+      tone = ' negative';
+    } else {
+      state = text.reconnecting;
+      tone = ' warning';
+    }
+  }
+  message('connection-state', state);
+  show('connection-address', link.host);
+  byId('connection-dot').className = byId('details-dot').className = `dot${tone}`;
+
   const form = byId('enroll-form');
-  const enrollment = byId(needsEnrollment ? 'home-enrollment' : 'settings-enrollment');
+  const enrollment = byId(needsEnrollment ? 'connection-enrollment' : 'settings-enrollment');
   if (form.parentElement !== enrollment) enrollment.append(form);
-  byId('home-enrollment').hidden = !needsEnrollment;
+  byId('connection-enrollment').hidden = !needsEnrollment;
   byId('re-enroll').hidden = !enrolled || needsEnrollment;
   message('enroll-submit', enrolled ? text.enrollAgain : text.enroll);
-  byId('connected-card').hidden = !connected;
-  byId('reconnecting-card').hidden = connected || needsEnrollment;
+  byId('connection-card').hidden = !enrolled;
   byId('refresh-status').hidden = needsEnrollment;
 
-  message('host', text.connectedTo(link.host));
+  message('connection-summary', text.connectionSummary(state, link.host));
   message('versions', text.versionLine(version, link.host_version));
-  show('last-error', link.error);
+  show('last-error', needsEnrollment ? null : link.error);
   byId('applying-policy').hidden = !link.applying_policy;
-  message('reconnecting', link.connection === 'waiting' || link.error ? text.reconnecting : text.connecting);
-  show('reconnect-reason', link.error);
   show('enrollment-reason', link.error);
   message('runner', link.runner ? text.running : text.idle);
   byId('runner-dot').className = link.runner ? 'dot positive' : 'dot';
   show('memory', link.runner ? (bytes == null ? text.noMemory : text.memoryMiB(bytes)) : null);
   message('interrupt-hint', link.work ? text.exitInterrupt(link.work) : '');
+  const navigate = enrollmentNeeded === undefined || (needsEnrollment && !enrollmentNeeded);
+  enrollmentNeeded = needsEnrollment;
+  if (navigate) {
+    selectPage(tabs.find((tab) => tab.dataset.page === (needsEnrollment ? 'connection' : 'providers')));
+  }
   return link;
 }
 
@@ -258,7 +281,7 @@ function updateHeartbeat() {
   stopHeartbeat();
   if (closed || !token || document.visibilityState !== 'visible') return;
   const heartbeat = () => operate('status-message', null, refreshStatus);
-  heartbeatTimer = setInterval(heartbeat, activePage === 'home' ? 5_000 : 60_000);
+  heartbeatTimer = setInterval(heartbeat, activePage === 'connection' ? 5_000 : 60_000);
   heartbeat();
 }
 
@@ -471,7 +494,7 @@ function showMenu(open) {
   byId('menu').setAttribute('aria-expanded', String(open));
 }
 
-const tabs = [...document.querySelectorAll('nav button')];
+const tabs = [...document.querySelectorAll('button[data-page]')];
 function selectPage(tab) {
   if (closed) return;
   const page = tab.dataset.page;
@@ -531,7 +554,11 @@ byId('enroll-form').onsubmit = (event) => {
     try {
       const result = await api('enroll', { code: code.value, name: byId('child-name').value, interrupt });
       message('enroll-message', result.message);
-      selectPage(tabs.find((tab) => tab.dataset.page === 'home'));
+      await statusRequest?.catch(() => {});
+      await refreshStatus();
+      if (activePage === 'connection' && !enrollmentNeeded) {
+        selectPage(tabs.find((tab) => tab.dataset.page === 'providers'));
+      }
     } finally {
       code.value = '';
     }

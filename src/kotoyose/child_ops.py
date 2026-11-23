@@ -1,4 +1,4 @@
-"""Execute approved login and quota requests on a child link."""
+"""Execute approved login, status and quota requests on a child link."""
 
 from __future__ import annotations
 
@@ -8,8 +8,11 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import tempfile
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from .child_identity import load_policy
@@ -17,13 +20,17 @@ from .child_pinned import (
     CLAUDE_LOGIN,
     CLAUDE_PROVIDERS,
     PinnedCommandRejected,
+    adapter_matches_provider,
     login_spec,
     normalize_child_provider,
     pinned_profile,
     quota_command,
+    status_spec,
 )
 from .child_process_tree import TURN_PIDS, kill_pids, kill_process_group, new_turn_pids
-from .child_protocol import Frame, LOGIN_CAP_SECONDS, LOGIN_MESSAGE_LIMIT, QUOTA_WINDOW_LIMIT, decode_frame, encode_frame
+from .child_protocol import (
+    Frame, LOGIN_CAP_SECONDS, LOGIN_MESSAGE_LIMIT, QUOTA_POLICY_REFUSAL, QUOTA_WINDOW_LIMIT, decode_frame, encode_frame,
+)
 from .host_place import kill_session
 from .print_cli_hooks import LoginFlowKind
 from .print_cli_profiles import PrintCliLoginSpec, build_print_cli_env, resolve_print_cli_binary
@@ -34,6 +41,11 @@ if TYPE_CHECKING:
 
 _REQUEST_LIMIT = 16
 _QUOTA_TIMEOUT = 25
+_STATUS_TIMEOUT = 8
+_STATUS_TTL = 60
+_SIGNED_OUT_VALUES = frozenset({
+    "logged_out", "signed_out", "not_logged_in", "not_authenticated", "unauthenticated", "login_required",
+})
 _ENV_KEYS = ("PATH", "HOME", "LANG", "TERM", "USERPROFILE", "SYSTEMROOT", "APPDATA", "LOCALAPPDATA")
 
 
@@ -97,13 +109,25 @@ def resolve_child_binary(provider: str, profile_id: str | None, home: Path) -> P
     return binary
 
 
-def _quota_argv(binary: Path, command: tuple[str, ...]) -> tuple[str, ...]:
+def _probe_argv(binary: Path, command: tuple[str, ...]) -> tuple[str, ...]:
     if sys.platform == "win32":
         from .child_windows import resolve_windows_shim
 
         executable, args = resolve_windows_shim(str(binary), list(command))
         return (executable, *args)
     return (str(binary), *command)
+
+
+@asynccontextmanager
+async def _probe_scope(timeout: float):
+    pids = new_turn_pids()
+    tracking = TURN_PIDS.set(pids)
+    try:
+        async with asyncio.timeout(timeout):
+            yield
+    finally:
+        TURN_PIDS.reset(tracking)
+        kill_pids(pids)
 
 
 class ChildOps:
@@ -113,19 +137,21 @@ class ChildOps:
         self._tasks: dict[int, asyncio.Task] = {}
         self._inputs: dict[int, asyncio.Future[str]] = {}
         self._login_homes: set[str] = set()
+        self._status_cache: dict[tuple[str, str | None], tuple[float, str]] = {}
+        self._status_tasks: dict[tuple[str, str | None], asyncio.Task[str]] = {}
         self._down = False
 
     def begin_shutdown(self) -> None:
         if self._down:
             return
         self._down = True
-        for task in self._tasks.values():
+        for task in (*self._tasks.values(), *self._status_tasks.values()):
             if not task.cancelling():
                 task.cancel()
 
     async def finish(self) -> None:
         self.begin_shutdown()
-        await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        await asyncio.gather(*self._tasks.values(), *self._status_tasks.values(), return_exceptions=True)
 
     async def handle(self, frame: Frame) -> asyncio.Task | None:
         """Handle a validated operation frame and reply immediately when at capacity."""
@@ -133,7 +159,7 @@ class ChildOps:
             return
         stream = frame.stream
         task = self._tasks.get(stream)
-        if frame.kind in {"login_cancel", "quota_cancel"}:
+        if frame.kind in {"login_cancel", "status_cancel", "quota_cancel"}:
             if task is not None and not task.cancelling():
                 task.cancel()
             return
@@ -162,12 +188,14 @@ class ChildOps:
         await self._send_frame(stream, kind, payload)
         return True
 
-    def _provider_allowed(self, provider: str) -> bool:
+    def _provider_allowed(self, provider: str, *, status_only: bool = False) -> bool:
         try:
-            allowed = load_policy(self._home / "policy.json").logins
+            policy = load_policy(self._home / "policy.json")
         except ValueError:
             return False
-        return any(normalize_child_provider(name) == provider for name in allowed)
+        if status_only:
+            return any(adapter_matches_provider(adapter, provider) for adapter in policy.adapters)
+        return any(normalize_child_provider(name) == provider for name in policy.logins)
 
     async def _run(self, frame: Frame) -> None:
         stream, payload = frame.stream, frame.payload
@@ -176,8 +204,10 @@ class ChildOps:
             if kind == "login":
                 async with asyncio.timeout(LOGIN_CAP_SECONDS):
                     await self._login(stream, payload)
+            elif kind == "status":
+                await self._status(stream, payload)
             else:
-                async with asyncio.timeout(_QUOTA_TIMEOUT):
+                async with _probe_scope(_QUOTA_TIMEOUT):
                     await self._quota(stream, payload)
         except PinnedCommandRejected:
             await self._send(stream, f"{kind}_error", {"message": f"{kind} command does not match the pinned profile"})
@@ -315,36 +345,84 @@ class ChildOps:
     async def _quota(self, stream: int, payload: dict) -> None:
         provider, profile_id = normalize_child_provider(payload["provider"]), payload.get("profile")
         if not self._provider_allowed(provider):
-            await self._send(stream, "quota_error", {"message": "quota refused by child policy"})
+            await self._send(stream, "quota_error", {"message": QUOTA_POLICY_REFUSAL})
             return
         command = quota_command(provider, profile_id)
         if command != tuple(payload["command"]):
             raise PinnedCommandRejected
         binary = resolve_child_binary(provider, profile_id, self._home)
-        pids = new_turn_pids()
-        tracking = TURN_PIDS.set(pids)
-        try:
-            if provider in CLAUDE_PROVIDERS:
-                result = await self._claude_quota(binary, provider, command)
-            elif provider == "codex":
-                result = await self._codex_quota(binary)
-            else:
-                result = await self._print_quota(binary, provider, profile_id, command)
-        finally:
-            TURN_PIDS.reset(tracking)
-            kill_pids(pids)
+        if provider in CLAUDE_PROVIDERS:
+            result = await self._claude_quota(binary, provider, command)
+        elif provider == "codex":
+            result = await self._codex_quota(binary)
+        else:
+            result = await self._print_quota(binary, provider, profile_id, command)
         await self._send(stream, "quota_result", _public_quota(result))
 
+    async def _status(self, stream: int, payload: dict) -> None:
+        provider, profile_id = normalize_child_provider(payload["provider"]), payload.get("profile")
+        if not self._provider_allowed(provider, status_only=True):
+            await self._send(stream, "status_error", {"message": "status refused by child policy"})
+            return
+        spec = status_spec(provider, profile_id)
+        state = "unknown" if spec is None else await self._cached_login_state(provider, profile_id, spec)
+        await self._send(stream, "status_result", {"state": state})
+
+    async def _cached_login_state(self, provider: str, profile_id: str | None, spec: PrintCliLoginSpec) -> str:
+        key = (provider, profile_id)
+        cached = self._status_cache.get(key)
+        if cached is not None and monotonic() < cached[0]:
+            return cached[1]
+        task = self._status_tasks.get(key)
+        if task is None:
+            async def probe() -> str:
+                async with _probe_scope(_STATUS_TIMEOUT):
+                    state = await self._read_login_state(provider, profile_id, spec)
+                self._status_cache[key] = (monotonic() + _STATUS_TTL, state)
+                return state
+
+            def forget(done: asyncio.Task[str]) -> None:
+                self._status_tasks.pop(key, None)
+                if not done.cancelled():
+                    done.exception()
+
+            task = asyncio.create_task(probe())
+            self._status_tasks[key] = task
+            task.add_done_callback(forget)
+        return await asyncio.shield(task)
+
+    async def _read_login_state(self, provider: str, profile_id: str | None, spec: PrintCliLoginSpec) -> str:
+        if provider == "codex":
+            from .child_codex import resolve_child_codex
+
+            argv = (*resolve_child_codex(self._home).argv, *spec.status_command)
+        else:
+            binary = resolve_child_binary(provider, profile_id, self._home)
+            argv = _probe_argv(binary, spec.status_command)
+        stdout, stderr, code = await self._exec(argv, child_cli_env(provider, profile_id))
+        return _login_state(provider, spec, stdout, stderr, code)
+
     @staticmethod
-    async def _exec(binary: Path, command: tuple[str, ...], env: dict[str, str]) -> tuple[bytes, bytes, int]:
+    async def _exec(argv: tuple[str, ...], env: dict[str, str]) -> tuple[bytes, bytes, int]:
         from .connections_probe import _drain_probe_output, _stop_probe_process
 
-        with tempfile.TemporaryDirectory(prefix="kotoyose-child-quota-") as cwd:
-            proc = await asyncio.create_subprocess_exec(
-                *_quota_argv(binary, command), cwd=cwd, env=env,
-                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                start_new_session=sys.platform != "win32",
-            )
+        separate_group = sys.platform != "win32"
+        options = {"start_new_session": separate_group}
+        if os.name == "nt":
+            options["creationflags"] = subprocess.CREATE_NO_WINDOW
+        with tempfile.TemporaryDirectory(prefix="kotoyose-child-probe-") as cwd:
+            # POSIX cleanup here owns the live process rather than retaining its PID in TURN_PIDS.
+            tracking = TURN_PIDS.set(None) if separate_group else None
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *argv, cwd=cwd, env=env,
+                    stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    **options,
+                )
+            finally:
+                if tracking is not None:
+                    TURN_PIDS.reset(tracking)
+            pgid = proc.pid if separate_group else None
             stdout, stderr = bytearray(), bytearray()
             try:
                 await asyncio.gather(
@@ -354,20 +432,21 @@ class ChildOps:
                 return bytes(stdout), bytes(stderr), await proc.wait()
             finally:
                 if proc.returncode is None:
-                    if sys.platform != "win32":
-                        ChildOps._kill_process_session(proc)
+                    if pgid is not None:
+                        kill_process_group(pgid)
+                        kill_session(pgid)
                     await _stop_probe_process(proc)
 
     async def _claude_quota(self, binary: Path, provider: str, command: tuple[str, ...]) -> dict:
         from .connections_probe import classify_expiry_auth, parse_claude_auth_status, parse_claude_usage_output
 
         env = child_cli_env(provider, None)
-        stdout, _, _ = await self._exec(binary, CLAUDE_LOGIN.status_command, env)
+        stdout, _, _ = await self._exec(_probe_argv(binary, CLAUDE_LOGIN.status_command), env)
         status = parse_claude_auth_status(stdout)
         if status is not None and not status["logged_in"]:
             result = {"auth": "logged_out", "quota": [], "quota_source": "claude_cli_usage"}
         else:
-            stdout, stderr, _ = await self._exec(binary, command, env)
+            stdout, stderr, _ = await self._exec(_probe_argv(binary, command), env)
             result = parse_claude_usage_output(stdout, stderr=stderr)
         if status is not None:
             if result["auth"] != "login_required":
@@ -388,13 +467,13 @@ class ChildOps:
         if rpc is not None:
             with tempfile.TemporaryDirectory(prefix="kotoyose-child-quota-") as cwd:
                 proc = await asyncio.create_subprocess_exec(
-                    *_quota_argv(binary, command), cwd=cwd, env=env,
+                    *_probe_argv(binary, command), cwd=cwd, env=env,
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                     start_new_session=sys.platform != "win32", limit=_QUOTA_RPC_LINE_LIMIT,
                 )
                 result = await _exchange_quota_rpc(proc, rpc, rpc.timeout_seconds)
         else:
-            stdout, stderr, code = await self._exec(binary, command, env)
+            stdout, stderr, code = await self._exec(_probe_argv(binary, command), env)
             result = get_quota_parser(profile.parse_quota)(stdout, stderr=stderr)
             if code != 0 and result["auth"] == "ok":
                 result = {"auth": "unknown", "quota": [], "last_error": "quota command failed"}
@@ -412,6 +491,36 @@ class ChildOps:
             "child", conn, cli_binary=binary, store=ConnectionStateStore(), inspect_expiry=False,
             fixed_env=child_cli_env("codex", None),
         )
+
+
+def _login_state(
+    provider: str, spec: PrintCliLoginSpec, stdout: bytes, stderr: bytes, code: int,
+) -> str:
+    from .cli_login import _extract_json_dict, strip_ansi
+
+    output = stdout.decode("utf-8", "replace")
+    if provider == "codex":
+        diagnostic = strip_ansi(stderr.decode("utf-8", "replace"))
+        if code == 1 and "Not logged in" in (strip_ansi(output).strip(), diagnostic.strip()):
+            return "logged_out"
+        return "logged_in" if spec.matches_status(code, None, output) else "unknown"
+
+    payload = _extract_json_dict(output) if spec.success_json_field is not None else None
+    if provider in CLAUDE_PROVIDERS:
+        logged_in = payload.get("loggedIn") if payload else None
+        if logged_in is False:
+            return "logged_out"
+        return "logged_in" if logged_in is True and code == spec.success_exit_code else "unknown"
+    if spec.signed_out_pattern and any(
+        re.search(spec.signed_out_pattern, strip_ansi(text)) for text in (output, stderr.decode("utf-8", "replace"))
+    ):
+        return "logged_out"
+    if spec.matches_status(code, payload, output):
+        return "logged_in"
+    value = payload.get(spec.success_json_field) if payload is not None else None
+    if value is False or (isinstance(value, str) and value.strip().casefold() in _SIGNED_OUT_VALUES):
+        return "logged_out"
+    return "unknown"
 
 
 def _public_quota(result: dict) -> dict:

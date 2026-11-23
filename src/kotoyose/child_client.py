@@ -34,6 +34,7 @@ from .child_identity import (
 from .child_ops import ChildOps
 from .child_protocol import (
     CODEX_TURNS_FEATURE,
+    LOGIN_STATUS_FEATURE,
     PROTOCOL_VERSION,
     ChildRejected,
     HostFingerprintMismatch,
@@ -253,8 +254,9 @@ class ChildSession:
             version = package_version or current_package_version()
             await self._ws.send(encode_frame(0, "hello", {
                 "adapters": available_adapters(policy.adapters, home),
-                "features": [CODEX_TURNS_FEATURE],
+                "features": [CODEX_TURNS_FEATURE, LOGIN_STATUS_FEATURE],
                 "mcp": mcp_catalog(policy),
+                "quota_providers": list(policy.logins),
                 "protocol": PROTOCOL_VERSION,
                 "version": version,
             }))
@@ -273,7 +275,7 @@ class ChildSession:
                     self._interval = min(heartbeat_interval, advertised)
                     break
                 raise ChildRejected("unexpected frame")
-            self._sender = asyncio.create_task(self._send_heartbeats())
+            self._sender = asyncio.create_task(self._send_heartbeats(home / "policy.json", policy.logins))
             self._watch = asyncio.create_task(self._watch_control())
             self.ready.set()
         except BaseException:
@@ -323,6 +325,7 @@ class ChildSession:
                     continue
                 if self.ops is not None and frame.stream and accepted and frame.kind in {
                     "login", "login_input", "login_cancel", "quota", "quota_cancel",
+                    "status", "status_cancel",
                 }:
                     await self.ops.handle(frame)
                     continue
@@ -359,11 +362,17 @@ class ChildSession:
         except ConnectionClosed:
             return
 
-    async def _send_heartbeats(self) -> None:
+    async def _send_heartbeats(self, policy_path: Path, quota_providers: tuple[str, ...]) -> None:
         assert self._ws is not None
         while True:
             if self._send:
-                await self.send_frame(0, "heartbeat", {})
+                try:
+                    current = load_policy(policy_path).logins
+                except ValueError:
+                    current = ()
+                payload = {"quota_providers": list(current)} if current != quota_providers else {}
+                await self.send_frame(0, "heartbeat", payload)
+                quota_providers = current
             await asyncio.sleep(self._interval)
 
 

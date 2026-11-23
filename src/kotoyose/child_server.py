@@ -26,6 +26,7 @@ from .child_identity import (
     parse_host_address,
     pem_fingerprint,
 )
+from .child_pinned import normalize_child_provider
 from .child_protocol import (
     PROTOCOL_VERSION,
     StreamMux,
@@ -82,6 +83,7 @@ class _Live:
     name: str
     generation: int
     features: frozenset[str]
+    quota_providers: frozenset[str] | None = None
     connected: bool = True
     last_mono: float = 0.0
 
@@ -124,6 +126,12 @@ def _clean_names(value) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, str)]
+
+
+def _quota_providers(value: object) -> frozenset[str] | None:
+    if not isinstance(value, list) or any(not isinstance(name, str) for name in value):
+        return None
+    return frozenset(normalize_child_provider(name) for name in value)
 
 
 class ChildHub:
@@ -392,6 +400,7 @@ class ChildHub:
             "adapters": payload.get("adapters"),
             "features": payload.get("features"),
             "mcp": payload.get("mcp"),
+            "quota_providers": payload.get("quota_providers"),
             "protocol": protocol,
             "version": theirs,
         })
@@ -408,6 +417,7 @@ class ChildHub:
         live = _Live(
             ws=ws, lock=asyncio.Lock(), mux=mux, name=record["name"],
             features=frozenset(_clean_names(payload.get("features"))),
+            quota_providers=_quota_providers(payload.get("quota_providers")),
             generation=int(record.get("generation") or 0), last_mono=time.monotonic(),
         )
         previous = self._live.get(fingerprint)
@@ -429,6 +439,8 @@ class ChildHub:
                         break
                     if frame.kind == "heartbeat":
                         live.last_mono = time.monotonic()
+                        if "quota_providers" in frame.payload:
+                            live.quota_providers = _quota_providers(frame.payload["quota_providers"])
                         self.registry.touch(record["name"])
             finally:
                 sender.cancel()

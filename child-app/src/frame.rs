@@ -118,6 +118,7 @@ pub async fn write_record(output: &mut (impl AsyncWrite + Unpin), body: &str) ->
 pub enum Operation {
     Turn,
     Login,
+    Status,
     Quota,
 }
 
@@ -126,6 +127,7 @@ impl Operation {
         match kind {
             "turn" => Some(Self::Turn),
             "login" => Some(Self::Login),
+            "status" => Some(Self::Status),
             "quota" => Some(Self::Quota),
             _ => None,
         }
@@ -135,6 +137,7 @@ impl Operation {
         match self {
             Self::Turn => "cancel",
             Self::Login => "login_cancel",
+            Self::Status => "status_cancel",
             Self::Quota => "quota_cancel",
         }
     }
@@ -144,6 +147,7 @@ impl Operation {
             (Self::Turn, "delta" | "event") | (Self::Login, "login_output") => Some(false),
             (Self::Turn, "result" | "error")
             | (Self::Login, "login_exit" | "login_error")
+            | (Self::Status, "status_result" | "status_error")
             | (Self::Quota, "quota_result" | "quota_error") => Some(true),
             _ => None,
         }
@@ -160,6 +164,7 @@ impl Operation {
                 }),
             ),
             Self::Login => Frame::new(stream, "login_error", json!({"message":message})),
+            Self::Status => Frame::new(stream, "status_error", json!({"message":message})),
             Self::Quota => Frame::new(stream, "quota_error", json!({"message":message})),
         }
     }

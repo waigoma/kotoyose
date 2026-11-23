@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const asset = (name) => readFileSync(new URL(`../child-app/src/web/${name}`, import.meta.url), 'utf8');
+const html = asset('index.html');
 const script = asset('app.js');
 const providersScript = asset('providers.js');
 const emptyPolicy = {
@@ -15,6 +16,7 @@ const status = {
   version: 'test',
   runner_bytes: 0,
 };
+const emptyComponents = { providers: [], installed: [], needs_reinstall: [] };
 
 class Element {
   children = [];
@@ -60,14 +62,17 @@ class Element {
 }
 
 function browser(reply) {
-  const elements = new Map(Array.from(asset('index.html').matchAll(/\bid="([^"]+)"/g),
+  const elements = new Map(Array.from(html.matchAll(/\bid="([^"]+)"/g),
     ([, id]) => [id, new Element()]));
   elements.get('closed').hidden = true;
   elements.get('policy-inputs').disabled = true;
-  elements.get('home-enrollment').append(elements.get('enroll-form'));
-  const pageIds = ['home', 'providers', 'workspace', 'settings'];
-  const pages = pageIds.map((id) => Object.assign(elements.get(id), { id, hidden: id !== 'home' }));
-  const tabs = pageIds.map((page) => Object.assign(new Element(), { dataset: { page } }));
+  elements.get('connection-enrollment').append(elements.get('enroll-form'));
+  const tabs = Array.from(html.matchAll(/<button\b[^>]*data-page="([^"]+)"[^>]*>/g), ([markup, page]) => {
+    const id = markup.match(/\bid="([^"]+)"/)?.[1];
+    return Object.assign(elements.get(id) ?? new Element(), { dataset: { page } });
+  });
+  const pages = tabs.map(({ dataset: { page: id } }) =>
+    Object.assign(elements.get(id), { id, hidden: id !== 'connection' }));
   const select = (page) => tabs.find((tab) => tab.dataset.page === page).listeners.get('click')();
   const intervals = new Map();
   const requests = [];
@@ -78,7 +83,7 @@ function browser(reply) {
   document.getElementById = (id) => elements.get(id);
   document.createElement = (tagName) => Object.assign(new Element(), { tagName });
   document.querySelectorAll = (selector) => {
-    if (selector === 'nav button') return tabs;
+    if (selector === 'button[data-page]') return tabs;
     if (selector === '.page') return pages;
     return [];
   };
@@ -112,7 +117,7 @@ function browser(reply) {
     elements, intervals, location, requests, timeouts,
     showWorkspace: () => select('workspace'),
     showProviders: () => select('providers'),
-    showHome: () => select('home'),
+    showConnection: () => select('connection'),
     showSettings: () => select('settings'),
     visibility: (value) => {
       document.visibilityState = value;
@@ -127,6 +132,7 @@ test('a visible Workspace tab heartbeats every minute and stops when hidden or c
   let sessionOpen = true;
   const ui = browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/components') return [200, emptyComponents];
     if (path === '/api/policy') {
       return [200, { revision: 'original', policy: emptyPolicy, available_adapters: [], warnings: [] }];
     }
@@ -142,6 +148,7 @@ test('a visible Workspace tab heartbeats every minute and stops when hidden or c
   ui.showWorkspace();
   await flush();
   ui.elements.get('policy-form').oninput();
+  const policyReads = ui.requests.filter(({ path }) => path === '/api/policy').length;
   const [interval] = ui.intervals.values();
   assert.equal(interval.milliseconds, 60_000);
   await interval.callback();
@@ -149,7 +156,7 @@ test('a visible Workspace tab heartbeats every minute and stops when hidden or c
     path: '/api/status', method: 'GET', authorization: 'Bearer session-token',
     credentials: 'omit', body: undefined,
   });
-  assert.equal(ui.requests.filter(({ path }) => path === '/api/policy').length, 1);
+  assert.equal(ui.requests.filter(({ path }) => path === '/api/policy').length, policyReads);
 
   ui.visibility('hidden');
   assert.equal(ui.intervals.size, 0);
@@ -167,6 +174,7 @@ test('a visible Workspace tab heartbeats every minute and stops when hidden or c
 test('a broken policy shows its error and allows a fresh save using its revision', async () => {
   const ui = browser(({ path, method }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/components') return [200, emptyComponents];
     if (path === '/api/status') return [200, status];
     assert.equal(path, '/api/policy');
     return method === 'GET'
@@ -194,31 +202,41 @@ test('a broken policy shows its error and allows a fresh save using its revision
 });
 
 
-test('Home switches between enrollment, connected, reconnecting, and stopped', async () => {
+test('the sidebar opens connection details and tracks enrollment, connection, retries and stop', async () => {
   let current = { ...status, enrolled: false, link: { connection: 'unregistered' } };
   const ui = browser(({ path }) => {
-    if (path === '/api/session') return [200, { token: 'session-token', start_page: 'home' }];
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
     assert.equal(path, '/api/status');
     return [200, current];
   });
   const get = (id) => ui.elements.get(id);
   await flush();
-  assert.equal(get('home').hidden, false);
-  assert.equal(get('home-enrollment').hidden, false);
+  assert.equal(get('connection').hidden, false);
+  assert.equal(get('connection-enrollment').hidden, false);
   assert.equal(get('enrollment-reason').hidden, true);
   assert.equal(get('enroll-submit').textContent, 'Enroll');
-  assert.equal(get('connected-card').hidden, true);
-  assert.equal(get('reconnecting-card').hidden, true);
+  assert.equal(get('connection-card').hidden, true);
+  assert.equal(get('connection-state').textContent, 'Not enrolled');
+  assert.equal(get('connection-dot').className, 'dot');
+  assert.equal(get('connection-address').hidden, true);
   assert.equal(get('re-enroll').hidden, true);
 
   current = { ...status, runner_bytes: 5 * 1048576, link: {
     ...status.link, host: 'desktop.example:9443', host_version: 'host-test', runner: true,
   } };
-  const [heartbeat] = ui.intervals.values();
-  await heartbeat.callback();
-  assert.equal(get('home-enrollment').hidden, true);
-  assert.equal(get('connected-card').hidden, false);
-  assert.equal(get('host').textContent, 'Connected to desktop.example:9443');
+  const poll = () => ui.intervals.values().next().value.callback();
+  await poll();
+  assert.equal(get('connection').hidden, false);
+  assert.equal(get('connection-state').textContent, 'Connected');
+  assert.equal(get('connection-dot').className, 'dot positive');
+  assert.equal(get('connection-address').textContent, 'desktop.example:9443');
+  assert.equal(get('connection-address').hidden, false);
+  assert.equal(get('connection-link').attributes.get('aria-current'), 'page');
+  assert.equal(get('connection-enrollment').hidden, true);
+  assert.equal(get('connection-card').hidden, false);
+  assert.equal(get('connection-summary').textContent, 'Connected · desktop.example:9443');
   assert.equal(get('versions').textContent, 'Child test · Host host-test');
   assert.equal(get('memory').textContent, '5.0 MiB');
   assert.equal(get('last-error').hidden, true);
@@ -226,22 +244,114 @@ test('Home switches between enrollment, connected, reconnecting, and stopped', a
   assert.equal(get('enroll-form').parentElement, get('settings-enrollment'));
 
   current = { ...status, link: { connection: 'waiting', error: 'Host is offline.' } };
-  await heartbeat.callback();
-  assert.equal(get('reconnecting-card').hidden, false);
-  assert.equal(get('reconnect-reason').textContent, 'Host is offline.');
-  assert.equal(get('connected-card').hidden, true);
+  await poll();
+  assert.equal(get('connection-state').textContent, 'Reconnecting');
+  assert.equal(get('connection-dot').className, 'dot warning');
+  assert.equal(get('last-error').textContent, 'Host is offline.');
 
   current = { ...status, link: { connection: 'stopped', error: 'child revoked' } };
-  await heartbeat.callback();
-  assert.equal(get('home-enrollment').hidden, false);
-  assert.equal(get('reconnecting-card').hidden, true);
-  assert.equal(get('connected-card').hidden, true);
+  ui.showProviders();
+  await poll();
+  assert.equal(get('connection').hidden, false);
+  assert.equal(get('connection-state').textContent, 'Not connected');
+  assert.equal(get('connection-dot').className, 'dot negative');
+  assert.equal(get('connection-enrollment').hidden, false);
+  assert.equal(get('connection-card').hidden, false);
   assert.equal(get('re-enroll').hidden, true);
   assert.equal(get('enrollment-reason').hidden, false);
   assert.equal(get('enrollment-reason').textContent, 'child revoked');
   assert.equal(get('enroll-submit').textContent, 'Enroll again');
-  assert.equal(get('enroll-form').parentElement, get('home-enrollment'));
-  assert.match(asset('index.html'), /id="enrollment-reason"[^>]*role="alert"[^>]*>[\s\S]*?<form id="enroll-form"/);
+  assert.equal(get('enroll-form').parentElement, get('connection-enrollment'));
+  assert.match(html, /data-page="settings"[\s\S]*?<div class="sidebar-foot">\s*<button[^>]*id="connection-link"/);
+  assert.doesNotMatch(html, /data-page="home"/);
+  assert.match(html, /id="enrollment-reason"[^>]*role="alert"[^>]*>[\s\S]*?<form id="enroll-form"/);
+});
+
+test('initial landing uses Providers for enrolled links and enrollment details for stopped links', async () => {
+  for (const connection of ['connected', 'trying', 'waiting', 'stopped']) {
+    const ui = browser(({ path }) => {
+      if (path === '/api/session') return [200, { token: 'session-token' }];
+      if (path === '/api/status') return [200, { ...status, link: { ...status.link, connection } }];
+      if (path === '/api/policy') return [200, policyRead()];
+      if (path === '/api/components') return [200, emptyComponents];
+      assert.fail(path);
+    });
+    await flush();
+    const stopped = connection === 'stopped';
+    assert.equal(ui.elements.get('providers').hidden, stopped, connection);
+    assert.equal(ui.elements.get('connection').hidden, !stopped, connection);
+    assert.equal(ui.elements.get('connection-enrollment').hidden, !stopped, connection);
+  }
+});
+
+test('status recovery keeps the selected page and new enrollment needs open Connection', async () => {
+  const stopped = { ...status, link: { connection: 'stopped' } };
+  let current = status;
+  const ui = browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, current];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/components') return [200, emptyComponents];
+    assert.fail(path);
+  });
+  const poll = async () => {
+    await ui.intervals.values().next().value.callback();
+    await flush();
+  };
+  const visible = (page) => !ui.elements.get(page).hidden;
+
+  await flush();
+  ui.showWorkspace();
+  current = stopped;
+  await poll();
+  assert.equal(visible('connection'), true);
+
+  current = status;
+  await poll();
+  assert.equal(visible('connection'), true);
+  assert.equal(ui.elements.get('connection-enrollment').hidden, true);
+
+  current = stopped;
+  await poll();
+  ui.showWorkspace();
+  await poll();
+  assert.equal(visible('workspace'), true);
+
+  current = status;
+  await poll();
+  assert.equal(visible('workspace'), true);
+});
+
+test('enrollment leaves Connection only after the API succeeds', async () => {
+  let enrolled = false;
+  const ui = browser(({ path, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') {
+      return [200, enrolled ? status : { ...status, enrolled: false, link: { connection: 'unregistered' } }];
+    }
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/components') return [200, emptyComponents];
+    assert.equal(path, '/api/enroll');
+    if (body.code === 'invalid') return [400, { error: 'Invalid code' }];
+    assert.equal(body.code, 'valid');
+    enrolled = true;
+    return [200, { message: 'Enrolled' }];
+  });
+  const get = (id) => ui.elements.get(id);
+  const submit = async (code) => {
+    get('enroll-code').value = code;
+    get('enroll-form').onsubmit({ preventDefault() {}, submitter: get('enroll-submit') });
+    await flush();
+  };
+
+  await flush();
+  await submit('invalid');
+  assert.equal(get('connection').hidden, false);
+  assert.equal(get('enroll-message').textContent, 'Invalid code');
+  await submit('valid');
+  assert.equal(get('connection').hidden, true);
+  assert.equal(get('providers').hidden, false);
+  assert.equal(get('enroll-code').value, '');
 });
 
 test('Settings fetches logs when opened and displays the text verbatim', async () => {
@@ -249,6 +359,8 @@ test('Settings fetches logs when opened and displays the text verbatim', async (
   const ui = browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
     if (path === '/api/settings') return [200, { revision: 'test', autostart: null }];
     assert.equal(path, '/api/logs');
     return [200, [line]];
@@ -388,7 +500,7 @@ test('provider toggles save driver and quota names independently of a Workspace 
   await flush();
   assert.equal(policy.codex_sandbox_max, 'read-only');
   assert.deepEqual(policy.adapters, ['custom.driver', 'claude.agent-sdk']);
-  ui.showHome();
+  ui.showConnection();
   ui.showWorkspace();
   await flush();
   assert.equal(ui.elements.get('codex-sandbox').value, 'read-only');
@@ -434,7 +546,7 @@ test('login checks once on entering Providers and polls only the active login', 
   assert.ok(cards.querySelectorAll('span').some((span) => span.textContent === 'Logged in'));
   assert.equal(ui.timeouts.length, 0);
   assert.equal(checkCount(), 1);
-  ui.showHome();
+  ui.showConnection();
   ui.showProviders();
   await flush();
   assert.equal(checkCount(), 2);

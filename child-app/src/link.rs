@@ -446,13 +446,14 @@ pub async fn request(ws: &mut Socket, frame: Frame, want: &str) -> Result<Frame>
 }
 
 pub async fn hello_frame(home: &Path, python: Option<&Path>) -> Result<Frame> {
-    let (adapters, mcp) = state::catalog(home, python).await?;
+    let catalog = state::catalog(home, python).await?;
     Frame::try_new(
         0,
         "hello",
         json!({
-            "protocol":2, "version":VERSION, "adapters":adapters, "mcp":mcp,
-            "features":["codex-turns"],
+            "protocol":2, "version":VERSION, "adapters":catalog.adapters, "mcp":catalog.mcp,
+            "features":["codex-turns","login-status"],
+            "quota_providers":catalog.quota_providers,
         }),
     )
 }

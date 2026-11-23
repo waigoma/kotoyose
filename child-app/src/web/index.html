@@ -19,28 +19,36 @@
       <div class="sidebar-drawer" id="child-nav">
         <nav data-aria="settingsNavigation">
           <ul class="nav-list">
-            <li><button type="button" class="nav-link" data-page="home" aria-current="page" data-text="home"></button></li>
             <li><button type="button" class="nav-link" data-page="providers" data-text="providers"></button></li>
             <li><button type="button" class="nav-link" data-page="workspace" data-text="workspace"></button></li>
             <li class="nav-settings"><button type="button" class="nav-link" data-page="settings" data-text="settings"></button></li>
           </ul>
         </nav>
+        <div class="sidebar-foot">
+          <button type="button" class="nav-link connection-link" id="connection-link" data-page="connection" aria-controls="connection" aria-current="page">
+            <span class="dot" id="connection-dot" aria-hidden="true"></span>
+            <span class="connection-label">
+              <span id="connection-state" data-text="loading"></span>
+              <span class="sidebar-user" id="connection-address" hidden></span>
+            </span>
+          </button>
+        </div>
       </div>
     </aside>
 
     <main class="main">
       <p id="closed" class="card card-body" role="alert" hidden data-text="sessionClosed"></p>
-      <section id="home" class="page">
+      <section id="connection" class="page">
         <header class="page-head">
-          <h1 class="page-title" data-text="home"></h1>
+          <h1 class="page-title" data-text="connectionDetails"></h1>
           <button type="button" class="btn btn-sm" id="refresh-status" hidden data-text="refresh"></button>
         </header>
-        <article id="connected-card" class="card card-body form" hidden>
+        <article id="connection-card" class="card card-body form" hidden>
           <div class="status-row">
             <div class="provider-heading">
-              <span class="provider-mark" aria-hidden="true"><span class="dot positive"></span></span>
+              <span class="provider-mark" aria-hidden="true"><span id="details-dot" class="dot"></span></span>
               <div class="provider-title">
-                <h2 id="host" class="card-title"></h2>
+                <h2 id="connection-summary" class="card-title"></h2>
                 <p id="versions" class="row-sub"></p>
               </div>
             </div>
@@ -53,11 +61,7 @@
           <p id="last-error" class="exception" hidden></p>
           <p id="applying-policy" class="hint" hidden data-text="applyingPolicy"></p>
         </article>
-        <article id="reconnecting-card" class="card card-body form" hidden>
-          <div class="row-status"><span class="dot warning" aria-hidden="true"></span><h2 id="reconnecting" class="card-title"></h2></div>
-          <p id="reconnect-reason" class="exception" role="alert" hidden></p>
-        </article>
-        <section id="home-enrollment" hidden>
+        <section id="connection-enrollment" hidden>
           <p id="enrollment-reason" class="exception" role="alert" hidden></p>
           <form id="enroll-form" class="card card-body form enroll-card" autocomplete="off">
             <p class="hint" data-text="enrollmentHint"></p>

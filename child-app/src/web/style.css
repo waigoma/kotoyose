@@ -122,6 +122,14 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 
 .child #child-nav > nav, .child .nav-list { flex: 1; display: flex; flex-direction: column; }
 .child .nav-settings { margin-top: auto; padding-top: 16px; }
+.child .sidebar-foot { border-top: 1px solid var(--hairline); padding-top: 8px; }
+.child .connection-link {
+  height: auto;
+  min-height: 34px;
+  padding-block: 6px;
+  font-size: 13px;
+}
+.connection-label { display: grid; min-width: 0; }
 .provider-heading { display: flex; align-items: center; gap: 10px; }
 .provider-heading .card-title { overflow-wrap: anywhere; }
 .provider-card .card-head { align-items: center; }
@@ -132,7 +140,7 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 .provider-card .login-form { margin-top: 8px; }
 .provider-card .login-link { color: var(--text); }
 .sandbox-card select { width: fit-content; max-width: 100%; }
-#home-enrollment { max-width: 560px; }
-#enrollment-reason, #reconnect-reason { color: var(--negative); font-weight: 600; }
+#connection-enrollment { max-width: 560px; }
+#enrollment-reason { color: var(--negative); font-weight: 600; }
 #enrollment-reason { margin-bottom: 12px; }
 #settings-enrollment .enroll-card { border: 0; padding: 0; }

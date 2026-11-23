@@ -19,6 +19,8 @@ from .connection_state_store import VALID_AUTH_STATES, VALID_QUOTA_SOURCES
 
 PROTOCOL_VERSION = 2
 CODEX_TURNS_FEATURE = "codex-turns"
+LOGIN_STATUS_FEATURE = "login-status"
+QUOTA_POLICY_REFUSAL = "quota refused by child policy"
 CONTROL_STREAM = 0
 CHILD_CONNECTION_FIELDS = frozenset({"provider", "kind", "data_policy", "on", "profile"})
 # data stream の frame の上限。溢れたら黙って捨てず、その stream を失敗にする (本文が欠けるため)。
@@ -111,7 +113,7 @@ def decode_frame(raw: str | bytes) -> Frame:
 
 
 def _validate_special(kind: str, payload: dict) -> None:
-    """ログインと残量の frame だけ、形と大きさで拒む。turn の本文はここでは見ない。"""
+    """ログイン・状態・残量の frame を形と大きさで検証する。"""
     checker = _SPECIAL.get(kind)
     if checker is not None:
         checker(payload)
@@ -201,6 +203,18 @@ def _validate_quota(payload: dict) -> None:
     _argv(payload.get("command"))
 
 
+def _validate_status(payload: dict) -> None:
+    _exact(payload, frozenset({"provider", "profile"}))
+    _name(payload.get("provider"), "provider")
+    _profile(payload)
+
+
+def _validate_status_result(payload: dict) -> None:
+    _exact(payload, frozenset({"state"}))
+    if payload.get("state") not in ("logged_in", "logged_out", "unknown"):
+        raise ValueError("frame login status is invalid")
+
+
 def _validate_quota_result(payload: dict) -> None:
     _exact(payload, _QUOTA_KEYS)
     auth = payload.get("auth")
@@ -246,6 +260,10 @@ _SPECIAL = {
     "login_exit": _validate_login_exit,
     "login_cancel": _validate_login_cancel,
     "login_error": _validate_message,
+    "status": _validate_status,
+    "status_cancel": _validate_login_cancel,
+    "status_result": _validate_status_result,
+    "status_error": _validate_message,
     "quota": _validate_quota,
     "quota_cancel": _validate_login_cancel,
     "quota_result": _validate_quota_result,

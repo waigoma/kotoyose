@@ -20,7 +20,7 @@ import pytest
 from kotoyose.child_client import enroll_child
 from kotoyose.child_lock import child_lock
 from kotoyose.child_protocol import current_package_version, decode_frame, encode_frame
-from kotoyose.child_relay import ChildStream, ChildStreamError, fetch_child_quota
+from kotoyose.child_relay import ChildStream, ChildStreamError, fetch_child_login_status, fetch_child_quota
 from kotoyose.child_server import ChildHub, _server_context
 from kotoyose.config import HarnessConfig
 from kotoyose.runtime.base import RuntimeEvent, RuntimeResult, RuntimeTurnError
@@ -158,7 +158,6 @@ async def test_no_arguments_starts_unregistered_child_on_enrollment_page(binary,
             origin = {"Origin": str(client.base_url).rstrip("/")}
             session = await client.post("/api/session", headers=origin, json={"code": url.fragment})
             assert session.status_code == 200
-            assert session.json()["start_page"] == "home"
             token = session.json()["token"]
             assert (await client.post("/api/session", headers=origin, json={"code": url.fragment})).status_code == 401
             status = await client.get("/api/status", headers={"Authorization": f"Bearer {token}"})
@@ -201,7 +200,7 @@ async def test_ui_starts_settings_and_link_for_an_enrolled_child(binary, host, c
             assert style.status_code == 200 and "--font-ui" in style.text
             origin = {"Origin": str(client.base_url).rstrip("/")}
             session = await client.post("/api/session", headers=origin, json={"code": url.fragment})
-            assert session.json()["start_page"] == "home"
+            assert session.status_code == 200 and session.json()["token"]
         assert not (home / "starts").exists()
 
 
@@ -284,8 +283,9 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
         await eventually(lambda: live.last_mono > stamp + 0.3)
         assert host.hello_payloads[-1] == {
             "protocol": 2, "version": current_package_version(), "adapters": ["claude.agent-sdk"],
-            "features": ["codex-turns"],
+            "features": ["codex-turns", "login-status"],
             "mcp": [{"name": "files", "description": "workspace files"}],
+            "quota_providers": ["claude"],
         }
         status, stdout, _ = await invoke(binary, env, "status")
         assert status == 0 and "instance lock: held" in stdout
@@ -340,6 +340,7 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
             finally:
                 await malformed.close("quota_cancel")
             assert (await fetch_child_quota("dev", "claude", None, 3))["quota"][0]["used_percent"] == 24
+            assert await fetch_child_login_status("dev", "claude", None, 3) == "logged_in"
 
         await eventually(lambda: reaped(first_runner) and not list(home.glob(".runner-*")))
         assert host.live_for("dev") is live

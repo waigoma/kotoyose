@@ -449,7 +449,7 @@ async fn exchange_session(
         .map_err(|_| ApiError::internal(messages::SETTINGS_OPEN))?
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, messages::INVALID_CODE))?;
     web.activity.send_replace(now);
-    Ok(Json(json!({ "token": token, "start_page": "home" })))
+    Ok(Json(json!({ "token": token })))
 }
 
 async fn status(State(web): State<Web>) -> Json<serde_json::Value> {

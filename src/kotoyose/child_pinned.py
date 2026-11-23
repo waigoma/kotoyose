@@ -1,4 +1,4 @@
-"""Login and quota commands declared by the package on both ends of the link."""
+"""Login, status and quota commands declared by the package on both ends of the link."""
 
 from __future__ import annotations
 
@@ -42,6 +42,15 @@ def normalize_child_provider(provider: str) -> str:
     return "claude" if name in CLAUDE_PROVIDERS else name
 
 
+def adapter_matches_provider(adapter: str, provider: str) -> bool:
+    from .agent_spec import driver_manifest
+
+    try:
+        return normalize_child_provider(driver_manifest(adapter).provider) == provider
+    except KeyError:
+        return False
+
+
 def pinned_profile(provider: str, profile_id: str | None):
     try:
         profile = get_print_cli_profile(profile_id) if profile_id else get_print_cli_profile_for_provider(provider)
@@ -63,6 +72,16 @@ def login_spec(provider: str, profile_id: str | None) -> tuple[PrintCliLoginSpec
     if profile.login is None or profile.login_flow is None:
         raise PinnedCommandRejected("No pinned login command")
     return profile.login, profile.login_flow
+
+
+def status_spec(provider: str, profile_id: str | None) -> PrintCliLoginSpec | None:
+    provider = normalize_child_provider(provider)
+    if profile_id is None and provider in {"claude", "codex"}:
+        spec, _ = login_spec(provider, None)
+    else:
+        profile = pinned_profile(provider, profile_id) if profile_id is not None else get_print_cli_profile_for_provider(provider)
+        spec = profile.login if profile is not None else None
+    return spec if spec is not None and spec.status_command else None
 
 
 def quota_command(provider: str, profile_id: str | None) -> tuple[str, ...]:

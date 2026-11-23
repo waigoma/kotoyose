@@ -14,10 +14,10 @@ from typing import BinaryIO
 
 MAX_RECORD = 1024 * 1024
 IPC_VERSION = 1
-STARTS = {"turn", "login", "quota"}
+STARTS = {"turn", "login", "quota", "status"}
 TURN_KINDS = {"turn", "cancel", "release"}
-OPS_KINDS = {"login", "login_input", "login_cancel", "quota", "quota_cancel"}
-TERMINALS = {"result", "error", "login_exit", "login_error", "quota_result", "quota_error"}
+OPS_KINDS = {"login", "login_input", "login_cancel", "quota", "quota_cancel", "status", "status_cancel"}
+TERMINALS = {"result", "error", "login_exit", "login_error", "quota_result", "quota_error", "status_result", "status_error"}
 
 
 def _read_exact(handle: BinaryIO, size: int, *, allow_eof: bool = False) -> bytes | None:
@@ -180,7 +180,7 @@ class Runner:
             self.watchers.add(watcher)
             watcher.add_done_callback(self.watchers.discard)
         else:
-            if work is not None and kind in {"cancel", "release", "login_cancel", "quota_cancel"}:
+            if work is not None and kind in {"cancel", "release", "login_cancel", "quota_cancel", "status_cancel"}:
                 work.cancelled = True
             if kind in TURN_KINDS:
                 release = self.turns.handle(frame)

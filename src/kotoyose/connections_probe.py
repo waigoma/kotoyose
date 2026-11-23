@@ -1573,6 +1573,31 @@ async def probe_endpoint_connection(
     )
 
 
+async def _probe_child_connection(child: str, conn: Connection, timeout: float) -> dict:
+    from .child_relay import ChildQuotaUnavailable, ChildStreamError, fetch_child_login_status, fetch_child_quota
+
+    if conn.kind == "subscription":
+        try:
+            result = await fetch_child_quota(child, conn.provider, conn.profile, timeout)
+        except ChildQuotaUnavailable:
+            pass
+        except (ChildStreamError, TimeoutError) as exc:
+            return {"last_error": str(exc) or "child quota timed out"}
+        else:
+            return {"last_error": result["last_error"]} if result.get("last_error") else result
+
+    result = {
+        "auth": "unknown", "quota": [], "quota_source": None, "plan": None, "expires_at": None, "last_error": None,
+    }
+    if conn.kind == "subscription":
+        try:
+            state = await fetch_child_login_status(child, conn.provider, conn.profile, timeout)
+            result["auth"] = {"logged_in": "ok", "logged_out": "logged_out", "unknown": "unknown"}[state]
+        except (ChildStreamError, TimeoutError) as exc:
+            result["last_error"] = str(exc) or "child login status timed out"
+    return result
+
+
 async def probe_connection(
     conn_id: str,
     *,
@@ -1592,21 +1617,7 @@ async def probe_connection(
     from .child_registry import child_on_name
 
     if (child := child_on_name(conn.on)) is not None:
-        from .child_relay import ChildStreamError, fetch_child_quota
-
-        if conn.kind != "subscription":
-            result: dict[str, Any] = {
-                "auth": "unknown", "quota": [], "quota_source": None, "plan": None, "expires_at": None,
-            }
-        else:
-            try:
-                result = await fetch_child_quota(
-                    child, conn.provider, conn.profile, 30 if timeout_seconds is None else timeout_seconds,
-                )
-            except (ChildStreamError, TimeoutError) as exc:
-                result = {"last_error": str(exc) or "child quota timed out"}
-        if result.get("last_error"):
-            result = {"last_error": result["last_error"]}
+        result = await _probe_child_connection(child, conn, 30 if timeout_seconds is None else timeout_seconds)
         return await target_store.upsert(conn_id, checked_at=datetime.now(timezone.utc), **result)
 
     if conn.kind == "api_key":

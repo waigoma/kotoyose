@@ -137,7 +137,10 @@ impl<'a> Mux<'a> {
             }
             self.idle_at = None;
             self.work.insert(id, Work::new(operation));
-        } else if matches!(kind, "cancel" | "release" | "login_cancel" | "quota_cancel") {
+        } else if matches!(
+            kind,
+            "cancel" | "release" | "login_cancel" | "quota_cancel" | "status_cancel"
+        ) {
             let release = kind == "release";
             if let Some(work) = self.work.get(&id) {
                 if kind != work.operation.cancel()
@@ -552,6 +555,7 @@ mod tests {
             (2, "turn", "error"),
             (3, "login", "login_error"),
             (4, "quota", "quota_error"),
+            (5, "status", "status_error"),
         ] {
             mux.host_frame(Frame::new(id, start, json!({}))).unwrap();
             let error = mux.host.next().await;

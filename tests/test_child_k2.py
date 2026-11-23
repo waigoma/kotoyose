@@ -1,6 +1,7 @@
 """K2 login and quota through the real localhost TLS child link."""
 
 import asyncio
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -18,8 +19,11 @@ from kotoyose import child_ops, cli_login, config, connections_probe
 from kotoyose.auth import require_basic_auth
 from kotoyose.child_client import ChildSession, child_session, enroll_child
 from kotoyose.child_identity import load_policy
-from kotoyose.child_protocol import LOGIN_MESSAGE_LIMIT, QUOTA_WINDOW_LIMIT, decode_frame, encode_frame
-from kotoyose.child_relay import ChildStream, ChildStreamError, fetch_child_quota
+from kotoyose.child_pinned import status_spec
+from kotoyose.child_protocol import Frame, LOGIN_MESSAGE_LIMIT, QUOTA_WINDOW_LIMIT, decode_frame, encode_frame
+from kotoyose.child_relay import (
+    ChildFeatureUnsupported, ChildStream, ChildStreamError, fetch_child_login_status, fetch_child_quota,
+)
 from kotoyose.child_server import ChildHub
 from kotoyose.config import HarnessConfig
 from kotoyose.connection_state_store import ConnectionStateStore
@@ -79,6 +83,200 @@ def fake_cli(tmp_path, monkeypatch):
 
 def fail_host_launch(*_args, **_kwargs):
     pytest.fail("The host tried to resolve a child CLI locally")
+
+
+@pytest.mark.parametrize(("provider", "output", "exit_code", "state", "auth"), [
+    ("anthropic", '{"loggedIn":true,"email":"private@example.invalid"}', 0, "logged_in", "ok"),
+    ("claude", '{"loggedIn":false}', 1, "logged_out", "logged_out"),
+    ("claude", "invalid output", 0, "unknown", "unknown"),
+    ("codex", "Logged in using ChatGPT", 0, "logged_in", "ok"),
+    ("codex", "Not logged in", 1, "logged_out", "logged_out"),
+    ("codex", "Unexpected CLI error", 1, "unknown", "unknown"),
+])
+async def test_child_status_without_quota(child_home, fake_cli, monkeypatch, provider, output, exit_code, state, auth):
+    home, install = fake_cli
+    is_codex = provider == "codex"
+    command = ["login", "status"] if is_codex else ["auth", "status", "--json"]
+    install(f"""
+        from pathlib import Path
+        import sys
+
+        assert sys.argv[1:] == {command!r}
+        with (Path.home() / "status-runs").open("a") as log:
+            log.write("status\\n")
+        print({output!r}, file=sys.stderr if {is_codex!r} else sys.stdout)
+        sys.exit({exit_code})
+    """)
+    if is_codex:
+        from kotoyose import child_codex
+
+        binary = child_ops.resolve_child_binary(provider, None, child_home)
+        monkeypatch.setattr(child_codex, "resolve_child_codex", lambda _: SimpleNamespace(argv=(str(binary),)))
+
+    path = child_home / "policy.json"
+    policy = json.loads(path.read_text())
+    driver = "codex.app-server" if is_codex else "claude.agent-sdk"
+    path.write_text(json.dumps({**policy, "adapters": [driver]}))
+    frames = []
+    send = ChildSession.send_frame
+
+    async def record(session, stream, kind, payload):
+        if stream:
+            frames.append((kind, payload))
+        await send(session, stream, kind, payload)
+
+    monkeypatch.setattr(ChildSession, "send_frame", record)
+    store = ConnectionStateStore()
+    await store.upsert(
+        "sub", auth="ok", plan="old plan", quota=[{"window": "5h", "used_percent": 24}],
+        quota_source="official_rpc", last_error="old error",
+    )
+    async with child_session(child_home):
+        result = await connections_probe.probe_connection("sub", cfg=child_config(provider), store=store)
+        assert (result["auth"], result["quota"], result["quota_source"], result["plan"], result["last_error"]) == (
+            auth, [], None, None, None,
+        )
+        assert frames == [("status_result", {"state": state})]
+
+        allow_logins(child_home, provider)
+        frames.clear()
+        assert await fetch_child_login_status("box", provider, None, 2) == state
+        assert frames == [("status_result", {"state": state})]
+
+        path.write_text(json.dumps({**policy, "adapters": [], "logins": [provider]}))
+        with pytest.raises(ChildStreamError, match="status refused by child policy"):
+            await fetch_child_login_status("box", provider, None, 2)
+        assert (home / "status-runs").read_text().splitlines() == ["status"]
+
+
+async def test_old_child_without_login_status_feature(hub, child_home, monkeypatch):
+    on_hello = hub._on_hello
+
+    async def old_hello(ws, mux, payload):
+        payload.pop("quota_providers")
+        await on_hello(ws, mux, {**payload, "features": ["codex-turns"]})
+
+    monkeypatch.setattr(hub, "_on_hello", old_hello)
+    monkeypatch.setattr(child_ops.ChildOps, "_status", fail_host_launch)
+    sent = []
+    send = ChildStream.send
+
+    async def track(stream, kind, payload):
+        sent.append(kind)
+        await send(stream, kind, payload)
+
+    monkeypatch.setattr(ChildStream, "send", track)
+    store = ConnectionStateStore()
+    await store.upsert("sub", auth="ok", quota=[{"window": "5h", "used_percent": 24}], last_error="old error")
+    async with child_session(child_home):
+        with pytest.raises(ChildFeatureUnsupported, match="login-status"):
+            ChildStream("box", feature="login-status")
+        assert await fetch_child_login_status("box", "claude", None, 2) == "unknown"
+        result = await connections_probe.probe_connection("sub", cfg=child_config(), store=store)
+        assert (result["auth"], result["quota"], result["last_error"]) == ("unknown", [], None)
+        assert await store.get("sub") == result
+        assert sent == ["quota"]
+        assert hub.live_for("box") is not None
+
+
+async def test_quota_sharing_updates_on_the_same_python_link(hub, child_home, monkeypatch):
+    async def quota(ops, stream, payload):
+        await ops._send(stream, "quota_result", {"auth": "ok", "quota": []})
+
+    monkeypatch.setattr(child_ops.ChildOps, "_quota", quota)
+    async with child_session(child_home, heartbeat_interval=0.02):
+        live = hub.live_for("box")
+        with pytest.raises(ChildStreamError, match="quota refused by child policy"):
+            await fetch_child_quota("box", "claude", None, 2)
+        allow_logins(child_home, "ANThropic")
+        async with asyncio.timeout(2):
+            while live.quota_providers != {"claude"}:
+                await asyncio.sleep(0.01)
+        assert await fetch_child_quota("box", "claude", None, 2) == {"auth": "ok", "quota": []}
+        allow_logins(child_home)
+        async with asyncio.timeout(2):
+            while live.quota_providers:
+                await asyncio.sleep(0.01)
+        with pytest.raises(ChildStreamError, match="quota refused by child policy"):
+            await fetch_child_quota("box", "claude", None, 2)
+        assert hub.live_for("box") is live
+
+
+async def test_enabled_provider_without_pinned_status(child_home, monkeypatch):
+    path = child_home / "policy.json"
+    policy = json.loads(path.read_text())
+    path.write_text(json.dumps({**policy, "adapters": ["antigravity.sdk"]}))
+    monkeypatch.setattr(child_ops, "resolve_child_binary", fail_host_launch)
+
+    async with child_session(child_home):
+        assert await fetch_child_login_status("box", "antigravity", None, 2) == "unknown"
+        with pytest.raises(ChildStreamError, match="does not match the pinned profile"):
+            await fetch_child_login_status("box", "antigravity", "grok", 2)
+
+
+@pytest.mark.parametrize(("stdout", "stderr", "code", "state"), [
+    (b'{"status":"SUCCESS"}', b"", 0, "logged_in"),
+    (b'{"status":"FAILURE"}', b"", 0, "unknown"),
+    (b'{"status":null}', b"", 0, "unknown"),
+    (b'{"status":[]}', b"", 0, "unknown"),
+    (b'{"status":0}', b"", 0, "unknown"),
+    (b"{}", b"", 0, "unknown"),
+    (b'{"status":false}', b"", 1, "logged_out"),
+    (b'{"status":"UNAUTHENTICATED"}', b"", 0, "logged_out"),
+    (b"not authenticated", b"", 0, "logged_out"),
+    (b"", b"not authenticated", 1, "logged_out"),
+    (b"", b"unrelated error", 1, "unknown"),
+])
+def test_generic_login_state_requires_an_explicit_signed_out_signal(stdout, stderr, code, state):
+    spec = replace(status_spec("grok", None), success_json_field="status")
+    assert child_ops._login_state("grok", spec, stdout, stderr, code) == state
+
+
+async def test_status_cache_coalesces_by_provider_and_profile_and_expires(tmp_path, monkeypatch):
+    (tmp_path / "policy.json").write_text(json.dumps({
+        "workspace_roots": [], "mcp": {}, "adapters": ["cursor.sdk", "claude.agent-sdk"],
+    }))
+    clock = 100
+    monkeypatch.setattr(child_ops, "monotonic", lambda: clock)
+    started, release = asyncio.Event(), asyncio.Event()
+    calls, frames = [], {}
+
+    async def probe(ops, provider, profile, spec):
+        calls.append((provider, profile))
+        started.set()
+        await release.wait()
+        return "logged_in"
+
+    async def send(stream, kind, payload):
+        frames[stream] = (kind, payload)
+
+    monkeypatch.setattr(child_ops.ChildOps, "_read_login_state", probe)
+    ops = child_ops.ChildOps(tmp_path, send)
+
+    async def status(stream, provider="cursor", profile=None):
+        return await ops.handle(Frame(stream, "status", {"provider": provider, "profile": profile}))
+
+    try:
+        async with asyncio.timeout(2):
+            first = await status(1)
+            await started.wait()
+            second = await status(2)
+            await ops.handle(Frame(1, "status_cancel", {}))
+            await asyncio.gather(first, return_exceptions=True)
+            release.set()
+            await second
+            clock = 159
+            await (await status(3))
+            assert calls == [("cursor", None)]
+            await (await status(4, profile="cursor"))
+            await (await status(5, provider="claude"))
+            clock = 160
+            await (await status(6))
+    finally:
+        await ops.finish()
+
+    assert calls == [("cursor", None), ("cursor", "cursor"), ("claude", None), ("cursor", None)]
+    assert frames == {stream: ("status_result", {"state": "logged_in"}) for stream in range(2, 7)}
 
 
 async def test_console_login_and_quota_online_then_offline(hub, child_home, fake_cli, monkeypatch):
@@ -333,6 +531,12 @@ def test_policy_rejects_invalid_login_list(tmp_path, logins):
     (1, "login_input", {"code": "a" * 513}),
     (1, "login_output", {"url": "a" * 4097}),
     (1, "login_exit", {"returncode": 0, "success": "true"}),
+    (0, "status", {"provider": "claude"}),
+    (1, "status", {"provider": "claude", "command": ["auth", "login"]}),
+    (1, "status", {"provider": "x" * 65}),
+    (1, "status", {"provider": "claude", "profile": "x" * 65}),
+    (1, "status_result", {"state": "logged_in", "quota": []}),
+    (1, "status_result", {"state": "x" * 65}),
     (1, "quota_result", {"auth": "ok", "quota": [{"window": "5h", "used_percent": float("nan")}]}),
 ])
 def test_child_frame_constraints(stream, kind, payload):
@@ -471,6 +675,54 @@ def test_reaped_process_is_never_signalled(monkeypatch):
     child_ops.ChildOps._kill_process_session(SimpleNamespace(pid=123, returncode=0))
 
 
+@pytest.mark.parametrize(("cancel", "leader_exited"), [(False, False), (True, False), (True, True)])
+async def test_status_exec_signals_only_a_live_group(monkeypatch, cancel, leader_exited):
+    class Process:
+        pid = 123
+        returncode = None
+        stdout = None
+        stderr = None
+
+        async def wait(self):
+            self.returncode = 0
+            return self.returncode
+
+        def kill(self):
+            calls.append(("kill", self.pid))
+
+    process = Process()
+    calls = []
+    draining = asyncio.Event()
+
+    async def spawn(*args, **kwargs):
+        assert kwargs["start_new_session"]
+        assert child_ops.TURN_PIDS.get() is None
+        return process
+
+    async def drain(*args):
+        draining.set()
+        if cancel:
+            await asyncio.Future()
+
+    monkeypatch.setattr(child_ops.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(connections_probe, "_drain_probe_output", drain)
+    monkeypatch.setattr(child_ops, "kill_process_group", lambda pgid: calls.append(("group", pgid)))
+    monkeypatch.setattr(child_ops, "kill_session", lambda pid: calls.append(("session", pid)))
+    async with child_ops._probe_scope(2):
+        task = asyncio.create_task(child_ops.ChildOps._exec(("stub",), {}))
+        if cancel:
+            await draining.wait()
+            if leader_exited:
+                process.returncode = 0
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert await task == (b"", b"", 0)
+    expected = [("group", 123), ("session", 123), ("kill", 123)] if cancel and not leader_exited else []
+    assert calls == expected
+
+
 async def test_busy_child_replies_to_login_and_quota(child_home, monkeypatch):
     started = asyncio.Event()
     unblock = asyncio.Event()
@@ -482,6 +734,7 @@ async def test_busy_child_replies_to_login_and_quota(child_home, monkeypatch):
         await ops._send(stream, "quota_result", {"auth": "ok", "quota": []})
 
     monkeypatch.setattr(child_ops.ChildOps, "_quota", hold_quota)
+    allow_logins(child_home, "claude")
     async with child_session(child_home):
         async with asyncio.timeout(3):
             pending = asyncio.create_task(fetch_child_quota("box", "claude", None, 3))
@@ -530,6 +783,7 @@ async def test_invalid_frames_in_both_directions_keep_the_link_open(hub, child_h
         }))
 
     monkeypatch.setattr(child_ops.ChildOps, "_quota", quota)
+    allow_logins(child_home, "claude")
     async with child_session(child_home) as session:
         live = hub.live_for("box")
         async with live.lock:

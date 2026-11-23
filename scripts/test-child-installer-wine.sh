@@ -90,11 +90,10 @@ def request(path, payload=None, method=None):
         return response.read().decode()
 
 html = request("/")
-assert re.findall(r'data-page="([^"]+)"', html) == ["home", "providers", "workspace", "settings"]
-assert 'id="home-enrollment"' in html and 'id="codex-sandbox"' in html
+assert re.findall(r'data-page="([^"]+)"', html) == ["providers", "workspace", "settings", "connection"]
+assert 'id="connection-enrollment"' in html and 'id="codex-sandbox"' in html
 assert request("/providers.js")
 session = json.loads(request("/api/session", {"code": url.fragment}))
-assert session["start_page"] == "home"
 headers["Authorization"] = f"Bearer {session['token']}"
 state = json.loads(request("/api/status"))
 assert not state["enrolled"] and state["link"]["connection"] == "unregistered"

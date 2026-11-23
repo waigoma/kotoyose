@@ -2033,7 +2033,7 @@ globalThis.fetch = async (url, init = {{}}) => {{
   }};
 }};
 
-const {{ connectionAttention, connectionBody, renderProviders }} =
+const {{ connectionAttention, connectionAuthBadge, connectionBody, renderProviders }} =
   await import({repr((console_dir / "js/pages/providers.js").as_uri())});
 const {{ renderDashboard }} = await import({repr((console_dir / "js/pages/dashboard.js").as_uri())});
 const {{ routeBody }} = await import({repr((console_dir / "js/pages/routes.js").as_uri())});
@@ -2068,6 +2068,10 @@ assert.ok(!expAtt.reasons.includes('quota >= 90%'));
 
 const hiddenError = {{ provider: 'cursor', kind: 'api_key', data_policy: 'no_training', secret: 'env:K', show_quota: false, state: {{ auth: 'unknown', last_error: 'bad' }} }};
 assert.equal(connectionAttention(hiddenError).needsAttention, true);
+
+const child = {{ provider: 'claude', kind: 'subscription', on: 'child:box', state: {{ auth: 'ok', quota: [] }} }};
+assert.deepEqual(connectionAuthBadge(child), {{ tone: 'positive', label: 'ok' }});
+assert.equal(connectionAuthBadge({{ ...child, state: {{ ...child.state, auth: 'logged_out' }} }}).label, 'logged out');
 
 // 2. Render providers page
 mainEl.replaceChildren();

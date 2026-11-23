@@ -160,7 +160,7 @@ async def test_child_codex_streams_and_keeps_warm_runtime_without_host_auth(hub,
     async with child_session(home, heartbeat_interval=0.05, received_turns=received):
         await _wait_child(hub, "dev", online=True)
         assert hub.hello_payloads[-1]["adapters"] == [CODEX_CHILD_DRIVER]
-        assert hub.hello_payloads[-1]["features"] == [CODEX_TURNS_FEATURE]
+        assert CODEX_TURNS_FEATURE in hub.hello_payloads[-1]["features"]
         client, _ = await session.get_or_resume_client("k8-test", "dev", cwd, config_snapshot=config)
         first = [item async for item in client.stream("first")]
         second = await client.ask("second")

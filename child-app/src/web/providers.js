@@ -125,6 +125,7 @@ function renderProviders({ providers, installed, can_manage_packages: canManage,
     const login = element('div', 'form');
     const checks = element('div', 'checks');
     const adapter = checkBox(text.useOnChild, (enabled) => changeProviderPolicy(provider, 'adapters', enabled));
+    adapter.wrapper.title = text.adapterHint;
     const quota = checkBox(text.showQuota, (enabled) => changeProviderPolicy(provider, 'logins', enabled));
     quota.wrapper.title = text.quotaHint;
     checks.append(adapter.wrapper, quota.wrapper);
