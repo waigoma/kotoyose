@@ -557,7 +557,7 @@ async def test_cancel_timeout_kills_runner_and_ends_other_work(binary, host, chi
         # 5 秒の取消期限と Runner の起動 2 回 (CI では import が遅い) を含むので、全体の上限は広く取る。
         async with asyncio.timeout(60):
             stuck = child_turn(config, tmp_path, "stuck").stream("stuck")
-            assert await anext(stuck) == "partial"
+            assert await anext(stuck) == "stuck partial"
             await stuck.aclose()
             await eventually(lambda: (home / "cancelled").exists())
             other = child_turn(config, tmp_path, "other").stream("tree")

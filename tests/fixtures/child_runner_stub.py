@@ -18,6 +18,16 @@ def main():
         print(os.getpid(), file=log)
     child_ops.resolve_child_binary = lambda *_: home / "fake-cli"
 
+    send = child_runner.Runner.send
+
+    async def send_with_stuck_delta(runner, stream, kind, payload):
+        await send(runner, stream, kind, payload)
+        if kind == "delta" and payload["text"] == "stuck partial":
+            # Let the host receive the delta while the runtime is still suspended at yield.
+            await asyncio.Event().wait()
+
+    child_runner.Runner.send = send_with_stuck_delta
+
     class Runtime:
         async def stream(self, prompt):
             # Both a Python print and an inherited native stdout must stay off the IPC pipe.
@@ -37,18 +47,17 @@ def main():
                 ]
                 process = subprocess.Popen(argv, start_new_session=True)
                 (home / f"{prompt}.pid").write_text(str(process.pid))
-                yield "partial"
-                if prompt == "crash":
-                    await asyncio.sleep(0.05)
-                    os._exit(23)
                 try:
+                    yield "stuck partial" if prompt == "stuck" else "partial"
+                    if prompt == "crash":
+                        await asyncio.sleep(0.05)
+                        os._exit(23)
                     await asyncio.Event().wait()
-                except asyncio.CancelledError:
+                finally:
                     await asyncio.to_thread(process.wait, 2)
                     (home / "cancelled").touch()
                     if prompt == "stuck":
                         await asyncio.Event().wait()
-                    raise
                 return
             yield "こん"
             yield "にちは"

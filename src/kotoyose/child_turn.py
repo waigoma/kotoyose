@@ -302,8 +302,10 @@ class ChildTurns:
                 )
                 if key:
                     self._warm[key] = warm
+            items = None
             try:
-                async for item in warm.runtime.stream(prompt):
+                items = warm.runtime.stream(prompt)
+                async for item in items:
                     timing.first_output()
                     if self._down:
                         return
@@ -328,6 +330,9 @@ class ChildTurns:
                 await self._emit_error(stream, str(exc), exc.partial_result, exc.diagnostics, exc.retryable)
             except asyncio.CancelledError:
                 timing.outcome = "cancelled"
+                # A cancelled send can leave the runtime suspended at its last yield.
+                if (close := getattr(items, "aclose", None)) is not None:
+                    await close()
                 raise
             finally:
                 if not keep_warm:
