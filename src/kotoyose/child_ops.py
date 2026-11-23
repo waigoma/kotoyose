@@ -65,6 +65,10 @@ def child_cli_env(provider: str, profile_id: str | None, *, login: bool = False)
                 env[home.env] = explicit
     else:
         profile = pinned_profile(provider, profile_id)
+        if profile.data_declaration is not None:
+            from .provider_data_runtime import data_env
+
+            return data_env()
         env.update(build_print_cli_env(profile, None))
         if login:
             env.update(profile.login_env)
@@ -101,7 +105,12 @@ def resolve_child_binary(provider: str, profile_id: str | None, home: Path) -> P
         default = "bundled" if Path(sys.executable).with_name("kotoyose-ready").is_file() else "system"
         binary = selected_cli(home, row, default=default)
     else:
-        binary = resolve_print_cli_binary(pinned_profile(provider, profile_id))
+        profile = pinned_profile(provider, profile_id)
+        if profile.data_declaration is not None:
+            from .provider_data_runtime import managed_binary
+
+            return managed_binary(profile.data_declaration, home)
+        binary = resolve_print_cli_binary(profile)
     if binary is None:
         raise FileNotFoundError(provider)
     binary = Path(binary)
@@ -377,7 +386,15 @@ class ChildOps:
             await self._send(stream, "status_error", {"message": "status refused by child policy"})
             return
         spec = status_spec(provider, profile_id)
-        state = "unknown" if spec is None else await self._cached_login_state(provider, profile_id, spec)
+        row = pinned_profile(provider, profile_id).data_declaration if spec and not sdk_provider(provider) else None
+        if row is None:
+            state = "unknown" if spec is None else await self._cached_login_state(provider, profile_id, spec)
+        else:
+            try:
+                async with _probe_scope(row.status_timeout):
+                    state = await self._read_login_state(provider, profile_id, spec)
+            except (OSError, ValueError, TimeoutError):
+                state = "unknown"
         await self._send(stream, "status_result", {"state": state})
 
     async def _cached_login_state(self, provider: str, profile_id: str | None, spec: PrintCliLoginSpec) -> str:

@@ -13,8 +13,11 @@ from urllib.parse import urlsplit
 
 from .acp_spec import AcpSpec
 from .cli_install_spec import CliArtifact, CliInstallSpec
+from .print_cli_grok_profile import (
+    DEVICE_LOGIN_URL_PATTERN, GROK_ACP_ARGV, GROK_DEVICE_CODE_PATTERN, GROK_READ_FLAGS, GROK_SIGNED_OUT_PATTERN,
+)
 from .print_cli_profiles import PrintCliProfile, builtin_print_cli_profiles
-from .provider_login import PrintCliLoginSpec
+from .provider_login import LoginFlowKind, PrintCliLoginSpec
 from .provider_spec import BUILTIN_PROVIDERS, ChildTurnSpec
 
 SCHEMA = "kotoyose.provider-data/1"
@@ -36,7 +39,7 @@ _SHELL = re.compile(
     re.I,
 )
 _CREDENTIAL = re.compile(r"(?i)(api[_-]?key|token|secret|password|credential)")
-_ACP_ARGV = {("acp", "--model", "{model}"), ("agent", "--no-leader", "--model", "{model}", "stdio")}
+_ACP_ARGV = {("acp", "--model", "{model}"), GROK_ACP_ARGV, GROK_READ_FLAGS + GROK_ACP_ARGV}
 _LOGIN_ARGV = {("login",), ("login", "--device-auth")}
 _STATUS_ARGV = {("status",), ("login", "status"), ("models",)}
 _PRINT_ARGV = {("--", "{prompt}"), ("--prompt={prompt}",)}
@@ -114,13 +117,7 @@ def hostname(value):
 
 
 def check_url(value, hosts):
-    """Accept a literal https URL on a declared download host.
-
-    Percent-encoded dots and slashes are rejected so a path cannot hide ``..`` or an
-    extra segment. A future downloader must pin the first hop to that host, refuse
-    redirects to any other host, refuse private and loopback addresses, and cap
-    decompressed size. This check does not fetch the URL.
-    """
+    """Accept a literal HTTPS URL on an exact declared host."""
     url = _text(value, 2048)
     parsed = urlsplit(url)
     if (
@@ -202,20 +199,47 @@ def _print_arguments(value, *, stdin: bool) -> tuple[str, ...]:
 
 
 def _argv(value, allowed, placeholders):
-    if not isinstance(value, list) or tuple(_argv_token(_text(item), placeholders) for item in value) not in allowed:
+    if not isinstance(value, list):
         raise ValueError("unsupported declaration arguments")
-    return tuple(value)
+    tokens = tuple(_text(item) for item in value)
+    if tokens in allowed:
+        return tokens
+    for token in tokens:
+        _argv_token(token, placeholders)
+    raise ValueError("unsupported declaration arguments")
 
 
 def _command(value, operation, allowed, placeholders):
-    optional = ("placeholders",) if placeholders else ("timeout_seconds",)
-    obj = _object(value, ("argv",), optional)
+    obj = _object(value, ("argv", "placeholders"))
     argv = _argv(obj["argv"], allowed, {f"{{{name}}}" for name in placeholders})
-    if placeholders and obj.get("placeholders") != list(placeholders):
+    if obj["placeholders"] != list(placeholders):
         raise ValueError(f"{operation} placeholders do not match the driver contract")
-    if not placeholders and (type(obj.get("timeout_seconds")) is not int or not 1 <= obj["timeout_seconds"] <= 120):
-        raise ValueError(f"invalid {operation} timeout")
     return argv
+
+
+def _timeout(operation, value, maximum):
+    if type(value) is not int or not 1 <= value <= maximum:
+        raise ValueError(f"invalid {operation} timeout")
+    return value
+
+
+def _login_operations(operations, hosts):
+    login = _object(operations["login"], ("argv", "timeout_seconds"), ("flow",))
+    status = _object(operations["status"], ("argv", "timeout_seconds"), ("signed_out_pattern",))
+    login_argv = _argv(login["argv"], _LOGIN_ARGV, ())
+    status_argv = _argv(status["argv"], _STATUS_ARGV, ())
+    flow = login.get("flow", "browser_wait")
+    if flow != "browser_wait" and (flow != "device_code" or login_argv != ("login", "--device-auth") or not hosts):
+        raise ValueError("unsupported declaration login flow")
+    signed_out = status.get("signed_out_pattern")
+    if signed_out is not None and (status_argv != ("models",) or signed_out != GROK_SIGNED_OUT_PATTERN):
+        raise ValueError("unsupported declaration signed-out pattern")
+    return PrintCliLoginSpec(
+        command=login_argv, status_command=status_argv, url_pattern=DEVICE_LOGIN_URL_PATTERN, url_hosts=hosts,
+        user_code_pattern=GROK_DEVICE_CODE_PATTERN if flow == "device_code" else None,
+        success_json_field=None, signed_out_pattern=signed_out,
+        cli_timeout_seconds=_timeout("login", login["timeout_seconds"], 300 if flow == "device_code" else 120),
+    ), flow, _timeout("status", status["timeout_seconds"], 120)
 
 
 @dataclass(frozen=True)
@@ -245,6 +269,7 @@ class Declaration:
     print_argv: tuple[str, ...]
     prompt_via: str
     login: PrintCliLoginSpec
+    login_flow: LoginFlowKind
     status_timeout: int
     output_guard_env: tuple[str, ...]
 
@@ -294,7 +319,7 @@ class Declaration:
             argv_template=self.print_argv, surfaces=surfaces, settings_flag=None,
             parser="text" if self.print_argv else "",
             login_home_env="HOME", exit_codes={}, quota_error_patterns=(), env_allowlist=(),
-            install=self.install, acp=self.acp, login=self.login, login_flow="browser_wait",
+            install=self.install, acp=self.acp, login=self.login, login_flow=self.login_flow,
             child_turn=ChildTurnSpec(skill_format="none", output_guard_env=self.output_guard_env),
             display_name=self.name, terminal_login="hidden", data_declaration=self, add_dir_flag=None,
         )
@@ -363,8 +388,7 @@ def parse_declaration(raw: bytes) -> Declaration:
     if len(versions) != 1:
         raise ValueError("platforms must share an exact release version")
     operations = _object(body["operations"], ("login", "status"))
-    login_argv = _command(operations["login"], "login", _LOGIN_ARGV, ())
-    status_argv = _command(operations["status"], "status", _STATUS_ARGV, ())
+    login, login_flow, status_timeout = _login_operations(operations, login_hosts)
     acp = None
     print_argv = ()
     prompt_via = "argv"
@@ -386,11 +410,7 @@ def parse_declaration(raw: bytes) -> Declaration:
         _display_text(identity["publisher"]), driver_id, driver["contract_version"],
         CliInstallSpec(versions.pop(), tuple(row.artifact for row in platforms)), tuple(platforms),
         download, login_hosts, runtime, acp, print_argv, prompt_via,
-        PrintCliLoginSpec(
-            command=login_argv, status_command=status_argv, url_pattern="", url_hosts=login_hosts,
-            success_json_field=None, cli_timeout_seconds=operations["login"]["timeout_seconds"],
-        ),
-        operations["status"]["timeout_seconds"],
+        login, login_flow, status_timeout,
         _array(body.get("output_guard_env", []), _env_name, 16),
     )
 

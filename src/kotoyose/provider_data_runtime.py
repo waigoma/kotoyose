@@ -9,6 +9,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -19,13 +20,14 @@ import subprocess
 import tempfile
 import threading
 import time
+from typing import BinaryIO
 
 from .cli_install_spec import platform_key
 from .config_paths import default_data_dir
 from .provider_data import Declaration
 from .provider_data_storage import atomic_write, locked, private_directory, private_read, restrict_owner_directory
 
-_MAX_BYTES = 64 * 1024 * 1024
+MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
 _CAPTURE_LIMIT = 64 * 1024
 _ENV_KEYS = frozenset({"HOME", "USERPROFILE", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "TZ"})
 _LOGIN_LOCATION = frozenset({"HOME", "USERPROFILE"})
@@ -184,6 +186,20 @@ def ensure_executable(row: Declaration, child_home: Path | None) -> None:
         raise DeclarationRejected("provider declaration is not in the host catalog")
 
 
+_DIGEST_CACHE: dict[str, tuple[tuple[int, int, int, int], str]] = {}
+
+
+def _cached_digest(path: Path, info: os.stat_result) -> str:
+    """100 MB を超えるバイナリを hello や表示のたびに読み直さない。inode・大きさ・時刻が同じなら前の値を使う。"""
+    key = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    cached = _DIGEST_CACHE.get(str(path))
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    digest = _digest(path)
+    _DIGEST_CACHE[str(path)] = (key, digest)
+    return digest
+
+
 def installed_path(row: Declaration, child_home: Path | None) -> Path | None:
     try:
         platform = row.platform(platform_key())
@@ -197,10 +213,12 @@ def installed_path(row: Declaration, child_home: Path | None) -> Path | None:
         path = release / platform.binary
         info = path.lstat()
         if (
-            not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o500
+            or not isinstance(record, dict)
             or record.get("artifact") != platform.artifact.digest
             or record.get("version") != row.install.version
-            or record.get("executable") != _digest(path)
+            or record.get("executable") != platform.artifact.digest.removeprefix("sha256:")
+            or record["executable"] != _cached_digest(path, info)
         ):
             return None
         return path
@@ -225,34 +243,46 @@ def managed_binary(row: Declaration, child_home: Path | None) -> Path:
 
 
 def install_bytes(row: Declaration, payload: bytes, *, child_home: Path | None, source: str) -> Path:
-    """Install bytes whose SHA-256 is the pin. The caller has already approved the declaration."""
+    return install_stream(row, BytesIO(payload), child_home=child_home, source=source)
+
+
+def install_stream(row: Declaration, payload: BinaryIO, *, child_home: Path | None, source: str) -> Path:
+    """Verify the pin before enabling execution and publishing the release."""
     ensure_executable(row, child_home)
     platform = row.platform(platform_key())
     assert platform is not None
-    if len(payload) == 0 or len(payload) > _MAX_BYTES:
-        raise ValueError("artifact exceeds its size limit")
-    actual = hashlib.sha256(payload).hexdigest()
-    if "sha256:" + actual != platform.artifact.digest:
-        raise ValueError("artifact SHA-256 mismatch")
+    if platform.artifact.format != "raw":
+        raise ValueError("archive install is not enabled for this local artifact")
     release = _release(row, child_home)
     with locked(release.parent):
-        if existing := installed_path(row, child_home):
-            return existing
-        if release.exists() or release.is_symlink():
-            raise ValueError("managed release already exists with invalid contents")
         with tempfile.TemporaryDirectory(dir=release.parent, prefix=".install-") as temporary:
             stage = Path(temporary)
             binary = stage / platform.binary
-            if platform.artifact.format != "raw":
-                raise ValueError("archive install is not enabled for this local artifact")
-            binary.write_bytes(payload)
+            with binary.open("xb") as destination:
+                size = 0
+                while chunk := payload.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > MAX_ARTIFACT_BYTES:
+                        raise ValueError("artifact exceeds its size limit")
+                    destination.write(chunk)
+                destination.flush()
+                os.fsync(destination.fileno())
+            actual = _digest(binary)
+            if not size or "sha256:" + actual != platform.artifact.digest:
+                raise ValueError("artifact SHA-256 mismatch")
+            ensure_executable(row, child_home)
+            if existing := installed_path(row, child_home):
+                return existing
+            if release.exists() or release.is_symlink():
+                raise ValueError("managed release already exists with invalid contents")
             binary.chmod(0o500)
-            if _digest(binary) != actual:
-                raise ValueError("staged artifact changed")
             output = _run(binary, ("--version",), timeout=15, child_home=child_home, row=row, check=True)
             text = output.stdout[:1024].decode("utf-8", errors="replace")
             if not re.search(rf"(?<![\w.-])v?{re.escape(row.install.version)}(?![\w.-])", text):
                 raise ValueError("artifact reported an unexpected version")
+            if _digest(binary) != actual:
+                raise ValueError("staged artifact changed during the version check")
+            ensure_executable(row, child_home)
             atomic_write(stage / "manifest.json", json.dumps({
                 "url": source, "version": row.install.version, "artifact": platform.artifact.digest,
                 "executable": actual, "platform": platform.artifact.platform,
@@ -269,9 +299,10 @@ def install_local(row: Declaration, artifact: Path, *, child_home: Path | None =
     """Install a local file after checking the declaration pin. Used for the fake CLI and tests."""
     path = artifact.absolute()
     info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BYTES:
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ARTIFACT_BYTES:
         raise ValueError("local artifact must be a regular file")
-    return install_bytes(row, path.read_bytes(), child_home=child_home, source=f"file:{path.name}")
+    with path.open("rb") as payload:
+        return install_stream(row, payload, child_home=child_home, source=f"file:{path.name}")
 
 
 def _capture(proc: subprocess.Popen, timeout: float) -> bytes:
@@ -331,7 +362,8 @@ def _run(binary: Path, argv: tuple[str, ...], *, timeout: int, child_home, row: 
         try:
             try:
                 stdout = _capture(proc, timeout)
-            except TimeoutError:
+                code = proc.wait(timeout=5)
+            except (TimeoutError, subprocess.TimeoutExpired):
                 kill()
                 with suppress(subprocess.TimeoutExpired):
                     proc.wait(timeout=5)
@@ -341,7 +373,6 @@ def _run(binary: Path, argv: tuple[str, ...], *, timeout: int, child_home, row: 
                 with suppress(subprocess.TimeoutExpired):
                     proc.wait(timeout=5)
                 raise
-            code = proc.wait(timeout=5)
         finally:
             untrack_process(row.id, proc.pid)
             if proc.stdout is not None:

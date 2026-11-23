@@ -470,6 +470,8 @@ def _prepare(home: Path, payload: dict) -> dict:
             raise ChildTurnError(f"provider '{declared.id}' is not allowed")
         if payload.get("declaration_sha256") != declared.sha256 or payload.get("capability") != "read":
             raise ChildTurnError("unapproved or changed provider declaration")
+        if _mapping(preset.get("agent")).get("surface") not in (None, "read"):
+            raise ChildTurnError("data provider declarations support only read")
     elif driver not in policy.adapters:
         raise ChildTurnError(f"adapter '{driver}' is not allowed")
     from .child_components import providers

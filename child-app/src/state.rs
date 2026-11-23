@@ -370,13 +370,14 @@ pub struct Catalog {
     pub adapters: Vec<String>,
     pub mcp: Vec<Value>,
     pub quota_providers: Vec<String>,
+    pub providers: Vec<Value>,
 }
 
 pub async fn catalog(home: &Path, python: Option<&Path>) -> Result<Catalog> {
     let source = fs::read_to_string(home.join("policy.json")).context("cannot read policy.json")?;
     let policy = Policy::parse(&source)?;
     policy.validate()?;
-    let available = match available_adapters(home, python).await {
+    let mut available = match available_adapters(home, python).await {
         Ok(adapters) => adapters,
         Err(error)
             if policy
@@ -388,6 +389,21 @@ pub async fn catalog(home: &Path, python: Option<&Path>) -> Result<Catalog> {
         }
         Err(_) => legacy_adapters(python),
     };
+    let providers: Vec<_> = crate::declarations::installed_providers(home.to_owned())
+        .await
+        .into_iter()
+        .filter(|row| {
+            [row["provider"].as_str(), row["profile"].as_str()]
+                .into_iter()
+                .flatten()
+                .any(|name| policy.adapters.iter().any(|adapter| adapter == name))
+        })
+        .collect();
+    available.extend(
+        providers
+            .iter()
+            .filter_map(|row| row["provider"].as_str().map(str::to_owned)),
+    );
     let mcp = policy
         .mcp
         .iter()
@@ -407,6 +423,7 @@ pub async fn catalog(home: &Path, python: Option<&Path>) -> Result<Catalog> {
             .collect(),
         mcp,
         quota_providers: policy.logins,
+        providers,
     })
 }
 

@@ -14,6 +14,16 @@ _GROK_BINARY_URLS = (
     "https://x.ai/cli/grok-{version}-{os}-{arch}",
     "https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-{version}-{os}-{arch}",
 )
+GROK_ACP_ARGV = ("agent", "--no-leader", "--model", "{model}", "stdio")
+GROK_READ_FLAGS = (
+    "--permission-mode", "dontAsk", "--no-subagents", "--disable-web-search",
+    "--tools", "Read,Grep,Glob",
+    "--allow", "Read", "--allow", "Grep", "--allow", "Glob",
+    "--deny", "Bash", "--deny", "Edit", "--deny", "Write", "--deny", "MCPTool",
+)
+DEVICE_LOGIN_URL_PATTERN = r"https://[^\s<>\"'\x00-\x1f\x7f]+"
+GROK_DEVICE_CODE_PATTERN = r"(?i)\b([a-z0-9]{4}-[a-z0-9]{4})\b"
+GROK_SIGNED_OUT_PATTERN = r"(?i)\bnot authenticated\b"
 
 
 def grok_profile() -> PrintCliProfile:
@@ -22,7 +32,7 @@ def grok_profile() -> PrintCliProfile:
 
     return PrintCliProfile(
         id="grok",
-        acp=AcpSpec(("agent", "--no-leader", "--model", "{model}", "stdio"), usage_parser="grok_acp_meta_v1"),
+        acp=AcpSpec(GROK_ACP_ARGV, usage_parser="grok_acp_meta_v1"),
         provider="grok",
         display_name="Grok Build",
         binary="grok",
@@ -42,12 +52,7 @@ def grok_profile() -> PrintCliProfile:
             "--single={prompt}",
         ),
         surfaces={
-            "read": SurfaceCliSpec(extra_args=(
-                "--permission-mode", "dontAsk", "--no-subagents", "--disable-web-search",
-                "--tools", "Read,Grep,Glob",
-                "--allow", "Read", "--allow", "Grep", "--allow", "Glob",
-                "--deny", "Bash", "--deny", "Edit", "--deny", "Write", "--deny", "MCPTool",
-            )),
+            "read": SurfaceCliSpec(extra_args=GROK_READ_FLAGS),
             # Grok calls this always-approve mode. It avoids tool approval prompts.
             "write": SurfaceCliSpec(extra_args=("--permission-mode", "bypassPermissions")),
         },
@@ -88,12 +93,12 @@ def grok_profile() -> PrintCliProfile:
         login_flow="device_code",
         login=PrintCliLoginSpec(
             command=("login", "--device-auth"),
-            url_pattern=r"https://[^\s<>\"'\x00-\x1f\x7f]+",
+            url_pattern=DEVICE_LOGIN_URL_PATTERN,
             url_hosts=("accounts.x.ai", "auth.x.ai", "x.ai", "grok.com"),
-            user_code_pattern=r"(?i)\b([a-z0-9]{4}-[a-z0-9]{4})\b",
+            user_code_pattern=GROK_DEVICE_CODE_PATTERN,
             cli_timeout_seconds=300,
             status_command=("models",),
-            signed_out_pattern=r"(?i)\bnot authenticated\b",
+            signed_out_pattern=GROK_SIGNED_OUT_PATTERN,
             success_json_field=None,
         ),
         egress_hosts=("cli-chat-proxy.grok.com", "auth.x.ai"),

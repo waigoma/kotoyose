@@ -55,6 +55,8 @@ def private_directory(path: Path) -> Path:
 
     _require_posix()
     path = path.absolute()
+    # The system root can have a mapped UID in a user namespace.
+    system_owner = Path(path.anchor).stat().st_uid
     for parent in reversed((path, *path.parents)):
         try:
             info = parent.lstat()
@@ -62,8 +64,10 @@ def private_directory(path: Path) -> Path:
             parent.mkdir(mode=0o700, exist_ok=True)
             info = parent.lstat()
         if (
-            not stat.S_ISDIR(info.st_mode) or info.st_uid not in {0, os.getuid()}
-            or (info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX and parent != path))
+            not stat.S_ISDIR(info.st_mode) or info.st_uid not in {system_owner, os.getuid()}
+            or (info.st_mode & 0o022 and not (
+                info.st_uid == system_owner and info.st_mode & stat.S_ISVTX and parent != path
+            ))
         ):
             raise ValueError("unsafe provider storage directory")
     if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:

@@ -8,7 +8,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Result, bail};
@@ -23,6 +23,7 @@ fn root(home: &Path) -> PathBuf {
     home.join("provider-declarations")
 }
 
+#[cfg(test)]
 fn platform_key() -> String {
     let arch = match std::env::consts::ARCH {
         "x86_64" => "x64",
@@ -131,14 +132,31 @@ fn python_program() -> Result<PathBuf> {
     crate::state::python()
 }
 
-fn python_validate(payload: &Value) -> Result<Value> {
-    let mut child = Command::new(python_program()?)
-        .args(["-I", "-m", "kotoyose.provider_data_child", "validate"])
+fn validator(command: &mut Command) -> &mut Command {
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env_clear()
         .env("PYTHON_DOTENV_DISABLED", "1")
+        .args(["-I", "-m", "kotoyose.provider_data_child", "validate"])
+}
+
+fn validation_result(output: std::process::Output) -> Result<Value> {
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr);
+        let message = message.trim();
+        bail!(if message.is_empty() {
+            "invalid declaration".to_owned()
+        } else {
+            message.to_owned()
+        });
+    }
+    serde_json::from_slice(&output.stdout).map_err(|_| anyhow::anyhow!("invalid declaration"))
+}
+
+fn python_validate(payload: &Value) -> Result<Value> {
+    let mut child = validator(&mut Command::new(python_program()?))
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .spawn()
         .map_err(|_| anyhow::anyhow!("declaration validator is unavailable"))?;
@@ -151,16 +169,7 @@ fn python_validate(payload: &Value) -> Result<Value> {
     let output = child
         .wait_with_output()
         .map_err(|_| anyhow::anyhow!("declaration validator is unavailable"))?;
-    if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr);
-        let message = message.trim();
-        bail!(if message.is_empty() {
-            "invalid declaration".to_owned()
-        } else {
-            message.to_owned()
-        });
-    }
-    serde_json::from_slice(&output.stdout).map_err(|_| anyhow::anyhow!("invalid declaration"))
+    validation_result(output)
 }
 
 fn checked_offer(offer: &Value) -> Result<Value> {
@@ -243,96 +252,56 @@ pub fn list(home: &Path) -> Value {
 
 pub fn approve(home: &Path, id: &str, sha256: &str, capability: &str) -> Result<Value> {
     ensure_supported()?;
-    if capability != "read" || !identifier(id) || sha256.len() != 64 {
-        bail!("only the read capability can be approved")
-    }
-    let current = host_fingerprint(home)?;
-    let offered = read_json(&root(home).join("offered.json"))
-        .ok_or_else(|| anyhow::anyhow!("no offered declaration"))?;
-    if offered["host_fingerprint"].as_str() != Some(current.as_str()) {
-        bail!("offered declarations are not from the current host")
-    }
-    let offer = offered["offers"]
-        .as_array()
-        .and_then(|rows| {
-            rows.iter()
-                .find(|row| {
-                    row["id"].as_str() == Some(id) && row["sha256"].as_str() == Some(sha256)
-                })
-                .cloned()
-        })
-        .ok_or_else(|| anyhow::anyhow!("no matching offered declaration"))?;
-    let document = offer["document"].as_str().unwrap_or("");
-    if sha256_hex(document.as_bytes()) != sha256 {
-        bail!("catalog declaration pin does not match")
-    }
-    let validated = python_validate(&json!({
-        "action": "approval",
-        "document": document,
+    python_validate(&json!({
+        "action": "approve",
+        "home": home.to_string_lossy(),
         "id": id,
         "sha256": sha256,
-    }))?;
-    let stored = checked_offer(&validated)?;
-    if validated["platform"].as_str() != Some(platform_key().as_str()) {
-        bail!("no artifact for this platform");
-    }
-    let stored_id = stored["id"].as_str().unwrap_or("");
-    if stored_id != id {
-        bail!("offer id does not match identity.id");
-    }
-    let record = json!({
-        "host_fingerprint": current,
-        "sha256": stored["sha256"],
-        "capability": "read",
-        "platform": validated["platform"].as_str().unwrap_or(""),
-        "document": stored["document"],
-        "approved_at": chrono_stamp(),
-    });
-    write_private(
-        &root(home)
-            .join("approved")
-            .join(format!("{stored_id}.json")),
-        serde_json::to_vec(&record)?.as_slice(),
-    )
-    .map_err(|_| anyhow::anyhow!("could not store the approval"))?;
-    Ok(list(home))
+        "capability": capability,
+    }))
 }
 
 pub fn revoke(home: &Path, id: &str) -> Result<Value> {
     ensure_supported()?;
-    if !identifier(id) {
-        bail!("invalid provider declaration")
-    }
-    let path = root(home).join("approved").join(format!("{id}.json"));
-    let record =
-        read_json(&path).ok_or_else(|| anyhow::anyhow!("provider declaration is not approved"))?;
-    let mut revoked = read_json(&root(home).join("revoked.json"))
-        .and_then(|value| value.as_array().cloned())
-        .unwrap_or_default();
-    revoked.push(json!({
-        "id": id,
-        "sha256": record["sha256"].as_str().unwrap_or(""),
-        "host_fingerprint": record["host_fingerprint"].as_str().unwrap_or(""),
-    }));
-    write_private(
-        &root(home).join("revoked.json"),
-        serde_json::to_vec(&json!(revoked))?.as_slice(),
-    )
-    .map_err(|_| anyhow::anyhow!("could not store the revocation"))?;
-    fs::remove_file(path).map_err(|_| anyhow::anyhow!("could not remove the approval"))?;
-    Ok(list(home))
+    python_validate(&json!({"action": "revoke", "home": home.to_string_lossy(), "id": id}))
 }
 
-fn chrono_stamp() -> String {
-    // Seconds since the epoch are enough for the approval record. The child does not display them as a clock.
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|time| time.as_secs())
-        .unwrap_or(0);
-    format!("{seconds}")
+pub(crate) fn has_approval_file(home: &Path, id: &str) -> bool {
+    cfg!(target_os = "linux")
+        && identifier(id)
+        && root(home)
+            .join("approved")
+            .join(format!("{id}.json"))
+            .is_file()
 }
 
-pub fn advertised(home: &Path) -> Vec<Value> {
+pub async fn install(home: &Path, id: &str, sha256: &str) -> Result<Value> {
+    use tokio::io::AsyncWriteExt;
+
+    ensure_supported()?;
+    let mut command = Command::new(python_program()?);
+    validator(&mut command);
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn()?;
+    let request = serde_json::to_vec(&json!({
+        "action": "install", "home": home.to_string_lossy(), "id": id, "sha256": sha256,
+    }))?;
+    let output = tokio::time::timeout(Duration::from_secs(90), async move {
+        child
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(&request)
+            .await?;
+        child.wait_with_output().await
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("Artifact installation timed out"))??;
+    validation_result(output)
+}
+
+fn advertised(home: &Path) -> Vec<Value> {
     if cfg!(windows) || !root(home).join("approved").is_dir() {
         return Vec::new();
     }
@@ -343,6 +312,12 @@ pub fn advertised(home: &Path) -> Vec<Value> {
     .ok()
     .and_then(|value| value["providers"].as_array().cloned())
     .unwrap_or_default()
+}
+
+pub async fn installed_providers(home: PathBuf) -> Vec<Value> {
+    tokio::task::spawn_blocking(move || advertised(&home))
+        .await
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

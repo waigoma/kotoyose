@@ -741,3 +741,64 @@ test('host declarations render only the validated preview for this machine', asy
   );
   assert.equal(renderer.includes('JSON.parse'), false);
 });
+
+test('an approved declaration can retry installation and open its device login', async () => {
+  const sha256 = 'ab'.repeat(32);
+  let approved = false;
+  let installed = false;
+  let installAttempts = 0;
+  const ui = browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') {
+      return [200, { ...policyRead(), available_adapters: installed ? ['grok-build'] : [] }];
+    }
+    if (path === '/api/provider-declarations') {
+      return [200, { offers: [{
+        id: 'grok-build', capability: 'read', sha256, display_name: 'Grok Build',
+        status: approved ? 'approved' : 'pending', can_install: approved, installed, local_login: true,
+      }] }];
+    }
+    if (path === '/api/provider-declarations/grok-build') {
+      assert.equal(method, 'POST');
+      assert.deepEqual(body, { sha256, capability: 'read' });
+      approved = true;
+      return [200, {}];
+    }
+    if (path === '/api/provider-declarations/grok-build/install') {
+      assert.equal(method, 'POST');
+      assert.deepEqual(body, { sha256 });
+      if (++installAttempts === 1) return [422, { error: 'Artifact download failed (DNS lookup failed)' }];
+      if (installAttempts === 2) return [422, { error: 'artifact SHA-256 mismatch' }];
+      installed = true;
+      return [200, { installed }];
+    }
+    if (path === '/api/login/status/grok-build') return [200, { state: 'logged_out' }];
+    if (path === '/api/login/grok-build' && method === 'POST') return [200, { state: 'running' }];
+    assert.equal(path, '/api/login/grok-build');
+    return [200, { state: 'running', url: 'https://auth.x.ai/device', device_code: 'ABCD-1234' }];
+  });
+  await flush();
+  const card = ui.elements.get('host-declarations');
+  const findButton = (text) => card.querySelectorAll('button').find((item) => item.textContent === text);
+  const click = (text) => findButton(text).listeners.get('click')();
+  assert.equal(findButton('Install'), undefined);
+  await click('Approve');
+  assert.equal(findButton('Log in'), undefined);
+  await click('Install');
+  assert.match(ui.elements.get('components-message').textContent, /DNS lookup failed/);
+  await click('Install');
+  assert.match(ui.elements.get('components-message').textContent, /SHA-256 mismatch/);
+  await click('Install');
+  await flush();
+  assert.equal(findButton('Install'), undefined);
+  assert.equal(card.querySelectorAll('input')[0].disabled, false);
+  click('Log in');
+  await flush();
+  ui.timeouts.shift()();
+  await flush();
+  assert.equal(card.querySelectorAll('a')[0].href, 'https://auth.x.ai/device');
+  assert.ok(card.querySelectorAll('p').some((item) => item.textContent.includes('ABCD-1234')));
+  assert.equal(card.querySelectorAll('form').length, 0);
+});

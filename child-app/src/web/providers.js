@@ -4,6 +4,7 @@ let componentsBusy = false;
 let componentsLoading = false;
 let providerVisit = 0;
 const providerCards = new Map();
+const declarationCards = new Map();
 const loginStates = new Map();
 const startingLogins = new Set();
 const cancellingLogins = new Set();
@@ -49,6 +50,11 @@ function updateProviderPolicyControls() {
     adapter.disabled = readonly || (!adapter.checked && !canUse);
     quota.disabled = readonly;
     unavailable.hidden = provider.packages.length > 0 && (!revision || canUse);
+  }
+  for (const { provider, adapter } of declarationCards.values()) {
+    adapter.checked = savedPolicy?.adapters.includes(provider.driver) ?? false;
+    adapter.disabled = closed || !revision || policyBusy || Boolean(policyError)
+      || (!adapter.checked && !availableAdapters.includes(provider.driver));
   }
 }
 
@@ -177,8 +183,8 @@ function renderProviders({ providers, installed, can_manage_packages: canManage,
 
 function updateProviderRuntimeControls() {
   const loginBusy = startingLogins.size > 0 || [...loginStates.values()].some((view) => view.state === 'running');
-  for (const { provider, runtime, loginButton, cancelButton } of providerCards.values()) {
-    runtime.disabled = closed || componentsBusy || componentsLoading || loginBusy;
+  for (const { provider, runtime, loginButton, cancelButton } of [...providerCards.values(), ...declarationCards.values()]) {
+    if (runtime) runtime.disabled = closed || componentsBusy || componentsLoading || loginBusy;
     if (loginButton) loginButton.disabled = closed || componentsBusy || componentsLoading || startingLogins.has(provider.id);
     if (cancelButton) cancelButton.disabled = closed || cancellingLogins.has(provider.id);
   }
@@ -250,7 +256,7 @@ function authorizationForm(provider) {
 function setLogin(provider, view) {
   if (JSON.stringify(loginStates.get(provider)) === JSON.stringify(view)) return;
   loginStates.set(provider, view);
-  const card = providerCards.get(provider);
+  const card = providerCards.get(provider) || declarationCards.get(provider);
   if (card) renderLogin(card);
   updateProviderRuntimeControls();
 }
@@ -351,6 +357,7 @@ function renderHostDeclarations(payload) {
   const host = document.getElementById('host-declarations');
   if (!host) return;
   host.replaceChildren();
+  declarationCards.clear();
   host.append(textLine('h2', 'card-title', 'Host declarations'));
   const offers = payload && Array.isArray(payload.offers) ? payload.offers : [];
   if (!offers.length) {
@@ -388,17 +395,49 @@ function renderHostDeclarations(payload) {
       commands.append(textLine('li', '', `${command.operation || ''}: ${argv}`));
     }
     content.append(element('h4', '', 'Commands'), commands);
-    const action = element('button', 'btn btn-sm', offer.status === 'approved' ? 'Revoke' : 'Approve');
-    action.type = 'button';
-    action.onclick = () => operate('components-message', action, async () => {
-      if (offer.status === 'approved') await api(`provider-declarations/${offer.id}`, undefined, 'DELETE');
-      else await api(`provider-declarations/${offer.id}`, { sha256: offer.sha256, capability: 'read' });
-      await loadHostDeclarations();
-    });
-    content.append(action);
+    const endpoint = `provider-declarations/${offer.id}`;
+    const actions = element('div', 'actions');
+    if (offer.status === 'approved') {
+      if (offer.installed) actions.append(textLine('p', 'hint', text.managedCli));
+      else if (offer.can_install) {
+        const install = button(text.install, () => operate('components-message', install, async () => {
+          message('components-message', text.applyingComponent);
+          await api(`${endpoint}/install`, { sha256: offer.sha256 });
+          await loadHostDeclarations();
+          message('components-message');
+          if (declarationCards.has(offer.id)) checkLogin(offer.id, providerVisit);
+        }));
+        actions.append(install);
+      }
+      const revoke = button('Revoke', () => operate('components-message', revoke, async () => {
+        await api(endpoint, undefined, 'DELETE');
+        loginStates.delete(offer.id);
+        await loadHostDeclarations();
+      }));
+      actions.append(revoke);
+    } else if (offer.capability === 'read') {
+      const approve = button('Approve', () => operate('components-message', approve, async () => {
+        await api(endpoint, { sha256: offer.sha256, capability: 'read' });
+        await loadHostDeclarations();
+        if (declarationCards.has(offer.id)) checkLogin(offer.id, providerVisit);
+      }));
+      actions.append(approve);
+    }
+    content.append(actions);
+    if (offer.installed && offer.local_login) {
+      const provider = { id: offer.id, driver: offer.id, local_login: true };
+      const login = element('div', 'form');
+      const adapter = checkBox(text.useOnChild, (enable) => changeProviderPolicy(provider, 'adapters', enable));
+      const entry = { provider, login, adapter: adapter.input, cliAvailable: true };
+      declarationCards.set(offer.id, entry);
+      renderLogin(entry);
+      content.append(login, adapter.wrapper);
+    }
     card.append(content);
     host.append(card);
   }
+  updateProviderPolicyControls();
+  updateProviderRuntimeControls();
 }
 
 async function loadHostDeclarations() {
@@ -409,6 +448,13 @@ async function loadHostDeclarations() {
     if (host) {
       host.replaceChildren(textLine('p', 'error', error.message || 'Could not load declarations.'));
     }
+    return;
+  }
+  if (declarationCards.size && revision) {
+    await operate('provider-policy-message', null, async () => {
+      availableAdapters = (await api('policy')).available_adapters;
+      updateProviderPolicyControls();
+    });
   }
 }
 
@@ -418,8 +464,8 @@ async function enterProviders() {
   await refreshComponents();
   await loadHostDeclarations();
   if (closed || activePage !== 'providers' || visit !== providerVisit) return;
-  for (const { provider } of providerCards.values()) {
-    if (provider.local_login && provider.login.status.length) checkLogin(provider.id, visit);
+  for (const { provider } of [...providerCards.values(), ...declarationCards.values()]) {
+    if (provider.local_login && (declarationCards.has(provider.id) || provider.login.status.length)) checkLogin(provider.id, visit);
     else if (provider.local_login) setLogin(provider.id, { state: 'unknown' });
   }
 }

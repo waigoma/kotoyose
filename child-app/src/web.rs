@@ -198,7 +198,12 @@ async fn guard(State(web): State<Web>, request: Request, next: Next) -> Response
             if authenticated {
                 web.activity.send_replace(Instant::now());
             }
-            timeout(Duration::from_secs(45), next.run(request))
+            let path = request.uri().path();
+            let installing = request.method() == Method::POST
+                && path.starts_with("/api/provider-declarations/")
+                && path.ends_with("/install");
+            let deadline = Duration::from_secs(if installing { 95 } else { 45 });
+            timeout(deadline, next.run(request))
                 .await
                 .unwrap_or_else(|_| {
                     ApiError::new(StatusCode::REQUEST_TIMEOUT, messages::WEB_TIMEOUT)
@@ -271,6 +276,10 @@ fn router(web: Web) -> Router {
         .route(
             "/api/provider-declarations/{id}",
             post(approve_declaration).delete(revoke_declaration),
+        )
+        .route(
+            "/api/provider-declarations/{id}/install",
+            post(install_declaration),
         )
         .route("/api/login/status/{provider}", post(login::check))
         .route(
@@ -476,17 +485,26 @@ async fn policy_adapters(
     home: &std::path::Path,
 ) -> Result<(Vec<String>, Option<String>), ApiError> {
     let python = state::python().ok();
-    match state::available_adapters(home, python.as_deref()).await {
-        Ok(adapters) => Ok((adapters, None)),
-        Err(components::AvailabilityError::Busy) => Err(ApiError::new(
-            StatusCode::CONFLICT,
-            messages::COMPONENT_BUSY,
-        )),
-        Err(components::AvailabilityError::Failed) => Ok((
+    let (mut adapters, warning) = match state::available_adapters(home, python.as_deref()).await {
+        Ok(adapters) => (adapters, None),
+        Err(components::AvailabilityError::Busy) => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                messages::COMPONENT_BUSY,
+            ));
+        }
+        Err(components::AvailabilityError::Failed) => (
             state::legacy_adapters(python.as_deref()),
             Some(messages::COMPONENT_PROBE_FAILED.into()),
-        )),
-    }
+        ),
+    };
+    adapters.extend(
+        crate::declarations::installed_providers(home.to_owned())
+            .await
+            .iter()
+            .filter_map(|row| row["provider"].as_str().map(str::to_owned)),
+    );
+    Ok((adapters, warning))
 }
 
 async fn load_policy(State(web): State<Web>) -> Result<Json<policy::Versioned>, ApiError> {
@@ -653,7 +671,11 @@ struct DeclarationApproval {
 }
 
 async fn list_declarations(State(web): State<Web>) -> Json<serde_json::Value> {
-    Json(crate::declarations::list(&web.home))
+    Json(
+        tokio::task::spawn_blocking(move || crate::declarations::list(&web.home))
+            .await
+            .unwrap_or_else(|_| json!({"offers": [], "error": "Could not load declarations."})),
+    )
 }
 
 async fn approve_declaration(
@@ -661,28 +683,57 @@ async fn approve_declaration(
     Path(id): Path<String>,
     Json(body): Json<DeclarationApproval>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    crate::declarations::approve(&web.home, &id, &body.sha256, &body.capability)
-        .map(Json)
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "Could not approve the provider declaration.",
-            )
-        })
+    tokio::task::spawn_blocking(move || {
+        let result = crate::declarations::approve(&web.home, &id, &body.sha256, &body.capability);
+        if result.is_ok() {
+            web.state.modify(|changes| changes.policy += 1);
+        }
+        result
+    })
+    .await
+    .map_err(|_| ApiError::internal("Could not approve the provider declaration."))?
+    .map(Json)
+    .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error.to_string()))
 }
 
 async fn revoke_declaration(
     State(web): State<Web>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    crate::declarations::revoke(&web.home, &id)
-        .map(Json)
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "Could not revoke the provider declaration.",
-            )
-        })
+    let home = web.home.clone();
+    let revoked = id.clone();
+    let view = tokio::task::spawn_blocking(move || crate::declarations::revoke(&home, &revoked))
+        .await
+        .map_err(|_| ApiError::internal("Could not revoke the provider declaration."))?
+        .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error.to_string()))?;
+    web.state.modify(|changes| changes.policy += 1);
+    let _ = web.login.cancel(&id).await;
+    Ok(Json(view))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeclarationInstall {
+    sha256: String,
+}
+
+async fn install_declaration(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+    Input(body): Input<DeclarationInstall>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _lock = LOCK.try_lock().map_err(|_| {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "A provider declaration installation is in progress.",
+        )
+    })?;
+    let result = crate::declarations::install(&web.home, &id, &body.sha256)
+        .await
+        .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+    web.state.modify(|changes| changes.policy += 1);
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]

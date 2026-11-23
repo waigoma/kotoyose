@@ -1510,7 +1510,11 @@ class HarnessConfig(BaseModel):
                     placement = ("jail" if preset.place == "jail" or preset.execution_environment == "isolated"
                                  else preset.agent.place if preset.agent is not None else "host")
                     try:
-                        validate_print_cli_connection(get_print_cli_profile(route.profile), conn, placement=placement)
+                        profile = get_print_cli_profile(route.profile)
+                        validate_print_cli_connection(profile, conn, placement=placement)
+                        if profile.data_declaration is not None and child_on_name(preset.on) is not None:
+                            if preset.mcp_refs or (preset.agent is not None and preset.agent.surface != "read"):
+                                raise ValueError("child data provider aliases support only read without MCP")
                     except ValueError as exc:
                         raise ValueError(f"{preset_name}: {exc}") from exc
                 if preset.agent is not None and preset.agent.place not in manifest.places:
@@ -1730,6 +1734,10 @@ def _load_yaml_config() -> HarnessConfig:
     if os.path.exists(path):
         with open(path) as f:
             data = load_config_yaml(f)
+        if path != os.devnull:
+            from .provider_data_host import reload_catalog
+
+            reload_catalog()
         cfg = HarnessConfig.model_validate(data)
     else:
         cfg = HarnessConfig()

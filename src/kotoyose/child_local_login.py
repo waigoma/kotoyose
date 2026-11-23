@@ -111,9 +111,7 @@ async def _capture_status(proc):
     return await proc.wait(), capture.decode("utf-8", "replace")
 
 
-async def _login_status(prefix, spec, platform, cwd, env, parent):
-    from .cli_login import _check_login_success
-
+async def _login_status(prefix, spec, platform, cwd, env, parent, timeout):
     parent.ensure_open()
     options = {"creationflags": subprocess.CREATE_NO_WINDOW} if platform == "win32" else {"start_new_session": True}
     proc = await asyncio.create_subprocess_exec(
@@ -121,10 +119,9 @@ async def _login_status(prefix, spec, platform, cwd, env, parent):
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options,
     )
     try:
-        code, output = await parent.wait(_capture_status(proc), _STATUS_TIMEOUT)
+        return await parent.wait(_capture_status(proc), timeout)
     finally:
         await _stop(proc, platform)
-    return _check_login_success(spec, code, output)
 
 
 async def _stop(proc, platform):
@@ -223,25 +220,40 @@ async def _run_console_login(prefix, spec, cwd, env, parent):
 
 async def run(home, provider, mode, platform, parent):
     """Run a pinned login or status check while the link's stdin remains open."""
-    from .child_ops import child_cli_env
+    from .provider_data_child import use_approved
+
+    with use_approved(home):
+        await _run(home, provider, mode, platform, parent)
+
+
+async def _run(home, provider, mode, platform, parent):
+    from .child_ops import _login_state, child_cli_env, resolve_child_binary
+    from .cli_login import _check_login_success
+    from .print_cli_profiles import get_print_cli_profile_for_provider
 
     row = next((row for row in providers() if row["id"] == provider), None)
-    if row is None:
+    profile = get_print_cli_profile_for_provider(provider) if row is None and platform == "linux" else None
+    declared = profile.data_declaration if profile is not None else None
+    if row is None and declared is None:
         _emit("unsupported")
         return
-    profile_id = row.get("profile")
-    provider = row.get("provider", provider)
-    try:
-        spec, flow, transport = _local_login(row, platform)
-    except PinnedCommandRejected:
-        _emit("unsupported")
-        return
+    if declared is not None:
+        profile_id = profile.id
+        spec, flow, transport = declared.login, declared.login_flow, "pty"
+    else:
+        profile_id = row.get("profile")
+        provider = row.get("provider", provider)
+        try:
+            spec, flow, transport = _local_login(row, platform)
+        except PinnedCommandRejected:
+            _emit("unsupported")
+            return
     status = status_spec(provider, profile_id)
     if mode == "status" and status is None:
         _emit("unsupported")
         return
     try:
-        prefix = _cli_prefix(home, row)
+        prefix = (str(resolve_child_binary(provider, profile_id, home)),) if declared else _cli_prefix(home, row)
     except (OSError, ValueError):
         _emit("unavailable")
         return
@@ -249,7 +261,8 @@ async def run(home, provider, mode, platform, parent):
         _emit("unavailable")
         return
     env = child_cli_env(provider, profile_id)
-    env.update({key: os.environ[key] for key in _BROWSER_ENV if key in os.environ})
+    if declared is None:
+        env.update({key: os.environ[key] for key in _BROWSER_ENV if key in os.environ})
     try:
         # A process that opened the browser can still have the temporary directory open.
         with tempfile.TemporaryDirectory(prefix="kotoyose-local-login-", ignore_cleanup_errors=True) as cwd:
@@ -264,11 +277,15 @@ async def run(home, provider, mode, platform, parent):
                 else:
                     result = await _run_console_login(prefix, spec, cwd, login_env, parent)
             if status is None:
-                from .cli_login import _check_login_success
-
                 logged_in = _check_login_success(spec, *result)
             else:
-                logged_in = await _login_status(prefix, status, platform, cwd, env, parent)
+                code, output = await _login_status(
+                    prefix, status, platform, cwd, env, parent, declared.status_timeout if declared else _STATUS_TIMEOUT,
+                )
+                if declared is not None:
+                    _emit(_login_state(provider, status, output.encode(), b"", code))
+                    return
+                logged_in = _check_login_success(status, code, output)
     except _ParentClosed:
         return
     except (OSError, ValueError, TimeoutError):

@@ -6,21 +6,28 @@ import asyncio
 import hashlib
 import json
 import os
+import socket
 import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+from textwrap import dedent
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from kotoyose.app import app
 from kotoyose.child_client import ChildRejected, child_session, enroll_child
+from kotoyose.child_local_login import _Parent, run as run_local_login
 from kotoyose.child_protocol import decode_frame, encode_frame
+from kotoyose.child_relay import fetch_child_login_status
 from kotoyose.child_server import ChildHub
 from kotoyose.child_turn import ChildTurnError, _build_runtime, _prepare
 from kotoyose.cli_install_spec import platform_key
+from kotoyose.config import HarnessConfig
+from kotoyose.print_cli_grok_profile import grok_profile
 from kotoyose.provider_data import parse_declaration, parse_offers, validate_catalog
 from kotoyose.provider_data_child import (
     approve,
@@ -30,18 +37,25 @@ from kotoyose.provider_data_child import (
     revoke,
     store_offers,
     use_approved,
+    validate_request,
 )
+from kotoyose import provider_data_download
 from kotoyose.provider_data_host import host_catalog, reload_catalog, upload_declaration
 from kotoyose.provider_data_runtime import (
     DeclarationRejected,
     data_env,
     install_local,
+    installed_path,
     operation,
 )
 from kotoyose.print_cli_profiles import get_print_cli_profile
+from kotoyose.runtime.base import RuntimeEvent, RuntimeResult
+from kotoyose.runtime.child import ChildRuntimeSession
+from kotoyose.session import get_or_resume_client
 
 _FINGERPRINT = "ab" * 32
 _OTHER_FINGERPRINT = "cd" * 32
+_GROK_DECLARATION = Path(__file__).resolve().parents[1] / "examples/provider-declarations/grok-build.json"
 
 
 @pytest.fixture(autouse=True)
@@ -755,3 +769,250 @@ def test_revoke_and_timeout_stop_the_declared_process_group(tmp_path):
     finally:
         if Path(f"/proc/{grandchild}").exists():
             os.kill(grandchild, 9)
+
+
+def test_grok_build_declaration_matches_the_host_pin_and_read_contract():
+    row = parse_declaration(_GROK_DECLARATION.read_bytes())
+    host = grok_profile()
+    pin = host.install.artifact_for("linux-x64")
+    assert row.id == row.profile_id == "grok-build"
+    assert row.driver == "cli.acp"
+    assert row.install.version == host.install.version
+    assert tuple(item.artifact.platform for item in row.platforms) == ("linux-x64",)
+    target = row.platform("linux-x64")
+    assert target.capability == "read"
+    assert target.binary == host.binary
+    assert target.artifact.digest == pin.digest
+    assert target.artifact.url_templates == tuple(
+        url.format(version=host.install.version, os=pin.os, arch=pin.arch) for url in pin.url_templates
+    )
+    assert row.runtime_hosts == host.egress_hosts
+    assert row.login_hosts == host.login.url_hosts
+    assert row.login == host.login
+    assert row.login_flow == host.login_flow
+    assert row.acp.argv == host.surfaces["read"].extra_args + host.acp.argv
+    assert validate_catalog((row,)) == (row,)
+
+
+def _grok_host_config() -> dict:
+    return {
+        "connections": {"dev": {
+            "provider": "grok-build", "kind": "subscription", "profile": "grok-build", "on": "child:box",
+            "data_policy": "no_training",
+        }},
+        "routes": {"grok": {"driver": "cli.acp", "profile": "grok-build", "connection": "dev", "model": "fake-model"}},
+        "models": {"grok-read": {"route": "grok", "on": "child:box"}},
+    }
+
+
+def test_host_config_can_load_the_data_profile_at_startup(tmp_path):
+    upload_declaration(_GROK_DECLARATION.read_bytes())
+    path = tmp_path / "host-routing.yaml"
+    path.write_text(json.dumps(_grok_host_config()))
+    env = {**os.environ, "KOTOYOSE_CONFIG": str(path), "PYTHON_DOTENV_DISABLED": "1"}
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", dedent("""\
+            from kotoyose.config import get_config
+            cfg = get_config()
+            route = cfg.routes["grok"]
+            conn = cfg.connections[route.connection]
+            preset = cfg.preset_for("grok-read")
+            assert preset.on == conn.on == "child:box"
+            assert preset.provider == "cli_acp"
+            assert conn.provider == route.profile == "grok-build"
+            assert conn.secret is conn.config_dir is None
+        """)],
+        env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+class _DownloadBody(httpx.AsyncByteStream):
+    def __init__(self, *chunks):
+        self.chunks = chunks
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            yield chunk
+
+
+@pytest.mark.parametrize("scenario", ["success", "redirect", "private", "size", "hash", "offline", "timeout"])
+def test_approved_child_download(monkeypatch, tmp_path, scenario):
+    artifact = b"#!/bin/sh\necho 1.0.0\n"
+    raw = _pinned(artifact, platform_key())
+    raw = _mutate(raw, "network", "download_hosts", value=["example.com", "mirror.example.com"])
+    home = _child_home(tmp_path / "child")
+    row = _offer(raw, home)
+    approve(home, row.id, sha256=row.sha256)
+    requests = []
+    resolutions = []
+
+    def resolve(host, port, *_args):
+        resolutions.append((host, port))
+        if scenario == "offline":
+            raise socket.gaierror("offline")
+        address = "192.168.1.2" if scenario == "private" else "93.184.216.34"
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (address, port))]
+
+    async def respond(request):
+        requests.append(request)
+        assert request.url.scheme == "https"
+        assert request.url.host == "93.184.216.34"
+        assert request.headers["Host"] == request.extensions["sni_hostname"] == "example.com"
+        if request.url.path == "/fake-cli" and scenario in {"success", "redirect"}:
+            location = "/release" if scenario == "success" else "https://mirror.example.com/release"
+            return httpx.Response(302, headers={"Location": location})
+        if scenario == "timeout":
+            await asyncio.Future()
+        if scenario == "size":
+            return httpx.Response(200, stream=_DownloadBody(b"x" * 16, b"x" * 16))
+        return httpx.Response(200, stream=_DownloadBody(b"wrong" if scenario == "hash" else artifact))
+
+    real_client = httpx.AsyncClient
+
+    def client(**kwargs):
+        assert not kwargs["trust_env"] and not kwargs["follow_redirects"]
+        return real_client(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(provider_data_download.httpx, "AsyncClient", client)
+    if scenario == "size":
+        monkeypatch.setattr(provider_data_download, "MAX_ARTIFACT_BYTES", 24)
+    if scenario == "timeout":
+        monkeypatch.setattr(provider_data_download, "_DOWNLOAD_TIMEOUT", 0.1)
+    request = {"action": "install", "id": row.id, "home": str(home), "sha256": row.sha256}
+    assert validate_request({"action": "advertise", "home": str(home)}) == {"providers": []}
+    if scenario == "success":
+        assert validate_request(request) == {"installed": True}
+        binary = installed_path(row, home)
+        assert binary is not None and binary.read_bytes() == artifact
+        assert stat.S_IMODE(binary.stat().st_mode) == 0o500
+        assert stat.S_IMODE(binary.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE((binary.parent / "manifest.json").stat().st_mode) == 0o600
+        assert [r.url.path for r in requests] == ["/fake-cli", "/release"]
+        assert resolutions == [("example.com", 443), ("example.com", 443)]
+        assert validate_request({"action": "advertise", "home": str(home)})["providers"][0]["sha256"] == row.sha256
+    else:
+        error = {
+            "redirect": "original download host", "private": "non-public IP", "size": "download size limit",
+            "hash": "SHA-256 mismatch", "offline": "DNS lookup failed", "timeout": "download timed out",
+        }[scenario]
+        with pytest.raises(ValueError, match=error):
+            validate_request(request)
+        assert installed_path(row, home) is None
+        assert not any(path.is_file() and path.stat().st_mode & 0o111 for path in (home / "tools").rglob("*"))
+        if scenario in {"private", "offline"}:
+            assert requests == []
+        if scenario == "redirect":
+            assert resolutions == [("example.com", 443)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(platform_key() != "linux-x64", reason="the example pins only Linux x64")
+async def test_grok_child_device_login_status_and_read_turn(tmp_path, capsys):
+    body = json.loads(_GROK_DECLARATION.read_bytes())
+    signed_in = tmp_path / "signed-in"
+    notes = tmp_path / "notes"
+    notes.write_text("fake file contents")
+    source = tmp_path / "fake-grok"
+    source.write_text(f"#!{sys.executable}\n" + dedent(f"""\
+        import json
+        from pathlib import Path
+        import sys
+        import time
+        args = sys.argv[1:]
+        signed_in = Path({str(signed_in)!r})
+        if args == ["--version"]:
+            print("grok 1.0.89")
+            sys.exit(0)
+        if args == ["models"]:
+            if signed_in.exists():
+                sys.exit(int(signed_in.read_text()))
+            print("You are not authenticated.", file=sys.stderr)
+            sys.exit(0)
+        if args == ["login", "--device-auth"]:
+            assert sys.stdout.isatty()
+            print("https://auth.x.ai@unofficial.example/device", flush=True)
+            print("https://auth.x.ai/device ABCD-1234", flush=True)
+            print("internal diagnostics", flush=True)
+            time.sleep(0.5)
+            signed_in.write_text("0")
+            sys.exit(0)
+
+        assert args == {body["acp"]["argv"]!r}[:-2] + ["fake-model", "stdio"]
+        assert signed_in.exists()
+        def send(**message):
+            print(json.dumps({{"jsonrpc": "2.0", **message}}), flush=True)
+        for line in sys.stdin:
+            message = json.loads(line)
+            method = message.get("method")
+            if "id" not in message:
+                continue
+            if method == "initialize":
+                result = {{"protocolVersion": 1, "agentCapabilities": {{}}}}
+            elif method == "session/new":
+                assert message["params"]["mcpServers"] == []
+                result = {{"sessionId": "s1"}}
+            elif method == "session/prompt":
+                for kind, expected in (("edit", "no"), ("execute", "no"), ("read", "yes")):
+                    send(id=kind, method="session/request_permission", params={{
+                        "sessionId": "s1", "toolCall": {{"toolCallId": kind, "kind": kind, "title": kind}},
+                        "options": [{{"kind": "allow_once", "optionId": "yes"}},
+                                    {{"kind": "reject_once", "optionId": "no"}}],
+                    }})
+                    reply = json.loads(sys.stdin.readline())
+                    assert reply["id"] == kind
+                    assert reply["result"]["outcome"] == {{"outcome": "selected", "optionId": expected}}
+                send(method="session/update", params={{"sessionId": "s1", "update": {{
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {{"type": "text", "text": Path({str(notes)!r}).read_text()}},
+                }}}})
+                result = {{"stopReason": "end_turn"}}
+            else:
+                send(id=message["id"], error={{"code": -32601, "message": "unknown method"}})
+                continue
+            send(id=message["id"], result=result)
+    """))
+    body["platforms"]["linux-x64"]["install"]["sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+    raw = json.dumps(body).encode()
+    upload_declaration(raw)
+    row = parse_declaration(raw)
+    cfg = HarnessConfig.model_validate(_grok_host_config())
+    hub = ChildHub(tmp_path / "hub")
+    await hub.start("127.0.0.1", 0)
+    home = tmp_path / "child"
+    try:
+        await enroll_child(hub.issue_enrollment_code(f"127.0.0.1:{hub.port}"), home, name="box")
+        (home / "policy.json").write_text(json.dumps({
+            "workspace_roots": [str(home)], "adapters": [row.id], "mcp": {}, "logins": [],
+        }))
+        async with child_session(home) as session:
+            await asyncio.wait_for(session.catalog_received.wait(), 5)
+            approve(home, row.id, sha256=row.sha256)
+            install_local(row, source, child_home=home)
+            capsys.readouterr()
+            await run_local_login(home, row.id, "status", "linux", _Parent())
+            assert json.loads(capsys.readouterr().out) == {"state": "logged_out"}
+            assert await fetch_child_login_status("box", row.id, row.profile_id, 5) == "logged_out"
+            capsys.readouterr()
+            await run_local_login(home, row.id, "start", "linux", _Parent())
+            views = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+            assert views == [
+                {"state": "running"},
+                {"state": "running", "url": "https://auth.x.ai/device", "device_code": "ABCD-1234"},
+                {"state": "logged_in"},
+            ]
+            assert await fetch_child_login_status("box", row.id, row.profile_id, 5) == "logged_in"
+            signed_in.write_text("1")
+            assert await fetch_child_login_status("box", row.id, row.profile_id, 5) == "unknown"
+            signed_in.write_text("0")
+            runtime, resumed = await get_or_resume_client(None, "grok-read", config_snapshot=cfg)
+            assert isinstance(runtime, ChildRuntimeSession) and not resumed
+            async with asyncio.timeout(10):
+                results = [item async for item in runtime.stream("read the notes")]
+            assert [(item.tool_name, item.summary) for item in results if isinstance(item, RuntimeEvent)] == [
+                ("edit", "denied"), ("execute", "denied"), ("read", "allowed"),
+            ]
+            assert next(item for item in results if isinstance(item, RuntimeResult)).text == notes.read_text()
+    finally:
+        await hub.stop()

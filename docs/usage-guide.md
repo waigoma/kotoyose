@@ -863,6 +863,37 @@ models:
 
 child の `policy.json` の `workspace_roots` に同じ作業場を許可すると、`kotoyose-acp --model codex-dev --forward-cwd` で cwd を渡せます。MCP を使う場合は child の `policy.json` の `mcp` に起動定義を置き、alias の `mcp_refs` にその名前を書きます。Codex の有効な MCP 構成に方針外のサーバーや競合する定義が残る場合は、thread の起動前にエラーを返します。
 
+### Linux x64 child に Grok Build を追加する
+
+1. host 管理者がコンソールの **Providers** を開き、**Data declarations** で [`grok-build.json`](../examples/provider-declarations/grok-build.json) をアップロードします。
+2. child の所有者が Link app の **Providers** にある **Host declarations** を開きます。Grok Build の版、配布 URL、SHA-256、コマンド、通信先、`read` の範囲を確認し、**Approve**、**Install** の順に選びます。取得先は宣言された HTTPS ホストに限られ、サイズと時間に上限があります。配布物は SHA-256 と版の照合後に child の管理下に配置されます。取得や照合が失敗した場合は画面に理由が表示されます。
+3. 同じカードで **Log in** を選びます。表示された公式ページを開き、画面に出たデバイスコードを公式ページに入力します。ログインは child の OS ユーザーで行い、状態は **Providers** と host の接続チェックから確認できます。
+4. **Use on this child** を有効にします。child は方針を保存し、実行中の仕事が終わると host に再接続します。
+
+host の設定例です。登録済み child 名に合わせて `dev` を変更し、`model` にそのアカウントで使う Grok Build のモデル ID を設定します。この ACP alias を使うには、データが学習に使われないことをアカウントの条件で確認し、`data_policy: no_training` を設定します。接続には child のローカルログインを使うため、host の secret や `config_dir` は不要です。
+
+```yaml
+connections:
+  dev-grok:
+    provider: grok-build
+    kind: subscription
+    profile: grok-build
+    data_policy: no_training
+    on: child:dev
+routes:
+  dev-grok:
+    driver: cli.acp
+    profile: grok-build
+    model: grok-build-0.1
+    connection: dev-grok
+models:
+  grok-read:
+    route: dev-grok
+    on: child:dev
+```
+
+この alias は、CLI の起動引数で読み取りツールに絞り、ACP の権限判定で書き込み、コマンド実行、MCP を拒否します。CLI 自体は child の OS ユーザー権限で動き、ファイルやネットワークの OS サンドボックスは適用されません。作業フォルダーを渡す場合は、他の child alias と同様に **Workspace** と alias の両方で許可してください。
+
 ### Windows で Python 版の child を使う (開発者向け)
 
 Windows 11 では、その機械の Python 3.13 で child を動かします。Claude Agent SDK と Codex のチャットに対応します。ログインは child を起動するユーザーの通常の CLI ログインを使います。

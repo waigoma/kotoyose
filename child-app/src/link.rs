@@ -452,9 +452,8 @@ pub async fn hello_frame(home: &Path, python: Option<&Path>) -> Result<Frame> {
         "features":["codex-turns","login-status","provider-data/1"],
         "quota_providers":catalog.quota_providers,
     });
-    let providers = crate::declarations::advertised(home);
-    if !providers.is_empty() {
-        body["providers"] = json!(providers);
+    if !catalog.providers.is_empty() {
+        body["providers"] = json!(catalog.providers);
     }
     Frame::try_new(0, "hello", body)
 }

@@ -16,8 +16,8 @@ import re
 import sys
 
 from .print_cli_profiles import child_cli_profiles
-from .provider_data import CAPABILITIES, Declaration, parse_declaration
-from .provider_data_runtime import DeclarationRejected
+from .provider_data import CAPABILITIES, Declaration, identifier, parse_declaration
+from .provider_data_runtime import DeclarationRejected, installed_path
 from .provider_data_storage import atomic_write, locked, private_read, restrict_owner_directory
 
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}")
@@ -271,6 +271,9 @@ def preview(home: Path) -> dict:
             "publisher": row.publisher, "sha256": row.sha256, "driver": row.driver,
             "contract_version": row.contract_version, "status": state,
             "capability": target.capability if target is not None else None,
+            "can_install": state == "approved" and target is not None and target.artifact.format == "raw",
+            "installed": state == "approved" and installed_path(row, home) is not None,
+            "local_login": target is not None and platform.startswith("linux-"),
             "platform": platform, "host_fingerprint": fingerprint,
             "binary": target.binary if target is not None else None,
             "version": row.install.version,
@@ -307,7 +310,8 @@ def _advertised(home: Path) -> list[dict]:
             "provider": item.row.id, "profile": item.row.profile_id,
             "sha256": item.row.sha256, "capability": "read",
         }
-        for item in approvals(home) if item.active(fingerprint, platform)
+        for item in approvals(home)
+        if item.active(fingerprint, platform) and installed_path(item.row, home) is not None
     ]
 
 
@@ -341,6 +345,24 @@ def validate_request(payload: dict) -> dict:
         return preview(Path(home))
     if action == "advertise":
         return {"providers": _advertised(Path(home))}
+    if action in {"approve", "revoke"}:
+        child_home = Path(home)
+        provider = identifier(payload.get("id"))
+        if action == "approve":
+            approve(child_home, provider, sha256=payload.get("sha256"), capability=payload.get("capability"))
+        else:
+            revoke(child_home, provider)
+        return preview(child_home)
+    if action == "install":
+        from .provider_data_download import install_download
+
+        child_home = Path(home)
+        provider = identifier(payload.get("id"))
+        approval = _load_file(child_home, provider)
+        if approval is None or approval.row.sha256 != payload.get("sha256"):
+            raise DeclarationRejected("unapproved or changed provider declaration")
+        install_download(approval.row, child_home=child_home)
+        return {"installed": True}
     raise ValueError("unknown declaration validate action")
 
 
@@ -352,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         payload = json.loads(sys.stdin.buffer.read())
-        if os.name == "nt" and isinstance(payload, dict) and payload.get("action") in {"offers", "approval"}:
+        if os.name == "nt" and isinstance(payload, dict) and payload.get("action") in {"offers", "approval", "install"}:
             from .provider_data_storage import WINDOWS_UNSUPPORTED
 
             raise ValueError(WINDOWS_UNSUPPORTED)

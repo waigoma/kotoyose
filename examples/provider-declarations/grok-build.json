@@ -1,0 +1,45 @@
+{
+  "schema": "kotoyose.provider-data/1",
+  "identity": {
+    "id": "grok-build",
+    "profile_id": "grok-build",
+    "display_name": "Grok Build",
+    "publisher": "xAI"
+  },
+  "driver": {"id": "cli.acp", "contract_version": 1},
+  "platforms": {
+    "linux-x64": {
+      "max_capability": "read",
+      "install": {
+        "version": "1.0.89",
+        "urls": [
+          "https://x.ai/cli/grok-1.0.89-linux-x86_64",
+          "https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-1.0.89-linux-x86_64"
+        ],
+        "sha256": "a3dface51d9bdc71fd121e0481dd02d9b46a721f7a6b892f756480e9666eba1f",
+        "format": "raw",
+        "binary": "grok"
+      }
+    }
+  },
+  "connection_kinds": ["subscription"],
+  "network": {
+    "download_hosts": ["x.ai", "storage.googleapis.com"],
+    "login_hosts": ["accounts.x.ai", "auth.x.ai", "x.ai", "grok.com"],
+    "runtime_hosts": ["cli-chat-proxy.grok.com", "auth.x.ai"]
+  },
+  "operations": {
+    "login": {"argv": ["login", "--device-auth"], "flow": "device_code", "timeout_seconds": 300},
+    "status": {"argv": ["models"], "signed_out_pattern": "(?i)\\bnot authenticated\\b", "timeout_seconds": 8}
+  },
+  "acp": {
+    "argv": [
+      "--permission-mode", "dontAsk", "--no-subagents", "--disable-web-search",
+      "--tools", "Read,Grep,Glob",
+      "--allow", "Read", "--allow", "Grep", "--allow", "Glob",
+      "--deny", "Bash", "--deny", "Edit", "--deny", "Write", "--deny", "MCPTool",
+      "agent", "--no-leader", "--model", "{model}", "stdio"
+    ],
+    "placeholders": ["model"]
+  }
+}

@@ -48,6 +48,7 @@ enum Active {
 pub(super) enum View {
     Unsupported,
     Unavailable,
+    Unknown,
     Running {
         #[serde(skip_serializing_if = "Option::is_none")]
         url: Option<String>,
@@ -94,10 +95,17 @@ async fn completed(mut result: Completion) -> View {
         .unwrap_or(View::Failed)
 }
 
-fn known(provider: &str) -> Result<(), ApiError> {
-    components::provider(provider)
-        .map(|_| ())
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, messages::COMPONENT_UNKNOWN))
+fn known(home: &Path, provider: &str) -> Result<(), ApiError> {
+    if components::provider(provider).is_some()
+        || crate::declarations::has_approval_file(home, provider)
+    {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            messages::COMPONENT_UNKNOWN,
+        ))
+    }
 }
 
 fn lock_components() -> Result<tokio::sync::RwLockReadGuard<'static, ()>, ApiError> {
@@ -126,7 +134,7 @@ pub(super) async fn check(
     RoutePath(provider): RoutePath<String>,
     Input(_): Input<Start>,
 ) -> Result<Json<View>, ApiError> {
-    known(&provider)?;
+    known(&web.home, &provider)?;
     let result = {
         let mut slots = web.login.0.lock().await;
         let slot = slots.entry(provider.clone()).or_default();
@@ -184,7 +192,7 @@ pub(super) async fn start(
     RoutePath(provider): RoutePath<String>,
     Input(_): Input<Start>,
 ) -> Result<Json<View>, ApiError> {
-    known(&provider)?;
+    known(&web.home, &provider)?;
     loop {
         let mut slots = web.login.0.lock().await;
         let slot = slots.entry(provider.clone()).or_default();
@@ -309,23 +317,33 @@ pub(super) async fn cancel(
     State(web): State<Web>,
     RoutePath(provider): RoutePath<String>,
 ) -> Result<Json<View>, ApiError> {
-    known(&provider)?;
-    let result = {
-        let mut slots = web.login.0.lock().await;
-        let slot = slots.get_mut(&provider).ok_or_else(not_running)?;
-        let Some(Active::Login {
-            cancel, completed, ..
-        }) = &mut slot.active
-        else {
-            return slot.view.clone().map(Json).ok_or_else(not_running);
+    known(&web.home, &provider)?;
+    web.login
+        .cancel(&provider)
+        .await
+        .map(Json)
+        .ok_or_else(not_running)
+}
+
+impl Jobs {
+    pub(super) async fn cancel(&self, provider: &str) -> Option<View> {
+        let result = {
+            let mut slots = self.0.lock().await;
+            let slot = slots.get_mut(provider)?;
+            let Some(Active::Login {
+                cancel, completed, ..
+            }) = &mut slot.active
+            else {
+                return slot.view.clone();
+            };
+            if let Some(cancel) = cancel.take() {
+                let _ = cancel.send(());
+                slot.view = Some(View::starting());
+            }
+            completed.clone()
         };
-        if let Some(cancel) = cancel.take() {
-            let _ = cancel.send(());
-            slot.view = Some(View::starting());
-        }
-        completed.clone()
-    };
-    Ok(Json(completed(result).await))
+        Some(completed(result).await)
+    }
 }
 
 fn not_running() -> ApiError {
