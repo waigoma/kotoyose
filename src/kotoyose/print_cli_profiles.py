@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from .acp_spec import AcpSpec
 from .cli_install_spec import CliArtifact, CliInstallSpec, installed_binary_version, managed_install_paths
+from .provider_spec import ChildTurnSpec
 
 
 def _freeze_value(value: Any) -> Any:
@@ -211,6 +212,7 @@ class PrintCliProfile:
     install: CliInstallSpec | None = None
     quota_rpc: PrintCliQuotaRpc | None = None
     acp: AcpSpec | None = None
+    child_turn: ChildTurnSpec | None = None
 
     def __post_init__(self) -> None:
         if self.quota_rpc is not None and self.quota_command:

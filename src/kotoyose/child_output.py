@@ -4,16 +4,12 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import re
-import stat
 from typing import Any
 
+from .provider_spec import BUILTIN_PROVIDERS
+
 _REDACTED = "[REDACTED]"
-_ENV_CREDENTIALS = {
-    "codex": ("OPENAI_API_KEY",),
-    "claude": ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"),
-}
 
 
 class ChildOutputGuard:
@@ -23,15 +19,17 @@ class ChildOutputGuard:
     所有者の規則で、Kotoyose は公式のログインの token を読まない・運ばない (ADR-0001)。
     """
 
-    def __init__(self, provider: str) -> None:
-        self._provider = provider
+    def __init__(self, env_names: tuple[str, ...] | str) -> None:
+        if isinstance(env_names, str):
+            env_names = next((spec.child_turn.output_guard_env for spec in BUILTIN_PROVIDERS if spec.id == env_names), ())
+        self._env_names = env_names
         self._secrets: set[str] = set()
         self._pattern: re.Pattern[str] | None = None
         self._pending = ""
         self._refresh()
 
     def _refresh(self) -> None:
-        values = {value for name in _ENV_CREDENTIALS.get(self._provider, ()) if (value := os.environ.get(name))}
+        values = {value for name in self._env_names if (value := os.environ.get(name))}
         if not values.issubset(self._secrets):
             self._secrets.update(values)
             # SDK が tool payload を JSON 文字列に変換した場合にも照合する。

@@ -10,30 +10,21 @@ import shutil
 import sys
 
 from .child_windows import resolve_windows_shim
+from .provider_spec import CODEX_CHILD_DRIVER as CODEX_CHILD_DRIVER
+from .provider_spec import CODEX_CHILD_OPTIONS, CODEX_SANDBOX_CAP
 
-CODEX_CHILD_DRIVER = "codex.app-server"
-CODEX_SANDBOX_MODES = ("read-only", "workspace-write", "danger-full-access")
-DEFAULT_CODEX_SANDBOX_MAX = "workspace-write"
-_TURN_OPTIONS = {"timeout", "sandbox"}
+CODEX_SANDBOX_MODES = CODEX_SANDBOX_CAP.order
+DEFAULT_CODEX_SANDBOX_MAX = CODEX_SANDBOX_CAP.policy_default
 
 
 def codex_turn_options(options: object) -> dict:
     """wire で扱う Codex オプションを、SDK の turn 制御に必要な値に限る。"""
-    if not isinstance(options, dict):
-        return {}
-    return {key: value for key, value in options.items() if key in _TURN_OPTIONS and type(value) in (str, bool, int, float)}
+    return CODEX_CHILD_OPTIONS.wire(options)
 
 
 def child_codex_turn_options(options: object, sandbox_max: str) -> dict:
     """child 側で検証済みの上限を適用し、承認要求を拒否する SDK 設定を返す。"""
-    narrowed = codex_turn_options(options)
-    requested = narrowed.get("sandbox", "read-only")
-    if requested == "full-access":
-        requested = "danger-full-access"
-    if requested not in CODEX_SANDBOX_MODES:
-        raise ValueError("invalid Codex sandbox mode")
-    sandbox = min(requested, sandbox_max, key=CODEX_SANDBOX_MODES.index)
-    return {**narrowed, "sandbox": sandbox, "approval_mode": "deny_all"}
+    return CODEX_CHILD_OPTIONS.local(codex_turn_options(options), sandbox_max=sandbox_max, display_name="Codex")
 
 
 def _bundled_binary() -> str | None:

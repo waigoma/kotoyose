@@ -203,6 +203,8 @@ def main():
         return Runtime()
 
     registry.runtime_providers["claude"] = RuntimeProviderSpec(build, "claude")
+    # The child path prefers the child builder; replace it too so turns use this stub.
+    registry.override_child_builder("claude", lambda _alias, preset, cwd, **_options: build(preset, cwd, None, None))
     raise SystemExit(child_runner.main(sys.argv[4:]))
 
 

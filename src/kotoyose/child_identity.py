@@ -20,13 +20,13 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from .child_codex import CODEX_SANDBOX_MODES, DEFAULT_CODEX_SANDBOX_MAX
 from .config_paths import default_data_dir
+from .provider_spec import CODEX_SANDBOX_CAP
 from .remote_worker_identity import certificate_file_fingerprint, certificate_fingerprint
 
 CHILD_HOME_ENV = "KOTOYOSE_CHILD_HOME"
 HOST_HOME_ENV = "KOTOYOSE_CHILD_HOST_HOME"
-_OPTIONAL_POLICY_KEYS = {"logins", "codex_sandbox_max"}
+_OPTIONAL_POLICY_KEYS = {"logins", CODEX_SANDBOX_CAP.policy_key}
 _POLICY_KEYS = {"workspace_roots", "adapters", "mcp"} | _OPTIONAL_POLICY_KEYS
 
 
@@ -200,7 +200,7 @@ class ChildPolicy:
     adapters: tuple[str, ...]
     mcp: dict
     logins: tuple[str, ...]
-    codex_sandbox_max: str = DEFAULT_CODEX_SANDBOX_MAX
+    codex_sandbox_max: str = CODEX_SANDBOX_CAP.policy_default
 
 
 def default_policy_text() -> str:
@@ -275,8 +275,8 @@ def load_policy(path: Path) -> ChildPolicy:
     adapters = data["adapters"]
     mcp = data["mcp"]
     logins = data.get("logins", [])
-    codex_sandbox_max = data.get("codex_sandbox_max", DEFAULT_CODEX_SANDBOX_MAX)
-    if codex_sandbox_max not in CODEX_SANDBOX_MODES:
+    codex_sandbox_max = data.get(CODEX_SANDBOX_CAP.policy_key, CODEX_SANDBOX_CAP.policy_default)
+    if codex_sandbox_max not in CODEX_SANDBOX_CAP.order:
         raise ValueError("policy.json codex_sandbox_max must be read-only, workspace-write, or danger-full-access")
     if not isinstance(roots, list) or not all(isinstance(item, str) and Path(item).is_absolute() for item in roots):
         raise ValueError("policy.json workspace_roots must be absolute paths")

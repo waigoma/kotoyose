@@ -175,6 +175,7 @@ def fake_runtime(monkeypatch: pytest.MonkeyPatch):
 
     previous = registry.runtime_providers.get("claude")
     registry.runtime_providers["claude"] = RuntimeProviderSpec(build, "claude")
+    registry.override_child_builder("claude", lambda _alias, preset, cwd, **options: build(preset, cwd, None, None, **options))
 
     async def _refuse_real_cli(self):
         raise AssertionError("real CLI")
@@ -183,6 +184,7 @@ def fake_runtime(monkeypatch: pytest.MonkeyPatch):
     try:
         yield built, mode
     finally:
+        registry.override_child_builder("claude", None)
         if previous is None:
             registry.runtime_providers.pop("claude", None)
         else:

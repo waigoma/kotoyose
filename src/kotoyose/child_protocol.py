@@ -16,9 +16,9 @@ from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 
 from .connection_state_store import VALID_AUTH_STATES, VALID_QUOTA_SOURCES
+from .provider_spec import CODEX_TURNS_FEATURE as CODEX_TURNS_FEATURE
 
 PROTOCOL_VERSION = 2
-CODEX_TURNS_FEATURE = "codex-turns"
 LOGIN_STATUS_FEATURE = "login-status"
 QUOTA_POLICY_REFUSAL = "quota refused by child policy"
 CONTROL_STREAM = 0

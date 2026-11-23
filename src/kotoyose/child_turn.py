@@ -2,8 +2,7 @@
 
 child は config.yml を持たない。host から来た alias と route と connection で
 メモリ上の HarnessConfig を組み、`use_config` の間だけ builder に見せる。
-login は `kotoyose-child run` を動かしている OS user の CLI login で、
-Claude と Codex はその user の普段のログイン先を使う。
+login は `kotoyose-child run` を動かしている OS user の普段のログイン先を使う。
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ import ctypes
 import hashlib
 import importlib
 import json
-import os
 import sys
 import tempfile
 import time
@@ -23,14 +21,17 @@ from typing import Any
 from weakref import WeakValueDictionary
 
 from .agent_spec import driver_manifest
-from .child_codex import CODEX_CHILD_DRIVER, child_codex_turn_options, resolve_child_codex
 from .child_identity import load_policy
+from .child_launch import child_builder_options
 from .child_output import ChildOutputGuard
 from .child_process_tree import TURN_PIDS as _TURN_PIDS
 from .child_process_tree import install_turn_popen, kill_pids, new_turn_pids, uninstall_turn_popen
 from .child_protocol import CHILD_CONNECTION_FIELDS
+from .child_projection import bind_login_home, child_provider
+from .child_projection import use_local_cli_login as _use_local_cli_login
 from .child_windows import normalize_windows_path, resolve_windows_shim, windows_path_key
 from .config import SESSION_TTL_SECONDS, HarnessConfig, use_config
+from .provider_spec import CLAUDE_PRESET_OVERRIDES, CODEX_PRESET_OVERRIDES
 from .registry import registry
 from .runtime.base import (
     RuntimeEvent,
@@ -264,7 +265,7 @@ class ChildTurns:
                 await self._emit_error(stream, str(exc), RuntimeResult(text=""))
                 return
             timing.mark("prepare")
-            guard = _output_guard(prepared["provider"], Path(prepared["cwd"]))
+            guard = ChildOutputGuard(prepared.get("output_guard_env", prepared["provider"]))
             warm = self._warm.get(key) if key else None
             reused = warm is not None and warm.fingerprint == prepared["fingerprint"]
             if reused:
@@ -431,11 +432,9 @@ def _prompt_from_payload(payload: object) -> RuntimePrompt:
     return parts
 
 
-_COMPONENT_TURN_DRIVERS = frozenset({"claude.agent-sdk", CODEX_CHILD_DRIVER})
-
-
 def supports_component_turn(driver: str) -> bool:
-    return driver in _COMPONENT_TURN_DRIVERS
+    """SDK コンポーネントが子機 turn の契約を持つか返す。"""
+    return registry.provider_for_driver(driver) is not None
 
 
 def _prepare(home: Path, payload: dict) -> dict:
@@ -446,7 +445,7 @@ def _prepare(home: Path, payload: dict) -> dict:
         raise ChildTurnError(str(exc)) from exc
     preset = _mapping(payload.get("preset"))
     route = _mapping(payload.get("route"))
-    connection = _use_local_cli_login(_strip_connection(_mapping(payload.get("connection"))))
+    connection = _strip_connection(_mapping(payload.get("connection")))
     _reject_launch_definitions(preset)
     driver = str(route.get("driver") or "")
     if driver not in policy.adapters:
@@ -456,14 +455,21 @@ def _prepare(home: Path, payload: dict) -> dict:
     component = next((row for row in providers() if row["driver"] == driver), None)
     if component and not supports_component_turn(driver):
         raise ChildTurnError(f"adapter '{driver}' does not support child turns")
-    codex_launch = None
-    if driver == CODEX_CHILD_DRIVER:
-        if connection.get("kind") != "subscription" or connection.get("provider") != "codex":
-            raise ChildTurnError("child Codex requires a subscription connection")
-        route.pop("model_provider", None)
+    provider = child_provider(route)
+    builder_options = {}
+    login_home = None
+    if provider is not None:
+        spec = provider.turn
+        if connection.get("kind") != spec.connection_kind or connection.get("provider") != provider.id:
+            raise ChildTurnError(f"child {provider.name} requires a {spec.connection_kind} connection")
+        spec.project(route, preset)
+        login_home = bind_login_home(connection, spec.login_home)
         try:
-            preset["codex"] = child_codex_turn_options(preset.get("codex"), policy.codex_sandbox_max)
-            codex_launch = resolve_child_codex(home)
+            if options := spec.options:
+                cap = options.sandbox
+                sandbox_max = getattr(policy, cap.policy_key, None) if cap is not None else None
+                preset[options.field] = options.local(preset[options.field], sandbox_max=sandbox_max, display_name=provider.name)
+            builder_options = child_builder_options(home, spec.launch)
         except (ValueError, FileNotFoundError) as exc:
             raise ChildTurnError(str(exc)) from exc
     mcp_refs = [str(name) for name in preset.get("mcp_refs") or []]
@@ -482,7 +488,7 @@ def _prepare(home: Path, payload: dict) -> dict:
         alias_roots = (payload.get("preset") or {}).get("cwd_allowed_roots") or []
         resolved = _resolve_cwd(str(cwd_text), policy, alias_roots=alias_roots)
     prompts = [str(item) for item in payload.get("prompts") or []]
-    skills = _skills(payload.get("skills"))
+    skills = _skills(payload.get("skills")) if provider is None or provider.turn.skill_format == "claude_plugin" else []
     prompt_dir = Path(tempfile.mkdtemp(prefix="kotoyose-child-prompt-"))
     dirs.append(prompt_dir)
     prompt_files, prompt_refs = _write_prompts(prompt_dir, prompts)
@@ -516,7 +522,8 @@ def _prepare(home: Path, payload: dict) -> dict:
         "prompts": prompts,
         "skills": skills,
         "mcps": mcps,
-        "codex_launch": codex_launch,
+        "login_home": login_home,
+        "builder_options": builder_options,
     }, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
     def cleanup() -> None:
@@ -526,9 +533,9 @@ def _prepare(home: Path, payload: dict) -> dict:
         "alias": alias,
         "provider": driver_manifest(driver).provider,
         "config": config,
-        "home": home,
         "cwd": str(resolved),
-        "builder_options": {"child_launch": codex_launch} if codex_launch is not None else {},
+        "builder_options": builder_options,
+        "output_guard_env": provider.turn.output_guard_env if provider is not None else (),
         "fingerprint": fingerprint,
         "temps": temps,
         "dirs": dirs,
@@ -562,25 +569,22 @@ async def _build_runtime(prepared: dict):
     alias = prepared["alias"]
     with use_config(config):
         effective = config.preset_for(alias)
-        spec = registry.runtime_providers.get(effective.provider)
-        session_mod = None
-        if spec is None:
-            session_mod = importlib.import_module("kotoyose.session")
-            spec = registry.runtime_providers.get(effective.provider)
-        if spec is not None:
-            built = spec.builder(effective, prepared["cwd"], None, None, **prepared.get("builder_options", {}))
-            if asyncio.iscoroutine(built):
-                return await built
-            return built
-        if effective.provider != "claude":
-            raise ChildTurnError(f"adapter provider '{effective.provider}' is not available")
-        assert session_mod is not None
-        from .claude_cli import child_system_claude_cli, use_claude_cli
-
-        with use_claude_cli(child_system_claude_cli(prepared.get("home"))):
-            return await session_mod._build_claude_runtime_session(
-                alias, effective, None, config, config, prepared["cwd"], None, {}, None, alias, None,
-            )
+        provider = effective.provider
+        spec = registry.runtime_providers.get(provider)
+        child_builder = registry.child_builder(provider)
+        if spec is None and child_builder is None:
+            importlib.import_module("kotoyose.session")
+            spec = registry.runtime_providers.get(provider)
+        cwd = prepared["cwd"]
+        options = prepared.get("builder_options", {})
+        # child 専用の builder を先に使う。host の builder は child の引数 (cli_path など) を知らない。
+        if child_builder is not None:
+            built = child_builder(alias, effective, cwd, **options)
+        elif spec is not None:
+            built = spec.builder(effective, cwd, None, None, **options)
+        else:
+            raise ChildTurnError(f"adapter provider '{provider}' is not available")
+        return await built if asyncio.iscoroutine(built) else built
 
 
 def _inside_any(resolved: Path, roots) -> bool:
@@ -675,31 +679,6 @@ def _mapping(value: object) -> dict:
     return {}
 
 
-def _local_claude_config_dir() -> str:
-    """この process の Claude のログイン場所。Windows では USERPROFILE を使い、HOME は見ない。
-
-    HOME も USERPROFILE もここでは書き換えない。差し替えると、turn から起動する道具が別の profile を見る。
-    """
-    explicit = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
-    if explicit:
-        return explicit
-    if sys.platform == "win32":
-        profile = (os.environ.get("USERPROFILE") or "").strip() or str(Path.home())
-        return profile.rstrip("\\/") + "\\.claude"
-    return str(Path.home() / ".claude")
-
-
-def _use_local_cli_login(connection: dict) -> dict:
-    """Claude はローカルの設定先を補い、Codex は CLI が自身の環境からログイン先を解決する。"""
-    if connection.get("provider") == "claude" and connection.get("kind") == "subscription":
-        connection["config_dir"] = _local_claude_config_dir()
-    return connection
-
-
-def _output_guard(provider: str, cwd: Path) -> ChildOutputGuard:
-    return ChildOutputGuard(provider)
-
-
 def _strip_connection(connection: dict) -> dict:
     """host が紛れ込ませた secret と login の場所は、child の設定に入れない。"""
     return {key: value for key, value in connection.items() if key in CHILD_CONNECTION_FIELDS}
@@ -773,9 +752,8 @@ def _skill_definitions(plugin: Path | None, names: list[str]) -> dict:
 
 
 _PRESET_DROP = {
-    "cwd", "plugins", "mcp_servers", "codex_home", "prompt_file_refs", "skill_refs",
-    "provider", "model", "anthropic_base_url", "anthropic_auth_token_env",
-    "anthropic_auth_token_secret", "subscription_only",
+    "cwd", "plugins", "mcp_servers", "prompt_file_refs", "skill_refs",
+    "provider", "model", "subscription_only", *CLAUDE_PRESET_OVERRIDES, *CODEX_PRESET_OVERRIDES,
 }
 
 

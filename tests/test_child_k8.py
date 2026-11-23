@@ -155,6 +155,8 @@ async def test_child_codex_streams_and_keeps_warm_runtime_without_host_auth(hub,
         return Runtime()
 
     monkeypatch.setitem(registry.runtime_providers, "codex", RuntimeProviderSpec(builder, "codex"))
+    monkeypatch.setattr(registry, "_child_builder_overrides", {**registry._child_builder_overrides})
+    registry.override_child_builder("codex", lambda _alias, preset, cwd, **options: builder(preset, cwd, None, None, **options))
     monkeypatch.setattr(session, "sessions", {})
     received = []
     async with child_session(home, heartbeat_interval=0.05, received_turns=received):
@@ -323,6 +325,7 @@ async def test_codex_turn_kills_the_process_group_after_its_leader_exits(tmp_pat
             yield RuntimeResult(text="")
 
     monkeypatch.setitem(registry.runtime_providers, "codex", RuntimeProviderSpec(lambda *_args, **_kwargs: Runtime(), "codex"))
+    monkeypatch.setattr(registry, "_child_builder_overrides", {**registry._child_builder_overrides, "codex": lambda *_args, **_kwargs: Runtime()})
     turns = child_turn.ChildTurns(home, AsyncMock(), None)
     turns.start()
     try:

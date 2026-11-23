@@ -9,10 +9,12 @@ import asyncio
 from collections.abc import AsyncIterator
 from typing import Any, NoReturn
 
-from ..child_codex import CODEX_CHILD_DRIVER, codex_turn_options
-from ..child_protocol import CHILD_CONNECTION_FIELDS, CODEX_TURNS_FEATURE
+from ..child_projection import child_provider
+from ..child_protocol import CHILD_CONNECTION_FIELDS
 from ..child_server import active_child_hub
 from ..config import HarnessConfig, ModelPreset, resolve_prompt_texts, resolve_skill_fallback_texts
+from ..provider_spec import CODEX_PRESET_OVERRIDES
+from ..registry import registry
 from .base import (
     RuntimeChatHistory,
     RuntimeEvent,
@@ -25,20 +27,21 @@ from .base import (
 )
 
 _DROP_KEYS = frozenset({
-    "secret", "config_dir", "auth_file", "mcp_servers", "plugins", "codex_home", "cwd",
+    "secret", "config_dir", "auth_file", "mcp_servers", "plugins", "cwd", *CODEX_PRESET_OVERRIDES,
     "anthropic_auth_token", "anthropic_auth_token_env", "anthropic_auth_token_secret",
 })
 
 
 def require_child_link(name: str, provider: str):
-    """接続中の child を取得し、Codex では hello の capability を要求する。"""
+    """接続中の child を取得し、宣言にある hello の capability を照合する。"""
     hub = active_child_hub()
     live = hub.live_for(name) if hub is not None else None
     if live is None:
         _offline(name)
-    if provider == "codex" and CODEX_TURNS_FEATURE not in live.features:
+    spec = registry.provider(provider)
+    if spec is not None and (feature := spec.child_turn.hello_feature) is not None and feature not in live.features:
         from ..session import SDKConnectionError
-        raise SDKConnectionError(f"child {name} does not advertise Codex turn support")
+        raise SDKConnectionError(f"child {name} does not advertise {spec.display_name} turn support")
     return hub, live
 
 
@@ -157,9 +160,8 @@ def build_turn_payload(
         connection_model = config.connections[route_model.connection]
         connection = connection_model.model_dump(mode="json", include=CHILD_CONNECTION_FIELDS)
     preset_body = _scrub(preset.model_dump(mode="json"))
-    if route.get("driver") == CODEX_CHILD_DRIVER:
-        route.pop("model_provider", None)
-        preset_body["codex"] = codex_turn_options(preset_body.get("codex"))
+    if provider := child_provider(route):
+        provider.turn.project(route, preset_body)
     return {
         "alias": alias,
         "conversation_key": conversation_key,
