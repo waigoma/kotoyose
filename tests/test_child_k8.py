@@ -425,7 +425,8 @@ def _sdk_with_config(config):
 
 @pytest.mark.parametrize(("case", "allowed"), [
     ("defaulted", True), ("no_table", True), ("empty_table", True),
-    ("ambient", False), ("disabled_ambient", False), ("disabled_policy", False),
+    # ambient: the fake SDK ignores the enabled=false override, so the re-check still sees it and refuses.
+    ("ambient", False), ("disabled_ambient", True), ("disabled_policy", False),
     ("extra_env", False), ("extra_env_vars", False), ("wrong_command", False), ("remote_transport", False), ("relaxed_tools", False),
 ])
 async def test_sdk_checks_effective_mcp_before_starting_a_thread(monkeypatch, case, allowed):
@@ -467,8 +468,9 @@ async def test_sdk_checks_effective_mcp_before_starting_a_thread(monkeypatch, ca
         with pytest.raises(RuntimeTurnError, match="differs from the child policy"):
             await runtime._ensure_thread()
         sdk.thread_start.assert_not_awaited()
-        sdk.close.assert_awaited_once()
-    sdk._client.request.assert_awaited_once_with("config/read", {"cwd": "/work"}, response_model=ConfigReadResponse)
+        assert sdk.close.await_count == (2 if case == "ambient" else 1)
+    sdk._client.request.assert_awaited_with("config/read", {"cwd": "/work"}, response_model=ConfigReadResponse)
+    assert sdk._client.request.await_count == (2 if case == "ambient" else 1)
 
 
 @pytest.mark.parametrize("phase", ["start", "initialize", "config/read", "sdk_change"])
@@ -520,3 +522,24 @@ def test_output_guard_redacts_env_keys_and_never_reads_login_files(tmp_path, mon
     assert not any(name.endswith(("auth.json", ".credentials.json")) for name in opened)
 
 
+
+
+async def test_local_codex_mcp_outside_policy_is_disabled_for_the_turn(monkeypatch):
+    # A child whose ~/.codex/config.toml has its own MCP servers must still run Codex turns:
+    # those servers are disabled for the session (enabled=false override) instead of refusing the turn.
+    server = {"command": "allowed", "args": [], "disabled_tools": [], "enabled": True, "env": None, "env_vars": []}
+    first = _sdk_with_config({"mcp_servers": {"files": server, "mine": {"command": "local", "enabled": True}}})
+    second = _sdk_with_config({"mcp_servers": {"files": server, "mine": {"command": "local", "enabled": False}}})
+    configs = []
+    sdks = iter([first, second])
+    monkeypatch.setattr(codex, "AsyncCodex", lambda config: (configs.append(config), next(sdks))[1])
+    runtime = codex.CodexRuntimeSession(
+        model="gpt-5", cwd="/work", config=child_codex.child_codex_turn_options(None, "workspace-write"),
+        child_launch=ChildCodexLaunch(("/codex",), bundled=True),
+        mcp_servers={"files": {"command": "allowed", "args": []}},
+    )
+    await runtime._ensure_thread()
+    first.close.assert_awaited_once()
+    second.thread_start.assert_awaited_once()
+    assert 'mcp_servers."mine".enabled=false' in configs[1].config_overrides
+    assert not any('"mine"' in item for item in configs[0].config_overrides)

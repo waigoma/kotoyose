@@ -55,7 +55,7 @@ from ..child_codex import ChildCodexLaunch
 from ..logging_setup import log
 from ..output_guard import guard_enabled, redact_event
 from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTextInput, RuntimeTurnError
-from .codex_child import child_sdk_config, start_child_sdk
+from .codex_child import LocalMcpToDisable, child_sdk_config, start_child_sdk
 from .translation import RuntimeSkill, apply_common_timeout, translate_runtime_config
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (turn がハングした場合の上限)
@@ -258,6 +258,8 @@ class CodexRuntimeSession:
     child_launch: ChildCodexLaunch | None = None
     _codex: Any = field(default=None, init=False, repr=False)  # AsyncCodex
     _thread: Any = field(default=None, init=False, repr=False)  # AsyncThread
+    # child: ローカルの config.toml にある方針外の MCP。この session では無効にして起動する。
+    _child_disabled_mcp: tuple[str, ...] = field(default=(), init=False, repr=False)
 
     async def disconnect(self) -> None:
         """app-server subprocess を閉じ、参照を破棄する (孤児化防止)。"""
@@ -416,7 +418,15 @@ class CodexRuntimeSession:
             if self._codex is None:
                 self._codex = AsyncCodex(self._sdk_config())
                 if self.child_launch is not None:
-                    await start_child_sdk(self._codex, self.cwd, self.mcp_servers)
+                    try:
+                        await start_child_sdk(self._codex, self.cwd, self.mcp_servers)
+                    except LocalMcpToDisable as extra:
+                        # ローカルの Codex 設定にある方針外の MCP を、この session では無効にして起動し直す。
+                        log.info("child.codex.local_mcp_disabled", count=len(extra.names))
+                        await self.disconnect()
+                        self._child_disabled_mcp = extra.names
+                        self._codex = AsyncCodex(self._sdk_config())
+                        await start_child_sdk(self._codex, self.cwd, self.mcp_servers, disabled=extra.names)
             sandbox = _map_sandbox(self.config.get("sandbox"), self.config)
             approval_mode = _map_approval_mode(self.config)
             # ThreadStartParams / ThreadResumeParams の serviceTier。省略すると既定速度。
@@ -450,7 +460,10 @@ class CodexRuntimeSession:
 
     def _sdk_config(self) -> CodexConfig:
         if self.child_launch is not None:
-            return child_sdk_config(self.child_launch, self.cwd, self._build_config_overrides(), self.mcp_servers)
+            return child_sdk_config(
+                self.child_launch, self.cwd, self._build_config_overrides(), self.mcp_servers,
+                self._child_disabled_mcp,
+            )
         return CodexConfig(
             codex_bin=_resolve_codex_bin(self.config), cwd=self.cwd,
             config_overrides=self._build_config_overrides(),

@@ -63,11 +63,24 @@ def _inline_toml(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+class LocalMcpToDisable(Exception):
+    """child のローカルの Codex 設定に、方針に無い MCP がある。その turn では無効にして起動し直す。"""
+
+    def __init__(self, names: tuple[str, ...]) -> None:
+        super().__init__("local Codex MCP servers outside the child policy")
+        self.names = names
+
+
 def child_sdk_config(
     launch: ChildCodexLaunch, cwd: str, overrides: tuple[str, ...], servers: dict[str, dict],
+    disabled: tuple[str, ...] = (),
 ) -> CodexConfig:
-    """ローカルのログイン環境を継承し、方針の MCP と公式 provider で app-server を起動する。"""
+    """ローカルのログイン環境を継承し、方針の MCP と公式 provider で app-server を起動する。
+
+    `disabled` は、ローカルの config.toml にあって方針に無い MCP の名前。その turn では起動させない。
+    """
     mcp, env = _mcp_config(servers)
+    overrides += tuple(f"mcp_servers.{json.dumps(name)}.enabled=false" for name in disabled)
     overrides += (
         f"mcp_servers={_inline_toml(mcp)}",
         "features.plugins=false", "features.apps=false", 'model_provider="openai"',
@@ -105,8 +118,27 @@ async def _read_effective_mcp(client: AsyncCodex, cwd: str) -> Any:
     return response.config.model_dump().get("mcp_servers", {})
 
 
+def _local_extras(effective: Any, expected: dict[str, dict]) -> tuple[str, ...]:
+    """方針に無く、まだ有効なローカルの MCP の名前。"""
+    if not isinstance(effective, dict):
+        return ()
+    return tuple(sorted(
+        name for name, server in effective.items()
+        if name not in expected and not (isinstance(server, dict) and server.get("enabled") is False)
+    ))
+
+
 def _matches_mcp_policy(effective: Any, expected: dict[str, dict]) -> bool:
-    if not isinstance(effective, dict) or effective.keys() != expected.keys():
+    if effective is None:
+        effective = {}
+    if not isinstance(effective, dict):
+        return False
+    # 方針に無いローカルの MCP は、無効になっていれば起動しないので照合から外す。
+    effective = {
+        name: server for name, server in effective.items()
+        if name in expected or not (isinstance(server, dict) and server.get("enabled") is False)
+    }
+    if effective.keys() != expected.keys():
         return False
     for name, server in effective.items():
         if not isinstance(server, dict) or server.get("url") is not None:
@@ -117,8 +149,14 @@ def _matches_mcp_policy(effective: Any, expected: dict[str, dict]) -> bool:
     return True
 
 
-async def start_child_sdk(client: AsyncCodex, cwd: str, servers: dict[str, dict]) -> None:
-    """thread の起動前に、cwd に適用される MCP 設定を照合する。"""
+async def start_child_sdk(
+    client: AsyncCodex, cwd: str, servers: dict[str, dict], *, disabled: tuple[str, ...] = (),
+) -> None:
+    """thread の起動前に、cwd に適用される MCP 設定を照合する。
+
+    ローカルの config.toml に方針に無い MCP があれば LocalMcpToDisable を投げ、呼び出し側が
+    それを無効にして 1 度だけ起動し直す。無効にした後も方針と違えば turn を断る。
+    """
     try:
         effective = await _read_effective_mcp(client, cwd)
     except Exception as exc:
@@ -126,5 +164,8 @@ async def start_child_sdk(client: AsyncCodex, cwd: str, servers: dict[str, dict]
         log.warning("child.codex.startup_failed", error_type=type(exc).__name__, errno=exc.errno if isinstance(exc, OSError) else None)
         raise RuntimeTurnError(_START_ERROR, partial_result=RuntimeResult(text="", provider="codex")) from None
     expected, _ = _mcp_config(servers)
+    extras = _local_extras(effective, expected)
+    if extras and not disabled:
+        raise LocalMcpToDisable(extras)
     if not _matches_mcp_policy(effective, expected):
         raise RuntimeTurnError(_MCP_MISMATCH, partial_result=RuntimeResult(text="", provider="codex"))
