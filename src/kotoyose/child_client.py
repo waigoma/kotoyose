@@ -1,6 +1,6 @@
 """child から host へ張る登録と、pin したままの run。
 
-`cli_login` や PTY は読まない。入っている adapter は配布物の有無と実行ファイルの有無だけを見る。
+`cli_login` や PTY は読まない。Components の adapter は SDK の import と CLI の存在を確認する。
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import ssl
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
-from .child_codex import CODEX_CHILD_DRIVER, child_codex_installed
+from .child_components import bundled_cli, providers, sdk_importable, selected_cli
 from .child_identity import (
     ChildPolicy,
     ChildRejectedNotEnrolled,
@@ -44,11 +44,10 @@ from .child_protocol import (
     enrollment_parts,
     rejection,
 )
-from .child_turn import ChildTurns
+from .child_turn import ChildTurns, supports_component_turn
 from .remote_worker_identity import certificate_fingerprint
 
 _ADAPTER_PROBES: dict[str, tuple[str | None, tuple[str, ...]]] = {
-    "claude.agent-sdk": ("claude-agent-sdk", ()),
     "cursor.sdk": ("cursor-sdk", ("cursor-agent",)),
     "antigravity.sdk": ("google-antigravity", ("agy",)),
     "cli.acp": (None, ("agy",)),
@@ -63,10 +62,11 @@ def _quiet_logger() -> logging.Logger:
     return logger
 
 
-def adapter_installed(name: str, home: Path) -> bool:
-    """SDK を import せず、配布物か実行ファイルがあるかだけを見る。"""
-    if name == CODEX_CHILD_DRIVER:
-        return child_codex_installed(home)
+def adapter_installed(name: str, home: Path | None = None) -> bool:
+    row = next((row for row in providers() if row["driver"] == name), None)
+    if row:
+        cli = bundled_cli(row) if home is None else selected_cli(home, row)
+        return supports_component_turn(name) and cli is not None and sdk_importable(row)
     spec = _ADAPTER_PROBES.get(name)
     if spec is None:
         return False
@@ -80,8 +80,7 @@ def adapter_installed(name: str, home: Path) -> bool:
     return any(shutil.which(binary) for binary in binaries)
 
 
-def available_adapters(names: tuple[str, ...] | list[str], home: Path) -> list[str]:
-    """方針で許可された adapter のうち、この child で使える名前を返す。"""
+def available_adapters(names: tuple[str, ...] | list[str], home: Path | None = None) -> list[str]:
     return [name for name in names if adapter_installed(name, home)]
 
 

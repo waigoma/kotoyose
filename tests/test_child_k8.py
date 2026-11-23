@@ -68,15 +68,27 @@ def test_codex_advertises_only_with_sdk_and_selected_binary(tmp_path, monkeypatc
     monkeypatch.setattr(child_codex, "_bundled_binary", lambda: "/wheel/codex" if bundled else None)
     monkeypatch.setattr(child_codex.shutil, "which", lambda _: "/system/codex" if system else None)
     monkeypatch.setattr(child_codex, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(child_client, "sdk_importable", lambda _row: sdk)
+    monkeypatch.setattr(
+        "kotoyose.child_components.bundled_cli",
+        lambda _row: Path("/wheel/codex") if bundled else None,
+    )
+    monkeypatch.setattr(
+        "kotoyose.child_components.system_cli",
+        lambda _row: Path("/system/codex") if system else None,
+    )
     if choice != "absent":
         (tmp_path / "app.json").write_text(json.dumps({"codex_cli": choice}))
-    use_bundled = bundled and choice != "system"
+    selected_bundled = bundled and choice != "system"
+    selected_system = system and choice == "system"
     assert available_adapters([], tmp_path) == []
-    assert available_adapters([CODEX_CHILD_DRIVER], tmp_path) == ([CODEX_CHILD_DRIVER] if sdk and (use_bundled or system) else [])
-    if use_bundled or system:
+    assert available_adapters([CODEX_CHILD_DRIVER], tmp_path) == (
+        [CODEX_CHILD_DRIVER] if sdk and (selected_bundled or selected_system) else []
+    )
+    if selected_bundled or selected_system:
         launch = child_codex.resolve_child_codex(tmp_path)
-        assert launch.bundled is use_bundled
-        assert launch.argv == (("/wheel/codex",) if use_bundled else ("/system/codex",))
+        assert launch.bundled is selected_bundled
+        assert launch.argv == (("/wheel/codex",) if selected_bundled else ("/system/codex",))
     else:
         with pytest.raises(FileNotFoundError):
             child_codex.resolve_child_codex(tmp_path)

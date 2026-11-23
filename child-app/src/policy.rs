@@ -1,3 +1,4 @@
+use crate::messages;
 use std::{
     io,
     path::{Component, Path, PathBuf},
@@ -15,26 +16,23 @@ use crate::{
 pub struct Versioned {
     pub policy: Policy,
     pub revision: String,
-    pub available_adapters: Vec<&'static str>,
+    pub available_adapters: Vec<String>,
     pub error: Option<&'static str>,
     pub warnings: Vec<String>,
 }
 
 fn parse_saved(raw: io::Result<Option<Vec<u8>>>) -> Result<Policy, &'static str> {
-    let Some(raw) =
-        raw.map_err(|_| "policy.json を読み込めません。方針を入力して保存し直してください。")?
-    else {
+    let Some(raw) = raw.map_err(|_| messages::POLICY_READ)? else {
         return Ok(Policy::default());
     };
-    let text = std::str::from_utf8(&raw)
-        .map_err(|_| "policy.json が UTF-8 ではありません。方針を入力して保存し直してください。")?;
-    let invalid = "policy.json の形式が無効です。方針を入力して保存し直してください。";
+    let text = std::str::from_utf8(&raw).map_err(|_| messages::POLICY_UTF8)?;
+    let invalid = messages::POLICY_INVALID;
     let policy = Policy::parse(text).map_err(|_| invalid)?;
     policy.validate().map_err(|_| invalid)?;
     Ok(policy)
 }
 
-pub fn load(home: &Path) -> Versioned {
+pub fn load(home: &Path, available_adapters: Vec<String>) -> Versioned {
     let (revision, raw) = state::revision(&home.join("policy.json"));
     let (policy, error) = match parse_saved(raw) {
         Ok(policy) => (policy, None),
@@ -44,7 +42,7 @@ pub fn load(home: &Path) -> Versioned {
         warnings: root_warnings(&policy),
         policy,
         revision,
-        available_adapters: state::available_adapters(home, state::python().ok().as_deref()),
+        available_adapters,
         error,
     }
 }
@@ -78,15 +76,12 @@ fn pasted(text: &str, windows: bool) -> String {
 }
 
 fn check_root(path: &Path) -> Result<()> {
-    ensure!(
-        path.is_absolute(),
-        "作業フォルダーには絶対パスを入力してください。"
-    );
+    ensure!(path.is_absolute(), messages::ROOT_ABSOLUTE);
     ensure!(
         !path
             .components()
             .any(|component| component == Component::ParentDir),
-        "作業フォルダーに .. を含めることはできません。"
+        messages::ROOT_PARENT
     );
     #[cfg(windows)]
     {
@@ -97,10 +92,7 @@ fn check_root(path: &Path) -> Result<()> {
             return Ok(());
         }
     }
-    ensure!(
-        path.is_dir(),
-        "作業フォルダーが見つからないか、読み取れません。"
-    );
+    ensure!(path.is_dir(), messages::ROOT_MISSING);
     Ok(())
 }
 
@@ -119,12 +111,7 @@ fn root_warnings(policy: &Policy) -> Vec<String> {
                 (matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
                     && components.next() == Some(Component::RootDir)
                     && components.next().is_none())
-                .then(|| {
-                    format!(
-                        "作業フォルダー {} はドライブ全体を許可します。",
-                        root.display()
-                    )
-                })
+                .then(|| messages::drive_warning(root))
             })
             .collect()
     }
@@ -135,20 +122,23 @@ fn root_warnings(policy: &Policy) -> Vec<String> {
     }
 }
 
-pub fn validate(home: &Path, mut policy: Policy) -> Result<(Vec<u8>, Vec<String>)> {
+pub fn validate(
+    home: &Path,
+    mut policy: Policy,
+    available: Vec<String>,
+) -> Result<(Vec<u8>, Vec<String>)> {
     for root in &mut policy.workspace_roots {
-        let text = root.to_str().context("作業フォルダーのパスが無効です。")?;
+        let text = root.to_str().context(messages::ROOT_INVALID)?;
         *root = PathBuf::from(pasted(text, cfg!(windows)));
         check_root(root)?;
     }
     policy.validate()?;
-    let saved = load(home);
+    let saved = load(home, available);
     ensure!(
         policy.adapters.iter().all(|adapter| {
-            saved.available_adapters.contains(&adapter.as_str())
-                || saved.policy.adapters.contains(adapter)
+            saved.available_adapters.contains(adapter) || saved.policy.adapters.contains(adapter)
         }),
-        "検出されていない adapter は追加できません。"
+        messages::ADAPTER_MISSING
     );
 
     for spec in policy.mcp.values() {
@@ -166,7 +156,7 @@ pub fn validate(home: &Path, mut policy: Policy) -> Result<(Vec<u8>, Vec<String>
                             && !key.contains('=')
                             && value.as_str().is_some_and(valid_value)
                     })),
-            "MCP の名前、コマンド、引数、環境変数を確認してください。"
+            messages::MCP_INVALID
         );
     }
     let mut contents = serde_json::to_vec_pretty(&policy)?;
@@ -175,7 +165,7 @@ pub fn validate(home: &Path, mut policy: Policy) -> Result<(Vec<u8>, Vec<String>
     let text = std::str::from_utf8(&contents)?;
     ensure!(
         state::parse_policy_text(text)? == serde_json::to_value(&policy)?,
-        "方針の入力に保存できない制御文字が含まれています。"
+        messages::POLICY_CONTROL_CHARS
     );
     Ok((contents, root_warnings(&policy)))
 }
@@ -207,8 +197,12 @@ mod tests {
         for sandbox in ["read-only", "workspace-write", "danger-full-access"] {
             let mut policy = serde_json::from_str::<Value>(state::EMPTY_POLICY).unwrap();
             policy["codex_sandbox_max"] = sandbox.into();
-            let (raw, _) =
-                validate(home.path(), Policy::parse(&policy.to_string()).unwrap()).unwrap();
+            let (raw, _) = validate(
+                home.path(),
+                Policy::parse(&policy.to_string()).unwrap(),
+                Vec::new(),
+            )
+            .unwrap();
             assert_eq!(
                 serde_json::from_slice::<Value>(&raw).unwrap()["codex_sandbox_max"],
                 sandbox
@@ -229,15 +223,15 @@ mod tests {
         policy.mcp.insert("files".into(), serde_json::json!({
             "command": "files", "description": "files", "args": ["", "test"], "env": {"EXAMPLE": "value"}
         }));
-        let (raw, warnings) = validate(home.path(), policy).unwrap();
+        let (raw, warnings) = validate(home.path(), policy, Vec::new()).unwrap();
         assert!(warnings.is_empty());
         let mut policy = Policy::parse(std::str::from_utf8(&raw).unwrap()).unwrap();
         assert_eq!(policy.workspace_roots, [home.path()]);
         policy.workspace_roots.push(PathBuf::from("relative"));
-        assert!(validate(home.path(), policy).is_err());
+        assert!(validate(home.path(), policy, Vec::new()).is_err());
         let mut policy = Policy::parse(std::str::from_utf8(&raw).unwrap()).unwrap();
         policy.workspace_roots.push(home.path().join("missing"));
-        assert!(validate(home.path(), policy).is_err());
+        assert!(validate(home.path(), policy, Vec::new()).is_err());
         let mut policy = Policy::parse(std::str::from_utf8(&raw).unwrap()).unwrap();
         policy.workspace_roots.push(
             home.path()
@@ -245,14 +239,14 @@ mod tests {
                 .join(home.path().file_name().unwrap()),
         );
         assert!(
-            validate(home.path(), policy)
+            validate(home.path(), policy, Vec::new())
                 .unwrap_err()
                 .to_string()
                 .contains("..")
         );
         let mut policy = Policy::parse(std::str::from_utf8(&raw).unwrap()).unwrap();
         policy.mcp.get_mut("files").unwrap()["env"] = serde_json::json!({"A=B": "value"});
-        assert!(validate(home.path(), policy).is_err());
+        assert!(validate(home.path(), policy, Vec::new()).is_err());
     }
 
     #[test]
@@ -272,7 +266,7 @@ mod tests {
             policy
                 .mcp
                 .insert(name, serde_json::json!({"command": "files", "args": []}));
-            assert_eq!(validate(home.path(), policy).is_ok(), valid);
+            assert_eq!(validate(home.path(), policy, Vec::new()).is_ok(), valid);
         }
     }
 
@@ -286,11 +280,11 @@ mod tests {
             workspace_roots: vec![pasted.into(), home.path().into()],
             ..Policy::default()
         };
-        let (contents, warnings) = validate(home.path(), policy).unwrap();
+        let (contents, warnings) = validate(home.path(), policy, Vec::new()).unwrap();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains(&drive.display().to_string()));
         save(home.path(), "missing", &contents).unwrap();
-        assert_eq!(load(home.path()).warnings, warnings);
+        assert_eq!(load(home.path(), Vec::new()).warnings, warnings);
     }
 
     #[test]
@@ -303,7 +297,7 @@ mod tests {
             br#"{"adapters":["missing.adapter"],"mcp":{"x":null},"workspace_roots":[]}"#,
         ] {
             fs::write(&path, raw).unwrap();
-            let loaded = load(home.path());
+            let loaded = load(home.path(), Vec::new());
             assert_eq!(loaded.revision, fingerprint(raw));
             assert!(loaded.error.is_some());
             assert!(loaded.policy.adapters.is_empty());
@@ -311,11 +305,11 @@ mod tests {
 
             let mut fresh = Policy::default();
             fresh.adapters.push("missing.adapter".into());
-            assert!(validate(home.path(), fresh).is_err());
+            assert!(validate(home.path(), fresh, Vec::new()).is_err());
 
-            let (contents, _) = validate(home.path(), loaded.policy).unwrap();
+            let (contents, _) = validate(home.path(), loaded.policy, Vec::new()).unwrap();
             save(home.path(), &loaded.revision, &contents).unwrap();
-            assert!(load(home.path()).error.is_none());
+            assert!(load(home.path(), Vec::new()).error.is_none());
         }
     }
 
@@ -325,12 +319,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("policy.json");
         std::os::unix::fs::symlink(home.path().join("missing"), &path).unwrap();
-        let loaded = load(home.path());
+        let loaded = load(home.path(), Vec::new());
         assert!(loaded.error.is_some());
         assert!(loaded.revision.starts_with("unreadable:"));
-        let (contents, _) = validate(home.path(), loaded.policy).unwrap();
+        let (contents, _) = validate(home.path(), loaded.policy, Vec::new()).unwrap();
         save(home.path(), &loaded.revision, &contents).unwrap();
-        assert!(load(home.path()).error.is_none());
+        assert!(load(home.path(), Vec::new()).error.is_none());
     }
 
     #[test]
@@ -338,9 +332,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("policy.json");
         let raw = state::EMPTY_POLICY.as_bytes();
-        let original = load(home.path()).revision;
+        let original = load(home.path(), Vec::new()).revision;
         let written = save(home.path(), &original, raw).unwrap();
-        assert_eq!(written, load(home.path()).revision);
+        assert_eq!(written, load(home.path(), Vec::new()).revision);
         assert!(
             save(home.path(), &original, raw)
                 .unwrap_err()
@@ -354,6 +348,6 @@ mod tests {
                 .is::<state::Conflict>()
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), edited);
-        save(home.path(), &load(home.path()).revision, raw).unwrap();
+        save(home.path(), &load(home.path(), Vec::new()).revision, raw).unwrap();
     }
 }

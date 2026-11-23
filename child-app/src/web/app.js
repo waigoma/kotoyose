@@ -1,22 +1,128 @@
 'use strict';
 
+const text = {
+  appName: "Kotoyose Child",
+  menu: "Menu",
+  settingsNavigation: "Settings navigation",
+  status: "Status",
+  enrollment: "Enrollment",
+  policy: "Policy",
+  settings: "Settings",
+  sessionClosed: "The Settings session ended. Open Settings again from the tray.",
+  refresh: "Refresh",
+  hostConnection: "Host connection",
+  loading: "Loading…",
+  applyingPolicy: "Applying policy",
+  runner: "Runner",
+  versions: "Versions",
+  child: "Child",
+  host: "Host",
+  missing: "—",
+  enrollmentHint: "Use an enrollment code issued in the host console.",
+  childName: "Child name",
+  enrollmentCode: "Enrollment code",
+  enroll: "Enroll",
+  reload: "Reload",
+  workspaceFolders: "Workspace folders",
+  noWorkspaceFolders: "No workspace folders added.",
+  addWorkspaceFolder: "Add workspace folder",
+  adapters: "Adapters",
+  noAdapters: "No adapters detected.",
+  loginAndUsage: "Login and usage",
+  loginHint: "On Windows, sign in with the official CLI. The host can check usage for the providers you allow here.",
+  noLoginProviders: "No providers allowed.",
+  addProvider: "Add provider",
+  mcp: "MCP",
+  noMcp: "No MCP servers configured.",
+  addMcp: "Add MCP server",
+  savePolicy: "Save policy",
+  policyHint: "Changes apply when active work finishes and the child reconnects.",
+  runnerIdle: "Runner idle timeout",
+  idleSeconds: "Idle timeout (seconds)",
+  idleHint: "Default: 600 seconds. Set to 0 to stop the runner as soon as it finishes cleaning up.",
+  saveIdle: "Save idle timeout",
+  autostart: "Autostart",
+  startAtSignIn: "Start at Windows sign-in",
+  autostartHint: "Turning this on removes the old KotoyoseChild scheduled task if it exists.",
+  appControls: "App controls",
+  restart: "Restart",
+  stop: "Stop",
+  recentLogs: "Recent logs",
+  openLogFolder: "Open log folder",
+  connected: "Connected",
+  trying: "Connecting",
+  waiting: "Waiting to reconnect",
+  unregistered: "Enrollment required",
+  stopped: "Disconnected",
+  connectionLost: "The Settings connection was lost.",
+  reopenSettings: "Open Settings again from the tray.",
+  running: "Running",
+  idle: "Idle",
+  noMemory: "Memory usage unavailable",
+  remove: "Remove",
+  variableName: "Variable name",
+  value: "Value",
+  show: "Show",
+  hide: "Hide",
+  name: "Name",
+  mcpNameHint: "Use 1 to 64 ASCII letters, digits, '_', '.', or '-'.",
+  command: "Command",
+  description: "Description",
+  argument: "Argument",
+  addArgument: "Add argument",
+  addVariable: "Add environment variable",
+  duplicateMcpVariable: "MCP environment variable names must be unique.",
+  providerName: "Provider name",
+  notDetected: "Not detected on this machine",
+  absolutePath: "Absolute path",
+  duplicateMcp: "MCP names must be unique.",
+  noLogs: "No logs yet.",
+  confirmReload: "Discard unsaved changes and reload the policy?",
+  enrolling: "Enrolling…",
+  policySaved: "Policy saved. The child will reconnect when active work finishes.",
+  idleSaved: "Idle timeout saved. It takes effect the next time the runner starts.",
+  components: "Components",
+  componentsHint: "Manage the official provider packages in the bundled Python runtime.",
+  packageUnavailable: "Install or repair the bundled Python runtime to manage packages.",
+  install: "Install",
+  update: "Update",
+  repair: "Repair",
+  check: "Check",
+  needsReinstall: "Needs reinstall",
+  useInstalledCli: "Use the installed CLI",
+  checkingComponents: "Checking components…",
+  applyingComponent: "Applying change…",
+  notInstalled: "Not installed",
+  turnsAvailable: "Child turns supported",
+  turnsComing: "Child turns are not available",
+  cliFound: "System CLI",
+  noSystemCli: "System CLI not found",
+  bundledCli: "Bundled CLI",
+  bundledMissing: "Bundled CLI unavailable",
+  sdkUnavailable: "SDK could not be imported",
+  progressEnded: "The progress stream ended before a result was received. Refresh to check the installed packages.",
+  providerBrands: {
+    claude: ['Anthropic', 'claude'],
+    codex: ['OpenAI', 'openai'],
+    antigravity: ['Google', 'google'],
+    cursor: ['Cursor', 'cursor'],
+    grok: ['xAI', 'xai'],
+  },
+  unknownProvider: "?",
+  workOne: "job",
+  workOther: "jobs",
+  httpError: (status) => `The request failed (HTTP ${status}).`,
+  exitInterrupt: (count) => `Restarting or stopping will interrupt ${count} active or queued ${count === 1 ? text.workOne : text.workOther}.`,
+  confirmInterrupt: (count) => `Interrupt ${count} active or queued ${count === 1 ? text.workOne : text.workOther} and continue?`,
+  memoryMiB: (bytes) => `${(bytes / 1048576).toFixed(1)} MiB`,
+};
+
+for (const element of document.querySelectorAll('[data-text]')) element.textContent = text[element.dataset.text];
+for (const element of document.querySelectorAll('[data-aria]')) element.setAttribute('aria-label', text[element.dataset.aria]);
+
 let token = '';
 const byId = (id) => document.getElementById(id);
-const connectionLabels = {
-  connected: '接続済み',
-  trying: '接続を試行中',
-  waiting: '再接続を待っています',
-  unregistered: '登録が必要です',
-  stopped: '接続停止',
-};
 const connectionTones = { connected: 'positive', trying: 'warning', waiting: 'warning', stopped: 'negative' };
-const providers = {
-  claude: ['Anthropic', 'claude'],
-  codex: ['OpenAI', 'openai'],
-  antigravity: ['Google', 'google'],
-  cursor: ['Cursor', 'cursor'],
-  grok: ['xAI', 'xai'],
-};
 let initialPage = 'status';
 let revision;
 let settingsRevision;
@@ -52,7 +158,7 @@ function disconnected() {
   byId('closed').hidden = false;
 }
 
-async function request(path, data) {
+async function request(path, data, stream = false) {
   const headers = token ? { Authorization: `Bearer ${token}` } : {};
   let response;
   try {
@@ -64,11 +170,12 @@ async function request(path, data) {
     });
   } catch {
     if (!closed) disconnected();
-    throw new Error('設定画面との接続が切れました。');
+    throw new Error(text.connectionLost);
   }
   if (response.status === 401 && !closed) disconnected();
+  if (response.ok && stream) return response;
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || `操作に失敗しました (HTTP ${response.status})。`);
+  if (!response.ok) throw new Error(result.error || text.httpError(response.status));
   return result;
 }
 
@@ -91,7 +198,7 @@ async function openSession() {
 
 async function api(path, data) {
   await sessionReady;
-  if (!token) throw new Error('新しい設定 URL で開き直してください。');
+  if (!token) throw new Error(text.reopenSettings);
   return request(path, data);
 }
 
@@ -114,28 +221,29 @@ function show(id, value) {
 
 function renderStatus(result) {
   const link = result.link;
-  message('connection', connectionLabels[link.connection]);
+  message('connection', text[link.connection]);
   byId('connection-dot').className = `dot ${connectionTones[link.connection] || ''}`;
   show('host', link.host);
   byId('last-error').hidden = !link.error;
   message('error-text', link.error);
   byId('applying-policy').hidden = !link.applying_policy;
 
-  message('runner', link.runner ? '起動中' : '休止中');
+  message('runner', link.runner ? text.running : text.idle);
   byId('runner-dot').className = link.runner ? 'dot positive' : 'dot';
   byId('work').hidden = !link.work;
   message('work-count', link.work);
+  message('work-label', link.work === 1 ? text.workOne : text.workOther);
   const memory = result.runner_bytes == null
     ? null
-    : `${(result.runner_bytes / 1048576).toFixed(1)} MiB`;
+    : text.memoryMiB(result.runner_bytes);
   byId('memory').className = memory ? 'mono' : '';
-  show('memory', link.runner ? (memory ?? 'メモリを取得できません') : null);
+  show('memory', link.runner ? (memory ?? text.noMemory) : null);
 
   message('version', result.version);
   byId('host-version-label').hidden = !link.host_version;
   show('host-version', link.host_version);
   message('interrupt-hint', link.work
-    ? `再起動や停止を行うと、実行中・起動待ちの仕事 ${link.work} 件が中断されます。`
+    ? text.exitInterrupt(link.work)
     : '');
   return link;
 }
@@ -155,7 +263,7 @@ function updateHeartbeat() {
 async function confirmInterruption() {
   const link = await refreshStatus();
   if (!link.work) return false;
-  return window.confirm(`実行中・起動待ちの仕事 ${link.work} 件を中断して続けますか？`) ? true : null;
+  return window.confirm(text.confirmInterrupt(link.work)) ? true : null;
 }
 
 function field(text, value = '', { password = false, required = false, mono = false } = {}) {
@@ -186,7 +294,7 @@ function button(text, handler) {
 function listRow(container, fields, className = 'input-row') {
   const row = document.createElement('div');
   row.className = className;
-  row.append(...fields, button('削除', () => {
+  row.append(...fields, button(text.remove, () => {
     row.remove();
     policyDirty = true;
   }));
@@ -201,12 +309,12 @@ function addText(container, label, value = '', options = {}) {
 }
 
 function addEnvironment(container, name = '', value = '') {
-  const key = field('変数名', name, { required: true, mono: true });
-  const secret = field('値', value, { password: true });
+  const key = field(text.variableName, name, { required: true, mono: true });
+  const secret = field(text.value, value, { password: true });
   const row = listRow(container, [key.label, secret.label]);
-  const reveal = button('表示', () => {
+  const reveal = button(text.show, () => {
     secret.input.type = secret.input.type === 'password' ? 'text' : 'password';
-    reveal.textContent = secret.input.type === 'password' ? '表示' : '隠す';
+    reveal.textContent = secret.input.type === 'password' ? text.show : text.hide;
   });
   row.insertBefore(reveal, row.lastElementChild);
   return key.input;
@@ -217,23 +325,23 @@ function addMcp(name = '', entry = { args: [] }) {
   card.className = 'card card-body mcp-entry';
   const legend = document.createElement('legend');
   legend.className = 'row-title';
-  legend.textContent = name || 'MCP';
-  const nameField = field('名前', name, { required: true });
-  nameField.input.addEventListener('input', () => { legend.textContent = nameField.input.value || 'MCP'; });
+  legend.textContent = name || text.mcp;
+  const nameField = field(text.name, name, { required: true });
+  nameField.input.addEventListener('input', () => { legend.textContent = nameField.input.value || text.mcp; });
   nameField.input.pattern = String.raw`[A-Za-z0-9_.\-]{1,64}`;
-  nameField.input.title = '半角英数字、_、.、- を使って 1〜64 文字で入力してください。';
-  const command = field('コマンド', entry.command, { required: true, mono: true });
-  const description = field('説明', entry.description || '');
+  nameField.input.title = text.mcpNameHint;
+  const command = field(text.command, entry.command, { required: true, mono: true });
+  const description = field(text.description, entry.description || '');
   const args = document.createElement('div');
   const env = document.createElement('div');
   args.className = env.className = 'form';
-  for (const arg of entry.args || []) addText(args, '引数', arg);
+  for (const arg of entry.args || []) addText(args, text.argument, arg);
   for (const [key, value] of Object.entries(entry.env || {})) addEnvironment(env, key, value);
-  const addArg = button('引数を追加', () => {
-    addText(args, '引数').focus();
+  const addArg = button(text.addArgument, () => {
+    addText(args, text.argument).focus();
     policyDirty = true;
   });
-  const addEnv = button('環境変数を追加', () => {
+  const addEnv = button(text.addVariable, () => {
     addEnvironment(env).focus();
     policyDirty = true;
   });
@@ -246,7 +354,7 @@ function addMcp(name = '', entry = { args: [] }) {
     const variables = Object.create(null);
     for (const row of env.children) {
       const [key, value] = row.querySelectorAll('input');
-      if (Object.hasOwn(variables, key.value)) throw new Error('MCP の環境変数名が重複しています。');
+      if (Object.hasOwn(variables, key.value)) throw new Error(text.duplicateMcpVariable);
       variables[key.value] = value.value;
     }
     return [nameField.input.value, {
@@ -261,14 +369,14 @@ function addMcp(name = '', entry = { args: [] }) {
 }
 
 function updateProviderMark(mark, provider) {
-  const [company, tone] = Object.hasOwn(providers, provider) ? providers[provider] : [provider, 'other'];
+  const [company, tone] = Object.hasOwn(text.providerBrands, provider) ? text.providerBrands[provider] : [provider, 'other'];
   mark.className = `provider-mark is-${tone}`;
-  mark.textContent = company.slice(0, 1).toUpperCase() || '?';
+  mark.textContent = company.slice(0, 1).toUpperCase() || text.unknownProvider;
   return company;
 }
 
 function addLogin(name = '') {
-  const control = field('プロバイダー名', name, { required: true });
+  const control = field(text.providerName, name, { required: true });
   const mark = document.createElement('span');
   mark.setAttribute('aria-hidden', 'true');
   const update = () => updateProviderMark(mark, control.input.value.trim());
@@ -298,7 +406,7 @@ function adapterRow(name, enabled, available) {
   meta.append(key);
   if (!available) {
     const exception = document.createElement('span');
-    exception.textContent = 'この環境では未検出';
+    exception.textContent = text.notDetected;
     meta.append(exception);
   }
   const body = document.createElement('span');
@@ -334,7 +442,7 @@ async function loadPolicy() {
     codexSandboxMax = result.policy.codex_sandbox_max;
     const supported = new Set(result.available_adapters);
     for (const id of ['roots', 'adapters', 'mcp', 'logins']) byId(id).replaceChildren();
-    for (const root of roots) addText(byId('roots'), '絶対パス', root, { required: true, mono: true });
+    for (const root of roots) addText(byId('roots'), text.absolutePath, root, { required: true, mono: true });
     for (const name of logins) addLogin(name);
     for (const name of new Set([...supported, ...adapters])) {
       byId('adapters').append(adapterRow(name, adapters.includes(name), supported.has(name)));
@@ -351,7 +459,7 @@ function readPolicy() {
   const mcp = Object.create(null);
   for (const card of byId('mcp').querySelectorAll('.mcp-entry')) {
     const [name, entry] = card.readEntry();
-    if (Object.hasOwn(mcp, name)) throw new Error('MCP の名前が重複しています。');
+    if (Object.hasOwn(mcp, name)) throw new Error(text.duplicateMcp);
     mcp[name] = entry;
   }
   const values = (selector) => Array.from(document.querySelectorAll(selector), (input) => input.value);
@@ -394,7 +502,143 @@ async function editIdle(task) {
 async function loadLogs() {
   const logs = await api('logs');
   show('logs', logs.length ? logs.join('\n') : null);
-  show('logs-empty', logs.length ? null : 'ログはまだありません。');
+  show('logs-empty', logs.length ? null : text.noLogs);
+}
+
+let componentsBusy = false;
+
+function renderComponents({ providers, installed, can_manage_packages: canManage, needs_reinstall: needsReinstall, error }) {
+  const container = byId('component-rows');
+  container.replaceChildren();
+  message('components-warning', error || (canManage ? '' : text.packageUnavailable));
+
+  for (const provider of providers) {
+    const state = installed.find((row) => row.id === provider.id);
+    const needsRepair = needsReinstall.includes(provider.id);
+    const row = document.createElement('article');
+    row.className = 'card card-body form';
+
+    const heading = document.createElement('div');
+    heading.className = 'component-title';
+    const mark = document.createElement('span');
+    mark.className = `provider-mark is-${provider.tone}`;
+    mark.textContent = provider.initial;
+    mark.setAttribute('aria-hidden', 'true');
+    const name = document.createElement('h2');
+    name.className = 'card-title';
+    name.textContent = provider.name;
+    const driver = document.createElement('span');
+    driver.className = 'mono';
+    driver.textContent = provider.driver;
+    heading.append(mark, name, driver);
+
+    const details = document.createElement('ul');
+    details.className = 'component-details';
+    const items = state ? [
+      ...provider.packages.map((pkg) => `${pkg} · ${state.packages[pkg] ?? text.notInstalled}`),
+      state.bundled_cli ? text.bundledCli : text.bundledMissing,
+      state.system_cli ? [text.cliFound, state.system_version].filter(Boolean).join(' · ') : text.noSystemCli,
+      state.turns_supported ? text.turnsAvailable : text.turnsComing,
+    ] : [];
+    if (needsRepair) items.unshift(text.needsReinstall);
+    if (state?.packages[provider.packages[0]] && !state.sdk_importable) items.push(text.sdkUnavailable);
+    for (const item of items) {
+      const line = document.createElement('li');
+      line.textContent = item;
+      details.append(line);
+    }
+
+    const controls = document.createElement('div');
+    controls.className = 'actions';
+    const anyInstalled = provider.packages.some((pkg) => state?.packages[pkg]);
+    const install = button(needsRepair ? text.repair : (anyInstalled ? text.update : text.install),
+      () => changeComponent(provider.id, 'install'));
+    const remove = button(text.remove, () => changeComponent(provider.id, 'remove'));
+    install.disabled = !canManage || (!state && !needsRepair);
+    remove.disabled = !canManage || !anyInstalled;
+
+    const choice = document.createElement('label');
+    choice.className = 'check';
+    const system = document.createElement('input');
+    system.type = 'checkbox';
+    system.checked = state?.choice === 'system';
+    system.disabled = !state || (!state.system_cli && !system.checked);
+    system.onchange = () => {
+      const useCli = system.checked ? 'system' : 'bundled';
+      system.checked = !system.checked;
+      changeComponent(provider.id, { use_cli: useCli });
+    };
+    choice.append(system, text.useInstalledCli);
+    controls.append(install, remove, choice);
+
+    row.append(heading, details, controls);
+    container.append(row);
+  }
+}
+
+async function loadComponents(endpoint = 'components') {
+  renderComponents(await api(endpoint));
+}
+
+async function streamComponentChange(provider, change, interrupt) {
+  const response = await request('components', { provider, change, interrupt }, true);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const lines = [];
+  let pending = '';
+  let result;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    pending += value;
+    const events = pending.split('\n');
+    pending = events.pop();
+    for (const line of events) {
+      const event = JSON.parse(line);
+      if (event.event === 'result') result = event;
+      else if (event.event === 'progress') lines.push(event.message);
+    }
+    if (lines.length > 100) lines.splice(0, lines.length - 100);
+    const progress = byId('component-progress');
+    show('component-progress', lines.length ? lines.join('\n') : null);
+    progress.scrollTop = progress.scrollHeight;
+  }
+  if (!result) throw new Error(text.progressEnded);
+  message('components-message', result.message, !result.ok);
+}
+
+function changeComponent(provider, change) {
+  if (componentsBusy) return;
+  componentsBusy = true;
+  const refresh = byId('refresh-components');
+  refresh.disabled = true;
+  const controls = [...byId('component-rows').querySelectorAll('button, input')].filter((control) => !control.disabled);
+  for (const control of controls) control.disabled = true;
+  operate('components-message', null, async () => {
+    try {
+      const interrupt = await confirmInterruption();
+      if (interrupt === null) return;
+      message('components-message', text.applyingComponent);
+      show('component-progress', null);
+      await streamComponentChange(provider, change, interrupt);
+      await loadComponents();
+    } finally {
+      componentsBusy = false;
+      if (!closed) {
+        refresh.disabled = false;
+        for (const control of controls) control.disabled = false;
+      }
+    }
+  });
+}
+
+function refreshComponents(endpoint) {
+  if (!componentsBusy) {
+    operate('components-message', byId('refresh-components'), async () => {
+      message('components-message', text.checkingComponents);
+      await loadComponents(endpoint);
+      message('components-message');
+    });
+  }
 }
 
 function showMenu(open) {
@@ -413,7 +657,8 @@ function selectPage(tab) {
   }
   showMenu(false);
   if (page === 'status') operate('status-message', null, refreshStatus);
-  if (page === 'policy' && !revision) operate('policy-message', null, loadPolicy);
+  if (page === 'policy' && !policyDirty) operate('policy-message', null, loadPolicy);
+  if (page === 'components') refreshComponents();
   if (page === 'settings') {
     operate('idle-message', null, loadSettings);
     operate('action-message', null, refreshStatus);
@@ -426,11 +671,12 @@ byId('log-panel').addEventListener('toggle', (event) => {
   if (event.currentTarget.open && !closed) operate('logs-message', null, loadLogs);
 });
 
+byId('refresh-components').onclick = () => refreshComponents('components/check');
 byId('refresh-status').onclick = (event) => operate('status-message', event.currentTarget, refreshStatus);
 byId('refresh-logs').onclick = (event) => operate('logs-message', event.currentTarget, loadLogs);
 byId('open-logs').onclick = (event) => operate('logs-message', event.currentTarget, () => api('open-logs', {}));
 byId('reload-policy').onclick = () => {
-  if (!policyDirty || window.confirm('未保存の変更を破棄して読み込み直しますか？')) {
+  if (!policyDirty || window.confirm(text.confirmReload)) {
     operate('policy-message', null, loadPolicy);
   }
 };
@@ -442,7 +688,7 @@ byId('policy-form').addEventListener('invalid', (event) => {
   }
 }, true);
 byId('add-root').onclick = () => {
-  addText(byId('roots'), '絶対パス', '', { required: true, mono: true }).focus();
+  addText(byId('roots'), text.absolutePath, '', { required: true, mono: true }).focus();
   policyDirty = true;
 };
 byId('add-login').onclick = () => {
@@ -460,7 +706,7 @@ byId('enroll-form').onsubmit = (event) => {
     const interrupt = await confirmInterruption();
     if (interrupt === null) return;
     const code = byId('enroll-code');
-    message('enroll-message', '登録を処理中です。');
+    message('enroll-message', text.enrolling);
     try {
       const result = await api('enroll', { code: code.value, name: byId('child-name').value, interrupt });
       message('enroll-message', result.message);
@@ -477,7 +723,7 @@ byId('policy-form').onsubmit = (event) => {
     policyDirty = false;
     message('policy-load-error');
     message('policy-warnings', result.warnings.join('\n'));
-    message('policy-message', '方針を保存しました。実行中の仕事が終わると host に再接続します。');
+    message('policy-message', text.policySaved);
   }));
 };
 byId('idle-form').onsubmit = (event) => {
@@ -488,7 +734,7 @@ byId('idle-form').onsubmit = (event) => {
       runner_idle_seconds: byId('idle').valueAsNumber,
     });
     settingsRevision = result.revision;
-    message('idle-message', '待機時間を保存しました。次の Runner から適用します。');
+    message('idle-message', text.idleSaved);
   }));
 };
 byId('autostart').onchange = (event) => {

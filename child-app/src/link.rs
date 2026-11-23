@@ -445,8 +445,8 @@ pub async fn request(ws: &mut Socket, frame: Frame, want: &str) -> Result<Frame>
     .context("host response timed out")?
 }
 
-pub fn hello_frame(home: &Path, python: Option<&Path>) -> Result<Frame> {
-    let (adapters, mcp) = state::catalog(home, python)?;
+pub async fn hello_frame(home: &Path, python: Option<&Path>) -> Result<Frame> {
+    let (adapters, mcp) = state::catalog(home, python).await?;
     Frame::try_new(
         0,
         "hello",

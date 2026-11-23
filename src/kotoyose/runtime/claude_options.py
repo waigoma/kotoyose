@@ -13,7 +13,7 @@ from claude_agent_sdk.types import (
     ToolsPreset,
 )
 
-from ..claude_cli import bundled_claude_cli
+from ..claude_cli import bundled_claude_cli, claude_cli_override
 from ..delegation import MCP_NAME
 
 if TYPE_CHECKING:
@@ -125,7 +125,7 @@ def build_claude_options(
         else preset.tools
     )
     options = ClaudeAgentOptions(
-        cli_path=bundled_claude_cli(),
+        cli_path=claude_cli_override.get() or bundled_claude_cli(),
         tools=effective_tools,
         setting_sources=effective_sources,
         model=preset.model,

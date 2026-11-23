@@ -1,3 +1,4 @@
+use crate::messages::windows as messages;
 use std::{
     ffi::OsStr,
     io,
@@ -99,11 +100,11 @@ struct Tray {
 
 fn label(connection: Connection) -> &'static str {
     match connection {
-        Connection::Connected => "接続済み",
-        Connection::Trying => "接続を試行中",
-        Connection::Waiting => "再接続を待っています",
-        Connection::Unregistered => "登録が必要です",
-        Connection::Stopped => "接続停止",
+        Connection::Connected => messages::CONNECTED,
+        Connection::Trying => messages::CONNECTING,
+        Connection::Waiting => messages::WAITING,
+        Connection::Unregistered => messages::NEEDS_ENROLLMENT,
+        Connection::Stopped => messages::STOPPED,
     }
 }
 
@@ -133,11 +134,11 @@ fn symbol(connection: Connection) -> Result<Icon> {
 impl Tray {
     fn new(mailbox: Mailbox) -> Result<Self> {
         let menu = Menu::new();
-        let status = MenuItem::new("状態の表示", true, None);
-        let settings = MenuItem::new("設定を開く", true, None);
-        let logs = MenuItem::new("ログフォルダーを開く", true, None);
-        let restart = MenuItem::new("再起動", true, None);
-        let stop = MenuItem::new("終了", true, None);
+        let status = MenuItem::new(messages::SHOW_STATUS, true, None);
+        let settings = MenuItem::new(messages::OPEN_SETTINGS, true, None);
+        let logs = MenuItem::new(messages::OPEN_LOGS, true, None);
+        let restart = MenuItem::new(messages::RESTART, true, None);
+        let stop = MenuItem::new(messages::EXIT, true, None);
         menu.append_items(&[
             &status,
             &settings,
@@ -175,7 +176,7 @@ impl Tray {
 
     fn refresh(&self, state: &Status) -> Result<()> {
         let label = label(state.connection);
-        self.status.set_text(format!("状態の表示 ({label})"));
+        self.status.set_text(messages::tray_status(label));
         self.icon.set_tooltip(Some(format!("{TITLE}  {label}")))?;
         self.icon.set_icon(Some(symbol(state.connection)?))?;
         Ok(())
@@ -213,10 +214,10 @@ fn show_error(message: String) {
 fn show_status(state: &Status) {
     let mut text = label(state.connection).to_owned();
     if let Some(host) = &state.host {
-        text.push_str(&format!("\n接続先 {host}"));
+        text.push_str(&messages::tray_host(host));
     }
     if let Some(reason) = &state.error {
-        text.push_str(&format!("\n\n最後のエラー\n{reason}"));
+        text.push_str(&messages::tray_last_error(reason));
     }
     spawn_dialog(move || {
         dialog(&text, MB_OK);
@@ -227,8 +228,7 @@ fn confirm(work: usize, restart: bool) -> Option<bool> {
     if work == 0 {
         return Some(false);
     }
-    let action = if restart { "再起動" } else { "終了" };
-    let prompt = format!("実行中・起動待ちの仕事 {work} 件が中断されます。{action}しますか？");
+    let prompt = messages::tray_interrupt(restart, work);
     (dialog(&prompt, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES).then_some(true)
 }
 
@@ -268,21 +268,21 @@ fn shell_open(target: &OsStr) -> Result<()> {
         )
     };
     if result as isize <= 32 {
-        bail!("Windows で開けませんでした (エラー {})。", result as isize);
+        bail!(messages::shell_error(result as isize));
     }
     Ok(())
 }
 
 pub fn open_folder(folder: &Path) -> Result<()> {
     if !folder.is_dir() {
-        state::private_dir(folder).context("ログフォルダーを作成できません。")?;
+        state::private_dir(folder).context(messages::LOGS_CREATE)?;
     }
     shell_open(folder.as_os_str())
 }
 
 fn send(commands: &async_mpsc::Sender<Request>, request: Request) {
     if commands.try_send(request).is_err() {
-        show_error("アプリが処理中です。しばらく待ってから操作し直してください。".into());
+        show_error(messages::APP_BUSY.into());
     }
 }
 
@@ -317,11 +317,11 @@ fn pump(
                     }
                     Event::Notice(Notice::Browser(url)) => {
                         if let Err(problem) = shell_open(OsStr::new(&url)) {
-                            show_error(format!("設定画面を開けません。{problem}"));
+                            show_error(messages::open_error(problem));
                         }
                     }
                     Event::Notice(Notice::Error(message)) => {
-                        show_error(format!("操作を完了できません。\n{message}"))
+                        show_error(messages::action_error(&message))
                     }
                     Event::Menu(Item::Show) => show_status(&state.status()),
                     Event::Menu(Item::Settings) => send(commands, Request::Open),

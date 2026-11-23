@@ -431,6 +431,13 @@ def _prompt_from_payload(payload: object) -> RuntimePrompt:
     return parts
 
 
+_COMPONENT_TURN_DRIVERS = frozenset({"claude.agent-sdk", CODEX_CHILD_DRIVER})
+
+
+def supports_component_turn(driver: str) -> bool:
+    return driver in _COMPONENT_TURN_DRIVERS
+
+
 def _prepare(home: Path, payload: dict) -> dict:
     """方針に合う cwd と MCP 名だけを残し、builder 用の設定をメモリ上に組む。"""
     try:
@@ -444,6 +451,11 @@ def _prepare(home: Path, payload: dict) -> dict:
     driver = str(route.get("driver") or "")
     if driver not in policy.adapters:
         raise ChildTurnError(f"adapter '{driver}' is not allowed")
+    from .child_components import providers
+
+    component = next((row for row in providers() if row["driver"] == driver), None)
+    if component and not supports_component_turn(driver):
+        raise ChildTurnError(f"adapter '{driver}' does not support child turns")
     codex_launch = None
     if driver == CODEX_CHILD_DRIVER:
         if connection.get("kind") != "subscription" or connection.get("provider") != "codex":
@@ -514,6 +526,7 @@ def _prepare(home: Path, payload: dict) -> dict:
         "alias": alias,
         "provider": driver_manifest(driver).provider,
         "config": config,
+        "home": home,
         "cwd": str(resolved),
         "builder_options": {"child_launch": codex_launch} if codex_launch is not None else {},
         "fingerprint": fingerprint,
@@ -562,9 +575,12 @@ async def _build_runtime(prepared: dict):
         if effective.provider != "claude":
             raise ChildTurnError(f"adapter provider '{effective.provider}' is not available")
         assert session_mod is not None
-        return await session_mod._build_claude_runtime_session(
-            alias, effective, None, config, config, prepared["cwd"], None, {}, None, alias, None,
-        )
+        from .claude_cli import child_system_claude_cli, use_claude_cli
+
+        with use_claude_cli(child_system_claude_cli(prepared.get("home"))):
+            return await session_mod._build_claude_runtime_session(
+                alias, effective, None, config, config, prepared["cwd"], None, {}, None, alias, None,
+            )
 
 
 def _inside_any(resolved: Path, roots) -> bool:

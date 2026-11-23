@@ -1,3 +1,4 @@
+use crate::messages;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -7,6 +8,7 @@ use anyhow::Result;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
+    components,
     control::{Connection, Control},
     enrollment, link, local_log, until_stopped, web,
 };
@@ -30,6 +32,7 @@ impl Mode {
 pub enum Action {
     Enroll { name: String, code: String },
     Exit { restart: bool },
+    Components(Box<components::Job>),
 }
 
 #[derive(Debug)]
@@ -155,6 +158,13 @@ pub async fn run(
                     if !interrupt && state.status().work != 0 {
                         report(reply, Err(ActionError::Busy), &notify);
                     } else {
+                        let reply = if matches!(action, Action::Components(_)) {
+                            // Acknowledge before reaping the runner so the progress stream can open.
+                            report(reply, Ok(String::new()), &notify);
+                            None
+                        } else {
+                            reply
+                        };
                         break Some((action, reply));
                     }
                 }
@@ -169,13 +179,14 @@ pub async fn run(
             return Ok(false);
         };
         match action {
+            Action::Components(job) => job.run(&home).await,
             Action::Exit { restart } => {
                 report(
                     reply,
                     Ok(if restart {
-                        "アプリを再起動します。"
+                        messages::APP_RESTART
                     } else {
-                        "アプリを終了します。"
+                        messages::APP_EXIT
                     }
                     .into()),
                     &notify,
@@ -195,7 +206,7 @@ pub async fn run(
                 report(
                     reply,
                     result
-                        .map(|name| format!("{name} を登録しました。"))
+                        .map(|name| messages::enrolled(&name))
                         .map_err(|(error, _)| ActionError::Failed(local_log::diagnostic(&error))),
                     &notify,
                 );

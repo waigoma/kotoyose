@@ -71,9 +71,8 @@ def child_env(tmp_path, monkeypatch):
     python.parent.mkdir(parents=True)
     stub = ROOT / "tests" / "fixtures" / "child_runner_stub.py"
     command = shlex.join([sys.executable, "-I", str(stub)])
-    python.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
+    python.write_text(f'#!/bin/sh\nexport KOTOYOSE_STUB_PYTHON="$0"\nexec {command} "$@"\n')
     python.chmod(0o700)
-    (python.parent.parent / "lib" / "python3" / "site-packages" / "claude_agent_sdk-1.dist-info").mkdir(parents=True)
     return home, {**os.environ, "KOTOYOSE_CHILD_HOME": str(home), "KOTOYOSE_CHILD_PYTHON": str(python)}
 
 
@@ -606,3 +605,154 @@ async def test_cancel_timeout_kills_runner_and_ends_other_work(binary, host, chi
             assert any("runner cancellation timed out" in line for line in lines)
             assert host.live_for("dev") is live
             assert (await child_turn(config, tmp_path, "after").ask("new")).text == "こんにちは"
+
+
+async def test_components_stream_packages_and_refresh_hello(binary, host, child_env, tmp_path):
+    home, env = child_env
+    _policy(home, tmp_path, adapters=["claude.agent-sdk", "codex.app-server"])
+    (home / "fake-components").touch()
+    installed = tmp_path / "installed location" / "1.2.0"
+    bin_dir = installed / "bin"
+    parts = bin_dir / "parts"
+    parts.mkdir(parents=True)
+    (parts / "requirements-claude.txt").write_text("claude-agent-sdk==1 --hash=sha256:fake\n")
+    (parts / "requirements-codex.txt").write_text(
+        "openai-codex==1 --hash=sha256:fake\nopenai-codex-cli-bin==1 --hash=sha256:fake\n"
+    )
+    app = bin_dir / binary.name
+    shutil.copy2(binary, app)
+    python = installed / "python" / "bin" / "python3"
+    python.parent.mkdir(parents=True)
+    shutil.copy2(env["KOTOYOSE_CHILD_PYTHON"], python)
+    python.with_name("kotoyose-ready").touch()
+    site_packages = installed / "python" / "lib" / "python3.13" / "site-packages"
+    site_packages.mkdir(parents=True)
+    await enroll_child(issue(host), home, name="dev")
+
+    async with running(app, env, "ui", capture_url=True) as (proc, _):
+        url = await read_settings_url(proc)
+        await eventually(lambda: host.live_for("dev"))
+        assert host.hello_payloads[-1]["adapters"] == []
+        async with httpx.AsyncClient(base_url=f"http://{url.netloc}", trust_env=False) as client:
+            origin = {"Origin": str(client.base_url).rstrip("/")}
+            assert (await client.get("/api/components")).status_code == 401
+            session = await client.post("/api/session", headers=origin, json={"code": url.fragment})
+            client.headers.update({**origin, "Authorization": f"Bearer {session.json()['token']}"})
+
+            async def status(provider="claude", *, check=False):
+                response = await client.get("/api/components/check" if check else "/api/components")
+                response.raise_for_status()
+                data = response.json()
+                assert data["can_manage_packages"]
+                assert {row["id"] for row in data["providers"]} == {"claude", "codex"}
+                rows = [row for row in data["installed"] if row["id"] == provider]
+                assert rows, f"no installed row for {provider}: {data}"
+                return rows[0]
+
+            def probes():
+                return (home / "component-probes").read_text().splitlines()
+
+            async def reconnect():
+                original = host.hello_count
+                await host.disconnect("dev")
+                await eventually(lambda: host.hello_count > original and host.live_for("dev"))
+
+            async def operation(change, progress=None, *, interrupt=False, provider="claude", succeeds=True):
+                original = host.hello_count
+                policy = (await client.get("/api/policy")).json()
+                (home / "continue-pip").unlink(missing_ok=True)
+                async with client.stream("POST", "/api/components", json={
+                    "provider": provider, "change": change, "interrupt": interrupt,
+                }) as response:
+                    response.raise_for_status()
+                    assert response.headers["Content-Type"].startswith("application/x-ndjson")
+                    lines = response.aiter_lines()
+                    if progress:
+                        assert json.loads(await anext(lines)) == {"event": "progress", "message": progress}
+                        if change == "install":
+                            before = probes()
+                            for url in ("/api/components", "/api/components/check"):
+                                busy = (await client.get(url)).json()
+                                assert busy["installed"] == [] and "in progress" in busy["error"]
+                            assert (await client.get("/api/policy")).status_code == 409
+                            assert (await client.post("/api/policy", json={
+                                "revision": policy["revision"], "policy": policy["policy"],
+                            })).status_code == 409
+                            assert probes() == before
+                        (home / "continue-pip").touch()
+                    events = [json.loads(line) async for line in lines]
+                    assert [event["event"] for event in events].count("result") == 1
+                    assert events[-1]["event"] == "result" and events[-1]["ok"] is succeeds
+                await eventually(lambda: host.hello_count > original and host.live_for("dev"))
+                return events
+
+            initial = await status()
+            assert initial["packages"]["claude-agent-sdk"] is None
+            assert initial["system_cli"] is True and initial["system_version"] is None
+            assert (await status(check=True))["system_version"] == "Claude fixture 9.9"
+            assert initial["choice"] == "bundled"
+            await reconnect()
+            assert probes().count("availability") == 1
+            await operation("install", "Downloading the fake SDK")
+            assert host.hello_payloads[-1]["adapters"] == ["claude.agent-sdk"]
+            assert (await status())["packages"]["claude-agent-sdk"] == "1"
+            good = probes().count("availability")
+            (home / "fail-probe").touch()
+            (site_packages / "external-change").mkdir()
+            await reconnect()
+            assert probes().count("availability") == good + 1
+            assert host.hello_payloads[-1]["adapters"] == ["claude.agent-sdk"]
+            (home / "fail-probe").unlink()
+            (home / "app.json").write_text("{}")
+            await reconnect()
+            assert probes().count("availability") == good + 2
+            config = HarnessConfig.model_validate(_host_config(tmp_path))
+            turn = child_turn(config, tmp_path, "blocked").stream("stuck")
+            try:
+                assert await anext(turn) == "stuck partial"
+                refused = await client.post("/api/components", json={"provider": "claude", "change": "install"})
+                assert refused.status_code == 409
+                assert (await status())["packages"]["claude-agent-sdk"] == "1"
+                await operation("install", "Downloading the fake SDK", interrupt=True)
+                assert (await status())["packages"]["claude-agent-sdk"] == "2"
+            finally:
+                await turn.aclose()
+
+            (home / "no-bundled-cli").touch()
+            await operation({"use_cli": "system"})
+            selected = await status()
+            assert selected["choice"] == "system" and not selected["bundled_cli"]
+            assert host.hello_payloads[-1]["adapters"] == ["claude.agent-sdk"]
+            settings = (await client.get("/api/settings")).json()
+            saved = await client.post("/api/settings", json={"revision": settings["revision"], "runner_idle_seconds": 123})
+            assert saved.status_code == 200
+            assert json.loads((home / "app.json").read_text()) == {"runner_idle_seconds": 123, "claude_cli": "system"}
+            await operation({"use_cli": "bundled"})
+            assert (await status())["choice"] == "bundled"
+            assert host.hello_payloads[-1]["adapters"] == []
+            await operation("remove", "Removing the fake SDK")
+            assert (await status())["packages"]["claude-agent-sdk"] is None
+
+            (home / "fail-pip").touch()
+            events = await operation("install", "Downloading the fake SDK", succeeds=False)
+            assert events[0] == {"event": "progress", "message": "Could not replace '<runtime>'"}
+            assert "Repair" in events[-1]["message"]
+            failed = (await client.get("/api/components")).json()
+            assert failed["needs_reinstall"] == ["claude"]
+            (home / "fail-pip").unlink()
+            (home / "no-bundled-cli").unlink()
+            (home / "flood-pip").touch()
+            await operation("install", "Downloading the fake SDK")
+            assert (await client.get("/api/components")).json()["needs_reinstall"] == []
+            (home / "flood-pip").unlink()
+
+            await operation("install", "Downloading the fake SDK", provider="codex")
+            codex = await status("codex")
+            assert codex["packages"] == {"openai-codex": "1", "openai-codex-cli-bin": "1"}
+            assert (await status("codex", check=True))["system_version"] == "Codex fixture 9.9"
+            assert codex["bundled_cli"] and codex["turns_supported"]
+            assert host.hello_payloads[-1]["adapters"] == ["claude.agent-sdk", "codex.app-server"]
+            await operation({"use_cli": "system"}, provider="codex")
+            assert (await status("codex"))["choice"] == "system"
+            await operation("remove", "Removing the fake SDK", provider="codex")
+            assert (await status("codex"))["packages"] == {"openai-codex": None, "openai-codex-cli-bin": None}

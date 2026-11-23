@@ -1,3 +1,4 @@
+use crate::messages;
 use std::{
     env, fs,
     fs::{File, OpenOptions},
@@ -138,7 +139,7 @@ pub struct Conflict;
 
 impl std::fmt::Display for Conflict {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("編集中に設定ファイルが変更されました。読み込み直してください。")
+        formatter.write_str(messages::FILE_CONFLICT)
     }
 }
 
@@ -234,6 +235,7 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
 pub struct Settings {
     #[serde(default = "default_idle")]
     pub runner_idle_seconds: u32,
+    /// `claude_cli` と `codex_cli` を含む、この版が知らない `app.json` のキー。
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -252,10 +254,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    fn system_codex(&self) -> bool {
-        self.extra.get("codex_cli").and_then(Value::as_str) == Some("system")
-    }
-
     pub fn save(&self, home: &Path, expected: &str) -> Result<String> {
         let path = home.join("app.json");
         let contents = serde_json::to_vec_pretty(self)?;
@@ -270,6 +268,15 @@ impl Settings {
         Ok(crate::link::fingerprint(&contents))
     }
 }
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliChoice {
+    Bundled,
+    System,
+}
+
+pub static SAVE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub fn settings(home: &Path) -> Result<Settings> {
     let path = home.join("app.json");
@@ -359,10 +366,22 @@ pub struct Policy {
     pub codex_sandbox_max: CodexSandbox,
 }
 
-pub fn catalog(home: &Path, python: Option<&Path>) -> Result<(Vec<String>, Vec<Value>)> {
+pub async fn catalog(home: &Path, python: Option<&Path>) -> Result<(Vec<String>, Vec<Value>)> {
     let source = fs::read_to_string(home.join("policy.json")).context("cannot read policy.json")?;
     let policy = Policy::parse(&source)?;
     policy.validate()?;
+    let available = match available_adapters(home, python).await {
+        Ok(adapters) => adapters,
+        Err(error)
+            if policy
+                .adapters
+                .iter()
+                .any(|name| crate::components::manages_adapter(name)) =>
+        {
+            return Err(error.into());
+        }
+        Err(_) => legacy_adapters(python),
+    };
     let mcp = policy
         .mcp
         .iter()
@@ -374,13 +393,11 @@ pub fn catalog(home: &Path, python: Option<&Path>) -> Result<(Vec<String>, Vec<V
             item
         })
         .collect();
-    let sites = python.map_or_else(Vec::new, site_packages);
-    let system_codex = settings(home)?.system_codex();
     Ok((
         policy
             .adapters
             .into_iter()
-            .filter(|name| installed(name, &sites, system_codex))
+            .filter(|name| available.contains(name))
             .collect(),
         mcp,
     ))
@@ -416,7 +433,7 @@ impl Policy {
                     && name
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)),
-                "MCP の名前には半角英数字、_、.、- を使い、1〜64 文字で入力してください。"
+                messages::MCP_NAME_INVALID
             );
             ensure!(
                 spec["command"].as_str().is_some_and(|s| !s.is_empty())
@@ -435,55 +452,58 @@ impl Policy {
     }
 }
 
-pub fn available_adapters(home: &Path, python: Option<&Path>) -> Vec<&'static str> {
+pub async fn available_adapters(
+    home: &Path,
+    python: Option<&Path>,
+) -> Result<Vec<String>, crate::components::AvailabilityError> {
     let sites = python.map_or_else(Vec::new, site_packages);
-    let system_codex = settings(home).is_ok_and(|settings| settings.system_codex());
-    [
-        "claude.agent-sdk",
-        "codex.app-server",
-        "cursor.sdk",
-        "antigravity.sdk",
-        "cli.acp",
-        "cli.print",
-    ]
-    .into_iter()
-    .filter(|name| installed(name, &sites, system_codex))
-    .collect()
+    let mut available = crate::components::available(home, python, &sites).await?;
+    available.extend(legacy_adapters(python));
+    Ok(available)
 }
 
-fn site_packages(python: &Path) -> Vec<PathBuf> {
-    let Some(bin) = python.parent() else {
+pub fn legacy_adapters(python: Option<&Path>) -> Vec<String> {
+    let sites = python.map_or_else(Vec::new, site_packages);
+    ["cursor.sdk", "antigravity.sdk", "cli.acp", "cli.print"]
+        .into_iter()
+        .filter(|name| installed(name, &sites))
+        .map(str::to_owned)
+        .collect()
+}
+
+pub fn python_root(python: &Path) -> Option<&Path> {
+    let bin = python.parent()?;
+    Some(
+        if bin
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("Scripts") || name == "bin")
+        {
+            bin.parent().unwrap_or(bin)
+        } else {
+            bin
+        },
+    )
+}
+
+pub fn site_packages(python: &Path) -> Vec<PathBuf> {
+    let Some(root) = python_root(python) else {
         return Vec::new();
-    };
-    let root = if bin
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("Scripts") || name == "bin")
-    {
-        bin.parent().unwrap_or(bin)
-    } else {
-        bin
     };
     if cfg!(windows) {
         return vec![root.join("Lib").join("site-packages")];
     }
-    ["lib", "lib64"]
+    let mut sites: Vec<_> = ["lib", "lib64"]
         .into_iter()
         .flat_map(|lib| fs::read_dir(root.join(lib)).into_iter().flatten().flatten())
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("python"))
         .flat_map(|entry| ["site-packages", "dist-packages"].map(|name| entry.path().join(name)))
-        .collect()
+        .collect();
+    sites.sort();
+    sites
 }
 
-fn installed(name: &str, sites: &[PathBuf], system_codex: bool) -> bool {
-    if name == "codex.app-server" {
-        return sites
-            .iter()
-            .any(|site| has_distribution(site, "openai_codex"))
-            && ((!system_codex && sites.iter().any(|site| bundled_codex(site)))
-                || system_codex_installed());
-    }
+fn installed(name: &str, sites: &[PathBuf]) -> bool {
     let (distribution, binary) = match name {
-        "claude.agent-sdk" => ("claude_agent_sdk", None),
         "cursor.sdk" if cfg!(unix) => ("cursor_sdk", Some("cursor-agent")),
         "antigravity.sdk" if cfg!(unix) => ("google_antigravity", Some("agy")),
         "cli.acp" if cfg!(unix) => ("", Some("agy")),
@@ -492,15 +512,9 @@ fn installed(name: &str, sites: &[PathBuf], system_codex: bool) -> bool {
     };
     binary.is_some_and(|name| path_executable(name).is_some())
         || (!distribution.is_empty()
-            && sites.iter().any(|site| {
-                has_distribution(site, distribution)
-                    && (!cfg!(windows)
-                        || site
-                            .join("claude_agent_sdk")
-                            .join("_bundled")
-                            .join("claude.exe")
-                            .is_file())
-            }))
+            && sites
+                .iter()
+                .any(|site| has_distribution(site, distribution)))
 }
 
 fn has_distribution(site: &Path, distribution: &str) -> bool {
@@ -517,63 +531,6 @@ fn has_distribution(site: &Path, distribution: &str) -> bool {
                     .is_some_and(|s| s.starts_with('-'))
                     || file == format!("{distribution}.egg-info"))
         })
-}
-
-fn bundled_codex(site: &Path) -> bool {
-    let package = site.join("codex_cli_bin");
-    let exe = if cfg!(windows) { "codex.exe" } else { "codex" };
-    package.join("codex-package.json").is_file() && executable(&package.join("bin").join(exe))
-}
-
-#[cfg(unix)]
-fn system_codex_installed() -> bool {
-    path_executable("codex").is_some()
-}
-
-#[cfg(windows)]
-fn system_codex_installed() -> bool {
-    path_executable("codex.exe").is_some()
-        || ["codex.cmd", "codex.bat"]
-            .into_iter()
-            .any(|name| path_executable(name).is_some_and(|shim| codex_shim_installed(&shim)))
-}
-
-// Runner の child_windows.resolve_windows_shim と同じ npm の起動先を確認する。
-#[cfg(windows)]
-fn codex_shim_installed(shim: &Path) -> bool {
-    let Ok(text) = fs::read(shim) else {
-        return false;
-    };
-    let Some(parent) = shim.parent() else {
-        return false;
-    };
-    let dir = format!("{}\\", parent.display());
-    let mut exe = None;
-    for part in String::from_utf8_lossy(&text).split('"').skip(1).step_by(2) {
-        let mut target = part.to_owned();
-        for marker in ["%~dp0", "%dp0%"] {
-            for (index, _) in target.to_ascii_lowercase().rmatch_indices(marker) {
-                target.replace_range(index..index + marker.len(), &dir);
-            }
-        }
-        if target.contains(['%', '=']) {
-            continue;
-        }
-        let ext = Path::new(&target)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or("");
-        match ext.to_ascii_lowercase().as_str() {
-            "js" | "mjs" | "cjs" => {
-                return Path::new(&target).is_file()
-                    && (executable(&parent.join("node.exe"))
-                        || path_executable("node.exe").is_some());
-            }
-            "exe" if exe.is_none() => exe = Some(target),
-            _ => (),
-        }
-    }
-    exe.is_some_and(|name| executable(Path::new(&name)) || path_executable(&name).is_some())
 }
 
 pub fn path_executable(name: &str) -> Option<PathBuf> {
@@ -677,6 +634,7 @@ fn uv_tool_dirs() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
 
     #[test]
     fn bundled_python_is_resolved_relative_to_the_app() {
@@ -724,6 +682,34 @@ mod tests {
         assert_eq!(idle(home.path()).unwrap(), Duration::from_secs(617));
         fs::write(&app, r#"{"runner_idle_seconds":-1}"#).unwrap();
         assert!(idle(home.path()).is_err());
+    }
+
+    #[test]
+    fn unreadable_app_json_is_not_a_default_settings_file() {
+        let home = tempfile::tempdir().unwrap();
+        let app = home.path().join("app.json");
+        for raw in [b"{".as_slice(), b"[]", b"\"claude_cli\""] {
+            fs::write(&app, raw).unwrap();
+            assert!(
+                settings(home.path()).is_err(),
+                "{}",
+                String::from_utf8_lossy(raw)
+            );
+        }
+        fs::write(
+            &app,
+            br#"{"claude_cli":"system","codex_cli":"system","runner_idle_seconds":12}"#,
+        )
+        .unwrap();
+        let mut loaded = settings(home.path()).unwrap();
+        assert_eq!(loaded.extra["claude_cli"], json!("system"));
+        assert_eq!(loaded.extra["codex_cli"], json!("system"));
+        loaded.runner_idle_seconds = 34;
+        loaded.save(home.path(), &revision(&app).0).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&app).unwrap()).unwrap();
+        assert_eq!(saved["claude_cli"], "system");
+        assert_eq!(saved["codex_cli"], "system");
+        assert_eq!(saved["runner_idle_seconds"], 34);
     }
 
     #[test]

@@ -1,69 +1,70 @@
 <!doctype html>
-<html lang="ja">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Kotoyose Child</title>
+  <title data-text="appName"></title>
   <link rel="stylesheet" href="/console.css">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body class="child">
   <div class="shell">
-    <aside id="sidebar" class="sidebar" aria-label="Kotoyose Child">
+    <aside id="sidebar" class="sidebar" data-aria="appName">
       <div class="sidebar-bar">
-        <div class="brand"><span class="brand-ring" aria-hidden="true"></span>Kotoyose Child</div>
-        <button type="button" class="btn btn-sm nav-toggle" id="menu" aria-expanded="false" aria-controls="child-nav">メニュー</button>
+        <div class="brand"><span class="brand-ring" aria-hidden="true"></span><span data-text="appName"></span></div>
+        <button type="button" class="btn btn-sm nav-toggle" id="menu" aria-expanded="false" aria-controls="child-nav" data-text="menu"></button>
       </div>
       <div class="sidebar-drawer" id="child-nav">
-        <nav aria-label="設定画面">
+        <nav data-aria="settingsNavigation">
           <ul class="nav-list">
-            <li><button type="button" class="nav-link" data-page="status" aria-current="page">状態</button></li>
-            <li><button type="button" class="nav-link" data-page="enrollment">登録</button></li>
-            <li><button type="button" class="nav-link" data-page="policy">方針</button></li>
-            <li><button type="button" class="nav-link" data-page="settings">設定と操作</button></li>
+            <li><button type="button" class="nav-link" data-page="status" aria-current="page" data-text="status"></button></li>
+            <li><button type="button" class="nav-link" data-page="enrollment" data-text="enrollment"></button></li>
+            <li><button type="button" class="nav-link" data-page="policy" data-text="policy"></button></li>
+            <li><button type="button" class="nav-link" data-page="components" data-text="components"></button></li>
+            <li><button type="button" class="nav-link" data-page="settings" data-text="settings"></button></li>
           </ul>
         </nav>
       </div>
     </aside>
 
     <main class="main">
-      <p id="closed" class="card card-body" role="alert" hidden>設定画面の接続が終了しました。新しい設定 URL で開き直してください。</p>
+      <p id="closed" class="card card-body" role="alert" hidden data-text="sessionClosed"></p>
       <section id="status" class="page">
         <header class="page-head">
-          <h1 class="page-title">状態</h1>
-          <button type="button" class="btn btn-sm" id="refresh-status">更新</button>
+          <h1 class="page-title" data-text="status"></h1>
+          <button type="button" class="btn btn-sm" id="refresh-status" data-text="refresh"></button>
         </header>
-        <section class="card card-body form" aria-label="ホスト接続">
+        <section class="card card-body form" data-aria="hostConnection">
           <div class="status-row">
             <div class="row-main">
-              <span class="row-title">ホスト接続</span>
+              <span class="row-title" data-text="hostConnection"></span>
               <span id="host" class="row-sub mono" hidden></span>
             </div>
-            <span class="row-status"><span id="connection-dot" class="dot" aria-hidden="true"></span><span id="connection">取得中…</span></span>
+            <span class="row-status"><span id="connection-dot" class="dot" aria-hidden="true"></span><span id="connection" data-text="loading"></span></span>
           </div>
           <p id="last-error" class="exception" hidden><span class="dot negative" aria-hidden="true"></span><span id="error-text"></span></p>
-          <p id="applying-policy" class="hint" hidden>方針を適用中</p>
+          <p id="applying-policy" class="hint" hidden data-text="applyingPolicy"></p>
         </section>
 
-        <section class="card card-body form" aria-label="Runner">
+        <section class="card card-body form" data-aria="runner">
           <div class="status-row">
             <div class="row-main">
-              <span class="row-title">Runner</span>
+              <span class="row-title" data-text="runner"></span>
               <span class="row-sub">
-                <span id="work" hidden><span id="work-count" class="mono"></span>件の仕事</span>
+                <span id="work" hidden><span id="work-count" class="mono"></span><span id="work-label"></span></span>
                 <span id="memory" hidden></span>
               </span>
             </div>
-            <span class="row-status"><span id="runner-dot" class="dot" aria-hidden="true"></span><span id="runner">取得中…</span></span>
+            <span class="row-status"><span id="runner-dot" class="dot" aria-hidden="true"></span><span id="runner" data-text="loading"></span></span>
           </div>
         </section>
 
         <details class="card">
-          <summary class="card-head card-title">バージョン</summary>
+          <summary class="card-head card-title" data-text="versions"></summary>
           <dl class="card-body metadata">
-            <dt>child</dt><dd id="version" class="mono">—</dd>
-            <dt id="host-version-label" hidden>host</dt><dd id="host-version" class="mono" hidden></dd>
+            <dt data-text="child"></dt><dd id="version" class="mono" data-text="missing"></dd>
+            <dt id="host-version-label" hidden data-text="host"></dt><dd id="host-version" class="mono" hidden></dd>
           </dl>
         </details>
         <p id="status-message" role="status"></p>
@@ -72,120 +73,134 @@
       <section id="enrollment" class="page" hidden>
         <header class="page-head">
           <div>
-            <h1 class="page-title">登録</h1>
-            <p class="page-sub">ホストの管理画面で発行した登録コードを使います。</p>
+            <h1 class="page-title" data-text="enrollment"></h1>
+            <p class="page-sub" data-text="enrollmentHint"></p>
           </div>
         </header>
         <form id="enroll-form" class="card card-body form" autocomplete="off">
           <label class="field">
-            <span class="field-label">child 名</span>
+            <span class="field-label" data-text="childName"></span>
             <input id="child-name" class="input" type="text" required maxlength="64" spellcheck="false">
           </label>
           <label class="field">
-            <span class="field-label">登録コード</span>
+            <span class="field-label" data-text="enrollmentCode"></span>
             <input id="enroll-code" class="input input-mono" type="password" required spellcheck="false">
           </label>
-          <div class="form-actions"><button class="btn btn-primary">登録する</button></div>
+          <div class="form-actions"><button class="btn btn-primary" data-text="enroll"></button></div>
           <p id="enroll-message" role="status"></p>
         </form>
       </section>
 
       <section id="policy" class="page" hidden>
         <header class="page-head">
-          <h1 class="page-title">方針</h1>
-          <button type="button" class="btn btn-sm" id="reload-policy">読み込み直す</button>
+          <h1 class="page-title" data-text="policy"></h1>
+          <button type="button" class="btn btn-sm" id="reload-policy" data-text="reload"></button>
         </header>
         <p id="policy-load-error" role="status"></p>
         <p id="policy-warnings" role="status" class="hint"></p>
         <form id="policy-form" class="form" autocomplete="off">
           <fieldset class="form" id="policy-inputs" disabled>
             <section class="card" aria-labelledby="roots-title">
-              <div class="card-head"><h2 class="card-title" id="roots-title">作業フォルダー</h2></div>
+              <div class="card-head"><h2 class="card-title" id="roots-title" data-text="workspaceFolders"></h2></div>
               <div class="card-body form">
                 <div id="roots" class="form"></div>
-                <p class="hint empty-state">作業フォルダーが登録されていません。</p>
-                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-root">作業フォルダーを追加</button></div>
+                <p class="hint empty-state" data-text="noWorkspaceFolders"></p>
+                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-root" data-text="addWorkspaceFolder"></button></div>
               </div>
             </section>
 
             <section class="card" aria-labelledby="adapters-title">
-              <div class="card-head"><h2 class="card-title" id="adapters-title">アダプター</h2></div>
+              <div class="card-head"><h2 class="card-title" id="adapters-title" data-text="adapters"></h2></div>
               <div id="adapters" class="rows"></div>
-              <p class="card-body hint empty-state">利用できるアダプターが見つかりません。</p>
+              <p class="card-body hint empty-state" data-text="noAdapters"></p>
             </section>
 
             <details class="card">
-              <summary class="card-head card-title">ログインと残量確認</summary>
+              <summary class="card-head card-title" data-text="loginAndUsage"></summary>
               <div class="card-body form">
-                <p class="hint">Windows では公式 CLI でログインしてください。ここで許可したプロバイダーの残量をホストから確認できます。</p>
+                <p class="hint" data-text="loginHint"></p>
                 <div id="logins" class="form"></div>
-                <p class="hint empty-state">許可したプロバイダーはありません。</p>
-                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-login">プロバイダーを追加</button></div>
+                <p class="hint empty-state" data-text="noLoginProviders"></p>
+                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-login" data-text="addProvider"></button></div>
               </div>
             </details>
 
             <details class="card">
-              <summary class="card-head card-title">MCP</summary>
+              <summary class="card-head card-title" data-text="mcp"></summary>
               <div class="card-body form">
                 <div id="mcp" class="form"></div>
-                <p class="hint empty-state">MCP が登録されていません。</p>
-                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-mcp">MCP を追加</button></div>
+                <p class="hint empty-state" data-text="noMcp"></p>
+                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-mcp" data-text="addMcp"></button></div>
               </div>
             </details>
 
             <div class="form-actions">
-              <button class="btn btn-primary">方針を保存</button>
-              <p class="hint">実行中の仕事が終わるとホストに再接続して適用します。</p>
+              <button class="btn btn-primary" data-text="savePolicy"></button>
+              <p class="hint" data-text="policyHint"></p>
             </div>
           </fieldset>
         </form>
         <p id="policy-message" role="status"></p>
       </section>
 
+      <section id="components" class="page" hidden>
+        <header class="page-head">
+          <div>
+            <h1 class="page-title" data-text="components"></h1>
+            <p class="page-sub" data-text="componentsHint"></p>
+          </div>
+          <button type="button" class="btn btn-sm" id="refresh-components" data-text="check"></button>
+        </header>
+        <p id="components-warning" class="hint"></p>
+        <div id="component-rows" class="form"></div>
+        <p id="components-message" role="status"></p>
+        <pre id="component-progress" tabindex="0" hidden></pre>
+      </section>
+
       <section id="settings" class="page" hidden>
-        <header class="page-head"><h1 class="page-title">設定と操作</h1></header>
+        <header class="page-head"><h1 class="page-title" data-text="settings"></h1></header>
         <form id="idle-form" class="card" autocomplete="off">
-          <div class="card-head"><h2 class="card-title">Runner の待機時間</h2></div>
+          <div class="card-head"><h2 class="card-title" data-text="runnerIdle"></h2></div>
           <fieldset id="idle-inputs" class="card-body form" disabled>
             <label class="field">
-              <span class="field-label">待機時間 (秒)</span>
+              <span class="field-label" data-text="idleSeconds"></span>
               <input id="idle" class="input input-mono" type="number" min="0" max="4294967295" step="1" required>
             </label>
-            <p class="hint">既定は 600 秒です。0 秒では仕事の後始末が済み次第、Runner を終了します。</p>
-            <div class="form-actions"><button class="btn btn-primary">待機時間を保存</button></div>
+            <p class="hint" data-text="idleHint"></p>
+            <div class="form-actions"><button class="btn btn-primary" data-text="saveIdle"></button></div>
             <p id="idle-message" role="status"></p>
           </fieldset>
         </form>
 
         <details id="autostart-form" class="card" hidden>
-          <summary class="card-head card-title">自動起動</summary>
+          <summary class="card-head card-title" data-text="autostart"></summary>
           <div class="card-body form">
-            <label class="check"><input id="autostart" type="checkbox">Windows へのサインイン時に起動する</label>
-            <p class="hint">自動起動を有効にすると、旧 Python 版の KotoyoseChild タスクがあれば削除します。</p>
+            <label class="check"><input id="autostart" type="checkbox"><span data-text="startAtSignIn"></span></label>
+            <p class="hint" data-text="autostartHint"></p>
             <p id="autostart-message" role="status"></p>
           </div>
         </details>
 
         <details class="card">
-          <summary class="card-head card-title">アプリの操作</summary>
+          <summary class="card-head card-title" data-text="appControls"></summary>
           <div class="card-body form">
             <p id="interrupt-hint" class="hint"></p>
             <div class="actions">
-              <button type="button" class="btn" id="restart">再起動</button>
-              <button type="button" class="btn" id="stop">停止</button>
+              <button type="button" class="btn" id="restart" data-text="restart"></button>
+              <button type="button" class="btn" id="stop" data-text="stop"></button>
             </div>
             <p id="action-message" role="status"></p>
           </div>
         </details>
 
         <details id="log-panel" class="card">
-          <summary class="card-head card-title">最近のログ</summary>
+          <summary class="card-head card-title" data-text="recentLogs"></summary>
           <div class="card-body form">
             <div class="actions">
-              <button type="button" class="btn btn-sm" id="open-logs" hidden>ログフォルダーを開く</button>
-              <button type="button" class="btn btn-sm" id="refresh-logs">更新</button>
+              <button type="button" class="btn btn-sm" id="open-logs" hidden data-text="openLogFolder"></button>
+              <button type="button" class="btn btn-sm" id="refresh-logs" data-text="refresh"></button>
             </div>
-            <p id="logs-empty" class="hint">取得中…</p>
+            <p id="logs-empty" class="hint" data-text="loading"></p>
             <pre id="logs" hidden></pre>
             <p id="logs-message" role="status"></p>
           </div>

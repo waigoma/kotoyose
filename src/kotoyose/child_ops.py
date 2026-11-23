@@ -8,7 +8,6 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 from typing import TYPE_CHECKING
@@ -64,18 +63,38 @@ def child_cli_env(provider: str, profile_id: str | None, *, login: bool = False)
     return env
 
 
-def resolve_child_binary(provider: str, profile_id: str | None) -> Path:
-    if provider in CLAUDE_PROVIDERS:
-        from .claude_cli import bundled_claude_cli
+def _windows_exe(binary: Path) -> Path:
+    """Use an ``.exe``. A Windows shim must resolve to one before login or quota starts it."""
+    if sys.platform != "win32" or binary.suffix.lower() not in {".cmd", ".bat"}:
+        return binary
+    from .child_windows import resolve_windows_shim
 
-        return bundled_claude_cli()
-    if provider == "codex":
-        binary = shutil.which("codex.exe" if sys.platform == "win32" else "codex")
+    executable, extra = resolve_windows_shim(str(binary), [])
+    resolved = Path(executable)
+    if extra or not resolved.is_absolute() or resolved.suffix.lower() != ".exe":
+        raise FileNotFoundError(f"{binary.name} did not resolve to an .exe")
+    return resolved
+
+
+def resolve_child_binary(provider: str, profile_id: str | None, home: Path) -> Path:
+    if provider in CLAUDE_PROVIDERS:
+        from .claude_cli import child_claude_cli
+
+        binary: Path | None = child_claude_cli(home)
+    elif provider == "codex":
+        from .child_components import providers, selected_cli
+
+        row = next(row for row in providers() if row["id"] == "codex")
+        default = "bundled" if Path(sys.executable).with_name("kotoyose-ready").is_file() else "system"
+        binary = selected_cli(home, row, default=default)
     else:
         binary = resolve_print_cli_binary(pinned_profile(provider, profile_id))
     if binary is None:
         raise FileNotFoundError(provider)
-    return Path(binary)
+    binary = Path(binary)
+    if provider in CLAUDE_PROVIDERS or provider == "codex":
+        binary = _windows_exe(binary)
+    return binary
 
 
 def _quota_argv(binary: Path, command: tuple[str, ...]) -> tuple[str, ...]:
@@ -201,7 +220,7 @@ class ChildOps:
             CliLoginStartupError, PtyLoginSession, _check_login_success, _wait_for_login_command, wait_for_pty_url,
         )
 
-        binary = resolve_child_binary(provider, profile_id)
+        binary = resolve_child_binary(provider, profile_id, self._home)
         env = child_cli_env(provider, profile_id, login=True)
         with tempfile.TemporaryDirectory(prefix="kotoyose-child-login-") as cwd:
             session = PtyLoginSession("", "", "", datetime.now(timezone.utc), binary, temp_cwd=Path(cwd))
@@ -301,7 +320,7 @@ class ChildOps:
         command = quota_command(provider, profile_id)
         if command != tuple(payload["command"]):
             raise PinnedCommandRejected
-        binary = resolve_child_binary(provider, profile_id)
+        binary = resolve_child_binary(provider, profile_id, self._home)
         pids = new_turn_pids()
         tracking = TURN_PIDS.set(pids)
         try:

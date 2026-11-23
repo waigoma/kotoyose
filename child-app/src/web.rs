@@ -7,6 +7,7 @@ use std::{
 
 use axum::{
     Json, Router,
+    body::{Body, Bytes},
     extract::{DefaultBodyLimit, FromRequest, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
@@ -14,6 +15,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use futures_util::StreamExt;
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
@@ -30,18 +32,17 @@ use tokio::{
 };
 
 use crate::{
-    VERSION,
+    VERSION, components,
     control::Control,
     desktop::{Action, ActionError, Request as Command},
-    local_log, policy,
-    state::{self, Policy, Settings},
+    local_log, messages, policy,
+    state::{self, Policy, SAVE_LOCK, Settings},
 };
 
 const IDLE: Duration = Duration::from_secs(600);
 const CODE_TTL: Duration = Duration::from_secs(120);
 const MAX_CONNECTIONS: usize = 16;
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-static SAVE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Default)]
 struct Credentials {
@@ -181,6 +182,7 @@ struct Web {
     commands: mpsc::Sender<Command>,
     access: Arc<Access>,
     activity: watch::Sender<Instant>,
+    component_runtime: Option<components::Runtime>,
 }
 
 async fn guard(State(web): State<Web>, request: Request, next: Next) -> Response {
@@ -192,11 +194,8 @@ async fn guard(State(web): State<Web>, request: Request, next: Next) -> Response
             timeout(Duration::from_secs(45), next.run(request))
                 .await
                 .unwrap_or_else(|_| {
-                    ApiError::new(
-                        StatusCode::REQUEST_TIMEOUT,
-                        "設定画面の処理がタイムアウトしました。",
-                    )
-                    .into_response()
+                    ApiError::new(StatusCode::REQUEST_TIMEOUT, messages::WEB_TIMEOUT)
+                        .into_response()
                 })
         }
         Err(error) => error.into_response(),
@@ -247,6 +246,11 @@ fn router(web: Web) -> Router {
         .route("/api/session", post(exchange_session))
         .route("/api/policy", get(load_policy).post(save_policy))
         .route("/api/settings", get(settings).post(save_settings))
+        .route(
+            "/api/components",
+            get(component_status).post(change_component),
+        )
+        .route("/api/components/check", get(check_components))
         .route("/api/logs", get(logs))
         .route("/api/enroll", post(enroll))
         .route("/api/action", post(action))
@@ -280,6 +284,7 @@ impl Server {
             commands,
             access: access.clone(),
             activity: activity.clone(),
+            component_runtime: components::Runtime::installed(),
         };
         let task = tokio::spawn(serve(
             socket,
@@ -398,9 +403,7 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Input<T> {
         Json::<T>::from_request(request, state)
             .await
             .map(|Json(value)| Self(value))
-            .map_err(|error| {
-                ApiError::new(error.status(), "入力の形式またはサイズを確認してください。")
-            })
+            .map_err(|error| ApiError::new(error.status(), messages::INVALID_INPUT))
     }
 }
 
@@ -417,13 +420,8 @@ async fn exchange_session(
     let token = web
         .access
         .exchange(&input.code, now)
-        .map_err(|_| ApiError::internal("設定画面を開けません。"))?
-        .ok_or_else(|| {
-            ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "設定画面を開くコードが無効です。新しい URL で開き直してください。",
-            )
-        })?;
+        .map_err(|_| ApiError::internal(messages::SETTINGS_OPEN))?
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, messages::INVALID_CODE))?;
     web.activity.send_replace(now);
     let start_page = if crate::enrollment::needed(&web.home) {
         "enrollment"
@@ -445,11 +443,33 @@ async fn status(State(web): State<Web>) -> Json<serde_json::Value> {
     Json(json!({ "link": state, "version": VERSION, "runner_bytes": bytes }))
 }
 
+async fn policy_adapters(
+    home: &std::path::Path,
+) -> Result<(Vec<String>, Option<String>), ApiError> {
+    let python = state::python().ok();
+    match state::available_adapters(home, python.as_deref()).await {
+        Ok(adapters) => Ok((adapters, None)),
+        Err(components::AvailabilityError::Busy) => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            messages::COMPONENT_BUSY,
+        )),
+        Err(components::AvailabilityError::Failed) => Ok((
+            state::legacy_adapters(python.as_deref()),
+            Some(messages::COMPONENT_PROBE_FAILED.into()),
+        )),
+    }
+}
+
 async fn load_policy(State(web): State<Web>) -> Result<Json<policy::Versioned>, ApiError> {
-    tokio::task::spawn_blocking(move || policy::load(&web.home))
-        .await
-        .map(Json)
-        .map_err(|_| ApiError::internal("方針を読み込めません。"))
+    let (available, warning) = policy_adapters(&web.home).await?;
+    tokio::task::spawn_blocking(move || {
+        let mut policy = policy::load(&web.home, available);
+        policy.warnings.extend(warning);
+        policy
+    })
+    .await
+    .map(Json)
+    .map_err(|_| ApiError::internal(messages::POLICY_LOAD))
 }
 
 #[derive(Deserialize)]
@@ -470,19 +490,21 @@ async fn save_policy(
     State(web): State<Web>,
     Input(edit): Input<PolicyEdit>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let (available, warning) = policy_adapters(&web.home).await?;
     let lock = SAVE_LOCK.lock().await;
     let home = web.home.clone();
     let expected = edit.revision.clone();
-    let (contents, warnings) = tokio::task::spawn_blocking(move || {
+    let (contents, mut warnings) = tokio::task::spawn_blocking(move || {
         policy::check_revision(&home, &expected)?;
-        policy::validate(&home, edit.policy)
+        policy::validate(&home, edit.policy, available)
     })
     .await
-    .map_err(|_| ApiError::internal("方針を検証できません。"))?
+    .map_err(|_| ApiError::internal(messages::POLICY_VALIDATE))?
     .map_err(|error| {
         let message = error.to_string();
         save_error(error, StatusCode::UNPROCESSABLE_ENTITY, message)
     })?;
+    warnings.extend(warning);
     let applying = web.state.begin_policy_save();
     let revision = tokio::task::spawn_blocking(move || {
         // Keep the lock and publication with the write if the request goes away.
@@ -492,7 +514,7 @@ async fn save_policy(
             save_error(
                 error,
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "policy.json を保存できません。".into(),
+                messages::POLICY_SAVE.into(),
             )
         })?;
         pending.commit();
@@ -500,7 +522,7 @@ async fn save_policy(
         Ok::<_, ApiError>(revision)
     })
     .await
-    .map_err(|_| ApiError::internal("policy.json を保存できません。"))??;
+    .map_err(|_| ApiError::internal(messages::POLICY_SAVE))??;
     Ok(Json(json!({ "revision": revision, "warnings": warnings })))
 }
 
@@ -517,14 +539,14 @@ async fn settings(State(web): State<Web>) -> Result<Json<serde_json::Value>, Api
         Json(json!({
             "revision": revision,
             "runner_idle_seconds": settings.as_ref().ok().map(|s| s.runner_idle_seconds),
-            "settings_error": settings.err().map(|_| "app.json を読み込めません。待機時間を入力して保存し直してください。"),
+            "settings_error": settings.err().map(|_| messages::SETTINGS_READ),
             "autostart": autostart,
             "autostart_error": autostart_error,
             "can_open_logs": cfg!(windows),
         }))
     })
     .await
-    .map_err(|_| ApiError::internal("設定を読み込めません。"))
+    .map_err(|_| ApiError::internal(messages::SETTINGS_LOAD))
 }
 
 #[derive(Deserialize)]
@@ -549,14 +571,16 @@ async fn save_settings(
             ));
         }
         let seconds = edit.settings.runner_idle_seconds;
-        let changed = previous.as_ref().ok().map(|s| s.runner_idle_seconds) != Some(seconds);
-        let mut settings = previous.unwrap_or_default();
+        let mut settings = previous.map_err(|_| {
+            ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, messages::SETTINGS_READ)
+        })?;
+        let changed = settings.runner_idle_seconds != seconds;
         settings.runner_idle_seconds = seconds;
         let revision = settings.save(&web.home, &edit.revision).map_err(|error| {
             save_error(
                 error,
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "app.json を保存できません。".into(),
+                messages::SETTINGS_SAVE.into(),
             )
         })?;
         if changed {
@@ -568,14 +592,82 @@ async fn save_settings(
         ))
     })
     .await
-    .map_err(|_| ApiError::internal("app.json を保存できません。"))?
+    .map_err(|_| ApiError::internal(messages::SETTINGS_SAVE))?
+}
+
+async fn component_status(State(web): State<Web>) -> Json<components::Status> {
+    Json(
+        components::status(
+            &web.home,
+            web.component_runtime.as_ref(),
+            components::ProbeMode::Status,
+        )
+        .await,
+    )
+}
+
+async fn check_components(State(web): State<Web>) -> Json<components::Status> {
+    Json(
+        components::status(
+            &web.home,
+            web.component_runtime.as_ref(),
+            components::ProbeMode::Check,
+        )
+        .await,
+    )
+}
+
+#[derive(Deserialize)]
+struct ComponentEdit {
+    provider: String,
+    change: components::Change,
+    #[serde(default)]
+    interrupt: bool,
+}
+
+async fn change_component(
+    State(web): State<Web>,
+    Input(edit): Input<ComponentEdit>,
+) -> Result<Response, ApiError> {
+    let provider = components::provider(&edit.provider)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, messages::COMPONENT_UNKNOWN))?;
+    let lock = components::COMPONENT_LOCK
+        .try_write()
+        .map_err(|_| ApiError::new(StatusCode::CONFLICT, messages::COMPONENT_BUSY))?;
+    let (progress, receiver) = mpsc::channel(64);
+    let (result, outcome) = oneshot::channel();
+    let job = components::Job {
+        runtime: web.component_runtime.clone(),
+        provider,
+        change: edit.change,
+        progress,
+        result,
+        lock,
+    };
+    desktop_action(&web, Action::Components(Box::new(job)), edit.interrupt).await?;
+
+    let stream = futures_util::stream::unfold(receiver, |mut receiver| async {
+        let message = receiver.recv().await?;
+        Some((components::Event::Progress { message }, receiver))
+    })
+    .chain(futures_util::stream::once(outcome).filter_map(|result| async { result.ok() }))
+    .map(|event| {
+        let mut json = serde_json::to_vec(&event).expect("serializable component event");
+        json.push(b'\n');
+        Ok::<_, io::Error>(Bytes::from(json))
+    });
+    Ok((
+        [(header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8")],
+        Body::from_stream(stream),
+    )
+        .into_response())
 }
 
 async fn logs(State(web): State<Web>) -> Result<Json<Vec<String>>, ApiError> {
     let lines = tokio::task::spawn_blocking(move || local_log::tail(&web.home))
         .await
-        .map_err(|_| ApiError::internal("ログを読み込めません。"))?
-        .map_err(|_| ApiError::internal("ログを読み込めません。"))?;
+        .map_err(|_| ApiError::internal(messages::LOGS_LOAD))?
+        .map_err(|_| ApiError::internal(messages::LOGS_LOAD))?;
     Ok(Json(lines))
 }
 
@@ -628,6 +720,11 @@ async fn request_action(
     action: Action,
     interrupt: bool,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let message = desktop_action(web, action, interrupt).await?;
+    Ok(Json(json!({ "message": message })))
+}
+
+async fn desktop_action(web: &Web, action: Action, interrupt: bool) -> Result<String, ApiError> {
     let (reply, result) = oneshot::channel();
     let result = match web.commands.try_send(Command::Action {
         action,
@@ -637,17 +734,13 @@ async fn request_action(
         Ok(()) => result.await.unwrap_or(Err(ActionError::Unavailable)),
         Err(_) => Err(ActionError::Unavailable),
     };
-    let message = result.map_err(|error| match error {
-        ActionError::Busy => ApiError::new(
-            StatusCode::CONFLICT,
-            "実行中の仕事があります。状態を確認して操作し直してください。",
-        ),
+    result.map_err(|error| match error {
+        ActionError::Busy => ApiError::new(StatusCode::CONFLICT, messages::WORK_ACTIVE),
         ActionError::Unavailable => {
-            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "アプリを操作できません。")
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, messages::APP_UNAVAILABLE)
         }
         ActionError::Failed(error) => ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error),
-    })?;
-    Ok(Json(json!({ "message": message })))
+    })
 }
 
 #[derive(Deserialize)]
@@ -660,7 +753,7 @@ async fn autostart(Input(setting): Input<Autostart>) -> Result<Json<serde_json::
     {
         let message = tokio::task::spawn_blocking(move || crate::autostart::set(setting.enabled))
             .await
-            .map_err(|_| ApiError::internal("自動起動を変更できません。"))?
+            .map_err(|_| ApiError::internal(messages::AUTOSTART_CHANGE))?
             .map_err(|error| ApiError::internal(format!("{error:#}")))?;
         Ok(Json(json!({ "message": message.ui() })))
     }
@@ -669,7 +762,7 @@ async fn autostart(Input(setting): Input<Autostart>) -> Result<Json<serde_json::
         let _ = setting.enabled;
         Err(ApiError::new(
             StatusCode::NOT_IMPLEMENTED,
-            "自動起動は Windows で利用できます。",
+            messages::AUTOSTART_WINDOWS,
         ))
     }
 }
@@ -683,7 +776,7 @@ async fn open_logs(
         let folder = local_log::folder(&web.home);
         tokio::task::spawn_blocking(move || crate::tray::open_folder(&folder))
             .await
-            .map_err(|_| ApiError::internal("ログフォルダーを開けません。"))?
+            .map_err(|_| ApiError::internal(messages::LOGS_OPEN))?
             .map_err(|error| ApiError::internal(format!("{error:#}")))?;
         Ok(Json(json!({})))
     }
@@ -692,7 +785,7 @@ async fn open_logs(
         let _ = web;
         Err(ApiError::new(
             StatusCode::NOT_IMPLEMENTED,
-            "ログフォルダーは Windows で開けます。",
+            messages::LOGS_WINDOWS,
         ))
     }
 }

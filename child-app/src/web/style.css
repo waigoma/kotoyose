@@ -110,3 +110,23 @@ summary.card-head:focus-visible { outline-offset: -3px; }
   .input-row:has(.field + .field) { flex-wrap: wrap; }
   .input-row:has(.field + .field) .field { flex-basis: 100%; }
 }
+
+.component-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.component-details {
+  margin: 0;
+  padding-inline-start: 20px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+#component-progress {
+  font-size: 12px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

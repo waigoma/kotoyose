@@ -1,19 +1,149 @@
 """Fixture launched in a separate interpreter by the Rust/Python conformance test."""
 
 import asyncio
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import time
 
 from kotoyose import child_ops, child_runner
 from kotoyose.registry import registry
 from kotoyose.runtime.base import RuntimeEvent, RuntimeProviderSpec, RuntimeResult
 
 
+COMPONENT_PACKAGES = {
+    "claude": ("claude-agent-sdk",),
+    "codex": ("openai-codex", "openai-codex-cli-bin"),
+}
+
+
+def fake_pip(home):
+    assert sys.argv[1:5] == ["-I", "-u", "-m", "pip"]
+    args = sys.argv[5:]
+    if "install" in args:
+        assert {"--isolated", "--require-hashes", "--no-deps", "--only-binary=:all:", "--force-reinstall"} <= set(args)
+        assert args[args.index("--index-url") + 1] == "https://pypi.org/simple"
+        requirements = Path(args[args.index("-r") + 1])
+        provider = requirements.stem.removeprefix("requirements-")
+        assert requirements.read_text() == "".join(
+            f"{package}==1 --hash=sha256:fake\n" for package in COMPONENT_PACKAGES[provider]
+        )
+        print("Downloading the fake SDK", flush=True)
+        deadline = time.monotonic() + 10
+        while not (home / "continue-pip").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert (home / "continue-pip").is_file()
+        if (home / "fail-pip").is_file():
+            invoked = Path(os.environ.get("KOTOYOSE_STUB_PYTHON") or sys.argv[0])
+            print(f"Could not replace '{invoked.parent.parent / 'locked file'}'", file=sys.stderr)
+            return 1
+        marker = home / f"fake-sdk-{provider}"
+        marker.write_text(str(int(marker.read_text()) + 1) if marker.exists() else "1")
+        if (home / "flood-pip").is_file():
+            for index in range(256):
+                print(f"progress {index}", file=sys.stdout)
+                print(f"warning {index}", file=sys.stderr)
+    else:
+        assert "uninstall" in args and "--yes" in args
+        packages = tuple(args[args.index("--yes") + 1:])
+        provider = next(provider for provider, expected in COMPONENT_PACKAGES.items() if expected == packages)
+        print("Removing the fake SDK", flush=True)
+        (home / f"fake-sdk-{provider}").unlink()
+    return 0
+
+
+def _provider_sites():
+    """The link app's Python lives in `<root>/bin`; provider files live in `<root>/lib/python*/site-packages`."""
+    stub = os.environ.get("KOTOYOSE_STUB_PYTHON")
+    if not stub:
+        return []
+    lib = Path(stub).resolve().parent.parent / "lib"
+    if not lib.is_dir():
+        return []
+    return sorted(
+        entry / "site-packages"
+        for entry in lib.iterdir()
+        if entry.is_dir() and entry.name.startswith("python") and (entry / "site-packages").is_dir()
+    )
+
+
+def _codex_sdk_present(sites):
+    for site in sites:
+        try:
+            names = [entry.name for entry in site.iterdir()]
+        except OSError:
+            continue
+        if any(
+            (name.startswith("openai_codex-") and name.endswith((".dist-info", ".egg-info")))
+            or name == "openai_codex.egg-info"
+            for name in names
+        ):
+            return True
+    return False
+
+
+def _codex_bundle_present(sites):
+    for site in sites:
+        package = site / "codex_cli_bin"
+        if not (package / "codex-package.json").is_file():
+            continue
+        for name in ("codex", "codex.exe"):
+            binary = package / "bin" / name
+            if binary.is_file() and os.access(binary, os.X_OK):
+                return True
+    return False
+
+
+def fake_probe(home):
+    with (home / "component-probes").open("a") as log:
+        print(sys.argv[-1], file=log)
+    if sys.argv[-1] == "availability" and (home / "fail-probe").exists():
+        return 1
+    settings = json.loads((home / "app.json").read_text()) if (home / "app.json").is_file() else {}
+    managed = (home / "fake-components").is_file()
+    sites = _provider_sites()
+    codex_sdk = _codex_sdk_present(sites)
+    codex_bundle = _codex_bundle_present(sites)
+    codex_system = shutil.which("codex") is not None
+    rows = []
+    for provider, packages in COMPONENT_PACKAGES.items():
+        marker = home / f"fake-sdk-{provider}"
+        # Unmanaged hellos keep advertising Claude. Codex stays absent until its SDK and selected CLI exist.
+        version = marker.read_text() if marker.exists() else "1" if not managed and provider == "claude" else None
+        bundled_cli = version is not None and (provider != "claude" or not (home / "no-bundled-cli").exists())
+        sdk_importable = version is not None
+        system_cli = bool(managed)
+        if provider == "codex":
+            bundled_cli = bundled_cli or codex_bundle
+            sdk_importable = sdk_importable or codex_sdk
+            system_cli = system_cli or codex_system
+        choice = settings.get(f"{provider}_cli", "bundled")
+        if choice != "system":
+            choice = "bundled"
+        rows.append({
+            "id": provider,
+            "packages": dict.fromkeys(packages, version),
+            "system_cli": system_cli,
+            "system_version": f"{provider.title()} fixture 9.9" if managed and sys.argv[-1] == "check" else None,
+            "bundled_cli": bundled_cli,
+            "choice": choice,
+            "turns_supported": True,
+            "sdk_importable": sdk_importable,
+        })
+    print(json.dumps(rows))
+    return 0
+
+
 def main():
+    if sys.argv[1:5] == ["-I", "-u", "-m", "pip"]:
+        raise SystemExit(fake_pip(Path(os.environ["KOTOYOSE_CHILD_HOME"])))
     assert sys.argv[1:4] == ["-I", "-m", "kotoyose.child_runner"]
     home = Path(sys.argv[sys.argv.index("--home") + 1])
+    if "--components" in sys.argv:
+        raise SystemExit(fake_probe(home))
     with (home / "starts").open("a") as log:
         print(os.getpid(), file=log)
     child_ops.resolve_child_binary = lambda *_: home / "fake-cli"

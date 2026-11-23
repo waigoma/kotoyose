@@ -653,12 +653,17 @@ uv run python scripts/rotate_master_key.py --old-key /etc/kotoyose/master.key --
 ### Windows 11 x64 にインストールする
 
 1. Kotoyose の [GitHub Releases](https://github.com/waigoma/kotoyose/releases) から、host と同じ版の `KotoyoseChild-Setup-<version>.exe` をダウンロードし、ダブルクリックします。Python、uv、PowerShell の準備は不要です。インストーラーは未署名です。SmartScreen が表示された場合は、取得元と添付の SHA-256 を確認してください。
-2. セットアップで実行部品を取得します。Claude を使う場合は既定の選択を維持します。公式 PyPI から Claude Agent SDK (`claude.exe` を含む) を取得するため、インターネット接続が必要です。**サインイン時に起動** は既定で有効です。
-3. 完了画面で Kotoyose Child を起動します。タスクトレイから **設定を開く** を選び、**登録** で host の管理コンソールの **Children** が発行した登録コードと child 名を入力します。**方針** で作業フォルダーと使用する adapter を選びます。
+2. セットアップでインストール先を選びます。既定は `%LOCALAPPDATA%\Programs\Kotoyose Child` です。基本の実行部品は公式 PyPI から取得します。インターネット接続が必要です。**Start at sign-in** は既定で有効です。
+3. 完了画面で **Launch now** を選び、タスクトレイから **Open Settings** を開きます。**Components** で使う provider の **Install** を選びます。
+4. **Enrollment** で、host の管理コンソールの **Children** が発行したコードと child 名を入力します。**Policy** で作業フォルダーと使用する adapter を選びます。
 
-実行部品の取得に失敗した場合は、トレイから Kotoyose Child を終了し、接続を確認してセットアップを開き直します。開発者は `%LOCALAPPDATA%\Programs\Kotoyose Child\<version>\bin` で `kotoyose-child-app.exe repair` を実行する方法も使えます。
+**Components** には同梱 Python 内の SDK のバージョンと、既存の公式 CLI が見つかったかが表示されます。CLI のバージョンは **Check** で確認します。SDK の **Install**、**Update**、**Remove**、入れ直しの **Repair** を選ぶと進捗が表示されます。実行中の仕事がある場合は、変更する前に中断の確認が出ます。
 
-更新するときはトレイの **終了** を選び、新しい版のセットアップを起動します。削除する場合はトレイを終了し、Windows の **インストールされているアプリ** から Kotoyose Child をアンインストールします。登録情報・方針・ログの削除はアンインストーラーで選べます。
+Claude は、既定で Claude Agent SDK の wheel に含まれる CLI を使います。別に入れた公式 CLI を使う場合は **Use the installed CLI** を有効にします。Windows では PATH と `%USERPROFILE%\.local\bin\claude.exe` を探します。どちらの場合も SDK の導入と、同じ Windows ユーザーでの通常の CLI ログインが必要です。Codex も SDK と同梱 CLI を管理でき、child で turn を実行できます。PATH 上の公式 CLI を使うときは **Use the installed CLI** を有効にします。
+
+基本の実行部品の取得に失敗した場合は、トレイから Kotoyose Child を終了し、接続を確認してセットアップを開き直します。選んだインストール先の `<version>\bin` で `kotoyose-child-app.exe repair` を実行する方法もあります。
+
+更新するときはトレイの **Exit** を選び、新しい版のセットアップを起動します。前の版で入っていた provider は、新しい版のピンで入れ直します。PyPI に届かない場合は **Components** の **Repair** から入れ直します。削除する場合はトレイを終了し、Windows の **インストールされているアプリ** から Kotoyose Child をアンインストールします。**Settings and logs** を選ぶと登録情報・方針・ログも削除します。別のフォルダーに既に入っている場合、セットアップはそのフォルダーを使うか、先にアンインストールするかを尋ねます。
 
 ### child の状態と host 側の準備
 
@@ -754,26 +759,26 @@ Python Runner は `KOTOYOSE_CHILD_PYTHON`、有効な venv、`uv tool install` �
 
 ### Windows のタスクトレイと設定画面
 
-タスクトレイの Kotoyose Child から **設定を開く** を選ぶと、既定のブラウザーが開きます。登録済みなら **状態** に接続先と Runner の情報が表示されます。初回または再登録では、**登録** に host が発行した登録コードと child 名を入力します。
+タスクトレイの Kotoyose Child から **Open Settings** を選ぶと、既定のブラウザーが開きます。登録済みなら **Status** に接続先と Runner の情報が表示されます。初回または再登録では、**Enrollment** に host が発行した登録コードと child 名を入力します。
 エクスプローラーで `kotoyose-child-app.exe` または `kotoyose-child-background.exe` をダブルクリックしても、タスクトレイに Kotoyose Child が起動します。
-未登録なら既定のブラウザーが **登録** タブを開きます。
+未登録なら既定のブラウザーが **Enrollment** タブを開きます。
 すでに起動している場合は、そのプロセスの設定画面が開きます。
 
-タスクトレイの **設定を開く** からも画面を開けます。
-登録済みなら **状態** に接続先と Runner の情報が表示されます。
-初回登録や再登録では、**登録** に host が発行した登録コードと child 名を入力します。
+タスクトレイの **Open Settings** からも画面を開けます。
+登録済みなら **Status** に接続先と Runner の情報が表示されます。
+初回登録や再登録では、**Enrollment** に host が発行した登録コードと child 名を入力します。
 
-**方針** ではエクスプローラーからコピーした作業フォルダーの絶対パスをそのまま貼り付けられます。adapter、残量確認を許可する provider、MCP の起動定義も編集できます。方針を保存すると、実行中の仕事が終わったあとに host に再接続します。待機時間の変更は接続を維持し、次の Runner から適用されます。既定は 600 秒で、0 秒では仕事の後始末が済み次第、温存 session を解放して Runner が終了します。
+**Policy** ではエクスプローラーからコピーした作業フォルダーの絶対パスをそのまま貼り付けられます。adapter、残量確認を許可する provider、MCP の起動定義も編集できます。方針を保存すると、実行中の仕事が終わったあとに host に再接続します。待機時間の変更は接続を維持し、次の Runner から適用されます。既定は 600 秒で、0 秒では仕事の後始末が済み次第、温存 session を解放して Runner が終了します。
 
-**設定と操作** の **最近のログ** には `child.log` の英語の記録がそのまま表示されます。
+**Settings** の **Recent logs** には `child.log` の英語の記録がそのまま表示されます。
 トレイからはログフォルダーを開けます。
-**アプリの操作** から再起動や停止を選び、実行中・起動待ちの仕事が中断される場合は確認に答えます。
+**App controls** から再起動や停止を選び、実行中・起動待ちの仕事が中断される場合は確認に答えます。
 設定画面に 10 分間リクエストがなければ待受が終了します。
 再読み込みした場合や待受が終了した場合は、新しい設定 URL で開き直します。
 
 #### Windows のサインイン時に起動する
 
-**設定と操作** の **自動起動** を開き、**Windows へのサインイン時に起動する** を有効にします。登録先は同じフォルダーにある GUI 用の `kotoyose-child-background.exe` です。サインインしたユーザーとして起動し、コンソールを開きません。旧 Python 版の `KotoyoseChild` ログオンタスクがあれば、有効にする操作の一環で削除し、結果を表示します。
+**Settings** の **Autostart** を開き、**Start at Windows sign-in** を有効にします。登録先は同じフォルダーにある GUI 用の `kotoyose-child-background.exe` です。サインインしたユーザーとして起動し、コンソールを開きません。旧 Python 版の `KotoyoseChild` ログオンタスクがあれば、有効にする操作の一環で削除し、結果を表示します。
 
 ソースから起動する環境で Runner の Python を `KOTOYOSE_CHILD_PYTHON` で指定する場合は、絶対パスを Windows のユーザー環境変数にも設定してください。自動起動ではサインイン時のユーザー環境を使います。
 
@@ -866,7 +871,7 @@ Python 3.13 と uv を入れたあと、Kotoyose をツールとして入れま�
 uv tool install <wheel or git URL>
 ```
 
-Claude には、公式の手順でログインします。npm の `claude.cmd` は使いません。Claude Agent SDK の wheel に同梱された `claude.exe` を、Kotoyose が `cli_path` に渡します。
+Claude には、公式の手順でログインします。npm の `claude.cmd` は使いません。Kotoyose は、Claude Agent SDK の wheel に同梱された `claude.exe`、または **Components** で選んだ既存の公式 `claude.exe` を `cli_path` に渡します。
 
 登録コードは host のコンソールで発行します。child では次のように登録し、方針ファイルを書きます。`workspace_roots` は、その機械の作業場の絶対パスです。
 

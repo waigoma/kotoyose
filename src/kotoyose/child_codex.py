@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from importlib import metadata
-import json
 import os
 from pathlib import Path
 import shutil
@@ -37,14 +36,6 @@ def child_codex_turn_options(options: object, sandbox_max: str) -> dict:
     return {**narrowed, "sandbox": sandbox, "approval_mode": "deny_all"}
 
 
-def _system_only(home: Path) -> bool:
-    try:
-        settings = json.loads((home / "app.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(settings, dict) and settings.get("codex_cli") == "system"
-
-
 def _bundled_binary() -> str | None:
     try:
         from codex_cli_bin import bundled_codex_path
@@ -73,9 +64,13 @@ class ChildCodexLaunch:
 
 
 def resolve_child_codex(home: Path) -> ChildCodexLaunch:
-    """ローカル CLI の候補を調べる。実際に起動できる候補がなければ FileNotFoundError。"""
-    if not _system_only(home) and (binary := _bundled_binary()):
-        return ChildCodexLaunch((binary,), bundled=True)
+    """`app.json` の `codex_cli` で選んだ CLI を返す。選んだ側が無ければ FileNotFoundError。"""
+    from .child_components import cli_choice
+
+    if cli_choice(home, "codex") != "system":
+        if binary := _bundled_binary():
+            return ChildCodexLaunch((binary,), bundled=True)
+        raise FileNotFoundError("Codex CLI is unavailable on the child")
     windows = sys.platform == "win32"
     which = _windows_executable if windows else shutil.which
     for name in ("codex.exe", "codex.cmd", "codex.bat") if windows else ("codex",):

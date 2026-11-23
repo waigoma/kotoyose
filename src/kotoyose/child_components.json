@@ -1,0 +1,27 @@
+[
+  {
+    "id": "claude",
+    "name": "Claude",
+    "initial": "A",
+    "tone": "claude",
+    "driver": "claude.agent-sdk",
+    "packages": ["claude-agent-sdk"],
+    "module": "claude_agent_sdk",
+    "cli": "claude",
+    "windows_cli": ["claude.exe"],
+    "windows_profile_cli": ".local/bin/claude.exe",
+    "bundled_cli": "claude_agent_sdk/_bundled/claude"
+  },
+  {
+    "id": "codex",
+    "name": "Codex",
+    "initial": "O",
+    "tone": "openai",
+    "driver": "codex.app-server",
+    "packages": ["openai-codex", "openai-codex-cli-bin"],
+    "module": "openai_codex",
+    "cli": "codex",
+    "windows_cli": ["codex.exe", "codex.cmd"],
+    "bundled_cli": "codex_cli_bin/bin/codex"
+  }
+]

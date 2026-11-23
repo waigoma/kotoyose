@@ -1,3 +1,4 @@
+use crate::messages::windows as messages;
 use std::{
     ffi::{OsStr, OsString},
     io,
@@ -147,14 +148,10 @@ impl Outcome {
 
     pub fn ui(&self) -> String {
         match self {
-            Self::Disabled => "Windows サインイン時の自動起動を無効にしました。".into(),
-            Self::Enabled => "Windows サインイン時の自動起動を有効にしました。".into(),
-            Self::EnabledAndMigrated => {
-                "自動起動を有効にし、旧 Python 版の KotoyoseChild タスクを削除しました。".into()
-            }
-            Self::EnabledWithWarning(error) => {
-                format!("自動起動を有効にしました。旧タスクの削除を確認できません。\n{error}")
-            }
+            Self::Disabled => messages::AUTOSTART_DISABLED.into(),
+            Self::Enabled => messages::AUTOSTART_ENABLED.into(),
+            Self::EnabledAndMigrated => messages::AUTOSTART_MIGRATED.into(),
+            Self::EnabledWithWarning(error) => messages::autostart_warning(error),
         }
     }
 }

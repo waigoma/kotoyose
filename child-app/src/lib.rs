@@ -1,9 +1,11 @@
 #[cfg(windows)]
 mod autostart;
+mod component_output;
+mod components;
 mod control;
 mod desktop;
 mod local_log;
-#[cfg(windows)]
+mod messages;
 mod parts;
 mod policy;
 #[cfg(windows)]
@@ -133,7 +135,9 @@ async fn run(home: &Path, stopping: &mut watch::Receiver<bool>, monitor: &Contro
             enrollment::recover(home, python.as_deref()).await?;
             let host = state::Host::load(home).map_err(link::invalid_state)?;
             let identity = Identity::load(home).map_err(link::invalid_state)?;
-            let hello = link::hello_frame(home, python.as_deref()).map_err(link::invalid_state)?;
+            let hello = link::hello_frame(home, python.as_deref())
+                .await
+                .map_err(link::invalid_state)?;
             let (ws, interval) = link::hello(&host, identity, hello).await?;
             Ok((ws, interval, idle))
         };
@@ -194,7 +198,7 @@ enum Command {
     Ui,
     Status,
     Autostart(Autostart),
-    Repair,
+    Repair { previous: Option<OsString> },
 }
 
 enum Autostart {
@@ -231,7 +235,12 @@ fn arguments(args: &[OsString]) -> Result<Option<Command>> {
             Ok(Some(Command::Autostart(action)))
         }
         [command] if command == "status" => Ok(Some(Command::Status)),
-        [command] if command == "repair" => Ok(Some(Command::Repair)),
+        [command] if command == "repair" => Ok(Some(Command::Repair { previous: None })),
+        [command, flag, version] if command == "repair" && flag == "--previous" => {
+            Ok(Some(Command::Repair {
+                previous: Some(version.clone()),
+            }))
+        }
         [command, code, flag, name] if command == "enroll" && flag == "--name" => {
             Ok(Some(Command::Enroll {
                 code: code
@@ -268,11 +277,14 @@ async fn entry(command: Command) -> Result<()> {
         }
     }
     let home = state::home()?;
-    if matches!(command, Command::Repair) {
+    if let Command::Repair { previous } = command {
         #[cfg(windows)]
-        return parts::repair(&home);
+        return parts::repair(&home, previous.as_deref()).await;
         #[cfg(not(windows))]
-        bail!("repair is available on Windows");
+        {
+            let _ = previous;
+            bail!("repair is available on Windows");
+        }
     }
     if matches!(command, Command::Status) {
         println!("kotoyose-child-app {VERSION}");
@@ -297,7 +309,7 @@ async fn entry(command: Command) -> Result<()> {
         }
         Command::Ui => return run_terminal(home, stopping, desktop::Mode::Preview).await,
         Command::Enroll { code, name } => (code, name),
-        Command::Status | Command::Autostart(_) | Command::Repair => unreachable!(),
+        Command::Status | Command::Autostart(_) | Command::Repair { .. } => unreachable!(),
     };
     let mut backoff = Backoff::new();
     let _lock = loop {
@@ -395,7 +407,7 @@ fn tracing() {
 pub fn background() -> std::process::ExitCode {
     tracing();
     if let Err(error) = tray::run(true) {
-        tray::error(&format!("Kotoyose Child を起動できません。\n{error:#}"));
+        tray::error(&messages::windows::startup_error(&error));
         std::process::ExitCode::FAILURE
     } else {
         std::process::ExitCode::SUCCESS

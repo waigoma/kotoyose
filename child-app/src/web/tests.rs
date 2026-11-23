@@ -83,6 +83,7 @@ fn test_router(home: PathBuf) -> (Arc<Access>, Arc<Control>, Router) {
         commands,
         access: access.clone(),
         activity,
+        component_runtime: None,
     });
     (access, state, app)
 }

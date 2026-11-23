@@ -118,7 +118,7 @@ mod tests {
         std::fs::write(&path, b"previous").unwrap();
         crate::policy::save(
             home.path(),
-            &crate::policy::load(home.path()).revision,
+            &crate::policy::load(home.path(), Vec::new()).revision,
             super::super::EMPTY_POLICY.as_bytes(),
         )
         .unwrap();

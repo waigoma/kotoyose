@@ -239,24 +239,35 @@ async def serve(home: Path, source: BinaryIO, sink: BinaryIO) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="kotoyose-child-runner")
+    parser.add_argument("--home", required=True, type=Path)
+    parser.add_argument("--temp", type=Path)
+    parser.add_argument("--components", choices=("availability", "status", "check"))
+    args = parser.parse_args(argv)
+    if not args.home.is_absolute():
+        parser.error("--home must be absolute")
+    if args.temp is not None:
+        if not args.temp.is_absolute() or not args.temp.is_dir():
+            parser.error("--temp must be an absolute directory")
+        tempfile.tempdir = str(args.temp)
+    # Runtime builders import the shared host configuration module.
+    # Their child configuration comes from the turn and policy instead.
+    os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+    os.environ["KOTOYOSE_CONFIG"] = os.devnull
+    os.environ.pop("KOTOYOSE_MASTER_KEY_FILE", None)
+    os.environ.pop("CREDENTIALS_DIRECTORY", None)
+    if args.components:
+        import io
+        from contextlib import redirect_stdout
+
+        from .child_components import probe
+
+        with redirect_stdout(io.StringIO()):
+            rows = probe(args.home, versions=args.components == "check")
+        print(json.dumps(rows))
+        return 0
     source, sink = _redirect_stdio()
     with source, sink:
-        parser = argparse.ArgumentParser(prog="kotoyose-child-runner")
-        parser.add_argument("--home", required=True, type=Path)
-        parser.add_argument("--temp", type=Path)
-        args = parser.parse_args(argv)
-        if not args.home.is_absolute():
-            parser.error("--home must be absolute")
-        if args.temp is not None:
-            if not args.temp.is_absolute() or not args.temp.is_dir():
-                parser.error("--temp must be an absolute directory")
-            tempfile.tempdir = str(args.temp)
-        # Runtime builders import the shared host configuration module.
-        # Their child configuration comes from the turn and policy instead.
-        os.environ["PYTHON_DOTENV_DISABLED"] = "1"
-        os.environ["KOTOYOSE_CONFIG"] = os.devnull
-        os.environ.pop("KOTOYOSE_MASTER_KEY_FILE", None)
-        os.environ.pop("CREDENTIALS_DIRECTORY", None)
         try:
             asyncio.run(serve(args.home, source, sink))
         except (OSError, ValueError, RecursionError) as exc:

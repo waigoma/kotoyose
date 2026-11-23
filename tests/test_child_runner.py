@@ -166,3 +166,54 @@ async def test_first_turn_can_bootstrap_a_non_claude_runtime(monkeypatch):
     monkeypatch.setattr(child_turn, "importlib", SimpleNamespace(import_module=bootstrap))
     config = SimpleNamespace(preset_for=lambda _: SimpleNamespace(provider="cli_acp"))
     assert await child_turn._build_runtime({"alias": "acp", "config": config, "cwd": "."}) is expected
+
+
+async def test_system_claude_cli_choice_reaches_the_sdk(monkeypatch, tmp_path):
+    import json
+    from pathlib import Path
+
+    from kotoyose import claude_cli, session
+    from kotoyose.child_client import available_adapters
+    from kotoyose.child_components import probe
+    from kotoyose.child_turn import _build_runtime, _prepare
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    cli = tmp_path / "claude"
+    cli.write_text('#!/bin/sh\n[ "$*" = "--version" ] || exit 2\nprintf "Claude fixture 1.2\\n"\n')
+    cli.chmod(0o700)
+    (tmp_path / "policy.json").write_text('{"adapters":["claude.agent-sdk"],"workspace_roots":[],"mcp":{}}')
+    (tmp_path / "app.json").write_text('{"claude_cli":"system"}')
+    monkeypatch.setattr(claude_cli, "bundled_claude_cli", lambda: pytest.fail("Must use the system CLI"))
+    choices = []
+
+    class Client:
+        def __init__(self, *, options):
+            choices.append(Path(options.cli_path))
+
+        async def connect(self):
+            pass
+
+    monkeypatch.setattr(session, "ClaudeSDKClient", Client)
+    monkeypatch.delitem(session.RUNTIME_PROVIDER_REGISTRY, "claude", raising=False)
+    prepared = _prepare(tmp_path, {
+        "alias": "test", "route": {"driver": "claude.agent-sdk", "model": "claude-sonnet-4-5"},
+        "connection": {"provider": "claude", "kind": "subscription", "data_policy": "no_training"},
+    })
+    try:
+        await _build_runtime(prepared)
+    finally:
+        prepared["cleanup"]()
+    assert choices == [cli]
+    assert claude_cli.claude_cli_override.get() is None
+    monkeypatch.setattr(
+        "kotoyose.child_client.sdk_importable",
+        lambda row: row["driver"] == "claude.agent-sdk",
+    )
+    assert available_adapters(["claude.agent-sdk", "codex.app-server"], tmp_path) == ["claude.agent-sdk"]
+    rows = {row["id"]: row for row in probe(tmp_path, versions=True)}
+    assert rows["claude"]["system_version"] == "Claude fixture 1.2"
+    assert rows["codex"]["turns_supported"]
+    cli.unlink()
+    assert available_adapters(["claude.agent-sdk"], tmp_path) == []
