@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -78,6 +79,36 @@ def test_runner_size_cap_matches_websockets():
     assert signature(serve).parameters["max_size"].default == MAX_RECORD
     with pytest.raises(ValueError):
         pack_record(b"x" * (MAX_RECORD + 1))
+
+
+@pytest.mark.parametrize("with_claude", [False, True])
+def test_runner_imports_with_only_the_installer_adapters(tmp_path, with_claude):
+    probe = """
+import importlib.abc
+import io
+from pathlib import Path
+import sys
+
+missing = {'openai_codex', 'cursor_sdk'}
+if sys.argv[1] == 'False':
+    missing.add('claude_agent_sdk')
+
+class BlockUninstalledDrivers(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.partition('.')[0] in missing:
+            raise ModuleNotFoundError(fullname, name=fullname)
+
+sys.meta_path.insert(0, BlockUninstalledDrivers())
+from kotoyose.child_runner import Runner
+Runner(Path.cwd(), io.BytesIO(), 0)
+if sys.argv[1] == 'True':
+    from kotoyose.session import _build_claude_runtime_session
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", probe, str(with_claude)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("mode", ["shutdown", "eof", "bad_version", "invalid_start"])

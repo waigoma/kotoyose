@@ -4,6 +4,8 @@ mod control;
 #[cfg(any(windows, test))]
 mod desktop;
 mod local_log;
+#[cfg(windows)]
+mod parts;
 #[cfg(any(windows, test))]
 mod policy;
 #[cfg(windows)]
@@ -206,6 +208,7 @@ enum Command {
     Run { no_tray: bool },
     Status,
     Autostart(Autostart),
+    Repair,
 }
 
 enum Autostart {
@@ -214,7 +217,7 @@ enum Autostart {
     Status,
 }
 
-const USAGE: &str = "Usage: kotoyose-child-app enroll <code> --name <name> | run [--no-tray] | status | autostart on|off|status";
+const USAGE: &str = "Usage: kotoyose-child-app enroll <code> --name <name> | run [--no-tray] | status | autostart on|off|status | repair";
 
 fn arguments(args: &[OsString]) -> Result<Option<Command>> {
     match args {
@@ -240,6 +243,7 @@ fn arguments(args: &[OsString]) -> Result<Option<Command>> {
             Ok(Some(Command::Autostart(action)))
         }
         [command] if command == "status" => Ok(Some(Command::Status)),
+        [command] if command == "repair" => Ok(Some(Command::Repair)),
         [command, code, flag, name] if command == "enroll" && flag == "--name" => {
             Ok(Some(Command::Enroll {
                 code: code
@@ -276,6 +280,12 @@ async fn entry(command: Command) -> Result<()> {
         }
     }
     let home = state::home()?;
+    if matches!(command, Command::Repair) {
+        #[cfg(windows)]
+        return parts::repair(&home);
+        #[cfg(not(windows))]
+        bail!("repair is available on Windows");
+    }
     if matches!(command, Command::Status) {
         println!("kotoyose-child-app {VERSION}");
         if enrollment::is_pending(&home) {
@@ -319,7 +329,7 @@ async fn entry(command: Command) -> Result<()> {
             }
             Ok(())
         }
-        Command::Status | Command::Autostart(_) => unreachable!(),
+        Command::Status | Command::Autostart(_) | Command::Repair => unreachable!(),
     }
 }
 

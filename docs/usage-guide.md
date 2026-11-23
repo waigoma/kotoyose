@@ -650,6 +650,18 @@ uv run python scripts/rotate_master_key.py --old-key /etc/kotoyose/master.key --
 
 別の機械で alias を動かす前に、その機械の child を host へ登録します。alias と connection の `on` に同じ child を指定すると、その機械で turn が動きます。
 
+### Windows 11 x64 にインストールする
+
+1. Kotoyose の [GitHub Releases](https://github.com/waigoma/kotoyose/releases) から、host と同じ版の `KotoyoseChild-Setup-<version>.exe` をダウンロードし、ダブルクリックします。Python、uv、PowerShell の準備は不要です。インストーラーは未署名です。SmartScreen が表示された場合は、取得元と添付の SHA-256 を確認してください。
+2. セットアップで実行部品を取得します。Claude を使う場合は既定の選択を維持します。公式 PyPI から Claude Agent SDK (`claude.exe` を含む) を取得するため、インターネット接続が必要です。**サインイン時に起動** は既定で有効です。
+3. 完了画面で Kotoyose Child を起動します。タスクトレイから **設定を開く** を選び、**登録** で host の管理コンソールの **Children** が発行した登録コードと child 名を入力します。**方針** で作業フォルダーと使用する adapter を選びます。
+
+実行部品の取得に失敗した場合は、トレイから Kotoyose Child を終了し、接続を確認してセットアップを開き直します。開発者は `%LOCALAPPDATA%\Programs\Kotoyose Child\<version>\bin` で `kotoyose-child-app.exe repair` を実行する方法も使えます。
+
+更新するときはトレイの **終了** を選び、新しい版のセットアップを起動します。削除する場合はトレイを終了し、Windows の **インストールされているアプリ** から Kotoyose Child をアンインストールします。登録情報・方針・ログの削除はアンインストーラーで選べます。
+
+### child の状態と host 側の準備
+
 child の状態は、Linux では `~/.local/share/kotoyose-child`、Windows では `%LOCALAPPDATA%\kotoyose-child` に置きます。両 OS で `KOTOYOSE_CHILD_HOME` を指定できます。中身は child の鍵と自己署名証明書、host の証明書 fingerprint、方針ファイル `policy.json` です。方針ファイルは child の機械で編集します。Windows の Rust 版ではタスクトレイの設定画面からも編集できます。
 
 `policy.json` には次の項目があります。
@@ -688,7 +700,7 @@ kotoyose-child run
 
 child の台帳は Postgres ではなく、host の data ディレクトリにある `children.json` です。待ち受けの証明書と同じ場所に置き、DB が無い起動でも登録を残すためです。
 
-### Rust 版 Link app を使う
+### ソースから Rust 版 Link app を起動する (開発者向け)
 
 `kotoyose-child-app` は host との接続を維持し、turn・ログイン・残量確認を受けたときに同じ版の Python Runner を起動します。Python 版の `kotoyose-child` から移る場合は、旧プロセスを終了します。同じ状態ディレクトリなら、登録と `policy.json` をそのまま使えます。
 
@@ -707,7 +719,7 @@ child-app/target/release/kotoyose-child-app run
 
 Linux では `status` で登録先と起動中のインスタンスを確認できます。接続結果は `run` の端末と host の **Children** で見ます。端末で Ctrl+C を押すと Link app と Runner が終了します。待機時間を変えるには、状態ディレクトリに `app.json` を置き、たとえば `{"runner_idle_seconds": 60}` と書いてから `run` を起動し直します。
 
-#### Windows のタスクトレイと設定画面
+#### Windows でソースから起動する
 
 Windows 11 では、Windows 用 Rust stable と C/C++ ビルドツールを用意し、PowerShell で実行します。
 
@@ -719,6 +731,8 @@ $env:KOTOYOSE_CHILD_PYTHON = (Resolve-Path .\.venv\Scripts\python.exe).Path
 ```
 
 Python Runner は `KOTOYOSE_CHILD_PYTHON`、有効な venv、`uv tool install` で入れた Kotoyose (`uv tool dir` の `kotoyose`)、PATH の順に探します。wheel を `uv tool install --python 3.13 -c constraints.txt <wheel>` で入れておけば、環境変数なしで exe を起動するだけで動きます (自動起動でも同じです)。
+
+### Windows のタスクトレイと設定画面
 
 タスクトレイの Kotoyose Child から **設定を開く** を選ぶと、既定のブラウザーが開きます。登録済みなら **状態** に接続先と Runner の情報が表示されます。初回または再登録では、**登録** に host が発行した登録コードと child 名を入力します。
 
@@ -780,7 +794,7 @@ kotoyose-child run
 kotoyose-acp --model dev --forward-cwd
 ```
 
-### Windows で Python 版の child を使う
+### Windows で Python 版の child を使う (開発者向け)
 
 Windows 11 では、WSL ではなくその機械の Python 3.13 で child を動かします。この版で Windows から使える adapter は Claude の Agent SDK だけです。ログインは、そのユーザーが普段どおり Claude に入ったものを使います。token をファイルから抜き出して Kotoyose に渡す手順はありません。
 

@@ -101,3 +101,21 @@ def test_public_release_step_passes_the_built_in_token_to_gh():
     steps = [step for job in document["jobs"].values() for step in job["steps"] if "run" in step]
     assert steps and all(step.get("env", {}).get("GH_TOKEN") == "${{ github.token }}" for step in steps
                          if "gh " in step["run"])
+
+
+def test_installer_builds_on_linux_and_release_assets_use_the_tag():
+    ci = load_workflow(WORKFLOWS / "ci.yml")["jobs"]["rust"]
+    release = load_workflow(WORKFLOWS / "github-release.yml")["jobs"]["release"]
+    for job in (ci, release):
+        assert job["runs-on"].startswith("ubuntu-")
+        build = next(step for step in job["steps"] if "scripts/build-child-installer.sh\n" in step.get("run", ""))
+        assert "scripts/test-child-installer-wine.sh" in build["run"]
+        if job is release:
+            upload = next(step for step in job["steps"] if "gh release upload" in step.get("run", ""))
+            assert upload["if"] == build["if"]
+            assert "github.ref_type == 'tag'" in upload["if"]
+            assert 'test "$TAG" = "v$version"' in build["run"]
+            assert '"$installer.sha256"' in upload["run"]
+        else:
+            # PR では installer を作って Wine で試すだけ。成果物の保存枠を使わないので upload しない。
+            assert not any(step.get("uses", "").startswith("actions/upload-artifact@") for step in job["steps"])

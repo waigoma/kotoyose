@@ -520,7 +520,21 @@ fn executable(path: &Path) -> bool {
     metadata.is_file()
 }
 
+#[cfg(windows)]
+pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
+    let path = exe.parent()?.parent()?.join(r"python\python.exe");
+    executable(&path).then_some(path)
+}
+
 pub fn python() -> Result<PathBuf> {
+    #[cfg(windows)]
+    if let Some(path) = bundled_python(&env::current_exe()?) {
+        ensure!(
+            path.with_file_name("kotoyose-ready").is_file(),
+            "実行部品を取得してください。kotoyose-child-app.exe repair"
+        );
+        return Ok(path);
+    }
     if let Some(path) = env::var_os("KOTOYOSE_CHILD_PYTHON") {
         let path = PathBuf::from(path);
         ensure!(

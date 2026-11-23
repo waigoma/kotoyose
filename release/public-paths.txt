@@ -32,6 +32,8 @@ skills/example-bundle/
 skills/kotoyose-config-bundle/
 skills/kotoyose-delegation-bundle/
 scripts/build-codex-rootfs
+scripts/build-child-installer.sh
+scripts/test-child-installer-wine.sh
 scripts/native-claude
 scripts/native-codex
 scripts/create_master_key.py

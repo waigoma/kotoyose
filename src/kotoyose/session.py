@@ -54,8 +54,6 @@ from .runtime.child import ChildRuntimeSession
 from .runtime.claude import ClaudeRuntimeSession, ClaudeToolApprovals
 from .runtime.claude_auth import validate_auth_options
 from .runtime.claude_options import claude_approval_scope
-from .runtime.codex import build_codex_session
-from .runtime.cursor import build_cursor_session
 
 if TYPE_CHECKING:
     from .chat_selection import PinnedChatSelection
@@ -80,10 +78,22 @@ class SDKConnectionError(Exception):
 
 
 # host runtime の provider 表は registry が持つ。組み込み runtime はここで登録する。
+def _build_codex(*args, **kwargs):
+    from .runtime.codex import build_codex_session
+
+    return build_codex_session(*args, **kwargs)
+
+
+def _build_cursor(*args, **kwargs):
+    from .runtime.cursor import build_cursor_session
+
+    return build_cursor_session(*args, **kwargs)
+
+
 RUNTIME_PROVIDER_REGISTRY: dict[str, RuntimeProviderSpec] = registry.runtime_providers
 for _name, _builder in (
     ("cli_acp", build_acp_session),
-    ("codex", build_codex_session), ("cursor", build_cursor_session),
+    ("codex", _build_codex), ("cursor", _build_cursor),
     ("antigravity", build_antigravity_sdk_session),
 ):
     registry.register_builtin_runtime(_name, RuntimeProviderSpec(_builder, _name))
