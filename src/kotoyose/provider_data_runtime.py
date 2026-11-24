@@ -1,8 +1,8 @@
 """Pinned installation and declared-command launch for data providers.
 
 A child process starts only after the approval store accepts the exact bytes.
-The launched environment is the OS user's home plus locale and temp paths.
-PATH and credential variables are not copied, and argv comes from the declaration.
+Login and status use the normal account home. ACP uses the declared isolation
+when required. PATH and credential variables are omitted from the launch environment.
 """
 
 from collections.abc import Callable
@@ -27,12 +27,13 @@ from .acp_spec import AcpSpec
 from .cli_install_spec import platform_key
 from .config_paths import default_data_dir
 from .print_cli_grok_profile import GROK_ACP_READ_ARGV, GROK_ACP_WRITE_ARGV
-from .provider_data import Declaration
-from .provider_data_storage import atomic_write, locked, private_directory, private_read, restrict_owner_directory
+from .provider_data import UNRESTRICTED, Declaration
+from .provider_data_storage import _windows, atomic_write, locked, private_directory, private_read, restrict_owner_directory
 
 MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
 _CAPTURE_LIMIT = 64 * 1024
 _ENV_KEYS = frozenset({"HOME", "USERPROFILE", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "TZ"})
+_WINDOWS_ENV_KEYS = {"SYSTEMROOT", "APPDATA", "LOCALAPPDATA"}
 _LOGIN_LOCATION = frozenset({"HOME", "USERPROFILE"})
 _SECRET_ENV = re.compile(r"(?i)(key|token|secret|password|credential)")
 LANDLOCK_PLATFORMS = frozenset({"linux-x64", "linux-arm64"})
@@ -55,16 +56,22 @@ def data_env() -> dict[str, str]:
     ``PATH`` is not passed. The process still runs with the user's own rights.
     """
     env = {}
+    allowed = _ENV_KEYS | _WINDOWS_ENV_KEYS if _windows() else _ENV_KEYS
     for key, value in os.environ.items():
         if not value:
             continue
         if key in _LOGIN_LOCATION:
             env[key] = value
             continue
-        if _SECRET_ENV.search(key) or key not in _ENV_KEYS:
+        if _SECRET_ENV.search(key) or key not in allowed:
             continue
         env[key] = value
-    if "HOME" not in env and os.name == "posix":
+    if _windows():
+        from .provider_data_windows import account_folders
+
+        profile, local = account_folders()
+        env.update(HOME=str(profile), USERPROFILE=str(profile), LOCALAPPDATA=str(local))
+    elif "HOME" not in env:
         env["HOME"] = str(Path.home())
     return env
 
@@ -86,6 +93,13 @@ def _private_group(gid: int, account) -> bool:
 
 
 def _real_grok_home() -> Path:
+    if _windows():
+        from .provider_data_windows import real_grok_home
+
+        try:
+            return real_grok_home()
+        except (ValueError, OSError) as exc:
+            raise DeclarationRejected(f"Grok requires a private USERPROFILE\\.grok without reparse points: {exc}") from exc
     import pwd
 
     uid = os.getuid()
@@ -153,6 +167,24 @@ def require_acp_landlock(spec: AcpSpec | None) -> None:
 
 def acp_data_env(row: Declaration, child_home: Path | None) -> dict[str, str]:
     isolation = row.isolation
+    if _windows():
+        if isolation is None or child_home is None:
+            raise DeclarationRejected("Windows Grok ACP requires child-managed isolation")
+        env = data_env()
+        if not env.get("SYSTEMROOT"):
+            raise DeclarationRejected("Windows Grok requires SYSTEMROOT")
+        grok_home = _real_grok_home()
+        private_home = private_directory(child_home / "provider-data" / row.id / "home")
+        for key, path in {
+            "HOME": private_home, "USERPROFILE": private_home,
+            "APPDATA": private_home / "AppData" / "Roaming", "LOCALAPPDATA": private_home / "AppData" / "Local",
+            "TEMP": private_home / "Temp", "TMP": private_home / "Temp",
+        }.items():
+            env[key] = str(private_directory(path))
+        env.pop("TMPDIR", None)
+        env.update(dict.fromkeys(isolation.keep_home_env, str(grok_home)))
+        env.update(isolation.env)
+        return env
     if isolation is None or child_home is None:
         return data_env()
     grok_home = _real_grok_home()
@@ -226,11 +258,7 @@ def stop_declaration(declaration_id: str) -> None:
             kill()
 
 
-def _kill_tree(pid: int, job=None) -> None:
-    if job is not None:
-        with suppress(OSError):
-            job.kill()
-        return
+def _kill_tree(pid: int) -> None:
     if os.name == "nt" or pid <= 0:
         return
     from .child_process_tree import kill_process_group
@@ -242,29 +270,17 @@ def _kill_tree(pid: int, job=None) -> None:
         kill_session(pid)
 
 
-def register_declared_process(declaration_id: str, pid: int):
-    """Record a declared process so cancel, timeout, and revoke stop its group."""
-    job = _windows_job(pid) if os.name == "nt" else None
+def register_declared_process(declaration_id: str, pid: int) -> None:
+    """Record a declared process so cancel, timeout, and revoke stop its tree."""
+    if _windows():
+        from .child_process_tree import bound_windows_job, kill_pids
 
-    def kill() -> None:
-        _kill_tree(pid, job)
-
-    track_process(declaration_id, pid, kill)
-    return job
-
-
-def _windows_job(pid: int):
-    import ctypes
-
-    from .child_process_tree import TurnJob, windows_kernel
-
-    kernel = windows_kernel()
-    handle = ctypes.windll.kernel32.OpenProcess(0x0100 | 0x0001, False, pid)
-    if not handle:
-        raise OSError("OpenProcess failed")
-    job = TurnJob(kernel)
-    job.attach(int(handle), 0, pid, resume=False)
-    return job
+        pids = bound_windows_job()
+        if pid not in pids:
+            raise OSError("declared Windows process was not tracked")
+        track_process(declaration_id, pid, lambda: kill_pids(pids))
+    else:
+        track_process(declaration_id, pid, lambda: _kill_tree(pid))
 
 
 def _root(child_home: Path | None) -> Path:
@@ -281,21 +297,24 @@ def _release(row: Declaration, child_home: Path | None) -> Path:
     return _root(child_home).absolute() / "tools" / "provider-data" / row.profile_id / digest
 
 
-def _runnable(row: Declaration) -> None:
+def _approval_capability(row: Declaration, child_home: Path | None) -> str:
     platform = row.platform(platform_key())
-    if platform is None or not platform.supports("read"):
-        raise DeclarationRejected("no read declaration for this platform")
+    if platform is not None and platform.supports("read"):
+        return "read"
+    if platform is not None and platform.supports(UNRESTRICTED) and child_home is not None:
+        return UNRESTRICTED
+    raise DeclarationRejected("no runnable declaration for this platform and placement")
 
 
 def ensure_executable(row: Declaration, child_home: Path | None) -> None:
     """Refuse before any process starts when the child has not approved these bytes."""
-    _runnable(row)
+    capability = _approval_capability(row, child_home)
     if child_home is not None or os.environ.get("KOTOYOSE_CHILD_RUNNER"):
         if child_home is None:
             raise DeclarationRejected("unapproved provider declaration")
         from .provider_data_child import approved_for
 
-        approved_for(child_home, row)
+        approved_for(child_home, row, capability)
         return
     from .provider_data_host import host_catalog
 
@@ -328,17 +347,26 @@ def installed_path(row: Declaration, child_home: Path | None) -> Path | None:
         private_directory(release)
         record = json.loads(private_read(release / "manifest.json", 4096))
         path = release / platform.binary
-        info = path.lstat()
+        if _windows():
+            from .provider_data_windows import storage_file
+
+            info = storage_file(path)
+        else:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o500:
+                return None
         if (
-            not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o500
-            or not isinstance(record, dict)
+            not isinstance(record, dict)
             or record.get("artifact") != platform.artifact.digest
             or record.get("version") != row.install.version
             or record.get("executable") != platform.artifact.digest.removeprefix("sha256:")
-            or record["executable"] != _cached_digest(path, info)
         ):
             return None
-        return path
+        if _windows() or platform.supports(UNRESTRICTED):
+            digest = _digest(path)
+        else:
+            digest = _cached_digest(path, info)
+        return path if record["executable"] == digest else None
     except (KeyError, OSError, TypeError, ValueError):
         return None
 
@@ -351,11 +379,18 @@ def _digest(path: Path) -> str:
     return hasher.hexdigest()
 
 
+def _harden_windows_executable(path: Path) -> None:
+    with suppress(OSError):
+        path.chmod(stat.S_IREAD | stat.S_IEXEC)
+
+
 def managed_binary(row: Declaration, child_home: Path | None) -> Path:
     ensure_executable(row, child_home)
     path = installed_path(row, child_home)
     if path is None:
         raise DeclarationRejected("pinned CLI is not installed or failed integrity verification")
+    if _windows():
+        _harden_windows_executable(path)
     return path
 
 
@@ -375,7 +410,8 @@ def install_stream(row: Declaration, payload: BinaryIO, *, child_home: Path | No
         with tempfile.TemporaryDirectory(dir=release.parent, prefix=".install-") as temporary:
             stage = Path(temporary)
             binary = stage / platform.binary
-            with binary.open("xb") as destination:
+            download = stage / "artifact.part" if _windows() else binary
+            with download.open("xb") as destination:
                 size = 0
                 while chunk := payload.read(1024 * 1024):
                     size += len(chunk)
@@ -384,7 +420,7 @@ def install_stream(row: Declaration, payload: BinaryIO, *, child_home: Path | No
                     destination.write(chunk)
                 destination.flush()
                 os.fsync(destination.fileno())
-            actual = _digest(binary)
+            actual = _digest(download)
             if not size or "sha256:" + actual != platform.artifact.digest:
                 raise ValueError("artifact SHA-256 mismatch")
             ensure_executable(row, child_home)
@@ -392,7 +428,13 @@ def install_stream(row: Declaration, payload: BinaryIO, *, child_home: Path | No
                 return existing
             if release.exists() or release.is_symlink():
                 raise ValueError("managed release already exists with invalid contents")
-            binary.chmod(0o500)
+            if _windows():
+                from .provider_data_windows import storage_file
+
+                storage_file(download)
+                download.rename(binary)
+            else:
+                binary.chmod(0o500)
             output = _run(binary, ("--version",), timeout=15, child_home=child_home, row=row, check=True)
             text = output.stdout[:1024].decode("utf-8", errors="replace")
             if not re.search(rf"(?<![\w.-])v?{re.escape(row.install.version)}(?![\w.-])", text):
@@ -404,9 +446,11 @@ def install_stream(row: Declaration, payload: BinaryIO, *, child_home: Path | No
                 "url": source, "version": row.install.version, "artifact": platform.artifact.digest,
                 "executable": actual, "platform": platform.artifact.platform,
                 "verified_at": datetime.now(timezone.utc).isoformat(),
-            }).encode())
+            }).encode(), child=child_home is not None)
             stage.rename(release)
-    installed = release / platform.binary
+        installed = release / platform.binary
+        if _windows():
+            _harden_windows_executable(installed)
     if installed_path(row, child_home) != installed:
         raise ValueError("installed artifact failed integrity verification")
     return installed
@@ -425,7 +469,14 @@ def install_local(row: Declaration, artifact: Path, *, child_home: Path | None =
 def _capture(proc: subprocess.Popen, timeout: float) -> bytes:
     assert proc.stdout is not None
     fd = proc.stdout.fileno()
-    os.set_blocking(fd, False)
+    if _windows():
+        ready = _windows_pipe_ready(fd)
+    else:
+        os.set_blocking(fd, False)
+
+        def ready(remaining):
+            return 16384 if select.select([fd], [], [], min(remaining, 0.2))[0] else None
+
     chunks: list[bytes] = []
     total = 0
     deadline = time.monotonic() + timeout
@@ -433,13 +484,16 @@ def _capture(proc: subprocess.Popen, timeout: float) -> bytes:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError
-        readable, _, _ = select.select([fd], [], [], min(remaining, 0.2))
-        if not readable:
-            if proc.poll() is not None:
+        available = ready(remaining)
+        if available is None:
+            if proc.poll() is None:
+                continue
+            # The process can write its final output and exit during the readiness wait.
+            available = ready(0)
+            if available is None:
                 break
-            continue
         try:
-            data = os.read(fd, 16384)
+            data = os.read(fd, available) if available else b""
         except BlockingIOError:
             continue
         if not data:
@@ -451,27 +505,54 @@ def _capture(proc: subprocess.Popen, timeout: float) -> bytes:
     return b"".join(chunks)
 
 
+def _windows_pipe_ready(fd: int):
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    peek = kernel.PeekNamedPipe
+    peek.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+                     ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    handle = msvcrt.get_osfhandle(fd)
+
+    def ready(remaining):
+        available = wintypes.DWORD()
+        if not peek(handle, None, 0, None, ctypes.byref(available), None):
+            error = ctypes.get_last_error()
+            if error == 109:  # ERROR_BROKEN_PIPE
+                return 0
+            raise ctypes.WinError(error)
+        if not available.value:
+            time.sleep(min(remaining, 0.02))
+            return None
+        return min(available.value, 16384)
+
+    return ready
+
+
 def _run(binary: Path, argv: tuple[str, ...], *, timeout: int, child_home, row: Declaration, check: bool) -> subprocess.CompletedProcess:
     ensure_executable(row, child_home)
-    job = None
-    with tempfile.TemporaryDirectory(prefix="kotoyose-provider-op-") as temporary:
+    with ExitStack() as scope:
+        temporary = scope.enter_context(tempfile.TemporaryDirectory(prefix="kotoyose-provider-op-"))
         options: dict = {
             "cwd": temporary, "env": data_env(), "stdin": subprocess.DEVNULL,
             "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL,
         }
-        if os.name == "nt":
-            from .child_process_tree import TurnJob, windows_kernel
+        if _windows():
+            from .child_process_tree import kill_pids, windows_job_scope
 
-            job = TurnJob(windows_kernel())
+            pids = scope.enter_context(windows_job_scope())
             options["creationflags"] = subprocess.CREATE_NO_WINDOW
         else:
+            pids = None
             options["start_new_session"] = True
         proc = subprocess.Popen([str(binary), *argv], **options)
-        if job is not None:
-            job.attach(int(proc._handle), 0, proc.pid, resume=False)
 
         def kill() -> None:
-            _kill_tree(proc.pid, job)
+            if pids is not None:
+                kill_pids(pids)
+            else:
+                _kill_tree(proc.pid)
             with suppress(OSError):
                 proc.kill()
 

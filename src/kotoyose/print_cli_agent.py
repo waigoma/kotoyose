@@ -12,20 +12,23 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from .agent_deadlines import AgentStartRejected
 from .execution_resources import ExecutionError
 from .host_place import _shutdown, _watch_limits, _watch_work_timeout, kill_session
-from .native_claude import NativeAgentResult, _extract_json_object
 from .print_cli_events import PrintCliStreamOutcome, create_print_cli_parser, read_stderr_tail
 from .print_cli_hooks import classify_stderr
 from .secret_store import SecretStoreError, resolve_secret_async
 from .print_cli_home import PrintCliHomeBusyError, use_login_home
 from .print_cli_profiles import PrintCliProfile, build_print_cli_env, get_print_cli_profile
 from .provider_usage_limits import classify_print_cli_usage_limit
+
+if TYPE_CHECKING:
+    from .native_claude import NativeAgentResult
+
 
 log = structlog.get_logger()
 
@@ -211,6 +214,8 @@ def classify_print_cli_outcome(
         return "failed", "provider_error", content, output_bytes, None
 
     if job.output_contract == "json":
+        from .native_claude import _extract_json_object
+
         extracted = _extract_json_object(content)
         if extracted is None:
             return "failed", "invalid_json_output", content, output_bytes, None
@@ -358,6 +363,8 @@ class PrintCliWorker:
         on_event: Callable[[str, dict[str, Any]], Awaitable[None]],
         on_runtime_stopped: Callable[[], None] | None,
     ) -> NativeAgentResult:
+        from .native_claude import NativeAgentResult
+
         profile = get_print_cli_profile(job.profile_id)
         if profile.host_only and job.execution_environment != "host":
             raise AgentStartRejected("unsupported_capability", f"{profile.id} supports host placement only", 422)

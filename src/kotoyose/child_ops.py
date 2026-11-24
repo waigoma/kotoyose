@@ -106,6 +106,8 @@ def resolve_child_binary(provider: str, profile_id: str | None, home: Path) -> P
         binary = selected_cli(home, row, default=default)
     else:
         profile = pinned_profile(provider, profile_id)
+        if profile.provider == "grok" and sys.platform == "win32":
+            raise PinnedCommandRejected("Windows Grok requires an approved unrestricted declaration")
         if profile.data_declaration is not None:
             from .provider_data_runtime import managed_binary
 
@@ -391,8 +393,15 @@ class ChildOps:
             state = "unknown" if spec is None else await self._cached_login_state(provider, profile_id, spec)
         else:
             try:
-                async with _probe_scope(row.status_timeout):
-                    state = await self._read_login_state(provider, profile_id, spec)
+                if sys.platform == "win32":
+                    from .child_process_tree import windows_job_scope
+
+                    with windows_job_scope():
+                        async with asyncio.timeout(row.status_timeout):
+                            state = await self._read_login_state(provider, profile_id, spec)
+                else:
+                    async with _probe_scope(row.status_timeout):
+                        state = await self._read_login_state(provider, profile_id, spec)
             except (OSError, ValueError, TimeoutError):
                 state = "unknown"
         await self._send(stream, "status_result", {"state": state})

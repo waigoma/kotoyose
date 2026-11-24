@@ -471,7 +471,7 @@ function renderHostDeclarations(payload) {
     const endpoint = `provider-declarations/${offer.id}`;
     const actions = element('fieldset', 'actions');
     actions.disabled = closed || Boolean(operation.busy);
-    const run = async (request, reason) => {
+    const run = async (request, reason, { reload = true } = {}) => {
       if (operation.busy || closed) return;
       operation.busy = true;
       actions.disabled = true;
@@ -480,7 +480,7 @@ function renderHostDeclarations(payload) {
           await request();
           return { ok: true, message: reason };
         });
-        if (ok) {
+        if (ok && reload) {
           await loadHostDeclarations();
           if (declarationCards.get(offer.id)?.provider.local_login) checkLogin(offer.id, providerVisit);
         }
@@ -508,6 +508,40 @@ function renderHostDeclarations(payload) {
       if (offer.capability === 'mcp' && ['read', 'write'].includes(offer.approved_capability)) {
         actions.append(approve(text.approveMcp, 'mcp'));
       }
+    } else if (offer.capability === 'unrestricted') {
+      let nonce;
+      const warning = textLine('p', '', '');
+      warning.hidden = true;
+      const confirm = checkBox('I understand Grok will run with my rights on this PC.', (checked) => {
+        approval.disabled = !nonce || !checked;
+      });
+      const reset = () => {
+        nonce = undefined;
+        warning.hidden = true;
+        confirm.wrapper.hidden = true;
+        confirm.input.checked = false;
+        approval.hidden = true;
+        approval.disabled = true;
+      };
+      const review = button('Review unrestricted approval', () => run(async () => {
+        reset();
+        const challenge = await api(`${endpoint}/confirmation`, { sha256: offer.sha256 });
+        nonce = challenge.nonce;
+        warning.textContent = challenge.warning;
+        warning.hidden = false;
+        confirm.wrapper.hidden = false;
+        approval.hidden = false;
+      }, 'Confirm within 60 seconds', { reload: false }));
+      const approval = button('Approve unrestricted', () => {
+        if (!nonce || !confirm.input.checked) return;
+        return run(() => {
+          const confirmation = nonce;
+          reset();
+          return api(endpoint, { sha256: offer.sha256, capability: 'unrestricted', nonce: confirmation });
+        }, text.declarationApproved);
+      });
+      reset();
+      actions.append(review, warning, confirm.wrapper, approval);
     } else if (offersWrite) {
       actions.append(approve(text.approveRead, 'read'), approve(text.approveWrite, 'write'));
       if (offer.capability === 'mcp') actions.append(approve(text.approveMcp, 'mcp'));

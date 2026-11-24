@@ -48,9 +48,9 @@ from .runtime.acp import acp_binding, build_acp_session
 from .runtime.openai_chat import build_openai_chat_session
 from .runtime.print_cli import build_print_cli_session
 from .runtime.base import (
-    RuntimePrompt, RuntimeProviderSpec, RuntimeResult, RuntimeSession, prompt_text,
+    RuntimePrompt, RuntimeProviderSpec, RuntimeResult, RuntimeSession, SDKConnectionError, prompt_text,
 )
-from .runtime.child import ChildRuntimeSession, require_child_link
+from .runtime.child import ChildRuntimeSession, child_acp_binding, require_child_link
 from .runtime.claude import ClaudeRuntimeSession, ClaudeToolApprovals
 from .runtime.claude_auth import validate_auth_options
 from .runtime.claude_options import claude_approval_scope
@@ -67,14 +67,6 @@ session_last_used: dict[str, float] = {}
 # { 会話キー: (provider, preset 名, runtime 設定の digest) }
 # 認証 header の生値を保持せず、実 model を含む runtime 設定の違う接続を共有しない。
 session_cache_identities: dict[str, tuple[str, str, str]] = {}
-
-
-class SDKConnectionError(Exception):
-    """Claude SDK の接続失敗を示す例外。503 または認証失敗時の 401 を返すために使用する。"""
-
-    def __init__(self, message: str = "", *, code: str | None = None) -> None:
-        super().__init__(message)
-        self.code = code
 
 
 # host runtime の provider 表は registry が持つ。組み込み runtime はここで登録する。
@@ -163,6 +155,7 @@ async def get_or_resume_client(
     service_tier: str | None = None,
     delegation_parent: delegation.DelegationParent | None = None,
     delegated: bool = False,
+    client_allows_full: bool = False,
 ) -> tuple[RuntimeSession, bool]:
     """会話キーに対応する runtime session を返す。
 
@@ -274,7 +267,8 @@ async def get_or_resume_client(
         codex_sandbox=preset.codex.get("sandbox") if provider == "codex" else None,
         **({"secret_versions": secret_versions} if secret_versions else {}),
         training_binding=binding,
-        acp_scope=acp_binding(config, preset, cwd_override) if provider == "cli_acp" and child_name is None else None,
+        acp_scope=(acp_binding(config, preset, cwd_override) if provider == "cli_acp" and child_name is None
+                   else child_acp_binding(preset, cwd_override, client_allows_full)),
         reasoning_effort=reasoning_effort,
         service_tier=service_tier,
         **({"claude_approval_scope": claude_approval_scope(preset)} if provider == "claude" and not delegated else {}),
@@ -326,7 +320,7 @@ async def get_or_resume_client(
         require_child_link(child_name, provider)
         client = ChildRuntimeSession(
             name=child_name, provider=provider, alias=model, config=config, preset=preset,
-            conversation_key=lookup_key, cwd=cwd_override,
+            conversation_key=lookup_key, cwd=cwd_override, client_allows_full=client_allows_full,
         )
         if lookup_key:
             sessions[lookup_key] = client

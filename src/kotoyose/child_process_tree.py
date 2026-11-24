@@ -5,6 +5,7 @@ Windows の実装は kernel32 を差し替えて Linux でも試す。実際の 
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes
 from contextvars import ContextVar
 import os
@@ -105,8 +106,8 @@ class Kernel32Adapter:
             raise OSError("CreateJobObjectW failed")
         return handle
 
-    def set_kill_on_close(self, handle: int) -> None:
-        info = kill_on_close_information()
+    def set_kill_on_close(self, handle: int, *, enabled: bool = True) -> None:
+        info = kill_on_close_information() if enabled else JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
         if not self.dll.SetInformationJobObject(
             int(handle), JOB_OBJECT_EXTENDED_LIMIT, ctypes.byref(info), ctypes.sizeof(info),
         ):
@@ -198,6 +199,11 @@ class TurnJob:
             self.kernel.close(self.handle)
             for pid in list(self.failed_pids):
                 self.kernel.taskkill(pid)
+
+    def release(self) -> None:
+        self.kernel.set_kill_on_close(self.handle, enabled=False)
+        self.kernel.close(self.handle)
+        self._closed = True
 
 
 def suspend_and_assign(real_create: Callable[..., tuple], job: TurnJob, args: tuple) -> tuple:
@@ -411,3 +417,33 @@ def kill_pids(pids: set[int]) -> None:
             kill_process_group(pid)
         else:
             kill_pid(pid)
+
+
+@contextmanager
+def windows_job_scope():
+    """Assign helper commands to a strict Job before their first instruction."""
+    pids = new_turn_pids()
+    strict = STRICT_WINDOWS_JOBS.set(True)
+    tracking = TURN_PIDS.set(pids)
+    try:
+        install_turn_popen()
+        yield pids
+    finally:
+        TURN_PIDS.reset(tracking)
+        STRICT_WINDOWS_JOBS.reset(strict)
+        uninstall_turn_popen()
+        kill_pids(pids)
+
+
+def release_windows_job(pids: set[int]) -> None:
+    """Close a completed login's Job without stopping its remaining processes."""
+    if (job := _JOBS.get(id(pids))) is not None:
+        job.release()
+        del _JOBS[id(pids)]
+
+
+def bound_windows_job():
+    pids = TURN_PIDS.get()
+    if pids is None or not STRICT_WINDOWS_JOBS.get() or not _DEPTH:
+        raise OSError("declared Windows process requires strict Job Object tracking")
+    return pids

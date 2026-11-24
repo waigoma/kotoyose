@@ -949,6 +949,61 @@ child の **Providers** で **Approve MCP** を選びます。この承認には
 
 MCP サーバーも Grok の `strict` sandbox 内で動作し、作業フォルダーとシステムパスだけを読み取れます。ホームディレクトリの設定ファイルなどを必要とするサーバーは、そのままでは動作しません。
 
+### Windows x64 child に Grok Build を追加する
+
+Windows 版の Grok は **この PC 上でログイン中のユーザーと同じ権限**で実行されます。
+Grok がアクセスできるファイルや通信先を OS は制限せず、alias のツール制限や作業フォルダーによる閉じ込めも効きません。
+
+1. ホストの **Providers → Data declarations** に [Grok Build の宣言](../examples/provider-declarations/grok-build.json) をアップロードします。
+2. 子機の **Providers → Host declarations** で **Review unrestricted approval** を押し、警告を読んで確認欄にチェックを入れ、**Approve unrestricted** を押します。確認は表示から 60 秒間有効です。
+3. **Install** で公式 EXE を取得します。配布物の SHA-256 と版を照合してから子機の管理下に置きます。
+4. **Log in** を押し、新しく開いたコンソールの案内に従います。完了後にカードがログイン状態を確認します。
+5. **Use on this child** を有効にし、子機の **Workspace** で作業フォルダーを許可します。
+
+Windows の DLL 検索順序では、起動したプログラムが作業フォルダーにある DLL を読み込む場合があります。
+作業フォルダー自体を信頼できる場所に置き、ほかのユーザーが書き込めるフォルダーや、出所を確認していない DLL があるフォルダーを指定しないでください。
+
+ホストの設定例です。
+`win-dev` は登録済みの子機名、`model` はそのアカウントで使うモデル ID、`C:\work` は子機で許可したパスに置き換えます。
+`data_policy: no_training` は、この接続で学習に使われないことを確認してから設定します。
+
+```yaml
+connections:
+  windows-grok:
+    provider: grok-build
+    profile: grok-build
+    kind: subscription
+    data_policy: no_training
+    on: child:win-dev
+routes:
+  windows-grok:
+    driver: cli.acp
+    profile: grok-build
+    connection: windows-grok
+    model: grok-build-0.1
+models:
+  grok-windows:
+    route: windows-grok
+    on: child:win-dev
+    agent:
+      place: host
+      surface: write
+    allow: {full: true}
+    allow_cwd_override: true
+    cwd_allowed_roots: ['C:\work']
+clients:
+  win-client:
+    models: [grok-windows]
+    places: [child:win-dev]
+    max_surface: write
+    allow_full: true
+```
+
+API キーは `win-client` に紐づけ、リクエストの `cwd` に子機の Workspace と alias の両方が許可する実在のフォルダーを指定します。
+MCP を使う場合は **Workspace** に stdio サーバーを登録し、alias の `mcp_refs` にその登録名を加えます。
+Grok 自身が読み込んだ MCP サーバーを報告した場合は子機が turn を止めるので、子機上で該当するサーバーを `grok mcp disable <name>` で無効にしてから再試行します。
+ホストが `provider-data-unrestricted/1` を確認できるよう、子機も Windows 対応版に更新してください。
+
 ### Windows で Python 版の child を使う (開発者向け)
 
 Windows 11 では、その機械の Python 3.13 で child を動かします。Claude Agent SDK と Codex のチャットに対応します。ログインは child を起動するユーザーの通常の CLI ログインを使います。

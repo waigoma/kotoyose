@@ -85,6 +85,7 @@ fn test_router(home: PathBuf) -> (Arc<Access>, Arc<Control>, Router) {
         activity,
         component_runtime: None,
         login: LoginJobs::default(),
+        confirmations: Arc::default(),
     });
     (access, state, app)
 }
@@ -119,6 +120,49 @@ async fn call_api(
         .oneshot(request.body(body).unwrap())
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn unrestricted_api_rejects_approval_without_a_confirmation_and_unknown_offers() {
+    let home = tempfile::tempdir().unwrap();
+    let (access, _, app) = test_router(home.path().into());
+    let now = Instant::now();
+    let code = access.issue(now).unwrap();
+    let token = access.exchange(&code, now).unwrap().unwrap();
+    let path = "/api/provider-declarations/grok-build";
+    let sha256 = "ab".repeat(32);
+
+    for (body, expected) in [
+        (
+            json!({"sha256": sha256, "capability": "unrestricted"}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            json!({"sha256": sha256, "capability": "unrestricted", "nonce": "unissued"}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            json!({"sha256": sha256, "capability": "unrestricted", "confirm_unrestricted": true}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        assert_eq!(
+            call_api(&app, &access, &token, path, Some(body))
+                .await
+                .status(),
+            expected
+        );
+    }
+    let response = call_api(
+        &app,
+        &access,
+        &token,
+        &format!("{path}/confirmation"),
+        Some(json!({"sha256": sha256})),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(!home.path().join("provider-declarations/approved").exists());
 }
 
 #[tokio::test]

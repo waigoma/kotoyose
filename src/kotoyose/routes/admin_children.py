@@ -8,7 +8,6 @@ from pydantic import BaseModel, Field
 
 from ..auth import require_basic_auth
 from ..child_identity import default_host_child_home
-from ..child_protocol import PROVIDER_DATA_MCP_FEATURE
 from ..child_registry import child_on_name
 from ..child_server import ChildHub
 from ..child_workspace import workspace_alias_warnings
@@ -52,11 +51,12 @@ async def list_children(request: Request):
 
 def _provider_alias_warnings(child, config):
     warnings = []
-    from ..provider_data import child_capability, supports_capability
+    from ..provider_data import UNRESTRICTED, supports_capability
+    from ..runtime.child import declared_turn_capability
 
     approved = {(row["profile"], row["sha256"]): row["capability"] for row in child["providers"]}
     for name, preset in config.models.items():
-        if child_on_name(preset.on) != child["name"] or preset.agent is None or preset.agent.surface != "write":
+        if child_on_name(preset.on) != child["name"]:
             continue
         route = config.routes.get(preset.route)
         if route is None or route.driver != "cli.acp" or route.profile is None:
@@ -67,12 +67,17 @@ def _provider_alias_warnings(child, config):
             continue
         if declaration is None:
             continue
-        capability = child_capability(preset.agent.surface, has_mcp=bool(preset.mcp_refs))
-        if capability == "mcp" and PROVIDER_DATA_MCP_FEATURE not in child["features"]:
-            warnings.append({
-                "alias": name,
-                "message": f"Child '{child['name']}' does not advertise data provider MCP turn support ({PROVIDER_DATA_MCP_FEATURE}).",
-            })
+        if not declaration.supports(UNRESTRICTED) and (preset.agent is None or preset.agent.surface != "write"):
+            continue
+        try:
+            capability = declared_turn_capability(
+                declaration, preset, driver=route.driver, name=child["name"], platform=child.get("platform"),
+                features=child["features"], providers=child["providers"],
+            )
+        except ValueError as exc:
+            warnings.append({"alias": name, "message": str(exc)})
+            continue
+        if capability in ("read", UNRESTRICTED):
             continue
         advertised = approved.get((declaration.profile_id, declaration.sha256), "read")
         if not supports_capability(advertised, capability):

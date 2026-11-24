@@ -58,6 +58,11 @@ impl Helper {
         return Ok(self.process.wait().await?);
     }
 
+    #[cfg(windows)]
+    pub(super) fn release_job(&mut self) -> std::io::Result<()> {
+        self.process.release_job()
+    }
+
     pub(super) async fn finish(mut self, _stop: bool) {
         drop(self.input.take());
         #[cfg(unix)]
@@ -78,7 +83,6 @@ impl Helper {
         }
         #[cfg(windows)]
         {
-            // Close the job on completion as well, in case a console descendant is still alive.
             let _ = self.process.stop().await;
             let _ = self.process.wait().await;
         }

@@ -27,7 +27,8 @@ GROK_READ_FLAGS = (
 # ネットワーク制約には Linux カーネル 6.7 以降 (Landlock ABI 4 以上) が必要。子機は起動前に確認する。
 GROK_ACP_READ_SANDBOX = ("--sandbox", "read-only")
 GROK_ACP_READ_ARGV = GROK_ACP_READ_SANDBOX + GROK_READ_FLAGS + GROK_ACP_ARGV
-GROK_ACP_WRITE_ARGV = ("--sandbox", "strict", "--no-subagents", "--disable-web-search") + GROK_ACP_ARGV
+GROK_ACP_UNRESTRICTED_ARGV = ("--no-subagents", "--disable-web-search") + GROK_ACP_ARGV
+GROK_ACP_WRITE_ARGV = ("--sandbox", "strict") + GROK_ACP_UNRESTRICTED_ARGV
 GROK_INTEGRATION_ENV = tuple(
     (f"GROK_{source}_{feature}_ENABLED", "0")
     for source in ("CLAUDE", "CURSOR", "CODEX")

@@ -20,6 +20,19 @@
         "format": "raw",
         "binary": "grok"
       }
+    },
+    "windows-x64": {
+      "max_capability": "unrestricted",
+      "install": {
+        "version": "1.0.89",
+        "urls": [
+          "https://x.ai/cli/grok-1.0.89-windows-x86_64.exe",
+          "https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-1.0.89-windows-x86_64.exe"
+        ],
+        "sha256": "24384a5a03d61d2c45416ef3d535bff5379fde4844b87a52c1bb882686e39469",
+        "format": "raw",
+        "binary": "grok.exe"
+      }
     }
   },
   "connection_kinds": ["subscription"],
@@ -42,6 +55,10 @@
     ],
     "write_argv": [
       "--sandbox", "strict", "--no-subagents", "--disable-web-search",
+      "agent", "--no-leader", "--model", "{model}", "stdio"
+    ],
+    "unrestricted_argv": [
+      "--no-subagents", "--disable-web-search",
       "agent", "--no-leader", "--model", "{model}", "stdio"
     ],
     "placeholders": ["model"],

@@ -1,11 +1,13 @@
 """Local login launches only the selected, pinned CLI and publishes filtered output."""
 
 import asyncio
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import signal
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -105,6 +107,33 @@ async def test_unsupported_os_never_checks_or_launches_the_cli(monkeypatch, tmp_
     await child_local_login.run(tmp_path, "claude", "start", "darwin", child_local_login._Parent())
     assert json.loads(capsys.readouterr().out) == {"state": "unsupported"}
     execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("interrupt", [TimeoutError, asyncio.CancelledError, child_local_login._ParentClosed])
+async def test_windows_login_stops_its_job_when_interrupted(monkeypatch, tmp_path, interrupt):
+    actions = []
+
+    @contextmanager
+    def job_scope():
+        try:
+            yield set()
+        finally:
+            actions.append("kill job")
+
+    async def interrupted(wait, seconds):
+        wait.close()
+        raise interrupt
+
+    proc = SimpleNamespace(wait=AsyncMock(), returncode=None, kill=lambda: actions.append("kill process"))
+    monkeypatch.setattr(subprocess, "CREATE_NEW_CONSOLE", 0x10, raising=False)
+    monkeypatch.setattr(child_local_login, "windows_job_scope", job_scope)
+    monkeypatch.setattr(child_local_login, "release_windows_job", lambda _: pytest.fail("released an interrupted job"))
+    monkeypatch.setattr(child_local_login.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
+    parent = SimpleNamespace(ensure_open=lambda: None, wait=interrupted)
+    spec = SimpleNamespace(command=("login",), cli_timeout_seconds=1)
+    with pytest.raises(interrupt):
+        await child_local_login._run_console_login(("fake.exe",), spec, tmp_path, {}, parent, declared=True)
+    assert actions == ["kill job", "kill process"]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="uses Linux process groups and /proc")

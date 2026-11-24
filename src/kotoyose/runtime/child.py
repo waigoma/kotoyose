@@ -6,11 +6,17 @@ cwd は文字列のまま渡す。解決も方針も child が行う。secret �
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from collections.abc import AsyncIterator
 from typing import Any, NoReturn
 
 from ..child_projection import child_provider
-from ..child_protocol import CHILD_CONNECTION_FIELDS, PROVIDER_DATA_MCP_FEATURE
+from ..child_protocol import (
+    CHILD_CONNECTION_FIELDS, PROVIDER_DATA_MCP_FEATURE, PROVIDER_DATA_UNRESTRICTED_FEATURE,
+)
+from ..child_registry import child_on_name
+from ..provider_data import UNRESTRICTED, UNRESTRICTED_PLATFORM, child_capability, require_unrestricted_alias
 from ..child_server import active_child_hub
 from ..config import HarnessConfig, ModelPreset, resolve_prompt_texts, resolve_skill_fallback_texts
 from ..provider_spec import CODEX_PRESET_OVERRIDES
@@ -50,6 +56,15 @@ def _offline(name: str) -> NoReturn:
     raise SDKConnectionError(f"child {name} is offline")
 
 
+def child_acp_binding(preset: ModelPreset, cwd: str | None, client_allows_full: bool) -> str | None:
+    """Keep cached full-access proxies tied to the current alias and client grant."""
+    if preset.provider != "cli_acp" or child_on_name(preset.on) is None or preset.allow is None or not preset.allow.full:
+        return None
+    alias = preset.model_dump(mode="json")
+    shape = {"alias": alias, "cwd": cwd, "client_allow_full": client_allows_full}
+    return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
+
+
 class ChildRuntimeSession:
     """`on: child:<name>` の会話を、既存の mux の新しい stream で実行する。"""
 
@@ -63,6 +78,7 @@ class ChildRuntimeSession:
         preset: ModelPreset,
         conversation_key: str | None,
         cwd: str | None,
+        client_allows_full: bool = False,
     ) -> None:
         self.name = name
         self.provider = provider
@@ -71,6 +87,7 @@ class ChildRuntimeSession:
         self.preset = preset
         self.conversation_key = conversation_key
         self.cwd = cwd
+        self._client_allows_full = client_allows_full
         self._closed = False
 
     async def disconnect(self) -> None:
@@ -95,15 +112,16 @@ class ChildRuntimeSession:
         if self._closed:
             _offline(self.name)
         hub, live = require_child_link(self.name, self.provider)
-        payload = build_turn_payload(
-            alias=self.alias, config=self.config, preset=self.preset,
-            conversation_key=self.conversation_key, cwd=self.cwd, prompt=prompt,
-        )
-        if payload.get("capability") == "mcp" and PROVIDER_DATA_MCP_FEATURE not in live.features:
-            raise RuntimeTurnError(
-                f"Child '{self.name}' does not advertise data provider MCP turn support ({PROVIDER_DATA_MCP_FEATURE}).",
-                partial_result=RuntimeResult(text="", provider=self.provider), retryable=False,
+        try:
+            payload = build_turn_payload(
+                alias=self.alias, config=self.config, preset=self.preset,
+                conversation_key=self.conversation_key, cwd=self.cwd, prompt=prompt, live=live,
+                client_allows_full=self._client_allows_full,
             )
+        except ValueError as exc:
+            raise RuntimeTurnError(
+                str(exc), partial_result=RuntimeResult(text="", provider=self.provider), retryable=False,
+            ) from exc
         stream = hub.allocate_stream()
         queue = live.mux.queue(stream)
         if not await hub.send_frame(self.name, stream, "turn", payload, link=live):
@@ -148,6 +166,8 @@ def build_turn_payload(
     conversation_key: str | None,
     cwd: str | None,
     prompt: RuntimePrompt,
+    live=None,
+    client_allows_full: bool = False,
 ) -> dict:
     """child が builder を組むための定義。secret も MCP の起動定義も host の path も入れない。"""
     prompts: list[str] = []
@@ -167,7 +187,7 @@ def build_turn_payload(
     preset_body = _scrub(preset.model_dump(mode="json"))
     if provider := child_provider(route):
         provider.turn.project(route, preset_body)
-    declaration_sha256 = None
+    declaration = None
     profile_id = route.get("profile")
     if isinstance(profile_id, str):
         from ..print_cli_profiles import get_print_cli_profile
@@ -176,8 +196,12 @@ def build_turn_payload(
             profile = get_print_cli_profile(profile_id)
         except KeyError:
             profile = None
-        if profile is not None and profile.data_declaration is not None:
-            declaration_sha256 = profile.data_declaration.sha256
+        if profile is not None:
+            declaration = profile.data_declaration
+            if profile.provider == "grok" and live is not None and (
+                (getattr(live, "platform", None) or "").startswith("windows-") or PROVIDER_DATA_UNRESTRICTED_FEATURE in live.features
+            ):
+                raise ValueError("Windows Grok requires an approved unrestricted declaration")
     body = {
         "alias": alias,
         "conversation_key": conversation_key,
@@ -189,14 +213,50 @@ def build_turn_payload(
         "prompts": prompts,
         "skills": skills,
     }
-    if declaration_sha256 is not None:
-        from ..provider_data import child_capability
-
-        body["declaration_sha256"] = declaration_sha256
-        body["capability"] = child_capability(
-            preset.agent.surface if preset.agent is not None else "read", has_mcp=bool(preset.mcp_refs),
-        )
+    if declaration is not None:
+        body["declaration_sha256"] = declaration.sha256
+        surface = preset.agent.surface if preset.agent is not None else "read"
+        capability = child_capability(surface, has_mcp=bool(preset.mcp_refs))
+        if live is not None:
+            capability = declared_turn_capability(
+                declaration, preset, driver=route.get("driver"), name=live.name, platform=getattr(live, "platform", None),
+                features=live.features, providers=getattr(live, "providers", ()),
+            )
+        if capability == UNRESTRICTED and client_allows_full is not True:
+            raise ValueError("unrestricted requires an authenticated client with allow_full")
+        body["capability"] = capability
     return body
+
+
+def declared_turn_capability(declaration, preset, *, driver, name, platform, features, providers) -> str:
+    surface = preset.agent.surface if preset.agent is not None else "read"
+    if declaration.supports(UNRESTRICTED):
+        if platform == UNRESTRICTED_PLATFORM or (
+            platform is None and PROVIDER_DATA_UNRESTRICTED_FEATURE in features
+        ):
+            if PROVIDER_DATA_UNRESTRICTED_FEATURE not in features:
+                raise ValueError(f"Child '{name}' does not advertise {PROVIDER_DATA_UNRESTRICTED_FEATURE}.")
+            require_unrestricted_alias(
+                preset.on, surface, preset.allow is not None and preset.allow.full, driver, tools=preset.tools, deny=preset.deny,
+            )
+            if child_on_name(preset.on) != name:
+                raise ValueError(f"Unrestricted alias must target child '{name}'.")
+            if not any(
+                row["sha256"] == declaration.sha256 and row["provider"] == declaration.id
+                and row["profile"] == declaration.profile_id and row["driver"] == driver
+                and row["contract_version"] == declaration.contract_version and row["capability"] == UNRESTRICTED
+                for row in providers
+            ):
+                raise ValueError(f"Child '{name}' has not advertised unrestricted approval for the current '{declaration.id}' declaration.")
+            return UNRESTRICTED
+        if platform is None:
+            raise ValueError(f"Child '{name}' has not advertised its platform for '{declaration.id}'.")
+        if declaration.platform(platform) is None:
+            raise ValueError(f"Child '{name}' has no '{declaration.id}' artifact for {platform}.")
+    capability = child_capability(surface, has_mcp=bool(preset.mcp_refs))
+    if capability == "mcp" and PROVIDER_DATA_MCP_FEATURE not in features:
+        raise ValueError(f"Child '{name}' does not advertise data provider MCP turn support ({PROVIDER_DATA_MCP_FEATURE}).")
+    return capability
 
 
 def _prompt_payload(prompt: RuntimePrompt) -> dict:

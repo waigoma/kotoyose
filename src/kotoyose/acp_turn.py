@@ -28,6 +28,7 @@ class AcpPermissionPolicy:
     deny: tuple[str, ...] = ()
     sandboxed_child_write: bool = False
     mcp_names: tuple[str, ...] = ()
+    unrestricted_child: bool = False
 
     def decide(self, params: dict, *, client_denied: bool = False) -> tuple[dict, RuntimeEvent]:
         """1 回限りの選択を返す。判断材料が不足した場合は拒否する。"""
@@ -37,10 +38,11 @@ class AcpPermissionPolicy:
         named = {value for value in (title, kind) if isinstance(value, str)}
         explicit = (self.tools is None or bool(named & set(self.tools))) and not (named & set(self.deny))
         allowed_kinds = _READ_KINDS if self.surface in {"read", "write"} else frozenset()
-        if self.surface == "write" and (self.place == "isolated" or self.sandboxed_child_write):
+        data_child_write = self.sandboxed_child_write or self.unrestricted_child
+        if self.surface == "write" and (self.place == "isolated" or data_child_write):
             allowed_kinds = allowed_kinds | _WRITE_KINDS | {"execute"}
         allowed_kind = isinstance(kind, str) and kind in allowed_kinds
-        if kind == "other" and self.surface == "write" and self.sandboxed_child_write and self.mcp_names:
+        if kind == "other" and self.surface == "write" and data_child_write and self.mcp_names:
             raw_input = call.get("rawInput")
             allowed_kind = (
                 isinstance(title, str) and isinstance(raw_input, dict) and raw_input.get("tool_name") == title

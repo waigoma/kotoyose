@@ -977,3 +977,71 @@ for (const maximum of ['write', 'mcp']) test(`a ${maximum} declaration offers ex
   }
   assert.equal(findButton(card(), 'Approve MCP'), undefined);
 });
+
+test('Windows unrestricted approval needs a server warning and a fresh one-time nonce', async () => {
+  const sha256 = 'ab'.repeat(32);
+  const warning = 'Grok runs with your rights on this PC. Tool limits and the work folder are not enforced.';
+  const reviews = [];
+  const approvals = [];
+  const ui = browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/provider-declarations') {
+      return [200, { offers: [{
+        id: 'grok-build', sha256, capability: 'unrestricted', platform: 'windows-x64',
+        status: approvals.length === 2 ? 'approved' : 'pending', can_install: approvals.length === 2,
+        rights: warning,
+      }] }];
+    }
+    assert.equal(method, 'POST');
+    if (path === '/api/provider-declarations/grok-build/confirmation') {
+      reviews.push(body);
+      return [200, { nonce: `nonce-${reviews.length}`, warning: `${warning} Review ${reviews.length}.` }];
+    }
+    assert.equal(path, '/api/provider-declarations/grok-build');
+    approvals.push(body);
+    if (approvals.length === 1) return [409, { error: 'Review the warning again.' }];
+    return [200, {}];
+  });
+  await flush();
+  const card = () => ui.elements.get('host-declarations').querySelectorAll('article')[0];
+  const confirm = card().querySelectorAll('input')[0];
+  const approve = findButton(card(), 'Approve unrestricted');
+  const review = findButton(card(), 'Review unrestricted approval');
+  assert.ok(card().querySelectorAll('p').some((p) => p.textContent.includes('the work folder are not enforced')));
+  for (const label of ['Approve', 'Approve read', 'Approve write', 'Approve MCP', 'Install']) {
+    assert.equal(findButton(card(), label), undefined);
+  }
+  assert.equal(Boolean(confirm.checked), false);
+  assert.equal(approve.disabled, true);
+  assert.equal(approve.hidden, true);
+  await approve.listeners.get('click')();
+  assert.deepEqual(approvals, []);
+  await review.listeners.get('click')();
+  assert.deepEqual(reviews, [{ sha256 }]);
+  assert.ok(card().querySelectorAll('p').some((p) => !p.hidden && p.textContent.endsWith('Review 1.')));
+  assert.equal(approve.hidden, false);
+  assert.equal(approve.disabled, true);
+  confirm.checked = true;
+  confirm.onchange();
+  assert.equal(approve.disabled, false);
+  confirm.checked = false;
+  confirm.onchange();
+  assert.equal(approve.disabled, true);
+  confirm.checked = true;
+  confirm.onchange();
+  await approve.listeners.get('click')();
+  assert.equal(approve.hidden, true);
+  await approve.listeners.get('click')();
+  assert.equal(approvals.length, 1);
+  await review.listeners.get('click')();
+  assert.equal(confirm.checked, false);
+  confirm.checked = true;
+  confirm.onchange();
+  await approve.listeners.get('click')();
+  await flush();
+  assert.deepEqual(approvals, ['nonce-1', 'nonce-2'].map(nonce => ({ sha256, capability: 'unrestricted', nonce })));
+  assert.ok(findButton(card(), 'Install'));
+});

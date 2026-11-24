@@ -470,21 +470,21 @@ fn workspace_policy_report(catalog: &state::Catalog) -> Option<serde_json::Value
     }))
 }
 
-/// Features this link app advertises. Data-provider MCP turns rely on Grok's Landlock sandbox,
-/// so they are only offered where the Python runner can run them (Linux x86_64 / aarch64,
-/// matching `provider_data_runtime.LANDLOCK_PLATFORMS`); the runner still checks Landlock per turn.
-fn hello_features() -> Vec<&'static str> {
+/// Features this link app advertises for a platform key. MCP turns for data providers rely on
+/// Grok's Landlock sandbox (Linux x86_64 / aarch64, matching `provider_data_runtime.LANDLOCK_PLATFORMS`;
+/// the runner still checks Landlock per turn). Windows has no Grok sandbox, so it offers only the
+/// explicitly approved unrestricted mode.
+fn hello_features(platform: &str) -> Vec<&'static str> {
     let mut features = vec![
         "codex-turns",
         "login-status",
         "provider-data/1",
         "workspace-policy/1",
     ];
-    if cfg!(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    )) {
-        features.push("provider-data-mcp/1");
+    match platform {
+        "windows-x64" => features.push("provider-data-unrestricted/1"),
+        "linux-x64" | "linux-arm64" => features.push("provider-data-mcp/1"),
+        _ => {}
     }
     features
 }
@@ -492,9 +492,11 @@ fn hello_features() -> Vec<&'static str> {
 /// Build a hello from the current local policy, including its bounded workspace report.
 pub async fn hello_frame(home: &Path, python: Option<&Path>) -> Result<Frame> {
     let catalog = state::catalog(home, python).await?;
+    let platform = crate::declarations::platform_key();
+    let features = hello_features(&platform);
     let mut body = json!({
         "protocol":2, "version":VERSION, "adapters":catalog.adapters, "mcp":catalog.mcp,
-        "features":hello_features(),
+        "features":features, "platform":platform,
         "quota_providers":catalog.quota_providers,
     });
     if !catalog.providers.is_empty() {
@@ -541,16 +543,18 @@ pub async fn hello(host: &Host, identity: Identity, hello: Frame) -> Result<(Soc
 mod tests {
     #[test]
     fn hello_features_match_the_runner_platforms() {
-        let features = super::hello_features();
-        assert!(features.contains(&"provider-data/1"));
-        let mcp = features.contains(&"provider-data-mcp/1");
-        assert_eq!(
-            mcp,
-            cfg!(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))
-        );
+        for platform in ["linux-x64", "linux-arm64", "windows-x64", "macos-arm64"] {
+            let features = super::hello_features(platform);
+            assert!(features.contains(&"provider-data/1"));
+            assert_eq!(
+                features.contains(&"provider-data-mcp/1"),
+                platform.starts_with("linux-")
+            );
+            assert_eq!(
+                features.contains(&"provider-data-unrestricted/1"),
+                platform == "windows-x64"
+            );
+        }
     }
 
     use super::*;

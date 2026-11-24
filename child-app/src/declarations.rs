@@ -4,14 +4,14 @@
 //! fingerprint, content hash, OS, capability, and approval time.
 
 use std::{
-    fs,
-    io::{self, Write},
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use anyhow::{Result, bail};
+#[cfg(all(test, unix))]
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 
@@ -23,8 +23,7 @@ fn root(home: &Path) -> PathBuf {
     home.join("provider-declarations")
 }
 
-#[cfg(test)]
-fn platform_key() -> String {
+pub(crate) fn platform_key() -> String {
     let arch = match std::env::consts::ARCH {
         "x86_64" => "x64",
         "aarch64" => "arm64",
@@ -42,70 +41,13 @@ fn identifier(value: &str) -> bool {
             .all(|char| char.is_ascii_lowercase() || char.is_ascii_digit() || char == '-')
 }
 
+#[cfg(all(test, unix))]
 fn sha256_hex(bytes: &[u8]) -> String {
     digest(&SHA256, bytes)
         .as_ref()
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-const WINDOWS_UNSUPPORTED: &str =
-    "Windows provider declarations cannot be approved or stored until Windows support (C4)";
-
-fn ensure_supported() -> Result<()> {
-    if cfg!(windows) {
-        bail!(WINDOWS_UNSUPPORTED);
-    }
-    Ok(())
-}
-
-fn open_new(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT: do not follow a reparse point at the new path.
-        options.custom_flags(0x0020_0000);
-    }
-    options.open(path)
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("missing parent"))?;
-    if fs::symlink_metadata(parent).is_ok_and(|meta| meta.file_type().is_symlink())
-        || fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
-    {
-        return Err(io::Error::other(
-            "provider declaration path must not be a symlink",
-        ));
-    }
-    fs::create_dir_all(parent)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
-    }
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|time| time.as_nanos())
-        .unwrap_or(0);
-    let temporary = parent.join(format!(".provider-{unique}.tmp"));
-    {
-        let mut file = open_new(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    fs::rename(temporary, path)?;
-    Ok(())
 }
 
 fn python_program() -> Result<PathBuf> {
@@ -133,11 +75,32 @@ fn python_program() -> Result<PathBuf> {
 }
 
 fn validator(command: &mut Command) -> &mut Command {
+    command.env_clear();
+    for key in [
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .env_clear()
         .env("PYTHON_DOTENV_DISABLED", "1")
         .args(["-I", "-m", "kotoyose.provider_data_child", "validate"])
 }
@@ -157,7 +120,6 @@ fn validation_result(output: std::process::Output) -> Result<Value> {
 
 fn python_validate(payload: &Value) -> Result<Value> {
     let mut child = validator(&mut Command::new(python_program()?))
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .spawn()
         .map_err(|_| anyhow::anyhow!("declaration validator is unavailable"))?;
     child
@@ -172,38 +134,7 @@ fn python_validate(payload: &Value) -> Result<Value> {
     validation_result(output)
 }
 
-fn checked_offer(offer: &Value) -> Result<Value> {
-    let id = offer["id"].as_str().unwrap_or("");
-    let document = offer["document"].as_str().unwrap_or("");
-    let pinned = offer["sha256"].as_str().unwrap_or("");
-    if !identifier(id) || pinned != sha256_hex(document.as_bytes()) {
-        bail!("offer id does not match identity.id");
-    }
-    Ok(json!({"id": id, "sha256": pinned, "document": document}))
-}
-
-fn read_json(path: &Path) -> Option<Value> {
-    let bytes = fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
-fn host_fingerprint(home: &Path) -> Result<String> {
-    let payload = read_json(&home.join("host.json"))
-        .ok_or_else(|| anyhow::anyhow!("child host pin is unavailable"))?;
-    let fingerprint = payload["fingerprint"].as_str().unwrap_or("");
-    if fingerprint.len() == 64
-        && fingerprint
-            .chars()
-            .all(|char| char.is_ascii_hexdigit() && !char.is_ascii_uppercase())
-    {
-        Ok(fingerprint.to_owned())
-    } else {
-        bail!("child host pin is unavailable")
-    }
-}
-
 pub fn store_catalog(home: &Path, payload: &Value) -> Result<()> {
-    ensure_supported()?;
     let offers = payload["offers"]
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("invalid provider catalog"))?;
@@ -222,53 +153,44 @@ pub fn store_catalog(home: &Path, payload: &Value) -> Result<()> {
     if total > MAX_CATALOG {
         bail!("invalid provider catalog");
     }
-    let validated = python_validate(&json!({"action": "offers", "offers": offers}))?;
-    let rows = validated["offers"]
-        .as_array()
-        .ok_or_else(|| anyhow::anyhow!("invalid declaration"))?;
-    let rows = rows.iter().map(checked_offer).collect::<Result<Vec<_>>>()?;
-    let fingerprint = host_fingerprint(home)?;
-    write_private(
-        &root(home).join("offered.json"),
-        serde_json::to_vec(&json!({
-            "host_fingerprint": fingerprint,
-            "offers": rows,
-        }))?
-        .as_slice(),
-    )
-    .map_err(|_| anyhow::anyhow!("could not store provider catalog"))?;
+    python_validate(&json!({
+        "action": "store_offers",
+        "home": home.to_string_lossy(),
+        "offers": offers,
+    }))?;
     Ok(())
 }
 
 pub fn list(home: &Path) -> Value {
-    if cfg!(windows) {
-        return json!({"offers": [], "error": WINDOWS_UNSUPPORTED});
-    }
     match python_validate(&json!({"action": "preview", "home": home.to_string_lossy()})) {
         Ok(value) => value,
         Err(err) => json!({"offers": [], "error": err.to_string()}),
     }
 }
 
-pub fn approve(home: &Path, id: &str, sha256: &str, capability: &str) -> Result<Value> {
-    ensure_supported()?;
+pub fn approve(
+    home: &Path,
+    id: &str,
+    sha256: &str,
+    capability: &str,
+    confirm_unrestricted: bool,
+) -> Result<Value> {
     python_validate(&json!({
         "action": "approve",
         "home": home.to_string_lossy(),
         "id": id,
         "sha256": sha256,
         "capability": capability,
+        "confirm_unrestricted": confirm_unrestricted,
     }))
 }
 
 pub fn revoke(home: &Path, id: &str) -> Result<Value> {
-    ensure_supported()?;
     python_validate(&json!({"action": "revoke", "home": home.to_string_lossy(), "id": id}))
 }
 
 pub(crate) fn has_approval_file(home: &Path, id: &str) -> bool {
-    cfg!(target_os = "linux")
-        && identifier(id)
+    identifier(id)
         && root(home)
             .join("approved")
             .join(format!("{id}.json"))
@@ -278,7 +200,6 @@ pub(crate) fn has_approval_file(home: &Path, id: &str) -> bool {
 pub async fn install(home: &Path, id: &str, sha256: &str) -> Result<Value> {
     use tokio::io::AsyncWriteExt;
 
-    ensure_supported()?;
     let mut command = Command::new(python_program()?);
     validator(&mut command);
     let mut child = tokio::process::Command::from(command)
@@ -302,7 +223,7 @@ pub async fn install(home: &Path, id: &str, sha256: &str) -> Result<Value> {
 }
 
 fn advertised(home: &Path) -> Vec<Value> {
-    if cfg!(windows) || !root(home).join("approved").is_dir() {
+    if !root(home).join("approved").is_dir() {
         return Vec::new();
     }
     python_validate(&json!({
@@ -320,9 +241,10 @@ pub async fn installed_providers(home: PathBuf) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn home(name: &str) -> PathBuf {
         let path =
@@ -351,7 +273,7 @@ mod tests {
             &json!({"offers":[{"id":"fake-cli","sha256":sha,"document":first}]}),
         )
         .unwrap();
-        let listed = approve(&home, "fake-cli", &sha, "read").unwrap();
+        let listed = approve(&home, "fake-cli", &sha, "read", false).unwrap();
         let path = root(&home).join("approved").join("fake-cli.json");
         #[cfg(unix)]
         {
@@ -393,18 +315,24 @@ mod tests {
     }
 
     #[test]
-    fn private_write_refuses_a_symlink_and_an_existing_file() {
+    fn offered_store_refuses_a_link_to_an_existing_file() {
         let home = home("symlink");
         let existing = home.join("existing");
         fs::write(&existing, b"x").unwrap();
-        assert!(open_new(&existing).is_err());
-        #[cfg(unix)]
-        {
-            let link = home.join("link");
-            std::os::unix::fs::symlink(&existing, &link).unwrap();
-            assert!(open_new(&link).is_err());
-            assert!(write_private(&link, b"no").is_err());
-        }
+        let dir = root(&home);
+        std::fs::create_dir(&dir).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&existing, dir.join("offered.json")).unwrap();
+        let document = document("Fake CLI");
+        assert!(
+            store_catalog(
+                &home,
+                &json!({"offers":[{"id":"fake-cli","sha256":sha256_hex(document.as_bytes()),"document":document}]}),
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&existing).unwrap(), b"x");
         let _ = fs::remove_dir_all(home);
     }
 }

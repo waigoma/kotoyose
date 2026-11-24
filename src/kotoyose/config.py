@@ -1519,11 +1519,19 @@ class HarnessConfig(BaseModel):
                         profile = get_print_cli_profile(route.profile)
                         validate_print_cli_connection(profile, conn, placement=placement)
                         if declaration := profile.data_declaration:
+                            from .provider_data import UNRESTRICTED, require_unrestricted_alias
+
                             surface = preset.agent.surface if preset.agent is not None else "read"
                             on_child = child_on_name(preset.on) is not None
                             if surface == "write" and not on_child:
                                 raise ValueError("data provider write requires on: child:<name>")
-                            if surface == "write" and (route.driver != "cli.acp" or not declaration.supports("write")):
+                            unrestricted = declaration.supports(UNRESTRICTED)
+                            full = preset.allow is not None and preset.allow.full
+                            if unrestricted and (not declaration.supports("read") or (on_child and surface == "write" and full)):
+                                require_unrestricted_alias(preset.on, surface, full, route.driver, tools=preset.tools, deny=preset.deny)
+                            if surface == "write" and (route.driver != "cli.acp" or not (
+                                declaration.supports("write") or unrestricted and full
+                            )):
                                 raise ValueError("data provider write requires a sandboxed ACP write_argv")
                             if surface == "write" and placement != "host":
                                 raise ValueError("data provider write requires agent.place: host on the child")
@@ -1531,7 +1539,9 @@ class HarnessConfig(BaseModel):
                                 raise ValueError("child data provider aliases require a read or write surface")
                             if on_child and preset.mcp_servers:
                                 raise ValueError("child data provider aliases cannot set inline mcp_servers")
-                            if preset.mcp_refs and not (on_child and surface == "write" and declaration.supports("mcp")):
+                            if preset.mcp_refs and not (on_child and surface == "write" and (
+                                declaration.supports("mcp") or unrestricted and full
+                            )):
                                 raise ValueError("data provider mcp_refs require on: child:<name>, agent.surface: write, and MCP capability")
                     except ValueError as exc:
                         raise ValueError(f"{preset_name}: {exc}") from exc

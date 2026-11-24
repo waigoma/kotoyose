@@ -151,21 +151,39 @@ async def test_runner_entry_lifecycle(tmp_path, mode):
     assert [frame.kind for frame in frames[1:]] == expected[mode]
 
 
-async def test_first_turn_can_bootstrap_a_non_claude_runtime(monkeypatch):
-    from kotoyose import child_turn
-    from kotoyose.runtime.base import RuntimeProviderSpec
+def test_first_acp_turn_can_build_with_the_base_runner_dependencies(tmp_path):
+    script = """
+import asyncio
+import sys
+from pathlib import Path
+sys.modules["claude_agent_sdk"] = None
+sys.modules["openai_codex"] = None
 
-    providers = child_turn.registry.runtime_providers
-    monkeypatch.delitem(providers, "cli_acp", raising=False)
-    expected = object()
+from kotoyose.child_turn import _build_runtime
+from kotoyose.config import HarnessConfig
+from kotoyose.runtime import acp
 
-    def bootstrap(name):
-        assert name == "kotoyose.session"
-        monkeypatch.setitem(providers, "cli_acp", RuntimeProviderSpec(lambda *_: expected, "cli_acp"))
+root = Path(sys.argv[1])
+acp.resolve_print_cli_binary = lambda *_: root / "fake"
+config = HarnessConfig.model_validate({
+    "connections": {"c": {
+        "kind": "subscription", "provider": "grok", "profile": "grok",
+        "config_dir": str(root), "data_policy": "no_training",
+    }},
+    "routes": {"r": {"driver": "cli.acp", "connection": "c", "profile": "grok", "model": "fake-model"}},
+    "models": {"acp": {"route": "r"}},
+})
 
-    monkeypatch.setattr(child_turn, "importlib", SimpleNamespace(import_module=bootstrap))
-    config = SimpleNamespace(preset_for=lambda _: SimpleNamespace(provider="cli_acp"))
-    assert await child_turn._build_runtime({"alias": "acp", "config": config, "cwd": "."}) is expected
+async def main():
+    runtime = await _build_runtime({"alias": "acp", "config": config, "cwd": str(root)})
+    assert isinstance(runtime, acp.AcpRuntimeSession)
+    assert "kotoyose.session" not in sys.modules
+    await runtime.disconnect()
+
+asyncio.run(main())
+"""
+    result = subprocess.run([sys.executable, "-I", "-c", script, str(tmp_path)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
 
 
 async def test_system_claude_cli_choice_reaches_the_sdk(monkeypatch, tmp_path):

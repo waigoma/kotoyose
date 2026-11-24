@@ -378,6 +378,10 @@ def test_kernel32_adapter_sets_kill_on_close_and_taskkill_is_not_a_shell(monkeyp
     assert seen["shell"] is False
     assert seen["argv"] == ["taskkill.exe", "/PID", "42", "/T", "/F"]
 
+    browser_job = TurnJob(Kernel32Adapter(dll))
+    browser_job.release()
+    assert dll.flags == 0
+
 
 def test_posix_turn_still_tracks_popen_and_kills_the_group():
     from kotoyose.child_process_tree import TURN_PIDS, install_turn_popen, kill_pids, uninstall_turn_popen

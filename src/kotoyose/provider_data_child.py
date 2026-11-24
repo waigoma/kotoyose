@@ -11,22 +11,24 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
 import re
 import sys
 from uuid import uuid4
 
 from .print_cli_profiles import use_data_profiles
-from .provider_data import CAPABILITIES, Declaration, identifier, parse_declaration, supports_capability
+from .provider_data import CAPABILITIES, UNRESTRICTED, Declaration, identifier, parse_declaration, supports_capability
 from .provider_data_runtime import DeclarationRejected, installed_path, stop_process
-from .provider_data_storage import atomic_write, locked, private_read, restrict_owner_directory
+from .provider_data_storage import _windows, atomic_write, locked, private_directory, private_read, restrict_owner_directory
 
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 _home_var: ContextVar[Path | None] = ContextVar("provider_data_home", default=None)
 RIGHTS = (
     "The approved CLI runs with your user rights. "
     "Network and file access are not sandboxed on this child."
+)
+UNRESTRICTED_RIGHTS = (
+    "Grok runs with your rights on this PC. Tool limits and the work folder are not enforced."
 )
 GROK_RIGHTS = "Install and login use your user rights. Read turns can read files accessible to your user."
 
@@ -52,8 +54,9 @@ def execution_home() -> Path | None:
 
 def host_fingerprint(home: Path) -> str:
     try:
-        payload = json.loads((home / "host.json").read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        path = home / "host.json"
+        payload = json.loads(private_read(path, 64 * 1024) if _windows() else path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
         raise ValueError("child host pin is unavailable") from exc
     fingerprint = payload.get("fingerprint") if isinstance(payload, dict) else None
     if not isinstance(fingerprint, str) or _FINGERPRINT.fullmatch(fingerprint) is None:
@@ -96,7 +99,7 @@ def store_offers(home: Path, fingerprint: str, offers: list) -> None:
         atomic_write(_offer_path(home), json.dumps({
             "host_fingerprint": fingerprint,
             "offers": [row.offer() for row in rows],
-        }).encode())
+        }).encode(), child=True)
 
 
 def offered(home: Path) -> tuple[str, tuple[Declaration, ...]]:
@@ -140,24 +143,25 @@ def _load_file(home: Path, provider: str) -> Approval | None:
     return Approval(row, fingerprint, capability, platform, approved_at, generation)
 
 
-def approve(home: Path, provider: str, *, sha256: str, capability: str = "read") -> Approval:
+def approve(
+    home: Path, provider: str, *, sha256: str, capability: str = "read", confirm_unrestricted: bool = False,
+) -> Approval:
     """Approve one offered document for this host fingerprint and OS."""
     from .cli_install_spec import platform_key
-    from .provider_data_storage import _require_posix
-
-    _require_posix()
-    fingerprint, rows = offered(home)
-    if fingerprint != host_fingerprint(home):
-        raise ValueError("offered declarations are not from the current host")
-    row = next((item for item in rows if item.id == provider and item.sha256 == sha256), None)
-    platform = platform_key()
-    target = row.platform(platform) if row is not None else None
-    if row is None or target is None:
-        raise ValueError("no matching offered declaration")
-    if not target.supports(capability):
-        raise ValueError("capability is not offered for this platform")
     restrict_owner_directory(home)
     with locked(_root(home)):
+        fingerprint, rows = offered(home)
+        if fingerprint != host_fingerprint(home):
+            raise ValueError("offered declarations are not from the current host")
+        row = next((item for item in rows if item.id == provider and item.sha256 == sha256), None)
+        platform = platform_key()
+        target = row.platform(platform) if row is not None else None
+        if row is None or target is None:
+            raise ValueError("no matching offered declaration")
+        if not target.supports(capability):
+            raise ValueError("capability is not offered for this platform")
+        if capability == UNRESTRICTED and confirm_unrestricted is not True:
+            raise ValueError("unrestricted approval requires explicit confirmation")
         previous = _load_file(home, row.id)
         stop = previous is not None and (
             previous.row.sha256 != row.sha256 or not supports_capability(capability, previous.capability)
@@ -169,10 +173,8 @@ def approve(home: Path, provider: str, *, sha256: str, capability: str = "read")
             "generation": uuid4().hex if previous is None or stop else previous.generation,
         }
         directory = _approved_dir(home)
-        directory.mkdir(mode=0o700, exist_ok=True)
-        if os.name == "posix":
-            os.chmod(directory, 0o700)
-        atomic_write(directory / f"{row.id}.json", json.dumps(record).encode())
+        private_directory(directory)
+        atomic_write(directory / f"{row.id}.json", json.dumps(record).encode(), child=True)
         if stop:
             from .provider_data_runtime import stop_declaration
 
@@ -185,9 +187,6 @@ def approve(home: Path, provider: str, *, sha256: str, capability: str = "read")
 
 def revoke(home: Path, provider: str) -> None:
     """Drop an approval. The same bytes stay refused until the owner approves again."""
-    from .provider_data_storage import _require_posix
-
-    _require_posix()
     path = _approval_path(home, provider)
     with locked(_root(home)):
         current = _load_file(home, provider)
@@ -200,7 +199,7 @@ def revoke(home: Path, provider: str) -> None:
             "id": current.row.id, "sha256": current.row.sha256,
             "host_fingerprint": current.host_fingerprint,
         })
-        atomic_write(_revoked_path(home), json.dumps(revoked[-32:]).encode())
+        atomic_write(_revoked_path(home), json.dumps(revoked[-32:]).encode(), child=True)
         from .provider_data_runtime import stop_declaration
 
         stop_declaration(current.row.id)
@@ -219,11 +218,14 @@ def approvals(home: Path) -> tuple[Approval, ...]:
     return tuple(found)
 
 
-def approved_for(home: Path, row: Declaration, capability: str = "read", *, generation: str | None = None) -> Approval:
+def approved_for(
+    home: Path, row: Declaration, capability: str = "read", *,
+    generation: str | None = None, wait_for_lock: bool = True,
+) -> Approval:
     """Raise before a process starts when this hash or host is not the approved one."""
     from .cli_install_spec import platform_key
 
-    with locked(_root(home)):
+    with locked(_root(home), blocking=wait_for_lock):
         loaded = _load_file(home, row.id)
         try:
             fingerprint = host_fingerprint(home)
@@ -242,10 +244,21 @@ async def watch_approval(home: Path, approval: Approval, pid: int) -> None:
     """Stop an ACP process when the desktop's separate approval helper invalidates its grant."""
     while True:
         await asyncio.sleep(0.5)
-        try:
-            approved_for(home, approval.row, generation=approval.generation)
-        except (OSError, ValueError):
-            stop_process(approval.row.id, pid)
+        for attempt in range(3):
+            try:
+                await asyncio.to_thread(
+                    approved_for, home, approval.row, approval.capability,
+                    generation=approval.generation, wait_for_lock=False,
+                )
+            except OSError:
+                if attempt < 2:
+                    await asyncio.sleep(0.2)
+                    continue
+            except ValueError:
+                pass
+            else:
+                break
+            await asyncio.to_thread(stop_process, approval.row.id, pid)
             return
 
 
@@ -307,7 +320,7 @@ def preview(home: Path) -> dict:
             "approved_capability": current_approval.capability if state == "approved" else None,
             "can_install": state == "approved" and target is not None and target.artifact.format == "raw",
             "installed": state == "approved" and installed_path(row, home) is not None,
-            "local_login": target is not None and platform.startswith("linux-"),
+            "local_login": target is not None and (platform.startswith("linux-") or target.supports(UNRESTRICTED)),
             "platform": platform, "host_fingerprint": fingerprint,
             "binary": target.binary if target is not None else None,
             "version": row.install.version,
@@ -325,7 +338,8 @@ def preview(home: Path) -> dict:
                 "runtime_hosts": list(row.runtime_hosts),
             },
             "output_guard_env": list(row.output_guard_env),
-            "rights": GROK_RIGHTS if row.isolation is not None else RIGHTS,
+            "rights": (UNRESTRICTED_RIGHTS if target is not None and target.supports(UNRESTRICTED)
+                       else GROK_RIGHTS if row.isolation is not None else RIGHTS),
         })
     return {"host_fingerprint": fingerprint, "current_fingerprint": current, "offers": offers}
 
@@ -375,6 +389,10 @@ def validate_request(payload: dict) -> dict:
     home = payload.get("home")
     if not isinstance(home, str) or not Path(home).is_absolute():
         raise ValueError("invalid declaration home")
+    if action == "store_offers":
+        child_home = Path(home)
+        store_offers(child_home, host_fingerprint(child_home), payload.get("offers"))
+        return {}
     if action == "preview":
         return preview(Path(home))
     if action == "advertise":
@@ -383,7 +401,10 @@ def validate_request(payload: dict) -> dict:
         child_home = Path(home)
         provider = identifier(payload.get("id"))
         if action == "approve":
-            approve(child_home, provider, sha256=payload.get("sha256"), capability=payload.get("capability"))
+            approve(
+                child_home, provider, sha256=payload.get("sha256"), capability=payload.get("capability"),
+                confirm_unrestricted=payload.get("confirm_unrestricted") is True,
+            )
         else:
             revoke(child_home, provider)
         return preview(child_home)
@@ -408,10 +429,6 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         payload = json.loads(sys.stdin.buffer.read())
-        if os.name == "nt" and isinstance(payload, dict) and payload.get("action") in {"offers", "approval", "install"}:
-            from .provider_data_storage import WINDOWS_UNSUPPORTED
-
-            raise ValueError(WINDOWS_UNSUPPORTED)
         result = validate_request(payload)
     except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
         print(str(exc) or "invalid declaration", file=sys.stderr)

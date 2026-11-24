@@ -255,6 +255,11 @@ async fn supervise(
             }
         }
     };
+    #[cfg(windows)]
+    if !stop && components::provider(provider).is_none() && child.release_job().is_err() {
+        child.finish(true).await;
+        return View::Failed;
+    }
     child.finish(stop).await;
     view
 }

@@ -24,8 +24,9 @@ from ..print_cli_home import PrintCliHomeBusyError, use_login_home
 from ..print_cli_profiles import (
     PrintCliProfile, build_print_cli_env, get_print_cli_profile, resolve_print_cli_binary,
 )
+from ..provider_data import UNRESTRICTED
 from ..provider_data_runtime import DeclarationRejected
-from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTurnError, prompt_has_images, prompt_text
+from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTurnError, SDKConnectionError, prompt_has_images, prompt_text
 
 log = structlog.get_logger()
 IDLE_SECONDS = 120.0
@@ -151,28 +152,42 @@ class AcpRuntimeSession:
                 acp_data_env, checked_write_cwd, managed_binary, register_declared_process, require_acp_landlock,
             )
 
-            if self.policy.mcp_names:
-                if declaration.mcp_guard != GROK_MCP_GUARD or not declaration.supports("mcp"):
-                    raise AcpError("unsupported_mcp_guard")
+            if self.policy.unrestricted_child:
+                from ..child_process_tree import bound_windows_job
+                from ..cli_install_spec import platform_key
+
+                target = declaration.platform(platform_key())
+                if (target is None or not target.supports(UNRESTRICTED)
+                        or self._fixed_cwd is None or declaration.acp_unrestricted is None):
+                    raise AcpError("unsupported_acp_write")
+                bound_windows_job()
+                capability = UNRESTRICTED
+                spec = declaration.acp_unrestricted
+            elif self.policy.mcp_names:
                 capability = "mcp"
-                require_empty_grok_mcp = True
-            else:
+            require_empty_grok_mcp = capability in ("mcp", UNRESTRICTED)
+            if require_empty_grok_mcp and declaration.mcp_guard != GROK_MCP_GUARD:
+                raise AcpError("unsupported_mcp_guard")
+            if not self.policy.mcp_names:
                 mcp_servers = []
             try:
                 reject_option_value(self.model, "model")
             except ValueError as exc:
                 raise AcpError("unsupported_acp_model") from exc
             child_home = execution_home()
-            self.binary = managed_binary(declaration, child_home)
             if child_home is not None:
                 approval = approved_for(child_home, declaration, capability)
-            if capability in ("write", "mcp"):
-                if child_home is None or self._fixed_cwd is None or declaration.acp_write is None:
+            if capability in ("write", "mcp", UNRESTRICTED):
+                if child_home is None or self._fixed_cwd is None:
                     raise AcpError("unsupported_acp_write")
                 self.cwd = checked_write_cwd(self._fixed_cwd, child_home)
+            if capability in ("write", "mcp"):
+                if declaration.acp_write is None:
+                    raise AcpError("unsupported_acp_write")
                 spec = declaration.acp_write
             require_acp_landlock(spec)
             env = acp_data_env(declaration, child_home)
+            self.binary = managed_binary(declaration, child_home)
         else:
             env = build_print_cli_env(self.profile, self.home, minimal=True)
             env.update(spec.env)
@@ -181,7 +196,11 @@ class AcpRuntimeSession:
             cwd=self.cwd, env=env,
         )
         if declaration is not None and (pid := self._process.process.pid):
-            register_declared_process(declaration.id, pid)
+            try:
+                register_declared_process(declaration.id, pid)
+            except Exception:
+                await _finish_cleanup(asyncio.create_task(self._close()))
+                raise
             if child_home is not None and approval is not None:
                 # The approval can change while the subprocess is starting.
                 approved_for(child_home, declaration, capability, generation=approval.generation)
@@ -340,7 +359,6 @@ def build_acp_session(
     """route と alias から、まだプロセスを持たないホスト用セッションを作る。"""
     from ..config import _inject_mcp_request_headers, resolve_mcp_secrets, resolve_prompt_texts
     from ..delegation import MCP_NAME
-    from ..session import SDKConnectionError
 
     config = config or get_config()
     route = config.routes.get(preset.route or "")
@@ -363,17 +381,26 @@ def build_acp_session(
     if binary is None:
         raise SDKConnectionError(f"Set drivers.cli.print.profile_binaries.{profile.id} to an available executable")
     if declaration is not None:
-        from ..provider_data import child_capability
+        from ..cli_install_spec import platform_key
+        from ..provider_data import child_capability, require_unrestricted_alias
         from ..provider_data_child import execution_home
         from ..provider_data_runtime import read_permission_policy
 
         servers = {}
         if child_data_capability is not None:
-            if (not declaration.supports(child_data_capability) or execution_home() is None or not cwd_override
-                    or preset.agent is None or preset.agent.surface != "write"
-                    or child_capability("write", has_mcp=bool(preset.mcp_refs)) != child_data_capability):
+            target = declaration.platform(platform_key())
+            surface = preset.agent.surface if preset.agent is not None else "read"
+            if (target is None or not target.supports(child_data_capability)
+                    or execution_home() is None or not cwd_override or surface != "write"):
                 raise SDKConnectionError("data provider write requires an approved child workspace")
-            if child_data_capability == "mcp":
+            if child_data_capability == UNRESTRICTED:
+                require_unrestricted_alias(
+                    preset.on, surface, preset.allow is not None and preset.allow.full, route.driver,
+                    tools=preset.tools, deny=preset.deny,
+                )
+            elif child_capability(surface, has_mcp=bool(preset.mcp_refs)) != child_data_capability:
+                raise SDKConnectionError("data provider write requires an approved child workspace")
+            if child_data_capability in ("mcp", UNRESTRICTED):
                 # The child builder gets its catalog from _prepare's policy projection.
                 servers = {name: config.mcps[name].server for name in preset.mcp_refs}
     else:
@@ -386,6 +413,8 @@ def build_acp_session(
         instructions = compose_print_cli_prompt(instructions, "", output_contract="json", output_schema=preset.output_schema)
     if declaration is not None and child_data_capability is None:
         policy = read_permission_policy()
+    elif child_data_capability == UNRESTRICTED:
+        policy = AcpPermissionPolicy("write", "host", unrestricted_child=True, mcp_names=tuple(servers))
     else:
         policy = AcpPermissionPolicy(
             preset.agent.surface if preset.agent is not None else "read", "host",

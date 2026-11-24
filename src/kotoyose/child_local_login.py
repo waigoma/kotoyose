@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from datetime import datetime, timezone
 import json
 import os
@@ -17,6 +17,7 @@ import tempfile
 from threading import Thread
 
 from .child_components import providers, selected_cli
+from .child_process_tree import kill_pids, release_windows_job, windows_job_scope
 from .child_pinned import PinnedCommandRejected, login_spec, status_spec
 from .provider_spec import sdk_provider
 
@@ -111,17 +112,20 @@ async def _capture_status(proc):
     return await proc.wait(), capture.decode("utf-8", "replace")
 
 
-async def _login_status(prefix, spec, platform, cwd, env, parent, timeout):
+async def _login_status(prefix, spec, platform, cwd, env, parent, timeout, *, declared=False):
     parent.ensure_open()
     options = {"creationflags": subprocess.CREATE_NO_WINDOW} if platform == "win32" else {"start_new_session": True}
-    proc = await asyncio.create_subprocess_exec(
-        *prefix, *spec.status_command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options,
-    )
-    try:
-        return await parent.wait(_capture_status(proc), timeout)
-    finally:
-        await _stop(proc, platform)
+    with windows_job_scope() if declared and platform == "win32" else nullcontext() as pids:
+        proc = await asyncio.create_subprocess_exec(
+            *prefix, *spec.status_command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options,
+        )
+        try:
+            return await parent.wait(_capture_status(proc), timeout)
+        finally:
+            if pids is not None:
+                kill_pids(pids)
+            await _stop(proc, platform)
 
 
 async def _stop(proc, platform):
@@ -206,16 +210,23 @@ async def _run_pty_login(prefix, spec, flow, cwd, env, parent):
     return returncode, session._output_buf
 
 
-async def _run_console_login(prefix, spec, cwd, env, parent):
+async def _run_console_login(prefix, spec, cwd, env, parent, *, declared=False):
     parent.ensure_open()
-    proc = await asyncio.create_subprocess_exec(
-        *prefix, *spec.command, cwd=cwd, env=env, creationflags=subprocess.CREATE_NEW_CONSOLE,
-    )
+    proc = None
     try:
-        _emit("running")
-        return await parent.wait(proc.wait(), spec.cli_timeout_seconds), ""
-    finally:
-        await _stop(proc, "win32")
+        with windows_job_scope() if declared else nullcontext() as pids:
+            proc = await asyncio.create_subprocess_exec(
+                *prefix, *spec.command, cwd=cwd, env=env, creationflags=subprocess.CREATE_NEW_CONSOLE,
+            )
+            _emit("running")
+            returncode = await parent.wait(proc.wait(), spec.cli_timeout_seconds)
+            if pids is not None:
+                release_windows_job(pids)
+    except BaseException:
+        if proc is not None:
+            await _stop(proc, "win32")
+        raise
+    return returncode, ""
 
 
 async def run(home, provider, mode, platform, parent):
@@ -232,14 +243,15 @@ async def _run(home, provider, mode, platform, parent):
     from .print_cli_profiles import get_print_cli_profile_for_provider
 
     row = next((row for row in providers() if row["id"] == provider), None)
-    profile = get_print_cli_profile_for_provider(provider) if row is None and platform == "linux" else None
+    profile = get_print_cli_profile_for_provider(provider) if row is None and platform in {"linux", "win32"} else None
     declared = profile.data_declaration if profile is not None else None
     if row is None and declared is None:
         _emit("unsupported")
         return
     if declared is not None:
         profile_id = profile.id
-        spec, flow, transport = declared.login, declared.login_flow, "pty"
+        spec, flow = declared.login, declared.login_flow
+        transport = "console" if platform == "win32" else "pty"
     else:
         profile_id = row.get("profile")
         provider = row.get("provider", provider)
@@ -275,12 +287,15 @@ async def _run(home, provider, mode, platform, parent):
                 if transport == "pty":
                     result = await _run_pty_login(prefix, spec, flow, cwd, login_env, parent)
                 else:
-                    result = await _run_console_login(prefix, spec, cwd, login_env, parent)
+                    result = await _run_console_login(prefix, spec, cwd, login_env, parent, declared=declared is not None)
             if status is None:
                 logged_in = _check_login_success(spec, *result)
             else:
+                if declared is not None and mode == "start":
+                    prefix = (str(resolve_child_binary(provider, profile_id, home)),)
                 code, output = await _login_status(
                     prefix, status, platform, cwd, env, parent, declared.status_timeout if declared else _STATUS_TIMEOUT,
+                    declared=declared is not None,
                 )
                 if declared is not None:
                     _emit(_login_state(provider, status, output.encode(), b"", code))

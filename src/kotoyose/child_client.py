@@ -37,6 +37,7 @@ from .child_protocol import (
     LOGIN_STATUS_FEATURE,
     PROVIDER_DATA_FEATURE,
     PROVIDER_DATA_MCP_FEATURE,
+    PROVIDER_DATA_UNRESTRICTED_FEATURE,
     PROTOCOL_VERSION,
     WORKSPACE_POLICY_FEATURE,
     ChildRejected,
@@ -270,13 +271,17 @@ class ChildSession:
                 CODEX_TURNS_FEATURE, LOGIN_STATUS_FEATURE, PROVIDER_DATA_FEATURE, WORKSPACE_POLICY_FEATURE,
             ]
             if features is None:
+                from .provider_data import UNRESTRICTED_PLATFORM
                 from .provider_data_runtime import LANDLOCK_PLATFORMS
 
                 if platform_key() in LANDLOCK_PLATFORMS:
                     advertised_features.append(PROVIDER_DATA_MCP_FEATURE)
+                if platform_key() == UNRESTRICTED_PLATFORM:
+                    advertised_features.append(PROVIDER_DATA_UNRESTRICTED_FEATURE)
             hello = {
                 "adapters": available_adapters(policy.adapters, home),
                 "features": advertised_features,
+                "platform": platform_key(),
                 "mcp": mcp_catalog(policy),
                 "quota_providers": list(policy.logins),
                 "protocol": PROTOCOL_VERSION,

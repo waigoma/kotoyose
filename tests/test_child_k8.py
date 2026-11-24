@@ -1,6 +1,7 @@
 """Codex child の wire、ローカル CLI 選択、SDK 起動条件の回帰テスト。"""
 
 import asyncio
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -352,7 +353,9 @@ async def test_codex_turn_kills_the_process_group_after_its_leader_exits(tmp_pat
         await turns.finish()
         for _, grandchild in processes:
             if _process_running(grandchild):
-                os.kill(grandchild, signal.SIGKILL)
+                # 確かめた直後に終わることがある (CI で ProcessLookupError が元の結果を隠していた)。
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(grandchild, signal.SIGKILL)
 
 
 def _process_running(pid):

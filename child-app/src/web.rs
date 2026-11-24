@@ -39,6 +39,7 @@ use crate::{
     state::{self, Policy, SAVE_LOCK, Settings},
 };
 
+mod confirmation;
 mod login;
 pub(super) use login::Jobs as LoginJobs;
 
@@ -146,9 +147,7 @@ impl Access {
                 return Err(StatusCode::METHOD_NOT_ALLOWED);
             }
         } else {
-            let token = single(headers, header::AUTHORIZATION)
-                .and_then(|header| header.strip_prefix("Bearer "));
-            if !token.is_some_and(|token| self.accepts(token)) {
+            if !bearer_token(headers).is_some_and(|token| self.accepts(token)) {
                 return Err(StatusCode::UNAUTHORIZED);
             }
         }
@@ -181,6 +180,10 @@ fn single(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     if values.next().is_none() { value } else { None }
 }
 
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    single(headers, header::AUTHORIZATION)?.strip_prefix("Bearer ")
+}
+
 #[derive(Clone)]
 struct Web {
     home: PathBuf,
@@ -190,6 +193,7 @@ struct Web {
     activity: watch::Sender<Instant>,
     component_runtime: Option<components::Runtime>,
     login: login::Jobs,
+    confirmations: Arc<confirmation::Confirmations>,
 }
 
 async fn guard(State(web): State<Web>, request: Request, next: Next) -> Response {
@@ -278,6 +282,10 @@ fn router(web: Web) -> Router {
             post(approve_declaration).delete(revoke_declaration),
         )
         .route(
+            "/api/provider-declarations/{id}/confirmation",
+            post(confirmation::review),
+        )
+        .route(
             "/api/provider-declarations/{id}/install",
             post(install_declaration),
         )
@@ -325,6 +333,7 @@ impl Server {
             activity: activity.clone(),
             component_runtime: components::Runtime::installed(),
             login,
+            confirmations: Arc::default(),
         };
         let task = tokio::spawn(serve(
             socket,
@@ -665,9 +674,11 @@ async fn check_components(State(web): State<Web>) -> Json<components::Status> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DeclarationApproval {
     sha256: String,
     capability: String,
+    nonce: Option<String>,
 }
 
 async fn list_declarations(State(web): State<Web>) -> Json<serde_json::Value> {
@@ -681,10 +692,22 @@ async fn list_declarations(State(web): State<Web>) -> Json<serde_json::Value> {
 async fn approve_declaration(
     State(web): State<Web>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<DeclarationApproval>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let unrestricted = body.capability == "unrestricted";
+    if unrestricted {
+        web.confirmations
+            .confirm(&headers, &id, &body.sha256, body.nonce.as_deref())?;
+    }
     tokio::task::spawn_blocking(move || {
-        let result = crate::declarations::approve(&web.home, &id, &body.sha256, &body.capability);
+        let result = crate::declarations::approve(
+            &web.home,
+            &id,
+            &body.sha256,
+            &body.capability,
+            unrestricted,
+        );
         if result.is_ok() {
             web.state.modify(|changes| changes.policy += 1);
         }

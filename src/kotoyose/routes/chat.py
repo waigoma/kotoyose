@@ -87,6 +87,7 @@ from ..child_registry import child_on_name
 from ..child_server import child_generation
 from ..runtime.acp import AcpPrompt, acp_binding
 from ..runtime.base import RuntimeTurnError
+from ..runtime.child import child_acp_binding
 from ..runtime.claude_options import claude_approval_scope
 from ..session import (
     SDKConnectionError,
@@ -423,12 +424,15 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
                 ).model_dump(),
             )
 
+    client_allows_full = getattr(getattr(request.state, "execution_policy", None), "allow_full", False) is True
     identity_kwargs = {}
     if turn_approvals is not None and provider == "claude":
         identity_kwargs["claude_approval_scope"] = claude_approval_scope(preset)
     if child_on_name(preset.on) is not None:
         identity_kwargs["on"] = preset.on
         identity_kwargs["child_generation"] = child_generation(child_on_name(preset.on))
+        if scope := child_acp_binding(preset, req.cwd, client_allows_full):
+            identity_kwargs["acp_scope"] = scope
     if req.reasoning_effort is not None:
         identity_kwargs["reasoning_effort"] = req.reasoning_effort
     if service_tier is not None:
@@ -498,6 +502,8 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
     # ── セッション取得 ──────────────────────────────────────────
     try:
         client_kwargs: dict[str, object] = {"cwd_override": req.cwd}
+        if "acp_scope" in identity_kwargs and client_allows_full:
+            client_kwargs["client_allows_full"] = True
         if selection is not None:
             client_kwargs["selection"] = selection
         elif turn_approvals is not None or decision.restricted or preset.route is not None or cfg is not get_config():

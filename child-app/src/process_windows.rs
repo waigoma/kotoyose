@@ -72,6 +72,14 @@ impl Process {
             .context("runner Job did not exit within 5 seconds")
     }
 
+    pub(crate) fn release_job(&mut self) -> io::Result<()> {
+        if let Some(job) = &self.job {
+            set_kill_on_close(job, false)?;
+            self.job = None;
+        }
+        Ok(())
+    }
+
     async fn stop_job(&mut self) {
         if let Some(job) = self.job.take() {
             if unsafe { TerminateJobObject(job.as_raw_handle(), 1) } != 0 {
@@ -135,8 +143,15 @@ fn job() -> Result<OwnedHandle> {
     let raw = unsafe { CreateJobObjectW(null(), null()) };
     checked(!raw.is_null())?;
     let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+    set_kill_on_close(&job, true)?;
+    Ok(job)
+}
+
+fn set_kill_on_close(job: &OwnedHandle, enabled: bool) -> io::Result<()> {
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if enabled {
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    }
     checked(
         unsafe {
             SetInformationJobObject(
@@ -146,8 +161,7 @@ fn job() -> Result<OwnedHandle> {
                 size_of_val(&limits) as u32,
             )
         } != 0,
-    )?;
-    Ok(job)
+    )
 }
 
 fn inheritable(source: RawHandle) -> Result<OwnedHandle> {
@@ -319,4 +333,49 @@ pub(crate) fn spawn_in_job<'a>(
         Box::new(tokio::fs::File::from_std(input)),
         Box::new(tokio::fs::File::from_std(output)),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limit_flags(job: &OwnedHandle) -> u32 {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        checked(unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                size_of_val(&limits) as u32,
+                null_mut(),
+            ) != 0
+        })
+        .unwrap();
+        limits.BasicLimitInformation.LimitFlags
+    }
+
+    #[tokio::test]
+    async fn releasing_a_completed_helper_clears_kill_on_close() {
+        let test_binary = std::env::current_exe().unwrap();
+        let (mut child, _input, _output) = spawn_in_job(
+            &test_binary,
+            [
+                "--list",
+                "releasing_a_completed_helper_clears_kill_on_close",
+            ]
+            .map(OsStr::new),
+        )
+        .unwrap();
+        assert!(
+            tokio::time::timeout(STOP_TIMEOUT, child.wait())
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        let job = child.job.clone().unwrap();
+        assert_ne!(limit_flags(&job) & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
+        child.release_job().unwrap();
+        assert!(child.job.is_none());
+        assert_eq!(limit_flags(&job) & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
+    }
 }

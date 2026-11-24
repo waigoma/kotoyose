@@ -600,13 +600,7 @@ def test_offer_id_must_match_identity_and_the_approval_filename(tmp_path):
 def test_preview_is_only_the_validated_view_for_this_os(tmp_path):
     body = json.loads(_declaration(platform_key()))
     body["output_guard_env"] = ["FAKE_GUARD"]
-    body["platforms"]["windows-x64"] = {
-        "max_capability": "read",
-        "install": {
-            "version": "1.0.0", "urls": ["https://example.com/fake-cli.exe"],
-            "sha256": "ab" * 32, "format": "raw", "binary": "fake-cli.exe",
-        },
-    }
+    body["platforms"]["darwin-x64"] = body["platforms"][platform_key()]
     raw = json.dumps(body, separators=(",", ":")).encode()
     home = _child_home(tmp_path / "child")
     _offer(raw, home)
@@ -716,20 +710,6 @@ def test_artifact_urls_reject_encoded_dot_and_slash_and_non_https():
         })
         with pytest.raises(ValueError, match="URL"):
             parse_declaration(raw)
-
-
-def test_windows_storage_is_rejected_until_c4(monkeypatch, tmp_path):
-    real_name = os.name
-    monkeypatch.setattr(os, "name", "nt")
-    try:
-        home = _child_home(tmp_path / "child")
-        row = parse_declaration(_declaration())
-        with pytest.raises(ValueError, match="C4"):
-            store_offers(home, _FINGERPRINT, [row.offer()])
-        with pytest.raises(ValueError, match="C4"):
-            approve(home, row.id, sha256=row.sha256)
-    finally:
-        monkeypatch.setattr(os, "name", real_name)
 
 
 @pytest.mark.asyncio
@@ -877,7 +857,7 @@ def test_grok_build_declaration_matches_the_host_pin_and_read_contract():
     assert row.id == row.profile_id == "grok-build"
     assert row.driver == "cli.acp"
     assert row.install.version == host.install.version
-    assert tuple(item.artifact.platform for item in row.platforms) == ("linux-x64",)
+    assert tuple(item.artifact.platform for item in row.platforms) == ("linux-x64", "windows-x64")
     target = row.platform("linux-x64")
     assert target.capability == "mcp"
     assert all(target.supports(capability) for capability in ("read", "write", "mcp"))

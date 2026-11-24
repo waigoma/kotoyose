@@ -93,6 +93,7 @@ class _Live:
     package_match: bool = True
     quota_providers: frozenset[str] | None = None
     providers: tuple[dict, ...] = ()
+    platform: str | None = None
     connected: bool = True
     last_mono: float = 0.0
 
@@ -281,6 +282,7 @@ class ChildHub:
                 "child_state": _child_state(record, online),
                 "enrolled_at": record.get("enrolled_at"),
                 "features": sorted(live.features) if live is not None else [],
+                "platform": live.platform if live is not None else None,
                 "fingerprint": record.get("fingerprint"),
                 "generation": record.get("generation"),
                 "last_heartbeat": record.get("last_heartbeat"),
@@ -509,6 +511,7 @@ class ChildHub:
         live = _Live(
             ws=ws, lock=asyncio.Lock(), mux=mux, name=record["name"],
             features=features, package_match=package_match,
+            platform=payload.get("platform") if isinstance(payload.get("platform"), str) else None,
             quota_providers=_quota_providers(payload.get("quota_providers")),
             providers=_data_providers(payload.get("providers")) if PROVIDER_DATA_FEATURE in features else (),
             generation=int(record.get("generation") or 0), last_mono=time.monotonic(),

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from .acp_spec import AcpSpec
 from .cli_install_spec import CliArtifact, CliInstallSpec
 from .print_cli_grok_profile import (
-    DEVICE_LOGIN_URL_PATTERN, GROK_ACP_READ_ARGV, GROK_ACP_WRITE_ARGV, GROK_DEVICE_CODE_PATTERN,
+    DEVICE_LOGIN_URL_PATTERN, GROK_ACP_READ_ARGV, GROK_ACP_UNRESTRICTED_ARGV, GROK_ACP_WRITE_ARGV, GROK_DEVICE_CODE_PATTERN,
     GROK_INTEGRATION_ENV, GROK_SIGNED_OUT_PATTERN,
 )
 from .print_cli_profiles import PrintCliProfile, builtin_print_cli_profiles
@@ -23,7 +23,10 @@ from .provider_spec import BUILTIN_PROVIDERS, ChildTurnSpec
 
 SCHEMA = "kotoyose.provider-data/1"
 FEATURE = "provider-data/1"
-CAPABILITIES = ("read", "write", "mcp")
+SANDBOX_CAPABILITIES = ("read", "write", "mcp")
+UNRESTRICTED = "unrestricted"
+UNRESTRICTED_PLATFORM = "windows-x64"
+CAPABILITIES = (*SANDBOX_CAPABILITIES, UNRESTRICTED)
 GROK_MCP_GUARD = "grok_servers_updated_v1"
 DATA_DRIVERS = {"cli.acp": 1, "cli.print": 1}
 MAX_DOCUMENT = 16 * 1024
@@ -50,8 +53,19 @@ _PROMPT_FLAG = re.compile(r"--[a-z0-9][a-z0-9-]*=\{prompt\}")
 
 
 def supports_capability(maximum: str, requested: str) -> bool:
-    return (maximum in CAPABILITIES and requested in CAPABILITIES
-            and CAPABILITIES.index(requested) <= CAPABILITIES.index(maximum))
+    if UNRESTRICTED in (maximum, requested):
+        return maximum == requested
+    return (maximum in SANDBOX_CAPABILITIES and requested in SANDBOX_CAPABILITIES
+            and SANDBOX_CAPABILITIES.index(requested) <= SANDBOX_CAPABILITIES.index(maximum))
+
+
+def require_unrestricted_alias(on: str, surface: str, full: bool, driver: str, *, tools: object, deny: object) -> None:
+    from .child_registry import child_on_name
+
+    if child_on_name(on) is None or surface != "write" or full is not True or driver != "cli.acp":
+        raise ValueError("unrestricted requires on: child:<name>, agent.surface: write, allow.full: true, and cli.acp")
+    if tools is not None or deny:
+        raise ValueError("unrestricted aliases cannot set tools or deny because these restrictions cannot be enforced")
 
 
 def child_capability(surface: str, *, has_mcp: bool) -> str:
@@ -224,16 +238,18 @@ def _argv(value, allowed, placeholders):
     raise ValueError("unsupported declaration arguments")
 
 
-def _acp_commands(value) -> tuple[AcpSpec, AcpSpec | None, str | None]:
-    obj = _object(value, ("argv", "placeholders"), ("write_argv", "mcp_guard"))
+def _acp_commands(value) -> tuple[AcpSpec | None, AcpSpec | None, AcpSpec | None, str | None]:
+    obj = _object(value, ("placeholders",), ("argv", "write_argv", "unrestricted_argv", "mcp_guard"))
     if obj["placeholders"] != ["model"]:
         raise ValueError("acp placeholders do not match the driver contract")
-    read = AcpSpec(_argv(obj["argv"], _ACP_ARGV, {"{model}"}))
+    read = AcpSpec(_argv(obj["argv"], _ACP_ARGV, {"{model}"})) if "argv" in obj else None
     write = AcpSpec(_argv(obj["write_argv"], _ACP_WRITE_ARGV, {"{model}"})) if "write_argv" in obj else None
+    unrestricted = (AcpSpec(_argv(obj["unrestricted_argv"], {GROK_ACP_UNRESTRICTED_ARGV}, {"{model}"}))
+                    if "unrestricted_argv" in obj else None)
     guard = obj.get("mcp_guard")
     if "mcp_guard" in obj and guard != GROK_MCP_GUARD:
         raise ValueError("unsupported ACP mcp_guard")
-    return read, write, guard
+    return read, write, unrestricted, guard
 
 
 def _timeout(operation, value, maximum):
@@ -277,11 +293,12 @@ class Isolation:
     env: tuple[tuple[str, str], ...]
 
 
-def _isolation(value, acp: AcpSpec | None, platforms: list[Platform]) -> Isolation:
+def _isolation(value, acp: AcpSpec | None, unrestricted: AcpSpec | None, platforms: list[Platform]) -> Isolation:
     obj = _object(value, ("private_home", "keep_home_env", "env"))
     if (
-        acp is None or acp.argv != GROK_ACP_READ_ARGV
-        or any(row.artifact.os != "linux" for row in platforms)
+        (acp is not None and acp.argv != GROK_ACP_READ_ARGV)
+        or (acp is None and unrestricted is None)
+        or any(row.artifact.os != "linux" and not row.supports(UNRESTRICTED) for row in platforms)
         or obj["private_home"] is not True or obj["keep_home_env"] != ["GROK_HOME"]
         or obj["env"] != dict(GROK_INTEGRATION_ENV)
     ):
@@ -307,6 +324,7 @@ class Declaration:
     runtime_hosts: tuple[str, ...]
     acp: AcpSpec | None
     acp_write: AcpSpec | None
+    acp_unrestricted: AcpSpec | None
     mcp_guard: str | None
     isolation: Isolation | None
     print_argv: tuple[str, ...]
@@ -344,9 +362,10 @@ class Declaration:
             {"operation": "login", "argv": [binary, *self.login.command], "placeholders": {}},
             {"operation": "status", "argv": [binary, *self.login.status_command], "placeholders": {}},
         ]
-        if self.acp is not None:
+        acp = self.acp_unrestricted if row.supports(UNRESTRICTED) else self.acp
+        if acp is not None:
             rows.append({
-                "operation": "acp", "argv": [binary, *self.acp.argv],
+                "operation": "acp", "argv": [binary, *acp.argv],
                 "placeholders": {"model": "child-validated model id"},
             })
         if self.acp_write is not None and row.supports("write"):
@@ -364,6 +383,8 @@ class Declaration:
     def profile(self):
         from .cli_install_spec import platform_key
 
+        target = self.platform(platform_key())
+        unrestricted = target is not None and target.supports(UNRESTRICTED)
         surfaces = {}
         if self.driver == "cli.print":
             from .print_cli_profiles import SurfaceCliSpec
@@ -374,9 +395,11 @@ class Declaration:
             argv_template=self.print_argv, surfaces=surfaces, settings_flag=None,
             parser="text" if self.print_argv else "",
             login_home_env="HOME", exit_codes={}, quota_error_patterns=(), env_allowlist=(),
-            install=self.install, acp=self.acp, login=self.login, login_flow=self.login_flow,
+            install=self.install, acp=self.acp_unrestricted if unrestricted else self.acp or self.acp_unrestricted,
+            login=self.login, login_flow=self.login_flow,
             child_turn=ChildTurnSpec(skill_format="none", output_guard_env=self.output_guard_env),
-            display_name=self.name, terminal_login="hidden", data_declaration=self, add_dir_flag=None,
+            display_name=self.name, terminal_login="hidden",
+            data_declaration=self, add_dir_flag=None,
         )
 
 
@@ -446,16 +469,22 @@ def parse_declaration(raw: bytes) -> Declaration:
     for key, row in rows.items():
         _object(row, ("install", "max_capability"))
         capability = row["max_capability"]
-        if capability not in CAPABILITIES:
-            raise ValueError("unsupported capability")
+        if key == UNRESTRICTED_PLATFORM:
+            if capability != UNRESTRICTED:
+                raise ValueError("Windows x64 requires unrestricted capability")
+        elif key.startswith("windows-") or capability not in SANDBOX_CAPABILITIES:
+            raise ValueError("unsupported capability for this platform")
         pin = _object(row["install"], ("version", "urls", "sha256", "format", "binary"), ("member",))
         kind = pin["format"]
         if kind not in ("raw", "tar.gz") or ("member" in pin) != (kind == "tar.gz"):
             raise ValueError("unsupported artifact layout")
         os_name, arch = key.split("-", 1)
         binary = identifier(pin["binary"]) if os_name != "windows" else _text(pin["binary"], 52)
-        if os_name == "windows" and not re.fullmatch(r"[a-z][a-z0-9-]{0,47}\.exe", binary):
-            raise ValueError("Windows artifacts require an EXE")
+        if os_name == "windows":
+            if kind != "raw" or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}\.exe", binary) or re.fullmatch(
+                r"(?:aux|con|nul|prn|com[0-9]|lpt[0-9])\.exe", binary,
+            ):
+                raise ValueError("Windows artifacts require a raw EXE with an ordinary filename")
         artifact = CliArtifact(
             key, os_name, arch, _array(pin["urls"], lambda url: check_url(url, download), 4, 1),
             f"sha256:{digest(pin['sha256'])}", kind, _path(pin["member"]) if "member" in pin else None,
@@ -466,12 +495,14 @@ def parse_declaration(raw: bytes) -> Declaration:
         raise ValueError("platforms must share an exact release version")
     operations = _object(body["operations"], ("login", "status"))
     login, login_flow, status_timeout = _login_operations(operations, login_hosts)
-    acp = acp_write = None
+    acp = acp_write = acp_unrestricted = None
     mcp_guard = None
     print_argv = ()
     prompt_via = "argv"
     if driver_id == "cli.acp":
-        acp, acp_write, mcp_guard = _acp_commands(body["acp"])
+        acp, acp_write, acp_unrestricted, mcp_guard = _acp_commands(body["acp"])
+        if any(row.supports("read") for row in platforms) != (acp is not None):
+            raise ValueError("ACP argv must be declared for read-capable platforms")
     else:
         printed = _object(body["print"], ("argv", "placeholders"), ("parser", "mode", "prompt"))
         if printed.get("parser", "text") != "text" or printed.get("mode", "read") != "read":
@@ -482,21 +513,29 @@ def parse_declaration(raw: bytes) -> Declaration:
         if prompt_via not in ("argv", "stdin"):
             raise ValueError("unsupported print prompt transport")
         print_argv = _print_arguments(printed["argv"], stdin=prompt_via == "stdin")
-    isolation = _isolation(body["isolation"], acp, platforms) if "isolation" in body else None
+    isolation = _isolation(body["isolation"], acp, acp_unrestricted, platforms) if "isolation" in body else None
     if any(row.supports("write") for row in platforms) and acp_write is None:
         raise ValueError("write capability requires a sandboxed ACP write_argv")
     if acp_write is not None and isolation is None:
         raise ValueError("ACP write_argv requires Grok isolation on Linux")
     if any(row.supports("mcp") for row in platforms) and mcp_guard is None:
         raise ValueError("MCP capability requires a validated ACP mcp_guard")
-    if mcp_guard is not None and acp_write is None:
+    if any(row.supports(UNRESTRICTED) for row in platforms):
+        if acp_unrestricted is None or isolation is None or mcp_guard is None:
+            raise ValueError("unrestricted requires validated ACP argv, Grok isolation, and mcp_guard")
+        if (login.command != ("login", "--device-auth") or login_flow != "device_code"
+                or login.signed_out_pattern != GROK_SIGNED_OUT_PATTERN):
+            raise ValueError("unrestricted requires Grok device login and models status")
+    elif acp_unrestricted is not None:
+        raise ValueError("ACP unrestricted_argv requires a Windows x64 artifact")
+    if mcp_guard is not None and acp_write is None and acp_unrestricted is None:
         raise ValueError("ACP mcp_guard requires a sandboxed ACP write_argv")
     return Declaration(
         document, hashlib.sha256(raw).hexdigest(), identifier(identity["id"]), identifier(identity["profile_id"]),
         _array(identity.get("aliases", []), identifier, 8), _display_text(identity["display_name"]),
         _display_text(identity["publisher"]), driver_id, driver["contract_version"],
         CliInstallSpec(versions.pop(), tuple(row.artifact for row in platforms)), tuple(platforms),
-        download, login_hosts, runtime, acp, acp_write, mcp_guard, isolation, print_argv, prompt_via,
+        download, login_hosts, runtime, acp, acp_write, acp_unrestricted, mcp_guard, isolation, print_argv, prompt_via,
         login, login_flow, status_timeout,
         _array(body.get("output_guard_env", []), _env_name, 16),
     )

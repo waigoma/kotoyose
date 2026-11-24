@@ -6,6 +6,8 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 import json
+import os
+import subprocess
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -72,7 +74,10 @@ class AcpClient:
     """起動済みの stdio に接続する。close は呼び出し側が必ず実行する。"""
 
     def __init__(self, process: asyncio.subprocess.Process) -> None:
+        from .child_process_tree import TURN_PIDS
+
         self.process = process
+        self._windows_pids = TURN_PIDS.get() if os.name == "nt" else None
         self.capabilities: Mapping[str, Any] = MappingProxyType({})
         self.session_id: str | None = None
         self._next_id = 0
@@ -85,10 +90,12 @@ class AcpClient:
     @classmethod
     async def spawn(cls, argv: Sequence[str], *, cwd: Path, env: Mapping[str, str]) -> AcpClient:
         """専用プロセスセッションに起動し、stderr と終了後の子孫を回収する。"""
+        from .child_process_tree import TURN_PIDS
         from .print_cli_agent import _reap_session_after_exit
 
+        options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
         spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-            *argv, cwd=cwd, env=env, start_new_session=True,
+            *argv, cwd=cwd, env=env, **options,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, limit=LINE_LIMIT,
         ))
@@ -97,17 +104,17 @@ class AcpClient:
         except asyncio.CancelledError:
             async def reap_late() -> None:
                 with suppress(OSError):
-                    await _shutdown(await spawn, 0.5)
+                    process = await spawn
+                    await _shutdown_acp(process, 0.5, pids=TURN_PIDS.get())
 
             cleanup = asyncio.create_task(reap_late())
             await _finish_cleanup(cleanup)
             raise
         client = cls(process)
         assert process.stderr is not None
-        client._background.extend((
-            asyncio.create_task(read_stderr_tail(process.stderr, max_bytes=32768)),
-            asyncio.create_task(_reap_session_after_exit(process)),
-        ))
+        client._background.append(asyncio.create_task(read_stderr_tail(process.stderr, max_bytes=32768)))
+        if os.name != "nt":
+            client._background.append(asyncio.create_task(_reap_session_after_exit(process)))
         return client
 
     async def _send(self, **message: Any) -> None:
@@ -457,12 +464,30 @@ class AcpClient:
 
             drain = asyncio.create_task(drain_stdout())
             self._background.append(drain)
-            self._stop_confirmation = await _shutdown(self.process, grace_seconds)
+            self._stop_confirmation = await _shutdown_acp(self.process, grace_seconds, pids=self._windows_pids)
             return self._stop_confirmation
         finally:
             for task in self._background:
                 task.cancel()
             await asyncio.gather(*self._background, return_exceptions=True)
+
+
+async def _shutdown_acp(process: asyncio.subprocess.Process, grace: float, *, pids: set[int] | None) -> str:
+    if os.name != "nt":
+        return await _shutdown(process, grace)
+    if pids is not None:
+        from .child_process_tree import kill_pids
+
+        with suppress(OSError):
+            kill_pids(pids)
+    if process.returncode is None:
+        with suppress(ProcessLookupError):
+            process.kill()
+    try:
+        await asyncio.wait_for(process.wait(), 5)
+    except (OSError, TimeoutError):
+        return "unconfirmed"
+    return "confirmed"
 
 
 async def _finish_cleanup(task: asyncio.Task) -> None:

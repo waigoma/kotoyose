@@ -28,7 +28,7 @@ from .child_identity import load_policy, valid_data_mcp_name
 from .child_launch import child_builder_options
 from .child_output import ChildOutputGuard
 from .child_process_tree import TURN_PIDS as _TURN_PIDS
-from .child_process_tree import install_turn_popen, kill_pids, new_turn_pids, uninstall_turn_popen
+from .child_process_tree import STRICT_WINDOWS_JOBS, install_turn_popen, kill_pids, new_turn_pids, uninstall_turn_popen
 from .child_protocol import CHILD_CONNECTION_FIELDS
 from .child_projection import bind_login_home, child_provider
 from .child_projection import use_local_cli_login as _use_local_cli_login
@@ -262,7 +262,7 @@ class ChildTurns:
             await self._handle_turn_body(stream, payload, key, _TurnTiming())
 
     async def _handle_turn_body(self, stream: int, payload: dict, key: str | None, timing) -> None:
-        token = None
+        token = strict = None
         try:
             if self._received is not None:
                 self._received.append(json.loads(json.dumps(payload)))
@@ -293,6 +293,8 @@ class ChildTurns:
                         raise
                 pids = self._open_pids(stream)
             token = _TURN_PIDS.set(pids)
+            if prepared.get("builder_options", {}).get("child_data_capability") == "unrestricted":
+                strict = STRICT_WINDOWS_JOBS.set(True)
             timing.cold = not reused
             if not reused:
                 try:
@@ -361,6 +363,8 @@ class ChildTurns:
                         await self._discard(warm)
         finally:
             timing.report(stream)
+            if strict is not None:
+                STRICT_WINDOWS_JOBS.reset(strict)
             if token is not None:
                 _TURN_PIDS.reset(token)
 
@@ -465,16 +469,22 @@ def _prepare(home: Path, payload: dict) -> dict:
     builder_options = {}
     profile_id = route.get("profile")
     if isinstance(profile_id, str):
+        from .cli_install_spec import platform_key
         from .print_cli_profiles import get_print_cli_profile
 
         try:
-            declared = get_print_cli_profile(profile_id).data_declaration
+            profile = get_print_cli_profile(profile_id)
+            declared = profile.data_declaration
+            if profile.provider == "grok" and platform_key().startswith("windows-"):
+                raise ChildTurnError("Windows Grok requires an approved unrestricted declaration")
         except KeyError:
             declared = None
     if declared is None and payload.get("declaration_sha256"):
         raise ChildTurnError("unapproved or changed provider declaration")
     if declared is not None:
-        from .provider_data import child_capability
+        from .cli_install_spec import platform_key
+        from .provider_data import UNRESTRICTED, child_capability, require_unrestricted_alias
+        from .provider_data_child import approved_for
 
         names = {declared.id, declared.profile_id, *declared.aliases}
         if names.isdisjoint(policy.adapters):
@@ -486,21 +496,32 @@ def _prepare(home: Path, payload: dict) -> dict:
             raise ChildTurnError("data provider alias requires a read or write surface")
         if surface == "read" and raw_mcp_refs:
             raise ChildTurnError("data provider mcp_refs require a write surface")
-        capability = child_capability(surface, has_mcp=bool(raw_mcp_refs))
+        target = declared.platform(platform_key())
+        if target is None:
+            raise ChildTurnError("no artifact for this platform")
+        if target.supports(UNRESTRICTED):
+            try:
+                require_unrestricted_alias(
+                    preset.get("on"), surface, _mapping(preset.get("allow")).get("full"), driver,
+                    tools=preset.get("tools"), deny=preset.get("deny"),
+                )
+            except ValueError as exc:
+                raise ChildTurnError(str(exc)) from exc
+            capability = UNRESTRICTED
+        else:
+            capability = child_capability(surface, has_mcp=bool(raw_mcp_refs))
+            if surface == "write" and (driver != "cli.acp" or not target.supports("write")):
+                raise ChildTurnError("data provider write requires a sandboxed ACP write_argv")
+            if not target.supports(capability):
+                raise ChildTurnError("data provider mcp_refs require MCP capability")
         if payload.get("capability") != capability:
             raise ChildTurnError("data provider capability must match the alias surface")
-        if capability == "mcp" and (not isinstance(raw_mcp_refs, list) or not all(map(valid_data_mcp_name, raw_mcp_refs))):
+        if raw_mcp_refs and (not isinstance(raw_mcp_refs, list) or not all(map(valid_data_mcp_name, raw_mcp_refs))):
             raise ChildTurnError("data provider MCP names in mcp_refs must match ^[A-Za-z0-9][A-Za-z0-9-]*$")
         if surface == "write":
-            from .provider_data_child import approved_for
-
-            if driver != "cli.acp" or not declared.supports("write"):
-                raise ChildTurnError("data provider write requires a sandboxed ACP write_argv")
-            if not declared.supports(capability):
-                raise ChildTurnError("data provider mcp_refs require MCP capability")
             try:
                 approval_generation = approved_for(home, declared, capability).generation
-            except ValueError as exc:
+            except (OSError, ValueError) as exc:
                 raise ChildTurnError(str(exc)) from exc
             builder_options["child_data_capability"] = capability
     elif driver not in policy.adapters:
@@ -535,7 +556,7 @@ def _prepare(home: Path, payload: dict) -> dict:
     dirs: list[Path] = []
     cwd_text = payload.get("cwd")
     if cwd_text is None or cwd_text == "":
-        if capability in ("write", "mcp"):
+        if builder_options.get("child_data_capability"):
             raise ChildTurnError("data provider write requires a cwd inside workspace_roots")
         resolved = None
     else:
@@ -545,10 +566,13 @@ def _prepare(home: Path, payload: dict) -> dict:
         from .provider_data_runtime import DeclarationRejected, checked_write_cwd, require_acp_landlock
 
         try:
-            acp_spec = declared.acp
-            if capability in ("write", "mcp"):
+            if capability in ("write", "mcp", UNRESTRICTED):
                 assert resolved is not None
                 resolved = checked_write_cwd(resolved, home)
+            acp_spec = declared.acp
+            if capability == UNRESTRICTED:
+                acp_spec = declared.acp_unrestricted
+            elif capability in ("write", "mcp"):
                 acp_spec = declared.acp_write
             require_acp_landlock(acp_spec)
         except DeclarationRejected as exc:
@@ -651,11 +675,15 @@ async def _build_runtime(prepared: dict):
         provider = effective.provider
         spec = registry.runtime_providers.get(provider)
         child_builder = registry.child_builder(provider)
+        cwd = prepared["cwd"]
+        options = prepared.get("builder_options", {})
+        if spec is None and child_builder is None and provider == "cli_acp":
+            from .runtime.acp import build_acp_session
+
+            return build_acp_session(effective, cwd, None, None, **options)
         if spec is None and child_builder is None:
             importlib.import_module("kotoyose.session")
             spec = registry.runtime_providers.get(provider)
-        cwd = prepared["cwd"]
-        options = prepared.get("builder_options", {})
         # child 専用の builder を先に使う。host の builder は child の引数 (cli_path など) を知らない。
         if child_builder is not None:
             built = child_builder(alias, effective, cwd, **options)

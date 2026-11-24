@@ -7,6 +7,14 @@ from dataclasses import dataclass
 from typing import Any, Protocol, TypeAlias, runtime_checkable
 
 
+class SDKConnectionError(Exception):
+    """A runtime could not establish its provider connection."""
+
+    def __init__(self, message: str = "", *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 @dataclass(frozen=True, slots=True)
 class RuntimeTextInput:
     """provider へ渡すユーザーテキスト。"""

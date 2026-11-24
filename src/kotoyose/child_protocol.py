@@ -22,6 +22,7 @@ PROTOCOL_VERSION = 2
 LOGIN_STATUS_FEATURE = "login-status"
 PROVIDER_DATA_FEATURE = "provider-data/1"
 PROVIDER_DATA_MCP_FEATURE = "provider-data-mcp/1"
+PROVIDER_DATA_UNRESTRICTED_FEATURE = "provider-data-unrestricted/1"
 WORKSPACE_POLICY_FEATURE = "workspace-policy/1"
 QUOTA_POLICY_REFUSAL = "quota refused by child policy"
 CONTROL_STREAM = 0
