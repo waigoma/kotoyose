@@ -99,6 +99,21 @@ def test_installer_repair_failure_dialog_names_the_log():
     assert r"$LOCALAPPDATA\kotoyose-child\logs\repair.log" in dialog
 
 
+def test_installer_and_uninstaller_confirm_before_closing_the_child():
+    installer = (ROOT / "child-app/installer/setup.nsi").read_text(encoding="utf-8")
+    for prefix, name in (("", ".onInit"), ("un.", "un.onInit")):
+        init = installer.split(f"Function {name}\n", 1)[1].split("FunctionEnd", 1)[0]
+        assert init.index("!insertmacro AcquireSetupMutex") < init.index(f"Call {prefix}StopChild")
+        assert f'!insertmacro StopChild "{prefix}"' in installer
+    flow = installer.split("Function ${PREFIX}StopChild", 1)[1].split("FunctionEnd", 1)[0]
+    check, close = flow.split("close_child:\n", 1)
+    assert check.index('" check "') < check.index("${If} $0 == 0\n        Return")
+    prompt, decline = check.split('"Kotoyose Child is running. Close it and continue?"', 1)
+    assert "MB_YESNO|MB_DEFBUTTON2" in prompt
+    assert "/SD IDYES IDYES close_child\n    SetErrorLevel 1\n    Quit" in decline
+    assert close.index('" close "') < close.index("${If} $0 == 0\n        Return") < close.index("Quit")
+
+
 def test_installer_names_every_provider_repair_marker():
     installer = (ROOT / "child-app/installer/setup.nsi").read_text(encoding="utf-8")
     catalog = json.loads((ROOT / "src/kotoyose/child_components.json").read_text(encoding="utf-8"))

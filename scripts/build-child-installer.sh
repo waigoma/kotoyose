@@ -45,6 +45,8 @@ cargo_target="$root/child-app/target"
 "$cargo" build --locked --release --target "$target" --target-dir "$cargo_target" --manifest-path child-app/Cargo.toml
 mkdir -p "$stage/bin/parts" "$stage/licenses"
 cp "$cargo_target/$target/release/"{kotoyose-child-app,kotoyose-child-background}.exe "$stage/bin/"
+x86_64-w64-mingw32-gcc -Os -s -Wall -Wextra -Werror -municode \
+    child-app/installer/stop_child.c -o "$stage/stop-child.exe" -ladvapi32
 cp LICENSE "$stage/licenses/Kotoyose.txt"
 "$cargo" metadata --locked --format-version 1 --filter-platform "$target" --manifest-path child-app/Cargo.toml \
     > "$stage/cargo-metadata.json"

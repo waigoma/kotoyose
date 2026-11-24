@@ -174,6 +174,18 @@ pub fn lock(home: &Path) -> Result<Option<File>> {
     }
 }
 
+pub fn instance_running(home: &Path) -> io::Result<bool> {
+    match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(home.join("instance.lock"))
+    {
+        Ok(file) => Ok(!try_lock(&file)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(unix)]
 fn try_lock(file: &File) -> io::Result<bool> {
     use std::os::fd::AsRawFd;

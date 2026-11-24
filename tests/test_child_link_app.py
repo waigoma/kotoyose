@@ -557,8 +557,8 @@ async def test_invalid_host_text_is_counted_and_reconnects(binary, host, child_e
         assert proc.returncode is None and host.hello_count == 3
 
 
-@pytest.mark.parametrize("stop_signal", [SIGHUP, SIGTERM])
-async def test_stop_signal_reaps_runner_tree(binary, host, child_env, tmp_path, stop_signal):
+@pytest.mark.parametrize("stop", [SIGHUP, SIGTERM, "quit"])
+async def test_stopping_the_link_reaps_runner_tree(binary, host, child_env, tmp_path, stop):
     home, env = child_env
     _policy(home, tmp_path)
     await enroll_child(issue(host), home, name="dev")
@@ -571,9 +571,16 @@ async def test_stop_signal_reaps_runner_tree(binary, host, child_env, tmp_path, 
             assert await asyncio.wait_for(anext(stream), 8) == "partial"
             await eventually(lambda: (home / "tree.grandchild").is_file())
             tree = pids(home / "starts") + pids(home / "tree.pid") + pids(home / "tree.grandchild")
-            proc.send_signal(stop_signal)
+            if stop == "quit":
+                status, _, stderr = await invoke(binary, env, "quit")
+                assert status == 0, stderr
+            else:
+                proc.send_signal(stop)
             assert await asyncio.wait_for(proc.wait(), 7) == 0
             assert reaped(*tree)
+            await eventually(lambda: host.live_for("dev") is None)
+            with pytest.raises(SDKConnectionError, match="offline"):
+                await asyncio.wait_for(anext(stream), 5)
         finally:
             await stream.aclose()
 

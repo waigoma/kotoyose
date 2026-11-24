@@ -397,7 +397,7 @@ pub fn run(background: bool) -> Result<()> {
                 let runtime = crate::runtime()?;
                 let local = tokio::task::LocalSet::new();
                 runtime.block_on(local.run_until(async move {
-                    let _listener = listener.listen(commands.clone())?;
+                    let _listener = listener.listen(commands.clone(), stop.clone())?;
                     if !background {
                         tokio::task::spawn_local(async move {
                             if crate::signal().await.is_ok() {

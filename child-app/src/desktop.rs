@@ -124,7 +124,7 @@ pub async fn run(
                 },
             };
             match request {
-                None => break None,
+                None => break (Action::Exit { restart: false }, None),
                 Some(Request::Open) => {
                     if server.as_ref().is_none_or(web::Server::finished) {
                         match web::Server::start(
@@ -171,7 +171,7 @@ pub async fn run(
                         } else {
                             reply
                         };
-                        break Some((action, reply));
+                        break (action, reply);
                     }
                 }
             }
@@ -181,9 +181,7 @@ pub async fn run(
         if !link_done {
             let _ = link_task.await;
         }
-        let Some((action, reply)) = request else {
-            return Ok(false);
-        };
+        let (action, reply) = request;
         match action {
             Action::Components(job) => job.run(&home).await,
             Action::Exit { restart } => {

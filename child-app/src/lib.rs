@@ -108,15 +108,16 @@ async fn signal() -> std::io::Result<()> {
     }
 }
 
-fn watch_stop() -> watch::Receiver<bool> {
+fn watch_stop() -> (watch::Sender<bool>, watch::Receiver<bool>) {
     let (stop, stopping) = watch::channel(false);
+    let signal_stop = stop.clone();
     tokio::task::spawn_local(async move {
         if let Err(error) = signal().await {
             tracing::error!("cannot watch for stop signal: {}", error.kind());
         }
-        let _ = stop.send(true);
+        let _ = signal_stop.send(true);
     });
-    stopping
+    (stop, stopping)
 }
 
 async fn run(home: &Path, stopping: &mut watch::Receiver<bool>, monitor: &Control) -> Result<()> {
@@ -197,6 +198,7 @@ enum Command {
     Enroll { code: String, name: String },
     Run { no_tray: bool },
     Ui,
+    Quit,
     Status,
     Autostart(Autostart),
     Repair { previous: Option<OsString> },
@@ -208,7 +210,7 @@ enum Autostart {
     Status,
 }
 
-const USAGE: &str = "Usage: kotoyose-child-app enroll <code> --name <name> | run [--no-tray] | ui | status | autostart on|off|status | repair";
+const USAGE: &str = "Usage: kotoyose-child-app enroll <code> --name <name> | run [--no-tray] | ui | quit | status | autostart on|off|status | repair";
 
 fn arguments(args: &[OsString]) -> Result<Option<Command>> {
     match args {
@@ -222,6 +224,7 @@ fn arguments(args: &[OsString]) -> Result<Option<Command>> {
         }
         [] => Ok(Some(Command::Run { no_tray: false })),
         [command] if command == "ui" => Ok(Some(Command::Ui)),
+        [command] if command == "quit" => Ok(Some(Command::Quit)),
         [command] if command == "run" => Ok(Some(Command::Run { no_tray: false })),
         [command, flag] if command == "run" && flag == "--no-tray" => {
             Ok(Some(Command::Run { no_tray: true }))
@@ -278,6 +281,9 @@ async fn entry(command: Command) -> Result<()> {
         }
     }
     let home = state::home()?;
+    if matches!(command, Command::Quit) {
+        return instance::quit(&home);
+    }
     if let Command::Repair { previous } = command {
         #[cfg(windows)]
         return parts::repair(&home, previous.as_deref()).await;
@@ -302,15 +308,17 @@ async fn entry(command: Command) -> Result<()> {
         }
         return Ok(());
     }
-    let mut stopping = watch_stop();
+    let (stop, mut stopping) = watch_stop();
     let (code, name) = match command {
         Command::Run { no_tray } => {
             let _ = no_tray;
-            return run_terminal(home, stopping, desktop::Mode::Terminal).await;
+            return run_terminal(home, stop, stopping, desktop::Mode::Terminal).await;
         }
-        Command::Ui => return run_terminal(home, stopping, desktop::Mode::Preview).await,
+        Command::Ui => return run_terminal(home, stop, stopping, desktop::Mode::Preview).await,
         Command::Enroll { code, name } => (code, name),
-        Command::Status | Command::Autostart(_) | Command::Repair { .. } => unreachable!(),
+        Command::Status | Command::Quit | Command::Autostart(_) | Command::Repair { .. } => {
+            unreachable!()
+        }
     };
     let mut backoff = Backoff::new();
     let _lock = loop {
@@ -336,6 +344,7 @@ async fn entry(command: Command) -> Result<()> {
 
 async fn run_terminal(
     home: std::path::PathBuf,
+    stop: watch::Sender<bool>,
     shutdown: watch::Receiver<bool>,
     mode: desktop::Mode,
 ) -> Result<()> {
@@ -348,7 +357,7 @@ async fn run_terminal(
     let state = Arc::new(Control::new(|| {}));
     let (commands, inbox) = mpsc::channel(8);
     mode.request_initial_page(&home, &commands);
-    let listener = listener.listen(commands.clone())?;
+    let listener = listener.listen(commands.clone(), stop)?;
     let result = desktop::run(
         home,
         state,

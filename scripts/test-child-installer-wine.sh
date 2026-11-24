@@ -32,6 +32,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
+wait_for_output() {
+    for (( attempt = 0; attempt < 150; attempt++ )); do
+        [[ ! -s "$1" ]] || return 0
+        sleep 0.1
+    done
+    echo "Process did not write to $1" >&2
+    return 1
+}
+
+wait_for_exit() {
+    # The uninstaller's temporary copy can spend 20 seconds closing an old app.
+    for (( attempt = 0; attempt < 300; attempt++ )); do
+        kill -0 "$1" 2>/dev/null || return 0
+        sleep 0.1
+    done
+    echo "Process $1 did not exit" >&2
+    return 1
+}
+
 # NSIS requires /D to be last and the path to be passed without literal quotes.
 custom='C:\Program Choices\Kotoyose Test'
 expected_exe="$custom\\$version\bin\kotoyose-child-background.exe"
@@ -64,10 +83,12 @@ x86_64-w64-mingw32-gcc -Wall -Wextra -Werror "$root/tests/fixtures/child_login_w
 KOTOYOSE_CHILD_HOME='C:\kotoyose-smoke-child' WINEPATH='C:\kotoyose-fake-bin' \
     wine "$installed/bin/kotoyose-child-app.exe" ui > "$scratch/settings-url" &
 ui_pid=$!
-python3 - "$scratch/settings-url" "$WINEPREFIX/drive_c/kotoyose-fake-bin" <<'PYUI'
+python3 - "$scratch/settings-url" "$WINEPREFIX/drive_c/kotoyose-fake-bin" "$ui_pid" <<'PYUI'
 import json
+import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -134,7 +155,7 @@ assert json.loads(request("/api/login/claude", method="DELETE")) == {"state": "c
 assert_stopped(pids)
 
 pids = start_held_login()
-subprocess.run(["wine", "taskkill", "/F", "/IM", "kotoyose-child-app.exe"], check=True, timeout=15)
+os.kill(int(sys.argv[3]), signal.SIGKILL)
 assert_stopped(pids)
 PYUI
 if wait "$ui_pid"; then
@@ -166,9 +187,20 @@ mkdir -p "$old/bin"
 mkdir -p "$install_root/notes"
 echo keep > "$install_root/notes/keep.txt"
 wine reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\KotoyoseChild' /v DisplayVersion /d 0.0.1 /f
+wine "$installed/bin/kotoyose-child-app.exe" ui > "$scratch/upgrade-url" &
+upgrade_pid=$!
+wait_for_output "$scratch/upgrade-url"
+grep -q '^http://127\.0\.0\.1:' "$scratch/upgrade-url"
+endpoint=$(find "$WINEPREFIX/drive_c/users" -path '*/kotoyose-child/instance.endpoint' -print -quit)
+test -f "$endpoint"
+rm -- "$installed/python/kotoyose-ready"
 wine cmd.exe /c "start /wait C:\kotoyose-setup.exe /S /D=$custom"
+wait_for_exit "$upgrade_pid"
+wait "$upgrade_pid"
+test ! -e "$endpoint"
 test -f "$installed/python/kotoyose-ready"
 test -f "$old/bin/kotoyose-child-app.exe"
+echo 'Wine silent upgrade gracefully closed the running app and installed the runtime.'
 if [[ -f "$installed/python/claude.needs-reinstall" ]]; then
     echo 'Upgrade kept Claude for Repair.'
 else
@@ -182,7 +214,33 @@ wine cmd.exe /c "start /wait C:\kotoyose-setup.exe /S /D=C:\Program Choices\Some
 test ! -e "$WINEPREFIX/drive_c/Program Choices/Somewhere Else/$version/bin/kotoyose-child-app.exe"
 test -f "$installed/bin/kotoyose-child-background.exe"
 
+# Simulate a pre-quit background app and its runtime. An identical image name
+# outside the install root must survive the uninstaller's fallback.
+fixture="$WINEPREFIX/drive_c/kotoyose-fake-bin/claude.exe"
+outside="$WINEPREFIX/drive_c/kotoyose-fake-bin/kotoyose-child-background.exe"
+cp -- "$fixture" "$old/bin/kotoyose-child-background.exe"
+cp -- "$fixture" "$old/python/python.exe"
+cp -- "$fixture" "$outside"
+wine reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\KotoyoseChild' /v DisplayVersion /d 0.0.1 /f
+wine "$old/bin/kotoyose-child-background.exe" --hold-lock > "$scratch/legacy-ready" &
+legacy_pid=$!
+wine "$old/python/python.exe" --hold > "$scratch/python-ready" &
+python_pid=$!
+wine "$outside" --hold > "$scratch/outside-ready" &
+outside_pid=$!
+wait_for_output "$scratch/legacy-ready"
+wait_for_output "$scratch/python-ready"
+wait_for_output "$scratch/outside-ready"
 wine "$install_root/Uninstall.exe" /S
+wait_for_exit "$legacy_pid"
+wait_for_exit "$python_pid"
+# Both fixtures sleep indefinitely after reporting readiness. Wine's launcher
+# can return zero when another Windows process calls TerminateProcess.
+wait "$legacy_pid" || true
+wait "$python_pid" || true
+kill -0 "$outside_pid"
+kill -KILL "$outside_pid"
+wait "$outside_pid" || true
 for (( attempt = 0; attempt < 100; attempt++ )); do
     [[ -d "$installed" ]] || break
     sleep 0.1

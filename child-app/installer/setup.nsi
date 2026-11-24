@@ -34,6 +34,7 @@ Var PreviousVersion
 Var RuntimeFailed
 Var InstallerMutex
 Var OtherRoot
+Var ShutdownRoot
 
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
@@ -65,7 +66,7 @@ SectionEnd
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_AUTOSTART} "Opens Kotoyose Child in the system tray when you sign in to Windows."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
-!macro CheckInstance
+!macro AcquireSetupMutex
     ; The process owns this handle until the installer exits.
     System::Call 'kernel32::SetLastError(i 0)'
     System::Call 'kernel32::CreateMutexW(p 0, i 0, w "KotoyoseChildInstaller") p .r0 ?e'
@@ -80,22 +81,44 @@ SectionEnd
         Abort
     ${EndIf}
     StrCpy $InstallerMutex $0
-
-    ; The running child holds the first byte for its entire lifetime.
-    ${If} ${FileExists} "$LOCALAPPDATA\kotoyose-child\instance.lock"
-        System::Call 'kernel32::CreateFileW(w "$LOCALAPPDATA\kotoyose-child\instance.lock", i 0xC0000000, i 7, p 0, i 3, i 0x80, p 0) p .r0'
-        StrCpy $1 0
-        ${If} $0 != -1
-            System::Call 'kernel32::LockFile(p r0, i 0, i 0, i 1, i 0) i .r1'
-            System::Call 'kernel32::CloseHandle(p r0)'
-        ${EndIf}
-        ${If} $1 == 0
-            MessageBox MB_ICONEXCLAMATION|MB_OK "Exit Kotoyose Child from the system tray, then try again." /SD IDOK
-            SetErrorLevel 1
-            Abort
-        ${EndIf}
-    ${EndIf}
 !macroend
+
+!macro StopChild PREFIX
+Function ${PREFIX}StopChild
+    InitPluginsDir
+    IfFileExists "$PLUGINSDIR\stop-child.exe" +2
+    File /oname=$PLUGINSDIR\stop-child.exe "${PAYLOAD}/stop-child.exe"
+    nsExec::Exec /TIMEOUT=5000 '"$PLUGINSDIR\stop-child.exe" check "$LOCALAPPDATA\kotoyose-child"'
+    Pop $0
+    ${If} $0 == 0
+        Return
+    ${EndIf}
+    ${If} $0 != 1
+        Goto lock_error
+    ${EndIf}
+    MessageBox MB_ICONQUESTION|MB_YESNO|MB_DEFBUTTON2 "Kotoyose Child is running. Close it and continue?" /SD IDYES IDYES close_child
+    SetErrorLevel 1
+    Quit
+
+close_child:
+    nsExec::Exec /TIMEOUT=25000 '"$PLUGINSDIR\stop-child.exe" close "$LOCALAPPDATA\kotoyose-child" "$ShutdownRoot\."'
+    Pop $0
+    ${If} $0 == 0
+        Return
+    ${EndIf}
+    MessageBox MB_ICONSTOP|MB_OK "Setup could not close Kotoyose Child. Exit it from the system tray, then try again." /SD IDOK
+    SetErrorLevel 1
+    Quit
+
+lock_error:
+    MessageBox MB_ICONSTOP|MB_OK "Setup could not check whether Kotoyose Child is running. Check access to the child state folder, then try again." /SD IDOK
+    SetErrorLevel 1
+    Quit
+FunctionEnd
+!macroend
+
+!insertmacro StopChild ""
+!insertmacro StopChild "un."
 
 Function .onInit
     SetShellVarContext current
@@ -105,7 +128,15 @@ Function .onInit
         Abort
     ${EndIf}
     SetRegView 64
-    !insertmacro CheckInstance
+    !insertmacro AcquireSetupMutex
+    ReadRegStr $ShutdownRoot HKCU "${ARP}" "InstallRoot"
+    ${If} $ShutdownRoot == ""
+        ReadRegStr $ShutdownRoot HKCU "${ARP}" "InstallLocation"
+    ${EndIf}
+    ${If} $ShutdownRoot == ""
+        StrCpy $ShutdownRoot "${PRODUCT_ROOT}"
+    ${EndIf}
+    Call StopChild
 FunctionEnd
 
 Function LaunchChild
@@ -175,6 +206,7 @@ remove_other:
         SetErrorLevel 1
         Abort
     ${EndIf}
+    Call StopChild
     ; The uninstaller takes the same mutex. Release it, wait, then take it back.
     Call ReleaseInstallerMutex
     ExecWait '"$OtherRoot\Uninstall.exe" /S _?=$OtherRoot' $2
@@ -223,6 +255,7 @@ FunctionEnd
 
 Section -Install
     Call CheckDirectory
+    Call StopChild
     ${If} ${FileExists} "$INSTDIR\${PRODUCT_VERSION}\*"
     ${AndIfNot} ${FileExists} "$INSTDIR\${PRODUCT_VERSION}\kotoyose-child.install"
         ; Earlier installers had no marker, and only used the default location.
@@ -293,7 +326,9 @@ Function un.onInit
     IfFileExists "$INSTDIR\${PRODUCT_VERSION}\kotoyose-child.install" +3
         SetErrorLevel 1
         Abort
-    !insertmacro CheckInstance
+    !insertmacro AcquireSetupMutex
+    StrCpy $ShutdownRoot "$INSTDIR"
+    Call un.StopChild
 FunctionEnd
 
 !macro RemoveInstalledFolder NAME
@@ -304,6 +339,7 @@ FunctionEnd
 
 Section "un.Program files" UN_SEC_BASE
     SectionIn RO
+    Call un.StopChild
     SetOutPath "$LOCALAPPDATA"
     ; Remove marked versions and older versions identified by their app executables.
     FindFirst $0 $1 "$INSTDIR\*"
