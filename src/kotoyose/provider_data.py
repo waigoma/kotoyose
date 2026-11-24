@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 from .acp_spec import AcpSpec
 from .cli_install_spec import CliArtifact, CliInstallSpec
 from .print_cli_grok_profile import (
-    DEVICE_LOGIN_URL_PATTERN, GROK_ACP_READ_ARGV, GROK_DEVICE_CODE_PATTERN, GROK_SIGNED_OUT_PATTERN,
+    DEVICE_LOGIN_URL_PATTERN, GROK_ACP_READ_ARGV, GROK_ACP_WRITE_ARGV, GROK_DEVICE_CODE_PATTERN,
+    GROK_INTEGRATION_ENV, GROK_SIGNED_OUT_PATTERN,
 )
 from .print_cli_profiles import PrintCliProfile, builtin_print_cli_profiles
 from .provider_login import LoginFlowKind, PrintCliLoginSpec
@@ -40,6 +41,7 @@ _SHELL = re.compile(
 )
 _CREDENTIAL = re.compile(r"(?i)(api[_-]?key|token|secret|password|credential)")
 _ACP_ARGV = {("acp", "--model", "{model}"), GROK_ACP_READ_ARGV}
+_ACP_WRITE_ARGV = {GROK_ACP_WRITE_ARGV}
 _LOGIN_ARGV = {("login",), ("login", "--device-auth")}
 _STATUS_ARGV = {("status",), ("login", "status"), ("models",)}
 _PRINT_ARGV = {("--", "{prompt}"), ("--prompt={prompt}",)}
@@ -212,12 +214,13 @@ def _argv(value, allowed, placeholders):
     raise ValueError("unsupported declaration arguments")
 
 
-def _command(value, operation, allowed, placeholders):
-    obj = _object(value, ("argv", "placeholders"))
-    argv = _argv(obj["argv"], allowed, {f"{{{name}}}" for name in placeholders})
-    if obj["placeholders"] != list(placeholders):
-        raise ValueError(f"{operation} placeholders do not match the driver contract")
-    return argv
+def _acp_commands(value) -> tuple[AcpSpec, AcpSpec | None]:
+    obj = _object(value, ("argv", "placeholders"), ("write_argv",))
+    if obj["placeholders"] != ["model"]:
+        raise ValueError("acp placeholders do not match the driver contract")
+    read = AcpSpec(_argv(obj["argv"], _ACP_ARGV, {"{model}"}))
+    write = AcpSpec(_argv(obj["write_argv"], _ACP_WRITE_ARGV, {"{model}"})) if "write_argv" in obj else None
+    return read, write
 
 
 def _timeout(operation, value, maximum):
@@ -251,6 +254,29 @@ class Platform:
     binary: str
     capability: str
 
+    def supports(self, capability: str) -> bool:
+        if capability == "read":
+            return self.capability in ("read", "write")
+        return capability == "write" and self.capability == "write"
+
+
+@dataclass(frozen=True)
+class Isolation:
+    keep_home_env: tuple[str, ...]
+    env: tuple[tuple[str, str], ...]
+
+
+def _isolation(value, acp: AcpSpec | None, platforms: list[Platform]) -> Isolation:
+    obj = _object(value, ("private_home", "keep_home_env", "env"))
+    if (
+        acp is None or acp.argv != GROK_ACP_READ_ARGV
+        or any(row.artifact.os != "linux" for row in platforms)
+        or obj["private_home"] is not True or obj["keep_home_env"] != ["GROK_HOME"]
+        or obj["env"] != dict(GROK_INTEGRATION_ENV)
+    ):
+        raise ValueError("unsupported declaration isolation")
+    return Isolation(("GROK_HOME",), GROK_INTEGRATION_ENV)
+
 
 @dataclass(frozen=True)
 class Declaration:
@@ -269,6 +295,8 @@ class Declaration:
     login_hosts: tuple[str, ...]
     runtime_hosts: tuple[str, ...]
     acp: AcpSpec | None
+    acp_write: AcpSpec | None
+    isolation: Isolation | None
     print_argv: tuple[str, ...]
     prompt_via: str
     login: PrintCliLoginSpec
@@ -282,6 +310,10 @@ class Declaration:
 
     def platform(self, key):
         return next((row for row in self.platforms if row.artifact.platform == key), None)
+
+    @property
+    def supports_write(self) -> bool:
+        return self.acp_write is not None and any(row.supports("write") for row in self.platforms)
 
     def offer(self):
         return {"id": self.id, "sha256": self.sha256, "document": self.document}
@@ -304,6 +336,11 @@ class Declaration:
         if self.acp is not None:
             rows.append({
                 "operation": "acp", "argv": [binary, *self.acp.argv],
+                "placeholders": {"model": "child-validated model id"},
+            })
+        if self.acp_write is not None and row.supports("write"):
+            rows.append({
+                "operation": "acp (write)", "argv": [binary, *self.acp_write.argv],
                 "placeholders": {"model": "child-validated model id"},
             })
         if self.driver == "cli.print":
@@ -374,7 +411,8 @@ def parse_declaration(raw: bytes) -> Declaration:
     if not isinstance(driver_id, str) or driver_id not in DATA_DRIVERS:
         raise ValueError("unsupported data driver contract")
     block = "acp" if driver_id == "cli.acp" else "print"
-    _object(body, ("schema", "identity", "driver", "platforms", "connection_kinds", "network", "operations", block), ("output_guard_env", "child_turn"))
+    _object(body, ("schema", "identity", "driver", "platforms", "connection_kinds", "network", "operations", block),
+            ("output_guard_env", "child_turn", "isolation"))
     if body["schema"] != SCHEMA:
         raise ValueError("unsupported declaration schema")
     if body.get("child_turn", {"skill_format": "none"}) != {"skill_format": "none"}:
@@ -417,11 +455,11 @@ def parse_declaration(raw: bytes) -> Declaration:
         raise ValueError("platforms must share an exact release version")
     operations = _object(body["operations"], ("login", "status"))
     login, login_flow, status_timeout = _login_operations(operations, login_hosts)
-    acp = None
+    acp = acp_write = None
     print_argv = ()
     prompt_via = "argv"
     if driver_id == "cli.acp":
-        acp = AcpSpec(_command(body["acp"], "acp", _ACP_ARGV, ("model",)))
+        acp, acp_write = _acp_commands(body["acp"])
     else:
         printed = _object(body["print"], ("argv", "placeholders"), ("parser", "mode", "prompt"))
         if printed.get("parser", "text") != "text" or printed.get("mode", "read") != "read":
@@ -432,12 +470,17 @@ def parse_declaration(raw: bytes) -> Declaration:
         if prompt_via not in ("argv", "stdin"):
             raise ValueError("unsupported print prompt transport")
         print_argv = _print_arguments(printed["argv"], stdin=prompt_via == "stdin")
+    isolation = _isolation(body["isolation"], acp, platforms) if "isolation" in body else None
+    if any(row.supports("write") for row in platforms) and acp_write is None:
+        raise ValueError("write capability requires a sandboxed ACP write_argv")
+    if acp_write is not None and isolation is None:
+        raise ValueError("ACP write_argv requires Grok isolation on Linux")
     return Declaration(
         document, hashlib.sha256(raw).hexdigest(), identifier(identity["id"]), identifier(identity["profile_id"]),
         _array(identity.get("aliases", []), identifier, 8), _display_text(identity["display_name"]),
         _display_text(identity["publisher"]), driver_id, driver["contract_version"],
         CliInstallSpec(versions.pop(), tuple(row.artifact for row in platforms)), tuple(platforms),
-        download, login_hosts, runtime, acp, print_argv, prompt_via,
+        download, login_hosts, runtime, acp, acp_write, isolation, print_argv, prompt_via,
         login, login_flow, status_timeout,
         _array(body.get("output_guard_env", []), _env_name, 16),
     )

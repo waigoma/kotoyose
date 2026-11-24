@@ -24,6 +24,7 @@ from ..print_cli_home import PrintCliHomeBusyError, use_login_home
 from ..print_cli_profiles import (
     PrintCliProfile, build_print_cli_env, get_print_cli_profile, resolve_print_cli_binary,
 )
+from ..provider_data_runtime import DeclarationRejected
 from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTurnError, prompt_has_images, prompt_text
 
 log = structlog.get_logger()
@@ -67,6 +68,7 @@ class AcpRuntimeSession:
         self.idle_seconds = idle_seconds
         self._lock = asyncio.Lock()
         self._process: AcpClient | None = None
+        self._approval_watch: asyncio.Task | None = None
         self._leases = ExitStack()
         self._idle: asyncio.TimerHandle | None = None
         self.invalidated = False
@@ -82,6 +84,10 @@ class AcpRuntimeSession:
             self._idle.cancel()
             self._idle = None
         try:
+            if self._approval_watch is not None:
+                self._approval_watch.cancel()
+                await asyncio.gather(self._approval_watch, return_exceptions=True)
+                self._approval_watch = None
             if self._process is not None:
                 pid = self._process.process.pid if self.profile.data_declaration is not None else 0
                 if pid:
@@ -132,19 +138,33 @@ class AcpRuntimeSession:
         assert spec is not None
         if self._fixed_cwd is None:
             self.cwd = Path(self._leases.enter_context(tempfile.TemporaryDirectory(prefix="kotoyose-acp-chat-")))
-        if self.profile.data_declaration is not None:
+        declaration = self.profile.data_declaration
+        child_home = None
+        approval = None
+        capability = "write" if self.policy.sandboxed_child_write else "read"
+        if declaration is not None:
             from ..provider_data import reject_option_value
-            from ..provider_data_child import execution_home
-            from ..provider_data_runtime import data_env, managed_binary, read_permission_policy, register_declared_process
+            from ..provider_data_child import approved_for, execution_home, watch_approval
+            from ..provider_data_runtime import (
+                acp_data_env, checked_write_cwd, managed_binary, register_declared_process, require_landlock,
+            )
 
-            self.policy = read_permission_policy()
             self.mcp_servers = []
             try:
                 reject_option_value(self.model, "model")
             except ValueError as exc:
                 raise AcpError("unsupported_acp_model") from exc
-            self.binary = managed_binary(self.profile.data_declaration, execution_home())
-            env = data_env()
+            child_home = execution_home()
+            self.binary = managed_binary(declaration, child_home)
+            if child_home is not None:
+                approval = approved_for(child_home, declaration, capability)
+            if capability == "write":
+                if child_home is None or self._fixed_cwd is None or declaration.acp_write is None:
+                    raise AcpError("unsupported_acp_write")
+                self.cwd = checked_write_cwd(self._fixed_cwd, child_home)
+                require_landlock()
+                spec = declaration.acp_write
+            env = acp_data_env(declaration, child_home)
         else:
             env = build_print_cli_env(self.profile, self.home, minimal=True)
             env.update(spec.env)
@@ -152,8 +172,12 @@ class AcpRuntimeSession:
             [str(self.binary), *spec.arguments(self.model, mcp_servers=self.mcp_servers)],
             cwd=self.cwd, env=env,
         )
-        if self.profile.data_declaration is not None and self._process.process.pid:
-            register_declared_process(self.profile.data_declaration.id, self._process.process.pid)
+        if declaration is not None and (pid := self._process.process.pid):
+            register_declared_process(declaration.id, pid)
+            if child_home is not None and approval is not None:
+                # The approval can change while the subprocess is starting.
+                approved_for(child_home, declaration, capability, generation=approval.generation)
+                self._approval_watch = asyncio.create_task(watch_approval(child_home, approval, pid))
         resumed = await self._process.start_session(
             spec, cwd=str(self.cwd), mcp_servers=self.mcp_servers,
             session_id=self.session_id, model=self.model,
@@ -208,6 +232,8 @@ class AcpRuntimeSession:
         async with self._lock:
             try:
                 return await self._run(prompt, turn)
+            except DeclarationRejected as exc:
+                raise RuntimeTurnError(str(exc), partial_result=self._result(turn), retryable=False) from None
             except (AcpError, TimeoutError, OSError) as exc:
                 reason = exc.reason if isinstance(exc, AcpError) else (
                     "timeout" if isinstance(exc, TimeoutError) else "provider_error"
@@ -293,6 +319,7 @@ def acp_binding(config: HarnessConfig, preset: ModelPreset, cwd_override: str | 
 def build_acp_session(
     preset: ModelPreset, cwd_override: str | None, session_id: str | None, headers: dict[str, str] | None,
     *, config: HarnessConfig | None = None, settings: NativeExecutionConfig | None = None,
+    child_data_write: bool = False,
 ) -> AcpRuntimeSession:
     """route と alias から、まだプロセスを持たないホスト用セッションを作る。"""
     from ..config import _inject_mcp_request_headers, resolve_mcp_secrets, resolve_prompt_texts
@@ -329,12 +356,20 @@ def build_acp_session(
     instructions = "\n".join(resolve_prompt_texts(config.resolve_prompt_files(preset)))
     if preset.output_schema is not None:
         instructions = compose_print_cli_prompt(instructions, "", output_contract="json", output_schema=preset.output_schema)
-    if profile.data_declaration is not None:
+    if child_data_write:
+        from ..provider_data_child import execution_home
+
+        declaration = profile.data_declaration
+        if (declaration is None or not declaration.supports_write or execution_home() is None or not cwd_override
+                or preset.agent is None or preset.agent.surface != "write"):
+            raise SDKConnectionError("data provider write requires an approved child workspace")
+    if profile.data_declaration is not None and not child_data_write:
         policy = read_permission_policy()
     else:
         policy = AcpPermissionPolicy(
             preset.agent.surface if preset.agent is not None else "read", "host",
             tuple(preset.tools) if preset.tools is not None else None, tuple(preset.deny),
+            sandboxed_child_write=child_data_write,
         )
     return AcpRuntimeSession(
         profile, binary.absolute(), login_home,

@@ -13,6 +13,8 @@ import sys
 import time
 from pathlib import Path
 from textwrap import dedent
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -28,7 +30,7 @@ from kotoyose.child_server import ChildHub
 from kotoyose.child_turn import ChildTurnError, _build_runtime, _prepare
 from kotoyose.cli_install_spec import platform_key
 from kotoyose.config import HarnessConfig
-from kotoyose.print_cli_grok_profile import grok_profile
+from kotoyose.print_cli_grok_profile import GROK_ACP_WRITE_ARGV, GROK_INTEGRATION_ENV, grok_profile
 from kotoyose.provider_data import parse_declaration, parse_offers, validate_catalog
 from kotoyose.provider_data_child import (
     approve,
@@ -40,17 +42,20 @@ from kotoyose.provider_data_child import (
     use_approved,
     validate_request,
 )
-from kotoyose import provider_data_download
+from kotoyose import provider_data_download, provider_data_runtime
 from kotoyose.provider_data_host import host_catalog, reload_catalog, upload_declaration
 from kotoyose.provider_data_runtime import (
     DeclarationRejected,
+    acp_data_env,
     data_env,
     install_local,
     installed_path,
     operation,
+    track_process,
+    untrack_process,
 )
 from kotoyose.print_cli_profiles import get_print_cli_profile
-from kotoyose.runtime.base import RuntimeEvent, RuntimeResult
+from kotoyose.runtime.base import RuntimeEvent, RuntimeResult, RuntimeTurnError
 from kotoyose.runtime.child import ChildRuntimeSession
 from kotoyose.session import get_or_resume_client
 
@@ -671,21 +676,27 @@ def test_data_env_drops_credential_names_and_keeps_the_login_location(monkeypatc
     assert "GITHUB_TOKEN" not in env
 
 
-def test_read_surface_denies_write_and_execute_and_there_is_no_os_sandbox():
+@pytest.mark.parametrize("surface,place,sandboxed,write_allowed", [
+    ("read", "host", False, False),
+    ("write", "host", False, False),
+    ("write", "isolated", False, True),
+    ("write", "host", True, True),
+])
+def test_data_acp_permission_kinds(surface, place, sandboxed, write_allowed):
+    from kotoyose.acp_turn import AcpPermissionPolicy
     from kotoyose.provider_data_runtime import read_permission_policy
 
-    policy = read_permission_policy()
+    policy = (read_permission_policy() if surface == "read" else
+              AcpPermissionPolicy(surface, place, sandboxed_child_write=sandboxed))
     options = [
         {"kind": "allow_once", "optionId": "yes"},
         {"kind": "reject_once", "optionId": "no"},
     ]
-    for kind in ("edit", "delete", "execute"):
+    reads = {"read", "search", "think"}
+    writes = {"edit", "delete", "move", "execute"}
+    for kind in reads | writes | {"fetch", "switch_mode", "other", "mcp", "unknown"}:
         _response, event = policy.decide({"toolCall": {"kind": kind, "title": kind}, "options": options})
-        assert event.summary == "denied"
-    _response, event = policy.decide({"toolCall": {"kind": "read", "title": "read"}, "options": options})
-    assert event.summary == "allowed"
-    with pytest.raises(ModuleNotFoundError):
-        import kotoyose.provider_data_sandbox  # noqa: F401
+        assert event.summary == ("allowed" if kind in reads or (write_allowed and kind in writes) else "denied")
 
 
 def test_artifact_urls_reject_encoded_dot_and_slash_and_non_https():
@@ -865,7 +876,7 @@ def test_grok_build_declaration_matches_the_host_pin_and_read_contract():
     assert row.install.version == host.install.version
     assert tuple(item.artifact.platform for item in row.platforms) == ("linux-x64",)
     target = row.platform("linux-x64")
-    assert target.capability == "read"
+    assert target.capability == "write"
     assert target.binary == host.binary
     assert target.artifact.digest == pin.digest
     assert target.artifact.url_templates == tuple(
@@ -876,6 +887,7 @@ def test_grok_build_declaration_matches_the_host_pin_and_read_contract():
     assert row.login == host.login
     assert row.login_flow == host.login_flow
     assert row.acp.argv == ("--sandbox", "read-only") + host.surfaces["read"].extra_args + host.acp.argv
+    assert row.acp_write.argv == GROK_ACP_WRITE_ARGV
     assert validate_catalog((row,)) == (row,)
 
 
@@ -888,6 +900,228 @@ def _grok_host_config() -> dict:
         "routes": {"grok": {"driver": "cli.acp", "profile": "grok-build", "connection": "dev", "model": "fake-model"}},
         "models": {"grok-read": {"route": "grok", "on": "child:box"}},
     }
+
+
+def _grok_write_alias(config, workspace):
+    config["models"]["grok-write"] = {
+        "route": "grok", "on": "child:box", "agent": {"place": "host", "surface": "write"},
+        "allow_cwd_override": True, "cwd_allowed_roots": [str(workspace)],
+    }
+
+
+def _grok_account(monkeypatch, home):
+    import pwd
+
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_dir=str(home)))
+    monkeypatch.setenv("HOME", str(home))
+
+
+def _landlock_file(monkeypatch, path):
+    path.write_text("capability,landlock,yama\n")
+    monkeypatch.setattr(provider_data_runtime, "_LSM_LIST", path)
+    return path
+
+
+def test_data_write_alias_requires_child_placement_and_write_argv(tmp_path):
+    upload_declaration(_GROK_DECLARATION.read_bytes())
+    config = _grok_host_config()
+    _grok_write_alias(config, tmp_path)
+    assert HarnessConfig.model_validate(config).preset_for("grok-write").agent.surface == "write"
+    config["models"].pop("grok-read")
+    config["connections"]["dev"]["on"] = config["models"]["grok-write"]["on"] = "local"
+    with pytest.raises(ValueError, match="write requires on: child"):
+        HarnessConfig.model_validate(config)
+
+    upload_declaration(_declaration())
+    config["connections"]["dev"].update(provider="fake-cli", profile="fake-cli", on="child:box")
+    config["routes"]["grok"]["profile"] = "fake-cli"
+    config["models"]["grok-write"]["on"] = "child:box"
+    with pytest.raises(ValueError, match="write_argv"):
+        HarnessConfig.model_validate(config)
+
+
+def test_grok_private_acp_home_and_environment(tmp_path, monkeypatch):
+    row = parse_declaration(_GROK_DECLARATION.read_bytes())
+    home = tmp_path / "child"
+    home.mkdir(mode=0o700)
+    real_home = tmp_path / "owner"
+    real_home.mkdir(mode=0o700)
+    grok_home = real_home / ".grok"
+    grok_home.mkdir(mode=0o700)
+    _grok_account(monkeypatch, real_home)
+    for key in ("USERPROFILE", "TMPDIR", "GROK_HOME", "XDG_CONFIG_HOME", "GROK_CLAUDE_HOOKS_ENABLED", "API_TOKEN"):
+        monkeypatch.setenv(key, str(real_home / "inherited"))
+    env = acp_data_env(row, home)
+    private = home / "provider-data" / row.id / "home"
+    assert env["HOME"] == str(private)
+    assert stat.S_IMODE(private.stat().st_mode) == 0o700
+    assert {key: value for key, value in env.items() if str(real_home) in value} == {"GROK_HOME": str(real_home / ".grok")}
+    assert {key: value for key, value in env.items() if key.endswith("_ENABLED")} == dict(GROK_INTEGRATION_ENV)
+    assert data_env()["HOME"] == str(real_home)
+    assert "GROK_HOME" not in data_env()
+    monkeypatch.delenv("HOME")
+    assert acp_data_env(row, home)["GROK_HOME"] == str(grok_home)
+
+    private.rmdir()
+    private.symlink_to(real_home, target_is_directory=True)
+    with pytest.raises(OSError):
+        acp_data_env(row, home)
+    private.unlink()
+    grok_home.rmdir()
+    grok_home.symlink_to(private, target_is_directory=True)
+    with pytest.raises(DeclarationRejected, match="without symlinks"):
+        acp_data_env(row, home)
+
+
+@pytest.mark.parametrize("problem, error", [
+    ("env-relative", "HOME to match"),
+    ("env-parent", "HOME to match"),
+    ("env-mismatch", "HOME to match"),
+    ("account-relative", "absolute OS account home"),
+    ("account-parent", "absolute OS account home"),
+    ("missing", "existing OS account home and ~/.grok directory"),
+    ("file", "directory without symlinks"),
+    ("home-group-write", "not group/world-writable"),
+    ("grok-world-write", "not group/world-writable"),
+    ("home-owner", "owned by the current user"),
+    ("grok-owner", "owned by the current user"),
+])
+def test_isolated_grok_rejects_unsafe_login_directories(tmp_path, monkeypatch, problem, error):
+    row = parse_declaration(_GROK_DECLARATION.read_bytes())
+    real_home = tmp_path / "owner"
+    real_home.mkdir(mode=0o700)
+    grok_home = real_home / ".grok"
+    grok_home.mkdir(mode=0o700)
+    _grok_account(monkeypatch, real_home)
+    if problem in {"env-relative", "env-parent", "env-mismatch"}:
+        monkeypatch.setenv("HOME", {"env-relative": "owner", "env-parent": str(real_home / "../owner"),
+                                    "env-mismatch": str(tmp_path / "other")}[problem])
+    elif problem in {"account-relative", "account-parent"}:
+        _grok_account(monkeypatch, "owner" if problem == "account-relative" else real_home / "../owner")
+    elif problem in {"missing", "file"}:
+        grok_home.rmdir()
+        if problem == "file":
+            grok_home.touch()
+    elif problem == "home-group-write":
+        real_home.chmod(0o775)
+    elif problem == "grok-world-write":
+        grok_home.chmod(0o707)
+    else:
+        wrong_owner = real_home if problem == "home-owner" else grok_home
+        lstat = Path.lstat
+
+        def lstat_with_wrong_owner(path):
+            info = lstat(path)
+            if path == wrong_owner:
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1)
+            return info
+
+        monkeypatch.setattr(Path, "lstat", lstat_with_wrong_owner)
+    with pytest.raises(DeclarationRejected, match=error):
+        acp_data_env(row, tmp_path / "child")
+    assert not (tmp_path / "child").exists()
+
+
+@pytest.fixture
+def grok_write_turn(tmp_path, monkeypatch):
+    monkeypatch.setattr("kotoyose.cli_install_spec.platform_key", lambda: "linux-x64")
+    (tmp_path / "child-parent").mkdir(mode=0o700)
+    home = _child_home(tmp_path / "child-parent/child")
+    real_home = tmp_path / "owner-parent/owner"
+    real_home.mkdir(mode=0o700, parents=True)
+    (real_home / ".grok").mkdir(mode=0o700)
+    _grok_account(monkeypatch, real_home)
+    _landlock_file(monkeypatch, tmp_path / "lsm")
+    row = _offer(_GROK_DECLARATION.read_bytes(), home)
+    approve(home, row.id, sha256=row.sha256, capability="write")
+    (home / "policy.json").write_text(json.dumps({
+        "workspace_roots": [str(tmp_path)], "adapters": [row.id], "mcp": {}, "logins": [],
+    }))
+    config = _grok_host_config()
+    _grok_write_alias(config, tmp_path)
+    return home, row, {
+        "alias": "grok-write", "preset": config["models"]["grok-write"],
+        "route": config["routes"]["grok"], "connection": config["connections"]["dev"],
+        "declaration_sha256": row.sha256, "capability": "write",
+    }
+
+
+@pytest.mark.parametrize("workspace, error", [
+    ("child-parent", "overlaps the child home"),
+    ("child-parent/child", "overlaps the child home"),
+    ("child-parent/child/data", "overlaps the child home"),
+    ("owner-parent", "OS account home"),
+    ("owner-parent/owner", "OS account home"),
+    ("owner-parent/owner/.grok", "overlaps GROK_HOME"),
+    ("owner-parent/owner/.grok/data", "overlaps GROK_HOME"),
+])
+def test_prepare_refuses_write_cwd_overlapping_protected_paths(tmp_path, grok_write_turn, workspace, error):
+    home, _, payload = grok_write_turn
+    cwd = tmp_path / workspace
+    cwd.mkdir(parents=True, exist_ok=True)
+    alias = tmp_path / "workspace-link"
+    alias.symlink_to(cwd, target_is_directory=True)
+    with use_approved(home), pytest.raises(ChildTurnError, match=error):
+        _prepare(home, {**payload, "cwd": str(alias)})
+
+
+@pytest.mark.parametrize("problem, error", [
+    ("cwd", "overlaps the child home"),
+    ("lsm-absent", "requires Linux Landlock"),
+    ("lsm-disabled", "requires Linux Landlock"),
+])
+async def test_acp_rechecks_write_workspace_and_landlock_before_spawn(tmp_path, monkeypatch, grok_write_turn, problem, error):
+    from kotoyose.runtime import acp
+
+    home, _, payload = grok_write_turn
+    cwd = tmp_path / "owner-parent/owner/project"
+    cwd.mkdir()
+    spawn = AsyncMock()
+    monkeypatch.setattr(acp.AcpClient, "spawn", spawn)
+    monkeypatch.setattr(acp, "resolve_print_cli_binary", lambda *_: tmp_path / "fake-grok")
+    monkeypatch.setattr(provider_data_runtime, "managed_binary", lambda *_: tmp_path / "fake-grok")
+    with use_approved(home):
+        prepared = _prepare(home, {**payload, "cwd": str(cwd)})
+        try:
+            runtime = await _build_runtime(prepared)
+            if problem == "cwd":
+                cwd.rmdir()
+                cwd.symlink_to(home, target_is_directory=True)
+            elif problem == "lsm-absent":
+                (tmp_path / "lsm").unlink()
+            else:
+                (tmp_path / "lsm").write_text("capability,no-landlock,yama")
+            with pytest.raises(RuntimeTurnError, match=error):
+                await runtime.ask("write")
+            spawn.assert_not_called()
+        finally:
+            prepared["cleanup"]()
+
+
+@pytest.mark.parametrize("initial, reapproval, replacement, stops", [
+    ("write", "read", False, True),
+    ("write", "write", True, True),
+    ("write", "write", False, False),
+    ("read", "write", False, False),
+])
+def test_reapproval_stops_provider_processes_only_when_the_grant_is_reduced_or_replaced(
+    grok_write_turn, initial, reapproval, replacement, stops,
+):
+    home, row, _ = grok_write_turn
+    previous = approve(home, row.id, sha256=row.sha256, capability=initial)
+    if replacement:
+        row = _offer((row.document + "\n").encode(), home)
+    stopped = []
+    track_process(row.id, 1, lambda: stopped.append(row.id))
+    track_process("other", 2, lambda: stopped.append("other"))
+    try:
+        approval = approve(home, row.id, sha256=row.sha256, capability=reapproval)
+        assert (approval.row.sha256, approval.capability) == (row.sha256, reapproval)
+        assert (approval.generation != previous.generation) == stops
+        assert stopped == ([row.id] if stops else [])
+    finally:
+        untrack_process(row.id, 1)
+        untrack_process("other", 2)
 
 
 def test_host_config_can_load_the_data_profile_at_startup(tmp_path):
@@ -1143,19 +1377,36 @@ def test_approved_child_download(monkeypatch, tmp_path, scenario):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(platform_key() != "linux-x64", reason="the example pins only Linux x64")
-async def test_grok_child_device_login_status_and_read_turn(tmp_path, capsys):
+@pytest.mark.parametrize("stop", ["cancel", "downgrade"])
+async def test_grok_child_device_login_status_and_acp_turns(tmp_path, capsys, monkeypatch, stop):
+    from kotoyose.routes import admin_children
+
     body = json.loads(_GROK_DECLARATION.read_bytes())
-    signed_in = tmp_path / "signed-in"
-    notes = tmp_path / "notes"
+    owner_home = tmp_path / "owner"
+    owner_home.mkdir(mode=0o700)
+    _grok_account(monkeypatch, owner_home)
+    _landlock_file(monkeypatch, tmp_path / "lsm")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    signed_in = owner_home / ".grok" / "signed-in"
+    notes = workspace / "notes"
+    pids = workspace / "pids"
     notes.write_text("fake file contents")
     source = tmp_path / "fake-grok"
     source.write_text(f"#!{sys.executable}\n" + dedent(f"""\
         import json
+        import os
         from pathlib import Path
+        import subprocess
         import sys
         import time
         args = sys.argv[1:]
-        signed_in = Path({str(signed_in)!r})
+        owner_home = Path({str(owner_home)!r})
+        grok_home = Path(os.environ.get("GROK_HOME", Path.home() / ".grok"))
+        signed_in = grok_home / "signed-in"
+        if args in (["--version"], ["models"], ["login", "--device-auth"]):
+            assert Path.home() == owner_home
+            assert "GROK_HOME" not in os.environ
         if args == ["--version"]:
             print("grok 1.0.89")
             sys.exit(0)
@@ -1170,10 +1421,16 @@ async def test_grok_child_device_login_status_and_read_turn(tmp_path, capsys):
             print("https://auth.x.ai/device ABCD-1234", flush=True)
             print("internal diagnostics", flush=True)
             time.sleep(0.5)
+            grok_home.mkdir(mode=0o700)
             signed_in.write_text("0")
             sys.exit(0)
 
-        assert args == {body["acp"]["argv"]!r}[:-2] + ["fake-model", "stdio"]
+        is_write = args[:2] == ["--sandbox", "strict"]
+        acp = {body["acp"]!r}
+        assert args == acp["write_argv" if is_write else "argv"][:-2] + ["fake-model", "stdio"]
+        assert Path.home() == Path({str(tmp_path)!r}) / "child/provider-data/grok-build/home"
+        assert grok_home == owner_home / ".grok"
+        assert all(os.environ[k] == v for k, v in {body["isolation"]["env"]!r}.items())
         assert signed_in.exists()
         def send(**message):
             print(json.dumps({{"jsonrpc": "2.0", **message}}), flush=True)
@@ -1188,7 +1445,16 @@ async def test_grok_child_device_login_status_and_read_turn(tmp_path, capsys):
                 assert message["params"]["mcpServers"] == []
                 result = {{"sessionId": "s1"}}
             elif method == "session/prompt":
-                for kind, expected in (("edit", "no"), ("execute", "no"), ("read", "yes")):
+                prompt = message["params"]["prompt"][-1]["text"]
+                assert is_write == (prompt != "read the notes")
+                if is_write:
+                    assert Path.cwd() == Path({str(workspace)!r})
+                if prompt == "hold":
+                    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+                    Path({str(pids)!r}).write_text(f"{{os.getpid()}} {{child.pid}}")
+                    time.sleep(60)
+                choice = "yes" if is_write else "no"
+                for kind, expected in (("edit", choice), ("execute", "no"), ("move", "no"), ("read", "yes"), ("mcp", "no")):
                     send(id=kind, method="session/request_permission", params={{
                         "sessionId": "s1", "toolCall": {{"toolCallId": kind, "kind": kind, "title": kind}},
                         "options": [{{"kind": "allow_once", "optionId": "yes"}},
@@ -1211,14 +1477,19 @@ async def test_grok_child_device_login_status_and_read_turn(tmp_path, capsys):
     raw = json.dumps(body).encode()
     upload_declaration(raw)
     row = parse_declaration(raw)
-    cfg = HarnessConfig.model_validate(_grok_host_config())
+    config = _grok_host_config()
+    _grok_write_alias(config, workspace)
+    config["models"]["grok-write"].update(tools=["edit", "execute", "read"], deny=["execute"])
+    cfg = HarnessConfig.model_validate(config)
     hub = ChildHub(tmp_path / "hub")
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(child_hub=hub)))
+    monkeypatch.setattr(admin_children, "get_config", lambda: cfg)
     await hub.start("127.0.0.1", 0)
     home = tmp_path / "child"
     try:
         await enroll_child(hub.issue_enrollment_code(f"127.0.0.1:{hub.port}"), home, name="box")
         (home / "policy.json").write_text(json.dumps({
-            "workspace_roots": [str(home)], "adapters": [row.id], "mcp": {}, "logins": [],
+            "workspace_roots": [str(workspace)], "adapters": [row.id], "mcp": {}, "logins": [],
         }))
         async with child_session(home) as session:
             await asyncio.wait_for(session.catalog_received.wait(), 5)
@@ -1240,14 +1511,81 @@ async def test_grok_child_device_login_status_and_read_turn(tmp_path, capsys):
             signed_in.write_text("1")
             assert await fetch_child_login_status("box", row.id, row.profile_id, 5) == "unknown"
             signed_in.write_text("0")
+
+        async with child_session(home):
+            assert hub.list_children()[0]["providers"][0]["capability"] == "read"
+            view = (await admin_children.list_children(request))["children"][0]
+            assert [row["alias"] for row in view["alias_warnings"] if "write approval" in row["message"]] == ["grok-write"]
+            runtime, _ = await get_or_resume_client(None, "grok-write", str(workspace), config_snapshot=cfg)
+            with pytest.raises(RuntimeTurnError, match="child owner has not approved write"):
+                await runtime.ask("write the notes")
+            approve(home, row.id, sha256=row.sha256, capability="write")
+
+        async with child_session(home):
+            assert hub.list_children()[0]["providers"][0]["capability"] == "write"
+            offer = preview(home)["offers"][0]
+            assert offer["approved_capability"] == "write"
+            assert not any("write approval" in item["message"] for item in
+                           (await admin_children.list_children(request))["children"][0]["alias_warnings"])
             runtime, resumed = await get_or_resume_client(None, "grok-read", config_snapshot=cfg)
             assert isinstance(runtime, ChildRuntimeSession) and not resumed
             async with asyncio.timeout(10):
                 results = [item async for item in runtime.stream("read the notes")]
             assert [(item.tool_name, item.summary) for item in results if isinstance(item, RuntimeEvent)] == [
-                ("edit", "denied"), ("execute", "denied"), ("read", "allowed"),
+                ("edit", "denied"), ("execute", "denied"), ("move", "denied"), ("read", "allowed"), (None, "denied"),
             ]
             assert next(item for item in results if isinstance(item, RuntimeResult)).text == notes.read_text()
+
+            for cwd, error in [(None, "requires a cwd"), (str(owner_home), "outside workspace_roots")]:
+                runtime, _ = await get_or_resume_client(None, "grok-write", cwd, config_snapshot=cfg)
+                with pytest.raises(RuntimeTurnError, match=error):
+                    await runtime.ask("write the notes")
+            runtime, _ = await get_or_resume_client(None, "grok-write", str(workspace), config_snapshot=cfg)
+            async with asyncio.timeout(10):
+                results = [item async for item in runtime.stream("write the notes")]
+            assert [(item.tool_name, item.summary) for item in results if isinstance(item, RuntimeEvent)] == [
+                ("edit", "allowed"), ("execute", "denied"), ("move", "denied"), ("read", "allowed"), (None, "denied"),
+            ]
+
+            hold = asyncio.create_task(runtime.ask("hold"))
+            try:
+                async with asyncio.timeout(10):
+                    while not pids.exists():
+                        if hold.done():
+                            await hold
+                        await asyncio.sleep(0.02)
+                    leader, child = (int(value) for value in pids.read_text().split())
+                assert os.getpgid(leader) == os.getpgid(child) == leader
+                if stop == "downgrade":
+                    async with asyncio.timeout(10):
+                        helper = await asyncio.create_subprocess_exec(
+                            sys.executable, "-I", "-m", "kotoyose.provider_data_child", "validate",
+                            env={"PYTHON_DOTENV_DISABLED": "1", "PATH": os.environ["PATH"]},
+                            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                        )
+                        stdout, stderr = await helper.communicate(json.dumps({
+                            "action": "approve", "home": str(home), "id": row.id,
+                            "sha256": row.sha256, "capability": "read",
+                        }).encode())
+                        assert helper.returncode == 0, stderr.decode()
+                        assert json.loads(stdout)["offers"][0]["approved_capability"] == "read"
+                        with pytest.raises(RuntimeTurnError):
+                            await asyncio.shield(hold)
+            finally:
+                if not hold.done():
+                    hold.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await hold
+
+            def alive(pid):
+                try:
+                    return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] != "Z"
+                except FileNotFoundError:
+                    return False
+
+            async with asyncio.timeout(10):
+                while alive(leader) or alive(child):
+                    await asyncio.sleep(0.02)
     finally:
         await hub.stop()
 
@@ -1259,4 +1597,29 @@ def test_grok_acp_argv_without_the_read_only_sandbox_is_rejected():
     for argv in (GROK_ACP_ARGV, GROK_READ_FLAGS + GROK_ACP_ARGV):
         document["acp"]["argv"] = list(argv)
         with pytest.raises(ValueError):
+            parse_declaration(json.dumps(document).encode())
+
+
+def test_grok_write_requires_the_strict_argv_and_validated_isolation():
+    from kotoyose.print_cli_grok_profile import GROK_ACP_ARGV
+
+    document = json.loads(_GROK_DECLARATION.read_bytes())
+    approved = document["acp"].pop("write_argv")
+    with pytest.raises(ValueError, match="requires.*write_argv"):
+        parse_declaration(json.dumps(document).encode())
+    for argv in (GROK_ACP_ARGV, ["--sandbox", "workspace", *approved[2:]], approved[2:]):
+        document["acp"]["write_argv"] = list(argv)
+        with pytest.raises(ValueError, match="unsupported declaration arguments"):
+            parse_declaration(json.dumps(document).encode())
+    document["acp"]["write_argv"] = approved
+    isolation = document.pop("isolation")
+    with pytest.raises(ValueError, match="requires Grok isolation"):
+        parse_declaration(json.dumps(document).encode())
+    for changes in (
+        {"private_home": False}, {"keep_home_env": ["GROK_HOME", "HOME"]},
+        {"env": {**isolation["env"], "GROK_CLAUDE_MCPS_ENABLED": "1"}},
+        {"env": {**isolation["env"], "PATH": "/usr/bin"}},
+    ):
+        document["isolation"] = {**isolation, **changes}
+        with pytest.raises(ValueError, match="unsupported declaration isolation"):
             parse_declaration(json.dumps(document).encode())

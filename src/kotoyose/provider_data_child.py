@@ -5,6 +5,7 @@ host certificate fingerprint, makes the approval stale until the owner approves
 again. Execution and revocation share one lock.
 """
 
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -14,10 +15,11 @@ import os
 from pathlib import Path
 import re
 import sys
+from uuid import uuid4
 
 from .print_cli_profiles import use_data_profiles
 from .provider_data import CAPABILITIES, Declaration, identifier, parse_declaration
-from .provider_data_runtime import DeclarationRejected, installed_path
+from .provider_data_runtime import DeclarationRejected, installed_path, stop_process
 from .provider_data_storage import atomic_write, locked, private_read, restrict_owner_directory
 
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}")
@@ -26,6 +28,7 @@ RIGHTS = (
     "The approved CLI runs with your user rights. "
     "Network and file access are not sandboxed on this child."
 )
+GROK_RIGHTS = "Install and login use your user rights. Read turns can read files accessible to your user."
 
 
 @dataclass(frozen=True)
@@ -35,9 +38,12 @@ class Approval:
     capability: str
     platform: str
     approved_at: str
+    generation: str = ""
 
     def active(self, fingerprint: str, platform: str) -> bool:
-        return self.host_fingerprint == fingerprint and self.platform == platform and self.capability == "read"
+        target = self.row.platform(platform)
+        return (self.host_fingerprint == fingerprint and self.platform == platform
+                and target is not None and target.supports(self.capability))
 
 
 def execution_home() -> Path | None:
@@ -122,7 +128,8 @@ def _load_file(home: Path, provider: str) -> Approval | None:
     capability = payload.get("capability")
     platform = payload.get("platform")
     approved_at = payload.get("approved_at")
-    if not all(isinstance(item, str) for item in (document, fingerprint, capability, platform, approved_at)):
+    generation = payload.get("generation", "")
+    if not all(isinstance(item, str) for item in (document, fingerprint, capability, platform, approved_at, generation)):
         return None
     try:
         row = parse_declaration(document.encode("utf-8"))
@@ -130,7 +137,7 @@ def _load_file(home: Path, provider: str) -> Approval | None:
         return None
     if payload.get("sha256") != row.sha256 or capability not in CAPABILITIES or provider != row.id:
         return None
-    return Approval(row, fingerprint, capability, platform, approved_at)
+    return Approval(row, fingerprint, capability, platform, approved_at, generation)
 
 
 def approve(home: Path, provider: str, *, sha256: str, capability: str = "read") -> Approval:
@@ -139,28 +146,39 @@ def approve(home: Path, provider: str, *, sha256: str, capability: str = "read")
     from .provider_data_storage import _require_posix
 
     _require_posix()
-    if capability != "read":
-        raise ValueError("only the read capability can be approved in this stage")
     fingerprint, rows = offered(home)
     if fingerprint != host_fingerprint(home):
         raise ValueError("offered declarations are not from the current host")
     row = next((item for item in rows if item.id == provider and item.sha256 == sha256), None)
-    if row is None or row.platform(platform_key()) is None:
+    platform = platform_key()
+    target = row.platform(platform) if row is not None else None
+    if row is None or target is None:
         raise ValueError("no matching offered declaration")
+    if not target.supports(capability):
+        raise ValueError("capability is not offered for this platform")
     restrict_owner_directory(home)
-    record = {
-        "host_fingerprint": fingerprint, "sha256": row.sha256, "capability": capability,
-        "platform": platform_key(), "document": row.document,
-        "approved_at": datetime.now(timezone.utc).isoformat(),
-    }
     with locked(_root(home)):
+        previous = _load_file(home, row.id)
+        stop = previous is not None and (
+            previous.row.sha256 != row.sha256 or (previous.capability == "write" and capability == "read")
+        )
+        record = {
+            "host_fingerprint": fingerprint, "sha256": row.sha256, "capability": capability,
+            "platform": platform, "document": row.document,
+            "approved_at": datetime.now(timezone.utc).isoformat(),
+            "generation": uuid4().hex if previous is None or stop else previous.generation,
+        }
         directory = _approved_dir(home)
         directory.mkdir(mode=0o700, exist_ok=True)
         if os.name == "posix":
             os.chmod(directory, 0o700)
         atomic_write(directory / f"{row.id}.json", json.dumps(record).encode())
-    loaded = _load_file(home, row.id)
-    if loaded is None or not loaded.active(fingerprint, platform_key()):
+        if stop:
+            from .provider_data_runtime import stop_declaration
+
+            stop_declaration(row.id)
+        loaded = _load_file(home, row.id)
+    if loaded is None or not loaded.active(fingerprint, platform):
         raise ValueError("approval was not stored")
     return loaded
 
@@ -201,7 +219,7 @@ def approvals(home: Path) -> tuple[Approval, ...]:
     return tuple(found)
 
 
-def approved_for(home: Path, row: Declaration) -> Approval:
+def approved_for(home: Path, row: Declaration, capability: str = "read", *, generation: str | None = None) -> Approval:
     """Raise before a process starts when this hash or host is not the approved one."""
     from .cli_install_spec import platform_key
 
@@ -213,7 +231,22 @@ def approved_for(home: Path, row: Declaration) -> Approval:
             raise DeclarationRejected("unapproved provider declaration") from exc
         if loaded is None or loaded.row.sha256 != row.sha256 or not loaded.active(fingerprint, platform_key()):
             raise DeclarationRejected("unapproved provider declaration")
+        if capability == "write" and loaded.capability != "write":
+            raise DeclarationRejected(f"child owner has not approved write for '{row.id}'")
+        if generation is not None and loaded.generation != generation:
+            raise DeclarationRejected(f"child approval changed for '{row.id}'")
         return loaded
+
+
+async def watch_approval(home: Path, approval: Approval, pid: int) -> None:
+    """Stop an ACP process when the desktop's separate approval helper invalidates its grant."""
+    while True:
+        await asyncio.sleep(0.5)
+        try:
+            approved_for(home, approval.row, generation=approval.generation)
+        except (OSError, ValueError):
+            stop_process(approval.row.id, pid)
+            return
 
 
 def active_profiles(home: Path):
@@ -271,6 +304,7 @@ def preview(home: Path) -> dict:
             "publisher": row.publisher, "sha256": row.sha256, "driver": row.driver,
             "contract_version": row.contract_version, "status": state,
             "capability": target.capability if target is not None else None,
+            "approved_capability": current_approval.capability if state == "approved" else None,
             "can_install": state == "approved" and target is not None and target.artifact.format == "raw",
             "installed": state == "approved" and installed_path(row, home) is not None,
             "local_login": target is not None and platform.startswith("linux-"),
@@ -291,12 +325,12 @@ def preview(home: Path) -> dict:
                 "runtime_hosts": list(row.runtime_hosts),
             },
             "output_guard_env": list(row.output_guard_env),
-            "rights": RIGHTS,
+            "rights": GROK_RIGHTS if row.isolation is not None else RIGHTS,
         })
     return {"host_fingerprint": fingerprint, "current_fingerprint": current, "offers": offers}
 
 
-def _advertised(home: Path) -> list[dict]:
+def advertised_providers(home: Path) -> list[dict]:
     from .cli_install_spec import platform_key
 
     try:
@@ -308,7 +342,7 @@ def _advertised(home: Path) -> list[dict]:
         {
             "driver": item.row.driver, "contract_version": item.row.contract_version,
             "provider": item.row.id, "profile": item.row.profile_id,
-            "sha256": item.row.sha256, "capability": "read",
+            "sha256": item.row.sha256, "capability": item.capability,
         }
         for item in approvals(home)
         if item.active(fingerprint, platform) and installed_path(item.row, home) is not None
@@ -344,7 +378,7 @@ def validate_request(payload: dict) -> dict:
     if action == "preview":
         return preview(Path(home))
     if action == "advertise":
-        return {"providers": _advertised(Path(home))}
+        return {"providers": advertised_providers(Path(home))}
     if action in {"approve", "revoke"}:
         child_home = Path(home)
         provider = identifier(payload.get("id"))

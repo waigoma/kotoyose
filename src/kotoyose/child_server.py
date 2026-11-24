@@ -92,6 +92,7 @@ class _Live:
     features: frozenset[str]
     package_match: bool = True
     quota_providers: frozenset[str] | None = None
+    providers: tuple[dict, ...] = ()
     connected: bool = True
     last_mono: float = 0.0
 
@@ -157,6 +158,31 @@ def _quota_providers(value: object) -> frozenset[str] | None:
     if not isinstance(value, list) or any(not isinstance(name, str) for name in value):
         return None
     return frozenset(normalize_child_provider(name) for name in value)
+
+
+def _data_providers(value: object) -> tuple[dict, ...]:
+    from .provider_data import DATA_DRIVERS, MAX_OFFERS, digest, identifier
+
+    if not isinstance(value, list) or len(value) > MAX_OFFERS:
+        return ()
+    rows = []
+    for row in value:
+        if not isinstance(row, dict):
+            continue
+        driver, version = row.get("driver"), row.get("contract_version")
+        capability = row.get("capability")
+        if (not isinstance(driver, str) or type(version) is not int or DATA_DRIVERS.get(driver) != version
+                or capability not in ("read", "write") or (capability == "write" and driver != "cli.acp")):
+            continue
+        try:
+            rows.append({
+                "provider": identifier(row.get("provider")), "profile": identifier(row.get("profile")),
+                "sha256": digest(row.get("sha256")), "capability": capability,
+                "driver": driver, "contract_version": version,
+            })
+        except ValueError:
+            continue
+    return tuple(rows)
 
 
 class ChildHub:
@@ -243,7 +269,8 @@ class ChildHub:
     def list_children(self) -> list[dict]:
         rows = []
         for record in self.registry.children():
-            online = self._live_for_record(record) is not None
+            live = self._live_for_record(record)
+            online = live is not None
             catalog = record.get("mcp") or []
             names = [
                 item["name"] for item in catalog
@@ -260,6 +287,7 @@ class ChildHub:
                 "name": record.get("name"),
                 "online": online,
                 "protocol": record.get("protocol"),
+                "providers": list(live.providers) if live is not None else [],
                 "revoked": bool(record.get("revoked")),
                 "version": record.get("version"),
                 "workspace_policy": record.get("workspace_policy"),
@@ -481,6 +509,7 @@ class ChildHub:
             ws=ws, lock=asyncio.Lock(), mux=mux, name=record["name"],
             features=features, package_match=package_match,
             quota_providers=_quota_providers(payload.get("quota_providers")),
+            providers=_data_providers(payload.get("providers")) if PROVIDER_DATA_FEATURE in features else (),
             generation=int(record.get("generation") or 0), last_mono=time.monotonic(),
         )
         previous = self._live.get(fingerprint)

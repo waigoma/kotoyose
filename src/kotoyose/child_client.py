@@ -275,6 +275,13 @@ class ChildSession:
                 "protocol": PROTOCOL_VERSION,
                 "version": version,
             }
+            if PROVIDER_DATA_FEATURE in advertised_features:
+                from .provider_data_child import advertised_providers
+
+                hello["providers"] = [
+                    row for row in advertised_providers(home)
+                    if row["provider"] in policy.adapters or row["profile"] in policy.adapters
+                ]
             if WORKSPACE_POLICY_FEATURE in advertised_features:
                 report = parse_workspace_policy_report({
                     "workspace_roots": [str(Path(root)) for root in policy.workspace_roots],

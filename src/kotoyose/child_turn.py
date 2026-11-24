@@ -454,6 +454,9 @@ def _prepare(home: Path, payload: dict) -> dict:
     _reject_launch_definitions(preset)
     driver = str(route.get("driver") or "")
     declared = None
+    capability = None
+    approval_generation = None
+    builder_options = {}
     profile_id = route.get("profile")
     if isinstance(profile_id, str):
         from .print_cli_profiles import get_print_cli_profile
@@ -468,10 +471,21 @@ def _prepare(home: Path, payload: dict) -> dict:
         names = {declared.id, declared.profile_id, *declared.aliases}
         if names.isdisjoint(policy.adapters):
             raise ChildTurnError(f"provider '{declared.id}' is not allowed")
-        if payload.get("declaration_sha256") != declared.sha256 or payload.get("capability") != "read":
+        if payload.get("declaration_sha256") != declared.sha256:
             raise ChildTurnError("unapproved or changed provider declaration")
-        if _mapping(preset.get("agent")).get("surface") not in (None, "read"):
-            raise ChildTurnError("data provider declarations support only read")
+        capability = _mapping(preset.get("agent")).get("surface", "read")
+        if capability not in ("read", "write") or payload.get("capability") != capability:
+            raise ChildTurnError("data provider capability must match the alias surface")
+        if capability == "write":
+            from .provider_data_child import approved_for
+
+            if driver != "cli.acp" or not declared.supports_write:
+                raise ChildTurnError("data provider write requires a sandboxed ACP write_argv")
+            try:
+                approval_generation = approved_for(home, declared, "write").generation
+            except ValueError as exc:
+                raise ChildTurnError(str(exc)) from exc
+            builder_options["child_data_write"] = True
     elif driver not in policy.adapters:
         raise ChildTurnError(f"adapter '{driver}' is not allowed")
     from .child_components import providers
@@ -480,7 +494,6 @@ def _prepare(home: Path, payload: dict) -> dict:
     if component and not supports_component_turn(driver):
         raise ChildTurnError(f"adapter '{driver}' does not support child turns")
     provider = child_provider(route)
-    builder_options = {}
     login_home = None
     if provider is not None:
         spec = provider.turn
@@ -493,12 +506,12 @@ def _prepare(home: Path, payload: dict) -> dict:
                 cap = options.sandbox
                 sandbox_max = getattr(policy, cap.policy_key, None) if cap is not None else None
                 preset[options.field] = options.local(preset[options.field], sandbox_max=sandbox_max, display_name=provider.name)
-            builder_options = child_builder_options(home, spec.launch)
+            builder_options.update(child_builder_options(home, spec.launch))
         except (ValueError, FileNotFoundError) as exc:
             raise ChildTurnError(str(exc)) from exc
     mcp_refs = [str(name) for name in preset.get("mcp_refs") or []]
     if declared is not None and mcp_refs:
-        raise ChildTurnError("read declarations cannot use MCP")
+        raise ChildTurnError("data provider declarations cannot use MCP")
     for name in mcp_refs:
         if name not in policy.mcp:
             raise ChildTurnError(f"unknown MCP '{name}'")
@@ -507,12 +520,22 @@ def _prepare(home: Path, payload: dict) -> dict:
     dirs: list[Path] = []
     cwd_text = payload.get("cwd")
     if cwd_text is None or cwd_text == "":
+        if capability == "write":
+            raise ChildTurnError("data provider write requires a cwd inside workspace_roots")
         temp = tempfile.TemporaryDirectory(prefix="kotoyose-child-chat-")
         temps.append(temp)
         resolved = Path(temp.name)
     else:
         alias_roots = (payload.get("preset") or {}).get("cwd_allowed_roots") or []
         resolved = _resolve_cwd(str(cwd_text), policy, alias_roots=alias_roots)
+    if capability == "write":
+        from .provider_data_runtime import DeclarationRejected, checked_write_cwd, require_landlock
+
+        try:
+            resolved = checked_write_cwd(resolved, home)
+            require_landlock()
+        except DeclarationRejected as exc:
+            raise ChildTurnError(str(exc)) from exc
     prompts = [str(item) for item in payload.get("prompts") or []]
     skills = _skills(payload.get("skills")) if provider is None or provider.turn.skill_format == "claude_plugin" else []
     prompt_dir = Path(tempfile.mkdtemp(prefix="kotoyose-child-prompt-"))
@@ -551,7 +574,8 @@ def _prepare(home: Path, payload: dict) -> dict:
         "login_home": login_home,
         "builder_options": builder_options,
         "declaration_sha256": declared.sha256 if declared is not None else None,
-        "capability": "read" if declared is not None else None,
+        "capability": capability,
+        "approval_generation": approval_generation,
     }, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
     def cleanup() -> None:

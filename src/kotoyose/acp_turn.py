@@ -26,6 +26,7 @@ class AcpPermissionPolicy:
     # drivers). A tuple (even empty) is an allowlist matched against the tool kind or title.
     tools: tuple[str, ...] | None = None
     deny: tuple[str, ...] = ()
+    sandboxed_child_write: bool = False
 
     def decide(self, params: dict, *, client_denied: bool = False) -> tuple[dict, RuntimeEvent]:
         """1 回限りの選択を返す。判断材料が不足した場合は拒否する。"""
@@ -35,7 +36,7 @@ class AcpPermissionPolicy:
         named = {value for value in (title, kind) if isinstance(value, str)}
         explicit = (self.tools is None or bool(named & set(self.tools))) and not (named & set(self.deny))
         allowed_kinds = _READ_KINDS if self.surface in {"read", "write"} else frozenset()
-        if self.surface == "write" and self.place == "isolated":
+        if self.surface == "write" and (self.place == "isolated" or self.sandboxed_child_write):
             allowed_kinds = allowed_kinds | _WRITE_KINDS | {"execute"}
         allow = not client_denied and explicit and isinstance(kind, str) and kind in allowed_kinds and kind not in self.deny
         option_kind = "allow_once" if allow else "reject_once"

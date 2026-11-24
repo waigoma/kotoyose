@@ -6,7 +6,7 @@ PATH and credential variables are not copied, and argv comes from the declaratio
 """
 
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 import hashlib
 from io import BytesIO
@@ -32,6 +32,7 @@ _CAPTURE_LIMIT = 64 * 1024
 _ENV_KEYS = frozenset({"HOME", "USERPROFILE", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "TZ"})
 _LOGIN_LOCATION = frozenset({"HOME", "USERPROFILE"})
 _SECRET_ENV = re.compile(r"(?i)(key|token|secret|password|credential)")
+_LSM_LIST = Path("/sys/kernel/security/lsm")
 _LIVE: dict[str, dict[int, Callable[[], None]]] = {}
 _LIVE_LOCK = threading.Lock()
 
@@ -59,6 +60,86 @@ def data_env() -> dict[str, str]:
         env[key] = value
     if "HOME" not in env and os.name == "posix":
         env["HOME"] = str(Path.home())
+    return env
+
+
+def _real_grok_home() -> Path:
+    import pwd
+
+    uid = os.getuid()
+    try:
+        real_home = Path(pwd.getpwuid(uid).pw_dir)
+    except (KeyError, OSError) as exc:
+        raise DeclarationRejected("Grok login requires an OS account home") from exc
+    if not real_home.is_absolute() or ".." in real_home.parts:
+        raise DeclarationRejected("Grok login requires an absolute OS account home without '..'")
+    if (home := os.environ.get("HOME")) is not None and Path(home) != real_home:
+        raise DeclarationRejected("Grok login requires HOME to match the OS account home")
+    real_home = Path("/", *real_home.parts[1:])
+    grok_home = real_home / ".grok"
+    for path in reversed((grok_home, *grok_home.parents)):
+        try:
+            info = path.lstat()
+        except OSError as exc:
+            raise DeclarationRejected("Grok login requires an existing OS account home and ~/.grok directory") from exc
+        if not stat.S_ISDIR(info.st_mode):
+            raise DeclarationRejected("Grok login path must be a directory without symlinks")
+        if path in (real_home, grok_home) and (info.st_uid != uid or info.st_mode & 0o022):
+            raise DeclarationRejected("Grok login requires HOME and ~/.grok to be owned by the current user and not group/world-writable")
+    return grok_home
+
+
+def checked_write_cwd(cwd: Path, child_home: Path) -> Path:
+    grok_home = _real_grok_home()
+    try:
+        resolved = cwd.resolve(strict=True)
+        child_home = child_home.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise DeclarationRejected("data provider write requires resolvable workspace and child home directories") from exc
+    if not resolved.is_dir():
+        raise DeclarationRejected("data provider write requires a workspace directory")
+    if grok_home.parent.is_relative_to(resolved):
+        raise DeclarationRejected("data provider write cwd contains or equals the OS account home (HOME)")
+    for protected, label in ((child_home, "the child home"), (grok_home, "GROK_HOME")):
+        if protected.is_relative_to(resolved) or resolved.is_relative_to(protected):
+            raise DeclarationRejected(f"data provider write cwd overlaps {label}")
+    return resolved
+
+
+def require_landlock() -> None:
+    try:
+        enabled = "landlock" in _LSM_LIST.read_text(encoding="ascii").strip().split(",")
+    except (OSError, UnicodeError):
+        enabled = False
+    if not enabled:
+        raise DeclarationRejected("data provider write requires Linux Landlock for the strict sandbox")
+
+
+def acp_data_env(row: Declaration, child_home: Path | None) -> dict[str, str]:
+    isolation = row.isolation
+    if isolation is None or child_home is None:
+        return data_env()
+    grok_home = _real_grok_home()
+    env = data_env()
+    private_home = private_directory(child_home)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as directories:
+        fd = os.open(private_home, flags)
+        directories.callback(os.close, fd)
+        for name in ("provider-data", row.id, "home"):
+            with suppress(FileExistsError):
+                os.mkdir(name, mode=0o700, dir_fd=fd)
+            fd = os.open(name, flags, dir_fd=fd)
+            directories.callback(os.close, fd)
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                raise DeclarationRejected("private ACP HOME directories must be owner-only (0700)")
+            private_home /= name
+    for key in ("USERPROFILE", "TMPDIR", "TMP", "TEMP"):
+        env.pop(key, None)
+    env["HOME"] = str(private_home)
+    env.update(dict.fromkeys(isolation.keep_home_env, str(grok_home)))
+    env.update(isolation.env)
     return env
 
 
@@ -101,7 +182,7 @@ def stop_process(declaration_id: str, pid: int) -> None:
 
 
 def stop_declaration(declaration_id: str) -> None:
-    """Stop every running process started from this declaration. Revoke calls this."""
+    """Stop every tracked process started from this declaration."""
     with _LIVE_LOCK:
         killers = list(_LIVE.pop(declaration_id, {}).values())
     for kill in killers:
@@ -166,7 +247,7 @@ def _release(row: Declaration, child_home: Path | None) -> Path:
 
 def _runnable(row: Declaration) -> None:
     platform = row.platform(platform_key())
-    if platform is None or platform.capability != "read":
+    if platform is None or not platform.supports("read"):
         raise DeclarationRejected("no read declaration for this platform")
 
 

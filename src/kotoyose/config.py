@@ -1517,9 +1517,17 @@ class HarnessConfig(BaseModel):
                     try:
                         profile = get_print_cli_profile(route.profile)
                         validate_print_cli_connection(profile, conn, placement=placement)
-                        if profile.data_declaration is not None and child_on_name(preset.on) is not None:
-                            if preset.mcp_refs or (preset.agent is not None and preset.agent.surface != "read"):
-                                raise ValueError("child data provider aliases support only read without MCP")
+                        if declaration := profile.data_declaration:
+                            surface = preset.agent.surface if preset.agent is not None else "read"
+                            on_child = child_on_name(preset.on) is not None
+                            if surface == "write" and not on_child:
+                                raise ValueError("data provider write requires on: child:<name>")
+                            if surface == "write" and (route.driver != "cli.acp" or not declaration.supports_write):
+                                raise ValueError("data provider write requires a sandboxed ACP write_argv")
+                            if surface == "write" and placement != "host":
+                                raise ValueError("data provider write requires agent.place: host on the child")
+                            if on_child and (preset.mcp_refs or preset.mcp_servers or surface not in {"read", "write"}):
+                                raise ValueError("child data provider aliases support only read or write without MCP")
                     except ValueError as exc:
                         raise ValueError(f"{preset_name}: {exc}") from exc
                 if preset.agent is not None and preset.agent.place not in manifest.places:

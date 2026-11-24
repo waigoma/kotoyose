@@ -8,9 +8,11 @@ from pydantic import BaseModel, Field
 
 from ..auth import require_basic_auth
 from ..child_identity import default_host_child_home
+from ..child_registry import child_on_name
 from ..child_server import ChildHub
 from ..child_workspace import workspace_alias_warnings
 from ..config import get_config
+from ..print_cli_profiles import get_print_cli_profile
 
 router = APIRouter(
     prefix="/admin",
@@ -34,11 +36,38 @@ def child_hub_for(request: Request) -> ChildHub:
 @router.get("/children", summary="List enrolled children")
 async def list_children(request: Request):
     children = child_hub_for(request).list_children()
-    config = get_config() if any(child["workspace_policy"] is not None for child in children) else None
+    config = get_config() if any(child["online"] or child["workspace_policy"] is not None for child in children) else None
     for child in children:
-        if config is not None and (report := child["workspace_policy"]) is not None:
-            child["alias_warnings"] = workspace_alias_warnings(child["name"], report, config.models, config.routes)
+        if config is None:
+            continue
+        report = child["workspace_policy"]
+        warnings = workspace_alias_warnings(child["name"], report, config.models, config.routes) if report is not None else []
+        if child["online"]:
+            warnings.extend(_provider_alias_warnings(child, config))
+        if warnings or report is not None:
+            child["alias_warnings"] = warnings
     return {"children": children}
+
+
+def _provider_alias_warnings(child, config):
+    warnings = []
+    approved = {(row["profile"], row["sha256"]) for row in child["providers"] if row["capability"] == "write"}
+    for name, preset in config.models.items():
+        if child_on_name(preset.on) != child["name"] or preset.agent is None or preset.agent.surface != "write":
+            continue
+        route = config.routes.get(preset.route)
+        if route is None or route.driver != "cli.acp" or route.profile is None:
+            continue
+        try:
+            declaration = get_print_cli_profile(route.profile).data_declaration
+        except KeyError:
+            continue
+        if declaration is not None and (declaration.profile_id, declaration.sha256) not in approved:
+            warnings.append({
+                "alias": name,
+                "message": f"Child '{child['name']}' has not advertised write approval for the current '{declaration.id}' declaration.",
+            })
+    return warnings
 
 
 @router.post("/children/enrollment-codes", summary="Issue a one-time child enrollment code")

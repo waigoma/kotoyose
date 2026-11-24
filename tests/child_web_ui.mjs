@@ -936,3 +936,36 @@ test('an approved declaration can retry installation and open its device login',
   assert.ok(card().querySelectorAll('p').some((item) => item.textContent.includes('ABCD-1234')));
   assert.equal(card().querySelectorAll('form').length, 0);
 });
+
+test('a write-capable declaration offers read approval and an explicit upgrade to write', async () => {
+  const sha256 = 'ab'.repeat(32);
+  let approvedCapability = null;
+  const approvals = [];
+  const ui = browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/provider-declarations') {
+      return [200, { offers: [{
+        id: 'grok-build', display_name: 'Grok Build', sha256, capability: 'write',
+        status: approvedCapability ? 'approved' : 'pending', approved_capability: approvedCapability,
+      }] }];
+    }
+    assert.equal(path, '/api/provider-declarations/grok-build');
+    assert.equal(method, 'POST');
+    approvals.push(body);
+    approvedCapability = body.capability;
+    return [200, {}];
+  });
+  await flush();
+  const card = () => ui.elements.get('host-declarations').querySelectorAll('article')[0];
+  const click = (label) => findButton(card(), label).listeners.get('click')();
+  assert.ok(findButton(card(), 'Approve write'));
+  assert.ok(card().querySelectorAll('p').some((p) => /work folder.*without network.*home folder.*Read stays available/.test(p.textContent)));
+  await click('Approve read');
+  await click('Approve write');
+  assert.deepEqual(approvals, [{ sha256, capability: 'read' }, { sha256, capability: 'write' }]);
+  assert.ok(card().querySelectorAll('p').some((p) => p.textContent === 'Approved capability write'));
+  assert.equal(findButton(card(), 'Approve write'), undefined);
+});

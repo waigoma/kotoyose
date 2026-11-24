@@ -186,7 +186,7 @@ def build_turn_payload(
     }
     if declaration_sha256 is not None:
         body["declaration_sha256"] = declaration_sha256
-        body["capability"] = "read"
+        body["capability"] = preset.agent.surface if preset.agent is not None else "read"
     return body
 
 

@@ -443,6 +443,12 @@ function renderHostDeclarations(payload) {
       textLine('p', '', `Version ${offer.version || ''}`),
       textLine('p', '', offer.rights || ''),
     );
+    if (offer.approved_capability) {
+      content.append(textLine('p', '', `Approved capability ${offer.approved_capability}`));
+    }
+    if (offer.capability === 'write') {
+      content.append(textLine('p', '', text.declarationWriteRights));
+    }
     for (const artifact of offer.artifacts || []) {
       content.append(textLine('p', '', `${artifact.platform || ''} ${artifact.url || ''} ${artifact.sha256 || ''}`));
     }
@@ -480,6 +486,8 @@ function renderHostDeclarations(payload) {
         if (current?.operation === operation) current.actions.disabled = closed;
       }
     };
+    const approve = (label, capability) => button(label, () => run(
+      () => api(endpoint, { sha256: offer.sha256, capability }), text.declarationApproved));
     if (offer.status === 'approved') {
       if (offer.installed) actions.append(textLine('p', 'hint', text.managedCli));
       else if (offer.can_install) {
@@ -490,9 +498,13 @@ function renderHostDeclarations(payload) {
         await api(endpoint, undefined, 'DELETE');
         loginStates.delete(offer.id);
       }, text.declarationRevoked)));
+      if (offer.capability === 'write' && offer.approved_capability === 'read') {
+        actions.append(approve(text.approveWrite, 'write'));
+      }
+    } else if (offer.capability === 'write') {
+      actions.append(approve(text.approveRead, 'read'), approve(text.approveWrite, 'write'));
     } else if (offer.capability === 'read') {
-      actions.append(button(text.approve, () => run(
-        () => api(endpoint, { sha256: offer.sha256, capability: 'read' }), text.declarationApproved)));
+      actions.append(approve(text.approve, 'read'));
     }
     content.append(actions, operation.panel);
     const provider = { id: offer.id, driver: offer.id, local_login: Boolean(offer.installed && offer.local_login) };

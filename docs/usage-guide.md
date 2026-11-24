@@ -866,7 +866,7 @@ child の `policy.json` の `workspace_roots` に同じ作業場を許可する�
 ### Linux x64 child に Grok Build を追加する
 
 1. host 管理者がコンソールの **Providers** を開き、**Data declarations** で [`grok-build.json`](../examples/provider-declarations/grok-build.json) をアップロードします。
-2. child の所有者が Link app の **Providers** にある **Host declarations** を開きます。Grok Build の版、配布 URL、SHA-256、コマンド、通信先、`read` の範囲を確認し、**Approve**、**Install** の順に選びます。取得先は宣言された HTTPS ホストに限られ、サイズと時間に上限があります。配布物は SHA-256 と版の照合後に child の管理下に配置されます。取得や照合が失敗した場合は画面に理由が表示されます。
+2. child の所有者が Link app の **Providers** にある **Host declarations** を開きます。Grok Build の版、配布 URL、SHA-256、コマンド、通信先、権限の範囲を確認し、**Approve read** または **Approve write** を選びます。続けて **Install** を選びます。取得先は宣言された HTTPS ホストに限られ、サイズと時間に上限があります。配布物は SHA-256 と版の照合後に child の管理下に配置されます。取得や照合が失敗した場合は画面に理由が表示されます。
 3. 同じカードで **Log in** を選びます。表示された公式ページを開き、画面に出たデバイスコードを公式ページに入力します。ログインは child の OS ユーザーで行い、状態は **Providers** と host の接続チェックから確認できます。
 4. **Use on this child** を有効にします。child は方針を保存し、実行中の仕事が終わると host に再接続します。
 
@@ -893,6 +893,25 @@ models:
 ```
 
 この alias は、Grok 自身の `read-only` sandbox (Linux は Landlock) で起動します。ファイルは読めますが、書き込みは Grok の設定フォルダーと一時フォルダーに限られ、Grok が起動するコマンドはネットワークを使えません。さらに ACP の権限判定で書き込み、コマンド実行、MCP を拒否します。読み取りの範囲は作業フォルダーに限らず、child の OS ユーザーが読めるファイル全体です。作業フォルダーを渡す場合は、他の child alias と同様に **Workspace** と alias の両方で許可してください。
+
+書き込みを使う場合は、child の **Providers** で同じ宣言を **Approve write** で承認します。読み取り承認済みのカードからも切り替えられます。宣言の更新で SHA-256 が変わった場合は、新しい宣言を承認してください。書き込みを承認したあとも、`grok-read` は読み取り用のまま使えます。
+
+上の `models` に書き込み用の alias を追加します。`/srv/work` は child の **Workspace** で許可した実際のパスに置き換えてください。この alias のリクエストには、両方の許可ルート内にある作業フォルダーを `cwd` で指定します。
+
+```yaml
+  grok-write:
+    route: dev-grok
+    on: child:dev
+    agent:
+      place: host
+      surface: write
+    allow_cwd_override: true
+    cwd_allowed_roots: [/srv/work]
+```
+
+書き込み turn は Grok の `strict` sandbox で動きます。ファイルを変更できるのは作業フォルダー内と Grok 自身の状態領域です。作業フォルダー外の OS ユーザーのホームは Grok 自身の状態を除いて読み取れず、起動したコマンドはネットワークを使えません。読み取りと書き込みの ACP turn は child 管理の専用 `HOME` で起動します。Grok のログイン状態は通常の `~/.grok` から引き継ぎます。
+
+Landlock が有効であることを確認できない場合、子機は書き込み turn を拒否します。作業フォルダーは、子機ホームや `~/.grok` と重ならず、OS ユーザーのホーム全体を含まないパスを指定してください。OS のホームと `~/.grok` は現在のユーザーが所有する既存ディレクトリに限り、グループや他のユーザーに書き込み権限がある場合は ACP を起動できません。
 
 ### Windows で Python 版の child を使う (開発者向け)
 

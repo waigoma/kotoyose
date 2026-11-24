@@ -26,6 +26,12 @@ GROK_READ_FLAGS = (
 # (Linux は Landlock、書き込みは ~/.grok と /tmp だけ、子の network なし、無ければ起動を拒む) で守る。
 GROK_ACP_READ_SANDBOX = ("--sandbox", "read-only")
 GROK_ACP_READ_ARGV = GROK_ACP_READ_SANDBOX + GROK_READ_FLAGS + GROK_ACP_ARGV
+GROK_ACP_WRITE_ARGV = ("--sandbox", "strict", "--no-subagents", "--disable-web-search") + GROK_ACP_ARGV
+GROK_INTEGRATION_ENV = tuple(
+    (f"GROK_{source}_{feature}_ENABLED", "0")
+    for source in ("CLAUDE", "CURSOR", "CODEX")
+    for feature in ("HOOKS", "MCPS", "SKILLS", "RULES", "AGENTS")
+)
 DEVICE_LOGIN_URL_PATTERN = r"https://[^\s<>\"'\x00-\x1f\x7f]+"
 GROK_DEVICE_CODE_PATTERN = r"(?i)\b([a-z0-9]{4}-[a-z0-9]{4})\b"
 GROK_SIGNED_OUT_PATTERN = r"(?i)\bnot authenticated\b"
