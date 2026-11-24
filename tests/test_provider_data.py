@@ -912,7 +912,8 @@ def _grok_write_alias(config, workspace):
 def _grok_account(monkeypatch, home):
     import pwd
 
-    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_dir=str(home)))
+    real = pwd.getpwuid(os.getuid())
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_dir=str(home), pw_name=real.pw_name, pw_gid=real.pw_gid))
     monkeypatch.setenv("HOME", str(home))
 
 
@@ -1004,6 +1005,7 @@ def test_isolated_grok_rejects_unsafe_login_directories(tmp_path, monkeypatch, p
             grok_home.touch()
     elif problem == "home-group-write":
         real_home.chmod(0o775)
+        monkeypatch.setattr("kotoyose.provider_data_runtime._private_group", lambda gid, account: False)
     elif problem == "grok-world-write":
         grok_home.chmod(0o707)
     else:
@@ -1013,7 +1015,7 @@ def test_isolated_grok_rejects_unsafe_login_directories(tmp_path, monkeypatch, p
         def lstat_with_wrong_owner(path):
             info = lstat(path)
             if path == wrong_owner:
-                return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1)
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1, st_gid=info.st_gid)
             return info
 
         monkeypatch.setattr(Path, "lstat", lstat_with_wrong_owner)
@@ -1623,3 +1625,30 @@ def test_grok_write_requires_the_strict_argv_and_validated_isolation():
         document["isolation"] = {**isolation, **changes}
         with pytest.raises(ValueError, match="unsupported declaration isolation"):
             parse_declaration(json.dumps(document).encode())
+
+
+def test_isolated_grok_accepts_a_user_private_group(tmp_path, monkeypatch):
+    """Ubuntu の既定 (umask 002 + user private group) で作られた 775 の ~/.grok は受け入れる。"""
+    import grp
+    import pwd
+
+    row = parse_declaration(_GROK_DECLARATION.read_bytes())
+    real_home = tmp_path / "owner"
+    real_home.mkdir(mode=0o700)
+    grok_home = real_home / ".grok"
+    grok_home.mkdir()
+    grok_home.chmod(0o775)
+    _grok_account(monkeypatch, real_home)
+    account = pwd.getpwuid(os.getuid())
+    shared = SimpleNamespace(gr_name="staff", gr_mem=["someone-else"])
+    private = SimpleNamespace(gr_name=account.pw_name, gr_mem=[])
+    from kotoyose import provider_data_runtime as runtime
+
+    real_account = SimpleNamespace(pw_name=account.pw_name, pw_gid=grok_home.stat().st_gid)
+    monkeypatch.setattr(grp, "getgrgid", lambda gid: private)
+    assert runtime._private_group(grok_home.stat().st_gid, real_account)
+    monkeypatch.setattr(grp, "getgrgid", lambda gid: shared)
+    assert not runtime._private_group(grok_home.stat().st_gid, real_account)
+    monkeypatch.setattr(runtime, "_private_group", lambda gid, account: True)
+    env = acp_data_env(row, tmp_path / "child")
+    assert env["GROK_HOME"] == str(grok_home)

@@ -63,12 +63,29 @@ def data_env() -> dict[str, str]:
     return env
 
 
+def _private_group(gid: int, account) -> bool:
+    """Ubuntu などの user private group (利用者と同名で、ほかに member がいない primary group) か。
+
+    その group の書き込み権は利用者本人だけのものなので、~/.grok が 775 でも安全とみなす。
+    """
+    import grp
+
+    if gid != account.pw_gid:
+        return False
+    try:
+        group = grp.getgrgid(gid)
+    except (KeyError, OSError):
+        return False
+    return group.gr_name == account.pw_name and set(group.gr_mem) <= {account.pw_name}
+
+
 def _real_grok_home() -> Path:
     import pwd
 
     uid = os.getuid()
     try:
-        real_home = Path(pwd.getpwuid(uid).pw_dir)
+        account = pwd.getpwuid(uid)
+        real_home = Path(account.pw_dir)
     except (KeyError, OSError) as exc:
         raise DeclarationRejected("Grok login requires an OS account home") from exc
     if not real_home.is_absolute() or ".." in real_home.parts:
@@ -84,7 +101,8 @@ def _real_grok_home() -> Path:
             raise DeclarationRejected("Grok login requires an existing OS account home and ~/.grok directory") from exc
         if not stat.S_ISDIR(info.st_mode):
             raise DeclarationRejected("Grok login path must be a directory without symlinks")
-        if path in (real_home, grok_home) and (info.st_uid != uid or info.st_mode & 0o022):
+        writable = info.st_mode & (0o002 if _private_group(info.st_gid, account) else 0o022)
+        if path in (real_home, grok_home) and (info.st_uid != uid or writable):
             raise DeclarationRejected("Grok login requires HOME and ~/.grok to be owned by the current user and not group/world-writable")
     return grok_home
 
