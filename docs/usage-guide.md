@@ -506,6 +506,8 @@ chat と Agent の alias は `route` で共通の接続先を参照する。rout
 Agent Attempt として動かす alias は、さらに `agent`（`place` と `surface`）を宣言する。
 `routes` が driver、model、credential を持ち、機械の `drivers` が CLI と認証ファイルを持つ。Codex の rootfs と egress limits は `cells.standard` と `cells.coding` に分ける。
 Client は `models`、`places`、`max_surface` で許可する。
+子機で動くエージェント alias を許可するには、Client の `places` に `child:<名前>` を指定する。すべての登録済み子機を許可する場合は `child` を指定する。`max_surface` の上限は子機にも適用する。`agent` のないチャット専用 alias は、子機で動く場合も従来どおり `models` で許可する。
+これまで `host` で子機のエージェント alias を使っていた Client には、`child` または対象の `child:<名前>` を追加する。
 `runtime_profiles`、`agent_sandbox_profiles`、`agent_cli_binary`、`agent_credential_*`、`callers`（`execution.json`）は読み込めない。
 Codex の `write` cell を `isolated` で解く alias は、容器を境界にして `execution_environment=isolated` を残す。`codex.sandbox` はそのとき働かない SDK 別名として pin し、`full-access` だけ `danger-full-access` に読み替える。jail（`exec`）は `execution_environment` も `codex_sandbox` も持たない。
 
@@ -578,7 +580,7 @@ models:
 
 **選択。** pool alias を名指した Agent の受理（Hub の Execution 作成を含む）と chat で、受理時に 1 回だけ候補 1 つに解き、以後は「その候補が名指された」と同じ検査に進む（権限は pool alias の名前に対して見る）。選んだ候補は attempt の snapshot の任意 key `resolved_model` と `requested_model` に pin し、resume は pin された候補だけを使って選び直さない（pin が無い元 attempt の resume は `resume_unsafe` / `runtime_mismatch`）。Hub が predecessor で safe_resume するときも predecessor が選んだ候補を使う。動いている attempt は別の候補へ移さない。`describe` と chat の応答には `resolved_model`（chat は `X-Resolved-Model` header も）が付く。`sanction_enforcement` が断る設定のとき（agent 受理は `agent`/`all`、chat は `all`）、`needs_ack` の route を持つ候補は選ばない。全候補が使えなければ `429 capacity_exhausted`（`reason_code: provider_usage_limit`）を返し、本文に最も早い回復時刻 `recovery_at` を含める。`requires` や sanction で候補が 1 つも残らないときは `422 pool_no_candidate`。
 
-**公開。** `/v1/models` は pool alias を、候補が共有する `agent.place`/`surface` と、`candidates`・`policy` つきで出す。`agent.provider`/`driver` は現在の第一候補のもの（状態を読めない、または使える候補が無いときは config で最初の候補）。`sanction` は最も重い候補に従う。Client の `models` に pool alias の名前が要り、候補の `places`/`max_surface` はどれか 1 つが通ればよい。`GET /v1/pools`（`/v1/models` と同じ認証、読み取りのみ）が pool alias ごとの `policy`・`first_choice`・候補の状態（`alias`/`pool`/`state`/`until`/`last_selected_at`）を返す。
+**公開。** `/v1/models` は pool alias を、候補が共有する `agent.place`/`surface` と、`candidates`・`policy` つきで出す。`agent.provider`/`driver` は現在の第一候補のもの（状態を読めない、または使える候補が無いときは Client が許可する config 上の最初の候補）。`sanction` は最も重い候補に従う。Client の `models` に pool alias の名前が要り、候補の `places`/`max_surface` はどれか 1 つが通ればよい。`GET /v1/pools`（`/v1/models` と同じ認証、読み取りのみ）が pool alias ごとの `policy`・`first_choice`・候補の状態（`alias`/`pool`/`state`/`until`/`last_selected_at`）を返す。候補の公開と実行はどちらも Client が許可するものに限る。
 `runtime-authentication` の解決（`resolve_runtime_authentication`）は、どの候補を使うか決まる前なので pool alias を受け付けない。
 
 ### 10.3 管理 UI から設定を編集する (route / alias / pool / clients / 承諾)
@@ -907,6 +909,16 @@ models:
       surface: write
     allow_cwd_override: true
     cwd_allowed_roots: [/srv/work]
+```
+
+API キーに紐づく Client で `grok-write` を許可します。`places: [child:dev]` は `dev` だけを許可します。すべての登録済み child を許可する場合は `places: [child]` を指定します。
+
+```yaml
+clients:
+  t3code:
+    models: [grok-write]
+    places: [child:dev]
+    max_surface: write
 ```
 
 書き込み turn は Grok の `strict` sandbox で動きます。ファイルを変更できるのは作業フォルダー内と Grok 自身の状態領域です。作業フォルダー外の OS ユーザーのホームは Grok 自身の状態を除いて読み取れず、起動したコマンドはネットワークを使えません。読み取りと書き込みの ACP turn は child 管理の専用 `HOME` で起動します。Grok のログイン状態は通常の `~/.grok` から引き継ぎます。

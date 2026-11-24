@@ -2695,12 +2695,20 @@ const apiResponses = {{
     clients: [{{
       name: 'taskhub',
       models: ['sonnet'],
-      places: ['isolated'],
+      places: ['isolated', 'child:retired', 'child:missing'],
       max_surface: 'exec',
+      place_blocked_models: {{ sonnet: ['child:dev'] }},
       workspace_roots: ['/srv/work'],
       active_keys: ['k-prod'],
       keys: [{{ name: 'k-prod', prefix: 'kys_', last4: '9999', revoked_at: null }}],
     }}],
+  }},
+  '/admin/children': {{
+    children: [
+      {{ name: 'dev', online: false, revoked: false }},
+      {{ name: 'retired', online: false, revoked: true }},
+      {{ name: 'revoked-only', online: false, revoked: true }},
+    ],
   }},
 }};
 
@@ -2725,6 +2733,7 @@ globalThis.fetch = async (url, init = {{}}) => {{
 }};
 
 const {{ renderEndpoint }} = await import({repr((console_dir / "js/pages/endpoint.js").as_uri())});
+const {{ renderAliases }} = await import({repr((console_dir / "js/pages/aliases.js").as_uri())});
 
 const findAll = (root, pred, acc = []) => {{
   if (pred(root)) acc.push(root);
@@ -2735,7 +2744,7 @@ const findByAttr = (root, attr, val) => findAll(root, (n) => n.getAttribute && n
 
 const config = {{
   models: {{
-    sonnet: {{}},
+    sonnet: {{ on: 'child:dev', agent: {{ place: 'host', surface: 'write' }} }},
     'claude-haiku': {{}},
   }},
 }};
@@ -2752,6 +2761,7 @@ assert.ok(clientsCard.textContent.includes('New client'));
 assert.ok(clientsCard.textContent.includes('taskhub'));
 assert.ok(clientsCard.textContent.includes('Jail'));
 assert.ok(clientsCard.textContent.includes('Run commands'));
+assert.ok(clientsCard.textContent.includes('No enrolled child for child:retired, child:missing.'));
 
 // 2. Edit peek for existing client 'taskhub'
 mainEl.replaceChildren();
@@ -2780,6 +2790,13 @@ const hostBox = findByAttr(editPeek, 'aria-label', 'Host');
 const jailBox = findByAttr(editPeek, 'aria-label', 'Jail');
 assert.equal(hostBox.checked, false);
 assert.equal(jailBox.checked, true);
+assert.equal(findByAttr(editPeek, 'aria-label', 'Any child').checked, false);
+assert.equal(findByAttr(editPeek, 'aria-label', 'child:dev').checked, false);
+assert.equal(findByAttr(editPeek, 'aria-label', 'child:retired').checked, true);
+assert.equal(findByAttr(editPeek, 'aria-label', 'child:missing').checked, true);
+assert.equal(findByAttr(editPeek, 'aria-label', 'child:revoked-only'), null);
+assert.ok(editPeek.textContent.includes('Aliases hidden by saved places'));
+assert.ok(editPeek.textContent.includes('Hidden by client places. Allow child:dev or child.'));
 
 const surfaceSelect = findByAttr(editPeek, 'aria-label', 'Max permission');
 assert.equal(surfaceSelect.value, 'exec');
@@ -2818,6 +2835,9 @@ const newHost = findByAttr(newPeek, 'aria-label', 'Host');
 const newJail = findByAttr(newPeek, 'aria-label', 'Jail');
 newHost.checked = true;
 newJail.checked = false;
+findByAttr(newPeek, 'aria-label', 'Any child').checked = true;
+findByAttr(newPeek, 'aria-label', 'child:dev').checked = true;
+assert.equal(findByAttr(newPeek, 'aria-label', 'child:missing'), null);
 const newSurface = findByAttr(newPeek, 'aria-label', 'Max permission');
 newSurface.value = 'read';
 
@@ -2829,10 +2849,17 @@ assert.equal(putRequests.length, 1);
 assert.equal(putRequests[0].path, '/admin/clients/new-chat');
 assert.deepEqual(putRequests[0].body, {{
   models: ['*'],
-  places: ['host'],
+  places: ['host', 'child', 'child:dev'],
   max_surface: 'read',
   workspace_roots: [],
 }});
+
+// 4. Alias detail shows the same place decision and links to the client.
+mainEl.replaceChildren();
+await renderAliases(mainEl, {{ config, rest: ['sonnet'], refresh: async () => {{}} }});
+const aliasPeek = doc.body.children.filter((n) => n.classList?.contains('peek-root')).at(-1);
+assert.ok(aliasPeek.textContent.includes('Hidden by client places. Allow child:dev or child.'));
+assert.ok(findByAttr(aliasPeek, 'href', '#/endpoint/clients/taskhub'));
 """
     script_path = tmp_path / "verify_endpoint_clients_ui.mjs"
     script_path.write_text(script, encoding="utf-8")

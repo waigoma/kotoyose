@@ -4,7 +4,7 @@ import { aliasChildBadge, loadChildConnectionBadges, providerOf, providerPanels,
 import { api } from "../api.js";
 import { workspaceWarnings } from "../child-workspace.js";
 import { el, rowMeta, attachmentTags } from "../dom.js";
-import { sanctionOf, trainingRiskLabel } from "../format.js";
+import { placeGateMessage, sanctionOf, trainingRiskLabel } from "../format.js";
 import { createDirtyTracker, openPeek } from "../peek.js";
 
 const NEW = "new";
@@ -448,12 +448,9 @@ function aliasForm(config, name, preset, refresh, tracker) {
   return form;
 }
 
-function usedBySection(config, name, nativeOptions) {
+function usedBySection(config, name, clients) {
   const combos = combosReferencing(config, name);
-  const clients = (nativeOptions && nativeOptions.enabled ? nativeOptions.clients || [] : [])
-    .filter((client) => (client.allowed_agent_models || []).includes(name))
-    .map((client) => client.name)
-    .sort();
+  const references = clients.filter((client) => client.models?.includes("*") || client.models?.includes(name));
 
   const items = [];
   if (combos.length > 0) {
@@ -463,22 +460,23 @@ function usedBySection(config, name, nativeOptions) {
         href: `#/combos/${encodeURIComponent(combo)}`,
       }, `combo: ${combo}`))));
   }
-  if (clients.length > 0) {
-    items.push(el("div", { class: "chips" },
-      clients.map((client) => el("span", { class: "chip" }, `client: ${client}`))));
+  if (references.length > 0) {
+    items.push(el("div", { class: "stack" }, references.map((client) => {
+      const places = client.place_blocked_models?.[name];
+      return el("div", { class: "row-sub" },
+        el("a", { class: "chip", href: `#/endpoint/clients/${encodeURIComponent(client.name)}` }, client.name),
+        Array.isArray(places) ? el("span", { class: "hint" }, placeGateMessage(places)) : null);
+    })));
   }
   if (items.length === 0) {
-    items.push(el("span", { class: "hint" },
-      nativeOptions && nativeOptions.enabled
-        ? "Not referenced by any combo or client policy."
-        : "Not referenced by any combo."));
+    items.push(el("span", { class: "hint" }, "No combo or client references."));
   }
   return el("div", { class: "field-stack" },
     el("span", { class: "field-label" }, "Used by"),
     ...items);
 }
 
-function openAliasPeek(config, selected, nativeOptions, refresh, childBadges, warnings) {
+function openAliasPeek(config, selected, clients, refresh, childBadges, warnings) {
   if (selected === null) return;
   const onClose = () => { location.hash = "#/aliases"; };
   const isNew = selected === NEW;
@@ -497,7 +495,7 @@ function openAliasPeek(config, selected, nativeOptions, refresh, childBadges, wa
   const tracker = createDirtyTracker();
   const sections = [aliasForm(config, isNew ? null : selected, preset, refresh, tracker)];
   if (!isNew) {
-    sections.push(usedBySection(config, selected, nativeOptions));
+    sections.push(usedBySection(config, selected, clients));
   }
   const sub = isNew
     ? "An alias binds a route, optional agent limits, effort, and attachments."
@@ -535,12 +533,12 @@ export async function renderAliases(main, { config, rest, refresh }) {
   const selected = rest[0] || null;
   const [childBadges, aliasWarnings] = await Promise.all([loadChildConnectionBadges(config), loadAliasWarnings(config)]);
   if (!main.isConnected) return;
-  let nativeOptions = null;
+  let clients = [];
   if (selected && selected !== NEW && (config.models || {})[selected]) {
     try {
-      nativeOptions = await api.nativeOptions();
+      ({ clients = [] } = await api.clients());
     } catch (error) {
-      nativeOptions = null;
+      clients = [];
     }
     if (!main.isConnected) return;
   }
@@ -553,5 +551,5 @@ export async function renderAliases(main, { config, rest, refresh }) {
       el("a", { class: "btn btn-primary", href: `#/aliases/${NEW}` }, "New alias")),
     listCard(config, selected, childBadges, aliasWarnings),
   );
-  openAliasPeek(config, selected, nativeOptions, refresh, childBadges, aliasWarnings.get(selected));
+  openAliasPeek(config, selected, clients, refresh, childBadges, aliasWarnings.get(selected));
 }

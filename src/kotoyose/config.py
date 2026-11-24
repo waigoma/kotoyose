@@ -32,6 +32,7 @@ from .agent_spec import (
 from .delegation import KEY_PREFIX, MCP_NAME, inject_delegation_server
 from .data_policy import TrainingCapability, alias_data_policy, configured_capabilities
 from .compatibility_config import CompatibilityConfig, NativeAliasSettings, load_compatibility_config
+from .execution_resources import ClientPlace
 from .registry import registry
 from .pool_strategies import KNOWN_REQUIRES, get_strategy
 from .print_cli_profiles import (
@@ -1094,7 +1095,7 @@ class Client(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     models: list[str] = Field(default_factory=list)
-    places: list[PlaceName] = Field(default_factory=lambda: ["isolated"])
+    places: list[ClientPlace] = Field(default_factory=lambda: ["isolated"])
     max_surface: SurfaceName | None = Field(default=None, exclude_if=lambda value: value is None)
     allow_full: bool = Field(default=False, exclude_if=lambda value: not value)
     workspace_roots: list[Path] = Field(default_factory=list)
@@ -1129,7 +1130,7 @@ class Client(BaseModel):
 
     @field_validator("places")
     @classmethod
-    def _validate_places(cls, value: list[PlaceName]) -> list[PlaceName]:
+    def _validate_places(cls, value: list[ClientPlace]) -> list[ClientPlace]:
         return list(dict.fromkeys(value))
 
     @field_validator("workspace_roots")

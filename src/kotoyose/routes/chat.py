@@ -23,7 +23,7 @@ from ..activity import bind_event_queue, start_event_writer, stream_activity
 from ..execution_http import authorize_execution, enforce_model_scope
 from ..output_guard import CredentialLeakSuspected, LEAK_REASON, check_answer, guard_enabled, redact_event
 from ..compatibility_http import native_chat_response, uses_native_execution
-from ..execution_resources import ExecutionError, _profile_within
+from ..execution_resources import ExecutionError, agent_pool_candidates
 from ..capabilities import unsupported_capabilities
 from ..chat_completion import (
     record_turn_failure,
@@ -255,13 +255,20 @@ async def _resolve_pool_model(request: Request, req: ChatCompletionRequest):
     cfg = get_config()
     refuse = getattr(service.config, "sanction_enforcement", "off") == "all"
     capabilities = request_capabilities(req)
-    ordered = await store.model_pools.select(
-        cfg, req.model, refuse_needs_ack=refuse,
-        **({"training_capabilities": capabilities} if capabilities else {}),
-    )
     policy = getattr(getattr(request, "state", None), "execution_policy", None)
+    selection = {"training_capabilities": capabilities} if capabilities else {}
     if policy is not None:
-        ordered = [candidate for candidate in ordered if _profile_within(candidate, policy, service.config, cfg)]
+        candidates = agent_pool_candidates(req.model, policy, service.config, cfg)
+        if candidates != cfg.pools[req.model].candidates:
+            selection["candidate_aliases"] = candidates
+    ordered = await store.model_pools.select(
+        cfg, req.model, refuse_needs_ack=refuse, **selection,
+    )
+    if policy is not None:
+        current = get_config()
+        if current is not cfg:
+            candidates = agent_pool_candidates(req.model, policy, service.config, current)
+        ordered = [candidate for candidate in ordered if candidate in candidates]
         if not ordered:
             raise ExecutionError("permission_denied", f"Model '{req.model}' is outside this API key's client scope", 403)
     return req.model_copy(update={"model": ordered[0]}), ordered[0]

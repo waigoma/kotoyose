@@ -28,7 +28,7 @@ from .execution_resources import (
     ExecutionGrant, InputText, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource,
     PrintCliRuntimeProfile, RepositoryContextPack,
     ResourceBase, SkillResource, TimeoutPolicy, WorkingDirectory, WorkerCapabilityConfig,
-    agent_profile_allowed, caller_allows_isolation, canonical_json, default_worker_capabilities, resolve_agent_model,
+    agent_pool_candidates, agent_profile_allowed, caller_allows_isolation, canonical_json, default_worker_capabilities, resolve_agent_model,
     content_digest, codex_authentication_binding, codex_profile_authentication, pinned_codex_egress_limits,
 )
 from .execution_store import ExecutionStore
@@ -208,16 +208,22 @@ class ExecutionAdmission:
         if not self._model_allowed(pool_alias, policy):
             raise ExecutionError("permission_denied", "Agent model is outside caller or grant scope", 403)
         pools = self.store.model_pools
+        configured_candidates = config.pools[pool_alias].candidates
+        candidates = agent_pool_candidates(pool_alias, policy, self.settings, config)
         if pinned_model is not None:
-            if pinned_model not in config.pools[pool_alias].candidates:
+            if pinned_model not in configured_candidates:
                 raise ExecutionError("request_conflict", "Pinned pool candidate is no longer configured", 409)
+            if pinned_model not in candidates:
+                raise ExecutionError("permission_denied", "Pinned pool candidate is outside caller scope", 403)
             ordered = [pinned_model]
         else:
             refuse = getattr(self.settings, "sanction_enforcement", "off") in {"agent", "all"}
-            defer_policy = ({"defer_data_policy": True}
-                            if any(alias_data_policy(config, alias).restricted
-                                   for alias in config.pools[pool_alias].candidates) else {})
-            ordered = await pools.select(config, pool_alias, refuse_needs_ack=refuse, **defer_policy)
+            selection = {}
+            if any(alias_data_policy(config, alias).restricted for alias in candidates):
+                selection["defer_data_policy"] = True
+            if candidates != configured_candidates:
+                selection["candidate_aliases"] = candidates
+            ordered = await pools.select(config, pool_alias, refuse_needs_ack=refuse, **selection)
         failure: ExecutionError | None = None
         for index, alias in enumerate(ordered):
             if index:
@@ -254,6 +260,10 @@ class ExecutionAdmission:
                 raise ExecutionError("permission_denied", "Agent model is outside caller or grant scope", 403)
             from .config import get_config
             config = get_config()
+            if requested_model is not None and request.model not in agent_pool_candidates(
+                requested_model, policy, self.settings, config,
+            ):
+                raise ExecutionError("permission_denied", "Pool candidate is outside caller scope", 403)
             decision = alias_data_policy(config, request.model)
             if decision.restricted:
                 preset = config.models[request.model]
