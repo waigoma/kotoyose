@@ -200,7 +200,8 @@ async def test_unadvertised_http_fails_before_session_new(tmp_path):
 @pytest.mark.parametrize("scenario, error", [
     ("grok_mcp_empty", None),
     ("grok_mcp_empty_request", None),
-    ("grok_mcp_empty_unscoped", "for the new session"),
+    # Grok 1.0.89 sends the report before it assigns the session id (measured on the real CLI).
+    ("grok_mcp_empty_unscoped", None),
     ("grok_mcp_empty_other_session", "for the new session"),
     ("grok_mcp_native", r"native-files.*native-db.*grok mcp disable <name>"),
     ("grok_mcp_native_request", r"native-files.*grok mcp disable <name>"),

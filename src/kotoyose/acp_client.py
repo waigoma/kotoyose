@@ -34,6 +34,9 @@ class AcpError(RuntimeError):
         self.agent_message = agent_message
 
 
+_UNSCOPED_REPORT = object()
+
+
 class GrokMcpGuardError(AcpError):
     def __init__(self, message: str) -> None:
         super().__init__("grok_mcp_guard_failed")
@@ -244,8 +247,14 @@ class AcpClient:
         servers = params.get("mcpServers")
         if servers == []:
             session_id = params.get("sessionId")
-            if self._grok_empty_report_sessions is not None and isinstance(session_id, str):
-                self._grok_empty_report_sessions.add(session_id)
+            if self._grok_empty_report_sessions is not None:
+                if isinstance(session_id, str):
+                    self._grok_empty_report_sessions.add(session_id)
+                elif session_id is None:
+                    # Grok 1.0.89 は sessionId を割り当てる前 (mcp_merge の段) にこの通知を送る。
+                    # session/new の要求中に届いた id なしの通知は、その要求の分として数える
+                    # (要求は _request_lock で 1 本ずつ)。
+                    self._grok_empty_report_sessions.add(_UNSCOPED_REPORT)
             return
         if not isinstance(servers, list):
             if self._require_empty_grok_mcp:
@@ -302,7 +311,7 @@ class AcpClient:
         if resumed:
             params["sessionId"] = session_id
         method = "session/load" if resumed else "session/new"
-        empty_report_sessions: set[str] = set()
+        empty_report_sessions: set[object] = set()
         self._grok_empty_report_sessions = empty_report_sessions if require_empty_grok_mcp else None
         try:
             try:
@@ -318,7 +327,7 @@ class AcpClient:
         sid = session_id if resumed else result.get("sessionId")
         if not isinstance(sid, str) or not sid:
             raise AcpError("invalid_acp_message")
-        if require_empty_grok_mcp and sid not in empty_report_sessions:
+        if require_empty_grok_mcp and sid not in empty_report_sessions and _UNSCOPED_REPORT not in empty_report_sessions:
             raise GrokMcpGuardError(
                 "Grok did not report an empty native MCP server list for the new session. "
                 "Check the installed Grok Build version and disable any native servers with `grok mcp disable <name>`."
