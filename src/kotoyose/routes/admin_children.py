@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field
 from ..auth import require_basic_auth
 from ..child_identity import default_host_child_home
 from ..child_server import ChildHub
+from ..child_workspace import workspace_alias_warnings
+from ..config import get_config
 
 router = APIRouter(
     prefix="/admin",
@@ -31,7 +33,12 @@ def child_hub_for(request: Request) -> ChildHub:
 
 @router.get("/children", summary="List enrolled children")
 async def list_children(request: Request):
-    return {"children": child_hub_for(request).list_children()}
+    children = child_hub_for(request).list_children()
+    config = get_config() if any(child["workspace_policy"] is not None for child in children) else None
+    for child in children:
+        if config is not None and (report := child["workspace_policy"]) is not None:
+            child["alias_warnings"] = workspace_alias_warnings(child["name"], report, config.models, config.routes)
+    return {"children": children}
 
 
 @router.post("/children/enrollment-codes", summary="Issue a one-time child enrollment code")

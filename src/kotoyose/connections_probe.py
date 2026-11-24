@@ -1593,6 +1593,7 @@ def child_connection_view(conn: Connection, state: dict[str, Any], *, hub: Child
         "child_state": status.state,
         "last_heartbeat": status.last_heartbeat,
         "child_quota_shared": status.quota_shared,
+        "workspace_policy": status.workspace_policy,
     }
     if not status.quota_shared:
         view.update(_CHILD_QUOTA_DEFAULTS, quota=[])

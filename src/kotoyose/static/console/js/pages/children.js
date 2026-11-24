@@ -1,6 +1,7 @@
 // Children: enrolled machines, a one-time code, and revoke. The policy file stays on the child.
 
 import { api } from "../api.js";
+import { workspacePolicyFields, workspaceWarnings } from "../child-workspace.js";
 import { dot, el, errorLine, rowMeta } from "../dom.js";
 import { childPresenceBadge } from "../provider-ui.js";
 
@@ -90,7 +91,9 @@ export async function renderChildren(main, { refresh }) {
           presence?.label,
           child.version || "no hello",
           presence?.detail || child.last_heartbeat,
-        ])),
+        ]),
+        el("dl", { class: "kv" }, workspacePolicyFields(child.workspace_policy)),
+        workspaceWarnings(child.alias_warnings)),
       el("div", { class: "row-sub" },
         dot(presence?.tone),
         adapters ? `adapters ${adapters}` : "no adapters",

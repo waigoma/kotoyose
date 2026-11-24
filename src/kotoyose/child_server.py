@@ -30,6 +30,7 @@ from .child_pinned import adapter_matches_provider, normalize_child_provider
 from .child_protocol import (
     PROTOCOL_VERSION,
     PROVIDER_DATA_FEATURE,
+    WORKSPACE_POLICY_FEATURE,
     Frame,
     StreamMux,
     current_package_version,
@@ -37,6 +38,7 @@ from .child_protocol import (
     encode_frame,
 )
 from .child_registry import ENROLLMENT_ATTEMPTS, ENROLLMENT_TTL_SECONDS, valid_child_name, ChildRegistry
+from .child_workspace import WorkspacePolicyReport, parse_workspace_policy_report
 from .remote_worker_identity import certificate_fingerprint
 
 log = structlog.get_logger()
@@ -100,6 +102,7 @@ class ChildConnectionStatus:
     last_heartbeat: str | None = None
     quota_shared: bool = False
     enrolled_at: str | None = None
+    workspace_policy: WorkspacePolicyReport | None = None
 
 
 _active_hub: "ChildHub | None" = None
@@ -259,6 +262,7 @@ class ChildHub:
                 "protocol": record.get("protocol"),
                 "revoked": bool(record.get("revoked")),
                 "version": record.get("version"),
+                "workspace_policy": record.get("workspace_policy"),
             })
         return rows
 
@@ -291,18 +295,19 @@ class ChildHub:
             return ChildConnectionStatus("not_enrolled")
         live = self._live_for_record(record)
         heartbeat = record.get("last_heartbeat")
+        workspace_policy = record.get("workspace_policy")
         if live is None:
-            return ChildConnectionStatus(_child_state(record, False), heartbeat)
+            return ChildConnectionStatus(_child_state(record, False), heartbeat, workspace_policy=workspace_policy)
         normalized = normalize_child_provider(provider)
         enabled = any(
             normalize_child_provider(adapter) == normalized or adapter_matches_provider(adapter, normalized)
             for adapter in record.get("adapters") or []
         )
         if not enabled:
-            return ChildConnectionStatus("not_enabled", heartbeat)
+            return ChildConnectionStatus("not_enabled", heartbeat, workspace_policy=workspace_policy)
         return ChildConnectionStatus(
             "online", heartbeat, live.quota_providers is None or normalized in live.quota_providers,
-            record.get("enrolled_at"),
+            record.get("enrolled_at"), workspace_policy,
         )
 
     def allocate_stream(self) -> int:
@@ -469,6 +474,8 @@ class ChildHub:
             package_version=str(theirs),
             adapters=adapters,
             mcp=catalog,
+            workspace_policy=parse_workspace_policy_report(payload.get("workspace_policy"))
+            if WORKSPACE_POLICY_FEATURE in features else None,
         )
         live = _Live(
             ws=ws, lock=asyncio.Lock(), mux=mux, name=record["name"],

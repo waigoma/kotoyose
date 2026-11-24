@@ -1,6 +1,7 @@
 // Providers: manage Connections (accounts & endpoints) and inspect installed machine drivers.
 
 import { api } from "../api.js";
+import { workspacePolicyFields } from "../child-workspace.js";
 import { mountDeclarationCatalog } from "../provider-declarations.js";
 import { pathField } from "../path-picker.js";
 import { dot, el, errorLine, svgEl } from "../dom.js";
@@ -1768,6 +1769,7 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
             ? el("span", { class: "small muted" }, ` · ${badge.detail}`) : null),
         claudeSecretStatus,
         claudeDirStatus,
+        isChild ? workspacePolicyFields(state.workspace_policy) : null,
         el("dt", {}, "Data policy"),
         el("dd", {}, dataPolicy),
         el("dt", {}, "Expires at"),

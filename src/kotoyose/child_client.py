@@ -37,6 +37,7 @@ from .child_protocol import (
     LOGIN_STATUS_FEATURE,
     PROVIDER_DATA_FEATURE,
     PROTOCOL_VERSION,
+    WORKSPACE_POLICY_FEATURE,
     ChildRejected,
     HostFingerprintMismatch,
     StreamMux,
@@ -47,6 +48,7 @@ from .child_protocol import (
     rejection,
 )
 from .child_turn import ChildTurns, supports_component_turn
+from .child_workspace import parse_workspace_policy_report
 from .remote_worker_identity import certificate_fingerprint
 
 _ADAPTER_PROBES: dict[str, tuple[str | None, tuple[str, ...]]] = {
@@ -262,16 +264,25 @@ class ChildSession:
         self._reader = asyncio.create_task(self._read())
         try:
             version = package_version or current_package_version()
-            await self._ws.send(encode_frame(0, "hello", {
+            advertised_features = features if features is not None else [
+                CODEX_TURNS_FEATURE, LOGIN_STATUS_FEATURE, PROVIDER_DATA_FEATURE, WORKSPACE_POLICY_FEATURE,
+            ]
+            hello = {
                 "adapters": available_adapters(policy.adapters, home),
-                "features": features if features is not None else [
-                    CODEX_TURNS_FEATURE, LOGIN_STATUS_FEATURE, PROVIDER_DATA_FEATURE,
-                ],
+                "features": advertised_features,
                 "mcp": mcp_catalog(policy),
                 "quota_providers": list(policy.logins),
                 "protocol": PROTOCOL_VERSION,
                 "version": version,
-            }))
+            }
+            if WORKSPACE_POLICY_FEATURE in advertised_features:
+                report = parse_workspace_policy_report({
+                    "workspace_roots": [str(Path(root)) for root in policy.workspace_roots],
+                    "codex_sandbox_max": policy.codex_sandbox_max,
+                })
+                if report is not None:
+                    hello["workspace_policy"] = report
+            await self._ws.send(encode_frame(0, "hello", hello))
             assert self._mux is not None
             while True:
                 frame = await asyncio.wait_for(self._mux.control.get(), timeout=10)

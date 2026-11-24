@@ -1,4 +1,4 @@
-"""Rust link app against the unmodified Python host and the actual IPC runner."""
+"""Rust link app against the Python host and the actual IPC runner."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -205,6 +205,33 @@ async def test_ui_starts_settings_and_link_for_an_enrolled_child(binary, host, c
         assert not (home / "starts").exists()
 
 
+async def test_workspace_policy_save_advertises_new_policy_on_reconnect(binary, host, child_env, tmp_path):
+    home, env = child_env
+    await enroll_child(issue(host), home, name="dev")
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    async with running(binary, env, "ui", capture_url=True) as (proc, _):
+        url = await read_settings_url(proc)
+        await eventually(lambda: host.live_for("dev"))
+        assert host.list_children()[0]["workspace_policy"] == {
+            "workspace_roots": [], "codex_sandbox_max": "workspace-write",
+        }
+        hello_count = host.hello_count
+        async with httpx.AsyncClient(base_url=f"http://{url.netloc}", trust_env=False) as client:
+            origin = {"Origin": str(client.base_url).rstrip("/")}
+            session = await client.post("/api/session", headers=origin, json={"code": url.fragment})
+            client.headers.update({**origin, "Authorization": f"Bearer {session.json()['token']}"})
+            current = (await client.get("/api/policy")).json()
+            summary = {"workspace_roots": [str(workspace)], "codex_sandbox_max": "read-only"}
+            saved = await client.post("/api/policy", json={
+                "revision": current["revision"],
+                "policy": {**current["policy"], **summary, "workspace_roots": [f' "{workspace}" ']},
+            })
+            assert saved.status_code == 200, saved.text
+        await eventually(lambda: host.hello_count > hello_count and host.live_for("dev"))
+        assert host.list_children()[0]["workspace_policy"] == summary
+
+
 async def test_codex_hello_requires_sdk_and_selected_cli(binary, host, child_env, tmp_path):
     home, env = child_env
     system_path = tmp_path / "system-cli"
@@ -284,7 +311,7 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
         await eventually(lambda: live.last_mono > stamp + 0.3)
         assert host.hello_payloads[-1] == {
             "protocol": 2, "version": current_package_version(), "adapters": ["claude.agent-sdk"],
-            "features": ["codex-turns", "login-status", "provider-data/1"],
+            "features": ["codex-turns", "login-status", "provider-data/1", "workspace-policy/1"],
             "mcp": [{"name": "files", "description": "workspace files"}],
             "quota_providers": ["claude"],
         }

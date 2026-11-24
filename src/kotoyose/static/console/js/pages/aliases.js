@@ -2,6 +2,7 @@
 
 import { aliasChildBadge, loadChildConnectionBadges, providerOf, providerPanels, statusChip } from "../provider-ui.js";
 import { api } from "../api.js";
+import { workspaceWarnings } from "../child-workspace.js";
 import { el, rowMeta, attachmentTags } from "../dom.js";
 import { sanctionOf, trainingRiskLabel } from "../format.js";
 import { createDirtyTracker, openPeek } from "../peek.js";
@@ -65,7 +66,7 @@ function aliasStatus(config, preset) {
   return sanctionOf(sanction && sanction.sanction);
 }
 
-function aliasRow(name, preset, config, selected, childBadge) {
+function aliasRow(name, preset, config, selected, childBadge, warnings) {
   const target = preset.route ? [preset.route] : [preset.provider || "direct", preset.model];
   const shape = preset.agent ? [preset.agent.place, preset.agent.surface] : ["chat only"];
   const status = aliasStatus(config, preset);
@@ -82,6 +83,7 @@ function aliasRow(name, preset, config, selected, childBadge) {
     el("span", { class: "row-title" }, name),
     rowMeta(target, shape),
     statusChip(childBadge),
+    workspaceWarnings(warnings),
     attachmentTags(attachments),
     risk ? el("span", { class: "place-tag" }, risk) : null),
   official ? null : el("span", { class: "state-chip is-warning" }, status.label));
@@ -105,7 +107,7 @@ function matchesSearch(name, preset, config, needle) {
   return haystack.includes(needle);
 }
 
-function listCard(config, selected, childBadges) {
+function listCard(config, selected, childBadges, aliasWarnings) {
   const models = config.models || {};
   const names = Object.keys(models).sort();
   const countNode = el("span", { class: "mono small muted" }, "");
@@ -136,7 +138,7 @@ function listCard(config, selected, childBadges) {
     rowsWrap.replaceChildren(...providerPanels(filtered,
       (name) => providerOf(config.routes?.[models[name].route], config),
       config, ["alias", "aliases"], (name) => aliasRow(
-        name, models[name], config, name === selected, aliasChildBadge(config, models[name], childBadges))));
+        name, models[name], config, name === selected, aliasChildBadge(config, models[name], childBadges), aliasWarnings.get(name))));
   }
 
   searchInput.addEventListener("input", () => {
@@ -476,7 +478,7 @@ function usedBySection(config, name, nativeOptions) {
     ...items);
 }
 
-function openAliasPeek(config, selected, nativeOptions, refresh, childBadges) {
+function openAliasPeek(config, selected, nativeOptions, refresh, childBadges, warnings) {
   if (selected === null) return;
   const onClose = () => { location.hash = "#/aliases"; };
   const isNew = selected === NEW;
@@ -506,15 +508,32 @@ function openAliasPeek(config, selected, nativeOptions, refresh, childBadges) {
     title: isNew ? "New alias" : selected,
     subtitle: sub,
     badge,
-    body: sections,
+    body: [workspaceWarnings(warnings), ...sections],
     onClose,
     isDirty: tracker.isDirty,
   });
 }
 
+async function loadAliasWarnings(config) {
+  const warnings = new Map();
+  if (!Object.values(config.models || {}).some((preset) => preset.on?.startsWith("child:"))) return warnings;
+  try {
+    const { children } = await api.children();
+    for (const child of children) {
+      for (const warning of child.alias_warnings || []) {
+        if (!warnings.has(warning.alias)) warnings.set(warning.alias, []);
+        warnings.get(warning.alias).push(warning);
+      }
+    }
+  } catch (_error) {
+    // Older hosts and unavailable child status leave the alias view usable.
+  }
+  return warnings;
+}
+
 export async function renderAliases(main, { config, rest, refresh }) {
   const selected = rest[0] || null;
-  const childBadges = await loadChildConnectionBadges(config);
+  const [childBadges, aliasWarnings] = await Promise.all([loadChildConnectionBadges(config), loadAliasWarnings(config)]);
   if (!main.isConnected) return;
   let nativeOptions = null;
   if (selected && selected !== NEW && (config.models || {})[selected]) {
@@ -532,7 +551,7 @@ export async function renderAliases(main, { config, rest, refresh }) {
         el("h1", { class: "page-title" }, "Aliases"),
         el("p", { class: "page-sub" }, "Model names clients call. Each alias binds a route, agent placement, effort, and attachments.")),
       el("a", { class: "btn btn-primary", href: `#/aliases/${NEW}` }, "New alias")),
-    listCard(config, selected, childBadges),
+    listCard(config, selected, childBadges, aliasWarnings),
   );
-  openAliasPeek(config, selected, nativeOptions, refresh, childBadges);
+  openAliasPeek(config, selected, nativeOptions, refresh, childBadges, aliasWarnings.get(selected));
 }

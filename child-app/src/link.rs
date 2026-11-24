@@ -445,15 +445,44 @@ pub async fn request(ws: &mut Socket, frame: Frame, want: &str) -> Result<Frame>
     .context("host response timed out")?
 }
 
+// Keep the optional report within the host's workspace-policy/1 limits.
+fn workspace_policy_report(catalog: &state::Catalog) -> Option<serde_json::Value> {
+    const MAX_ROOTS: usize = 64;
+    const MAX_ROOT_BYTES: usize = 4096;
+    const MAX_TOTAL_ROOT_BYTES: usize = 16 * 1024;
+    if catalog.workspace_roots.len() > MAX_ROOTS {
+        return None;
+    }
+    let mut total = 0;
+    for root in &catalog.workspace_roots {
+        let root = root.to_str()?;
+        total += root.len();
+        if root.len() > MAX_ROOT_BYTES
+            || total > MAX_TOTAL_ROOT_BYTES
+            || root.chars().any(|ch| ch.is_ascii_control())
+        {
+            return None;
+        }
+    }
+    Some(json!({
+        "workspace_roots": catalog.workspace_roots,
+        "codex_sandbox_max": catalog.codex_sandbox_max,
+    }))
+}
+
+/// Build a hello from the current local policy, including its bounded workspace report.
 pub async fn hello_frame(home: &Path, python: Option<&Path>) -> Result<Frame> {
     let catalog = state::catalog(home, python).await?;
     let mut body = json!({
         "protocol":2, "version":VERSION, "adapters":catalog.adapters, "mcp":catalog.mcp,
-        "features":["codex-turns","login-status","provider-data/1"],
+        "features":["codex-turns","login-status","provider-data/1","workspace-policy/1"],
         "quota_providers":catalog.quota_providers,
     });
     if !catalog.providers.is_empty() {
         body["providers"] = json!(catalog.providers);
+    }
+    if let Some(report) = workspace_policy_report(&catalog) {
+        body["workspace_policy"] = report;
     }
     Frame::try_new(0, "hello", body)
 }

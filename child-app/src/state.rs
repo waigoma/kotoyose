@@ -371,6 +371,8 @@ pub struct Catalog {
     pub mcp: Vec<Value>,
     pub quota_providers: Vec<String>,
     pub providers: Vec<Value>,
+    pub workspace_roots: Vec<PathBuf>,
+    pub codex_sandbox_max: CodexSandbox,
 }
 
 pub async fn catalog(home: &Path, python: Option<&Path>) -> Result<Catalog> {
@@ -424,6 +426,8 @@ pub async fn catalog(home: &Path, python: Option<&Path>) -> Result<Catalog> {
         mcp,
         quota_providers: policy.logins,
         providers,
+        workspace_roots: policy.workspace_roots,
+        codex_sandbox_max: policy.codex_sandbox_max,
     })
 }
 

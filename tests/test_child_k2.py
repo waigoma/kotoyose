@@ -214,6 +214,9 @@ async def test_console_child_presence_without_a_provider_probe(hub, child_home, 
             assert child["child_state"] == child_presence
             state = conn["state"]
             assert state["child_state"] == expected
+            assert state["workspace_policy"] == child["workspace_policy"]
+            if child_presence == "online":
+                assert state["workspace_policy"]["codex_sandbox_max"] == "workspace-write"
             if child_presence == "online":
                 assert probe["state"]["last_heartbeat"] >= child["last_heartbeat"] >= state["last_heartbeat"]
             else:

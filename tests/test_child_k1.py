@@ -21,8 +21,9 @@ from kotoyose.child_client import (
     run_child,
 )
 from kotoyose.child_identity import default_child_home
-from kotoyose.child_protocol import PROTOCOL_VERSION, StreamMux, decode_frame, encode_frame
+from kotoyose.child_protocol import PROTOCOL_VERSION, WORKSPACE_POLICY_FEATURE, StreamMux, decode_frame, encode_frame
 from kotoyose.child_server import ChildHub, child_listen_config
+from kotoyose.config import HarnessConfig, use_config
 from kotoyose.routes.admin_children import router as children_router
 
 _HOST_VERSION = package_version("kotoyose")
@@ -114,6 +115,9 @@ async def test_enrollment_happy_path_pins_identity_and_lists_the_child(hub: Chil
     assert row["protocol"] == PROTOCOL_VERSION
     assert "not-installed-adapter" not in row["adapters"]
     assert row["mcp"] == ["files"]
+    assert row["workspace_policy"] == {
+        "workspace_roots": [str(tmp_path / "work")], "codex_sandbox_max": "workspace-write",
+    }
     assert session.generation == 1
 
 
@@ -252,6 +256,67 @@ async def test_hello_mcp_catalog_has_no_launch_definitions(hub: ChildHub, tmp_pa
     assert "env" not in raw
 
 
+async def test_workspace_report_is_replaced_on_reconnect_and_cleared_for_an_old_child(hub: ChildHub, tmp_path: Path):
+    home = tmp_path / "child"
+    _write_policy(home, tmp_path / "work")
+    await enroll_child(hub.issue_enrollment_code(_address(hub)), home, name="box")
+
+    async with child_session(home):
+        assert WORKSPACE_POLICY_FEATURE in hub.hello_payloads[-1]["features"]
+        assert hub.list_children()[0]["workspace_policy"]["workspace_roots"] == [str(tmp_path / "work")]
+    assert (await _wait_child(hub, "box", online=False))["workspace_policy"] is not None
+
+    updated = {"workspace_roots": [str(tmp_path / "new")], "codex_sandbox_max": "read-only"}
+    (home / "policy.json").write_text(json.dumps({**_policy(tmp_path / "new"), **updated}), encoding="utf-8")
+    async with child_session(home):
+        assert hub.list_children()[0]["workspace_policy"] == updated
+        assert hub.connection_status("box", "codex").workspace_policy == updated
+    disk = ChildHub(hub.home)
+    assert disk.connection_status("box", "codex").workspace_policy == updated
+
+    async with child_session(home, features=[]):
+        assert hub.list_children()[0]["workspace_policy"] is None
+        assert hub.connection_status("box", "codex").workspace_policy is None
+
+
+async def test_new_child_can_use_legacy_hello_handler(hub: ChildHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    home = tmp_path / "child"
+    _write_policy(home, tmp_path / "work")
+    await enroll_child(hub.issue_enrollment_code(_address(hub)), home, name="box")
+    current_hello = hub._on_hello
+
+    async def legacy_hello(ws, mux, payload):
+        assert WORKSPACE_POLICY_FEATURE in payload["features"]
+        assert payload["workspace_policy"] == {
+            "workspace_roots": [str(tmp_path / "work")], "codex_sandbox_max": "workspace-write",
+        }
+        legacy_keys = ("protocol", "version", "adapters", "mcp", "quota_providers", "features")
+        await current_hello(ws, mux, {key: payload[key] for key in legacy_keys})
+
+    monkeypatch.setattr(hub, "_on_hello", legacy_hello)
+    async with child_session(home) as session:
+        assert session.generation == 1
+        assert hub.list_children()[0]["workspace_policy"] is None
+
+
+@pytest.mark.parametrize("features, roots", [([WORKSPACE_POLICY_FEATURE], ["relative"]), ([], ["/absolute"])])
+async def test_host_accepts_hello_without_storing_invalid_or_unflagged_metadata(hub, tmp_path, monkeypatch, features, roots):
+    home = tmp_path / "child"
+    _write_policy(home, tmp_path / "work")
+    await enroll_child(hub.issue_enrollment_code(_address(hub)), home, name="box")
+
+    def hello_with_report(stream, kind, payload):
+        if kind == "hello":
+            payload = {**payload, "workspace_policy": {"workspace_roots": roots, "codex_sandbox_max": "read-only"}}
+        return encode_frame(stream, kind, payload)
+
+    monkeypatch.setattr("kotoyose.child_client.encode_frame", hello_with_report)
+    async with child_session(home, features=features):
+        row = hub.list_children()[0]
+        assert row["online"] is True
+        assert row["workspace_policy"] is None
+
+
 async def test_host_never_writes_the_child_policy_file(hub: ChildHub, tmp_path: Path):
     """Enrollment, hello, list, and revoke leave the child policy bytes untouched."""
     home = tmp_path / "child"
@@ -292,13 +357,22 @@ async def test_admin_api_issues_lists_and_revokes(hub: ChildHub, tmp_path: Path,
         await enroll_child(code, home, name="box")
         async with child_session(home, heartbeat_interval=0.05) as session:
             await session.ready.wait()
-            listed = await client.get("/admin/children")
+            config = HarnessConfig(models={"outside": {
+                "on": "child:box", "allow_cwd_override": True,
+                "cwd_allowed_roots": [str(tmp_path / "other")],
+            }})
+            with use_config(config):
+                listed = await client.get("/admin/children")
             assert listed.status_code == 200
             row = listed.json()["children"][0]
             assert row["name"] == "box"
             assert row["online"] is True
             assert row["version"] == _HOST_VERSION
             assert row["mcp"] == ["files"]
+            assert row["alias_warnings"] == [{
+                "alias": "outside", "message": f"Alias outside allows {tmp_path / 'other'} "
+                                                f"but child box's workspace has {tmp_path / 'work'}.",
+            }]
             revoked = await client.post("/admin/children/box/revoke")
             assert revoked.status_code == 200
             assert revoked.json()["revoked"] is True

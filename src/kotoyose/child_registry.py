@@ -14,8 +14,12 @@ from pathlib import Path
 import secrets
 import threading
 import time
+from typing import TYPE_CHECKING
 
 from .child_protocol import ChildRejected, enrollment_parts, pack_enrollment_code
+
+if TYPE_CHECKING:
+    from .child_workspace import WorkspacePolicyReport
 
 ENROLLMENT_TTL_SECONDS = 600
 ENROLLMENT_ATTEMPTS = 3
@@ -123,6 +127,7 @@ class ChildRegistry:
             if current is not None and not current.get("revoked"):
                 raise ChildRejected("child name already enrolled")
             if current is not None:
+                current.pop("workspace_policy", None)
                 current.update({
                     "adapters": [],
                     "cert_pem": cert_pem,
@@ -178,7 +183,11 @@ class ChildRegistry:
                 self._save_locked()
             return dict(found)
 
-    def record_hello(self, name: str, *, protocol: int, package_version: str, adapters: list[str], mcp: list[dict]) -> None:
+    def record_hello(
+        self, name: str, *, protocol: int, package_version: str, adapters: list[str], mcp: list[dict],
+        workspace_policy: WorkspacePolicyReport | None = None,
+    ) -> None:
+        """Replace the last hello, clearing the report if the child no longer supplies it."""
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
             found = next((item for item in self._data["children"] if item.get("name") == name), None)
@@ -188,6 +197,10 @@ class ChildRegistry:
             found["version"] = package_version
             found["adapters"] = list(adapters)
             found["mcp"] = list(mcp)
+            if workspace_policy is None:
+                found.pop("workspace_policy", None)
+            else:
+                found["workspace_policy"] = workspace_policy
             found["last_heartbeat"] = now
             self._save_locked()
 

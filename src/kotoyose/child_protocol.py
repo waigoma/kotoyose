@@ -21,6 +21,7 @@ from .provider_spec import CODEX_TURNS_FEATURE as CODEX_TURNS_FEATURE
 PROTOCOL_VERSION = 2
 LOGIN_STATUS_FEATURE = "login-status"
 PROVIDER_DATA_FEATURE = "provider-data/1"
+WORKSPACE_POLICY_FEATURE = "workspace-policy/1"
 QUOTA_POLICY_REFUSAL = "quota refused by child policy"
 CONTROL_STREAM = 0
 CHILD_CONNECTION_FIELDS = frozenset({"provider", "kind", "data_policy", "on", "profile"})
