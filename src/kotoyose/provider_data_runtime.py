@@ -34,6 +34,15 @@ MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
 _CAPTURE_LIMIT = 64 * 1024
 _ENV_KEYS = frozenset({"HOME", "USERPROFILE", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "TZ"})
 _WINDOWS_ENV_KEYS = {"SYSTEMROOT", "APPDATA", "LOCALAPPDATA"}
+# Windows unrestricted Grok runs with the user's rights, so withholding these adds no protection;
+# without them its shell tool cannot start PowerShell or find git, node, python ("program not found").
+_WINDOWS_COMMAND_ENV_KEYS = frozenset({
+    "PATH", "PATHEXT", "COMSPEC", "WINDIR", "SYSTEMDRIVE", "PSMODULEPATH",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
+    "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432",
+    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "OS",
+    "COMPUTERNAME", "USERNAME", "USERDOMAIN",
+})
 _LOGIN_LOCATION = frozenset({"HOME", "USERPROFILE"})
 _SECRET_ENV = re.compile(r"(?i)(key|token|secret|password|credential)")
 LANDLOCK_PLATFORMS = frozenset({"linux-x64", "linux-arm64"})
@@ -182,6 +191,10 @@ def acp_data_env(row: Declaration, child_home: Path | None) -> dict[str, str]:
         }.items():
             env[key] = str(private_directory(path))
         env.pop("TMPDIR", None)
+        for key, value in os.environ.items():
+            upper = key.upper()
+            if value and upper in _WINDOWS_COMMAND_ENV_KEYS and not _SECRET_ENV.search(upper):
+                env[upper] = value
         env.update(dict.fromkeys(isolation.keep_home_env, str(grok_home)))
         env.update(isolation.env)
         return env

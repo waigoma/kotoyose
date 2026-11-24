@@ -609,9 +609,15 @@ def test_windows_storage_rejects_unsafe_paths(windows_child, tmp_path, monkeypat
 def test_windows_acp_isolation_validates_real_grok_home_and_private_env(windows_child, monkeypatch):
     home, profile, _ = windows_child
     row = _parse(_document())
-    for key in ("HOME", "APPDATA", "GROK_HOME", "CODEX_HOME", "PATH", "XAI_API_KEY", "TMPDIR"):
+    for key in ("HOME", "APPDATA", "GROK_HOME", "CODEX_HOME", "XAI_API_KEY", "TMPDIR"):
         monkeypatch.setenv(key, "/ignored")
+    # The shell tool needs these to start PowerShell and find tools (unrestricted runs with the user's rights).
+    monkeypatch.setenv("PATH", r"C:\Windows\System32;C:\Program Files\Git\cmd")
+    monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
     env = provider_data_runtime.acp_data_env(row, home)
+    assert env["PATH"] == r"C:\Windows\System32;C:\Program Files\Git\cmd"
+    assert env["COMSPEC"] == r"C:\Windows\System32\cmd.exe" and env["PATHEXT"] == ".COM;.EXE;.BAT;.CMD"
     private = home / "provider-data" / row.id / "home"
     assert env["HOME"] == env["USERPROFILE"] == str(private)
     assert env["APPDATA"] == str(private / "AppData" / "Roaming")
@@ -619,7 +625,7 @@ def test_windows_acp_isolation_validates_real_grok_home_and_private_env(windows_
     assert env["GROK_HOME"] == str(profile / ".grok")
     assert all(Path(env[key]).is_dir() for key in ("APPDATA", "LOCALAPPDATA", "TEMP"))
     assert dict(GROK_INTEGRATION_ENV).items() <= env.items()
-    assert not {"PATH", "TMPDIR", "CODEX_HOME", "XAI_API_KEY"} & env.keys()
+    assert not {"TMPDIR", "CODEX_HOME", "XAI_API_KEY"} & env.keys()
     with pytest.raises(ValueError, match="child-managed isolation"):
         provider_data_runtime.acp_data_env(row, None)
     grok = profile / ".grok"
