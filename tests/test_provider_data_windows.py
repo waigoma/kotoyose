@@ -173,7 +173,7 @@ def test_known_folder_uses_windows_api_and_frees_its_buffer(monkeypatch, guid, s
 def test_windows_grok_home_requires_private_acl(windows_child, monkeypatch):
     _, profile, _ = windows_child
 
-    def reject(path, *, private=False):
+    def reject(path, *, private=False, trusted_owner=False):
         if path == profile / ".grok" and private:
             raise ValueError("unsafe ACL")
 
@@ -597,7 +597,7 @@ def test_windows_storage_rejects_unsafe_paths(windows_child, tmp_path, monkeypat
         with pytest.raises(ValueError, match="LOCALAPPDATA"):
             provider_data_storage.private_directory(outside)
     else:
-        def reject(path, *, private=False, repair=False):
+        def reject(path, *, private=False, repair=False, trusted_owner=False):
             if path == home and private:
                 raise ValueError("unsafe ACL")
 
@@ -1074,3 +1074,32 @@ async def test_windows_host_dispatch_and_cache_require_the_current_client_grant(
         with pytest.raises(RuntimeTurnError, match="authenticated client with allow_full"):
             await denied.ask("second")
         assert len(sent) == 1
+
+
+@pytest.mark.parametrize("owner, ok", [("admin", True), ("system", True), ("other", False)])
+def test_profile_ancestors_may_be_owned_by_trusted_principals(windows_child, monkeypatch, owner, ok):
+    """On an administrator account AppData or the profile is often owned by Administrators or SYSTEM."""
+    home, profile, _ = windows_child
+    sid = {"admin": _ADMIN_SID, "system": _SYSTEM_SID, "other": _OTHER_SID}[owner]
+    fake = _SecurityFake({
+        profile: _private_acl(), home.parent: _private_acl(), home: _private_acl(),
+    }, owners={home.parent: sid})
+    _use_security(monkeypatch, fake)
+    if ok:
+        assert provider_data_windows.storage_directory(home) == home
+    else:
+        with pytest.raises(ValueError, match="owned by the current user"):
+            provider_data_windows.storage_directory(home)
+
+
+def test_files_directly_in_the_child_home_are_repaired(windows_child, monkeypatch):
+    home, profile, _ = windows_child
+    pin = home / "host.json"
+    pin.write_text("{}", encoding="utf-8")
+    fake = _SecurityFake({
+        profile: _private_acl(), home.parent: _private_acl(), home: _private_acl(),
+        pin: _private_acl(_SANDBOX_SID),
+    })
+    _use_security(monkeypatch, fake)
+    provider_data_windows.storage_file(pin)
+    assert pin in {path for path, _flags in fake.sets}

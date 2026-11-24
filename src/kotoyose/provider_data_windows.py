@@ -262,7 +262,9 @@ def _child_home(local: Path) -> Path:
 
 def _owns_tree(path: Path, local: Path) -> bool:
     home = _child_home(local)
-    if path == home:
+    # The child home itself and the files directly in it (host.json, policy.json, ...) are written by
+    # the child; so are the provider-data and provider-declarations trees.
+    if path == home or path.parent == home:
         return True
     try:
         parts = path.relative_to(home).parts
@@ -271,7 +273,7 @@ def _owns_tree(path: Path, local: Path) -> bool:
     return bool(_OWNED_TREES.intersection(parts))
 
 
-def require_user_owner(path: Path, *, private: bool = False, repair: bool = False) -> None:
+def require_user_owner(path: Path, *, private: bool = False, repair: bool = False, trusted_owner: bool = False) -> None:
     """Reject a path the current user does not own.
 
     ``repair`` replaces an overly broad DACL on a child-owned directory. Profile
@@ -282,8 +284,12 @@ def require_user_owner(path: Path, *, private: bool = False, repair: bool = Fals
     owner, acl, descriptor = _security_info(api, path, private=private)
     replacement = None
     try:
-        if not owner or _sid_text(api, kernel.LocalFree, owner) != user:
-            raise ValueError("provider path must be owned by the current user")
+        owner_sid = _sid_text(api, kernel.LocalFree, owner) if owner else None
+        # Profile ancestors (C:\Users\<name>, AppData, AppData\Local) are often owned by
+        # Administrators or SYSTEM on an administrator account; both are trusted principals.
+        allowed = {user, _SYSTEM, _ADMINISTRATORS} if trusted_owner else {user}
+        if owner_sid not in allowed:
+            raise ValueError(f"provider path must be owned by the current user (owner {owner_sid or 'none'})")
         if not private:
             return
         unexpected = _unexpected_principals(api, kernel, acl, user)
@@ -319,7 +325,7 @@ def storage_directory(path: Path, *, create: bool = False) -> Path:
     # profile ACL alone and break that inheritance on the directories we own.
     for directory in (local, *local.parents):
         if directory.is_relative_to(profile):
-            require_user_owner(directory)
+            require_user_owner(directory, trusted_owner=True)
     home = _child_home(local)
     repair_tree = _owns_tree(path, local)
     for directory in reversed((path, *path.parents)):
@@ -350,6 +356,6 @@ def storage_file(path: Path) -> os.stat_result:
 def real_grok_home() -> Path:
     profile = _account_folder(_PROFILE, "USERPROFILE")
     grok = checked_directory(profile / ".grok")
-    require_user_owner(profile)
+    require_user_owner(profile, trusted_owner=True)
     require_user_owner(grok, private=True)
     return grok
