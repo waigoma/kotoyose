@@ -321,7 +321,8 @@ function renderDeclarationCard(offer, payload, previous) {
   info.append(element('h4', '', text.commandsHeading), commands);
   const actions = element('fieldset', 'actions');
   const provider = {
-    id: offer.id, driver: offer.driver || offer.id, aliases: [],
+    // The policy adapter for a data provider is its declaration id (the host advertises it so), not the driver.
+    id: offer.id, driver: offer.id, aliases: [],
     local_login: Boolean(offer.installed && offer.local_login),
   };
   const entry = { provider, operation, actions, primary, sha256: offer.sha256, details, declaration: true };

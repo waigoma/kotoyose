@@ -95,7 +95,7 @@ const text = {
   confirmWithin: "Confirm within 60 seconds",
   notAvailableOnChild: "Not available on this child",
   noDeclarations: "No declarations have been offered by the linked host.",
-  declarationDetails: "Details",
+  declarationDetails: "Declaration details (host, version, commands)",
   commandsHeading: "Commands",
   hostFingerprint: (value) => `Host ${value}`,
   declarationSha: (value) => `SHA-256 ${value}`,

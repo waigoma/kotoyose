@@ -1095,3 +1095,32 @@ test('Windows unrestricted approval needs a server warning and a fresh one-time 
   assert.deepEqual(approvals, ['nonce-1', 'nonce-2'].map(nonce => ({ sha256, capability: 'unrestricted', nonce })));
   assert.ok(findButton(card(), 'Install'));
 });
+
+test('use on this child saves the declaration id, not its driver', async () => {
+  // Regression: the card once saved offer.driver ("cli.acp"), which is never a detected adapter.
+  const sha256 = 'ab'.repeat(32);
+  let policy = { ...emptyPolicy };
+  let revision = 'original';
+  const ui = browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/login/status/grok-build') return [200, { state: 'logged_in' }];
+    if (path === '/api/provider-declarations') {
+      return [200, { offers: [{
+        id: 'grok-build', driver: 'cli.acp', capability: 'read', sha256, display_name: 'Grok Build',
+        status: 'approved', approved_capability: 'read', installed: true, local_login: true,
+      }] }];
+    }
+    assert.equal(path, '/api/policy');
+    if (method === 'GET') return [200, { ...policyRead(policy, revision), available_adapters: ['grok-build'] }];
+    policy = body.policy;
+    revision += '-saved';
+    return [200, { revision, warnings: [] }];
+  });
+  await flush();
+  const card = ui.elements.get('component-rows').querySelectorAll('article')[0];
+  await findButton(card, 'Use on this child').listeners.get('click')();
+  await flush();
+  assert.deepEqual(policy.adapters, ['grok-build']);
+});

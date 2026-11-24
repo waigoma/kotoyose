@@ -84,9 +84,11 @@ export function mountDeclarationCatalog(parent, catalog) {
     },
   });
   const card = el("section", { class: "card", id: "data-declarations" },
-    el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "Data declarations")),
+    el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "Provider declarations for children")),
     el("div", { class: "card-body form" },
-      el("p", { class: "hint" }, "Upload a kotoyose.provider-data/1 JSON file. Built-in providers are never replaced."),
+      el("p", { class: "hint" },
+        "Providers this host offers to its children (for example Grok Build). Each child owner approves, installs and logs in on the child. "
+        + "Upload a kotoyose.provider-data/1 JSON file; built-in providers are never replaced."),
       file, upload, message, catalogView));
   return card;
 }

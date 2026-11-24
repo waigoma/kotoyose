@@ -2045,8 +2045,8 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
       el("a", { class: "btn btn-primary", href: connectionHash(NEW_CONNECTION, newConnFilter) }, "New connection")),
     providersToolbar(totalAttention, filterState),
     orderStatus,
-    declarationHost,
     list,
+    declarationHost,
   );
 
   if (selectedConnId !== null) {
