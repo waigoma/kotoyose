@@ -1,19 +1,23 @@
 """SDK alias inputs and staged skill transfer, with in-process child turns."""
 
+import os
 from pathlib import Path
 import stat
 from types import SimpleNamespace
+from unittest.mock import call, patch
 
 import pytest
-from openai_codex import SkillInput, TextInput
+from openai_codex import AsyncCodex, CodexConfig, SkillInput, TextInput
+from openai_codex.generated.v2_all import ConfigReadResponse, SkillsExtraRootsSetResponse, SkillsListResponse
 
 from kotoyose import child_turn, session
 from kotoyose.child_protocol import CODEX_TURNS_FEATURE, SDK_SKILLS_FEATURE, Frame, decode_frame, encode_frame
 from kotoyose.child_sdk_skills import MAX_SKILL_BYTES, MAX_SKILLS, MAX_SKILLS_BYTES, MAX_TURN_FILE_BYTES
 from kotoyose.config import HarnessConfig, use_config
 from kotoyose.runtime import claude_options, codex
-from kotoyose.runtime.base import RuntimeResult
+from kotoyose.runtime.base import RuntimeResult, RuntimeTurnError
 from kotoyose.runtime.child import build_turn_payload
+from kotoyose.runtime.translation import RuntimeSkill
 from tests.test_child_k3 import _host_config, _policy
 from tests.test_child_k8 import _sdk_with_config
 from tests.test_codex_runtime import TurnStatus, _FakeHandle, _FakeThread, _turn_completed
@@ -121,10 +125,25 @@ async def test_codex_sdk_receives_same_skill_inputs_and_cleans_one_shot_turn(ali
     for sdk in (sdk_host, sdk_child):
         sdk.thread_start.return_value = _FakeThread(handle=_FakeHandle([_turn_completed(TurnStatus.completed)]))
     sdks = iter((sdk_host, sdk_child))
-    monkeypatch.setattr(codex, "AsyncCodex", lambda *_: next(sdks))
+    sdk_configs = []
+
+    def sdk_factory(config):
+        sdk_configs.append(config)
+        sdk = next(sdks)
+        thread = sdk.thread_start.return_value
+
+        async def start(**_):
+            assert sdk._client.request.await_args.args[0] == "skills/extraRoots/set"
+            return thread
+
+        sdk.thread_start.side_effect = start
+        return sdk
+
+    monkeypatch.setattr(codex, "AsyncCodex", sdk_factory)
     with use_config(config):
         host = codex.build_codex_session(config.preset_for("dev"), str(tmp_path), None, None)
     try:
+        await host.ask("test")
         await host.ask("test")
     finally:
         await host.disconnect()
@@ -151,7 +170,13 @@ async def test_codex_sdk_receives_same_skill_inputs_and_cleans_one_shot_turn(ali
     assert frames[-1][1] == "result"
     for sdk in (sdk_host, sdk_child):
         assert sdk.thread_start.call_args.kwargs["developer_instructions"] == _PROMPT
-    [((host_review, host_demo, host_prompt), _)] = sdk_host.thread_start.return_value.turn_calls
+        sdk.close.assert_awaited_once()
+    for sdk_config in sdk_configs:
+        assert sdk_config.env is None
+        assert all("skills" not in arg for arg in sdk_config.config_overrides)
+    [first_host_turn, second_host_turn] = sdk_host.thread_start.return_value.turn_calls
+    assert first_host_turn == second_host_turn
+    (host_review, host_demo, host_prompt), _ = first_host_turn
     [((child_review, child_demo, child_prompt), _)] = child_thread.turn_calls
     assert host_prompt == child_prompt == TextInput("test")
     for host_input, child_input, content, name in zip(
@@ -166,6 +191,69 @@ async def test_codex_sdk_receives_same_skill_inputs_and_cleans_one_shot_turn(ali
         assert content == Path(host_input.path).read_bytes()
         assert not child_file.parents[3].exists()
 
+    def registration(*inputs):
+        return call(
+            "skills/extraRoots/set", {"extraRoots": [str(Path(item.path).parent) for item in inputs]},
+            response_model=SkillsExtraRootsSetResponse,
+        )
+
+    assert sdk_host._client.request.await_args_list == [registration(host_review, host_demo)]
+    assert sdk_child._client.request.await_args_list == [
+        call("config/read", {"cwd": str(tmp_path)}, response_model=ConfigReadResponse),
+        registration(child_review, child_demo),
+    ]
+
+
+async def test_codex_skill_registration_failure_closes_app_server(alias_config, tmp_path, monkeypatch):
+    config, _, _ = alias_config("codex.app-server")
+    sdk = _sdk_with_config({})
+    sdk._client.request.side_effect = RuntimeError("private app-server error")
+    monkeypatch.setattr(codex, "AsyncCodex", lambda *_: sdk)
+    with use_config(config):
+        runtime = codex.build_codex_session(config.preset_for("dev"), str(tmp_path), None)
+
+    with pytest.raises(RuntimeTurnError, match="could not register alias skill roots") as error:
+        await runtime.ask("test")
+    assert "private app-server error" not in str(error.value)
+    sdk.thread_start.assert_not_awaited()
+    sdk.close.assert_awaited_once()
+
+
+async def test_bundled_codex_discovers_only_registered_alias_skills(tmp_path):
+    cwd, home, codex_home = (tmp_path / name for name in ("work", "home", "codex-home"))
+    for folder in (cwd, home, codex_home):
+        folder.mkdir()
+    skill_root = tmp_path / "plugin" / "skills"
+    for name in ("zebra-rule", "unselected-rule"):
+        folder = skill_root / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Test skill\n---\n\nTest.\n", encoding="utf-8")
+    file = skill_root / "zebra-rule" / "SKILL.md"
+    config = CodexConfig(cwd=str(cwd), config_overrides=("features.plugins=false", "features.apps=false"))
+    env = {
+        **{key: os.environ[key] for key in ("SYSTEMROOT", "PATH") if key in os.environ},
+        "HOME": str(home), "USERPROFILE": str(home), "APPDATA": str(home), "LOCALAPPDATA": str(home),
+        "CODEX_HOME": str(codex_home), "XDG_CONFIG_HOME": str(home / "config"),
+        "XDG_DATA_HOME": str(home / "data"), "XDG_CACHE_HOME": str(home / "cache"),
+        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+    }
+
+    async def alias_skills(client):
+        response = await client._client.request("skills/list", {"cwds": [str(cwd)]}, response_model=SkillsListResponse)
+        [entry] = response.data
+        return {(skill.name, Path(skill.path.root), skill.enabled) for skill in entry.skills if skill.name in {"zebra-rule", "unselected-rule"}}
+
+    with patch.dict(os.environ, env, clear=True):
+        async with AsyncCodex(config) as session, AsyncCodex(config) as other_session:
+            assert not await alias_skills(session)
+            await codex._register_skill_roots(session, (RuntimeSkill(name="zebra-rule", path=str(file)),))
+            assert await alias_skills(session) == {("zebra-rule", file, True)}
+            assert not await alias_skills(other_session)
+        async with AsyncCodex(config) as fresh_session:
+            assert not await alias_skills(fresh_session)
+    assert not (codex_home / "config.toml").exists()
+    assert list(cwd.iterdir()) == []
+
 
 @pytest.mark.parametrize("driver", _FORMATS)
 def test_old_links_use_legacy_body_only_payload(alias_config, tmp_path, driver):
@@ -177,6 +265,11 @@ def test_old_links_use_legacy_body_only_payload(alias_config, tmp_path, driver):
     try:
         rebuilt = prepared["config"]
         assert rebuilt.resolve_resources(rebuilt.models["dev"])[1] == ["review", "demo"]
+        if driver == "codex.app-server":
+            [plugin] = rebuilt.models["dev"].plugins
+            content = (Path(plugin) / "skills" / "review" / "SKILL.md").read_text(encoding="utf-8")
+            assert content.startswith('---\nname: "review"\ndescription: ')
+            assert content.endswith("\n---\n\nlegacy review")
     finally:
         prepared["cleanup"]()
 

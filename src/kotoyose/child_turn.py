@@ -602,7 +602,20 @@ def _prepare(home: Path, payload: dict) -> dict:
         temps.append(files)
         root = Path(files.name)
         prompt_files, prompt_refs = _write_prompts(root, prompts)
-        plugin, names = _write_skills(root, skills)
+        staged_skills = skills
+        if provider_format == "codex_skill_input" and not native_skills:
+            # The legacy wire sends the body only. Codex discovery requires a description.
+            staged_skills = [
+                {
+                    "name": skill["name"],
+                    "text": (
+                        f'---\nname: {json.dumps(skill["name"], ensure_ascii=False)}\n'
+                        f'description: Instructions for the Kotoyose alias.\n---\n\n{skill["text"]}'
+                    ),
+                }
+                for skill in skills
+            ]
+        plugin, names = _write_skills(root, staged_skills)
         skill_refs = [] if native_skills else names
         preset_body = _child_preset(
             preset, cwd=str(resolved), prompt_refs=prompt_refs, skill_refs=skill_refs,

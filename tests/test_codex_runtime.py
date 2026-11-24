@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from openai_codex import SkillInput, TextInput
@@ -319,6 +321,8 @@ class _FakeCodex:
     def __init__(self, config=None) -> None:
         type(self).last_instance = self
         self.config = config
+        self._client = SimpleNamespace(request=AsyncMock())
+        self.__aenter__ = AsyncMock()
         self.closed = False
         self.start_calls: list[dict] = []
         self.resume_calls: list[tuple[str, dict]] = []

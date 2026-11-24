@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ホストと子機の Codex alias で、選択したスキルをセッション内の探索ルートに登録し、毎 turn で呼び出せるようにした。
 - 対応する Linux 子機の Claude・Codex alias で、ホストと同じ順のプロンプトと、実スキル名・frontmatter を含む `SKILL.md` を SDK に渡すようにした。
 - 子アプリの宣言カードは、有効にしたあと「In use on this child」と止めるボタンを出すようにした。
 - Windows のセットアップとアンインストールで、確認後に実行中の Kotoyose Child を終了できるようにした。サイレント実行では自動で終了する。

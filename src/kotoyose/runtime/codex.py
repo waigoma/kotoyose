@@ -36,6 +36,7 @@ from openai_codex.generated.v2_all import (
     MessagePhase,
     DynamicToolCallThreadItem,
     McpToolCallThreadItem,
+    SkillsExtraRootsSetResponse,
     TurnStatus,
     WebSearchThreadItem,
 )
@@ -79,6 +80,22 @@ def _codex_turn_input(prompt: RuntimePrompt, skills: tuple[RuntimeSkill, ...] = 
         *(SkillInput(name=skill.name, path=skill.path) for skill in skills),
         *prompt_items,
     ]
+
+
+async def _register_skill_roots(client: AsyncCodex, skills: tuple[RuntimeSkill, ...]) -> None:
+    # Codex discovers from directories and resolves SkillInput against the discovered SKILL.md paths.
+    # SDK 0.170.0 generates the response type but exposes this RPC only on the transport.
+    roots = list(dict.fromkeys(str(Path(skill.path).parent) for skill in skills))
+    try:
+        await client._client.request(
+            "skills/extraRoots/set", {"extraRoots": roots}, response_model=SkillsExtraRootsSetResponse,
+        )
+    except Exception as exc:
+        log.warning("codex.skill_roots.registration_failed", error_type=type(exc).__name__)
+        raise RuntimeTurnError(
+            "Codex app-server could not register alias skill roots",
+            partial_result=RuntimeResult(text="", provider="codex"),
+        ) from None
 
 
 @dataclass(slots=True)
@@ -427,6 +444,10 @@ class CodexRuntimeSession:
                         self._child_disabled_mcp = extra.names
                         self._codex = AsyncCodex(self._sdk_config())
                         await start_child_sdk(self._codex, self.cwd, self.mcp_servers, disabled=extra.names)
+                if self.skills:
+                    if self.child_launch is None:
+                        await self._codex.__aenter__()
+                    await _register_skill_roots(self._codex, self.skills)
             sandbox = _map_sandbox(self.config.get("sandbox"), self.config)
             approval_mode = _map_approval_mode(self.config)
             # ThreadStartParams / ThreadResumeParams の serviceTier。省略すると既定速度。
