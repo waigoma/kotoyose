@@ -119,7 +119,10 @@ def hostname(value):
 def check_url(value, hosts):
     """Accept a literal HTTPS URL on an exact declared host."""
     url = _text(value, 2048)
-    parsed = urlsplit(url)
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        raise ValueError("URL must be literal HTTPS on a declared host") from None
     if (
         not url.startswith("https://") or parsed.netloc not in hosts or not parsed.path.startswith("/")
         or parsed.username or parsed.password or parsed.query or parsed.fragment
@@ -273,6 +276,10 @@ class Declaration:
     status_timeout: int
     output_guard_env: tuple[str, ...]
 
+    @property
+    def names(self) -> set[str]:
+        return {self.id, self.profile_id, *self.aliases}
+
     def platform(self, key):
         return next((row for row in self.platforms if row.artifact.platform == key), None)
 
@@ -332,7 +339,7 @@ def _env_name(value):
     return name
 
 
-def parse_declaration(raw: bytes) -> Declaration:
+def _decode_declaration(raw: bytes) -> tuple[str, object]:
     if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_DOCUMENT:
         raise ValueError("invalid declaration size")
     try:
@@ -341,9 +348,30 @@ def parse_declaration(raw: bytes) -> Declaration:
         _depth(body)
     except (RecursionError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError("invalid declaration JSON") from exc
+    return document, body
+
+
+def stored_declaration_identity(raw: bytes) -> tuple[str | None, str | None]:
+    """Recover only well-formed identifiers for diagnostics from a rejected file."""
+    try:
+        _, body = _decode_declaration(raw)
+    except ValueError:
+        return None, None
+    identity = body.get("identity") if isinstance(body, dict) else None
+    if not isinstance(identity, dict):
+        return None, None
+    declaration_id, profile_id = identity.get("id"), identity.get("profile_id")
+    return (
+        declaration_id if isinstance(declaration_id, str) and _ID.fullmatch(declaration_id) else None,
+        profile_id if isinstance(profile_id, str) and _ID.fullmatch(profile_id) else None,
+    )
+
+
+def parse_declaration(raw: bytes) -> Declaration:
+    document, body = _decode_declaration(raw)
     driver_body = body.get("driver") if isinstance(body, dict) else None
     driver_id = driver_body.get("id") if isinstance(driver_body, dict) else None
-    if driver_id not in DATA_DRIVERS:
+    if not isinstance(driver_id, str) or driver_id not in DATA_DRIVERS:
         raise ValueError("unsupported data driver contract")
     block = "acp" if driver_id == "cli.acp" else "print"
     _object(body, ("schema", "identity", "driver", "platforms", "connection_kinds", "network", "operations", block), ("output_guard_env", "child_turn"))
@@ -401,7 +429,7 @@ def parse_declaration(raw: bytes) -> Declaration:
         if printed.get("placeholders") != ["prompt"]:
             raise ValueError("print placeholders do not match the driver contract")
         prompt_via = printed.get("prompt", "argv")
-        if prompt_via not in {"argv", "stdin"}:
+        if prompt_via not in ("argv", "stdin"):
             raise ValueError("unsupported print prompt transport")
         print_argv = _print_arguments(printed["argv"], stdin=prompt_via == "stdin")
     return Declaration(
@@ -415,18 +443,23 @@ def parse_declaration(raw: bytes) -> Declaration:
     )
 
 
-def validate_catalog(declarations):
-    rows = tuple(declarations)
-    if len(rows) > MAX_OFFERS or sum(len(row.document.encode("utf-8")) for row in rows) > MAX_CATALOG:
-        raise ValueError("provider catalog exceeds its limits")
+def reserved_declaration_names() -> set[str]:
     from .agent_spec import DRIVERS
 
     reserved = {key for provider in BUILTIN_PROVIDERS for key in (provider.id, *provider.aliases)}
     reserved.update(key for profile in builtin_print_cli_profiles() for key in (profile.id, profile.provider))
     reserved.update(key for driver in DRIVERS for key in (driver.driver, driver.provider))
     reserved.update({"openai", "openai_compat", "google", "gemini", "antigravity", "cli_acp", "print_cli"})
+    return reserved
+
+
+def validate_catalog(declarations):
+    rows = tuple(declarations)
+    if len(rows) > MAX_OFFERS or sum(len(row.document.encode("utf-8")) for row in rows) > MAX_CATALOG:
+        raise ValueError("provider catalog exceeds its limits")
+    reserved = reserved_declaration_names()
     for row in rows:
-        names = {row.id, row.profile_id, *row.aliases}
+        names = row.names
         if reserved.intersection(names) or set(row.aliases).intersection({row.id, row.profile_id}):
             raise ValueError(f"provider declaration identifier collision: {row.id}")
         reserved.update(names)

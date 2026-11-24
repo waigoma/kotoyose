@@ -503,7 +503,7 @@ def set_host_data_profiles(profiles: tuple[PrintCliProfile, ...]) -> None:
 
 
 @contextmanager
-def child_cli_profiles(profiles: PrintCliProfile | tuple[PrintCliProfile, ...] | None):
+def use_data_profiles(profiles: PrintCliProfile | tuple[PrintCliProfile, ...] | None):
     if isinstance(profiles, PrintCliProfile):
         mapping = {profiles.id: profiles}
     elif profiles:

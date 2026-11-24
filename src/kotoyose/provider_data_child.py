@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 import sys
 
-from .print_cli_profiles import child_cli_profiles
+from .print_cli_profiles import use_data_profiles
 from .provider_data import CAPABILITIES, Declaration, identifier, parse_declaration
 from .provider_data_runtime import DeclarationRejected, installed_path
 from .provider_data_storage import atomic_write, locked, private_read, restrict_owner_directory
@@ -232,7 +232,7 @@ def use_approved(home: Path):
     """Expose the active approvals to the stage A/B profile lookup for this task."""
     token = _home_var.set(home.absolute())
     try:
-        with child_cli_profiles(active_profiles(home)):
+        with use_data_profiles(active_profiles(home)):
             yield
     finally:
         _home_var.reset(token)

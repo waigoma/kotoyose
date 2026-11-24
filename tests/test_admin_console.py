@@ -1076,6 +1076,10 @@ const apiResponses = {{
   }},
   '/admin/secrets': {{ secrets: [{{ name: 'my-secret', set: true }}] }},
   '/admin/tools': {{ tools: [{{ profile: 'grok', provider: 'grok', version: '1.0.89', installed: false }}] }},
+  '/admin/provider-declarations': {{
+    declarations: [{{ id: 'grok-build', status: 'invalid', filename: 'operator-grok.json', reason: 'Unsupported arguments' }}],
+    startup_warnings: ["Skipped models.'grok-read' at startup"],
+  }},
 }};
 
 let finishInstall;
@@ -1164,6 +1168,13 @@ const findAll = (root, pred, acc = []) => {{
 
 mainEl.replaceChildren();
 await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''), refresh: async () => {{}} }});
+
+const [dataDeclarations] = findAll(mainEl, (n) => n.getAttribute('id') === 'data-declarations');
+assert.match(dataDeclarations.textContent, /grok-build/);
+assert.match(dataDeclarations.textContent, /Invalid: Unsupported arguments/);
+assert.match(dataDeclarations.textContent, /Configuration entries skipped at startup/);
+assert.match(dataDeclarations.textContent, /grok-read/);
+assert.ok(findAll(dataDeclarations, (n) => n.tagName === 'BUTTON' && n.textContent === 'Remove').length);
 
 const sections = () => findAll(mainEl, (n) => n.classList?.contains('family-section'));
 const ids = () => sections().map((s) => s.getAttribute('data-provider'));

@@ -1213,6 +1213,11 @@ class HarnessConfig(BaseModel):
     prompt_files: dict[str, PromptFileDefinition] = Field(default_factory=dict)
     settings: HarnessSettings = Field(default_factory=HarnessSettings)
     _compatibility_config: CompatibilityConfig | None = PrivateAttr(default=None)
+    _startup_warnings: tuple[str, ...] = PrivateAttr(default=())
+
+    @property
+    def startup_warnings(self) -> tuple[str, ...]:
+        return self._startup_warnings
 
     @model_validator(mode="before")
     @classmethod
@@ -1726,30 +1731,48 @@ def load_config_yaml(stream) -> dict:
     return yaml.load(stream, Loader=_ConfigLoader) or {}
 
 
-def _load_yaml_config() -> HarnessConfig:
+def _load_yaml_config(*, startup: bool = False) -> HarnessConfig:
     """KOTOYOSE_CONFIG 環境変数 (デフォルト: ./config.yml または XDG config) からロード。"""
     from .config_paths import resolve_config_file_path
 
     path = resolve_config_file_path()
-    if os.path.exists(path):
+    data = {}
+    if path != os.devnull and os.path.exists(path):
         with open(path) as f:
             data = load_config_yaml(f)
-        if path != os.devnull:
-            from .provider_data_host import reload_catalog
 
-            reload_catalog()
+    skipped_aliases: set[str] = set()
+
+    def validate() -> HarnessConfig:
         cfg = HarnessConfig.model_validate(data)
-    else:
-        cfg = HarnessConfig()
-    # 起動・reload 時点で合成を検証し、名前衝突を初回リクエストまで持ち越さない。
-    cfg.compatibility_config
-    store = get_secret_store()
-    if store.is_configured and store._pool is None:
-        cfg.validate_secret_references(store=store)
+        # 起動・reload 時点で合成を検証し、名前衝突を初回リクエストまで持ち越さない。
+        compatibility = cfg.compatibility_config
+        for profiles in compatibility.callers.values():
+            for alias in skipped_aliases:
+                profiles.pop(alias, None)
+        store = get_secret_store()
+        if store.is_configured and store._pool is None:
+            cfg.validate_secret_references(store=store)
+        return cfg
+
+    if path == os.devnull:
+        return validate()
+
+    from .config_startup import omit_unavailable_data_profiles
+    from .provider_data_host import catalog_for_config
+
+    warnings = []
+    with catalog_for_config() as catalog:
+        if startup and isinstance(data, dict):
+            warnings, skipped_aliases = omit_unavailable_data_profiles(data, catalog)
+        cfg = validate()
+    cfg._startup_warnings = tuple(warnings)
+    for warning in warnings:
+        log.warning("config.startup_skipped", reason=warning)
     return cfg
 
 
-_config = _load_yaml_config()
+_config = _load_yaml_config(startup=True)
 _CONFIG_OVERRIDE: ContextVar[HarnessConfig | None] = ContextVar("kotoyose_config_override", default=None)
 
 
@@ -1801,6 +1824,8 @@ def save_config(cfg: HarnessConfig) -> None:
     model_validate し直し、不正な設定の永続化 (次回リロードでの起動失敗) を防ぐ関所とする。
     """
     global _config
+    if _config.startup_warnings:
+        raise ValueError("Reload a valid configuration before saving to preserve entries skipped at startup")
     validated = HarnessConfig.model_validate(cfg.model_dump())
     validated.compatibility_config
     store = get_secret_store()

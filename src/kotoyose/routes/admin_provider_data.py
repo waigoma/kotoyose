@@ -8,8 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from ..auth import require_basic_auth, verify_admin_csrf
 from ..child_server import active_child_hub
 from ..cli_install_spec import platform_key
+from ..config import get_config
 from ..provider_data import MAX_DOCUMENT
-from ..provider_data_host import host_catalog, reload_catalog, remove_declaration, upload_declaration
+from ..provider_data_host import Catalog, host_catalog, reload_catalog, remove_declaration, upload_declaration
 
 router = APIRouter(
     prefix="/admin",
@@ -25,10 +26,11 @@ def _owner(request: Request) -> None:
         verify_admin_csrf(request)
 
 
-def _view(catalog) -> dict:
+def _view(catalog: Catalog) -> dict:
     key = platform_key()
     return {
         "error": catalog.error,
+        "startup_warnings": list(get_config().startup_warnings),
         "declarations": [
             {
                 "id": row.id,
@@ -48,6 +50,15 @@ def _view(catalog) -> dict:
                 ],
             }
             for row in catalog.rows
+        ] + [
+            {
+                "id": entry.id or entry.filename,
+                "profile_id": entry.profile_id,
+                "filename": entry.filename,
+                "status": "invalid",
+                "reason": entry.reason,
+            }
+            for entry in catalog.invalid
         ],
     }
 

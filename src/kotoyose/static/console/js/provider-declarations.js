@@ -12,11 +12,30 @@ export function renderDeclarationCatalog(catalog, { onRemove } = {}) {
   if (catalog && catalog.error) {
     list.append(el("p", { class: "error", role: "alert" }, catalog.error));
   }
+  if (catalog?.startup_warnings?.length) {
+    list.append(el("div", { class: "error", role: "status" },
+      el("h3", {}, "Configuration entries skipped at startup"),
+      el("ul", {}, catalog.startup_warnings.map((warning) => el("li", {}, warning))),
+      el("p", {}, "Fix the declarations, then use ",
+        el("a", { href: "#/machine" }, "Reload config.yml on the Machine page"), ".")));
+  }
   if (!rows.length) {
     list.append(el("p", { class: "hint" }, "No data declarations are loaded."));
   }
   for (const row of rows) {
     const summary = declarationSummary(row);
+    const remove = onRemove ? el("button", {
+      class: "btn btn-sm", type: "button",
+      onclick: () => onRemove(row.filename || row.id),
+    }, "Remove") : null;
+    if (row.status === "invalid") {
+      list.append(el("article", { class: "card" },
+        el("div", { class: "card-body form" },
+          el("h3", {}, summary.title),
+          el("p", { class: "error" }, `Invalid: ${row.reason}`),
+          remove)));
+      continue;
+    }
     const commands = el("ul");
     for (const command of summary.commands) commands.append(el("li", {}, command));
     const artifacts = el("ul");
@@ -30,10 +49,7 @@ export function renderDeclarationCatalog(catalog, { onRemove } = {}) {
         commands,
         el("h4", {}, "Artifacts"),
         artifacts,
-        onRemove ? el("button", {
-          class: "btn btn-sm", type: "button",
-          onclick: () => onRemove(row.id),
-        }, "Remove") : null)));
+        remove)));
   }
   return list;
 }

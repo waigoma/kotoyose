@@ -17,6 +17,7 @@ from textwrap import dedent
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from structlog.testing import capture_logs
 
 from kotoyose.app import app
 from kotoyose.child_client import ChildRejected, child_session, enroll_child
@@ -154,6 +155,7 @@ def test_schema_accepts_a_read_only_declaration_and_rejects_everything_else():
             }},
         }), "declared host"),
         ("unknown driver", _mutate(_declaration(), "driver", value={"id": "made.up", "contract_version": 1}), "driver"),
+        ("non-string driver", _mutate(_declaration(), "driver", "id", value=[]), "driver"),
         ("http driver", _mutate(_declaration(), "driver", value={"id": "openai.chat", "contract_version": 1}), "driver"),
         ("unknown field", _declaration()[:-1] + b',"shell":"bash"}', "unknown"),
         ("duplicate key", b'{"schema":"kotoyose.provider-data/1","schema":"kotoyose.provider-data/1"}', "duplicate"),
@@ -168,7 +170,7 @@ def test_schema_accepts_a_read_only_declaration_and_rejects_everything_else():
         validate_catalog([shadowed])
 
 
-def test_host_loader_and_admin_api_keep_auth_and_the_last_valid_catalog(monkeypatch, tmp_path):
+def test_host_loader_and_admin_api_keep_auth_and_report_invalid_files(monkeypatch):
     raw = _declaration()
     upload_declaration(raw)
     assert host_catalog().rows[0].id == "fake-cli"
@@ -180,12 +182,8 @@ def test_host_loader_and_admin_api_keep_auth_and_the_last_valid_catalog(monkeypa
     assert [row.id for row in host_catalog().rows] == ["fake-cli"]
 
     directory = Path(os.environ["XDG_DATA_HOME"]) / "kotoyose" / "provider-declarations"
-    (directory / "fake-cli.json").write_bytes(b"{")
-    failed = reload_catalog()
-    assert failed.error
-    assert [row.id for row in failed.rows] == ["fake-cli"]
-    (directory / "fake-cli.json").write_bytes(raw)
-    assert reload_catalog().error is None
+    broken = directory / "broken-cli.json"
+    broken.write_bytes(b"{")
 
     monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     with TestClient(app) as open_client:
@@ -203,6 +201,22 @@ def test_host_loader_and_admin_api_keep_auth_and_the_last_valid_catalog(monkeypa
         assert client.post(
             "/admin/provider-declarations", content=raw, auth=("owner-name", "owner-secret"),
         ).status_code == 403
+        with capture_logs() as logs:
+            reloaded = client.post("/admin/provider-declarations/reload", headers=csrf, auth=("owner-name", "owner-secret"))
+        assert reloaded.status_code == 200
+        assert reloaded.json()["declarations"][1] == {
+            "id": "broken-cli",
+            "profile_id": None,
+            "filename": "broken-cli.json",
+            "status": "invalid",
+            "reason": "invalid declaration JSON",
+        }
+        assert [row for row in logs if row["log_level"] == "warning"] == [{
+            "event": "provider_data.invalid_declaration", "log_level": "warning",
+            "declaration": "broken-cli", "reason": "invalid declaration JSON",
+        }]
+        assert broken.read_bytes() == b"{"
+        assert [row["id"] for row in host_catalog().offers()] == ["fake-cli"]
         uploaded = client.post(
             "/admin/provider-declarations", content=raw,
             headers={**csrf, "Content-Type": "application/json"}, auth=("owner-name", "owner-secret"),
@@ -218,11 +232,82 @@ def test_host_loader_and_admin_api_keep_auth_and_the_last_valid_catalog(monkeypa
         )
         assert denied.status_code == 422
         assert client.get("/admin/provider-declarations", auth=("owner-name", "owner-secret")).json()["declarations"]
+        removed_invalid = client.delete(
+            "/admin/provider-declarations/broken-cli.json", headers=csrf, auth=("owner-name", "owner-secret"),
+        )
+        assert removed_invalid.status_code == 200
+        assert not broken.exists()
         removed = client.delete(
             "/admin/provider-declarations/fake-cli", headers=csrf, auth=("owner-name", "owner-secret"),
         )
         assert removed.status_code == 200
         assert removed.json()["declarations"] == []
+
+
+def test_admin_refuses_removal_until_effective_config_references_are_removed(monkeypatch):
+    raw = _mutate(_declaration(), "identity", "profile_id", value="fake-profile")
+    catalog = upload_declaration(raw)
+    path = Path(os.environ["XDG_DATA_HOME"]) / "kotoyose" / "provider-declarations" / "fake-cli.json"
+    connection = {"provider": "fake-cli", "kind": "subscription", "data_policy": "no_training"}
+    cfg = HarnessConfig(
+        connections={
+            "account": {**connection, "profile": "fake-profile"},
+            "quota-view": {"provider": "codex", "kind": "subscription", "data_policy": "no_training", "quota_from": "account"},
+        },
+        routes={"read-route": {"driver": "cli.acp", "profile": "fake-profile", "connection": "account", "model": "test"}},
+        models={
+            "reader": {"route": "read-route", "agent": {"place": "host", "surface": "read"}},
+            "delegator": {"delegates": ["reader"]},
+            "reader-pool": {"candidates": ["reader"], "policy": "first_available"},
+            "unrelated": {},
+        },
+    )
+    monkeypatch.setattr("kotoyose.config._config", cfg)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", "owner-secret")
+    monkeypatch.setattr("kotoyose.auth.BASIC_AUTH_USER", "owner-name")
+    csrf = {"X-Kotoyose-Admin": "1", "Origin": "http://testserver"}
+
+    with TestClient(app) as client:
+        client.auth = ("owner-name", "owner-secret")
+        response = client.delete("/admin/provider-declarations/fake-cli.json", headers=csrf)
+        assert response.status_code == 422
+        detail = response.json()["error"]["message"]
+        for reference in (
+            "connection 'account'", "connection 'quota-view'", "route 'read-route'",
+            "alias 'reader'", "alias 'delegator'", "alias 'reader-pool'",
+        ):
+            assert reference in detail
+        assert "unrelated" not in detail
+        assert path.read_bytes() == raw
+        assert host_catalog().rows == catalog.rows
+
+        monkeypatch.setattr("kotoyose.config._config", HarnessConfig(connections={"account": connection}))
+        response = client.delete("/admin/provider-declarations/fake-cli", headers=csrf)
+        assert response.status_code == 422
+        assert "connection 'account'" in response.json()["error"]["message"]
+
+        monkeypatch.setattr("kotoyose.config._config", HarnessConfig(models={"unrelated": {}}))
+        response = client.delete("/admin/provider-declarations/fake-cli", headers=csrf)
+        assert response.status_code == 200
+        assert response.json()["declarations"] == []
+        assert not path.exists()
+        assert not host_catalog().rows
+
+
+def test_stored_identifier_collisions_exclude_both_files_and_keep_unrelated_offers():
+    raw = _declaration()
+    upload_declaration(_GROK_DECLARATION.read_bytes())
+    upload_declaration(raw)
+    directory = Path(os.environ["XDG_DATA_HOME"]) / "kotoyose" / "provider-declarations"
+    (directory / "duplicate.json").write_bytes(raw)
+
+    catalog = reload_catalog()
+
+    assert [offer["id"] for offer in catalog.offers()] == ["grok-build"]
+    assert {entry.filename for entry in catalog.invalid} == {"duplicate.json", "fake-cli.json"}
+    assert all("identifier collision" in entry.reason for entry in catalog.invalid)
+    with pytest.raises(KeyError, match="fake-cli"):
+        get_print_cli_profile("fake-cli")
 
 
 def _child_home(path: Path, fingerprint: str = _FINGERPRINT) -> Path:
@@ -825,6 +910,155 @@ def test_host_config_can_load_the_data_profile_at_startup(tmp_path):
         env=env, capture_output=True, text=True, timeout=10,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_startup_omits_invalid_data_profile_dependencies_until_reload(tmp_path):
+    from kotoyose.print_cli_grok_profile import GROK_ACP_ARGV
+
+    fixed = _GROK_DECLARATION.read_bytes()
+    invalid = _mutate(fixed, "acp", "argv", value=list(GROK_ACP_ARGV))
+    directory = Path(os.environ["XDG_DATA_HOME"]) / "kotoyose" / "provider-declarations"
+    directory.mkdir(parents=True)
+    stored = directory / "operator-grok.json"
+    stored.write_bytes(invalid)
+    config = _grok_host_config()
+    config["connections"]["dev"]["data_policy"] = "unknown"
+    config["models"]["grok-read"].update(bare=True, agent={"place": "host", "surface": "read"})
+    config["models"].update({
+        "unaffected": {},
+        "delegates-to-grok": {"delegates": ["grok-read"]},
+        "grok-pool": {"candidates": ["grok-read"], "policy": "first_available"},
+    })
+    config["clients"] = {
+        "example": {"models": ["unaffected", " grok-read ", "grok-pool"]},
+        "grok-only": {"models": ["grok-read"]},
+    }
+    config["training_acks"] = [{
+        "alias": "grok-read", "capabilities": ["tools"], "digest": "a" * 64,
+        "reasons": ["unknown_training_policy"], "acknowledged_by": "owner-test", "at": "2026-11-24",
+    }]
+    path = tmp_path / "host-routing.yaml"
+    path.write_text(json.dumps(config))
+    env = {**os.environ, "KOTOYOSE_CONFIG": str(path), "PYTHON_DOTENV_DISABLED": "1", "KOTOYOSE_TOKEN": "owner-test"}
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", dedent("""\
+            import sys
+            from pathlib import Path
+
+            from fastapi.testclient import TestClient
+            from kotoyose.app import app
+            from kotoyose.config import BASIC_AUTH_USER, get_config
+            from kotoyose.provider_data_host import host_catalog
+
+            fixed, stored, routing = map(Path, sys.argv[1:])
+            invalid_bytes, yaml_bytes = stored.read_bytes(), routing.read_bytes()
+            csrf = {"X-Kotoyose-Admin": "1", "Origin": "http://testserver"}
+            cfg = get_config()
+            assert set(cfg.models) == {"unaffected"}
+            assert not (cfg.connections or cfg.routes or cfg.pools or host_catalog().offers())
+            assert cfg.clients["example"].models == ["unaffected"]
+            assert cfg.clients["grok-only"].models == []
+            assert cfg.preset_for("unaffected")
+            assert len(cfg.startup_warnings) == 9
+
+            with TestClient(app) as client:
+                client.auth = (BASIC_AUTH_USER, "owner-test")
+                assert client.get("/health").json()["status"] == "ok"
+                listing = client.get("/admin/provider-declarations").json()
+                assert listing["startup_warnings"] == list(cfg.startup_warnings)
+                [row] = listing["declarations"]
+                assert row["id"] == row["profile_id"] == "grok-build"
+                assert row["status"] == "invalid"
+                assert row["reason"] == "unsupported declaration arguments"
+                assert stored.read_bytes() == invalid_bytes
+                assert client.post("/admin/reload", headers=csrf).status_code == 422
+                assert get_config() is cfg
+                save = client.put("/admin/settings/provider-order", headers=csrf, json={"provider_order": ["grok"]})
+                assert save.status_code == 422
+                assert routing.read_bytes() == yaml_bytes
+
+                response = client.post("/admin/provider-declarations", headers=csrf, content=fixed.read_bytes())
+                assert response.status_code == 200, response.text
+                assert response.json()["startup_warnings"]
+                assert stored.read_bytes() == fixed.read_bytes()
+                response = client.post("/admin/reload", headers=csrf)
+                assert response.status_code == 200, response.text
+                active = get_config()
+                assert active.preset_for("grok-read").on == "child:box"
+                assert set(active.models) == {"unaffected", "grok-read", "delegates-to-grok"}
+                assert set(active.connections) == {"dev"}
+                assert set(active.routes) == {"grok"}
+                assert set(active.pools) == {"grok-pool"}
+                assert active.clients["example"].models == ["unaffected", "grok-read", "grok-pool"]
+                assert client.get("/admin/provider-declarations").json()["startup_warnings"] == []
+                assert routing.read_bytes() == yaml_bytes
+
+                stored.write_bytes(invalid_bytes)
+                assert client.post("/admin/reload", headers=csrf).status_code == 422
+                assert get_config() is active
+                assert host_catalog().offers()[0]["id"] == "grok-build"
+                response = client.post("/admin/provider-declarations/reload", headers=csrf)
+                assert response.json()["declarations"][0]["status"] == "invalid"
+                assert not host_catalog().offers()
+                assert client.get("/admin/config").json()["alias_data_policies"]["grok-read"] == {
+                    "data_policy": "unknown", "training_ack": False,
+                }
+        """), str(_GROK_DECLARATION), str(stored), str(path)],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    assert output.count("config.startup_skipped") == 9
+    assert "provider_data.invalid_declaration" in output
+    assert "grok-build" in output and "unsupported declaration arguments" in output
+
+
+def test_unknown_builtin_profile_is_fatal_even_with_a_stored_name(tmp_path):
+    upload_declaration(_GROK_DECLARATION.read_bytes())
+    config = _grok_host_config()
+    config["connections"]["dev"].update(provider="grok", profile="grok-bulid")
+    config["routes"]["grok"]["profile"] = "grok-bulid"
+    directory = Path(os.environ["XDG_DATA_HOME"]) / "kotoyose" / "provider-declarations"
+    (directory / "grok-bulid.json").write_bytes(b"{")
+    path = tmp_path / "host-routing.yaml"
+    path.write_text(json.dumps(config))
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", "import kotoyose.config"],
+        env={**os.environ, "KOTOYOSE_CONFIG": str(path), "PYTHON_DOTENV_DISABLED": "1"},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode != 0
+    assert "Unknown print CLI profile: 'grok-bulid'" in result.stderr
+
+
+def test_missing_file_leaves_unknown_profile_as_a_validation_error(monkeypatch, tmp_path):
+    from kotoyose.config import _load_yaml_config
+
+    path = tmp_path / "host-routing.yaml"
+    path.write_text(json.dumps(_grok_host_config()))
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+
+    with pytest.raises(ValueError, match="Unknown print CLI profile: 'grok-build'"):
+        _load_yaml_config(startup=True)
+
+
+def test_startup_can_identify_a_missing_profile_by_its_stored_provider(monkeypatch, tmp_path):
+    from kotoyose.config import _load_yaml_config
+
+    upload_declaration(_GROK_DECLARATION.read_bytes())
+    config = _grok_host_config()
+    del config["connections"]["dev"]["profile"]
+    config["routes"]["grok"]["profile"] = "previous-grok-profile"
+    path = tmp_path / "host-routing.yaml"
+    path.write_text(json.dumps(config))
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+
+    active = _load_yaml_config(startup=True)
+
+    assert set(active.connections) == {"dev"}
+    assert not active.routes and not active.models
+    assert len(active.startup_warnings) == 2
+    assert "data profile 'previous-grok-profile' is unavailable" in active.startup_warnings[0]
 
 
 class _DownloadBody(httpx.AsyncByteStream):
