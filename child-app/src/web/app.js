@@ -38,6 +38,7 @@ const text = {
   stop: "Stop",
   recentLogs: "Recent logs",
   openLogFolder: "Open log folder",
+  repairLogHint: "Open the log folder to find repair.log after running Setup or repair.",
   connected: "Connected",
   reconnecting: "Reconnecting",
   notConnected: "Not connected",
@@ -71,6 +72,8 @@ const text = {
   idleSaved: "Idle timeout saved. It takes effect the next time the runner starts.",
   packageUnavailable: "Install or repair the bundled Python runtime to manage packages.",
   install: "Install",
+  installPackagesHint: (packages) => `Installs ${packages} and the bundled CLI.`,
+  installManagedCliHint: (name, version) => `Installs the managed ${name} CLI (${version}).`,
   update: "Update",
   repair: "Repair",
   check: "Check",
@@ -78,6 +81,15 @@ const text = {
   useInstalledCli: "Use the installed CLI",
   checkingComponents: "Checking components…",
   applyingComponent: "Applying change…",
+  componentOutput: "Operation output",
+  componentSuccess: (reason) => `Succeeded. ${reason}`,
+  componentFailure: (reason) => `Failed. ${reason}`,
+  approve: "Approve",
+  revoke: "Revoke",
+  declarationApproved: "The host declaration was approved.",
+  declarationInstalled: "The managed CLI was installed.",
+  declarationRevoked: "The host declaration was revoked.",
+  declarationLoadFailed: "Could not load declarations.",
   notInstalled: "Not installed",
   cliFound: "System CLI",
   noSystemCli: "System CLI not found",
@@ -468,6 +480,7 @@ async function loadSettings() {
     byId('autostart').disabled = settings.autostart === null;
     byId('autostart').checked = settings.autostart === true;
     byId('open-logs').hidden = !settings.can_open_logs;
+    byId('repair-log-hint').hidden = !settings.can_open_logs;
     message('autostart-message', settings.autostart_error, Boolean(settings.autostart_error));
   });
 }

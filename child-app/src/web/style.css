@@ -112,13 +112,18 @@ summary.card-head:focus-visible { outline-offset: -3px; }
   color: var(--text-2);
   overflow-wrap: anywhere;
 }
-#component-progress {
+.component-operation:has(> p:empty + [hidden]) { display: none; }
+.component-operation [data-error] { color: var(--negative); }
+.component-output-preview, .component-output-log {
+  display: block;
+  font-family: var(--font-mono, monospace);
   font-size: 12px;
-  max-height: 240px;
-  overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.component-output-preview { margin-top: 8px; }
+.component-output[open] .component-output-preview { display: none; }
+.component-output-log { max-height: 240px; overflow: auto; }
 
 .child #child-nav > nav, .child .nav-list { flex: 1; display: flex; flex-direction: column; }
 .child .nav-settings { margin-top: auto; padding-top: 16px; }

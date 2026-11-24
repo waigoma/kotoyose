@@ -255,7 +255,7 @@ Section -Install
     ${If} $0 != 0
         StrCpy $RuntimeFailed "1"
         DetailPrint "Could not install the base runtime packages ($0)."
-        MessageBox MB_ICONEXCLAMATION|MB_OK "The app was installed, but the runtime packages could not be installed. Check your connection and run Setup again, or run kotoyose-child-app.exe repair from the installed bin folder." /SD IDOK
+        MessageBox MB_ICONEXCLAMATION|MB_OK "The app was installed, but the runtime packages could not be installed. See repair.log in the child log folder (default: $LOCALAPPDATA\kotoyose-child\logs\repair.log). Check your connection and run Setup again, or run kotoyose-child-app.exe repair from the installed bin folder." /SD IDOK
         SetErrorLevel 2
     ${EndIf}
     Call ProviderRepairPending

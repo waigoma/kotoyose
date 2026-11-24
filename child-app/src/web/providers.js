@@ -52,6 +52,7 @@ function updateProviderPolicyControls() {
     unavailable.hidden = provider.packages.length > 0 && (!revision || canUse);
   }
   for (const { provider, adapter } of declarationCards.values()) {
+    if (!adapter) continue;
     adapter.checked = savedPolicy?.adapters.includes(provider.driver) ?? false;
     adapter.disabled = closed || !revision || policyBusy || Boolean(policyError)
       || (!adapter.checked && !availableAdapters.includes(provider.driver));
@@ -70,11 +71,9 @@ function changeProviderPolicy(provider, key, enable) {
   }));
 }
 
-function renderPackageDetails(provider, installed, canManage, needsRepair) {
+function renderPackageDetails(provider, installed, versions, canManage, needsRepair) {
   const details = element('details');
-  const versions = provider.packages.map((pkg) => installed?.packages[pkg]).filter(Boolean);
-  const summary = needsRepair ? text.needsReinstall
-    : (installed ? text.packageSummary(versions.join(' · ') || text.notInstalled) : text.packageDetails);
+  const summary = versions.length ? text.packageSummary(versions.join(' · ')) : text.packageDetails;
   const packages = element('ul', 'component-details');
   for (const pkg of provider.packages) {
     packages.append(element('li', '', `${pkg} · ${installed?.packages[pkg] ?? text.notInstalled}`));
@@ -83,10 +82,9 @@ function renderPackageDetails(provider, installed, canManage, needsRepair) {
     packages.append(element('li', '', text.sdkUnavailable));
   }
   const controls = element('div', 'actions');
-  if (canManage && (installed || needsRepair)) {
-    const label = needsRepair ? text.repair : (versions.length ? text.update : text.install);
-    controls.append(button(label, () => changeComponent(provider.id, 'install')));
-    if (versions.length) controls.append(button(text.remove, () => changeComponent(provider.id, 'remove')));
+  if (canManage && versions.length) {
+    if (!needsRepair) controls.append(button(text.update, () => changeComponent(provider.id, 'install')));
+    controls.append(button(text.remove, () => changeComponent(provider.id, 'remove')));
   }
   details.append(element('summary', '', summary), packages, controls);
   return details;
@@ -118,25 +116,74 @@ function renderManagedCli(provider, installed) {
     details.append(element('p', 'hint', text.cliPlatformUnavailable));
     return details;
   }
-  const controls = element('div', 'actions');
+  details.append(element('p', 'hint', provider.managed.version));
   if (installed.bundled_cli) {
+    const controls = element('div', 'actions');
     controls.append(button(text.remove, () => changeComponent(provider.id, 'remove')));
-  } else {
-    controls.append(button(text.install, () => changeComponent(provider.id, 'install')));
+    details.append(controls);
   }
-  details.append(element('p', 'hint', provider.managed.version), controls);
   return details;
+}
+
+function primaryInstall(provider, status, label, hint) {
+  const control = button(label, () => changeComponent(provider.id, 'install'));
+  control.className += ' btn-primary';
+  const line = element('div', 'status-row');
+  line.append(element('span', 'row-status', status), control);
+  const action = element('div', 'form');
+  action.append(line, element('p', 'hint', hint));
+  return action;
+}
+
+function operationPanel() {
+  const panel = element('div', 'form component-operation');
+  const result = element('p', 'component-result');
+  result.setAttribute('role', 'status');
+  const details = element('details', 'component-output');
+  details.hidden = true;
+  const summary = element('summary', '', text.componentOutput);
+  const preview = element('span', 'component-output-preview');
+  summary.append(preview);
+  const log = element('pre', 'component-output-log');
+  log.tabIndex = 0;
+  details.append(summary, log);
+  panel.append(result, details);
+  return { panel, result, details, preview, log };
+}
+
+function setOperationResult(operation, ok, reason) {
+  operation.result.textContent = ok ? text.componentSuccess(reason) : text.componentFailure(reason);
+  operation.result.toggleAttribute('data-error', !ok);
+}
+
+async function applyCardChange(operation, task) {
+  operation.result.textContent = text.applyingComponent;
+  operation.result.removeAttribute('data-error');
+  operation.details.open = false;
+  operation.details.hidden = true;
+  operation.preview.textContent = '';
+  operation.log.textContent = '';
+  try {
+    const { ok, message: reason } = await task();
+    setOperationResult(operation, ok, reason);
+    return ok;
+  } catch (error) {
+    setOperationResult(operation, false, error.message);
+    return false;
+  }
 }
 
 function renderProviders({ providers, installed, can_manage_packages: canManage, needs_reinstall: needsReinstall, error }) {
   const container = byId('component-rows');
-  const expanded = new Set([...providerCards].filter(([, card]) => card.details.open).map(([id]) => id));
+  const previousCards = new Map(providerCards);
   container.replaceChildren();
   providerCards.clear();
   message('components-warning', error || (canManage ? '' : text.packageUnavailable));
 
   for (const provider of providers) {
     const probe = installed.find((row) => row.id === provider.id);
+    const previous = previousCards.get(provider.id);
+    const operation = previous?.operation ?? operationPanel();
     const row = element('article', 'card provider-card');
     const mark = element('span', `provider-mark is-${provider.tone}`, provider.initial);
     mark.setAttribute('aria-hidden', 'true');
@@ -157,21 +204,33 @@ function renderProviders({ providers, installed, can_manage_packages: canManage,
     if (sdk) checks.append(adapter.wrapper);
     if (provider.quota) checks.append(quota.wrapper);
     const unavailable = element('p', 'hint', sdk ? text.adapterUnavailable : text.childTurnsUnavailable);
+    const versions = provider.packages.map((pkg) => probe?.packages[pkg]).filter(Boolean);
+    const needsRepair = needsReinstall.includes(provider.id)
+      || (versions.length > 0 && (versions.length < provider.packages.length || !probe.sdk_importable));
     const details = sdk
-      ? renderPackageDetails(provider, probe, canManage, needsReinstall.includes(provider.id))
+      ? renderPackageDetails(provider, probe, versions, canManage, needsRepair)
       : renderManagedCli(provider, probe);
-    details.open = expanded.has(provider.id);
+    details.open = previous?.details.open ?? false;
     const runtime = element('fieldset', 'form');
+    if (sdk && canManage && (needsRepair || (probe && !versions.length))) {
+      runtime.append(primaryInstall(provider,
+        needsRepair ? text.needsReinstall : text.notInstalled,
+        needsRepair ? text.repair : text.install,
+        text.installPackagesHint(provider.packages.join(', '))));
+    } else if (!sdk && probe?.managed_available && !probe.bundled_cli) {
+      runtime.append(primaryInstall(provider, text.managedCliMissing, text.install,
+        text.installManagedCliHint(provider.name, provider.managed.version)));
+    }
     if (probe && (sdk || probe.managed_available || provider.local_login)) runtime.append(cliChoice(provider, probe));
     runtime.append(details);
 
     const body = element('div', 'card-body form');
-    body.append(login, checks, unavailable, runtime);
+    body.append(login, checks, unavailable, runtime, operation.panel);
     row.append(header, body);
     container.append(row);
     const cliAvailable = probe?.choice === 'system' ? probe.system_cli : probe?.bundled_cli;
     const card = {
-      provider, login, details, runtime, cliAvailable,
+      provider, login, details, runtime, cliAvailable, operation,
       adapter: adapter.input, quota: quota.input, unavailable,
     };
     providerCards.set(provider.id, card);
@@ -257,7 +316,7 @@ function setLogin(provider, view) {
   if (JSON.stringify(loginStates.get(provider)) === JSON.stringify(view)) return;
   loginStates.set(provider, view);
   const card = providerCards.get(provider) || declarationCards.get(provider);
-  if (card) renderLogin(card);
+  if (card?.login) renderLogin(card);
   updateProviderRuntimeControls();
 }
 
@@ -356,6 +415,7 @@ function textLine(tag, className, value) {
 function renderHostDeclarations(payload) {
   const host = document.getElementById('host-declarations');
   if (!host) return;
+  const previousCards = new Map(declarationCards);
   host.replaceChildren();
   declarationCards.clear();
   host.append(textLine('h2', 'card-title', 'Host declarations'));
@@ -367,7 +427,10 @@ function renderHostDeclarations(payload) {
     return;
   }
   for (const offer of offers) {
-    const card = element('article', 'card');
+    const previous = previousCards.get(offer.id);
+    const operation = previous && previous.sha256 === offer.sha256
+      ? previous.operation : operationPanel();
+    const card = element('article', 'card provider-card');
     const content = element('div', 'card-body form');
     content.append(
       textLine('h3', '', offer.display_name || offer.id || ''),
@@ -396,40 +459,49 @@ function renderHostDeclarations(payload) {
     }
     content.append(element('h4', '', 'Commands'), commands);
     const endpoint = `provider-declarations/${offer.id}`;
-    const actions = element('div', 'actions');
+    const actions = element('fieldset', 'actions');
+    actions.disabled = closed || Boolean(operation.busy);
+    const run = async (request, reason) => {
+      if (operation.busy || closed) return;
+      operation.busy = true;
+      actions.disabled = true;
+      try {
+        const ok = await applyCardChange(operation, async () => {
+          await request();
+          return { ok: true, message: reason };
+        });
+        if (ok) {
+          await loadHostDeclarations();
+          if (declarationCards.get(offer.id)?.provider.local_login) checkLogin(offer.id, providerVisit);
+        }
+      } finally {
+        operation.busy = false;
+        const current = declarationCards.get(offer.id);
+        if (current?.operation === operation) current.actions.disabled = closed;
+      }
+    };
     if (offer.status === 'approved') {
       if (offer.installed) actions.append(textLine('p', 'hint', text.managedCli));
       else if (offer.can_install) {
-        const install = button(text.install, () => operate('components-message', install, async () => {
-          message('components-message', text.applyingComponent);
-          await api(`${endpoint}/install`, { sha256: offer.sha256 });
-          await loadHostDeclarations();
-          message('components-message');
-          if (declarationCards.has(offer.id)) checkLogin(offer.id, providerVisit);
-        }));
-        actions.append(install);
+        actions.append(button(text.install, () => run(
+          () => api(`${endpoint}/install`, { sha256: offer.sha256 }), text.declarationInstalled)));
       }
-      const revoke = button('Revoke', () => operate('components-message', revoke, async () => {
+      actions.append(button(text.revoke, () => run(async () => {
         await api(endpoint, undefined, 'DELETE');
         loginStates.delete(offer.id);
-        await loadHostDeclarations();
-      }));
-      actions.append(revoke);
+      }, text.declarationRevoked)));
     } else if (offer.capability === 'read') {
-      const approve = button('Approve', () => operate('components-message', approve, async () => {
-        await api(endpoint, { sha256: offer.sha256, capability: 'read' });
-        await loadHostDeclarations();
-        if (declarationCards.has(offer.id)) checkLogin(offer.id, providerVisit);
-      }));
-      actions.append(approve);
+      actions.append(button(text.approve, () => run(
+        () => api(endpoint, { sha256: offer.sha256, capability: 'read' }), text.declarationApproved)));
     }
-    content.append(actions);
-    if (offer.installed && offer.local_login) {
-      const provider = { id: offer.id, driver: offer.id, local_login: true };
+    content.append(actions, operation.panel);
+    const provider = { id: offer.id, driver: offer.id, local_login: Boolean(offer.installed && offer.local_login) };
+    const entry = { provider, operation, actions, sha256: offer.sha256 };
+    declarationCards.set(offer.id, entry);
+    if (provider.local_login) {
       const login = element('div', 'form');
       const adapter = checkBox(text.useOnChild, (enable) => changeProviderPolicy(provider, 'adapters', enable));
-      const entry = { provider, login, adapter: adapter.input, cliAvailable: true };
-      declarationCards.set(offer.id, entry);
+      Object.assign(entry, { login, adapter: adapter.input, cliAvailable: true });
       renderLogin(entry);
       content.append(login, adapter.wrapper);
     }
@@ -444,13 +516,11 @@ async function loadHostDeclarations() {
   try {
     renderHostDeclarations(await api('provider-declarations'));
   } catch (error) {
-    const host = document.getElementById('host-declarations');
-    if (host) {
-      host.replaceChildren(textLine('p', 'error', error.message || 'Could not load declarations.'));
-    }
+    message('declaration-message', error.message || text.declarationLoadFailed, true);
     return;
   }
-  if (declarationCards.size && revision) {
+  message('declaration-message');
+  if ([...declarationCards.values()].some((card) => card.adapter) && revision) {
     await operate('provider-policy-message', null, async () => {
       availableAdapters = (await api('policy')).available_adapters;
       updateProviderPolicyControls();
@@ -470,7 +540,7 @@ async function enterProviders() {
   }
 }
 
-async function streamComponentChange(provider, change, interrupt) {
+async function streamComponentChange(operation, provider, change, interrupt) {
   const response = await request('components', { provider, change, interrupt }, true);
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   const lines = [];
@@ -488,28 +558,28 @@ async function streamComponentChange(provider, change, interrupt) {
       else if (event.event === 'progress') lines.push(event.message);
     }
     if (lines.length > 100) lines.splice(0, lines.length - 100);
-    const progress = byId('component-progress');
-    show('component-progress', lines.length ? lines.join('\n') : null);
-    progress.scrollTop = progress.scrollHeight;
+    operation.details.hidden = lines.length === 0;
+    operation.preview.textContent = lines.slice(-5).join('\n');
+    operation.log.textContent = lines.join('\n');
+    operation.log.scrollTop = operation.log.scrollHeight;
   }
   if (!result) throw new Error(text.progressEnded);
-  message('components-message', result.message, !result.ok);
-  return result.ok;
+  return result;
 }
 
-function changeComponent(provider, change) {
+async function changeComponent(provider, change) {
   if (componentsBusy || componentsLoading || closed) return;
+  const operation = providerCards.get(provider).operation;
   componentsBusy = true;
   updateProviderRuntimeControls();
-  operate('components-message', null, async () => {
-    try {
-      const interrupt = await confirmInterruption();
-      if (interrupt === null) return;
-      message('components-message', text.applyingComponent);
-      show('component-progress', null);
-      if (await streamComponentChange(provider, change, interrupt)) {
-        setLogin(provider, { state: 'unknown' });
-      }
+  try {
+    const interrupt = await confirmInterruption();
+    if (interrupt === null) return;
+    if (await applyCardChange(operation, () => streamComponentChange(operation, provider, change, interrupt))) {
+      setLogin(provider, { state: 'unknown' });
+    }
+    if (closed) return;
+    await operate('components-message', null, async () => {
       await loadComponents();
       if (policyDirty) {
         availableAdapters = (await api('policy')).available_adapters;
@@ -517,11 +587,13 @@ function changeComponent(provider, change) {
       } else {
         await loadPolicy();
       }
-    } finally {
-      componentsBusy = false;
-      updateProviderRuntimeControls();
-    }
-  });
+    });
+  } catch (error) {
+    setOperationResult(operation, false, error.message);
+  } finally {
+    componentsBusy = false;
+    updateProviderRuntimeControls();
+  }
 }
 
 byId('refresh-components').onclick = () => refreshComponents('components/check');

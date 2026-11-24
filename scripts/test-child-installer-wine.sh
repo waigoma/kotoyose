@@ -46,6 +46,10 @@ test -f "$installed/python/kotoyose-ready"
 test -f "$install_root/Uninstall.exe"
 test -f "$installed/bin/parts/requirements-claude.txt"
 test -f "$installed/bin/parts/requirements-codex.txt"
+repair_log=$(find "$WINEPREFIX/drive_c/users" -path '*/kotoyose-child/logs/repair.log' -print -quit)
+test -n "$repair_log"
+grep -F 'pip: exit code: 0' "$repair_log"
+grep -F 'The runtime is ready.' "$repair_log"
 wine "$installed/bin/kotoyose-child-app.exe" --version | tr -d '\r' | grep -Fx "kotoyose-child-app $version"
 wine "$installed/python/python.exe" -I -c \
     'from importlib.metadata import version; from importlib.util import find_spec; from kotoyose.child_runner import Runner; import sys; assert version("kotoyose") == sys.argv[1]; assert find_spec("claude_agent_sdk") is None; assert find_spec("openai_codex") is None' \

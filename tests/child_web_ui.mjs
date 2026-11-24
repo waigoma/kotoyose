@@ -92,6 +92,7 @@ function browser(reply) {
   runInNewContext(script + providersScript, {
     document,
     location,
+    TextDecoderStream,
     history: { replaceState: () => { location.hash = ''; } },
     setInterval: (callback, milliseconds) => {
       intervals.set(++timerId, { callback, milliseconds });
@@ -117,7 +118,7 @@ function browser(reply) {
         statusCode = 200;
         data = { host_fingerprint: '', offers: [] };
       }
-      return { status: statusCode, ok: statusCode === 200, json: async () => data };
+      return { status: statusCode, ok: statusCode === 200, json: async () => data, body: data };
     },
   });
 
@@ -362,14 +363,18 @@ test('enrollment leaves Connection only after the API succeeds', async () => {
   assert.equal(get('enroll-code').value, '');
 });
 
-test('Settings fetches logs when opened and displays the text verbatim', async () => {
+test('Settings fetches logs on demand and exposes the Windows repair log folder', async () => {
   const line = '2026-11-23 0:00:00 +00:00:00 connection stopped: child revoked';
-  const ui = browser(({ path }) => {
+  const ui = browser(({ path, method }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
     if (path === '/api/policy') return [200, policyRead()];
-    if (path === '/api/settings') return [200, { revision: 'test', autostart: null }];
+    if (path === '/api/settings') return [200, { revision: 'test', autostart: null, can_open_logs: true }];
+    if (path === '/api/open-logs') {
+      assert.equal(method, 'POST');
+      return [200, {}];
+    }
     assert.equal(path, '/api/logs');
     return [200, [line]];
   });
@@ -382,6 +387,11 @@ test('Settings fetches logs when opened and displays the text verbatim', async (
   logPanel.listeners.get('toggle')({ currentTarget: logPanel });
   await flush();
   assert.equal(ui.elements.get('logs').textContent, line);
+  assert.equal(ui.elements.get('repair-log-hint').hidden, false);
+  const openFolder = ui.elements.get('open-logs');
+  assert.equal(openFolder.hidden, false);
+  await openFolder.onclick({ currentTarget: openFolder });
+  assert.equal(ui.requests.at(-1).path, '/api/open-logs');
 });
 
 test('all settings copy resolves from the English string table', () => {
@@ -423,6 +433,16 @@ const component = {
 const policyRead = (policy = emptyPolicy, revision = 'original') =>
   ({ revision, policy, available_adapters: ['claude.agent-sdk'], warnings: [] });
 
+function insideDetails(node) {
+  for (let ancestor = node.parentElement; ancestor; ancestor = ancestor.parentElement) {
+    if (ancestor.tagName === 'details') return true;
+  }
+  return false;
+}
+
+const findButton = (card, label) => card.querySelectorAll('button').find((item) => item.textContent === label);
+const cardResult = (card) => card.querySelectorAll('p').find((item) => item.className === 'component-result');
+
 test('Providers collapses package details and runs CLI version checks only on Check', async () => {
   const ui = browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
@@ -437,25 +457,54 @@ test('Providers collapses package details and runs CLI version checks only on Ch
   await flush();
   assert.equal(ui.requests.filter(({ path }) => path === '/api/components').length, 1);
   assert.equal(ui.requests.some(({ path }) => path === '/api/components/check'), false);
-  const labels = [];
-  const walk = (node) => {
-    if (typeof node === 'string') {
-      labels.push(node);
-      return;
-    }
-    if (!node.children.length && node.textContent) labels.push(node.textContent);
-    for (const child of node.children) walk(child);
-  };
-  walk(ui.elements.get('component-rows'));
-  assert.ok(labels.includes('Repair'));
-  assert.ok(labels.includes('Needs reinstall'));
-  assert.equal(ui.elements.get('component-rows').querySelectorAll('details')[0].open, false);
+  const [card] = ui.elements.get('component-rows').querySelectorAll('article');
+  const repair = findButton(card, 'Repair');
+  assert.match(repair.className, /\bbtn-primary\b/);
+  assert.equal(insideDetails(repair), false);
+  assert.ok(repair.parentElement.children.some((element) => element.textContent === 'Needs reinstall'));
+  assert.equal(card.querySelectorAll('details')[0].open, false);
   ui.elements.get('refresh-components').onclick();
   await flush();
   assert.equal(ui.requests.filter(({ path }) => path === '/api/components/check').length, 1);
 });
 
+test('SDK install is visible when missing and installed packages put Update and Remove in details', async () => {
+  let installed = false;
+  const ui = browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/login/status/claude') return [200, { state: 'logged_out' }];
+    if (path === '/api/components' || path === '/api/components/check') return [200, {
+      ...component, needs_reinstall: [],
+      installed: installed ? component.installed : [{
+        ...component.installed[0], packages: { 'claude-agent-sdk': null }, sdk_importable: false,
+      }],
+    }];
+    assert.fail(path);
+  });
+  await flush();
+  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
+  const install = findButton(card(), 'Install');
+  assert.match(install.className, /\bbtn-primary\b/);
+  assert.equal(insideDetails(install), false);
+  assert.ok(install.parentElement.children.some((item) => item.textContent === 'Not installed'));
+  assert.ok(card().querySelectorAll('p').some((item) => item.textContent.includes('Installs claude-agent-sdk')));
+  const login = findButton(card(), 'Log in');
+  assert.match(login.className, /\bbtn-primary\b/);
+  assert.equal(insideDetails(login), false);
+
+  installed = true;
+  await ui.elements.get('refresh-components').onclick();
+  assert.equal(findButton(card(), 'Install'), undefined);
+  assert.equal(findButton(card(), 'Repair'), undefined);
+  assert.equal(insideDetails(findButton(card(), 'Update')), true);
+  assert.equal(insideDetails(findButton(card(), 'Remove')), true);
+  assert.equal(card().querySelectorAll('details')[0].open, false);
+});
+
 test('a CLI-only catalog row shows its pin and manual login while child turns are unavailable', async () => {
+  let installed = false;
   const provider = {
     id: 'example', name: 'Example', initial: 'E', tone: 'cli', driver: 'cli.acp',
     packages: [], aliases: [], local_login: false, quota: false,
@@ -464,9 +513,9 @@ test('a CLI-only catalog row shows its pin and manual login while child turns ar
   const ui = browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
-    if (path === '/api/components') return [200, {
+    if (path === '/api/components' || path === '/api/components/check') return [200, {
       ...component, providers: [provider],
-      installed: [{ id: provider.id, choice: 'bundled', managed_available: true }],
+      installed: [{ id: provider.id, choice: 'bundled', managed_available: true, bundled_cli: installed }],
     }];
     if (path === '/api/policy') return [200, policyRead()];
     assert.fail(path);
@@ -478,8 +527,87 @@ test('a CLI-only catalog row shows its pin and manual login while child turns ar
   assert.ok(rows.querySelectorAll('p').some((p) => p.textContent === 'Child turns are not enabled for this provider.'));
   assert.ok(rows.querySelectorAll('p').some((p) => p.textContent.includes('example sign-in')));
   assert.ok(rows.querySelectorAll('p').some((p) => p.textContent === '1.2.3'));
-  assert.ok(rows.querySelectorAll('button').some((button) => button.textContent === 'Install'));
+  const install = findButton(rows, 'Install');
+  assert.match(install.className, /\bbtn-primary\b/);
+  assert.equal(insideDetails(install), false);
+  assert.ok(install.parentElement.children.some((item) => item.textContent === 'Managed CLI not installed'));
   assert.equal(rows.querySelectorAll('input').length, 1);
+
+  installed = true;
+  await ui.elements.get('refresh-components').onclick();
+  assert.equal(findButton(rows, 'Install'), undefined);
+  assert.equal(insideDetails(findButton(rows, 'Remove')), true);
+});
+
+test('package progress and its result stay in the changed card and reset on its next action', async () => {
+  const second = {
+    ...component.providers[0], id: 'other', name: 'Other', driver: 'other.sdk', local_login: false,
+  };
+  const requests = [];
+  let output;
+  const ui = browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/login/status/claude') return [200, { state: 'logged_out' }];
+    assert.equal(path, '/api/components');
+    if (method === 'POST') {
+      requests.push(body.provider);
+      return [200, new ReadableStream({ start(controller) { output = controller; } })];
+    }
+    return [200, {
+      ...component, providers: [component.providers[0], second],
+      installed: [...component.installed, { ...component.installed[0], id: second.id }],
+    }];
+  });
+  await flush();
+  const cards = () => ui.elements.get('component-rows').querySelectorAll('article');
+  const click = (index, label) => findButton(cards()[index], label).listeners.get('click')();
+  const progress = (index) => cards()[index].querySelectorAll('details').find((node) => node.className === 'component-output');
+  const emit = (...events) => output.enqueue(new TextEncoder().encode(events.map((event) => JSON.stringify(event) + '\n').join('')));
+  const finish = (ok, message) => {
+    emit({ event: 'result', ok, message });
+    output.close();
+  };
+
+  const install = click(0, 'Repair');
+  await flush();
+  assert.equal(cardResult(cards()[0]).textContent, 'Applying change…');
+  assert.equal(cardResult(cards()[1]).textContent, '');
+  emit(...Array.from({ length: 106 }, (_, i) => ({ event: 'progress', message: `Line ${i + 1}` })));
+  await flush();
+  assert.equal(progress(0).hidden, false);
+  assert.equal(progress(0).open, false);
+  assert.equal(progress(0).querySelectorAll('span')[0].textContent, 'Line 102\nLine 103\nLine 104\nLine 105\nLine 106');
+  const lines = progress(0).querySelectorAll('pre')[0].textContent.split('\n');
+  assert.equal(lines.length, 100);
+  assert.equal(lines[0], 'Line 7');
+  assert.equal(progress(1).hidden, true);
+  progress(0).open = true;
+  finish(false, 'pip failed.');
+  await install;
+  assert.equal(progress(0).open, true);
+  assert.equal(cardResult(cards()[0]).textContent, 'Failed. pip failed.');
+  assert.ok(cardResult(cards()[0]).attributes.has('data-error'));
+
+  const update = click(1, 'Update');
+  await flush();
+  finish(true, 'Packages updated.');
+  await update;
+  assert.equal(cardResult(cards()[0]).textContent, 'Failed. pip failed.');
+  assert.equal(cardResult(cards()[1]).textContent, 'Succeeded. Packages updated.');
+  assert.equal(cardResult(cards()[1]).attributes.has('data-error'), false);
+
+  const retry = click(0, 'Repair');
+  await flush();
+  assert.equal(progress(0).hidden, true);
+  assert.equal(progress(0).open, false);
+  assert.equal(progress(0).querySelectorAll('pre')[0].textContent, '');
+  finish(true, 'Packages repaired.');
+  await retry;
+  assert.equal(cardResult(cards()[0]).textContent, 'Succeeded. Packages repaired.');
+  assert.deepEqual(requests, ['claude', 'other', 'claude']);
+  assert.equal(ui.elements.get('components-message').textContent, '');
 });
 
 test('provider toggles save driver and quota names independently of a Workspace draft', async () => {
@@ -758,6 +886,8 @@ test('an approved declaration can retry installation and open its device login',
       return [200, { offers: [{
         id: 'grok-build', capability: 'read', sha256, display_name: 'Grok Build',
         status: approved ? 'approved' : 'pending', can_install: approved, installed, local_login: true,
+      }, {
+        id: 'other-build', capability: 'read', sha256: 'cd'.repeat(32), display_name: 'Other Build',
       }] }];
     }
     if (path === '/api/provider-declarations/grok-build') {
@@ -780,25 +910,29 @@ test('an approved declaration can retry installation and open its device login',
     return [200, { state: 'running', url: 'https://auth.x.ai/device', device_code: 'ABCD-1234' }];
   });
   await flush();
-  const card = ui.elements.get('host-declarations');
-  const findButton = (text) => card.querySelectorAll('button').find((item) => item.textContent === text);
-  const click = (text) => findButton(text).listeners.get('click')();
-  assert.equal(findButton('Install'), undefined);
+  const cards = () => ui.elements.get('host-declarations').querySelectorAll('article');
+  const card = () => cards()[0];
+  const click = (label) => findButton(card(), label).listeners.get('click')();
+  assert.equal(findButton(card(), 'Install'), undefined);
   await click('Approve');
-  assert.equal(findButton('Log in'), undefined);
+  assert.equal(cardResult(card()).textContent, 'Succeeded. The host declaration was approved.');
+  assert.equal(findButton(card(), 'Log in'), undefined);
   await click('Install');
-  assert.match(ui.elements.get('components-message').textContent, /DNS lookup failed/);
+  assert.match(cardResult(card()).textContent, /^Failed\..*DNS lookup failed/);
   await click('Install');
-  assert.match(ui.elements.get('components-message').textContent, /SHA-256 mismatch/);
+  assert.match(cardResult(card()).textContent, /^Failed\..*SHA-256 mismatch/);
   await click('Install');
   await flush();
-  assert.equal(findButton('Install'), undefined);
-  assert.equal(card.querySelectorAll('input')[0].disabled, false);
+  assert.equal(cardResult(card()).textContent, 'Succeeded. The managed CLI was installed.');
+  assert.equal(cardResult(cards()[1]).textContent, '');
+  assert.equal(ui.elements.get('components-message').textContent, '');
+  assert.equal(findButton(card(), 'Install'), undefined);
+  assert.equal(card().querySelectorAll('input')[0].disabled, false);
   click('Log in');
   await flush();
   ui.timeouts.shift()();
   await flush();
-  assert.equal(card.querySelectorAll('a')[0].href, 'https://auth.x.ai/device');
-  assert.ok(card.querySelectorAll('p').some((item) => item.textContent.includes('ABCD-1234')));
-  assert.equal(card.querySelectorAll('form').length, 0);
+  assert.equal(card().querySelectorAll('a')[0].href, 'https://auth.x.ai/device');
+  assert.ok(card().querySelectorAll('p').some((item) => item.textContent.includes('ABCD-1234')));
+  assert.equal(card().querySelectorAll('form').length, 0);
 });

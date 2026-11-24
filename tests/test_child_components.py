@@ -93,6 +93,12 @@ GOLDEN = json.loads((ROOT / "tests/fixtures/child_stage_a_golden.json").read_tex
 PAYLOAD = runpy.run_path(str(ROOT / "child-app/installer/build_payload.py"))
 
 
+def test_installer_repair_failure_dialog_names_the_log():
+    installer = (ROOT / "child-app/installer/setup.nsi").read_text(encoding="utf-8")
+    dialog = next(line for line in installer.splitlines() if "MessageBox" in line and "runtime packages could not be installed" in line)
+    assert r"$LOCALAPPDATA\kotoyose-child\logs\repair.log" in dialog
+
+
 def test_installer_names_every_provider_repair_marker():
     installer = (ROOT / "child-app/installer/setup.nsi").read_text(encoding="utf-8")
     catalog = json.loads((ROOT / "src/kotoyose/child_components.json").read_text(encoding="utf-8"))

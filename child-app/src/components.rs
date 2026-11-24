@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     sync::OnceLock,
     time::{Duration, SystemTime},
 };
@@ -480,13 +480,17 @@ impl Job {
                 };
                 mark_for_reinstall(&runtime.python, &self.provider.id)
                     .context(messages::COMPONENT_REPAIR_STATE)?;
-                run_pip(
+                let status = run_pip(
                     pip,
                     state::python_root(&runtime.python),
-                    Some(&self.progress),
-                    PACKAGE_TIMEOUT,
+                    |message| {
+                        let _ = self.progress.try_send(message.to_owned());
+                        Ok(())
+                    },
+                    Some(PACKAGE_TIMEOUT),
                 )
                 .await?;
+                ensure!(status.success(), messages::COMPONENT_PIP_FAILED);
                 clear_reinstall(&runtime.python, &self.provider.id)
                     .context(messages::COMPONENT_REPAIR_STATE)?;
                 Ok(messages::COMPONENT_PACKAGES_CHANGED)
@@ -527,9 +531,9 @@ pub fn install_command(runtime: &Runtime, provider: &Provider) -> Result<Command
 pub async fn run_pip(
     mut pip: Command,
     runtime_root: Option<&Path>,
-    events: Option<&mpsc::Sender<String>>,
-    deadline: Duration,
-) -> Result<()> {
+    output: impl Fn(&str) -> io::Result<()>,
+    deadline: Option<Duration>,
+) -> Result<ExitStatus> {
     let mut child = pip
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -539,50 +543,44 @@ pub async fn run_pip(
         .context(messages::PYTHON_START)?;
     let stdout = child.stdout.take().expect("pip stdout");
     let stderr = child.stderr.take().expect("pip stderr");
-    let result = timeout(deadline, async {
-        let (exit, (), ()) = tokio::join!(
+    let wait = async {
+        let (exit, out, err) = tokio::join!(
             child.wait(),
-            progress(stdout, runtime_root, events),
-            progress(stderr, runtime_root, events),
+            progress(stdout, runtime_root, &output),
+            progress(stderr, runtime_root, &output),
         );
-        exit
-    })
-    .await;
+        out?;
+        err?;
+        exit.context(messages::COMPONENT_PIP_FAILED)
+    };
+    let result = match deadline {
+        Some(deadline) => timeout(deadline, wait).await,
+        None => Ok(wait.await),
+    };
     let Ok(exit) = result else {
         // Keep the component lock until pip has stopped changing files.
         let _ = child.kill().await;
         let _ = timeout(Duration::from_secs(15), child.wait()).await;
         anyhow::bail!(messages::COMPONENT_TIMEOUT);
     };
-    ensure!(
-        exit.context(messages::COMPONENT_PIP_FAILED)?.success(),
-        messages::COMPONENT_PIP_FAILED
-    );
-    Ok(())
+    exit
 }
 
 async fn progress(
     input: impl tokio::io::AsyncRead + Unpin,
     runtime_root: Option<&Path>,
-    events: Option<&mpsc::Sender<String>>,
-) {
+    output: &impl Fn(&str) -> io::Result<()>,
+) -> io::Result<()> {
     let mut reader = BufReader::new(input);
     let mut line = Vec::new();
-    while reader
-        .read_until(b'\n', &mut line)
-        .await
-        .is_ok_and(|size| size > 0)
-    {
+    while reader.read_until(b'\n', &mut line).await? > 0 {
         let decoded = String::from_utf8_lossy(&line);
         let message =
             crate::component_output::redact(decoded.trim_end_matches(['\r', '\n']), runtime_root);
-        if let Some(events) = events {
-            let _ = events.try_send(message);
-        } else {
-            println!("{message}");
-        }
+        output(&message)?;
         line.clear();
     }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -51,9 +51,24 @@ pub fn redact(line: &str, runtime_root: Option<&Path>) -> String {
                 previous,
                 '\'' | '"' | '(' | '[' | '{' | '=' | '<' | '>' | ':' | ','
             );
-        // Preserve web URLs. A scheme is followed by a colon in the same token.
         let url = previous == ':' && remaining.starts_with("//");
-        if boundary && !url && absolute(remaining.as_bytes()) {
+        if url {
+            let end = remaining
+                .find(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '<' | '>'))
+                .unwrap_or(remaining.len());
+            let token = &remaining[2..end];
+            let address = token.trim_end_matches(['\'', ')', ',']);
+            let suffix = &token[address.len()..];
+            let address = address.split(['?', '#']).next().unwrap_or_default();
+            let authority_end = address.find('/').unwrap_or(address.len());
+            let authority = &address[..authority_end];
+            output.push_str("//");
+            output.push_str(authority.rsplit('@').next().unwrap_or_default());
+            output.push_str(&address[authority_end..]);
+            output.push_str(suffix);
+            remaining = &remaining[end..];
+            previous = 'x';
+        } else if boundary && absolute(remaining.as_bytes()) {
             let quote = matches!(previous, '\'' | '"').then_some(previous);
             // Pip may print unquoted paths with spaces. Consume through the surrounding
             // punctuation or the end of that diagnostic rather than exposing a suffix.
