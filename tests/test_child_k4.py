@@ -685,7 +685,6 @@ def _prepared(tmp_path: Path) -> dict:
     return {
         "fingerprint": "same",
         "temps": [],
-        "dirs": [],
         "cleanup": lambda: None,
         "alias": "a",
         "provider": "stub",

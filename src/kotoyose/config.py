@@ -1679,26 +1679,29 @@ class HarnessConfig(BaseModel):
         self, preset: ModelPreset
     ) -> tuple[list[str], list[str] | Literal["all"] | None, dict[str, dict]]:
         """個別リソース参照 (skill_refs/mcp_refs) を記載順で合成し、最後に inline 設定を適用する。"""
+        plugins, skills = self.resolve_skill_resources(preset)
+        mcp_servers = {
+            name: dict(self.mcps[name].server) for name in preset.mcp_refs if name != MCP_NAME
+        }
+        mcp_servers.update(preset.mcp_servers)
+        return plugins, skills, mcp_servers
+
+    def resolve_skill_resources(self, preset: ModelPreset) -> tuple[list[str], list[str] | Literal["all"] | None]:
+        """skill_refs と inline 設定からプラグインとスキル選択を解決する。未定義の参照は KeyError。"""
         plugins: list[str] = []
-        skills: list[str] | Literal["all"] | None = None
-        mcp_servers: dict[str, dict] = {}
+        skills: list[str] = []
 
         for resource_name in preset.skill_refs:
             resource = self.skill_definitions[resource_name]
             plugins.append(resource.plugin)
-            if skills != "all":
-                skills = [*(skills or []), resource.skill]
-        for resource_name in preset.mcp_refs:
-            if resource_name != MCP_NAME:
-                mcp_servers[resource_name] = dict(self.mcps[resource_name].server)
+            skills.append(resource.skill)
 
         plugins.extend(preset.plugins)
         if preset.skills == "all" or preset.skills == []:
-            skills = preset.skills
-        elif preset.skills is not None:
-            skills = [*(skills if isinstance(skills, list) else []), *preset.skills]
-        mcp_servers.update(preset.mcp_servers)
-        return plugins, skills, mcp_servers
+            return plugins, preset.skills
+        if preset.skills is not None:
+            skills.extend(preset.skills)
+        return plugins, skills or None
 
     def resolve_prompt_files(self, preset: ModelPreset) -> list[str]:
         """個別 prompt file を選択順で解決する。"""
@@ -1877,7 +1880,7 @@ def resolve_prompt_texts(files: list[str], *, strict_limits: tuple[int, int] | N
         texts, total = [], 0
         try:
             for path in files:
-                descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
                 with os.fdopen(descriptor, "rb") as stream:
                     if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                         raise ValueError("not a regular file")

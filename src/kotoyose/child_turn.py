@@ -32,9 +32,10 @@ from .child_process_tree import STRICT_WINDOWS_JOBS, install_turn_popen, kill_pi
 from .child_protocol import CHILD_CONNECTION_FIELDS
 from .child_projection import bind_login_home, child_provider
 from .child_projection import use_local_cli_login as _use_local_cli_login
+from .child_sdk_skills import validate_legacy_skill_name, validate_sdk_turn_files
 from .child_windows import normalize_windows_path, resolve_windows_shim, windows_path_key
 from .config import SESSION_TTL_SECONDS, HarnessConfig, use_config
-from .provider_spec import CLAUDE_PRESET_OVERRIDES, CODEX_PRESET_OVERRIDES
+from .provider_spec import CLAUDE_PRESET_OVERRIDES, CODEX_PRESET_OVERRIDES, SDK_SKILL_FORMATS
 from .registry import registry
 from .runtime.base import (
     RuntimeEvent,
@@ -88,7 +89,6 @@ class _Warm:
     runtime: Any
     pids: set[int]
     temps: list[tempfile.TemporaryDirectory[str]] = field(default_factory=list)
-    dirs: list[Path] = field(default_factory=list)
     touched: float = 0.0
 
 
@@ -315,7 +315,6 @@ class ChildTurns:
                     runtime=runtime,
                     pids=pids,
                     temps=prepared["temps"],
-                    dirs=prepared["dirs"],
                     touched=time.monotonic(),
                 )
                 if key:
@@ -406,7 +405,7 @@ class ChildTurns:
         finally:
             # disconnect のあとで、runtime が残した木を止める。Windows では Job を閉じるのと同じ。
             self._release_pids(warm.pids)
-            _cleanup(warm.temps, warm.dirs)
+            _cleanup(warm.temps)
 
 
 def _conversation_key(payload: dict) -> str | None:
@@ -553,7 +552,6 @@ def _prepare(home: Path, payload: dict) -> dict:
             raise ChildTurnError(f"unknown MCP '{name}'")
     mcps = {name: _policy_mcp(policy.mcp[name]) for name in mcp_refs}
     temps: list[tempfile.TemporaryDirectory[str]] = []
-    dirs: list[Path] = []
     cwd_text = payload.get("cwd")
     if cwd_text is None or cwd_text == "":
         if builder_options.get("child_data_capability"):
@@ -577,35 +575,52 @@ def _prepare(home: Path, payload: dict) -> dict:
             require_acp_landlock(acp_spec)
         except DeclarationRejected as exc:
             raise ChildTurnError(str(exc)) from exc
-    if resolved is None:
-        temp = tempfile.TemporaryDirectory(prefix="kotoyose-child-chat-")
-        temps.append(temp)
-        resolved = Path(temp.name)
-    prompts = [str(item) for item in payload.get("prompts") or []]
-    skills = _skills(payload.get("skills")) if provider is None or provider.turn.skill_format == "claude_plugin" else []
-    prompt_dir = Path(tempfile.mkdtemp(prefix="kotoyose-child-prompt-"))
-    dirs.append(prompt_dir)
-    prompt_files, prompt_refs = _write_prompts(prompt_dir, prompts)
-    plugin, skill_refs = _write_skills(prompt_dir, skills)
+    skill_format = payload.get("skill_format")
+    provider_format = provider.turn.skill_format if provider is not None else None
+    native_skills = "skill_format" in payload
+    if native_skills:
+        if skill_format not in SDK_SKILL_FORMATS or skill_format != provider_format:
+            raise ChildTurnError("invalid SDK skill format for child provider")
+        prompts, skills = payload.get("prompts"), payload.get("skills")
+    else:
+        prompts = [str(item) for item in payload.get("prompts") or []]
+        skills = _skills(payload.get("skills")) if provider_format != "none" else []
+    if provider_format in SDK_SKILL_FORMATS:
+        try:
+            validate_sdk_turn_files(prompts, skills, legacy=not native_skills)
+        except ValueError as exc:
+            raise ChildTurnError(str(exc)) from exc
     alias = str(payload.get("alias") or "")
     route_name = str(preset.get("route") or "route")
     connection_name = str(route.get("connection") or "connection")
-    preset_body = _child_preset(
-        preset, cwd=str(resolved), prompt_refs=prompt_refs, skill_refs=skill_refs,
-        plugins=[str(plugin)] if plugin is not None else [], mcp_refs=mcp_refs,
-    )
-    config_body = {
-        "connections": {connection_name: connection},
-        "routes": {route_name: {**route, "connection": connection_name}},
-        "models": {alias: preset_body},
-        "mcps": mcps,
-        "prompt_files": prompt_files,
-        "skill_definitions": _skill_definitions(plugin, skill_refs),
-    }
     try:
+        if resolved is None:
+            temp = tempfile.TemporaryDirectory(prefix="kotoyose-child-chat-")
+            temps.append(temp)
+            resolved = Path(temp.name)
+        files = tempfile.TemporaryDirectory(prefix="kotoyose-child-prompt-")
+        temps.append(files)
+        root = Path(files.name)
+        prompt_files, prompt_refs = _write_prompts(root, prompts)
+        plugin, names = _write_skills(root, skills)
+        skill_refs = [] if native_skills else names
+        preset_body = _child_preset(
+            preset, cwd=str(resolved), prompt_refs=prompt_refs, skill_refs=skill_refs,
+            plugins=[str(plugin)] if plugin is not None else [], mcp_refs=mcp_refs,
+        )
+        if native_skills and names:
+            preset_body["skills"] = names
+        config_body = {
+            "connections": {connection_name: connection},
+            "routes": {route_name: {**route, "connection": connection_name}},
+            "models": {alias: preset_body},
+            "mcps": mcps,
+            "prompt_files": prompt_files,
+            "skill_definitions": _skill_definitions(plugin, skill_refs),
+        }
         config = HarnessConfig.model_validate(config_body)
     except Exception as exc:
-        _cleanup(temps, dirs)
+        _cleanup(temps)
         if isinstance(exc, ValidationError):
             errors = exc.errors(include_input=False, include_context=False, include_url=False)
             error_types = [error["type"] for error in errors]
@@ -620,6 +635,7 @@ def _prepare(home: Path, payload: dict) -> dict:
         "route": route,
         "connection": connection,
         "prompts": prompts,
+        "skill_format": skill_format,
         "skills": skills,
         "mcps": mcps,
         "login_home": login_home,
@@ -630,7 +646,7 @@ def _prepare(home: Path, payload: dict) -> dict:
     }, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
     def cleanup() -> None:
-        _cleanup(temps, dirs)
+        _cleanup(temps)
 
     return {
         "alias": alias,
@@ -641,29 +657,14 @@ def _prepare(home: Path, payload: dict) -> dict:
         "output_guard_env": provider.turn.output_guard_env if provider is not None else (),
         "fingerprint": fingerprint,
         "temps": temps,
-        "dirs": dirs,
         "cleanup": cleanup,
     }
 
 
-def _cleanup(temps: list[tempfile.TemporaryDirectory[str]], dirs: list[Path]) -> None:
+def _cleanup(temps: list[tempfile.TemporaryDirectory[str]]) -> None:
     for temp in temps:
         temp.cleanup()
-    for path in dirs:
-        _remove_tree(path)
     temps.clear()
-    dirs.clear()
-
-
-def _remove_tree(path: Path) -> None:
-    if not path.exists():
-        return
-    for child in sorted(path.rglob("*"), reverse=True):
-        if child.is_file() or child.is_symlink():
-            child.unlink(missing_ok=True)
-        elif child.is_dir():
-            child.rmdir()
-    path.rmdir()
 
 
 async def _build_runtime(prepared: dict):
@@ -819,8 +820,10 @@ def _skills(value: object) -> list[dict[str, str]]:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or "").strip()
-        if not name or "/" in name or "\\" in name or name in {".", ".."}:
-            continue
+        try:
+            validate_legacy_skill_name(name)
+        except ValueError as exc:
+            raise ChildTurnError(str(exc)) from exc
         skills.append({"name": name, "text": str(item.get("text") or "")})
     return skills
 
@@ -831,7 +834,7 @@ def _write_prompts(root: Path, prompts: list[str]) -> tuple[dict, list[str]]:
     for index, text in enumerate(prompts):
         name = f"prompt-{index}"
         path = root / f"{name}.txt"
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode("utf-8"))
         files[name] = {"path": str(path)}
         refs.append(name)
     return files, refs
@@ -842,12 +845,12 @@ def _write_skills(root: Path, skills: list[dict[str, str]]) -> tuple[Path | None
         return None, []
     plugin = root / "plugin"
     (plugin / ".claude-plugin").mkdir(parents=True)
-    (plugin / ".claude-plugin" / "plugin.json").write_text("{}\n", encoding="utf-8")
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name":"plugin"}\n', encoding="utf-8")
     names: list[str] = []
     for skill in skills:
         folder = plugin / "skills" / skill["name"]
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "SKILL.md").write_text(skill["text"], encoding="utf-8")
+        (folder / "SKILL.md").write_bytes(skill["text"].encode("utf-8"))
         names.append(skill["name"])
     return plugin, names
 

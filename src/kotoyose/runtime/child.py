@@ -14,12 +14,17 @@ from typing import Any, NoReturn
 from ..child_projection import child_provider
 from ..child_protocol import (
     CHILD_CONNECTION_FIELDS, PROVIDER_DATA_MCP_FEATURE, PROVIDER_DATA_UNRESTRICTED_FEATURE,
+    SDK_SKILLS_FEATURE, encode_frame,
 )
 from ..child_registry import child_on_name
+from ..child_runner import MAX_RECORD
+from ..child_sdk_skills import (
+    MAX_SKILLS_BYTES, MAX_TURN_FILE_BYTES, read_skill_file, validate_legacy_skill_name, validate_sdk_turn_files, validate_skill_names,
+)
 from ..provider_data import UNRESTRICTED, UNRESTRICTED_PLATFORM, child_capability, require_unrestricted_alias
 from ..child_server import active_child_hub
 from ..config import HarnessConfig, ModelPreset, resolve_prompt_texts, resolve_skill_fallback_texts
-from ..provider_spec import CODEX_PRESET_OVERRIDES
+from ..provider_spec import CODEX_PRESET_OVERRIDES, SDK_SKILL_FORMATS
 from ..registry import registry
 from .base import (
     RuntimeChatHistory,
@@ -31,6 +36,7 @@ from .base import (
     RuntimeTurnError,
     prompt_text,
 )
+from .translation import resolve_plugin_skills
 
 _DROP_KEYS = frozenset({
     "secret", "config_dir", "auth_file", "mcp_servers", "plugins", "cwd", *CODEX_PRESET_OVERRIDES,
@@ -172,20 +178,41 @@ def build_turn_payload(
     """child が builder を組むための定義。secret も MCP の起動定義も host の path も入れない。"""
     prompts: list[str] = []
     skills: list[dict[str, str]] = []
+    skill_format = None
     route: dict = {}
     connection: dict = {}
     if config is not None and preset.route is not None:
-        prompts = resolve_prompt_texts(config.resolve_prompt_files(preset))
-        skills = [
-            {"name": name, "text": text}
-            for name, text in resolve_skill_fallback_texts(config.skill_definitions, list(preset.skill_refs))
-        ]
         route_model = config.routes[preset.route]
         route = _scrub(route_model.model_dump(mode="json"))
         connection_model = config.connections[route_model.connection]
         connection = connection_model.model_dump(mode="json", include=CHILD_CONNECTION_FIELDS)
     preset_body = _scrub(preset.model_dump(mode="json"))
-    if provider := child_provider(route):
+    provider = child_provider(route)
+    provider_format = provider.turn.skill_format if provider is not None else None
+    sdk = provider_format in SDK_SKILL_FORMATS
+    if config is not None and preset.route is not None:
+        prompt_files = config.resolve_prompt_files(preset)
+        if sdk and live is not None and SDK_SKILLS_FEATURE in live.features:
+            skill_format = provider_format
+            skills = _read_sdk_skills(config, preset)
+            try:
+                prompts = resolve_prompt_texts(prompt_files, strict_limits=(MAX_TURN_FILE_BYTES, MAX_TURN_FILE_BYTES))
+            except ValueError:
+                raise ValueError(f"child prompt files are unavailable or invalid (limit {MAX_TURN_FILE_BYTES} bytes)") from None
+        else:
+            prompts = resolve_prompt_texts(prompt_files)
+            if sdk:
+                validate_skill_names(preset.skill_refs, legacy=True)
+                for ref in preset.skill_refs:
+                    if definition := config.skill_definitions.get(ref):
+                        validate_legacy_skill_name(definition.skill)
+            skills = [
+                {"name": name, "text": text}
+                for name, text in resolve_skill_fallback_texts(config.skill_definitions, preset.skill_refs)
+            ]
+        if sdk:
+            validate_sdk_turn_files(prompts, skills, legacy=skill_format is None)
+    if provider is not None:
         provider.turn.project(route, preset_body)
     declaration = None
     profile_id = route.get("profile")
@@ -213,6 +240,8 @@ def build_turn_payload(
         "prompts": prompts,
         "skills": skills,
     }
+    if skill_format is not None:
+        body["skill_format"] = skill_format
     if declaration is not None:
         body["declaration_sha256"] = declaration.sha256
         surface = preset.agent.surface if preset.agent is not None else "read"
@@ -225,7 +254,24 @@ def build_turn_payload(
         if capability == UNRESTRICTED and client_allows_full is not True:
             raise ValueError("unrestricted requires an authenticated client with allow_full")
         body["capability"] = capability
+    if sdk and len(encode_frame(1_000_000_000, "turn", body).encode("utf-8")) > MAX_RECORD:
+        raise ValueError(f"child turn frame exceeds {MAX_RECORD} bytes")
     return body
+
+
+def _read_sdk_skills(config: HarnessConfig, preset: ModelPreset) -> list[dict[str, str]]:
+    plugins, selected = config.resolve_skill_resources(preset)
+    if isinstance(selected, list):
+        validate_skill_names(selected)
+    sources = resolve_plugin_skills(plugins, selected)
+    validate_skill_names([skill.name for skill in sources])
+    skills = []
+    remaining = MAX_SKILLS_BYTES
+    for source in sources:
+        text = read_skill_file(source.name, source.path, remaining)
+        remaining -= len(text.encode("utf-8"))
+        skills.append({"name": source.name, "text": text})
+    return skills
 
 
 def declared_turn_capability(declaration, preset, *, driver, name, platform, features, providers) -> str:

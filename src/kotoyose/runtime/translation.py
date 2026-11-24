@@ -61,7 +61,7 @@ def translate_runtime_config(
     """参照・inline・request header を provider 非依存の規則で 1 回だけ解決する。"""
     plugin_paths, skill_filter, mcp_servers = config.resolve_resources(preset)
     texts = resolve_prompt_texts(config.resolve_prompt_files(preset))
-    skills = tuple(_resolve_skills(plugin_paths, skill_filter))
+    skills = tuple(resolve_plugin_skills(plugin_paths, skill_filter))
 
     if preset.provider not in _SKILL_CAPABLE_PROVIDERS and preset.skill_refs:
         fallbacks = resolve_skill_fallback_texts(
@@ -120,7 +120,7 @@ def apply_common_timeout(
     return resolved
 
 
-def _resolve_skills(
+def resolve_plugin_skills(
     plugin_paths: list[str], skill_filter: list[str] | str | None
 ) -> list[RuntimeSkill]:
     """Claude plugin bundle 内の Skill を Codex/Antigravity でも使える明示参照へ変換する。"""

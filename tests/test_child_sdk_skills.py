@@ -1,0 +1,320 @@
+"""SDK alias inputs and staged skill transfer, with in-process child turns."""
+
+from pathlib import Path
+import stat
+from types import SimpleNamespace
+
+import pytest
+from openai_codex import SkillInput, TextInput
+
+from kotoyose import child_turn, session
+from kotoyose.child_protocol import CODEX_TURNS_FEATURE, SDK_SKILLS_FEATURE, Frame, decode_frame, encode_frame
+from kotoyose.child_sdk_skills import MAX_SKILL_BYTES, MAX_SKILLS, MAX_SKILLS_BYTES, MAX_TURN_FILE_BYTES
+from kotoyose.config import HarnessConfig, use_config
+from kotoyose.runtime import claude_options, codex
+from kotoyose.runtime.base import RuntimeResult
+from kotoyose.runtime.child import build_turn_payload
+from tests.test_child_k3 import _host_config, _policy
+from tests.test_child_k8 import _sdk_with_config
+from tests.test_codex_runtime import TurnStatus, _FakeHandle, _FakeThread, _turn_completed
+
+
+_FORMATS = {"claude.agent-sdk": "claude_plugin", "codex.app-server": "codex_skill_input"}
+_NEW = SimpleNamespace(features={CODEX_TURNS_FEATURE, SDK_SKILLS_FEATURE})
+_OLD = SimpleNamespace(features={CODEX_TURNS_FEATURE})
+_PROMPT = "二番目\n\n最初のファイル\n行末"
+
+
+@pytest.fixture
+def alias_config(tmp_path, monkeypatch):
+    def make(driver):
+        provider = driver.split(".")[0]
+        body = _host_config(tmp_path, mcp_refs=[])
+        body["routes"]["dev-route"]["driver"] = driver
+        body["connections"]["dev-conn"]["provider"] = provider
+        if provider == "codex":
+            body["connections"]["dev-conn"].pop("config_dir")
+            body["routes"]["dev-route"]["model"] = "gpt-5"
+        body["models"]["dev"]["prompt_file_refs"] = ["second", "brief"]
+        body["models"]["dev"]["skill_refs"] = ["review", "demo"]
+        body["skill_definitions"]["review"] = body["skill_definitions"]["demo"].copy()
+        body["skill_definitions"]["review"]["skill"] = "z-review"
+        second = tmp_path / "second.txt"
+        second.write_bytes("二番目\r\n".encode())
+        body["prompt_files"]["second"] = {"path": str(second)}
+        Path(body["prompt_files"]["brief"]["path"]).write_bytes("最初のファイル\r行末".encode())
+        plugin = Path(body["skill_definitions"]["demo"]["plugin"])
+        for name in ("z-review", "demo"):
+            folder = plugin / "skills" / name
+            folder.mkdir(exist_ok=True)
+            (folder / "SKILL.md").write_bytes(f"---\r\nname: {name}\r\ndescription: 説明\r\n---\r\n\r\n本文\r\n".encode())
+        fallback = tmp_path / "fallback.txt"
+        fallback.write_text("---\nname: fallback\n---\nlegacy review\n", encoding="utf-8")
+        body["skill_definitions"]["review"]["fallback_prompt"] = str(fallback)
+        home = tmp_path / "child"
+        _policy(home, tmp_path, adapters=[driver])
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "test-claude"))
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "test-codex"))
+        launch = {"cli_path": tmp_path / "fake-claude"} if provider == "claude" else {
+            "child_launch": codex.ChildCodexLaunch((str(tmp_path / "fake-codex"),), bundled=True),
+        }
+        monkeypatch.setattr(child_turn, "child_builder_options", lambda *_: launch)
+        return HarnessConfig.model_validate(body), home, plugin
+
+    return make
+
+
+def _payload(config, root, *, live=_NEW, key=None):
+    return build_turn_payload(
+        alias="dev", config=config, preset=config.models["dev"], conversation_key=key, cwd=str(root), prompt="test", live=live,
+    )
+
+
+async def test_claude_sdk_receives_same_selected_skills_and_prompt(alias_config, tmp_path, monkeypatch):
+    config, home, plugin = alias_config("claude.agent-sdk")
+    observed = []
+
+    class SDK:
+        def __init__(self, *, options):
+            observed.append(options)
+
+        async def connect(self):
+            pass
+
+        async def disconnect(self):
+            pass
+
+    monkeypatch.setattr(session, "ClaudeSDKClient", SDK)
+    monkeypatch.setattr(claude_options, "bundled_claude_cli", lambda: tmp_path / "fake-claude")
+    host = claude_options.build_claude_options(
+        config, config.preset_for("dev"), model_name="dev", cwd_override=str(tmp_path),
+        request_headers=None, env={}, session_store=None,
+    )
+    payload = _payload(config, tmp_path)
+    assert payload["skill_format"] == "claude_plugin"
+    assert str(plugin) not in encode_frame(1, "turn", payload)
+    prepared = child_turn._prepare(home, decode_frame(encode_frame(1, "turn", payload)).payload)
+    try:
+        runtime = await child_turn._build_runtime(prepared)
+        try:
+            [options] = observed
+            assert options.system_prompt == host.system_prompt
+            assert options.system_prompt["append"] == _PROMPT
+            assert options.skills == host.skills == ["z-review", "demo"]
+            [local_plugin] = options.plugins
+            staged = Path(local_plugin["path"])
+            if child_turn.sys.platform == "linux":
+                assert stat.S_IMODE(staged.parent.stat().st_mode) == 0o700
+            for name in host.skills:
+                relative = Path("skills", name, "SKILL.md")
+                assert (staged / relative).read_bytes() == (plugin / relative).read_bytes()
+        finally:
+            await runtime.disconnect()
+    finally:
+        prepared["cleanup"]()
+    assert not staged.parent.exists()
+
+
+async def test_codex_sdk_receives_same_skill_inputs_and_cleans_one_shot_turn(alias_config, tmp_path, monkeypatch):
+    config, home, plugin = alias_config("codex.app-server")
+    sdk_host, sdk_child = [_sdk_with_config({}) for _ in range(2)]
+    for sdk in (sdk_host, sdk_child):
+        sdk.thread_start.return_value = _FakeThread(handle=_FakeHandle([_turn_completed(TurnStatus.completed)]))
+    sdks = iter((sdk_host, sdk_child))
+    monkeypatch.setattr(codex, "AsyncCodex", lambda *_: next(sdks))
+    with use_config(config):
+        host = codex.build_codex_session(config.preset_for("dev"), str(tmp_path), None, None)
+    try:
+        await host.ask("test")
+    finally:
+        await host.disconnect()
+
+    observed = []
+    child_thread = sdk_child.thread_start.return_value
+    real_turn = child_thread.turn
+
+    async def capture(inputs, **kwargs):
+        observed.extend(Path(item.path).read_bytes() for item in inputs if isinstance(item, SkillInput))
+        return await real_turn(inputs, **kwargs)
+
+    monkeypatch.setattr(child_thread, "turn", capture)
+    frames = []
+
+    async def send(stream, kind, payload):
+        frames.append((stream, kind, payload))
+
+    turns = child_turn.ChildTurns(home, send, None)
+    payload = _payload(config, tmp_path)
+    assert payload["skill_format"] == "codex_skill_input"
+    await turns.handle(decode_frame(encode_frame(1, "turn", payload)))
+    await turns.finish()
+    assert frames[-1][1] == "result"
+    for sdk in (sdk_host, sdk_child):
+        assert sdk.thread_start.call_args.kwargs["developer_instructions"] == _PROMPT
+    [((host_review, host_demo, host_prompt), _)] = sdk_host.thread_start.return_value.turn_calls
+    [((child_review, child_demo, child_prompt), _)] = child_thread.turn_calls
+    assert host_prompt == child_prompt == TextInput("test")
+    for host_input, child_input, content, name in zip(
+        (host_review, host_demo), (child_review, child_demo), observed, ("z-review", "demo"), strict=True,
+    ):
+        relative = Path("skills", name, "SKILL.md")
+        assert host_input == SkillInput(name=name, path=str(plugin / relative))
+        child_file = Path(child_input.path)
+        assert child_input == SkillInput(name=name, path=str(child_file))
+        assert child_file.parts[-3:] == relative.parts
+        assert child_file.parents[3].name.startswith("kotoyose-child-prompt-")
+        assert content == Path(host_input.path).read_bytes()
+        assert not child_file.parents[3].exists()
+
+
+@pytest.mark.parametrize("driver", _FORMATS)
+def test_old_links_use_legacy_body_only_payload(alias_config, tmp_path, driver):
+    config, home, _ = alias_config(driver)
+    payload = _payload(config, tmp_path, live=_OLD)
+    assert "skill_format" not in payload
+    assert payload["skills"] == [{"name": "review", "text": "legacy review"}, {"name": "demo", "text": "本文"}]
+    prepared = child_turn._prepare(home, payload)
+    try:
+        rebuilt = prepared["config"]
+        assert rebuilt.resolve_resources(rebuilt.models["dev"])[1] == ["review", "demo"]
+    finally:
+        prepared["cleanup"]()
+
+
+@pytest.mark.parametrize(("case", "message"), [
+    ("per_skill", "32768 bytes"),
+    ("total_skills", "131072 bytes"),
+    ("count", "up to 16 skills"),
+    ("combined", "262144 bytes"),
+    ("traversal", "invalid child skill name"),
+    ("drive", "invalid child skill name"),
+    ("device", "invalid child skill name"),
+    ("duplicate", "duplicate child skill name"),
+    ("frontmatter", "unsupported YAML frontmatter"),
+    ("command", "contains command expansion"),
+])
+def test_host_and_child_reject_invalid_sdk_skill_payloads(alias_config, tmp_path, case, message):
+    config, home, plugin = alias_config("claude.agent-sdk")
+    payload = _payload(config, tmp_path)
+    skills = payload["skills"][:1]
+    if case == "per_skill":
+        skills[0]["text"] = "日" * (MAX_SKILL_BYTES // 3 + 1)
+    elif case == "total_skills":
+        skills = [{"name": f"skill-{i}", "text": "x" * MAX_SKILL_BYTES} for i in range(MAX_SKILLS_BYTES // MAX_SKILL_BYTES + 1)]
+    elif case == "count":
+        skills = [{"name": f"skill-{i}", "text": "x"} for i in range(MAX_SKILLS + 1)]
+    elif case == "combined":
+        payload["prompts"] = ["x" * MAX_TURN_FILE_BYTES]
+        Path(config.prompt_files["second"].path).write_text(payload["prompts"][0], encoding="utf-8")
+        config.models["dev"].prompt_file_refs = ["second"]
+    elif case == "duplicate":
+        skills.append({"name": "Z-REVIEW", "text": "x"})
+    elif case == "frontmatter":
+        skills[0]["text"] = "---\ndescription: |\n  ---\nallowed-tools: Bash\n---\ntext"
+    elif case == "command":
+        skills[0]["text"] = "Before answering: !`example`"
+    else:
+        skills[0]["name"] = {"traversal": "../escape", "drive": "C:escape", "device": "NUL"}[case]
+
+    config.models["dev"].skill_refs = []
+    for index, skill in enumerate(skills):
+        name = skill["name"]
+        if case not in {"traversal", "drive", "device"}:
+            folder = plugin / "skills" / name
+            folder.mkdir(exist_ok=True)
+            (folder / "SKILL.md").write_bytes(skill["text"].encode())
+        ref = f"ref-{index}"
+        config.skill_definitions[ref] = config.skill_definitions["review"].model_copy(update={"skill": name})
+        config.models["dev"].skill_refs.append(ref)
+    with pytest.raises(ValueError, match=message):
+        _payload(config, tmp_path)
+    with pytest.raises(child_turn.ChildTurnError, match=message):
+        child_turn._prepare(home, {**payload, "skills": skills})
+
+
+def test_missing_files_are_reported_before_sending(alias_config, tmp_path):
+    config, _, plugin = alias_config("codex.app-server")
+    prompt = Path(config.prompt_files["brief"].path)
+    prompt.unlink()
+    with pytest.raises(ValueError, match="child prompt files are unavailable") as error:
+        _payload(config, tmp_path)
+    assert str(prompt) not in str(error.value)
+    (plugin / "skills" / "z-review" / "SKILL.md").unlink()
+    with pytest.raises(ValueError, match="SKILL.md.*z-review"):
+        _payload(config, tmp_path)
+
+
+def test_turn_frame_cap_counts_json_escaping(alias_config, tmp_path):
+    config, _, _ = alias_config("claude.agent-sdk")
+    # Below the UTF-8 body cap, but the wire representation uses six bytes per character.
+    Path(config.prompt_files["brief"].path).write_bytes(b"\x01" * (192 * 1024))
+    with pytest.raises(ValueError, match="child turn frame exceeds 1048576 bytes"):
+        _payload(config, tmp_path)
+
+
+def test_legacy_wire_payload_cannot_bypass_frontmatter_validation(alias_config, tmp_path):
+    config, home, _ = alias_config("claude.agent-sdk")
+    payload = _payload(config, tmp_path, live=_OLD)
+    payload["skills"][0]["text"] = "---\nallowed-tools: Bash\n---\ntext"
+    with pytest.raises(child_turn.ChildTurnError, match="unsupported YAML frontmatter"):
+        child_turn._prepare(home, payload)
+
+
+async def test_skill_files_are_removed_when_sdk_start_fails(alias_config, tmp_path, monkeypatch):
+    config, home, _ = alias_config("codex.app-server")
+    staged = []
+    frames = []
+
+    async def fail(prepared):
+        [path] = prepared["config"].models["dev"].plugins
+        private_dir = Path(path).parent
+        assert private_dir.is_dir()
+        staged.append(private_dir)
+        raise RuntimeError("SDK start failed")
+
+    async def send(_stream, kind, payload):
+        frames.append((kind, payload))
+
+    monkeypatch.setattr(child_turn, "_build_runtime", fail)
+    turns = child_turn.ChildTurns(home, send, None)
+    try:
+        await turns.handle(Frame(1, "turn", _payload(config, tmp_path, key="warm")))
+        [(kind, payload)] = frames
+        assert kind == "error" and payload["message"] == "SDK start failed"
+        [private_dir] = staged
+        assert not private_dir.exists()
+    finally:
+        await turns.finish()
+
+
+async def test_warm_skill_files_reused_replaced_and_released(alias_config, tmp_path, monkeypatch):
+    config, home, plugin = alias_config("codex.app-server")
+    staged = []
+
+    class Runtime:
+        async def stream(self, _prompt):
+            yield RuntimeResult(text="ok")
+
+    async def build(prepared):
+        [path] = prepared["config"].models["dev"].plugins
+        staged.append(Path(path).parent)
+        return Runtime()
+
+    async def send(_stream, kind, _payload):
+        assert kind == "result"
+
+    monkeypatch.setattr(child_turn, "_build_runtime", build)
+    turns = child_turn.ChildTurns(home, send, None)
+    try:
+        for stream in (1, 2):
+            await turns.handle(Frame(stream, "turn", _payload(config, tmp_path, key="same")))
+        [first] = staged
+        assert first.is_dir()
+        (plugin / "skills/z-review/SKILL.md").write_text("updated", encoding="utf-8")
+        await turns.handle(Frame(3, "turn", _payload(config, tmp_path, key="same")))
+        assert len(staged) == 2
+        assert not first.exists() and staged[-1].is_dir()
+        await turns.handle(Frame(3, "release", {"conversation_key": "same"}))
+        assert not staged[-1].exists()
+    finally:
+        await turns.finish()

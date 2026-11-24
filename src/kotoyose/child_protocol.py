@@ -20,6 +20,7 @@ from .provider_spec import CODEX_TURNS_FEATURE as CODEX_TURNS_FEATURE
 
 PROTOCOL_VERSION = 2
 LOGIN_STATUS_FEATURE = "login-status"
+SDK_SKILLS_FEATURE = "sdk-skills/1"
 PROVIDER_DATA_FEATURE = "provider-data/1"
 PROVIDER_DATA_MCP_FEATURE = "provider-data-mcp/1"
 PROVIDER_DATA_UNRESTRICTED_FEATURE = "provider-data-unrestricted/1"

@@ -123,6 +123,9 @@ class ChildOptions:
         return values
 
 
+SDK_SKILL_FORMATS = ("claude_plugin", "codex_skill_input")
+
+
 @dataclass(frozen=True, slots=True)
 class ChildTurnSpec:
     """子機で許可する接続と host の値を投影する規則。MCP の定義は常に子機方針から得る。"""
@@ -133,12 +136,12 @@ class ChildTurnSpec:
     strip_route: tuple[str, ...] = ()
     strip_preset: tuple[str, ...] = ()
     options: ChildOptions | None = None
-    skill_format: Literal["claude_plugin", "none"] = "claude_plugin"
+    skill_format: Literal["claude_plugin", "codex_skill_input", "none"] = "claude_plugin"
     hello_feature: str | None = None
     output_guard_env: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.connection_kind != "subscription" or self.skill_format not in ("claude_plugin", "none"):
+        if self.connection_kind != "subscription" or self.skill_format not in (*SDK_SKILL_FORMATS, "none"):
             raise ValueError("unsupported child turn declaration")
         if self.launch is not None and not isinstance(self.launch, ChildLaunch):
             raise ValueError("unsupported child launch operation")
@@ -244,6 +247,7 @@ BUILTIN_PROVIDERS = (
             strip_route=("model_provider",),
             strip_preset=CODEX_PRESET_OVERRIDES,
             options=CODEX_CHILD_OPTIONS,
+            skill_format="codex_skill_input",
             hello_feature=CODEX_TURNS_FEATURE,
             output_guard_env=("OPENAI_API_KEY",),
         ),

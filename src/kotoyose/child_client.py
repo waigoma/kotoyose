@@ -39,6 +39,7 @@ from .child_protocol import (
     PROVIDER_DATA_MCP_FEATURE,
     PROVIDER_DATA_UNRESTRICTED_FEATURE,
     PROTOCOL_VERSION,
+    SDK_SKILLS_FEATURE,
     WORKSPACE_POLICY_FEATURE,
     ChildRejected,
     HostFingerprintMismatch,
@@ -276,6 +277,8 @@ class ChildSession:
 
                 if platform_key() in LANDLOCK_PLATFORMS:
                     advertised_features.append(PROVIDER_DATA_MCP_FEATURE)
+                if platform_key().startswith("linux-"):
+                    advertised_features.append(SDK_SKILLS_FEATURE)
                 if platform_key() == UNRESTRICTED_PLATFORM:
                     advertised_features.append(PROVIDER_DATA_UNRESTRICTED_FEATURE)
             hello = {

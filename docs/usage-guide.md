@@ -865,6 +865,14 @@ models:
 
 child の `policy.json` の `workspace_roots` に同じ作業場を許可すると、`kotoyose-acp --model codex-dev --forward-cwd` で cwd を渡せます。MCP を使う場合は child の `policy.json` の `mcp` に起動定義を置き、alias の `mcp_refs` にその名前を書きます。Codex の有効な MCP 構成に方針外のサーバーや競合する定義が残る場合は、thread の起動前にエラーを返します。
 
+### Claude・Codex の child alias でプロンプトとスキルを使う
+
+host の alias に `prompt_file_refs` と `skill_refs` を設定します。対応する Linux child は、host と同じ順でプロンプトを読み、スキルを実名と frontmatter 付きで SDK に渡します。転送するのはプロンプトと `SKILL.md` です。添付ファイルが必要なスキルには、`SKILL.md` 単体で使える版を用意してください。
+
+上限はスキル 16 件、1 件 32 KiB、スキル計 128 KiB、プロンプトとの合計 256 KiB です。スキルの実名は ASCII の英数字、アンダースコア、ハイフンで指定します。ファイルの欠落、上限超過、パスの区切りや予約名を含む名前、コマンド展開やツール権限の上書きを含むスキルは、開始時にエラーになります。転送したファイルは child の非公開一時領域に置き、会話を温存する場合はセッションを破棄するまで保持します。
+
+接続できる版の組み合わせで旧版の host または `sdk-skills/1` を通知しない child を使う場合は、従来どおり参照名と本文だけを渡します。この形式では `fallback_prompt` が優先されます。
+
 ### Linux x64 child に Grok Build を追加する
 
 1. host 管理者がコンソールの **Providers** を開き、**Data declarations** で [`grok-build.json`](../examples/provider-declarations/grok-build.json) をアップロードします。

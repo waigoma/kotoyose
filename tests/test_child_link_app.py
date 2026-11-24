@@ -316,6 +316,7 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
             "features": [
                 "codex-turns", "login-status", "provider-data/1", "workspace-policy/1",
                 *(["provider-data-mcp/1"] if platform_key() in LANDLOCK_PLATFORMS else []),
+                *(["sdk-skills/1"] if platform_key().startswith("linux-") else []),
             ],
             "mcp": [{"name": "files", "description": "workspace files"}],
             "quota_providers": ["claude"],
