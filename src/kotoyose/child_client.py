@@ -36,6 +36,7 @@ from .child_protocol import (
     CODEX_TURNS_FEATURE,
     LOGIN_STATUS_FEATURE,
     PROVIDER_DATA_FEATURE,
+    PROVIDER_DATA_MCP_FEATURE,
     PROTOCOL_VERSION,
     WORKSPACE_POLICY_FEATURE,
     ChildRejected,
@@ -49,6 +50,7 @@ from .child_protocol import (
 )
 from .child_turn import ChildTurns, supports_component_turn
 from .child_workspace import parse_workspace_policy_report
+from .cli_install_spec import platform_key
 from .remote_worker_identity import certificate_fingerprint
 
 _ADAPTER_PROBES: dict[str, tuple[str | None, tuple[str, ...]]] = {
@@ -267,6 +269,11 @@ class ChildSession:
             advertised_features = features if features is not None else [
                 CODEX_TURNS_FEATURE, LOGIN_STATUS_FEATURE, PROVIDER_DATA_FEATURE, WORKSPACE_POLICY_FEATURE,
             ]
+            if features is None:
+                from .provider_data_runtime import LANDLOCK_PLATFORMS
+
+                if platform_key() in LANDLOCK_PLATFORMS:
+                    advertised_features.append(PROVIDER_DATA_MCP_FEATURE)
             hello = {
                 "adapters": available_adapters(policy.adapters, home),
                 "features": advertised_features,

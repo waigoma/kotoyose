@@ -937,7 +937,7 @@ test('an approved declaration can retry installation and open its device login',
   assert.equal(card().querySelectorAll('form').length, 0);
 });
 
-test('a write-capable declaration offers read approval and an explicit upgrade to write', async () => {
+for (const maximum of ['write', 'mcp']) test(`a ${maximum} declaration offers explicit capability upgrades`, async () => {
   const sha256 = 'ab'.repeat(32);
   let approvedCapability = null;
   const approvals = [];
@@ -948,7 +948,7 @@ test('a write-capable declaration offers read approval and an explicit upgrade t
     if (path === '/api/policy') return [200, policyRead()];
     if (path === '/api/provider-declarations') {
       return [200, { offers: [{
-        id: 'grok-build', display_name: 'Grok Build', sha256, capability: 'write',
+        id: 'grok-build', display_name: 'Grok Build', sha256, capability: maximum,
         status: approvedCapability ? 'approved' : 'pending', approved_capability: approvedCapability,
       }] }];
     }
@@ -962,10 +962,18 @@ test('a write-capable declaration offers read approval and an explicit upgrade t
   const card = () => ui.elements.get('host-declarations').querySelectorAll('article')[0];
   const click = (label) => findButton(card(), label).listeners.get('click')();
   assert.ok(findButton(card(), 'Approve write'));
+  assert.equal(Boolean(findButton(card(), 'Approve MCP')), maximum === 'mcp');
   assert.ok(card().querySelectorAll('p').some((p) => /work folder.*without network.*home folder.*Read stays available/.test(p.textContent)));
   await click('Approve read');
   await click('Approve write');
   assert.deepEqual(approvals, [{ sha256, capability: 'read' }, { sha256, capability: 'write' }]);
   assert.ok(card().querySelectorAll('p').some((p) => p.textContent === 'Approved capability write'));
   assert.equal(findButton(card(), 'Approve write'), undefined);
+  if (maximum === 'mcp') {
+    assert.ok(card().querySelectorAll('p').some((p) => /only the MCP servers you register in Workspace/.test(p.textContent)));
+    await click('Approve MCP');
+    assert.deepEqual(approvals.at(-1), { sha256, capability: 'mcp' });
+    assert.ok(card().querySelectorAll('p').some((p) => p.textContent === 'Approved capability mcp'));
+  }
+  assert.equal(findButton(card(), 'Approve MCP'), undefined);
 });

@@ -20,8 +20,11 @@ from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
+from pydantic import ValidationError
+import structlog
+
 from .agent_spec import driver_manifest
-from .child_identity import load_policy
+from .child_identity import load_policy, valid_data_mcp_name
 from .child_launch import child_builder_options
 from .child_output import ChildOutputGuard
 from .child_process_tree import TURN_PIDS as _TURN_PIDS
@@ -41,6 +44,8 @@ from .runtime.base import (
     RuntimeTextInput,
     RuntimeTurnError,
 )
+
+log = structlog.get_logger()
 
 
 class _TurnTiming:
@@ -452,6 +457,7 @@ def _prepare(home: Path, payload: dict) -> dict:
     route = _mapping(payload.get("route"))
     connection = _strip_connection(_mapping(payload.get("connection")))
     _reject_launch_definitions(preset)
+    raw_mcp_refs = preset.get("mcp_refs") or []
     driver = str(route.get("driver") or "")
     declared = None
     capability = None
@@ -468,26 +474,38 @@ def _prepare(home: Path, payload: dict) -> dict:
     if declared is None and payload.get("declaration_sha256"):
         raise ChildTurnError("unapproved or changed provider declaration")
     if declared is not None:
+        from .provider_data import child_capability
+
         names = {declared.id, declared.profile_id, *declared.aliases}
         if names.isdisjoint(policy.adapters):
             raise ChildTurnError(f"provider '{declared.id}' is not allowed")
         if payload.get("declaration_sha256") != declared.sha256:
             raise ChildTurnError("unapproved or changed provider declaration")
-        capability = _mapping(preset.get("agent")).get("surface", "read")
-        if capability not in ("read", "write") or payload.get("capability") != capability:
+        surface = _mapping(preset.get("agent")).get("surface", "read")
+        if surface not in ("read", "write"):
+            raise ChildTurnError("data provider alias requires a read or write surface")
+        if surface == "read" and raw_mcp_refs:
+            raise ChildTurnError("data provider mcp_refs require a write surface")
+        capability = child_capability(surface, has_mcp=bool(raw_mcp_refs))
+        if payload.get("capability") != capability:
             raise ChildTurnError("data provider capability must match the alias surface")
-        if capability == "write":
+        if capability == "mcp" and (not isinstance(raw_mcp_refs, list) or not all(map(valid_data_mcp_name, raw_mcp_refs))):
+            raise ChildTurnError("data provider MCP names in mcp_refs must match ^[A-Za-z0-9][A-Za-z0-9-]*$")
+        if surface == "write":
             from .provider_data_child import approved_for
 
-            if driver != "cli.acp" or not declared.supports_write:
+            if driver != "cli.acp" or not declared.supports("write"):
                 raise ChildTurnError("data provider write requires a sandboxed ACP write_argv")
+            if not declared.supports(capability):
+                raise ChildTurnError("data provider mcp_refs require MCP capability")
             try:
-                approval_generation = approved_for(home, declared, "write").generation
+                approval_generation = approved_for(home, declared, capability).generation
             except ValueError as exc:
                 raise ChildTurnError(str(exc)) from exc
-            builder_options["child_data_write"] = True
+            builder_options["child_data_capability"] = capability
     elif driver not in policy.adapters:
         raise ChildTurnError(f"adapter '{driver}' is not allowed")
+    mcp_refs = [str(name) for name in raw_mcp_refs]
     from .child_components import providers
 
     component = next((row for row in providers() if row["packages"] and row["driver"] == driver), None)
@@ -509,9 +527,6 @@ def _prepare(home: Path, payload: dict) -> dict:
             builder_options.update(child_builder_options(home, spec.launch))
         except (ValueError, FileNotFoundError) as exc:
             raise ChildTurnError(str(exc)) from exc
-    mcp_refs = [str(name) for name in preset.get("mcp_refs") or []]
-    if declared is not None and mcp_refs:
-        raise ChildTurnError("data provider declarations cannot use MCP")
     for name in mcp_refs:
         if name not in policy.mcp:
             raise ChildTurnError(f"unknown MCP '{name}'")
@@ -520,22 +535,28 @@ def _prepare(home: Path, payload: dict) -> dict:
     dirs: list[Path] = []
     cwd_text = payload.get("cwd")
     if cwd_text is None or cwd_text == "":
-        if capability == "write":
+        if capability in ("write", "mcp"):
             raise ChildTurnError("data provider write requires a cwd inside workspace_roots")
-        temp = tempfile.TemporaryDirectory(prefix="kotoyose-child-chat-")
-        temps.append(temp)
-        resolved = Path(temp.name)
+        resolved = None
     else:
         alias_roots = (payload.get("preset") or {}).get("cwd_allowed_roots") or []
         resolved = _resolve_cwd(str(cwd_text), policy, alias_roots=alias_roots)
-    if capability == "write":
-        from .provider_data_runtime import DeclarationRejected, checked_write_cwd, require_landlock
+    if declared is not None and driver == "cli.acp":
+        from .provider_data_runtime import DeclarationRejected, checked_write_cwd, require_acp_landlock
 
         try:
-            resolved = checked_write_cwd(resolved, home)
-            require_landlock()
+            acp_spec = declared.acp
+            if capability in ("write", "mcp"):
+                assert resolved is not None
+                resolved = checked_write_cwd(resolved, home)
+                acp_spec = declared.acp_write
+            require_acp_landlock(acp_spec)
         except DeclarationRejected as exc:
             raise ChildTurnError(str(exc)) from exc
+    if resolved is None:
+        temp = tempfile.TemporaryDirectory(prefix="kotoyose-child-chat-")
+        temps.append(temp)
+        resolved = Path(temp.name)
     prompts = [str(item) for item in payload.get("prompts") or []]
     skills = _skills(payload.get("skills")) if provider is None or provider.turn.skill_format == "claude_plugin" else []
     prompt_dir = Path(tempfile.mkdtemp(prefix="kotoyose-child-prompt-"))
@@ -561,7 +582,13 @@ def _prepare(home: Path, payload: dict) -> dict:
         config = HarnessConfig.model_validate(config_body)
     except Exception as exc:
         _cleanup(temps, dirs)
-        raise ChildTurnError(str(exc)) from exc
+        if isinstance(exc, ValidationError):
+            errors = exc.errors(include_input=False, include_context=False, include_url=False)
+            error_types = [error["type"] for error in errors]
+        else:
+            error_types = [type(exc).__name__]
+        log.warning("child.turn.invalid_configuration", error_types=error_types)
+        raise ChildTurnError("Invalid child turn configuration.") from None
     fingerprint = hashlib.sha256(json.dumps({
         "alias": alias,
         "cwd": str(resolved) if cwd_text else None,

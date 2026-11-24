@@ -27,6 +27,7 @@ class AcpPermissionPolicy:
     tools: tuple[str, ...] | None = None
     deny: tuple[str, ...] = ()
     sandboxed_child_write: bool = False
+    mcp_names: tuple[str, ...] = ()
 
     def decide(self, params: dict, *, client_denied: bool = False) -> tuple[dict, RuntimeEvent]:
         """1 回限りの選択を返す。判断材料が不足した場合は拒否する。"""
@@ -38,7 +39,14 @@ class AcpPermissionPolicy:
         allowed_kinds = _READ_KINDS if self.surface in {"read", "write"} else frozenset()
         if self.surface == "write" and (self.place == "isolated" or self.sandboxed_child_write):
             allowed_kinds = allowed_kinds | _WRITE_KINDS | {"execute"}
-        allow = not client_denied and explicit and isinstance(kind, str) and kind in allowed_kinds and kind not in self.deny
+        allowed_kind = isinstance(kind, str) and kind in allowed_kinds
+        if kind == "other" and self.surface == "write" and self.sandboxed_child_write and self.mcp_names:
+            raw_input = call.get("rawInput")
+            allowed_kind = (
+                isinstance(title, str) and isinstance(raw_input, dict) and raw_input.get("tool_name") == title
+                and any(title.startswith(name + "__") and len(title) > len(name) + 2 for name in self.mcp_names)
+            )
+        allow = not client_denied and explicit and allowed_kind
         option_kind = "allow_once" if allow else "reject_once"
         options = params.get("options")
         options = options if isinstance(options, list) else []
@@ -196,7 +204,12 @@ class AcpTurn:
         update = params.get("toolCall")
         tool_id = update.get("toolCallId") if isinstance(update, dict) else None
         if isinstance(update, dict):
-            params = {**params, "toolCall": self._merge_tool_call(update)}
+            call = self._merge_tool_call(update)
+            if self.policy.mcp_names and call.get("kind") == "other":
+                # Match the MCP identity in this request without inheriting it from tool updates.
+                call = {key: call[key] for key in ("kind", "title") if key in update}
+                call["rawInput"] = update.get("rawInput")
+            params = {**params, "toolCall": call}
         outcome, event = self.policy.decide(params, client_denied=not isinstance(tool_id, str))
         if self.approvals is None or event.summary != "allowed":
             await self.emit(event)

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import ssl
 import sys
@@ -28,6 +29,12 @@ CHILD_HOME_ENV = "KOTOYOSE_CHILD_HOME"
 HOST_HOME_ENV = "KOTOYOSE_CHILD_HOST_HOME"
 _OPTIONAL_POLICY_KEYS = {"logins", CODEX_SANDBOX_CAP.policy_key}
 _POLICY_KEYS = {"workspace_roots", "adapters", "mcp"} | _OPTIONAL_POLICY_KEYS
+_DATA_MCP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
+
+
+def valid_data_mcp_name(name: object) -> bool:
+    """データ宣言の MCP 名から、ACP ツール名の区切り文字を除外する。"""
+    return isinstance(name, str) and _DATA_MCP_NAME.fullmatch(name) is not None
 
 
 def default_child_home(environ: Mapping[str, str] | None = None) -> Path:

@@ -9,7 +9,7 @@
   "driver": {"id": "cli.acp", "contract_version": 1},
   "platforms": {
     "linux-x64": {
-      "max_capability": "write",
+      "max_capability": "mcp",
       "install": {
         "version": "1.0.89",
         "urls": [
@@ -44,7 +44,8 @@
       "--sandbox", "strict", "--no-subagents", "--disable-web-search",
       "agent", "--no-leader", "--model", "{model}", "stdio"
     ],
-    "placeholders": ["model"]
+    "placeholders": ["model"],
+    "mcp_guard": "grok_servers_updated_v1"
   },
   "isolation": {
     "private_home": true,

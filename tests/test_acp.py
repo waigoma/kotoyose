@@ -5,12 +5,13 @@ from contextlib import aclosing
 from dataclasses import replace
 import json
 from pathlib import Path
+import re
 import sys
 
 import pytest
 from structlog.testing import capture_logs
 
-from kotoyose.acp_client import AcpClient, AcpError
+from kotoyose.acp_client import AcpClient, AcpError, GrokMcpGuardError
 from kotoyose.acp_spec import AcpSpec
 from kotoyose.acp_turn import AcpPermissionPolicy, AcpTurn, acp_mcp_servers
 from kotoyose.chat_approvals import ChatApprovals, TurnApprovals, bind_turn_approvals
@@ -194,6 +195,78 @@ async def test_unadvertised_http_fails_before_session_new(tmp_path):
         await runtime.ask("hello")
     assert raised.value.terminal_reason == "unsupported_mcp_transport"
     assert [msg["method"] for msg in seen(tmp_path)] == ["initialize"]
+
+
+@pytest.mark.parametrize("scenario, error", [
+    ("grok_mcp_empty", None),
+    ("grok_mcp_empty_request", None),
+    ("grok_mcp_empty_unscoped", "for the new session"),
+    ("grok_mcp_empty_other_session", "for the new session"),
+    ("grok_mcp_native", r"native-files.*native-db.*grok mcp disable <name>"),
+    ("grok_mcp_native_request", r"native-files.*grok mcp disable <name>"),
+    ("grok_mcp_invalid", "invalid native MCP server list"),
+    ("grok_mcp_initialize_only", "did not report"),
+    ("grok_mcp_missing", "did not report"),
+])
+async def test_grok_guard_requires_an_empty_report_in_session_new(tmp_path, scenario, error):
+    spec = AcpSpec((str(FAKE_ACP), scenario))
+    client = await AcpClient.spawn([sys.executable, *spec.argv], cwd=tmp_path, env={})
+    servers = acp_mcp_servers({"workspace": {"command": "fake-mcp", "args": ["serve"]}})
+    try:
+        options = {
+            "cwd": str(tmp_path), "mcp_servers": servers, "session_id": "previous",
+            "require_empty_grok_mcp": True,
+        }
+        if error is None:
+            assert not await client.start_session(spec, **options)
+            assert client.session_id == "fake-session"
+        else:
+            with pytest.raises(GrokMcpGuardError) as raised:
+                await client.start_session(spec, **options)
+            assert re.search(error, raised.value.user_message)
+            assert client.session_id is None
+    finally:
+        await client.close()
+    messages = seen(tmp_path)
+    assert [msg["method"] for msg in messages if "method" in msg] == ["initialize", "session/new"]
+    assert messages[1]["params"]["mcpServers"] == servers
+    if scenario == "grok_mcp_empty_request":
+        assert messages[2] == {"jsonrpc": "2.0", "id": "mcp-update", "result": {}}
+
+
+async def test_grok_native_mcp_warns_when_the_guard_is_optional(tmp_path):
+    runtime = make_runtime(tmp_path, "grok_mcp_native")
+    try:
+        with capture_logs() as logs:
+            assert (await runtime.ask("hello")).text == "hello world"
+        warning, = [log for log in logs if log["event"] == "acp.grok_native_mcp"]
+        assert warning["log_level"] == "warning"
+        assert "native-files" in warning["servers"] and "native-db" in warning["servers"]
+    finally:
+        await runtime.disconnect()
+
+
+@pytest.mark.parametrize("kind, title, raw_input, expected", [
+    ("edit", "Edit", None, "allowed"),
+    ("execute", "Bash", None, "allowed"),
+    ("other", "files__read", {"variant": "UseTool", "tool_name": "files__read"}, "allowed"),
+    ("other", "files-archive__read", {"tool_name": "files-archive__read"}, "denied"),
+    ("other", "files__read", {"tool_name": "files__write"}, "denied"),
+    ("other", "files__read", {"variant": "UseTool"}, "denied"),
+    ("other", "files__read", {"tool_name": None}, "denied"),
+    ("other", "files__read", None, "denied"),
+    ("other", "files__", {"tool_name": "files__"}, "denied"),
+    ("other", "search_tool", {"tool_name": "search_tool"}, "denied"),
+    ("fetch", "files__read", {"tool_name": "files__read"}, "denied"),
+])
+def test_child_mcp_policy_matches_the_full_tool_name(kind, title, raw_input, expected):
+    policy = AcpPermissionPolicy("write", "host", sandboxed_child_write=True, mcp_names=("files",))
+    result, event = policy.decide({
+        "toolCall": {"kind": kind, "title": title, "rawInput": raw_input},
+        "options": [{"kind": "allow_once", "optionId": "yes"}, {"kind": "reject_once", "optionId": "no"}],
+    })
+    assert event.summary == expected
+    assert result["outcome"]["optionId"] == ("yes" if expected == "allowed" else "no")
 
 
 @pytest.mark.parametrize("surface, place, kind, tools, deny, expected", [

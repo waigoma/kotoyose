@@ -7,6 +7,7 @@ PATH and credential variables are not copied, and argv comes from the declaratio
 
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
+import ctypes
 from datetime import datetime, timezone
 import hashlib
 from io import BytesIO
@@ -22,8 +23,10 @@ import threading
 import time
 from typing import BinaryIO
 
+from .acp_spec import AcpSpec
 from .cli_install_spec import platform_key
 from .config_paths import default_data_dir
+from .print_cli_grok_profile import GROK_ACP_READ_ARGV, GROK_ACP_WRITE_ARGV
 from .provider_data import Declaration
 from .provider_data_storage import atomic_write, locked, private_directory, private_read, restrict_owner_directory
 
@@ -32,7 +35,10 @@ _CAPTURE_LIMIT = 64 * 1024
 _ENV_KEYS = frozenset({"HOME", "USERPROFILE", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "TZ"})
 _LOGIN_LOCATION = frozenset({"HOME", "USERPROFILE"})
 _SECRET_ENV = re.compile(r"(?i)(key|token|secret|password|credential)")
-_LSM_LIST = Path("/sys/kernel/security/lsm")
+LANDLOCK_PLATFORMS = frozenset({"linux-x64", "linux-arm64"})
+_LANDLOCK_CREATE_RULESET_NR = 444  # Linux x86_64 / aarch64
+_LANDLOCK_CREATE_RULESET_VERSION = 1 << 0
+_LANDLOCK_NETWORK_ABI = 4  # Linux 6.7 introduced Landlock network rules.
 _LIVE: dict[str, dict[int, Callable[[], None]]] = {}
 _LIVE_LOCK = threading.Lock()
 
@@ -124,13 +130,25 @@ def checked_write_cwd(cwd: Path, child_home: Path) -> Path:
     return resolved
 
 
-def require_landlock() -> None:
+def _landlock_available() -> bool:
+    if platform_key() not in LANDLOCK_PLATFORMS:
+        return False
     try:
-        enabled = "landlock" in _LSM_LIST.read_text(encoding="ascii").strip().split(",")
-    except (OSError, UnicodeError):
-        enabled = False
-    if not enabled:
-        raise DeclarationRejected("data provider write requires Linux Landlock for the strict sandbox")
+        syscall = ctypes.CDLL(None, use_errno=True).syscall
+        syscall.argtypes = (ctypes.c_long,)
+        syscall.restype = ctypes.c_long
+        return syscall(
+            _LANDLOCK_CREATE_RULESET_NR, ctypes.c_void_p(), ctypes.c_size_t(0),
+            ctypes.c_uint(_LANDLOCK_CREATE_RULESET_VERSION),
+        ) >= _LANDLOCK_NETWORK_ABI
+    except (AttributeError, OSError, ctypes.ArgumentError):
+        return False
+
+
+def require_acp_landlock(spec: AcpSpec | None) -> None:
+    """Grok の sandbox に依存する宣言 argv で Landlock を確認できなければ DeclarationRejected を送出する。"""
+    if spec is not None and spec.argv in (GROK_ACP_READ_ARGV, GROK_ACP_WRITE_ARGV) and not _landlock_available():
+        raise DeclarationRejected("data provider ACP requires Linux Landlock ABI 4 or later (kernel 6.7+) for the Grok sandbox")
 
 
 def acp_data_env(row: Declaration, child_home: Path | None) -> dict[str, str]:

@@ -34,6 +34,12 @@ class AcpError(RuntimeError):
         self.agent_message = agent_message
 
 
+class GrokMcpGuardError(AcpError):
+    def __init__(self, message: str) -> None:
+        super().__init__("grok_mcp_guard_failed")
+        self.user_message = message
+
+
 def _objects(items: Any) -> list[dict]:
     return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
 
@@ -70,6 +76,8 @@ class AcpClient:
         self._request_lock = asyncio.Lock()
         self._background: list[asyncio.Task] = []
         self._stop_confirmation: str | None = None
+        self._require_empty_grok_mcp = False
+        self._grok_empty_report_sessions: set[str] | None = None
 
     @classmethod
     async def spawn(cls, argv: Sequence[str], *, cwd: Path, env: Mapping[str, str]) -> AcpClient:
@@ -208,6 +216,13 @@ class AcpClient:
         params = message.get("params")
         if not isinstance(params, dict):
             params = {}
+        if method == "_x.ai/mcp/servers_updated":
+            if "id" in message:
+                if type(message["id"]) not in (str, int):
+                    raise AcpError("invalid_acp_message")
+                await self._send(id=message["id"], result={})
+            self._grok_mcp_updated(params)
+            return
         matches_session = self.session_id is not None and params.get("sessionId") == self.session_id
         if "id" in message:
             request_id = message["id"]
@@ -225,13 +240,38 @@ class AcpClient:
             if isinstance(item, dict):
                 await update(item)
 
+    def _grok_mcp_updated(self, params: dict) -> None:
+        servers = params.get("mcpServers")
+        if servers == []:
+            session_id = params.get("sessionId")
+            if self._grok_empty_report_sessions is not None and isinstance(session_id, str):
+                self._grok_empty_report_sessions.add(session_id)
+            return
+        if not isinstance(servers, list):
+            if self._require_empty_grok_mcp:
+                raise GrokMcpGuardError("Grok returned an invalid native MCP server list.")
+            return
+        names = [item.get("name") if isinstance(item, dict) else item for item in servers[:16]]
+        details = ", ".join(ascii(name[:80]) for name in names if isinstance(name, str) and name)
+        if not details:
+            details = "unknown names"
+        if len(servers) > 16:
+            details += f" (+{len(servers) - 16} more)"
+        if self._require_empty_grok_mcp:
+            raise GrokMcpGuardError(
+                f"Grok loaded native MCP servers ({details}). Disable them in Grok with `grok mcp disable <name>`."
+            )
+        log.warning("acp.grok_native_mcp", servers=details)
+
     async def start_session(
         self, spec: AcpSpec, *, cwd: str, mcp_servers: list[dict],
         session_id: str | None = None, model: str | None = None,
+        require_empty_grok_mcp: bool = False,
     ) -> bool:
         """機能を交渉し、既存セッションを読み込むか作成する。load 時の履歴は破棄する。"""
         if not Path(cwd).is_absolute():
             raise AcpError("invalid_acp_cwd")
+        self._require_empty_grok_mcp = require_empty_grok_mcp
         response = await self._request("initialize", {
             "protocolVersion": 1,
             "clientCapabilities": {
@@ -257,20 +297,32 @@ class AcpClient:
             if transport and not (isinstance(mcp_caps, dict) and mcp_caps.get(transport) is True):
                 raise AcpError("unsupported_mcp_transport")
         params = {"cwd": cwd, "mcpServers": mcp_servers}
-        resumed = bool(session_id and caps.get("loadSession") is True)
+        # The Grok extension was verified during session/new.
+        resumed = bool(session_id and caps.get("loadSession") is True and not require_empty_grok_mcp)
         if resumed:
             params["sessionId"] = session_id
         method = "session/load" if resumed else "session/new"
+        empty_report_sessions: set[str] = set()
+        self._grok_empty_report_sessions = empty_report_sessions if require_empty_grok_mcp else None
         try:
-            result = await self._request(method, params)
-        except AcpError as exc:
-            if exc.code != -32000 or auth is None:
-                raise
-            await self._request("authenticate", {"methodId": auth})
-            result = await self._request(method, params)
+            try:
+                result = await self._request(method, params)
+            except AcpError as exc:
+                if exc.code != -32000 or auth is None:
+                    raise
+                await self._request("authenticate", {"methodId": auth})
+                empty_report_sessions.clear()
+                result = await self._request(method, params)
+        finally:
+            self._grok_empty_report_sessions = None
         sid = session_id if resumed else result.get("sessionId")
         if not isinstance(sid, str) or not sid:
             raise AcpError("invalid_acp_message")
+        if require_empty_grok_mcp and sid not in empty_report_sessions:
+            raise GrokMcpGuardError(
+                "Grok did not report an empty native MCP server list for the new session. "
+                "Check the installed Grok Build version and disable any native servers with `grok mcp disable <name>`."
+            )
         self.session_id = sid
         if model is not None and not spec.model_at_launch:
             # load で選択情報が省略された場合は、保存済みモデル設定を引き継ぐ。

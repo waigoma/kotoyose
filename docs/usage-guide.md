@@ -868,7 +868,7 @@ child の `policy.json` の `workspace_roots` に同じ作業場を許可する�
 ### Linux x64 child に Grok Build を追加する
 
 1. host 管理者がコンソールの **Providers** を開き、**Data declarations** で [`grok-build.json`](../examples/provider-declarations/grok-build.json) をアップロードします。
-2. child の所有者が Link app の **Providers** にある **Host declarations** を開きます。Grok Build の版、配布 URL、SHA-256、コマンド、通信先、権限の範囲を確認し、**Approve read** または **Approve write** を選びます。続けて **Install** を選びます。取得先は宣言された HTTPS ホストに限られ、サイズと時間に上限があります。配布物は SHA-256 と版の照合後に child の管理下に配置されます。取得や照合が失敗した場合は画面に理由が表示されます。
+2. child の所有者が Link app の **Providers** にある **Host declarations** を開きます。Grok Build の版、配布 URL、SHA-256、コマンド、通信先、権限の範囲を確認し、**Approve read**、**Approve write**、**Approve MCP** から必要な能力を選びます。続けて **Install** を選びます。取得先は宣言された HTTPS ホストに限られ、サイズと時間に上限があります。配布物は SHA-256 と版の照合後に child の管理下に配置されます。取得や照合が失敗した場合は画面に理由が表示されます。
 3. 同じカードで **Log in** を選びます。表示された公式ページを開き、画面に出たデバイスコードを公式ページに入力します。ログインは child の OS ユーザーで行い、状態は **Providers** と host の接続チェックから確認できます。
 4. **Use on this child** を有効にします。child は方針を保存し、実行中の仕事が終わると host に再接続します。
 
@@ -895,6 +895,8 @@ models:
 ```
 
 この alias は、Grok 自身の `read-only` sandbox (Linux は Landlock) で起動します。ファイルは読めますが、書き込みは Grok の設定フォルダーと一時フォルダーに限られ、Grok が起動するコマンドはネットワークを使えません。さらに ACP の権限判定で書き込み、コマンド実行、MCP を拒否します。読み取りの範囲は作業フォルダーに限らず、child の OS ユーザーが読めるファイル全体です。作業フォルダーを渡す場合は、他の child alias と同様に **Workspace** と alias の両方で許可してください。
+
+Landlock が使えないと、Grok の組み込み sandbox は警告を出して制約なしで続行します。読み取り、書き込み、MCP のすべての ACP turn に Linux カーネル 6.7 以降 (Landlock ABI 4 以上) が必要です。子機はシステムコールで ABI を確認し、要件を満たさなければ起動を拒否します。
 
 書き込みを使う場合は、child の **Providers** で同じ宣言を **Approve write** で承認します。読み取り承認済みのカードからも切り替えられます。宣言の更新で SHA-256 が変わった場合は、新しい宣言を承認してください。書き込みを承認したあとも、`grok-read` は読み取り用のまま使えます。
 
@@ -923,7 +925,29 @@ clients:
 
 書き込み turn は Grok の `strict` sandbox で動きます。ファイルを変更できるのは作業フォルダー内と Grok 自身の状態領域です。作業フォルダー外の OS ユーザーのホームは Grok 自身の状態を除いて読み取れず、起動したコマンドはネットワークを使えません。読み取りと書き込みの ACP turn は child 管理の専用 `HOME` で起動します。Grok のログイン状態は通常の `~/.grok` から引き継ぎます。
 
-Landlock が有効であることを確認できない場合、子機は書き込み turn を拒否します。作業フォルダーは、子機ホームや `~/.grok` と重ならず、OS ユーザーのホーム全体を含まないパスを指定してください。OS のホームと `~/.grok` は現在のユーザーが所有する既存ディレクトリに限り、他のユーザーに書き込み権限がある場合は ACP を起動できません。グループの書き込み権限は、そのグループがユーザー専用 (Ubuntu の既定の user private group) の場合だけ認めます。
+作業フォルダーは、子機ホームや `~/.grok` と重ならず、OS ユーザーのホーム全体を含まないパスを指定してください。OS のホームと `~/.grok` は現在のユーザーが所有する既存ディレクトリに限り、他のユーザーに書き込み権限がある場合は ACP を起動できません。グループの書き込み権限は、そのグループがユーザー専用 (Ubuntu の既定の user private group) の場合だけ認めます。
+
+#### Grok Build で MCP を使う
+
+child の **Providers** で **Approve MCP** を選びます。この承認には読み取りと書き込みも含まれます。child の **Workspace** に stdio の MCP サーバーを登録し、ホストの書き込み alias の `mcp_refs` に登録名を指定します。接続コマンド、引数、環境変数は child 側の登録から渡します。
+
+```yaml
+  grok-mcp:
+    route: dev-grok
+    on: child:dev
+    agent:
+      place: host
+      surface: write
+    allow_cwd_override: true
+    cwd_allowed_roots: [/srv/work]
+    mcp_refs: [files]
+```
+
+`files` は Workspace に登録した名前に置き換え、Client の `models` に `grok-mcp` を加えます。Grok Build の MCP サーバー名は ASCII の英数字で始め、以降は ASCII の英数字とハイフンだけを使えます。この alias にも許可ルート内の `cwd` が必要です。alias の `tools` を指定する場合は、許可したい MCP ツールの完全名 (`files__search` など) を含めます。ホストは `provider-data-mcp/1` を通知した子機にだけこの turn を送ります。
+
+子機は、新しい ACP セッションに対して Grok が空のサーバー一覧を報告してからプロンプトを送ります。Grok 自身が設定から読み込んだ MCP サーバーを報告すると、turn の途中でも ACP とその子プロセスを停止し、サーバー名を表示します。子機の OS ユーザーで、該当サーバーごとに `grok mcp disable <name>` を実行してから再試行してください。新しいセッションの一覧が届かない場合は、宣言が指定する Grok Build のバージョンを確認してください。
+
+MCP サーバーも Grok の `strict` sandbox 内で動作し、作業フォルダーとシステムパスだけを読み取れます。ホームディレクトリの設定ファイルなどを必要とするサーバーは、そのままでは動作しません。
 
 ### Windows で Python 版の child を使う (開発者向け)
 

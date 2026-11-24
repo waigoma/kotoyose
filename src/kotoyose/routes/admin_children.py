@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from ..auth import require_basic_auth
 from ..child_identity import default_host_child_home
+from ..child_protocol import PROVIDER_DATA_MCP_FEATURE
 from ..child_registry import child_on_name
 from ..child_server import ChildHub
 from ..child_workspace import workspace_alias_warnings
@@ -51,7 +52,9 @@ async def list_children(request: Request):
 
 def _provider_alias_warnings(child, config):
     warnings = []
-    approved = {(row["profile"], row["sha256"]) for row in child["providers"] if row["capability"] == "write"}
+    from ..provider_data import child_capability, supports_capability
+
+    approved = {(row["profile"], row["sha256"]): row["capability"] for row in child["providers"]}
     for name, preset in config.models.items():
         if child_on_name(preset.on) != child["name"] or preset.agent is None or preset.agent.surface != "write":
             continue
@@ -62,10 +65,20 @@ def _provider_alias_warnings(child, config):
             declaration = get_print_cli_profile(route.profile).data_declaration
         except KeyError:
             continue
-        if declaration is not None and (declaration.profile_id, declaration.sha256) not in approved:
+        if declaration is None:
+            continue
+        capability = child_capability(preset.agent.surface, has_mcp=bool(preset.mcp_refs))
+        if capability == "mcp" and PROVIDER_DATA_MCP_FEATURE not in child["features"]:
             warnings.append({
                 "alias": name,
-                "message": f"Child '{child['name']}' has not advertised write approval for the current '{declaration.id}' declaration.",
+                "message": f"Child '{child['name']}' does not advertise data provider MCP turn support ({PROVIDER_DATA_MCP_FEATURE}).",
+            })
+            continue
+        advertised = approved.get((declaration.profile_id, declaration.sha256), "read")
+        if not supports_capability(advertised, capability):
+            warnings.append({
+                "alias": name,
+                "message": f"Child '{child['name']}' has not advertised {capability} approval for the current '{declaration.id}' declaration.",
             })
     return warnings
 

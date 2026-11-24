@@ -24,6 +24,7 @@ from .provider_spec import BUILTIN_PROVIDERS, ChildTurnSpec
 SCHEMA = "kotoyose.provider-data/1"
 FEATURE = "provider-data/1"
 CAPABILITIES = ("read", "write", "mcp")
+GROK_MCP_GUARD = "grok_servers_updated_v1"
 DATA_DRIVERS = {"cli.acp": 1, "cli.print": 1}
 MAX_DOCUMENT = 16 * 1024
 MAX_OFFERS = 16
@@ -46,6 +47,15 @@ _LOGIN_ARGV = {("login",), ("login", "--device-auth")}
 _STATUS_ARGV = {("status",), ("login", "status"), ("models",)}
 _PRINT_ARGV = {("--", "{prompt}"), ("--prompt={prompt}",)}
 _PROMPT_FLAG = re.compile(r"--[a-z0-9][a-z0-9-]*=\{prompt\}")
+
+
+def supports_capability(maximum: str, requested: str) -> bool:
+    return (maximum in CAPABILITIES and requested in CAPABILITIES
+            and CAPABILITIES.index(requested) <= CAPABILITIES.index(maximum))
+
+
+def child_capability(surface: str, *, has_mcp: bool) -> str:
+    return "mcp" if surface == "write" and has_mcp else surface
 
 
 def _object(value, required, optional=()):
@@ -214,13 +224,16 @@ def _argv(value, allowed, placeholders):
     raise ValueError("unsupported declaration arguments")
 
 
-def _acp_commands(value) -> tuple[AcpSpec, AcpSpec | None]:
-    obj = _object(value, ("argv", "placeholders"), ("write_argv",))
+def _acp_commands(value) -> tuple[AcpSpec, AcpSpec | None, str | None]:
+    obj = _object(value, ("argv", "placeholders"), ("write_argv", "mcp_guard"))
     if obj["placeholders"] != ["model"]:
         raise ValueError("acp placeholders do not match the driver contract")
     read = AcpSpec(_argv(obj["argv"], _ACP_ARGV, {"{model}"}))
     write = AcpSpec(_argv(obj["write_argv"], _ACP_WRITE_ARGV, {"{model}"})) if "write_argv" in obj else None
-    return read, write
+    guard = obj.get("mcp_guard")
+    if "mcp_guard" in obj and guard != GROK_MCP_GUARD:
+        raise ValueError("unsupported ACP mcp_guard")
+    return read, write, guard
 
 
 def _timeout(operation, value, maximum):
@@ -255,9 +268,7 @@ class Platform:
     capability: str
 
     def supports(self, capability: str) -> bool:
-        if capability == "read":
-            return self.capability in ("read", "write")
-        return capability == "write" and self.capability == "write"
+        return supports_capability(self.capability, capability)
 
 
 @dataclass(frozen=True)
@@ -296,6 +307,7 @@ class Declaration:
     runtime_hosts: tuple[str, ...]
     acp: AcpSpec | None
     acp_write: AcpSpec | None
+    mcp_guard: str | None
     isolation: Isolation | None
     print_argv: tuple[str, ...]
     prompt_via: str
@@ -311,9 +323,8 @@ class Declaration:
     def platform(self, key):
         return next((row for row in self.platforms if row.artifact.platform == key), None)
 
-    @property
-    def supports_write(self) -> bool:
-        return self.acp_write is not None and any(row.supports("write") for row in self.platforms)
+    def supports(self, capability: str) -> bool:
+        return any(row.supports(capability) for row in self.platforms)
 
     def offer(self):
         return {"id": self.id, "sha256": self.sha256, "document": self.document}
@@ -456,10 +467,11 @@ def parse_declaration(raw: bytes) -> Declaration:
     operations = _object(body["operations"], ("login", "status"))
     login, login_flow, status_timeout = _login_operations(operations, login_hosts)
     acp = acp_write = None
+    mcp_guard = None
     print_argv = ()
     prompt_via = "argv"
     if driver_id == "cli.acp":
-        acp, acp_write = _acp_commands(body["acp"])
+        acp, acp_write, mcp_guard = _acp_commands(body["acp"])
     else:
         printed = _object(body["print"], ("argv", "placeholders"), ("parser", "mode", "prompt"))
         if printed.get("parser", "text") != "text" or printed.get("mode", "read") != "read":
@@ -475,12 +487,16 @@ def parse_declaration(raw: bytes) -> Declaration:
         raise ValueError("write capability requires a sandboxed ACP write_argv")
     if acp_write is not None and isolation is None:
         raise ValueError("ACP write_argv requires Grok isolation on Linux")
+    if any(row.supports("mcp") for row in platforms) and mcp_guard is None:
+        raise ValueError("MCP capability requires a validated ACP mcp_guard")
+    if mcp_guard is not None and acp_write is None:
+        raise ValueError("ACP mcp_guard requires a sandboxed ACP write_argv")
     return Declaration(
         document, hashlib.sha256(raw).hexdigest(), identifier(identity["id"]), identifier(identity["profile_id"]),
         _array(identity.get("aliases", []), identifier, 8), _display_text(identity["display_name"]),
         _display_text(identity["publisher"]), driver_id, driver["contract_version"],
         CliInstallSpec(versions.pop(), tuple(row.artifact for row in platforms)), tuple(platforms),
-        download, login_hosts, runtime, acp, acp_write, isolation, print_argv, prompt_via,
+        download, login_hosts, runtime, acp, acp_write, mcp_guard, isolation, print_argv, prompt_via,
         login, login_flow, status_timeout,
         _array(body.get("output_guard_env", []), _env_name, 16),
     )

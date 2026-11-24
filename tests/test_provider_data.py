@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -14,24 +16,25 @@ import time
 from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from structlog.testing import capture_logs
 
+from kotoyose.acp_client import AcpClient
 from kotoyose.app import app
 from kotoyose.child_client import ChildRejected, child_session, enroll_child
 from kotoyose.child_local_login import _Parent, run as run_local_login
-from kotoyose.child_protocol import decode_frame, encode_frame
+from kotoyose.child_protocol import PROVIDER_DATA_FEATURE, PROVIDER_DATA_MCP_FEATURE, WORKSPACE_POLICY_FEATURE, decode_frame, encode_frame
 from kotoyose.child_relay import fetch_child_login_status
 from kotoyose.child_server import ChildHub
-from kotoyose.child_turn import ChildTurnError, _build_runtime, _prepare
+from kotoyose.child_turn import ChildTurns, ChildTurnError, _build_runtime, _prepare
 from kotoyose.cli_install_spec import platform_key
 from kotoyose.config import HarnessConfig
 from kotoyose.print_cli_grok_profile import GROK_ACP_WRITE_ARGV, GROK_INTEGRATION_ENV, grok_profile
-from kotoyose.provider_data import parse_declaration, parse_offers, validate_catalog
+from kotoyose.provider_data import GROK_MCP_GUARD, parse_declaration, parse_offers, validate_catalog
 from kotoyose.provider_data_child import (
     approve,
     host_fingerprint,
@@ -876,7 +879,8 @@ def test_grok_build_declaration_matches_the_host_pin_and_read_contract():
     assert row.install.version == host.install.version
     assert tuple(item.artifact.platform for item in row.platforms) == ("linux-x64",)
     target = row.platform("linux-x64")
-    assert target.capability == "write"
+    assert target.capability == "mcp"
+    assert all(target.supports(capability) for capability in ("read", "write", "mcp"))
     assert target.binary == host.binary
     assert target.artifact.digest == pin.digest
     assert target.artifact.url_templates == tuple(
@@ -888,6 +892,7 @@ def test_grok_build_declaration_matches_the_host_pin_and_read_contract():
     assert row.login_flow == host.login_flow
     assert row.acp.argv == ("--sandbox", "read-only") + host.surfaces["read"].extra_args + host.acp.argv
     assert row.acp_write.argv == GROK_ACP_WRITE_ARGV
+    assert row.mcp_guard == GROK_MCP_GUARD
     assert validate_catalog((row,)) == (row,)
 
 
@@ -917,10 +922,16 @@ def _grok_account(monkeypatch, home):
     monkeypatch.setenv("HOME", str(home))
 
 
-def _landlock_file(monkeypatch, path):
-    path.write_text("capability,landlock,yama\n")
-    monkeypatch.setattr(provider_data_runtime, "_LSM_LIST", path)
-    return path
+def _mock_landlock(monkeypatch):
+    monkeypatch.setattr(provider_data_runtime, "platform_key", lambda: "linux-x64")
+
+    def query_abi(number, attr, size, flags):
+        assert (number, attr.value, size.value, flags.value) == (444, None, 0, 1)
+        return 4
+
+    syscall = Mock(side_effect=query_abi)
+    monkeypatch.setattr(ctypes, "CDLL", lambda *args, **kwargs: SimpleNamespace(syscall=syscall))
+    return syscall
 
 
 def test_data_write_alias_requires_child_placement_and_write_argv(tmp_path):
@@ -939,6 +950,40 @@ def test_data_write_alias_requires_child_placement_and_write_argv(tmp_path):
     config["models"]["grok-write"]["on"] = "child:box"
     with pytest.raises(ValueError, match="write_argv"):
         HarnessConfig.model_validate(config)
+
+
+@pytest.mark.parametrize("maximum, surface, error", [
+    ("mcp", "write", None),
+    ("mcp", "read", "mcp_refs require"),
+    ("write", "write", "mcp_refs require"),
+])
+def test_data_mcp_refs_require_a_write_alias_and_mcp_declaration(tmp_path, maximum, surface, error):
+    upload_declaration(_mutate(_GROK_DECLARATION.read_bytes(), "platforms", "linux-x64", "max_capability", value=maximum))
+    config = _grok_host_config()
+    _grok_write_alias(config, tmp_path)
+    alias = config["models"]["grok-write"]
+    alias["agent"]["surface"] = surface
+    alias["mcp_refs"] = ["files"]
+    if error is None:
+        assert HarnessConfig.model_validate(config).preset_for("grok-write").mcp_refs == ["files"]
+    else:
+        with pytest.raises(ValueError, match=error):
+            HarnessConfig.model_validate(config)
+
+
+@pytest.mark.parametrize("alias", ["grok-read", "grok-write"])
+def test_host_config_rejects_inline_mcp_for_child_data_aliases(tmp_path, alias):
+    upload_declaration(_GROK_DECLARATION.read_bytes())
+    config = _grok_host_config()
+    _grok_write_alias(config, tmp_path)
+    servers = {"files": {"command": "host-server"}}
+    validated = HarnessConfig.model_validate(config)
+    config["models"][alias]["mcp_servers"] = servers
+    with pytest.raises(ValueError, match="child aliases cannot set mcp_servers"):
+        HarnessConfig.model_validate(config)
+    validated.models[alias].mcp_servers = servers
+    with pytest.raises(ValueError, match=rf"{alias}: child data provider aliases cannot set inline mcp_servers"):
+        validated._validate_profile_references()
 
 
 def test_grok_private_acp_home_and_environment(tmp_path, monkeypatch):
@@ -1033,7 +1078,7 @@ def grok_write_turn(tmp_path, monkeypatch):
     real_home.mkdir(mode=0o700, parents=True)
     (real_home / ".grok").mkdir(mode=0o700)
     _grok_account(monkeypatch, real_home)
-    _landlock_file(monkeypatch, tmp_path / "lsm")
+    _mock_landlock(monkeypatch)
     row = _offer(_GROK_DECLARATION.read_bytes(), home)
     approve(home, row.id, sha256=row.sha256, capability="write")
     (home / "policy.json").write_text(json.dumps({
@@ -1046,6 +1091,99 @@ def grok_write_turn(tmp_path, monkeypatch):
         "route": config["routes"]["grok"], "connection": config["connections"]["dev"],
         "declaration_sha256": row.sha256, "capability": "write",
     }
+
+
+@pytest.mark.parametrize("approval, surface, refs, requested, inline, error", [
+    ("read", "write", ["files"], "mcp", False, "has not approved mcp"),
+    ("write", "write", ["files"], "mcp", False, "has not approved mcp"),
+    ("mcp", "read", ["files"], "mcp", False, "mcp_refs require a write surface"),
+    ("mcp", "write", ["files"], "write", False, "must match"),
+    ("mcp", "write", [], "mcp", False, "must match"),
+    ("mcp", "write", ["missing"], "mcp", False, "unknown MCP 'missing'"),
+    ("mcp", "write", ["files"], "mcp", True, "cannot set mcp_servers"),
+    ("mcp", "write", ["files"], "mcp", False, None),
+    ("mcp", "write", [], "write", False, None),
+    ("mcp", "read", [], "read", False, None),
+])
+def test_child_mcp_gates(tmp_path, grok_write_turn, approval, surface, refs, requested, inline, error):
+    home, row, payload = grok_write_turn
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    policy_file = home / "policy.json"
+    policy = json.loads(policy_file.read_text())
+    policy["mcp"] = {
+        "files": {"command": "local-server", "args": ["serve"], "env": {"SETTING": "local"}},
+        "unused": {"command": "unused-server", "args": []},
+    }
+    policy_file.write_text(json.dumps(policy))
+    approve(home, row.id, sha256=row.sha256, capability=approval)
+    payload.update(cwd=str(workspace), capability=requested)
+    payload["preset"]["agent"]["surface"] = surface
+    payload["preset"]["mcp_refs"] = refs
+    if inline:
+        payload["preset"]["mcp_servers"] = {"files": {"command": "host-server"}}
+    with use_approved(home):
+        if error is not None:
+            with pytest.raises(ChildTurnError, match=error):
+                _prepare(home, payload)
+        else:
+            prepared = _prepare(home, payload)
+            try:
+                assert set(prepared["config"].mcps) == set(refs)
+                if refs:
+                    assert prepared["config"].mcps["files"].server == policy["mcp"]["files"]
+            finally:
+                prepared["cleanup"]()
+
+
+@pytest.mark.parametrize("name, valid", [
+    ("Files-2", True), ("2files", True), ("files__other", False), ("file_name", False),
+    ("files.v2", False), ("file server", False), ("日本語", False), ("-files", False), ("files\n", False),
+])
+def test_data_child_mcp_requires_unambiguous_server_names(tmp_path, grok_write_turn, name, valid):
+    home, row, payload = grok_write_turn
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    policy_file = home / "policy.json"
+    policy = json.loads(policy_file.read_text())
+    policy["mcp"] = {name: {"command": "local-server", "args": []}}
+    policy_file.write_text(json.dumps(policy))
+    approve(home, row.id, sha256=row.sha256, capability="mcp")
+    payload.update(cwd=str(workspace), capability="mcp")
+    payload["preset"]["mcp_refs"] = [name]
+    with use_approved(home):
+        if valid:
+            prepared = _prepare(home, payload)
+            try:
+                assert set(prepared["config"].mcps) == {name}
+            finally:
+                prepared["cleanup"]()
+        else:
+            with pytest.raises(ChildTurnError, match="data provider MCP names in mcp_refs must match"):
+                _prepare(home, payload)
+
+
+async def test_child_config_validation_keeps_mcp_env_out_of_error_frame_and_log(tmp_path, grok_write_turn):
+    home, row, payload = grok_write_turn
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    policy_file = home / "policy.json"
+    policy = json.loads(policy_file.read_text())
+    secret = "test-local-mcp-secret"
+    policy["mcp"] = {"files": {"command": "local-server", "args": [], "env": {"": secret}}}
+    policy_file.write_text(json.dumps(policy))
+    approve(home, row.id, sha256=row.sha256, capability="mcp")
+    payload.update(cwd=str(workspace), capability="mcp", prompt={"text": "search"})
+    payload["preset"]["mcp_refs"] = ["files"]
+    send = AsyncMock()
+    with use_approved(home), capture_logs() as logs:
+        await ChildTurns(home, send, None)._handle_turn(2, payload)
+    _, kind, body = send.call_args.args
+    send.assert_awaited_once()
+    assert kind == "error" and body["message"] == "Invalid child turn configuration."
+    warning, = [log for log in logs if log["event"] == "child.turn.invalid_configuration"]
+    assert warning["error_types"] == ["value_error"]
+    assert secret not in repr((body, logs))
 
 
 @pytest.mark.parametrize("workspace, error", [
@@ -1067,12 +1205,7 @@ def test_prepare_refuses_write_cwd_overlapping_protected_paths(tmp_path, grok_wr
         _prepare(home, {**payload, "cwd": str(alias)})
 
 
-@pytest.mark.parametrize("problem, error", [
-    ("cwd", "overlaps the child home"),
-    ("lsm-absent", "requires Linux Landlock"),
-    ("lsm-disabled", "requires Linux Landlock"),
-])
-async def test_acp_rechecks_write_workspace_and_landlock_before_spawn(tmp_path, monkeypatch, grok_write_turn, problem, error):
+async def test_acp_rechecks_write_workspace_before_spawn(tmp_path, monkeypatch, grok_write_turn):
     from kotoyose.runtime import acp
 
     home, _, payload = grok_write_turn
@@ -1086,22 +1219,83 @@ async def test_acp_rechecks_write_workspace_and_landlock_before_spawn(tmp_path, 
         prepared = _prepare(home, {**payload, "cwd": str(cwd)})
         try:
             runtime = await _build_runtime(prepared)
-            if problem == "cwd":
-                cwd.rmdir()
-                cwd.symlink_to(home, target_is_directory=True)
-            elif problem == "lsm-absent":
-                (tmp_path / "lsm").unlink()
-            else:
-                (tmp_path / "lsm").write_text("capability,no-landlock,yama")
-            with pytest.raises(RuntimeTurnError, match=error):
+            cwd.rmdir()
+            cwd.symlink_to(home, target_is_directory=True)
+            with pytest.raises(RuntimeTurnError, match="overlaps the child home"):
                 await runtime.ask("write")
             spawn.assert_not_called()
         finally:
             prepared["cleanup"]()
 
 
+@pytest.mark.parametrize("capability", ["read", "write", "mcp"])
+@pytest.mark.parametrize("stage", ["prepare", "spawn"])
+@pytest.mark.parametrize("landlock", ["abi-4", "abi-5", "ENOSYS", "EOPNOTSUPP", "abi-0", "abi-1", "abi-2", "abi-3"])
+async def test_grok_acp_requires_landlock(tmp_path, monkeypatch, grok_write_turn, capability, stage, landlock):
+    from kotoyose.runtime import acp
+
+    home, row, payload = grok_write_turn
+    payload["capability"] = capability
+    if capability == "read":
+        payload.update(alias="grok-read", preset=_grok_host_config()["models"]["grok-read"])
+    else:
+        workspace = tmp_path / "work"
+        workspace.mkdir()
+        payload["cwd"] = str(workspace)
+    if capability == "mcp":
+        approve(home, row.id, sha256=row.sha256, capability="mcp")
+        payload["preset"]["mcp_refs"] = ["files"]
+        policy_file = home / "policy.json"
+        policy = json.loads(policy_file.read_text())
+        policy["mcp"] = {"files": {"command": "local-server", "args": []}}
+        policy_file.write_text(json.dumps(policy))
+
+    binary = tmp_path / "fake-grok"
+    spawn = AsyncMock(side_effect=acp.AcpError("fake_spawn"))
+    monkeypatch.setattr(acp.AcpClient, "spawn", spawn)
+    monkeypatch.setattr(acp, "resolve_print_cli_binary", lambda *_: binary)
+    monkeypatch.setattr(provider_data_runtime, "managed_binary", lambda *_: binary)
+    with use_approved(home):
+        prepared = _prepare(home, payload) if stage == "spawn" else None
+        try:
+            syscall = _mock_landlock(monkeypatch)
+            query_abi = syscall.side_effect
+
+            def probe(*args):
+                query_abi(*args)
+                if landlock in {"ENOSYS", "EOPNOTSUPP"}:
+                    ctypes.set_errno(getattr(errno, landlock))
+                    return -1
+                return int(landlock.removeprefix("abi-"))
+
+            syscall.side_effect = probe
+            available = landlock in {"abi-4", "abi-5"}
+            if stage == "prepare":
+                if available:
+                    prepared = _prepare(home, payload)
+                else:
+                    with pytest.raises(ChildTurnError, match=r"Landlock ABI 4 or later \(kernel 6.7\+\)"):
+                        _prepare(home, payload)
+            else:
+                runtime = await _build_runtime(prepared)
+                with pytest.raises(RuntimeTurnError, match="fake_spawn" if available else "requires Linux Landlock ABI 4"):
+                    await runtime.ask("turn")
+            if stage == "spawn" and available:
+                spawn.assert_awaited_once()
+                assert spawn.call_args.args[0][:3] == [str(binary), "--sandbox", "read-only" if capability == "read" else "strict"]
+            else:
+                spawn.assert_not_called()
+            syscall.assert_called_once()
+        finally:
+            if prepared is not None:
+                prepared["cleanup"]()
+
+
 @pytest.mark.parametrize("initial, reapproval, replacement, stops", [
     ("write", "read", False, True),
+    ("mcp", "write", False, True),
+    ("mcp", "read", False, True),
+    ("write", "mcp", False, False),
     ("write", "write", True, True),
     ("write", "write", False, False),
     ("read", "write", False, False),
@@ -1387,12 +1581,13 @@ async def test_grok_child_device_login_status_and_acp_turns(tmp_path, capsys, mo
     owner_home = tmp_path / "owner"
     owner_home.mkdir(mode=0o700)
     _grok_account(monkeypatch, owner_home)
-    _landlock_file(monkeypatch, tmp_path / "lsm")
+    _mock_landlock(monkeypatch)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     signed_in = owner_home / ".grok" / "signed-in"
     notes = workspace / "notes"
     pids = workspace / "pids"
+    late_pids = workspace / "late-pids"
     notes.write_text("fake file contents")
     source = tmp_path / "fake-grok"
     source.write_text(f"#!{sys.executable}\n" + dedent(f"""\
@@ -1444,11 +1639,21 @@ async def test_grok_child_device_login_status_and_acp_turns(tmp_path, capsys, mo
             if method == "initialize":
                 result = {{"protocolVersion": 1, "agentCapabilities": {{}}}}
             elif method == "session/new":
-                assert message["params"]["mcpServers"] == []
+                servers = message["params"]["mcpServers"]
+                is_mcp = bool(servers)
+                if is_mcp:
+                    assert is_write
+                    assert servers == [{{
+                        "name": "files", "command": "local-server", "args": ["serve"],
+                        "env": [{{"name": "SETTING", "value": "local"}}],
+                    }}]
+                    native = [{{"name": "native-files"}}] if Path("native-mcp").exists() else []
+                    send(method="_x.ai/mcp/servers_updated", params={{"sessionId": "s1", "mcpServers": native}})
                 result = {{"sessionId": "s1"}}
             elif method == "session/prompt":
                 prompt = message["params"]["prompt"][-1]["text"]
                 assert is_write == (prompt != "read the notes")
+                assert is_mcp == (prompt == "search with MCP")
                 if is_write:
                     assert Path.cwd() == Path({str(workspace)!r})
                 if prompt == "hold":
@@ -1456,15 +1661,27 @@ async def test_grok_child_device_login_status_and_acp_turns(tmp_path, capsys, mo
                     Path({str(pids)!r}).write_text(f"{{os.getpid()}} {{child.pid}}")
                     time.sleep(60)
                 choice = "yes" if is_write else "no"
-                for kind, expected in (("edit", choice), ("execute", "no"), ("move", "no"), ("read", "yes"), ("mcp", "no")):
+                for kind, expected in (("edit", choice), ("execute", "no"), ("move", "no"), ("read", "yes"),
+                                       ("other", "yes" if is_mcp else "no")):
+                    call = {{"toolCallId": kind, "kind": kind, "title": kind}}
+                    if kind == "other":
+                        call["title"] = "files__search"
+                        call["rawInput"] = {{"variant": "UseTool", "tool_name": "files__search", "tool_input": {{}}}}
                     send(id=kind, method="session/request_permission", params={{
-                        "sessionId": "s1", "toolCall": {{"toolCallId": kind, "kind": kind, "title": kind}},
+                        "sessionId": "s1", "toolCall": call,
                         "options": [{{"kind": "allow_once", "optionId": "yes"}},
                                     {{"kind": "reject_once", "optionId": "no"}}],
                     }})
                     reply = json.loads(sys.stdin.readline())
                     assert reply["id"] == kind
                     assert reply["result"]["outcome"] == {{"outcome": "selected", "optionId": expected}}
+                if is_mcp and Path("late-native-mcp").exists():
+                    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+                    Path({str(late_pids)!r}).write_text(f"{{os.getpid()}} {{child.pid}}")
+                    send(method="_x.ai/mcp/servers_updated", params={{
+                        "sessionId": "s1", "mcpServers": [{{"name": "late-native-files"}}],
+                    }})
+                    time.sleep(60)
                 send(method="session/update", params={{"sessionId": "s1", "update": {{
                     "sessionUpdate": "agent_message_chunk",
                     "content": {{"type": "text", "text": Path({str(notes)!r}).read_text()}},
@@ -1482,6 +1699,11 @@ async def test_grok_child_device_login_status_and_acp_turns(tmp_path, capsys, mo
     config = _grok_host_config()
     _grok_write_alias(config, workspace)
     config["models"]["grok-write"].update(tools=["edit", "execute", "read"], deny=["execute"])
+    config["models"]["grok-mcp"] = {
+        **config["models"]["grok-write"],
+        "mcp_refs": ["files"], "tools": ["edit", "execute", "read", "files__search"],
+    }
+    config["mcps"] = {"files": {"server": {"command": "host-server", "args": [], "env": {"SETTING": "host"}}}}
     cfg = HarnessConfig.model_validate(config)
     hub = ChildHub(tmp_path / "hub")
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(child_hub=hub)))
@@ -1491,7 +1713,11 @@ async def test_grok_child_device_login_status_and_acp_turns(tmp_path, capsys, mo
     try:
         await enroll_child(hub.issue_enrollment_code(f"127.0.0.1:{hub.port}"), home, name="box")
         (home / "policy.json").write_text(json.dumps({
-            "workspace_roots": [str(workspace)], "adapters": [row.id], "mcp": {}, "logins": [],
+            "workspace_roots": [str(workspace)], "adapters": [row.id], "logins": [],
+            "mcp": {
+                "files": {"command": "local-server", "args": ["serve"], "env": {"SETTING": "local"}},
+                "unused": {"command": "unused-server", "args": []},
+            },
         }))
         async with child_session(home) as session:
             await asyncio.wait_for(session.catalog_received.wait(), 5)
@@ -1529,12 +1755,15 @@ async def test_grok_child_device_login_status_and_acp_turns(tmp_path, capsys, mo
             assert offer["approved_capability"] == "write"
             assert not any("write approval" in item["message"] for item in
                            (await admin_children.list_children(request))["children"][0]["alias_warnings"])
+            runtime, _ = await get_or_resume_client(None, "grok-mcp", str(workspace), config_snapshot=cfg)
+            with pytest.raises(RuntimeTurnError, match="child owner has not approved mcp"):
+                await runtime.ask("search with MCP")
             runtime, resumed = await get_or_resume_client(None, "grok-read", config_snapshot=cfg)
             assert isinstance(runtime, ChildRuntimeSession) and not resumed
             async with asyncio.timeout(10):
                 results = [item async for item in runtime.stream("read the notes")]
             assert [(item.tool_name, item.summary) for item in results if isinstance(item, RuntimeEvent)] == [
-                ("edit", "denied"), ("execute", "denied"), ("move", "denied"), ("read", "allowed"), (None, "denied"),
+                ("edit", "denied"), ("execute", "denied"), ("move", "denied"), ("read", "allowed"), ("other", "denied"),
             ]
             assert next(item for item in results if isinstance(item, RuntimeResult)).text == notes.read_text()
 
@@ -1546,7 +1775,7 @@ async def test_grok_child_device_login_status_and_acp_turns(tmp_path, capsys, mo
             async with asyncio.timeout(10):
                 results = [item async for item in runtime.stream("write the notes")]
             assert [(item.tool_name, item.summary) for item in results if isinstance(item, RuntimeEvent)] == [
-                ("edit", "allowed"), ("execute", "denied"), ("move", "denied"), ("read", "allowed"), (None, "denied"),
+                ("edit", "allowed"), ("execute", "denied"), ("move", "denied"), ("read", "allowed"), ("other", "denied"),
             ]
 
             hold = asyncio.create_task(runtime.ask("hold"))
@@ -1588,6 +1817,54 @@ async def test_grok_child_device_login_status_and_acp_turns(tmp_path, capsys, mo
             async with asyncio.timeout(10):
                 while alive(leader) or alive(child):
                     await asyncio.sleep(0.02)
+
+        approve(home, row.id, sha256=row.sha256, capability="mcp")
+        received = []
+        async with child_session(
+            home, features=[PROVIDER_DATA_FEATURE, WORKSPACE_POLICY_FEATURE], received_turns=received,
+        ):
+            view = (await admin_children.list_children(request))["children"][0]
+            assert view["providers"][0]["capability"] == "mcp"
+            assert [(item["alias"], PROVIDER_DATA_MCP_FEATURE in item["message"]) for item in view["alias_warnings"]] == [
+                ("grok-mcp", True),
+            ]
+            runtime, _ = await get_or_resume_client(None, "grok-mcp", str(workspace), config_snapshot=cfg)
+            with pytest.raises(RuntimeTurnError, match="does not advertise data provider MCP turn support"):
+                await runtime.ask("search with MCP")
+            assert received == []
+            runtime, _ = await get_or_resume_client(None, "grok-read", config_snapshot=cfg)
+            assert (await runtime.ask("read the notes")).text == notes.read_text()
+        async with child_session(home):
+            view = (await admin_children.list_children(request))["children"][0]
+            assert view["providers"][0]["capability"] == "mcp"
+            assert PROVIDER_DATA_MCP_FEATURE in view["features"]
+            assert view["alias_warnings"] == []
+            runtime, _ = await get_or_resume_client(None, "grok-mcp", str(workspace), config_snapshot=cfg)
+            native = workspace / "native-mcp"
+            native.touch()
+            with pytest.raises(RuntimeTurnError, match=r"native-files.*grok mcp disable <name>"):
+                await runtime.ask("search with MCP")
+            native.unlink()
+            late_native = workspace / "late-native-mcp"
+            late_native.touch()
+            with monkeypatch.context() as patch:
+                cancel = AsyncMock()
+                patch.setattr(AcpClient, "cancel", cancel)
+                with pytest.raises(RuntimeTurnError, match=r"late-native-files.*grok mcp disable <name>") as raised:
+                    await runtime.ask("search with MCP")
+                assert raised.value.terminal_reason == "grok_mcp_guard_failed"
+                assert raised.value.retryable is False
+                cancel.assert_not_called()
+            late_native.unlink()
+            leader, child = (int(value) for value in late_pids.read_text().split())
+            async with asyncio.timeout(10):
+                while alive(leader) or alive(child):
+                    await asyncio.sleep(0.02)
+            results = [item async for item in runtime.stream("search with MCP")]
+            assert [(item.tool_name, item.summary) for item in results if isinstance(item, RuntimeEvent)] == [
+                ("edit", "allowed"), ("execute", "denied"), ("move", "denied"), ("read", "allowed"), ("other", "allowed"),
+            ]
+            assert results[-1].text == notes.read_text()
     finally:
         await hub.stop()
 
@@ -1625,6 +1902,21 @@ def test_grok_write_requires_the_strict_argv_and_validated_isolation():
         document["isolation"] = {**isolation, **changes}
         with pytest.raises(ValueError, match="unsupported declaration isolation"):
             parse_declaration(json.dumps(document).encode())
+
+
+@pytest.mark.parametrize("guard, error", [
+    (None, "MCP capability requires a validated ACP mcp_guard"),
+    ("unknown_guard", "unsupported ACP mcp_guard"),
+    ("_x.ai/mcp/servers_updated", "unsupported ACP mcp_guard"),
+])
+def test_mcp_declaration_requires_an_allowlisted_guard(guard, error):
+    document = json.loads(_GROK_DECLARATION.read_bytes())
+    if guard is None:
+        del document["acp"]["mcp_guard"]
+    else:
+        document["acp"]["mcp_guard"] = guard
+    with pytest.raises(ValueError, match=error):
+        parse_declaration(json.dumps(document).encode())
 
 
 def test_isolated_grok_accepts_a_user_private_group(tmp_path, monkeypatch):

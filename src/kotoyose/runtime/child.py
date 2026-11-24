@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from typing import Any, NoReturn
 
 from ..child_projection import child_provider
-from ..child_protocol import CHILD_CONNECTION_FIELDS
+from ..child_protocol import CHILD_CONNECTION_FIELDS, PROVIDER_DATA_MCP_FEATURE
 from ..child_server import active_child_hub
 from ..config import HarnessConfig, ModelPreset, resolve_prompt_texts, resolve_skill_fallback_texts
 from ..provider_spec import CODEX_PRESET_OVERRIDES
@@ -95,12 +95,17 @@ class ChildRuntimeSession:
         if self._closed:
             _offline(self.name)
         hub, live = require_child_link(self.name, self.provider)
-        stream = hub.allocate_stream()
-        queue = live.mux.queue(stream)
         payload = build_turn_payload(
             alias=self.alias, config=self.config, preset=self.preset,
             conversation_key=self.conversation_key, cwd=self.cwd, prompt=prompt,
         )
+        if payload.get("capability") == "mcp" and PROVIDER_DATA_MCP_FEATURE not in live.features:
+            raise RuntimeTurnError(
+                f"Child '{self.name}' does not advertise data provider MCP turn support ({PROVIDER_DATA_MCP_FEATURE}).",
+                partial_result=RuntimeResult(text="", provider=self.provider), retryable=False,
+            )
+        stream = hub.allocate_stream()
+        queue = live.mux.queue(stream)
         if not await hub.send_frame(self.name, stream, "turn", payload, link=live):
             _offline(self.name)
         finished = False
@@ -185,8 +190,12 @@ def build_turn_payload(
         "skills": skills,
     }
     if declaration_sha256 is not None:
+        from ..provider_data import child_capability
+
         body["declaration_sha256"] = declaration_sha256
-        body["capability"] = preset.agent.surface if preset.agent is not None else "read"
+        body["capability"] = child_capability(
+            preset.agent.surface if preset.agent is not None else "read", has_mcp=bool(preset.mcp_refs),
+        )
     return body
 
 

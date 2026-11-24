@@ -18,7 +18,7 @@ import sys
 from uuid import uuid4
 
 from .print_cli_profiles import use_data_profiles
-from .provider_data import CAPABILITIES, Declaration, identifier, parse_declaration
+from .provider_data import CAPABILITIES, Declaration, identifier, parse_declaration, supports_capability
 from .provider_data_runtime import DeclarationRejected, installed_path, stop_process
 from .provider_data_storage import atomic_write, locked, private_read, restrict_owner_directory
 
@@ -160,7 +160,7 @@ def approve(home: Path, provider: str, *, sha256: str, capability: str = "read")
     with locked(_root(home)):
         previous = _load_file(home, row.id)
         stop = previous is not None and (
-            previous.row.sha256 != row.sha256 or (previous.capability == "write" and capability == "read")
+            previous.row.sha256 != row.sha256 or not supports_capability(capability, previous.capability)
         )
         record = {
             "host_fingerprint": fingerprint, "sha256": row.sha256, "capability": capability,
@@ -231,8 +231,8 @@ def approved_for(home: Path, row: Declaration, capability: str = "read", *, gene
             raise DeclarationRejected("unapproved provider declaration") from exc
         if loaded is None or loaded.row.sha256 != row.sha256 or not loaded.active(fingerprint, platform_key()):
             raise DeclarationRejected("unapproved provider declaration")
-        if capability == "write" and loaded.capability != "write":
-            raise DeclarationRejected(f"child owner has not approved write for '{row.id}'")
+        if not supports_capability(loaded.capability, capability):
+            raise DeclarationRejected(f"child owner has not approved {capability} for '{row.id}'")
         if generation is not None and loaded.generation != generation:
             raise DeclarationRejected(f"child approval changed for '{row.id}'")
         return loaded

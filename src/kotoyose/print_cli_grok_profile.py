@@ -23,7 +23,8 @@ GROK_READ_FLAGS = (
 )
 # child には OS の閉じ込めが無い。Grok Build は ACP では --tools / --deny / --permission-mode を効かせず、
 # 編集を許可の問い合わせなしに行う (1.0.89 で実測)。読み取りは Grok 自身の read-only sandbox
-# (Linux は Landlock、書き込みは ~/.grok と /tmp だけ、子の network なし、無ければ起動を拒む) で守る。
+# (Linux は Landlock、書き込みは ~/.grok と /tmp だけ、子プロセスはネットワーク不可) で守る。
+# ネットワーク制約には Linux カーネル 6.7 以降 (Landlock ABI 4 以上) が必要。子機は起動前に確認する。
 GROK_ACP_READ_SANDBOX = ("--sandbox", "read-only")
 GROK_ACP_READ_ARGV = GROK_ACP_READ_SANDBOX + GROK_READ_FLAGS + GROK_ACP_ARGV
 GROK_ACP_WRITE_ARGV = ("--sandbox", "strict", "--no-subagents", "--disable-web-search") + GROK_ACP_ARGV

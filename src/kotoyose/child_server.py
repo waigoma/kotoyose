@@ -161,7 +161,7 @@ def _quota_providers(value: object) -> frozenset[str] | None:
 
 
 def _data_providers(value: object) -> tuple[dict, ...]:
-    from .provider_data import DATA_DRIVERS, MAX_OFFERS, digest, identifier
+    from .provider_data import CAPABILITIES, DATA_DRIVERS, MAX_OFFERS, digest, identifier
 
     if not isinstance(value, list) or len(value) > MAX_OFFERS:
         return ()
@@ -172,7 +172,7 @@ def _data_providers(value: object) -> tuple[dict, ...]:
         driver, version = row.get("driver"), row.get("contract_version")
         capability = row.get("capability")
         if (not isinstance(driver, str) or type(version) is not int or DATA_DRIVERS.get(driver) != version
-                or capability not in ("read", "write") or (capability == "write" and driver != "cli.acp")):
+                or capability not in CAPABILITIES or (capability != "read" and driver != "cli.acp")):
             continue
         try:
             rows.append({
@@ -280,6 +280,7 @@ class ChildHub:
                 "adapters": list(record.get("adapters") or []),
                 "child_state": _child_state(record, online),
                 "enrolled_at": record.get("enrolled_at"),
+                "features": sorted(live.features) if live is not None else [],
                 "fingerprint": record.get("fingerprint"),
                 "generation": record.get("generation"),
                 "last_heartbeat": record.get("last_heartbeat"),

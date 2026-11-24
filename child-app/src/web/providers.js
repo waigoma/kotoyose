@@ -446,8 +446,12 @@ function renderHostDeclarations(payload) {
     if (offer.approved_capability) {
       content.append(textLine('p', '', `Approved capability ${offer.approved_capability}`));
     }
-    if (offer.capability === 'write') {
+    const offersWrite = offer.capability === 'write' || offer.capability === 'mcp';
+    if (offersWrite) {
       content.append(textLine('p', '', text.declarationWriteRights));
+    }
+    if (offer.capability === 'mcp') {
+      content.append(textLine('p', '', text.declarationMcpRights));
     }
     for (const artifact of offer.artifacts || []) {
       content.append(textLine('p', '', `${artifact.platform || ''} ${artifact.url || ''} ${artifact.sha256 || ''}`));
@@ -498,11 +502,15 @@ function renderHostDeclarations(payload) {
         await api(endpoint, undefined, 'DELETE');
         loginStates.delete(offer.id);
       }, text.declarationRevoked)));
-      if (offer.capability === 'write' && offer.approved_capability === 'read') {
+      if (offersWrite && offer.approved_capability === 'read') {
         actions.append(approve(text.approveWrite, 'write'));
       }
-    } else if (offer.capability === 'write') {
+      if (offer.capability === 'mcp' && ['read', 'write'].includes(offer.approved_capability)) {
+        actions.append(approve(text.approveMcp, 'mcp'));
+      }
+    } else if (offersWrite) {
       actions.append(approve(text.approveRead, 'read'), approve(text.approveWrite, 'write'));
+      if (offer.capability === 'mcp') actions.append(approve(text.approveMcp, 'mcp'));
     } else if (offer.capability === 'read') {
       actions.append(approve(text.approve, 'read'));
     }
