@@ -367,3 +367,12 @@ async def test_turn_reads_standard_usage_before_profile_hook(result, expected):
     turn = AcpTurn(AcpPermissionPolicy("read", "host", None), 1024, lambda item: None, usage_parser=hook)
     await turn.run(_ResultClient(result), "hi", timeout=1)
     assert {key: value for key, value in turn.usage.items() if value is not None} == expected
+
+
+async def test_ignores_responses_to_requests_the_client_never_sent(tmp_path):
+    runtime = make_runtime(tmp_path, "stray_response")
+    try:
+        items = [item async for item in runtime.stream("first")]
+        assert items[-1].text == "hello world"
+    finally:
+        await runtime.disconnect()

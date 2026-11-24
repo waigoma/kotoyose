@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from .acp_spec import AcpSpec
 from .cli_install_spec import CliArtifact, CliInstallSpec
 from .print_cli_grok_profile import (
-    DEVICE_LOGIN_URL_PATTERN, GROK_ACP_ARGV, GROK_DEVICE_CODE_PATTERN, GROK_READ_FLAGS, GROK_SIGNED_OUT_PATTERN,
+    DEVICE_LOGIN_URL_PATTERN, GROK_ACP_READ_ARGV, GROK_DEVICE_CODE_PATTERN, GROK_SIGNED_OUT_PATTERN,
 )
 from .print_cli_profiles import PrintCliProfile, builtin_print_cli_profiles
 from .provider_login import LoginFlowKind, PrintCliLoginSpec
@@ -39,7 +39,7 @@ _SHELL = re.compile(
     re.I,
 )
 _CREDENTIAL = re.compile(r"(?i)(api[_-]?key|token|secret|password|credential)")
-_ACP_ARGV = {("acp", "--model", "{model}"), GROK_ACP_ARGV, GROK_READ_FLAGS + GROK_ACP_ARGV}
+_ACP_ARGV = {("acp", "--model", "{model}"), GROK_ACP_READ_ARGV}
 _LOGIN_ARGV = {("login",), ("login", "--device-auth")}
 _STATUS_ARGV = {("status",), ("login", "status"), ("models",)}
 _PRINT_ARGV = {("--", "{prompt}"), ("--prompt={prompt}",)}

@@ -21,6 +21,11 @@ GROK_READ_FLAGS = (
     "--allow", "Read", "--allow", "Grep", "--allow", "Glob",
     "--deny", "Bash", "--deny", "Edit", "--deny", "Write", "--deny", "MCPTool",
 )
+# child には OS の閉じ込めが無い。Grok Build は ACP では --tools / --deny / --permission-mode を効かせず、
+# 編集を許可の問い合わせなしに行う (1.0.89 で実測)。読み取りは Grok 自身の read-only sandbox
+# (Linux は Landlock、書き込みは ~/.grok と /tmp だけ、子の network なし、無ければ起動を拒む) で守る。
+GROK_ACP_READ_SANDBOX = ("--sandbox", "read-only")
+GROK_ACP_READ_ARGV = GROK_ACP_READ_SANDBOX + GROK_READ_FLAGS + GROK_ACP_ARGV
 DEVICE_LOGIN_URL_PATTERN = r"https://[^\s<>\"'\x00-\x1f\x7f]+"
 GROK_DEVICE_CODE_PATTERN = r"(?i)\b([a-z0-9]{4}-[a-z0-9]{4})\b"
 GROK_SIGNED_OUT_PATTERN = r"(?i)\bnot authenticated\b"

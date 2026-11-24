@@ -49,6 +49,9 @@ def prompt(msg):
         while True:
             print("x" * (1024 * 1024 + 1), flush=True)
     chunk("hello ")
+    if SCENARIO == "stray_response":
+        # Grok Build 1.0.89 は自分の内部要求への応答を文字列 id で stdout に流す。
+        send(id="skills-reload", result={"result": {"reloaded": 1}})
     if SCENARIO == "crash":
         sys.exit(2)
     if SCENARIO == "helper":

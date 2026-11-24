@@ -790,7 +790,7 @@ def test_grok_build_declaration_matches_the_host_pin_and_read_contract():
     assert row.login_hosts == host.login.url_hosts
     assert row.login == host.login
     assert row.login_flow == host.login_flow
-    assert row.acp.argv == host.surfaces["read"].extra_args + host.acp.argv
+    assert row.acp.argv == ("--sandbox", "read-only") + host.surfaces["read"].extra_args + host.acp.argv
     assert validate_catalog((row,)) == (row,)
 
 
@@ -1016,3 +1016,13 @@ async def test_grok_child_device_login_status_and_read_turn(tmp_path, capsys):
             assert next(item for item in results if isinstance(item, RuntimeResult)).text == notes.read_text()
     finally:
         await hub.stop()
+
+
+def test_grok_acp_argv_without_the_read_only_sandbox_is_rejected():
+    from kotoyose.print_cli_grok_profile import GROK_ACP_ARGV, GROK_READ_FLAGS
+
+    document = json.loads(_GROK_DECLARATION.read_text())
+    for argv in (GROK_ACP_ARGV, GROK_READ_FLAGS + GROK_ACP_ARGV):
+        document["acp"]["argv"] = list(argv)
+        with pytest.raises(ValueError):
+            parse_declaration(json.dumps(document).encode())

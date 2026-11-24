@@ -34,7 +34,7 @@
   },
   "acp": {
     "argv": [
-      "--permission-mode", "dontAsk", "--no-subagents", "--disable-web-search",
+      "--sandbox", "read-only", "--permission-mode", "dontAsk", "--no-subagents", "--disable-web-search",
       "--tools", "Read,Grep,Glob",
       "--allow", "Read", "--allow", "Grep", "--allow", "Glob",
       "--deny", "Bash", "--deny", "Edit", "--deny", "Write", "--deny", "MCPTool",

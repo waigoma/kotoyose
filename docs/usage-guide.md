@@ -892,7 +892,7 @@ models:
     on: child:dev
 ```
 
-この alias は、CLI の起動引数で読み取りツールに絞り、ACP の権限判定で書き込み、コマンド実行、MCP を拒否します。CLI 自体は child の OS ユーザー権限で動き、ファイルやネットワークの OS サンドボックスは適用されません。作業フォルダーを渡す場合は、他の child alias と同様に **Workspace** と alias の両方で許可してください。
+この alias は、Grok 自身の `read-only` sandbox (Linux は Landlock) で起動します。ファイルは読めますが、書き込みは Grok の設定フォルダーと一時フォルダーに限られ、Grok が起動するコマンドはネットワークを使えません。さらに ACP の権限判定で書き込み、コマンド実行、MCP を拒否します。読み取りの範囲は作業フォルダーに限らず、child の OS ユーザーが読めるファイル全体です。作業フォルダーを渡す場合は、他の child alias と同様に **Workspace** と alias の両方で許可してください。
 
 ### Windows で Python 版の child を使う (開発者向け)
 

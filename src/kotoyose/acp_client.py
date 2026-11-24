@@ -166,6 +166,10 @@ class AcpClient:
             while True:
                 message = await self._receive_with_permissions(permissions) if permissions else await self._receive()
                 if "method" not in message:
+                    if type(message.get("id")) is str:
+                        # この client の要求 id は整数だけ。文字列 id の応答は agent 自身の内部要求への応答
+                        # (Grok Build の "skills-reload" など) なので読み捨てる。
+                        continue
                     return message
                 await self._dispatch(message, update, permission, permissions)
         finally:
