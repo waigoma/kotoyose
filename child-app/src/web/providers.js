@@ -53,7 +53,10 @@ function updateProviderPolicyControls() {
     quota.disabled = readonly;
     unavailable.hidden = provider.packages.length > 0 && (!revision || canUse);
   }
-  for (const { provider, adapter } of declarationCards.values()) {
+  for (const entry of declarationCards.values()) {
+    // The next-step button depends on the saved policy (Use on this child / In use).
+    entry.refreshPrimary?.();
+    const { provider, adapter } = entry;
     if (!adapter) continue;
     adapter.checked = savedPolicy?.adapters.includes(provider.driver) ?? false;
     adapter.disabled = closed || !revision || policyBusy || Boolean(policyError)
@@ -202,8 +205,8 @@ function declarationStep(offer) {
     if (['read', 'write', 'mcp'].includes(offer.capability)) return 'review';
     return null;
   }
-  const driver = offer.driver || offer.id;
-  const enabled = savedPolicy?.adapters.includes(driver) ?? false;
+  // A data provider's policy adapter is its declaration id (see renderDeclarationCard), not its driver.
+  const enabled = savedPolicy?.adapters.includes(offer.id) ?? false;
   if (!offer.installed && offer.can_install) return 'install';
   if (offer.installed && offer.local_login) {
     const state = loginStates.get(offer.id)?.state;
@@ -273,6 +276,11 @@ function renderDeclarationPrimary(entry, offer) {
     primary.append(entry.loginButton);
   } else if (step === 'use') {
     primary.append(primaryButton(text.useOnChild, () => changeProviderPolicy(entry.provider, 'adapters', true)));
+  } else if (offer.status === 'approved' && (savedPolicy?.adapters.includes(offer.id) ?? false)) {
+    primary.append(
+      textLine('span', 'status-ok', text.inUseOnChild),
+      button(text.stopUsingOnChild, () => changeProviderPolicy(entry.provider, 'adapters', false)),
+    );
   }
   primary.disabled = closed || Boolean(entry.operation.busy);
 }

@@ -151,3 +151,8 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 #enrollment-reason { color: var(--negative); font-weight: 600; }
 #enrollment-reason { margin-bottom: 12px; }
 #settings-enrollment .enroll-card { border: 0; padding: 0; }
+
+.status-ok {
+  color: var(--positive);
+  margin-right: 12px;
+}

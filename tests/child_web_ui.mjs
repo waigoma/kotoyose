@@ -1124,3 +1124,34 @@ test('use on this child saves the declaration id, not its driver', async () => {
   await flush();
   assert.deepEqual(policy.adapters, ['grok-build']);
 });
+
+test('an enabled declaration shows that it is in use and can be stopped', async () => {
+  const sha256 = 'ab'.repeat(32);
+  let policy = { ...emptyPolicy, adapters: ['grok-build'] };
+  let revision = 'original';
+  const ui = browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/login/status/grok-build') return [200, { state: 'logged_in' }];
+    if (path === '/api/provider-declarations') {
+      return [200, { offers: [{
+        id: 'grok-build', driver: 'cli.acp', capability: 'read', sha256, display_name: 'Grok Build',
+        status: 'approved', approved_capability: 'read', installed: true, local_login: true,
+      }] }];
+    }
+    assert.equal(path, '/api/policy');
+    if (method === 'GET') return [200, { ...policyRead(policy, revision), available_adapters: ['grok-build'] }];
+    policy = body.policy;
+    revision += '-saved';
+    return [200, { revision, warnings: [] }];
+  });
+  await flush();
+  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
+  assert.equal(findButton(card(), 'Use on this child'), undefined);
+  assert.ok(card().querySelectorAll('span').some((item) => item.textContent === 'In use on this child'));
+  await findButton(card(), 'Stop using on this child').listeners.get('click')();
+  await flush();
+  assert.deepEqual(policy.adapters, []);
+  assert.ok(findButton(card(), 'Use on this child'));
+});

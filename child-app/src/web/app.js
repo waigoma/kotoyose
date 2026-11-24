@@ -123,6 +123,8 @@ const text = {
   sandboxWrite: "workspace-write",
   sandboxFull: "danger-full-access",
   useOnChild: "Use on this child",
+  inUseOnChild: "In use on this child",
+  stopUsingOnChild: "Stop using on this child",
   showQuota: "Share quota with host",
   adapterHint: "The host can check the CLI login state while this provider is enabled.",
   quotaHint: "On Linux, this also allows host-initiated CLI login.",
