@@ -21,6 +21,8 @@ from kotoyose.child_catalog import component_rows
 from kotoyose.child_client import enroll_child
 from kotoyose.child_lock import child_lock
 from kotoyose.child_protocol import current_package_version, decode_frame, encode_frame
+from kotoyose.cli_install_spec import platform_key
+from kotoyose.provider_data_runtime import LANDLOCK_PLATFORMS
 from kotoyose.child_relay import ChildStream, ChildStreamError, fetch_child_login_status, fetch_child_quota
 from kotoyose.child_server import ChildHub, _server_context
 from kotoyose.config import HarnessConfig
@@ -311,7 +313,10 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
         await eventually(lambda: live.last_mono > stamp + 0.3)
         assert host.hello_payloads[-1] == {
             "protocol": 2, "version": current_package_version(), "adapters": ["claude.agent-sdk"],
-            "features": ["codex-turns", "login-status", "provider-data/1", "workspace-policy/1"],
+            "features": [
+                "codex-turns", "login-status", "provider-data/1", "workspace-policy/1",
+                *(["provider-data-mcp/1"] if platform_key() in LANDLOCK_PLATFORMS else []),
+            ],
             "mcp": [{"name": "files", "description": "workspace files"}],
             "quota_providers": ["claude"],
         }

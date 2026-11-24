@@ -470,12 +470,31 @@ fn workspace_policy_report(catalog: &state::Catalog) -> Option<serde_json::Value
     }))
 }
 
+/// Features this link app advertises. Data-provider MCP turns rely on Grok's Landlock sandbox,
+/// so they are only offered where the Python runner can run them (Linux x86_64 / aarch64,
+/// matching `provider_data_runtime.LANDLOCK_PLATFORMS`); the runner still checks Landlock per turn.
+fn hello_features() -> Vec<&'static str> {
+    let mut features = vec![
+        "codex-turns",
+        "login-status",
+        "provider-data/1",
+        "workspace-policy/1",
+    ];
+    if cfg!(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )) {
+        features.push("provider-data-mcp/1");
+    }
+    features
+}
+
 /// Build a hello from the current local policy, including its bounded workspace report.
 pub async fn hello_frame(home: &Path, python: Option<&Path>) -> Result<Frame> {
     let catalog = state::catalog(home, python).await?;
     let mut body = json!({
         "protocol":2, "version":VERSION, "adapters":catalog.adapters, "mcp":catalog.mcp,
-        "features":["codex-turns","login-status","provider-data/1","workspace-policy/1"],
+        "features":hello_features(),
         "quota_providers":catalog.quota_providers,
     });
     if !catalog.providers.is_empty() {
@@ -520,6 +539,20 @@ pub async fn hello(host: &Host, identity: Identity, hello: Frame) -> Result<(Soc
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hello_features_match_the_runner_platforms() {
+        let features = super::hello_features();
+        assert!(features.contains(&"provider-data/1"));
+        let mcp = features.contains(&"provider-data-mcp/1");
+        assert_eq!(
+            mcp,
+            cfg!(all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))
+        );
+    }
+
     use super::*;
     use rustls::internal::msgs::codec::{Codec, Reader};
 
