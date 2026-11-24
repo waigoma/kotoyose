@@ -32,10 +32,10 @@ from .child_process_tree import STRICT_WINDOWS_JOBS, install_turn_popen, kill_pi
 from .child_protocol import CHILD_CONNECTION_FIELDS
 from .child_projection import bind_login_home, child_provider
 from .child_projection import use_local_cli_login as _use_local_cli_login
-from .child_sdk_skills import validate_legacy_skill_name, validate_sdk_turn_files
+from .child_sdk_skills import validate_legacy_skill_name, validate_turn_files
 from .child_windows import normalize_windows_path, resolve_windows_shim, windows_path_key
 from .config import SESSION_TTL_SECONDS, HarnessConfig, use_config
-from .provider_spec import CLAUDE_PRESET_OVERRIDES, CODEX_PRESET_OVERRIDES, SDK_SKILL_FORMATS
+from .provider_spec import CLAUDE_PRESET_OVERRIDES, CODEX_PRESET_OVERRIDES, PROMPT_PREFIX_SKILL_FORMAT, SDK_SKILL_FORMATS
 from .registry import registry
 from .runtime.base import (
     RuntimeEvent,
@@ -45,6 +45,7 @@ from .runtime.base import (
     RuntimeTextInput,
     RuntimeTurnError,
 )
+from .runtime.translation import compose_cli_instructions
 
 log = structlog.get_logger()
 
@@ -577,19 +578,22 @@ def _prepare(home: Path, payload: dict) -> dict:
             raise ChildTurnError(str(exc)) from exc
     skill_format = payload.get("skill_format")
     provider_format = provider.turn.skill_format if provider is not None else None
-    native_skills = "skill_format" in payload
-    if native_skills:
-        if skill_format not in SDK_SKILL_FORMATS or skill_format != provider_format:
-            raise ChildTurnError("invalid SDK skill format for child provider")
+    if "skill_format" in payload:
+        if skill_format not in (*SDK_SKILL_FORMATS, PROMPT_PREFIX_SKILL_FORMAT) or skill_format != provider_format:
+            raise ChildTurnError("invalid skill format for child provider")
         prompts, skills = payload.get("prompts"), payload.get("skills")
     else:
         prompts = [str(item) for item in payload.get("prompts") or []]
-        skills = _skills(payload.get("skills")) if provider_format != "none" else []
-    if provider_format in SDK_SKILL_FORMATS:
-        try:
-            validate_sdk_turn_files(prompts, skills, legacy=not native_skills)
-        except ValueError as exc:
-            raise ChildTurnError(str(exc)) from exc
+        skills = [] if provider_format in ("none", PROMPT_PREFIX_SKILL_FORMAT) else _skills(payload.get("skills"))
+    native_skills = skill_format in SDK_SKILL_FORMATS
+    staged_prompts = prompts
+    try:
+        if skill_format == PROMPT_PREFIX_SKILL_FORMAT:
+            staged_prompts = [compose_cli_instructions(prompts, skills)]
+        elif provider_format in SDK_SKILL_FORMATS:
+            validate_turn_files(prompts, skills, legacy=not native_skills)
+    except ValueError as exc:
+        raise ChildTurnError(str(exc)) from exc
     alias = str(payload.get("alias") or "")
     route_name = str(preset.get("route") or "route")
     connection_name = str(route.get("connection") or "connection")
@@ -601,8 +605,8 @@ def _prepare(home: Path, payload: dict) -> dict:
         files = tempfile.TemporaryDirectory(prefix="kotoyose-child-prompt-")
         temps.append(files)
         root = Path(files.name)
-        prompt_files, prompt_refs = _write_prompts(root, prompts)
-        staged_skills = skills
+        prompt_files, prompt_refs = _write_prompts(root, staged_prompts)
+        staged_skills = [] if skill_format == PROMPT_PREFIX_SKILL_FORMAT else skills
         if provider_format == "codex_skill_input" and not native_skills:
             # The legacy wire sends the body only. Codex discovery requires a description.
             staged_skills = [

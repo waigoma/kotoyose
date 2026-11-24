@@ -50,10 +50,11 @@ from .runtime.print_cli import build_print_cli_session
 from .runtime.base import (
     RuntimePrompt, RuntimeProviderSpec, RuntimeResult, RuntimeSession, SDKConnectionError, prompt_text,
 )
-from .runtime.child import ChildRuntimeSession, child_acp_binding, require_child_link
+from .runtime.child import ChildRuntimeSession, child_cli_binding, require_child_link
 from .runtime.claude import ClaudeRuntimeSession, ClaudeToolApprovals
 from .runtime.claude_auth import validate_auth_options
 from .runtime.claude_options import claude_approval_scope
+from .runtime.translation import resolve_cli_instructions
 
 if TYPE_CHECKING:
     from .chat_selection import PinnedChatSelection
@@ -156,6 +157,7 @@ async def get_or_resume_client(
     delegation_parent: delegation.DelegationParent | None = None,
     delegated: bool = False,
     client_allows_full: bool = False,
+    acp_instructions: str | None = None,
 ) -> tuple[RuntimeSession, bool]:
     """会話キーに対応する runtime session を返す。
 
@@ -218,6 +220,9 @@ async def get_or_resume_client(
         raise SDKConnectionError(str(exc)) from exc
     child_name = child_on_name(preset.on)
     provider = preset.provider
+    host_acp = provider == "cli_acp" and child_name is None
+    if host_acp and acp_instructions is None and preset.skill_refs:
+        acp_instructions = resolve_cli_instructions(config, preset)
     spec = RUNTIME_PROVIDER_REGISTRY.get(provider)
     if child_name is None and spec is not None and spec.stateless:
         builder_options = {}
@@ -267,8 +272,8 @@ async def get_or_resume_client(
         codex_sandbox=preset.codex.get("sandbox") if provider == "codex" else None,
         **({"secret_versions": secret_versions} if secret_versions else {}),
         training_binding=binding,
-        acp_scope=(acp_binding(config, preset, cwd_override) if provider == "cli_acp" and child_name is None
-                   else child_acp_binding(preset, cwd_override, client_allows_full)),
+        acp_scope=(acp_binding(config, preset, cwd_override, instructions=acp_instructions) if host_acp
+                   else child_cli_binding(config, preset, cwd_override, client_allows_full)),
         reasoning_effort=reasoning_effort,
         service_tier=service_tier,
         **({"claude_approval_scope": claude_approval_scope(preset)} if provider == "claude" and not delegated else {}),
@@ -329,6 +334,9 @@ async def get_or_resume_client(
         return client, False
 
     if provider in RUNTIME_PROVIDER_REGISTRY:  # registry.runtime_providers と同じ dict (tests が差し替える)
+        builder_options = {"config": config, "settings": execution_settings} if host_acp else {}
+        if host_acp and acp_instructions is not None:
+            builder_options["instructions"] = acp_instructions
         client, was_resumed = await _build_registered_runtime_session(
             provider=provider,
             lookup_key=lookup_key,
@@ -340,8 +348,7 @@ async def get_or_resume_client(
             session_identity=requested_identity[2],
             preloaded_secrets=preloaded_secrets,
             delegation_parent=delegation_parent,
-            **({"builder_options": {"config": config, "settings": execution_settings}}
-               if provider == "cli_acp" else {}),
+            builder_options=builder_options,
             effort_override=reasoning_effort,
             service_tier=service_tier,
         )

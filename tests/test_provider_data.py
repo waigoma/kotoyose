@@ -1209,6 +1209,50 @@ async def test_acp_rechecks_write_workspace_before_spawn(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("capability", ["read", "write", "mcp"])
+async def test_grok_child_prepends_skills_in_each_linux_acp_mode(tmp_path, monkeypatch, grok_write_turn, capability):
+    from kotoyose.runtime import acp
+    from tests.test_acp import FAKE_ACP, seen
+
+    home, row, payload = grok_write_turn
+    payload.update(capability=capability, skill_format="prompt_prefix", prompts=["brief"],
+                   skills=[{"name": "review", "text": "本文"}])
+    if capability == "read":
+        payload.update(alias="grok-read", preset=_grok_host_config()["models"]["grok-read"])
+    else:
+        workspace = tmp_path / "work"
+        workspace.mkdir()
+        payload["cwd"] = str(workspace)
+    if capability == "mcp":
+        approve(home, row.id, sha256=row.sha256, capability="mcp")
+        payload["preset"]["mcp_refs"] = ["files"]
+        policy_file = home / "policy.json"
+        policy = json.loads(policy_file.read_text())
+        policy["mcp"] = {"files": {"command": "local-server", "args": []}}
+        policy_file.write_text(json.dumps(policy))
+
+    fake = tmp_path / "fake-grok"
+    fake.write_text(f"#!{sys.executable}\n" + f"""
+import runpy, sys
+assert sys.argv[1:3] == ["--sandbox", {('read-only' if capability == 'read' else 'strict')!r}]
+sys.argv[1:] = ["grok_mcp_empty"]
+runpy.run_path({str(FAKE_ACP)!r}, run_name="__main__")
+""")
+    fake.chmod(0o700)
+    monkeypatch.setattr(acp, "resolve_print_cli_binary", lambda *_: fake)
+    monkeypatch.setattr(provider_data_runtime, "managed_binary", lambda *_: fake)
+    with use_approved(home):
+        prepared = _prepare(home, payload)
+        runtime = await _build_runtime(prepared)
+        try:
+            await runtime.ask("question")
+            prompt, = [msg["params"]["prompt"] for msg in seen(runtime.cwd) if msg.get("method") == "session/prompt"]
+            assert prompt == [{"type": "text", "text": "## Skill: review\n\n本文\n\nbrief\n\nquestion"}]
+        finally:
+            await runtime.disconnect()
+            prepared["cleanup"]()
+
+
+@pytest.mark.parametrize("capability", ["read", "write", "mcp"])
 @pytest.mark.parametrize("stage", ["prepare", "spawn"])
 @pytest.mark.parametrize("landlock", ["abi-4", "abi-5", "ENOSYS", "EOPNOTSUPP", "abi-0", "abi-1", "abi-2", "abi-3"])
 async def test_grok_acp_requires_landlock(tmp_path, monkeypatch, grok_write_turn, capability, stage, landlock):

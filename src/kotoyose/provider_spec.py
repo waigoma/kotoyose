@@ -124,6 +124,7 @@ class ChildOptions:
 
 
 SDK_SKILL_FORMATS = ("claude_plugin", "codex_skill_input")
+PROMPT_PREFIX_SKILL_FORMAT = "prompt_prefix"
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,12 +137,12 @@ class ChildTurnSpec:
     strip_route: tuple[str, ...] = ()
     strip_preset: tuple[str, ...] = ()
     options: ChildOptions | None = None
-    skill_format: Literal["claude_plugin", "codex_skill_input", "none"] = "claude_plugin"
+    skill_format: Literal["claude_plugin", "codex_skill_input", "prompt_prefix", "none"] = "claude_plugin"
     hello_feature: str | None = None
     output_guard_env: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.connection_kind != "subscription" or self.skill_format not in (*SDK_SKILL_FORMATS, "none"):
+        if self.connection_kind != "subscription" or self.skill_format not in (*SDK_SKILL_FORMATS, PROMPT_PREFIX_SKILL_FORMAT, "none"):
             raise ValueError("unsupported child turn declaration")
         if self.launch is not None and not isinstance(self.launch, ChildLaunch):
             raise ValueError("unsupported child launch operation")

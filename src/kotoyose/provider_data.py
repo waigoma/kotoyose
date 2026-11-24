@@ -19,7 +19,7 @@ from .print_cli_grok_profile import (
 )
 from .print_cli_profiles import PrintCliProfile, builtin_print_cli_profiles
 from .provider_login import LoginFlowKind, PrintCliLoginSpec
-from .provider_spec import BUILTIN_PROVIDERS, ChildTurnSpec
+from .provider_spec import BUILTIN_PROVIDERS, PROMPT_PREFIX_SKILL_FORMAT, ChildTurnSpec
 
 SCHEMA = "kotoyose.provider-data/1"
 FEATURE = "provider-data/1"
@@ -393,11 +393,11 @@ class Declaration:
         return PrintCliProfile(
             id=self.profile_id, provider=self.id, binary=self.binary_name(platform_key()), min_version=(),
             argv_template=self.print_argv, surfaces=surfaces, settings_flag=None,
-            parser="text" if self.print_argv else "",
+            parser="text" if self.driver == "cli.print" else "",
             login_home_env="HOME", exit_codes={}, quota_error_patterns=(), env_allowlist=(),
             install=self.install, acp=self.acp_unrestricted if unrestricted else self.acp or self.acp_unrestricted,
             login=self.login, login_flow=self.login_flow,
-            child_turn=ChildTurnSpec(skill_format="none", output_guard_env=self.output_guard_env),
+            child_turn=ChildTurnSpec(skill_format=PROMPT_PREFIX_SKILL_FORMAT, output_guard_env=self.output_guard_env),
             display_name=self.name, terminal_login="hidden",
             data_declaration=self, add_dir_flag=None,
         )

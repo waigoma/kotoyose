@@ -1,4 +1,4 @@
-"""Bounds and validation for the SDK skill files carried in a child turn."""
+"""Shared bounds for alias skills and prompts carried in a child turn."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def validate_legacy_skill_name(name: str) -> None:
         raise ValueError("invalid child skill name")
 
 
-def read_skill_file(name: str, path: str, remaining: int) -> str:
+def read_skill_file(name: str, path: str, remaining: int, *, label: str = "SKILL.md") -> str:
     limit = min(MAX_SKILL_BYTES, remaining)
     try:
         descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
@@ -61,19 +61,21 @@ def read_skill_file(name: str, path: str, remaining: int) -> str:
         if len(raw) <= limit:
             return raw.decode("utf-8")
     except (OSError, ValueError):
-        raise ValueError(f"child skill '{name}' has an unavailable or invalid SKILL.md") from None
+        raise ValueError(f"child skill '{name}' has an unavailable or invalid {label}") from None
     if limit == MAX_SKILL_BYTES:
         raise ValueError(f"child skill '{name}' exceeds {MAX_SKILL_BYTES} bytes")
     raise ValueError(f"child skills exceed {MAX_SKILLS_BYTES} bytes")
 
 
-def validate_sdk_turn_files(prompts: object, skills: object, *, legacy: bool = False) -> None:
+def validate_turn_files(
+    prompts: object, skills: object, *, legacy: bool = False, native_skills: bool = True,
+) -> None:
     if not isinstance(prompts, list) or not isinstance(skills, list):
-        raise ValueError("invalid child prompt or SDK skill list")
+        raise ValueError("invalid child prompt or skill list")
     if len(skills) > MAX_SKILLS:
         raise ValueError(f"child accepts up to {MAX_SKILLS} skills")
     if any(not isinstance(skill, dict) or skill.keys() != {"name", "text"} for skill in skills):
-        raise ValueError("invalid child SDK skill")
+        raise ValueError("invalid child skill")
     validate_skill_names([skill["name"] for skill in skills], legacy=legacy)
     skill_bytes = 0
     for skill in skills:
@@ -84,7 +86,8 @@ def validate_sdk_turn_files(prompts: object, skills: object, *, legacy: bool = F
         skill_bytes += size
         if skill_bytes > MAX_SKILLS_BYTES:
             raise ValueError(f"child skills exceed {MAX_SKILLS_BYTES} bytes")
-        _validate_skill_metadata(name, text)
+        if native_skills:
+            _validate_skill_metadata(name, text)
     total = skill_bytes
     for prompt in prompts:
         total += _text_size(prompt, "child prompt")

@@ -936,6 +936,7 @@ async def test_windows_acp_guard_and_permissions(windows_child, tmp_path, monkey
                     server_report(native, "wrong" if {report!r} == "wrong-session" else "c4")
                 result = {{"sessionId": "c4"}}
             elif method == "session/prompt":
+                assert request["params"]["prompt"] == [{{"type": "text", "text": "## Skill: review\\n\\nInstructions\\n\\ntest"}}]
                 Path({str(marker)!r}).touch()
                 if {report!r} == "late-native":
                     server_report([{{"name": "native"}}])
@@ -959,6 +960,7 @@ async def test_windows_acp_guard_and_permissions(windows_child, tmp_path, monkey
     """)).encode(), monkeypatch)
     binary.chmod(0o700)  # A POSIX interpreter stands in for the Windows EXE in this test.
     payload = _turn(home, workspace, row, refs=("files",) if mcp else ())
+    payload.update(skill_format="prompt_prefix", prompts=[], skills=[{"name": "review", "text": "Instructions"}])
     messages = []
 
     async def send(stream, kind, body):

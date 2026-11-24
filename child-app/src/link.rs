@@ -480,6 +480,7 @@ fn hello_features(platform: &str) -> Vec<&'static str> {
         "login-status",
         "provider-data/1",
         "workspace-policy/1",
+        "prompt-prefix-skills/1",
     ];
     match platform {
         "windows-x64" => features.push("provider-data-unrestricted/1"),
@@ -549,6 +550,7 @@ mod tests {
         for platform in ["linux-x64", "linux-arm64", "windows-x64", "macos-arm64"] {
             let features = super::hello_features(platform);
             assert!(features.contains(&"provider-data/1"));
+            assert!(features.contains(&"prompt-prefix-skills/1"));
             assert_eq!(
                 features.contains(&"sdk-skills/1"),
                 platform.starts_with("linux-")

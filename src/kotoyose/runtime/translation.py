@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..child_sdk_skills import MAX_TURN_FILE_BYTES, validate_skill_names, validate_turn_files
 from ..config import (
     HarnessConfig,
     ModelPreset,
@@ -17,6 +18,7 @@ from ..config import (
 )
 from ..delegation import MCP_NAME
 from ..logging_setup import log
+from .base import SDKConnectionError
 
 # Skill を runtime へ native 注入できる provider。ここに無い provider では
 # skill_refs の本文を system prompt へ前置する (skill fallback)。
@@ -27,6 +29,40 @@ EFFORT_PROVIDERS = frozenset({"claude", "codex", "cursor"})
 # リクエストの service_tier=priority (Fast) を実行設定へ渡す runtime。
 # Claude と ACP / print CLI は受け取らない。
 FAST_PROVIDERS = frozenset({"codex", "cursor"})
+
+
+def resolve_cli_skill_texts(config: HarnessConfig, preset: ModelPreset) -> list[dict[str, str]]:
+    definitions = config.skill_definitions
+    validate_skill_names([definitions[ref].skill for ref in preset.skill_refs])
+    return [
+        {"name": definitions[ref].skill, "text": text}
+        for ref, text in resolve_skill_fallback_texts(definitions, preset.skill_refs, bounded=True)
+    ]
+
+
+def resolve_cli_prompt_texts(config: HarnessConfig, preset: ModelPreset) -> list[str]:
+    try:
+        return resolve_prompt_texts(
+            config.resolve_prompt_files(preset), strict_limits=(MAX_TURN_FILE_BYTES, MAX_TURN_FILE_BYTES),
+        )
+    except ValueError:
+        raise ValueError(f"prompt files are unavailable or invalid (limit {MAX_TURN_FILE_BYTES} bytes)") from None
+
+
+def compose_cli_instructions(prompts: list[str], skills: list[dict[str, str]]) -> str:
+    validate_turn_files(prompts, skills, native_skills=False)
+    prefix = "\n\n".join(f"## Skill: {skill['name']}\n\n{skill['text']}" for skill in skills)
+    instructions = "\n".join(prompt.replace("\r\n", "\n").replace("\r", "\n") for prompt in prompts)
+    return "\n\n".join(part for part in (prefix, instructions) if part)
+
+
+def resolve_cli_instructions(config: HarnessConfig, preset: ModelPreset) -> str:
+    if not preset.skill_refs:
+        return "\n".join(resolve_prompt_texts(config.resolve_prompt_files(preset)))
+    try:
+        return compose_cli_instructions(resolve_cli_prompt_texts(config, preset), resolve_cli_skill_texts(config, preset))
+    except ValueError as exc:
+        raise SDKConnectionError(str(exc)) from None
 
 
 @dataclass(frozen=True, slots=True)

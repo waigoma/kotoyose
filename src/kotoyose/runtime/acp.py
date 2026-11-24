@@ -27,6 +27,7 @@ from ..print_cli_profiles import (
 from ..provider_data import UNRESTRICTED
 from ..provider_data_runtime import DeclarationRejected
 from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTurnError, SDKConnectionError, prompt_has_images, prompt_text
+from .translation import resolve_cli_instructions
 
 log = structlog.get_logger()
 IDLE_SECONDS = 120.0
@@ -334,8 +335,10 @@ class AcpRuntimeSession:
         yield result
 
 
-def acp_binding(config: HarnessConfig, preset: ModelPreset, cwd_override: str | None) -> str:
-    """会話再利用を route、login home、MCP 設定、ツール方針と cwd に束縛する。"""
+def acp_binding(
+    config: HarnessConfig, preset: ModelPreset, cwd_override: str | None, *, instructions: str | None = None,
+) -> str:
+    """会話再利用を route、login home、MCP、ツール方針、cwd と解決済みの指示文に束縛する。"""
     route = config.routes[preset.route]
     conn = config.connections[route.connection]
     _, _, servers = config.resolve_resources(preset)
@@ -348,16 +351,18 @@ def acp_binding(config: HarnessConfig, preset: ModelPreset, cwd_override: str | 
         "prompt_files": config.resolve_prompt_files(preset),
         "timeout": preset.timeout_seconds,
     }
+    if instructions is not None:
+        shape["instructions"] = instructions
     return hashlib.sha256(json.dumps(shape, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def build_acp_session(
     preset: ModelPreset, cwd_override: str | None, session_id: str | None, headers: dict[str, str] | None,
     *, config: HarnessConfig | None = None, settings: NativeExecutionConfig | None = None,
-    child_data_capability: str | None = None,
+    child_data_capability: str | None = None, instructions: str | None = None,
 ) -> AcpRuntimeSession:
     """route と alias から、まだプロセスを持たないホスト用セッションを作る。"""
-    from ..config import _inject_mcp_request_headers, resolve_mcp_secrets, resolve_prompt_texts
+    from ..config import _inject_mcp_request_headers, resolve_mcp_secrets
     from ..delegation import MCP_NAME
 
     config = config or get_config()
@@ -408,7 +413,8 @@ def build_acp_session(
         servers = _inject_mcp_request_headers(
             resolve_mcp_secrets(servers), headers or {}, builtin_delegation=MCP_NAME in preset.mcp_refs,
         )
-    instructions = "\n".join(resolve_prompt_texts(config.resolve_prompt_files(preset)))
+    if instructions is None:
+        instructions = resolve_cli_instructions(config, preset)
     if preset.output_schema is not None:
         instructions = compose_print_cli_prompt(instructions, "", output_contract="json", output_schema=preset.output_schema)
     if declaration is not None and child_data_capability is None:

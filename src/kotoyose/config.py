@@ -1925,7 +1925,7 @@ def strip_frontmatter(text: str) -> str:
 
 
 def resolve_skill_fallback_texts(
-    definitions: dict[str, SkillDefinition], skill_refs: list[str]
+    definitions: dict[str, SkillDefinition], skill_refs: list[str], *, bounded: bool = False,
 ) -> list[tuple[str, str]]:
     """skills 非対応 provider へ前置する (skill 名, 本文) を記載順で返す。
 
@@ -1933,26 +1933,38 @@ def resolve_skill_fallback_texts(
     未解決ぶんは呼び出し側が warning へ出すため、不可視にはならない。
     ただし UTF-8 で読めない file は resolve_prompt_texts と同様 loud に落とす
     (path の綴り誤りと違い、encoding の誤りは黙って劣化させる価値が無い)。
+    bounded では、読み込み前に上限を設け、欠落や空の本文を拒否する。
     """
+    from .child_sdk_skills import MAX_SKILLS_BYTES, read_skill_file
+
     resolved: list[tuple[str, str]] = []
+    remaining = MAX_SKILLS_BYTES
     for name in skill_refs:
         definition = definitions.get(name)
         if definition is None:
             continue
         path = definition.fallback_path()
-        if not path.is_file():
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError as e:
-            raise ValueError(
-                f"skill '{name}' の fallback '{path}' は UTF-8 でエンコードされていません: {e}"
-            ) from e
-        except OSError:
-            continue
+        if bounded:
+            label = "fallback_prompt" if definition.fallback_prompt else "SKILL.md"
+            text = read_skill_file(definition.skill, str(path), remaining, label=label)
+            remaining -= len(text.encode("utf-8"))
+            text = text.replace("\r\n", "\n").replace("\r", "\n")
+        else:
+            if not path.is_file():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError as e:
+                raise ValueError(
+                    f"skill '{name}' の fallback '{path}' は UTF-8 でエンコードされていません: {e}"
+                ) from e
+            except OSError:
+                continue
         text = strip_frontmatter(text).strip()
         if text:
             resolved.append((name, text))
+        elif bounded:
+            raise ValueError(f"skill '{definition.skill}' has no fallback body")
     return resolved
 
 

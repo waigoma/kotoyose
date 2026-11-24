@@ -39,7 +39,7 @@ from .child_protocol import (
     PROVIDER_DATA_MCP_FEATURE,
     PROVIDER_DATA_UNRESTRICTED_FEATURE,
     PROTOCOL_VERSION,
-    SDK_SKILLS_FEATURE,
+    PROMPT_PREFIX_SKILLS_FEATURE, SDK_SKILLS_FEATURE,
     WORKSPACE_POLICY_FEATURE,
     ChildRejected,
     HostFingerprintMismatch,
@@ -270,6 +270,7 @@ class ChildSession:
             version = package_version or current_package_version()
             advertised_features = features if features is not None else [
                 CODEX_TURNS_FEATURE, LOGIN_STATUS_FEATURE, PROVIDER_DATA_FEATURE, WORKSPACE_POLICY_FEATURE,
+                PROMPT_PREFIX_SKILLS_FEATURE,
             ]
             if features is None:
                 from .provider_data import UNRESTRICTED_PLATFORM

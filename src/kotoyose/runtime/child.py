@@ -13,18 +13,18 @@ from typing import Any, NoReturn
 
 from ..child_projection import child_provider
 from ..child_protocol import (
-    CHILD_CONNECTION_FIELDS, PROVIDER_DATA_MCP_FEATURE, PROVIDER_DATA_UNRESTRICTED_FEATURE,
+    CHILD_CONNECTION_FIELDS, PROMPT_PREFIX_SKILLS_FEATURE, PROVIDER_DATA_MCP_FEATURE, PROVIDER_DATA_UNRESTRICTED_FEATURE,
     SDK_SKILLS_FEATURE, encode_frame,
 )
 from ..child_registry import child_on_name
 from ..child_runner import MAX_RECORD
 from ..child_sdk_skills import (
-    MAX_SKILLS_BYTES, MAX_TURN_FILE_BYTES, read_skill_file, validate_legacy_skill_name, validate_sdk_turn_files, validate_skill_names,
+    MAX_SKILLS_BYTES, MAX_TURN_FILE_BYTES, read_skill_file, validate_legacy_skill_name, validate_skill_names, validate_turn_files,
 )
 from ..provider_data import UNRESTRICTED, UNRESTRICTED_PLATFORM, child_capability, require_unrestricted_alias
 from ..child_server import active_child_hub
 from ..config import HarnessConfig, ModelPreset, resolve_prompt_texts, resolve_skill_fallback_texts
-from ..provider_spec import CODEX_PRESET_OVERRIDES, SDK_SKILL_FORMATS
+from ..provider_spec import CODEX_PRESET_OVERRIDES, PROMPT_PREFIX_SKILL_FORMAT, SDK_SKILL_FORMATS
 from ..registry import registry
 from .base import (
     RuntimeChatHistory,
@@ -36,7 +36,7 @@ from .base import (
     RuntimeTurnError,
     prompt_text,
 )
-from .translation import resolve_plugin_skills
+from .translation import resolve_cli_prompt_texts, resolve_cli_skill_texts, resolve_plugin_skills
 
 _DROP_KEYS = frozenset({
     "secret", "config_dir", "auth_file", "mcp_servers", "plugins", "cwd", *CODEX_PRESET_OVERRIDES,
@@ -62,13 +62,20 @@ def _offline(name: str) -> NoReturn:
     raise SDKConnectionError(f"child {name} is offline")
 
 
-def child_acp_binding(preset: ModelPreset, cwd: str | None, client_allows_full: bool) -> str | None:
-    """Keep cached full-access proxies tied to the current alias and client grant."""
-    if preset.provider != "cli_acp" or child_on_name(preset.on) is None or preset.allow is None or not preset.allow.full:
+def child_cli_binding(
+    config: HarnessConfig | None, preset: ModelPreset, cwd: str | None, client_allows_full: bool,
+) -> str | None:
+    """Bind cached CLI proxies to skill sources and any full-access grant."""
+    if preset.provider not in ("cli_acp", "print_cli") or child_on_name(preset.on) is None:
         return None
-    alias = preset.model_dump(mode="json")
-    shape = {"alias": alias, "cwd": cwd, "client_allow_full": client_allows_full}
-    return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
+    shape = {}
+    if preset.provider == "cli_acp" and preset.allow is not None and preset.allow.full:
+        shape.update(alias=preset.model_dump(mode="json"), cwd=cwd, client_allow_full=client_allows_full)
+    if config is not None and preset.skill_refs:
+        shape["skills"] = [
+            (ref, config.skill_definitions[ref].model_dump(mode="json")) for ref in preset.skill_refs
+        ]
+    return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest() if shape else None
 
 
 class ChildRuntimeSession:
@@ -190,15 +197,22 @@ def build_turn_payload(
     provider = child_provider(route)
     provider_format = provider.turn.skill_format if provider is not None else None
     sdk = provider_format in SDK_SKILL_FORMATS
+    prefix_provider = provider_format == PROMPT_PREFIX_SKILL_FORMAT
+    features = live.features if live is not None else ()
     if config is not None and preset.route is not None:
         prompt_files = config.resolve_prompt_files(preset)
-        if sdk and live is not None and SDK_SKILLS_FEATURE in live.features:
+        if sdk and SDK_SKILLS_FEATURE in features:
             skill_format = provider_format
             skills = _read_sdk_skills(config, preset)
             try:
                 prompts = resolve_prompt_texts(prompt_files, strict_limits=(MAX_TURN_FILE_BYTES, MAX_TURN_FILE_BYTES))
             except ValueError:
                 raise ValueError(f"child prompt files are unavailable or invalid (limit {MAX_TURN_FILE_BYTES} bytes)") from None
+        elif prefix_provider and PROMPT_PREFIX_SKILLS_FEATURE in features and preset.skill_refs:
+            skill_format = PROMPT_PREFIX_SKILL_FORMAT
+            skills = resolve_cli_skill_texts(config, preset)
+            prompts = resolve_cli_prompt_texts(config, preset)
+            validate_turn_files(prompts, skills, native_skills=False)
         else:
             prompts = resolve_prompt_texts(prompt_files)
             if sdk:
@@ -206,12 +220,13 @@ def build_turn_payload(
                 for ref in preset.skill_refs:
                     if definition := config.skill_definitions.get(ref):
                         validate_legacy_skill_name(definition.skill)
-            skills = [
-                {"name": name, "text": text}
-                for name, text in resolve_skill_fallback_texts(config.skill_definitions, preset.skill_refs)
-            ]
+            if not prefix_provider:
+                skills = [
+                    {"name": name, "text": text}
+                    for name, text in resolve_skill_fallback_texts(config.skill_definitions, preset.skill_refs)
+                ]
         if sdk:
-            validate_sdk_turn_files(prompts, skills, legacy=skill_format is None)
+            validate_turn_files(prompts, skills, legacy=skill_format is None)
     if provider is not None:
         provider.turn.project(route, preset_body)
     declaration = None
@@ -254,7 +269,7 @@ def build_turn_payload(
         if capability == UNRESTRICTED and client_allows_full is not True:
             raise ValueError("unrestricted requires an authenticated client with allow_full")
         body["capability"] = capability
-    if sdk and len(encode_frame(1_000_000_000, "turn", body).encode("utf-8")) > MAX_RECORD:
+    if (sdk or skill_format == PROMPT_PREFIX_SKILL_FORMAT) and len(encode_frame(1_000_000_000, "turn", body).encode("utf-8")) > MAX_RECORD:
         raise ValueError(f"child turn frame exceeds {MAX_RECORD} bytes")
     return body
 

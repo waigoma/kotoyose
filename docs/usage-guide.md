@@ -873,6 +873,13 @@ host の alias に `prompt_file_refs` と `skill_refs` を設定します。対�
 
 接続できる版の組み合わせで旧版の host または `sdk-skills/1` を通知しない child を使う場合は、従来どおり参照名と本文だけを渡します。この形式では `fallback_prompt` が優先されます。
 
+### CLI の alias でスキルを使う
+
+ホストの `cli.acp` / `cli.print` と、`prompt-prefix-skills/1` に対応した子機のデータ宣言 CLI では、alias の `skill_refs` が毎 turn の入力に実スキル名付きで前置されます。
+本文には `fallback_prompt` を優先し、未指定なら `SKILL.md` の frontmatter を除いた本文を使います。
+上限は 16 件、各 32 KiB、スキル計 128 KiB、プロンプトファイルとスキルの本文合計 256 KiB です。合成後の入力には CLI profile の上限も適用されます。
+旧子機のデータ宣言 turn では従来の入力が使われます。
+
 ### Linux x64 child に Grok Build を追加する
 
 1. host 管理者がコンソールの **Providers** を開き、**Data declarations** で [`grok-build.json`](../examples/provider-declarations/grok-build.json) をアップロードします。

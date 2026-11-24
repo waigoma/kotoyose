@@ -87,8 +87,9 @@ from ..child_registry import child_on_name
 from ..child_server import child_generation
 from ..runtime.acp import AcpPrompt, acp_binding
 from ..runtime.base import RuntimeTurnError
-from ..runtime.child import child_acp_binding
+from ..runtime.child import child_cli_binding
 from ..runtime.claude_options import claude_approval_scope
+from ..runtime.translation import resolve_cli_instructions
 from ..session import (
     SDKConnectionError,
     _cache_identity,
@@ -431,20 +432,26 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
     if child_on_name(preset.on) is not None:
         identity_kwargs["on"] = preset.on
         identity_kwargs["child_generation"] = child_generation(child_on_name(preset.on))
-        if scope := child_acp_binding(preset, req.cwd, client_allows_full):
+        if scope := child_cli_binding(cfg, preset, req.cwd, client_allows_full):
             identity_kwargs["acp_scope"] = scope
     if req.reasoning_effort is not None:
         identity_kwargs["reasoning_effort"] = req.reasoning_effort
     if service_tier is not None:
         identity_kwargs["service_tier"] = service_tier
     resolve_identity = functools.partial(_cache_identity, **identity_kwargs)
+    acp_instructions = None
     if decision.restricted:
         resolve_identity = functools.partial(
             _cache_identity, training_binding=training_binding(cfg, req.model), **identity_kwargs,
         )
     elif provider == "cli_acp" and child_on_name(preset.on) is None:
+        if preset.skill_refs:
+            try:
+                acp_instructions = resolve_cli_instructions(cfg, preset)
+            except SDKConnectionError as exc:
+                return _invalid_request_error(str(exc), request_id)
         resolve_identity = functools.partial(
-            _cache_identity, acp_scope=acp_binding(cfg, preset, req.cwd),
+            _cache_identity, acp_scope=acp_binding(cfg, preset, req.cwd, instructions=acp_instructions),
             execution_environment=preset.execution_environment,
             **identity_kwargs,
         )
@@ -516,6 +523,8 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
             client_kwargs["execution_settings"] = getattr(
                 getattr(request.app.state, "execution_service", None), "config", None,
             )
+        if acp_instructions is not None:
+            client_kwargs["acp_instructions"] = acp_instructions
         if req.reasoning_effort is not None:
             client_kwargs["reasoning_effort"] = req.reasoning_effort
         if service_tier is not None:

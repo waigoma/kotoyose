@@ -16,6 +16,7 @@ from ..execution_resources import NativeExecutionConfig
 from ..print_cli_agent import PrintCliJob, PrintCliWorker, compose_print_cli_prompt
 from ..print_cli_profiles import PrintCliProfile, get_print_cli_profile, resolve_print_cli_binary
 from .base import RuntimePrompt, RuntimeResult, RuntimeTurnError, prompt_has_images, prompt_text
+from .translation import resolve_cli_instructions
 
 
 class PrintCliRuntimeSession:
@@ -52,6 +53,16 @@ class PrintCliRuntimeSession:
         if len(compose_print_cli_prompt(self.instructions, text).encode()) > self.profile.max_prompt_bytes:
             raise self._error("unsupported_input", "cli.print prompt exceeds the profile size limit")
 
+        binary = self.binary
+        if declaration := self.profile.data_declaration:
+            from ..provider_data_child import execution_home
+            from ..provider_data_runtime import DeclarationRejected, managed_binary
+
+            try:
+                binary = managed_binary(declaration, execution_home())
+            except DeclarationRejected as exc:
+                raise self._error("provider_error", str(exc)) from None
+
         cancel = asyncio.Event()
         queue: asyncio.Queue[str | None] = asyncio.Queue()
 
@@ -64,7 +75,7 @@ class PrintCliRuntimeSession:
 
         with tempfile.TemporaryDirectory(prefix="kotoyose-print-chat-") as cwd:
             job = PrintCliJob(
-                profile_id=self.profile.id, cli_binary=self.binary, model=self.model,
+                profile_id=self.profile.id, cli_binary=binary, model=self.model,
                 workspace=Path(cwd), login_home=self.login_home, surface="read",
                 instructions=self.instructions, prompt=text, output_contract="text",
                 timeout_seconds=self.timeout, grace_seconds=0.5, output_limit_bytes=1024 * 1024,
@@ -130,7 +141,6 @@ def build_print_cli_session(
     preset: ModelPreset, _cwd: str | None, _session_id: str | None, _headers: dict[str, str] | None,
     *, config: HarnessConfig | None = None, settings: NativeExecutionConfig | None = None,
 ) -> PrintCliRuntimeSession:
-    from ..config import resolve_prompt_texts
     from ..session import SDKConnectionError
 
     config = config or get_config()
@@ -140,14 +150,17 @@ def build_print_cli_session(
     if preset.place == "jail" or (preset.agent is not None and preset.agent.place != "host"):
         raise SDKConnectionError("cli.print chat requires host placement")
     connection = config.connections[route.connection]
-    if connection.config_dir is None or connection.kind != "subscription":
-        raise SDKConnectionError("cli.print chat requires a CLI login home")
     profile = get_print_cli_profile(route.profile)
+    if profile.data_declaration is not None and connection.kind == "subscription" and connection.config_dir is None:
+        login_home = Path.home()
+    elif connection.config_dir is not None and connection.kind == "subscription":
+        login_home = connection.config_dir.expanduser().absolute()
+    else:
+        raise SDKConnectionError("cli.print chat requires a CLI login home")
     binary = resolve_print_cli_binary(profile, settings)
     if binary is None:
         raise SDKConnectionError(f"Set drivers.cli.print.profile_binaries.{profile.id} to an available executable")
-    instructions = "\n".join(resolve_prompt_texts(config.resolve_prompt_files(preset)))
+    instructions = resolve_cli_instructions(config, preset)
     return PrintCliRuntimeSession(
-        profile, binary.absolute(), route.model, connection.config_dir.expanduser().absolute(),
-        preset.timeout_seconds or 600.0, instructions,
+        profile, binary.absolute(), route.model, login_home, preset.timeout_seconds or 600.0, instructions,
     )

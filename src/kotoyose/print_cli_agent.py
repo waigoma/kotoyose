@@ -245,7 +245,17 @@ async def read_print_cli_stdout_events(
     on_event: Callable[[str, dict[str, Any]], Awaitable[None]],
     secret: str | None = None,
 ) -> tuple[PrintCliStreamOutcome, bool]:
-    """Read newline-delimited stream events from stdout until EOF or line-limit overrun."""
+    """Read stdout through EOF or until the output limit is exceeded."""
+    if profile.parser == "text":
+        try:
+            raw = await stdout.readexactly(job.output_limit_bytes + 1)
+        except asyncio.IncompleteReadError as exc:
+            raw = exc.partial
+        content = raw.decode("utf-8", errors="replace")
+        if secret:
+            content = content.replace(secret, "[REDACTED]")
+        return PrintCliStreamOutcome(saw_result=True, result_status="SUCCESS", content=content), len(raw) > job.output_limit_bytes
+
     parser = create_print_cli_parser(profile.parser)
     streamed_bytes = 0
     line_overflow = False
@@ -516,7 +526,8 @@ class PrintCliWorker:
                     register_declared_process(profile.data_declaration.id, process.pid)
                 if stdin_text is not None and process.stdin is not None:
                     process.stdin.write(stdin_text.encode())
-                    await process.stdin.drain()
+                    async with asyncio.timeout_at(deadline):
+                        await process.stdin.drain()
                     process.stdin.close()
 
                 assert process.stdout is not None
