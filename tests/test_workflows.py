@@ -107,7 +107,11 @@ def test_installer_builds_on_linux_and_release_assets_use_the_tag():
     ci = load_workflow(WORKFLOWS / "ci.yml")["jobs"]["rust"]
     release = load_workflow(WORKFLOWS / "github-release.yml")["jobs"]["release"]
     for job in (ci, release):
-        assert job["runs-on"].startswith("ubuntu-")
+        runs_on = job["runs-on"]
+        # GitHub の hosted runner (ubuntu-*) か、self-hosted の Linux runner。
+        assert (isinstance(runs_on, str) and runs_on.startswith("ubuntu-")) or (
+            isinstance(runs_on, list) and {"self-hosted", "linux"} <= set(runs_on)
+        )
         build = next(step for step in job["steps"] if "scripts/build-child-installer.sh\n" in step.get("run", ""))
         assert "scripts/test-child-installer-wine.sh" in build["run"]
         if job is release:
