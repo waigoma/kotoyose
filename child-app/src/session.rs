@@ -498,8 +498,26 @@ pub async fn run(
                         } else if frame.envelope.kind == "heartbeat" {
                             receive_by = Instant::now() + interval * 3;
                         } else if frame.envelope.kind == "provider_catalog" {
-                            if let Ok(payload) = frame.payload() {
-                                let _ = crate::declarations::store_catalog(mux.home, &payload);
+                            match frame.payload() {
+                                Ok(payload) => {
+                                    if let Err(error) =
+                                        crate::declarations::store_catalog(mux.home, &payload)
+                                    {
+                                        tracing::warn!(
+                                            "provider catalog was not stored: {}",
+                                            crate::declarations::store_failure_text(&error.to_string())
+                                        );
+                                    }
+                                }
+                                Err(_) => {
+                                    crate::declarations::note_store_failure(
+                                        mux.home,
+                                        "invalid provider catalog",
+                                    );
+                                    tracing::warn!(
+                                        "provider catalog was not stored: invalid provider catalog"
+                                    );
+                                }
                             }
                         } else if frame.envelope.kind == "reject" {
                             return Err(link::reject(&frame));

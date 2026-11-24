@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import ctypes
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import stat
@@ -181,6 +182,301 @@ def test_windows_grok_home_requires_private_acl(windows_child, monkeypatch):
         provider_data_windows.real_grok_home()
 
 
+_REAL_REQUIRE_USER_OWNER = provider_data_windows.require_user_owner
+_USER_SID = "S-1-5-21-1-2-3-1000"
+_OTHER_SID = "S-1-5-21-1-2-3-1002"
+_SANDBOX_SID = "S-1-5-21-9-9-9-1001"
+_UNNAMED_SID = "S-1-5-99-7"
+_SYSTEM_SID = "S-1-5-18"
+_ADMIN_SID = "S-1-5-32-544"
+_FILE_ALL = 0x1F01FF
+_PROTECTED_DACL = 0x80000004
+
+
+def _sid_bytes(text):
+    parts = text.split("-")
+    revision, authority, subs = int(parts[1]), int(parts[2]), [int(part) for part in parts[3:]]
+    raw = bytearray(8 + 4 * len(subs))
+    raw[0] = revision
+    raw[1] = len(subs)
+    raw[2:8] = authority.to_bytes(6, "big")
+    for index, sub in enumerate(subs):
+        raw[8 + 4 * index:12 + 4 * index] = sub.to_bytes(4, "little")
+    return bytes(raw)
+
+
+def _ace(flags, sid):
+    body = _sid_bytes(sid)
+    raw = bytearray(8 + len(body))
+    raw[1] = flags
+    raw[2:4] = len(raw).to_bytes(2, "little")
+    raw[4:8] = _FILE_ALL.to_bytes(4, "little")
+    raw[8:] = body
+    return bytes(raw)
+
+
+def _acl(aces):
+    body = b"".join(aces)
+    raw = bytearray(8 + len(body))
+    raw[0] = 2
+    raw[2:4] = len(raw).to_bytes(2, "little")
+    raw[4:6] = len(aces).to_bytes(2, "little")
+    raw[8:] = body
+    return ctypes.create_string_buffer(bytes(raw))
+
+
+def _sid_text(address):
+    count = ctypes.c_ubyte.from_address(address + 1).value
+    raw = ctypes.string_at(address, 8 + 4 * count)
+    authority = int.from_bytes(raw[2:8], "big")
+    subs = [str(int.from_bytes(raw[8 + 4 * index:12 + 4 * index], "little")) for index in range(count)]
+    return "-".join(("S", str(raw[0]), str(authority), *subs))
+
+
+def _pointer(value):
+    if isinstance(value, int):
+        return value
+    if isinstance(value, ctypes.c_void_p):
+        return value.value or 0
+    try:
+        return ctypes.addressof(value)
+    except TypeError:
+        return ctypes.cast(value, ctypes.c_void_p).value or 0
+
+
+class _SecurityFake:
+    """Just enough of advapi32 for the child-home ACL owner to run on Linux."""
+
+    def __init__(self, acls, owners=None, *, stick=False):
+        self.acls = {Path(path): buffer for path, buffer in acls.items()}
+        self.owners = {Path(path): sid for path, sid in (owners or {}).items()}
+        self.stick = stick
+        self.sets = []
+        self._sid_buffers = {}
+        user = ctypes.create_string_buffer(_sid_bytes(_USER_SID))
+        self._user = user
+        token = ctypes.create_string_buffer(ctypes.sizeof(ctypes.c_void_p) + 8)
+        ctypes.c_void_p.from_buffer(token).value = ctypes.addressof(user)
+        self._token = token
+
+    def _owner(self, path):
+        sid = self.owners.get(Path(path), _USER_SID)
+        return self._sid(sid)
+
+    def _sid(self, text):
+        buffer = self._sid_buffers.get(text)
+        if buffer is None:
+            buffer = ctypes.create_string_buffer(_sid_bytes(text))
+            self._sid_buffers[text] = buffer
+        return buffer
+
+    def _acl(self, path):
+        path = Path(path)
+        buffer = self.acls.get(path)
+        if buffer is None:
+            buffer = _private_acl()
+            self.acls[path] = buffer
+        return buffer
+
+    def api(self):
+        return SimpleNamespace(
+            OpenProcessToken=self._open_token,
+            GetTokenInformation=self._token_info,
+            ConvertSidToStringSidW=self._sid_string,
+            ConvertStringSidToSidW=self._sid_string_to_sid,
+            GetNamedSecurityInfoW=self._get_security,
+            SetNamedSecurityInfoW=self._set_security,
+            GetAce=self._get_ace,
+            GetLengthSid=self._sid_length,
+            CopySid=self._copy_sid,
+            InitializeAcl=self._initialize_acl,
+            AddAccessAllowedAceEx=self._add_ace,
+            LookupAccountSidW=self._lookup,
+        ), SimpleNamespace(
+            GetCurrentProcess=lambda: 1,
+            CloseHandle=lambda handle: None,
+            LocalFree=lambda value: None,
+        )
+
+    def _open_token(self, process, access, out):
+        out._obj.value = 1
+        return 1
+
+    def _token_info(self, handle, kind, data, size, out):
+        out._obj.value = len(self._token)
+        if data is None:
+            return 0
+        ctypes.memmove(_pointer(data), self._token, len(self._token))
+        return 1
+
+    def _sid_string(self, sid, out):
+        out._obj.value = _sid_text(_pointer(sid))
+        return 1
+
+    def _sid_string_to_sid(self, text, out):
+        out._obj.value = ctypes.addressof(self._sid(text))
+        return 1
+
+    def _get_security(self, name, kind, flags, owner, group, dacl, sacl, descriptor):
+        owner._obj.value = ctypes.addressof(self._owner(name))
+        if dacl is not None:
+            dacl._obj.value = ctypes.addressof(self._acl(name))
+        descriptor._obj.value = 1
+        return 0
+
+    def _set_security(self, name, kind, flags, owner, group, dacl, sacl):
+        path = Path(name)
+        self.sets.append((path, flags))
+        if not self.stick:
+            size = ctypes.c_ushort.from_address(_pointer(dacl) + 2).value
+            self.acls[path] = ctypes.create_string_buffer(ctypes.string_at(_pointer(dacl), size))
+        return 0
+
+    def _get_ace(self, acl, index, out):
+        base = _pointer(acl)
+        offset = 8
+        for current in range(index + 1):
+            ace = base + offset
+            if current == index:
+                out._obj.value = ace
+                return 1
+            offset += ctypes.c_ushort.from_address(ace + 2).value
+        return 0
+
+    def _sid_length(self, sid):
+        return 8 + 4 * ctypes.c_ubyte.from_address(_pointer(sid) + 1).value
+
+    def _copy_sid(self, size, dest, source):
+        ctypes.memmove(_pointer(dest), _pointer(source), self._sid_length(source))
+        return 1
+
+    def _initialize_acl(self, acl, size, revision):
+        base = _pointer(acl)
+        ctypes.memset(base, 0, size)
+        ctypes.c_ubyte.from_address(base).value = revision
+        ctypes.c_ushort.from_address(base + 2).value = size
+        return 1
+
+    def _add_ace(self, acl, revision, flags, mask, sid):
+        base = _pointer(acl)
+        count = ctypes.c_ushort.from_address(base + 4).value
+        capacity = ctypes.c_ushort.from_address(base + 2).value
+        offset = 8
+        for _ in range(count):
+            offset += ctypes.c_ushort.from_address(base + offset + 2).value
+        sid_raw = ctypes.string_at(_pointer(sid), self._sid_length(sid))
+        ace_size = 8 + len(sid_raw)
+        if offset + ace_size > capacity:
+            return 0
+        ace = base + offset
+        ctypes.c_ubyte.from_address(ace + 1).value = flags
+        ctypes.c_ushort.from_address(ace + 2).value = ace_size
+        ctypes.c_uint32.from_address(ace + 4).value = mask
+        ctypes.memmove(ace + 8, sid_raw, len(sid_raw))
+        ctypes.c_ushort.from_address(base + 4).value = count + 1
+        return 1
+
+    def _lookup(self, system, sid, name, name_size, domain, domain_size, use):
+        if _sid_text(_pointer(sid)) != _SANDBOX_SID:
+            return 0
+        name.value = "CodexSandboxUsers"
+        domain.value = "GOMWAICHI14TH"
+        return 1
+
+
+def _private_acl(*extra):
+    aces = [_ace(0x03, sid) for sid in (_USER_SID, _SYSTEM_SID, _ADMIN_SID)]
+    aces.extend(_ace(0x10, sid) for sid in extra)
+    return _acl(aces)
+
+
+def _use_security(monkeypatch, fake):
+    monkeypatch.setattr(provider_data_windows, "require_user_owner", _REAL_REQUIRE_USER_OWNER)
+    monkeypatch.setattr(provider_data_windows, "_security_api", fake.api)
+
+
+def test_child_home_replaces_inherited_acl_entries_and_leaves_the_profile_alone(windows_child, monkeypatch, caplog):
+    home, profile, _ = windows_child
+    local = home.parent
+    nested = home / "provider-declarations"
+    nested.mkdir()
+    (nested / "row.json").write_text("{}", encoding="utf-8")
+    (home / "kept").write_text("x", encoding="utf-8")
+    (home / "jump").symlink_to(profile / ".grok", target_is_directory=True)
+    fake = _SecurityFake({
+        profile: _private_acl(),
+        local: _private_acl(_SANDBOX_SID, _UNNAMED_SID),
+        profile / ".grok": _private_acl(),
+        home: _private_acl(_SANDBOX_SID, _UNNAMED_SID),
+    })
+    _use_security(monkeypatch, fake)
+    with caplog.at_level(logging.WARNING, logger="kotoyose.provider_data_windows"):
+        assert provider_data_windows.storage_directory(home) == home
+    replaced = {path for path, _flags in fake.sets}
+    assert home in replaced and nested in replaced and nested / "row.json" in replaced and home / "kept" in replaced
+    assert local not in replaced and profile not in replaced and profile / ".grok" not in replaced
+    assert home / "jump" not in replaced
+    assert all(flags == _PROTECTED_DACL for _path, flags in fake.sets)
+    base = ctypes.addressof(fake.acls[home])
+    assert ctypes.c_ushort.from_address(base + 4).value == 3
+    offset = 8
+    seen = []
+    for _ in range(3):
+        assert ctypes.c_ubyte.from_address(base + offset + 1).value == 0x03
+        seen.append(_sid_text(base + offset + 8))
+        offset += ctypes.c_ushort.from_address(base + offset + 2).value
+    assert seen == [_USER_SID, _SYSTEM_SID, _ADMIN_SID]
+    line = next(record.message for record in caplog.records if "removed" in record.message)
+    assert "CodexSandboxUsers" in line and _UNNAMED_SID in line
+    assert str(home) not in line and "kotoyose" not in line
+
+
+def test_child_home_acl_reset_fails_closed_when_the_replacement_is_still_open(windows_child, monkeypatch):
+    home, profile, _ = windows_child
+    fake = _SecurityFake({
+        profile: _private_acl(), home.parent: _private_acl(), home: _private_acl(_SANDBOX_SID),
+    }, stick=True)
+    _use_security(monkeypatch, fake)
+    with pytest.raises(ValueError, match="outside the current user"):
+        provider_data_windows.storage_directory(home)
+    assert any(path == home and flags == _PROTECTED_DACL for path, flags in fake.sets)
+
+
+def test_child_home_acl_reset_refuses_another_owners_directory(windows_child, monkeypatch):
+    home, profile, _ = windows_child
+    fake = _SecurityFake({
+        profile: _private_acl(), home.parent: _private_acl(), home: _private_acl(_SANDBOX_SID),
+    }, owners={home: _OTHER_SID})
+    _use_security(monkeypatch, fake)
+    with pytest.raises(ValueError, match="owned by the current user"):
+        provider_data_windows.storage_directory(home)
+    assert fake.sets == []
+
+
+def test_child_home_acl_reset_refuses_a_reparse_point(windows_child, monkeypatch):
+    home, profile, _ = windows_child
+    target = home.with_name("real-child")
+    home.rename(target)
+    home.symlink_to(target, target_is_directory=True)
+    fake = _SecurityFake({profile: _private_acl(), home.parent: _private_acl(), target: _private_acl(_SANDBOX_SID)})
+    _use_security(monkeypatch, fake)
+    with pytest.raises(ValueError, match="without reparse points"):
+        provider_data_windows.storage_directory(home)
+    assert fake.sets == []
+
+
+def test_grok_home_with_extra_aces_is_not_rewritten(windows_child, monkeypatch):
+    home, profile, _ = windows_child
+    grok = profile / ".grok"
+    fake = _SecurityFake({
+        profile: _private_acl(), home.parent: _private_acl(), grok: _private_acl(_SANDBOX_SID),
+    })
+    _use_security(monkeypatch, fake)
+    with pytest.raises(ValueError, match="outside the current user"):
+        provider_data_windows.real_grok_home()
+    assert fake.sets == []
+
+
 def _offer(home, row):
     provider_data_child.store_offers(home, _FINGERPRINT, [row.offer()])
 
@@ -301,7 +597,7 @@ def test_windows_storage_rejects_unsafe_paths(windows_child, tmp_path, monkeypat
         with pytest.raises(ValueError, match="LOCALAPPDATA"):
             provider_data_storage.private_directory(outside)
     else:
-        def reject(path, *, private):
+        def reject(path, *, private=False, repair=False):
             if path == home and private:
                 raise ValueError("unsafe ACL")
 

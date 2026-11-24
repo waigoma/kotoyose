@@ -792,6 +792,51 @@ test('the installer defaults to the base runtime and sign-in, with an optional f
   assert.match(installer, /kotoyose-child-background\.exe/);
 });
 
+test('a stored catalog error is shown and a matching declaration replaces its built-in card', async () => {
+  const ui = browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/components') return [200, {
+      providers: [
+        component.providers[0],
+        { id: 'cursor', name: 'Cursor', initial: 'C', tone: 'cli', driver: 'cli.print', packages: [], aliases: [], quota: false },
+      ],
+      installed: [
+        component.installed[0],
+        { id: 'cursor', packages: {}, system_cli: false, bundled_cli: false, choice: 'bundled', turns_supported: false, sdk_importable: false, managed_available: false },
+      ],
+      can_manage_packages: true,
+      needs_reinstall: [],
+    }];
+    if (path === '/api/provider-declarations') {
+      return [200, {
+        error: 'provider storage ACL grants access outside the current user',
+        host_fingerprint: 'ab'.repeat(32),
+        offers: [{ id: 'claude', profile_id: 'claude', capability: 'read', sha256: 'cd'.repeat(32), display_name: 'Claude', status: 'pending' }],
+      }];
+    }
+    assert.fail(path);
+  });
+  await flush();
+  ui.showProviders();
+  await flush();
+  const rows = ui.elements.get('component-rows');
+  const cards = rows.querySelectorAll('article');
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].querySelectorAll('h2')[0].textContent, 'Claude');
+  assert.equal(insideDetails(findButton(cards[0], 'Review approval')), false);
+  assert.equal(findButton(cards[0], 'Repair'), undefined);
+  const unavailable = rows.querySelectorAll('details').find((node) => node.className === 'unavailable-providers');
+  assert.equal(unavailable.open, false);
+  assert.match(unavailable.querySelectorAll('summary')[0].textContent, /Not available on this child/);
+  assert.match(unavailable.querySelectorAll('li')[0].textContent, /Cursor/);
+  const notice = ui.elements.get('host-declarations');
+  assert.equal(notice.querySelectorAll('p')[0].textContent, 'provider storage ACL grants access outside the current user');
+  assert.equal(notice.querySelectorAll('p')[0].attributes.get('data-error'), '');
+  assert.equal(notice.querySelectorAll('h2').length, 0);
+});
+
 test('host declarations render only the validated preview for this machine', async () => {
   const poisoned = JSON.stringify({
     identity: { display_name: 'Spoofed', publisher: 'Other OS' },
@@ -844,7 +889,7 @@ test('host declarations render only the validated preview for this machine', asy
     if (typeof node.textContent === 'string' && node.textContent) texts.push(node.textContent);
     for (const child of node.children || []) walk(child);
   };
-  walk(ui.elements.get('host-declarations'));
+  walk(ui.elements.get('component-rows'));
   const shown = texts.join('\n');
   assert.match(shown, /Fake <img src=x>/);
   assert.match(shown, /Example & Co/);
@@ -864,7 +909,7 @@ test('host declarations render only the validated preview for this machine', asy
   assert.equal(providersScript.includes('offer.document'), false);
   assert.equal(providersScript.includes('declarationCommands'), false);
   const renderer = providersScript.slice(
-    providersScript.indexOf('function renderHostDeclarations'),
+    providersScript.indexOf('function renderDeclarationCard'),
     providersScript.indexOf('async function loadHostDeclarations'),
   );
   assert.equal(renderer.includes('JSON.parse'), false);
@@ -910,11 +955,12 @@ test('an approved declaration can retry installation and open its device login',
     return [200, { state: 'running', url: 'https://auth.x.ai/device', device_code: 'ABCD-1234' }];
   });
   await flush();
-  const cards = () => ui.elements.get('host-declarations').querySelectorAll('article');
+  const cards = () => ui.elements.get('component-rows').querySelectorAll('article');
   const card = () => cards()[0];
   const click = (label) => findButton(card(), label).listeners.get('click')();
   assert.equal(findButton(card(), 'Install'), undefined);
-  await click('Approve');
+  assert.equal(insideDetails(findButton(card(), 'Review approval')), false);
+  await click('Review approval');
   assert.equal(cardResult(card()).textContent, 'Succeeded. The host declaration was approved.');
   assert.equal(findButton(card(), 'Log in'), undefined);
   await click('Install');
@@ -959,12 +1005,16 @@ for (const maximum of ['write', 'mcp']) test(`a ${maximum} declaration offers ex
     return [200, {}];
   });
   await flush();
-  const card = () => ui.elements.get('host-declarations').querySelectorAll('article')[0];
+  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
   const click = (label) => findButton(card(), label).listeners.get('click')();
-  assert.ok(findButton(card(), 'Approve write'));
-  assert.equal(Boolean(findButton(card(), 'Approve MCP')), maximum === 'mcp');
+  const review = findButton(card(), 'Review approval');
+  assert.equal(insideDetails(review), false);
+  assert.match(review.className, /\bbtn-primary\b/);
+  assert.equal(findButton(card(), 'Approve write'), undefined);
+  assert.equal(findButton(card(), 'Approve MCP'), undefined);
   assert.ok(card().querySelectorAll('p').some((p) => /work folder.*without network.*home folder.*Read stays available/.test(p.textContent)));
-  await click('Approve read');
+  await click('Review approval');
+  assert.equal(insideDetails(findButton(card(), 'Approve write')), true);
   await click('Approve write');
   assert.deepEqual(approvals, [{ sha256, capability: 'read' }, { sha256, capability: 'write' }]);
   assert.ok(card().querySelectorAll('p').some((p) => p.textContent === 'Approved capability write'));
@@ -1006,7 +1056,7 @@ test('Windows unrestricted approval needs a server warning and a fresh one-time 
     return [200, {}];
   });
   await flush();
-  const card = () => ui.elements.get('host-declarations').querySelectorAll('article')[0];
+  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
   const confirm = card().querySelectorAll('input')[0];
   const approve = findButton(card(), 'Approve unrestricted');
   const review = findButton(card(), 'Review unrestricted approval');

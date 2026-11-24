@@ -59,7 +59,15 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))
     }
     #[cfg(windows)]
-    builder.create(path)
+    {
+        builder.create(path)?;
+        // The profile ACL is not ours to rewrite. The child home breaks inheritance
+        // so sandbox ACEs on LocalAppData do not grant access to child state.
+        if home().ok().is_some_and(|home| home == path) {
+            windows::own_child_home(path)?;
+        }
+        Ok(())
+    }
 }
 
 pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {

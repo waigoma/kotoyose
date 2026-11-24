@@ -5,6 +5,8 @@ let componentsLoading = false;
 let providerVisit = 0;
 const providerCards = new Map();
 const declarationCards = new Map();
+let componentView = { providers: [], installed: [], needs_reinstall: [] };
+let declarationView = { offers: [] };
 const loginStates = new Map();
 const startingLogins = new Set();
 const cancellingLogins = new Set();
@@ -173,15 +175,255 @@ async function applyCardChange(operation, task) {
   }
 }
 
-function renderProviders({ providers, installed, can_manage_packages: canManage, needs_reinstall: needsReinstall, error }) {
+function namesOf(provider) {
+  return [provider.id, provider.provider, provider.profile, ...(provider.aliases || [])].filter(Boolean);
+}
+
+function offerMatches(offer, provider) {
+  const names = namesOf(provider);
+  return names.includes(offer.id) || (offer.profile_id && names.includes(offer.profile_id));
+}
+
+function unavailableOnThisChild(provider, probe) {
+  if (!probe) return false;
+  if (provider.packages.length > 0) return !probe.turns_supported;
+  return !probe.managed_available;
+}
+
+function primaryButton(label, action) {
+  const control = button(label, action);
+  control.className += ' btn-primary';
+  return control;
+}
+
+function declarationStep(offer) {
+  if (offer.status !== 'approved') {
+    if (offer.capability === 'unrestricted') return 'review-unrestricted';
+    if (['read', 'write', 'mcp'].includes(offer.capability)) return 'review';
+    return null;
+  }
+  const driver = offer.driver || offer.id;
+  const enabled = savedPolicy?.adapters.includes(driver) ?? false;
+  if (!offer.installed && offer.can_install) return 'install';
+  if (offer.installed && offer.local_login) {
+    const state = loginStates.get(offer.id)?.state;
+    if (state === 'logged_in') return enabled ? null : 'use';
+    if (['logged_out', 'failed', 'cancelled', 'unknown'].includes(state)) return 'login';
+    return null;
+  }
+  if (offer.installed) return enabled ? null : 'use';
+  return null;
+}
+
+function renderDeclarationPrimary(entry, offer) {
+  if (entry.confirming) return;
+  const primary = entry.primary;
+  primary.replaceChildren();
+  entry.loginButton = null;
+  const endpoint = `provider-declarations/${offer.id}`;
+  const step = declarationStep(offer);
+  if (step === 'review') {
+    primary.append(primaryButton(text.reviewApproval, () => entry.run(
+      () => api(endpoint, { sha256: offer.sha256, capability: 'read' }), text.declarationApproved)));
+  } else if (step === 'review-unrestricted') {
+    let nonce;
+    const warning = textLine('p', '', '');
+    warning.hidden = true;
+    const confirm = checkBox(text.unrestrictedConfirm, (checked) => {
+      approval.disabled = !nonce || !checked;
+    });
+    const reset = () => {
+      nonce = undefined;
+      warning.hidden = true;
+      confirm.wrapper.hidden = true;
+      confirm.input.checked = false;
+      approval.hidden = true;
+      approval.disabled = true;
+      approval.className = approval.className.replace(' btn-primary', '');
+      if (!review.className.includes('btn-primary')) review.className += ' btn-primary';
+      entry.confirming = false;
+    };
+    const review = primaryButton(text.reviewUnrestrictedApproval, () => entry.run(async () => {
+      reset();
+      entry.confirming = true;
+      const challenge = await api(`${endpoint}/confirmation`, { sha256: offer.sha256 });
+      nonce = challenge.nonce;
+      warning.textContent = challenge.warning;
+      warning.hidden = false;
+      confirm.wrapper.hidden = false;
+      approval.hidden = false;
+      review.className = review.className.replace(' btn-primary', '');
+      if (!approval.className.includes('btn-primary')) approval.className += ' btn-primary';
+    }, text.confirmWithin, { reload: false }));
+    const approval = button(text.approveUnrestricted, () => {
+      if (!nonce || !confirm.input.checked) return undefined;
+      return entry.run(() => {
+        const confirmation = nonce;
+        reset();
+        return api(endpoint, { sha256: offer.sha256, capability: 'unrestricted', nonce: confirmation });
+      }, text.declarationApproved);
+    });
+    reset();
+    primary.append(review, warning, confirm.wrapper, approval);
+  } else if (step === 'install') {
+    primary.append(primaryButton(text.install, () => entry.run(
+      () => api(`${endpoint}/install`, { sha256: offer.sha256 }), text.declarationInstalled)));
+  } else if (step === 'login') {
+    entry.loginButton = primaryButton(text.logIn, () => startLogin(offer.id));
+    primary.append(entry.loginButton);
+  } else if (step === 'use') {
+    primary.append(primaryButton(text.useOnChild, () => changeProviderPolicy(entry.provider, 'adapters', true)));
+  }
+  primary.disabled = closed || Boolean(entry.operation.busy);
+}
+
+function renderDeclarationCard(offer, payload, previous) {
+  const operation = previous && previous.sha256 === offer.sha256 ? previous.operation : operationPanel();
+  const card = element('article', 'card provider-card');
+  const mark = element('span', 'provider-mark is-cli', (offer.display_name || offer.id || '?').slice(0, 1).toUpperCase());
+  mark.setAttribute('aria-hidden', 'true');
+  const title = element('div', 'provider-title');
+  title.append(element('h2', 'card-title', offer.display_name || offer.id || ''), element('span', 'row-sub mono', offer.driver || offer.id || ''));
+  const heading = element('div', 'provider-heading');
+  heading.append(mark, title);
+  const header = element('div', 'card-head');
+  header.append(heading);
+  const content = element('div', 'card-body form');
+  const primary = element('fieldset', 'actions');
+  const details = element('details');
+  details.open = previous?.details?.open ?? false;
+  const info = element('div', 'form');
+  const offersWrite = offer.capability === 'write' || offer.capability === 'mcp';
+  info.append(
+    textLine('p', '', offer.publisher || ''),
+    textLine('p', 'hint', text.hostFingerprint(payload.host_fingerprint || '')),
+    textLine('p', 'hint', text.declarationSha(offer.sha256 || '')),
+    textLine('p', '', text.declarationStatus(offer.status || 'pending')),
+    textLine('p', '', text.declarationPlatform(offer.platform || '')),
+    textLine('p', '', text.declarationBinary(offer.binary || '')),
+    textLine('p', '', text.declarationVersion(offer.version || '')),
+    textLine('p', '', offer.rights || ''),
+  );
+  if (offer.approved_capability) info.append(textLine('p', '', text.approvedCapability(offer.approved_capability)));
+  if (offersWrite) info.append(textLine('p', '', text.declarationWriteRights));
+  if (offer.capability === 'mcp') info.append(textLine('p', '', text.declarationMcpRights));
+  for (const artifact of offer.artifacts || []) {
+    info.append(textLine('p', '', `${artifact.platform || ''} ${artifact.url || ''} ${artifact.sha256 || ''}`));
+  }
+  const network = offer.network || {};
+  info.append(textLine('p', '', `download ${((network.download_hosts) || []).join(' ')} login ${((network.login_hosts) || []).join(' ')} runtime ${((network.runtime_hosts) || []).join(' ')}`));
+  info.append(textLine('p', '', `output_guard_env ${(offer.output_guard_env || []).join(' ')}`));
+  const commands = element('ul');
+  for (const command of offer.commands || []) {
+    const argv = Array.isArray(command.argv) ? command.argv.join(' ') : '';
+    commands.append(textLine('li', '', `${command.operation || ''}: ${argv}`));
+  }
+  info.append(element('h4', '', text.commandsHeading), commands);
+  const actions = element('fieldset', 'actions');
+  const provider = {
+    id: offer.id, driver: offer.driver || offer.id, aliases: [],
+    local_login: Boolean(offer.installed && offer.local_login),
+  };
+  const entry = { provider, operation, actions, primary, sha256: offer.sha256, details, declaration: true };
+  const endpoint = `provider-declarations/${offer.id}`;
+  entry.run = async (request, reason, { reload = true } = {}) => {
+    if (operation.busy || closed) return;
+    operation.busy = true;
+    actions.disabled = true;
+    primary.disabled = true;
+    try {
+      const ok = await applyCardChange(operation, async () => {
+        await request();
+        return { ok: true, message: reason };
+      });
+      if (ok && reload) {
+        await loadHostDeclarations();
+        if (declarationCards.get(offer.id)?.provider.local_login) checkLogin(offer.id, providerVisit);
+      }
+    } finally {
+      operation.busy = false;
+      const current = declarationCards.get(offer.id);
+      if (current?.operation === operation) {
+        current.actions.disabled = closed;
+        current.primary.disabled = closed;
+      }
+    }
+  };
+  const approve = (label, capability) => button(label, () => entry.run(
+    () => api(endpoint, { sha256: offer.sha256, capability }), text.declarationApproved));
+  if (offer.status === 'approved') {
+    actions.append(button(text.revoke, () => entry.run(async () => {
+      await api(endpoint, undefined, 'DELETE');
+      loginStates.delete(offer.id);
+    }, text.declarationRevoked)));
+    if (offersWrite && offer.approved_capability === 'read') actions.append(approve(text.approveWrite, 'write'));
+    if (offer.capability === 'mcp' && ['read', 'write'].includes(offer.approved_capability)) {
+      actions.append(approve(text.approveMcp, 'mcp'));
+    }
+  }
+  details.append(element('summary', '', text.declarationDetails), info, actions);
+  content.append(primary);
+  if (provider.local_login) {
+    const login = element('div', 'form');
+    const adapter = checkBox(text.useOnChild, (enable) => changeProviderPolicy(provider, 'adapters', enable));
+    Object.assign(entry, { login, adapter: adapter.input, cliAvailable: true });
+    renderLogin(entry);
+    details.append(adapter.wrapper);
+    content.append(login);
+  }
+  entry.refreshPrimary = () => renderDeclarationPrimary(entry, offer);
+  entry.refreshPrimary();
+  content.append(details, operation.panel);
+  card.append(header, content);
+  actions.disabled = closed || Boolean(operation.busy);
+  return { card, entry };
+}
+
+function unavailableGroup(providers) {
+  const group = element('details', 'unavailable-providers');
+  group.open = false;
+  group.append(element('summary', '', text.notAvailableOnChild));
+  const list = element('ul', 'component-details');
+  for (const provider of providers) {
+    const reason = provider.packages.length ? text.childTurnsUnavailable : text.cliPlatformUnavailable;
+    list.append(element('li', '', `${provider.name} — ${reason}`));
+  }
+  group.append(list);
+  return group;
+}
+
+function renderProviders(payload) {
+  componentView = payload || componentView;
+  renderProviderPage();
+}
+
+function renderProviderPage() {
+  const { providers = [], installed = [], can_manage_packages: canManage, needs_reinstall: needsReinstall = [], error } = componentView;
   const container = byId('component-rows');
   const previousCards = new Map(providerCards);
+  const previousDeclarations = new Map(declarationCards);
   container.replaceChildren();
   providerCards.clear();
+  declarationCards.clear();
   message('components-warning', error || (canManage ? '' : text.packageUnavailable));
+  const offers = Array.isArray(declarationView.offers) ? declarationView.offers : [];
+  const usedOffers = new Set();
+  const unavailable = [];
 
   for (const provider of providers) {
+    const offer = offers.find((item) => !usedOffers.has(item) && offerMatches(item, provider));
+    if (offer) {
+      usedOffers.add(offer);
+      const built = renderDeclarationCard(offer, declarationView, previousDeclarations.get(offer.id));
+      container.append(built.card);
+      declarationCards.set(offer.id, built.entry);
+      continue;
+    }
     const probe = installed.find((row) => row.id === provider.id);
+    if (unavailableOnThisChild(provider, probe)) {
+      unavailable.push(provider);
+      continue;
+    }
     const previous = previousCards.get(provider.id);
     const operation = previous?.operation ?? operationPanel();
     const row = element('article', 'card provider-card');
@@ -203,7 +445,7 @@ function renderProviders({ providers, installed, can_manage_packages: canManage,
     quota.wrapper.title = text.quotaHint;
     if (sdk) checks.append(adapter.wrapper);
     if (provider.quota) checks.append(quota.wrapper);
-    const unavailable = element('p', 'hint', sdk ? text.adapterUnavailable : text.childTurnsUnavailable);
+    const availability = element('p', 'hint', sdk ? text.adapterUnavailable : text.childTurnsUnavailable);
     const versions = provider.packages.map((pkg) => probe?.packages[pkg]).filter(Boolean);
     const needsRepair = needsReinstall.includes(provider.id)
       || (versions.length > 0 && (versions.length < provider.packages.length || !probe.sdk_importable));
@@ -225,17 +467,24 @@ function renderProviders({ providers, installed, can_manage_packages: canManage,
     runtime.append(details);
 
     const body = element('div', 'card-body form');
-    body.append(login, checks, unavailable, runtime, operation.panel);
+    body.append(login, checks, availability, runtime, operation.panel);
     row.append(header, body);
     container.append(row);
     const cliAvailable = probe?.choice === 'system' ? probe.system_cli : probe?.bundled_cli;
     const card = {
       provider, login, details, runtime, cliAvailable, operation,
-      adapter: adapter.input, quota: quota.input, unavailable,
+      adapter: adapter.input, quota: quota.input, unavailable: availability,
     };
     providerCards.set(provider.id, card);
     renderLogin(card);
   }
+  for (const offer of offers) {
+    if (usedOffers.has(offer)) continue;
+    const built = renderDeclarationCard(offer, declarationView, previousDeclarations.get(offer.id));
+    container.append(built.card);
+    declarationCards.set(offer.id, built.entry);
+  }
+  if (unavailable.length) container.append(unavailableGroup(unavailable));
   updateProviderPolicyControls();
   updateProviderRuntimeControls();
 }
@@ -271,7 +520,7 @@ function renderLogin(card) {
   const line = element('div', 'status-row');
   line.append(status);
   const signedInState = ['logged_in', 'logged_out'].includes(view.state);
-  if (signedInState || (['unknown', 'failed', 'cancelled'].includes(view.state) && card.cliAvailable)) {
+  if (!card.declaration && (signedInState || (['unknown', 'failed', 'cancelled'].includes(view.state) && card.cliAvailable))) {
     card.loginButton = button(text.logIn, () => startLogin(provider.id));
     if (view.state === 'logged_out') card.loginButton.className += ' btn-primary';
     line.append(card.loginButton);
@@ -317,6 +566,7 @@ function setLogin(provider, view) {
   loginStates.set(provider, view);
   const card = providerCards.get(provider) || declarationCards.get(provider);
   if (card?.login) renderLogin(card);
+  if (card?.refreshPrimary) card.refreshPrimary();
   updateProviderRuntimeControls();
 }
 
@@ -413,157 +663,21 @@ function textLine(tag, className, value) {
 }
 
 function renderHostDeclarations(payload) {
+  declarationView = payload && typeof payload === 'object' ? payload : { offers: [] };
   const host = document.getElementById('host-declarations');
-  if (!host) return;
-  const previousCards = new Map(declarationCards);
-  host.replaceChildren();
-  declarationCards.clear();
-  host.append(textLine('h2', 'card-title', 'Host declarations'));
-  const offers = payload && Array.isArray(payload.offers) ? payload.offers : [];
-  if (!offers.length) {
-    host.append(textLine('p', 'hint', payload && payload.error
-      ? payload.error
-      : 'No declarations have been offered by the linked host.'));
-    return;
+  if (host) {
+    host.replaceChildren();
+    const offers = Array.isArray(declarationView.offers) ? declarationView.offers : [];
+    if (declarationView.error) {
+      const note = textLine('p', 'hint', declarationView.error);
+      note.setAttribute('role', 'status');
+      note.setAttribute('data-error', '');
+      host.append(note);
+    } else if (!offers.length) {
+      host.append(textLine('p', 'hint', text.noDeclarations));
+    }
   }
-  for (const offer of offers) {
-    const previous = previousCards.get(offer.id);
-    const operation = previous && previous.sha256 === offer.sha256
-      ? previous.operation : operationPanel();
-    const card = element('article', 'card provider-card');
-    const content = element('div', 'card-body form');
-    content.append(
-      textLine('h3', '', offer.display_name || offer.id || ''),
-      textLine('p', '', offer.publisher || ''),
-      textLine('p', 'hint', `Host ${payload.host_fingerprint || ''}`),
-      textLine('p', 'hint', `SHA-256 ${offer.sha256 || ''}`),
-      textLine('p', '', `Status ${offer.status || 'pending'}`),
-      textLine('p', '', `Platform ${offer.platform || ''}`),
-      textLine('p', '', `Binary ${offer.binary || ''}`),
-      textLine('p', '', `Version ${offer.version || ''}`),
-      textLine('p', '', offer.rights || ''),
-    );
-    if (offer.approved_capability) {
-      content.append(textLine('p', '', `Approved capability ${offer.approved_capability}`));
-    }
-    const offersWrite = offer.capability === 'write' || offer.capability === 'mcp';
-    if (offersWrite) {
-      content.append(textLine('p', '', text.declarationWriteRights));
-    }
-    if (offer.capability === 'mcp') {
-      content.append(textLine('p', '', text.declarationMcpRights));
-    }
-    for (const artifact of offer.artifacts || []) {
-      content.append(textLine('p', '', `${artifact.platform || ''} ${artifact.url || ''} ${artifact.sha256 || ''}`));
-    }
-    const network = offer.network || {};
-    content.append(textLine(
-      'p', '',
-      `download ${((network.download_hosts) || []).join(' ')} login ${((network.login_hosts) || []).join(' ')} runtime ${((network.runtime_hosts) || []).join(' ')}`,
-    ));
-    content.append(textLine('p', '', `output_guard_env ${(offer.output_guard_env || []).join(' ')}`));
-    const commands = element('ul');
-    for (const command of offer.commands || []) {
-      const argv = Array.isArray(command.argv) ? command.argv.join(' ') : '';
-      commands.append(textLine('li', '', `${command.operation || ''}: ${argv}`));
-    }
-    content.append(element('h4', '', 'Commands'), commands);
-    const endpoint = `provider-declarations/${offer.id}`;
-    const actions = element('fieldset', 'actions');
-    actions.disabled = closed || Boolean(operation.busy);
-    const run = async (request, reason, { reload = true } = {}) => {
-      if (operation.busy || closed) return;
-      operation.busy = true;
-      actions.disabled = true;
-      try {
-        const ok = await applyCardChange(operation, async () => {
-          await request();
-          return { ok: true, message: reason };
-        });
-        if (ok && reload) {
-          await loadHostDeclarations();
-          if (declarationCards.get(offer.id)?.provider.local_login) checkLogin(offer.id, providerVisit);
-        }
-      } finally {
-        operation.busy = false;
-        const current = declarationCards.get(offer.id);
-        if (current?.operation === operation) current.actions.disabled = closed;
-      }
-    };
-    const approve = (label, capability) => button(label, () => run(
-      () => api(endpoint, { sha256: offer.sha256, capability }), text.declarationApproved));
-    if (offer.status === 'approved') {
-      if (offer.installed) actions.append(textLine('p', 'hint', text.managedCli));
-      else if (offer.can_install) {
-        actions.append(button(text.install, () => run(
-          () => api(`${endpoint}/install`, { sha256: offer.sha256 }), text.declarationInstalled)));
-      }
-      actions.append(button(text.revoke, () => run(async () => {
-        await api(endpoint, undefined, 'DELETE');
-        loginStates.delete(offer.id);
-      }, text.declarationRevoked)));
-      if (offersWrite && offer.approved_capability === 'read') {
-        actions.append(approve(text.approveWrite, 'write'));
-      }
-      if (offer.capability === 'mcp' && ['read', 'write'].includes(offer.approved_capability)) {
-        actions.append(approve(text.approveMcp, 'mcp'));
-      }
-    } else if (offer.capability === 'unrestricted') {
-      let nonce;
-      const warning = textLine('p', '', '');
-      warning.hidden = true;
-      const confirm = checkBox('I understand Grok will run with my rights on this PC.', (checked) => {
-        approval.disabled = !nonce || !checked;
-      });
-      const reset = () => {
-        nonce = undefined;
-        warning.hidden = true;
-        confirm.wrapper.hidden = true;
-        confirm.input.checked = false;
-        approval.hidden = true;
-        approval.disabled = true;
-      };
-      const review = button('Review unrestricted approval', () => run(async () => {
-        reset();
-        const challenge = await api(`${endpoint}/confirmation`, { sha256: offer.sha256 });
-        nonce = challenge.nonce;
-        warning.textContent = challenge.warning;
-        warning.hidden = false;
-        confirm.wrapper.hidden = false;
-        approval.hidden = false;
-      }, 'Confirm within 60 seconds', { reload: false }));
-      const approval = button('Approve unrestricted', () => {
-        if (!nonce || !confirm.input.checked) return;
-        return run(() => {
-          const confirmation = nonce;
-          reset();
-          return api(endpoint, { sha256: offer.sha256, capability: 'unrestricted', nonce: confirmation });
-        }, text.declarationApproved);
-      });
-      reset();
-      actions.append(review, warning, confirm.wrapper, approval);
-    } else if (offersWrite) {
-      actions.append(approve(text.approveRead, 'read'), approve(text.approveWrite, 'write'));
-      if (offer.capability === 'mcp') actions.append(approve(text.approveMcp, 'mcp'));
-    } else if (offer.capability === 'read') {
-      actions.append(approve(text.approve, 'read'));
-    }
-    content.append(actions, operation.panel);
-    const provider = { id: offer.id, driver: offer.id, local_login: Boolean(offer.installed && offer.local_login) };
-    const entry = { provider, operation, actions, sha256: offer.sha256 };
-    declarationCards.set(offer.id, entry);
-    if (provider.local_login) {
-      const login = element('div', 'form');
-      const adapter = checkBox(text.useOnChild, (enable) => changeProviderPolicy(provider, 'adapters', enable));
-      Object.assign(entry, { login, adapter: adapter.input, cliAvailable: true });
-      renderLogin(entry);
-      content.append(login, adapter.wrapper);
-    }
-    card.append(content);
-    host.append(card);
-  }
-  updateProviderPolicyControls();
-  updateProviderRuntimeControls();
+  renderProviderPage();
 }
 
 async function loadHostDeclarations() {

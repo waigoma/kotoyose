@@ -4,9 +4,11 @@
 //! fingerprint, content hash, OS, capability, and approval time.
 
 use std::{
+    collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -18,6 +20,36 @@ use serde_json::{Value, json};
 const MAX_OFFERS: usize = 16;
 const MAX_DOCUMENT: usize = 16 * 1024;
 const MAX_CATALOG: usize = 96 * 1024;
+
+fn store_errors() -> &'static Mutex<HashMap<PathBuf, String>> {
+    static ERRORS: std::sync::LazyLock<Mutex<HashMap<PathBuf, String>>> =
+        std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+    &ERRORS
+}
+
+pub(crate) fn store_failure_text(error: &str) -> String {
+    let mut line = error.lines().next().unwrap_or("").trim().to_owned();
+    if line.chars().count() > 300 {
+        line = line.chars().take(300).collect();
+        line.push('…');
+    }
+    line
+}
+
+pub(crate) fn note_store_failure(home: &Path, error: &str) {
+    let line = store_failure_text(error);
+    if line.is_empty() {
+        return;
+    }
+    store_errors()
+        .lock()
+        .expect("catalog errors")
+        .insert(home.to_path_buf(), line);
+}
+
+fn clear_store_failure(home: &Path) {
+    store_errors().lock().expect("catalog errors").remove(home);
+}
 
 fn root(home: &Path) -> PathBuf {
     home.join("provider-declarations")
@@ -135,6 +167,15 @@ fn python_validate(payload: &Value) -> Result<Value> {
 }
 
 pub fn store_catalog(home: &Path, payload: &Value) -> Result<()> {
+    let result = store_catalog_validated(home, payload);
+    match &result {
+        Ok(()) => clear_store_failure(home),
+        Err(err) => note_store_failure(home, &err.to_string()),
+    }
+    result
+}
+
+fn store_catalog_validated(home: &Path, payload: &Value) -> Result<()> {
     let offers = payload["offers"]
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("invalid provider catalog"))?;
@@ -162,10 +203,21 @@ pub fn store_catalog(home: &Path, payload: &Value) -> Result<()> {
 }
 
 pub fn list(home: &Path) -> Value {
-    match python_validate(&json!({"action": "preview", "home": home.to_string_lossy()})) {
-        Ok(value) => value,
-        Err(err) => json!({"offers": [], "error": err.to_string()}),
+    let mut value =
+        match python_validate(&json!({"action": "preview", "home": home.to_string_lossy()})) {
+            Ok(value) => value,
+            Err(err) => json!({"offers": [], "error": err.to_string()}),
+        };
+    if value.get("error").is_none()
+        && let Some(error) = store_errors()
+            .lock()
+            .expect("catalog errors")
+            .get(home)
+            .cloned()
+    {
+        value["error"] = json!(error);
     }
+    value
 }
 
 pub fn approve(
@@ -310,6 +362,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(list(&home)["offers"][0]["status"], "stale");
+        note_store_failure(
+            &home,
+            "provider storage ACL grants access outside the current user\nsecret",
+        );
+        assert_eq!(
+            list(&home)["error"],
+            "provider storage ACL grants access outside the current user"
+        );
+        assert!(!list(&home)["error"].as_str().unwrap().contains("secret"));
+        let again = document("Fake Tool");
+        store_catalog(
+            &home,
+            &json!({"offers":[{"id":"fake-cli","sha256":changed_sha,"document":again}]}),
+        )
+        .unwrap();
+        assert!(list(&home).get("error").is_none());
         revoke(&home, "fake-cli").unwrap();
         let _ = fs::remove_dir_all(home);
     }

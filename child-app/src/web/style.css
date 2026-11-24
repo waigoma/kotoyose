@@ -144,6 +144,8 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 .provider-card .checks { display: flex; flex-wrap: wrap; gap: 8px 20px; }
 .provider-card .login-form { margin-top: 8px; }
 .provider-card .login-link { color: var(--text); }
+.unavailable-providers { margin-top: 8px; }
+.unavailable-providers > summary { cursor: pointer; color: var(--text-2); }
 .sandbox-card select { width: fit-content; max-width: 100%; }
 #connection-enrollment { max-width: 560px; }
 #enrollment-reason { color: var(--negative); font-weight: 600; }
