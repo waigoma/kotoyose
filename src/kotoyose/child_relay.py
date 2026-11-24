@@ -88,10 +88,14 @@ async def fetch_child_quota(child: str, provider: str, profile: str | None, time
         await stream.close("quota_cancel")
 
 
-async def fetch_child_login_status(child: str, provider: str, profile: str | None, timeout: float) -> str:
+async def fetch_child_login_status(
+    child: str, provider: str, profile: str | None, timeout: float, *, require_feature: bool = False,
+) -> str:
     try:
         stream = ChildStream(child, feature=LOGIN_STATUS_FEATURE)
     except ChildFeatureUnsupported:
+        if require_feature:
+            raise
         return "unknown"
     try:
         async with asyncio.timeout(timeout):

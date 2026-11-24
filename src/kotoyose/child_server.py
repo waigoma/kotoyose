@@ -26,7 +26,7 @@ from .child_identity import (
     parse_host_address,
     pem_fingerprint,
 )
-from .child_pinned import normalize_child_provider
+from .child_pinned import adapter_matches_provider, normalize_child_provider
 from .child_protocol import (
     PROTOCOL_VERSION,
     PROVIDER_DATA_FEATURE,
@@ -94,12 +94,28 @@ class _Live:
     last_mono: float = 0.0
 
 
+@dataclass(frozen=True)
+class ChildConnectionStatus:
+    state: str
+    last_heartbeat: str | None = None
+    quota_shared: bool = False
+    enrolled_at: str | None = None
+
+
 _active_hub: "ChildHub | None" = None
 
 
 def active_child_hub() -> "ChildHub | None":
     """この process で待ち受けている hub。起動前は None。"""
     return _active_hub
+
+
+def _child_state(record: dict, online: bool) -> str:
+    if record.get("revoked"):
+        return "revoked"
+    if online:
+        return "online"
+    return "disconnected" if record.get("last_heartbeat") else "waiting"
 
 
 def child_generation(name: str) -> int | None:
@@ -222,14 +238,9 @@ class ChildHub:
         return self.issue_enrollment(address, ttl_seconds=ttl_seconds)["code"]
 
     def list_children(self) -> list[dict]:
-        now = time.monotonic()
-        limit = self.heartbeat_interval * self.missed_heartbeats
         rows = []
         for record in self.registry.children():
-            live = self._live.get(record.get("fingerprint") or "")
-            online = False
-            if live is not None and live.connected and not record.get("revoked"):
-                online = (now - live.last_mono) < limit
+            online = self._live_for_record(record) is not None
             catalog = record.get("mcp") or []
             names = [
                 item["name"] for item in catalog
@@ -237,6 +248,7 @@ class ChildHub:
             ] if isinstance(catalog, list) else []
             rows.append({
                 "adapters": list(record.get("adapters") or []),
+                "child_state": _child_state(record, online),
                 "enrolled_at": record.get("enrolled_at"),
                 "fingerprint": record.get("fingerprint"),
                 "generation": record.get("generation"),
@@ -260,7 +272,9 @@ class ChildHub:
 
     def live_for(self, name: str) -> _Live | None:
         """heartbeat が切れていない接続。offline なら None。"""
-        record = self.registry.get(name)
+        return self._live_for_record(self.registry.get(name))
+
+    def _live_for_record(self, record: dict | None) -> _Live | None:
         if record is None or record.get("revoked"):
             return None
         live = self._live.get(record.get("fingerprint") or "")
@@ -270,6 +284,26 @@ class ChildHub:
         if (time.monotonic() - live.last_mono) >= limit:
             return None
         return live
+
+    def connection_status(self, name: str, provider: str) -> ChildConnectionStatus:
+        record = self.registry.get(name)
+        if record is None:
+            return ChildConnectionStatus("not_enrolled")
+        live = self._live_for_record(record)
+        heartbeat = record.get("last_heartbeat")
+        if live is None:
+            return ChildConnectionStatus(_child_state(record, False), heartbeat)
+        normalized = normalize_child_provider(provider)
+        enabled = any(
+            normalize_child_provider(adapter) == normalized or adapter_matches_provider(adapter, normalized)
+            for adapter in record.get("adapters") or []
+        )
+        if not enabled:
+            return ChildConnectionStatus("not_enabled", heartbeat)
+        return ChildConnectionStatus(
+            "online", heartbeat, live.quota_providers is None or normalized in live.quota_providers,
+            record.get("enrolled_at"),
+        )
 
     def allocate_stream(self) -> int:
         """turn 用の stream id。0 は制御のまま残す。"""

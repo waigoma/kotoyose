@@ -3000,7 +3000,7 @@ assert.deepEqual(groupProviderItems(routes, resolve, config), [
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("case", ["reload", "picker", "settings"])
+@pytest.mark.parametrize("case", ["reload", "picker", "settings", "childConnections"])
 def test_console_admin_actions_in_node(tmp_path, case):
     import shutil
     import subprocess

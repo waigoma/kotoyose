@@ -1,6 +1,6 @@
 // Aliases: model presets that bind a route, agent placement, effort, and library attachments. Uses /admin/models endpoints.
 
-import { providerOf, providerPanels } from "../provider-ui.js";
+import { aliasChildBadge, loadChildConnectionBadges, providerOf, providerPanels, statusChip } from "../provider-ui.js";
 import { api } from "../api.js";
 import { el, rowMeta, attachmentTags } from "../dom.js";
 import { sanctionOf, trainingRiskLabel } from "../format.js";
@@ -65,7 +65,7 @@ function aliasStatus(config, preset) {
   return sanctionOf(sanction && sanction.sanction);
 }
 
-function aliasRow(name, preset, config, selected) {
+function aliasRow(name, preset, config, selected, childBadge) {
   const target = preset.route ? [preset.route] : [preset.provider || "direct", preset.model];
   const shape = preset.agent ? [preset.agent.place, preset.agent.surface] : ["chat only"];
   const status = aliasStatus(config, preset);
@@ -81,6 +81,7 @@ function aliasRow(name, preset, config, selected) {
   el("div", { class: "row-main" },
     el("span", { class: "row-title" }, name),
     rowMeta(target, shape),
+    statusChip(childBadge),
     attachmentTags(attachments),
     risk ? el("span", { class: "place-tag" }, risk) : null),
   official ? null : el("span", { class: "state-chip is-warning" }, status.label));
@@ -104,7 +105,7 @@ function matchesSearch(name, preset, config, needle) {
   return haystack.includes(needle);
 }
 
-function listCard(config, selected) {
+function listCard(config, selected, childBadges) {
   const models = config.models || {};
   const names = Object.keys(models).sort();
   const countNode = el("span", { class: "mono small muted" }, "");
@@ -134,7 +135,8 @@ function listCard(config, selected) {
     }
     rowsWrap.replaceChildren(...providerPanels(filtered,
       (name) => providerOf(config.routes?.[models[name].route], config),
-      config, ["alias", "aliases"], (name) => aliasRow(name, models[name], config, name === selected)));
+      config, ["alias", "aliases"], (name) => aliasRow(
+        name, models[name], config, name === selected, aliasChildBadge(config, models[name], childBadges))));
   }
 
   searchInput.addEventListener("input", () => {
@@ -474,7 +476,7 @@ function usedBySection(config, name, nativeOptions) {
     ...items);
 }
 
-function openAliasPeek(config, selected, nativeOptions, refresh) {
+function openAliasPeek(config, selected, nativeOptions, refresh, childBadges) {
   if (selected === null) return;
   const onClose = () => { location.hash = "#/aliases"; };
   const isNew = selected === NEW;
@@ -497,7 +499,7 @@ function openAliasPeek(config, selected, nativeOptions, refresh) {
   }
   const sub = isNew
     ? "An alias binds a route, optional agent limits, effort, and attachments."
-    : null;
+    : statusChip(aliasChildBadge(config, preset, childBadges));
   const badge = isNew || config.route_sanctions?.[preset.route]?.sanction === "official"
     ? null : { label: aliasStatus(config, preset).label, tone: "warning" };
   openPeek({
@@ -512,6 +514,8 @@ function openAliasPeek(config, selected, nativeOptions, refresh) {
 
 export async function renderAliases(main, { config, rest, refresh }) {
   const selected = rest[0] || null;
+  const childBadges = await loadChildConnectionBadges(config);
+  if (!main.isConnected) return;
   let nativeOptions = null;
   if (selected && selected !== NEW && (config.models || {})[selected]) {
     try {
@@ -528,7 +532,7 @@ export async function renderAliases(main, { config, rest, refresh }) {
         el("h1", { class: "page-title" }, "Aliases"),
         el("p", { class: "page-sub" }, "Model names clients call. Each alias binds a route, agent placement, effort, and attachments.")),
       el("a", { class: "btn btn-primary", href: `#/aliases/${NEW}` }, "New alias")),
-    listCard(config, selected),
+    listCard(config, selected, childBadges),
   );
-  openAliasPeek(config, selected, nativeOptions, refresh);
+  openAliasPeek(config, selected, nativeOptions, refresh, childBadges);
 }

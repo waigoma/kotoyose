@@ -15,7 +15,7 @@ import {
 } from "../format.js";
 import { createDirtyTracker, createSettingsDisclosure, openPeek } from "../peek.js";
 
-import { KNOWN_PROVIDERS, orderedProviderIds, providerPanelHead, cliVersionLabel } from "../provider-ui.js";
+import { KNOWN_PROVIDERS, childConnectionBadge, orderedProviderIds, providerPanelHead, cliVersionLabel, statusChip } from "../provider-ui.js";
 
 const NEW_CONNECTION = "new";
 const DRIVERS_OPEN_KEY = "kotoyose.console.providers.drivers-open";
@@ -383,6 +383,8 @@ function isKeyOrEndpointConnection(conn) {
 
 export function connectionAuthBadge(conn, setSecretNames) {
   const state = (conn && conn.state) || {};
+  const childBadge = childConnectionBadge(state);
+  if (childBadge) return childBadge;
   const auth = state.auth || "unknown";
   if (isKeyOrEndpointConnection(conn)) {
     if (auth === "ok") {
@@ -431,7 +433,11 @@ export function connectionAttention(conn, setSecretNames = new Set()) {
     }
   };
 
-  if (
+  if (state.child_state && badge.tone === "warning" && state.child_state !== "online") {
+    flag("warning", badge.label);
+  } else if (state.child_state === "revoked") {
+    flag("negative", badge.label);
+  } else if (
     auth === "expired"
     || auth === "logged_out"
     || auth === "login_required"
@@ -491,7 +497,6 @@ function probeConnectionControl(id, refresh, statusEl) {
 }
 
 function connectionRow(conn, selected, filterState) {
-  const { tone, label } = conn.badge;
   return el("a", {
     class: "connection-row",
     href: connectionHash(conn.id, filterState),
@@ -499,7 +504,7 @@ function connectionRow(conn, selected, filterState) {
   },
   el("span", { class: "connection-kind small muted" }, CONNECTION_KIND_LABELS[conn.kind] || conn.kind),
   el("span", { class: "connection-name" }, conn.id),
-  el("span", { class: `state-chip mono small${tone ? ` is-${tone}` : ""}` }, dot(tone), label),
+  statusChip(conn.badge),
   el("span", { class: "connection-chevron", "aria-hidden": "true" }, "›"));
 }
 
@@ -571,8 +576,9 @@ function providerSection(entry, config, machine, machineOk, {
   const status = ["negative", "warning", "", "positive"].find((tone) =>
     connections.some((conn) => (conn.attention.severity || conn.badge.tone) === tone));
   const signedOut = connections.some((conn) => ["logged_out", "login_required", "expired"].includes(conn.state?.auth));
-  const statusLabel = signedOut ? "Logged out"
-    : { negative: "Needs attention", warning: "Needs attention", positive: "OK" }[status] || "Unknown";
+  const childBadge = connections.length === 1 && childConnectionBadge(connections[0].state);
+  const statusLabel = childBadge?.label || (signedOut ? "Logged out"
+    : { negative: "Needs attention", warning: "Needs attention", positive: "OK" }[status] || "Unknown");
   const cliVersion = connections.find((conn) => conn.state?.cli_version)?.state.cli_version
     || [...drivers.keys()].filter((driver) => driver !== "cli.print")
       .map((driver) => machine?.drivers?.[driver]?.cli_version).find(Boolean);
@@ -1757,7 +1763,9 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
       el("dl", { class: "kv" },
         el("dt", {}, "Auth"),
         el("dd", { class: "mono" },
-          el("span", { class: "row-status" }, dot(badge.tone), badge.label)),
+          el("span", { class: "row-status" }, dot(badge.tone), badge.label),
+          badge.detail && state.child_state === "disconnected"
+            ? el("span", { class: "small muted" }, ` · ${badge.detail}`) : null),
         claudeSecretStatus,
         claudeDirStatus,
         el("dt", {}, "Data policy"),
@@ -1776,7 +1784,8 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
           ? [el("dt", {}, "Last error"), el("dd", { class: "error small" }, state.last_error)]
           : null),
       renderQuotaRows(state.quota, { via: quotaVia })
-        || (isChild ? el("p", { class: "small muted" }, "Quota unknown") : null)));
+        || (state.child_state === "online" && state.child_quota_shared === false
+          ? el("p", { class: "small muted" }, "Quota not shared") : null)));
     if (usesConfigDir || usesPrintCliLogin) {
       sections.push(cliConfigDirSection(conn, state, cli));
     } else if (!isChild && isClaudeSub) {

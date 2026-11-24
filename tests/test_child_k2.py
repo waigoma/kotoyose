@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ import pytest
 import yaml
 from fastapi import FastAPI
 
-from kotoyose import child_ops, cli_login, config, connections_probe
+from kotoyose import child_client, child_ops, cli_login, config, connections_probe
 from kotoyose.auth import require_basic_auth
 from kotoyose.child_client import ChildSession, child_session, enroll_child
 from kotoyose.child_identity import load_policy
@@ -27,7 +28,7 @@ from kotoyose.child_relay import (
 from kotoyose.child_server import ChildHub
 from kotoyose.config import HarnessConfig
 from kotoyose.connection_state_store import ConnectionStateStore
-from kotoyose.routes import admin_settings
+from kotoyose.routes import admin_children, admin_settings
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Runs fake CLI processes in Linux PTYs")
 
@@ -55,6 +56,13 @@ def allow_logins(home, *providers):
     policy = json.loads(path.read_text())
     policy["logins"] = list(providers)
     path.write_text(json.dumps(policy))
+
+
+def allow_adapters(home, monkeypatch, *adapters):
+    path = home / "policy.json"
+    policy = json.loads(path.read_text())
+    path.write_text(json.dumps({**policy, "adapters": adapters}))
+    monkeypatch.setattr(child_client, "available_adapters", lambda names, home: list(names))
 
 
 def child_config(provider="claude", **fields):
@@ -116,7 +124,7 @@ async def test_child_status_without_quota(child_home, fake_cli, monkeypatch, pro
     path = child_home / "policy.json"
     policy = json.loads(path.read_text())
     driver = "codex.app-server" if is_codex else "claude.agent-sdk"
-    path.write_text(json.dumps({**policy, "adapters": [driver]}))
+    allow_adapters(child_home, monkeypatch, driver)
     frames = []
     send = ChildSession.send_frame
 
@@ -133,8 +141,9 @@ async def test_child_status_without_quota(child_home, fake_cli, monkeypatch, pro
     )
     async with child_session(child_home):
         result = await connections_probe.probe_connection("sub", cfg=child_config(provider), store=store)
+        assert result["child_state"] == "online"
         assert (result["auth"], result["quota"], result["quota_source"], result["plan"], result["last_error"]) == (
-            auth, [], None, None, None,
+            auth, [], None, None, "child could not determine login status" if auth == "unknown" else None,
         )
         assert frames == [("status_result", {"state": state})]
 
@@ -150,6 +159,7 @@ async def test_child_status_without_quota(child_home, fake_cli, monkeypatch, pro
 
 
 async def test_old_child_without_login_status_feature(hub, child_home, monkeypatch):
+    allow_adapters(child_home, monkeypatch, "claude.agent-sdk")
     on_hello = hub._on_hello
 
     async def old_hello(ws, mux, payload):
@@ -173,10 +183,90 @@ async def test_old_child_without_login_status_feature(hub, child_home, monkeypat
             ChildStream("box", feature="login-status")
         assert await fetch_child_login_status("box", "claude", None, 2) == "unknown"
         result = await connections_probe.probe_connection("sub", cfg=child_config(), store=store)
-        assert (result["auth"], result["quota"], result["last_error"]) == ("unknown", [], None)
-        assert await store.get("sub") == result
+        assert (result["child_state"], result["auth"], result["quota"], result["last_error"]) == (
+            "online", "unknown", [], "child does not support login-status",
+        )
+        assert (await store.get("sub"))["last_error"] == result["last_error"]
         assert sent == ["quota"]
         assert hub.live_for("box") is not None
+
+
+async def test_console_child_presence_without_a_provider_probe(hub, child_home, monkeypatch):
+    cfg = child_config()
+    monkeypatch.setattr(admin_settings, "get_config", lambda: cfg)
+    monkeypatch.setattr("kotoyose.child_relay.fetch_child_quota", fail_host_launch)
+    monkeypatch.setattr("kotoyose.child_relay.fetch_child_login_status", fail_host_launch)
+    app = FastAPI()
+    app.include_router(admin_settings.router)
+    app.include_router(admin_children.router)
+    app.dependency_overrides[require_basic_auth] = lambda: None
+    app.state.child_hub = hub
+    app.state.connection_state_store = ConnectionStateStore()
+    await app.state.connection_state_store.upsert(
+        "sub", auth="ok", quota=[{"window": "5h", "used_percent": 24}], last_error="stale error",
+    )
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async def assert_state(expected, child_presence):
+            [conn] = (await client.get("/admin/connections")).json()["connections"]
+            [child] = (await client.get("/admin/children")).json()["children"]
+            probe = (await client.post("/admin/connections/sub/probe")).json()
+            assert child["child_state"] == child_presence
+            state = conn["state"]
+            assert state["child_state"] == expected
+            if child_presence == "online":
+                assert probe["state"]["last_heartbeat"] >= child["last_heartbeat"] >= state["last_heartbeat"]
+            else:
+                assert state["last_heartbeat"] == probe["state"]["last_heartbeat"] == child["last_heartbeat"]
+            assert state["quota"] == []
+            assert state["auth"] == "unknown"
+            assert state["last_error"] is None
+            for projected in (probe["state"], probe["connection"]["state"]):
+                assert {k: v for k, v in projected.items() if k != "last_heartbeat"} == {
+                    k: v for k, v in state.items() if k != "last_heartbeat"
+                }
+
+        await assert_state("waiting", "waiting")
+        # Advertising a different provider still leaves the child itself online.
+        allow_adapters(child_home, monkeypatch, "codex.app-server")
+        allow_logins(child_home, "claude")
+        async with child_session(child_home):
+            await assert_state("not_enabled", "online")
+            await hub.revoke("box")
+            await assert_state("revoked", "revoked")
+        await hub.stop()
+        del app.state.child_hub
+        monkeypatch.setenv("KOTOYOSE_CHILD_HOST_HOME", str(hub.home))
+        await assert_state("revoked", "revoked")
+
+
+async def test_reenrolled_child_starts_without_the_previous_login_or_quota(hub, child_home, tmp_path, monkeypatch):
+    cfg = child_config()
+    store = ConnectionStateStore()
+    await store.upsert(
+        "sub", auth="ok", checked_at=datetime.now(timezone.utc), quota=[{"window": "5h", "used_percent": 24}],
+    )
+    await hub.revoke("box")
+    new_home = tmp_path / "replacement-child"
+    await enroll_child(hub.issue_enrollment_code(f"127.0.0.1:{hub.port}"), new_home, name="box")
+    allow_adapters(new_home, monkeypatch, "claude.agent-sdk")
+    allow_logins(new_home, "claude")
+
+    async def timeout(*_args, **_kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr("kotoyose.child_relay.fetch_child_quota", timeout)
+    monkeypatch.setattr("kotoyose.child_relay.fetch_child_login_status", timeout)
+    async with child_session(new_home):
+        view = connections_probe.child_connection_view(cfg.connections["sub"], await store.get("sub"))
+        assert view["child_state"] == "online"
+        assert view["auth"] == "unknown"
+        assert view["checked_at"] is None
+        assert view["quota"] == []
+        probe = await connections_probe.probe_connection("sub", cfg=cfg, store=store)
+        assert probe["auth"] == "unknown"
+        assert probe["quota"] == []
+        assert (await store.get("sub"))["quota"] == []
 
 
 async def test_quota_sharing_updates_on_the_same_python_link(hub, child_home, monkeypatch):
@@ -184,6 +274,11 @@ async def test_quota_sharing_updates_on_the_same_python_link(hub, child_home, mo
         await ops._send(stream, "quota_result", {"auth": "ok", "quota": []})
 
     monkeypatch.setattr(child_ops.ChildOps, "_quota", quota)
+    allow_adapters(child_home, monkeypatch, "claude.agent-sdk")
+    conn = child_config().connections["sub"]
+    store = ConnectionStateStore()
+    state = await store.upsert("sub", auth="ok", checked_at=datetime.now(timezone.utc),
+                               quota=[{"window": "5h", "used_percent": 24}])
     async with child_session(child_home, heartbeat_interval=0.02):
         live = hub.live_for("box")
         with pytest.raises(ChildStreamError, match="quota refused by child policy"):
@@ -193,12 +288,16 @@ async def test_quota_sharing_updates_on_the_same_python_link(hub, child_home, mo
             while live.quota_providers != {"claude"}:
                 await asyncio.sleep(0.01)
         assert await fetch_child_quota("box", "claude", None, 2) == {"auth": "ok", "quota": []}
+        assert connections_probe.child_connection_view(conn, state)["quota"] == state["quota"]
         allow_logins(child_home)
         async with asyncio.timeout(2):
             while live.quota_providers:
                 await asyncio.sleep(0.01)
         with pytest.raises(ChildStreamError, match="quota refused by child policy"):
             await fetch_child_quota("box", "claude", None, 2)
+        view = connections_probe.child_connection_view(conn, state)
+        assert view["auth"] == "ok"
+        assert view["quota"] == []
         assert hub.live_for("box") is live
 
 
@@ -302,6 +401,7 @@ async def test_console_login_and_quota_online_then_offline(hub, child_home, fake
             sys.exit(2)
     """)
     allow_logins(child_home, "ClAuDe")
+    allow_adapters(child_home, monkeypatch, "claude.agent-sdk")
     cfg = child_config("anthropic")
     store = ConnectionStateStore()
     app = FastAPI()
@@ -337,12 +437,14 @@ async def test_console_login_and_quota_online_then_offline(hub, child_home, fake
             while hub.live_for("box") is not None:
                 await asyncio.sleep(0.01)
         rows = (await client.get("/admin/connections")).json()["connections"]
-        assert rows[0]["state"]["quota"] == []
         offline = await connections_probe.probe_connection("sub", cfg=cfg, store=store)
-        for key in ("auth", "plan", "quota", "quota_source", "expires_at"):
-            assert offline[key] == state[key]
-        assert offline["checked_at"] > state["checked_at"]
-        assert "offline" in offline["last_error"]
+        assert rows[0]["state"] == offline
+        assert offline["child_state"] == "disconnected"
+        assert offline["last_heartbeat"] == hub.registry.get("box")["last_heartbeat"]
+        assert offline["auth"] == "unknown"
+        assert offline["quota"] == []
+        assert offline["last_error"] is None
+        assert offline["checked_at"] == state["checked_at"]
     wire = repr(frames)
     for private in ("sk-ant-oat-never-relay", "private@example.invalid", "unexpected.invalid", "fake-code"):
         assert private not in wire
@@ -442,7 +544,7 @@ def process_running(pid):
         return False
 
 
-async def test_device_login_and_pinned_quota_rpc(child_home, fake_cli):
+async def test_device_login_and_pinned_quota_rpc(child_home, fake_cli, monkeypatch):
     home, install = fake_cli
     install("""
         import json
@@ -473,6 +575,7 @@ async def test_device_login_and_pinned_quota_rpc(child_home, fake_cli):
                 print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
     """)
     allow_logins(child_home, "grok")
+    allow_adapters(child_home, monkeypatch, "grok")
     cfg = child_config("grok", profile="grok")
     async with child_session(child_home):
         login = await cli_login.start_cli_login_session("sub", cfg=cfg)
@@ -505,6 +608,7 @@ async def test_windows_refuses_pty_but_runs_quota(child_home, fake_cli, monkeypa
     """)
     monkeypatch.setattr(child_ops, "sys", SimpleNamespace(platform="win32"))
     allow_logins(child_home, "anthropic")
+    allow_adapters(child_home, monkeypatch, "claude.agent-sdk")
     async with child_session(child_home):
         with pytest.raises(cli_login.CliLoginStartupError, match="Windows child does not support login relay"):
             await cli_login.start_cli_login_session("sub", cfg=child_config())
@@ -586,6 +690,7 @@ async def test_codex_quota_uses_official_sdk_without_reading_auth(child_home, fa
 
     monkeypatch.setattr(openai_codex, "AsyncCodex", Sdk)
     allow_logins(child_home, "codex")
+    allow_adapters(child_home, monkeypatch, "codex.app-server")
     async with child_session(child_home):
         state = await connections_probe.probe_connection(
             "sub", cfg=child_config("codex"), store=ConnectionStateStore(), force_refresh=True,
@@ -796,26 +901,40 @@ async def test_invalid_frames_in_both_directions_keep_the_link_open(hub, child_h
         assert item["label"] == "y" * LOGIN_MESSAGE_LIMIT
 
 
-@pytest.mark.parametrize("failure", [TimeoutError(), {
-    "auth": "unknown", "quota": [], "plan": None, "last_error": "quota unavailable",
-}])
-async def test_child_quota_errors_preserve_the_last_good_result(monkeypatch, failure):
+@pytest.mark.parametrize("failure", [
+    TimeoutError(),
+    {"auth": "unknown", "quota": [], "plan": None, "last_error": "quota unavailable"},
+    {"auth": "ok", "quota": [], "plan": None, "last_error": "quota unavailable"},
+])
+@pytest.mark.parametrize("status", ["logged_out", None])
+async def test_child_quota_errors_preserve_the_last_good_quota(child_home, monkeypatch, failure, status):
     async def fetch(*args):
         if isinstance(failure, TimeoutError):
             raise failure
         return failure
 
+    async def login_status(*_args, **_kwargs):
+        if status is None:
+            raise TimeoutError
+        return status
+
     monkeypatch.setattr("kotoyose.child_relay.fetch_child_quota", fetch)
+    allow_adapters(child_home, monkeypatch, "claude.agent-sdk")
+    allow_logins(child_home, "claude")
+    monkeypatch.setattr("kotoyose.child_relay.fetch_child_login_status", login_status)
     store = ConnectionStateStore()
     previous = await store.upsert(
         "sub", auth="ok", plan="Pro", quota=[{"window": "5h", "used_percent": 24}],
-        quota_source="claude_cli_usage", checked_at="2026-01-01T00:00:00+00:00",
+        quota_source="claude_cli_usage", checked_at=datetime.now(timezone.utc),
     )
-    state = await connections_probe.probe_connection("sub", cfg=child_config(), store=store)
-    assert state == {
-        **previous, "checked_at": state["checked_at"],
-        "last_error": "child quota timed out" if isinstance(failure, TimeoutError) else "quota unavailable",
-    }
+    async with child_session(child_home):
+        state = await connections_probe.probe_connection("sub", cfg=child_config(), store=store)
+    assert state["child_state"] == "online"
+    expected_auth = status or (failure["auth"] if isinstance(failure, dict) else "unknown")
+    assert state["auth"] == expected_auth
+    assert state["quota"] == previous["quota"]
+    quota_error = "child quota timed out" if isinstance(failure, TimeoutError) else "quota unavailable"
+    assert state["last_error"] == (f"child login status timed out / {quota_error}" if expected_auth == "unknown" else quota_error)
     assert state["checked_at"] > previous["checked_at"]
 
 

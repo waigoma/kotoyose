@@ -14,7 +14,7 @@ import shlex
 import shutil
 import signal
 import tempfile
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import urllib.parse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -46,6 +46,9 @@ from .connection_state_store import (
     default_connection_state,
     get_connection_state_store,
 )
+
+if TYPE_CHECKING:
+    from .child_server import ChildHub
 
 log = structlog.get_logger()
 
@@ -1568,29 +1571,76 @@ async def probe_endpoint_connection(
     )
 
 
-async def _probe_child_connection(child: str, conn: Connection, timeout: float) -> dict:
+_CHILD_QUOTA_DEFAULTS = {"quota": (), "quota_source": None, "plan": None, "expires_at": None}
+
+
+def child_connection_view(conn: Connection, state: dict[str, Any], *, hub: ChildHub | None = None) -> dict[str, Any]:
+    from .child_registry import child_on_name
+    from .child_server import ChildConnectionStatus, active_child_hub
+
+    child = child_on_name(conn.on)
+    if child is None:
+        return state
+    hub = hub or active_child_hub()
+    status = hub.connection_status(child, conn.provider) if hub else ChildConnectionStatus("not_enrolled")
+    if status.enrolled_at:
+        checked_at = _dt_or_none(state.get("checked_at"))
+        enrolled_at = _dt_or_none(status.enrolled_at)
+        if checked_at and enrolled_at and checked_at < enrolled_at:
+            state = default_connection_state(state["connection"])
+    view = {
+        **state,
+        "child_state": status.state,
+        "last_heartbeat": status.last_heartbeat,
+        "child_quota_shared": status.quota_shared,
+    }
+    if not status.quota_shared:
+        view.update(_CHILD_QUOTA_DEFAULTS, quota=[])
+    if status.state != "online":
+        view.update(auth="unknown", last_error=None)
+    elif view["auth"] == "unknown" and view.get("checked_at") and not view.get("last_error"):
+        view["last_error"] = "child could not determine login status"
+    return view
+
+
+async def _probe_child_connection(child: str, conn: Connection, timeout: float, *, share_quota: bool) -> dict:
     from .child_relay import ChildQuotaUnavailable, ChildStreamError, fetch_child_login_status, fetch_child_quota
 
-    if conn.kind == "subscription":
+    result: dict[str, Any] = dict(_CHILD_QUOTA_DEFAULTS)
+    quota_error = None
+    quota_auth = "unknown"
+    if conn.kind == "subscription" and share_quota:
         try:
-            result = await fetch_child_quota(child, conn.provider, conn.profile, timeout)
+            quota = await fetch_child_quota(child, conn.provider, conn.profile, timeout)
         except ChildQuotaUnavailable:
             pass
         except (ChildStreamError, TimeoutError) as exc:
-            return {"last_error": str(exc) or "child quota timed out"}
+            quota_error = str(exc) or "child quota timed out"
         else:
-            return {"last_error": result["last_error"]} if result.get("last_error") else result
+            quota_error = quota.get("last_error")
+            quota_auth = quota["auth"]
+            if not quota_error:
+                if quota_auth != "unknown":
+                    return quota
+                result.update(quota)
+        if quota_error:
+            # Keep the previous quota while the child shares it.
+            result = {}
 
-    result = {
-        "auth": "unknown", "quota": [], "quota_source": None, "plan": None, "expires_at": None, "last_error": None,
-    }
-    if conn.kind == "subscription":
-        try:
-            state = await fetch_child_login_status(child, conn.provider, conn.profile, timeout)
-            result["auth"] = {"logged_in": "ok", "logged_out": "logged_out", "unknown": "unknown"}[state]
-        except (ChildStreamError, TimeoutError) as exc:
-            result["last_error"] = str(exc) or "child login status timed out"
-    return result
+    if conn.kind != "subscription":
+        return {**result, "auth": "unknown", "last_error": "child login status requires a subscription connection"}
+
+    try:
+        state = await fetch_child_login_status(child, conn.provider, conn.profile, timeout, require_feature=True)
+    except (ChildStreamError, TimeoutError) as exc:
+        auth, login_error = "unknown", str(exc) or "child login status timed out"
+    else:
+        auth = {"logged_in": "ok", "logged_out": "logged_out", "unknown": "unknown"}[state]
+        login_error = "child could not determine login status" if auth == "unknown" else None
+    if auth == "unknown" and quota_auth != "unknown":
+        auth, login_error = quota_auth, None
+    errors = " / ".join(error for error in (login_error, quota_error) if error)
+    return {**result, "auth": auth, "last_error": errors or None}
 
 
 async def probe_connection(
@@ -1601,6 +1651,7 @@ async def probe_connection(
     store: ConnectionStateStore | None = None,
     timeout_seconds: float | None = None,
     force_refresh: bool = False,
+    child_hub: ChildHub | None = None,
 ) -> dict[str, Any]:
     """Probe one connection safely; supports subscription CLIs, API keys, and endpoints."""
     active_cfg = cfg or get_config()
@@ -1610,10 +1661,28 @@ async def probe_connection(
     target_store = store or get_connection_state_store()
 
     from .child_registry import child_on_name
+    from .child_server import active_child_hub
 
     if (child := child_on_name(conn.on)) is not None:
-        result = await _probe_child_connection(child, conn, 30 if timeout_seconds is None else timeout_seconds)
-        return await target_store.upsert(conn_id, checked_at=datetime.now(timezone.utc), **result)
+        hub = child_hub or active_child_hub()
+        stored = await target_store.get(conn_id) or default_connection_state(conn_id)
+        state = child_connection_view(conn, stored, hub=hub)
+        live = hub.live_for(child) if hub is not None else None
+        if state["child_state"] != "online" or live is None:
+            return state
+        result = await _probe_child_connection(
+            child, conn, 30 if timeout_seconds is None else timeout_seconds, share_quota=state["child_quota_shared"],
+        )
+        if hub.live_for(child) is not live:
+            return child_connection_view(conn, state, hub=hub)
+        if not hub.connection_status(child, conn.provider).quota_shared:
+            result.update(_CHILD_QUOTA_DEFAULTS)
+        elif state["checked_at"] != stored["checked_at"]:
+            # A new enrollment starts without any quota from the previous child.
+            for field, value in _CHILD_QUOTA_DEFAULTS.items():
+                result.setdefault(field, value)
+        state = await target_store.upsert(conn_id, checked_at=datetime.now(timezone.utc), **result)
+        return child_connection_view(conn, state, hub=hub)
 
     if conn.kind == "api_key":
         return await probe_api_key_connection(

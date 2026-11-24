@@ -2,6 +2,7 @@
 
 import { api } from "../api.js";
 import { dot, el, errorLine, rowMeta } from "../dom.js";
+import { childPresenceBadge } from "../provider-ui.js";
 
 export async function renderChildren(main, { refresh }) {
   const status = el("p", { class: "small muted", role: "status" });
@@ -81,17 +82,17 @@ export async function renderChildren(main, { refresh }) {
     });
     const adapters = (child.adapters || []).join(", ");
     const mcp = (child.mcp || []).join(", ");
-    const presence = child.revoked ? "revoked" : (child.online ? "online" : "offline");
+    const presence = childPresenceBadge(child.child_state, child.last_heartbeat);
     return el("div", { class: "row" },
       el("div", { class: "row-main" },
         el("span", { class: "row-title" }, child.name),
         rowMeta([
-          presence,
+          presence?.label,
           child.version || "no hello",
-          child.last_heartbeat || "no heartbeat",
+          presence?.detail || child.last_heartbeat,
         ])),
       el("div", { class: "row-sub" },
-        child.online && !child.revoked ? dot("positive") : dot(),
+        dot(presence?.tone),
         adapters ? `adapters ${adapters}` : "no adapters",
         mcp ? `mcp ${mcp}` : "no mcp"),
       revoke);
