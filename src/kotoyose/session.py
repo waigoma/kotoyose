@@ -272,7 +272,7 @@ async def get_or_resume_client(
             raise SDKConnectionError(str(exc), code="authentication_failed") from exc
         except SecretStoreError as exc:
             raise SDKConnectionError(str(exc)) from exc
-    if delegated or delegation.MCP_NAME not in preset.mcp_refs:
+    if delegated or not preset.has_delegation_mcp:
         delegation_parent = None
     requested_identity = selection.identity if selection is not None else _cache_identity(
         provider, model, preset.model, preset.required_request_headers, request_headers,
@@ -336,7 +336,7 @@ async def get_or_resume_client(
         require_child_link(child_name, provider)
         client = ChildRuntimeSession(
             name=child_name, provider=provider, alias=model, config=config, preset=preset,
-            conversation_key=lookup_key, cwd=cwd_override, client_allows_full=client_allows_full,
+            conversation_key=lookup_key, cwd=cwd_override, client_allows_full=client_allows_full, request_headers=request_headers,
         )
         if lookup_key:
             sessions[lookup_key] = client

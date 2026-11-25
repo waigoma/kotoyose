@@ -16,7 +16,7 @@ from .child_protocol import MAX_RECORD as MAX_RECORD, MAX_SKILL_TURN_RECORD
 
 IPC_VERSION = 1
 STARTS = {"turn", "login", "quota", "status"}
-TURN_KINDS = {"turn", "cancel", "release"}
+TURN_KINDS = {"turn", "cancel", "release", "mcp_response"}
 OPS_KINDS = {"login", "login_input", "login_cancel", "quota", "quota_cancel", "status", "status_cancel"}
 TERMINALS = {"result", "error", "login_exit", "login_error", "quota_result", "quota_error", "status_result", "status_error"}
 
@@ -82,7 +82,7 @@ class _Work:
 
 
 class Runner:
-    def __init__(self, home: Path, sink: BinaryIO, idle: int) -> None:
+    def __init__(self, home: Path, sink: BinaryIO, idle: int, *, host_fingerprint: str | None = None) -> None:
         from .child_ops import ChildOps
         from .child_turn import ChildTurns
         from .config import SESSION_TTL_SECONDS
@@ -91,7 +91,9 @@ class Runner:
         self.write_lock = asyncio.Lock()
         self.work: dict[int, _Work] = {}
         self.watchers: set[asyncio.Task] = set()
-        self.turns = ChildTurns(home, self.send, None, session_ttl=min(SESSION_TTL_SECONDS, idle))
+        self.turns = ChildTurns(
+            home, self.send, None, session_ttl=min(SESSION_TTL_SECONDS, idle), host_fingerprint=host_fingerprint,
+        )
         self.ops = ChildOps(home, self.send)
 
     def _write(self, record: bytes) -> None:
@@ -215,7 +217,10 @@ async def serve(home: Path, source: BinaryIO, sink: BinaryIO) -> None:
         raise ValueError("incompatible runner_init")
 
     strict = STRICT_WINDOWS_JOBS.set(True)
-    runner = Runner(home, sink, idle)
+    from .child_mcp import valid_version
+
+    fingerprint = init.payload.get("host_fingerprint")
+    runner = Runner(home, sink, idle, host_fingerprint=fingerprint if valid_version(fingerprint) else None)
     runner.turns.start()
     shutdown = False
     try:
@@ -227,6 +232,9 @@ async def serve(home: Path, source: BinaryIO, sink: BinaryIO) -> None:
                 raise ValueError("invalid runner record length")
             if isinstance(envelope, dict) and type(envelope.get("stream")) is int and envelope["stream"] == 0:
                 frame = decode_frame(raw)
+                if frame.kind == "runner_link_lost" and not frame.payload:
+                    await runner.turns.link_lost()
+                    continue
                 if frame.kind != "runner_shutdown" or frame.payload or runner.work:
                     raise ValueError("unexpected runner control")
                 shutdown = True

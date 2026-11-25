@@ -51,7 +51,13 @@ pub struct Runner {
 }
 
 impl Runner {
-    pub fn start(home: &Path, idle: Duration, pipe: &Outbox, monitor: bool) -> Result<Self> {
+    pub fn start(
+        home: &Path,
+        idle: Duration,
+        pipe: &Outbox,
+        monitor: bool,
+        host_fingerprint: &str,
+    ) -> Result<Self> {
         let python = state::python()?;
         let temp = tempfile::Builder::new()
             .prefix(".runner-")
@@ -64,6 +70,7 @@ impl Runner {
                 "runner_init",
                 json!({
                     "ipc":IPC, "version":VERSION, "runner_idle_seconds":idle.as_secs(),
+                    "host_fingerprint":host_fingerprint,
                 })
             )),
             "runner control queue is full"

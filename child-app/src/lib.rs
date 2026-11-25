@@ -15,6 +15,7 @@ mod web;
 
 mod enrollment;
 mod frame;
+mod host_mcp;
 mod instance;
 mod link;
 mod outbox;
@@ -137,11 +138,11 @@ async fn run(home: &Path, stopping: &mut watch::Receiver<bool>, monitor: &Contro
             enrollment::recover(home, python.as_deref()).await?;
             let host = state::Host::load(home).map_err(link::invalid_state)?;
             let identity = Identity::load(home).map_err(link::invalid_state)?;
-            let hello = link::hello_frame(home, python.as_deref())
+            let hello = link::hello_frame(home, python.as_deref(), &host.fingerprint)
                 .await
                 .map_err(link::invalid_state)?;
             let (ws, interval) = link::hello(&host, identity, hello).await?;
-            Ok((ws, interval, idle))
+            Ok(((ws, host.fingerprint), interval, idle))
         };
         let Some(connected) = until_stopped(stopping, registration).await else {
             return Ok(());

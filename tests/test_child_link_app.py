@@ -319,7 +319,7 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
                 "codex-turns", "login-status", "provider-data/1", "workspace-policy/1",
                 "prompt-prefix-skills/1", "skill-folders/1", "repository-skills/1",
                 *(["provider-data-mcp/1"] if platform_key() in LANDLOCK_PLATFORMS else []),
-                *(["sdk-skills/1"] if platform_key().startswith("linux-") else []),
+                *(["sdk-skills/1", "host-http-mcp/1"] if platform_key().startswith("linux-") else []),
             ],
             "mcp": [{"name": "files", "description": "workspace files"}],
             "quota_providers": ["claude"],
@@ -993,3 +993,65 @@ async def test_runner_idle_shutdown_preserves_local_login(binary, host, child_en
                 "state": "running", "url": "https://claude.ai/authorize", "needs_code": True,
             }
             assert (await client.delete(endpoint)).json() == {"state": "cancelled"}
+
+
+async def test_host_mcp_approval_and_http_call_through_rust(binary, host, child_env, tmp_path, monkeypatch):
+    from tests.test_child_host_mcp import fake_http_mcp, relay_config
+
+    home, env = child_env
+    _policy(home, tmp_path)
+    async with fake_http_mcp() as upstream:
+        cfg = relay_config(tmp_path, upstream.url, request_headers=False)
+        cfg.mcps["remote"].server["headers"] = {"Authorization": "rust-host-only-secret"}
+        monkeypatch.setattr("kotoyose.config._config", cfg)
+        await enroll_child(issue(host), home, name="dev")
+        async with running(binary, env, "ui", capture_url=True) as (proc, _):
+            url = await read_settings_url(proc)
+            async with httpx.AsyncClient(base_url=f"http://{url.netloc}", trust_env=False) as client:
+                assert (await client.get("/api/host-mcp")).status_code == 401
+                origin = {"Origin": str(client.base_url).rstrip("/")}
+                response = await client.post("/api/session", headers=origin, json={"code": url.fragment})
+                response.raise_for_status()
+                credentials = {**origin, "Authorization": f"Bearer {response.json()['token']}"}
+                async with asyncio.timeout(5):
+                    while True:
+                        view = (await client.get("/api/host-mcp", headers=credentials)).json()
+                        if view["catalog"]["offers"]:
+                            break
+                        await asyncio.sleep(0.02)
+                offer, = view["catalog"]["offers"]
+                assert offer["name"] == "remote"
+                assert "rust-host-only-secret" not in json.dumps(view)
+                assert upstream.url not in json.dumps(view)
+                runtime = child_turn(cfg, tmp_path, "rust-mcp")
+                with pytest.raises(RuntimeTurnError, match="requires child owner approval"):
+                    await runtime.ask("host-mcp")
+
+                edit = {"fingerprint": view["catalog"]["fingerprint"], "name": offer["name"],
+                        "version": offer["version"], "approve": True}
+                rejected = await client.post("/api/host-mcp", headers=credentials, json={**edit, "version": "0" * 64})
+                assert rejected.status_code == 409
+                assert (await client.post("/api/host-mcp", headers=credentials, json=edit)).status_code == 200
+                assert (home / "host-mcp-approvals.json").stat().st_mode & 0o077 == 0
+                await eventually(lambda: host.live_for("dev").mcp_approvals.get("remote") == offer["version"])
+                result = await asyncio.wait_for(runtime.ask("host-mcp"), 8)
+                assert result.text == "rust-relay"
+                assert upstream.calls == ["rust-relay"]
+                assert all(headers["authorization"] == "rust-host-only-secret" for headers, _ in upstream.requests)
+                assert (await client.post("/api/host-mcp", headers=credentials, json={**edit, "approve": False})).status_code == 200
+                await eventually(lambda: not host.live_for("dev").mcp_approvals)
+                with pytest.raises(RuntimeTurnError, match="requires child owner approval"):
+                    await runtime.ask("host-mcp")
+                assert upstream.calls == ["rust-relay"]
+                assert (await client.post("/api/host-mcp", headers=credentials, json=edit)).status_code == 200
+                await eventually(lambda: host.live_for("dev").mcp_approvals.get("remote") == offer["version"])
+                pending = asyncio.create_task(runtime.ask("host-mcp-block"))
+                await asyncio.wait_for(upstream.started.wait(), 5)
+                await host.disconnect("dev")
+                with pytest.raises(RuntimeTurnError, match="result is unknown"):
+                    await asyncio.wait_for(pending, 5)
+                await asyncio.wait_for(upstream.cancelled.wait(), 5)
+                marker = home / "relay-result"
+                await eventually(marker.exists)
+                assert "result is unknown" in marker.read_text()
+                assert upstream.calls == ["rust-relay", "block"]

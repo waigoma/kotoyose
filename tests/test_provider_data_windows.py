@@ -1062,7 +1062,7 @@ async def test_windows_host_dispatch_and_cache_require_the_current_client_grant(
 
     hub = SimpleNamespace(allocate_stream=lambda: 1, send_frame=send_frame)
     live = SimpleNamespace(name="box", platform="windows-x64", features={PROVIDER_DATA_UNRESTRICTED_FEATURE, REPOSITORY_SKILLS_FEATURE},
-                           providers=pins, mux=SimpleNamespace(queue=lambda _: frames))
+                           providers=pins, mux=SimpleNamespace(queue=lambda _: frames, discard=lambda _stream: None))
     for module in (session, child):
         monkeypatch.setattr(module, "require_child_link", lambda *_: (hub, live))
     for field in ("sessions", "session_last_used", "session_cache_identities"):

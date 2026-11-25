@@ -25,6 +25,7 @@ const PARTIAL_LIMIT: usize = 16 * 1024;
 
 struct Work {
     operation: Operation,
+    relayed_mcp: bool,
     cancel_by: Option<Instant>,
     terminal: bool,
     partial: String,
@@ -32,9 +33,10 @@ struct Work {
 }
 
 impl Work {
-    fn new(operation: Operation) -> Self {
+    fn new(operation: Operation, relayed_mcp: bool) -> Self {
         Self {
             operation,
+            relayed_mcp,
             cancel_by: None,
             terminal: false,
             partial: String::new(),
@@ -62,6 +64,7 @@ impl Work {
 
 struct Mux<'a> {
     home: &'a Path,
+    host_fingerprint: &'a str,
     idle_time: Duration,
     idle_at: Option<Instant>,
     applying_policy: bool,
@@ -81,6 +84,7 @@ impl<'a> Mux<'a> {
         host.enable_data(true);
         Self {
             home,
+            host_fingerprint: "",
             idle_time,
             idle_at: None,
             applying_policy: false,
@@ -132,11 +136,13 @@ impl<'a> Mux<'a> {
                     "",
                 ));
             }
+            let relayed_mcp =
+                operation == Operation::Turn && frame.payload()?.get("host_mcps").is_some();
             if self.work.len() == WORK_LIMIT || !self.pipe.push(frame) {
                 return self.host_priority(operation.error(id, "child queue is full", ""));
             }
             self.idle_at = None;
-            self.work.insert(id, Work::new(operation));
+            self.work.insert(id, Work::new(operation, relayed_mcp));
         } else if matches!(
             kind,
             "cancel" | "release" | "login_cancel" | "quota_cancel" | "status_cancel"
@@ -155,13 +161,18 @@ impl<'a> Mux<'a> {
                     self.pipe_priority(frame)?;
                 }
             }
-        } else if kind == "login_input"
-            && self.work.get(&id).is_some_and(|work| {
-                work.operation == Operation::Login && work.cancel_by.is_none() && !work.terminal
-            })
-            && !self.pipe.push(frame)
-        {
-            self.overflow(id)?;
+        } else {
+            let forwards = self.work.get(&id).is_some_and(|work| {
+                work.cancel_by.is_none()
+                    && !work.terminal
+                    && ((kind == "login_input" && work.operation == Operation::Login)
+                        || (kind == "mcp_response"
+                            && work.relayed_mcp
+                            && !self.pipe.start_pending(id)))
+            });
+            if forwards && !self.pipe.push(frame) {
+                self.overflow(id)?;
+            }
         }
         Ok(())
     }
@@ -253,7 +264,7 @@ impl<'a> Mux<'a> {
             .operation
             .output(kind)
             .context("invalid runner output kind")?;
-        if work.cancel_by.is_some() {
+        if work.cancel_by.is_some() || (kind == "mcp_request" && !work.relayed_mcp) {
             return Ok(());
         }
         ensure!(!work.terminal, "runner output after stream terminal");
@@ -376,7 +387,13 @@ impl<'a> Mux<'a> {
             self.reload_idle = false;
         }
         if self.runner.is_none() && self.closing.is_none() && !self.work.is_empty() {
-            match Runner::start(self.home, self.idle_time, &self.pipe, self.monitor) {
+            match Runner::start(
+                self.home,
+                self.idle_time,
+                &self.pipe,
+                self.monitor,
+                self.host_fingerprint,
+            ) {
                 Ok(runner) => self.runner = Some(runner),
                 Err(error) => self.failed(&error)?,
             }
@@ -392,7 +409,7 @@ pub struct SessionEnd {
 }
 
 pub async fn run(
-    ws: Socket,
+    link: (Socket, String),
     home: &Path,
     idle: Duration,
     interval: Duration,
@@ -400,8 +417,10 @@ pub async fn run(
     control: Option<&Control>,
     applied: Changes,
 ) -> SessionEnd {
+    let (ws, fingerprint) = link;
     let started = Instant::now();
     let mut mux = Mux::new(home, idle);
+    mux.host_fingerprint = &fingerprint;
     mux.monitor = control.is_some();
     let mut changes = control.map(Control::changes);
     let mut seen = applied;
@@ -455,7 +474,11 @@ pub async fn run(
             }
             ensure!(now < receive_by, "host heartbeat timed out");
             if now >= send_at {
-                mux.host_priority(Frame::new(0, "heartbeat", json!({})))?;
+                let mut beat = json!({});
+                if cfg!(target_os = "linux") {
+                    beat["mcp_approvals"] = json!(crate::host_mcp::approved(home, &fingerprint));
+                }
+                mux.host_priority(Frame::new(0, "heartbeat", beat))?;
                 send_at = now + heartbeat;
                 if let Some(runner) = &mux.runner {
                     runner.reap_exited_descendants();
@@ -497,6 +520,12 @@ pub async fn run(
                             mux.host_frame(frame)?;
                         } else if frame.envelope.kind == "heartbeat" {
                             receive_by = Instant::now() + interval * 3;
+                        } else if frame.envelope.kind == "host_mcp_catalog" {
+                            if frame.payload().and_then(|payload| {
+                                crate::host_mcp::store_catalog(home, &fingerprint, &payload)
+                            }).is_err() {
+                                tracing::warn!("host MCP catalog could not be stored");
+                            }
                         } else if frame.envelope.kind == "provider_catalog" {
                             match frame.payload() {
                                 Ok(payload) => {
@@ -532,6 +561,18 @@ pub async fn run(
     let uptime = started.elapsed();
     writer.abort();
     drop(source);
+    if mux.ready()
+        && mux
+            .work
+            .values()
+            .any(|work| work.relayed_mcp && !work.terminal)
+        && mux
+            .pipe_priority(Frame::new(0, "runner_link_lost", json!({})))
+            .is_ok()
+    {
+        // Let the runner return an unknown-result error before killing the CLI tree.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+    }
     mux.close_runner("link_closed");
     if let Some(closing) = mux.closing
         && let Err(error) = closing.await

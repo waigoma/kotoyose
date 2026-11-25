@@ -800,7 +800,7 @@ Codex のデバイスコードは公式ページに入力し、Claude の入力�
 
 **Show quota to host** を有効にすると、対応する provider の残量を、child が接続している間に host から定期確認または **Check now** で取得できます。対応する Linux child の既存の host 経由ログインも、この許可を参照します。ローカルの **Log in** はこの設定にかかわらず使えます。
 
-child で動かす alias は、connection と同じ `on: child:<名前>` を書きます。この版では subscription だけです。secret も `config_dir` も書きません。ログインは child を起動した OS ユーザーの、公式 CLI の普段のログインを使います。`mcp_refs` は child の `policy.json` にある名前だけを書きます。host の MCP の起動定義は送りません。`mcp_refs: [kotoyose]` はまだ使えません。
+child で動かす alias は、connection と同じ `on: child:<名前>` を書きます。この版では subscription だけです。secret も `config_dir` も書きません。ログインは child を起動した OS ユーザーの、公式 CLI の普段のログインを使います。無修飾の `mcp_refs` と `local:<名前>` は child の `policy.json` の登録を参照します。Linux child でホストの HTTP MCP を使う場合は、以下の公開と承認を行い、`host:<名前>` で参照します。
 
 ```yaml
 connections:
@@ -863,7 +863,31 @@ models:
     cwd_allowed_roots: [/home/dev/projects]
 ```
 
-child の `policy.json` の `workspace_roots` に同じ作業場を許可すると、`kotoyose-acp --model codex-dev --forward-cwd` で cwd を渡せます。MCP を使う場合は child の `policy.json` の `mcp` に起動定義を置き、alias の `mcp_refs` にその名前を書きます。Codex の有効な MCP 構成に方針外のサーバーや競合する定義が残る場合は、thread の起動前にエラーを返します。
+child の `policy.json` の `workspace_roots` に同じ作業場を許可すると、`kotoyose-acp --model codex-dev --forward-cwd` で cwd を渡せます。子機のローカル MCP を使う場合は child の `policy.json` の `mcp` に起動定義を置き、alias の `mcp_refs` にその名前を書きます。Codex の有効な MCP 構成に方針外のサーバーや競合する定義が残る場合は、thread の起動前にエラーを返します。
+
+### ホストの HTTP MCP を Linux child で使う
+
+1. ホスト管理者がコンソールの **MCPs** で HTTP MCP を開き、**Publish to children** を有効にします。YAML では `mcps.<名前>.publish_to_children: true` を設定します。説明欄には子機所有者が承認時に確認できるよう、ツールが扱うデータの範囲を記載します。接続 URL、ヘッダー、secret 参照はホストの MCP 定義に置きます。
+
+   ```yaml
+   mcps:
+     search:
+       description: "Search the internal documentation index"
+       publish_to_children: true
+       server:
+         type: http
+         url: https://search.example.com/mcp
+         headers:
+           Authorization: {secret: SEARCH_MCP_AUTHORIZATION}
+         enabled_tools: [search]
+   ```
+
+2. Linux child の所有者が Link app の **Workspace → Host MCP publications** を開き、ホストの fingerprint、MCP 名、公開版を確認して **Approve this version** を選びます。ツールの引数はホストと上流 MCP に渡り、結果は child に戻ります。承認・取り消しは次の heartbeat でホストに伝わります。
+3. 対象の child alias の `mcp_refs` に `host:search` を指定します。同じ alias に `host:search` と `local:search` のように同じ公開名を重ねると、設定エラーになります。
+
+ホストの公開設定や fingerprint が変わったら、子機所有者が新しい公開版を承認します。上流サービスのツール構成やデータへのアクセス範囲だけを変更した場合は、ホストの **Publication revision** (`publication_revision`) も変更してください。
+
+HTTP 中継は Claude、Codex、HTTP MCP を広告するデータ宣言 ACP で利用できます。ACP では既存の書き込み surface と MCP の承認も必要です。中継は 1 メッセージ 128 KiB、上流への呼び出し 1 回 30 秒、ターン内の同時呼び出し 8 件が上限です。リンク切断などで実行結果を確認できないツール呼び出しは結果不明として扱います。中継は自動再送しません。
 
 ### alias で複数ファイルのスキルを使う
 

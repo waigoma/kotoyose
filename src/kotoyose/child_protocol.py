@@ -326,6 +326,7 @@ class StreamMux:
         self.control: asyncio.Queue[Frame | None] = asyncio.Queue()
         self._streams: dict[int, asyncio.Queue[Frame]] = {}
         self._overflowed: set[int] = set()
+        self.mcp_turns: dict[int, object] = {}
 
     def queue(self, stream: int) -> asyncio.Queue[Frame]:
         existing = self._streams.get(stream)
@@ -339,6 +340,12 @@ class StreamMux:
         self._overflowed.discard(stream)
 
     def dispatch(self, frame: Frame) -> None:
+        if frame.kind == "mcp_request":
+            if turn := self.mcp_turns.get(frame.stream):
+                turn.accept(frame.payload)
+            return
+        if frame.kind == "mcp_response":
+            return
         if frame.stream == CONTROL_STREAM:
             self.control.put_nowait(frame)
             return
@@ -346,6 +353,8 @@ class StreamMux:
             return
         if frame.stream in self._overflowed:
             return
+        if frame.kind in {"result", "error"} and (turn := self.mcp_turns.get(frame.stream)):
+            turn.cancel()
         queue = self.queue(frame.stream)
         if queue.qsize() >= self.max_queue - 1:
             # 最後の 1 枠に失敗の frame を入れ、以後のこの stream の frame は捨てる。読む側は error として終わる。
@@ -358,6 +367,8 @@ class StreamMux:
         queue.put_nowait(frame)
 
     def close(self) -> None:
+        for turn in self.mcp_turns.values():
+            turn.cancel()
         self.control.put_nowait(None)
         # 待っている turn を、制御 stream を塞がずに起こす。
         for queue in self._streams.values():

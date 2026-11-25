@@ -194,6 +194,46 @@ function attachmentPicker(label, collection, existingRefs) {
   };
 }
 
+function mcpReferences(collection, preset) {
+  const input = el("textarea", { class: "input input-mono", rows: 3, "aria-label": "MCP references" });
+  input.value = (preset.mcp_refs || []).join("\n");
+  const child = preset.on?.startsWith("child:");
+  const choices = Object.entries(collection || {}).flatMap(([name]) => child
+    ? [`host:${name}`]
+    : [name, `host:${name}`, `local:${name}`]);
+  const select = el("select", { class: "input", "aria-label": "Add registered MCP" },
+    el("option", { value: "" }, "Add registered MCP"),
+    choices.sort().map((ref) => el("option", { value: ref }, ref)));
+  const value = () => input.value.split(/\r?\n/).filter((ref) => ref.trim());
+  select.addEventListener("change", () => {
+    if (select.value && !value().includes(select.value)) {
+      input.value = [...value(), select.value].join("\n");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    select.value = "";
+  });
+  return {
+    node: el("div", { class: "field wide" },
+      el("span", { class: "field-label" }, "MCPs"),
+      input, select,
+      el("span", { class: "hint" }, "One reference per line. Use host:name for the host catalog or local:name for the execution location.")),
+    value,
+  };
+}
+
+function mcpReferenceError(refs) {
+  const names = new Set();
+  for (const ref of refs) {
+    const match = /^(?:(host|local):)?([^:\p{C}]+)$/u.exec(ref);
+    if (!match || match[2].trim() !== match[2] || !match[2].trim()) return "Use name, host:name, or local:name.";
+    const [, scope, name] = match;
+    if (scope === "local" && name === "kotoyose") return "kotoyose is reserved.";
+    if (names.has(name)) return `Duplicate public MCP name: ${name}`;
+    names.add(name);
+  }
+  return "";
+}
+
 function deleteControl(name, setBusy, status, onDeleted) {
   let armed = false;
   const button = el("button", { class: "btn btn-quiet-danger", type: "button" }, "Delete alias");
@@ -339,7 +379,7 @@ function aliasForm(config, name, preset, refresh, tracker) {
     el("option", { value: "include" }, "Include"),
     el("option", { value: "exclude" }, "Exclude"));
   repositorySkills.value = start.repository_skills || "";
-  const mcps = attachmentPicker("MCPs", config.mcps, start.mcp_refs);
+  const mcps = mcpReferences(config.mcps, start);
 
   const unlocks = {
     tools: "Tools",
@@ -393,6 +433,12 @@ function aliasForm(config, name, preset, refresh, tracker) {
       status.textContent = "Route is required.";
       return;
     }
+    const mcpRefs = mcps.value();
+    const mcpError = mcpReferenceError(mcpRefs);
+    if (mcpError) {
+      status.textContent = mcpError;
+      return;
+    }
     const body = aliasBody(isNew ? {} : preset, {
       route,
       place: placeSelect.value,
@@ -401,7 +447,7 @@ function aliasForm(config, name, preset, refresh, tracker) {
       promptFileRefs: promptFiles.value(),
       skillRefs: skills.value(),
       repositorySkills: repositorySkills.value,
-      mcpRefs: mcps.value(),
+      mcpRefs,
     });
     const capabilities = acknowledgement.disabled ? [] : checks
       .filter(({ input }) => input.checked)

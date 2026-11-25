@@ -6,7 +6,7 @@ from datetime import datetime
 import structlog
 
 from .agent_spec import admitted_execution_cell
-from .delegation import MAX_CONCURRENT, MCP_NAME, child_tool_summary, public_progress_text
+from .delegation import MAX_CONCURRENT, child_tool_summary, public_progress_text
 from .execution_resources import ExecutionError, agent_profile_allowed
 
 log = structlog.get_logger()
@@ -47,7 +47,7 @@ def only_delegation_tools(specs, refs, callback) -> bool:
 
 def targets(config, parent_alias, policy, settings) -> list[dict]:
     parent = config.models.get(parent_alias)
-    if parent is None or not parent.is_jailed or MCP_NAME not in parent.mcp_refs:
+    if parent is None or not parent.is_jailed or not parent.has_delegation_mcp:
         return []
     return [
         {"alias": alias, "description": preset.description, "model": config.preset_for(alias).model, "place": "jail"}

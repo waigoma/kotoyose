@@ -395,7 +395,6 @@ def build_acp_session(
 ) -> AcpRuntimeSession:
     """route と alias から、まだプロセスを持たないホスト用セッションを作る。"""
     from ..config import _inject_mcp_request_headers, resolve_mcp_secrets
-    from ..delegation import MCP_NAME
 
     config = config or get_config()
     route = config.routes.get(preset.route or "")
@@ -443,7 +442,7 @@ def build_acp_session(
     else:
         _, _, servers = config.resolve_resources(preset)
         servers = _inject_mcp_request_headers(
-            resolve_mcp_secrets(servers), headers or {}, builtin_delegation=MCP_NAME in preset.mcp_refs,
+            resolve_mcp_secrets(servers), headers or {}, builtin_delegation=preset.has_delegation_mcp,
         )
     resources = instructions or resolve_cli_resources(config, preset)
     text = _with_output_schema(resources.text(), preset.output_schema)

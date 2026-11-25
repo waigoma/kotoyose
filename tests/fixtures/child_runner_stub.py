@@ -21,6 +21,35 @@ COMPONENT_PACKAGES = {
 }
 
 
+async def exercise_http_mcp(server, *values):
+    import httpx
+
+    async with httpx.AsyncClient(trust_env=False) as http:
+        async def post(method, params, request_id=None):
+            body = {"jsonrpc": "2.0", "method": method, "params": params}
+            if request_id is not None:
+                body["id"] = request_id
+            response = await http.post(server["url"], headers=server["headers"], json=body)
+            response.raise_for_status()
+            assert "mcp-session-id" not in response.headers
+            if request_id is None:
+                assert response.status_code == 202
+                return None
+            assert response.json()["id"] == request_id
+            return response.json()
+
+        initialized = await post("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                                                "clientInfo": {"name": "fake-cli", "version": "1"}}, 1)
+        assert initialized["result"]["serverInfo"]["name"] == "fixture"
+        await post("notifications/initialized", {})
+        tools = await post("tools/list", {}, 2)
+        assert [tool["name"] for tool in tools["result"]["tools"]] == ["echo"]
+        return await asyncio.gather(*(
+            post("tools/call", {"name": "echo", "arguments": {"value": value}}, index)
+            for index, value in enumerate(values, start=3)
+        ))
+
+
 def fake_pip(home):
     assert sys.argv[1:5] == ["-I", "-u", "-m", "pip"]
     args = sys.argv[5:]
@@ -151,6 +180,20 @@ def fake_probe(home):
     return 0
 
 
+def _expand_cli_env(servers, env):
+    """Stand in for the CLI expanding ${VAR} MCP headers from its process environment."""
+    expanded = {}
+    for name, server in servers.items():
+        headers = {}
+        for key, value in (server.get("headers") or {}).items():
+            if isinstance(value, str):
+                for var, token in env.items():
+                    value = value.replace("${" + var + "}", token)
+            headers[key] = value
+        expanded[name] = {**server, "headers": headers}
+    return expanded
+
+
 def main():
     if sys.argv[1:5] == ["-I", "-u", "-m", "pip"]:
         raise SystemExit(fake_pip(Path(os.environ["KOTOYOSE_CHILD_HOME"])))
@@ -173,7 +216,18 @@ def main():
     child_runner.Runner.send = send_with_stuck_delta
 
     class Runtime:
+        def __init__(self, servers):
+            self.servers = servers
+
         async def stream(self, prompt):
+            if prompt in {"host-mcp", "host-mcp-block"}:
+                reply, = await exercise_http_mcp(self.servers["remote"], "block" if prompt.endswith("block") else "rust-relay")
+                if "error" in reply:
+                    (home / "relay-result").write_text(reply["error"]["message"])
+                    yield RuntimeResult(text=reply["error"]["message"], provider="claude")
+                else:
+                    yield RuntimeResult(text=reply["result"]["content"][0]["text"], provider="claude")
+                return
             # Both a Python print and an inherited native stdout must stay off the IPC pipe.
             print("ordinary runner stdout", flush=True)
             subprocess.run([
@@ -219,7 +273,11 @@ def main():
                 (home / "skill-fixture-read").touch()
         with (home / "builds").open("a") as log:
             print(os.getpid(), file=log)
-        return Runtime()
+        from kotoyose.child_mcp_proxy import relay_process_env
+        from kotoyose.config import get_config
+
+        servers = get_config().resolve_resources(preset)[2] if "remote" in preset.mcp_refs else {}
+        return Runtime(_expand_cli_env(servers, relay_process_env()))
 
     registry.runtime_providers["claude"] = RuntimeProviderSpec(build, "claude")
     # The child path prefers the child builder; replace it too so turns use this stub.

@@ -22,6 +22,19 @@ const text = {
   noWorkspaceFolders: "No workspace folders added.",
   addWorkspaceFolder: "Add workspace folder",
   mcp: "MCP",
+  hostMcpTitle: "Host MCP publications",
+  hostMcpScope: "Tools execute on the host. Tool arguments go to the host and its configured MCP server, and results return to this child.",
+  hostMcpEmpty: "No MCP publications from the enrolled host.",
+  hostMcpTools: (tools) => `Configured tool preview: ${tools.join(', ')}`,
+  hostMcpAllTools: "All tools",
+  hostMcpToolsUpstream: "Tools are defined by the host MCP server.",
+  hostMcpVersionChanged: "Version changed",
+  hostMcpFingerprint: (value) => `Host fingerprint: ${value}`,
+  hostMcpVersion: (value) => `Version: ${value}`,
+  hostMcpApprove: "Approve this version",
+  hostMcpRevoke: "Revoke approval",
+  hostMcpApproved: "Approved. The host receives this on the next heartbeat.",
+  hostMcpRevoked: "Approval revoked.",
   noMcp: "No MCP servers configured.",
   addMcp: "Add MCP server",
   savePolicy: "Save policy",
@@ -492,6 +505,44 @@ async function savePolicy(policy) {
   message('policy-warnings', result.warnings.join('\n'));
 }
 
+async function loadHostMcp() {
+  const { enabled, catalog, approved } = await api('host-mcp');
+  if (closed || !enabled) return;
+  byId('host-mcp-card').hidden = false;
+  const offers = byId('host-mcp-offers');
+  offers.replaceChildren();
+  if (catalog.offers.length === 0) {
+    const empty = document.createElement('p');
+    empty.textContent = text.hostMcpEmpty;
+    offers.append(empty);
+  }
+  for (const offer of catalog.offers) {
+    const row = document.createElement('div');
+    row.className = 'form';
+    const title = document.createElement('strong');
+    title.textContent = offer.name;
+    const details = document.createElement('p');
+    details.className = 'hint host-mcp-details';
+    const tools = offer.all_tools
+      ? text.hostMcpAllTools
+      : (offer.tools.length ? text.hostMcpTools(offer.tools) : text.hostMcpToolsUpstream);
+    const versionChanged = Object.hasOwn(approved, offer.name) && approved[offer.name] !== offer.version;
+    details.textContent = [
+      offer.description, tools, versionChanged ? text.hostMcpVersionChanged : "",
+      text.hostMcpFingerprint(catalog.fingerprint), text.hostMcpVersion(offer.version),
+    ].filter(Boolean).join(' · ');
+    const isApproved = Object.hasOwn(approved, offer.name) && approved[offer.name] === offer.version;
+    const label = isApproved ? text.hostMcpRevoke : text.hostMcpApprove;
+    const action = button(label, () => operate('host-mcp-message', action, async () => {
+      await api('host-mcp', { fingerprint: catalog.fingerprint, name: offer.name, version: offer.version, approve: !isApproved });
+      await loadHostMcp();
+      message('host-mcp-message', isApproved ? text.hostMcpRevoked : text.hostMcpApproved);
+    }));
+    row.append(title, details, action);
+    offers.append(row);
+  }
+}
+
 async function loadSettings() {
   await editIdle(async () => {
     const settings = await api('settings');
@@ -544,7 +595,10 @@ function selectPage(tab) {
   }
   showMenu(false);
   updateHeartbeat();
-  if (page === 'workspace' && !policyDirty) operate('policy-message', null, loadPolicy);
+  if (page === 'workspace') {
+    if (!policyDirty) operate('policy-message', null, loadPolicy);
+    operate('host-mcp-message', null, loadHostMcp);
+  }
   if (page === 'providers' && changed) enterProviders();
   if (page === 'settings') {
     operate('idle-message', null, loadSettings);
@@ -563,6 +617,7 @@ byId('open-logs').onclick = (event) => operate('logs-message', event.currentTarg
 byId('reload-policy').onclick = () => {
   if (!policyDirty || window.confirm(text.confirmReload)) {
     operate('policy-message', null, loadPolicy);
+    operate('host-mcp-message', null, loadHostMcp);
   }
 };
 

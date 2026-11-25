@@ -40,7 +40,7 @@ def _candidates(request: Request) -> list[dict]:
     settings = getattr(getattr(request.app.state, "execution_service", None), "config", None)
     if grant:
         parent = cfg.models.get(grant.parent_alias)
-        if parent is None or delegation.MCP_NAME not in parent.mcp_refs:
+        if parent is None or not parent.has_delegation_mcp:
             return []
         targets = grant.allowed_aliases.intersection(parent.delegates)
     else:

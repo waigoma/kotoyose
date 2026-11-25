@@ -114,9 +114,13 @@ function browser(reply) {
       try {
         [statusCode, data] = reply(request);
       } catch (error) {
-        if (request.path !== '/api/provider-declarations') throw error;
-        statusCode = 200;
-        data = { host_fingerprint: '', offers: [] };
+        if (request.path === '/api/provider-declarations') {
+          [statusCode, data] = [200, { host_fingerprint: '', offers: [] }];
+        } else if (request.path === '/api/host-mcp' && request.method === 'GET') {
+          [statusCode, data] = [200, { enabled: false }];
+        } else {
+          throw error;
+        }
       }
       return { status: statusCode, ok: statusCode === 200, json: async () => data, body: data };
     },
@@ -392,6 +396,65 @@ test('Settings fetches logs on demand and exposes the Windows repair log folder'
   assert.equal(openFolder.hidden, false);
   await openFolder.onclick({ currentTarget: openFolder });
   assert.equal(ui.requests.at(-1).path, '/api/open-logs');
+});
+
+test('Workspace approves and revokes the reviewed host MCP version', async () => {
+  const fingerprint = 'a'.repeat(64);
+  const version = 'b'.repeat(64);
+  let approved = {};
+  const ui = browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    assert.equal(path, '/api/host-mcp');
+    if (method === 'POST') {
+      assert.deepEqual(body, { fingerprint, name: 'search', version, approve: !approved.search });
+      approved = body.approve ? { search: version } : {};
+      return [200, { saved: true }];
+    }
+    return [200, { enabled: true, approved, catalog: {
+      fingerprint, offers: [{ name: 'search', description: 'Search documents', tools: ['lookup'], version }],
+    } }];
+  });
+  await flush();
+  ui.showWorkspace();
+  await flush();
+  assert.equal(ui.elements.get('host-mcp-card').hidden, false);
+  const button = () => ui.elements.get('host-mcp-offers').querySelectorAll('button')[0];
+  assert.equal(button().textContent, 'Approve this version');
+  button().listeners.get('click')();
+  await flush();
+  assert.equal(button().textContent, 'Revoke approval');
+  button().listeners.get('click')();
+  await flush();
+  assert.equal(button().textContent, 'Approve this version');
+});
+
+test('Workspace shows all tools and a version-changed marker', async () => {
+  const fingerprint = 'a'.repeat(64);
+  const version = 'b'.repeat(64);
+  const previous = 'c'.repeat(64);
+  const ui = browser(({ path, method }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    assert.equal(path, '/api/host-mcp');
+    assert.equal(method, 'GET');
+    return [200, {
+      enabled: true, approved: { search: previous }, catalog: {
+        fingerprint, offers: [{ name: 'search', description: 'Search documents', tools: [], all_tools: true, version }],
+      },
+    }];
+  });
+  await flush();
+  ui.showWorkspace();
+  await flush();
+  const details = ui.elements.get('host-mcp-offers').querySelectorAll('p')
+    .find((node) => node.className === 'hint host-mcp-details').textContent;
+  assert.match(details, /All tools/);
+  assert.match(details, /Version changed/);
 });
 
 test('all settings copy resolves from the English string table', () => {

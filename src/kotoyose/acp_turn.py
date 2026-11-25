@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
@@ -68,6 +69,22 @@ class AcpPermissionPolicy:
         )
 
 
+def _expand_loopback_header(value: object) -> object:
+    """ACP carries MCP headers in the session message, not on the CLI command line."""
+    if not isinstance(value, str) or "${" not in value:
+        return value
+    from .child_mcp_proxy import relay_process_env
+
+    env = relay_process_env()
+    if not env:
+        return value
+
+    def replace(match):
+        return env.get(match.group(1), match.group(0))
+
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", replace, value)
+
+
 def acp_mcp_servers(servers: Mapping[str, dict]) -> list[dict]:
     """解決済みの MCP 設定を ACP の stdio / HTTP / SSE union に変換する。"""
     result = []
@@ -81,7 +98,7 @@ def acp_mcp_servers(servers: Mapping[str, dict]) -> list[dict]:
         elif transport in {"http", "sse"}:
             result.append({
                 "type": transport, "name": name, "url": server["url"],
-                "headers": [{"name": k, "value": v} for k, v in (server.get("headers") or {}).items()],
+                "headers": [{"name": k, "value": _expand_loopback_header(v)} for k, v in (server.get("headers") or {}).items()],
             })
         else:
             raise AcpError("unsupported_mcp_transport")

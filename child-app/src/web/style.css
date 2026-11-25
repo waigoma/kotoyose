@@ -46,6 +46,7 @@
 .page-head { margin-bottom: 8px; }
 p, pre, dl, dd { margin: 0; }
 p:empty, .row-sub:has(> [hidden]):not(:has(> :not([hidden]))) { display: none; }
+.host-mcp-details { overflow-wrap: anywhere; }
 [role="status"], .exception { font-size: 12px; overflow-wrap: anywhere; }
 [role="status"]:not([data-error]) { color: var(--text-3); }
 .child [data-error] { color: var(--text); }

@@ -14,7 +14,6 @@ from claude_agent_sdk.types import (
 )
 
 from ..claude_cli import bundled_claude_cli, claude_cli_override
-from ..delegation import MCP_NAME
 
 if TYPE_CHECKING:
     from ..config import HarnessConfig, ModelPreset
@@ -121,8 +120,12 @@ def build_claude_options(
     resolved_mcp_servers = _inject_mcp_request_headers(
         resolve_mcp_secrets(mcp_servers, resolved_secrets=resolved_secrets),
         request_headers or {},
-        builtin_delegation=MCP_NAME in preset.mcp_refs,
+        builtin_delegation=preset.has_delegation_mcp,
     )
+    from ..child_mcp_proxy import relay_process_env
+
+    if relay_env := relay_process_env():
+        env = {**env, **relay_env}
     effective_tools: list[str] | ToolsPreset = (
         ToolsPreset(type="preset", preset="claude_code")
         if preset.tools is None

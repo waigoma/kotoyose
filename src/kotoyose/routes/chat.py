@@ -361,7 +361,7 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
             registry = request.app.state.chat_approvals = ChatApprovals()
         turn_approvals = TurnApprovals(registry, request.state.execution_principal)
     delegation_client = None
-    if delegation_metadata is None and delegation.MCP_NAME in preset.mcp_refs:
+    if delegation_metadata is None and preset.has_delegation_mcp:
         delegation_client = getattr(request.state, "api_key_caller", None)
 
     if provider in {"print_cli", "cli_acp"} and "attachments" in capabilities:

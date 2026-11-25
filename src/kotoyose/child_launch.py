@@ -44,7 +44,7 @@ def sdk_cli_prefix(home: Path, launch: ChildLaunch) -> tuple[str, ...]:
     return (str(resolved),) if isinstance(resolved, Path) else resolved.argv
 
 
-async def _build_claude(alias: str, preset: ModelPreset, cwd: str, *, cli_path: Path | None = None):
+async def _build_claude(alias: str, preset: ModelPreset, cwd: str, *, cli_path: Path | None = None, resume_id: str | None = None):
     from .claude_cli import use_claude_cli
     from .config import get_config
     from .session import _build_claude_runtime_session
@@ -52,14 +52,14 @@ async def _build_claude(alias: str, preset: ModelPreset, cwd: str, *, cli_path: 
     config = get_config()
     with use_claude_cli(cli_path):
         return await _build_claude_runtime_session(
-            alias, preset, None, config, config, cwd, None, {}, None, alias, None,
+            alias, preset, None, config, config, cwd, None, {}, resume_id, alias, None,
         )
 
 
-def _build_codex(_alias: str, preset: ModelPreset, cwd: str, **options):
+def _build_codex(_alias: str, preset: ModelPreset, cwd: str, *, resume_id: str | None = None, **options):
     from .runtime.codex import build_codex_session
 
-    return build_codex_session(preset, cwd, None, None, skill_folders=(), **options)
+    return build_codex_session(preset, cwd, resume_id, None, skill_folders=(), **options)
 
 
 registry.register_builtin_child_builder("claude", _build_claude)

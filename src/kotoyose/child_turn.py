@@ -24,7 +24,10 @@ from pydantic import ValidationError
 import structlog
 
 from .agent_spec import driver_manifest
-from .child_identity import load_policy, valid_data_mcp_name
+from .alias_mcp import mcp_reference, validate_mcp_references
+from .child_mcp import approved_versions, valid_version, versions as mcp_versions
+from .child_mcp_proxy import ChildMcpProxy, pop_relay_env, push_relay_env
+from .child_identity import load_host_pin, load_policy, valid_data_mcp_name
 from .child_launch import child_builder_options
 from .child_output import ChildOutputGuard
 from .child_process_tree import TURN_PIDS as _TURN_PIDS
@@ -92,6 +95,7 @@ class _Warm:
     pids: set[int]
     temps: list[tempfile.TemporaryDirectory[str]] = field(default_factory=list)
     touched: float = 0.0
+    resume_id: str | None = None
 
 
 @dataclass
@@ -107,9 +111,12 @@ class ChildTurns:
 
     def __init__(
         self, home: Path, send, received: list[dict] | None, *, session_ttl: float = SESSION_TTL_SECONDS,
+        host_fingerprint: str | None = None,
     ) -> None:
         self._home = Path(home)
         self._send = send
+        self._host_fingerprint = host_fingerprint
+        self._relays: dict[int, ChildMcpProxy] = {}
         self._received = received
         self._session_ttl = session_ttl
         self._warm: dict[str, _Warm] = {}
@@ -129,6 +136,39 @@ class ChildTurns:
         self._started = True
         install_turn_popen()
         self._sweeper = asyncio.create_task(self._sweep())
+
+    async def link_lost(self) -> None:
+        relays = tuple(self._relays.items())
+        for _, relay in relays:
+            relay.disconnect()
+        # A delivered HTTP response can still be waiting to be read by the CLI.
+        tasks = [self._turns[stream].task for stream, _ in relays if stream in self._turns]
+        if tasks:
+            await asyncio.wait(tasks, timeout=0.75)
+
+    def _open_relay(self, stream: int, payload: dict) -> ChildMcpProxy | None:
+        raw = _mapping(payload.get("preset")).get("mcp_refs") or []
+        if not isinstance(raw, list) or not all(isinstance(ref, str) for ref in raw):
+            raise ChildTurnError("invalid mcp_refs")
+        names = {mcp_reference(ref)[1] for ref in raw if ref.startswith("host:")}
+        publications = mcp_versions(payload.get("host_mcps"))
+        if not names and not publications:
+            return None
+        grant = payload.get("host_mcp_grant")
+        if not sys.platform.startswith("linux") or set(publications) != names or not valid_version(grant):
+            raise ChildTurnError("host MCP publication is missing or unavailable on this child")
+        try:
+            current_pin = load_host_pin(self._home).fingerprint
+        except ValueError as exc:
+            raise ChildTurnError("host MCP relay requires an enrolled host") from exc
+        fingerprint = self._host_fingerprint
+        if not fingerprint or current_pin != fingerprint:
+            raise ChildTurnError("host MCP relay host fingerprint changed")
+        approved = approved_versions(self._home, fingerprint)
+        for name, version in publications.items():
+            if approved.get(name) != version:
+                raise ChildTurnError(f"host MCP '{name}' requires child owner approval for the current published version")
+        return ChildMcpProxy(self._home, fingerprint, stream, self._send, publications, grant)
 
     def begin_shutdown(self) -> None:
         """リンク断と close の両方から呼ぶ。実行中のプロセスツリーを殺し、turn を取り消す。"""
@@ -164,6 +204,10 @@ class ChildTurns:
 
     def handle(self, frame) -> asyncio.Task | None:
         """turn / cancel / release を待たずに受ける。"""
+        if frame.kind == "mcp_response":
+            if relay := self._relays.get(frame.stream):
+                relay.receive(frame.payload)
+            return None
         if frame.kind == "cancel":
             self._cancel(int(frame.stream))
             return None
@@ -264,22 +308,38 @@ class ChildTurns:
             await self._handle_turn_body(stream, payload, key, _TurnTiming())
 
     async def _handle_turn_body(self, stream: int, payload: dict, key: str | None, timing) -> None:
-        token = strict = None
+        token = strict = relay = env_token = None
         try:
             if self._received is not None:
                 self._received.append(json.loads(json.dumps(payload)))
             prompt = _prompt_from_payload(payload.get("prompt"))
             keep_warm = False
             try:
-                prepared = _prepare(self._home, payload)
+                relay = self._open_relay(stream, payload)
+                if relay is not None:
+                    self._relays[stream] = relay
+                    try:
+                        endpoints = await relay.start()
+                    except OSError as exc:
+                        raise ChildTurnError("Could not start the local MCP relay") from exc
+                    env_token = push_relay_env(relay.auth_env)
+                    prepared = _prepare(self._home, payload, relay_mcps=endpoints)
+                else:
+                    prepared = _prepare(self._home, payload)
             except ChildTurnError as exc:
                 timing.outcome = "refused"
                 await self._emit_error(stream, str(exc), RuntimeResult(text=""))
                 return
             timing.mark("prepare")
-            guard = ChildOutputGuard(prepared.get("output_guard_env", prepared["provider"]))
+            guard = ChildOutputGuard(
+                prepared.get("output_guard_env", prepared["provider"]),
+                extra_values=(relay.token.removeprefix("Bearer "),) if relay is not None else (),
+            )
             warm = self._warm.get(key) if key else None
-            reused = warm is not None and warm.fingerprint == prepared["fingerprint"]
+            matches = warm is not None and warm.fingerprint == prepared["fingerprint"]
+            reused = relay is None and matches and warm.runtime is not None
+            if relay is not None and matches:
+                prepared["resume_id"] = warm.resume_id
             if reused:
                 prepared["cleanup"]()
                 assert warm is not None
@@ -319,7 +379,7 @@ class ChildTurns:
                     temps=prepared["temps"],
                     touched=time.monotonic(),
                 )
-                if key:
+                if key and relay is None:
                     self._warm[key] = warm
             items = None
             try:
@@ -343,9 +403,14 @@ class ChildTurns:
                         if tail := guard.flush():
                             await self._send(stream, "delta", {"text": tail})
                         await self._send(stream, "result", guard.redact(_result_payload(item)))
-                        if key:
+                        if key and relay is None:
                             warm.touched = time.monotonic()
                             keep_warm = True
+                        elif key and item.runtime_session_id:
+                            self._warm[key] = _Warm(
+                                key, warm.fingerprint, None, set(),
+                                touched=time.monotonic(), resume_id=item.runtime_session_id,
+                            )
                         return
             except RuntimeTurnError as exc:
                 timing.outcome = "error"
@@ -358,11 +423,16 @@ class ChildTurns:
                 raise
             finally:
                 if not keep_warm:
-                    if key:
+                    if key and relay is None:
                         await self._drop(key)
                     else:
                         await self._discard(warm)
         finally:
+            if env_token is not None:
+                pop_relay_env(env_token)
+            if relay is not None:
+                self._relays.pop(stream, None)
+                await relay.close()
             timing.report(stream)
             if strict is not None:
                 STRICT_WINDOWS_JOBS.reset(strict)
@@ -452,7 +522,7 @@ def supports_component_turn(driver: str) -> bool:
     return registry.provider_for_driver(driver) is not None
 
 
-def _prepare(home: Path, payload: dict) -> dict:
+def _prepare(home: Path, payload: dict, *, relay_mcps: dict[str, dict] | None = None) -> dict:
     """方針に合う cwd と MCP 名だけを残し、builder 用の設定をメモリ上に組む。"""
     try:
         policy = load_policy(home / "policy.json")
@@ -463,6 +533,10 @@ def _prepare(home: Path, payload: dict) -> dict:
     connection = _strip_connection(_mapping(payload.get("connection")))
     _reject_launch_definitions(preset)
     raw_mcp_refs = preset.get("mcp_refs") or []
+    if not isinstance(raw_mcp_refs, list) or not all(isinstance(ref, str) for ref in raw_mcp_refs):
+        raise ChildTurnError("invalid mcp_refs")
+    scoped_mcps = [mcp_reference(ref) for ref in raw_mcp_refs]
+    mcp_refs = [name for _, name in scoped_mcps]
     driver = str(route.get("driver") or "")
     declared = None
     capability = None
@@ -517,7 +591,7 @@ def _prepare(home: Path, payload: dict) -> dict:
                 raise ChildTurnError("data provider mcp_refs require MCP capability")
         if payload.get("capability") != capability:
             raise ChildTurnError("data provider capability must match the alias surface")
-        if raw_mcp_refs and (not isinstance(raw_mcp_refs, list) or not all(map(valid_data_mcp_name, raw_mcp_refs))):
+        if not all(map(valid_data_mcp_name, mcp_refs)):
             raise ChildTurnError("data provider MCP names in mcp_refs must match ^[A-Za-z0-9][A-Za-z0-9-]*$")
         if surface == "write":
             try:
@@ -527,7 +601,10 @@ def _prepare(home: Path, payload: dict) -> dict:
             builder_options["child_data_capability"] = capability
     elif driver not in policy.adapters:
         raise ChildTurnError(f"adapter '{driver}' is not allowed")
-    mcp_refs = [str(name) for name in raw_mcp_refs]
+    try:
+        validate_mcp_references(raw_mcp_refs)
+    except ValueError as exc:
+        raise ChildTurnError(str(exc)) from exc
     from .child_components import providers
 
     component = next((row for row in providers() if row["packages"] and row["driver"] == driver), None)
@@ -549,10 +626,23 @@ def _prepare(home: Path, payload: dict) -> dict:
             builder_options.update(child_builder_options(home, spec.launch))
         except (ValueError, FileNotFoundError) as exc:
             raise ChildTurnError(str(exc)) from exc
-    for name in mcp_refs:
-        if name not in policy.mcp:
-            raise ChildTurnError(f"unknown MCP '{name}'")
-    mcps = {name: _policy_mcp(policy.mcp[name]) for name in mcp_refs}
+    relay_mcps = relay_mcps or {}
+    if relay_mcps and not (
+        provider is not None and provider.id in {"claude", "codex"} or declared is not None and driver == "cli.acp"
+    ):
+        raise ChildTurnError("host MCP references require Claude, Codex, or HTTP-capable data-declared ACP")
+    if relay_mcps and provider is not None and provider.id == "claude":
+        preset["strict_mcp_config"] = True
+    mcps = {}
+    for scope, name in scoped_mcps:
+        if scope == "host":
+            if name not in relay_mcps:
+                raise ChildTurnError(f"host MCP '{name}' is unavailable")
+            mcps[name] = relay_mcps[name]
+        else:
+            if name not in policy.mcp:
+                raise ChildTurnError(f"unknown MCP '{name}'")
+            mcps[name] = _policy_mcp(policy.mcp[name])
     temps: list[tempfile.TemporaryDirectory[str]] = []
     cwd_text = payload.get("cwd")
     if cwd_text is None or cwd_text == "":
@@ -655,6 +745,7 @@ def _prepare(home: Path, payload: dict) -> dict:
             "skill_definitions": _skill_definitions(plugin, skill_refs),
         }
         config = HarnessConfig.model_validate(config_body)
+        config._child_mcp_projection = True
     except Exception as exc:
         _cleanup(temps)
         if isinstance(exc, ValidationError):
@@ -674,7 +765,8 @@ def _prepare(home: Path, payload: dict) -> dict:
         "skill_format": skill_format,
         "skills": skills,
         "skill_folders": payload.get("skill_folders"),
-        "mcps": mcps,
+        "mcps": {name: definition for name, definition in mcps.items() if name not in relay_mcps},
+        "host_mcps": payload.get("host_mcps"),
         "login_home": login_home,
         "builder_options": {key: value for key, value in builder_options.items() if key != "instructions"},
         "declaration_sha256": declared.sha256 if declared is not None else None,
@@ -715,18 +807,21 @@ async def _build_runtime(prepared: dict):
         child_builder = registry.child_builder(provider)
         cwd = prepared["cwd"]
         options = prepared.get("builder_options", {})
+        resume = prepared.get("resume_id")
         if spec is None and child_builder is None and provider == "cli_acp":
             from .runtime.acp import build_acp_session
 
-            return build_acp_session(effective, cwd, None, None, **options)
+            return build_acp_session(effective, cwd, resume, None, **options)
         if spec is None and child_builder is None:
             importlib.import_module("kotoyose.session")
             spec = registry.runtime_providers.get(provider)
         # child 専用の builder を先に使う。host の builder は child の引数 (cli_path など) を知らない。
         if child_builder is not None:
+            if resume is not None:
+                options = {**options, "resume_id": resume}
             built = child_builder(alias, effective, cwd, **options)
         elif spec is not None:
-            built = spec.builder(effective, cwd, None, None, **options)
+            built = spec.builder(effective, cwd, resume, None, **options)
         else:
             raise ChildTurnError(f"adapter provider '{provider}' is not available")
         return await built if asyncio.iscoroutine(built) else built

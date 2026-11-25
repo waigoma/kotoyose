@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Collection, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 import os
 import ssl
@@ -27,6 +27,8 @@ from .child_identity import (
     pem_fingerprint,
 )
 from .child_pinned import adapter_matches_provider, normalize_child_provider
+from .child_mcp import FEATURE as HOST_MCP_FEATURE, versions as mcp_versions
+from .child_mcp_host import publication_catalog
 from .child_protocol import (
     PROTOCOL_VERSION,
     PROVIDER_DATA_FEATURE,
@@ -95,6 +97,8 @@ class _Live:
     quota_providers: frozenset[str] | None = None
     providers: tuple[dict, ...] = ()
     platform: str | None = None
+    mcp_approvals: dict[str, str] = field(default_factory=dict)
+    mcp_active: int = 0
     connected: bool = True
     last_mono: float = 0.0
 
@@ -314,7 +318,7 @@ class ChildHub:
         if record is None or record.get("revoked"):
             return None
         live = self._live.get(record.get("fingerprint") or "")
-        if live is None or not live.connected:
+        if live is None or not live.connected or live.generation != record.get("generation"):
             return None
         limit = self.heartbeat_interval * self.missed_heartbeats
         if (time.monotonic() - live.last_mono) >= limit:
@@ -518,12 +522,14 @@ class ChildHub:
             quota_providers=_quota_providers(payload.get("quota_providers")),
             providers=_data_providers(payload.get("providers")) if PROVIDER_DATA_FEATURE in features else (),
             generation=int(record.get("generation") or 0), last_mono=time.monotonic(),
+            mcp_approvals=mcp_versions(payload.get("mcp_approvals")) if HOST_MCP_FEATURE in features else {},
         )
         previous = self._live.get(fingerprint)
         self._live[fingerprint] = live
         if previous is not None and previous is not live:
             previous.connected = False
             await previous.ws.close()
+        catalog = publication_catalog(self.identity.secret) if HOST_MCP_FEATURE in live.features else None
         try:
             async with live.lock:
                 await ws.send(encode_frame(0, "hello_ok", {
@@ -532,7 +538,9 @@ class ChildHub:
                 }))
                 if PROVIDER_DATA_FEATURE in live.features:
                     await ws.send(encode_frame(0, "provider_catalog", {"offers": _provider_offers(live.features)}))
-            sender = asyncio.create_task(self._beat(live))
+                if catalog is not None:
+                    await ws.send(encode_frame(0, "host_mcp_catalog", {"offers": catalog}))
+            sender = asyncio.create_task(self._beat(live, catalog))
             try:
                 while True:
                     frame = await mux.control.get()
@@ -542,6 +550,8 @@ class ChildHub:
                         live.last_mono = time.monotonic()
                         if "quota_providers" in frame.payload:
                             live.quota_providers = _quota_providers(frame.payload["quota_providers"])
+                        if HOST_MCP_FEATURE in live.features and "mcp_approvals" in frame.payload:
+                            live.mcp_approvals = mcp_versions(frame.payload["mcp_approvals"])
                         self.registry.touch(record["name"])
             finally:
                 sender.cancel()
@@ -553,12 +563,17 @@ class ChildHub:
                 current.connected = False
                 self._live.pop(fingerprint, None)
 
-    async def _beat(self, live: _Live) -> None:
+    async def _beat(self, live: _Live, catalog: list[dict] | None) -> None:
         while True:
             await asyncio.sleep(self.heartbeat_interval)
             try:
                 async with live.lock:
                     await live.ws.send(encode_frame(0, "heartbeat", {}))
+                    if catalog is not None:
+                        current = publication_catalog(self.identity.secret)
+                        if current != catalog:
+                            await live.ws.send(encode_frame(0, "host_mcp_catalog", {"offers": current}))
+                            catalog = current
             except ConnectionClosed:
                 return
 

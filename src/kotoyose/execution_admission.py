@@ -32,7 +32,6 @@ from .execution_resources import (
     content_digest, codex_authentication_binding, codex_profile_authentication, pinned_codex_egress_limits,
 )
 from .execution_store import ExecutionStore
-from .delegation import MCP_NAME
 from .execution_delegation import TOOL_SPECS, require_live_parent, targets
 from .execution_images import (
     MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, IMAGE_ARTIFACT_REF_PATTERN, validate_image_artifact,
@@ -691,7 +690,7 @@ class ExecutionAdmission:
         preset = (getattr(config, "models", None) or {}).get(request.model)
         delegation_tools = []
         if (delegated_task is None and requested_model is None and preset is not None and preset.is_jailed
-                and MCP_NAME in preset.mcp_refs and request.requirements.isolation == "sandbox"):
+                and preset.has_delegation_mcp and request.requirements.isolation == "sandbox"):
             if (profile.backend != "native" or
                     (profile.provider == "codex" and host_coding
                      and getattr(profile, "execution_environment", None) != "isolated")):

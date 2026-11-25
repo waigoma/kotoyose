@@ -32,6 +32,7 @@ from .child_identity import (
     write_host_pin,
 )
 from .child_ops import ChildOps
+from .child_mcp import FEATURE as HOST_MCP_FEATURE, approved_versions
 from .child_protocol import (
     CODEX_TURNS_FEATURE,
     LOGIN_STATUS_FEATURE,
@@ -71,7 +72,7 @@ def _hello_features(platform: str) -> list[str]:
     if platform in LANDLOCK_PLATFORMS:
         features.append(PROVIDER_DATA_MCP_FEATURE)
     if platform.startswith("linux-"):
-        features.append(SDK_SKILLS_FEATURE)
+        features.extend((SDK_SKILLS_FEATURE, HOST_MCP_FEATURE))
     if platform == UNRESTRICTED_PLATFORM:
         features.append(PROVIDER_DATA_UNRESTRICTED_FEATURE)
     return features
@@ -285,7 +286,7 @@ class ChildSession:
         )
         self._ws, _peer = await _connect_pinned(pin.address, pin.fingerprint, context, max_size=MAX_SKILL_TURN_RECORD)
         self._mux = StreamMux()
-        self.turns = ChildTurns(home, self.send_frame, self._received_turns)
+        self.turns = ChildTurns(home, self.send_frame, self._received_turns, host_fingerprint=pin.fingerprint)
         self.turns.start()
         self.ops = ChildOps(home, self.send_frame)
         self._reader = asyncio.create_task(self._read())
@@ -302,6 +303,9 @@ class ChildSession:
                 "protocol": PROTOCOL_VERSION,
                 "version": version,
             }
+            self._host_mcp = HOST_MCP_FEATURE in advertised_features
+            if self._host_mcp:
+                hello["mcp_approvals"] = approved_versions(home, pin.fingerprint)
             if PROVIDER_DATA_FEATURE in advertised_features:
                 from .provider_data_child import advertised_providers
 
@@ -381,7 +385,7 @@ class ChildSession:
                     self._error = rejection(str(frame.payload.get("reason") or "rejected"))
                     if self.ready.is_set():
                         self._done.set()
-                if frame.stream != 0 and frame.kind in {"turn", "cancel", "release"} and self.turns is not None:
+                if frame.stream and accepted and frame.kind in {"turn", "cancel", "release", "mcp_response"} and self.turns is not None:
                     self.turns.handle(frame)
                     continue
                 if self.ops is not None and frame.stream and accepted and frame.kind in {
@@ -395,6 +399,8 @@ class ChildSession:
             pass
         finally:
             if self.turns is not None:
+                if not self._closed:
+                    await self.turns.link_lost()
                 self.turns.begin_shutdown()
             if self.ops is not None:
                 self.ops.begin_shutdown()
@@ -426,11 +432,15 @@ class ChildSession:
     async def send_frame(self, stream: int, kind: str, payload: dict) -> None:
         """heartbeat と turn が同じ socket を交互に書いても frame が混ざらないようにする。"""
         if self._ws is None or self._closed:
+            if kind == "mcp_request":
+                raise OSError("child link is closed")
             return
         try:
             async with self._write_lock:
                 await self._ws.send(encode_frame(stream, kind, payload))
-        except ConnectionClosed:
+        except ConnectionClosed as exc:
+            if kind == "mcp_request":
+                raise OSError("child link is closed") from exc
             return
 
     async def _send_heartbeats(self, policy_path: Path, quota_providers: tuple[str, ...]) -> None:
@@ -442,6 +452,8 @@ class ChildSession:
                 except ValueError:
                     current = ()
                 payload = {"quota_providers": list(current)} if current != quota_providers else {}
+                if self._host_mcp:
+                    payload["mcp_approvals"] = approved_versions(policy_path.parent, self._fingerprint)
                 await self.send_frame(0, "heartbeat", payload)
                 quota_providers = current
             await asyncio.sleep(self._interval)

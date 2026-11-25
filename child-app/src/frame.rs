@@ -156,7 +156,9 @@ impl Operation {
 
     pub fn output(self, kind: &str) -> Option<bool> {
         match (self, kind) {
-            (Self::Turn, "delta" | "event") | (Self::Login, "login_output") => Some(false),
+            (Self::Turn, "delta" | "event" | "mcp_request") | (Self::Login, "login_output") => {
+                Some(false)
+            }
             (Self::Turn, "result" | "error")
             | (Self::Login, "login_exit" | "login_error")
             | (Self::Status, "status_result" | "status_error")

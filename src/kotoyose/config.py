@@ -23,6 +23,9 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr, 
 import structlog
 import yaml
 
+from .alias_mcp import (
+    is_host_mcp_reference, mcp_reference, require_child_for_scoped_reference, valid_public_name, validate_mcp_references,
+)
 from . import process_env
 from .child_registry import child_on_name
 from .agent_spec import (
@@ -708,15 +711,23 @@ class ModelPreset(BaseModel):
     def is_jailed_read(self) -> bool:
         return self.agent is not None and self.agent.place == "isolated" and self.agent.surface == "read"
 
+    @property
+    def has_delegation_mcp(self) -> bool:
+        return any(mcp_reference(ref)[1] == MCP_NAME for ref in self.mcp_refs)
+
     @model_validator(mode="after")
     def _validate_execution_axes(self) -> "ModelPreset":
         """place='host' では allow.full=True 以外で作業場アクセスや egress を許さない。"""
         if child_on_name(self.on):
-            if MCP_NAME in self.mcp_refs:
+            if self.has_delegation_mcp:
                 raise ValueError("mcp_refs: kotoyose is not available on a child alias")
             if self.mcp_servers:
                 raise ValueError("child aliases cannot set mcp_servers; name the child catalog with mcp_refs")
-        if MCP_NAME in self.mcp_refs and not (self.is_direct_host_chat or self.is_jailed):
+        if any(
+            mcp_reference(ref)[0] and mcp_reference(ref)[1] in self.mcp_servers for ref in self.mcp_refs
+        ):
+            raise ValueError("mcp_refs: an explicit MCP reference cannot also be defined in mcp_servers")
+        if self.has_delegation_mcp and not (self.is_direct_host_chat or self.is_jailed):
             raise ValueError("mcp_refs: kotoyose requires a direct host chat or jail alias")
         if (self.fixed_conversation_key or "").startswith(KEY_PREFIX):
             raise ValueError("fixed_conversation_key: delegate: is reserved")
@@ -758,7 +769,12 @@ class ModelPreset(BaseModel):
     def expand_cwd(cls, v: str) -> str:
         return os.path.expanduser(v)
 
-    @field_validator("skill_refs", "mcp_refs", "prompt_file_refs")
+    @field_validator("mcp_refs")
+    @classmethod
+    def _validate_mcp_references(cls, value: list[str]) -> list[str]:
+        return validate_mcp_references(value)
+
+    @field_validator("skill_refs", "prompt_file_refs")
     @classmethod
     def _reject_duplicate_profiles(cls, value: list[str]) -> list[str]:
         """同じ参照の二重指定による plugin / skill の重複注入を拒否する。"""
@@ -957,6 +973,20 @@ class McpDefinition(BaseModel):
 
     description: str = ""
     server: dict[str, object]
+    publish_to_children: bool = Field(default=False, exclude_if=lambda value: not value)
+    publication_revision: str = Field(default="", max_length=128, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def _validate_publication(self) -> "McpDefinition":
+        if self.publish_to_children:
+            from urllib.parse import urlsplit
+
+            url = self.server.get("url")
+            endpoint = urlsplit(url) if isinstance(url, str) else None
+            if (self.server.get("type") != "http" or endpoint is None
+                    or endpoint.scheme not in {"http", "https"} or not endpoint.hostname or endpoint.fragment):
+                raise ValueError("publish_to_children requires a Streamable HTTP MCP URL")
+        return self
 
     @field_validator("server")
     @classmethod
@@ -1218,6 +1248,7 @@ class HarnessConfig(BaseModel):
     settings: HarnessSettings = Field(default_factory=HarnessSettings)
     _compatibility_config: CompatibilityConfig | None = PrivateAttr(default=None)
     _startup_warnings: tuple[str, ...] = PrivateAttr(default=())
+    _child_mcp_projection: bool = PrivateAttr(default=False)
 
     @property
     def startup_warnings(self) -> tuple[str, ...]:
@@ -1231,6 +1262,14 @@ class HarnessConfig(BaseModel):
                 definitions = value.get(field)
                 if isinstance(definitions, Mapping) and MCP_NAME in definitions:
                     raise ValueError(f"{field}: kotoyose is reserved")
+        return value
+
+    @field_validator("mcps")
+    @classmethod
+    def _validate_published_mcp_names(cls, value: dict[str, McpDefinition]) -> dict[str, McpDefinition]:
+        published = [name for name, definition in value.items() if definition.publish_to_children]
+        if len(published) > 64 or any(len(name) > 128 or not valid_public_name(name) for name in published):
+            raise ValueError("mcps: publish at most 64 MCPs with valid names of at most 128 characters")
         return value
 
     @field_validator("clients")
@@ -1514,6 +1553,9 @@ class HarnessConfig(BaseModel):
                     raise ValueError(
                         f"{preset_name}: api_key and endpoint connections cannot be used when on is {preset.on}"
                     )
+                if child_on_name(preset.on) and any(ref.startswith("host:") for ref in preset.mcp_refs):
+                    if route_provider not in {"claude", "codex"} and route.driver != "cli.acp":
+                        raise ValueError(f"{preset_name}.mcp_refs: host MCP references require Claude, Codex, or data-declared ACP")
                 if manifest.driver == "openai.chat":
                     self._validate_openai_chat_alias(preset_name, preset)
                 if manifest.unmapped_backend == "print_cli":
@@ -1522,8 +1564,15 @@ class HarnessConfig(BaseModel):
                     try:
                         profile = cli_profile = get_print_cli_profile(route.profile)
                         validate_print_cli_connection(profile, conn, placement=placement)
+                        if (child_on_name(preset.on) and any(ref.startswith("host:") for ref in preset.mcp_refs)
+                                and profile.data_declaration is None):
+                            raise ValueError("host MCP references require data-declared ACP")
                         if declaration := profile.data_declaration:
+                            from .child_identity import valid_data_mcp_name
                             from .provider_data import UNRESTRICTED, require_unrestricted_alias
+
+                            if not all(valid_data_mcp_name(mcp_reference(ref)[1]) for ref in preset.mcp_refs):
+                                raise ValueError("data provider MCP names in mcp_refs must match ^[A-Za-z0-9][A-Za-z0-9-]*$")
 
                             surface = preset.agent.surface if preset.agent is not None else "read"
                             on_child = child_on_name(preset.on) is not None
@@ -1554,7 +1603,7 @@ class HarnessConfig(BaseModel):
                         f"{preset_name}.agent.place={preset.agent.place!r} は {manifest.driver} では使えません"
                     )
             if (
-                MCP_NAME in preset.mcp_refs and preset.route is not None
+                preset.has_delegation_mcp and preset.route is not None
                 and manifest.unmapped_backend == "print_cli" and (preset.is_jailed or route.driver != "cli.acp")
             ):
                 raise ValueError(f"{preset_name}.mcp_refs: kotoyose requires an MCP-capable chat runtime")
@@ -1581,24 +1630,21 @@ class HarnessConfig(BaseModel):
             for resource_name in preset.skill_refs:
                 if resource_name not in self.skill_definitions:
                     raise ValueError(f"{preset_name}.skill_refs: 不明な Skill '{resource_name}' です")
-            # child のカタログは接続前には無い。名指しは turn の開始まで遅らせる。
-            if child_on_name(preset.on) is None:
-                for resource_name in preset.mcp_refs:
-                    if resource_name != MCP_NAME and resource_name not in self.mcps:
-                        raise ValueError(f"{preset_name}.mcp_refs: 不明な MCP '{resource_name}' です")
+            on_child = child_on_name(preset.on) is not None
+            for ref in preset.mcp_refs:
+                try:
+                    require_child_for_scoped_reference(ref, on_child=on_child)
+                except ValueError as exc:
+                    raise ValueError(f"{preset_name}.{exc}") from exc
+                resource_name = mcp_reference(ref)[1]
+                if is_host_mcp_reference(ref, on_child=on_child) and resource_name != MCP_NAME and resource_name not in self.mcps:
+                    raise ValueError(f"{preset_name}.mcp_refs: 不明な MCP '{resource_name}' です")
             for resource_name in preset.prompt_file_refs:
                 if resource_name not in self.prompt_files:
                     raise ValueError(f"{preset_name}.prompt_file_refs: 不明な prompt file '{resource_name}' です")
 
-            # 個別リソース / inline の優先順位を反映した後の MCP 設定を検査する。
-            # 実行時にはここで見つかる template だけが request header を参照する。
-            # child のカタログは host に無いことがある。その名は turn まで解決しない。
-            if child_on_name(preset.on) is not None and any(
-                name != MCP_NAME and name not in self.mcps for name in preset.mcp_refs
-            ):
-                mcp_servers = {}
-            else:
-                _, _, mcp_servers = self.resolve_resources(preset)
+            # 子機のローカル定義は、子機側でのみ解決する。
+            mcp_servers = self._resolve_mcps(preset, host_only=on_child)
             decision = alias_data_policy(self, preset_name)
             if message := decision.refusal(configured_capabilities(preset)):
                 raise ValueError(message)
@@ -1688,11 +1734,17 @@ class HarnessConfig(BaseModel):
     ) -> tuple[list[str], list[str] | Literal["all"] | None, dict[str, dict]]:
         """個別リソース参照 (skill_refs/mcp_refs) を記載順で合成し、最後に inline 設定を適用する。"""
         plugins, skills = self.resolve_skill_resources(preset)
+        root_catalog_only = child_on_name(preset.on) is not None and not self._child_mcp_projection
+        return plugins, skills, self._resolve_mcps(preset, host_only=root_catalog_only)
+
+    def _resolve_mcps(self, preset: ModelPreset, *, host_only: bool = False) -> dict[str, dict]:
         mcp_servers = {
-            name: dict(self.mcps[name].server) for name in preset.mcp_refs if name != MCP_NAME
+            name: dict(self.mcps[name].server)
+            for ref in preset.mcp_refs
+            if is_host_mcp_reference(ref, on_child=host_only) and (name := mcp_reference(ref)[1]) != MCP_NAME
         }
         mcp_servers.update(preset.mcp_servers)
-        return plugins, skills, mcp_servers
+        return mcp_servers
 
     def resolve_skill_resources(self, preset: ModelPreset) -> tuple[list[str], list[str] | Literal["all"] | None]:
         """skill_refs と inline 設定からプラグインとスキル選択を解決する。未定義の参照は KeyError。"""

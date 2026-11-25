@@ -1214,11 +1214,17 @@ async def test_acp_rechecks_write_workspace_before_spawn(tmp_path, monkeypatch, 
             prepared["cleanup"]()
 
 
-@pytest.mark.parametrize("capability", ["read", "write", "mcp"])
+@pytest.mark.parametrize("capability", ["read", "write", "mcp", "host-http-mcp"])
 async def test_grok_child_prepends_skills_in_each_linux_acp_mode(tmp_path, monkeypatch, grok_write_turn, capability):
     from kotoyose.runtime import acp
     from tests.test_acp import FAKE_ACP, seen
 
+    relayed = capability == "host-http-mcp"
+    if relayed:
+        capability = "mcp"
+    relay_mcps = {"files": {"server": {
+        "type": "http", "url": "http://127.0.0.1:49821/mcp/0", "headers": {"Authorization": "Bearer fixture"}
+    }}} if relayed else None
     home, row, payload = grok_write_turn
     payload.update(capability=capability, skill_format="prompt_prefix", prompts=["brief"],
                    skills=[{"name": "review", "text": "本文"}])
@@ -1230,7 +1236,7 @@ async def test_grok_child_prepends_skills_in_each_linux_acp_mode(tmp_path, monke
         payload["cwd"] = str(workspace)
     if capability == "mcp":
         approve(home, row.id, sha256=row.sha256, capability="mcp")
-        payload["preset"]["mcp_refs"] = ["files"]
+        payload["preset"]["mcp_refs"] = ["host:files" if relayed else "files"]
         policy_file = home / "policy.json"
         policy = json.loads(policy_file.read_text())
         policy["mcp"] = {"files": {"command": "local-server", "args": []}}
@@ -1247,11 +1253,18 @@ runpy.run_path({str(FAKE_ACP)!r}, run_name="__main__")
     monkeypatch.setattr(acp, "resolve_print_cli_binary", lambda *_: fake)
     monkeypatch.setattr(provider_data_runtime, "managed_binary", lambda *_: fake)
     with use_approved(home):
-        prepared = _prepare(home, payload)
+        prepared = _prepare(home, payload, relay_mcps=relay_mcps)
         runtime = await _build_runtime(prepared)
         try:
             await runtime.ask("question")
-            prompt, = [msg["params"]["prompt"] for msg in seen(runtime.cwd) if msg.get("method") == "session/prompt"]
+            messages = seen(runtime.cwd)
+            prompt, = [msg["params"]["prompt"] for msg in messages if msg.get("method") == "session/prompt"]
+            if relayed:
+                session_new, = [msg["params"] for msg in messages if msg.get("method") == "session/new"]
+                assert session_new["mcpServers"] == [{
+                    "type": "http", "name": "files", "url": "http://127.0.0.1:49821/mcp/0",
+                    "headers": [{"name": "Authorization", "value": "Bearer fixture"}],
+                }]
             assert prompt == [{"type": "text", "text": "## Skill: review\n\n本文\n\nbrief\n\nquestion"}]
         finally:
             await runtime.disconnect()

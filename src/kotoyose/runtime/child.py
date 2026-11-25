@@ -11,6 +11,7 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any, NoReturn
 
+from ..child_mcp_host import HostMcpTurn, select_publications
 from ..child_projection import child_provider
 from ..child_protocol import (
     CHILD_CONNECTION_FIELDS, PROMPT_PREFIX_SKILLS_FEATURE, PROVIDER_DATA_MCP_FEATURE, PROVIDER_DATA_UNRESTRICTED_FEATURE,
@@ -23,7 +24,7 @@ from ..child_sdk_skills import (
 )
 from ..provider_data import UNRESTRICTED, UNRESTRICTED_PLATFORM, child_capability, require_unrestricted_alias
 from ..child_server import active_child_hub
-from ..config import HarnessConfig, ModelPreset, resolve_prompt_texts, resolve_skill_fallback_texts
+from ..config import HarnessConfig, ModelPreset, get_config, resolve_prompt_texts, resolve_skill_fallback_texts
 from ..provider_spec import CODEX_PRESET_OVERRIDES, PROMPT_PREFIX_SKILL_FORMAT, SDK_SKILL_FORMATS
 from ..registry import registry
 from ..skill_folders import SkillFolder, encode_skill_folders
@@ -70,9 +71,11 @@ def child_cli_binding(
 ) -> str | None:
     """Bind cached CLI proxies to skill sources, delivered files and any full-access grant."""
     name = child_on_name(preset.on)
-    if preset.provider not in ("cli_acp", "print_cli") or name is None:
+    if name is None:
         return None
-    shape = {}
+    shape = {"mcp_refs": preset.mcp_refs} if any(ref.startswith("host:") for ref in preset.mcp_refs) else {}
+    if preset.provider not in ("cli_acp", "print_cli"):
+        return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest() if shape else None
     if preset.provider == "cli_acp" and preset.allow is not None and preset.allow.full:
         shape.update(alias=preset.model_dump(mode="json"), cwd=cwd, client_allow_full=client_allows_full)
     if config is not None and preset.skill_refs:
@@ -100,6 +103,7 @@ class ChildRuntimeSession:
         conversation_key: str | None,
         cwd: str | None,
         client_allows_full: bool = False,
+        request_headers: dict[str, str] | None = None,
     ) -> None:
         self.name = name
         self.provider = provider
@@ -109,6 +113,8 @@ class ChildRuntimeSession:
         self.conversation_key = conversation_key
         self.cwd = cwd
         self._client_allows_full = client_allows_full
+        declared = {key.lower() for key in preset.required_request_headers}
+        self._request_headers = {key: value for key, value in (request_headers or {}).items() if key.lower() in declared}
         self._closed = False
 
     async def disconnect(self) -> None:
@@ -133,11 +139,18 @@ class ChildRuntimeSession:
         if self._closed:
             _offline(self.name)
         hub, live = require_child_link(self.name, self.provider)
+        refs = [ref.removeprefix("host:") for ref in self.preset.mcp_refs if ref.startswith("host:")]
         try:
+            cfg = get_config() if refs else self.config
+            publications = select_publications(cfg, refs, hub.identity.secret, live) if refs else {}
+            if publications:
+                current = cfg.models.get(self.alias)
+                if current is None or current.on != self.preset.on or current.mcp_refs != self.preset.mcp_refs:
+                    raise ValueError("child turn alias MCP references changed")
             payload = build_turn_payload(
                 alias=self.alias, config=self.config, preset=self.preset,
                 conversation_key=self.conversation_key, cwd=self.cwd, prompt=prompt, live=live,
-                client_allows_full=self._client_allows_full,
+                client_allows_full=self._client_allows_full, host_mcps=publications,
             )
         except ValueError as exc:
             raise RuntimeTurnError(
@@ -145,13 +158,42 @@ class ChildRuntimeSession:
             ) from exc
         stream = hub.allocate_stream()
         queue = live.mux.queue(stream)
-        if not await hub.send_frame(self.name, stream, "turn", payload, link=live):
-            _offline(self.name)
-        finished = False
+        relay = HostMcpTurn(
+            hub, live, stream, self.alias, publications, self._request_headers, self.preset.timeout_seconds or 600.0,
+        ) if publications else None
+        if relay is not None:
+            payload["host_mcp_grant"] = relay.grant
+            live.mux.mcp_turns[stream] = relay
+        sent = finished = False
+        deadline = None
+        if self.preset.timeout_seconds is not None:
+            deadline = asyncio.get_running_loop().time() + self.preset.timeout_seconds
         try:
+            sent = await hub.send_frame(self.name, stream, "turn", payload, link=live)
+            if not sent:
+                _offline(self.name)
             while True:
-                frame = await queue.get()
+                try:
+                    if deadline is None:
+                        frame = await queue.get()
+                    else:
+                        remaining = deadline - asyncio.get_running_loop().time()
+                        if remaining <= 0:
+                            raise TimeoutError
+                        frame = await asyncio.wait_for(queue.get(), remaining)
+                except TimeoutError:
+                    dispatched = relay is not None and relay.sent_tool_call
+                    raise RuntimeTurnError(
+                        "child turn timed out; MCP tool execution result is unknown" if dispatched else "child turn timed out",
+                        partial_result=RuntimeResult(text="", provider=self.provider),
+                        retryable=False if dispatched else True,
+                    )
                 if frame is None or frame.kind == "closed":
+                    if relay is not None and relay.sent_tool_call:
+                        raise RuntimeTurnError(
+                            "child link disconnected; MCP tool execution result is unknown",
+                            partial_result=RuntimeResult(text="", provider=self.provider), retryable=False,
+                        )
                     _offline(self.name)
                 if frame.kind == "delta":
                     yield str(frame.payload.get("text") or "")
@@ -165,14 +207,24 @@ class ChildRuntimeSession:
                         payload=extra if isinstance(extra, dict) else None,
                     )
                 elif frame.kind == "result":
+                    if relay is not None:
+                        relay.cancel()
                     finished = True
                     yield _result_from_payload(frame.payload, self.provider)
                     return
                 elif frame.kind == "error":
                     finished = True
-                    raise _turn_error(frame.payload, self.provider)
+                    # A child-supplied retryable flag must not retry a tools/call that already ran.
+                    raise _turn_error(
+                        frame.payload, self.provider,
+                        tool_dispatched=relay is not None and relay.sent_tool_call,
+                    )
         finally:
-            if not finished:
+            if relay is not None:
+                live.mux.mcp_turns.pop(stream, None)
+                await relay.close()
+            live.mux.discard(stream)
+            if sent and not finished:
                 send = asyncio.create_task(hub.send_frame(self.name, stream, "cancel", {}, link=live))
                 current = asyncio.current_task()
                 if current is None or not current.cancelling():
@@ -189,6 +241,7 @@ def build_turn_payload(
     prompt: RuntimePrompt,
     live=None,
     client_allows_full: bool = False,
+    host_mcps: dict[str, str] | None = None,
 ) -> dict:
     """child が builder を組むための定義。secret も MCP の起動定義も host の path も入れない。"""
     prompts: list[str] = []
@@ -288,6 +341,13 @@ def build_turn_payload(
         "prompts": prompts,
         "skills": skills,
     }
+    if host_mcps:
+        supports_http = (provider is not None and provider.id in {"claude", "codex"}) or (
+            declaration is not None and route.get("driver") == "cli.acp"
+        )
+        if not supports_http:
+            raise ValueError("host MCP references require Claude, Codex, or HTTP-capable data-declared ACP")
+        body["host_mcps"] = host_mcps
     if skill_format is not None:
         body["skill_format"] = skill_format
     if skill_folders is not None:
@@ -304,9 +364,10 @@ def build_turn_payload(
         if capability == UNRESTRICTED and client_allows_full is not True:
             raise ValueError("unrestricted requires an authenticated client with allow_full")
         body["capability"] = capability
-    if skill_format is not None or sdk:
+    if skill_format is not None or sdk or host_mcps:
         limit = MAX_SKILL_TURN_RECORD if skill_folders is not None else MAX_RECORD
-        if len(encode_frame(1_000_000_000, "turn", body).encode("utf-8")) > limit:
+        wire_body = {**body, "host_mcp_grant": "0" * 64} if host_mcps else body
+        if len(encode_frame(1_000_000_000, "turn", wire_body).encode("utf-8")) > limit:
             raise ValueError(f"child turn frame exceeds {limit} bytes")
     return body
 
@@ -400,7 +461,7 @@ def _result_from_payload(payload: dict, provider: str) -> RuntimeResult:
     )
 
 
-def _turn_error(payload: dict, provider: str) -> RuntimeTurnError:
+def _turn_error(payload: dict, provider: str, *, tool_dispatched: bool = False) -> RuntimeTurnError:
     partial = payload.get("partial_result") if isinstance(payload.get("partial_result"), dict) else {}
     diagnostics: dict[str, str | int | bool] = {}
     raw = payload.get("diagnostics")
@@ -409,9 +470,13 @@ def _turn_error(payload: dict, provider: str) -> RuntimeTurnError:
             if isinstance(value, (str, int, bool)):
                 diagnostics[str(key)] = value
     retryable = payload.get("retryable")
+    if tool_dispatched:
+        retryable = False
+    elif not isinstance(retryable, bool):
+        retryable = None
     return RuntimeTurnError(
         str(payload.get("message") or "child turn failed"),
         partial_result=_result_from_payload(partial, provider),
         diagnostics=diagnostics,
-        retryable=retryable if isinstance(retryable, bool) else None,
+        retryable=retryable,
     )

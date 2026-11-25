@@ -492,12 +492,19 @@ fn hello_features(platform: &str, has_runner: bool) -> Vec<&'static str> {
     }
     if platform.starts_with("linux-") {
         features.push("sdk-skills/1");
+        if has_runner {
+            features.push("host-http-mcp/1");
+        }
     }
     features
 }
 
 /// Build a hello from the current local policy, including its bounded workspace report.
-pub async fn hello_frame(home: &Path, python: Option<&Path>) -> Result<Frame> {
+pub async fn hello_frame(
+    home: &Path,
+    python: Option<&Path>,
+    host_fingerprint: &str,
+) -> Result<Frame> {
     let catalog = state::catalog(home, python).await?;
     let platform = crate::declarations::platform_key();
     let features = hello_features(&platform, python.is_some());
@@ -506,6 +513,9 @@ pub async fn hello_frame(home: &Path, python: Option<&Path>) -> Result<Frame> {
         "features":features, "platform":platform,
         "quota_providers":catalog.quota_providers,
     });
+    if features.contains(&"host-http-mcp/1") {
+        body["mcp_approvals"] = json!(crate::host_mcp::approved(home, host_fingerprint));
+    }
     if !catalog.providers.is_empty() {
         body["providers"] = json!(catalog.providers);
     }

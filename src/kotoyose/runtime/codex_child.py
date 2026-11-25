@@ -43,6 +43,23 @@ def _mcp_config(servers: dict[str, dict]) -> tuple[dict[str, dict], dict[str, st
     config: dict[str, dict] = {}
     env: dict[str, str] = {}
     for index, (name, server) in enumerate(servers.items()):
+        if server.get("type") == "http":
+            from ..child_mcp_proxy import AUTH_ENV, authorization_header, relay_process_env
+
+            headers = dict(server.get("headers") or {})
+            entry = {
+                "url": server["url"], "enabled": True,
+                "disabled_tools": server.get("disabled_tools", []),
+            }
+            # The loopback bearer is an env var name on the command line. Codex adds "Bearer ".
+            if headers.get("Authorization") == authorization_header() and AUTH_ENV in relay_process_env():
+                headers.pop("Authorization")
+                entry["bearer_token_env_var"] = AUTH_ENV
+                env[AUTH_ENV] = relay_process_env()[AUTH_ENV]
+            if headers:
+                entry["http_headers"] = headers
+            config[name] = entry
+            continue
         command, args = server["command"], server.get("args", [])
         names = {}
         for offset, (key, value) in enumerate((server.get("env") or {}).items()):
@@ -145,10 +162,22 @@ def _matches_mcp_policy(effective: Any, expected: dict[str, dict]) -> bool:
     if effective.keys() != expected.keys():
         return False
     for name, server in effective.items():
-        if not isinstance(server, dict) or server.get("url") is not None:
+        if not isinstance(server, dict):
             return False
-        actual = {key: server.get(key) if server.get(key) is not None else default for key, default in _MCP_FIELDS.items()}
-        if actual != expected[name]:
+        wanted = expected[name]
+        if "url" in wanted:
+            # These change which process or credential the server uses. Allow them only when the
+            # policy itself names that exact value (bearer_token_env_var / env_http_headers).
+            for key in ("command", "bearer_token_env_var", "env_http_headers", "enabled_tools", "http_headers"):
+                if key not in wanted and server.get(key):
+                    return False
+            defaults = {"enabled": True, "disabled_tools": []}
+        else:
+            if server.get("url") is not None:
+                return False
+            defaults = _MCP_FIELDS
+        actual = {key: server.get(key) if server.get(key) is not None else defaults.get(key) for key in wanted}
+        if actual != wanted:
             return False
     return True
 

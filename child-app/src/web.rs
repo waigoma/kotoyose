@@ -271,6 +271,7 @@ fn router(web: Web) -> Router {
         .route("/api/session", post(exchange_session))
         .route("/api/policy", get(load_policy).post(save_policy))
         .route("/api/settings", get(settings).post(save_settings))
+        .route("/api/host-mcp", get(host_mcps).post(edit_host_mcp))
         .route(
             "/api/components",
             get(component_status).post(change_component),
@@ -580,6 +581,33 @@ async fn save_policy(
     .await
     .map_err(|_| ApiError::internal(messages::POLICY_SAVE))??;
     Ok(Json(json!({ "revision": revision, "warnings": warnings })))
+}
+
+async fn host_mcps(State(web): State<Web>) -> Result<Json<serde_json::Value>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let catalog = crate::host_mcp::catalog(&web.home);
+        let approved = crate::host_mcp::approved(&web.home, &catalog.fingerprint);
+        Json(
+            json!({"enabled": cfg!(target_os = "linux"), "catalog": catalog, "approved": approved}),
+        )
+    })
+    .await
+    .map_err(|_| ApiError::internal("Could not load host MCP publications."))
+}
+
+async fn edit_host_mcp(
+    State(web): State<Web>,
+    Input(edit): Input<crate::host_mcp::Edit>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let lock = SAVE_LOCK.lock().await;
+    tokio::task::spawn_blocking(move || {
+        let _lock = lock;
+        crate::host_mcp::edit(&web.home, edit)
+    })
+    .await
+    .map_err(|_| ApiError::internal("Could not save MCP approval."))?
+    .map_err(|error| ApiError::new(StatusCode::CONFLICT, error.to_string()))?;
+    Ok(Json(json!({"saved": true})))
 }
 
 async fn settings(State(web): State<Web>) -> Result<Json<serde_json::Value>, ApiError> {
