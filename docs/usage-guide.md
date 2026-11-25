@@ -865,20 +865,31 @@ models:
 
 child の `policy.json` の `workspace_roots` に同じ作業場を許可すると、`kotoyose-acp --model codex-dev --forward-cwd` で cwd を渡せます。MCP を使う場合は child の `policy.json` の `mcp` に起動定義を置き、alias の `mcp_refs` にその名前を書きます。Codex の有効な MCP 構成に方針外のサーバーや競合する定義が残る場合は、thread の起動前にエラーを返します。
 
-### Claude・Codex の child alias でプロンプトとスキルを使う
+### alias で複数ファイルのスキルを使う
 
-host の alias に `prompt_file_refs` と `skill_refs` を設定します。対応する Linux child は、host と同じ順でプロンプトを読み、スキルを実名と frontmatter 付きで SDK に渡します。転送するのはプロンプトと `SKILL.md` です。添付ファイルが必要なスキルには、`SKILL.md` 単体で使える版を用意してください。
+ホストの `skill_definitions` にプラグインのパスとスキルの実名を登録し、alias の `skill_refs` に登録名を指定します。
+プラグインには `.claude-plugin/plugin.json` が必要です。
+たとえば実名が `exskill` の場合、`skills/exskill/SKILL.md` と `skills/exskill/source/index.html` を同じプラグインに置きます。
+`SKILL.md` から添付を参照するときは、スキルのフォルダーを基準に `source/index.html` と書きます。
 
-上限はスキル 16 件、1 件 32 KiB、スキル計 128 KiB、プロンプトとの合計 256 KiB です。スキルの実名は ASCII の英数字、アンダースコア、ハイフンで指定します。ファイルの欠落、上限超過、パスの区切りや予約名を含む名前、コマンド展開やツール権限の上書きを含むスキルは、開始時にエラーになります。転送したファイルは child の非公開一時領域に置き、会話を温存する場合はセッションを破棄するまで保持します。
+```yaml
+skill_definitions:
+  example:
+    plugin: /opt/kotoyose-plugins/example
+    skill: exskill
+models:
+  dev:
+    route: dev-route
+    skill_refs: [example]
+```
 
-接続できる版の組み合わせで旧版の host または `sdk-skills/1` を通知しない child を使う場合は、従来どおり参照名と本文だけを渡します。この形式では `fallback_prompt` が優先されます。
+- Claude はセッション専用のプラグインを使います。Codex はスキルのフォルダーをセッションの探索ルートに登録し、毎 turn に `SKILL.md` の参照を渡します。`prompt_file_refs` も引き続き alias に指定できます。
+- `cli.acp` / `cli.print` は入力に実スキル名と本文を前置します。本文は `fallback_prompt` を優先し、未指定なら frontmatter を除いた `SKILL.md` を使います。フォルダーがある場合はパスとファイル一覧が続くので、CLI が自身の読み取りツールで開けます。隔離 Agent では `/opt/agent/alias-skills` 以下を読み取り専用で提供します。
+- 配信対象はスキルフォルダー内の非隠しファイルです。どの階層でも名前が `.` で始まる項目、`node_modules`、`__pycache__` を除外します。symlink、hardlink、特殊ファイル、絶対パスやフォルダー外を指すパスは拒否します。展開したファイルは読み取り専用です。
+- `SKILL.md` を含めて 1 スキル 64 ファイル・1 MiB、1 turn 16 スキル・フォルダー合計 1 MiB です。添付はバイナリも扱います。Windows の一時領域を含むパス長に余裕を持たせるため、相対パスを UTF-8 で 100 バイトに制限します。CLI の前置本文は各 32 KiB、スキル計 128 KiB、プロンプトファイルを含め 256 KiB までです。合成した入力には CLI profile の上限も適用されます。
 
-### CLI の alias でスキルを使う
-
-ホストの `cli.acp` / `cli.print` と、`prompt-prefix-skills/1` に対応した子機のデータ宣言 CLI では、alias の `skill_refs` が毎 turn の入力に実スキル名付きで前置されます。
-本文には `fallback_prompt` を優先し、未指定なら `SKILL.md` の frontmatter を除いた本文を使います。
-上限は 16 件、各 32 KiB、スキル計 128 KiB、プロンプトファイルとスキルの本文合計 256 KiB です。合成後の入力には CLI profile の上限も適用されます。
-旧子機のデータ宣言 turn では従来の入力が使われます。
+子機が `skill-folders/1` を通知すると、CLI の前置に添付ファイルも付けられます。Claude・Codex の SDK 形式で添付を配信するには、子機が `sdk-skills/1` も通知する必要があります。添付は子機のセッション専用領域に展開します。
+`sdk-skills/1` または `prompt-prefix-skills/1` までの子機には、従来どおり SDK 向けの `SKILL.md` または CLI 向けの前置本文だけを送ります。それ以前の子機も既存の本文形式を使います。
 
 ### Linux x64 child に Grok Build を追加する
 

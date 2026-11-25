@@ -39,7 +39,7 @@ from .child_protocol import (
     PROVIDER_DATA_MCP_FEATURE,
     PROVIDER_DATA_UNRESTRICTED_FEATURE,
     PROTOCOL_VERSION,
-    PROMPT_PREFIX_SKILLS_FEATURE, SDK_SKILLS_FEATURE,
+    PROMPT_PREFIX_SKILLS_FEATURE, SDK_SKILLS_FEATURE, SKILL_FOLDERS_FEATURE, MAX_RECORD, MAX_SKILL_TURN_RECORD,
     WORKSPACE_POLICY_FEATURE,
     ChildRejected,
     HostFingerprintMismatch,
@@ -54,6 +54,28 @@ from .child_turn import ChildTurns, supports_component_turn
 from .child_workspace import parse_workspace_policy_report
 from .cli_install_spec import platform_key
 from .remote_worker_identity import certificate_fingerprint
+
+_SKILL_FOLDER_PLATFORMS = frozenset({"linux-x64", "linux-arm64", "windows-x64"})
+
+
+def _hello_features(platform: str) -> list[str]:
+    from .provider_data import UNRESTRICTED_PLATFORM
+    from .provider_data_runtime import LANDLOCK_PLATFORMS
+
+    features = [
+        CODEX_TURNS_FEATURE, LOGIN_STATUS_FEATURE, PROVIDER_DATA_FEATURE, WORKSPACE_POLICY_FEATURE,
+        PROMPT_PREFIX_SKILLS_FEATURE,
+    ]
+    if platform in _SKILL_FOLDER_PLATFORMS:
+        features.append(SKILL_FOLDERS_FEATURE)
+    if platform in LANDLOCK_PLATFORMS:
+        features.append(PROVIDER_DATA_MCP_FEATURE)
+    if platform.startswith("linux-"):
+        features.append(SDK_SKILLS_FEATURE)
+    if platform == UNRESTRICTED_PLATFORM:
+        features.append(PROVIDER_DATA_UNRESTRICTED_FEATURE)
+    return features
+
 
 _ADAPTER_PROBES: dict[str, tuple[str | None, tuple[str, ...]]] = {
     "cursor.sdk": ("cursor-sdk", ("cursor-agent",)),
@@ -143,7 +165,7 @@ def _pinned_connection_class(expected_fingerprint: str, peer_box: list[str], mis
     return PinnedConnection
 
 
-async def _connect_pinned(address: str, fingerprint: str, context: ssl.SSLContext):
+async def _connect_pinned(address: str, fingerprint: str, context: ssl.SSLContext, *, max_size: int = MAX_RECORD):
     host, port = parse_host_address(address)
     peer: list[str] = []
     mismatch: list[bool] = []
@@ -153,6 +175,7 @@ async def _connect_pinned(address: str, fingerprint: str, context: ssl.SSLContex
         server_hostname=host,
         proxy=None,
         compression=None,
+        max_size=max_size,
         ping_interval=None,
         open_timeout=5,
         logger=_quiet_logger(),
@@ -260,7 +283,7 @@ class ChildSession:
             key_file=identity.key_file,
             host_pem=pin.host_cert_pem,
         )
-        self._ws, _peer = await _connect_pinned(pin.address, pin.fingerprint, context)
+        self._ws, _peer = await _connect_pinned(pin.address, pin.fingerprint, context, max_size=MAX_SKILL_TURN_RECORD)
         self._mux = StreamMux()
         self.turns = ChildTurns(home, self.send_frame, self._received_turns)
         self.turns.start()
@@ -268,24 +291,12 @@ class ChildSession:
         self._reader = asyncio.create_task(self._read())
         try:
             version = package_version or current_package_version()
-            advertised_features = features if features is not None else [
-                CODEX_TURNS_FEATURE, LOGIN_STATUS_FEATURE, PROVIDER_DATA_FEATURE, WORKSPACE_POLICY_FEATURE,
-                PROMPT_PREFIX_SKILLS_FEATURE,
-            ]
-            if features is None:
-                from .provider_data import UNRESTRICTED_PLATFORM
-                from .provider_data_runtime import LANDLOCK_PLATFORMS
-
-                if platform_key() in LANDLOCK_PLATFORMS:
-                    advertised_features.append(PROVIDER_DATA_MCP_FEATURE)
-                if platform_key().startswith("linux-"):
-                    advertised_features.append(SDK_SKILLS_FEATURE)
-                if platform_key() == UNRESTRICTED_PLATFORM:
-                    advertised_features.append(PROVIDER_DATA_UNRESTRICTED_FEATURE)
+            platform = platform_key()
+            advertised_features = features if features is not None else _hello_features(platform)
             hello = {
                 "adapters": available_adapters(policy.adapters, home),
                 "features": advertised_features,
-                "platform": platform_key(),
+                "platform": platform,
                 "mcp": mcp_catalog(policy),
                 "quota_providers": list(policy.logins),
                 "protocol": PROTOCOL_VERSION,
@@ -359,6 +370,10 @@ class ChildSession:
                 try:
                     frame = decode_frame(raw)
                 except ValueError:
+                    continue
+                if len(raw.encode("utf-8") if isinstance(raw, str) else raw) > MAX_RECORD and (
+                    frame.kind != "turn" or not isinstance(frame.payload.get("skill_folders"), list)
+                ):
                     continue
                 if frame.stream == 0 and frame.kind == "hello_ok":
                     accepted = True

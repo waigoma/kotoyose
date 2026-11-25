@@ -6,7 +6,8 @@ import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from tempfile import TemporaryDirectory
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -143,9 +144,15 @@ class ClaudeRuntimeSession:
     invalidated: bool = False
     connection_id: str | None = None
     tool_approvals: ClaudeToolApprovals | None = None
+    skill_temp: TemporaryDirectory[str] | None = field(default=None, repr=False)
 
     async def disconnect(self) -> None:
-        await self.client.disconnect()
+        try:
+            await self.client.disconnect()
+        finally:
+            if self.skill_temp is not None:
+                self.skill_temp.cleanup()
+                self.skill_temp = None
 
     async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
         """Claude SDK 応答を RuntimeResult に正規化して返す。"""

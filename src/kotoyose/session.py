@@ -19,6 +19,8 @@ import json
 import time
 from collections.abc import Mapping
 from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from claude_agent_sdk import ClaudeSDKClient
@@ -54,7 +56,8 @@ from .runtime.child import ChildRuntimeSession, child_cli_binding, require_child
 from .runtime.claude import ClaudeRuntimeSession, ClaudeToolApprovals
 from .runtime.claude_auth import validate_auth_options
 from .runtime.claude_options import claude_approval_scope
-from .runtime.translation import resolve_cli_instructions
+from .runtime.skill_resources import CliInstructions, folder_binding, resolve_cli_resources, resolve_native_folders
+from .skill_folders import SkillFolder, write_skill_plugin
 
 if TYPE_CHECKING:
     from .chat_selection import PinnedChatSelection
@@ -157,7 +160,8 @@ async def get_or_resume_client(
     delegation_parent: delegation.DelegationParent | None = None,
     delegated: bool = False,
     client_allows_full: bool = False,
-    acp_instructions: str | None = None,
+    acp_instructions: CliInstructions | None = None,
+    skill_folders: tuple[SkillFolder, ...] | None = None,
 ) -> tuple[RuntimeSession, bool]:
     """会話キーに対応する runtime session を返す。
 
@@ -222,7 +226,12 @@ async def get_or_resume_client(
     provider = preset.provider
     host_acp = provider == "cli_acp" and child_name is None
     if host_acp and acp_instructions is None and preset.skill_refs:
-        acp_instructions = resolve_cli_instructions(config, preset)
+        acp_instructions = resolve_cli_resources(config, preset)
+    if child_name is None and provider in {"claude", "codex"} and preset.skill_refs:
+        if selection is not None:
+            skill_folders = selection.skill_folders
+        elif skill_folders is None:
+            skill_folders = resolve_native_folders(config, preset)
     spec = RUNTIME_PROVIDER_REGISTRY.get(provider)
     if child_name is None and spec is not None and spec.stateless:
         builder_options = {}
@@ -274,6 +283,7 @@ async def get_or_resume_client(
         training_binding=binding,
         acp_scope=(acp_binding(config, preset, cwd_override, instructions=acp_instructions) if host_acp
                    else child_cli_binding(config, preset, cwd_override, client_allows_full)),
+        skill_scope=folder_binding(skill_folders) if skill_folders else None,
         reasoning_effort=reasoning_effort,
         service_tier=service_tier,
         **({"claude_approval_scope": claude_approval_scope(preset)} if provider == "claude" and not delegated else {}),
@@ -337,6 +347,8 @@ async def get_or_resume_client(
         builder_options = {"config": config, "settings": execution_settings} if host_acp else {}
         if host_acp and acp_instructions is not None:
             builder_options["instructions"] = acp_instructions
+        if provider == "codex" and skill_folders:
+            builder_options.update(config=config, skill_folders=skill_folders)
         client, was_resumed = await _build_registered_runtime_session(
             provider=provider,
             lookup_key=lookup_key,
@@ -375,6 +387,7 @@ async def get_or_resume_client(
         runtime_client = await _build_claude_runtime_session(
             model, preset, selection, config, config_snapshot, cwd_override, request_headers,
             preloaded_secrets, existing_session_id, lookup_key, token, reasoning_effort,
+            **({"skill_folders": skill_folders} if skill_folders else {}),
             **({"client_approval": True} if preset.approval == "client" and not delegated else {}),
         )
         runtime_client = _bind_delegation_runtime(runtime_client, grant)
@@ -420,7 +433,7 @@ async def _build_claude_runtime_session(
     cwd_override: str | None, request_headers: dict[str, str] | None,
     preloaded_secrets: dict[str, str], existing_session_id: str | None,
     lookup_key: str | None, token: str | None, reasoning_effort: str | None = None,
-    *, client_approval: bool = False,
+    *, client_approval: bool = False, skill_folders: tuple[SkillFolder, ...] = (),
 ) -> RuntimeSession:
     # build_options は _build_auth_env 経由で secret store 解決等を行うため、
     # run_in_executor で worker thread に退避してイベントループのブロックを避ける。
@@ -476,20 +489,33 @@ async def _build_claude_runtime_session(
     )
     if tool_approvals is not None:
         options = dataclasses.replace(options, can_use_tool=tool_approvals.decide)
-    client = ClaudeSDKClient(options=options)
+    skill_temp = None
     try:
-        await client.connect()
-    except asyncio.CancelledError:
-        await client.disconnect()
+        if skill_folders:
+            skill_temp = TemporaryDirectory(prefix="kotoyose-claude-skills-")
+            plugin = write_skill_plugin(Path(skill_temp.name) / "plugin", skill_folders)
+            options = dataclasses.replace(options, plugins=[
+                {"type": "local", "path": str(path)} for path in (plugin, *preset.plugins)
+            ])
+        client = ClaudeSDKClient(options=options)
+        try:
+            await client.connect()
+        except asyncio.CancelledError:
+            await client.disconnect()
+            raise
+    except BaseException as exc:
+        if skill_temp is not None:
+            skill_temp.cleanup()
+        if isinstance(exc, Exception):
+            raise SDKConnectionError(delegation.redact_token(str(exc))) from None
         raise
-    except Exception as e:
-        raise SDKConnectionError(delegation.redact_token(str(e))) from None
     runtime_client = ClaudeRuntimeSession(
         client=client,
         timeout_seconds=preset.timeout_seconds,
         connection_id=(selection.connection_id if selection is not None
                        else connection_for_model(config, model)),
         **({"tool_approvals": tool_approvals} if tool_approvals is not None else {}),
+        **({"skill_temp": skill_temp} if skill_temp is not None else {}),
     )
     if preset.output_schema is not None:
         from .structured_output import StructuredOutputSession
@@ -510,6 +536,7 @@ def _cache_identity(
     secret_versions: Mapping[str, int] | None = None,
     training_binding: str | None = None,
     acp_scope: str | None = None,
+    skill_scope: str | None = None,
     reasoning_effort: str | None = None,
     service_tier: str | None = None,
     on: str | None = None,
@@ -524,6 +551,7 @@ def _cache_identity(
             "preset_key": preset_key,
             "runtime_model": runtime_model or "",
             **({"acp_scope": acp_scope} if acp_scope else {}),
+            **({"skill_scope": skill_scope} if skill_scope else {}),
             **({"claude_approval_scope": claude_approval_scope} if claude_approval_scope is not None else {}),
             **({"training_binding": training_binding} if training_binding else {}),
             **({"output_schema": output_schema} if output_schema is not None else {}),

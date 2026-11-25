@@ -6,6 +6,7 @@ use serde_json::{Value, json, value::RawValue};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const MAX_RECORD: usize = 1024 * 1024;
+pub const MAX_SKILL_TURN_RECORD: usize = 2 * MAX_RECORD;
 pub const MAX_STREAM: u32 = 1_000_000_000;
 pub const IPC: u64 = 1;
 
@@ -44,7 +45,7 @@ pub struct Frame {
 impl Frame {
     pub fn parse(body: String) -> Result<Self> {
         ensure!(
-            (1..=MAX_RECORD).contains(&body.len()),
+            (1..=MAX_SKILL_TURN_RECORD).contains(&body.len()),
             "invalid frame length"
         );
         let incoming: Incoming<'_> = serde_json::from_str(&body)?;
@@ -52,6 +53,17 @@ impl Frame {
             incoming.stream <= MAX_STREAM && !incoming.kind.is_empty(),
             "invalid envelope"
         );
+        if body.len() > MAX_RECORD {
+            ensure!(
+                incoming.kind == "turn"
+                    && incoming.payload.is_some_and(|raw| {
+                        serde_json::from_str::<Value>(raw.get()).is_ok_and(|payload| {
+                            payload.get("skill_folders").is_some_and(Value::is_array)
+                        })
+                    }),
+                "invalid frame length"
+            );
+        }
         let payload_range = if let Some(payload) = incoming.payload {
             let raw = payload.get();
             ensure!(raw.starts_with('{'), "invalid frame payload");
@@ -105,7 +117,7 @@ pub async fn read_record(input: &mut (impl AsyncRead + Unpin)) -> Result<Option<
 
 pub async fn write_record(output: &mut (impl AsyncWrite + Unpin), body: &str) -> Result<()> {
     ensure!(
-        (1..=MAX_RECORD).contains(&body.len()),
+        (1..=MAX_SKILL_TURN_RECORD).contains(&body.len()),
         "invalid runner record length"
     );
     output.write_all(&(body.len() as u32).to_be_bytes()).await?;
@@ -183,6 +195,27 @@ mod tests {
         assert_eq!(write_timeout(0), Duration::from_secs(5));
         assert_eq!(write_timeout(50_000), Duration::from_secs(6));
         assert!(write_timeout(MAX_RECORD) > Duration::from_secs(25));
+    }
+
+    #[tokio::test]
+    async fn only_folder_turns_can_exceed_the_legacy_record_limit() {
+        let payload = json!({"skill_folders": [{"name": "demo", "files": {"asset": "x".repeat(MAX_RECORD)}}]});
+        let frame = Frame::try_new(1, "turn", payload.clone()).unwrap();
+        assert!(frame.body.len() > MAX_RECORD);
+        assert!(Frame::try_new(1, "delta", payload).is_err());
+        assert!(Frame::try_new(1, "turn", json!({"text": "x".repeat(MAX_RECORD)})).is_err());
+        assert!(
+            Frame::try_new(
+                1,
+                "turn",
+                json!({"skill_folders": ["x".repeat(MAX_SKILL_TURN_RECORD)]})
+            )
+            .is_err()
+        );
+
+        let mut record = Vec::new();
+        write_record(&mut record, &frame.body).await.unwrap();
+        assert_eq!(&record[4..], frame.body.as_bytes());
     }
 
     #[derive(Deserialize)]

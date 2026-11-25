@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-MAX_RECORD = 1024 * 1024
+from .child_protocol import MAX_RECORD as MAX_RECORD, MAX_SKILL_TURN_RECORD
+
 IPC_VERSION = 1
 STARTS = {"turn", "login", "quota", "status"}
 TURN_KINDS = {"turn", "cancel", "release"}
@@ -32,12 +33,12 @@ def _read_exact(handle: BinaryIO, size: int, *, allow_eof: bool = False) -> byte
     return bytes(data)
 
 
-def read_record(handle: BinaryIO) -> bytes | None:
+def read_record(handle: BinaryIO, limit: int = MAX_RECORD) -> bytes | None:
     prefix = _read_exact(handle, 4, allow_eof=True)
     if prefix is None:
         return None
     size = int.from_bytes(prefix, "big")
-    if not 1 <= size <= MAX_RECORD:
+    if not 1 <= size <= limit:
         raise ValueError("invalid runner record length")
     return _read_exact(handle, size)
 
@@ -198,7 +199,7 @@ class Runner:
 
 async def serve(home: Path, source: BinaryIO, sink: BinaryIO) -> None:
     from .child_process_tree import STRICT_WINDOWS_JOBS
-    from .child_protocol import current_package_version, decode_frame
+    from .child_protocol import current_package_version, decode_frame, is_skill_folder_turn
 
     raw = await asyncio.to_thread(read_record, source)
     if raw is None:
@@ -219,9 +220,11 @@ async def serve(home: Path, source: BinaryIO, sink: BinaryIO) -> None:
     shutdown = False
     try:
         await runner.send(0, "runner_ready", {"ipc": IPC_VERSION, "version": version})
-        while (raw := await asyncio.to_thread(read_record, source)) is not None:
+        while (raw := await asyncio.to_thread(read_record, source, MAX_SKILL_TURN_RECORD)) is not None:
             # Only stream zero controls are decoded here. Work gets per-stream validation in dispatch.
             envelope = json.loads(raw.decode("utf-8"))
+            if len(raw) > MAX_RECORD and not is_skill_folder_turn(envelope):
+                raise ValueError("invalid runner record length")
             if isinstance(envelope, dict) and type(envelope.get("stream")) is int and envelope["stream"] == 0:
                 frame = decode_frame(raw)
                 if frame.kind != "runner_shutdown" or frame.payload or runner.work:

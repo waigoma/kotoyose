@@ -1,6 +1,7 @@
 """Alias skill prefixes at the host CLI and child turn boundaries."""
 
 import json
+import re
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -9,11 +10,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from kotoyose import child_turn, provider_data_runtime, session
-from kotoyose.child_protocol import PROMPT_PREFIX_SKILLS_FEATURE, decode_frame, encode_frame
+from kotoyose.child_protocol import PROMPT_PREFIX_SKILLS_FEATURE, SKILL_FOLDERS_FEATURE, decode_frame, encode_frame
 from kotoyose.child_sdk_skills import MAX_SKILL_BYTES, MAX_SKILLS, MAX_SKILLS_BYTES, MAX_TURN_FILE_BYTES
 from kotoyose.config import HarnessConfig
 from kotoyose.provider_data_child import approve, use_approved
-from kotoyose.runtime import acp, print_cli
+from kotoyose.runtime import acp, child, print_cli, skill_resources
 from kotoyose.runtime.base import RuntimeTurnError, SDKConnectionError
 from kotoyose.runtime.child import build_turn_payload
 from tests.test_acp import FAKE_ACP, seen
@@ -37,6 +38,9 @@ def cli_alias(tmp_path, monkeypatch):
     folder = plugin / "skills/demo"
     folder.mkdir(parents=True)
     (folder / "SKILL.md").write_bytes("---\r\nname: demo\r\ndescription: Trigger\r\n---\r\n本文\r\n".encode())
+    (folder / "source").mkdir()
+    (folder / "source/index.html").write_bytes(b"fixture")
+    (folder / "source/index.html").chmod(0o755)
     fallback = tmp_path / "fallback.md"
     fallback.write_text("要約\n", encoding="utf-8")
     first, second = tmp_path / "first.txt", tmp_path / "second.txt"
@@ -90,37 +94,68 @@ def _acp_prompt(runtime):
     return next(row["params"]["prompt"][0]["text"] for row in seen(runtime.cwd) if row.get("method") == "session/prompt")
 
 
+def _folder_from_prompt(prompt):
+    match = re.search(r"This skill's files are at (.+)\. Use your file-reading tool .+ Files: (.+)", prompt)
+    assert match is not None
+    assert json.loads(match[2]) == ["SKILL.md", "source/index.html"]
+    assert prompt.replace("\n\n" + match[0], "") == _TURN
+    return Path(json.loads(match[1]))
+
+
+def _check_attachment(path):
+    attachment = path / "source/index.html"
+    assert attachment.read_bytes() == b"fixture"
+    assert attachment.stat().st_mode & 0o111 == 0
+
+
 async def test_same_alias_prefix_reaches_host_acp_host_print_and_child_acp(cli_alias):
     home, config = cli_alias
     cfg = config("cli.acp")
     runtime = acp.build_acp_session(cfg.models["dev"], None, None, None, config=cfg)
     try:
         await runtime.ask("question")
-        assert _acp_prompt(runtime).encode() == _TURN.encode()
+        host_path = _folder_from_prompt(_acp_prompt(runtime))
+        _check_attachment(host_path)
+        assert not host_path.is_relative_to(runtime.cwd)
     finally:
         await runtime.disconnect()
+    assert not host_path.exists()
     cfg = config("cli.print")
     runtime = print_cli.build_print_cli_session(cfg.models["dev"], None, None, None, config=cfg)
-    assert (await runtime.ask("question")).text.encode() == _TURN.encode()
+    execute = runtime.worker.execute
+
+    async def inspect_while_live(job, *args, **kwargs):
+        path = _folder_from_prompt(job.instructions + "\n\nquestion")
+        _check_attachment(path)
+        assert not path.is_relative_to(job.workspace)
+        return await execute(job, *args, **kwargs)
+
+    runtime.worker.execute = inspect_while_live
+    print_path = _folder_from_prompt((await runtime.ask("question")).text)
+    assert not print_path.exists()
 
     row = _offer(_declaration(provider_data_runtime.platform_key()), home)
     approve(home, row.id, sha256=row.sha256)
     with use_approved(home):
-        payload = _payload(config("cli.acp", row))
+        payload = _payload(config("cli.acp", row), features=(SKILL_FOLDERS_FEATURE,))
         assert payload["skill_format"] == "prompt_prefix"
         assert payload["skills"] == [{"name": "review", "text": "要約"}, {"name": "demo", "text": "本文"}]
         prepared = child_turn._prepare(home, payload)
         runtime = await child_turn._build_runtime(prepared)
         try:
             await runtime.ask("question")
-            assert _acp_prompt(runtime).encode() == _TURN.encode()
+            child_path = _folder_from_prompt(_acp_prompt(runtime))
+            _check_attachment(child_path)
+            assert child_path != host_path
             assert not prepared["config"].skill_definitions
         finally:
             await runtime.disconnect()
             prepared["cleanup"]()
+    assert not child_path.exists()
 
 
-async def test_data_print_uses_child_local_login_and_stdin(cli_alias):
+@pytest.mark.parametrize("folder_support", [False, True])
+async def test_data_print_uses_child_local_login_and_stdin(cli_alias, folder_support):
     home, config = cli_alias
     document = json.loads(_declaration(provider_data_runtime.platform_key()))
     del document["acp"]
@@ -128,14 +163,26 @@ async def test_data_print_uses_child_local_login_and_stdin(cli_alias):
     document["print"] = {"argv": [], "placeholders": ["prompt"], "prompt": "stdin"}
     row = _offer(json.dumps(document).encode(), home)
     approve(home, row.id, sha256=row.sha256)
+    features = (PROMPT_PREFIX_SKILLS_FEATURE,)
+    if folder_support:
+        features += (SKILL_FOLDERS_FEATURE,)
     with use_approved(home):
-        prepared = child_turn._prepare(home, _payload(config("cli.print", row)))
+        payload = _payload(config("cli.print", row), features=features)
+        prepared = child_turn._prepare(home, payload)
         try:
             runtime = await child_turn._build_runtime(prepared)
             assert runtime.login_home == Path.home()
-            assert (await runtime.ask("question")).text == _TURN
+            text = (await runtime.ask("question")).text
+            if folder_support:
+                path = _folder_from_prompt(text)
+                _check_attachment(path)
+            else:
+                assert text == _TURN
         finally:
             prepared["cleanup"]()
+
+    if folder_support:
+        assert not path.exists()
 
 
 async def test_host_acp_reuses_a_session_until_skill_text_changes(cli_alias, monkeypatch):
@@ -178,6 +225,46 @@ async def test_child_proxy_refreshes_when_alias_skill_order_changes(cli_alias, m
         assert current is not first
         assert current.preset.skill_refs == ["example", "summary"]
         await current.disconnect()
+
+
+async def test_child_proxy_refreshes_when_attachment_contents_or_path_change(cli_alias, monkeypatch):
+    home, config = cli_alias
+    row = _offer(_declaration(provider_data_runtime.platform_key()), home)
+    approve(home, row.id, sha256=row.sha256)
+    for name in ("sessions", "session_last_used", "session_cache_identities"):
+        monkeypatch.setattr(session, name, {})
+    monkeypatch.setattr(session, "require_child_link", lambda *_: None)
+    live = SimpleNamespace(features={SKILL_FOLDERS_FEATURE})
+    monkeypatch.setattr(child, "active_child_hub", lambda: SimpleNamespace(live_for=lambda _: live))
+    with use_approved(home):
+        cfg = config("cli.acp", row)
+        asset = Path(cfg.skill_definitions["example"].plugin) / "skills/demo/source/index.html"
+        first, _ = await session.get_or_resume_client("conversation", "dev", config_snapshot=cfg)
+        same, _ = await session.get_or_resume_client("conversation", "dev", config_snapshot=cfg)
+        assert same is first
+        asset.write_bytes(b"changed")
+        edited, _ = await session.get_or_resume_client("conversation", "dev", config_snapshot=cfg)
+        assert edited is not first
+        asset.rename(asset.with_name("moved.html"))
+        renamed, _ = await session.get_or_resume_client("conversation", "dev", config_snapshot=cfg)
+        assert renamed is not edited
+        await renamed.disconnect()
+
+
+def test_prefix_only_link_does_not_read_attachment_folders(cli_alias, monkeypatch):
+    home, config = cli_alias
+    row = _offer(_declaration(provider_data_runtime.platform_key()), home)
+    approve(home, row.id, sha256=row.sha256)
+    live = SimpleNamespace(features={PROMPT_PREFIX_SKILLS_FEATURE})
+    monkeypatch.setattr(child, "active_child_hub", lambda: SimpleNamespace(live_for=lambda _: live))
+    monkeypatch.setattr(skill_resources, "read_skill_folder", lambda *_a, **_kw: pytest.fail("read an attachment folder"))
+    with use_approved(home):
+        cfg = config("cli.acp", row)
+        assert child.child_cli_binding(cfg, cfg.preset_for("dev"), None, False)
+        payload = _payload(cfg)
+    assert payload["skill_format"] == "prompt_prefix"
+    assert payload["skills"] == [{"name": "review", "text": "要約"}, {"name": "demo", "text": "本文"}]
+    assert "skill_folders" not in payload
 
 
 @pytest.mark.parametrize("case, error", [

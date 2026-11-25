@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 import contextlib
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import json
 import os
@@ -22,6 +22,7 @@ from .host_place import _shutdown, _watch_limits, _watch_work_timeout, kill_sess
 from .print_cli_events import PrintCliStreamOutcome, create_print_cli_parser, read_stderr_tail
 from .print_cli_hooks import classify_stderr
 from .secret_store import SecretStoreError, resolve_secret_async
+from .runtime.skill_resources import CliInstructions
 from .print_cli_home import PrintCliHomeBusyError, use_login_home
 from .print_cli_profiles import PrintCliProfile, build_print_cli_env, get_print_cli_profile
 from .provider_usage_limits import classify_print_cli_usage_limit
@@ -156,6 +157,23 @@ class PrintCliJob:
     acp: bool = False
     acp_tools: tuple[str, ...] | None = None
     acp_deny: tuple[str, ...] = ()
+    alias_skills: CliInstructions | None = field(default=None, repr=False)
+
+    def place_alias_skills(
+        self, root: Path, profile: PrintCliProfile, *, visible_root: Path | None = None,
+    ) -> PrintCliJob:
+        """alias スキルを配置し、CLI に見えるパスと本文を実行指示へ加える。"""
+        if self.alias_skills is None:
+            return self
+        prefix = self.alias_skills.place(root, visible_root=visible_root)
+        instructions = "\n\n".join(filter(None, (prefix, self.instructions)))
+        prompt = compose_print_cli_prompt(
+            instructions, self.prompt, output_contract=self.output_contract, output_schema=self.output_schema,
+        )
+        if len(prompt.encode("utf-8")) > profile.max_prompt_bytes:
+            raise AgentStartRejected("payload_too_large", "Prompt exceeds print CLI limit after skill placement", 413)
+        return replace(self, instructions=instructions, alias_skills=None)
+
 
 
 def classify_print_cli_outcome(
@@ -431,6 +449,7 @@ class PrintCliWorker:
         provider_limit = None
         session_id = None
         acp = None
+        skill_temp = None
         deadline = asyncio.get_running_loop().time() + job.timeout_seconds
 
         try:
@@ -459,6 +478,10 @@ class PrintCliWorker:
                 )
             if job.validate_start is not None:
                 await job.validate_start()
+
+            if job.alias_skills is not None:
+                skill_temp = tempfile.TemporaryDirectory(prefix="kotoyose-print-skills-")
+                job = job.place_alias_skills(Path(skill_temp.name) / "skills", profile)
 
             # Keep --print-timeout strictly below Kotoyose's own hard deadline.
             print_timeout_seconds = max(0.1, remaining_now * 0.85)
@@ -688,6 +711,8 @@ class PrintCliWorker:
                 await asyncio.gather(stderr_task, return_exceptions=True)
             if sem_acquired:
                 sem.release()
+            if skill_temp is not None:
+                skill_temp.cleanup()
 
         with contextlib.suppress(Exception):
             await on_event(

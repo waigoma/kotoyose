@@ -211,7 +211,12 @@ def main():
         async def disconnect(self):
             (home / "released").touch()
 
-    def build(_preset, _cwd, _session_id, _headers):
+    def build(preset, _cwd, _session_id, _headers):
+        if preset.plugins:
+            asset = Path(preset.plugins[0]) / "skills/demo/large-fixture.bin"
+            if asset.exists():
+                assert asset.read_bytes() == b"\xff" * (800 * 1024)
+                (home / "skill-fixture-read").touch()
         with (home / "builds").open("a") as log:
             print(os.getpid(), file=log)
         return Runtime()

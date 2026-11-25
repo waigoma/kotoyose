@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import aclosing
+from contextlib import ExitStack, aclosing
 from pathlib import Path
 import tempfile
 
@@ -16,7 +16,7 @@ from ..execution_resources import NativeExecutionConfig
 from ..print_cli_agent import PrintCliJob, PrintCliWorker, compose_print_cli_prompt
 from ..print_cli_profiles import PrintCliProfile, get_print_cli_profile, resolve_print_cli_binary
 from .base import RuntimePrompt, RuntimeResult, RuntimeTurnError, prompt_has_images, prompt_text
-from .translation import resolve_cli_instructions
+from .skill_resources import CliInstructions, resolve_cli_resources
 
 
 class PrintCliRuntimeSession:
@@ -26,7 +26,7 @@ class PrintCliRuntimeSession:
 
     def __init__(
         self, profile: PrintCliProfile, binary: Path, model: str, login_home: Path,
-        timeout: float, instructions: str,
+        timeout: float, instructions: str, *, resources: CliInstructions | None = None,
     ) -> None:
         self.profile = profile
         self.binary = binary
@@ -34,6 +34,7 @@ class PrintCliRuntimeSession:
         self.login_home = login_home
         self.timeout = timeout
         self.instructions = instructions
+        self._resources = resources
         self.worker = PrintCliWorker(chat=True)
 
     async def disconnect(self) -> None:
@@ -50,19 +51,6 @@ class PrintCliRuntimeSession:
         if prompt_has_images(prompt):
             raise self._error("unsupported_input", "cli.print does not support image input")
         text = prompt_text(prompt)
-        if len(compose_print_cli_prompt(self.instructions, text).encode()) > self.profile.max_prompt_bytes:
-            raise self._error("unsupported_input", "cli.print prompt exceeds the profile size limit")
-
-        binary = self.binary
-        if declaration := self.profile.data_declaration:
-            from ..provider_data_child import execution_home
-            from ..provider_data_runtime import DeclarationRejected, managed_binary
-
-            try:
-                binary = managed_binary(declaration, execution_home())
-            except DeclarationRejected as exc:
-                raise self._error("provider_error", str(exc)) from None
-
         cancel = asyncio.Event()
         queue: asyncio.Queue[str | None] = asyncio.Queue()
 
@@ -73,11 +61,29 @@ class PrintCliRuntimeSession:
             if kind == "provider_progress" and payload["kind"] == "text" and payload["summary"]:
                 queue.put_nowait(payload["summary"])
 
-        with tempfile.TemporaryDirectory(prefix="kotoyose-print-chat-") as cwd:
+        with ExitStack() as leases:
+            instructions = self.instructions
+            if self._resources is not None and self._resources.folders:
+                root = Path(leases.enter_context(tempfile.TemporaryDirectory(prefix="kotoyose-print-skills-")))
+                instructions = self._resources.place(root / "skills")
+            if len(compose_print_cli_prompt(instructions, text).encode()) > self.profile.max_prompt_bytes:
+                raise self._error("unsupported_input", "cli.print prompt exceeds the profile size limit")
+
+            binary = self.binary
+            if declaration := self.profile.data_declaration:
+                from ..provider_data_child import execution_home
+                from ..provider_data_runtime import DeclarationRejected, managed_binary
+
+                try:
+                    binary = managed_binary(declaration, execution_home())
+                except DeclarationRejected as exc:
+                    raise self._error("provider_error", str(exc)) from None
+
+            cwd = leases.enter_context(tempfile.TemporaryDirectory(prefix="kotoyose-print-chat-"))
             job = PrintCliJob(
                 profile_id=self.profile.id, cli_binary=binary, model=self.model,
                 workspace=Path(cwd), login_home=self.login_home, surface="read",
-                instructions=self.instructions, prompt=text, output_contract="text",
+                instructions=instructions, prompt=text, output_contract="text",
                 timeout_seconds=self.timeout, grace_seconds=0.5, output_limit_bytes=1024 * 1024,
                 memory_bytes=2 * 1024**3, pids_limit=128, cpus=2,
             )
@@ -160,7 +166,8 @@ def build_print_cli_session(
     binary = resolve_print_cli_binary(profile, settings)
     if binary is None:
         raise SDKConnectionError(f"Set drivers.cli.print.profile_binaries.{profile.id} to an available executable")
-    instructions = resolve_cli_instructions(config, preset)
+    resources = resolve_cli_resources(config, preset)
     return PrintCliRuntimeSession(
-        profile, binary.absolute(), route.model, login_home, preset.timeout_seconds or 600.0, instructions,
+        profile, binary.absolute(), route.model, login_home, preset.timeout_seconds or 600.0, resources.text(),
+        resources=resources,
     )

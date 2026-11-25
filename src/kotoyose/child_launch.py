@@ -59,7 +59,7 @@ async def _build_claude(alias: str, preset: ModelPreset, cwd: str, *, cli_path: 
 def _build_codex(_alias: str, preset: ModelPreset, cwd: str, **options):
     from .runtime.codex import build_codex_session
 
-    return build_codex_session(preset, cwd, None, None, **options)
+    return build_codex_session(preset, cwd, None, None, skill_folders=(), **options)
 
 
 registry.register_builtin_child_builder("claude", _build_claude)

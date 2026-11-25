@@ -27,7 +27,7 @@ from ..print_cli_profiles import (
 from ..provider_data import UNRESTRICTED
 from ..provider_data_runtime import DeclarationRejected
 from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTurnError, SDKConnectionError, prompt_has_images, prompt_text
-from .translation import resolve_cli_instructions
+from .skill_resources import CliInstructions, resolve_cli_resources
 
 log = structlog.get_logger()
 IDLE_SECONDS = 120.0
@@ -54,6 +54,7 @@ class AcpRuntimeSession:
         self, profile: PrintCliProfile, binary: Path, login_home: Path, cwd: Path | None, model: str,
         timeout: float, instructions: str, mcp_servers: list[dict], policy: AcpPermissionPolicy,
         session_id: str | None, *, idle_seconds: float = IDLE_SECONDS,
+        resources: CliInstructions | None = None, output_schema: dict | None = None,
     ) -> None:
         self.profile = profile
         self.binary = binary
@@ -64,6 +65,9 @@ class AcpRuntimeSession:
         self.model = model
         self.timeout = timeout
         self.instructions = instructions
+        self._resources = resources
+        self._output_schema = output_schema
+        self._effective_instructions = instructions
         self.mcp_servers = mcp_servers
         self.policy = policy
         self.session_id = session_id
@@ -192,6 +196,9 @@ class AcpRuntimeSession:
         else:
             env = build_print_cli_env(self.profile, self.home, minimal=True)
             env.update(spec.env)
+        if self._resources is not None and self._resources.folders:
+            root = Path(self._leases.enter_context(tempfile.TemporaryDirectory(prefix="kotoyose-acp-skills-")))
+            self._effective_instructions = _with_output_schema(self._resources.place(root / "skills"), self._output_schema)
         self._process = await AcpClient.spawn(
             [str(self.binary), *spec.arguments(self.model, mcp_servers=mcp_servers)],
             cwd=self.cwd, env=env,
@@ -227,7 +234,7 @@ class AcpRuntimeSession:
             async with asyncio.timeout_at(deadline):
                 client, resumed = await self._connect()
                 user_text = prompt.history if isinstance(prompt, AcpPrompt) and not resumed else prompt_text(prompt)
-                text = compose_print_cli_prompt(self.instructions, user_text)
+                text = compose_print_cli_prompt(self._effective_instructions, user_text)
                 if len(text.encode()) > self.profile.max_prompt_bytes:
                     raise AcpError("unsupported_input")
                 # Keep the prompt reader alive for session/cancel during cleanup.
@@ -336,7 +343,7 @@ class AcpRuntimeSession:
 
 
 def acp_binding(
-    config: HarnessConfig, preset: ModelPreset, cwd_override: str | None, *, instructions: str | None = None,
+    config: HarnessConfig, preset: ModelPreset, cwd_override: str | None, *, instructions: CliInstructions | None = None,
 ) -> str:
     """会話再利用を route、login home、MCP、ツール方針、cwd と解決済みの指示文に束縛する。"""
     route = config.routes[preset.route]
@@ -352,14 +359,14 @@ def acp_binding(
         "timeout": preset.timeout_seconds,
     }
     if instructions is not None:
-        shape["instructions"] = instructions
+        shape["instructions"] = instructions.binding
     return hashlib.sha256(json.dumps(shape, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def build_acp_session(
     preset: ModelPreset, cwd_override: str | None, session_id: str | None, headers: dict[str, str] | None,
     *, config: HarnessConfig | None = None, settings: NativeExecutionConfig | None = None,
-    child_data_capability: str | None = None, instructions: str | None = None,
+    child_data_capability: str | None = None, instructions: CliInstructions | None = None,
 ) -> AcpRuntimeSession:
     """route と alias から、まだプロセスを持たないホスト用セッションを作る。"""
     from ..config import _inject_mcp_request_headers, resolve_mcp_secrets
@@ -413,10 +420,8 @@ def build_acp_session(
         servers = _inject_mcp_request_headers(
             resolve_mcp_secrets(servers), headers or {}, builtin_delegation=MCP_NAME in preset.mcp_refs,
         )
-    if instructions is None:
-        instructions = resolve_cli_instructions(config, preset)
-    if preset.output_schema is not None:
-        instructions = compose_print_cli_prompt(instructions, "", output_contract="json", output_schema=preset.output_schema)
+    resources = instructions or resolve_cli_resources(config, preset)
+    text = _with_output_schema(resources.text(), preset.output_schema)
     if declaration is not None and child_data_capability is None:
         policy = read_permission_policy()
     elif child_data_capability == UNRESTRICTED:
@@ -432,5 +437,11 @@ def build_acp_session(
         profile, binary.absolute(), login_home,
         # Like cli.print chat: a private temporary cwd, never the alias cwd on the host.
         Path(cwd_override).resolve() if cwd_override else None, route.model, preset.timeout_seconds or 600.0,
-        instructions, acp_mcp_servers(servers), policy, session_id,
+        text, acp_mcp_servers(servers), policy, session_id, resources=resources, output_schema=preset.output_schema,
     )
+
+
+def _with_output_schema(instructions: str, schema: dict | None) -> str:
+    if schema is None:
+        return instructions
+    return compose_print_cli_prompt(instructions, "", output_contract="json", output_schema=schema)

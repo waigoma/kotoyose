@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from contextlib import suppress
 import json
 import os
@@ -14,7 +15,8 @@ from claude_agent_sdk import ClaudeSDKClient
 from pydantic import ValidationError
 
 from kotoyose.chat_policy import ChatPolicyViolation, validate_cwd
-from kotoyose.child_client import child_session, enroll_child
+from kotoyose.child_client import _hello_features, child_session, enroll_child
+from kotoyose.child_protocol import SDK_SKILLS_FEATURE, SKILL_FOLDERS_FEATURE
 from kotoyose.child_server import ChildHub
 from kotoyose.config import Connection, HarnessConfig, ModelPreset
 from kotoyose.registry import registry
@@ -193,6 +195,18 @@ def fake_runtime(monkeypatch: pytest.MonkeyPatch):
         sessions.clear()
 
 
+@pytest.mark.parametrize(("platform", "sdk", "folders"), [
+    ("linux-x64", True, True),
+    ("linux-arm64", True, True),
+    ("windows-x64", False, True),
+    ("macos-arm64", False, False),
+])
+def test_hello_gates_native_and_folder_skills_independently(platform, sdk, folders):
+    features = _hello_features(platform)
+    assert (SDK_SKILLS_FEATURE in features) == sdk
+    assert (SKILL_FOLDERS_FEATURE in features) == folders
+
+
 def test_on_accepts_child_names_and_rejects_other_places():
     """`on` is local or child:<name>, and the child name uses the enrollment alphabet."""
     assert Connection(
@@ -288,6 +302,9 @@ async def test_turn_streams_text_events_and_reuses_the_child_runtime(hub: ChildH
     home = tmp_path / "child"
     await _enroll(hub, home, root)
     config = HarnessConfig.model_validate(_host_config(tmp_path))
+    asset = Path(config.skill_definitions["demo"].plugin) / "skills/demo/asset.bin"
+    data = b"\xff" * (800 * 1024)
+    asset.write_bytes(data)
     requested = str(nested / ".." / "proj")
     prompt = [RuntimeTextInput("see"), RuntimeImageInput("data:image/png;base64,AAAA", "auto")]
     received = []
@@ -309,7 +326,9 @@ async def test_turn_streams_text_events_and_reuses_the_child_runtime(hub: ChildH
     assert built[0].prompts[0] == prompt
     raw = json.dumps(received)
     assert "PROMPT_BODY_UNIQUE" in raw
-    assert "SKILL_BODY_UNIQUE" in raw
+    [folder] = received[0]["skill_folders"]
+    assert base64.b64decode(folder["files"]["SKILL.md"]) == b"SKILL_BODY_UNIQUE\n"
+    assert base64.b64decode(folder["files"]["asset.bin"]) == data
     assert requested in raw
     for forbidden in ("HOST_ONLY_CONFIG_DIR", "SUPER_SECRET_MCP", "npx", "secret-server", "child-local-mcp", "POLICY_SECRET"):
         assert forbidden not in raw

@@ -12,10 +12,11 @@ import asyncio
 import json
 import os
 import re
+from tempfile import TemporaryDirectory
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from openai_codex import (
     ApprovalMode,
@@ -55,9 +56,14 @@ from ..activity import emit_runtime_event
 from ..child_codex import ChildCodexLaunch
 from ..logging_setup import log
 from ..output_guard import guard_enabled, redact_event
+from ..skill_folders import SkillFolder, write_skill_folders
 from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTextInput, RuntimeTurnError
 from .codex_child import LocalMcpToDisable, child_sdk_config, start_child_sdk
+from .skill_resources import resolve_native_folders
 from .translation import RuntimeSkill, apply_common_timeout, translate_runtime_config
+
+if TYPE_CHECKING:
+    from ..config import HarnessConfig
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (turn がハングした場合の上限)
 
@@ -273,6 +279,9 @@ class CodexRuntimeSession:
     # preset.codex_home を展開したもの。指定時は CODEX_HOME としてのみ渡す。
     codex_home: str | None = None
     child_launch: ChildCodexLaunch | None = None
+    skill_folders: tuple[SkillFolder, ...] = field(default=(), repr=False)
+    _skill_temp: TemporaryDirectory[str] | None = field(default=None, init=False, repr=False)
+    _active_skills: tuple[RuntimeSkill, ...] = field(default=(), init=False, repr=False)
     _codex: Any = field(default=None, init=False, repr=False)  # AsyncCodex
     _thread: Any = field(default=None, init=False, repr=False)  # AsyncThread
     # child: ローカルの config.toml にある方針外の MCP。この session では無効にして起動する。
@@ -288,6 +297,10 @@ class CodexRuntimeSession:
         finally:
             self._codex = None
             self._thread = None
+            self._active_skills = ()
+            if self._skill_temp is not None:
+                self._skill_temp.cleanup()
+                self._skill_temp = None
 
     async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
         """stream() の最終結果を非ストリーミング呼び出しへ集約する (cursor.py の ask と同型)。"""
@@ -330,7 +343,7 @@ class CodexRuntimeSession:
                 if self.output_schema is not None:
                     turn_options["output_schema"] = self.output_schema
                 handle = await thread.turn(
-                    _codex_turn_input(prompt, self.skills), **turn_options,
+                    _codex_turn_input(prompt, self._active_skills), **turn_options,
                 )
                 async for notification in handle.stream():
                     payload = notification.payload
@@ -444,10 +457,11 @@ class CodexRuntimeSession:
                         self._child_disabled_mcp = extra.names
                         self._codex = AsyncCodex(self._sdk_config())
                         await start_child_sdk(self._codex, self.cwd, self.mcp_servers, disabled=extra.names)
-                if self.skills:
+                self._active_skills = self._place_skills()
+                if self._active_skills:
                     if self.child_launch is None:
                         await self._codex.__aenter__()
-                    await _register_skill_roots(self._codex, self.skills)
+                    await _register_skill_roots(self._codex, self._active_skills)
             sandbox = _map_sandbox(self.config.get("sandbox"), self.config)
             approval_mode = _map_approval_mode(self.config)
             # ThreadStartParams / ThreadResumeParams の serviceTier。省略すると既定速度。
@@ -478,6 +492,23 @@ class CodexRuntimeSession:
         # turn 前に失敗しても resume できるよう、thread 確立の時点で session_id を確定する。
         self.session_id = self._thread.id
         return self._thread
+
+    def _place_skills(self) -> tuple[RuntimeSkill, ...]:
+        if not self.skill_folders:
+            return self.skills
+        skill_temp = TemporaryDirectory(prefix="kotoyose-codex-skills-")
+        root = Path(skill_temp.name) / "skills"
+        try:
+            write_skill_folders(root, self.skill_folders)
+        except BaseException:
+            skill_temp.cleanup()
+            raise
+        self._skill_temp = skill_temp
+        alias_names = {folder.name for folder in self.skill_folders}
+        return (
+            *(RuntimeSkill(folder.name, str(root / folder.name / "SKILL.md")) for folder in self.skill_folders),
+            *(skill for skill in self.skills if skill.name not in alias_names),
+        )
 
     def _sdk_config(self) -> CodexConfig:
         if self.child_launch is not None:
@@ -529,6 +560,8 @@ def build_codex_session(
     effort_override: str | None = None,
     service_tier: str | None = None,
     child_launch: ChildCodexLaunch | None = None,
+    skill_folders: tuple[SkillFolder, ...] | None = None,
+    config: HarnessConfig | None = None,
 ) -> CodexRuntimeSession:
     """ModelPreset から CodexRuntimeSession を構築する。
 
@@ -537,9 +570,17 @@ def build_codex_session(
     from ..config import get_config  # 循環 import 回避のため関数内 import
 
     cwd = os.path.expanduser(cwd_override) if cwd_override is not None else preset.cwd
-    cfg = get_config()
+    cfg = config or get_config()
+    folders = skill_folders if skill_folders is not None else resolve_native_folders(cfg, preset)
+    skill_resources = None
+    if folders:
+        names = {folder.name for folder in folders}
+        selected = preset.skills
+        if isinstance(selected, list):
+            selected = [name for name in selected if name not in names]
+        skill_resources = (preset.plugins, selected if selected is not None else [])
     translated = translate_runtime_config(
-        cfg, preset, request_headers, effort_override=effort_override,
+        cfg, preset, request_headers, effort_override=effort_override, skill_resources=skill_resources,
     )
     if translated.plugin_paths:
         log.warning(
@@ -573,6 +614,7 @@ def build_codex_session(
             str(Path(preset.codex_home).expanduser()) if preset.codex_home else None
         ),
         child_launch=child_launch,
+        skill_folders=folders,
     )
 
 

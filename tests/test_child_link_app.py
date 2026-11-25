@@ -293,6 +293,8 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
     """))
     fake_cli.chmod(0o700)
     config = HarnessConfig.model_validate(_host_config(tmp_path))
+    asset = Path(config.skill_definitions["demo"].plugin) / "skills/demo/large-fixture.bin"
+    asset.write_bytes(b"\xff" * (800 * 1024))
 
     code = issue(host)
     wrong_pin = _retarget_fingerprint(code, "0" * 64)
@@ -315,7 +317,7 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
             "protocol": 2, "version": current_package_version(), "adapters": ["claude.agent-sdk"],
             "features": [
                 "codex-turns", "login-status", "provider-data/1", "workspace-policy/1",
-                "prompt-prefix-skills/1",
+                "prompt-prefix-skills/1", "skill-folders/1",
                 *(["provider-data-mcp/1"] if platform_key() in LANDLOCK_PLATFORMS else []),
                 *(["sdk-skills/1"] if platform_key().startswith("linux-") else []),
             ],
@@ -338,6 +340,7 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
             assert shown[:2] == ["こん", "にちは"]
             assert isinstance(shown[2], RuntimeEvent) and shown[2].tool_name == "fixture"
             assert isinstance(shown[3], RuntimeResult) and shown[3].text == "こんにちは"
+            assert (home / "skill-fixture-read").exists()
             first_runner, = pids(home / "starts")
 
             blocked = child_turn(config, tmp_path, "cancel")

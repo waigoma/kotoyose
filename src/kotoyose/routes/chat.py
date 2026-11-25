@@ -89,7 +89,7 @@ from ..runtime.acp import AcpPrompt, acp_binding
 from ..runtime.base import RuntimeTurnError
 from ..runtime.child import child_cli_binding
 from ..runtime.claude_options import claude_approval_scope
-from ..runtime.translation import resolve_cli_instructions
+from ..runtime.skill_resources import folder_binding, resolve_cli_resources, resolve_native_folders
 from ..session import (
     SDKConnectionError,
     _cache_identity,
@@ -432,8 +432,19 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
     if child_on_name(preset.on) is not None:
         identity_kwargs["on"] = preset.on
         identity_kwargs["child_generation"] = child_generation(child_on_name(preset.on))
-        if scope := child_cli_binding(cfg, preset, req.cwd, client_allows_full):
+        try:
+            scope = child_cli_binding(cfg, preset, req.cwd, client_allows_full)
+        except SDKConnectionError as exc:
+            return _invalid_request_error(str(exc), request_id)
+        if scope:
             identity_kwargs["acp_scope"] = scope
+    skill_folders = None
+    if selection is None and child_on_name(preset.on) is None and provider in {"claude", "codex"} and preset.skill_refs:
+        try:
+            skill_folders = resolve_native_folders(cfg, preset)
+        except SDKConnectionError as exc:
+            return _invalid_request_error(str(exc), request_id)
+        identity_kwargs["skill_scope"] = folder_binding(skill_folders)
     if req.reasoning_effort is not None:
         identity_kwargs["reasoning_effort"] = req.reasoning_effort
     if service_tier is not None:
@@ -447,7 +458,7 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
     elif provider == "cli_acp" and child_on_name(preset.on) is None:
         if preset.skill_refs:
             try:
-                acp_instructions = resolve_cli_instructions(cfg, preset)
+                acp_instructions = resolve_cli_resources(cfg, preset)
             except SDKConnectionError as exc:
                 return _invalid_request_error(str(exc), request_id)
         resolve_identity = functools.partial(
@@ -525,6 +536,8 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
             )
         if acp_instructions is not None:
             client_kwargs["acp_instructions"] = acp_instructions
+        if skill_folders is not None:
+            client_kwargs["skill_folders"] = skill_folders
         if req.reasoning_effort is not None:
             client_kwargs["reasoning_effort"] = req.reasoning_effort
         if service_tier is not None:

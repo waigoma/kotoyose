@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..child_sdk_skills import MAX_TURN_FILE_BYTES, validate_skill_names, validate_turn_files
+from ..child_sdk_skills import MAX_TURN_FILE_BYTES
 from ..config import (
     HarnessConfig,
     ModelPreset,
@@ -31,15 +31,6 @@ EFFORT_PROVIDERS = frozenset({"claude", "codex", "cursor"})
 FAST_PROVIDERS = frozenset({"codex", "cursor"})
 
 
-def resolve_cli_skill_texts(config: HarnessConfig, preset: ModelPreset) -> list[dict[str, str]]:
-    definitions = config.skill_definitions
-    validate_skill_names([definitions[ref].skill for ref in preset.skill_refs])
-    return [
-        {"name": definitions[ref].skill, "text": text}
-        for ref, text in resolve_skill_fallback_texts(definitions, preset.skill_refs, bounded=True)
-    ]
-
-
 def resolve_cli_prompt_texts(config: HarnessConfig, preset: ModelPreset) -> list[str]:
     try:
         return resolve_prompt_texts(
@@ -47,22 +38,6 @@ def resolve_cli_prompt_texts(config: HarnessConfig, preset: ModelPreset) -> list
         )
     except ValueError:
         raise ValueError(f"prompt files are unavailable or invalid (limit {MAX_TURN_FILE_BYTES} bytes)") from None
-
-
-def compose_cli_instructions(prompts: list[str], skills: list[dict[str, str]]) -> str:
-    validate_turn_files(prompts, skills, native_skills=False)
-    prefix = "\n\n".join(f"## Skill: {skill['name']}\n\n{skill['text']}" for skill in skills)
-    instructions = "\n".join(prompt.replace("\r\n", "\n").replace("\r", "\n") for prompt in prompts)
-    return "\n\n".join(part for part in (prefix, instructions) if part)
-
-
-def resolve_cli_instructions(config: HarnessConfig, preset: ModelPreset) -> str:
-    if not preset.skill_refs:
-        return "\n".join(resolve_prompt_texts(config.resolve_prompt_files(preset)))
-    try:
-        return compose_cli_instructions(resolve_cli_prompt_texts(config, preset), resolve_cli_skill_texts(config, preset))
-    except ValueError as exc:
-        raise SDKConnectionError(str(exc)) from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,9 +68,12 @@ def translate_runtime_config(
     *,
     resolved_secrets: Mapping[str, str] | None = None,
     effort_override: str | None = None,
+    skill_resources: tuple[list[str], list[str] | str | None] | None = None,
 ) -> TranslatedRuntimeConfig:
     """参照・inline・request header を provider 非依存の規則で 1 回だけ解決する。"""
     plugin_paths, skill_filter, mcp_servers = config.resolve_resources(preset)
+    if skill_resources is not None:
+        plugin_paths, skill_filter = skill_resources
     texts = resolve_prompt_texts(config.resolve_prompt_files(preset))
     skills = tuple(resolve_plugin_skills(plugin_paths, skill_filter))
 
@@ -157,7 +135,7 @@ def apply_common_timeout(
 
 
 def resolve_plugin_skills(
-    plugin_paths: list[str], skill_filter: list[str] | str | None
+    plugin_paths: list[str], skill_filter: list[str] | str | None, *, keep_source_path: bool = False,
 ) -> list[RuntimeSkill]:
     """Claude plugin bundle 内の Skill を Codex/Antigravity でも使える明示参照へ変換する。"""
     discovered: dict[str, Path] = {}
@@ -166,7 +144,7 @@ def resolve_plugin_skills(
         if not skills_dir.is_dir():
             continue
         for skill_file in sorted(skills_dir.glob("*/SKILL.md")):
-            discovered.setdefault(skill_file.parent.name, skill_file.resolve())
+            discovered.setdefault(skill_file.parent.name, skill_file.absolute() if keep_source_path else skill_file.resolve())
 
     if skill_filter == []:
         return []

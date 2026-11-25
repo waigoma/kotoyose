@@ -29,7 +29,7 @@ use x509_parser::prelude::{FromDer, X509Certificate};
 
 use crate::{
     VERSION,
-    frame::{Frame, MAX_RECORD, write_timeout},
+    frame::{Frame, MAX_SKILL_TURN_RECORD, write_timeout},
     state::{self, Host},
 };
 
@@ -401,9 +401,9 @@ pub async fn connect(
         let settings = WebSocketConfig::default()
             .read_buffer_size(4096)
             .write_buffer_size(4096)
-            .max_write_buffer_size(MAX_RECORD + 32768)
-            .max_message_size(Some(MAX_RECORD))
-            .max_frame_size(Some(MAX_RECORD));
+            .max_write_buffer_size(MAX_SKILL_TURN_RECORD + 32768)
+            .max_message_size(Some(MAX_SKILL_TURN_RECORD))
+            .max_frame_size(Some(MAX_SKILL_TURN_RECORD));
         let (ws, _) = client_async_with_config(
             format!("wss://{}/", address_text.trim()),
             tls,
@@ -474,7 +474,7 @@ fn workspace_policy_report(catalog: &state::Catalog) -> Option<serde_json::Value
 /// Grok's Landlock sandbox (Linux x86_64 / aarch64, matching `provider_data_runtime.LANDLOCK_PLATFORMS`;
 /// the runner still checks Landlock per turn). Windows has no Grok sandbox, so it offers only the
 /// explicitly approved unrestricted mode.
-fn hello_features(platform: &str) -> Vec<&'static str> {
+fn hello_features(platform: &str, has_runner: bool) -> Vec<&'static str> {
     let mut features = vec![
         "codex-turns",
         "login-status",
@@ -482,6 +482,9 @@ fn hello_features(platform: &str) -> Vec<&'static str> {
         "workspace-policy/1",
         "prompt-prefix-skills/1",
     ];
+    if has_runner && matches!(platform, "linux-x64" | "linux-arm64" | "windows-x64") {
+        features.push("skill-folders/1");
+    }
     match platform {
         "windows-x64" => features.push("provider-data-unrestricted/1"),
         "linux-x64" | "linux-arm64" => features.push("provider-data-mcp/1"),
@@ -497,7 +500,7 @@ fn hello_features(platform: &str) -> Vec<&'static str> {
 pub async fn hello_frame(home: &Path, python: Option<&Path>) -> Result<Frame> {
     let catalog = state::catalog(home, python).await?;
     let platform = crate::declarations::platform_key();
-    let features = hello_features(&platform);
+    let features = hello_features(&platform, python.is_some());
     let mut body = json!({
         "protocol":2, "version":VERSION, "adapters":catalog.adapters, "mcp":catalog.mcp,
         "features":features, "platform":platform,
@@ -548,9 +551,14 @@ mod tests {
     #[test]
     fn hello_features_match_the_runner_platforms() {
         for platform in ["linux-x64", "linux-arm64", "windows-x64", "macos-arm64"] {
-            let features = super::hello_features(platform);
+            let features = super::hello_features(platform, true);
             assert!(features.contains(&"provider-data/1"));
             assert!(features.contains(&"prompt-prefix-skills/1"));
+            assert_eq!(
+                features.contains(&"skill-folders/1"),
+                matches!(platform, "linux-x64" | "linux-arm64" | "windows-x64")
+            );
+            assert!(!super::hello_features(platform, false).contains(&"skill-folders/1"));
             assert_eq!(
                 features.contains(&"sdk-skills/1"),
                 platform.starts_with("linux-")

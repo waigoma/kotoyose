@@ -45,7 +45,8 @@ from .runtime.base import (
     RuntimeTextInput,
     RuntimeTurnError,
 )
-from .runtime.translation import compose_cli_instructions
+from .runtime.skill_resources import CliInstructions, validate_native_folders
+from .skill_folders import SkillFolder, decode_skill_folders, write_skill_plugin
 
 log = structlog.get_logger()
 
@@ -586,12 +587,20 @@ def _prepare(home: Path, payload: dict) -> dict:
         prompts = [str(item) for item in payload.get("prompts") or []]
         skills = [] if provider_format in ("none", PROMPT_PREFIX_SKILL_FORMAT) else _skills(payload.get("skills"))
     native_skills = skill_format in SDK_SKILL_FORMATS
-    staged_prompts = prompts
+    prefix = None
+    folders: tuple[SkillFolder, ...] = ()
     try:
         if skill_format == PROMPT_PREFIX_SKILL_FORMAT:
-            staged_prompts = [compose_cli_instructions(prompts, skills)]
+            prefix = CliInstructions.from_payload(prompts, skills, payload.get("skill_folders", []))
         elif provider_format in SDK_SKILL_FORMATS:
+            if "skill_folders" in payload:
+                if not native_skills or skills != []:
+                    raise ValueError("native skill folders require a supported format and no legacy skills")
+                folders = decode_skill_folders(payload["skill_folders"])
+                validate_native_folders(folders)
             validate_turn_files(prompts, skills, legacy=not native_skills)
+        elif "skill_folders" in payload:
+            raise ValueError("skill folders require a supported skill format")
     except ValueError as exc:
         raise ChildTurnError(str(exc)) from exc
     alias = str(payload.get("alias") or "")
@@ -605,8 +614,8 @@ def _prepare(home: Path, payload: dict) -> dict:
         files = tempfile.TemporaryDirectory(prefix="kotoyose-child-prompt-")
         temps.append(files)
         root = Path(files.name)
-        prompt_files, prompt_refs = _write_prompts(root, staged_prompts)
-        staged_skills = [] if skill_format == PROMPT_PREFIX_SKILL_FORMAT else skills
+        prompt_files, prompt_refs = _write_prompts(root, [prefix.place(root / "skills")] if prefix else prompts)
+        staged_skills = [] if prefix else skills
         if provider_format == "codex_skill_input" and not native_skills:
             # The legacy wire sends the body only. Codex discovery requires a description.
             staged_skills = [
@@ -619,7 +628,11 @@ def _prepare(home: Path, payload: dict) -> dict:
                 }
                 for skill in skills
             ]
-        plugin, names = _write_skills(root, staged_skills)
+        native_folders = () if prefix else folders or tuple(
+            SkillFolder(skill["name"], {"SKILL.md": skill["text"].encode("utf-8")}) for skill in staged_skills
+        )
+        names = [folder.name for folder in native_folders]
+        plugin = write_skill_plugin(root / "plugin", native_folders) if names else None
         skill_refs = [] if native_skills else names
         preset_body = _child_preset(
             preset, cwd=str(resolved), prompt_refs=prompt_refs, skill_refs=skill_refs,
@@ -654,6 +667,7 @@ def _prepare(home: Path, payload: dict) -> dict:
         "prompts": prompts,
         "skill_format": skill_format,
         "skills": skills,
+        "skill_folders": payload.get("skill_folders"),
         "mcps": mcps,
         "login_home": login_home,
         "builder_options": builder_options,
@@ -855,21 +869,6 @@ def _write_prompts(root: Path, prompts: list[str]) -> tuple[dict, list[str]]:
         files[name] = {"path": str(path)}
         refs.append(name)
     return files, refs
-
-
-def _write_skills(root: Path, skills: list[dict[str, str]]) -> tuple[Path | None, list[str]]:
-    if not skills:
-        return None, []
-    plugin = root / "plugin"
-    (plugin / ".claude-plugin").mkdir(parents=True)
-    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name":"plugin"}\n', encoding="utf-8")
-    names: list[str] = []
-    for skill in skills:
-        folder = plugin / "skills" / skill["name"]
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "SKILL.md").write_bytes(skill["text"].encode("utf-8"))
-        names.append(skill["name"])
-    return plugin, names
 
 
 def _skill_definitions(plugin: Path | None, names: list[str]) -> dict:

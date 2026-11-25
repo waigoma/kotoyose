@@ -87,7 +87,7 @@ def validate_turn_files(
         if skill_bytes > MAX_SKILLS_BYTES:
             raise ValueError(f"child skills exceed {MAX_SKILLS_BYTES} bytes")
         if native_skills:
-            _validate_skill_metadata(name, text)
+            validate_native_skill(name, text)
     total = skill_bytes
     for prompt in prompts:
         total += _text_size(prompt, "child prompt")
@@ -104,7 +104,8 @@ def _text_size(text: object, label: str) -> int:
     raise ValueError(f"{label} must be UTF-8 text without NUL")
 
 
-def _validate_skill_metadata(name: str, text: str) -> None:
+def validate_native_skill(name: str, text: str) -> None:
+    """ネイティブ CLI に渡す指示文の frontmatter と展開記法を検証する。"""
     if _COMMAND.search(text):
         raise ValueError(f"child skill '{name}' contains command expansion")
     lines = text.lstrip("\ufeff \t\r\n").replace("\r\n", "\n").replace("\r", "\n").split("\n")

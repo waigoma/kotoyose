@@ -14,18 +14,19 @@ from typing import Any, NoReturn
 from ..child_projection import child_provider
 from ..child_protocol import (
     CHILD_CONNECTION_FIELDS, PROMPT_PREFIX_SKILLS_FEATURE, PROVIDER_DATA_MCP_FEATURE, PROVIDER_DATA_UNRESTRICTED_FEATURE,
-    SDK_SKILLS_FEATURE, encode_frame,
+    MAX_RECORD, MAX_SKILL_TURN_RECORD, SDK_SKILLS_FEATURE, SKILL_FOLDERS_FEATURE, encode_frame,
 )
 from ..child_registry import child_on_name
-from ..child_runner import MAX_RECORD
 from ..child_sdk_skills import (
-    MAX_SKILLS_BYTES, MAX_TURN_FILE_BYTES, read_skill_file, validate_legacy_skill_name, validate_skill_names, validate_turn_files,
+    MAX_SKILLS_BYTES, MAX_TURN_FILE_BYTES, read_skill_file, validate_legacy_skill_name, validate_skill_names,
+    validate_turn_files,
 )
 from ..provider_data import UNRESTRICTED, UNRESTRICTED_PLATFORM, child_capability, require_unrestricted_alias
 from ..child_server import active_child_hub
 from ..config import HarnessConfig, ModelPreset, resolve_prompt_texts, resolve_skill_fallback_texts
 from ..provider_spec import CODEX_PRESET_OVERRIDES, PROMPT_PREFIX_SKILL_FORMAT, SDK_SKILL_FORMATS
 from ..registry import registry
+from ..skill_folders import SkillFolder, encode_skill_folders
 from .base import (
     RuntimeChatHistory,
     RuntimeEvent,
@@ -34,9 +35,11 @@ from .base import (
     RuntimeResult,
     RuntimeTextInput,
     RuntimeTurnError,
+    SDKConnectionError,
     prompt_text,
 )
-from .translation import resolve_cli_prompt_texts, resolve_cli_skill_texts, resolve_plugin_skills
+from .skill_resources import folder_binding, resolve_cli_resources, resolve_cli_skill_texts, resolve_native_folders
+from .translation import resolve_cli_prompt_texts, resolve_plugin_skills
 
 _DROP_KEYS = frozenset({
     "secret", "config_dir", "auth_file", "mcp_servers", "plugins", "cwd", *CODEX_PRESET_OVERRIDES,
@@ -65,8 +68,9 @@ def _offline(name: str) -> NoReturn:
 def child_cli_binding(
     config: HarnessConfig | None, preset: ModelPreset, cwd: str | None, client_allows_full: bool,
 ) -> str | None:
-    """Bind cached CLI proxies to skill sources and any full-access grant."""
-    if preset.provider not in ("cli_acp", "print_cli") or child_on_name(preset.on) is None:
+    """Bind cached CLI proxies to skill sources, delivered files and any full-access grant."""
+    name = child_on_name(preset.on)
+    if preset.provider not in ("cli_acp", "print_cli") or name is None:
         return None
     shape = {}
     if preset.provider == "cli_acp" and preset.allow is not None and preset.allow.full:
@@ -75,6 +79,10 @@ def child_cli_binding(
         shape["skills"] = [
             (ref, config.skill_definitions[ref].model_dump(mode="json")) for ref in preset.skill_refs
         ]
+        hub = active_child_hub()
+        live = hub.live_for(name) if hub is not None else None
+        if live is not None and SKILL_FOLDERS_FEATURE in live.features:
+            shape["skill_folders"] = folder_binding(resolve_cli_resources(config, preset).folders)
     return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest() if shape else None
 
 
@@ -186,6 +194,7 @@ def build_turn_payload(
     prompts: list[str] = []
     skills: list[dict[str, str]] = []
     skill_format = None
+    skill_folders = None
     route: dict = {}
     connection: dict = {}
     if config is not None and preset.route is not None:
@@ -201,19 +210,36 @@ def build_turn_payload(
     features = live.features if live is not None else ()
     if config is not None and preset.route is not None:
         prompt_files = config.resolve_prompt_files(preset)
-        if sdk and SDK_SKILLS_FEATURE in features:
-            skill_format = provider_format
-            skills = _read_sdk_skills(config, preset)
-            try:
-                prompts = resolve_prompt_texts(prompt_files, strict_limits=(MAX_TURN_FILE_BYTES, MAX_TURN_FILE_BYTES))
-            except ValueError:
-                raise ValueError(f"child prompt files are unavailable or invalid (limit {MAX_TURN_FILE_BYTES} bytes)") from None
-        elif prefix_provider and PROMPT_PREFIX_SKILLS_FEATURE in features and preset.skill_refs:
-            skill_format = PROMPT_PREFIX_SKILL_FORMAT
-            skills = resolve_cli_skill_texts(config, preset)
-            prompts = resolve_cli_prompt_texts(config, preset)
-            validate_turn_files(prompts, skills, native_skills=False)
-        else:
+        folder_feature = SKILL_FOLDERS_FEATURE in features
+        try:
+            if sdk and SDK_SKILLS_FEATURE in features:
+                skill_format = provider_format
+                if folder_feature:
+                    folders = _sdk_folders(config, preset)
+                    if folders:
+                        skill_folders = encode_skill_folders(folders)
+                else:
+                    skills = _read_sdk_skills(config, preset)
+                try:
+                    prompts = resolve_cli_prompt_texts(config, preset)
+                except ValueError:
+                    raise ValueError(
+                        f"child prompt files are unavailable or invalid (limit {MAX_TURN_FILE_BYTES} bytes)"
+                    ) from None
+            elif prefix_provider and preset.skill_refs and (folder_feature or PROMPT_PREFIX_SKILLS_FEATURE in features):
+                skill_format = PROMPT_PREFIX_SKILL_FORMAT
+                if folder_feature:
+                    resources = resolve_cli_resources(config, preset)
+                    prompts, skills = resources.prompts, resources.skills
+                    if resources.folders:
+                        skill_folders = encode_skill_folders(resources.folders)
+                else:
+                    skills = resolve_cli_skill_texts(config, preset)
+                    prompts = resolve_cli_prompt_texts(config, preset)
+                    validate_turn_files(prompts, skills, native_skills=False)
+        except SDKConnectionError as exc:
+            raise ValueError(str(exc)) from None
+        if skill_format is None:
             prompts = resolve_prompt_texts(prompt_files)
             if sdk:
                 validate_skill_names(preset.skill_refs, legacy=True)
@@ -257,6 +283,8 @@ def build_turn_payload(
     }
     if skill_format is not None:
         body["skill_format"] = skill_format
+    if skill_folders is not None:
+        body["skill_folders"] = skill_folders
     if declaration is not None:
         body["declaration_sha256"] = declaration.sha256
         surface = preset.agent.surface if preset.agent is not None else "read"
@@ -269,9 +297,19 @@ def build_turn_payload(
         if capability == UNRESTRICTED and client_allows_full is not True:
             raise ValueError("unrestricted requires an authenticated client with allow_full")
         body["capability"] = capability
-    if (sdk or skill_format == PROMPT_PREFIX_SKILL_FORMAT) and len(encode_frame(1_000_000_000, "turn", body).encode("utf-8")) > MAX_RECORD:
-        raise ValueError(f"child turn frame exceeds {MAX_RECORD} bytes")
+    if skill_format is not None or sdk:
+        limit = MAX_SKILL_TURN_RECORD if skill_folders is not None else MAX_RECORD
+        if len(encode_frame(1_000_000_000, "turn", body).encode("utf-8")) > limit:
+            raise ValueError(f"child turn frame exceeds {limit} bytes")
     return body
+
+
+def _sdk_folders(config: HarnessConfig, preset: ModelPreset) -> tuple[SkillFolder, ...]:
+    plugins, selected = config.resolve_skill_resources(preset)
+    if isinstance(selected, list):
+        validate_skill_names(selected)
+    inline = tuple(resolve_plugin_skills(plugins, selected, keep_source_path=True))
+    return resolve_native_folders(config, preset, inline=inline)
 
 
 def _read_sdk_skills(config: HarnessConfig, preset: ModelPreset) -> list[dict[str, str]]:

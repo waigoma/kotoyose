@@ -21,6 +21,10 @@ from .provider_spec import CODEX_TURNS_FEATURE as CODEX_TURNS_FEATURE
 PROTOCOL_VERSION = 2
 LOGIN_STATUS_FEATURE = "login-status"
 SDK_SKILLS_FEATURE = "sdk-skills/1"
+SKILL_FOLDERS_FEATURE = "skill-folders/1"
+MAX_RECORD = 1024 * 1024
+# 1 MiB のファイルを Base64 にした分と、turn のプロンプト・メタデータを収める。
+MAX_SKILL_TURN_RECORD = 2 * MAX_RECORD
 PROMPT_PREFIX_SKILLS_FEATURE = "prompt-prefix-skills/1"
 PROVIDER_DATA_FEATURE = "provider-data/1"
 PROVIDER_DATA_MCP_FEATURE = "provider-data-mcp/1"
@@ -87,6 +91,14 @@ class Frame:
     stream: int
     kind: str
     payload: dict
+
+
+def is_skill_folder_turn(envelope: object) -> bool:
+    """大きなレコードを許容するフォルダー付き turn の外形だけを判定する。"""
+    if not isinstance(envelope, dict) or envelope.get("kind") != "turn":
+        return False
+    payload = envelope.get("payload")
+    return isinstance(payload, dict) and isinstance(payload.get("skill_folders"), list)
 
 
 def encode_frame(stream: int, kind: str, payload: dict | None = None) -> str:

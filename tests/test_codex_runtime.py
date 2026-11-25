@@ -205,9 +205,9 @@ def test_build_codex_session_translates_skills_agents_effort_and_timeout(tmp_pat
     monkeypatch.setattr("kotoyose.config._config", cfg)
     session = build_codex_session(preset, None, None)
 
-    assert session.skills == (
-        RuntimeSkill(name="debug", path=str((skill_dir / "SKILL.md").resolve())),
-    )
+    [skill] = session.skill_folders
+    assert skill.name == "debug"
+    assert skill.files == {"SKILL.md": b"# debug"}
     assert session.effort == "xhigh"
     assert session.config["timeout"] == 90
     assert "agents.enabled=false" in session._build_config_overrides()
