@@ -71,8 +71,11 @@ def _hello_features(platform: str) -> list[str]:
         features.extend((SKILL_FOLDERS_FEATURE, REPOSITORY_SKILLS_FEATURE))
     if platform in LANDLOCK_PLATFORMS:
         features.append(PROVIDER_DATA_MCP_FEATURE)
+    if platform.startswith("linux-") or platform == UNRESTRICTED_PLATFORM:
+        # Windows too: the legacy skill text lacks frontmatter, so Claude did not register it.
+        features.append(SDK_SKILLS_FEATURE)
     if platform.startswith("linux-"):
-        features.extend((SDK_SKILLS_FEATURE, HOST_MCP_FEATURE))
+        features.append(HOST_MCP_FEATURE)
     if platform == UNRESTRICTED_PLATFORM:
         features.append(PROVIDER_DATA_UNRESTRICTED_FEATURE)
     return features

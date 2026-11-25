@@ -131,6 +131,10 @@ def build_claude_options(
         if preset.tools is None
         else preset.tools
     )
+    if skills and isinstance(effective_tools, list) and "Skill" not in effective_tools:
+        # The SDK adds Skill(name) to the allowed tools, but an explicit tool list (--tools) without
+        # "Skill" removes the Skill tool itself, so the alias skills were never offered to the model.
+        effective_tools = [*effective_tools, "Skill"]
     options = ClaudeAgentOptions(
         cli_path=claude_cli_override.get() or bundled_claude_cli(),
         tools=effective_tools,

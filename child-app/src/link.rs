@@ -493,11 +493,13 @@ fn hello_features(platform: &str, has_runner: bool) -> Vec<&'static str> {
         "linux-x64" | "linux-arm64" => features.push("provider-data-mcp/1"),
         _ => {}
     }
-    if platform.starts_with("linux-") {
+    // Claude and Codex get their skills natively (original SKILL.md and folder) on Windows too;
+    // the legacy text form lacks frontmatter, so Claude did not register the skill there.
+    if platform.starts_with("linux-") || platform == "windows-x64" {
         features.push("sdk-skills/1");
-        if has_runner {
-            features.push("host-http-mcp/1");
-        }
+    }
+    if platform.starts_with("linux-") && has_runner {
+        features.push("host-http-mcp/1");
     }
     features
 }
@@ -579,7 +581,7 @@ mod tests {
             }
             assert_eq!(
                 features.contains(&"sdk-skills/1"),
-                platform.starts_with("linux-")
+                platform.starts_with("linux-") || platform == "windows-x64"
             );
             assert_eq!(
                 features.contains(&"provider-data-mcp/1"),

@@ -198,7 +198,7 @@ def fake_runtime(monkeypatch: pytest.MonkeyPatch):
 @pytest.mark.parametrize(("platform", "sdk", "folders"), [
     ("linux-x64", True, True),
     ("linux-arm64", True, True),
-    ("windows-x64", False, True),
+    ("windows-x64", True, True),
     ("macos-arm64", False, False),
 ])
 def test_hello_gates_native_and_folder_skills_independently(platform, sdk, folders):
