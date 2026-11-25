@@ -981,11 +981,22 @@ class McpDefinition(BaseModel):
         if self.publish_to_children:
             from urllib.parse import urlsplit
 
-            url = self.server.get("url")
+            server = self.server
+            if server.get("type") == "stdio" or "command" in server:
+                command = server.get("command")
+                args = server.get("args") or []
+                env = server.get("env") or {}
+                if (not isinstance(command, str) or not command or len(command) > 4096
+                        or any(ord(char) < 32 for char in command)
+                        or not isinstance(args, list) or any(not isinstance(arg, str) for arg in args)
+                        or not isinstance(env, dict) or any(not isinstance(key, str) or "=" in key or "\x00" in key for key in env)):
+                    raise ValueError("publish_to_children requires a Streamable HTTP MCP URL or a stdio command")
+                return self
+            url = server.get("url")
             endpoint = urlsplit(url) if isinstance(url, str) else None
-            if (self.server.get("type") != "http" or endpoint is None
+            if (server.get("type") != "http" or endpoint is None
                     or endpoint.scheme not in {"http", "https"} or not endpoint.hostname or endpoint.fragment):
-                raise ValueError("publish_to_children requires a Streamable HTTP MCP URL")
+                raise ValueError("publish_to_children requires a Streamable HTTP MCP URL or a stdio command")
         return self
 
     @field_validator("server")

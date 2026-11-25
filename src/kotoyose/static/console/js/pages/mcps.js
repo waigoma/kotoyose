@@ -439,7 +439,8 @@ function mcpForm(name, mcp, refresh, main, secretNames = [], tracker, { onError 
   const publication = el("div", { class: "field wide" },
     el("label", { class: "check-row" }, publish, "Publish to children"),
     field("Publication revision", revision, {
-      hint: el("span", { class: "hint" }, "Change this when the upstream tool contract or access scope changes."),
+      hint: el("span", { class: "hint" },
+        "Change this when the tool contract or access scope changes. A published stdio server runs on the host; children never start its command."),
     }));
   const stdioFields = el("div", { class: "form-grid wide" },
     pathField("Command", commandInput, { wide: true }),
@@ -453,7 +454,7 @@ function mcpForm(name, mcp, refresh, main, secretNames = [], tracker, { onError 
     const isStdio = transportSelect.value === "stdio";
     stdioFields.hidden = !isStdio;
     httpFields.hidden = isStdio;
-    publication.hidden = transportSelect.value !== "http";
+    publication.hidden = transportSelect.value === "sse";
   };
   transportSelect.addEventListener("change", () => {
     syncTransport();
@@ -606,7 +607,7 @@ function mcpForm(name, mcp, refresh, main, secretNames = [], tracker, { onError 
     const body = {
       description: descInput.value.trim(),
       server: built.server,
-      publish_to_children: transportSelect.value === "http" && publish.checked,
+      publish_to_children: transportSelect.value !== "sse" && publish.checked,
       publication_revision: revision.value.trim(),
     };
 

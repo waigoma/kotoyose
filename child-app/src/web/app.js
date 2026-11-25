@@ -31,6 +31,10 @@ const text = {
   hostMcpVersionChanged: "Version changed",
   hostMcpFingerprint: (value) => `Host fingerprint: ${value}`,
   hostMcpVersion: (value) => `Version: ${value}`,
+  hostMcpCommand: (command) => `Host command (information only; this child does not run it): ${command}`,
+  hostMcpArgs: (args) => `Arguments (information only): ${args.join(' ')}`,
+  hostMcpCwd: (cwd) => `Working directory: ${cwd}`,
+  hostMcpEnvNames: (names) => `Environment names: ${names.join(', ')}`,
   hostMcpApprove: "Approve this version",
   hostMcpRevoke: "Revoke approval",
   hostMcpApproved: "Approved. The host receives this on the next heartbeat.",
@@ -528,7 +532,11 @@ async function loadHostMcp() {
       : (offer.tools.length ? text.hostMcpTools(offer.tools) : text.hostMcpToolsUpstream);
     const versionChanged = Object.hasOwn(approved, offer.name) && approved[offer.name] !== offer.version;
     details.textContent = [
-      offer.description, tools, versionChanged ? text.hostMcpVersionChanged : "",
+      offer.description, tools, offer.command ? text.hostMcpCommand(offer.command) : "",
+      offer.args && offer.args.length ? text.hostMcpArgs(offer.args) : "",
+      offer.cwd ? text.hostMcpCwd(offer.cwd) : "",
+      offer.env_names && offer.env_names.length ? text.hostMcpEnvNames(offer.env_names) : "",
+      versionChanged ? text.hostMcpVersionChanged : "",
       text.hostMcpFingerprint(catalog.fingerprint), text.hostMcpVersion(offer.version),
     ].filter(Boolean).join(' · ');
     const isApproved = Object.hasOwn(approved, offer.name) && approved[offer.name] === offer.version;

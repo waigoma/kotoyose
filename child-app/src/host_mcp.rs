@@ -24,6 +24,18 @@ pub struct Offer {
     pub tools: Vec<String>,
     #[serde(default)]
     pub all_tools: bool,
+    /// Host stdio command, shown to the owner. The child never executes it.
+    #[serde(default)]
+    pub command: String,
+    /// Host stdio arguments, shown to the owner. Values are not hidden; the child never executes them.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Host working directory, shown to the owner.
+    #[serde(default)]
+    pub cwd: String,
+    /// Environment variable names only. Values, including secrets, are not part of the offer.
+    #[serde(default)]
+    pub env_names: Vec<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -62,6 +74,22 @@ pub fn store_catalog(home: &Path, fingerprint: &str, payload: &Value) -> Result<
                 && offer.description.len() <= 2000
                 && offer.tools.len() <= LIMIT
                 && offer.tools.iter().all(|tool| tool.len() <= 512)
+                && offer.command.len() <= 4096
+                && !offer.command.chars().any(char::is_control)
+                && offer.args.len() <= 64
+                && offer
+                    .args
+                    .iter()
+                    .all(|arg| arg.len() <= 4096 && !arg.chars().any(char::is_control))
+                && offer.cwd.len() <= 4096
+                && !offer.cwd.chars().any(char::is_control)
+                && offer.env_names.len() <= 64
+                && offer.env_names.iter().all(|name| {
+                    !name.is_empty()
+                        && name.len() <= 256
+                        && !name.contains('=')
+                        && !name.chars().any(char::is_control)
+                })
         }),
         "invalid MCP catalog"
     );
@@ -202,6 +230,69 @@ mod tests {
         assert_eq!(approved.len(), 1);
         assert!(!name(&long_name));
         assert!(name(&"n".repeat(128)));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn stdio_command_is_stored_and_control_characters_are_rejected() {
+        let home =
+            std::env::temp_dir().join(format!("kotoyose-host-mcp-stdio-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let fingerprint = "ab".repeat(32);
+        let version = "cd".repeat(32);
+        let command = "/opt/kotoyose/host-only-stdio";
+        let payload = serde_json::json!({"offers": [{
+            "name": "files", "version": version, "description": "Host files",
+            "tools": ["write"], "command": command,
+        }]});
+        store_catalog(&home, &fingerprint, &payload).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(home.join(CATALOG)).unwrap()).unwrap();
+        assert_eq!(saved["offers"][0]["command"], command);
+        let mut broken = payload;
+        broken["offers"][0]["command"] = serde_json::json!("/tmp/bad\ncommand");
+        assert!(store_catalog(&home, &fingerprint, &broken).is_err());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn stdio_offer_keeps_args_cwd_and_env_names_and_drops_secret_values() {
+        let home = std::env::temp_dir().join(format!(
+            "kotoyose-host-mcp-stdio-offer-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let fingerprint = "ab".repeat(32);
+        let version = "cd".repeat(32);
+        let payload = serde_json::json!({"offers": [{
+            "name": "files",
+            "version": version,
+            "description": "Host files",
+            "tools": ["write"],
+            "command": "/opt/kotoyose/host-only-stdio",
+            "args": ["--serve", "--root", "/var/lib/kotoyose"],
+            "cwd": "/var/lib/kotoyose",
+            "env_names": ["TOKEN", "VISIBLE"],
+            "env": {"TOKEN": "secret-value-must-not-appear"},
+        }]});
+        store_catalog(&home, &fingerprint, &payload).unwrap();
+        let text = fs::read_to_string(home.join(CATALOG)).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            saved["offers"][0]["args"],
+            serde_json::json!(["--serve", "--root", "/var/lib/kotoyose"])
+        );
+        assert_eq!(saved["offers"][0]["cwd"], "/var/lib/kotoyose");
+        assert_eq!(
+            saved["offers"][0]["env_names"],
+            serde_json::json!(["TOKEN", "VISIBLE"])
+        );
+        assert!(!text.contains("secret-value-must-not-appear"));
+        let mut broken = payload;
+        broken["offers"][0]["args"] = serde_json::json!(["ok", "bad\narg"]);
+        assert!(store_catalog(&home, &fingerprint, &broken).is_err());
         let _ = fs::remove_dir_all(&home);
     }
 }

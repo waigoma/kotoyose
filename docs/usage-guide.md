@@ -865,9 +865,9 @@ models:
 
 child の `policy.json` の `workspace_roots` に同じ作業場を許可すると、`kotoyose-acp --model codex-dev --forward-cwd` で cwd を渡せます。子機のローカル MCP を使う場合は child の `policy.json` の `mcp` に起動定義を置き、alias の `mcp_refs` にその名前を書きます。Codex の有効な MCP 構成に方針外のサーバーや競合する定義が残る場合は、thread の起動前にエラーを返します。
 
-### ホストの HTTP MCP を Linux child で使う
+### ホストの HTTP MCP と stdio MCP を Linux child で使う
 
-1. ホスト管理者がコンソールの **MCPs** で HTTP MCP を開き、**Publish to children** を有効にします。YAML では `mcps.<名前>.publish_to_children: true` を設定します。説明欄には子機所有者が承認時に確認できるよう、ツールが扱うデータの範囲を記載します。接続 URL、ヘッダー、secret 参照はホストの MCP 定義に置きます。
+1. ホスト管理者がコンソールの **MCPs** で HTTP または stdio の MCP を開き、**Publish to children** を有効にします。YAML では `mcps.<名前>.publish_to_children: true` を設定します。説明欄には子機所有者が承認時に確認できるよう、ツールが扱うデータの範囲を記載します。HTTP の接続 URL、ヘッダー、secret 参照、stdio の command、引数、環境変数、cwd はホストの MCP 定義に置きます。stdio のプロセスはホストで起動し、ホストのファイルを扱います。子機には command を情報として見せるだけで、子機はそれを実行しません。
 
    ```yaml
    mcps:
@@ -880,14 +880,24 @@ child の `policy.json` の `workspace_roots` に同じ作業場を許可する�
          headers:
            Authorization: {secret: SEARCH_MCP_AUTHORIZATION}
          enabled_tools: [search]
+     files:
+       description: "Read and write files on the host"
+       publish_to_children: true
+       server:
+         type: stdio
+         command: /usr/local/bin/host-files
+         args: ["--serve"]
+         enabled_tools: [read_file, write_file]
    ```
 
-2. Linux child の所有者が Link app の **Workspace → Host MCP publications** を開き、ホストの fingerprint、MCP 名、公開版を確認して **Approve this version** を選びます。ツールの引数はホストと上流 MCP に渡り、結果は child に戻ります。承認・取り消しは次の heartbeat でホストに伝わります。
+2. Linux child の所有者が Link app の **Workspace → Host MCP publications** を開き、ホストの fingerprint、MCP 名、公開版を確認して **Approve this version** を選びます。stdio の場合はホストの command、引数、cwd、環境変数の名前も表示されます。環境変数の値は表示しません。これは確認用で、子機では実行しません。ツールの引数はホストと上流 MCP に渡り、結果は child に戻ります。承認・取り消しは次の heartbeat でホストに伝わります。
 3. 対象の child alias の `mcp_refs` に `host:search` を指定します。同じ alias に `host:search` と `local:search` のように同じ公開名を重ねると、設定エラーになります。
 
 ホストの公開設定や fingerprint が変わったら、子機所有者が新しい公開版を承認します。上流サービスのツール構成やデータへのアクセス範囲だけを変更した場合は、ホストの **Publication revision** (`publication_revision`) も変更してください。
 
-HTTP 中継は Claude、Codex、HTTP MCP を広告するデータ宣言 ACP で利用できます。ACP では既存の書き込み surface と MCP の承認も必要です。中継は 1 メッセージ 128 KiB、上流への呼び出し 1 回 30 秒、ターン内の同時呼び出し 8 件が上限です。リンク切断などで実行結果を確認できないツール呼び出しは結果不明として扱います。中継は自動再送しません。
+HTTP 中継とホスト stdio の中継は Claude、Codex、HTTP MCP を広告するデータ宣言 ACP で利用できます。子機の CLI から見えるのは、どちらもターンごとのループバック HTTP です。ACP では既存の書き込み surface と MCP の承認も必要です。中継は 1 メッセージ 128 KiB、上流への呼び出し 1 回 30 秒、ターン内の同時呼び出し 8 件、ホスト全体の stdio プロセス 8 個、1 つの子機リンクでは 2 個が上限です。プロセスが終了するか標準出力が閉じると、その枠はターンの終了を待たずに空きます。stdio プロセスはターンの終了、取消、切断、ホストの再起動でプロセスグループごと終了します。cwd を絶対パスで指定しないプロセスの cwd と HOME は、セッションごとの空の一時ディレクトリです。リンク切断などで実行結果を確認できないツール呼び出しは結果不明として扱います。中継は自動再送しません。
+
+ホストの stdio ツールは、ホストのサービスアカウントの権限で動きます。触れるホスト上のファイルは、そのプロセスの cwd と引数の範囲です。これは公開と承認で受け入れるリスクです。応答に秘密がそのまま含まれる場合は中継が伏せますが、符号化を変えた秘密までは捉えられません。
 
 ### alias で複数ファイルのスキルを使う
 

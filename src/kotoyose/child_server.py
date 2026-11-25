@@ -28,7 +28,7 @@ from .child_identity import (
 )
 from .child_pinned import adapter_matches_provider, normalize_child_provider
 from .child_mcp import FEATURE as HOST_MCP_FEATURE, versions as mcp_versions
-from .child_mcp_host import publication_catalog
+from .child_mcp_host import publication_catalog, reap_recorded_stdio_groups
 from .child_protocol import (
     PROTOCOL_VERSION,
     PROVIDER_DATA_FEATURE,
@@ -99,6 +99,7 @@ class _Live:
     platform: str | None = None
     mcp_approvals: dict[str, str] = field(default_factory=dict)
     mcp_active: int = 0
+    stdio_live: int = 0
     connected: bool = True
     last_mono: float = 0.0
 
@@ -221,6 +222,7 @@ class ChildHub:
         return self._listening
 
     async def start(self, host: str, port: int) -> None:
+        await reap_recorded_stdio_groups(self.home)
         if self._server is not None:
             raise RuntimeError("child listener is already running")
         self._server = await serve(

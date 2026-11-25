@@ -431,6 +431,69 @@ test('Workspace approves and revokes the reviewed host MCP version', async () =>
   assert.equal(button().textContent, 'Approve this version');
 });
 
+test('Workspace shows a published stdio command as information only', async () => {
+  const fingerprint = 'a'.repeat(64);
+  const version = 'b'.repeat(64);
+  const ui = browser(({ path, method }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    assert.equal(path, '/api/host-mcp');
+    assert.equal(method, 'GET');
+    return [200, {
+      enabled: true, approved: {}, catalog: {
+        fingerprint, offers: [{
+          name: 'files', description: 'Host files', tools: ['write'], version,
+          command: '/opt/kotoyose/host-only-stdio',
+        }],
+      },
+    }];
+  });
+  await flush();
+  ui.showWorkspace();
+  await flush();
+  const details = ui.elements.get('host-mcp-offers').querySelectorAll('p')
+    .find((node) => node.className === 'hint host-mcp-details').textContent;
+  assert.match(details, /\/opt\/kotoyose\/host-only-stdio/);
+  assert.match(details, /does not run it/);
+});
+
+test('Workspace shows stdio args, cwd, and env names without secret values', async () => {
+  const fingerprint = 'a'.repeat(64);
+  const version = 'b'.repeat(64);
+  const ui = browser(({ path, method }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    assert.equal(path, '/api/host-mcp');
+    assert.equal(method, 'GET');
+    return [200, {
+      enabled: true, approved: {}, catalog: {
+        fingerprint, offers: [{
+          name: 'files', description: 'Host files', tools: ['write'], version,
+          command: '/opt/kotoyose/host-only-stdio',
+          args: ['--serve', '--root', '/var/lib/kotoyose'],
+          cwd: '/srv/host-files',
+          env_names: ['TOKEN', 'VISIBLE'],
+          env: { TOKEN: 'secret-value-must-not-appear' },
+        }],
+      },
+    }];
+  });
+  await flush();
+  ui.showWorkspace();
+  await flush();
+  const details = ui.elements.get('host-mcp-offers').querySelectorAll('p')
+    .find((node) => node.className === 'hint host-mcp-details').textContent;
+  assert.match(details, /--serve/);
+  assert.match(details, /\/srv\/host-files/);
+  assert.match(details, /TOKEN/);
+  assert.match(details, /VISIBLE/);
+  assert.doesNotMatch(details, /secret-value-must-not-appear/);
+});
+
 test('Workspace shows all tools and a version-changed marker', async () => {
   const fingerprint = 'a'.repeat(64);
   const version = 'b'.repeat(64);
