@@ -474,7 +474,7 @@ fn workspace_policy_report(catalog: &state::Catalog) -> Option<serde_json::Value
 /// Grok's Landlock sandbox (Linux x86_64 / aarch64, matching `provider_data_runtime.LANDLOCK_PLATFORMS`;
 /// the runner still checks Landlock per turn). Windows has no Grok sandbox, so it offers only the
 /// explicitly approved unrestricted mode.
-fn hello_features(platform: &str, has_runner: bool) -> Vec<&'static str> {
+fn hello_features(platform: &str, has_runner: bool, app_update: bool) -> Vec<&'static str> {
     let mut features = vec![
         "codex-turns",
         "login-status",
@@ -482,6 +482,9 @@ fn hello_features(platform: &str, has_runner: bool) -> Vec<&'static str> {
         "workspace-policy/1",
         "prompt-prefix-skills/1",
     ];
+    if app_update {
+        features.push(crate::update::FEATURE);
+    }
     if has_runner && matches!(platform, "linux-x64" | "linux-arm64" | "windows-x64") {
         features.extend(["skill-folders/1", "repository-skills/1"]);
     }
@@ -512,10 +515,10 @@ pub async fn hello_frame(
 ) -> Result<Frame> {
     let catalog = state::catalog(home, python).await?;
     let platform = crate::declarations::platform_key();
-    let features = hello_features(&platform, python.is_some());
+    let features = hello_features(&platform, python.is_some(), crate::update::can_update());
     let mut body = json!({
         "protocol":2, "version":VERSION, "adapters":catalog.adapters, "mcp":catalog.mcp,
-        "features":features, "platform":platform,
+        "features":features, "platform":platform, "build_id":crate::update::build_id(),
         "quota_providers":catalog.quota_providers,
     });
     if features.contains(&"host-http-mcp/1") {
@@ -567,9 +570,35 @@ pub async fn hello(host: &Host, identity: Identity, hello: Frame) -> Result<(Soc
 #[cfg(test)]
 mod tests {
     #[test]
+    fn python_and_rust_advertise_the_same_features_with_a_runner() {
+        let Ok(python) = std::env::var("KOTOYOSE_CHILD_PYTHON") else {
+            return;
+        };
+        for (platform, app_update) in ["linux-x64", "linux-arm64", "windows-x64", "macos-arm64"]
+            .into_iter()
+            .flat_map(|platform| [(platform, false), (platform, true)])
+        {
+            let output = std::process::Command::new(&python)
+                .args(["-B", "-c", "import json, sys; from kotoyose.child_client import _hello_features; print(json.dumps(_hello_features(sys.argv[1], sys.argv[2] == 'true')))", platform, if app_update { "true" } else { "false" }])
+                .env("PYTHONPATH", "../src")
+                .env("PYTHON_DOTENV_DISABLED", "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let theirs: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
+            let ours = super::hello_features(platform, true, app_update);
+            assert_eq!(ours, theirs, "{platform}");
+        }
+    }
+
+    #[test]
     fn hello_features_match_the_runner_platforms() {
         for platform in ["linux-x64", "linux-arm64", "windows-x64", "macos-arm64"] {
-            let features = super::hello_features(platform, true);
+            let features = super::hello_features(platform, true, true);
             assert!(features.contains(&"provider-data/1"));
             assert!(features.contains(&"prompt-prefix-skills/1"));
             for feature in ["skill-folders/1", "repository-skills/1"] {
@@ -577,7 +606,7 @@ mod tests {
                     features.contains(&feature),
                     matches!(platform, "linux-x64" | "linux-arm64" | "windows-x64")
                 );
-                assert!(!super::hello_features(platform, false).contains(&feature));
+                assert!(!super::hello_features(platform, false, false).contains(&feature));
             }
             assert_eq!(
                 features.contains(&"sdk-skills/1"),

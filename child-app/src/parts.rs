@@ -1,6 +1,8 @@
 #[cfg(windows)]
-use std::{env, ffi::OsStr, fs, os::windows::process::CommandExt};
-#[cfg(any(windows, test))]
+use std::{env, os::windows::process::CommandExt};
+#[cfg(any(windows, target_os = "linux"))]
+use std::{ffi::OsStr, fs};
+#[cfg(any(windows, target_os = "linux", test))]
 use std::{
     fs::File,
     io::{self, Write},
@@ -9,15 +11,17 @@ use std::{
 };
 use std::{path::Path, process::Command};
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 use anyhow::Result;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use anyhow::{Context, ensure};
 
-#[cfg(windows)]
-use crate::messages;
 #[cfg(any(windows, test))]
-use crate::{components, local_log, state};
+use crate::local_log;
+#[cfg(any(windows, target_os = "linux"))]
+use crate::messages;
+#[cfg(any(windows, target_os = "linux", test))]
+use crate::{components, state};
 
 pub fn pip(python: &Path) -> Command {
     let mut command = Command::new(python);
@@ -61,15 +65,14 @@ pub const INSTALL_LOCKED: &[&str] = &[
     "-r",
 ];
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 struct RepairLog(File);
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 impl RepairLog {
-    fn create(home: &Path) -> Result<Self> {
-        let folder = local_log::folder(home);
-        state::private_dir(&folder)?;
-        let temp = tempfile::NamedTempFile::new_in(&folder)?;
+    fn create(folder: &Path) -> Result<Self> {
+        state::private_dir(folder)?;
+        let temp = tempfile::NamedTempFile::new_in(folder)?;
         state::protect_secret(temp.path())?;
         Ok(Self(temp.persist(folder.join("repair.log"))?))
     }
@@ -80,12 +83,14 @@ impl RepairLog {
 
     fn record(&self, line: &str) -> io::Result<()> {
         self.write(line)?;
-        let _ = writeln!(io::stdout().lock(), "{line}");
+        if cfg!(windows) {
+            let _ = writeln!(io::stdout().lock(), "{line}");
+        }
         Ok(())
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 async fn run_logged_pip(
     command: tokio::process::Command,
     python: &Path,
@@ -104,11 +109,12 @@ async fn run_logged_pip(
 }
 
 #[cfg(windows)]
-pub async fn repair(home: &Path, previous_version: Option<&OsStr>) -> Result<()> {
+pub async fn repair(home: &Path, previous_version: Option<&OsStr>, offline: bool) -> Result<()> {
     state::private_dir(home)?;
     let _lock = state::lock(home)?.context(messages::windows::REPAIR_LOCKED)?;
-    let log = RepairLog::create(home).context("Could not open logs\\repair.log.")?;
-    let result = repair_runtime(previous_version, &log).await;
+    let log =
+        RepairLog::create(&local_log::folder(home)).context("Could not open logs\\repair.log.")?;
+    let result = repair_runtime(previous_version, offline, &log).await;
     if let Err(error) = &result {
         let reason = crate::component_output::redact(&local_log::diagnostic(error), None);
         log.write(&format!("Repair failed: {reason}"))
@@ -118,21 +124,14 @@ pub async fn repair(home: &Path, previous_version: Option<&OsStr>) -> Result<()>
 }
 
 #[cfg(windows)]
-async fn repair_runtime(previous_version: Option<&OsStr>, log: &RepairLog) -> Result<()> {
+async fn repair_runtime(
+    previous_version: Option<&OsStr>,
+    offline: bool,
+    log: &RepairLog,
+) -> Result<()> {
     let exe = env::current_exe()?;
     let runtime = components::Runtime::installed().context(messages::windows::REPAIR_SOURCE)?;
-    let python = &runtime.python;
-    let payload = exe.with_file_name("parts");
-    let requirements = payload.join("requirements.txt");
-    let wheels: Vec<_> = fs::read_dir(&payload)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<io::Result<Vec<_>>>()?
-        .into_iter()
-        .filter(|path| path.extension() == Some(OsStr::new("whl")))
-        .collect();
-    let [wheel] = wheels.as_slice() else {
-        anyhow::bail!(messages::windows::REPAIR_WHEEL);
-    };
+    let mut previous_python = None;
     if let Some(previous_version) = previous_version {
         let previous_version = previous_version
             .to_str()
@@ -152,14 +151,56 @@ async fn repair_runtime(previous_version: Option<&OsStr>, log: &RepairLog) -> Re
             .file_name()
             .is_some_and(|name| name.eq_ignore_ascii_case(previous_version))
         {
-            let previous_python = previous.join("python").join("python.exe");
-            components::carry_provider_repairs(
-                &previous_python,
-                python,
-                &state::site_packages(&previous_python),
-            )
-            .context(messages::COMPONENT_REPAIR_STATE)?;
+            previous_python = Some(previous.join("python/python.exe"));
         }
+    }
+    install_runtime(&runtime, previous_python.as_deref(), offline, log).await?;
+    log.record(messages::windows::REPAIR_DONE)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub async fn repair_linux(version: &Path, previous: Option<&Path>, log_dir: &Path) -> Result<()> {
+    let exe = version.join("bin/kotoyose-child-app");
+    let runtime = components::Runtime {
+        python: state::bundled_python(&exe).context("Bundled Python is missing.")?,
+        payload: exe.with_file_name("parts"),
+    };
+    let previous_python =
+        previous.and_then(|path| state::bundled_python(&path.join("bin/kotoyose-child-app")));
+    let log = RepairLog::create(log_dir)?;
+    let result = install_runtime(&runtime, previous_python.as_deref(), false, &log).await;
+    if let Err(error) = &result {
+        log.write(&format!(
+            "Repair failed: {}",
+            crate::local_log::diagnostic(error)
+        ))?;
+    }
+    result
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+async fn install_runtime(
+    runtime: &components::Runtime,
+    previous_python: Option<&Path>,
+    offline: bool,
+    log: &RepairLog,
+) -> Result<()> {
+    let python = &runtime.python;
+    let payload = &runtime.payload;
+    let requirements = payload.join("requirements.txt");
+    let wheels: Vec<_> = fs::read_dir(payload)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|path| path.extension() == Some(OsStr::new("whl")))
+        .collect();
+    let [wheel] = wheels.as_slice() else {
+        anyhow::bail!(messages::REPAIR_WHEEL);
+    };
+    if let Some(previous) = previous_python {
+        components::carry_provider_repairs(previous, python, &state::site_packages(previous))
+            .context(messages::COMPONENT_REPAIR_STATE)?;
     }
     let ready = python.with_file_name("kotoyose-ready");
     match fs::remove_file(&ready) {
@@ -167,11 +208,21 @@ async fn repair_runtime(previous_version: Option<&OsStr>, log: &RepairLog) -> Re
         result => result?,
     }
 
-    log.record("Installing the base runtime packages from PyPI.")?;
+    log.record("Installing the bundled base runtime packages.")?;
     let mut command = tokio::process::Command::from(pip(python));
-    command.args(INSTALL_LOCKED).arg(requirements);
+    command
+        .args(["install", "--no-index", "--find-links"])
+        .arg(payload.join("runtime"))
+        .args([
+            "--require-hashes",
+            "--no-deps",
+            "--force-reinstall",
+            "--no-warn-script-location",
+            "-r",
+        ])
+        .arg(requirements);
     let status = run_logged_pip(command, python, log, None).await?;
-    ensure!(status.success(), messages::windows::repair_failed(status));
+    ensure!(status.success(), messages::repair_failed(status));
 
     log.record("Installing the bundled Kotoyose wheel.")?;
     let mut command = tokio::process::Command::from(pip(python));
@@ -185,13 +236,13 @@ async fn repair_runtime(previous_version: Option<&OsStr>, log: &RepairLog) -> Re
         ])
         .arg(wheel);
     let status = run_logged_pip(command, python, log, None).await?;
-    ensure!(status.success(), messages::windows::repair_failed(status));
+    ensure!(status.success(), messages::repair_failed(status));
 
     fs::write(ready, [])?;
     for provider in components::providers() {
-        if components::needs_reinstall(python, &provider.id) {
+        if !offline && components::needs_reinstall(python, &provider.id) {
             log.record(&format!("Restoring {} from PyPI.", provider.name))?;
-            let result = match components::install_command(&runtime, &provider) {
+            let result = match components::install_command(runtime, &provider) {
                 Ok(command) => run_logged_pip(command, python, log, Some(Duration::from_secs(180)))
                     .await
                     .and_then(|status| {
@@ -207,7 +258,6 @@ async fn repair_runtime(previous_version: Option<&OsStr>, log: &RepairLog) -> Re
             }
         }
     }
-    log.record(messages::windows::REPAIR_DONE)?;
     Ok(())
 }
 
@@ -220,7 +270,7 @@ mod tests {
     async fn repair_log_captures_both_pip_streams_and_exit_status_then_replaces_the_file() {
         let home = tempfile::tempdir().unwrap();
         let path = local_log::folder(home.path()).join("repair.log");
-        let log = RepairLog::create(home.path()).unwrap();
+        let log = RepairLog::create(&local_log::folder(home.path())).unwrap();
         let mut fake_pip = tokio::process::Command::new("/bin/sh");
         fake_pip.args([
             "-c",
@@ -244,7 +294,7 @@ mod tests {
         );
         drop(log);
 
-        let next = RepairLog::create(home.path()).unwrap();
+        let next = RepairLog::create(&local_log::folder(home.path())).unwrap();
         next.write("Repair failed: could not start pip").unwrap();
         assert_eq!(
             fs::read_to_string(path).unwrap(),

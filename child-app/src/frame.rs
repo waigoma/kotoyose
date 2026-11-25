@@ -84,9 +84,13 @@ impl Frame {
     }
 
     pub fn payload(&self) -> Result<Value> {
+        self.payload_as()
+    }
+
+    pub fn payload_as<T: serde::de::DeserializeOwned>(&self) -> Result<T> {
         match &self.payload_range {
             Some(range) => Ok(serde_json::from_str(&self.body[range.clone()])?),
-            None => Ok(json!({})),
+            None => Ok(serde_json::from_str("{}")?),
         }
     }
 

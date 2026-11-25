@@ -109,6 +109,36 @@ pub fn enabled() -> Result<bool> {
     Ok(length > 2)
 }
 
+pub fn installed_bin() -> Option<PathBuf> {
+    const ARP: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\KotoyoseChild";
+    let field = |name: &str| {
+        let mut value = [0u16; 1024];
+        let mut size = std::mem::size_of_val(&value) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                wide(ARP).as_ptr(),
+                wide(name).as_ptr(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                value.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status != ERROR_SUCCESS || size <= 2 {
+            return None;
+        }
+        Some(OsString::from_wide(&value[..size as usize / 2 - 1]))
+    };
+    let root = PathBuf::from(field("InstallRoot")?);
+    let folder = field("InstalledBuildDirectory").or_else(|| field("DisplayVersion"))?;
+    let folder = Path::new(&folder);
+    if !root.is_absolute() || folder.file_name() != Some(folder.as_os_str()) {
+        return None;
+    }
+    Some(root.join(folder).join("bin"))
+}
+
 fn background_path() -> Result<PathBuf> {
     let path = std::env::current_exe()?.with_file_name(BACKGROUND);
     ensure!(

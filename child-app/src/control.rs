@@ -41,6 +41,7 @@ pub struct Status {
 pub type MemoryProbe = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
 pub struct Control {
+    pub update: crate::update::Update,
     status: Mutex<Status>,
     wake: Box<dyn Fn() + Send + Sync>,
     changes: watch::Sender<Changes>,
@@ -50,6 +51,7 @@ impl Control {
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             status: Mutex::default(),
+            update: crate::update::Update::default(),
             wake: Box::new(wake),
             changes: watch::Sender::new(Changes::default()),
         }

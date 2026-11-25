@@ -15,8 +15,8 @@ ShowUninstDetails show
 !define PRODUCT_ROOT "$LOCALAPPDATA\Programs\${PRODUCT}"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\KotoyoseChild"
 !define RUN "Software\Microsoft\Windows\CurrentVersion\Run"
-!define APP "$INSTDIR\${PRODUCT_VERSION}\bin\kotoyose-child-app.exe"
-!define BACKGROUND "$INSTDIR\${PRODUCT_VERSION}\bin\kotoyose-child-background.exe"
+!define APP "$INSTDIR\$VersionDir\bin\kotoyose-child-app.exe"
+!define BACKGROUND "$INSTDIR\$VersionDir\bin\kotoyose-child-background.exe"
 
 Name "${PRODUCT} ${PRODUCT_VERSION}"
 OutFile "${OUTPUT}"
@@ -35,6 +35,14 @@ Var RuntimeFailed
 Var InstallerMutex
 Var OtherRoot
 Var ShutdownRoot
+Var VersionDir
+Var AppUpdate
+Var UpdateStaged
+Var UpdateSelected
+Var UpdateShortcut
+Var PreviousBuildDirectory
+Var PreviousDisplayVersion
+Var PreviousRun
 
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
@@ -45,7 +53,7 @@ Var ShutdownRoot
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Launch now"
-!define MUI_FINISHPAGE_TEXT "Setup has installed Kotoyose Child. Open Settings from the system tray, then select Providers to add providers."
+!define MUI_FINISHPAGE_TEXT "Setup has installed Kotoyose Child. Launch now opens Settings, where you can add providers."
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchChild
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowFinish
 !insertmacro MUI_PAGE_FINISH
@@ -62,7 +70,7 @@ Section "Start at sign-in" SEC_AUTOSTART
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_BASE} "Installs the app and Python. Downloads runtime packages from PyPI."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_BASE} "Installs the app and its bundled Python runtime."
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_AUTOSTART} "Opens Kotoyose Child in the system tray when you sign in to Windows."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
@@ -136,12 +144,38 @@ Function .onInit
     ${If} $ShutdownRoot == ""
         StrCpy $ShutdownRoot "${PRODUCT_ROOT}"
     ${EndIf}
+    StrCpy $VersionDir "${PRODUCT_VERSION}"
+    ${GetParameters} $0
+    ${GetOptions} $0 "/UPDATE" $1
+    ${IfNot} ${Errors}
+        StrCpy $AppUpdate "1"
+        StrCpy $VersionDir "${PRODUCT_VERSION}-${BUILD_ID}"
+        StrCpy $INSTDIR $ShutdownRoot
+    ${EndIf}
     Call StopChild
 FunctionEnd
 
 Function LaunchChild
-    SetOutPath "$INSTDIR\${PRODUCT_VERSION}\bin"
-    Exec '"${BACKGROUND}"'
+    SetOutPath "$INSTDIR\$VersionDir\bin"
+    ClearErrors
+    Exec '"${BACKGROUND}" --open-settings'
+    ${If} ${Errors}
+        ${If} $AppUpdate == "1"
+            Call AbortInstall
+        ${EndIf}
+        SetErrorLevel 2
+    ${ElseIf} $AppUpdate == "1"
+        StrCpy $UpdateStaged "0"
+        SetErrorLevel 0
+    ${EndIf}
+FunctionEnd
+
+Function .onInstSuccess
+    IfSilent 0 done
+    ${If} $RuntimeFailed != "1"
+        Call LaunchChild
+    ${EndIf}
+done:
 FunctionEnd
 
 Function ReleaseInstallerMutex
@@ -171,6 +205,61 @@ Function ProviderRepairPending
     !include "${PAYLOAD}\provider-repairs.nsh"
 FunctionEnd
 
+Function RollbackUpdate
+    ${If} $UpdateStaged != "1"
+        Return
+    ${EndIf}
+    SetOutPath "$INSTDIR"
+    Delete "$SMPROGRAMS\${PRODUCT}.pending.lnk"
+    ${If} $UpdateSelected == "1"
+        ClearErrors
+        ${If} $PreviousBuildDirectory == ""
+            DeleteRegValue HKCU "${ARP}" "InstalledBuildDirectory"
+        ${Else}
+            WriteRegStr HKCU "${ARP}" "InstalledBuildDirectory" "$PreviousBuildDirectory"
+        ${EndIf}
+        WriteRegStr HKCU "${ARP}" "DisplayVersion" "$PreviousDisplayVersion"
+        ${If} ${Errors}
+            Return
+        ${EndIf}
+        ${If} $PreviousRun == ""
+            DeleteRegValue HKCU "${RUN}" "KotoyoseChild"
+        ${Else}
+            WriteRegStr HKCU "${RUN}" "KotoyoseChild" "$PreviousRun"
+        ${EndIf}
+    ${EndIf}
+    ${If} $UpdateShortcut == "1"
+        ${If} ${FileExists} "$PLUGINSDIR\${PRODUCT}.lnk"
+            CopyFiles /SILENT "$PLUGINSDIR\${PRODUCT}.lnk" "$SMPROGRAMS"
+        ${Else}
+            Delete "$SMPROGRAMS\${PRODUCT}.lnk"
+        ${EndIf}
+    ${EndIf}
+    ClearErrors
+    RMDir /r "$INSTDIR\$VersionDir"
+    ${If} ${Errors}
+        Sleep 100
+        ClearErrors
+        RMDir /r "$INSTDIR\$VersionDir"
+        ${If} ${Errors}
+            FileOpen $0 "$INSTDIR\$VersionDir\kotoyose-child.pending" w
+            FileClose $0
+        ${EndIf}
+    ${EndIf}
+    StrCpy $UpdateStaged "0"
+FunctionEnd
+
+Function AbortInstall
+    Call RollbackUpdate
+    SetErrorLevel 2
+    Quit
+FunctionEnd
+
+Function .onInstFailed
+    Call RollbackUpdate
+    SetErrorLevel 2
+FunctionEnd
+
 Function CheckDirectory
 directory_start:
     GetFullPathName $INSTDIR "$INSTDIR"
@@ -184,7 +273,10 @@ directory_start:
     ${EndIf}
 
     ReadRegStr $1 HKCU "${ARP}" "InstallRoot"
-    ReadRegStr $PreviousVersion HKCU "${ARP}" "DisplayVersion"
+    ReadRegStr $PreviousVersion HKCU "${ARP}" "InstalledBuildDirectory"
+    ${If} $PreviousVersion == ""
+        ReadRegStr $PreviousVersion HKCU "${ARP}" "DisplayVersion"
+    ${EndIf}
     ${If} $1 != ""
         GetFullPathName $1 "$1"
         ${If} $INSTDIR != $1
@@ -225,7 +317,7 @@ remove_other:
 
 path_length:
     ${If} $CheckedDirectory != $INSTDIR
-        StrLen $0 "$INSTDIR\${PRODUCT_VERSION}"
+        StrLen $0 "$INSTDIR\$VersionDir"
         ${If} $0 >= 120
             DetailPrint "The installation path may exceed Windows path limits after Python packages are added."
             MessageBox MB_ICONEXCLAMATION|MB_YESNO "Python packages may exceed Windows path limits in this folder. Long paths stay under Windows' own setting. Choose No to pick a shorter path, or Yes to continue." /SD IDYES IDYES checked
@@ -246,7 +338,7 @@ Function ShowFinish
     Call ProviderRepairPending
     ${If} $0 == 1
         ${If} $RuntimeFailed == "1"
-            ${NSD_SetText} $mui.FinishPage.Text "The base runtime could not be installed. Run Setup again when PyPI is reachable. Providers marked Needs reinstall can also be repaired in Providers once the runtime is ready."
+            ${NSD_SetText} $mui.FinishPage.Text "The base runtime could not be installed. Run Setup again. Providers marked Needs reinstall can also be repaired in Providers once the runtime is ready."
         ${Else}
             ${NSD_SetText} $mui.FinishPage.Text "One or more providers need reinstalling. Open Settings from the system tray, select Providers, and choose Repair when PyPI is reachable."
         ${EndIf}
@@ -256,39 +348,82 @@ FunctionEnd
 Section -Install
     Call CheckDirectory
     Call StopChild
-    ${If} ${FileExists} "$INSTDIR\${PRODUCT_VERSION}\*"
-    ${AndIfNot} ${FileExists} "$INSTDIR\${PRODUCT_VERSION}\kotoyose-child.install"
+    ${If} $AppUpdate == "1"
+        ReadRegStr $PreviousBuildDirectory HKCU "${ARP}" "InstalledBuildDirectory"
+        ReadRegStr $PreviousDisplayVersion HKCU "${ARP}" "DisplayVersion"
+        ReadRegStr $PreviousRun HKCU "${RUN}" "KotoyoseChild"
+        ${If} $VersionDir == $PreviousVersion
+            SetErrorLevel 2
+            Quit
+        ${EndIf}
+        System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\$VersionDir") i .r0'
+        ${If} $0 != -1
+            IntOp $0 $0 & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
+            ${If} $0 != 0
+                SetErrorLevel 2
+                Quit
+            ${EndIf}
+        ${EndIf}
+    ${EndIf}
+    ${If} ${FileExists} "$INSTDIR\$VersionDir\*"
+    ${AndIfNot} ${FileExists} "$INSTDIR\$VersionDir\kotoyose-child.install"
+    ${AndIfNot} ${FileExists} "$INSTDIR\$VersionDir\kotoyose-child.pending"
         ; Earlier installers had no marker, and only used the default location.
         ${If} $INSTDIR != "${PRODUCT_ROOT}"
         ${OrIfNot} ${FileExists} "${APP}"
-        ${OrIfNot} ${FileExists} "$INSTDIR\${PRODUCT_VERSION}\python\python.exe"
+        ${OrIfNot} ${FileExists} "$INSTDIR\$VersionDir\python\python.exe"
             MessageBox MB_ICONSTOP|MB_OK "This location already contains a folder named ${PRODUCT_VERSION}. Choose a different installation directory." /SD IDOK
             SetErrorLevel 1
             Abort
         ${EndIf}
     ${EndIf}
-    SetOutPath "$INSTDIR\${PRODUCT_VERSION}\bin"
+    ClearErrors
+    ${If} $AppUpdate == "1"
+        StrCpy $UpdateStaged "1"
+    ${EndIf}
+    SetOutPath "$INSTDIR\$VersionDir"
+    ${If} $AppUpdate == "1"
+        FileOpen $0 "$INSTDIR\$VersionDir\kotoyose-child.pending" w
+        FileClose $0
+        ${If} ${Errors}
+            Call AbortInstall
+        ${EndIf}
+    ${EndIf}
+    SetOutPath "$INSTDIR\$VersionDir\bin"
     File "${PAYLOAD}/bin/kotoyose-child-app.exe"
     File "${PAYLOAD}/bin/kotoyose-child-background.exe"
-    SetOutPath "$INSTDIR\${PRODUCT_VERSION}\bin\parts"
+    SetOutPath "$INSTDIR\$VersionDir\bin\parts"
     File "${PAYLOAD}/bin/parts/*.whl"
     File "${PAYLOAD}/bin/parts/requirements*.txt"
-    SetOutPath "$INSTDIR\${PRODUCT_VERSION}\python"
+    SetOutPath "$INSTDIR\$VersionDir\bin\parts\runtime"
+    File "${PAYLOAD}/bin/parts/runtime/*.whl"
+    SetOutPath "$INSTDIR\$VersionDir\python"
     File /r "${PAYLOAD}/python/*"
-    SetOutPath "$INSTDIR\${PRODUCT_VERSION}\licenses"
+    SetOutPath "$INSTDIR\$VersionDir\licenses"
     File /r "${PAYLOAD}/licenses/*"
 
-    DetailPrint "Installing the base runtime packages from PyPI."
+    ${If} ${Errors}
+        Call AbortInstall
+    ${EndIf}
+    SetOutPath "$INSTDIR"
+    StrCpy $1 ""
+    ${If} $AppUpdate == "1"
+        StrCpy $1 "--offline"
+    ${EndIf}
+    DetailPrint "Installing the bundled base runtime packages."
     ${If} $PreviousVersion == ""
-        nsExec::ExecToLog '"${APP}" repair'
+        nsExec::ExecToLog '"${APP}" repair $1'
     ${Else}
-        nsExec::ExecToLog '"${APP}" repair --previous "$PreviousVersion"'
+        nsExec::ExecToLog '"${APP}" repair $1 --previous "$PreviousVersion"'
     ${EndIf}
     Pop $0
     ${If} $0 != 0
         StrCpy $RuntimeFailed "1"
         DetailPrint "Could not install the base runtime packages ($0)."
-        MessageBox MB_ICONEXCLAMATION|MB_OK "The app was installed, but the runtime packages could not be installed. See repair.log in the child log folder (default: $LOCALAPPDATA\kotoyose-child\logs\repair.log). Check your connection and run Setup again, or run kotoyose-child-app.exe repair from the installed bin folder." /SD IDOK
+        ${If} $AppUpdate == "1"
+            Call AbortInstall
+        ${EndIf}
+        MessageBox MB_ICONEXCLAMATION|MB_OK "The app was installed, but the runtime packages could not be installed. See repair.log in the child log folder (default: $LOCALAPPDATA\kotoyose-child\logs\repair.log). Run Setup again or run kotoyose-child-app.exe repair from the installed bin folder." /SD IDOK
         SetErrorLevel 2
     ${EndIf}
     Call ProviderRepairPending
@@ -296,34 +431,82 @@ Section -Install
         DetailPrint "One or more providers need reinstalling. Open Settings, then Providers, and choose Repair once the runtime is ready."
     ${EndIf}
 
-    FileOpen $0 "$INSTDIR\${PRODUCT_VERSION}\kotoyose-child.install" w
+    ClearErrors
+    FileOpen $0 "$INSTDIR\$VersionDir\kotoyose-child.install" w
     FileClose $0
-    SetOutPath "$INSTDIR\${PRODUCT_VERSION}\bin"
-    CreateShortCut "$SMPROGRAMS\${PRODUCT}.lnk" "${BACKGROUND}"
+    FileOpen $0 "$INSTDIR\$VersionDir\bin\child-build-id" w
+    FileWrite $0 "${BUILD_ID}"
+    FileClose $0
+    ${If} ${Errors}
+        Call AbortInstall
+    ${EndIf}
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKCU "${ARP}" "DisplayName" "${PRODUCT}"
-    WriteRegStr HKCU "${ARP}" "DisplayVersion" "${PRODUCT_VERSION}"
     WriteRegStr HKCU "${ARP}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${ARP}" "InstallRoot" "$INSTDIR"
     WriteRegStr HKCU "${ARP}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegDWORD HKCU "${ARP}" "NoModify" 1
     WriteRegDWORD HKCU "${ARP}" "NoRepair" 1
-    ${If} ${SectionIsSelected} ${SEC_AUTOSTART}
-        nsExec::ExecToLog '"${APP}" autostart on'
-    ${Else}
-        nsExec::ExecToLog '"${APP}" autostart off'
+    ${If} ${Errors}
+        Call AbortInstall
     ${EndIf}
+    WriteRegStr HKCU "${ARP}" "InstalledBuildDirectory" "$VersionDir"
+    ${If} ${Errors}
+        Call AbortInstall
+    ${EndIf}
+    StrCpy $UpdateSelected "1"
+    WriteRegStr HKCU "${ARP}" "DisplayVersion" "${PRODUCT_VERSION}"
+    ${If} ${Errors}
+        Call AbortInstall
+    ${EndIf}
+    StrCpy $1 "off"
+    ${If} $AppUpdate == "1"
+        ${If} $PreviousRun != ""
+            StrCpy $1 "on"
+        ${EndIf}
+    ${ElseIf} ${SectionIsSelected} ${SEC_AUTOSTART}
+        StrCpy $1 "on"
+    ${EndIf}
+    nsExec::ExecToLog '"${APP}" autostart $1'
     Pop $0
     ${If} $0 != 0
         MessageBox MB_ICONEXCLAMATION|MB_OK "Could not change start at sign-in. Open Settings from the system tray to check." /SD IDOK
-        SetErrorLevel 2
+        ${If} $AppUpdate != "1"
+            SetErrorLevel 2
+        ${EndIf}
+    ${EndIf}
+    SetOutPath "$INSTDIR\$VersionDir\bin"
+    ClearErrors
+    ${If} $AppUpdate == "1"
+        ${If} ${FileExists} "$SMPROGRAMS\${PRODUCT}.lnk"
+            CopyFiles /SILENT "$SMPROGRAMS\${PRODUCT}.lnk" "$PLUGINSDIR"
+        ${EndIf}
+        CreateShortCut "$SMPROGRAMS\${PRODUCT}.pending.lnk" "${BACKGROUND}"
+        ${If} ${Errors}
+            Call AbortInstall
+        ${EndIf}
+        System::Call 'kernel32::MoveFileExW(w "$SMPROGRAMS\${PRODUCT}.pending.lnk", w "$SMPROGRAMS\${PRODUCT}.lnk", i 1) i .r0'
+        ${If} $0 == 0
+            Call AbortInstall
+        ${EndIf}
+        StrCpy $UpdateShortcut "1"
+        Delete "$INSTDIR\$VersionDir\kotoyose-child.pending"
+        ${If} ${Errors}
+            Call AbortInstall
+        ${EndIf}
+    ${Else}
+        CreateShortCut "$SMPROGRAMS\${PRODUCT}.lnk" "${BACKGROUND}"
     ${EndIf}
 SectionEnd
 
 Function un.onInit
     SetShellVarContext current
     SetRegView 64
-    IfFileExists "$INSTDIR\${PRODUCT_VERSION}\kotoyose-child.install" +3
+    ReadRegStr $VersionDir HKCU "${ARP}" "InstalledBuildDirectory"
+    ${If} $VersionDir == ""
+        StrCpy $VersionDir "${PRODUCT_VERSION}"
+    ${EndIf}
+    IfFileExists "$INSTDIR\$VersionDir\kotoyose-child.install" +3
         SetErrorLevel 1
         Abort
     !insertmacro AcquireSetupMutex
@@ -369,6 +552,7 @@ Function un.RemoveVersion
         Return
     ${EndIf}
     ${If} ${FileExists} "$INSTDIR\$1\kotoyose-child.install"
+    ${OrIf} ${FileExists} "$INSTDIR\$1\kotoyose-child.pending"
     ${OrIf} ${FileExists} "$INSTDIR\$1\bin\kotoyose-child-app.exe"
     ${OrIf} ${FileExists} "$INSTDIR\$1\bin\kotoyose-child-background.exe"
             ClearErrors
@@ -382,6 +566,7 @@ Function un.RemoveVersion
                 Abort
             ${EndIf}
             Delete "$INSTDIR\$1\kotoyose-child.install"
+            Delete "$INSTDIR\$1\kotoyose-child.pending"
             RMDir "$INSTDIR\$1"
     ${EndIf}
 FunctionEnd

@@ -4,7 +4,6 @@ use std::{
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
-    process::Command,
     ptr::{null, null_mut},
     sync::{Arc, mpsc},
 };
@@ -420,20 +419,13 @@ pub fn run(background: bool) -> Result<()> {
     };
     let result = pump(&tray, &home, &state, &commands, &mailbox.signal, receiver);
     let _ = stop.send(true);
-    let restart = worker
+    let exit = worker
         .join()
         .map_err(|_| anyhow::anyhow!("link worker panicked"))??;
     drop(tray);
     drop(instance);
     result?;
-    if restart {
-        let mut command = Command::new(std::env::current_exe()?);
-        if !background {
-            command.arg("run");
-        }
-        command.spawn().context("app restart failed")?;
-    }
-    Ok(())
+    exit.finish(&home, (!background).then_some("run"))
 }
 
 #[cfg(test)]

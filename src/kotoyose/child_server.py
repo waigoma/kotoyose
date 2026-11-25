@@ -12,7 +12,9 @@ from collections.abc import Collection, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 import logging
+import math
 import os
+from pathlib import Path
 import ssl
 import time
 
@@ -43,6 +45,8 @@ from .child_protocol import (
     encode_frame,
 )
 from .child_registry import ENROLLMENT_ATTEMPTS, ENROLLMENT_TTL_SECONDS, valid_child_name, ChildRegistry
+from . import child_update
+from .child_update import FEATURE as APP_UPDATE_FEATURE
 from .child_workspace import WorkspacePolicyReport, parse_workspace_policy_report
 from .remote_worker_identity import certificate_fingerprint
 
@@ -51,7 +55,9 @@ log = structlog.get_logger()
 _HEARTBEAT_INTERVAL = 20.0
 _MISSED_HEARTBEATS = 3
 # A mismatched package may carry the declaration catalog and stay alive. Nothing else is forwarded.
-_VERSION_SKEW_ALLOW = frozenset({"provider_catalog", "heartbeat", "cancel"})
+_VERSION_SKEW_ALLOW = frozenset({
+    "provider_catalog", "heartbeat", "cancel", "app_update_chunk", "app_update_end", "app_update_error",
+})
 _VERSION_SKEW_ERROR = {"turn": "error", "login": "login_error", "status": "status_error", "quota": "quota_error"}
 
 
@@ -87,6 +93,13 @@ def _quiet_logger() -> logging.Logger:
     return logger
 
 
+class _HostMux(StreamMux):
+    def __init__(self) -> None:
+        super().__init__()
+        self.update_requests: asyncio.Queue[dict] = asyncio.Queue(maxsize=1)
+        self.update_busy = False
+
+
 @dataclass
 class _Live:
     ws: object
@@ -95,6 +108,9 @@ class _Live:
     name: str
     generation: int
     features: frozenset[str]
+    build_id: str | None = None
+    update: child_update.Publication | None = None
+    update_retry_at: float = 0.0
     package_match: bool = True
     quota_providers: frozenset[str] | None = None
     providers: tuple[dict, ...] = ()
@@ -198,8 +214,16 @@ def _data_providers(value: object) -> tuple[dict, ...]:
 class ChildHub:
     """台帳と TLS 待ち受け。port を渡して start するまで接続は受けない。"""
 
-    def __init__(self, home, heartbeat_interval: float = _HEARTBEAT_INTERVAL, missed_heartbeats: int = _MISSED_HEARTBEATS):
+    def __init__(
+        self, home, heartbeat_interval: float = _HEARTBEAT_INTERVAL, missed_heartbeats: int = _MISSED_HEARTBEATS,
+        *, update_dir: Path | None = None,
+    ):
         self.home = home
+        self.update_dir = update_dir if update_dir is not None else child_update.directory()
+        self._publications = child_update.Publications()
+        self._update_downloads = 0
+        self._updating_children: set[str] = set()
+        self._update_cooldown: dict[str, float] = {}
         self.heartbeat_interval = heartbeat_interval
         self.missed_heartbeats = missed_heartbeats
         self.identity = ensure_host_identity(home)
@@ -304,6 +328,8 @@ class ChildHub:
                 "local_llm": {name: list(models) for name, models in live.local_llm.items()} if live is not None else {},
                 "revoked": bool(record.get("revoked")),
                 "version": record.get("version"),
+                "build_id": record.get("build_id"),
+                "update_offer": live.update.offer.payload() if live is not None and live.update else None,
                 "workspace_policy": record.get("workspace_policy"),
             })
         return rows
@@ -402,7 +428,7 @@ class ChildHub:
             await live.ws.close()
 
     async def _handle(self, ws) -> None:
-        mux = StreamMux()
+        mux = _HostMux()
         reader = asyncio.create_task(self._read(ws, mux))
         try:
             try:
@@ -425,14 +451,19 @@ class ChildHub:
             with suppress(asyncio.CancelledError):
                 await reader
 
-    async def _read(self, ws, mux: StreamMux) -> None:
+    async def _read(self, ws, mux: _HostMux) -> None:
         try:
             async for raw in ws:
                 try:
                     frame = decode_frame(raw)
                 except ValueError:
                     continue
-                mux.dispatch(frame)
+                if frame.kind.startswith("app_update_"):
+                    if (frame.kind == "app_update_get" and frame.stream == 0 and len(raw) <= 256
+                            and not mux.update_busy and not mux.update_requests.full()):
+                        mux.update_requests.put_nowait(frame.payload)
+                else:
+                    mux.dispatch(frame)
         except ConnectionClosed:
             pass
         finally:
@@ -474,7 +505,7 @@ class ChildHub:
             return
         await ws.close()
 
-    async def _on_hello(self, ws, mux: StreamMux, payload: dict) -> None:
+    async def _on_hello(self, ws, mux: _HostMux, payload: dict) -> None:
         fingerprint = self._peer_fingerprint(ws)
         if fingerprint is None:
             await ws.send(encode_frame(0, "reject", {"reason": "client certificate required"}))
@@ -499,11 +530,12 @@ class ChildHub:
         ours = current_package_version()
         features = frozenset(_clean_names(payload.get("features")))
         package_match = theirs == ours
-        if not package_match and PROVIDER_DATA_FEATURE not in features:
+        if not package_match and features.isdisjoint({PROVIDER_DATA_FEATURE, APP_UPDATE_FEATURE}):
             reason = f"package version mismatch: child {theirs} != host {ours}"
             await ws.send(encode_frame(0, "reject", {"reason": reason}))
             await ws.close()
             return
+        build_id = child_update.build_id(payload.get("build_id")) if APP_UPDATE_FEATURE in features else None
         local_llm = parse_local_llm_catalog(payload.get("local_llm")) if LOCAL_LLM_FEATURE in features else {}
         self.hello_payloads.append({
             "adapters": payload.get("adapters"),
@@ -512,6 +544,7 @@ class ChildHub:
             "quota_providers": payload.get("quota_providers"),
             "protocol": protocol,
             "version": theirs,
+            **({"build_id": build_id} if build_id is not None else {}),
             **({"local_llm": local_llm} if LOCAL_LLM_FEATURE in features else {}),
         })
         self.hello_count += 1
@@ -521,27 +554,33 @@ class ChildHub:
             record["name"],
             protocol=PROTOCOL_VERSION,
             package_version=str(theirs),
+            build_id=build_id,
             adapters=adapters,
             mcp=catalog,
             workspace_policy=parse_workspace_policy_report(payload.get("workspace_policy"))
             if WORKSPACE_POLICY_FEATURE in features else None,
         )
+        platform = payload.get("platform")
+        platform = platform if isinstance(platform, str) else None
         live = _Live(
             ws=ws, lock=asyncio.Lock(), mux=mux, name=record["name"],
             features=features, package_match=package_match,
-            platform=payload.get("platform") if isinstance(payload.get("platform"), str) else None,
+            platform=platform, build_id=build_id,
             quota_providers=_quota_providers(payload.get("quota_providers")),
             providers=_data_providers(payload.get("providers")) if PROVIDER_DATA_FEATURE in features else (),
             local_llm=local_llm,
             generation=int(record.get("generation") or 0), last_mono=time.monotonic(),
             mcp_approvals=mcp_versions(payload.get("mcp_approvals")) if HOST_MCP_FEATURE in features else {},
         )
+        publication = await self._publication_for(live)
         previous = self._live.get(fingerprint)
         self._live[fingerprint] = live
         if previous is not None and previous is not live:
             previous.connected = False
             await previous.ws.close()
         catalog = publication_catalog(self.identity.secret) if HOST_MCP_FEATURE in live.features else None
+        if not mux.update_requests.empty():
+            mux.update_requests.get_nowait()
         try:
             async with live.lock:
                 await ws.send(encode_frame(0, "hello_ok", {
@@ -552,7 +591,12 @@ class ChildHub:
                     await ws.send(encode_frame(0, "provider_catalog", {"offers": _provider_offers(live.features)}))
                 if catalog is not None:
                     await ws.send(encode_frame(0, "host_mcp_catalog", {"offers": catalog}))
+                await self._refresh_update(live, publication)
             sender = asyncio.create_task(self._beat(live, catalog))
+            download = (
+                asyncio.create_task(self._serve_updates(live, mux))
+                if APP_UPDATE_FEATURE in live.features and live.build_id is not None else None
+            )
             try:
                 while True:
                     frame = await mux.control.get()
@@ -567,6 +611,10 @@ class ChildHub:
                         self.registry.touch(record["name"])
             finally:
                 sender.cancel()
+                if download is not None:
+                    download.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await download
                 with suppress(asyncio.CancelledError):
                     await sender
         finally:
@@ -575,12 +623,96 @@ class ChildHub:
                 current.connected = False
                 self._live.pop(fingerprint, None)
 
+    async def _publication_for(self, live: _Live) -> child_update.Publication | None:
+        if APP_UPDATE_FEATURE not in live.features or live.build_id is None:
+            return None
+        publication = await self._publications.get(self.update_dir, live.platform)
+        return publication if publication is not None and publication.offer.build_id != live.build_id else None
+
+    @staticmethod
+    async def _refresh_update(live: _Live, publication: child_update.Publication | None, *, resend=False) -> None:
+        if publication is not live.update or (resend and publication is not None):
+            payload = publication.offer.payload() if publication is not None else {}
+            await live.ws.send(encode_frame(0, "app_update_offer", payload))
+            live.update = publication
+
+    async def _serve_updates(self, live: _Live, mux: _HostMux) -> None:
+        if APP_UPDATE_FEATURE not in live.features or live.build_id is None:
+            return
+        while live.connected:
+            if live.update_retry_at and time.monotonic() >= live.update_retry_at:
+                live.update_retry_at = 0.0
+                publication = await self._publication_for(live)
+                try:
+                    async with live.lock:
+                        await self._refresh_update(live, publication, resend=True)
+                except ConnectionClosed:
+                    return
+            remaining = live.update_retry_at - time.monotonic() if live.update_retry_at else None
+            try:
+                async with asyncio.timeout(remaining):
+                    request = await mux.update_requests.get()
+            except TimeoutError:
+                continue
+            mux.update_busy = True
+            try:
+                await self._send_update(live, request)
+            finally:
+                mux.update_busy = False
+
+    async def _send_update(self, live: _Live, request: dict) -> None:
+        async def send(kind: str, payload: dict) -> bool:
+            return await self.send_frame(live.name, 0, kind, payload, link=live)
+
+        publication = live.update
+        now = time.monotonic()
+        if publication is None or request != {"sha256": publication.offer.sha256}:
+            await self._update_error(live)
+            return
+        retry_at = self._update_cooldown.get(live.name, 0)
+        if live.name in self._updating_children or self._update_downloads >= child_update.MAX_DOWNLOADS:
+            retry_at = max(retry_at, now + child_update.DOWNLOAD_COOLDOWN)
+        if retry_at > now:
+            live.update_retry_at = retry_at
+            await self._update_error(live, {"code": "retry", "retry_after": math.ceil(retry_at - now)})
+            return
+        live.update_retry_at = 0.0
+        self._update_cooldown = {
+            name: until for name, until in self._update_cooldown.items() if until > now
+        }
+        self._updating_children.add(live.name)
+        self._update_downloads += 1
+        try:
+            if publication is await self._publication_for(live) and await publication.stream(send):
+                return
+            await self._update_error(live)
+        finally:
+            self._update_downloads -= 1
+            self._updating_children.remove(live.name)
+            self._update_cooldown[live.name] = time.monotonic() + child_update.DOWNLOAD_COOLDOWN
+
+    @staticmethod
+    async def _update_error(live: _Live, payload: dict | None = None) -> None:
+        if not live.connected:
+            return
+        try:
+            async with asyncio.timeout(5), live.lock:
+                await live.ws.send(encode_frame(0, "app_update_error", payload or {}))
+        except (ConnectionClosed, OSError, TimeoutError):
+            try:
+                await live.ws.close(code=1011)
+            except (ConnectionClosed, OSError):
+                pass
+
     async def _beat(self, live: _Live, catalog: list[dict] | None) -> None:
         while True:
             await asyncio.sleep(self.heartbeat_interval)
             try:
+                publication = await self._publication_for(live)
                 async with live.lock:
                     await live.ws.send(encode_frame(0, "heartbeat", {}))
+                    if live.name not in self._updating_children:
+                        await self._refresh_update(live, publication)
                     if catalog is not None:
                         current = publication_catalog(self.identity.secret)
                         if current != catalog:
@@ -619,4 +751,5 @@ def _provider_offers(features: Collection[str]) -> list[dict]:
 
 
 def open_host_hub(environ: Mapping[str, str] | None = None, **kwargs) -> ChildHub:
+    kwargs.setdefault("update_dir", child_update.directory(environ))
     return ChildHub(default_host_child_home(environ), **kwargs)

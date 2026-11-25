@@ -23,10 +23,13 @@ mod process;
 mod runner;
 mod session;
 mod state;
+mod update;
+#[cfg(target_os = "linux")]
+mod update_linux;
 
 use std::{ffi::OsString, future::Future, path::Path, time::Duration};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use tokio::{sync::watch, time::sleep};
 use tracing_subscriber::{
     filter::{LevelFilter, Targets},
@@ -121,7 +124,11 @@ fn watch_stop() -> (watch::Sender<bool>, watch::Receiver<bool>) {
     (stop, stopping)
 }
 
-async fn run(home: &Path, stopping: &mut watch::Receiver<bool>, monitor: &Control) -> Result<()> {
+async fn run(
+    home: &Path,
+    stopping: &mut watch::Receiver<bool>,
+    monitor: &Control,
+) -> Result<Option<update::Package>> {
     process::prepare()?;
     let mut changes = Some(monitor.changes());
     let mut backoff = Backoff::new();
@@ -129,7 +136,7 @@ async fn run(home: &Path, stopping: &mut watch::Receiver<bool>, monitor: &Contro
         let applied = control::current(&mut changes);
         if enrollment::needed(home) {
             monitor.connection(home, Connection::Unregistered, None);
-            return Ok(());
+            return Ok(None);
         }
         monitor.connection(home, Connection::Trying, None);
         let registration = async {
@@ -145,7 +152,7 @@ async fn run(home: &Path, stopping: &mut watch::Receiver<bool>, monitor: &Contro
             Ok(((ws, host.fingerprint), interval, idle))
         };
         let Some(connected) = until_stopped(stopping, registration).await else {
-            return Ok(());
+            return Ok(None);
         };
         let failure = match connected {
             Ok((ws, interval, idle)) => {
@@ -160,7 +167,7 @@ async fn run(home: &Path, stopping: &mut watch::Receiver<bool>, monitor: &Contro
                     continue;
                 }
                 match ended.result {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return Ok(ended.installer),
                     Err(error) => error,
                 }
             }
@@ -187,7 +194,7 @@ async fn run(home: &Path, stopping: &mut watch::Receiver<bool>, monitor: &Contro
         tokio::select! {
             waiting = until_stopped(stopping, sleep(delay)) => {
                 if waiting.is_none() {
-                    return Ok(());
+                    return Ok(None);
                 }
             }
             _ = control::changed(&mut changes) => backoff = Backoff::new(),
@@ -196,13 +203,21 @@ async fn run(home: &Path, stopping: &mut watch::Receiver<bool>, monitor: &Contro
 }
 
 enum Command {
-    Enroll { code: String, name: String },
-    Run { no_tray: bool },
+    Enroll {
+        code: String,
+        name: String,
+    },
+    Run {
+        no_tray: bool,
+    },
     Ui,
     Quit,
     Status,
     Autostart(Autostart),
-    Repair { previous: Option<OsString> },
+    Repair {
+        previous: Option<OsString>,
+        offline: bool,
+    },
 }
 
 enum Autostart {
@@ -240,11 +255,17 @@ fn arguments(args: &[OsString]) -> Result<Option<Command>> {
             Ok(Some(Command::Autostart(action)))
         }
         [command] if command == "status" => Ok(Some(Command::Status)),
-        [command] if command == "repair" => Ok(Some(Command::Repair { previous: None })),
-        [command, flag, version] if command == "repair" && flag == "--previous" => {
-            Ok(Some(Command::Repair {
-                previous: Some(version.clone()),
-            }))
+        [command, args @ ..] if command == "repair" => {
+            let (offline, args) = match args {
+                [flag, args @ ..] if flag == "--offline" => (true, args),
+                _ => (false, args),
+            };
+            let previous = match args {
+                [] => None,
+                [flag, version] if flag == "--previous" => Some(version.clone()),
+                _ => bail!("{USAGE}"),
+            };
+            Ok(Some(Command::Repair { previous, offline }))
         }
         [command, code, flag, name] if command == "enroll" && flag == "--name" => {
             Ok(Some(Command::Enroll {
@@ -285,12 +306,12 @@ async fn entry(command: Command) -> Result<()> {
     if matches!(command, Command::Quit) {
         return instance::quit(&home);
     }
-    if let Command::Repair { previous } = command {
+    if let Command::Repair { previous, offline } = command {
         #[cfg(windows)]
-        return parts::repair(&home, previous.as_deref()).await;
+        return parts::repair(&home, previous.as_deref(), offline).await;
         #[cfg(not(windows))]
         {
-            let _ = previous;
+            let _ = (previous, offline);
             bail!("repair is available on Windows");
         }
     }
@@ -349,28 +370,61 @@ async fn run_terminal(
     shutdown: watch::Receiver<bool>,
     mode: desktop::Mode,
 ) -> Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    return terminal_session(&home, &stop, &shutdown, mode)
+        .await?
+        .finish(&home, std::env::args_os().skip(1));
+
+    #[cfg(target_os = "linux")]
+    {
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        loop {
+            match terminal_session(&home, &stop, &shutdown, mode).await? {
+                desktop::Exit::Stop => return Ok(()),
+                desktop::Exit::Exec(activation) => {
+                    let error = activation
+                        .exec(&home, &args)
+                        .expect_err("successful exec replaces the app");
+                    tracing::warn!("child restart failed: {}", local_log::diagnostic(&error));
+                    update::record_setup_error(&home);
+                }
+            }
+        }
+    }
+}
+
+async fn terminal_session(
+    home: &Path,
+    stop: &watch::Sender<bool>,
+    shutdown: &watch::Receiver<bool>,
+    mode: desktop::Mode,
+) -> Result<desktop::Exit> {
     use std::{io::Write, sync::Arc};
     use tokio::sync::mpsc;
 
-    let Some((instance, listener)) = instance::claim(&home)? else {
-        return Ok(());
+    let Some((instance, listener)) = instance::claim(home)? else {
+        return Ok(desktop::Exit::Stop);
     };
     let state = Arc::new(Control::new(|| {}));
     let (commands, inbox) = mpsc::channel(8);
-    mode.request_initial_page(&home, &commands);
-    let listener = listener.listen(commands.clone(), stop)?;
+    mode.request_initial_page(home, &commands);
+    let listener = listener.listen(commands.clone(), stop.clone())?;
+    #[cfg(target_os = "linux")]
+    update_linux::notify_ready()?;
     let result = desktop::run(
-        home,
+        home.to_path_buf(),
         state,
         commands,
         inbox,
-        shutdown,
+        shutdown.clone(),
         mode,
         |notice| match notice {
             desktop::Notice::Browser(url) => {
                 if let Err(error) = writeln!(std::io::stdout().lock(), "{url}") {
                     tracing::warn!("settings URL write failed: {}", error.kind());
                 }
+                #[cfg(target_os = "linux")]
+                update_linux::open_browser(&url);
             }
             desktop::Notice::Error(message) => tracing::warn!("{message}"),
         },
@@ -379,12 +433,7 @@ async fn run_terminal(
     listener.abort();
     let _ = listener.await;
     drop(instance);
-    if result? {
-        let mut command = std::process::Command::new(std::env::current_exe()?);
-        command.args(std::env::args_os().skip(1));
-        command.spawn().context("app restart failed")?;
-    }
-    Ok(())
+    result
 }
 
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
@@ -416,6 +465,7 @@ fn tracing() {
 
 #[cfg(windows)]
 pub fn background() -> std::process::ExitCode {
+    update::remember_executable();
     tracing();
     if let Err(error) = tray::run(true) {
         tray::error(&messages::windows::startup_error(&error));
@@ -426,9 +476,14 @@ pub fn background() -> std::process::ExitCode {
 }
 
 pub fn cli() -> std::process::ExitCode {
+    update::remember_executable();
     tracing();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = (|| {
+        #[cfg(target_os = "linux")]
+        if let Some(result) = linux_install_command(&args) {
+            return result;
+        }
         if let Some(command) = arguments(&args)? {
             #[cfg(windows)]
             if matches!(command, Command::Run { no_tray: false }) {
@@ -444,6 +499,36 @@ pub fn cli() -> std::process::ExitCode {
     } else {
         std::process::ExitCode::SUCCESS
     }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_install_command(args: &[OsString]) -> Option<Result<()>> {
+    use update_linux::Reopen;
+
+    let run = || match args {
+        [command, flags @ ..] if command == "install-linux" => {
+            let systemd = match flags {
+                [] => false,
+                [flag] if flag == "--systemd" => true,
+                _ => bail!("Usage: install.sh [--systemd]"),
+            };
+            runtime()?.block_on(update_linux::install_package(systemd))
+        }
+        [command, name, home, flags @ ..] if command == "restart-linux-service" => {
+            let reopen = match flags {
+                [] => Reopen::Quiet,
+                [flag] if flag == "--open-settings" => Reopen::Settings,
+                _ => bail!("invalid child restart arguments"),
+            };
+            let home = Path::new(home);
+            anyhow::ensure!(home.is_absolute(), "child state path must be absolute");
+            runtime()?.block_on(update_linux::restart_service(name, home, reopen))
+        }
+        _ => bail!("invalid child installation arguments"),
+    };
+    args.first()
+        .is_some_and(|arg| arg == "install-linux" || arg == "restart-linux-service")
+        .then(run)
 }
 
 #[cfg(test)]

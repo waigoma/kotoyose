@@ -36,6 +36,8 @@ pub const LOGS_OPEN: &str = "Could not open the log folder.";
 #[cfg(not(windows))]
 pub const LOGS_WINDOWS: &str = "The log folder can be opened from Settings on Windows.";
 pub const APP_RESTART: &str = "Restarting Kotoyose Child.";
+pub const RESTART_UNNEEDED: &str = "The app already uses the installed build.";
+pub const UPDATE_UNAVAILABLE: &str = "The update is unavailable. Refresh Settings and try again.";
 pub const APP_EXIT: &str = "Closing Kotoyose Child.";
 pub const PYTHON_START: &str = "Could not start the bundled Python runtime.";
 pub const COMPONENT_PROBE_FAILED: &str = "Could not check the Python runtime for components.";
@@ -71,10 +73,17 @@ pub fn drive_warning(path: &std::path::Path) -> String {
     )
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+pub const REPAIR_WHEEL: &str = "Could not identify the bundled Kotoyose wheel.";
+
+#[cfg(any(windows, target_os = "linux"))]
+pub fn repair_failed(status: std::process::ExitStatus) -> String {
+    format!("Could not install the runtime packages ({status}).")
+}
+
 #[cfg(windows)]
 pub mod windows {
     pub const REPAIR_SOURCE: &str = "Run repair from the installed Kotoyose Child app.";
-    pub const REPAIR_WHEEL: &str = "Could not identify the bundled Kotoyose wheel.";
     pub const REPAIR_LOCKED: &str = "Exit Kotoyose Child from the system tray, then try again.";
     pub const REPAIR_DONE: &str =
         "The runtime is ready. You can open Kotoyose Child from the Start menu.";
@@ -94,10 +103,6 @@ pub mod windows {
     pub const EXIT: &str = "Exit";
     pub const LOGS_CREATE: &str = "Could not create the log folder.";
     pub const APP_BUSY: &str = "Kotoyose Child is busy. Try again shortly.";
-
-    pub fn repair_failed(status: std::process::ExitStatus) -> String {
-        format!("Could not install the runtime packages ({status}).")
-    }
 
     pub fn autostart_warning(error: impl std::fmt::Display) -> String {
         format!("Start at sign-in is on. Could not confirm removal of the old task.\n{error}")

@@ -17,6 +17,7 @@ use crate::{
     local_log::{self, Event as LogEvent},
     outbox::Outbox,
     runner::{self, Event, Phase, Runner},
+    update,
 };
 
 const WORK_LIMIT: usize = 32;
@@ -69,6 +70,7 @@ struct Mux<'a> {
     idle_at: Option<Instant>,
     applying_policy: bool,
     saving_policy: bool,
+    draining_update: bool,
     reload_idle: bool,
     monitor: bool,
     work: HashMap<u32, Work>,
@@ -89,6 +91,7 @@ impl<'a> Mux<'a> {
             idle_at: None,
             applying_policy: false,
             saving_policy: false,
+            draining_update: false,
             reload_idle: false,
             monitor: false,
             work: HashMap::new(),
@@ -128,6 +131,13 @@ impl<'a> Mux<'a> {
         if let Some(operation) = Operation::start(kind) {
             if self.work.contains_key(&id) {
                 return Ok(());
+            }
+            if self.draining_update {
+                return self.host_priority(operation.error(
+                    id,
+                    "child app update is waiting for work to finish",
+                    "",
+                ));
             }
             if self.saving_policy || self.applying_policy {
                 return self.host_priority(operation.error(
@@ -175,6 +185,10 @@ impl<'a> Mux<'a> {
             }
         }
         Ok(())
+    }
+
+    fn ready_to_install(&self, writing: bool) -> bool {
+        !self.saving_policy && self.work.is_empty() && self.host.is_empty() && !writing
     }
 
     fn observe_policy(&mut self, current: Changes, applied: Changes) {
@@ -406,6 +420,7 @@ pub struct SessionEnd {
     pub uptime: Duration,
     pub result: Result<()>,
     pub reconnect: bool,
+    pub installer: Option<update::Package>,
 }
 
 pub async fn run(
@@ -449,6 +464,9 @@ pub async fn run(
         let _ = writer_stopped.send(result);
     });
     let mut reconnect = false;
+    let mut installer = None;
+    let mut transfer = update::Transfer::default();
+    let update = control.map(|control| &control.update);
     let result = async {
         let mut send_at = Instant::now();
         let mut receive_by = send_at + interval * 3;
@@ -466,7 +484,18 @@ pub async fn run(
                 });
             }
             seen = next;
-            if mux.applying_policy && !mux.saving_policy && mux.work.is_empty() && mux.runner.is_none()
+            if let Some(update) = update {
+                transfer.expire(update, now);
+                if let Some(request) = transfer.request(update, home, now) {
+                    mux.host_priority(request)?;
+                }
+                mux.draining_update = update.draining();
+                if update.install(mux.ready_to_install(writing.0.get())) {
+                    installer = transfer.take_verified();
+                    return Ok(());
+                }
+            }
+            if !mux.draining_update && mux.applying_policy && !mux.saving_policy && mux.work.is_empty() && mux.runner.is_none()
                 && mux.closing.is_none() && mux.host.is_empty() && !writing.0.get()
             {
                 reconnect = true;
@@ -495,11 +524,13 @@ pub async fn run(
             }
             let tick = send_at
                 .min(receive_by)
-                .min(mux.deadline().unwrap_or(send_at));
+                .min(mux.deadline().unwrap_or(send_at))
+                .min(transfer.deadline().unwrap_or(send_at));
             tokio::select! {
                 _ = stop.wait_for(|stop| *stop) => return Ok(()),
                 _ = control::changed(&mut changes) => {},
-                _ = writing.1.notified(), if mux.applying_policy => {},
+                _ = writing.1.notified(), if mux.applying_policy || mux.draining_update => {},
+                _ = async { update.expect("update control").changed().await }, if update.is_some() => {},
                 error = &mut failure => return Err(error.context("host writer stopped")?),
                 _ = sleep_until(tick) => {},
                 event = runner::next(mux.runner.as_mut()) => mux.runner_event(event)?,
@@ -548,6 +579,10 @@ pub async fn run(
                                     );
                                 }
                             }
+                        } else if frame.envelope.kind.starts_with("app_update_") {
+                            if let Some(update) = update {
+                                transfer.frame(update, frame);
+                            }
                         } else if frame.envelope.kind == "reject" {
                             return Err(link::reject(&frame));
                         }
@@ -558,6 +593,10 @@ pub async fn run(
         }
     }
     .await;
+    drop(transfer);
+    if let Some(update) = update {
+        update.disconnected();
+    }
     let uptime = started.elapsed();
     writer.abort();
     drop(source);
@@ -586,12 +625,31 @@ pub async fn run(
         uptime,
         result,
         reconnect,
+        installer,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pending_update_keeps_queued_turns_and_refuses_new_work() {
+        let mut mux = Mux::new(Path::new("."), Duration::ZERO);
+        mux.host_frame(Frame::new(1, "turn", json!({}))).unwrap();
+        mux.draining_update = true;
+        mux.host_frame(Frame::new(2, "turn", json!({}))).unwrap();
+        assert!(mux.work.contains_key(&1));
+        assert!(!mux.work.contains_key(&2));
+        assert!(!mux.ready_to_install(false));
+        mux.cancel(1, None).unwrap();
+        assert!(
+            !mux.ready_to_install(false),
+            "wait for the host writer as well"
+        );
+        assert_eq!(mux.host.next().await.envelope.stream, 2);
+        assert!(mux.ready_to_install(false));
+    }
 
     #[test]
     fn capacity_and_pre_dispatch_cancel() {

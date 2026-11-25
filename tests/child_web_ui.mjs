@@ -62,7 +62,7 @@ class Element {
   }
 }
 
-function browser(reply) {
+function browser(reply, confirm = () => false) {
   const elements = new Map(Array.from(html.matchAll(/\bid="([^"]+)"/g),
     ([, id]) => [id, new Element()]));
   elements.get('closed').hidden = true;
@@ -92,6 +92,7 @@ function browser(reply) {
 
   runInNewContext(script + providersScript, {
     document,
+    window: { confirm },
     location,
     TextDecoderStream,
     history: { replaceState: () => { location.hash = ''; } },
@@ -123,7 +124,7 @@ function browser(reply) {
           throw error;
         }
       }
-      return { status: statusCode, ok: statusCode === 200, json: async () => data, body: data };
+      return { status: statusCode, ok: statusCode >= 200 && statusCode < 300, json: async () => data, body: data };
     },
   });
 
@@ -1344,4 +1345,84 @@ test('an enabled declaration shows that it is in use and can be stopped', async 
   await flush();
   assert.deepEqual(policy.adapters, []);
   assert.ok(findButton(card(), 'Use on this child'));
+});
+
+test('Settings handles app updates, progress, and a deferred restart', async () => {
+  const offer = { version: '1.2.1', build_id: 'abcd', sha256: 'digest', size: 100 };
+  let current = { ...status, can_update: true, update: { offer, phase: 'idle' } };
+  let confirmed = 0;
+  const ui = browser(({ path, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, current];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/settings') return [200, { revision: 'test' }];
+    if (path === '/api/update' && body.action === 'download') {
+      current = { ...current, update: { offer, phase: 'downloading', received: 25 } };
+      return [202, {}];
+    }
+    if (path === '/api/update' && body.action === 'interrupt') return [202, {}];
+    if (path === '/api/action') return [200, { message: 'Restarting Kotoyose Child.' }];
+    throw new Error(path);
+  }, () => ++confirmed > 1);
+  await flush();
+  ui.showSettings();
+  await flush();
+  const get = (id) => ui.elements.get(id);
+  const tick = async () => {
+    [...ui.intervals.values()].find((timer) => timer.milliseconds === 1000).callback();
+    await flush();
+  };
+
+  assert.equal(get('update-offer').textContent, 'Update available: 1.2.1 (abcd)');
+  assert.equal(get('restart').hidden, true);
+  assert.equal(ui.requests.some(({ path }) => path === '/api/update'), false);
+  current = { ...current, update: { offer, phase: 'idle', retry_after: 12 } };
+  await tick();
+  assert.match(get('update-state').textContent, /Try again in 12 s/);
+  assert.equal(get('update-start').disabled, true);
+  assert.equal(get('update-offer').hidden, false);
+  current = { ...current, update: { offer, phase: 'idle', retry_after: 0 } };
+  await tick();
+  assert.equal(get('update-start').disabled, false);
+  get('update-defer').checked = true;
+  await get('update-start').onclick({ currentTarget: get('update-start') });
+  assert.equal(get('update-message').textContent, '');
+  assert.deepEqual(ui.requests.find(({ path }) => path === '/api/update')?.body,
+    { action: 'download', sha256: 'digest', defer: true });
+  assert.equal(get('update-progress').value, 25);
+  assert.match(get('update-state').textContent, /25%/);
+
+  current = { ...current, link: { ...status.link, work: 2 }, update: { offer, phase: 'waiting' } };
+  await tick();
+  assert.match(get('update-state').textContent, /Waiting for active and queued work/);
+  const interrupt = () => get('update-interrupt').onclick({ currentTarget: get('update-interrupt') });
+  await interrupt();
+  assert.equal(ui.requests.filter(({ body }) => body?.action === 'interrupt').length, 0);
+  await interrupt();
+  assert.equal(ui.requests.filter(({ body }) => body?.action === 'interrupt').length, 1);
+
+  current = { ...current, restart_needed: true, update: { offer, phase: 'deferred' } };
+  await tick();
+  assert.equal(get('restart').hidden, false);
+  await get('restart').onclick({ currentTarget: get('restart') });
+  assert.deepEqual(ui.requests.find(({ path }) => path === '/api/action').body, { restart: true, interrupt: true });
+});
+
+test('Linux source shows manual instructions without an offer or install button', async () => {
+  const update = { offer: null, phase: 'idle' };
+  const ui = browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, { ...status, can_update: false, update }];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    throw new Error(path);
+  });
+  await flush();
+  const get = (id) => ui.elements.get(id);
+  assert.equal(get('update-card').hidden, false);
+  assert.equal(get('update-start').hidden, true);
+  assert.equal(get('restart').hidden, true);
+  assert.equal(get('update-offer').hidden, true);
+  assert.match(get('update-state').textContent, /Update by hand.*uv sync.*cargo build/);
 });

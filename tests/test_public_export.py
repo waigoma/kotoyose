@@ -92,6 +92,8 @@ def test_release_automation_is_on_the_allow_list_and_in_the_snapshot(tmp_path, m
     exported = (
         ".github/workflows/github-release.yml", "scripts/release-notes.py", "scripts/build-child-installer.sh",
         "scripts/test-child-installer-wine.sh", "child-app/installer/setup.nsi",
+        "scripts/build-child-linux.sh", "scripts/publish-child-update.sh", "child-app/installer/install-linux.sh",
+        "child-app/installer/payload_fingerprint.py",
     )
     spec = importlib.util.spec_from_file_location("public_export_release", EXPORT)
     module = importlib.util.module_from_spec(spec)

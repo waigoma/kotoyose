@@ -34,6 +34,8 @@ skills/kotoyose-config-bundle/
 skills/kotoyose-delegation-bundle/
 scripts/build-codex-rootfs
 scripts/build-child-installer.sh
+scripts/build-child-linux.sh
+scripts/publish-child-update.sh
 scripts/test-child-installer-wine.sh
 scripts/native-claude
 scripts/native-codex

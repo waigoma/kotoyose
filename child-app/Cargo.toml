@@ -1,7 +1,7 @@
 [package]
 default-run = "kotoyose-child-app"
 name = "kotoyose-child-app"
-version = "1.2.0"
+version = "1.3.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -17,6 +17,7 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["servic
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 subtle = "2.6.1"
@@ -37,6 +38,10 @@ toml = { version = "1", default-features = false, features = ["parse", "serde"] 
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+flate2 = "1"
+tar = { version = "0.4.46", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.26.1", default-features = false }

@@ -184,8 +184,9 @@ static int close_child(const wchar_t *lock, const wchar_t *home, const wchar_t *
     Installation installs[2] = {0};
     if (!final_path(install_root, TRUE, root) || root[wcslen(root) - 1] == L'\\') return LOCK_HELD;
     run_version(root, &installs[0]);
-    if (read_registry(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KotoyoseChild",
-        L"DisplayVersion", version))
+    const wchar_t *uninstall = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KotoyoseChild";
+    if (read_registry(uninstall, L"InstalledBuildDirectory", version) ||
+        read_registry(uninstall, L"DisplayVersion", version))
         installed_version(root, version, &installs[1]);
 
     if (!SetEnvironmentVariableW(L"KOTOYOSE_CHILD_HOME", home)) return LOCK_UNKNOWN;

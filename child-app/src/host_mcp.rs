@@ -202,11 +202,11 @@ pub fn edit(home: &Path, edit: Edit) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn tighten(path: &std::path::Path) {
+    fn tighten(_path: &std::path::Path) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::set_permissions(_path, fs::Permissions::from_mode(0o600)).unwrap();
         }
     }
 

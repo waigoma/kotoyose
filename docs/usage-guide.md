@@ -655,17 +655,59 @@ uv run python scripts/rotate_master_key.py --old-key /etc/kotoyose/master.key --
 ### Windows 11 x64 にインストールする
 
 1. Kotoyose の [GitHub Releases](https://github.com/waigoma/kotoyose/releases) から、host と同じ版の `KotoyoseChild-Setup-<version>.exe` をダウンロードし、ダブルクリックします。Python、uv、PowerShell の準備は不要です。インストーラーは未署名です。SmartScreen が表示された場合は、取得元と添付の SHA-256 を確認してください。
-2. セットアップでインストール先を選びます。既定は `%LOCALAPPDATA%\Programs\Kotoyose Child` です。基本の実行部品は公式 PyPI から取得します。インターネット接続が必要です。**Start at sign-in** は既定で有効です。
-3. 完了画面で **Launch now** を選び、タスクトレイから **Open Settings** を開きます。**Home** に、host の管理コンソールの **Children** が発行したコードと child 名を入力します。
+2. セットアップでインストール先を選びます。既定は `%LOCALAPPDATA%\Programs\Kotoyose Child` です。基本の実行部品はセットアップに同梱しています。**Start at sign-in** は既定で有効です。
+3. 完了画面で **Launch now** を選ぶと設定画面が開きます。未登録の画面に、host の管理コンソールの **Children** が発行したコードと child 名を入力します。
 4. **Providers** で使う provider の **SDK** を開いて **Install** を選び、**Log in** と **Use on this child** を設定します。**Workspace** で作業フォルダーを追加します。
 
 **Providers** には同梱 Python 内の SDK のバージョンと、既存の公式 CLI が見つかったかが表示されます。CLI のバージョンは **Check** で確認します。SDK の **Install**、**Update**、**Remove**、入れ直しの **Repair** を選ぶと進捗が表示されます。実行中の仕事がある場合は、変更する前に中断の確認が出ます。
 
 Claude は、既定で Claude Agent SDK の wheel に含まれる CLI を使います。別に入れた公式 CLI を使う場合は **Use the installed CLI** を有効にします。Windows では PATH と `%USERPROFILE%\.local\bin\claude.exe` を探します。どちらの場合も SDK の導入と、同じ Windows ユーザーでの通常の CLI ログインが必要です。Codex も SDK と同梱 CLI を管理でき、child で turn を実行できます。PATH 上の公式 CLI を使うときは **Use the installed CLI** を有効にします。
 
-基本の実行部品の取得に失敗した場合は、トレイから Kotoyose Child を終了し、接続を確認してセットアップを開き直します。選んだインストール先の `<version>\bin` で `kotoyose-child-app.exe repair` を実行する方法もあります。
+基本の実行部品の導入に失敗した場合は、トレイから Kotoyose Child を終了し、セットアップを開き直します。選んだインストール先の `<version>\bin` で `kotoyose-child-app.exe repair` を実行する方法もあります。
 
-更新するときはトレイの **Exit** を選び、新しい版のセットアップを起動します。前の版で入っていた provider は、新しい版のピンで入れ直します。PyPI に届かない場合は **Providers** の **Repair** から入れ直します。削除する場合はトレイを終了し、Windows の **インストールされているアプリ** から Kotoyose Child をアンインストールします。**Settings and logs** を選ぶと登録情報・方針・ログも削除します。別のフォルダーに既に入っている場合、セットアップはそのフォルダーを使うか、先にアンインストールするかを尋ねます。
+セットアップから手動で更新する場合、前の版に入っていた provider は新しい版のピンで入れ直します。PyPI に届かない場合は **Providers** の **Repair** から入れ直します。削除する場合はトレイを終了し、Windows の **インストールされているアプリ** から Kotoyose Child をアンインストールします。**Settings and logs** を選ぶと登録情報・方針・ログも削除します。別のフォルダーに既に入っている場合、セットアップはそのフォルダーを使うか、先にアンインストールするかを尋ねます。
+
+### Ubuntu/Linux x64 に子機を入れる
+
+同じ版の `kotoyose-child-<version>-linux-x64.tar.gz` と `.sha256` を取得し、一般ユーザーで検証して展開します。
+ホスト管理者は Ubuntu/Linux x64 で `./scripts/build-child-linux.sh` を実行して配布ファイルを作れます。
+配布先で使う glibc の版に合わせ、対応する Ubuntu/Linux x64 環境でビルドします。
+
+```bash
+sha256sum -c kotoyose-child-1.3.0-linux-x64.tar.gz.sha256
+tar -xzf kotoyose-child-1.3.0-linux-x64.tar.gz
+./kotoyose-child-1.3.0/install.sh --systemd
+~/.local/bin/kotoyose-child-app enroll '<コード>' --name laptop
+systemctl --user start kotoyose-child.service
+```
+
+端末で起動する場合は `--systemd` を省き、登録後に `~/.local/bin/kotoyose-child-app run` を実行します。
+systemd ユーザーセッションに接続できない場合も端末で起動できます。
+`~/.local/bin/kotoyose-child-app ui` で設定画面を開きます。
+端末起動では起動元の端末、ヘッドレスのサービス起動では `journalctl --user -u kotoyose-child.service -n 30` に設定 URL が出ます。
+
+ロールバックするには、サービスを `systemctl --user stop kotoyose-child.service` で止めます。
+端末起動の場合は Ctrl+C で終了します。
+`versions` で直前の版のディレクトリ名を確認し、次の `<version>-<build>` に入れて `current` を切り替えます。
+
+```bash
+cd ~/.local/share/kotoyose-child-app
+ls versions
+stage=$(mktemp -d .rollback.XXXXXX)
+ln -s 'versions/<version>-<build>' "$stage/current"
+mv -Tf "$stage/current" current
+rmdir "$stage"
+```
+
+切り替え後は前と同じ方法で起動します。
+登録、方針、ログは `~/.local/share/kotoyose-child` にあり、版を切り替えても同じ状態を使います。
+
+### Settings から子機を更新する
+
+1. ホスト管理者は Windows のセットアップを `./scripts/build-child-installer.sh`、Linux x64 の tar.gz を `./scripts/build-child-linux.sh` で作ります。公開するファイルと同名の `.json` をそろえ、ホストのサービスと同じ実行ユーザーで `./scripts/publish-child-update.sh <dist dir>` を実行します。既定の公開先は `${XDG_DATA_HOME:-~/.local/share}/kotoyose/child-updates/` です。変更する場合はホストと公開スクリプトの両方に `KOTOYOSE_CHILD_UPDATES_DIR` を指定します。
+2. 公開後に子機が接続すると、ホストの **Children** にそのプラットフォームの公開版が表示されます。Windows と Linux のパッケージ版では **Settings → App update** で版とビルドを確認し、**Update** を押します。子機は登録先のホストとのリンクでファイルを取得します。Linux のソース版は、新しい版のソースを取得して `uv sync` と後述の `cargo build` を実行し、子機を再起動します。
+3. 取得と検証が終わると、実行中と待機中の仕事が終わるまで待ちます。中断して進めるときは **Interrupt and update** を選んで確認します。取得時に **Install on restart** を選んだ場合は、後で **App controls → Restart** を押して適用します。**Restart** はこの保留中か、インストール済みのビルドに切り替える必要があるときに表示します。
+4. 適用後は子機が再接続し、設定画面を開き直します。Linux では前の版で使っていた provider を新しい版のピンで入れ直します。**Providers** に Needs reinstall が表示された場合は、該当する provider の **Repair** を選びます。適用時のエラーは **Settings** に表示されます。基本ランタイムの導入ログは **Recent logs → Open log folder** の `repair.log` で確認できます。
 
 ### child の状態と host 側の準備
 
@@ -731,8 +773,8 @@ Linux では `status` で登録先と起動中のインスタンスを確認で�
 端末で Ctrl+C を押すと Link app と Runner が終了します。
 引数を省略すると `run` と同じように起動し、初回登録が必要なら設定 URL を端末に出します。
 
-明示指定の `KOTOYOSE_CHILD_PYTHON` がなければ、実行ファイルと同じフォルダーの `python/bin/python3` (Linux) または `python/python.exe` (Windows) を先に探します。
-続いて有効な仮想環境と PATH を調べます。
+パッケージ版は `bin` の隣にある `python/bin/python3` (Linux) または `python/python.exe` (Windows) を使います。
+ソース版では `KOTOYOSE_CHILD_PYTHON`、有効な仮想環境、PATH の順で探します。
 
 #### 設定画面を端末から開く
 

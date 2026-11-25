@@ -301,6 +301,7 @@ fn router(web: Web) -> Router {
         .route("/api/logs", get(logs))
         .route("/api/enroll", post(enroll))
         .route("/api/action", post(action))
+        .route("/api/update", post(update_app))
         .route("/api/autostart", post(autostart))
         .route("/api/open-logs", post(open_logs))
         .layer(DefaultBodyLimit::max(1024 * 1024))
@@ -501,8 +502,13 @@ async fn status(State(web): State<Web>) -> Json<serde_json::Value> {
             .flatten(),
         None => (!state.runner).then_some(0),
     };
+    let update = web.state.update.view();
+    let restart_needed = update.phase == crate::update::Phase::Deferred
+        || crate::update::installed_change().is_some();
     Json(json!({
         "link": state, "version": VERSION, "runner_bytes": bytes,
+        "build_id": crate::update::build_id(), "update": update,
+        "can_update": crate::update::can_update(), "restart_needed": restart_needed,
         "enrolled": !crate::enrollment::needed(&web.home),
     }))
 }
@@ -881,6 +887,30 @@ async fn enroll(
 }
 
 #[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Update {
+    Download { sha256: String, defer: bool },
+    Interrupt,
+}
+
+async fn update_app(
+    State(web): State<Web>,
+    Input(request): Input<Update>,
+) -> Result<StatusCode, ApiError> {
+    let accepted = match request {
+        Update::Download { sha256, defer } => web.state.update.request(&web.home, &sha256, defer),
+        Update::Interrupt => web.state.update.activate(true),
+    };
+    if !accepted {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            messages::UPDATE_UNAVAILABLE,
+        ));
+    }
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Deserialize)]
 struct Exit {
     restart: bool,
     #[serde(default)]
@@ -891,6 +921,15 @@ async fn action(
     State(web): State<Web>,
     Input(exit): Input<Exit>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    if exit.restart
+        && web.state.update.view().phase != crate::update::Phase::Deferred
+        && crate::update::installed_change().is_none()
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            messages::RESTART_UNNEEDED,
+        ));
+    }
     request_action(
         &web,
         Action::Exit {

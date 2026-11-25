@@ -186,6 +186,7 @@ class ChildRegistry:
     def record_hello(
         self, name: str, *, protocol: int, package_version: str, adapters: list[str], mcp: list[dict],
         workspace_policy: WorkspacePolicyReport | None = None,
+        build_id: str | None = None,
     ) -> None:
         """Replace the last hello, clearing the report if the child no longer supplies it."""
         now = datetime.now(timezone.utc).isoformat()
@@ -195,6 +196,10 @@ class ChildRegistry:
                 return
             found["protocol"] = protocol
             found["version"] = package_version
+            if build_id is None:
+                found.pop("build_id", None)
+            else:
+                found["build_id"] = build_id
             found["adapters"] = list(adapters)
             found["mcp"] = list(mcp)
             if workspace_policy is None:

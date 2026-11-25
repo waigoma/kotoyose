@@ -41,6 +41,7 @@
 .child .input:focus { border-color: var(--text-3); }
 .child .btn:not(.btn-primary):hover { border-color: var(--text-3); }
 .child [type="checkbox"] { accent-color: var(--text-2); }
+#update-progress { width: 100%; accent-color: var(--accent); }
 
 .page { display: grid; gap: 16px; }
 .page-head { margin-bottom: 8px; }

@@ -52,6 +52,7 @@ from .child_protocol import (
     rejection,
 )
 from .child_turn import ChildTurns, supports_component_turn
+from .child_update import FEATURE as APP_UPDATE_FEATURE
 from .child_workspace import parse_workspace_policy_report
 from .cli_install_spec import platform_key
 from .remote_worker_identity import certificate_fingerprint
@@ -59,25 +60,28 @@ from .remote_worker_identity import certificate_fingerprint
 _SKILL_FOLDER_PLATFORMS = frozenset({"linux-x64", "linux-arm64", "windows-x64"})
 
 
-def _hello_features(platform: str) -> list[str]:
+def _hello_features(platform: str, app_update: bool = False) -> list[str]:
     from .provider_data import UNRESTRICTED_PLATFORM
     from .provider_data_runtime import LANDLOCK_PLATFORMS
 
     features = [
         CODEX_TURNS_FEATURE, LOGIN_STATUS_FEATURE, PROVIDER_DATA_FEATURE, WORKSPACE_POLICY_FEATURE,
-        PROMPT_PREFIX_SKILLS_FEATURE, LOCAL_LLM_FEATURE,
+        PROMPT_PREFIX_SKILLS_FEATURE,
     ]
+    if app_update:
+        features.append(APP_UPDATE_FEATURE)
     if platform in _SKILL_FOLDER_PLATFORMS:
         features.extend((SKILL_FOLDERS_FEATURE, REPOSITORY_SKILLS_FEATURE))
-    if platform in LANDLOCK_PLATFORMS:
+    features.append(LOCAL_LLM_FEATURE)
+    if platform == UNRESTRICTED_PLATFORM:
+        features.append(PROVIDER_DATA_UNRESTRICTED_FEATURE)
+    elif platform in LANDLOCK_PLATFORMS:
         features.append(PROVIDER_DATA_MCP_FEATURE)
     if platform.startswith("linux-") or platform == UNRESTRICTED_PLATFORM:
         # Windows too: the legacy skill text lacks frontmatter, so Claude did not register it.
         features.append(SDK_SKILLS_FEATURE)
     if platform.startswith("linux-"):
         features.append(HOST_MCP_FEATURE)
-    if platform == UNRESTRICTED_PLATFORM:
-        features.append(PROVIDER_DATA_UNRESTRICTED_FEATURE)
     return features
 
 

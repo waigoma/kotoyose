@@ -1,22 +1,26 @@
 """Rust link app against the Python host and the actual IPC runner."""
 
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 import ctypes
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 from signal import SIGHUP, SIGKILL, SIGSTOP, SIGTERM
 import shutil
 import subprocess
 import sys
+import tarfile
 from textwrap import dedent
 from urllib.parse import urlsplit
 
 import httpx
 import pytest
 
+from kotoyose import child_update
 from kotoyose.child_catalog import component_rows
 from kotoyose.child_client import enroll_child
 from kotoyose.child_lock import child_lock
@@ -49,6 +53,7 @@ def binary():
     result = subprocess.run(
         [cargo, "build", "--locked", "--release", "--target-dir", str(target)],
         cwd=ROOT / "child-app", capture_output=True, text=True, timeout=240,
+        env={**os.environ, "KOTOYOSE_CHILD_BUILD_ID": "a" * 40},
     )
     assert result.returncode == 0, result.stderr
     return target / "release" / "kotoyose-child-app"
@@ -207,6 +212,230 @@ async def test_ui_starts_settings_and_link_for_an_enrolled_child(binary, host, c
         assert not (home / "starts").exists()
 
 
+async def test_linux_source_has_no_offer_and_preserves_local_guards(binary, host, child_env, tmp_path):
+    from tests.test_child_update import staged
+
+    home, env = child_env
+    dist = tmp_path / "dist"
+    platform = platform_key()
+    metadata = staged(dist, platform=platform, build="b" * 40)
+    host.update_dir = tmp_path / "updates"
+    child_update.publish(dist, host.update_dir, metadata["version"], platform)
+    await enroll_child(issue(host), home, name="dev")
+    async with running(binary, env, "ui", capture_url=True) as (proc, _):
+        url = await read_settings_url(proc)
+        async with httpx.AsyncClient(base_url=f"http://{url.netloc}", trust_env=False) as client:
+            origin = {"Origin": str(client.base_url).rstrip("/")}
+            session = await client.post("/api/session", headers=origin, json={"code": url.fragment})
+            headers = {**origin, "Authorization": f"Bearer {session.json()['token']}"}
+            for _ in range(100):
+                status = (await client.get("/api/status", headers=headers)).json()
+                if status["link"]["connection"] == "connected":
+                    break
+                await asyncio.sleep(0.02)
+            assert status["link"]["connection"] == "connected"
+            assert host.list_children()[0]["update_offer"] is None
+            assert child_update.FEATURE not in host.hello_payloads[-1]["features"]
+            assert status["build_id"] == "a" * 40
+            assert status["update"]["offer"] is None
+            assert not status["can_update"] and not status["restart_needed"]
+            request = {"action": "download", "sha256": metadata["sha256"], "defer": False}
+            assert (await client.post("/api/update", headers=origin, json=request)).status_code == 401
+            assert (await client.post("/api/update", headers={**headers, "Origin": "http://localhost"}, json=request)).status_code == 403
+            assert (await client.post("/api/update", headers={**headers, "Host": "localhost"}, json=request)).status_code == 403
+            assert (await client.post("/api/update", headers=headers, json=request)).status_code == 409
+            assert (await client.post("/api/action", headers=headers, json={"restart": True})).status_code == 409
+        assert not list(home.glob("update-*.tar.gz"))
+
+
+@asynccontextmanager
+async def update_settings(url):
+    async with httpx.AsyncClient(base_url=f"http://{url.netloc}", trust_env=False) as client:
+        origin = {"Origin": str(client.base_url).rstrip("/")}
+        token = (await client.post("/api/session", headers=origin, json={"code": url.fragment})).json()["token"]
+        client.headers.update({**origin, "Authorization": f"Bearer {token}"})
+        yield client
+
+
+def packaged_child(folder, binary, env, *, different_build=False, fail_pip=False):
+    folder.mkdir()
+    (folder / "bin" / "parts").mkdir(parents=True)
+    (folder / "bin" / "parts" / "kotoyose-fixture.whl").touch()
+    (folder / "bin" / "parts" / "requirements.txt").touch()
+    data = binary.read_bytes()
+    marker = re.search(rb"KOTOYOSE_CHILD_BUILD:([a-f0-9]{40}(?:-dirty-[a-f0-9]{12})?)\x00", data)
+    assert marker is not None
+    build = marker[1]
+    if different_build:
+        new_build = (b"f" if build.startswith(b"0") else b"0") + build[1:]
+        data = data[:marker.start(1)] + new_build + data[marker.end(1):]
+        build = new_build
+    app = folder / "bin" / "kotoyose-child-app"
+    app.write_bytes(data)
+    app.chmod(0o700)
+    python = folder / "python" / "bin" / "python3"
+    python.parent.mkdir(parents=True)
+    python.write_text(
+        f'#!/bin/sh\nif [ "${{4:-}}" = pip ]; then exit {int(fail_pip)}; fi\n'
+        f'exec {shlex.quote(env["KOTOYOSE_CHILD_PYTHON"])} "$@"\n'
+    )
+    python.chmod(0o700)
+    shutil.copy2(ROOT / "child-app" / "installer" / "install-linux.sh", folder / "install.sh")
+    return build.decode()
+
+
+@pytest.mark.parametrize("outcome", ["updated", "repair_failed", "link_lost"])
+async def test_linux_applies_verified_package_or_keeps_old_running_build(binary, host, child_env, tmp_path, outcome, monkeypatch):
+    from tests.test_child_update import staged
+
+    home, env = child_env
+    version = current_package_version()
+    first = tmp_path / f"kotoyose-child-{version}"
+    old_build = packaged_child(first, binary, env)
+    code, _, error = await invoke("/bin/sh", env, str(first / "install.sh"))
+    assert code == 0, error
+    assert not home.exists()
+    package_root = Path(env["HOME"]) / ".local" / "share" / "kotoyose-child-app"
+    launcher = Path(env["HOME"]) / ".local" / "bin" / "kotoyose-child-app"
+    pointer = package_root / "current"
+    previous = pointer.resolve()
+    assert previous.name == f"{version}-{old_build}"
+
+    folder = tmp_path / "next"
+    new_build = packaged_child(folder, binary, env, different_build=True, fail_pip=outcome == "repair_failed")
+    archive = tmp_path / "archive.tar.gz"
+    with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT) as stream:
+        stream.add(folder, arcname=f"kotoyose-child-{version}")
+    dist = tmp_path / "dist"
+    platform = platform_key()
+    metadata = staged(dist, archive.read_bytes(), platform=platform, version=version, build=new_build)
+    host.update_dir = tmp_path / "updates"
+    child_update.publish(dist, host.update_dir, version, platform, allow_dirty=True)
+    await enroll_child(issue(host), home, name="dev")
+    stale_extract = previous.parent / ".install-stale"
+    stale_extract.mkdir()
+
+    if outcome == "link_lost":
+        async def lose_link(_publication, send):
+            with archive.open("rb") as source:
+                data = base64.b64encode(source.read(32)).decode()
+            await send("app_update_chunk", {"offset": 0, "data": data})
+            await host.live_for("dev").ws.close()
+
+        monkeypatch.setattr(child_update.Publication, "stream", lose_link)
+
+    async with running(launcher, env, "ui", capture_url=True) as (proc, _):
+        async with update_settings(await read_settings_url(proc)) as client:
+            async with asyncio.timeout(8):
+                while True:
+                    status = (await client.get("/api/status")).json()
+                    if status["update"]["offer"] is not None:
+                        break
+                    await asyncio.sleep(0.02)
+            assert status["update"]["offer"] == metadata
+            assert status["can_update"] and status["build_id"] == old_build
+            assert not status["restart_needed"]
+            assert not stale_extract.exists()
+            started = await client.post("/api/update", json={
+                "action": "download", "sha256": metadata["sha256"], "defer": False,
+            })
+            assert started.status_code == 202
+            if outcome != "updated":
+                error = "disconnect" if outcome == "link_lost" else "setup"
+                async with asyncio.timeout(8):
+                    while True:
+                        status = (await client.get("/api/status")).json()
+                        if status["update"]["phase"] == "idle" and status["update"]["error"] == error:
+                            break
+                        await asyncio.sleep(0.02)
+                assert status["build_id"] == old_build and pointer.resolve() == previous
+                assert not (previous.parent / f"{version}-{new_build}").exists()
+                assert not list(home.glob("update-download-*"))
+                return
+
+        async with update_settings(await read_settings_url(proc)) as client:
+            status = (await client.get("/api/status")).json()
+            assert status["build_id"] == new_build and not status["restart_needed"]
+        live = await eventually(lambda: host.list_children()[0]["build_id"] == new_build)
+        assert live and proc.returncode is None
+        assert pointer.resolve().name == f"{version}-{new_build}"
+        assert previous.is_dir()
+        assert not (pointer / ".kotoyose-child-installing").exists()
+        assert not list(home.glob("update-download-*"))
+
+
+@pytest.mark.parametrize("manager_available", [False, True])
+async def test_linux_install_optionally_enables_a_user_service(binary, child_env, tmp_path, manager_available):
+    home, env = child_env
+    config = tmp_path / "user-config"
+    mock_bin = tmp_path / "mock-bin"
+    mock_bin.mkdir()
+    calls = tmp_path / "systemctl-calls"
+    systemctl = mock_bin / "systemctl"
+    systemctl.write_text(
+        f'#!/bin/sh\nprintf "%s\n" "$*" >> {shlex.quote(str(calls))}\n'
+        'case "$2" in\n'
+        f'  show-environment) exit {int(not manager_available)} ;;\n'
+        '  is-enabled) echo not-found; exit 4 ;;\n'
+        '  daemon-reload|enable) exit 0 ;;\n'
+        '  *) exit 2 ;;\n'
+        'esac\n'
+    )
+    systemctl.chmod(0o700)
+    env = {**env, "XDG_CONFIG_HOME": str(config), "PATH": f"{mock_bin}:{env['PATH']}"}
+    package = tmp_path / f"kotoyose-child-{current_package_version()}"
+    packaged_child(package, binary, env)
+    code, output, error = await invoke("/bin/sh", env, str(package / "install.sh"), "--systemd")
+    assert code == 0, error
+    assert not home.exists()
+    unit = config / "systemd/user/kotoyose-child.service"
+    if manager_available:
+        assert calls.read_text().splitlines() == [
+            "--user show-environment", "--user is-enabled kotoyose-child.service",
+            "--user daemon-reload", "--user enable kotoyose-child.service",
+        ]
+        assert unit.read_text().startswith("# managed-by kotoyose\n")
+        assert "ExecStart=%h/.local/share/kotoyose-child-app/current/bin/kotoyose-child-app run" in unit.read_text()
+        assert "systemctl --user start kotoyose-child.service" in output
+    else:
+        assert calls.read_text().splitlines() == ["--user show-environment"]
+        assert not unit.exists()
+        assert "~/.local/bin/kotoyose-child-app run" in output
+
+
+async def test_restart_uses_the_build_installed_in_current(binary, child_env, tmp_path):
+    home, env = child_env
+    version = current_package_version()
+    releases = Path(env["HOME"]) / ".local" / "share" / "kotoyose-child-app" / "versions"
+    releases.mkdir(parents=True)
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    old_build = packaged_child(first, binary, env)
+    new_build = packaged_child(second, binary, env, different_build=True)
+    for tree, build in [(first, old_build), (second, new_build)]:
+        (tree / ".kotoyose-child-install").write_text(build)
+        (tree / "python/bin/kotoyose-ready").touch()
+        tree.rename(releases / f"{version}-{build}")
+    current = releases.parent / "current"
+    current.symlink_to(releases / f"{version}-{old_build}")
+    app = current / "bin" / "kotoyose-child-app"
+
+    async with running(app, env, "ui", capture_url=True) as (proc, _):
+        async with update_settings(await read_settings_url(proc)) as client:
+            assert not (await client.get("/api/status")).json()["restart_needed"]
+            replacement = current.with_name("next")
+            replacement.symlink_to(releases / f"{version}-{new_build}")
+            replacement.replace(current)
+            assert (await client.get("/api/status")).json()["restart_needed"]
+            result = await client.post("/api/action", json={"restart": True})
+            assert result.status_code == 200
+        async with update_settings(await read_settings_url(proc)) as client:
+            after = (await client.get("/api/status")).json()
+            assert after["build_id"] == new_build
+            assert not after["restart_needed"]
+        assert proc.returncode is None
+
+
 async def test_workspace_policy_save_advertises_new_policy_on_reconnect(binary, host, child_env, tmp_path):
     home, env = child_env
     await enroll_child(issue(host), home, name="dev")
@@ -230,6 +459,7 @@ async def test_workspace_policy_save_advertises_new_policy_on_reconnect(binary, 
                 "policy": {**current["policy"], **summary, "workspace_roots": [f' "{workspace}" ']},
             })
             assert saved.status_code == 200, saved.text
+            assert not (await client.get("/api/status")).json()["restart_needed"]
         await eventually(lambda: host.hello_count > hello_count and host.live_for("dev"))
         assert host.list_children()[0]["workspace_policy"] == summary
 
@@ -343,6 +573,7 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
         live = await eventually(lambda: host.live_for("dev"))
         stamp = live.last_mono
         await eventually(lambda: live.last_mono > stamp + 0.3)
+        assert host.list_children()[0]["build_id"] is None
         assert host.hello_payloads[-1] == {
             "protocol": 2, "version": current_package_version(), "adapters": ["claude.agent-sdk"],
             "features": [

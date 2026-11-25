@@ -319,7 +319,7 @@ pub fn clear_reinstall(python: &Path, provider: &str) -> io::Result<()> {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn has_provider_metadata(entries: &[String], provider: &Provider) -> bool {
     provider.packages.iter().any(|package| {
         let prefix = format!("{}-", package.replace('-', "_"));
@@ -329,7 +329,7 @@ fn has_provider_metadata(entries: &[String], provider: &Provider) -> bool {
     })
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 pub fn carry_provider_repairs(previous: &Path, python: &Path, sites: &[PathBuf]) -> io::Result<()> {
     let mut entries = Vec::new();
     for site in sites {

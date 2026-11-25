@@ -91,6 +91,8 @@ export async function renderChildren(main, { refresh }) {
         rowMeta([
           presence?.label,
           child.version || "no hello",
+          child.build_id ? `Build ${child.build_id}` : null,
+          child.update_offer ? `Update available: ${child.update_offer.version} (${child.update_offer.build_id})` : null,
           presence?.detail || child.last_heartbeat,
         ]),
         el("dl", { class: "kv" }, workspacePolicyFields(child.workspace_policy)),

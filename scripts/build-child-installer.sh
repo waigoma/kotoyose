@@ -12,11 +12,16 @@ elif [[ $# != 0 ]]; then
 fi
 
 version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)([.-][0-9A-Za-z.]+)?$ ]]; then
+if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
     echo "Unsupported installer version: $version" >&2
     exit 1
 fi
 file_version=${BASH_REMATCH[1]}.0
+export GIT_OPTIONAL_LOCKS=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+build_id=$(git rev-parse HEAD)
+dirty=$(git -c core.fsmonitor=false -c core.excludesFile=/dev/null status --porcelain)
+if [[ -n "$dirty" ]]; then build_id+=-dirty-000000000000; fi
+export KOTOYOSE_CHILD_BUILD_ID="$build_id"
 target=x86_64-pc-windows-gnu
 cargo=${CARGO:-$HOME/.cargo/bin/cargo}
 if [[ ! -x "$cargo" ]]; then
@@ -42,7 +47,8 @@ tar -xzf "$archive" -C "$stage" --exclude='*.pdb' --exclude='*/__pycache__'
 test -f "$stage/python/python.exe"
 
 cargo_target="$root/child-app/target"
-"$cargo" build --locked --release --target "$target" --target-dir "$cargo_target" --manifest-path child-app/Cargo.toml
+build=("$cargo" build --locked --release --target "$target" --target-dir "$cargo_target" --manifest-path child-app/Cargo.toml)
+"${build[@]}"
 mkdir -p "$stage/bin/parts" "$stage/licenses"
 cp "$cargo_target/$target/release/"{kotoyose-child-app,kotoyose-child-background}.exe "$stage/bin/"
 x86_64-w64-mingw32-gcc -Os -s -Wall -Wextra -Werror -municode \
@@ -50,38 +56,7 @@ x86_64-w64-mingw32-gcc -Os -s -Wall -Wextra -Werror -municode \
 cp LICENSE "$stage/licenses/Kotoyose.txt"
 "$cargo" metadata --locked --format-version 1 --filter-platform "$target" --manifest-path child-app/Cargo.toml \
     > "$stage/cargo-metadata.json"
-python3 - "$stage" <<'PY'
-import json
-from pathlib import Path
-import shutil
-import sys
-
-stage = Path(sys.argv[1])
-metadata = json.loads((stage / 'cargo-metadata.json').read_bytes())
-resolved = {node['id']: node['deps'] for node in metadata['resolve']['nodes']}
-pending = [metadata['resolve']['root']]
-used = set(pending)
-while pending:
-    for dependency in resolved[pending.pop()]:
-        package = dependency['pkg']
-        if package not in used and any(kind['kind'] is None for kind in dependency['dep_kinds']):
-            used.add(package)
-            pending.append(package)
-lines = []
-for package in metadata['packages']:
-    if package['id'] not in used or package['source'] is None:
-        continue
-    name = f"{package['name']}-{package['version']}"
-    lines.append(f"{name}  {package['license'] or package['license_file']}")
-    source = Path(package['manifest_path']).parent
-    for path in source.iterdir():
-        if path.is_file() and path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'NOTICE', 'AUTHORS', 'COPYRIGHT')):
-            shutil.copyfile(path, stage / 'licenses' / f'{name}-{path.name}')
-    if package['license_file']:
-        license = source / package['license_file']
-        shutil.copyfile(license, stage / 'licenses' / f'{name}-{license.name}')
-(stage / 'licenses' / 'Rust-dependencies.txt').write_text('\n'.join(sorted(lines)) + '\n', encoding='utf-8')
-PY
+python3 child-app/installer/rust_licenses.py "$stage"
 
 uv build --no-config --no-python-downloads --default-index https://pypi.org/simple \
     --wheel --no-create-gitignore --out-dir "$stage/bin/parts"
@@ -90,6 +65,20 @@ readarray -t wheels < <(find "$stage/bin/parts" -maxdepth 1 -name 'kotoyose-*.wh
 
 PYTHONPATH=src python3 -B child-app/installer/build_payload.py "$stage"
 
+download_source=(--index-url https://pypi.org/simple)
+if [[ -n ${CHILD_RUNTIME_WHEELS:-} ]]; then
+    download_source=(--no-index --find-links "$CHILD_RUNTIME_WHEELS")
+fi
+PIP_CONFIG_FILE=/dev/null python3 -m pip --isolated --disable-pip-version-check --no-cache-dir download \
+    "${download_source[@]}" --require-hashes --no-deps --only-binary=:all: \
+    --platform win_amd64 --python-version 3.13.18 --implementation cp --abi cp313 \
+    --dest "$stage/bin/parts/runtime" -r "$stage/windows-runtime.txt"
+
+cp child-app/installer/setup.nsi "$stage/setup.nsi"
+if [[ -n "$dirty" ]]; then
+    build_id=$(python3 child-app/installer/payload_fingerprint.py "$stage" "$build_id" \
+        bin python licenses stop-child.exe provider-repairs.nsh setup.nsi)
+fi
 if $stage_only; then
     keep_stage=true
     printf 'Installer payload: %s\n' "$stage"
@@ -103,7 +92,8 @@ fi
 
 name=KotoyoseChild-Setup-$version.exe
 makensis -V2 -INPUTCHARSET UTF8 "-DPAYLOAD=$stage" "-DOUTPUT=$stage/$name" \
-    "-DPRODUCT_VERSION=$version" "-DFILE_VERSION=$file_version" child-app/installer/setup.nsi
+    "-DPRODUCT_VERSION=$version" "-DFILE_VERSION=$file_version" "-DBUILD_ID=$build_id" "$stage/setup.nsi"
 (cd "$stage" && sha256sum "$name" > "$name.sha256")
-mv -- "$stage/$name" "$stage/$name.sha256" dist/
-ls -lh "dist/$name" "dist/$name.sha256"
+python3 child-app/installer/package_metadata.py "$stage" "$name" "$version" "$build_id"
+mv -- "$stage/$name" "$stage/$name.sha256" "$stage/$name.json" dist/
+ls -lh "dist/$name" "dist/$name.sha256" "dist/$name.json"

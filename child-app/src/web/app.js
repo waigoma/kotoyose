@@ -60,6 +60,24 @@ const text = {
   startAtSignIn: "Start at Windows sign-in",
   autostartHint: "Turning this on removes the old KotoyoseChild scheduled task if it exists.",
   appControls: "App controls",
+  appUpdate: "App update",
+  updateAvailable: (offer) => `Update available: ${offer.version} (${offer.build_id})`,
+  updateManual: "Update by hand. In your checkout, switch to the new release, run uv sync and cargo build --locked --release --manifest-path child-app/Cargo.toml, then restart.",
+  updateDefer: "Install on restart",
+  updateDownloading: (received, size) => `Downloading and verifying… ${Math.floor(100 * received / size)}%`,
+  updateWaiting: "Waiting for active and queued work to finish before installing.",
+  updateDeferred: "Update verified. Select Restart under App controls to install it.",
+  updateInstalling: "Installing update. Settings will reopen when the app starts.",
+  updateInterrupt: "Interrupt and update",
+  updateRetry: (seconds) => `The host is busy. Try again in ${seconds} s.`,
+  updateError: (code) => ({
+    download: "The host could not send this update. Try again or ask the host operator to check the publication.",
+    disconnect: "The link disconnected. The downloaded update was discarded.",
+    timeout: "The update download timed out. Try again.",
+    verify: "The download did not match the offered installer. Ask the host operator to check the publication.",
+    storage: "The installer could not be saved in the child state folder.",
+    setup: "The app update failed. The previous build is still installed. Open the log folder to check repair.log.",
+  })[code],
   restart: "Restart",
   stop: "Stop",
   recentLogs: "Recent logs",
@@ -287,7 +305,43 @@ function show(id, value) {
   byId(id).hidden = value == null;
 }
 
-function renderStatus({ link, enrolled, version, runner_bytes: bytes }) {
+let appUpdateOffer;
+let appUpdateRetryAfter;
+let appUpdateRequestPending = false;
+
+function renderUpdate(update, canUpdate, restartNeeded, work) {
+  const { offer, phase, received, error, retry_after: retryAfter } = update ?? {};
+  appUpdateOffer = offer;
+  appUpdateRetryAfter = retryAfter;
+  byId('update-card').hidden = canUpdate !== false && !offer && !error && phase !== 'installing';
+  show('update-offer', offer ? text.updateAvailable(offer) : null);
+  const canStart = !!offer && canUpdate && phase === 'idle';
+  byId('update-start').hidden = !canStart;
+  byId('update-start').disabled = appUpdateRequestPending || !!retryAfter;
+  byId('update-defer-field').hidden = !canStart;
+  byId('update-interrupt').hidden = phase !== 'waiting' || !work;
+  const progress = byId('update-progress');
+  progress.hidden = phase !== 'downloading';
+  if (!progress.hidden && offer) {
+    progress.max = offer.size;
+    progress.value = received;
+  }
+  const next = {
+    requested: text.loading,
+    downloading: offer && text.updateDownloading(received, offer.size),
+    waiting: text.updateWaiting,
+    deferred: text.updateDeferred,
+    installing: text.updateInstalling,
+  };
+  show('update-state', canUpdate === false ? text.updateManual :
+    (canStart && retryAfter ? text.updateRetry(retryAfter) : (next[phase] ?? null)));
+  message('update-error', text.updateError(error), !!error);
+  const restart = byId('restart');
+  if (restartNeeded && restart.hidden) byId('app-controls').open = true;
+  restart.hidden = !restartNeeded;
+}
+
+function renderStatus({ link, enrolled, version, runner_bytes: bytes, update, can_update, restart_needed }) {
   const needsEnrollment = !enrolled || ['unregistered', 'stopped'].includes(link.connection);
   let state = text.notEnrolled;
   let tone = '';
@@ -325,6 +379,7 @@ function renderStatus({ link, enrolled, version, runner_bytes: bytes }) {
   byId('runner-dot').className = link.runner ? 'dot positive' : 'dot';
   show('memory', link.runner ? (bytes == null ? text.noMemory : text.memoryMiB(bytes)) : null);
   message('interrupt-hint', link.work ? text.exitInterrupt(link.work) : '');
+  renderUpdate(update, can_update, restart_needed, link.work);
   const navigate = enrollmentNeeded === undefined || (needsEnrollment && !enrollmentNeeded);
   enrollmentNeeded = needsEnrollment;
   if (navigate) {
@@ -343,7 +398,7 @@ function updateHeartbeat() {
   stopHeartbeat();
   if (closed || !token || document.visibilityState !== 'visible') return;
   const heartbeat = () => operate('status-message', null, refreshStatus);
-  heartbeatTimer = setInterval(heartbeat, activePage === 'connection' ? 5_000 : 60_000);
+  heartbeatTimer = setInterval(heartbeat, { connection: 5_000, settings: 1_000 }[activePage] ?? 60_000);
   heartbeat();
 }
 
@@ -740,6 +795,28 @@ byId('autostart').onchange = (event) => {
     }
   });
 };
+
+byId('update-start').onclick = async (event) => {
+  if (!appUpdateOffer || appUpdateRequestPending || appUpdateRetryAfter) return;
+  const button = event.currentTarget;
+  appUpdateRequestPending = true;
+  button.disabled = true;
+  try {
+    await operate('update-message', null, async () => {
+      await api('update', { action: 'download', sha256: appUpdateOffer.sha256, defer: byId('update-defer').checked });
+      await refreshStatus();
+    });
+  } finally {
+    appUpdateRequestPending = false;
+    if (!closed) button.disabled = !!appUpdateRetryAfter;
+  }
+};
+
+byId('update-interrupt').onclick = (event) => operate('update-message', event.currentTarget, async () => {
+  const link = await refreshStatus();
+  if (!link.work || !window.confirm(text.exitInterrupt(link.work))) return;
+  await api('update', { action: 'interrupt' });
+});
 
 for (const id of ['restart', 'stop']) {
   byId(id).onclick = (event) => operate('action-message', event.currentTarget, async () => {

@@ -9,6 +9,11 @@ if [[ $# != 1 ]]; then
     echo "Usage: $0 path/to/KotoyoseChild-Setup-<version>.exe" >&2
     exit 2
 fi
+# Wine can expose invalid standard handles to console Python in a headless shell.
+if [[ ! -t 0 || ! -t 1 || ! -t 2 ]]; then
+    printf -v smoke_command '%q ' "$0" "$@"
+    SHELL=/bin/bash exec script -qec "$smoke_command" /dev/null
+fi
 if [[ -z ${DISPLAY:-} ]]; then
     exec xvfb-run -a "$0" "$@"
 fi
@@ -51,6 +56,17 @@ wait_for_exit() {
     return 1
 }
 
+wait_for_settings() {
+    for (( attempt = 0; attempt < 150; attempt++ )); do
+        if find "$WINEPREFIX/drive_c/users" -path '*/kotoyose-child/settings.port' -print -quit | grep -q .; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    echo 'Setup did not reopen Settings.' >&2
+    return 1
+}
+
 # NSIS requires /D to be last and the path to be passed without literal quotes.
 custom='C:\Program Choices\Kotoyose Test'
 expected_exe="$custom\\$version\bin\kotoyose-child-background.exe"
@@ -65,6 +81,9 @@ test -f "$installed/python/kotoyose-ready"
 test -f "$install_root/Uninstall.exe"
 test -f "$installed/bin/parts/requirements-claude.txt"
 test -f "$installed/bin/parts/requirements-codex.txt"
+test -f "$installed/bin/child-build-id"
+wait_for_settings
+wine "$installed/bin/kotoyose-child-app.exe" quit
 repair_log=$(find "$WINEPREFIX/drive_c/users" -path '*/kotoyose-child/logs/repair.log' -print -quit)
 test -n "$repair_log"
 grep -F 'pip: exit code: 0' "$repair_log"
@@ -186,26 +205,30 @@ mkdir -p "$old/bin"
 : > "$old/bin/kotoyose-child-app.exe"
 mkdir -p "$install_root/notes"
 echo keep > "$install_root/notes/keep.txt"
-wine reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\KotoyoseChild' /v DisplayVersion /d 0.0.1 /f
+arp='HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\KotoyoseChild'
+wine reg delete "$arp" /v InstalledBuildDirectory /f
+wine reg add "$arp" /v DisplayVersion /d 0.0.1 /f
 wine "$installed/bin/kotoyose-child-app.exe" ui > "$scratch/upgrade-url" &
 upgrade_pid=$!
 wait_for_output "$scratch/upgrade-url"
 grep -q '^http://127\.0\.0\.1:' "$scratch/upgrade-url"
 endpoint=$(find "$WINEPREFIX/drive_c/users" -path '*/kotoyose-child/instance.endpoint' -print -quit)
 test -f "$endpoint"
-rm -- "$installed/python/kotoyose-ready"
-wine cmd.exe /c "start /wait C:\kotoyose-setup.exe /S /D=$custom"
+# This is the same setup mode used by Settings. Keep the previous app and runtime intact.
+wine cmd.exe /c "start /wait C:\kotoyose-setup.exe /S /UPDATE"
 wait_for_exit "$upgrade_pid"
 wait "$upgrade_pid"
-test ! -e "$endpoint"
+wait_for_settings
+build_id=$(cat "$installed/bin/child-build-id")
+updated="$install_root/$version-$build_id"
 test -f "$installed/python/kotoyose-ready"
+test -f "$updated/python/kotoyose-ready"
 test -f "$old/bin/kotoyose-child-app.exe"
-echo 'Wine silent upgrade gracefully closed the running app and installed the runtime.'
-if [[ -f "$installed/python/claude.needs-reinstall" ]]; then
-    echo 'Upgrade kept Claude for Repair.'
-else
-    wine "$installed/python/python.exe" -I -c 'from importlib.util import find_spec; assert find_spec("claude_agent_sdk") is not None'
-fi
+test -f "$updated/python/claude.needs-reinstall"
+wine reg query "$arp" /v InstalledBuildDirectory | grep -F "$version-$build_id"
+wine "$updated/bin/kotoyose-child-app.exe" quit
+test ! -e "$endpoint"
+echo 'Wine silent update kept the previous app, recorded provider repair, and reopened Settings.'
 
 # start /wait under Wine does not surface the installer exit code, so check the files.
 wine cmd.exe /c "start /wait C:\kotoyose-setup.exe /S /D=C:\." || true
@@ -220,8 +243,9 @@ fixture="$WINEPREFIX/drive_c/kotoyose-fake-bin/claude.exe"
 outside="$WINEPREFIX/drive_c/kotoyose-fake-bin/kotoyose-child-background.exe"
 cp -- "$fixture" "$old/bin/kotoyose-child-background.exe"
 cp -- "$fixture" "$old/python/python.exe"
+touch "$old/kotoyose-child.install"
 cp -- "$fixture" "$outside"
-wine reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\KotoyoseChild' /v DisplayVersion /d 0.0.1 /f
+wine reg add "$arp" /v InstalledBuildDirectory /d 0.0.1 /f
 wine "$old/bin/kotoyose-child-background.exe" --hold-lock > "$scratch/legacy-ready" &
 legacy_pid=$!
 wine "$old/python/python.exe" --hold > "$scratch/python-ready" &
@@ -242,10 +266,11 @@ kill -0 "$outside_pid"
 kill -KILL "$outside_pid"
 wait "$outside_pid" || true
 for (( attempt = 0; attempt < 100; attempt++ )); do
-    [[ -d "$installed" ]] || break
+    [[ -d "$installed" || -d "$updated" || -d "$old" ]] || break
     sleep 0.1
 done
 test ! -d "$installed"
+test ! -d "$updated"
 test ! -d "$old"
 test -f "$install_root/keep-me.txt"
 test -f "$install_root/notes/keep.txt"
