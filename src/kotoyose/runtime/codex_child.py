@@ -50,6 +50,9 @@ def _mcp_config(servers: dict[str, dict]) -> tuple[dict[str, dict], dict[str, st
             entry = {
                 "url": server["url"], "enabled": True,
                 "disabled_tools": server.get("disabled_tools", []),
+                # The child owner approved this server (host publication or child policy). Codex runs
+                # with approval_policy never, so without this every MCP tool call is declined.
+                "default_tools_approval_mode": "approve",
             }
             # The loopback bearer is an env var name on the command line. Codex adds "Bearer ".
             if headers.get("Authorization") == authorization_header() and AUTH_ENV in relay_process_env():
@@ -72,6 +75,7 @@ def _mcp_config(servers: dict[str, dict]) -> tuple[dict[str, dict], dict[str, st
         config[name] = {
             "command": command, "args": args, "env": {}, "env_vars": list(names.values()),
             "disabled_tools": server.get("disabled_tools", []), "enabled": True,
+            "default_tools_approval_mode": "approve",
         }
     return config, env
 

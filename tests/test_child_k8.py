@@ -440,6 +440,8 @@ async def test_sdk_checks_effective_mcp_before_starting_a_thread(monkeypatch, ca
     server = {
         "command": "allowed", "args": [], "disabled_tools": ["write"], "enabled": True,
         "cwd": None, "env": None, "env_vars": [], "required": False, "startup_timeout_sec": 10, "tool_timeout_sec": 60,
+        # Real Codex reports the approval mode the child configured (verified with Codex 0.170.0).
+        "default_tools_approval_mode": "approve",
     }
     servers = {"files": server}
     match case:
@@ -533,7 +535,7 @@ def test_output_guard_redacts_env_keys_and_never_reads_login_files(tmp_path, mon
 async def test_local_codex_mcp_outside_policy_is_disabled_for_the_turn(monkeypatch):
     # A child whose ~/.codex/config.toml has its own MCP servers must still run Codex turns:
     # those servers are disabled for the session (enabled=false override) instead of refusing the turn.
-    server = {"command": "allowed", "args": [], "disabled_tools": [], "enabled": True, "env": None, "env_vars": []}
+    server = {"command": "allowed", "args": [], "disabled_tools": [], "enabled": True, "env": None, "env_vars": [], "default_tools_approval_mode": "approve"}
     first = _sdk_with_config({"mcp_servers": {"files": server, "mine": {"command": "local", "enabled": True}}})
     second = _sdk_with_config({"mcp_servers": {"files": server, "mine": {"command": "local", "enabled": False}}})
     configs = []

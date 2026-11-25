@@ -119,7 +119,7 @@ async def test_codex_child_launch_and_mcp_retry_golden(tmp_path, monkeypatch, ch
     assert payload["preset"]["codex"] == {"sandbox": "full-access", "timeout": 12}
     assert "codex_home" not in payload["preset"]
 
-    allowed = {"command": "local-files", "args": ["--read"], "enabled": True}
+    allowed = {"command": "local-files", "args": ["--read"], "enabled": True, "default_tools_approval_mode": "approve"}
     first, second = [
         _sdk_with_config({"mcp_servers": {"files": allowed, "local-extra": {"command": "extra", "enabled": enabled}}})
         for enabled in (True, False)
@@ -150,7 +150,7 @@ async def test_codex_child_launch_and_mcp_retry_golden(tmp_path, monkeypatch, ch
                 model="gpt-5", cwd=str(tmp_path), developer_instructions=None,
                 sandbox=Sandbox.workspace_write, approval_mode=ApprovalMode.deny_all,
             )
-            table = 'mcp_servers={"files"={"command"="local-files", "args"=["--read"], "env"={}, "env_vars"=[], "disabled_tools"=[], "enabled"=true}}'
+            table = 'mcp_servers={"files"={"command"="local-files", "args"=["--read"], "env"={}, "env_vars"=[], "disabled_tools"=[], "enabled"=true, "default_tools_approval_mode"="approve"}}'
             for sdk_config, disabled in zip(configs, ((), ("mcp_servers.local-extra.enabled=false",)), strict=True):
                 overrides = (
                     "project_doc_max_bytes=0", "agents.enabled=false", table, *disabled,
