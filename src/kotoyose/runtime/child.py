@@ -10,7 +10,10 @@ import hashlib
 import json
 from collections.abc import AsyncIterator
 from typing import Any, NoReturn
+from uuid import uuid4
 
+from .. import delegation
+from ..child_mcp import RELAY_WRITE_TIMEOUT, relay_turn_timeout
 from ..child_mcp_host import HostMcpTurn, select_publications
 from ..child_projection import child_provider
 from ..child_protocol import (
@@ -24,7 +27,8 @@ from ..child_sdk_skills import (
 )
 from ..provider_data import UNRESTRICTED, UNRESTRICTED_PLATFORM, child_capability, require_unrestricted_alias
 from ..child_server import active_child_hub
-from ..config import HarnessConfig, ModelPreset, get_config, resolve_prompt_texts, resolve_skill_fallback_texts
+from ..config import HarnessConfig, ModelPreset, get_client, get_config, resolve_prompt_texts, resolve_skill_fallback_texts
+from ..delegation import MCP_NAME
 from ..provider_spec import CODEX_PRESET_OVERRIDES, PROMPT_PREFIX_SKILL_FORMAT, SDK_SKILL_FORMATS
 from ..registry import registry
 from ..skill_folders import SkillFolder, encode_skill_folders
@@ -104,6 +108,8 @@ class ChildRuntimeSession:
         cwd: str | None,
         client_allows_full: bool = False,
         request_headers: dict[str, str] | None = None,
+        delegation_parent: delegation.DelegationParent | None = None,
+        delegation_app=None,
     ) -> None:
         self.name = name
         self.provider = provider
@@ -113,6 +119,10 @@ class ChildRuntimeSession:
         self.conversation_key = conversation_key
         self.cwd = cwd
         self._client_allows_full = client_allows_full
+        self._delegation_app = delegation_app
+        self._delegation_parent = delegation_parent
+        self._delegation_scope = uuid4().hex if delegation_parent is not None else None
+        self._delegation_grants: dict[int, delegation.DelegationGrant] = {}
         declared = {key.lower() for key in preset.required_request_headers}
         self._request_headers = {key: value for key, value in (request_headers or {}).items() if key.lower() in declared}
         self._closed = False
@@ -120,6 +130,16 @@ class ChildRuntimeSession:
     async def disconnect(self) -> None:
         """この host 側の proxy を閉じる。child 側の温かい session は、次のリンクまで残る。"""
         self._closed = True
+        for grant in self._delegation_grants.values():
+            delegation.revoke(grant)
+        self._delegation_grants.clear()
+
+    def _delegation_targets(self, cfg: HarnessConfig, preset: ModelPreset) -> frozenset[str]:
+        parent = self._delegation_parent
+        caller = get_client(parent.client_id, cfg) if parent is not None else None
+        if caller is None:
+            raise ValueError("Kotoyose delegation requires the calling client")
+        return frozenset(alias for alias in preset.delegates if "*" in caller.models or alias in caller.models)
 
     async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
         """stream の最後の結果を返す。途中の失敗は RuntimeTurnError。"""
@@ -140,6 +160,7 @@ class ChildRuntimeSession:
             _offline(self.name)
         hub, live = require_child_link(self.name, self.provider)
         refs = [ref.removeprefix("host:") for ref in self.preset.mcp_refs if ref.startswith("host:")]
+        delegation_targets = None
         try:
             cfg = get_config() if refs else self.config
             publications = select_publications(cfg, refs, hub.identity.secret, live) if refs else {}
@@ -147,6 +168,8 @@ class ChildRuntimeSession:
                 current = cfg.models.get(self.alias)
                 if current is None or current.on != self.preset.on or current.mcp_refs != self.preset.mcp_refs:
                     raise ValueError("child turn alias MCP references changed")
+                if MCP_NAME in publications:
+                    delegation_targets = self._delegation_targets(cfg, current)
             payload = build_turn_payload(
                 alias=self.alias, config=self.config, preset=self.preset,
                 conversation_key=self.conversation_key, cwd=self.cwd, prompt=prompt, live=live,
@@ -158,17 +181,28 @@ class ChildRuntimeSession:
             ) from exc
         stream = hub.allocate_stream()
         queue = live.mux.queue(stream)
-        relay = HostMcpTurn(
-            hub, live, stream, self.alias, publications, self._request_headers, self.preset.timeout_seconds or 600.0,
-        ) if publications else None
-        if relay is not None:
-            payload["host_mcp_grant"] = relay.grant
-            live.mux.mcp_turns[stream] = relay
+        relay = None
         sent = finished = False
         deadline = None
         if self.preset.timeout_seconds is not None:
             deadline = asyncio.get_running_loop().time() + self.preset.timeout_seconds
         try:
+            if publications:
+                timeout = relay_turn_timeout(self.preset.timeout_seconds)
+                grant = None
+                parent = self._delegation_parent
+                if delegation_targets is not None and parent is not None:
+                    _, grant = delegation.issue(
+                        parent.client_id, self.alias, self.conversation_key, delegation_targets,
+                        parent_depth=0, ttl=timeout, api_key_name=parent.api_key_name, scope=self._delegation_scope,
+                    )
+                    self._delegation_grants[stream] = grant
+                relay = HostMcpTurn(
+                    hub, live, stream, self.alias, publications, self._request_headers, timeout,
+                    delegation_grant=grant, delegation_app=self._delegation_app,
+                )
+                payload["host_mcp_grant"] = relay.grant
+                live.mux.mcp_turns[stream] = relay
             sent = await hub.send_frame(self.name, stream, "turn", payload, link=live)
             if not sent:
                 _offline(self.name)
@@ -213,22 +247,31 @@ class ChildRuntimeSession:
                     yield _result_from_payload(frame.payload, self.provider)
                     return
                 elif frame.kind == "error":
-                    finished = True
+                    finished = relay is None or not relay.reply_failed
                     # A child-supplied retryable flag must not retry a tools/call that already ran.
                     raise _turn_error(
                         frame.payload, self.provider,
                         tool_dispatched=relay is not None and relay.sent_tool_call,
                     )
         finally:
+            if grant := self._delegation_grants.pop(stream, None):
+                delegation.revoke(grant)
             if relay is not None:
                 live.mux.mcp_turns.pop(stream, None)
                 await relay.close()
             live.mux.discard(stream)
             if sent and not finished:
-                send = asyncio.create_task(hub.send_frame(self.name, stream, "cancel", {}, link=live))
+                send = asyncio.create_task(self._cancel_remote_turn(hub, live, stream))
                 current = asyncio.current_task()
                 if current is None or not current.cancelling():
                     await send
+
+    async def _cancel_remote_turn(self, hub, live, stream: int) -> None:
+        try:
+            async with asyncio.timeout(RELAY_WRITE_TIMEOUT):
+                await hub.send_frame(self.name, stream, "cancel", {}, link=live)
+        except (OSError, TimeoutError):
+            pass
 
 
 def build_turn_payload(

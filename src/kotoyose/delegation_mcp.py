@@ -2,10 +2,12 @@
 
 import asyncio
 import hmac
+import json
 import secrets
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -22,6 +24,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from . import delegation
+from .child_registry import child_on_name
 from .config import get_config
 from .execution_http import authorize_execution
 from .execution_resources import ExecutionError, agent_profile_allowed, authenticate_client
@@ -49,7 +52,7 @@ def _candidates(request: Request) -> list[dict]:
     for alias, preset in cfg.models.items():
         if alias not in targets or not agent_profile_allowed(alias, policy, settings, config=cfg):
             continue
-        if not preset.delegable or not preset.is_direct_host_chat:
+        if child_on_name(preset.on) is not None or not preset.delegable or not preset.is_direct_host_chat:
             continue
         effective = cfg.preset_for(alias)
         if effective.provider == "print_cli":
@@ -349,6 +352,113 @@ class DelegationMCP:
         else:
             credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token) if token else None
             await authorize_execution(request, credentials)
+
+
+_BUILTIN_TOOLS = (
+    {
+        "name": "list_agents",
+        "description": "List the chat aliases available for delegation.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "ask_agent",
+        "description": "Give another alias a self-contained task, optionally continuing its conversation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "alias": {"type": "string"},
+                "task": {"type": "string"},
+                "conversation_id": {"type": "string"},
+            },
+            "required": ["alias", "task"],
+        },
+    },
+)
+_relay_server: DelegationMCP | None = None
+
+
+def builtin_tools() -> list[dict]:
+    """Tools a child relay may call. Async delegation stays on the host HTTP endpoint."""
+    return [dict(tool) for tool in _BUILTIN_TOOLS]
+
+
+def _tool_result(value: object) -> dict:
+    structured = {"result": value} if isinstance(value, list) else value
+    return {
+        "content": [{"type": "text", "text": json.dumps(value, ensure_ascii=True)}],
+        "structuredContent": structured,
+    }
+
+
+def _tool_error(message: str) -> dict:
+    return {"content": [{"type": "text", "text": delegation.redact_token(message)}], "isError": True}
+
+
+def _relay_request(app) -> Request:
+    """In-process request. Disconnect is the parent task being cancelled, not an HTTP socket."""
+    if app is None:
+        app = SimpleNamespace(state=SimpleNamespace())
+
+    async def receive():
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+        "method": "POST", "scheme": "http", "path": delegation.MCP_PATH,
+        "raw_path": delegation.MCP_PATH.encode(), "query_string": b"", "headers": [],
+        "client": ("127.0.0.1", 0), "server": ("127.0.0.1", 80), "app": app,
+    }
+    return Request(scope, receive)
+
+
+def _tool_server(app) -> DelegationMCP:
+    found = getattr(getattr(app, "state", None), "delegation_mcp", None)
+    if isinstance(found, DelegationMCP):
+        return found
+    global _relay_server
+    if _relay_server is None:
+        _relay_server = DelegationMCP()
+    return _relay_server
+
+
+async def relay_builtin_tool(app, grant: delegation.DelegationGrant | None, name: object, arguments: object) -> dict:
+    """Run list_agents or ask_agent for a child relay. The delegation bearer stays on the host."""
+    if not isinstance(arguments, dict):
+        return _tool_error("Invalid arguments")
+    if grant is None or grant.revoked or grant.expires_at <= time.monotonic():
+        if name == "list_agents" and not arguments:
+            return _tool_result([])
+        return _tool_error("Delegation is unavailable")
+    request = _relay_request(app)
+    request.state.delegation_grant = grant
+    request.state.request_id = "child-delegation"
+    try:
+        principal, policy = authenticate_client(grant.client_id)
+    except ExecutionError as exc:
+        return _tool_error(str(exc))
+    request.state.execution_principal = principal
+    request.state.execution_policy = policy
+    request.state.api_key_name = grant.api_key_name
+    server = _tool_server(app)
+    ctx = SimpleNamespace(request_context=SimpleNamespace(request=request))
+    try:
+        if name == "list_agents":
+            if arguments:
+                return _tool_error("Unexpected arguments")
+            return _tool_result(await server.list_agents(ctx))
+        if name != "ask_agent":
+            return _tool_error("MCP tool is outside the published configuration")
+        alias, task, conversation_id = arguments.get("alias"), arguments.get("task"), arguments.get("conversation_id")
+        if (
+            not isinstance(alias, str) or not isinstance(task, str)
+            or conversation_id is not None and not isinstance(conversation_id, str)
+            or set(arguments) - {"alias", "task", "conversation_id"}
+        ):
+            return _tool_error("Invalid arguments")
+        return _tool_result(await server.ask_agent(alias, task, ctx, conversation_id))
+    except ToolError as exc:
+        return _tool_error(str(exc))
 
 
 def delegation_route() -> Route:

@@ -26,6 +26,7 @@ const text = {
   hostMcpScope: "Tools execute on the host. Tool arguments go to the host and its configured MCP server, and results return to this child.",
   hostMcpEmpty: "No MCP publications from the enrolled host.",
   hostMcpTools: (tools) => `Configured tool preview: ${tools.join(', ')}`,
+  hostMcpDelegates: (aliases) => aliases.length ? `Delegates: ${aliases.join(', ')}` : "No delegates configured.",
   hostMcpAllTools: "All tools",
   hostMcpToolsUpstream: "Tools are defined by the host MCP server.",
   hostMcpVersionChanged: "Version changed",
@@ -527,9 +528,10 @@ async function loadHostMcp() {
     title.textContent = offer.name;
     const details = document.createElement('p');
     details.className = 'hint host-mcp-details';
-    const tools = offer.all_tools
-      ? text.hostMcpAllTools
-      : (offer.tools.length ? text.hostMcpTools(offer.tools) : text.hostMcpToolsUpstream);
+    let tools = text.hostMcpToolsUpstream;
+    if (offer.name === 'kotoyose') tools = text.hostMcpDelegates(offer.tools);
+    else if (offer.all_tools) tools = text.hostMcpAllTools;
+    else if (offer.tools.length) tools = text.hostMcpTools(offer.tools);
     const versionChanged = Object.hasOwn(approved, offer.name) && approved[offer.name] !== offer.version;
     details.textContent = [
       offer.description, tools, offer.command ? text.hostMcpCommand(offer.command) : "",

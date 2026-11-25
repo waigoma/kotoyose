@@ -25,7 +25,7 @@ import structlog
 
 from .agent_spec import driver_manifest
 from .alias_mcp import mcp_reference, validate_mcp_references
-from .child_mcp import approved_versions, valid_version, versions as mcp_versions
+from .child_mcp import approved_versions, relay_turn_timeout, valid_version, versions as mcp_versions
 from .child_mcp_proxy import ChildMcpProxy, pop_relay_env, push_relay_env
 from .child_identity import load_host_pin, load_policy, valid_data_mcp_name
 from .child_launch import child_builder_options
@@ -37,7 +37,7 @@ from .child_projection import bind_login_home, child_provider
 from .child_projection import use_local_cli_login as _use_local_cli_login
 from .child_sdk_skills import validate_legacy_skill_name, validate_turn_files
 from .child_windows import normalize_windows_path, resolve_windows_shim, windows_path_key
-from .config import SESSION_TTL_SECONDS, HarnessConfig, use_config
+from .config import SESSION_TTL_SECONDS, HarnessConfig, use_child_mcp_projection, use_config
 from .provider_spec import CLAUDE_PRESET_OVERRIDES, CODEX_PRESET_OVERRIDES, PROMPT_PREFIX_SKILL_FORMAT, SDK_SKILL_FORMATS
 from .registry import registry
 from .runtime.base import (
@@ -147,7 +147,8 @@ class ChildTurns:
             await asyncio.wait(tasks, timeout=0.75)
 
     def _open_relay(self, stream: int, payload: dict) -> ChildMcpProxy | None:
-        raw = _mapping(payload.get("preset")).get("mcp_refs") or []
+        preset = _mapping(payload.get("preset"))
+        raw = preset.get("mcp_refs") or []
         if not isinstance(raw, list) or not all(isinstance(ref, str) for ref in raw):
             raise ChildTurnError("invalid mcp_refs")
         names = {mcp_reference(ref)[1] for ref in raw if ref.startswith("host:")}
@@ -168,7 +169,10 @@ class ChildTurns:
         for name, version in publications.items():
             if approved.get(name) != version:
                 raise ChildTurnError(f"host MCP '{name}' requires child owner approval for the current published version")
-        return ChildMcpProxy(self._home, fingerprint, stream, self._send, publications, grant)
+        return ChildMcpProxy(
+            self._home, fingerprint, stream, self._send, publications, grant,
+            turn_timeout=relay_turn_timeout(preset.get("timeout_seconds")),
+        )
 
     def begin_shutdown(self) -> None:
         """リンク断と close の両方から呼ぶ。実行中のプロセスツリーを殺し、turn を取り消す。"""
@@ -744,7 +748,8 @@ def _prepare(home: Path, payload: dict, *, relay_mcps: dict[str, dict] | None = 
             "prompt_files": prompt_files,
             "skill_definitions": _skill_definitions(plugin, skill_refs),
         }
-        config = HarnessConfig.model_validate(config_body)
+        with use_child_mcp_projection():
+            config = HarnessConfig.model_validate(config_body)
         config._child_mcp_projection = True
     except Exception as exc:
         _cleanup(temps)
@@ -979,7 +984,7 @@ def _skill_definitions(plugin: Path | None, names: list[str]) -> dict:
 
 
 _PRESET_DROP = {
-    "cwd", "plugins", "mcp_servers", "prompt_file_refs", "skill_refs",
+    "cwd", "plugins", "mcp_servers", "prompt_file_refs", "skill_refs", "delegates",
     "provider", "model", "subscription_only", *CLAUDE_PRESET_OVERRIDES, *CODEX_PRESET_OVERRIDES,
 }
 

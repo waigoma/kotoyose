@@ -520,6 +520,34 @@ test('Workspace shows all tools and a version-changed marker', async () => {
   assert.match(details, /Version changed/);
 });
 
+test('Workspace shows Kotoyose delegation and the delegate names', async () => {
+  const fingerprint = 'a'.repeat(64);
+  const version = 'b'.repeat(64);
+  const delegates = [...Array.from({ length: 65 }, (_, index) => `reader-${index}`), 'long-delegate-'.repeat(50)];
+  const ui = browser(({ path, method }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    assert.equal(path, '/api/host-mcp');
+    assert.equal(method, 'GET');
+    return [200, {
+      enabled: true, approved: {}, catalog: {
+        fingerprint, offers: [{
+          name: 'kotoyose', description: 'Kotoyose delegation', tools: delegates, all_tools: false, version,
+        }],
+      },
+    }];
+  });
+  await flush();
+  ui.showWorkspace();
+  await flush();
+  const details = ui.elements.get('host-mcp-offers').querySelectorAll('p')
+    .find((node) => node.className === 'hint host-mcp-details').textContent;
+  assert.match(details, /Kotoyose delegation/);
+  assert.ok(details.includes(`Delegates: ${delegates.join(', ')}`));
+});
+
 test('all settings copy resolves from the English string table', () => {
   const html = asset('index.html');
   const withoutMarkup = html.replace(/<!--[^]*?-->/g, '').replace(/<[^>]+>/g, '');

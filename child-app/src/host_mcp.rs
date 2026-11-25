@@ -72,8 +72,10 @@ pub fn store_catalog(home: &Path, fingerprint: &str, payload: &Value) -> Result<
                 && names.insert(&offer.name)
                 && digest(&offer.version)
                 && offer.description.len() <= 2000
-                && offer.tools.len() <= LIMIT
-                && offer.tools.iter().all(|tool| tool.len() <= 512)
+                // Kotoyose carries complete alias names in the catalog frame.
+                && (offer.name == "kotoyose"
+                    || (offer.tools.len() <= LIMIT
+                        && offer.tools.iter().all(|tool| tool.len() <= 512)))
                 && offer.command.len() <= 4096
                 && !offer.command.chars().any(char::is_control)
                 && offer.args.len() <= 64
@@ -230,6 +232,31 @@ mod tests {
         assert_eq!(approved.len(), 1);
         assert!(!name(&long_name));
         assert!(name(&"n".repeat(128)));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn delegation_offer_keeps_the_full_alias_list() {
+        let home = std::env::temp_dir().join(format!(
+            "kotoyose-host-mcp-delegation-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let fingerprint = "ab".repeat(32);
+        let version = "cd".repeat(32);
+        let mut aliases: Vec<_> = (0..65).map(|index| format!("reader-{index}")).collect();
+        aliases.push("long-delegate-".repeat(50));
+        let mut payload = serde_json::json!({"offers": [{
+            "name": "kotoyose", "version": version, "description": "Kotoyose delegation",
+            "tools": aliases, "all_tools": false,
+        }]});
+        store_catalog(&home, &fingerprint, &payload).unwrap();
+        let saved = state::read_json::<Catalog>(&home.join(CATALOG)).unwrap();
+        assert_eq!(saved.offers[0].tools, aliases);
+        assert!(!saved.offers[0].all_tools);
+        payload["offers"][0]["name"] = serde_json::json!("files");
+        assert!(store_catalog(&home, &fingerprint, &payload).is_err());
         let _ = fs::remove_dir_all(&home);
     }
 

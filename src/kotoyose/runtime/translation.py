@@ -114,7 +114,7 @@ def translate_runtime_config(
         mcp_servers=_inject_mcp_request_headers(
             resolve_mcp_secrets(mcp_servers, resolved_secrets=resolved_secrets),
             request_headers or {},
-            builtin_delegation=preset.has_delegation_mcp,
+            builtin_delegation=not config._child_mcp_projection and preset.has_delegation_mcp,
         ),
         skills=skills,
         effort=effort_override if effort_override is not None else preset.effort,

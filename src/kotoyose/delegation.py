@@ -86,14 +86,16 @@ _grants: dict[bytes, DelegationGrant] = {}
 
 def issue(
     client_id: str, parent_alias: str, conversation_key: str | None,
-    allowed_aliases: frozenset[str], *, parent_depth: int, ttl: int, api_key_name: str | None = None,
+    allowed_aliases: frozenset[str], *, parent_depth: int, ttl: float, api_key_name: str | None = None,
+    scope: str | None = None,
 ) -> tuple[str, DelegationGrant]:
+    """Issue a fresh grant. A host-owned scope can preserve delegated conversations across grants."""
     if parent_depth >= 1:
         raise ValueError("Delegated turns cannot issue delegation tokens")
     now = time.monotonic()
     prune_expired(now)
     token = "kyd_" + secrets.token_urlsafe(32)
-    scope = uuid4().hex
+    scope = scope or uuid4().hex
     grant = DelegationGrant(
         client_id, parent_alias, conversation_key or scope, allowed_aliases - {parent_alias},
         now + ttl, scope, api_key_name,

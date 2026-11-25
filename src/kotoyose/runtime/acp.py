@@ -442,7 +442,8 @@ def build_acp_session(
     else:
         _, _, servers = config.resolve_resources(preset)
         servers = _inject_mcp_request_headers(
-            resolve_mcp_secrets(servers), headers or {}, builtin_delegation=preset.has_delegation_mcp,
+            resolve_mcp_secrets(servers), headers or {},
+            builtin_delegation=not config._child_mcp_projection and preset.has_delegation_mcp,
         )
     resources = instructions or resolve_cli_resources(config, preset)
     text = _with_output_schema(resources.text(), preset.output_schema)

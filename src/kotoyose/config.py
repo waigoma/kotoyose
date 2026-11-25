@@ -718,8 +718,9 @@ class ModelPreset(BaseModel):
     @model_validator(mode="after")
     def _validate_execution_axes(self) -> "ModelPreset":
         """place='host' では allow.full=True 以外で作業場アクセスや egress を許さない。"""
-        if child_on_name(self.on):
-            if self.has_delegation_mcp:
+        if child_on_name(self.on) and not _child_mcp_projection.get():
+            # Bare `kotoyose` is the host chat form. A child names the built-in relay as `host:kotoyose`.
+            if any(mcp_reference(ref)[1] == MCP_NAME and mcp_reference(ref)[0] != "host" for ref in self.mcp_refs):
                 raise ValueError("mcp_refs: kotoyose is not available on a child alias")
             if self.mcp_servers:
                 raise ValueError("child aliases cannot set mcp_servers; name the child catalog with mcp_refs")
@@ -727,7 +728,7 @@ class ModelPreset(BaseModel):
             mcp_reference(ref)[0] and mcp_reference(ref)[1] in self.mcp_servers for ref in self.mcp_refs
         ):
             raise ValueError("mcp_refs: an explicit MCP reference cannot also be defined in mcp_servers")
-        if self.has_delegation_mcp and not (self.is_direct_host_chat or self.is_jailed):
+        if self.has_delegation_mcp and not (self.is_direct_host_chat or self.is_jailed or child_on_name(self.on)):
             raise ValueError("mcp_refs: kotoyose requires a direct host chat or jail alias")
         if (self.fixed_conversation_key or "").startswith(KEY_PREFIX):
             raise ValueError("fixed_conversation_key: delegate: is reserved")
@@ -1271,7 +1272,7 @@ class HarnessConfig(BaseModel):
         if isinstance(value, Mapping):
             for field in ("mcps", "mcp_definitions"):
                 definitions = value.get(field)
-                if isinstance(definitions, Mapping) and MCP_NAME in definitions:
+                if isinstance(definitions, Mapping) and MCP_NAME in definitions and not _child_mcp_projection.get():
                     raise ValueError(f"{field}: kotoyose is reserved")
         return value
 
@@ -1752,7 +1753,8 @@ class HarnessConfig(BaseModel):
         mcp_servers = {
             name: dict(self.mcps[name].server)
             for ref in preset.mcp_refs
-            if is_host_mcp_reference(ref, on_child=host_only) and (name := mcp_reference(ref)[1]) != MCP_NAME
+            if is_host_mcp_reference(ref, on_child=host_only)
+            and ((name := mcp_reference(ref)[1]) != MCP_NAME or self._child_mcp_projection)
         }
         mcp_servers.update(preset.mcp_servers)
         return mcp_servers
@@ -1867,6 +1869,19 @@ def _load_yaml_config(*, startup: bool = False) -> HarnessConfig:
     for warning in warnings:
         log.warning("config.startup_skipped", reason=warning)
     return cfg
+
+
+# The child projects a loopback server into a temporary config. Host config still reserves this name.
+_child_mcp_projection: ContextVar[bool] = ContextVar("kotoyose_child_mcp_projection", default=False)
+
+
+@contextmanager
+def use_child_mcp_projection():
+    token = _child_mcp_projection.set(True)
+    try:
+        yield
+    finally:
+        _child_mcp_projection.reset(token)
 
 
 _config = _load_yaml_config(startup=True)

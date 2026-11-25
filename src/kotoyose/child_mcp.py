@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import stat
 import re
@@ -17,8 +18,22 @@ MAX_PER_LINK = 32
 MAX_CALLS = 2048
 UPSTREAM_TIMEOUT = 30
 CALL_TIMEOUT = 35
+DEFAULT_RELAY_TURN_TIMEOUT = 600.0
+DELEGATION_REPLY_MARGIN = 5.0
+RELAY_WRITE_TIMEOUT = 2.0
 METHODS = frozenset({"initialize", "notifications/initialized", "ping", "tools/list", "tools/call"})
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def relay_turn_timeout(value: object) -> float:
+    """Resolve the relay deadline from the preset timeout shared by the host and child."""
+    if type(value) not in (float, int):
+        return DEFAULT_RELAY_TURN_TIMEOUT
+    try:
+        timeout = float(value)
+    except OverflowError:
+        return DEFAULT_RELAY_TURN_TIMEOUT
+    return timeout if math.isfinite(timeout) and timeout > 0 else DEFAULT_RELAY_TURN_TIMEOUT
 
 
 def valid_version(value: object) -> bool:

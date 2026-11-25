@@ -281,7 +281,7 @@ async def delegated_chat_turn(
 ):
     enforce_model_scope(request, alias)
     preset = get_config().models.get(alias)
-    if preset is None or not preset.is_direct_host_chat:
+    if preset is None or not preset.is_direct_host_chat or child_on_name(preset.on) is not None:
         raise ExecutionError("unsupported_capability", "Delegation requires a direct host chat alias", 501)
     req = ChatCompletionRequest(model=alias, messages=[ChatMessage(role="user", content=task)])
     return await _chat_completions(req, request, Response(), conversation_key, delegation_metadata=metadata)
@@ -551,6 +551,8 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
             client_kwargs["delegation_parent"] = delegation.DelegationParent(
                 delegation_client, request.state.api_key_name, targets,
             )
+            if child_on_name(preset.on) is not None:
+                client_kwargs["delegation_app"] = request.app
         async with delegation.serialize_conversation(lookup_key if delegation_client else None):
             client, was_resumed = await get_or_resume_client(lookup_key, req.model, **client_kwargs)
     except asyncio.CancelledError:

@@ -12,7 +12,11 @@ from pathlib import Path
 
 import h11
 
-from .child_mcp import CALL_TIMEOUT, MAX_BODY, MAX_CALLS, MAX_CONCURRENT, approved_versions, lost_result, rpc_body, rpc_error, validate_request
+from .child_mcp import (
+    CALL_TIMEOUT, DELEGATION_REPLY_MARGIN, DEFAULT_RELAY_TURN_TIMEOUT, MAX_BODY, MAX_CALLS, MAX_CONCURRENT,
+    approved_versions, lost_result, rpc_body, rpc_error, validate_request,
+)
+from .delegation import MCP_NAME
 
 # One name for the turn. The value is process environment for that CLI only, never argv.
 AUTH_ENV = "KOTOYOSE_CHILD_MCP_AUTHORIZATION"
@@ -37,9 +41,15 @@ def pop_relay_env(token) -> None:
 
 
 class ChildMcpProxy:
-    def __init__(self, home: Path, fingerprint: str, stream: int, send, publications: dict[str, str], grant: str):
+    """Serve a turn's published MCPs on loopback, with a deadline for delegation replies."""
+
+    def __init__(
+        self, home: Path, fingerprint: str, stream: int, send, publications: dict[str, str], grant: str,
+        *, turn_timeout: float = DEFAULT_RELAY_TURN_TIMEOUT,
+    ):
         self.home, self.fingerprint, self.stream, self.send = home, fingerprint, stream, send
         self.publications, self.grant = publications, grant
+        self.delegation_deadline = asyncio.get_running_loop().time() + turn_timeout + DELEGATION_REPLY_MARGIN
         raw = secrets.token_urlsafe(32)
         self.token = "Bearer " + raw
         self.auth_env = {AUTH_ENV: raw}
@@ -92,7 +102,9 @@ class ChildMcpProxy:
         call_id = self.call_id
         future = self.pending[call_id] = asyncio.get_running_loop().create_future()
         try:
-            async with asyncio.timeout(CALL_TIMEOUT):
+            now = asyncio.get_running_loop().time()
+            deadline = self.delegation_deadline if name == MCP_NAME else now + CALL_TIMEOUT
+            async with asyncio.timeout_at(deadline):
                 await self.send(self.stream, "mcp_request", {
                     "call": call_id, "name": name, "version": version, "grant": self.grant, "request": request,
                 })

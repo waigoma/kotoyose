@@ -359,8 +359,9 @@ def test_explicit_refs_and_publication_validation(tmp_path):
     for refs in (["files", "local:files"], ["host:files", "local:files"], ["host:"], ["else:files"], ["local:kotoyose"]):
         with pytest.raises(ValidationError, match="mcp_refs"):
             ModelPreset(mcp_refs=refs)
+    assert ModelPreset(mcp_refs=["host:kotoyose"], on="child:dev").has_delegation_mcp is True
     with pytest.raises(ValidationError, match="kotoyose is not available"):
-        ModelPreset(mcp_refs=["host:kotoyose"], on="child:dev")
+        ModelPreset(mcp_refs=["kotoyose"], on="child:dev")
     published = McpDefinition(publish_to_children=True, server={"command": "fixture", "args": ["--serve"]})
     assert published.publish_to_children is True
     with pytest.raises(ValidationError, match="Streamable HTTP"):

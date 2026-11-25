@@ -14,6 +14,7 @@ import signal
 import tempfile
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
+from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qsl, quote
 
@@ -25,6 +26,7 @@ from .child_mcp import (
     MAX_CALLS,
     MAX_CONCURRENT,
     MAX_PER_LINK,
+    RELAY_WRITE_TIMEOUT,
     UPSTREAM_TIMEOUT,
     lost_result,
     rpc_body,
@@ -32,14 +34,21 @@ from .child_mcp import (
     valid_rpc_id,
     validate_request,
 )
+from .child_protocol import Frame
+from .child_registry import child_on_name
 from .config import _MCP_REQUEST_HEADER_TEMPLATE, _inject_mcp_request_headers, get_config, resolve_mcp_secrets_async
+from .delegation import MCP_NAME
+
+DELEGATION_DESCRIPTION = "Kotoyose delegation"
 
 _MAX_ACTIVE = 64
+_MAX_DELEGATION_ACTIVE = 8
 _MAX_STDIO = 8
 _MAX_STDIO_PER_LINK = 2
 _GROUP_GRACE_SECONDS = 0.2
 _STDIO_GROUP_DIR = "stdio-groups"
 _active = 0
+_delegation_active = 0
 _stdio_live = 0
 
 
@@ -82,6 +91,34 @@ def _stdio_material(name: str, definition) -> list:
     ]
 
 
+def delegation_rows(config) -> list[dict]:
+    """Child aliases that reference the built-in MCP, and the host aliases they may call."""
+    if config is None:
+        return []
+    rows = []
+    for alias, preset in sorted(config.models.items()):
+        if child_on_name(preset.on) and f"host:{MCP_NAME}" in preset.mcp_refs:
+            rows.append({"alias": alias, "on": preset.on, "delegates": sorted(preset.delegates)})
+    return rows
+
+
+def delegation_publication(secret: bytes, config) -> dict | None:
+    """Owner-facing offer. Moving a child alias or changing its delegates requires a new approval."""
+    rows = delegation_rows(config)
+    if not rows:
+        return None
+    targets = sorted({target for row in rows for target in row["delegates"]})
+    data = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
+    version = hmac.new(secret, b"host-builtin-delegation/1\0" + data, hashlib.sha256).hexdigest()
+    return {
+        "name": MCP_NAME,
+        "version": version,
+        "description": DELEGATION_DESCRIPTION,
+        "tools": targets,
+        "all_tools": False,
+    }
+
+
 def publication_version(secret: bytes, name: str, definition) -> str:
     if _server_kind(definition.server) == "stdio":
         payload, prefix = _stdio_material(name, definition), b"host-stdio-mcp/1\0"
@@ -121,6 +158,8 @@ def publication_catalog(secret: bytes) -> list[dict]:
             if names:
                 row["env_names"] = names[:64]
         rows.append(row)
+    if offer := delegation_publication(secret, get_config()):
+        rows.append(offer)
     return rows
 
 
@@ -129,6 +168,14 @@ def select_publications(config, names: list[str], secret: bytes, live) -> dict[s
     for name in names:
         if FEATURE not in live.features or not live.package_match:
             raise ValueError(f"host MCP '{name}' requires a compatible Linux child")
+        if name == MCP_NAME:
+            offer = delegation_publication(secret, config)
+            if offer is None:
+                raise ValueError(f"host MCP '{name}' is not published")
+            if live.mcp_approvals.get(name) != offer["version"]:
+                raise ValueError(f"host MCP '{name}' requires child owner approval for the current published version")
+            publications[name] = offer["version"]
+            continue
         definition = config.mcps.get(name) if config is not None else None
         if definition is None or not definition.publish_to_children:
             raise ValueError(f"host MCP '{name}' is not published")
@@ -329,6 +376,7 @@ def _tool_allowed(server: dict, preset, server_name: str, acp: bool, name: objec
 class _CallState:
     tool_sent: bool = False
     completed: bool = False
+    dispatched: bool = False
 
 
 def _stdio_environment(server: dict, home: str) -> dict[str, str]:
@@ -627,18 +675,25 @@ class HostMcpTurn:
         publications: dict[str, str],
         headers: dict[str, str],
         timeout: float,
+        delegation_grant=None,
+        delegation_app=None,
     ):
         self.hub, self.live, self.stream, self.alias = hub, live, stream, alias
         self.publications = publications
         self.headers = {key.lower(): value for key, value in headers.items()}
         self.deadline = asyncio.get_running_loop().time() + timeout
         self.grant = secrets.token_hex(32)
+        self.delegation_grant = delegation_grant
+        self.delegation_app = delegation_app
+        self._builtin_protocol: str | None = None
+        self._builtin_ready = False
         self.busy_reply: asyncio.Task | None = None
         self.sessions: dict[str, _UpstreamSession | _StdioSession] = {}
         self.tasks: set[asyncio.Task] = set()
         self.seen: set[int] = set()
         self.sent_tool_call = False
         self.closed = False
+        self.reply_failed = False
 
     def _definition(self, name: str, version: str):
         cfg = get_config()
@@ -661,7 +716,7 @@ class HostMcpTurn:
         return definition, preset, route is not None and route.driver == "cli.acp"
 
     def accept(self, payload: dict) -> None:
-        global _active
+        global _active, _delegation_active
         call_id, name, version = (payload.get(key) for key in ("call", "name", "version"))
         if (
             self.closed
@@ -674,77 +729,171 @@ class HostMcpTurn:
         ):
             return
         self.seen.add(call_id)
-        if len(self.tasks) >= MAX_CONCURRENT or self.live.mcp_active >= MAX_PER_LINK or _active >= _MAX_ACTIVE:
+        builtin = name == MCP_NAME
+        active, limit = (_delegation_active, _MAX_DELEGATION_ACTIVE) if builtin else (_active, _MAX_ACTIVE)
+        if len(self.tasks) >= MAX_CONCURRENT or self.live.mcp_active >= MAX_PER_LINK or active >= limit:
             if self.busy_reply is None or self.busy_reply.done():
                 body = rpc_error(payload.get("request"), "MCP relay concurrency limit reached")
                 self.busy_reply = asyncio.create_task(self._reply(call_id, body))
+            else:
+                self._fail_reply()
             return
         self.live.mcp_active += 1
-        _active += 1
+        if builtin:
+            _delegation_active += 1
+        else:
+            _active += 1
         task = asyncio.create_task(self._serve(call_id, name, version, payload.get("request")))
         self.tasks.add(task)
-        task.add_done_callback(self._finished)
+        task.add_done_callback(partial(self._finished, name))
 
-    def _finished(self, task: asyncio.Task) -> None:
-        global _active
+    def _finished(self, name: str, task: asyncio.Task) -> None:
+        global _active, _delegation_active
         self.tasks.discard(task)
         self.live.mcp_active -= 1
-        _active -= 1
+        if name == MCP_NAME:
+            _delegation_active -= 1
+        else:
+            _active -= 1
+
+    def _delegation_allowed(self, version: str) -> bool:
+        if (
+            asyncio.get_running_loop().time() >= self.deadline
+            or self.hub.live_for(self.live.name) is not self.live
+            or self.publications.get(MCP_NAME) != version
+            or self.live.mcp_approvals.get(MCP_NAME) != version
+            or self.delegation_grant is None
+            or self.delegation_grant.revoked
+        ):
+            return False
+        cfg = get_config()
+        preset = cfg.models.get(self.alias)
+        offer = delegation_publication(self.hub.identity.secret, cfg)
+        return bool(
+            preset is not None
+            and preset.on == f"child:{self.live.name}"
+            and f"host:{MCP_NAME}" in preset.mcp_refs
+            and offer is not None
+            and offer["version"] == version
+        )
+
+    async def _builtin_exchange(self, request: dict, version: str, state: _CallState) -> dict | None:
+        from . import delegation as delegation_api
+        from .delegation_mcp import builtin_tools, relay_builtin_tool
+
+        if not self._delegation_allowed(version):
+            raise ValueError("MCP relay authorization is unavailable or changed")
+        method = request["method"]
+        if method == "initialize":
+            if self._builtin_protocol is not None:
+                return rpc_error(request, "MCP relay already initialized")
+            protocol = (request.get("params") or {}).get("protocolVersion")
+            if not isinstance(protocol, str) or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", protocol) is None:
+                return rpc_error(request, "Invalid MCP protocol version")
+            self._builtin_protocol = protocol
+            result = {
+                "protocolVersion": protocol, "capabilities": {"tools": {}},
+                "serverInfo": {"name": DELEGATION_DESCRIPTION, "version": "1"},
+            }
+            body: dict | None = {"jsonrpc": "2.0", "id": request["id"], "result": result}
+        elif not self._builtin_ready and (method != "notifications/initialized" or self._builtin_protocol is None):
+            return rpc_error(request, "MCP relay must be initialized")
+        elif method == "notifications/initialized":
+            self._builtin_ready = True
+            body = None
+        elif method == "ping":
+            body = {"jsonrpc": "2.0", "id": request["id"], "result": {}}
+        elif method == "tools/list":
+            body = {"jsonrpc": "2.0", "id": request["id"], "result": {"tools": builtin_tools()}}
+        elif method == "tools/call":
+            params = request.get("params") or {}
+            if params.get("name") == "ask_agent":
+                state.tool_sent = True
+                state.dispatched = self.sent_tool_call = True
+            result = await relay_builtin_tool(
+                self.delegation_app, self.delegation_grant, params.get("name"), params.get("arguments") or {},
+            )
+            state.completed = state.tool_sent
+            body = {"jsonrpc": "2.0", "id": request["id"], "result": result}
+        else:
+            return rpc_error(request, "MCP method is unavailable through the child relay")
+        if body is not None:
+            try:
+                encoded = rpc_body(body).decode("ascii")
+            except ValueError:
+                message = "MCP response exceeds the size limit"
+                if state.completed:
+                    message = "Delegated call completed but its response exceeds the MCP size limit. Do not retry."
+                return {
+                    "jsonrpc": "2.0", "id": request["id"],
+                    "result": {"content": [{"type": "text", "text": message}], "isError": True},
+                }
+            if delegation_api.redact_token(encoded) != encoded:
+                return rpc_error(request, "MCP response contains host credential material")
+        # The caller must see a completed ask_agent outcome even if approval changed while it ran.
+        if not state.completed and not self._delegation_allowed(version):
+            raise ValueError("MCP relay alias changed during the request")
+        return body
+
+    async def _upstream(self, name: str, version: str, request: dict, state: _CallState) -> dict | None:
+        definition, _, _ = self._definition(name, version)
+        method = request["method"]
+        tool = (request.get("params") or {}).get("name")
+        servers = await resolve_mcp_secrets_async({name: definition.server})
+        if _server_kind(servers[name]) == "stdio":
+            server = servers[name]
+            caller_values = tuple(value for value in (server.get("env") or {}).values() if isinstance(value, str))
+        else:
+            template_headers = servers[name].get("headers") or {}
+            caller_values = tuple(
+                self.headers[header.lower()]
+                for value in template_headers.values()
+                for header in _MCP_REQUEST_HEADER_TEMPLATE.findall(value)
+                if header.lower() in self.headers
+            )
+            server = _inject_mcp_request_headers(servers, self.headers)[name]
+        definition, preset, acp = self._definition(name, version)
+
+        def tool_allowed(tool_name: object) -> bool:
+            return _tool_allowed(definition.server, preset, name, acp, tool_name)
+
+        if method == "tools/call" and not tool_allowed(tool):
+            raise ValueError("MCP tool is outside the published configuration")
+        if _server_kind(server) == "stdio":
+            existing = self.sessions.get(name)
+            if not isinstance(existing, _StdioSession):
+                existing = self.sessions[name] = _StdioSession(self.hub.home, self.live)
+            if method == "tools/call" and existing.ready:
+                state.dispatched = self.sent_tool_call = True
+            body = await existing.call(server, request, tool_allowed, caller_values, state)
+        else:
+            http_session = self.sessions.get(name)
+            if not isinstance(http_session, _UpstreamSession):
+                http_session = self.sessions[name] = _UpstreamSession()
+            async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=UPSTREAM_TIMEOUT) as http:
+                if method == "tools/call" and http_session.ready:
+                    state.dispatched = self.sent_tool_call = True
+                body = await http_session.call(server, request, http, tool_allowed, caller_values)
+        if state.tool_sent:
+            state.dispatched = self.sent_tool_call = True
+        if self._definition(name, version) != (definition, preset, acp):
+            raise ValueError("MCP relay alias changed during the request")
+        return body
 
     async def _serve(self, call_id: int, name: str, version: str, raw: object) -> None:
         request = None
-        may_have_run = False
         state = _CallState()
-        session: _UpstreamSession | _StdioSession | None = None
-        deadline = min(self.deadline, asyncio.get_running_loop().time() + UPSTREAM_TIMEOUT)
+        upstream_cap = asyncio.get_running_loop().time() + UPSTREAM_TIMEOUT
+        deadline = self.deadline if name == MCP_NAME else min(self.deadline, upstream_cap)
         try:
             async with asyncio.timeout_at(deadline):
                 request = validate_request(raw)
-                definition, _, _ = self._definition(name, version)
-                method = request["method"]
-                tool = (request.get("params") or {}).get("name")
-                servers = await resolve_mcp_secrets_async({name: definition.server})
-                if _server_kind(servers[name]) == "stdio":
-                    server = servers[name]
-                    caller_values = tuple(value for value in (server.get("env") or {}).values() if isinstance(value, str))
+                if name == MCP_NAME:
+                    body = await self._builtin_exchange(request, version, state)
                 else:
-                    template_headers = servers[name].get("headers") or {}
-                    caller_values = tuple(
-                        self.headers[header.lower()]
-                        for value in template_headers.values()
-                        for header in _MCP_REQUEST_HEADER_TEMPLATE.findall(value)
-                        if header.lower() in self.headers
-                    )
-                    server = _inject_mcp_request_headers(servers, self.headers)[name]
-                definition, preset, acp = self._definition(name, version)
-
-                def tool_allowed(tool_name: object) -> bool:
-                    return _tool_allowed(definition.server, preset, name, acp, tool_name)
-
-                if method == "tools/call" and not tool_allowed(tool):
-                    raise ValueError("MCP tool is outside the published configuration")
-                if _server_kind(server) == "stdio":
-                    existing = self.sessions.get(name)
-                    if not isinstance(existing, _StdioSession):
-                        existing = self.sessions[name] = _StdioSession(self.hub.home, self.live)
-                    session = existing
-                    if method == "tools/call" and session.ready:
-                        may_have_run = self.sent_tool_call = True
-                    body = await session.call(server, request, tool_allowed, caller_values, state)
-                    if state.tool_sent:
-                        may_have_run = self.sent_tool_call = True
-                else:
-                    http_session = self.sessions.get(name)
-                    if not isinstance(http_session, _UpstreamSession):
-                        http_session = self.sessions[name] = _UpstreamSession()
-                    session = http_session
-                    async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=UPSTREAM_TIMEOUT) as http:
-                        if method == "tools/call" and http_session.ready:
-                            may_have_run = self.sent_tool_call = True
-                        body = await http_session.call(server, request, http, tool_allowed, caller_values)
-                if self._definition(name, version) != (definition, preset, acp):
-                    raise ValueError("MCP relay alias changed during the request")
+                    body = await self._upstream(name, version, request, state)
         except asyncio.CancelledError:
+            session = self.sessions.get(name)
             if isinstance(session, _StdioSession) and state.tool_sent and not state.completed:
                 await asyncio.shield(session.fail())
             if state.tool_sent and request is not None:
@@ -752,29 +901,44 @@ class HostMcpTurn:
                 await asyncio.shield(self._reply(call_id, rpc_error(request, lost_result(request))))
             raise
         except Exception as exc:
+            session = self.sessions.get(name)
             if isinstance(session, _StdioSession) and state.tool_sent and not state.completed:
                 await session.fail()
-            if state.tool_sent:
-                may_have_run = self.sent_tool_call = True
-            if not may_have_run and str(exc) == "MCP relay concurrency limit reached":
+            ran = state.tool_sent or state.dispatched
+            if ran:
+                self.sent_tool_call = True
+            if not ran and str(exc) == "MCP relay concurrency limit reached":
                 message = str(exc)
             else:
-                message = lost_result(request) if may_have_run else "MCP relay request refused or upstream unavailable"
+                message = lost_result(request) if ran else "MCP relay request refused or upstream unavailable"
             body = rpc_error(raw, message)
         await self._reply(call_id, body)
 
-    async def _reply(self, call_id: int, body: dict | None) -> bool:
+    async def _reply(self, call_id: int, body: dict | None) -> None:
         try:
-            async with asyncio.timeout(2):
-                return await self.hub.send_frame(
+            async with asyncio.timeout(RELAY_WRITE_TIMEOUT):
+                sent = await self.hub.send_frame(
                     self.live.name,
                     self.stream,
                     "mcp_response",
                     {"call": call_id, "response": body},
                     link=self.live,
                 )
-        except TimeoutError:
-            return False
+        except Exception:
+            sent = False
+        if not sent:
+            self._fail_reply()
+
+    def _fail_reply(self) -> None:
+        if self.closed:
+            return
+        self.reply_failed = True
+        message = "MCP relay could not deliver the response"
+        if self.sent_tool_call:
+            message += ". MCP tool execution result is unknown"
+        self.live.mux.dispatch(Frame(self.stream, "error", {
+            "message": message, "diagnostics": {"terminal_reason": "mcp_reply_failed"}, "retryable": False,
+        }))
 
     def cancel(self) -> None:
         self.closed = True

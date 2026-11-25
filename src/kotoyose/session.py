@@ -162,6 +162,7 @@ async def get_or_resume_client(
     client_allows_full: bool = False,
     acp_instructions: CliInstructions | None = None,
     skill_folders: tuple[SkillFolder, ...] | None = None,
+    delegation_app=None,
 ) -> tuple[RuntimeSession, bool]:
     """会話キーに対応する runtime session を返す。
 
@@ -175,6 +176,7 @@ async def get_or_resume_client(
         cwd_override: request body の cwd フィールド。クライアント生成時のみ適用される。
             インメモリキャッシュヒット時は無視される (TaskHub の conversation key は
             run 単位で一意 = "taskhub:task:<id>:run:<id>" なので問題ない)。
+        delegation_app: 子機が組み込み MCP を使う場合のホストアプリ。省略時はホストアプリの状態を使わない。
 
     Returns:
         (client, was_resumed):
@@ -336,7 +338,8 @@ async def get_or_resume_client(
         require_child_link(child_name, provider)
         client = ChildRuntimeSession(
             name=child_name, provider=provider, alias=model, config=config, preset=preset,
-            conversation_key=lookup_key, cwd=cwd_override, client_allows_full=client_allows_full, request_headers=request_headers,
+            conversation_key=lookup_key, cwd=cwd_override, client_allows_full=client_allows_full,
+            request_headers=request_headers, delegation_parent=delegation_parent, delegation_app=delegation_app,
         )
         if lookup_key:
             sessions[lookup_key] = client
