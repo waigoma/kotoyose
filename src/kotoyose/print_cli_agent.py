@@ -12,12 +12,13 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
 
 from .agent_deadlines import AgentStartRejected
 from .execution_resources import ExecutionError
+from .grok_skills import grok_skill_env, uses_grok_native_skills
 from .host_place import _shutdown, _watch_limits, _watch_work_timeout, kill_session
 from .print_cli_events import PrintCliStreamOutcome, create_print_cli_parser, read_stderr_tail
 from .print_cli_hooks import classify_stderr
@@ -26,6 +27,7 @@ from .runtime.skill_resources import CliInstructions
 from .print_cli_home import PrintCliHomeBusyError, use_login_home
 from .print_cli_profiles import PrintCliProfile, build_print_cli_env, get_print_cli_profile
 from .provider_usage_limits import classify_print_cli_usage_limit
+from .repository_skills import RepositorySkills
 
 if TYPE_CHECKING:
     from .native_claude import NativeAgentResult
@@ -158,14 +160,19 @@ class PrintCliJob:
     acp_tools: tuple[str, ...] | None = None
     acp_deny: tuple[str, ...] = ()
     alias_skills: CliInstructions | None = field(default=None, repr=False)
+    repository_skills: RepositorySkills | None = None
 
     def place_alias_skills(
         self, root: Path, profile: PrintCliProfile, *, visible_root: Path | None = None,
+        layout: Literal["prefix", "grok"] = "prefix",
     ) -> PrintCliJob:
         """alias スキルを配置し、CLI に見えるパスと本文を実行指示へ加える。"""
         if self.alias_skills is None:
             return self
-        prefix = self.alias_skills.place(root, visible_root=visible_root)
+        try:
+            prefix = self.alias_skills.place_grok(root) if layout == "grok" else self.alias_skills.place(root, visible_root=visible_root)
+        except ValueError as exc:
+            raise AgentStartRejected("unsupported_input", str(exc), 422) from None
         instructions = "\n\n".join(filter(None, (prefix, self.instructions)))
         prompt = compose_print_cli_prompt(
             instructions, self.prompt, output_contract=self.output_contract, output_schema=self.output_schema,
@@ -479,7 +486,17 @@ class PrintCliWorker:
             if job.validate_start is not None:
                 await job.validate_start()
 
-            if job.alias_skills is not None:
+            native = uses_grok_native_skills(profile, Path(job.cli_binary))
+            if job.repository_skills is not None and not native:
+                raise AgentStartRejected(
+                    "unsupported_capability", "repository_skills requires the pinned Linux x64 Grok 1.0.89 binary", 422,
+                )
+            grok_home = None
+            if native:
+                skill_temp = tempfile.TemporaryDirectory(prefix="kotoyose-print-home-")
+                grok_home = Path(skill_temp.name)
+                job = job.place_alias_skills(grok_home, profile, layout="grok")
+            elif job.alias_skills is not None:
                 skill_temp = tempfile.TemporaryDirectory(prefix="kotoyose-print-skills-")
                 job = job.place_alias_skills(Path(skill_temp.name) / "skills", profile)
 
@@ -502,6 +519,8 @@ class PrintCliWorker:
                 else:
                     env = build_print_cli_env(profile, job.login_home or settings_dir, minimal=self.chat)
                     secret = None
+                    if grok_home is not None:
+                        grok_skill_env(env, grok_home, job.repository_skills, profile)
                 if profile.data_declaration is None and job.api_key_secret is not None:
                     if profile.api_key_env is None:
                         raise AgentStartRejected("unsupported_capability", "cli.print profile does not declare api_key_env", 422)

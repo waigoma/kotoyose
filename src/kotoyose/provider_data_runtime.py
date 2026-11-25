@@ -174,51 +174,36 @@ def require_acp_landlock(spec: AcpSpec | None) -> None:
         raise DeclarationRejected("data provider ACP requires Linux Landlock ABI 4 or later (kernel 6.7+) for the Grok sandbox")
 
 
-def acp_data_env(row: Declaration, child_home: Path | None) -> dict[str, str]:
+def acp_data_env(row: Declaration, child_home: Path | None, leases: ExitStack) -> dict[str, str]:
     isolation = row.isolation
-    if _windows():
-        if isolation is None or child_home is None:
-            raise DeclarationRejected("Windows Grok ACP requires child-managed isolation")
-        env = data_env()
+    windows = _windows()
+    if windows and (isolation is None or child_home is None):
+        raise DeclarationRejected("Windows Grok ACP requires child-managed isolation")
+    env = data_env()
+    if isolation is None:
+        return env
+
+    grok_home = _real_grok_home()
+    # mkdtemp creates an exclusive, owner-only root. On Windows secure its ACL
+    # in the same owner-controlled tree as the approval.
+    parent = private_directory(child_home / "provider-data" / row.id) if windows else None
+    private_home = Path(leases.enter_context(tempfile.TemporaryDirectory(prefix="kotoyose-acp-home-", dir=parent)))
+    for key in ("USERPROFILE", "TMPDIR", "TMP", "TEMP"):
+        env.pop(key, None)
+    env["HOME"] = str(private_home)
+    if windows:
         if not env.get("SYSTEMROOT"):
             raise DeclarationRejected("Windows Grok requires SYSTEMROOT")
-        grok_home = _real_grok_home()
-        private_home = private_directory(child_home / "provider-data" / row.id / "home")
         for key, path in {
-            "HOME": private_home, "USERPROFILE": private_home,
+            "USERPROFILE": private_home,
             "APPDATA": private_home / "AppData" / "Roaming", "LOCALAPPDATA": private_home / "AppData" / "Local",
             "TEMP": private_home / "Temp", "TMP": private_home / "Temp",
         }.items():
             env[key] = str(private_directory(path))
-        env.pop("TMPDIR", None)
         for key, value in os.environ.items():
             upper = key.upper()
             if value and upper in _WINDOWS_COMMAND_ENV_KEYS and not _SECRET_ENV.search(upper):
                 env[upper] = value
-        env.update(dict.fromkeys(isolation.keep_home_env, str(grok_home)))
-        env.update(isolation.env)
-        return env
-    if isolation is None or child_home is None:
-        return data_env()
-    grok_home = _real_grok_home()
-    env = data_env()
-    private_home = private_directory(child_home)
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    with ExitStack() as directories:
-        fd = os.open(private_home, flags)
-        directories.callback(os.close, fd)
-        for name in ("provider-data", row.id, "home"):
-            with suppress(FileExistsError):
-                os.mkdir(name, mode=0o700, dir_fd=fd)
-            fd = os.open(name, flags, dir_fd=fd)
-            directories.callback(os.close, fd)
-            info = os.fstat(fd)
-            if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                raise DeclarationRejected("private ACP HOME directories must be owner-only (0700)")
-            private_home /= name
-    for key in ("USERPROFILE", "TMPDIR", "TMP", "TEMP"):
-        env.pop(key, None)
-    env["HOME"] = str(private_home)
     env.update(dict.fromkeys(isolation.keep_home_env, str(grok_home)))
     env.update(isolation.env)
     return env

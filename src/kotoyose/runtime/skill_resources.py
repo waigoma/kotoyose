@@ -108,6 +108,17 @@ class CliInstructions:
             write_skill_folders(root, self.folders)
         return self.render(visible_root or root)
 
+    def place_grok(self, home: Path) -> str:
+        """Publish full skill folders under the session HOME's native Grok root."""
+        if not self.folders:
+            return self.text()
+        validate_native_folders(self.folders)
+        agents = home / ".agents"
+        agents.mkdir(mode=0o700)
+        write_skill_folders(agents / "skills", self.folders)
+        native = {folder.name for folder in self.folders}
+        return CliInstructions(self.prompts, [skill for skill in self.skills if skill["name"] not in native], ()).text()
+
     def render(self, root: Path) -> str:
         """CLI が参照できるルートを使って指示を合成する。"""
         return _compose_cli_instructions(self.prompts, self.skills, folders=self.folders, folder_root=root)

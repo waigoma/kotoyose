@@ -83,7 +83,7 @@ def alias_data_policy(config, alias: str) -> AliasDataPolicy:
 
 def configured_capabilities(preset) -> set[str]:
     capabilities = set()
-    if not preset.bare or preset.setting_sources:
+    if not preset.bare or preset.setting_sources or preset.repository_skills == "include":
         capabilities.update(("workspace", "tools", "mcp", "skills"))
     if preset.tools:
         capabilities.add("tools")

@@ -138,6 +138,7 @@ def _config_to_dict() -> dict[str, Any]:
             "required_request_headers": preset.required_request_headers,
             "allow_cwd_override": preset.allow_cwd_override,
             "setting_sources": preset.setting_sources,
+            "repository_skills": preset.repository_skills,
             "tools": preset.tools,
             "require_isolation": preset.require_isolation,
             "strict_mcp_config": preset.strict_mcp_config,

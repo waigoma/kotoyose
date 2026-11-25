@@ -227,7 +227,7 @@ async def get_or_resume_client(
     host_acp = provider == "cli_acp" and child_name is None
     if host_acp and acp_instructions is None and preset.skill_refs:
         acp_instructions = resolve_cli_resources(config, preset)
-    if child_name is None and provider in {"claude", "codex"} and preset.skill_refs:
+    if child_name is None and provider in {"claude", "codex", "antigravity"} and preset.skill_refs:
         if selection is not None:
             skill_folders = selection.skill_folders
         elif skill_folders is None:
@@ -284,6 +284,7 @@ async def get_or_resume_client(
         acp_scope=(acp_binding(config, preset, cwd_override, instructions=acp_instructions) if host_acp
                    else child_cli_binding(config, preset, cwd_override, client_allows_full)),
         skill_scope=folder_binding(skill_folders) if skill_folders else None,
+        repository_skills=preset.repository_skills,
         reasoning_effort=reasoning_effort,
         service_tier=service_tier,
         **({"claude_approval_scope": claude_approval_scope(preset)} if provider == "claude" and not delegated else {}),
@@ -349,6 +350,8 @@ async def get_or_resume_client(
             builder_options["instructions"] = acp_instructions
         if provider == "codex" and skill_folders:
             builder_options.update(config=config, skill_folders=skill_folders)
+        if provider == "antigravity" and skill_folders:
+            builder_options["skill_folders"] = skill_folders
         client, was_resumed = await _build_registered_runtime_session(
             provider=provider,
             lookup_key=lookup_key,
@@ -537,6 +540,7 @@ def _cache_identity(
     training_binding: str | None = None,
     acp_scope: str | None = None,
     skill_scope: str | None = None,
+    repository_skills: str | None = None,
     reasoning_effort: str | None = None,
     service_tier: str | None = None,
     on: str | None = None,
@@ -552,6 +556,7 @@ def _cache_identity(
             "runtime_model": runtime_model or "",
             **({"acp_scope": acp_scope} if acp_scope else {}),
             **({"skill_scope": skill_scope} if skill_scope else {}),
+            **({"repository_skills": repository_skills} if repository_skills is not None else {}),
             **({"claude_approval_scope": claude_approval_scope} if claude_approval_scope is not None else {}),
             **({"training_binding": training_binding} if training_binding else {}),
             **({"output_schema": output_schema} if output_schema is not None else {}),

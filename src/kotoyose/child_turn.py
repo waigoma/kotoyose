@@ -592,6 +592,8 @@ def _prepare(home: Path, payload: dict) -> dict:
     try:
         if skill_format == PROMPT_PREFIX_SKILL_FORMAT:
             prefix = CliInstructions.from_payload(prompts, skills, payload.get("skill_folders", []))
+            if declared is not None and declared.native_skill_layout is not None and platform_key() == "linux-x64":
+                builder_options["instructions"] = prefix
         elif provider_format in SDK_SKILL_FORMATS:
             if "skill_folders" in payload:
                 if not native_skills or skills != []:
@@ -614,7 +616,11 @@ def _prepare(home: Path, payload: dict) -> dict:
         files = tempfile.TemporaryDirectory(prefix="kotoyose-child-prompt-")
         temps.append(files)
         root = Path(files.name)
-        prompt_files, prompt_refs = _write_prompts(root, [prefix.place(root / "skills")] if prefix else prompts)
+        if prefix is not None and "instructions" not in builder_options:
+            prompts_to_write = [prefix.place(root / "skills")]
+        else:
+            prompts_to_write = prompts
+        prompt_files, prompt_refs = _write_prompts(root, prompts_to_write)
         staged_skills = [] if prefix else skills
         if provider_format == "codex_skill_input" and not native_skills:
             # The legacy wire sends the body only. Codex discovery requires a description.
@@ -670,7 +676,7 @@ def _prepare(home: Path, payload: dict) -> dict:
         "skill_folders": payload.get("skill_folders"),
         "mcps": mcps,
         "login_home": login_home,
-        "builder_options": builder_options,
+        "builder_options": {key: value for key, value in builder_options.items() if key != "instructions"},
         "declaration_sha256": declared.sha256 if declared is not None else None,
         "capability": capability,
         "approval_generation": approval_generation,

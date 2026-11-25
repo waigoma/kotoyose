@@ -686,6 +686,7 @@ class AgentExecutor:
             surface=snapshot.get("surface", "read"),
             instructions=instructions,
             alias_skills=alias_skills,
+            repository_skills=snapshot.get("repository_skills"),
             prompt=prompt,
             output_contract=snapshot["definition"]["output_contract"],
             timeout_seconds=(

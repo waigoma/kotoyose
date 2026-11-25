@@ -34,6 +34,9 @@ GROK_INTEGRATION_ENV = tuple(
     for source in ("CLAUDE", "CURSOR", "CODEX")
     for feature in ("HOOKS", "MCPS", "SKILLS", "RULES", "AGENTS")
 )
+GROK_NATIVE_SKILL_LAYOUT = "grok_agents_home_v1"
+GROK_LINUX_SKILL_VERSION = "1.0.89"
+GROK_LINUX_SKILL_DIGEST = "sha256:a3dface51d9bdc71fd121e0481dd02d9b46a721f7a6b892f756480e9666eba1f"
 DEVICE_LOGIN_URL_PATTERN = r"https://[^\s<>\"'\x00-\x1f\x7f]+"
 GROK_DEVICE_CODE_PATTERN = r"(?i)\b([a-z0-9]{4}-[a-z0-9]{4})\b"
 GROK_SIGNED_OUT_PATTERN = r"(?i)\bnot authenticated\b"
@@ -50,12 +53,13 @@ def grok_profile() -> PrintCliProfile:
         display_name="Grok Build",
         binary="grok",
         min_version=(1, 0, 89),
+        native_skill_layout=GROK_NATIVE_SKILL_LAYOUT,
         install=CliInstallSpec(
-            version="1.0.89",
+            version=GROK_LINUX_SKILL_VERSION,
             artifacts=(
                 CliArtifact(
                     "linux-x64", "linux", "x86_64", _GROK_BINARY_URLS,
-                    "sha256:a3dface51d9bdc71fd121e0481dd02d9b46a721f7a6b892f756480e9666eba1f",
+                    GROK_LINUX_SKILL_DIGEST,
                 ),
                 CliArtifact("linux-arm64", "linux", "aarch64", _GROK_BINARY_URLS, "unset"),
             ),
@@ -102,7 +106,6 @@ def grok_profile() -> PrintCliProfile:
         login_home_env="GROK_HOME",
         terminal_login="hidden",
         login_home_env_paths={"HOME": "."},
-        max_concurrent_per_home=1,
         login_flow="device_code",
         login=PrintCliLoginSpec(
             command=("login", "--device-auth"),

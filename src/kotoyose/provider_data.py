@@ -15,7 +15,8 @@ from .acp_spec import AcpSpec
 from .cli_install_spec import CliArtifact, CliInstallSpec
 from .print_cli_grok_profile import (
     DEVICE_LOGIN_URL_PATTERN, GROK_ACP_READ_ARGV, GROK_ACP_UNRESTRICTED_ARGV, GROK_ACP_WRITE_ARGV, GROK_DEVICE_CODE_PATTERN,
-    GROK_INTEGRATION_ENV, GROK_SIGNED_OUT_PATTERN,
+    GROK_INTEGRATION_ENV, GROK_LINUX_SKILL_DIGEST, GROK_LINUX_SKILL_VERSION, GROK_NATIVE_SKILL_LAYOUT,
+    GROK_SIGNED_OUT_PATTERN,
 )
 from .print_cli_profiles import PrintCliProfile, builtin_print_cli_profiles
 from .provider_login import LoginFlowKind, PrintCliLoginSpec
@@ -333,6 +334,7 @@ class Declaration:
     login_flow: LoginFlowKind
     status_timeout: int
     output_guard_env: tuple[str, ...]
+    native_skill_layout: str | None = None
 
     @property
     def names(self) -> set[str]:
@@ -399,7 +401,7 @@ class Declaration:
             login=self.login, login_flow=self.login_flow,
             child_turn=ChildTurnSpec(skill_format=PROMPT_PREFIX_SKILL_FORMAT, output_guard_env=self.output_guard_env),
             display_name=self.name, terminal_login="hidden",
-            data_declaration=self, add_dir_flag=None,
+            data_declaration=self, add_dir_flag=None, native_skill_layout=self.native_skill_layout,
         )
 
 
@@ -446,7 +448,7 @@ def parse_declaration(raw: bytes) -> Declaration:
         raise ValueError("unsupported data driver contract")
     block = "acp" if driver_id == "cli.acp" else "print"
     _object(body, ("schema", "identity", "driver", "platforms", "connection_kinds", "network", "operations", block),
-            ("output_guard_env", "child_turn", "isolation"))
+            ("output_guard_env", "child_turn", "isolation", "native_skill_layout"))
     if body["schema"] != SCHEMA:
         raise ValueError("unsupported declaration schema")
     if body.get("child_turn", {"skill_format": "none"}) != {"skill_format": "none"}:
@@ -514,6 +516,14 @@ def parse_declaration(raw: bytes) -> Declaration:
             raise ValueError("unsupported print prompt transport")
         print_argv = _print_arguments(printed["argv"], stdin=prompt_via == "stdin")
     isolation = _isolation(body["isolation"], acp, acp_unrestricted, platforms) if "isolation" in body else None
+    native_skill_layout = body.get("native_skill_layout")
+    if "native_skill_layout" in body and (
+        native_skill_layout != GROK_NATIVE_SKILL_LAYOUT or isolation is None
+        or acp is None or acp.argv != GROK_ACP_READ_ARGV or versions != {GROK_LINUX_SKILL_VERSION}
+        or not any(row.artifact.platform == "linux-x64" and row.artifact.digest == GROK_LINUX_SKILL_DIGEST
+                   and row.artifact.format == "raw" for row in platforms)
+    ):
+        raise ValueError("unsupported native_skill_layout for this driver and artifact")
     if any(row.supports("write") for row in platforms) and acp_write is None:
         raise ValueError("write capability requires a sandboxed ACP write_argv")
     if acp_write is not None and isolation is None:
@@ -538,6 +548,7 @@ def parse_declaration(raw: bytes) -> Declaration:
         download, login_hosts, runtime, acp, acp_write, acp_unrestricted, mcp_guard, isolation, print_argv, prompt_via,
         login, login_flow, status_timeout,
         _array(body.get("output_guard_env", []), _env_name, 16),
+        native_skill_layout,
     )
 
 

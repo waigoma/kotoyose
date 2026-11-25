@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from kotoyose import child_turn, provider_data_runtime, session
-from kotoyose.child_protocol import PROMPT_PREFIX_SKILLS_FEATURE, SKILL_FOLDERS_FEATURE, decode_frame, encode_frame
+from kotoyose.child_protocol import PROMPT_PREFIX_SKILLS_FEATURE, REPOSITORY_SKILLS_FEATURE, SKILL_FOLDERS_FEATURE, decode_frame, encode_frame
 from kotoyose.child_sdk_skills import MAX_SKILL_BYTES, MAX_SKILLS, MAX_SKILLS_BYTES, MAX_TURN_FILE_BYTES
 from kotoyose.config import HarnessConfig
 from kotoyose.provider_data_child import approve, use_approved
@@ -18,7 +18,7 @@ from kotoyose.runtime import acp, child, print_cli, skill_resources
 from kotoyose.runtime.base import RuntimeTurnError, SDKConnectionError
 from kotoyose.runtime.child import build_turn_payload
 from tests.test_acp import FAKE_ACP, seen
-from tests.test_provider_data import _child_home, _declaration, _offer
+from tests.test_provider_data import _GROK_DECLARATION, _child_home, _declaration, _mock_landlock, _offer
 
 
 _PREFIX = "## Skill: review\n\n要約\n\n## Skill: demo\n\n本文"
@@ -50,7 +50,7 @@ def cli_alias(tmp_path, monkeypatch):
     fake = tmp_path / "fake-cli"
     fake.write_text(f"#!{sys.executable}\n" + f"""
 import json, runpy, sys
-if sys.argv[1:2] in (["acp"], ["agent"]):
+if sys.argv[1:2] == ["acp"] or ("agent" in sys.argv[1:] and "stdio" in sys.argv[1:]):
     sys.argv[1:] = []
     runpy.run_path({str(FAKE_ACP)!r}, run_name="__main__")
 elif not sys.argv[1:]:
@@ -152,6 +152,47 @@ async def test_same_alias_prefix_reaches_host_acp_host_print_and_child_acp(cli_a
             await runtime.disconnect()
             prepared["cleanup"]()
     assert not child_path.exists()
+
+
+@pytest.mark.skipif(provider_data_runtime.platform_key() != "linux-x64", reason="native Grok layout is verified on Linux x64")
+async def test_grok_child_places_delivered_folders_in_its_native_home(cli_alias, tmp_path, monkeypatch):
+    home, config = cli_alias
+    _mock_landlock(monkeypatch)
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setattr(provider_data_runtime, "_real_grok_home", lambda: state)
+    launch = acp.AcpClient.spawn
+    captured = {}
+
+    async def spawn(argv, *, cwd, env):
+        captured.update(env)
+        return await launch(argv, cwd=cwd, env=env)
+
+    monkeypatch.setattr(acp.AcpClient, "spawn", spawn)
+    row = _offer(_GROK_DECLARATION.read_bytes(), home)
+    policy_file = home / "policy.json"
+    policy = json.loads(policy_file.read_text())
+    policy_file.write_text(json.dumps({**policy, "adapters": [row.id]}))
+    approve(home, row.id, sha256=row.sha256)
+    with use_approved(home):
+        cfg = config("cli.acp", row)
+        cfg.models["dev"].repository_skills = "include"
+        payload = _payload(cfg, features=(SKILL_FOLDERS_FEATURE, REPOSITORY_SKILLS_FEATURE))
+        prepared = child_turn._prepare(home, payload)
+        runtime = await child_turn._build_runtime(prepared)
+        try:
+            await runtime.ask("question")
+            private = Path(captured["HOME"])
+            native = private / ".agents/skills/demo"
+            _check_attachment(native)
+            assert (native / "SKILL.md").read_bytes().startswith(b"---\r\n")
+            assert captured["GROK_HOME"] == str(state)
+            assert captured["GROK_CLAUDE_SKILLS_ENABLED"] == "1"
+            assert _acp_prompt(runtime) == "## Skill: review\n\n要約\n\n先\n\n後\n\nquestion"
+        finally:
+            await runtime.disconnect()
+            prepared["cleanup"]()
+    assert not private.exists()
 
 
 @pytest.mark.parametrize("folder_support", [False, True])

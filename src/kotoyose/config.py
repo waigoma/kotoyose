@@ -590,6 +590,7 @@ class ModelPreset(BaseModel):
     #     ["project"]         — プロジェクト設定のみ (デフォルト相当)
     #     []                  — 設定ファイルを一切読まない (隔離モード)
     setting_sources: list[Literal["user", "project", "local"]] | None = None
+    repository_skills: Literal["include", "exclude"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     # True は preset が明示した MCP だけを使い、user/project の自動 MCP 読込を拒否する。
     strict_mcp_config: bool = False
@@ -888,6 +889,8 @@ class ModelPreset(BaseModel):
         未信頼 cwd の project スコープ設定 (CLAUDE.md / .claude/agents / project MCP) を
         読み込むため禁止。bare:true 下では --bare が自動検出を無効化するため対象外とする。
         """
+        if self.require_isolation and self.repository_skills == "include":
+            raise ValueError("repository_skills: include conflicts with require_isolation")
         if self.require_isolation and not self.bare and self.setting_sources != []:
             raise ValueError(
                 "require_isolation=True の preset は bare=false のとき setting_sources: [] を"
@@ -1496,6 +1499,7 @@ class HarnessConfig(BaseModel):
             if preset.agent is not None and preset.route is None:
                 raise ValueError(f"{preset_name}: agent には route が必要です")
             route_provider = None
+            cli_profile = None
             if preset.route is not None:
                 manifest = driver_manifest(self.routes[preset.route].driver)
                 route_provider = manifest.provider
@@ -1516,7 +1520,7 @@ class HarnessConfig(BaseModel):
                     placement = ("jail" if preset.place == "jail" or preset.execution_environment == "isolated"
                                  else preset.agent.place if preset.agent is not None else "host")
                     try:
-                        profile = get_print_cli_profile(route.profile)
+                        profile = cli_profile = get_print_cli_profile(route.profile)
                         validate_print_cli_connection(profile, conn, placement=placement)
                         if declaration := profile.data_declaration:
                             from .provider_data import UNRESTRICTED, require_unrestricted_alias
@@ -1555,6 +1559,10 @@ class HarnessConfig(BaseModel):
             ):
                 raise ValueError(f"{preset_name}.mcp_refs: kotoyose requires an MCP-capable chat runtime")
             provider = route_provider if route_provider is not None else preset.provider
+            if preset.repository_skills is not None:
+                from .repository_skills import validate_repository_skills
+
+                validate_repository_skills(preset_name, preset, provider, cli_profile)
             if preset.execution == "native" and provider != "claude":
                 raise ValueError("execution='native' is supported only for claude aliases")
             preset.validate_execution_environment(provider)

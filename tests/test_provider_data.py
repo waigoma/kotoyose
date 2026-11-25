@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
 import ctypes
 import errno
 import hashlib
@@ -27,7 +28,7 @@ from kotoyose.acp_client import AcpClient
 from kotoyose.app import app
 from kotoyose.child_client import ChildRejected, child_session, enroll_child
 from kotoyose.child_local_login import _Parent, run as run_local_login
-from kotoyose.child_protocol import PROVIDER_DATA_FEATURE, PROVIDER_DATA_MCP_FEATURE, WORKSPACE_POLICY_FEATURE, decode_frame, encode_frame
+from kotoyose.child_protocol import PROVIDER_DATA_FEATURE, PROVIDER_DATA_MCP_FEATURE, REPOSITORY_SKILLS_FEATURE, WORKSPACE_POLICY_FEATURE, decode_frame, encode_frame
 from kotoyose.child_relay import fetch_child_login_status
 from kotoyose.child_server import ChildHub
 from kotoyose.child_turn import ChildTurns, ChildTurnError, _build_runtime, _prepare
@@ -511,6 +512,7 @@ async def test_fake_provider_is_served_approved_and_used_for_one_turn(tmp_path):
 async def test_catalog_frame_is_offered_only_to_children_that_negotiate_it(tmp_path):
     raw = _declaration()
     upload_declaration(raw)
+    upload_declaration(_GROK_DECLARATION.read_bytes())
     expected = hashlib.sha256(raw).hexdigest()
     hub = ChildHub(tmp_path / "host-hub", heartbeat_interval=0.05)
     await hub.start("127.0.0.1", 0)
@@ -522,7 +524,13 @@ async def test_catalog_frame_is_offered_only_to_children_that_negotiate_it(tmp_p
             assert "provider_catalog" in session.control_kinds
             fingerprint, rows = offered(home)
             assert fingerprint == host_fingerprint(home)
-            assert rows[0].sha256 == expected
+            assert {row.id for row in rows} == {"fake-cli", "grok-build"}
+            assert next(row.sha256 for row in rows if row.id == "fake-cli") == expected
+        async with child_session(
+            home, heartbeat_interval=0.05, features=[PROVIDER_DATA_FEATURE],
+        ) as old_parser:
+            await old_parser.catalog_received.wait()
+            assert [row.id for row in offered(home)[1]] == ["fake-cli"]
         async with child_session(
             home, heartbeat_interval=0.05, features=["codex-turns", "login-status"],
         ) as old:
@@ -977,26 +985,24 @@ def test_grok_private_acp_home_and_environment(tmp_path, monkeypatch):
     _grok_account(monkeypatch, real_home)
     for key in ("USERPROFILE", "TMPDIR", "GROK_HOME", "XDG_CONFIG_HOME", "GROK_CLAUDE_HOOKS_ENABLED", "API_TOKEN"):
         monkeypatch.setenv(key, str(real_home / "inherited"))
-    env = acp_data_env(row, home)
-    private = home / "provider-data" / row.id / "home"
-    assert env["HOME"] == str(private)
-    assert stat.S_IMODE(private.stat().st_mode) == 0o700
-    assert {key: value for key, value in env.items() if str(real_home) in value} == {"GROK_HOME": str(real_home / ".grok")}
-    assert {key: value for key, value in env.items() if key.endswith("_ENABLED")} == dict(GROK_INTEGRATION_ENV)
+    with ExitStack() as first, ExitStack() as second:
+        env = acp_data_env(row, home, first)
+        private = Path(env["HOME"])
+        assert stat.S_IMODE(private.stat().st_mode) == 0o700
+        assert {key: value for key, value in env.items() if str(real_home) in value} == {"GROK_HOME": str(real_home / ".grok")}
+        assert {key: value for key, value in env.items() if key.endswith("_ENABLED")} == dict(GROK_INTEGRATION_ENV)
+        assert acp_data_env(row, home, second)["HOME"] != env["HOME"]
+    assert not private.exists()
     assert data_env()["HOME"] == str(real_home)
     assert "GROK_HOME" not in data_env()
     monkeypatch.delenv("HOME")
-    assert acp_data_env(row, home)["GROK_HOME"] == str(grok_home)
+    with ExitStack() as leases:
+        assert acp_data_env(row, home, leases)["GROK_HOME"] == str(grok_home)
 
-    private.rmdir()
-    private.symlink_to(real_home, target_is_directory=True)
-    with pytest.raises(OSError):
-        acp_data_env(row, home)
-    private.unlink()
     grok_home.rmdir()
-    grok_home.symlink_to(private, target_is_directory=True)
-    with pytest.raises(DeclarationRejected, match="without symlinks"):
-        acp_data_env(row, home)
+    grok_home.symlink_to(home, target_is_directory=True)
+    with ExitStack() as leases, pytest.raises(DeclarationRejected, match="without symlinks"):
+        acp_data_env(row, home, leases)
 
 
 @pytest.mark.parametrize("problem, error", [
@@ -1044,8 +1050,8 @@ def test_isolated_grok_rejects_unsafe_login_directories(tmp_path, monkeypatch, p
             return info
 
         monkeypatch.setattr(Path, "lstat", lstat_with_wrong_owner)
-    with pytest.raises(DeclarationRejected, match=error):
-        acp_data_env(row, tmp_path / "child")
+    with ExitStack() as leases, pytest.raises(DeclarationRejected, match=error):
+        acp_data_env(row, tmp_path / "child", leases)
     assert not (tmp_path / "child").exists()
 
 
@@ -1602,6 +1608,7 @@ async def test_grok_child_device_login_status_and_acp_turns(tmp_path, capsys, mo
     from kotoyose.routes import admin_children
 
     body = json.loads(_GROK_DECLARATION.read_bytes())
+    body.pop("native_skill_layout")
     owner_home = tmp_path / "owner"
     owner_home.mkdir(mode=0o700)
     _grok_account(monkeypatch, owner_home)
@@ -1649,7 +1656,8 @@ async def test_grok_child_device_login_status_and_acp_turns(tmp_path, capsys, mo
         is_write = args[:2] == ["--sandbox", "strict"]
         acp = {body["acp"]!r}
         assert args == acp["write_argv" if is_write else "argv"][:-2] + ["fake-model", "stdio"]
-        assert Path.home() == Path({str(tmp_path)!r}) / "child/provider-data/grok-build/home"
+        assert Path.home().name.startswith("kotoyose-acp-home-")
+        assert Path.home() != owner_home
         assert grok_home == owner_home / ".grok"
         assert all(os.environ[k] == v for k, v in {body["isolation"]["env"]!r}.items())
         assert signed_in.exists()
@@ -1845,7 +1853,7 @@ async def test_grok_child_device_login_status_and_acp_turns(tmp_path, capsys, mo
         approve(home, row.id, sha256=row.sha256, capability="mcp")
         received = []
         async with child_session(
-            home, features=[PROVIDER_DATA_FEATURE, WORKSPACE_POLICY_FEATURE], received_turns=received,
+            home, features=[PROVIDER_DATA_FEATURE, REPOSITORY_SKILLS_FEATURE, WORKSPACE_POLICY_FEATURE], received_turns=received,
         ):
             view = (await admin_children.list_children(request))["children"][0]
             assert view["providers"][0]["capability"] == "mcp"
@@ -1908,6 +1916,7 @@ def test_grok_write_requires_the_strict_argv_and_validated_isolation():
 
     document = json.loads(_GROK_DECLARATION.read_bytes())
     approved = document["acp"].pop("write_argv")
+    document.pop("native_skill_layout")
     with pytest.raises(ValueError, match="requires.*write_argv"):
         parse_declaration(json.dumps(document).encode())
     for argv in (GROK_ACP_ARGV, ["--sandbox", "workspace", *approved[2:]], approved[2:]):
@@ -1966,5 +1975,6 @@ def test_isolated_grok_accepts_a_user_private_group(tmp_path, monkeypatch):
     monkeypatch.setattr(grp, "getgrgid", lambda gid: shared)
     assert not runtime._private_group(grok_home.stat().st_gid, real_account)
     monkeypatch.setattr(runtime, "_private_group", lambda gid, account: True)
-    env = acp_data_env(row, tmp_path / "child")
-    assert env["GROK_HOME"] == str(grok_home)
+    with ExitStack() as leases:
+        env = acp_data_env(row, tmp_path / "child", leases)
+        assert env["GROK_HOME"] == str(grok_home)

@@ -40,7 +40,7 @@ from .child_protocol import (
     PROVIDER_DATA_UNRESTRICTED_FEATURE,
     PROTOCOL_VERSION,
     PROMPT_PREFIX_SKILLS_FEATURE, SDK_SKILLS_FEATURE, SKILL_FOLDERS_FEATURE, MAX_RECORD, MAX_SKILL_TURN_RECORD,
-    WORKSPACE_POLICY_FEATURE,
+    REPOSITORY_SKILLS_FEATURE, WORKSPACE_POLICY_FEATURE,
     ChildRejected,
     HostFingerprintMismatch,
     StreamMux,
@@ -67,7 +67,7 @@ def _hello_features(platform: str) -> list[str]:
         PROMPT_PREFIX_SKILLS_FEATURE,
     ]
     if platform in _SKILL_FOLDER_PLATFORMS:
-        features.append(SKILL_FOLDERS_FEATURE)
+        features.extend((SKILL_FOLDERS_FEATURE, REPOSITORY_SKILLS_FEATURE))
     if platform in LANDLOCK_PLATFORMS:
         features.append(PROVIDER_DATA_MCP_FEATURE)
     if platform.startswith("linux-"):

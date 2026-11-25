@@ -19,6 +19,7 @@ from ..acp_turn import AcpPermissionPolicy, AcpTurn, acp_mcp_servers, acp_usage_
 from ..chat_approvals import current_turn_approvals
 from ..config import HarnessConfig, ModelPreset, get_config
 from ..execution_resources import NativeExecutionConfig
+from ..grok_skills import grok_skill_env, uses_grok_native_skills
 from ..print_cli_agent import _HOME_SEMAPHORES, compose_print_cli_prompt
 from ..print_cli_home import PrintCliHomeBusyError, use_login_home
 from ..print_cli_profiles import (
@@ -26,6 +27,7 @@ from ..print_cli_profiles import (
 )
 from ..provider_data import UNRESTRICTED
 from ..provider_data_runtime import DeclarationRejected
+from ..repository_skills import RepositorySkills
 from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTurnError, SDKConnectionError, prompt_has_images, prompt_text
 from .skill_resources import CliInstructions, resolve_cli_resources
 
@@ -55,6 +57,7 @@ class AcpRuntimeSession:
         timeout: float, instructions: str, mcp_servers: list[dict], policy: AcpPermissionPolicy,
         session_id: str | None, *, idle_seconds: float = IDLE_SECONDS,
         resources: CliInstructions | None = None, output_schema: dict | None = None,
+        repository_skills: RepositorySkills | None = None,
     ) -> None:
         self.profile = profile
         self.binary = binary
@@ -67,6 +70,7 @@ class AcpRuntimeSession:
         self.instructions = instructions
         self._resources = resources
         self._output_schema = output_schema
+        self._repository_skills = repository_skills
         self._effective_instructions = instructions
         self.mcp_servers = mcp_servers
         self.policy = policy
@@ -191,14 +195,12 @@ class AcpRuntimeSession:
                     raise AcpError("unsupported_acp_write")
                 spec = declaration.acp_write
             require_acp_landlock(spec)
-            env = acp_data_env(declaration, child_home)
+            env = acp_data_env(declaration, child_home, self._leases)
             self.binary = managed_binary(declaration, child_home)
         else:
             env = build_print_cli_env(self.profile, self.home, minimal=True)
             env.update(spec.env)
-        if self._resources is not None and self._resources.folders:
-            root = Path(self._leases.enter_context(tempfile.TemporaryDirectory(prefix="kotoyose-acp-skills-")))
-            self._effective_instructions = _with_output_schema(self._resources.place(root / "skills"), self._output_schema)
+        self._place_instructions(env)
         self._process = await AcpClient.spawn(
             [str(self.binary), *spec.arguments(self.model, mcp_servers=mcp_servers)],
             cwd=self.cwd, env=env,
@@ -219,6 +221,29 @@ class AcpRuntimeSession:
         )
         self.session_id = self._process.session_id
         return self._process, resumed
+
+    def _place_instructions(self, env: dict[str, str]) -> None:
+        resources = self._resources
+        if uses_grok_native_skills(self.profile, self.binary):
+            if self.profile.data_declaration is not None:
+                home = Path(env["HOME"])
+            else:
+                home = Path(self._leases.enter_context(tempfile.TemporaryDirectory(prefix="kotoyose-acp-home-")))
+            grok_skill_env(env, home, self._repository_skills, self.profile)
+            if resources is None:
+                return
+            try:
+                text = resources.place_grok(home)
+            except ValueError as exc:
+                raise DeclarationRejected(str(exc)) from None
+        elif self._repository_skills is not None:
+            raise DeclarationRejected("repository_skills requires the pinned Linux x64 Grok 1.0.89 binary")
+        elif resources is not None and resources.folders:
+            root = Path(self._leases.enter_context(tempfile.TemporaryDirectory(prefix="kotoyose-acp-skills-")))
+            text = resources.place(root / "skills")
+        else:
+            return
+        self._effective_instructions = _with_output_schema(text, self._output_schema)
 
     async def _run(self, prompt: RuntimePrompt, turn: AcpTurn) -> RuntimeResult:
         if self._idle is not None:
@@ -433,11 +458,12 @@ def build_acp_session(
             sandboxed_child_write=declaration is not None and child_data_capability is not None,
             mcp_names=tuple(servers) if child_data_capability == "mcp" else (),
         )
+    cwd = cwd_override or (preset.cwd if preset.repository_skills == "include" else None)
     return AcpRuntimeSession(
         profile, binary.absolute(), login_home,
-        # Like cli.print chat: a private temporary cwd, never the alias cwd on the host.
-        Path(cwd_override).resolve() if cwd_override else None, route.model, preset.timeout_seconds or 600.0,
+        Path(cwd).expanduser().resolve() if cwd else None, route.model, preset.timeout_seconds or 600.0,
         text, acp_mcp_servers(servers), policy, session_id, resources=resources, output_schema=preset.output_schema,
+        repository_skills=preset.repository_skills,
     )
 
 

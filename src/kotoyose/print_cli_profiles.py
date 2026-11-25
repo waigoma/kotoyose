@@ -171,6 +171,7 @@ class PrintCliProfile:
     terminal_login: Literal["command", "interactive", "hidden"] = "command"
 
     data_declaration: Declaration | None = None
+    native_skill_layout: str | None = None
 
     def __post_init__(self) -> None:
         if self.child_local_login.transports and (self.login is None or self.login_flow not in ("paste_code", "browser_wait", "device_code")):
@@ -313,6 +314,7 @@ class PrintCliProfile:
             "egress_hosts": list(self.egress_hosts),
             "egress_ports": list(self.egress_ports),
             **({"install": asdict(self.install)} if self.install else {}),
+            **({"native_skill_layout": self.native_skill_layout} if self.native_skill_layout else {}),
             **({"host_only": True} if self.host_only else {}),
             **({"bundle_root": self.bundle_root} if self.bundle_root else {}),
             **({"login_home_env_paths": dict(self.login_home_env_paths)} if self.login_home_env_paths else {}),

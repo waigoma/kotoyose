@@ -107,7 +107,11 @@ def build_claude_options(
         if preset.setting_sources is not None
         else ["project"]
     )
-    extra: dict[str, str | None] = {"bare": None} if preset.bare else {}
+    if preset.repository_skills == "exclude":
+        effective_sources = [source for source in effective_sources if source not in ("project", "local")]
+    elif preset.repository_skills == "include" and "project" not in effective_sources:
+        effective_sources = [*effective_sources, "project"]
+    extra: dict[str, str | None] = {"bare": None} if preset.bare and preset.repository_skills != "include" else {}
 
     plugins, skills, mcp_servers = config.resolve_resources(preset)
     # Local import は config 初期化時の循環を避けつつ、互換 facade の正本を共有する。

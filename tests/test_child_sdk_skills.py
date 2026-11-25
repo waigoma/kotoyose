@@ -299,8 +299,19 @@ async def test_bundled_codex_discovers_only_registered_alias_skills(tmp_path):
             assert not await alias_skills(other_session)
         async with AsyncCodex(config) as fresh_session:
             assert not await alias_skills(fresh_session)
+        # The settings exposed by this pin do not disable project skill discovery.
+        for vendor, name in ((".agents", "agents-project"), (".codex", "codex-project")):
+            folder = cwd / vendor / "skills" / name
+            folder.mkdir(parents=True)
+            (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Test skill\n---\nTest.\n")
+        for extra in ("features.skip_host_skill_discovery=true", "project_doc_max_bytes=0"):
+            narrowed = CodexConfig(cwd=str(cwd), config_overrides=(*config.config_overrides, extra))
+            async with AsyncCodex(narrowed) as client:
+                response = await client._client.request("skills/list", {"cwds": [str(cwd)]}, response_model=SkillsListResponse)
+                [entry] = response.data
+                assert {"agents-project", "codex-project"} <= {skill.name for skill in entry.skills if skill.enabled}
     assert not (codex_home / "config.toml").exists()
-    assert list(cwd.iterdir()) == []
+    assert {entry.name for entry in cwd.iterdir()} == {".agents", ".codex"}
 
 
 @pytest.mark.parametrize("driver", _FORMATS)

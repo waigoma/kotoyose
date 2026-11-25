@@ -8,7 +8,7 @@ verify_mode は CERT_OPTIONAL。登録後は、保存した自己署名証明書
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 import logging
@@ -30,6 +30,7 @@ from .child_pinned import adapter_matches_provider, normalize_child_provider
 from .child_protocol import (
     PROTOCOL_VERSION,
     PROVIDER_DATA_FEATURE,
+    REPOSITORY_SKILLS_FEATURE,
     WORKSPACE_POLICY_FEATURE,
     Frame,
     StreamMux,
@@ -371,10 +372,12 @@ class ChildHub:
 
     async def broadcast_catalog(self) -> None:
         """Send the current declaration snapshot to children that negotiated it."""
-        payload = {"offers": _provider_offers()}
+        current = {"offers": _provider_offers((REPOSITORY_SKILLS_FEATURE,))}
+        legacy = {"offers": _provider_offers(())}
         for live in list(self._live.values()):
             if not live.connected or PROVIDER_DATA_FEATURE not in live.features:
                 continue
+            payload = current if REPOSITORY_SKILLS_FEATURE in live.features else legacy
             await self.send_frame(live.name, 0, "provider_catalog", payload, link=live)
 
     async def disconnect(self, name: str) -> None:
@@ -528,7 +531,7 @@ class ChildHub:
                     "heartbeat_interval": self.heartbeat_interval,
                 }))
                 if PROVIDER_DATA_FEATURE in live.features:
-                    await ws.send(encode_frame(0, "provider_catalog", {"offers": _provider_offers()}))
+                    await ws.send(encode_frame(0, "provider_catalog", {"offers": _provider_offers(live.features)}))
             sender = asyncio.create_task(self._beat(live))
             try:
                 while True:
@@ -581,10 +584,11 @@ class ChildHub:
         return certificate_fingerprint(der)
 
 
-def _provider_offers() -> list[dict]:
+def _provider_offers(features: Collection[str]) -> list[dict]:
     from .provider_data_host import host_catalog
 
-    return host_catalog().offers()
+    return [row.offer() for row in host_catalog().rows
+            if row.native_skill_layout is None or REPOSITORY_SKILLS_FEATURE in features]
 
 
 def open_host_hub(environ: Mapping[str, str] | None = None, **kwargs) -> ChildHub:

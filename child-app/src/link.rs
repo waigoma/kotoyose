@@ -483,7 +483,7 @@ fn hello_features(platform: &str, has_runner: bool) -> Vec<&'static str> {
         "prompt-prefix-skills/1",
     ];
     if has_runner && matches!(platform, "linux-x64" | "linux-arm64" | "windows-x64") {
-        features.push("skill-folders/1");
+        features.extend(["skill-folders/1", "repository-skills/1"]);
     }
     match platform {
         "windows-x64" => features.push("provider-data-unrestricted/1"),
@@ -554,11 +554,13 @@ mod tests {
             let features = super::hello_features(platform, true);
             assert!(features.contains(&"provider-data/1"));
             assert!(features.contains(&"prompt-prefix-skills/1"));
-            assert_eq!(
-                features.contains(&"skill-folders/1"),
-                matches!(platform, "linux-x64" | "linux-arm64" | "windows-x64")
-            );
-            assert!(!super::hello_features(platform, false).contains(&"skill-folders/1"));
+            for feature in ["skill-folders/1", "repository-skills/1"] {
+                assert_eq!(
+                    features.contains(&feature),
+                    matches!(platform, "linux-x64" | "linux-arm64" | "windows-x64")
+                );
+                assert!(!super::hello_features(platform, false).contains(&feature));
+            }
             assert_eq!(
                 features.contains(&"sdk-skills/1"),
                 platform.starts_with("linux-")

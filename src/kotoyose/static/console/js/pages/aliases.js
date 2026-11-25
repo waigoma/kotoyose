@@ -49,6 +49,7 @@ export function aliasBody(base, values) {
 
   body.prompt_file_refs = values.promptFileRefs;
   body.skill_refs = values.skillRefs;
+  if (values.repositorySkills !== undefined) body.repository_skills = values.repositorySkills || null;
   body.mcp_refs = values.mcpRefs;
   return body;
 }
@@ -333,6 +334,11 @@ function aliasForm(config, name, preset, refresh, tracker) {
 
   const promptFiles = attachmentPicker("Prompt files", config.prompt_files, start.prompt_file_refs);
   const skills = attachmentPicker("Skills", config.skill_definitions, start.skill_refs);
+  const repositorySkills = el("select", { class: "input", "aria-label": "Repository skills" },
+    el("option", { value: "" }, "Provider default"),
+    el("option", { value: "include" }, "Include"),
+    el("option", { value: "exclude" }, "Exclude"));
+  repositorySkills.value = start.repository_skills || "";
   const mcps = attachmentPicker("MCPs", config.mcps, start.mcp_refs);
 
   const unlocks = {
@@ -394,6 +400,7 @@ function aliasForm(config, name, preset, refresh, tracker) {
       effort: effortSelect.value,
       promptFileRefs: promptFiles.value(),
       skillRefs: skills.value(),
+      repositorySkills: repositorySkills.value,
       mcpRefs: mcps.value(),
     });
     const capabilities = acknowledgement.disabled ? [] : checks
@@ -439,6 +446,7 @@ function aliasForm(config, name, preset, refresh, tracker) {
       field("Effort", effortSelect, { wide: true }),
       promptFiles.node,
       skills.node,
+      field("Repository skills", repositorySkills, { hint: "Controls the provider's automatic discovery in the working directory." }),
       mcps.node,
       acknowledgement),
     status,

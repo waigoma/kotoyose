@@ -929,6 +929,10 @@ class ExecutionAdmission:
                 **({"api_key_secret": profile.api_key_secret} if profile.api_key_secret else {}),
                 "surface": surface,
                 "execution_environment": profile.execution_environment,
+                **({"repository_skills": repository_skills} if (repository_skills := (
+                    predecessor.get("repository_skills") if predecessor is not None
+                    else preset.repository_skills if preset is not None else None
+                )) is not None else {}),
                 **({"alias_cli_skills": resources.payload()} if resources is not None else {}),
             }
         else:

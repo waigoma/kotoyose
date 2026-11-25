@@ -23,6 +23,7 @@ from .agent_container import CONTAINER_ALIAS_SKILLS, CONTAINER_RUNTIME_BUNDLE, A
 from .agent_deadlines import AgentStartRejected
 from .codex_coding_policy import protected_workspace_entries, validate_workspace
 from .execution_resources import ExecutionError
+from .grok_skills import grok_skill_env, uses_grok_native_skills
 from .jail_place import (
     CONTAINER_HOME,
     CONTAINER_RELAY,
@@ -87,6 +88,7 @@ def build_print_cli_container_plan(
     print_timeout_seconds: float,
     job_id: str,
     skill_root: Path | None = None,
+    grok_home: Path | None = None,
 ) -> tuple[AgentContainerSpec, list[str], dict[str, str], list[str]]:
     """Build container spec, exec argv, exec env, and inner CLI args.
 
@@ -112,6 +114,9 @@ def build_print_cli_container_plan(
         container_cli = f"{CONTAINER_RUNTIME_BUNDLE}/{cli_binary.name}"
         ro_dirs[CONTAINER_RUNTIME_BUNDLE] = bundle
     env = build_print_cli_env(profile, _CONTAINER_HOME)
+    if grok_home is not None:
+        ro_dirs[CONTAINER_ALIAS_SKILLS] = grok_home
+        grok_skill_env(env, Path(CONTAINER_ALIAS_SKILLS), job.repository_skills, profile)
     if job.acp:
         if profile.acp is None:
             raise ValueError(f"Profile {profile.id} does not declare ACP")
@@ -228,7 +233,16 @@ async def execute_container_print(
 
     try:
         skill_root = None
-        if job.alias_skills is not None:
+        grok_home = None
+        if uses_grok_native_skills(profile, Path(job.cli_binary)):
+            grok_home = settings_dir / "grok-session-home"
+            grok_home.mkdir(mode=0o700)
+            job = job.place_alias_skills(grok_home, profile, layout="grok")
+        elif job.repository_skills is not None:
+            raise AgentStartRejected(
+                "unsupported_capability", "repository_skills requires the pinned Linux x64 Grok 1.0.89 binary", 422,
+            )
+        elif job.alias_skills is not None:
             staged = settings_dir / "skills"
             job = job.place_alias_skills(staged, profile, visible_root=Path(CONTAINER_ALIAS_SKILLS))
             if staged.is_dir():
@@ -244,6 +258,7 @@ async def execute_container_print(
             print_timeout_seconds=print_timeout_seconds,
             job_id=job_id,
             skill_root=skill_root,
+            grok_home=grok_home,
         )
         egress = PrintCliEgress(
             socket_dir / "egress.sock",

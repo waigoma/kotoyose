@@ -14,7 +14,7 @@ from typing import Any, NoReturn
 from ..child_projection import child_provider
 from ..child_protocol import (
     CHILD_CONNECTION_FIELDS, PROMPT_PREFIX_SKILLS_FEATURE, PROVIDER_DATA_MCP_FEATURE, PROVIDER_DATA_UNRESTRICTED_FEATURE,
-    MAX_RECORD, MAX_SKILL_TURN_RECORD, SDK_SKILLS_FEATURE, SKILL_FOLDERS_FEATURE, encode_frame,
+    MAX_RECORD, MAX_SKILL_TURN_RECORD, REPOSITORY_SKILLS_FEATURE, SDK_SKILLS_FEATURE, SKILL_FOLDERS_FEATURE, encode_frame,
 )
 from ..child_registry import child_on_name
 from ..child_sdk_skills import (
@@ -208,6 +208,8 @@ def build_turn_payload(
     sdk = provider_format in SDK_SKILL_FORMATS
     prefix_provider = provider_format == PROMPT_PREFIX_SKILL_FORMAT
     features = live.features if live is not None else ()
+    if preset.repository_skills is not None and live is not None and REPOSITORY_SKILLS_FEATURE not in features:
+        raise ValueError(f"child {live.name} must advertise {REPOSITORY_SKILLS_FEATURE} to use repository_skills")
     if config is not None and preset.route is not None:
         prompt_files = config.resolve_prompt_files(preset)
         folder_feature = SKILL_FOLDERS_FEATURE in features
@@ -266,6 +268,11 @@ def build_turn_payload(
             profile = None
         if profile is not None:
             declaration = profile.data_declaration
+            if live is not None and profile.native_skill_layout is not None:
+                if declaration is not None and REPOSITORY_SKILLS_FEATURE not in features:
+                    raise ValueError(f"child {live.name} must advertise {REPOSITORY_SKILLS_FEATURE} to use this Grok declaration")
+                if preset.repository_skills is not None and getattr(live, "platform", None) != "linux-x64":
+                    raise ValueError("Grok repository_skills requires a Linux x64 child")
             if profile.provider == "grok" and live is not None and (
                 (getattr(live, "platform", None) or "").startswith("windows-") or PROVIDER_DATA_UNRESTRICTED_FEATURE in live.features
             ):

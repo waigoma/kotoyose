@@ -1,7 +1,7 @@
 """C4 Windows data-provider contracts with pinned fakes only."""
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import ctypes
 import hashlib
 import json
@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from kotoyose import cli_install_spec, provider_data_child, provider_data_runtime, provider_data_storage, provider_data_windows
-from kotoyose.child_protocol import Frame, PROVIDER_DATA_MCP_FEATURE, PROVIDER_DATA_UNRESTRICTED_FEATURE
+from kotoyose.child_protocol import Frame, PROVIDER_DATA_MCP_FEATURE, PROVIDER_DATA_UNRESTRICTED_FEATURE, REPOSITORY_SKILLS_FEATURE
 from kotoyose.child_turn import ChildTurnError, ChildTurns, _prepare
 from kotoyose.config import Client, HarnessConfig, ModelPreset
 from kotoyose.execution_resources import agent_profile_allowed, authenticate_client
@@ -72,6 +72,7 @@ def test_declaration_rejects_cross_platform_capabilities(platform, capability):
 @pytest.mark.parametrize("invalid", ["argv", "guard", "isolation", "login", "status", "driver", "device"])
 def test_windows_requires_validated_grok_contract(invalid):
     body = _document()
+    body.pop("native_skill_layout")
     del body["platforms"]["linux-x64"]
     del body["acp"]["argv"]
     del body["acp"]["write_argv"]
@@ -606,7 +607,7 @@ def test_windows_storage_rejects_unsafe_paths(windows_child, tmp_path, monkeypat
             _approve(home, row)
 
 
-def test_windows_acp_isolation_validates_real_grok_home_and_private_env(windows_child, monkeypatch):
+def test_windows_acp_isolation_validates_real_grok_home_and_private_env(windows_child, monkeypatch, request):
     home, profile, _ = windows_child
     row = _parse(_document())
     for key in ("HOME", "APPDATA", "GROK_HOME", "CODEX_HOME", "XAI_API_KEY", "TMPDIR"):
@@ -615,10 +616,13 @@ def test_windows_acp_isolation_validates_real_grok_home_and_private_env(windows_
     monkeypatch.setenv("PATH", r"C:\Windows\System32;C:\Program Files\Git\cmd")
     monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
     monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
-    env = provider_data_runtime.acp_data_env(row, home)
+    leases = ExitStack()
+    request.addfinalizer(leases.close)
+    env = provider_data_runtime.acp_data_env(row, home, leases)
     assert env["PATH"] == r"C:\Windows\System32;C:\Program Files\Git\cmd"
     assert env["COMSPEC"] == r"C:\Windows\System32\cmd.exe" and env["PATHEXT"] == ".COM;.EXE;.BAT;.CMD"
-    private = home / "provider-data" / row.id / "home"
+    private = Path(env["HOME"])
+    assert private.parent == home / "provider-data" / row.id
     assert env["HOME"] == env["USERPROFILE"] == str(private)
     assert env["APPDATA"] == str(private / "AppData" / "Roaming")
     assert env["LOCALAPPDATA"] == str(private / "AppData" / "Local")
@@ -627,14 +631,14 @@ def test_windows_acp_isolation_validates_real_grok_home_and_private_env(windows_
     assert dict(GROK_INTEGRATION_ENV).items() <= env.items()
     assert not {"TMPDIR", "CODEX_HOME", "XAI_API_KEY"} & env.keys()
     with pytest.raises(ValueError, match="child-managed isolation"):
-        provider_data_runtime.acp_data_env(row, None)
+        provider_data_runtime.acp_data_env(row, None, leases)
     grok = profile / ".grok"
     grok.rmdir()
     with pytest.raises(ValueError, match="private USERPROFILE"):
-        provider_data_runtime.acp_data_env(row, home)
+        provider_data_runtime.acp_data_env(row, home, leases)
     grok.symlink_to(private, target_is_directory=True)
     with pytest.raises(ValueError, match="without reparse points"):
-        provider_data_runtime.acp_data_env(row, home)
+        provider_data_runtime.acp_data_env(row, home, leases)
 
 
 @pytest.mark.parametrize(("change", "error"), [
@@ -1057,7 +1061,7 @@ async def test_windows_host_dispatch_and_cache_require_the_current_client_grant(
         return True
 
     hub = SimpleNamespace(allocate_stream=lambda: 1, send_frame=send_frame)
-    live = SimpleNamespace(name="box", platform="windows-x64", features={PROVIDER_DATA_UNRESTRICTED_FEATURE},
+    live = SimpleNamespace(name="box", platform="windows-x64", features={PROVIDER_DATA_UNRESTRICTED_FEATURE, REPOSITORY_SKILLS_FEATURE},
                            providers=pins, mux=SimpleNamespace(queue=lambda _: frames))
     for module in (session, child):
         monkeypatch.setattr(module, "require_child_link", lambda *_: (hub, live))

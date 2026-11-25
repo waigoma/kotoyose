@@ -22,6 +22,7 @@ PROTOCOL_VERSION = 2
 LOGIN_STATUS_FEATURE = "login-status"
 SDK_SKILLS_FEATURE = "sdk-skills/1"
 SKILL_FOLDERS_FEATURE = "skill-folders/1"
+REPOSITORY_SKILLS_FEATURE = "repository-skills/1"
 MAX_RECORD = 1024 * 1024
 # 1 MiB のファイルを Base64 にした分と、turn のプロンプト・メタデータを収める。
 MAX_SKILL_TURN_RECORD = 2 * MAX_RECORD
