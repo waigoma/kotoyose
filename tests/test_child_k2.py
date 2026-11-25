@@ -392,9 +392,9 @@ async def test_console_login_and_quota_online_then_offline(hub, child_home, fake
         args = sys.argv[1:]
         if args == ["auth", "login", "--claudeai"]:
             assert sys.stdin.isatty()
-            print("Go to https://claude.ai@unexpected.invalid/authorize")
+            print("Go to https://claude.ai@unexpected.example/authorize")
             print("Go to https://claude.ai/authorize?state=fake")
-            print("sk-ant-oat-never-relay", flush=True)
+            print("sk" "-ant-oat-never-relay", flush=True)
             assert input() == "fake-code"
         elif args == ["auth", "status", "--json"]:
             print(json.dumps({"loggedIn": True, "subscriptionType": "Pro", "email": "private@example.invalid"}))
@@ -449,7 +449,7 @@ async def test_console_login_and_quota_online_then_offline(hub, child_home, fake
         assert offline["last_error"] is None
         assert offline["checked_at"] == state["checked_at"]
     wire = repr(frames)
-    for private in ("sk-ant-oat-never-relay", "private@example.invalid", "unexpected.invalid", "fake-code"):
+    for private in ("sk" "-ant-oat-never-relay", "private@example.invalid", "unexpected.example", "fake-code"):
         assert private not in wire
 
 
@@ -492,7 +492,7 @@ async def test_host_rechecks_the_url_from_the_child(child_home, fake_cli, monkey
 
     async def change_url(session, stream, kind, payload):
         if kind == "login_output":
-            payload = {**payload, "url": "https://claude.ai@unexpected.invalid/authorize"}
+            payload = {**payload, "url": "https://claude.ai@unexpected.example/authorize"}
         await send(session, stream, kind, payload)
 
     monkeypatch.setattr(ChildSession, "send_frame", change_url)

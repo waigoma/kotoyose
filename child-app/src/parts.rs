@@ -276,7 +276,7 @@ mod tests {
             "-c",
             concat!(
                 "printf 'pip stdout\n'; printf '%s' ",
-                "'pip stderr: https://name:fixture,password@proxy.invalid/connect?key=fixture-key' ",
+                "'pip stderr: https://name:fixture,password@proxy.example/connect?key=fixture-key' ",
                 ">&2; exit 7",
             ),
         ]);
@@ -286,7 +286,7 @@ mod tests {
         assert_eq!(status.code(), Some(7));
         let contents = fs::read_to_string(&path).unwrap();
         assert!(contents.contains("pip stdout\n"));
-        assert!(contents.contains("pip stderr: https://proxy.invalid/connect\n"));
+        assert!(contents.contains("pip stderr: https://proxy.example/connect\n"));
         assert!(contents.ends_with("pip: exit status: 7\n"));
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,

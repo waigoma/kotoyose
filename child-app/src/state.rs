@@ -133,7 +133,7 @@ pub fn revision(path: &Path) -> (String, io::Result<Option<Vec<u8>>>) {
             {
                 return ("missing".into(), Ok(None));
             }
-            // There are no bytes to hash. Compare any available metadata before repairing.
+            // Fall back to the file's size and mtime.
             let marker = metadata.ok().map(|meta| (meta.len(), meta.modified().ok()));
             (
                 format!("unreadable:{:?}:{marker:?}", error.kind()),

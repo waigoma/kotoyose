@@ -57,8 +57,8 @@ def test_state_dir_on_windows_without_localappdata(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delenv("KOTOYOSE_ACP_STATE_DIR", raising=False)
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/ada")))
-    assert acp_state_dir() == Path("/home/ada/AppData/Local/kotoyose-acp")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/users/ada")))
+    assert acp_state_dir() == Path("/users/ada/AppData/Local/kotoyose-acp")
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
@@ -69,17 +69,17 @@ def test_state_dir_on_posix(monkeypatch, platform):
     monkeypatch.setenv("XDG_STATE_HOME", "/tmp/xdg")
     assert acp_state_dir() == Path("/tmp/xdg/kotoyose-acp")
     monkeypatch.delenv("XDG_STATE_HOME")
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/ada")))
-    assert acp_state_dir() == Path("/home/ada/.local/state/kotoyose-acp")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/users/ada")))
+    assert acp_state_dir() == Path("/users/ada/.local/state/kotoyose-acp")
 
 
 def test_state_dir_override_wins(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\ada\AppData\Local")
     monkeypatch.setenv("KOTOYOSE_ACP_STATE_DIR", "~/acp-state")
-    monkeypatch.setenv("HOME", "/home/ada")
-    monkeypatch.setenv("USERPROFILE", "/home/ada")
-    assert acp_state_dir() == Path("/home/ada/acp-state")
+    monkeypatch.setenv("HOME", "/users/ada")
+    monkeypatch.setenv("USERPROFILE", "/users/ada")
+    assert acp_state_dir() == Path("/users/ada/acp-state")
 
 
 def test_round_trip_permissions_and_secret_exclusion(tmp_path):

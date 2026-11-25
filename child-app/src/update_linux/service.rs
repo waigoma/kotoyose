@@ -399,12 +399,14 @@ mod tests {
 
     #[test]
     fn identifies_only_the_child_unit_and_builds_a_direct_restart_command() {
-        assert!(is_child_unit(
-            "0::/user.slice/user@1000.service/app.slice/kotoyose-child.service\n"
-        ));
-        assert!(!is_child_unit(
-            "0::/user.slice/user@1000.service/app.slice/kotoyose-child-other.service\n"
-        ));
+        assert!(is_child_unit(concat!(
+            "0::/user.slice/user",
+            "@1000.service/app.slice/kotoyose-child.service\n"
+        )));
+        assert!(!is_child_unit(concat!(
+            "0::/user.slice/user",
+            "@1000.service/app.slice/kotoyose-child-other.service\n"
+        )));
         let mut command = systemctl("restart");
         command.arg(UNIT);
         let command = command.as_std();

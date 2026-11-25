@@ -91,9 +91,9 @@ async def test_login_status_only_publishes_boolean_state(monkeypatch, tmp_path, 
 
 def test_only_the_pinned_device_url_and_code_are_published():
     spec, flow = child_pinned.login_spec("codex", None)
-    assert child_local_login._public_prompt("https://auth.openai.com@other.invalid/device\nABCD-12345\n", spec, flow) is None
+    assert child_local_login._public_prompt("https://auth.openai.com@other.example/device\nABCD-12345\n", spec, flow) is None
     output = (
-        "https://auth.openai.com@other.invalid/device\n"
+        "https://auth.openai.com@other.example/device\n"
         "private diagnostic\nhttps://auth.openai.com/codex/device?state=WXYZ-9999\n\x1b[1mABCD-12345\x1b[0m\n"
     )
     assert child_local_login._public_prompt(output, spec, flow) == {

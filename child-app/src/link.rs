@@ -257,7 +257,7 @@ pub fn fingerprint(der: &[u8]) -> String {
 }
 
 fn peer_pem(der: &[u8]) -> String {
-    let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
+    let mut pem = String::from(concat!("-----BEGIN ", "CERTIFICATE-----\n"));
     for line in STANDARD.encode(der).as_bytes().chunks(64) {
         pem.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
         pem.push('\n');

@@ -846,7 +846,7 @@ async def test_failed_runtime_build_releases_the_pid_set(tmp_path, monkeypatch):
     (r'{"workspace_roots": ["D:\tmp"]}', "D:\\tmp"),
     (r'{"workspace_roots": ["C:\new\users"]}', "C:\\new\\users"),
     (r'{"workspace_roots": ["\\server\share\x"]}', "\\\\server\\share\\x"),
-    ('{"workspace_roots": ["/home/a/b"]}', "/home/a/b"),
+    ('{"workspace_roots": ["/srv/a/b"]}', "/srv/a/b"),
 ])
 def test_policy_accepts_pasted_windows_paths(text, want):
     # Explorer paths pasted without JSON escaping: \t / \n / \u must not silently turn into other characters.

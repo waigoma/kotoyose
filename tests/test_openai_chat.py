@@ -177,7 +177,7 @@ async def test_secret_store_key_is_resolved_for_chat(upstream, monkeypatch):
 @pytest.mark.parametrize("stream", [False, True])
 async def test_upstream_errors_are_sanitized(upstream, stream, failure, status, code):
     http, send, completed, _ = upstream
-    private = f"{KEY} https://username:password@gateway.invalid"
+    private = f"{KEY} https://username:password@gateway.example"
     if isinstance(failure, int):
         send.return_value = httpx.Response(failure, json={"error": {"message": private}}, headers={"location": ENDPOINT})
     else:
@@ -275,7 +275,7 @@ def test_alias_rejects_unsupported_config(field, value):
 
 
 @pytest.mark.parametrize(("updates", "message"), [
-    ({"endpoint": "https://private-user:private-password@gateway.invalid/v1"}, "userinfo"),
+    ({"endpoint": "https://private-user:private-password@gateway.example/v1"}, "userinfo"),
     ({"endpoint": "http://private-user:private-password@localhost/v1"}, "userinfo"),
     ({"endpoint": "http://gateway.invalid/v1"}, "requires HTTPS"),
     ({"endpoint": "http://128.0.0.1/v1"}, "requires HTTPS"),

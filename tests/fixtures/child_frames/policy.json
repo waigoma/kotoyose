@@ -20,8 +20,8 @@
     "\\\\server\\share\\x"
   ],
   [
-    "{\"workspace_roots\": [\"/home/a/b\"]}",
-    "/home/a/b"
+    "{\"workspace_roots\": [\"/srv/a/b\"]}",
+    "/srv/a/b"
   ],
   [
     "{\"workspace_roots\": [",

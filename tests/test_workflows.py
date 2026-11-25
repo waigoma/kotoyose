@@ -132,3 +132,11 @@ def test_release_jobs_run_on_the_self_hosted_runner():
     """GitHub-hosted runners are unavailable to the private repository."""
     for job in load_workflow(RELEASE_PUBLIC)["jobs"].values():
         assert isinstance(job["runs-on"], list) and {"self-hosted", "linux"} <= set(job["runs-on"])
+
+
+@private_only
+def test_pull_requests_run_the_public_export_check():
+    """Findings that would block the release surface in the PR, not at release time."""
+    steps = load_workflow(WORKFLOWS / "ci.yml")["jobs"]["check"]["steps"]
+    script = "\n".join(step.get("run") or "" for step in steps)
+    assert "scripts/export-public.py" in script and "scripts/check-public.py" in script

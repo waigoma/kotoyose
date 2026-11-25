@@ -863,7 +863,7 @@ models:
     on: child:dev
     description: child の作業場
     allow_cwd_override: true
-    cwd_allowed_roots: [/home/dev/projects]
+    cwd_allowed_roots: [/srv/dev/projects]
     mcp_refs: [files]
 ```
 
@@ -883,7 +883,7 @@ child の **Providers** で Codex の **Log in** を選びます。端末から�
 
 child の Python 環境に `openai-codex` と Codex CLI を用意し、`policy.json` の `adapters` に `codex.app-server` を追加して接続し直します。通常の Kotoyose の Python インストールには SDK と CLI wheel が含まれます。Windows のセットアップで入れた Link app を使う場合は、Runner 用の Python に同じ版の SDK と CLI wheel を追加します。通常は SDK 同梱の CLI を優先します。PATH 上の Codex を指定する場合は、child の状態ディレクトリにある `app.json` に `"codex_cli": "system"` を追加して再起動します。接続後、host の **Children** で `codex.app-server` の表示を確認できます。
 
-host の設定例です。`dev` は登録済み child 名、`/home/dev/projects` は child 上のパスです。
+host の設定例です。`dev` は登録済み child 名、`/srv/dev/projects` は child 上のパスです。
 
 ```yaml
 connections:
@@ -903,7 +903,7 @@ models:
     on: child:dev
     description: child の Codex
     allow_cwd_override: true
-    cwd_allowed_roots: [/home/dev/projects]
+    cwd_allowed_roots: [/srv/dev/projects]
 ```
 
 child の `policy.json` の `workspace_roots` に同じ作業場を許可すると、`kotoyose-acp --model codex-dev --forward-cwd` で cwd を渡せます。子機のローカル MCP を使う場合は child の `policy.json` の `mcp` に起動定義を置き、alias の `mcp_refs` にその名前を書きます。Codex の有効な MCP 構成に方針外のサーバーや競合する定義が残る場合は、thread の起動前にエラーを返します。

@@ -402,8 +402,8 @@ def test_full_stream_queue_fails_the_stream_and_never_blocks_control_frames():
 def test_child_home_and_listener_follow_the_environment(monkeypatch: pytest.MonkeyPatch):
     """The child state dir and the host listener stay off unless the operator points them."""
     monkeypatch.delenv("KOTOYOSE_CHILD_HOME", raising=False)
-    monkeypatch.setenv("HOME", "/home/child-user")
-    assert default_child_home() == Path("/home/child-user/.local/share/kotoyose-child")
+    monkeypatch.setenv("HOME", "/users/child-user")
+    assert default_child_home() == Path("/users/child-user/.local/share/kotoyose-child")
     monkeypatch.setenv("KOTOYOSE_CHILD_HOME", "/var/child")
     assert default_child_home() == Path("/var/child")
     monkeypatch.delenv("KOTOYOSE_CHILD_PORT", raising=False)
