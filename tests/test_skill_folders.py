@@ -28,7 +28,7 @@ def source(tmp_path):
     return plugin, folder
 
 
-@pytest.mark.parametrize("kind", ["symlink_file", "symlink_dir", "symlink_root", "hardlink", "fifo", "abs_name"])
+@pytest.mark.parametrize("kind", ["symlink_file", "symlink_dir", "hardlink", "fifo", "abs_name"])
 def test_package_rejects_unsafe_source(source, tmp_path, kind):
     plugin, folder = source
     outside = tmp_path / "outside"
@@ -211,3 +211,28 @@ def test_large_turn_round_trips_and_total_is_bounded(alias_config, tmp_path):
     payload["skill_folders"].append({"name": "second", "files": {"SKILL.md": "eA=="}})
     with pytest.raises(child_turn.ChildTurnError, match=f"turn skill folders exceed {MAX_TURN_FOLDER_BYTES} bytes"):
         child_turn._prepare(home, payload)
+
+
+def test_package_follows_configured_links_to_the_skill_root(source, tmp_path):
+    """Skill bundles link skills/<name> (and sometimes the plugin itself) to a shared skill repository.
+
+    Those two configured levels are followed once; links inside the resolved skill folder are not.
+    """
+    plugin, folder = source
+    shared = tmp_path / "shared" / "example"
+    shared.parent.mkdir()
+    folder.rename(shared)
+    (shared / "source").mkdir()
+    (shared / "source" / "index.html").write_bytes(b"<p>ok</p>")
+    try:
+        folder.symlink_to(shared, target_is_directory=True)
+        linked_plugin = tmp_path / "linked-plugin"
+        linked_plugin.symlink_to(plugin, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+    expected = SkillFolder("example", {"SKILL.md": b"x", "source/index.html": b"<p>ok</p>"})
+    assert read_skill_folder(plugin, "example", MAX_TURN_FOLDER_BYTES) == expected
+    assert read_skill_folder(linked_plugin, "example", MAX_TURN_FOLDER_BYTES) == expected
+    (shared / "escape").symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        read_skill_folder(plugin, "example", MAX_TURN_FOLDER_BYTES)

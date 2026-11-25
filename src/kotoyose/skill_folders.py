@@ -81,6 +81,11 @@ def read_skill_folder(plugin: Path, name: str, remaining: int, *, missing_ok: bo
         return budget
 
     try:
+        # The plugin path and each skills/<name> entry come from the host admin's configuration.
+        # Skill bundles commonly link skills/<name> to a shared skill repository, so these two levels
+        # are resolved once. Everything inside the resolved skill folder is still read without
+        # following links, and links there are rejected.
+        plugin = plugin.resolve(strict=not missing_ok)
         with _directory(plugin) as plugin_fd:
             skills = plugin / "skills"
             if missing_ok and not _exists(skills, plugin_fd):
@@ -89,8 +94,13 @@ def read_skill_folder(plugin: Path, name: str, remaining: int, *, missing_ok: bo
                 folder = skills / name
                 if missing_ok and not _exists(folder, skills_fd):
                     return None
-                with _directory(folder, skills_fd) as fd:
-                    collect(folder, fd, "", limit)
+                if stat.S_ISLNK(_lstat(folder, skills_fd).st_mode):
+                    folder = folder.resolve(strict=True)
+                    with _directory(folder) as fd:
+                        collect(folder, fd, "", limit)
+                else:
+                    with _directory(folder, skills_fd) as fd:
+                        collect(folder, fd, "", limit)
     except FileNotFoundError:
         raise ValueError(f"skill '{name}' has an unavailable SKILL.md or folder") from None
     except OSError:
