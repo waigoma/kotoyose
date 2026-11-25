@@ -140,3 +140,4 @@ def test_pull_requests_run_the_public_export_check():
     steps = load_workflow(WORKFLOWS / "ci.yml")["jobs"]["check"]["steps"]
     script = "\n".join(step.get("run") or "" for step in steps)
     assert "scripts/export-public.py" in script and "scripts/check-public.py" in script
+    assert any("gitleaks" in str(step.get("uses", "")) for step in steps)
