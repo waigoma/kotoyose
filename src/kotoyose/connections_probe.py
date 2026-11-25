@@ -1582,7 +1582,7 @@ def child_connection_view(conn: Connection, state: dict[str, Any], *, hub: Child
     if child is None:
         return state
     hub = hub or active_child_hub()
-    status = hub.connection_status(child, conn.provider) if hub else ChildConnectionStatus("not_enrolled")
+    status = hub.connection_status(child, conn.provider, local_llm=conn.local_llm) if hub else ChildConnectionStatus("not_enrolled")
     if status.enrolled_at:
         checked_at = _dt_or_none(state.get("checked_at"))
         enrolled_at = _dt_or_none(status.enrolled_at)
@@ -1669,7 +1669,7 @@ async def probe_connection(
         stored = await target_store.get(conn_id) or default_connection_state(conn_id)
         state = child_connection_view(conn, stored, hub=hub)
         live = hub.live_for(child) if hub is not None else None
-        if state["child_state"] != "online" or live is None:
+        if conn.kind == "local_llm" or state["child_state"] != "online" or live is None:
             return state
         result = await _probe_child_connection(
             child, conn, 30 if timeout_seconds is None else timeout_seconds, share_quota=state["child_quota_shared"],

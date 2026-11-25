@@ -29,7 +29,9 @@ from .child_identity import (
 from .child_pinned import adapter_matches_provider, normalize_child_provider
 from .child_mcp import FEATURE as HOST_MCP_FEATURE, versions as mcp_versions
 from .child_mcp_host import publication_catalog, reap_recorded_stdio_groups
+from .child_local_llm import parse_local_llm_catalog
 from .child_protocol import (
+    LOCAL_LLM_FEATURE,
     PROTOCOL_VERSION,
     PROVIDER_DATA_FEATURE,
     REPOSITORY_SKILLS_FEATURE,
@@ -96,6 +98,7 @@ class _Live:
     package_match: bool = True
     quota_providers: frozenset[str] | None = None
     providers: tuple[dict, ...] = ()
+    local_llm: dict[str, tuple[str, ...]] = field(default_factory=dict)
     platform: str | None = None
     mcp_approvals: dict[str, str] = field(default_factory=dict)
     mcp_active: int = 0
@@ -298,6 +301,7 @@ class ChildHub:
                 "online": online,
                 "protocol": record.get("protocol"),
                 "providers": list(live.providers) if live is not None else [],
+                "local_llm": {name: list(models) for name, models in live.local_llm.items()} if live is not None else {},
                 "revoked": bool(record.get("revoked")),
                 "version": record.get("version"),
                 "workspace_policy": record.get("workspace_policy"),
@@ -327,7 +331,7 @@ class ChildHub:
             return None
         return live
 
-    def connection_status(self, name: str, provider: str) -> ChildConnectionStatus:
+    def connection_status(self, name: str, provider: str, *, local_llm: str | None = None) -> ChildConnectionStatus:
         record = self.registry.get(name)
         if record is None:
             return ChildConnectionStatus("not_enrolled")
@@ -336,6 +340,9 @@ class ChildHub:
         workspace_policy = record.get("workspace_policy")
         if live is None:
             return ChildConnectionStatus(_child_state(record, False), heartbeat, workspace_policy=workspace_policy)
+        if local_llm is not None:
+            state = "online" if local_llm in live.local_llm else "not_enabled"
+            return ChildConnectionStatus(state, heartbeat, workspace_policy=workspace_policy)
         normalized = normalize_child_provider(provider)
         enabled = any(
             normalize_child_provider(adapter) == normalized or adapter_matches_provider(adapter, normalized)
@@ -497,6 +504,7 @@ class ChildHub:
             await ws.send(encode_frame(0, "reject", {"reason": reason}))
             await ws.close()
             return
+        local_llm = parse_local_llm_catalog(payload.get("local_llm")) if LOCAL_LLM_FEATURE in features else {}
         self.hello_payloads.append({
             "adapters": payload.get("adapters"),
             "features": payload.get("features"),
@@ -504,6 +512,7 @@ class ChildHub:
             "quota_providers": payload.get("quota_providers"),
             "protocol": protocol,
             "version": theirs,
+            **({"local_llm": local_llm} if LOCAL_LLM_FEATURE in features else {}),
         })
         self.hello_count += 1
         adapters = _clean_names(payload.get("adapters"))
@@ -523,6 +532,7 @@ class ChildHub:
             platform=payload.get("platform") if isinstance(payload.get("platform"), str) else None,
             quota_providers=_quota_providers(payload.get("quota_providers")),
             providers=_data_providers(payload.get("providers")) if PROVIDER_DATA_FEATURE in features else (),
+            local_llm=local_llm,
             generation=int(record.get("generation") or 0), last_mono=time.monotonic(),
             mcp_approvals=mcp_versions(payload.get("mcp_approvals")) if HOST_MCP_FEATURE in features else {},
         )

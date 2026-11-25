@@ -485,6 +485,9 @@ fn hello_features(platform: &str, has_runner: bool) -> Vec<&'static str> {
     if has_runner && matches!(platform, "linux-x64" | "linux-arm64" | "windows-x64") {
         features.extend(["skill-folders/1", "repository-skills/1"]);
     }
+    if has_runner {
+        features.push("local-llm/1");
+    }
     match platform {
         "windows-x64" => features.push("provider-data-unrestricted/1"),
         "linux-x64" | "linux-arm64" => features.push("provider-data-mcp/1"),
@@ -521,6 +524,9 @@ pub async fn hello_frame(
     }
     if let Some(report) = workspace_policy_report(&catalog) {
         body["workspace_policy"] = report;
+    }
+    if features.contains(&"local-llm/1") {
+        body["local_llm"] = json!(catalog.local_llm);
     }
     Frame::try_new(0, "hello", body)
 }

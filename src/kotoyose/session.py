@@ -226,6 +226,9 @@ async def get_or_resume_client(
         raise SDKConnectionError(str(exc)) from exc
     child_name = child_on_name(preset.on)
     provider = preset.provider
+    if child_name is not None and provider == "openai_compat":
+        # A stateless chat uses the current route and prompt resources on every request.
+        lookup_key = None
     host_acp = provider == "cli_acp" and child_name is None
     if host_acp and acp_instructions is None and preset.skill_refs:
         acp_instructions = resolve_cli_resources(config, preset)

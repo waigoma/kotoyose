@@ -21,6 +21,14 @@ const text = {
   workspaceFolders: "Workspace folders",
   noWorkspaceFolders: "No workspace folders added.",
   addWorkspaceFolder: "Add workspace folder",
+  localLlms: "Local LLMs",
+  noLocalLlms: "No local LLM connections allowed.",
+  addLocalLlm: "Add local LLM",
+  localLlmId: "Connection ID",
+  localLlmUrl: "Loopback URL",
+  localLlmModel: "Allowed model ID",
+  addLocalLlmModel: "Add model",
+  duplicateLocalLlm: "Local LLM connection IDs must be unique.",
   mcp: "MCP",
   hostMcpTitle: "Host MCP publications",
   hostMcpScope: "Tools execute on the host. Tool arguments go to the host and its configured MCP server, and results return to this child.",
@@ -465,16 +473,40 @@ async function editPolicy(task) {
   }
 }
 
+function addLocalLlm(name = '', entry = { url: '', models: [''] }) {
+  const card = document.createElement('fieldset');
+  card.className = 'card card-body';
+  const id = field(text.localLlmId, name, { required: true, mono: true });
+  id.input.pattern = String.raw`[A-Za-z0-9_.\-]{1,64}`;
+  const url = field(text.localLlmUrl, entry.url, { required: true, mono: true });
+  url.input.placeholder = 'http://127.0.0.1:11434/v1';
+  const models = document.createElement('div');
+  models.className = 'form';
+  const addModel = (model) => addText(models, text.localLlmModel, model, { required: true, mono: true });
+  for (const model of entry.models) addModel(model);
+  card.append(id.label, url.label, models, button(text.addLocalLlmModel, () => {
+    addModel('').focus();
+    policyDirty = true;
+  }));
+  listRow(byId('local-llm'), [card], 'mcp-item');
+  card.readEntry = () => [id.input.value, {
+    url: url.input.value,
+    models: Array.from(models.querySelectorAll('input'), (input) => input.value),
+  }];
+  return id.input;
+}
+
 async function loadPolicy() {
   await editPolicy(async () => {
     const result = await api('policy');
     savedPolicy = result.policy;
     availableAdapters = result.available_adapters;
-    for (const id of ['roots', 'mcp']) byId(id).replaceChildren();
+    for (const id of ['roots', 'mcp', 'local-llm']) byId(id).replaceChildren();
     for (const root of savedPolicy.workspace_roots) {
       addText(byId('roots'), text.absolutePath, root, { required: true, mono: true });
     }
     for (const [name, entry] of Object.entries(savedPolicy.mcp)) addMcp(name, entry || undefined);
+    for (const [name, entry] of Object.entries(savedPolicy.local_llm ?? {})) addLocalLlm(name, entry);
     byId('codex-sandbox').value = savedPolicy.codex_sandbox_max ?? 'workspace-write';
     revision = result.revision;
     policyDirty = false;
@@ -492,11 +524,18 @@ function readPolicy() {
     if (Object.hasOwn(mcp, name)) throw new Error(text.duplicateMcp);
     mcp[name] = entry;
   }
+  const localLlm = Object.create(null);
+  for (const row of byId('local-llm').children) {
+    const [name, entry] = row.children[0].readEntry();
+    if (Object.hasOwn(localLlm, name)) throw new Error(text.duplicateLocalLlm);
+    localLlm[name] = entry;
+  }
   return {
     ...savedPolicy,
     workspace_roots: Array.from(byId('roots').querySelectorAll('input'), (input) => input.value),
     codex_sandbox_max: byId('codex-sandbox').value,
     mcp,
+    local_llm: localLlm,
   };
 }
 
@@ -643,6 +682,10 @@ byId('add-root').onclick = () => {
 };
 byId('add-mcp').onclick = () => {
   addMcp().focus();
+  policyDirty = true;
+};
+byId('add-local-llm').onclick = () => {
+  addLocalLlm().focus();
   policyDirty = true;
 };
 

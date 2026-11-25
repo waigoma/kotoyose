@@ -269,6 +269,36 @@ async def test_codex_hello_requires_sdk_and_selected_cli(binary, host, child_env
     await advertised([])
 
 
+async def test_local_llm_turn_through_rust_and_python_runner(binary, host, child_env):
+    from kotoyose.child_local_llm import LOCAL_LLM_UI_PORT_FILE
+    from tests.test_child_local_llm import _chat_endpoint, _client, _config, _write_policy
+
+    home, env = child_env
+    env["KOTOYOSE_CHILD_PYTHON"] = sys.executable
+    await enroll_child(issue(host), home, name="dev")
+    async with _chat_endpoint() as (url, requests, _):
+        _write_policy(home, {"desk": {"url": url, "models": ["tiny"]}})
+        async with running(binary, env, "run", capture_url=True) as (proc, _):
+            live = await eventually(lambda: host.live_for("dev"))
+            assert live.local_llm == {"desk": ("tiny",)}
+            assert url not in json.dumps(host.list_children())
+            client = await _client(HarnessConfig.model_validate(_config()))
+            result = await asyncio.wait_for(client.ask("text from the host"), 10)
+            assert result.text == "hello"
+            rc, _, stderr = await invoke(binary, env, "ui")
+            assert rc == 0, stderr
+            settings = await read_settings_url(proc)
+            assert (home / LOCAL_LLM_UI_PORT_FILE).read_text() == str(settings.port)
+            _write_policy(home, {"desk": {"url": f"http://{settings.netloc}/v1", "models": ["tiny"]}})
+            with pytest.raises(RuntimeTurnError, match="settings UI or control-plane port"):
+                await asyncio.wait_for(client.ask("stale catalog"), 10)
+        assert not (home / LOCAL_LLM_UI_PORT_FILE).exists()
+    [(line, headers, body)] = requests
+    assert line == "POST /v1/chat/completions HTTP/1.1"
+    assert "authorization" not in headers
+    assert body["messages"] == [{"role": "user", "content": "text from the host"}]
+
+
 async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_env, tmp_path, monkeypatch):
     home, env = child_env
     _policy(home, tmp_path)
@@ -318,11 +348,13 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
             "features": [
                 "codex-turns", "login-status", "provider-data/1", "workspace-policy/1",
                 "prompt-prefix-skills/1", "skill-folders/1", "repository-skills/1",
+                "local-llm/1",
                 *(["provider-data-mcp/1"] if platform_key() in LANDLOCK_PLATFORMS else []),
                 *(["sdk-skills/1", "host-http-mcp/1"] if platform_key().startswith("linux-") else []),
             ],
             "mcp": [{"name": "files", "description": "workspace files"}],
             "quota_providers": ["claude"],
+            "local_llm": {},
         }
         status, stdout, _ = await invoke(binary, env, "status")
         assert status == 0 and "instance lock: held" in stdout

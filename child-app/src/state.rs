@@ -1,5 +1,6 @@
 use crate::messages;
 use std::{
+    collections::BTreeMap,
     env, fs,
     fs::{File, OpenOptions},
     io::{self, Write},
@@ -384,6 +385,8 @@ pub struct Policy {
     pub logins: Vec<String>,
     #[serde(default)]
     pub codex_sandbox_max: CodexSandbox,
+    #[serde(default)]
+    pub local_llm: BTreeMap<String, crate::policy::LocalLlm>,
 }
 
 pub struct Catalog {
@@ -393,12 +396,15 @@ pub struct Catalog {
     pub providers: Vec<Value>,
     pub workspace_roots: Vec<PathBuf>,
     pub codex_sandbox_max: CodexSandbox,
+    pub local_llm: BTreeMap<String, Vec<String>>,
 }
+
+pub const SETTINGS_PORT_FILE: &str = "settings.port";
 
 pub async fn catalog(home: &Path, python: Option<&Path>) -> Result<Catalog> {
     let source = fs::read_to_string(home.join("policy.json")).context("cannot read policy.json")?;
     let policy = Policy::parse(&source)?;
-    policy.validate()?;
+    policy.validate(home)?;
     let mut available = match available_adapters(home, python).await {
         Ok(adapters) => adapters,
         Err(error)
@@ -448,6 +454,11 @@ pub async fn catalog(home: &Path, python: Option<&Path>) -> Result<Catalog> {
         providers,
         workspace_roots: policy.workspace_roots,
         codex_sandbox_max: policy.codex_sandbox_max,
+        local_llm: policy
+            .local_llm
+            .into_iter()
+            .map(|(name, entry)| (name, entry.models))
+            .collect(),
     })
 }
 
@@ -457,7 +468,7 @@ impl Policy {
             .context("invalid policy.json fields")
     }
 
-    pub fn validate(&self) -> Result<()> {
+    pub fn validate(&self, home: &Path) -> Result<()> {
         ensure!(
             self.workspace_roots.iter().all(|p| p.is_absolute()),
             "policy workspace roots must be absolute"
@@ -495,6 +506,17 @@ impl Policy {
                             .is_some_and(|env| env.values().all(Value::is_string))),
                 "invalid policy MCP entry"
             );
+        }
+        let max_connections = crate::policy::MAX_LOCAL_LLM_CONNECTIONS;
+        ensure!(
+            self.local_llm.len() <= max_connections,
+            "Local LLM policy allows at most {max_connections} connections"
+        );
+        if !self.local_llm.is_empty() {
+            let reserved_ports = crate::policy::reserved_local_llm_ports(home)?;
+            for (name, entry) in &self.local_llm {
+                entry.validate(name, &reserved_ports)?;
+            }
         }
         Ok(())
     }

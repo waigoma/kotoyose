@@ -31,9 +31,11 @@ PROVIDER_DATA_FEATURE = "provider-data/1"
 PROVIDER_DATA_MCP_FEATURE = "provider-data-mcp/1"
 PROVIDER_DATA_UNRESTRICTED_FEATURE = "provider-data-unrestricted/1"
 WORKSPACE_POLICY_FEATURE = "workspace-policy/1"
+LOCAL_LLM_FEATURE = "local-llm/1"
 QUOTA_POLICY_REFUSAL = "quota refused by child policy"
 CONTROL_STREAM = 0
 CHILD_CONNECTION_FIELDS = frozenset({"provider", "kind", "data_policy", "on", "profile"})
+LOCAL_LLM_PRESET_FIELDS = frozenset({"route", "on", "timeout_seconds", "cwd_allowed_roots"})
 # data stream の frame の上限。溢れたら黙って捨てず、その stream を失敗にする (本文が欠けるため)。
 STREAM_QUEUE_LIMIT = 4096
 # ログインの PTY 出力と、残量の解析結果。token のファイルは載せない。

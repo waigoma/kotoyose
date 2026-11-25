@@ -1,16 +1,103 @@
 use crate::messages;
 use std::{
-    io,
+    fs, io,
     path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    link::fingerprint,
+    link::{address, fingerprint},
     state::{self, Policy},
 };
+
+pub const MAX_LOCAL_LLM_CONNECTIONS: usize = 16;
+const MAX_LOCAL_LLM_MODELS: usize = 64;
+const MAX_MODEL_ID_BYTES: usize = 256;
+
+pub fn reserved_local_llm_ports(home: &Path) -> Result<Vec<u16>> {
+    let mut ports = Vec::new();
+    if let Ok(host) = state::Host::load(home)
+        && let Ok((_, port)) = address(&host.address)
+    {
+        ports.push(port);
+    }
+    match fs::read_to_string(home.join(state::SETTINGS_PORT_FILE)) {
+        Ok(raw) => {
+            let port = raw
+                .parse::<u16>()
+                .ok()
+                .filter(|port| {
+                    *port > 0
+                        && (1..=5).contains(&raw.len())
+                        && raw.bytes().all(|byte| byte.is_ascii_digit())
+                })
+                .context("Child settings UI port is unavailable")?;
+            ports.push(port);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("Child settings UI port is unavailable"),
+    }
+    Ok(ports)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalLlm {
+    pub url: String,
+    pub models: Vec<String>,
+}
+
+impl LocalLlm {
+    pub fn validate(&self, name: &str, reserved_ports: &[u16]) -> Result<()> {
+        ensure!(
+            (1..=64).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)),
+            "Local LLM connection IDs must match [A-Za-z0-9_.-]{{1,64}}"
+        );
+        let port = self
+            .url
+            .strip_prefix("http://")
+            .or_else(|| self.url.strip_prefix("https://"))
+            .and_then(|address| {
+                address
+                    .strip_prefix("127.0.0.1:")
+                    .or_else(|| address.strip_prefix("[::1]:"))
+            })
+            .and_then(|address| address.strip_suffix("/v1"))
+            .filter(|port| (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|port| port.parse::<u16>().ok())
+            .filter(|port| *port >= 1024)
+            .context("Local LLM URL must use http(s), 127.0.0.1 or [::1], an explicit port, and /v1 (port 1024–65535)")?;
+        ensure!(
+            !reserved_ports.contains(&port),
+            "Local LLM URL must not use the child settings UI or control-plane port"
+        );
+        ensure!(
+            (1..=MAX_LOCAL_LLM_MODELS).contains(&self.models.len()),
+            "Local LLM connections require 1 to {MAX_LOCAL_LLM_MODELS} models"
+        );
+        ensure!(
+            self.models
+                .iter()
+                .all(|model| model.len() <= MAX_MODEL_ID_BYTES),
+            "Local LLM model IDs must be valid UTF-8 and at most {MAX_MODEL_ID_BYTES} bytes"
+        );
+        let mut models = std::collections::HashSet::new();
+        ensure!(
+            self.models.iter().all(|model| {
+                !model.trim().is_empty()
+                    && !model.bytes().any(|byte| byte.is_ascii_control())
+                    && models.insert(model)
+            }),
+            "Local LLM models must be a non-empty list of unique model IDs"
+        );
+        Ok(())
+    }
+}
 
 #[derive(Serialize)]
 pub struct Versioned {
@@ -21,20 +108,20 @@ pub struct Versioned {
     pub warnings: Vec<String>,
 }
 
-fn parse_saved(raw: io::Result<Option<Vec<u8>>>) -> Result<Policy, &'static str> {
+fn parse_saved(home: &Path, raw: io::Result<Option<Vec<u8>>>) -> Result<Policy, &'static str> {
     let Some(raw) = raw.map_err(|_| messages::POLICY_READ)? else {
         return Ok(Policy::default());
     };
     let text = std::str::from_utf8(&raw).map_err(|_| messages::POLICY_UTF8)?;
     let invalid = messages::POLICY_INVALID;
     let policy = Policy::parse(text).map_err(|_| invalid)?;
-    policy.validate().map_err(|_| invalid)?;
+    policy.validate(home).map_err(|_| invalid)?;
     Ok(policy)
 }
 
 pub fn load(home: &Path, available_adapters: Vec<String>) -> Versioned {
     let (revision, raw) = state::revision(&home.join("policy.json"));
-    let (policy, error) = match parse_saved(raw) {
+    let (policy, error) = match parse_saved(home, raw) {
         Ok(policy) => (policy, None),
         Err(error) => (Policy::default(), Some(error)),
     };
@@ -132,7 +219,7 @@ pub fn validate(
         *root = PathBuf::from(pasted(text, cfg!(windows)));
         check_root(root)?;
     }
-    policy.validate()?;
+    policy.validate(home)?;
     let saved = load(home, available);
     ensure!(
         policy.adapters.iter().all(|adapter| {
@@ -175,6 +262,115 @@ mod tests {
     use super::*;
     use serde_json::Value;
     use std::fs;
+
+    #[test]
+    fn validates_local_llm_policy_and_defaults_to_empty() {
+        let home = tempfile::tempdir().unwrap();
+        let mut policy: Value = serde_json::from_str(state::EMPTY_POLICY).unwrap();
+        assert!(
+            Policy::parse(&policy.to_string())
+                .unwrap()
+                .local_llm
+                .is_empty()
+        );
+        for (url, valid) in [
+            ("http://127.0.0.1:11434/v1", true),
+            ("http://127.0.0.1:1024/v1", true),
+            ("http://127.0.0.1:01023/v1", false),
+            ("http://[::1]:1234/v1", true),
+            ("http://127.0.0.2:11434/v1", false),
+            ("http://localhost:11434/v1", false),
+            ("http://127.0.0.1/v1", false),
+            ("http://[::1]:65536/v1", false),
+            ("http://[::1]:1234/v1?query=1", false),
+            ("http://127.0.0.1:+80/v1", false),
+        ] {
+            policy["local_llm"] = serde_json::json!({"desk": {"url": url, "models": ["tiny"]}});
+            let parsed = Policy::parse(&policy.to_string()).unwrap();
+            assert_eq!(validate(home.path(), parsed, Vec::new()).is_ok(), valid);
+        }
+        policy["local_llm"]["desk"]["api_key_env"] = "TEST_KEY".into();
+        assert!(Policy::parse(&policy.to_string()).is_err());
+    }
+
+    #[test]
+    fn local_llm_rejects_ui_and_control_plane_ports() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join(state::SETTINGS_PORT_FILE), "4322").unwrap();
+        let pin = serde_json::json!({
+            "address": "127.0.0.1:4321", "fingerprint": "fixture", "host_cert_pem": "fixture", "name": "dev",
+        });
+        fs::write(home.path().join("host.json"), pin.to_string()).unwrap();
+        for port in [4321, 4322] {
+            let mut policy = Policy::default();
+            policy.local_llm.insert(
+                "desk".into(),
+                LocalLlm {
+                    url: format!("http://[::1]:0{port}/v1"),
+                    models: vec!["tiny".into()],
+                },
+            );
+            assert!(
+                policy
+                    .validate(home.path())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("settings UI or control-plane port")
+            );
+        }
+    }
+
+    #[test]
+    fn local_llm_limits_connection_count_model_count_and_utf8_bytes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut policy = Policy::default();
+        for i in 0..16 {
+            let mut models = vec!["é".repeat(128)];
+            models.extend((0..63).map(|id| format!("model-{id}")));
+            policy.local_llm.insert(
+                format!("connection-{i}"),
+                LocalLlm {
+                    url: "http://127.0.0.1:11434/v1".into(),
+                    models,
+                },
+            );
+        }
+        assert!(policy.validate(home.path()).is_ok());
+        let mut extra = policy.local_llm.remove("connection-0").unwrap();
+        extra.models[0].push('a');
+        assert!(
+            extra
+                .validate("extra", &[])
+                .unwrap_err()
+                .to_string()
+                .contains("256 bytes")
+        );
+        extra.models[0].pop();
+        extra.models.push("one more".into());
+        assert!(
+            extra
+                .validate("extra", &[])
+                .unwrap_err()
+                .to_string()
+                .contains("1 to 64 models")
+        );
+        extra.models.pop();
+        policy.local_llm.insert("connection-0".into(), extra);
+        policy.local_llm.insert(
+            "extra".into(),
+            LocalLlm {
+                url: "http://127.0.0.1:11434/v1".into(),
+                models: vec!["tiny".into()],
+            },
+        );
+        assert!(
+            policy
+                .validate(home.path())
+                .unwrap_err()
+                .to_string()
+                .contains("at most 16 connections")
+        );
+    }
 
     #[test]
     fn accepts_paths_pasted_from_explorer() {

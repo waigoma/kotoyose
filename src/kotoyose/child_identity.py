@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import ipaddress
 import json
@@ -22,12 +22,13 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from .config_paths import default_data_dir
+from .child_local_llm import LOCAL_LLM_UI_PORT_FILE, LocalLLM, parse_local_llm_policy
 from .provider_spec import CODEX_SANDBOX_CAP
 from .remote_worker_identity import certificate_file_fingerprint, certificate_fingerprint
 
 CHILD_HOME_ENV = "KOTOYOSE_CHILD_HOME"
 HOST_HOME_ENV = "KOTOYOSE_CHILD_HOST_HOME"
-_OPTIONAL_POLICY_KEYS = {"logins", CODEX_SANDBOX_CAP.policy_key}
+_OPTIONAL_POLICY_KEYS = {"logins", "local_llm", CODEX_SANDBOX_CAP.policy_key}
 _POLICY_KEYS = {"workspace_roots", "adapters", "mcp"} | _OPTIONAL_POLICY_KEYS
 _DATA_MCP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 
@@ -208,6 +209,7 @@ class ChildPolicy:
     mcp: dict
     logins: tuple[str, ...]
     codex_sandbox_max: str = CODEX_SANDBOX_CAP.policy_default
+    local_llm: dict[str, LocalLLM] = field(default_factory=dict)
 
 
 def default_policy_text() -> str:
@@ -271,13 +273,31 @@ def parse_policy_text(text: str) -> object:
     return data
 
 
+def _local_llm_reserved_ports(home: Path) -> tuple[int, ...]:
+    ports = []
+    try:
+        ports.append(parse_host_address(load_host_pin(home).address)[1])
+    except ValueError:
+        pass
+    try:
+        raw = (home / LOCAL_LLM_UI_PORT_FILE).read_text(encoding="ascii")
+        if re.fullmatch(r"[0-9]{1,5}", raw) is None or not 1 <= (port := int(raw)) <= 65535:
+            raise ValueError("invalid settings port")
+        ports.append(port)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as exc:
+        raise ValueError("Child settings UI port is unavailable") from exc
+    return tuple(ports)
+
+
 def load_policy(path: Path) -> ChildPolicy:
     try:
         data = parse_policy_text(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError("policy.json is not readable json") from exc
     if not isinstance(data, dict) or set(data) | _OPTIONAL_POLICY_KEYS != _POLICY_KEYS:
-        raise ValueError("policy.json must contain workspace_roots, adapters, and mcp (logins and codex_sandbox_max are optional)")
+        raise ValueError("policy.json must contain workspace_roots, adapters, and mcp (logins, codex_sandbox_max, and local_llm are optional)")
     roots = data["workspace_roots"]
     adapters = data["adapters"]
     mcp = data["mcp"]
@@ -315,7 +335,9 @@ def load_policy(path: Path) -> ChildPolicy:
         raise ValueError("policy.json logins must be provider names")
     if len({item.casefold() for item in logins}) != len(logins):
         raise ValueError("policy.json logins must be unique")
-    return ChildPolicy(tuple(roots), tuple(adapters), dict(mcp), tuple(logins), codex_sandbox_max)
+    entries = data.get("local_llm", {})
+    local_llm = parse_local_llm_policy(entries, reserved_ports=_local_llm_reserved_ports(path.parent) if entries else ())
+    return ChildPolicy(tuple(roots), tuple(adapters), dict(mcp), tuple(logins), codex_sandbox_max, local_llm)
 
 
 @dataclass(frozen=True, slots=True)

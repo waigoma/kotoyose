@@ -84,6 +84,7 @@ export async function renderChildren(main, { refresh }) {
     const adapters = (child.adapters || []).join(", ");
     const mcp = (child.mcp || []).join(", ");
     const presence = childPresenceBadge(child.child_state, child.last_heartbeat);
+    const localLlms = Object.entries(child.local_llm || {});
     return el("div", { class: "row" },
       el("div", { class: "row-main" },
         el("span", { class: "row-title" }, child.name),
@@ -93,6 +94,10 @@ export async function renderChildren(main, { refresh }) {
           presence?.detail || child.last_heartbeat,
         ]),
         el("dl", { class: "kv" }, workspacePolicyFields(child.workspace_policy)),
+        localLlms.length ? el("div", {},
+          el("p", { class: "small muted" }, "Local LLMs"),
+          el("ul", { class: "small" }, localLlms.map(([name, models]) =>
+            el("li", {}, el("code", {}, name), " · ", models.join(", "))))) : null,
         workspaceWarnings(child.alias_warnings)),
       el("div", { class: "row-sub" },
         dot(presence?.tone),

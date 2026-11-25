@@ -41,7 +41,7 @@ from .child_protocol import (
     PROVIDER_DATA_UNRESTRICTED_FEATURE,
     PROTOCOL_VERSION,
     PROMPT_PREFIX_SKILLS_FEATURE, SDK_SKILLS_FEATURE, SKILL_FOLDERS_FEATURE, MAX_RECORD, MAX_SKILL_TURN_RECORD,
-    REPOSITORY_SKILLS_FEATURE, WORKSPACE_POLICY_FEATURE,
+    LOCAL_LLM_FEATURE, REPOSITORY_SKILLS_FEATURE, WORKSPACE_POLICY_FEATURE,
     ChildRejected,
     HostFingerprintMismatch,
     StreamMux,
@@ -65,7 +65,7 @@ def _hello_features(platform: str) -> list[str]:
 
     features = [
         CODEX_TURNS_FEATURE, LOGIN_STATUS_FEATURE, PROVIDER_DATA_FEATURE, WORKSPACE_POLICY_FEATURE,
-        PROMPT_PREFIX_SKILLS_FEATURE,
+        PROMPT_PREFIX_SKILLS_FEATURE, LOCAL_LLM_FEATURE,
     ]
     if platform in _SKILL_FOLDER_PLATFORMS:
         features.extend((SKILL_FOLDERS_FEATURE, REPOSITORY_SKILLS_FEATURE))
@@ -304,6 +304,8 @@ class ChildSession:
                 "version": version,
             }
             self._host_mcp = HOST_MCP_FEATURE in advertised_features
+            if LOCAL_LLM_FEATURE in advertised_features:
+                hello["local_llm"] = {name: entry.models for name, entry in policy.local_llm.items()}
             if self._host_mcp:
                 hello["mcp_approvals"] = approved_versions(home, pin.fingerprint)
             if PROVIDER_DATA_FEATURE in advertised_features:

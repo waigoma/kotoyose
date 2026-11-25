@@ -9,15 +9,18 @@ import asyncio
 import hashlib
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any, NoReturn
 from uuid import uuid4
 
 from .. import delegation
+from ..child_local_llm import LOCAL_LLM_CONNECTION_FIELDS
 from ..child_mcp import RELAY_WRITE_TIMEOUT, relay_turn_timeout
 from ..child_mcp_host import HostMcpTurn, select_publications
 from ..child_projection import child_provider
 from ..child_protocol import (
-    CHILD_CONNECTION_FIELDS, PROMPT_PREFIX_SKILLS_FEATURE, PROVIDER_DATA_MCP_FEATURE, PROVIDER_DATA_UNRESTRICTED_FEATURE,
+    CHILD_CONNECTION_FIELDS, LOCAL_LLM_FEATURE, LOCAL_LLM_PRESET_FIELDS,
+    PROMPT_PREFIX_SKILLS_FEATURE, PROVIDER_DATA_MCP_FEATURE, PROVIDER_DATA_UNRESTRICTED_FEATURE,
     MAX_RECORD, MAX_SKILL_TURN_RECORD, REPOSITORY_SKILLS_FEATURE, SDK_SKILLS_FEATURE, SKILL_FOLDERS_FEATURE, encode_frame,
 )
 from ..child_registry import child_on_name
@@ -58,9 +61,10 @@ def require_child_link(name: str, provider: str):
     live = hub.live_for(name) if hub is not None else None
     if live is None:
         _offline(name)
+    if provider == "openai_compat" and LOCAL_LLM_FEATURE not in live.features:
+        raise SDKConnectionError(f"child {name} does not advertise Local LLM support ({LOCAL_LLM_FEATURE})")
     spec = registry.provider(provider)
     if spec is not None and (feature := spec.child_turn.hello_feature) is not None and feature not in live.features:
-        from ..session import SDKConnectionError
         raise SDKConnectionError(f"child {name} does not advertise {spec.display_name} turn support")
     return hub, live
 
@@ -144,12 +148,15 @@ class ChildRuntimeSession:
     async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
         """stream の最後の結果を返す。途中の失敗は RuntimeTurnError。"""
         result: RuntimeResult | None = None
+        text = []
         async for item in self.stream(prompt):
             if isinstance(item, RuntimeResult):
                 result = item
+            elif self.provider == "openai_compat" and isinstance(item, str):
+                text.append(item)
         if result is None:
             raise RuntimeTurnError("child turn ended without a result", partial_result=RuntimeResult(text="", provider=self.provider))
-        return result
+        return replace(result, text="".join(text)) if text else result
 
     def stream(self, prompt: RuntimePrompt) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
         """text delta、RuntimeEvent、最後の RuntimeResult を child から受け取る。"""
@@ -293,12 +300,25 @@ def build_turn_payload(
     skill_folders = None
     route: dict = {}
     connection: dict = {}
+    local_llm = False
     if config is not None and preset.route is not None:
         route_model = config.routes[preset.route]
         route = _scrub(route_model.model_dump(mode="json"))
         connection_model = config.connections[route_model.connection]
-        connection = connection_model.model_dump(mode="json", include=CHILD_CONNECTION_FIELDS)
-    preset_body = _scrub(preset.model_dump(mode="json"))
+        local_llm = connection_model.kind == "local_llm"
+        fields = LOCAL_LLM_CONNECTION_FIELDS if local_llm else CHILD_CONNECTION_FIELDS
+        connection = connection_model.model_dump(mode="json", include=fields)
+        if local_llm:
+            if live is None:
+                raise ValueError("A live child catalog is required for Local LLM turns")
+            if LOCAL_LLM_FEATURE not in live.features:
+                raise ValueError(f"child {live.name} does not advertise Local LLM support ({LOCAL_LLM_FEATURE})")
+            models = live.local_llm.get(connection_model.local_llm)
+            if models is None:
+                raise ValueError(f"child {live.name} has not advertised Local LLM connection '{connection_model.local_llm}'")
+            if route_model.model not in models:
+                raise ValueError(f"model '{route_model.model}' is not allowed for Local LLM connection '{connection_model.local_llm}' on child {live.name}")
+    preset_body = _scrub(preset.model_dump(mode="json", include=LOCAL_LLM_PRESET_FIELDS if local_llm else None))
     provider = child_provider(route)
     provider_format = provider.turn.skill_format if provider is not None else None
     sdk = provider_format in SDK_SKILL_FORMATS
@@ -377,7 +397,7 @@ def build_turn_payload(
         "alias": alias,
         "conversation_key": conversation_key,
         "cwd": cwd,
-        "prompt": _prompt_payload(prompt),
+        "prompt": _local_llm_prompt_payload(prompt) if local_llm else _prompt_payload(prompt),
         "preset": preset_body,
         "route": route,
         "connection": connection,
@@ -482,6 +502,14 @@ def _prompt_payload(prompt: RuntimePrompt) -> dict:
         elif isinstance(part, RuntimeTextInput):
             parts.append({"type": "text", "text": part.text})
     return {"parts": parts}
+
+
+def _local_llm_prompt_payload(prompt: RuntimePrompt) -> dict:
+    if isinstance(prompt, RuntimeChatHistory):
+        return {"messages": [list(message) for message in prompt.messages]}
+    if isinstance(prompt, str) or all(isinstance(part, RuntimeTextInput) for part in prompt):
+        return {"text": prompt_text(prompt)}
+    raise ValueError("Local LLM connections support only text chat")
 
 
 def _scrub(value: Any) -> Any:

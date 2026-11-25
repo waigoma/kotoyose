@@ -8,7 +8,7 @@ const html = asset('index.html');
 const script = asset('app.js');
 const providersScript = asset('providers.js');
 const emptyPolicy = {
-  workspace_roots: [], adapters: [], mcp: {}, logins: [], codex_sandbox_max: 'workspace-write',
+  workspace_roots: [], adapters: [], mcp: {}, logins: [], codex_sandbox_max: 'workspace-write', local_llm: {},
 };
 const status = {
   link: { connection: 'connected', runner: false, work: 0 },
@@ -54,6 +54,7 @@ class Element {
     else this.removeAttribute(name);
   }
   addEventListener(name, callback) { this.listeners.set(name, callback); }
+  focus() {}
   querySelectorAll(tag) {
     return this.children.flatMap((child) => child instanceof Element
       ? [...(child.tagName === tag ? [child] : []), ...child.querySelectorAll(tag)]
@@ -212,6 +213,41 @@ test('a broken policy shows its error and allows a fresh save using its revision
   });
   assert.equal(ui.elements.get('policy-load-error').textContent, '');
   assert.equal(ui.elements.get('policy-warnings').textContent, 'Drive root warning');
+});
+
+test('Workspace edits and clears the Local LLM allowlist', async () => {
+  const local = { url: 'http://127.0.0.1:11434/v1', models: ['qwen3:4b'] };
+  const ui = browser(({ path, method }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/status') return [200, status];
+    assert.equal(path, '/api/policy');
+    return method === 'GET'
+      ? [200, { revision: 'one', policy: { ...emptyPolicy, local_llm: { ollama: local } }, available_adapters: [], warnings: [] }]
+      : [200, { revision: 'two', warnings: [] }];
+  });
+  await flush();
+  ui.showWorkspace();
+  await flush();
+  const list = ui.elements.get('local-llm');
+  const [existing] = list.children;
+  assert.deepEqual(existing.querySelectorAll('input').map((input) => input.value),
+    ['ollama', local.url, 'qwen3:4b']);
+  existing.children[1].listeners.get('click')();
+  ui.elements.get('add-local-llm').onclick();
+  const [id, url, model] = list.querySelectorAll('input');
+  id.value = 'studio';
+  url.value = 'http://[::1]:1234/v1';
+  model.value = 'loaded-model';
+  const save = () => ui.elements.get('policy-form').onsubmit({ preventDefault() {} });
+  save();
+  await flush();
+  assert.deepEqual(ui.requests.at(-1).body.policy.local_llm,
+    { studio: { url: url.value, models: [model.value] } });
+  list.children[0].children[1].listeners.get('click')();
+  save();
+  await flush();
+  assert.deepEqual(ui.requests.at(-1).body.policy.local_llm, {});
 });
 
 

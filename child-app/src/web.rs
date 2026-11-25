@@ -315,6 +315,14 @@ pub struct Server {
     task: JoinHandle<()>,
 }
 
+struct PublishedPort(PathBuf);
+
+impl Drop for PublishedPort {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 impl Server {
     pub(super) async fn start(
         home: PathBuf,
@@ -323,7 +331,17 @@ impl Server {
         login: LoginJobs,
     ) -> io::Result<Self> {
         let socket = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
-        let access = Arc::new(Access::new(socket.local_addr()?.port()));
+        let port = socket.local_addr()?.port();
+        let port_file = home.join(state::SETTINGS_PORT_FILE);
+        state::replace_checked(
+            &port_file,
+            port.to_string().as_bytes(),
+            state::protect_secret,
+            || Ok(()),
+        )
+        .map_err(io::Error::other)?;
+        let published_port = PublishedPort(port_file);
+        let access = Arc::new(Access::new(port));
         let (activity, requests) = watch::channel(Instant::now());
         let (stop, stopped) = oneshot::channel();
         let web = Web {
@@ -336,13 +354,11 @@ impl Server {
             login,
             confirmations: Arc::default(),
         };
-        let task = tokio::spawn(serve(
-            socket,
-            router(web),
-            access.clone(),
-            requests,
-            stopped,
-        ));
+        let server_access = access.clone();
+        let task = tokio::spawn(async move {
+            let _published_port = published_port;
+            serve(socket, router(web), server_access, requests, stopped).await;
+        });
         Ok(Self {
             access,
             activity,

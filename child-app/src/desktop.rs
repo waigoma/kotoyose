@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::{
     components,
     control::{Connection, Control},
-    enrollment, link, local_log, until_stopped, web,
+    enrollment, link, local_log, state, until_stopped, web,
 };
 
 #[derive(Clone, Copy)]
@@ -85,6 +85,11 @@ pub async fn run(
     mode: Mode,
     notify: impl Fn(Notice),
 ) -> Result<bool> {
+    match std::fs::remove_file(home.join(state::SETTINGS_PORT_FILE)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     let mut server = None::<web::Server>;
     let login = web::LoginJobs::default();
     loop {

@@ -28,11 +28,12 @@ from .alias_mcp import mcp_reference, validate_mcp_references
 from .child_mcp import approved_versions, relay_turn_timeout, valid_version, versions as mcp_versions
 from .child_mcp_proxy import ChildMcpProxy, pop_relay_env, push_relay_env
 from .child_identity import load_host_pin, load_policy, valid_data_mcp_name
+from .child_local_llm import LOCAL_LLM_CONNECTION_FIELDS, LocalLLM, completion_url, valid_local_llm_name
 from .child_launch import child_builder_options
 from .child_output import ChildOutputGuard
 from .child_process_tree import TURN_PIDS as _TURN_PIDS
 from .child_process_tree import STRICT_WINDOWS_JOBS, install_turn_popen, kill_pids, new_turn_pids, uninstall_turn_popen
-from .child_protocol import CHILD_CONNECTION_FIELDS
+from .child_protocol import CHILD_CONNECTION_FIELDS, LOCAL_LLM_PRESET_FIELDS
 from .child_projection import bind_login_home, child_provider
 from .child_projection import use_local_cli_login as _use_local_cli_login
 from .child_sdk_skills import validate_legacy_skill_name, validate_turn_files
@@ -41,6 +42,7 @@ from .config import SESSION_TTL_SECONDS, HarnessConfig, use_child_mcp_projection
 from .provider_spec import CLAUDE_PRESET_OVERRIDES, CODEX_PRESET_OVERRIDES, PROMPT_PREFIX_SKILL_FORMAT, SDK_SKILL_FORMATS
 from .registry import registry
 from .runtime.base import (
+    RuntimeChatHistory,
     RuntimeEvent,
     RuntimeImageInput,
     RuntimePrompt,
@@ -316,10 +318,14 @@ class ChildTurns:
         try:
             if self._received is not None:
                 self._received.append(json.loads(json.dumps(payload)))
-            prompt = _prompt_from_payload(payload.get("prompt"))
             keep_warm = False
             try:
-                relay = self._open_relay(stream, payload)
+                local_llm = _mapping(payload.get("route")).get("driver") == "openai.chat"
+                if local_llm:
+                    prompt = _local_llm_prompt(payload.get("prompt"))
+                else:
+                    prompt = _prompt_from_payload(payload.get("prompt"))
+                    relay = self._open_relay(stream, payload)
                 if relay is not None:
                     self._relays[stream] = relay
                     try:
@@ -521,6 +527,40 @@ def _prompt_from_payload(payload: object) -> RuntimePrompt:
     return parts
 
 
+def _local_llm_prompt(payload: object) -> RuntimePrompt:
+    if isinstance(payload, dict):
+        if payload.keys() == {"text"} and isinstance(payload["text"], str):
+            return payload["text"]
+        if payload.keys() == {"messages"} and isinstance(messages := payload["messages"], list) and messages:
+            if all(
+                isinstance(item, list) and len(item) == 2
+                and isinstance(item[0], str) and item[0] in ("system", "user", "assistant")
+                and isinstance(item[1], str)
+                for item in messages
+            ):
+                return RuntimeChatHistory(tuple((role, text) for role, text in messages))
+    raise ChildTurnError("Local LLM connections support only text chat")
+
+
+def _local_llm_url(payload: dict, connection: dict, route: dict, preset: dict, catalog: dict[str, LocalLLM]) -> str:
+    if (
+        payload.keys() - {"alias", "conversation_key", "cwd", "prompt", "preset", "route", "connection", "prompts", "skills"}
+        or connection.keys() - LOCAL_LLM_CONNECTION_FIELDS
+        or route.keys() - {"driver", "model", "connection"}
+        or preset.keys() - LOCAL_LLM_PRESET_FIELDS
+    ):
+        raise ChildTurnError("Local LLM turns refuse host-supplied URLs, credentials, headers, and other extra fields")
+    name = connection.get("local_llm")
+    if connection.get("kind") != "local_llm" or connection.get("provider") != "openai_compat" or not valid_local_llm_name(name):
+        raise ChildTurnError("child openai.chat requires a named Local LLM connection")
+    entry = catalog.get(name)
+    if entry is None:
+        raise ChildTurnError(f"Local LLM connection '{name}' is not allowed by child policy")
+    if route.get("model") not in entry.models:
+        raise ChildTurnError(f"model is not allowed for Local LLM connection '{name}' by child policy")
+    return completion_url(entry.url)
+
+
 def supports_component_turn(driver: str) -> bool:
     """SDK コンポーネントが子機 turn の契約を持つか返す。"""
     return registry.provider_for_driver(driver) is not None
@@ -534,18 +574,27 @@ def _prepare(home: Path, payload: dict, *, relay_mcps: dict[str, dict] | None = 
         raise ChildTurnError(str(exc)) from exc
     preset = _mapping(payload.get("preset"))
     route = _mapping(payload.get("route"))
-    connection = _strip_connection(_mapping(payload.get("connection")))
+    connection = _mapping(payload.get("connection"))
+    driver = str(route.get("driver") or "")
+    builder_options = {}
+    if driver == "openai.chat":
+        builder_options["loopback_url"] = _local_llm_url(payload, connection, route, preset, policy.local_llm)
+        timeout = preset.get("timeout_seconds")
+        if timeout is not None:
+            if type(timeout) not in (int, float) or timeout != timeout:
+                raise ChildTurnError("Local LLM timeout_seconds must be a number")
+            preset["timeout_seconds"] = min(3600, max(1, timeout))
+    else:
+        connection = _strip_connection(connection)
     _reject_launch_definitions(preset)
     raw_mcp_refs = preset.get("mcp_refs") or []
     if not isinstance(raw_mcp_refs, list) or not all(isinstance(ref, str) for ref in raw_mcp_refs):
         raise ChildTurnError("invalid mcp_refs")
     scoped_mcps = [mcp_reference(ref) for ref in raw_mcp_refs]
     mcp_refs = [name for _, name in scoped_mcps]
-    driver = str(route.get("driver") or "")
     declared = None
     capability = None
     approval_generation = None
-    builder_options = {}
     profile_id = route.get("profile")
     if isinstance(profile_id, str):
         from .cli_install_spec import platform_key
@@ -603,7 +652,7 @@ def _prepare(home: Path, payload: dict, *, relay_mcps: dict[str, dict] | None = 
             except (OSError, ValueError) as exc:
                 raise ChildTurnError(str(exc)) from exc
             builder_options["child_data_capability"] = capability
-    elif driver not in policy.adapters:
+    elif driver != "openai.chat" and driver not in policy.adapters:
         raise ChildTurnError(f"adapter '{driver}' is not allowed")
     try:
         validate_mcp_references(raw_mcp_refs)
@@ -813,6 +862,17 @@ async def _build_runtime(prepared: dict):
         cwd = prepared["cwd"]
         options = prepared.get("builder_options", {})
         resume = prepared.get("resume_id")
+        loopback_url = options.get("loopback_url")
+        route = config.routes.get(effective.route)
+        local_llm_driver = route is not None and route.driver == "openai.chat"
+        if local_llm_driver != (provider == "openai_compat") or (not local_llm_driver and "loopback_url" in options):
+            raise ChildTurnError("Local LLM driver/provider mismatch")
+        if local_llm_driver:
+            if not isinstance(loopback_url, str) or not loopback_url:
+                raise ChildTurnError("Local LLM runtime requires a policy-approved loopback URL")
+            from .runtime.openai_chat import build_loopback_chat_session
+
+            return build_loopback_chat_session(effective, config=config, loopback_url=loopback_url)
         if spec is None and child_builder is None and provider == "cli_acp":
             from .runtime.acp import build_acp_session
 

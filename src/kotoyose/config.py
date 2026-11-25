@@ -207,7 +207,7 @@ class Connection(BaseModel):
     # 不正な endpoint 入力には URL の認証情報が含まれ得る。
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     provider: str = Field(min_length=1)
-    kind: Literal["subscription", "api_key", "endpoint"]
+    kind: Literal["subscription", "api_key", "endpoint", "local_llm"]
     data_policy: DataPolicy
     profile: str | None = Field(default=None, exclude_if=lambda value: value is None)
     home: str | None = Field(default=None, exclude_if=lambda value: value is None or value == "default")
@@ -215,6 +215,7 @@ class Connection(BaseModel):
     config_dir: Path | None = Field(default=None, exclude_if=lambda value: value is None)
     quota_from: str | None = Field(default=None, exclude_if=lambda value: value is None)
     endpoint: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    local_llm: str | None = Field(default=None, exclude_if=lambda value: value is None)
     secret: str | None = Field(default=None, exclude_if=lambda value: value is None)
     show_quota: bool = Field(default=True, exclude_if=lambda value: value is True)
     on: str = Field(default="local", min_length=1, exclude_if=lambda value: value == "local")
@@ -284,6 +285,18 @@ class Connection(BaseModel):
 
     @model_validator(mode="after")
     def _validate_kind_fields(self) -> "Connection":
+        if self.kind == "local_llm":
+            from .child_local_llm import LOCAL_LLM_CONNECTION_FIELDS, valid_local_llm_name
+
+            if self.provider != "openai_compat" or child_on_name(self.on) is None:
+                raise ValueError("local_llm requires provider: openai_compat and on: child:<name>")
+            if not valid_local_llm_name(self.local_llm):
+                raise ValueError("local_llm requires a valid child connection ID")
+            if self.model_fields_set - LOCAL_LLM_CONNECTION_FIELDS:
+                raise ValueError("local_llm connection accepts only provider, kind, on, data_policy, and local_llm")
+            return self
+        if self.local_llm is not None:
+            raise ValueError("local_llm can only be specified with kind: local_llm")
         if self.provider == "openai_compat":
             if self.kind != "endpoint":
                 raise ValueError("openai_compat requires kind: endpoint")
@@ -1478,6 +1491,8 @@ class HarnessConfig(BaseModel):
                 raise ValueError(f"routes.{route_name}.connection: 不明な connection '{route.connection}' です")
             manifest = driver_manifest(route.driver)
             driver_provider = manifest.provider
+            if conn.kind == "local_llm" and manifest.driver != "openai.chat":
+                raise ValueError(f"routes.{route_name}: local_llm requires openai.chat")
             if manifest.unmapped_backend == "print_cli":
                 assert route.profile is not None
                 cli_profile = get_print_cli_profile(route.profile)
@@ -1556,9 +1571,9 @@ class HarnessConfig(BaseModel):
                 route_provider = manifest.provider
                 route = self.routes[preset.route]
                 conn = self.connections[route.connection]
-                if conn.kind == "subscription" and conn.on != preset.on:
+                if conn.kind in {"subscription", "local_llm"} and conn.on != preset.on:
                     raise ValueError(
-                        f"{preset_name}: subscription connection '{route.connection}' on '{conn.on}' "
+                        f"{preset_name}: {conn.kind} connection '{route.connection}' on '{conn.on}' "
                         f"must equal alias on '{preset.on}'"
                     )
                 if child_on_name(preset.on) and conn.kind in {"api_key", "endpoint"}:
@@ -1570,6 +1585,11 @@ class HarnessConfig(BaseModel):
                         raise ValueError(f"{preset_name}.mcp_refs: host MCP references require Claude, Codex, or data-declared ACP")
                 if manifest.driver == "openai.chat":
                     self._validate_openai_chat_alias(preset_name, preset)
+                    if conn.kind == "local_llm" and (
+                        preset.required_request_headers or preset.anthropic_base_url is not None
+                        or preset.anthropic_auth_token_env is not None or preset.anthropic_auth_token_secret is not None
+                    ):
+                        raise ValueError(f"{preset_name}: local_llm cannot specify URLs, credentials, or request headers")
                 if manifest.unmapped_backend == "print_cli":
                     placement = ("jail" if preset.place == "jail" or preset.execution_environment == "isolated"
                                  else preset.agent.place if preset.agent is not None else "host")

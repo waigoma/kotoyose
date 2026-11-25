@@ -676,6 +676,7 @@ child の状態は、Linux では `~/.local/share/kotoyose-child`、Windows で�
 - `workspace_roots`: 作業場として許す絶対パスの配列
 - `adapters`: 許す adapter 名の配列 (例: `claude.agent-sdk`)
 - `mcp`: 名前から stdio の起動定義への対応。`command` と `args` が必要で、`description` と `env` は任意です。
+- `local_llm`: 子機で許可するローカル LLM 接続の ID と、その URL・モデル ID。省略または空のオブジェクトで無効です。
 - `logins` は、host の残量確認と、対応する Linux child の既存のログイン中継を許す provider 名の配列です (例 `["claude"]`)。省略または空配列の場合は両方を拒否します。`claude` と `anthropic` は同じ provider として扱います。
 - `codex_sandbox_max` は Codex の実行時に child が許す sandbox の上限です。`read-only`、`workspace-write`、`danger-full-access` から選べます。既定は `workspace-write` です。
 
@@ -864,6 +865,47 @@ models:
 ```
 
 child の `policy.json` の `workspace_roots` に同じ作業場を許可すると、`kotoyose-acp --model codex-dev --forward-cwd` で cwd を渡せます。子機のローカル MCP を使う場合は child の `policy.json` の `mcp` に起動定義を置き、alias の `mcp_refs` にその名前を書きます。Codex の有効な MCP 構成に方針外のサーバーや競合する定義が残る場合は、thread の起動前にエラーを返します。
+
+### 子機でローカル LLM を使う
+
+1. 子機上で Ollama や LM Studio の OpenAI 互換サーバーを起動し、ローカルモデルを用意します。待受を `127.0.0.1` または `::1` に限定し、鍵なしで Chat Completions を受け付けるようにします。Ollama の例は `http://127.0.0.1:11434/v1`、LM Studio の例は `http://127.0.0.1:1234/v1` です。実際の待受ポートとモデル ID を確認してください。
+2. 子機の設定で **Workspace → Local LLMs → Add local LLM** を選び、接続 ID、ポート付きの `/v1` URL、許可するモデル ID を入力して **Save policy** を選びます。手動で編集する場合は、既存の `policy.json` に次の例のように `local_llm` を加え、子機を再接続します。
+
+   ```json
+   {
+     "local_llm": {
+       "ollama": {
+         "url": "http://127.0.0.1:11434/v1",
+         "models": ["qwen3:4b"]
+       }
+     }
+   }
+   ```
+
+   ポートは 1024～65535 を指定します。登録先の制御プレーンのポートと、子機の設定 UI が動的に割り当てた現在のポートは使用できません。子機は turn の開始時にもポートを検査します。接続は 16 件まで、モデルは 1 接続につき 64 件まで、モデル ID は UTF-8 で 256 バイトまでです。
+
+3. 再接続後、ホストコンソールの **Children** で接続 ID と許可モデルを確認します。ホストの YAML 設定で、接続と alias の両方に同じ子機を指定します。`model` には子機で許可した ID をそのまま指定し、`data_policy` はサーバーの実際のデータ取り扱いに合わせます。
+
+   ```yaml
+   connections:
+     dev-ollama:
+       provider: openai_compat
+       kind: local_llm
+       on: child:dev
+       local_llm: ollama
+       data_policy: unknown
+   routes:
+     dev-ollama:
+       driver: openai.chat
+       model: qwen3:4b
+       connection: dev-ollama
+   models:
+     ollama-dev:
+       route: dev-ollama
+       on: child:dev
+   ```
+
+4. チャット API で alias `ollama-dev` を指定します。子機は許可された URL に `/chat/completions` を付けて直接接続します。子機が受け付ける応答は非圧縮で最大 8 MiB、SSE の各行は最大 1 MiB です。子機では `timeout_seconds` を 1～3600 秒に収め、ストリームを含む応答全体に適用します。子機のストリームは既定で 60 秒です。初版はテキストチャット専用です。ホストから Local LLM に未対応と表示された場合は、子機を対応版に更新します。無効にするには、子機の **Local LLMs** から接続を削除して保存します。
 
 ### ホストの HTTP MCP と stdio MCP を Linux child で使う
 
