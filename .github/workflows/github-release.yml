@@ -112,7 +112,8 @@ jobs:
           python -m pip install --disable-pip-version-check uv==0.10.6
           scripts/build-child-installer.sh
           scripts/test-child-installer-wine.sh "dist/KotoyoseChild-Setup-$version.exe"
-      - name: Attach installer and checksum
+          scripts/build-child-linux.sh
+      - name: Attach installer, Linux package and checksums
         if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
         env:
           GH_TOKEN: ${{ github.token }}
@@ -120,5 +121,6 @@ jobs:
         run: |
           set -euo pipefail
           installer="dist/KotoyoseChild-Setup-${TAG#v}.exe"
-          (cd dist && sha256sum --check "${installer##*/}.sha256")
-          gh release upload "$TAG" "$installer" "$installer.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          linux="dist/kotoyose-child-${TAG#v}-linux-x64.tar.gz"
+          (cd dist && sha256sum --check "${installer##*/}.sha256" && sha256sum --check "${linux##*/}.sha256")
+          gh release upload "$TAG" "$installer" "$installer.sha256" "$linux" "$linux.sha256" --repo "$GITHUB_REPOSITORY" --clobber
