@@ -169,7 +169,7 @@ function showAutoRepair(operation, phase) {
   operation.showingAutoRepair = Boolean(phase);
   operation.result.textContent = {
     pending: text.autoRepairPending,
-    installing: text.autoRepairInstalling,
+    installing: text.autoReinstallRunning,
     done: text.autoRepairDone,
     failed: text.autoRepairFailed,
   }[phase] ?? '';

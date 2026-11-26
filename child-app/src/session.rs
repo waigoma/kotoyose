@@ -619,7 +619,7 @@ pub async fn run(
                             }
                         } else if frame.envelope.kind.starts_with("app_update_") {
                             if let Some(update) = update {
-                                transfer.frame(update, frame);
+                                transfer.frame(update, frame).await;
                             }
                         } else if frame.envelope.kind == "reject" {
                             return Err(link::reject(&frame));
