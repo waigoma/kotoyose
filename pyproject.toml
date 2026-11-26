@@ -38,6 +38,7 @@ s3 = [
 ]
 
 [project.scripts]
+kotoyose = "kotoyose.cli:main"
 kotoyose-acp = "kotoyose.acp_agent:main"
 kotoyose-native-claude = "kotoyose.provider_jail:main"
 kotoyose-native-codex = "kotoyose.codex_provider_jail:main"

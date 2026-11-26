@@ -106,6 +106,9 @@ export const api = {
     const suffix = params.toString() ? `?${params.toString()}` : "";
     return request("GET", `/admin/sessions/${enc(conversationKey)}${suffix}`);
   },
+  importSources: () => request("GET", "/admin/imports/sources"),
+  runImport: (body) => request("POST", "/admin/imports/run", body),
+  importRuns: (limit = 20) => request("GET", `/admin/imports/runs?limit=${Number(limit)}`),
   stats: () => request("GET", "/admin/stats"),
   hourlyStats: (hours = 24) => request("GET", `/admin/stats/hourly?hours=${Number(hours)}`),
   providerModels(provider, params = {}) {

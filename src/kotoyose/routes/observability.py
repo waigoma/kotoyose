@@ -145,7 +145,9 @@ async def get_session_detail(
     summary="統計サマリ",
     description="past 24h / 7d の集計。",
 )
-async def get_stats() -> dict:
+async def get_stats(include_imported: bool = Query(False)) -> dict:
+    if include_imported:
+        return await compute_stats(include_imported=True)
     return await compute_stats()
 
 
@@ -154,5 +156,9 @@ async def get_stats() -> dict:
     summary="時間別統計",
     description="過去 N 時間 (既定 24h) の 1 時間ごとの集計。",
 )
-async def get_hourly_stats(hours: int = Query(24, ge=1, le=168)) -> dict:
+async def get_hourly_stats(
+    hours: int = Query(24, ge=1, le=168), include_imported: bool = Query(False),
+) -> dict:
+    if include_imported:
+        return await compute_hourly_stats(hours=hours, include_imported=True)
     return await compute_hourly_stats(hours=hours)
