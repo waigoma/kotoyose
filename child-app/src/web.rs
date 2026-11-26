@@ -707,6 +707,7 @@ async fn component_status(State(web): State<Web>) -> Json<components::Status> {
             &web.home,
             web.component_runtime.as_ref(),
             components::ProbeMode::Status,
+            &web.state.repairs,
         )
         .await,
     )
@@ -718,6 +719,7 @@ async fn check_components(State(web): State<Web>) -> Json<components::Status> {
             &web.home,
             web.component_runtime.as_ref(),
             components::ProbeMode::Check,
+            &web.state.repairs,
         )
         .await,
     )
