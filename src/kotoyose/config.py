@@ -1141,7 +1141,7 @@ class PoolAlias(BaseModel):
 CLIENT_NAME_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
 _CLIENT_NAME_RE = re.compile(CLIENT_NAME_PATTERN)
 _CLIENT_REF_RE = re.compile(r"^[A-Za-z0-9._:/-]+$")
-ClientScope = Literal["sessions:export"]
+ClientScope = Literal["sessions:export", "sessions:continue"]
 ClientProvenance = Literal["trusted", "verified_fact", "project", "agent_generated", "external_untrusted", "mixed"]
 _DEFAULT_CLIENT_PROVENANCE: tuple[ClientProvenance, ...] = (
     "project", "agent_generated", "external_untrusted", "mixed",

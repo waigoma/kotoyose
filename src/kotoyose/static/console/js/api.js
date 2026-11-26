@@ -106,6 +106,8 @@ export const api = {
     const suffix = params.toString() ? `?${params.toString()}` : "";
     return request("GET", `/admin/sessions/${enc(conversationKey)}${suffix}`);
   },
+  handoffPreview: (body) => request("POST", "/admin/sessions/handoff-preview", body),
+  continueSession: (body) => request("POST", "/admin/sessions/continue", body),
   importSources: () => request("GET", "/admin/imports/sources"),
   runImport: (body) => request("POST", "/admin/imports/run", body),
   importRuns: (limit = 20) => request("GET", `/admin/imports/runs?limit=${Number(limit)}`),

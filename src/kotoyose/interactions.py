@@ -25,7 +25,7 @@ from . import db
 log = structlog.get_logger()
 
 _NOT_SUBAGENT_FILTER = (
-    "(conversation_key IS NULL OR conversation_key NOT LIKE 'delegation:%')"
+    "(conversation_key IS NULL OR (conversation_key NOT LIKE 'delegate:%' AND conversation_key NOT LIKE 'delegation:%'))"
     " AND COALESCE((metadata->>'is_subagent')::boolean, FALSE) = FALSE"
 )
 

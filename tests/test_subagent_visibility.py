@@ -25,7 +25,8 @@ async def test_query_visibility(monkeypatch, name, include):
         sql = call.args[0]
         alias = "i." if name == "list_interactions" else ""
         expected = (
-            f"({alias}conversation_key IS NULL OR {alias}conversation_key NOT LIKE 'delegation:%')"
+            f"({alias}conversation_key IS NULL OR ({alias}conversation_key NOT LIKE 'delegate:%'"
+            f" AND {alias}conversation_key NOT LIKE 'delegation:%'))"
             f" AND COALESCE(({alias}metadata->>'is_subagent')::boolean, FALSE) = FALSE"
         )
         assert (expected in sql) is (include is not True)
