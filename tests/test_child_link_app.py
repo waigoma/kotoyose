@@ -379,11 +379,27 @@ async def test_linux_applies_verified_package_or_keeps_old_running_build(binary,
             assert status["can_update"] and status["build_id"] == old_build
             assert not status["restart_needed"]
             assert not stale_extract.exists()
-            started = await client.post("/api/update", json={
+            request = {
                 "action": "download", "sha256": metadata["sha256"], "defer": False,
-            })
-            assert started.status_code == 202
-            if outcome != "updated":
+            }
+            if outcome == "updated":
+                async with client.stream(
+                    "POST", "/api/update", json=request, headers={"Accept": "application/x-ndjson"},
+                ) as progress:
+                    assert progress.status_code == 202
+                    views = [json.loads(line) async for line in progress.aiter_lines()]
+                received = [view["received"] for view in views if view["phase"] == "downloading"]
+                assert any(0 < count < metadata["size"] for count in received)
+                assert received == sorted(received) and received[-1] == metadata["size"]
+                assert list(dict.fromkeys(view["phase"] for view in views)) == [
+                    "requested", "downloading", "verifying", "waiting", "installing",
+                ]
+                assert views[-1]["expected_shutdown"] and views[-1]["offer"] == metadata
+                acknowledged = await client.post("/api/update", json={"action": "acknowledge"})
+                assert acknowledged.status_code == 204
+            else:
+                started = await client.post("/api/update", json=request)
+                assert started.status_code == 202
                 error = "disconnect" if outcome == "link_lost" else "setup"
                 async with asyncio.timeout(8):
                     while True:
