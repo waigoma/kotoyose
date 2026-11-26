@@ -41,6 +41,8 @@ export async function renderImports(main, context) {
   const result = el("div", { "aria-live": "polite" });
   const sourceBody = el("div", {}, el("p", { class: "card-body muted" }, "Loading sources…"));
   const runsBody = el("div", {}, el("p", { class: "card-body muted" }, "Loading runs…"));
+  const childrenBody = el("div");
+  const childResults = new Map();
   const refresh = el("button", { class: "btn btn-sm", type: "button" }, "Refresh");
 
   async function loadSources() {
@@ -85,9 +87,58 @@ export async function renderImports(main, context) {
     }
   }
 
+  function childRow(child) {
+    const hint = el("select", { class: "input", "aria-label": `${child.name} host origin hint` },
+      [["", "Unspecified"], ["personal", "personal"], ["work", "work"]].map(([value, label]) => el("option", { value }, label)));
+    hint.value = child.host_origin_hint || "";
+    const feedback = el("div", { "aria-live": "polite" }, childResults.get(child.name));
+    const save = el("button", { class: "btn btn-sm", type: "button", onclick: async () => {
+      if (save.disabled) return;
+      save.disabled = true;
+      try {
+        await api.setChildOriginHint(child.name, hint.value || null);
+        await loadChildren();
+      } catch (error) {
+        feedback.replaceChildren(errorLine(`Could not save origin hint: ${error.message}`));
+      } finally { save.disabled = false; }
+    } }, "Save");
+    const disabled = !child.connected || !child.supports_session_collect || !child.session_import_sources?.length;
+    const actions = [true, false].map((dryRun) => el("button", {
+      class: "btn btn-sm", type: "button", disabled, onclick: async () => {
+        if (actions.some((button) => button.disabled)) return;
+        actions.forEach((button) => { button.disabled = true; });
+        try {
+          const run = await api.collectChildSessions(child.name, { source_kind: "all", dry_run: dryRun });
+          childResults.set(child.name, summary(run));
+          feedback.replaceChildren(childResults.get(child.name));
+          await Promise.all([loadChildren(), loadRuns()]);
+        } catch (error) {
+          feedback.replaceChildren(errorLine(`Could not collect sessions: ${error.message}`));
+        } finally { actions.forEach((button) => { button.disabled = disabled; }); }
+      },
+    }, dryRun ? "Dry Run" : "Collect"));
+    return [el("div", {}, el("span", { class: "mono" }, child.name), el("span", { class: "muted" }, child.platform || "")),
+      status(child.connected ? "connected" : "offline", child.connected ? "positive" : "warning"),
+      status(child.supports_session_collect ? "session-collect" : "disabled", child.supports_session_collect ? "positive" : "warning"),
+      (child.session_import_sources || []).join(", ") || "none",
+      el("div", { class: "stack" }, hint, save, el("span", { class: "chip" }, child.effective_origin_hint || "Unspecified")),
+      count(child.imported_turns), timeLabel(child.last_imported_at), el("div", { class: "stack" }, actions, feedback)];
+  }
+
+  async function loadChildren() {
+    try {
+      const data = api.importChildren ? await api.importChildren() : { children: [] };
+      childrenBody.replaceChildren(data.children?.length
+        ? table(["Machine", "Connection", "Capability", "Allowed Sources", "Origin hint", "Imported Turns", "Last Imported", "Actions"], data.children.map(childRow))
+        : el("p", { class: "card-body muted" }, "No enrolled child machines."));
+    } catch (error) {
+      childrenBody.replaceChildren(el("div", { class: "card-body" }, errorLine(`Could not load children: ${error.message}`)));
+    }
+  }
+
   const buttonLabel = () => { submit.textContent = dryRun.checked ? "Dry Run" : "Run Import"; };
   dryRun.addEventListener("change", buttonLabel);
-  refresh.addEventListener("click", () => refresh.disabled ? undefined : Promise.all([loadSources(), loadRuns()]));
+  refresh.addEventListener("click", () => refresh.disabled ? undefined : Promise.all([loadSources(), loadRuns(), loadChildren()]));
   const field = (label, input) => el("label", { class: "field" }, el("span", { class: "field-label" }, label), input);
   const form = el("form", { class: "card-body form", onsubmit: async (event) => {
     event.preventDefault();
@@ -101,7 +152,7 @@ export async function renderImports(main, context) {
     try {
       const run = await api.runImport(body);
       result.replaceChildren(summary(run));
-      await Promise.all([loadSources(), loadRuns()]);
+      await Promise.all([loadSources(), loadRuns(), loadChildren()]);
     } catch (error) {
       result.replaceChildren(errorLine(`Could not run import: ${error.message}`));
     } finally {
@@ -120,7 +171,9 @@ export async function renderImports(main, context) {
       el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "Local Sources"), refresh), sourceBody),
     el("section", { class: "card", "aria-label": "Run Import" },
       el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "Run Import")), form),
+    el("section", { class: "card", "aria-label": "Remote Machines (Children)" },
+      el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "Remote Machines (Children)")), childrenBody),
     el("section", { class: "card", "aria-label": "Recent Runs" },
       el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "Recent Runs")), runsBody));
-  await Promise.all([loadSources(), loadRuns()]);
+  await Promise.all([loadSources(), loadRuns(), loadChildren()]);
 }

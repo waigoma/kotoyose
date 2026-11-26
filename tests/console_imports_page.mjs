@@ -93,11 +93,17 @@ await api.importSources();
 await api.runImport({ source_kind: "all", dry_run: true });
 await api.importRuns();
 await api.importRuns("5");
+await api.importChildren();
+await api.setChildOriginHint("a/b", null);
+await api.collectChildSessions("a/b", { source_kind: "all", dry_run: true });
 assert.deepEqual(calls, [
   ["/admin/imports/sources", "GET", undefined],
   ["/admin/imports/run", "POST", { source_kind: "all", dry_run: true }],
   ["/admin/imports/runs?limit=20", "GET", undefined],
   ["/admin/imports/runs?limit=5", "GET", undefined],
+  ["/admin/imports/children", "GET", undefined],
+  ["/admin/imports/children/a%2Fb/origin-hint", "PUT", { origin_hint: null }],
+  ["/admin/imports/children/a%2Fb/collect", "POST", { source_kind: "all", dry_run: true }],
 ]);
 const run = {
   source_kind: "claude", dry_run: true, started_at: "2026-11-26T15:00:00Z",
@@ -105,6 +111,7 @@ const run = {
   turns_extracted: 12, turns_imported: 10, turns_skipped_duplicate: 2,
   redactions_count: 1, truncations_count: 4, errors: [],
 };
+api.importChildren = async () => ({ children: [] });
 let sourceLoads = 0;
 let runLoads = 0;
 api.importSources = async () => {
@@ -194,4 +201,68 @@ await renderImports(main, {});
 assert.match(main.textContent, /Could not load sources: sources offline/);
 assert.match(main.textContent, /Could not load recent runs: runs offline/);
 assert.equal(button("Refresh").disabled, false);
+main.replaceChildren();
+let childLoads = 0;
+let remoteRunLoads = 0;
+let hostHint = "personal";
+api.importSources = async () => ({ sources: [] });
+api.importRuns = async () => { remoteRunLoads++; return { runs: [] }; };
+api.importChildren = async () => {
+  childLoads++;
+  return { children: [
+    { name: "<laptop>", platform: "linux", connected: true, supports_session_collect: true,
+      session_import_sources: ["claude", "codex"], host_origin_hint: hostHint,
+      effective_origin_hint: "work", imported_turns: 42, last_imported_at: run.started_at },
+    { name: "offline", connected: false, supports_session_collect: true, session_import_sources: ["claude"] },
+    { name: "disabled", connected: true, supports_session_collect: false, session_import_sources: ["claude"] },
+    { name: "no-sources", connected: true, supports_session_collect: true, session_import_sources: [] },
+  ] };
+};
+const saved = [];
+api.setChildOriginHint = async (name, hint) => { saved.push([name, hint]); hostHint = hint; };
+const collected = [];
+api.collectChildSessions = async (name, body) => {
+  collected.push([name, body]);
+  return { ...run, dry_run: body.dry_run };
+};
+await renderImports(main, {});
+const remote = () => main.querySelectorAll("section").find((node) => node.getAttribute("aria-label") === "Remote Machines (Children)");
+for (const text of ["<laptop>", "linux", "connected", "session-collect", "offline", "disabled", "none", "claude, codex", "work", "42"]) assert.ok(remote().textContent.includes(text), text);
+assert.equal(main.querySelectorAll("laptop").length, 0);
+const machineRows = () => remote().querySelectorAll("tbody")[0].children;
+for (const row of [...machineRows()].slice(1)) {
+  assert.equal(button("Dry Run", row).disabled, true);
+  assert.equal(button("Collect", row).disabled, true);
+}
+machineRows()[0].querySelectorAll("select")[0].value = "work";
+await button("Save", machineRows()[0]).fire("click");
+assert.deepEqual(saved, [["<laptop>", "work"]]);
+assert.equal(childLoads, 2);
+assert.equal(machineRows()[0].querySelectorAll("select")[0].value, "work");
+machineRows()[0].querySelectorAll("select")[0].value = "";
+await button("Save", machineRows()[0]).fire("click");
+assert.deepEqual(saved[1], ["<laptop>", null]);
+await button("Dry Run", machineRows()[0]).fire("click");
+assert.deepEqual(collected[0], ["<laptop>", { source_kind: "all", dry_run: true }]);
+assert.match(machineRows()[0].textContent, /Would import10/);
+await button("Collect", machineRows()[0]).fire("click");
+assert.deepEqual(collected[1], ["<laptop>", { source_kind: "all", dry_run: false }]);
+assert.match(machineRows()[0].textContent, /Imported10/);
+assert.equal(childLoads, 5);
+assert.equal(remoteRunLoads, 3);
+api.collectChildSessions = async () => { throw new Error("offline"); };
+await button("Collect", machineRows()[0]).fire("click");
+assert.match(remote().textContent, /Could not collect sessions: offline/);
+assert.equal(button("Collect", machineRows()[0]).disabled, false);
+api.setChildOriginHint = async () => { throw new Error("save failed"); };
+await button("Save", machineRows()[0]).fire("click");
+assert.match(remote().textContent, /Could not save origin hint: save failed/);
+main.replaceChildren();
+api.importChildren = undefined;
+await renderImports(main, {});
+assert.match(remote().textContent, /No enrolled child machines/);
+main.replaceChildren();
+api.importChildren = async () => { throw new Error("hub offline"); };
+await renderImports(main, {});
+assert.match(remote().textContent, /Could not load children: hub offline/);
 console.log("Console imports page tests passed");
