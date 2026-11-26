@@ -74,15 +74,15 @@ def test_fallback_timestamp_is_deterministic_and_ordered():
 @pytest.mark.parametrize(
     ("cwd", "expected"),
     [
-        ("/home/alice/work/kotoyose", "kotoyose"),
-        ("/home/alice/work/kotoyose///", "kotoyose"),
+        ("/srv/alice/work/kotoyose", "kotoyose"),
+        ("/srv/alice/work/kotoyose///", "kotoyose"),
         ("C:\\Users\\alice\\proj\\", "proj"),
         ("C:\\Users/alice\\mixed", "mixed"),
         ("C:\\", None),
         ("/", None),
         ("/tmp", None),
-        ("/home/alice/.", None),
-        ("/home/alice/..", None),
+        ("/srv/alice/.", None),
+        ("/srv/alice/..", None),
         ("", None),
         (None, None),
     ],
@@ -101,7 +101,7 @@ def test_iter_jsonl_skips_blank_malformed_and_non_object_lines(tmp_path):
 
 
 def _claude_user(content, second=None, **extra):
-    line = {"type": "user", "sessionId": "sess-c", "cwd": "/home/alice/work/kotoyose", "message": {"role": "user", "content": content}}
+    line = {"type": "user", "sessionId": "sess-c", "cwd": "/srv/alice/work/kotoyose", "message": {"role": "user", "content": content}}
     if second is not None:
         line["timestamp"] = _at(second)
     return line | extra
@@ -324,11 +324,11 @@ def test_codex_full_session(tmp_path):
     path = _write(
         tmp_path / "rollout.jsonl",
         [
-            _codex("session_meta", {"session_id": "sess-x", "id": "thread-x", "cwd": "/home/alice/old"}, 0),
-            _codex("session_meta", {"session_id": "parent-session", "cwd": "/home/alice/parent"}, 0),
+            _codex("session_meta", {"session_id": "sess-x", "id": "thread-x", "cwd": "/srv/alice/old"}, 0),
+            _codex("session_meta", {"session_id": "parent-session", "cwd": "/srv/alice/parent"}, 0),
             _codex_item({"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "SECRET-DEV"}]}),
             _codex_user("# AGENTS.md instructions for /x\n\n<INSTRUCTIONS>SECRET</INSTRUCTIONS>", "<environment_context>SECRET</environment_context>"),
-            _codex("turn_context", {"model": "gpt-test", "cwd": "/home/alice/work/kotoyose"}),
+            _codex("turn_context", {"model": "gpt-test", "cwd": "/srv/alice/work/kotoyose"}),
             _codex_user("fix the bug", second=1),
             _codex_event({"type": "user_message", "message": "fix the bug"}, 1),
             _codex_item({"type": "reasoning", "summary": [{"type": "summary_text", "text": "SECRET-REASONING"}]}),

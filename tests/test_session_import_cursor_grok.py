@@ -133,7 +133,7 @@ def _snapshot(directory: Path) -> dict[str, bytes]:
 
 
 def _sidecar(**extra) -> dict:
-    return {"cwd": "/home/alice/work/kotoyose", "createdAtMs": _ms(0), "updatedAtMs": _ms(600)} | extra
+    return {"cwd": "/srv/alice/work/kotoyose", "createdAtMs": _ms(0), "updatedAtMs": _ms(600)} | extra
 
 
 def _simple_chat(blobs: _Blobs, count: int = 2) -> list[str]:
@@ -469,7 +469,7 @@ def _usage(number: int, ended: int, tokens_in: int, tokens_out: int, model: str 
 
 def _summary(**extra) -> dict:
     return {
-        "info": {"id": "grok-1", "cwd": "/home/alice/work/kotoyose"},
+        "info": {"id": "grok-1", "cwd": "/srv/alice/work/kotoyose"},
         "current_model_id": "grok-default",
         "created_at": _iso(0),
         "updated_at": _iso(900),

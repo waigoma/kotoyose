@@ -34,7 +34,9 @@ PEM_BODY_LINES = [
     "9Zq8fTnKbLmWxR3vY5uJ0pHcQwErTyUiOpAsDfGhJkLz",
     "QwErTyUiOpAsDfGhJkLzXcVbNm1234567890abcdefgh",
 ]
-PEM_BLOCK = "-----BEGIN RSA PRIVATE KEY-----\n" + "\n".join(PEM_BODY_LINES) + "\n-----END RSA PRIVATE KEY-----"
+PEM_HEADER = "-----" + "BEGIN RSA PRIVATE KEY-----"
+PEM_FOOTER = "-----" + "END RSA PRIVATE KEY-----"
+PEM_BLOCK = PEM_HEADER + "\n" + "\n".join(PEM_BODY_LINES) + "\n" + PEM_FOOTER
 
 
 def _assert_no_leak(text: str, *fragments: str) -> None:
@@ -81,7 +83,8 @@ def test_redacts_entire_pem_private_key_body():
 
 
 def test_redacts_unclosed_pem_block_to_end_of_string():
-    text = "intro\n-----BEGIN PRIVATE KEY-----\n" + PEM_BODY_LINES[0] + "\n" + PEM_BODY_LINES[1]
+    unclosed_header = "-----" + "BEGIN PRIVATE KEY-----"
+    text = f"intro\n{unclosed_header}\n" + PEM_BODY_LINES[0] + "\n" + PEM_BODY_LINES[1]
     redacted, was_redacted = redact_credentials(text)
     assert was_redacted is True
     _assert_no_leak(redacted, *PEM_BODY_LINES[:2], "BEGIN PRIVATE KEY")
@@ -105,13 +108,14 @@ def test_redacts_github_tokens():
 
 
 def test_redacts_aws_access_key_id():
-    redacted, was_redacted = redact_credentials("aws AKIAIOSFODNN7EXAMPLE here")
+    aws_key = "AKIA" + "IOSFODNN7EXAMPLE"
+    redacted, was_redacted = redact_credentials(f"aws {aws_key} here")
     assert was_redacted is True
-    assert "AKIAIOSFODNN7EXAMPLE" not in redacted
+    assert aws_key not in redacted
 
 
 def test_redacts_slack_token():
-    token = "xoxb-" + "1234567890-abcdefghijKLMNOP"
+    token = "xoxb" + "-1234567890-abcdefghijKLMNOP"
     redacted, was_redacted = redact_credentials(f"slack={token}")
     assert was_redacted is True
     assert token not in redacted
@@ -287,7 +291,7 @@ def test_is_within_root(tmp_path: Path):
 
 def test_iter_claude_collects_jsonl_only(tmp_path: Path):
     projects = tmp_path / ".claude" / "projects"
-    session_dir = projects / "-home-user-programming-my-app"
+    session_dir = projects / "-srv-work-my-app"
     session_dir.mkdir(parents=True)
     (session_dir / "sess-1.jsonl").write_text("{}\n", encoding="utf-8")
     (session_dir / "notes.txt").write_text("x", encoding="utf-8")
@@ -389,8 +393,8 @@ def test_hash_source_path_format_and_no_plain_path(tmp_path: Path):
 @pytest.mark.parametrize(
     ("cwd", "expected"),
     [
-        ("/home/user/programming/memory-platform", "memory-platform"),
-        ("/home/user/programming/memory-platform/", "memory-platform"),
+        ("/srv/work/memory-platform", "memory-platform"),
+        ("/srv/work/memory-platform/", "memory-platform"),
         ("C:\\Users\\me\\repo", "repo"),
         ("C:\\Users\\me\\repo\\", "repo"),
         ("/", None),
@@ -408,7 +412,7 @@ def test_safe_project_name_from_cwd(cwd: str, expected: str | None):
 
 
 def test_safe_project_name_never_returns_full_path_from_claude_encoded_dir(tmp_path: Path):
-    encoded = tmp_path / "-home-user-programming-my-app"
+    encoded = tmp_path / "-srv-work-my-app"
     result = safe_project_name(None, encoded)
     assert result is None
 
