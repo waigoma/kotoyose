@@ -24,6 +24,11 @@ from . import db
 
 log = structlog.get_logger()
 
+_NOT_SUBAGENT_FILTER = (
+    "(conversation_key IS NULL OR conversation_key NOT LIKE 'delegation:%')"
+    " AND COALESCE((metadata->>'is_subagent')::boolean, FALSE) = FALSE"
+)
+
 
 def _event_json_default(value: Any) -> Any:
     """SDK 固有型を Timeline 保存用の JSON 値へ変換する。"""
@@ -325,6 +330,7 @@ async def list_interactions(
     since: str | None = None,
     until: str | None = None,
     include_deleted: bool = False,
+    include_subagents: bool = False,
 ) -> dict:
     """フィルタ付き一覧。{items, total, limit, offset}。
     include_deleted=False で soft-delete された行を除外する。
@@ -337,6 +343,11 @@ async def list_interactions(
     params: list = []
     if not include_deleted:
         where_parts.append("deleted_at IS NULL")
+    if not include_subagents:
+        where_parts.append(
+            _NOT_SUBAGENT_FILTER.replace("conversation_key", "i.conversation_key")
+            .replace("metadata", "i.metadata")
+        )
     if model:
         params.append(model); where_parts.append(f"model = ${len(params)}")
     if source:
@@ -370,7 +381,7 @@ async def list_interactions(
         ORDER BY received_at DESC
         LIMIT {int(limit)} OFFSET {int(offset)}
     """
-    count_sql = f"SELECT COUNT(*) FROM kotoyose.interactions {where_sql}"
+    count_sql = f"SELECT COUNT(*) FROM kotoyose.interactions i {where_sql}"
 
     rows = await pool.fetch(list_sql, *params)
     total = await pool.fetchval(count_sql, *params)
@@ -404,6 +415,7 @@ async def list_sessions(
     limit: int = 50,
     offset: int = 0,
     include_deleted: bool = False,
+    include_subagents: bool = False,
 ) -> dict:
     """(conversation_key, provider, runtime_session_id) グルーピングで集計。
     clear 後の新セッションは別行として表示されるよう、セッション ID も GROUP BY に含める。
@@ -416,6 +428,7 @@ async def list_sessions(
         return {"items": [], "total": 0, "limit": limit, "offset": offset}
 
     deleted_filter = "" if include_deleted else " AND deleted_at IS NULL"
+    subagent_filter = "" if include_subagents else f" AND {_NOT_SUBAGENT_FILTER}"
 
     rows = await pool.fetch(
         f"""
@@ -451,7 +464,7 @@ async def list_sessions(
                       )
             ) AS is_active
         FROM kotoyose.interactions
-        WHERE conversation_key IS NOT NULL{deleted_filter}
+        WHERE conversation_key IS NOT NULL{deleted_filter}{subagent_filter}
         GROUP BY conversation_key, provider, runtime_session_id, claude_session_id
         ORDER BY last_seen_at DESC
         LIMIT {int(limit)} OFFSET {int(offset)}
@@ -463,7 +476,7 @@ async def list_sessions(
         FROM (
             SELECT conversation_key, provider, runtime_session_id, claude_session_id
             FROM kotoyose.interactions
-            WHERE conversation_key IS NOT NULL{deleted_filter}
+            WHERE conversation_key IS NOT NULL{deleted_filter}{subagent_filter}
             GROUP BY conversation_key, provider, runtime_session_id, claude_session_id
         ) sub
         """
@@ -715,6 +728,7 @@ async def compute_hourly_stats(hours: int = 24, *, include_imported: bool = Fals
 
 async def export_interactions(
     *, after_completed_at: datetime | None = None, after_id: int = 0, limit: int = 100,
+    include_subagents: bool = False,
 ) -> list[dict]:
     """完了行をカーソルの組より後の昇順で返す。DB 未設定時は空リスト。
 
@@ -723,6 +737,7 @@ async def export_interactions(
     pool = _get_pool()
     if pool is None:
         return []
+    subagent_filter = "" if include_subagents else f" AND {_NOT_SUBAGENT_FILTER}"
     args: list[Any] = []
     cursor_filter = ""
     if after_completed_at is not None:
@@ -735,7 +750,7 @@ async def export_interactions(
                model, source, received_at, completed_at, prompt, response,
                deleted_at, metadata
         FROM kotoyose.interactions
-        WHERE completed_at IS NOT NULL
+        WHERE completed_at IS NOT NULL{subagent_filter}
           {cursor_filter}
         ORDER BY completed_at ASC, id ASC
         LIMIT ${len(args)}

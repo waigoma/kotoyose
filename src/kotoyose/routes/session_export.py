@@ -67,6 +67,7 @@ def _envelope(items: list[dict], has_more: bool) -> dict:
 
 @router.get("/sessions/export", dependencies=[Depends(authorize_session_export)])
 async def export_sessions(
+    include_subagents: bool = Query(False),
     after_completed_at: datetime | None = Query(default=None),
     after_id: int = Query(default=0, ge=0),
     limit: int = Query(default=EXPORT_MAX_LIMIT, ge=1, le=EXPORT_MAX_LIMIT),
@@ -80,6 +81,7 @@ async def export_sessions(
     rows = await export_interactions(
         after_completed_at=ensure_utc(after_completed_at) if after_completed_at is not None else None,
         after_id=after_id, limit=limit + 1,
+        **({"include_subagents": True} if include_subagents else {}),
     )
     has_more = len(rows) > limit
     items: list[dict] = []

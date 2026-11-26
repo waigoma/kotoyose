@@ -560,7 +560,7 @@ def test_malformed_lines_and_unexpected_shapes_do_not_crash(tmp_path, kind):
 
 
 def test_builtin_parsers_are_registered():
-    assert list_parser_kinds() == ("claude", "codex", "antigravity")
+    assert list_parser_kinds() == ("claude", "codex", "antigravity", "cursor", "grok")
     assert all(get_parser(kind).source_kind == kind for kind in list_parser_kinds())
     with pytest.raises(KeyError):
         get_parser("nope")
@@ -569,14 +569,14 @@ def test_builtin_parsers_are_registered():
 def test_registry_accepts_custom_parser(monkeypatch):
     monkeypatch.setattr(parsers, "_REGISTRY", dict(parsers._REGISTRY))
 
-    class CursorParser:
-        source_kind = "cursor"
+    class CustomParser:
+        source_kind = "custom-cli"
 
         def parse_file(self, path: Path) -> list[ImportedTurn]:
             return []
 
-    custom = CursorParser()
+    custom = CustomParser()
     register_parser(custom)
 
-    assert get_parser("cursor") is custom
-    assert "cursor" in list_parser_kinds()
+    assert get_parser("custom-cli") is custom
+    assert "custom-cli" in list_parser_kinds()

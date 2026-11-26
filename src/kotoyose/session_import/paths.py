@@ -25,6 +25,8 @@ def default_source_roots(home: Path | None = None) -> dict[str, Path]:
         "claude": base / ".claude" / "projects",
         "codex": base / ".codex" / "sessions",
         "antigravity": base / ".gemini" / "antigravity-cli" / "brain",
+        "cursor": base / ".cursor" / "chats",
+        "grok": base / ".grok" / "sessions",
     }
 
 
@@ -83,6 +85,10 @@ def _is_antigravity_transcript(path: Path) -> bool:
 def _matches_source(source_kind: str, path: Path) -> bool:
     if source_kind == "antigravity":
         return _is_antigravity_transcript(path)
+    if source_kind == "cursor":
+        return path.name == "store.db"
+    if source_kind == "grok":
+        return path.name == "chat_history.jsonl"
     return path.name.endswith(".jsonl")
 
 
@@ -107,7 +113,7 @@ def iter_safe_source_files(source_kind: str, root: Path, allowed_roots: Sequence
         if source_kind == "antigravity":
             matched = resolved_root.name == _ANTIGRAVITY_TRANSCRIPT
         else:
-            matched = resolved_root.name.endswith(".jsonl")
+            matched = _matches_source(source_kind, resolved_root)
         return [resolved_root] if matched else []
 
     results: list[Path] = []

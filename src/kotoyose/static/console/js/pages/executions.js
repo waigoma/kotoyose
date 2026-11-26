@@ -19,6 +19,7 @@ const COLLAPSE_CHAR_LIMIT = 420;
 const COLLAPSE_LINE_LIMIT = 8;
 
 let searchQuery = "";
+let showSubagents = false;
 
 function enc(value) {
   return encodeURIComponent(value);
@@ -94,7 +95,7 @@ function sessionRow(session, selected) {
     `${count(session.turn_count)} ${session.turn_count === 1 ? "turn" : "turns"}`));
 }
 
-function sessionsCard(sessions, sessionsError, target) {
+function sessionsCard(sessions, sessionsError, target, isAlive) {
   const countNode = el("span", { class: "mono small muted" }, "");
   const rowsWrap = el("div", { class: "rows" });
   const emptyNode = el("p", { class: "card-body muted" }, "");
@@ -135,13 +136,32 @@ function sessionsCard(sessions, sessionsError, target) {
     searchQuery = searchInput.value;
     renderFiltered();
   });
+  const subagentToggle = el("input", { type: "checkbox", checked: showSubagents });
+  subagentToggle.addEventListener("change", async () => {
+    showSubagents = subagentToggle.checked;
+    subagentToggle.disabled = true;
+    try {
+      const res = await api.sessions(SESSION_LIMIT, 0, { includeSubagents: showSubagents });
+      sessions = (res && res.items) || [];
+      sessionsError = null;
+    } catch (err) {
+      sessionsError = err;
+    } finally {
+      if (isAlive()) {
+        subagentToggle.disabled = false;
+        renderFiltered();
+      }
+    }
+  });
   renderFiltered();
 
   return el("section", { class: "card", "aria-label": "Conversations" },
     el("div", { class: "card-head" },
       el("h2", { class: "card-title" }, "Conversations"),
       countNode),
-    sessions.length > 0 ? el("div", { class: "list-filter" }, searchInput) : null,
+    el("div", { class: "list-filter" },
+      searchInput,
+      el("label", { class: "small" }, subagentToggle, " Show subagent / delegated")),
     rowsWrap);
 }
 
@@ -421,7 +441,7 @@ export async function renderExecutions(main, { rest }) {
   let detailProps = { turns: null };
   let highlightTarget = null;
 
-  const sessionsPromise = api.sessions(SESSION_LIMIT)
+  const sessionsPromise = api.sessions(SESSION_LIMIT, 0, { includeSubagents: showSubagents })
     .then((res) => {
       sessions = (res && res.items) || [];
     })
@@ -507,7 +527,7 @@ export async function renderExecutions(main, { rest }) {
         el("h1", { class: "page-title" }, "Executions"),
         el("p", { class: "page-sub" }, "Browse conversations, inspect turns, and follow live activity.")),
       el("a", { class: "btn", href: "#/usage" }, "View usage")),
-    sessionsCard(sessions, sessionsError, highlightTarget),
+    sessionsCard(sessions, sessionsError, highlightTarget, isAlive),
   );
 
   const peekBody = route.mode !== "empty"

@@ -97,8 +97,8 @@ export const api = {
   interaction: (id) => request("GET", `/admin/interactions/${enc(id)}`),
   interactionEvents: (id, afterSeq = -1) =>
     request("GET", `/admin/interactions/${enc(id)}/events?after_seq=${Number(afterSeq)}`),
-  sessions: (limit = 100, offset = 0) =>
-    request("GET", `/admin/sessions?limit=${Number(limit)}&offset=${Number(offset)}`),
+  sessions: (limit = 100, offset = 0, { includeSubagents = false } = {}) =>
+    request("GET", `/admin/sessions?limit=${Number(limit)}&offset=${Number(offset)}${includeSubagents ? "&include_subagents=true" : ""}`),
   sessionDetail(conversationKey, { runtimeSessionId = null, provider = null } = {}) {
     const params = new URLSearchParams();
     if (runtimeSessionId) params.set("runtime_session_id", runtimeSessionId);

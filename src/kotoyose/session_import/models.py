@@ -9,7 +9,7 @@ from typing import Any
 
 IMPORT_VERSION = 1
 MAX_TEXT_BYTES = 64 * 1024
-KNOWN_SOURCE_KINDS: tuple[str, ...] = ("claude", "codex", "antigravity")
+KNOWN_SOURCE_KINDS: tuple[str, ...] = ("claude", "codex", "antigravity", "cursor", "grok")
 VALID_ORIGIN_HINTS: tuple[str, ...] = ("personal", "work")
 EXPORT_MAX_LIMIT = 100
 EXPORT_MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -47,6 +47,8 @@ class ImportedTurn:
     tokens_out: int | None = None
     has_tool_calls: bool = False
     timestamp_fallback: bool = False
+    is_subagent: bool = False
+    agent_origin: str | None = None
 
     def __post_init__(self) -> None:
         self.received_at = ensure_utc(self.received_at)
@@ -71,6 +73,7 @@ class ImportOptions:
     dry_run: bool = False
     allowed_roots: tuple[Path, ...] | None = None
     max_files: int | None = None
+    skip_live_duplicates: bool = True
 
 
 @dataclass(slots=True)

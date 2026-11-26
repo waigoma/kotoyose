@@ -514,7 +514,9 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
         prompt=delegation.redact_token(prepared.audit_text),
         streamed=req.stream,
         api_key_name=getattr(request.state, "api_key_name", None),
-        **({"metadata": delegation_metadata} if delegation_metadata is not None else {}),
+        **({"metadata": {
+            **delegation_metadata, "is_subagent": True, "agent_origin": "delegation",
+        }} if delegation_metadata is not None else {}),
     )
 
     # ── セッション取得 ──────────────────────────────────────────

@@ -126,7 +126,7 @@ for (const text of ["claude", "/local/<unsafe>", "available", "not found", "335"
 for (const text of ["dry-run", "import", "10 / 2", "Completed", "Errors (1)"]) assert.ok(tables[1].textContent.includes(text), text);
 assert.equal(main.querySelectorAll("unsafe").length, 0);
 const input = (name) => [...main.querySelectorAll("input"), ...main.querySelectorAll("select")].find((node) => node.getAttribute("name") === name);
-assert.deepEqual(input("source_kind").children.map((node) => node.value), ["all", "claude", "codex", "antigravity", "extra"]);
+assert.deepEqual(input("source_kind").children.map((node) => node.value), ["all", "claude", "codex", "antigravity", "cursor", "grok", "extra"]);
 assert.equal(input("dry_run").checked, true);
 const form = main.querySelectorAll("form")[0];
 const submit = button("Dry Run");

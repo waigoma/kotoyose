@@ -47,11 +47,13 @@ async def get_interactions(
     conversation_key: str | None = None,
     since: str | None = None,
     until: str | None = None,
+    include_subagents: bool = Query(False),
 ) -> dict:
     return await list_interactions(
         limit=limit, offset=offset,
         model=model, source=source, status=status,
         conversation_key=conversation_key, since=since, until=until,
+        **({"include_subagents": True} if include_subagents else {}),
     )
 
 
@@ -106,9 +108,13 @@ async def stream_interaction_events(
 )
 async def get_sessions(
     limit: int = Query(50, ge=1, le=500),
+    include_subagents: bool = Query(False),
     offset: int = Query(0, ge=0),
 ) -> dict:
-    return await list_sessions(limit=limit, offset=offset)
+    return await list_sessions(
+        limit=limit, offset=offset,
+        **({"include_subagents": True} if include_subagents else {}),
+    )
 
 
 @router.get(

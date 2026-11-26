@@ -15,6 +15,9 @@ from kotoyose.session_import.models import DEFAULT_FALLBACK_EPOCH, ImportedTurn,
 _MILLISECONDS_THRESHOLD = 1e12
 _DRIVE_ROOT = re.compile(r"[A-Za-z]:")
 _UNSAFE_BASENAMES = ("", ".", "..", "tmp")
+_OPENING_TAG = re.compile(r"<([A-Za-z_][\w-]*)(?:\s[^<>]*)?>")
+_QUERY_OPEN = "<user_query>"
+_QUERY_CLOSE = "</user_query>"
 
 
 class SessionParser(Protocol):
@@ -122,6 +125,28 @@ def join_text_blocks(content: Any, block_types: tuple[str, ...]) -> str:
     return "\n\n".join(texts)
 
 
+def extract_typed_text(text: str, injected_tags: tuple[str, ...]) -> str:
+    """Return what the person typed in a user text block that a harness may have decorated.
+
+    Complete ``<tag>…</tag>`` blocks listed in ``injected_tags`` are removed from the
+    start of ``text``. A ``<user_query>`` wrapper that follows them is unwrapped and
+    its content is returned untouched. Tags later in the text are the person's own.
+    """
+    rest = text.strip()
+    while opening := _OPENING_TAG.match(rest):
+        tag = opening.group(1)
+        closing = f"</{tag}>"
+        end = rest.find(closing, opening.end())
+        if tag not in injected_tags or end < 0:
+            break
+        rest = rest[end + len(closing) :].lstrip()
+    if rest.startswith(_QUERY_OPEN):
+        end = rest.rfind(_QUERY_CLOSE)
+        if end >= 0:
+            return rest[len(_QUERY_OPEN) : end].strip()
+    return rest
+
+
 @dataclass
 class TurnDraft:
     """A turn that is still being collected from log lines."""
@@ -135,6 +160,8 @@ class TurnDraft:
     tokens_in: int | None = None
     tokens_out: int | None = None
     has_tool_calls: bool = False
+    is_subagent: bool = False
+    agent_origin: str | None = None
     response_parts: list[str] = field(default_factory=list)
 
     def response_text(self) -> str:
@@ -183,5 +210,7 @@ def append_turn(turns: list[ImportedTurn], source_kind: str, draft: TurnDraft | 
             tokens_out=tokens_out,
             has_tool_calls=draft.has_tool_calls,
             timestamp_fallback=timestamp_fallback,
+            is_subagent=draft.is_subagent,
+            agent_origin=draft.agent_origin,
         )
     )

@@ -128,9 +128,13 @@ async def test_incremental_import_and_discovery(sources):
     third = await run_import(options, home=home, store=store)
     assert (third.files_scanned, third.files_skipped_unchanged, third.turns_imported, third.turns_skipped_duplicate) == (1, 2, 1, 1)
     statuses = await list_import_sources(home=home, store=store)
-    assert len(statuses) == 3
-    assert all(status.exists and status.file_count == status.imported_files == 1 and status.last_imported_at for status in statuses)
-    assert {s.source_kind: s.imported_turns for s in statuses} == {"claude": 2, "codex": 1, "antigravity": 1}
+    assert len(statuses) == 5
+    by_kind = {s.source_kind: s for s in statuses}
+    for kind in ("claude", "codex", "antigravity"):
+        assert by_kind[kind].exists and by_kind[kind].file_count == by_kind[kind].imported_files == 1 and by_kind[kind].last_imported_at
+    assert {s.source_kind: s.imported_turns for s in statuses} == {
+        "claude": 2, "codex": 1, "antigravity": 1, "cursor": 0, "grok": 0,
+    }
     assert (await store.source_ledger_stats("missing")) == {}
     runs = await list_import_runs(store=store, limit=2)
     assert [r["run_id"] for r in runs] == [third.run_id, second.run_id]
@@ -316,8 +320,11 @@ async def test_postgres_dry_run_performs_only_duplicate_lookup(sources):
     pool.fetch.return_value = []
     summary = await run_import(ImportOptions(dry_run=True), home=home, store=SessionImportStore(pool))
     assert summary.turns_imported == 3
-    assert pool.fetch.await_count == 3
-    assert all("SELECT request_id" in call.args[0] for call in pool.fetch.call_args_list)
+    assert pool.fetch.await_count == 6
+    assert all(
+        "SELECT request_id" in call.args[0] or "SELECT DISTINCT COALESCE(runtime_session_id" in call.args[0]
+        for call in pool.fetch.call_args_list
+    )
     pool.execute.assert_not_awaited()
     pool.fetchrow.assert_not_awaited()
 

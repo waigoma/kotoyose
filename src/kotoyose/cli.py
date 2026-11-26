@@ -13,6 +13,7 @@ import asyncpg
 
 from . import db
 from .session_import import ImportOptions, PathSecurityError, SessionImportStore, parse_since, run_import
+from .session_import.models import KNOWN_SOURCE_KINDS
 
 
 async def _import_sessions(args: argparse.Namespace):
@@ -21,6 +22,7 @@ async def _import_sessions(args: argparse.Namespace):
     options = ImportOptions(
         source=args.source, path=args.path, since=parse_since(args.since),
         origin_hint=args.origin_hint, source_machine=args.source_machine, dry_run=args.dry_run,
+        skip_live_duplicates=not args.include_live_duplicates,
     )
     if args.dry_run:
         ro_pool = None
@@ -44,11 +46,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="kotoyose")
     commands = parser.add_subparsers(dest="command", required=True)
     command = commands.add_parser("import-sessions", help="Import local CLI session history")
-    command.add_argument("--source", choices=("all", "claude", "codex", "antigravity"), default="all")
+    command.add_argument("--source", choices=("all", *KNOWN_SOURCE_KINDS), default="all")
     command.add_argument("--path", type=Path)
     command.add_argument("--since")
     command.add_argument("--origin-hint", choices=("personal", "work"))
     command.add_argument("--source-machine")
+    command.add_argument("--include-live-duplicates", action="store_true")
     command.add_argument("--dry-run", action="store_true")
     command.add_argument("--json", action="store_true", dest="json_output")
     args = parser.parse_args(argv)

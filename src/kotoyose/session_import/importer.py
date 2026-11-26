@@ -49,6 +49,10 @@ def build_interaction_row(
     }
     if turn.timestamp_fallback:
         metadata["timestamp_fallback"] = True
+    if turn.is_subagent:
+        metadata["is_subagent"] = True
+    if turn.agent_origin is not None:
+        metadata["agent_origin"] = turn.agent_origin
     provider = turn.provider or turn.source_kind
     row = {
         "request_id": compute_request_id(turn.source_kind, source_machine, turn.session_id, turn.turn_index, turn.completed_at),
@@ -129,6 +133,42 @@ class SessionImportStore:
                 return set()
             raise
         return {row["request_id"] for row in rows}
+
+    async def find_live_session_ids(self, provider: str, session_ids: Sequence[str]) -> set[str]:
+        """候補のうち、同じ provider の未削除・非 import 行に存在する ID を返す。
+
+        読み取り専用で検索し、候補が空またはテーブル未作成なら空集合を返す。
+        その他の DB エラーは呼び出し元へ伝播する。
+        """
+        if not session_ids:
+            return set()
+        if self.pool is None:
+            candidates = set(session_ids)
+            result = set()
+            for row in self._interactions.values():
+                session_id = row.get("runtime_session_id")
+                if session_id is None:
+                    session_id = row.get("claude_session_id")
+                if (row.get("provider") == provider and session_id in candidates
+                        and not str(row.get("source") or "").startswith("import:")
+                        and row.get("deleted_at") is None):
+                    result.add(session_id)
+            return result
+        try:
+            rows = await self.pool.fetch(
+                """SELECT DISTINCT COALESCE(runtime_session_id, claude_session_id) AS session_id
+                   FROM kotoyose.interactions
+                   WHERE provider = $1
+                     AND COALESCE(runtime_session_id, claude_session_id) = ANY($2::text[])
+                     AND (source IS NULL OR source NOT LIKE 'import:%')
+                     AND deleted_at IS NULL""",
+                provider, list(session_ids),
+            )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "42P01":
+                return set()
+            raise
+        return {row["session_id"] for row in rows}
 
     async def insert_interaction(self, row: dict[str, Any]) -> bool:
         """重複を無視して保存し、新規挿入時だけ True を返す。"""
@@ -266,7 +306,18 @@ async def run_import(options: ImportOptions, *, pool=None, store: SessionImportS
                 summary.errors.append(f"{source_kind}:{path_hash}: {type(exc).__name__}")
                 continue
             summary.files_scanned += 1
+            live_sessions: set[tuple[str, str]] = set()
+            if options.skip_live_duplicates and turns:
+                sessions_by_provider: dict[str, set[str]] = {}
+                for turn in turns:
+                    sessions_by_provider.setdefault(turn.provider or turn.source_kind, set()).add(turn.session_id)
+                for provider, session_ids in sessions_by_provider.items():
+                    live_sessions.update(
+                        (provider, session_id)
+                        for session_id in await store.find_live_session_ids(provider, sorted(session_ids))
+                    )
             rows = []
+            file_skipped_live = 0
             file_skipped_since = 0
             for turn in turns:
                 sessions.add((source_kind, turn.session_id))
@@ -274,11 +325,15 @@ async def run_import(options: ImportOptions, *, pool=None, store: SessionImportS
                     summary.turns_skipped_since += 1
                     file_skipped_since += 1
                     continue
+                summary.turns_extracted += 1
+                if (turn.provider or turn.source_kind, turn.session_id) in live_sessions:
+                    summary.turns_skipped_duplicate += 1
+                    file_skipped_live += 1
+                    continue
                 row, redacted, truncated = build_interaction_row(
                     turn, source_machine=source_machine, source_path_hash=path_hash, origin_hint=options.origin_hint,
                 )
                 rows.append(row)
-                summary.turns_extracted += 1
                 summary.redactions_count += redacted
                 summary.truncations_count += truncated
             if options.dry_run:
@@ -305,7 +360,7 @@ async def run_import(options: ImportOptions, *, pool=None, store: SessionImportS
                     file_mtime_ns=stat.st_mtime_ns, file_size=stat.st_size,
                     last_turn_index=max((turn.turn_index for turn in turns), default=-1),
                     imported_count=(ledger.imported_count if ledger else 0) + imported,
-                    skipped_count=skipped,
+                    skipped_count=skipped + file_skipped_live,
                 ))
     summary.sessions_detected = len(sessions)
     summary.completed_at = datetime.now(timezone.utc)

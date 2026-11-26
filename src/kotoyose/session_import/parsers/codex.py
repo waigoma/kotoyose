@@ -70,6 +70,18 @@ def _is_injected(text: str) -> bool:
     return text.lstrip().startswith(_INJECTED_PREFIXES)
 
 
+def _is_child_thread(payload: dict[str, Any]) -> bool:
+    """Tell whether a ``session_meta`` payload describes a thread spawned by another one."""
+    own_id = non_empty_str(payload.get("id"))
+    session_id = non_empty_str(payload.get("session_id"))
+    if own_id and session_id and own_id != session_id:
+        return True
+    source = payload.get("source")
+    if source == "subagent" or (isinstance(source, dict) and "subagent" in source):
+        return True
+    return non_empty_str(payload.get("parent_thread_id")) is not None
+
+
 def _user_text(content: Any) -> str:
     if isinstance(content, list):
         content = [block for block in content if not (isinstance(block, dict) and _is_injected(str(block.get("text", ""))))]
@@ -87,6 +99,8 @@ class _RolloutReader:
         self.draft: _CodexDraft | None = None
         self.session_id = path.stem
         self.session_meta_seen = False
+        self.is_subagent = False
+        self.agent_origin: str | None = None
         self.cwd: str | None = None
         self.model: str | None = None
         self.response_ids: set[str] = set()
@@ -119,6 +133,9 @@ class _RolloutReader:
         # Prefer the thread's own id: on child threads session_id can name the parent thread.
         self.session_id = non_empty_str(payload.get("id")) or non_empty_str(payload.get("session_id")) or self.session_id
         self.cwd = non_empty_str(payload.get("cwd")) or self.cwd
+        if _is_child_thread(payload):
+            self.is_subagent = True
+            self.agent_origin = "subagent"
 
     def _turn_context(self, payload: dict[str, Any]) -> None:
         settings = as_dict(as_dict(payload.get("collaboration_mode")).get("settings"))
@@ -187,7 +204,15 @@ class _RolloutReader:
         if self.draft is not None and not self.draft.has_response and self.draft.prompt == text:
             return
         self.finish_turn()
-        self.draft = _CodexDraft(session_id=self.session_id, prompt=text, received_at=timestamp, model=self.model, cwd=self.cwd)
+        self.draft = _CodexDraft(
+            session_id=self.session_id,
+            prompt=text,
+            received_at=timestamp,
+            model=self.model,
+            cwd=self.cwd,
+            is_subagent=self.is_subagent,
+            agent_origin=self.agent_origin,
+        )
 
     def _assistant_message(self, text: str, phase: Any, timestamp: datetime | None) -> None:
         if not text or self.draft is None:

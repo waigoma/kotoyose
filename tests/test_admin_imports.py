@@ -79,7 +79,7 @@ def test_sources_reports_detected_files_and_allowed_roots(client, home):
     assert response.status_code == 200
     body = response.json()
     sources = {source["source_kind"]: source for source in body["sources"]}
-    assert set(sources) == {"claude", "codex", "antigravity"}
+    assert set(sources) == {"claude", "codex", "antigravity", "cursor", "grok"}
     assert sources["claude"]["exists"] is True
     assert sources["claude"]["file_count"] == 1
     assert sources["codex"]["exists"] is False

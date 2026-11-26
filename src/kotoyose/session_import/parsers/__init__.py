@@ -6,11 +6,15 @@ from kotoyose.session_import.parsers.antigravity import AntigravitySessionParser
 from kotoyose.session_import.parsers.base import SessionParser
 from kotoyose.session_import.parsers.claude import ClaudeSessionParser
 from kotoyose.session_import.parsers.codex import CodexSessionParser
+from kotoyose.session_import.parsers.cursor import CursorSessionParser
+from kotoyose.session_import.parsers.grok import GrokSessionParser
 
 __all__ = [
     "AntigravitySessionParser",
     "ClaudeSessionParser",
     "CodexSessionParser",
+    "CursorSessionParser",
+    "GrokSessionParser",
     "SessionParser",
     "get_parser",
     "list_parser_kinds",
@@ -42,6 +46,12 @@ def list_parser_kinds() -> tuple[str, ...]:
     return tuple(_REGISTRY)
 
 
-for _parser in (ClaudeSessionParser(), CodexSessionParser(), AntigravitySessionParser()):
+for _parser in (
+    ClaudeSessionParser(),
+    CodexSessionParser(),
+    AntigravitySessionParser(),
+    CursorSessionParser(),
+    GrokSessionParser(),
+):
     register_parser(_parser)
 del _parser

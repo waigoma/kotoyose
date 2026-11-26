@@ -30,7 +30,7 @@ function summary(run) {
 
 export async function renderImports(main, context) {
   const source = el("select", { class: "input", name: "source_kind", "aria-label": "Source" });
-  const kinds = new Set(["all", "claude", "codex", "antigravity"]);
+  const kinds = new Set(["all", "claude", "codex", "antigravity", "cursor", "grok"]);
   for (const kind of kinds) source.append(el("option", { value: kind }, kind));
   source.value = "all";
   const since = el("input", { class: "input input-mono", type: "date", name: "since", placeholder: "YYYY-MM-DD", "aria-label": "Since" });

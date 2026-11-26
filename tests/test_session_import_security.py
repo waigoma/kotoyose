@@ -221,6 +221,8 @@ def test_default_source_roots(tmp_path: Path):
         "claude": tmp_path / ".claude" / "projects",
         "codex": tmp_path / ".codex" / "sessions",
         "antigravity": tmp_path / ".gemini" / "antigravity-cli" / "brain",
+        "cursor": tmp_path / ".cursor" / "chats",
+        "grok": tmp_path / ".grok" / "sessions",
     }
 
 
