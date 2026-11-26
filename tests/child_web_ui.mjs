@@ -659,6 +659,56 @@ test('Providers collapses package details and runs CLI version checks only on Ch
   assert.equal(ui.requests.filter(({ path }) => path === '/api/components/check').length, 1);
 });
 
+test('Providers polls automatic reinstall and offers Repair after a failure', async () => {
+  for (const outcome of ['done', 'failed']) {
+    let phase = 'pending';
+    const ui = browser(({ path, method, body }) => {
+      if (path === '/api/session') return [200, { token: 'session-token' }];
+      if (path === '/api/status') return [200, status];
+      if (path === '/api/policy') return [200, policyRead()];
+      if (path === '/api/login/status/claude') return [200, { state: 'logged_out' }];
+      if (path === '/api/components' && method === 'POST') {
+        assert.equal(body.provider, 'claude');
+        phase = undefined;
+        return [200, new ReadableStream({ start(controller) {
+          const result = { event: 'result', ok: true, message: 'Reinstalled manually.' };
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(result) + '\n'));
+          controller.close();
+        } })];
+      }
+      if (path === '/api/components') return [200, {
+        ...component,
+        installed: phase === 'installing' ? [] : component.installed,
+        can_manage_packages: phase !== 'installing',
+        needs_reinstall: phase && phase !== 'done' ? ['claude'] : [],
+        auto_repair: phase ? { claude: phase } : {},
+      }];
+      assert.fail(path);
+    });
+    await flush();
+    ui.showProviders();
+    await flush();
+    const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
+    assert.match(cardResult(card()).textContent, /Waiting to reinstall/);
+    phase = 'installing';
+    await ui.timeouts.shift()();
+    assert.match(cardResult(card()).textContent, /Reinstalling automatically/);
+    assert.equal(ui.elements.get('refresh-components').disabled, true);
+    phase = outcome;
+    await ui.timeouts.shift()();
+    assert.equal(ui.timeouts.length, 0);
+    assert.equal(ui.elements.get('refresh-components').disabled, false);
+    if (outcome === 'done') {
+      assert.match(cardResult(card()).textContent, /Reinstalled automatically/);
+      assert.equal(findButton(card(), 'Repair'), undefined);
+    } else {
+      assert.match(cardResult(card()).textContent, /Automatic reinstall failed/);
+      await findButton(card(), 'Repair').listeners.get('click')();
+      assert.match(cardResult(card()).textContent, /Reinstalled manually/);
+    }
+  }
+});
+
 test('SDK install is visible when missing and installed packages put Update and Remove in details', async () => {
   let installed = false;
   const ui = browser(({ path }) => {
