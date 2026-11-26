@@ -141,3 +141,11 @@ def test_pull_requests_run_the_public_export_check():
     script = "\n".join(step.get("run") or "" for step in steps)
     assert "scripts/export-public.py" in script and "scripts/check-public.py" in script
     assert any("gitleaks" in str(step.get("uses", "")) for step in steps)
+
+
+@private_only
+def test_publish_uses_only_tools_the_self_hosted_runner_has():
+    """The runner has no jq or rsync (the 1.3.0 publish stopped on jq)."""
+    publish = load_workflow(RELEASE_PUBLIC)["jobs"]["publish"]
+    script = "\n".join(step.get("run") or "" for step in publish["steps"])
+    assert "jq " not in script and "rsync" not in script
