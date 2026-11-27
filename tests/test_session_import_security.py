@@ -28,7 +28,7 @@ from kotoyose.session_import.redaction import (
 
 ANTHROPIC_KEY = "sk-ant-api03-" + "Q" * 40
 OPENAI_PROJECT_KEY = "sk-proj-" + "a1B2c3" * 8
-JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "x9Y8z7" * 8
+JWT = "eyJ" + "hbGciOiJIUzI1NiJ9." + "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0." + "x9Y8z7" * 8
 PEM_BODY_LINES = [
     "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
     "9Zq8fTnKbLmWxR3vY5uJ0pHcQwErTyUiOpAsDfGhJkLz",

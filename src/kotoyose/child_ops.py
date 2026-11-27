@@ -172,7 +172,7 @@ class ChildOps:
             return
         stream = frame.stream
         task = self._tasks.get(stream)
-        if frame.kind in {"login_cancel", "status_cancel", "quota_cancel"}:
+        if frame.kind in {"login_cancel", "status_cancel", "quota_cancel", "session_collect_cancel"}:
             if task is not None and not task.cancelling():
                 task.cancel()
             return
