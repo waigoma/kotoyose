@@ -529,10 +529,14 @@ function openExecutionPeek({ title, subtitle, turns, targetId, errorMsg, registe
   const resumeNotes = computeResumeNotes(turns);
   const rawKey = session?.conversation_key;
   const keySubtitle = el("span", { class: "mono" }, session?.title ? rawKey : "");
-  const renameArea = el("span", {});
+  const renameArea = el("span", { class: "row-actions" });
   if (session) {
+    const chatHref = (!session.query?.provider && !session.query?.runtimeSessionId)
+      ? `#/chat/${enc(rawKey)}`
+      : `#/chat/${enc(rawKey)}/${enc(session.query.provider || "~")}/${enc(session.query.runtimeSessionId || "~")}`;
+    const openChatLink = el("a", { class: "btn btn-sm btn-primary", href: chatHref }, "Open in Chat");
     const rename = el("button", { type: "button", class: "btn btn-sm" }, "Rename");
-    renameArea.append(rename);
+    renameArea.append(openChatLink, rename);
     rename.addEventListener("click", () => {
       const input = el("input", {
         type: "text", class: "input", maxlength: 160, "aria-label": "Session title",
@@ -561,7 +565,7 @@ function openExecutionPeek({ title, subtitle, turns, targetId, errorMsg, registe
           }
           keySubtitle.textContent = latest.title ? rawKey : "";
           onRename(rawKey, latest.title, saved.title);
-          renameArea.replaceChildren(rename);
+          renameArea.replaceChildren(openChatLink, rename);
         } catch (err) {
           if (isAlive()) status.replaceChildren(errorLine(err.message));
         } finally {
@@ -574,7 +578,7 @@ function openExecutionPeek({ title, subtitle, turns, targetId, errorMsg, registe
         return persist(input.value.trim() || null);
       });
       reset.addEventListener("click", () => persist(null));
-      cancel.addEventListener("click", () => renameArea.replaceChildren(rename));
+      cancel.addEventListener("click", () => renameArea.replaceChildren(openChatLink, rename));
       renameArea.replaceChildren(form);
       input.focus();
     });

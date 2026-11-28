@@ -5,7 +5,10 @@ import { el } from "./dom.js";
 
 // `count` names a key of the config payload whose length is shown; "attention" is set by the dashboard.
 export const NAV_GROUPS = [
-  { items: [{ key: "dashboard", label: "Dashboard", count: "attention" }] },
+  { items: [
+    { key: "dashboard", label: "Dashboard", count: "attention" },
+    { key: "chat", label: "Chat" },
+  ] },
   { label: "Connect", items: [
     { key: "providers", label: "Providers" },
     { key: "endpoint", label: "Endpoint" },

@@ -13,6 +13,7 @@ import {
   wasPeekReused,
 } from "./peek.js";
 import { renderAliases } from "./pages/aliases.js";
+import { renderChat } from "./pages/chat.js";
 import { renderChildren } from "./pages/children.js";
 import { renderCombos } from "./pages/combos.js";
 import { renderDashboard } from "./pages/dashboard.js";
@@ -30,6 +31,7 @@ import { renderUsage } from "./pages/usage.js";
 
 const PAGES = {
   dashboard: renderDashboard,
+  chat: renderChat,
   providers: renderProviders,
   endpoint: renderEndpoint,
   children: renderChildren,

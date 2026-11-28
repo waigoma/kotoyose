@@ -3042,3 +3042,20 @@ def test_console_admin_actions_in_node(tmp_path, case):
     script = Path(__file__).with_name("console_admin_actions.mjs")
     result = subprocess.run([node, str(script), str(console), case], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("script_name", ["console_markdown.mjs", "console_chat.mjs"])
+def test_console_chat_and_markdown_in_node(tmp_path, script_name):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not installed")
+    source = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
+    console = tmp_path / "console"
+    shutil.copytree(source, console)
+    (console / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+    script = Path(__file__).with_name(script_name)
+    result = subprocess.run([node, str(script), str(console)], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr

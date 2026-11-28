@@ -192,4 +192,42 @@ export const api = {
   uploadProviderDeclaration: (bytes) => request("POST", "/admin/provider-declarations", undefined, { raw: bytes }),
   bumpProviderDeclarationVersion: (id, payload) => request("POST", `/admin/provider-declarations/${enc(id)}/bump-version`, payload),
   deleteProviderDeclaration: (id) => request("DELETE", `/admin/provider-declarations/${enc(id)}`),
+  decideChatApproval: (requestId, decision) =>
+    request("POST", `/admin/chat/approvals/${enc(requestId)}`, { decision }),
+  async chatStream(body, { conversationKey = null, events = true, approvals = true, signal = null } = {}) {
+    const headers = {
+      Accept: "text/event-stream",
+      "Content-Type": "application/json",
+      "X-Kotoyose-Admin": "1",
+    };
+    if (conversationKey) headers["X-Conversation-Key"] = conversationKey;
+    if (events) headers["X-Kotoyose-Events"] = "1";
+    if (approvals) headers["X-Kotoyose-Approvals"] = "1";
+    let response;
+    try {
+      response = await fetch("/admin/chat/completions", {
+        method: "POST",
+        credentials: "same-origin",
+        headers,
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (cause) {
+      if (cause && cause.name === "AbortError") throw cause;
+      throw new ApiError(0, "Could not reach the server.");
+    }
+    if (response.status === 401) {
+      redirectToLogin();
+      throw new ApiError(401, "Authentication required");
+    }
+    if (!response.ok) {
+      const text = await response.text();
+      let data = null;
+      if (text) {
+        try { data = JSON.parse(text); } catch { data = null; }
+      }
+      throw new ApiError(response.status, describeDetail(response.status, data));
+    }
+    return response;
+  },
 };
