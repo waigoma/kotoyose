@@ -17,6 +17,10 @@ const IMAGE_UNSUPPORTED_DRIVERS = new Set(["cli.acp", "cli.print", "openai.chat"
 const STORAGE_MODEL_KEY = "kotoyose.chat.model";
 
 let sidebarQuery = "";
+let cachedSessions = [];
+let cachedSessionsTotal = 0;
+let cachedSidebarQuery = "";
+let cachedSidebarScrollTop = 0;
 
 function enc(value) {
   return encodeURIComponent(value);
@@ -343,7 +347,10 @@ export async function renderChat(main, { config, rest }) {
   const listWrap = el("div", { class: "chat-sidebar-list" });
   const listFooter = el("div", { class: "chat-sidebar-foot", hidden: true });
 
+  listWrap.addEventListener("scroll", () => { cachedSidebarScrollTop = listWrap.scrollTop; });
+
   function renderSessionList() {
+    const scrollTop = listWrap.scrollTop;
     listFooter.replaceChildren();
     listFooter.hidden = true;
     if (!sessions.length) {
@@ -354,7 +361,7 @@ export async function renderChat(main, { config, rest }) {
     listWrap.replaceChildren(...sessions.map((item) => {
       const selected = Boolean(conversationKey && item.conversation_key === conversationKey
         && (!sourceRuntimeSessionId || item.runtime_session_id === sourceRuntimeSessionId));
-      return el("a", {
+      const link = el("a", {
         class: "chat-session-item",
         href: chatHref(item),
         "aria-current": selected ? "true" : null,
@@ -366,6 +373,8 @@ export async function renderChat(main, { config, rest }) {
       el("div", { class: "chat-session-meta small muted" },
         item.model || "—",
         item.last_seen_at ? ` · ${timeLabel(item.last_seen_at)}` : ""));
+      link.addEventListener("click", () => { cachedSidebarScrollTop = listWrap.scrollTop; });
+      return link;
     }));
     if (sessions.length < sessionsTotal) {
       const btn = el("button", { type: "button", class: "btn btn-sm", disabled: loadingMore },
@@ -374,6 +383,7 @@ export async function renderChat(main, { config, rest }) {
       listFooter.append(btn);
       listFooter.hidden = false;
     }
+    listWrap.scrollTop = scrollTop;
   }
 
   async function loadSessions({ append = false } = {}) {
@@ -383,11 +393,14 @@ export async function renderChat(main, { config, rest }) {
       renderSessionList();
     }
     try {
-      const res = await api.sessions(SESSION_LIMIT, append ? sessions.length : 0, { q: sidebarQuery });
+      const res = await api.sessions(append ? SESSION_LIMIT : Math.max(SESSION_LIMIT, cachedSessions.length), append ? sessions.length : 0, { q: sidebarQuery });
       if (!isAlive() || seq !== sidebarFetchSeq) return;
       const items = (res && res.items) || [];
       sessions = append ? [...sessions, ...items] : items;
       sessionsTotal = typeof res?.total === "number" ? res.total : sessions.length;
+      cachedSessions = sessions;
+      cachedSessionsTotal = sessionsTotal;
+      cachedSidebarQuery = sidebarQuery;
     } catch {
       // Keep existing list on transient error.
     } finally {
@@ -611,7 +624,7 @@ export async function renderChat(main, { config, rest }) {
   function renderWelcome() {
     messagesEl.replaceChildren(el("div", { class: "chat-empty" },
       el("h2", { class: "chat-empty-title" }, "Start a conversation"),
-      el("p", { class: "muted" }, "Choose an alias or combo above, set an optional working directory in Options, and send a message.")));
+      el("p", { class: "muted" }, "Choose an alias or combo below, set an optional working directory in Options, and send a message.")));
   }
 
   function renderTurns() {
@@ -626,7 +639,7 @@ export async function renderChat(main, { config, rest }) {
   // Attachments & Composer
   const attachListEl = el("div", { class: "chat-attachments", hidden: true });
   const fileInput = el("input", { type: "file", multiple: true, hidden: true, "aria-label": "Attach files" });
-  const attachBtn = el("button", { type: "button", class: "btn btn-sm" }, "Attach");
+  const attachBtn = el("button", { type: "button", class: "btn btn-sm chat-attach-btn", "aria-label": "Attach files", title: "Attach files" }, "+");
   attachBtn.addEventListener("click", () => fileInput.click());
 
   function renderAttachments() {
@@ -745,12 +758,14 @@ export async function renderChat(main, { config, rest }) {
   });
 
   const composerForm = el("form", { class: "chat-composer" },
-    attachListEl,
-    fileInput,
-    el("div", { class: "chat-composer-row" },
-      attachBtn,
+    optionsBar,
+    el("div", { class: "chat-composer-box" },
+      attachListEl,
+      fileInput,
       textarea,
-      sendBtn));
+      el("div", { class: "chat-composer-bar" },
+        el("div", { class: "chat-composer-tools" }, attachBtn, modelSelect, optionsToggle),
+        sendBtn)));
 
   composerForm.addEventListener("dragover", (event) => { event.preventDefault(); });
   composerForm.addEventListener("drop", (event) => {
@@ -1017,9 +1032,8 @@ export async function renderChat(main, { config, rest }) {
   // Assemble workspace
   const stage = el("section", { class: "card chat-stage", "aria-label": "Active conversation" },
     el("header", { class: "card-head chat-header" },
-      el("div", { class: "chat-header-left" }, titleWrap, renameBtn, execLink),
-      el("div", { class: "chat-header-right" }, modelSelect, optionsToggle)),
-    optionsBar,
+      el("div", { class: "chat-header-left" }, titleWrap, renameBtn),
+      el("div", { class: "chat-header-right" }, execLink)),
     handoffBanner,
     errorArea,
     messagesEl,
@@ -1029,6 +1043,19 @@ export async function renderChat(main, { config, rest }) {
   syncCwdControls();
   updateHeader();
   syncSendButton();
+
+  if (cachedSessions.length && cachedSidebarQuery === sidebarQuery) {
+    sessions = cachedSessions;
+    sessionsTotal = cachedSessionsTotal;
+    const scrollTop = cachedSidebarScrollTop;
+    renderSessionList();
+    listWrap.scrollTop = scrollTop;
+    if (typeof globalThis.requestAnimationFrame === "function") {
+      globalThis.requestAnimationFrame(() => {
+        if (isAlive()) listWrap.scrollTop = cachedSidebarScrollTop;
+      });
+    }
+  }
 
   // Initial load: sessions list + current conversation if specified in URL
   const tasks = [loadSessions()];
@@ -1065,6 +1092,7 @@ export async function renderChat(main, { config, rest }) {
   await Promise.allSettled(tasks);
 
   return function cleanup() {
+    cachedSidebarScrollTop = listWrap.scrollTop;
     disposed = true;
     if (searchTimer) clearTimeout(searchTimer);
     if (activeAbort) activeAbort.abort();
