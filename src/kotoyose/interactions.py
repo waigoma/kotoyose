@@ -469,12 +469,13 @@ async def list_sessions(
     include_deleted: bool = False,
     include_subagents: bool = False,
     q: str | None = None,
+    api_key_name: str | None = None,
 ) -> dict:
     """(conversation_key, provider, runtime_session_id) グルーピングで集計。
     clear 後の新セッションは別行として表示されるよう、セッション ID も GROUP BY に含める。
     runtime_session_id が NULL の旧行は claude_session_id を fallback とする。
     include_deleted=False で soft-delete されたセッション (= 全ターンが deleted_at に印付き)
-    を除外する。
+    を除外する。api_key_name を指定すると、その API キーが作成した会話だけに絞る。
     """
     pool = _get_pool()
     if pool is None:
@@ -486,6 +487,13 @@ async def list_sessions(
         f"SELECT id FROM kotoyose.interactions WHERE {_NOT_SUBAGENT_FILTER})"
     )
     params: list[Any] = []
+    api_key_filter = ""
+    api_key_subquery_filter = ""
+    if api_key_name is not None:
+        params.append(api_key_name)
+        kp = f"${len(params)}"
+        api_key_filter = f" AND kotoyose.interactions.api_key_name = {kp}"
+        api_key_subquery_filter = f" AND i2.api_key_name = {kp}"
     search_filter = ""
     needle = (q or "").strip()
     if needle:
@@ -539,7 +547,7 @@ async def list_sessions(
                             kotoyose.interactions.claude_session_id
                         )
                     AND i2.source IS NOT NULL
-                    {deleted_filter.replace("deleted_at", "i2.deleted_at")}) AS sources,
+                    {deleted_filter.replace("deleted_at", "i2.deleted_at")}{api_key_subquery_filter}) AS sources,
             EXISTS(
                 SELECT 1 FROM kotoyose.sessions s
                 WHERE s.conversation_key = kotoyose.interactions.conversation_key
@@ -553,7 +561,7 @@ async def list_sessions(
         FROM kotoyose.interactions
         LEFT JOIN kotoyose.session_titles st
             ON st.conversation_key = kotoyose.interactions.conversation_key
-        WHERE kotoyose.interactions.conversation_key IS NOT NULL{deleted_filter}{subagent_filter}{search_filter}
+        WHERE kotoyose.interactions.conversation_key IS NOT NULL{deleted_filter}{subagent_filter}{api_key_filter}{search_filter}
         GROUP BY kotoyose.interactions.conversation_key, provider, runtime_session_id, claude_session_id
         ORDER BY last_seen_at DESC
         LIMIT {int(limit)} OFFSET {int(offset)}
@@ -568,7 +576,7 @@ async def list_sessions(
             FROM kotoyose.interactions
         LEFT JOIN kotoyose.session_titles st
             ON st.conversation_key = kotoyose.interactions.conversation_key
-            WHERE kotoyose.interactions.conversation_key IS NOT NULL{deleted_filter}{subagent_filter}{search_filter}
+            WHERE kotoyose.interactions.conversation_key IS NOT NULL{deleted_filter}{subagent_filter}{api_key_filter}{search_filter}
             GROUP BY kotoyose.interactions.conversation_key, provider, runtime_session_id, claude_session_id
         ) sub
         """,

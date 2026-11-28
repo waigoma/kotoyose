@@ -35,8 +35,9 @@ from .logging_setup import configure_logging
 from .middleware import RequestIDMiddleware
 from .models import ErrorDetail, ErrorResponse
 from .routes import (
-    admin, admin_children, admin_clients, admin_imports, admin_provider_data, admin_secrets, admin_settings, admin_ui,
-    api_keys, chat, conversations, executions, health, models_api, observability, playground, session_continue,
+    admin, admin_chat, admin_children, admin_clients, admin_imports, admin_provider_data, admin_secrets, admin_settings,
+    admin_ui,
+    api_keys, chat, conversations, executions, health, models_api, observability, session_continue,
     session_export,
 )
 from .secret_store import SecretKeyError, SecretStore, set_secret_store
@@ -242,8 +243,7 @@ app.include_router(admin_ui.router)
 # /admin/sessions/{conversation_key:path} より前に登録する。
 app.include_router(session_continue.admin_router)
 app.include_router(observability.router)
-app.include_router(playground.router)
-app.include_router(playground.ui_router)
+app.include_router(admin_chat.router)
 
 
 @app.exception_handler(ExecutionError)

@@ -1,7 +1,9 @@
 """Admin management of client API keys."""
 
+import json
+
 import asyncpg
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -9,7 +11,12 @@ from pydantic import BaseModel, Field
 from ..auth import require_basic_auth
 from ..config import Client, get_clients
 from ..execution_http import authorize_execution
-from ..interactions import get_scoped_session_turns
+from ..interactions import (
+    _summarize_prompt_title,
+    get_scoped_session_turns,
+    get_session_title,
+    list_sessions,
+)
 
 router = APIRouter(prefix="/admin", dependencies=[Depends(require_basic_auth)])
 
@@ -84,6 +91,25 @@ async def delete_key(name: str, request: Request):
 client_router = APIRouter(prefix="/v1", dependencies=[Depends(authorize_execution)])
 
 
+@client_router.get("/sessions", summary="List this API key's conversations")
+async def list_client_sessions(
+    request: Request,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    q: str | None = Query(default=None),
+    include_subagents: bool = Query(False),
+):
+    key_name = getattr(request.state, "api_key_name", None)
+    if key_name is None:
+        return {"items": [], "total": 0, "limit": limit, "offset": offset}
+    extra: dict = {}
+    if include_subagents:
+        extra["include_subagents"] = True
+    if q and q.strip():
+        extra["q"] = q.strip()
+    return await list_sessions(limit=limit, offset=offset, api_key_name=key_name, **extra)
+
+
 @client_router.get("/sessions/{conversation_key:path}")
 async def session_detail(
     conversation_key: str, request: Request, runtime_session_id: str | None = None,
@@ -91,5 +117,26 @@ async def session_detail(
 ):
     session_id = runtime_session_id or claude_session_id
     turns = await get_scoped_session_turns(conversation_key, request.state.api_key_name, session_id, provider)
-    return {"conversation_key": conversation_key, "runtime_session_id": session_id,
-            "provider": provider, "claude_session_id": claude_session_id, "turns": turns}
+    custom_title = await get_session_title(conversation_key) if turns else None
+    native_title = None
+    for turn in reversed(turns):
+        metadata = turn.get("metadata")
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except ValueError:
+                continue
+        if isinstance(metadata, dict) and isinstance(metadata.get("session_title"), str) and metadata["session_title"]:
+            native_title = metadata["session_title"]
+            break
+    first_prompt = next((turn.get("prompt") for turn in turns if (turn.get("prompt") or "").strip()), None)
+    title = custom_title or native_title or _summarize_prompt_title(first_prompt) if turns else None
+    return {
+        "title": title,
+        "custom_title": custom_title,
+        "conversation_key": conversation_key,
+        "runtime_session_id": session_id,
+        "provider": provider,
+        "claude_session_id": claude_session_id,
+        "turns": turns,
+    }

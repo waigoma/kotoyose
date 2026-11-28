@@ -1,5 +1,25 @@
 # Kotoyose の変更履歴
 
+## 1.5.0 (2026-11-29)
+
+管理コンソールに軽量・ゼロ依存の **Chat 画面 (`#/chat`)** を追加し、外部フロントエンド向けに従来の `/v1/chat/completions` と組み合わせて使える **会話一覧 API (`GET /v1/sessions`)** を追加しました。あわせて未利用の旧 `/playground` を整理・削除しています。
+
+### 管理コンソール Chat 画面 (`#/chat`) と `/admin/chat/*`
+
+- **独立 Chat ページ & `Executions` 連携**: サイドバー上部に **Chat** を追加し、左にサーバー検索付き会話リスト、右にマルチターン会話＋コンポーザーを配置しました。`Executions` のセッション詳細からも **Open in Chat** でそのまま開けます。
+- **ストリーミング Markdown・ツール活動ログ・インライン承認**:
+  - ゼロ依存・DOM 生成（`innerHTML` 不使用）の軽量 Markdown レンダラー（見出し・リスト・引用・表・コピーボタン付きコードブロック・安全な `http(s)` リンク）を搭載。
+  - `POST /admin/chat/completions` / `POST /admin/chat/approvals/{request_id}` を追加し、`/v1/chat/completions` と同一の実行経路・SSE イベント (`X-Kotoyose-Events: 1`, `X-Kotoyose-Approvals: 1`) でツール実行タイムライン・インライン **Allow once / Reject once** 承認・途中キャンセル (**Stop**) に対応しました。
+- **実行オプション・添付・別モデル引き継ぎ (Fork)**:
+  - `cwd`（ホストはディレクトリピッカー、子機は許可ルートワンクリック選択）・`reasoning_effort` 指定に対応。
+  - 画像添付（`image_url`、非対応ドライバ選択時は事前警告）とテキスト／コードファイル添付（全モデル・子機対応）、および日本語 IME 誤送信防止に対応。
+  - 取り込み履歴 (`import:...`) やモデル切替時は既存の `handoff-preview` / `continue` 経由でそのまま **Fork & Send** できます。
+
+### 外部フロントエンド向け API (`GET /v1/sessions`) と旧 `/playground` 削除
+
+- **`GET /v1/sessions`**: API キー認証で呼び出し元キー自身が作成した会話一覧（検索 `q`・ページング対応）を取得できるようにし、`GET /v1/sessions/{conversation_key}` にもタイトル情報を付与しました。
+- **旧 `/playground` 削除**: 単発専用だった `routes/playground.py` と関連テストを削除しました。
+
 ## 1.4.5 (2026-11-28)
 
 Cursor CLI (`2026.11.22`) の未ログイン状態が誤って「ログイン済み」と判定される問題と、Windows 子機の汎用 ACP 環境変数を修正しました。
