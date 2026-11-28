@@ -42,6 +42,34 @@ def _version() -> str:
     return match.group(1)
 
 
+def _page_sources(version: str, page: str) -> str:
+    pages = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/pages"
+    paths = [pages / f"{page}.js", *sorted((pages / page).glob("*.js"))]
+    sources = []
+    for path in paths:
+        response = client.get(
+            f"/admin/ui/console/{version}/js/pages/{path.relative_to(pages).as_posix()}",
+            auth=AUTH,
+        )
+        assert response.status_code == 200
+        assert "immutable" in response.headers["cache-control"]
+        sources.append(response.text)
+    return "\n".join(sources)
+
+
+@pytest.mark.parametrize("page", ["chat", "providers"])
+def test_console_page_modules_are_served_without_build_step(page):
+    pages = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/pages"
+    modules = sorted((pages / page).glob("*.js"))
+    assert modules
+    assert len((pages / f"{page}.js").read_text().splitlines()) == 2
+    for module in modules:
+        source = module.read_text(encoding="utf-8")
+        assert len(source.splitlines()) <= 450, module.name
+        assert "innerHTML" not in source, module.name
+    _page_sources(_version(), page)
+
+
 @pytest.mark.parametrize("path", ["/admin/pools/state", "/admin/machine", "/admin/browse", "/admin/settings"])
 def test_console_pages_require_basic_auth(path):
     res = client.get(path)
@@ -405,7 +433,7 @@ def test_console_side_peek_centered_main_and_vertical_quota_assets():
     assert 'aria-modal": "true"' in peek_js
     assert '"aria-labelledby"' in peek_js
 
-    providers_js = client.get(f"/admin/ui/console/{version}/js/pages/providers.js", auth=AUTH).text
+    providers_js = _page_sources(version, "providers")
     assert "renderQuotaRows" in providers_js
     assert "renderQuotaBars" not in providers_js
     assert "token set" in providers_js
@@ -2218,8 +2246,9 @@ def test_console_providers_api_key_and_endpoint_states_and_check_now_in_node(tmp
     version = _version()
     providers_asset = client.get(f"/admin/ui/console/{version}/js/pages/providers.js", auth=AUTH)
     assert providers_asset.status_code == 200
+    providers_source = _page_sources(version, "providers")
     for expected_str in ("key ok", "key rejected", "unreachable", "not checked", "Check now"):
-        assert expected_str in providers_asset.text
+        assert expected_str in providers_source
 
     node = shutil.which("node")
     if node is None:
@@ -2879,6 +2908,7 @@ def test_console_shows_training_risk_and_saves_owner_acknowledgement():
     }
     assert "Trains on input" in assets["format"]
     assert "Unknown — treated as training" in assets["format"]
+    assets["pages/providers"] = _page_sources(version, "providers")
     assert "Not used for training" in assets["pages/providers"]
     assert "Used for training" in assets["pages/providers"]
     assert "data_policy" in assets["pages/routes"]
@@ -2912,6 +2942,8 @@ def test_peek_settings_sections_start_expanded():
     assert 'createSettingsDisclosure({ title = "Settings", open = true,' in peek
     for page in ("routes.js", "mcps.js", "providers.js"):
         text = (console_js / "pages" / page).read_text(encoding="utf-8")
+        if page == "providers.js":
+            text += (console_js / "pages/providers/connection-peek.js").read_text(encoding="utf-8")
         assert "open: isNew" not in text, page
 
 

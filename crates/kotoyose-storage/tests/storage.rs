@@ -1,0 +1,480 @@
+use chrono::Utc;
+use kotoyose_storage::importer::*;
+use kotoyose_storage::*;
+use serde_json::json;
+#[tokio::test]
+async fn memory_sessions_scope_titles_search_and_lifecycle() {
+    let repo = SessionRepository::default();
+    let mut ids = vec![];
+    for (scope, prompt, title) in [
+        (Some("a"), "first line\nprivate line", Some("native")),
+        (Some("b"), "other private prompt", Some("other native")),
+        (None, "anonymous", None),
+    ] {
+        ids.push(
+            repo.record_received(InteractionRecord {
+                conversation_key: Some("shared".into()),
+                runtime_session_id: Some("run".into()),
+                api_key_name: scope.map(str::to_owned),
+                prompt: prompt.into(),
+                metadata: json!({"session_title":title}),
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        );
+    }
+    assert_eq!(
+        repo.list_sessions(10, 0, None, false, Some("a"))
+            .await
+            .unwrap()[0]
+            .turn_count,
+        1
+    );
+    assert!(
+        repo.list_sessions(10, 0, Some("other private"), false, Some("a"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let detail = repo
+        .get_session_detail("shared", None, None, Some("a"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.summary.title.as_deref(), Some("native"));
+    assert_eq!(detail.interactions.len(), 1);
+    assert_eq!(
+        repo.get_session_detail("shared", None, None, None)
+            .await
+            .unwrap()
+            .unwrap()
+            .interactions[0]
+            .prompt,
+        "anonymous"
+    );
+    assert!(
+        repo.get_session_detail("shared", None, None, Some("absent"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    repo.set_session_title("shared", Some("custom title"))
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.get_session_detail("shared", None, None, Some("a"))
+            .await
+            .unwrap()
+            .unwrap()
+            .summary
+            .title
+            .as_deref(),
+        Some("custom title")
+    );
+    repo.set_session_title("shared", None).await.unwrap();
+    repo.record_completed(ids[0], "answer", Some(5), Some(7))
+        .await
+        .unwrap();
+    repo.record_failed(ids[1], "failure").await.unwrap();
+    let stats = repo.compute_stats().await.unwrap();
+    assert_eq!(
+        (
+            stats.interactions,
+            stats.completed,
+            stats.failed,
+            stats.tokens_out
+        ),
+        (3, 1, 1, 7)
+    );
+    assert_eq!(repo.compute_hourly_stats(24).await.unwrap().len(), 24);
+    let page = repo.export_interactions(None, 1, Some("a")).await.unwrap();
+    assert_eq!(page.len(), 1);
+    assert!(
+        repo.export_interactions(
+            Some((page[0].completed_at.unwrap(), page[0].id)),
+            10,
+            Some("a")
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    let event = InteractionEventRow {
+        id: 0,
+        interaction_id: ids[0],
+        seq: 1,
+        ts: Utc::now(),
+        kind: "tool".into(),
+        tool_name: Some("read".into()),
+        summary: None,
+        payload: Some(json!({"ok":true})),
+    };
+    repo.append_event(event.clone()).await.unwrap();
+    assert!(repo.append_event(event).await.is_err());
+    assert_eq!(repo.list_events(ids[0]).await.unwrap().len(), 1);
+    assert_eq!(
+        repo.soft_delete_session("shared", None, None, Some("a"))
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        repo.get_session_detail("shared", None, None, Some("a"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo.get_session_detail("shared", None, None, Some("b"))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    repo.upsert_session(SessionRecord {
+        conversation_key: "shared".into(),
+        claude_session_id: "legacy".into(),
+        runtime_session_id: Some("new".into()),
+        provider: "codex".into(),
+        model: "model".into(),
+        metadata: json!({"session_identity":"who"}),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        repo.lookup_session("shared", Some("codex"), None, Some("who"))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("new")
+    );
+    assert!(
+        repo.lookup_session("shared", Some("claude"), None, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+#[tokio::test]
+async fn prompt_title_is_unicode_safe_and_subagents_are_optional() {
+    let repo = SessionRepository::default();
+    for (key, sub) in [("normal", false), ("child", true)] {
+        repo.record_received(InteractionRecord {
+            conversation_key: Some(key.into()),
+            prompt: format!("{}\nsecond", "猫".repeat(150)),
+            metadata: json!({"is_subagent":sub}),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        repo.list_sessions(10, 0, None, false, None)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        repo.list_sessions(10, 0, None, true, None)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        repo.get_session_detail("normal", None, None, None)
+            .await
+            .unwrap()
+            .unwrap()
+            .summary
+            .title
+            .unwrap()
+            .chars()
+            .count(),
+        120
+    );
+}
+#[tokio::test]
+async fn api_key_lifecycle_and_metadata() {
+    let store = ApiKeyStore::default();
+    let (meta, token) = store.create("client", Some("caller")).await.unwrap();
+    assert!(token.starts_with("kys_"));
+    assert_eq!(token.len(), 47);
+    assert!(!serde_json::to_string(&meta).unwrap().contains(&token));
+    assert!(
+        !serde_json::to_string(&store.list().await.unwrap())
+            .unwrap()
+            .contains("key_hash")
+    );
+    assert!(store.create("client", None).await.is_err());
+    assert_eq!(
+        store.authenticate(&token).await.unwrap().unwrap().name,
+        "client"
+    );
+    assert!(store.authenticate("invalid").await.unwrap().is_none());
+    assert!(
+        store
+            .authenticate(&(token.clone() + "x"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!store.delete("client").await.unwrap());
+    store.revoke("client").await.unwrap();
+    assert!(store.authenticate(&token).await.unwrap().is_none());
+    assert!(store.delete("client").await.unwrap());
+    assert!(store.list().await.unwrap().is_empty());
+}
+#[test]
+fn secrets_roundtrip_wrong_key_metadata_and_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("secrets.json");
+    let store = SecretStore::new(&path, [7; 32]);
+    assert!(store.get("x").unwrap().is_none());
+    assert_eq!(
+        store
+            .set("x", "synthetic-private-value", Some("test"))
+            .unwrap()
+            .version,
+        1
+    );
+    assert_eq!(
+        store
+            .set("x", "synthetic-private-value", None)
+            .unwrap()
+            .version,
+        2
+    );
+    assert_eq!(
+        SecretStore::new(&path, [7; 32])
+            .get("x")
+            .unwrap()
+            .as_deref(),
+        Some("synthetic-private-value")
+    );
+    assert!(SecretStore::new(&path, [8; 32]).get("x").is_err());
+    assert!(
+        !serde_json::to_string(&store.list_metadata().unwrap())
+            .unwrap()
+            .contains("synthetic-private-value")
+    );
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("synthetic-private-value")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert!(store.delete("x").unwrap());
+    assert!(!store.delete("x").unwrap());
+    assert!(store.list_metadata().unwrap().is_empty());
+    assert!(SecretStore::from_encoded_key(&path, "short").is_err());
+}
+#[test]
+fn redaction_and_bounded_decompression() {
+    for value in [
+        "Bearer abc.def-123",
+        "sk-secret_123",
+        "kys_secret_123",
+        "ghp_secret123",
+        "AKIA1234567890123456",
+        "-----BEGIN RSA PRIVATE KEY-----\nsecret\n-----END RSA PRIVATE KEY-----",
+        "-----BEGIN PRIVATE KEY-----\ntruncated secret",
+    ] {
+        assert_eq!(redact(value), "[REDACTED]");
+    }
+    assert_eq!(redact("ordinary words"), "ordinary words");
+    assert!(read_bounded(&b"12345"[..], 4).is_err());
+    assert_eq!(read_bounded(&b"1234"[..], 4).unwrap(), b"1234");
+    let compressed = zstd::stream::encode_all(&b"hello"[..], 1).unwrap();
+    assert_eq!(read_zstd(&compressed[..]).unwrap(), b"hello");
+    assert!(read_zstd(&b"bad"[..]).is_err());
+}
+fn write_lines(path: &std::path::Path, values: Vec<serde_json::Value>) {
+    std::fs::write(
+        path,
+        values
+            .into_iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+}
+#[test]
+fn claude_titles_and_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.jsonl");
+    write_lines(
+        &path,
+        vec![
+            json!({"type":"user","sessionId":"session","message":{"content":"hello sk-test123"}}),
+            json!({"type":"assistant","message":{"model":"sonnet","content":[{"type":"text","text":"reply"},{"type":"thinking","thinking":"private"}]}}),
+            json!({"type":"custom-title","customTitle":"custom"}),
+            json!({"type":"ai-title","aiTitle":"ai"}),
+            json!({"type":"summary","summary":"summary"}),
+        ],
+    );
+    let turns = parse_claude(&path).unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].session_title.as_deref(), Some("custom"));
+    assert_eq!(turns[0].response, "reply");
+    assert_eq!(turns[0].prompt, "hello [REDACTED]");
+}
+#[test]
+fn codex_zstd_index_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = dir.path().join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    let plain = sessions.join("rollout.jsonl");
+    write_lines(
+        &plain,
+        vec![
+            json!({"type":"session_meta","payload":{"id":"thread"}}),
+            json!({"type":"event_msg","payload":{"type":"user_message","message":"hello"}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"reply"}]}}),
+        ],
+    );
+    write_lines(
+        &dir.path().join("session_index.jsonl"),
+        vec![json!({"id":"thread","thread_name":"thread title"})],
+    );
+    let compressed = sessions.join("rollout.jsonl.zst");
+    std::fs::write(
+        &compressed,
+        zstd::stream::encode_all(&std::fs::read(&plain).unwrap()[..], 1).unwrap(),
+    )
+    .unwrap();
+    for path in [&plain, &compressed] {
+        let turns = parse_codex(path).unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].session_title.as_deref(), Some("thread title"));
+        assert_eq!(turns[0].response, "reply");
+    }
+}
+#[test]
+fn cursor_sqlite_blob_tree_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE meta(key TEXT,value TEXT);CREATE TABLE blobs(id TEXT,data BLOB);",
+    )
+    .unwrap();
+    let root = "00".repeat(32);
+    let user = "11".repeat(32);
+    let assistant = "22".repeat(32);
+    let meta = json!({"agentId":"cursor-id","latestRootBlobId":root,"name":"cursor title"});
+    conn.execute(
+        "INSERT INTO meta VALUES('0',?1)",
+        [hex::encode(meta.to_string())],
+    )
+    .unwrap();
+    let mut refs = vec![10, 32];
+    refs.extend([0x11; 32]);
+    refs.extend([10, 32]);
+    refs.extend([0x22; 32]);
+    for (id, data) in [
+        (root, refs),
+        (
+            user,
+            json!({"role":"user","content":"hello"})
+                .to_string()
+                .into_bytes(),
+        ),
+        (
+            assistant,
+            json!({"role":"assistant","content":[{"type":"text","text":"answer"}]})
+                .to_string()
+                .into_bytes(),
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO blobs VALUES(?1,?2)",
+            rusqlite::params![id, data],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let turns = parse_cursor(&path).unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].session_title.as_deref(), Some("cursor title"));
+    assert_eq!(turns[0].response, "answer");
+}
+#[test]
+fn grok_summary_title_and_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("summary.json"),
+        json!({"generated_title":"grok title","info":{"id":"grok-id"}}).to_string(),
+    )
+    .unwrap();
+    let path = dir.path().join("chat_history.jsonl");
+    write_lines(
+        &path,
+        vec![
+            json!({"type":"user","content":"hi"}),
+            json!({"type":"assistant","content":"hello"}),
+        ],
+    );
+    let turns = parse_grok(&path).unwrap();
+    assert_eq!(turns[0].session_title.as_deref(), Some("grok title"));
+    assert_eq!(turns[0].session_id, "grok-id");
+    assert_eq!(turns[0].response, "hello");
+}
+
+#[test]
+fn separate_secret_stores_serialize_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("secrets.json");
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let store = SecretStore::new(path, [42; 32]);
+                for _ in 0..10 {
+                    store.set("counter", "value", None).unwrap();
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    assert_eq!(
+        SecretStore::new(&path, [42; 32]).list_metadata().unwrap()[0].version,
+        40
+    );
+}
+
+#[tokio::test]
+async fn no_database_pool_supports_shared_repository_clones() {
+    let pool = StoragePool::connect(None).await.unwrap();
+    assert!(pool.postgres().is_none());
+    let repo = SessionRepository::new(pool);
+    let clone = repo.clone();
+    let id = repo
+        .record_received(InteractionRecord {
+            conversation_key: Some("shared-clone".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        clone
+            .get_session_detail("shared-clone", None, None, None)
+            .await
+            .unwrap()
+            .unwrap()
+            .interactions[0]
+            .id,
+        id
+    );
+}

@@ -1,0 +1,200 @@
+use kotoyose_domain::TurnEvent;
+use kotoyose_protocol::{
+    ChatCompletionRequest, ChatMessage, ContentPart, MessageContent, sse_data_line,
+    turn_event_to_sse,
+};
+use serde_json::{Value, json};
+
+fn data_json(sse: &str) -> Value {
+    let line = sse.lines().next().expect("sse line");
+    assert!(line.starts_with("data: "), "{line}");
+    assert!(sse.ends_with("\n\n"), "{sse:?}");
+    serde_json::from_str(&line["data: ".len()..]).expect("sse json")
+}
+
+#[test]
+fn parses_chat_completion_request_and_defaults_stream_to_false() {
+    let request: ChatCompletionRequest = serde_json::from_value(json!({
+        "model": "cursor-cli",
+        "messages": [
+            {"role": "system", "content": "be brief"},
+            {"role": "user", "content": [
+                {"type": "text", "text": "look"},
+                {"type": "image_url", "image_url": {"url": "https://cdn.example/a.png", "detail": "low"}},
+                {"type": "image_url", "image_url": {"url": "http://cdn.example/b.png"}},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+            ]}
+        ],
+        "temperature": 0.2,
+        "max_tokens": 32,
+        "cwd": "/work/repo",
+        "reasoning_effort": "high",
+        "service_tier": "priority",
+        "tools": [{"type": "function", "function": {"name": "read"}}],
+        "tool_choice": "auto",
+        "metadata": {"kotoyose": {"schema_version": "1"}}
+    }))
+    .unwrap();
+    assert!(!request.stream);
+    assert_eq!(request.model, "cursor-cli");
+    assert_eq!(request.temperature, Some(0.2));
+    assert_eq!(request.max_tokens, Some(32));
+    let ChatMessage { content, .. } = &request.messages[1];
+    let MessageContent::Parts(parts) = content else {
+        panic!("expected parts");
+    };
+    assert!(matches!(parts[0], ContentPart::Text { .. }));
+    assert!(matches!(parts[3], ContentPart::ImageUrl { .. }));
+}
+
+#[test]
+fn rejects_invalid_image_mime_bad_base64_and_too_many_images() {
+    let bad_mime = json!({"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/bmp;base64,AAAA"}}
+    ]});
+    let err = serde_json::from_value::<ChatMessage>(bad_mime).unwrap_err();
+    assert!(err.to_string().contains("image_url"), "{err}");
+
+    let bad_b64 = json!({"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}
+    ]});
+    assert!(serde_json::from_value::<ChatMessage>(bad_b64).is_err());
+
+    let ftp = json!({"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "ftp://cdn.example/a.png"}}
+    ]});
+    assert!(serde_json::from_value::<ChatMessage>(ftp).is_err());
+
+    let mut parts = Vec::new();
+    for _ in 0..21 {
+        parts.push(json!({"type": "image_url", "image_url": {"url": "https://cdn.example/a.png"}}));
+    }
+    let too_many = json!({"role": "user", "content": parts});
+    let err = serde_json::from_value::<ChatMessage>(too_many).unwrap_err();
+    assert!(err.to_string().contains("20"), "{err}");
+}
+
+#[test]
+fn rejects_oversized_image_data_url_before_decoding() {
+    let encoded = "A".repeat(4 * (20 * 1024 * 1024_usize).div_ceil(3) + 1);
+    let message = json!({"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": format!("data:image/webp;base64,{encoded}")}}
+    ]});
+    let err = serde_json::from_value::<ChatMessage>(message).unwrap_err();
+    assert!(err.to_string().contains("20 MiB"), "{err}");
+}
+
+#[test]
+fn projects_every_turn_event_into_sse() {
+    let cases = [
+        TurnEvent::TextDelta {
+            text: "hello".into(),
+        },
+        TurnEvent::ThinkingDelta { text: "hmm".into() },
+        TurnEvent::ToolCall {
+            id: "call-1".into(),
+            name: "read".into(),
+            kind: "function".into(),
+            title: "Read file".into(),
+            status: "running".into(),
+        },
+        TurnEvent::ToolResult {
+            id: "call-1".into(),
+            is_error: false,
+            summary: "ok".into(),
+        },
+        TurnEvent::PermissionRequest {
+            request_id: "req-1".into(),
+            tool_call_id: "call-1".into(),
+            title: "Allow read".into(),
+            tool_kind: "function".into(),
+        },
+        TurnEvent::SubagentProgress {
+            id: "sub-1".into(),
+            alias: "researcher".into(),
+            status: "running".into(),
+            summary: None,
+        },
+        TurnEvent::Usage {
+            prompt_tokens: 3,
+            completion_tokens: 4,
+            cache_read_tokens: 1,
+            cache_write_tokens: 2,
+            cost_usd: None,
+        },
+        TurnEvent::Done {
+            runtime_session_id: Some("sess".into()),
+            finish_reason: "stop".into(),
+        },
+        TurnEvent::Error {
+            code: "provider_down".into(),
+            message: "unavailable".into(),
+            retryable: true,
+        },
+    ];
+    for event in cases {
+        let sse = turn_event_to_sse("chatcmpl-1", 1_700_000_000, "cursor-cli", &event)
+            .expect("every variant produces SSE");
+        assert!(sse.starts_with("data: "), "{event:?} -> {sse}");
+        match event {
+            TurnEvent::TextDelta { .. } => {
+                let body = data_json(&sse);
+                assert_eq!(body["object"], "chat.completion.chunk");
+                assert_eq!(body["id"], "chatcmpl-1");
+                assert_eq!(body["model"], "cursor-cli");
+                assert_eq!(body["choices"][0]["delta"]["content"], "hello");
+            }
+            TurnEvent::ToolCall { .. } => {
+                let body = data_json(&sse);
+                assert_eq!(body["object"], "kotoyose.event");
+                assert_eq!(body["kind"], "tool_call");
+                assert_eq!(body["tool_kind"], "function");
+                assert_eq!(body["id"], "call-1");
+            }
+            TurnEvent::ToolResult { .. } => {
+                let body = data_json(&sse);
+                assert_eq!(body["kind"], "tool_call_update");
+                assert_eq!(body["is_error"], false);
+            }
+            TurnEvent::PermissionRequest { .. } => {
+                let body = data_json(&sse);
+                assert_eq!(body["kind"], "permission_request");
+                assert_eq!(body["request_id"], "req-1");
+                assert_eq!(body["tool_call_id"], "call-1");
+                assert_eq!(body["tool_kind"], "function");
+                assert_eq!(body["options"], json!(["allow_once", "reject_once"]));
+            }
+            TurnEvent::SubagentProgress { .. } => {
+                assert_eq!(data_json(&sse)["kind"], "subagent_progress");
+            }
+            TurnEvent::ThinkingDelta { .. } => {
+                let body = data_json(&sse);
+                assert_eq!(body["kind"], "thinking_delta");
+                assert_eq!(body["text"], "hmm");
+            }
+            TurnEvent::Usage { .. } => {
+                let body = data_json(&sse);
+                assert_eq!(body["kind"], "usage");
+                assert_eq!(body["prompt_tokens"], 3);
+            }
+            TurnEvent::Done { .. } => {
+                assert!(sse.contains("data: [DONE]\n\n"), "{sse}");
+                let finish = sse.split("data: [DONE]").next().unwrap();
+                let body = data_json(finish);
+                assert_eq!(body["object"], "chat.completion.chunk");
+                assert_eq!(body["choices"][0]["finish_reason"], "stop");
+            }
+            TurnEvent::Error { .. } => {
+                let body = data_json(&sse);
+                assert_eq!(body["error"]["code"], "provider_down");
+                assert_eq!(body["error"]["message"], "unavailable");
+            }
+        }
+    }
+}
+
+#[test]
+fn sse_data_line_wraps_json() {
+    let line = sse_data_line(&json!({"ok": true}));
+    assert_eq!(line, "data: {\"ok\":true}\n\n");
+}

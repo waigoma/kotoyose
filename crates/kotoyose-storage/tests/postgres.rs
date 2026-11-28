@@ -1,0 +1,137 @@
+//! KOTOYOSE_TEST_DATABASE_URL に明示した使い捨て DB だけで実行する。
+use kotoyose_storage::*;
+use serde_json::json;
+#[tokio::test]
+async fn postgres_schema_preserves_v1_data_and_repository_lifecycle() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let key = format!("test-{}", uuid::Uuid::new_v4());
+    sqlx::query("INSERT INTO kotoyose.sessions(conversation_key,claude_session_id,model,metadata) VALUES($1,'legacy-id','old-model','{\"extra\":true}')").bind(&key).execute(&pool).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let old: (String, serde_json::Value) = sqlx::query_as(
+        "SELECT runtime_session_id,metadata FROM kotoyose.sessions WHERE conversation_key=$1",
+    )
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(old.0, "legacy-id");
+    assert_eq!(old.1["extra"], true);
+    let repo = SessionRepository::new(pool.clone());
+    assert_eq!(
+        repo.lookup_session(&key, Some("claude"), None, None)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("legacy-id")
+    );
+    let id = repo
+        .record_received(InteractionRecord {
+            conversation_key: Some(key.clone()),
+            prompt: "first prompt".into(),
+            model: "model".into(),
+            api_key_name: Some("scope-a".into()),
+            metadata: json!({"session_title":"native"}),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    repo.record_received(InteractionRecord {
+        conversation_key: Some(key.clone()),
+        prompt: "foreign private".into(),
+        api_key_name: Some("scope-b".into()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert!(
+        repo.get_session_detail(&key, None, None, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo.list_sessions(100, 0, Some("foreign private"), true, Some("scope-a"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let detail = repo
+        .get_session_detail(&key, None, None, Some("scope-a"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.summary.title.as_deref(), Some("native"));
+    assert_eq!(detail.interactions.len(), 1);
+    repo.set_session_title(&key, Some("custom")).await.unwrap();
+    assert_eq!(
+        repo.get_session_title(&key).await.unwrap().as_deref(),
+        Some("custom")
+    );
+    repo.record_completed(id, "reply", Some(5), Some(9))
+        .await
+        .unwrap();
+    let event = InteractionEventRow {
+        id: 0,
+        interaction_id: id,
+        seq: 1,
+        ts: chrono::Utc::now(),
+        kind: "text".into(),
+        tool_name: None,
+        summary: None,
+        payload: Some(json!({"x":1})),
+    };
+    repo.append_event(event.clone()).await.unwrap();
+    assert!(repo.append_event(event).await.is_err());
+    assert_eq!(repo.list_events(id).await.unwrap().len(), 1);
+    let exported = repo
+        .export_interactions(None, 100, Some("scope-a"))
+        .await
+        .unwrap();
+    assert!(exported.iter().any(|r| r.id == id));
+    assert!(repo.compute_stats().await.unwrap().completed >= 1);
+    assert_eq!(repo.compute_hourly_stats(2).await.unwrap().len(), 2);
+    assert_eq!(
+        repo.soft_delete_session(&key, None, None, Some("scope-a"))
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        repo.get_session_detail(&key, None, None, Some("scope-b"))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    repo.upsert_session(SessionRecord {
+        conversation_key: key.clone(),
+        claude_session_id: "new".into(),
+        runtime_session_id: Some("new".into()),
+        provider: "codex".into(),
+        model: "model".into(),
+        metadata: json!({"session_identity":"who"}),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        repo.lookup_session(&key, Some("codex"), None, Some("who"))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("new")
+    );
+    let keys = ApiKeyStore::new(pool.clone());
+    let name = format!("test-{}", uuid::Uuid::new_v4());
+    let (_, token) = keys.create(&name, None).await.unwrap();
+    assert_eq!(keys.authenticate(&token).await.unwrap().unwrap().name, name);
+    assert!(!keys.delete(&name).await.unwrap());
+    assert!(keys.list().await.unwrap().iter().any(|k| k.name == name));
+    keys.revoke(&name).await.unwrap();
+    assert!(keys.authenticate(&token).await.unwrap().is_none());
+    assert!(keys.delete(&name).await.unwrap());
+    pool.close().await;
+}

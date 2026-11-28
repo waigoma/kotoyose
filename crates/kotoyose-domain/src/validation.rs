@@ -1,0 +1,173 @@
+use crate::{
+    config::valid_slug,
+    policy::{normalize_path, validate_placement},
+    *,
+};
+use std::collections::BTreeSet;
+
+fn invalid(message: &str) -> DomainError {
+    DomainError::Validation(message.into())
+}
+pub(crate) fn validate(config: &ConfigV2) -> Result<(), DomainError> {
+    if config.version != 2 {
+        return Err(invalid("version must be 2"));
+    }
+    let names = config
+        .connections
+        .keys()
+        .chain(config.aliases.keys())
+        .chain(config.pools.keys())
+        .chain(config.clients.keys())
+        .chain(config.mcps.keys())
+        .chain(config.prompts.keys())
+        .chain(config.skills.keys());
+    if names.into_iter().any(|name| !valid_slug(name)) {
+        return Err(invalid("names must be non-empty slugs without traversal"));
+    }
+    for connection in config.connections.values() {
+        validate_placement(&connection.on)?;
+        if let AuthConfig::LocalLlm { base_url } = &connection.auth
+            && base_url.trim().is_empty()
+        {
+            return Err(invalid("local_llm requires base_url"));
+        }
+    }
+    for (name, alias) in &config.aliases {
+        if config.pools.contains_key(name) {
+            return Err(invalid("alias and pool names must be distinct"));
+        }
+        let connection = config
+            .connections
+            .get(&alias.connection)
+            .ok_or_else(|| invalid("alias connection does not exist"))?;
+        validate_placement(&alias.place)?;
+        if alias.model.trim().is_empty() {
+            return Err(invalid("alias model cannot be empty"));
+        }
+        if matches!(connection.on, Placement::Child(_)) && connection.on != alias.place {
+            return Err(invalid(
+                "child connection requires matching alias placement",
+            ));
+        }
+        if let Placement::Child(_) = alias.place {
+            if connection.on != alias.place {
+                return Err(invalid("child placement mismatch"));
+            }
+            for client in config
+                .clients
+                .values()
+                .filter(|c| crate::policy::client_grants_alias(c, name, config))
+            {
+                if alias.surface == Surface::Full && !client.allow_full {
+                    return Err(invalid("child full surface requires client allow_full"));
+                }
+            }
+        }
+        if alias.allow_cwd_override && alias.cwd_allowed_roots.is_empty() {
+            return Err(invalid("cwd override requires allowed roots"));
+        }
+        for path in alias.cwd.iter().chain(&alias.cwd_allowed_roots) {
+            normalize_path(path)?;
+        }
+        if alias.timeout_seconds == Some(0) {
+            return Err(invalid("timeout must be positive"));
+        }
+        for reference in &alias.mcps {
+            if !config.mcps.contains_key(reference) {
+                return Err(invalid("unknown MCP reference"));
+            }
+        }
+        for reference in &alias.prompts {
+            if !config.prompts.contains_key(reference) {
+                return Err(invalid("unknown prompt reference"));
+            }
+        }
+        for reference in &alias.skills {
+            if !config.skills.contains_key(reference) {
+                return Err(invalid("unknown skill reference"));
+            }
+        }
+        for reference in &alias.delegates {
+            if !config.aliases.contains_key(reference) && !config.pools.contains_key(reference) {
+                return Err(invalid("unknown delegate"));
+            }
+        }
+    }
+    for pool in config.pools.values() {
+        if pool.candidates.is_empty() {
+            return Err(invalid("pool candidates cannot be empty"));
+        }
+        for candidate in &pool.candidates {
+            if !config.aliases.contains_key(candidate) && !config.pools.contains_key(candidate) {
+                return Err(invalid("unknown pool candidate"));
+            }
+        }
+    }
+    let mut visiting = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    for name in config.aliases.keys().chain(config.pools.keys()) {
+        visit(name, config, &mut visiting, &mut visited)?;
+    }
+    for client in config.clients.values() {
+        for place in &client.places {
+            validate_placement(place)?;
+        }
+        for name in &client.aliases {
+            if name != "*" && !config.aliases.contains_key(name) && !config.pools.contains_key(name)
+            {
+                return Err(invalid("unknown client alias"));
+            }
+        }
+        for root in &client.workspace_roots {
+            normalize_path(root)?;
+        }
+        if client
+            .scopes
+            .iter()
+            .any(|s| !matches!(s.as_str(), "sessions:export" | "sessions:continue"))
+        {
+            return Err(invalid("unknown client scope"));
+        }
+    }
+    for mcp in config.mcps.values() {
+        let value = match mcp {
+            McpServer::Stdio { command, .. } => command,
+            McpServer::Http { url, .. } | McpServer::Sse { url, .. } => url,
+        };
+        if value.trim().is_empty() {
+            return Err(invalid("MCP command or URL is empty"));
+        }
+    }
+    if config.prompts.values().any(|p| p.path.trim().is_empty())
+        || config.skills.values().any(|s| s.path.trim().is_empty())
+    {
+        return Err(invalid("resource path is empty"));
+    }
+    Ok(())
+}
+fn visit<'a>(
+    name: &'a str,
+    config: &'a ConfigV2,
+    visiting: &mut BTreeSet<&'a str>,
+    visited: &mut BTreeSet<&'a str>,
+) -> Result<(), DomainError> {
+    if visited.contains(name) {
+        return Ok(());
+    }
+    if !visiting.insert(name) {
+        return Err(invalid("cycle in pools or delegation"));
+    }
+    let edges = config
+        .pools
+        .get(name)
+        .map(|p| &p.candidates)
+        .or_else(|| config.aliases.get(name).map(|a| &a.delegates));
+    if let Some(edges) = edges {
+        for edge in edges {
+            visit(edge, config, visiting, visited)?;
+        }
+    }
+    visiting.remove(name);
+    visited.insert(name);
+    Ok(())
+}

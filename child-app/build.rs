@@ -32,7 +32,14 @@ fn git(args: &[&str]) -> Option<String> {
 
 fn build_id() -> String {
     println!("cargo:rerun-if-env-changed=KOTOYOSE_CHILD_BUILD_ID");
-    for path in ["src", "installer", "Cargo.toml", "Cargo.lock", "../scripts"] {
+    for path in [
+        "src",
+        "installer",
+        "Cargo.toml",
+        "../Cargo.toml",
+        "../Cargo.lock",
+        "../scripts",
+    ] {
         println!("cargo:rerun-if-changed={path}");
     }
     if let Ok(build) = env::var("KOTOYOSE_CHILD_BUILD_ID") {

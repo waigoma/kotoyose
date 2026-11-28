@@ -1,0 +1,144 @@
+import { api } from "../../api.js";
+import { dot, el } from "../../dom.js";
+import { count, timeLabel } from "../../format.js";
+import { enc } from './helpers.js';
+
+const SESSION_LIMIT = 50;
+const SEARCH_DEBOUNCE_MS = 200;
+let sidebarQuery = "";
+let cachedSessions = [];
+let cachedSessionsTotal = 0;
+let cachedSidebarQuery = "";
+let cachedSidebarScrollTop = 0;
+function chatHref(session) {
+  const key = enc(session.conversation_key || "");
+  if (!session.provider && !session.runtime_session_id) return `#/chat/${key}`;
+  return `#/chat/${key}/${enc(session.provider || "~")}/${enc(session.runtime_session_id || "~")}`;
+}
+
+export function mountSidebar(chat) {
+  let loadingMore = false;
+  let sessionsTotal = 0;
+  let sessions = [];
+  let sidebarFetchSeq = 0;
+  let searchTimer = null;
+  // ── Left sidebar: sessions list ───────────────────────────────────────
+  const newChatBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "+ New chat");
+  const searchInput = el("input", {
+    class: "input",
+    type: "search",
+    value: sidebarQuery,
+    placeholder: "Search chats…",
+    "aria-label": "Search chats",
+  });
+  const listWrap = el("div", { class: "chat-sidebar-list" });
+  const listFooter = el("div", { class: "chat-sidebar-foot", hidden: true });
+
+  listWrap.addEventListener("scroll", () => { cachedSidebarScrollTop = listWrap.scrollTop; });
+
+  chat.renderSessionList = function() {
+    const scrollTop = listWrap.scrollTop;
+    listFooter.replaceChildren();
+    listFooter.hidden = true;
+    if (!sessions.length) {
+      listWrap.replaceChildren(el("p", { class: "muted small chat-sidebar-empty" },
+        sidebarQuery.trim() ? `No matches for "${sidebarQuery.trim()}".` : "No conversations yet."));
+      return;
+    }
+    listWrap.replaceChildren(...sessions.map((item) => {
+      const selected = Boolean(chat.conversationKey && item.conversation_key === chat.conversationKey
+        && (!chat.sourceRuntimeSessionId || item.runtime_session_id === chat.sourceRuntimeSessionId));
+      const link = el("a", {
+        class: "chat-session-item",
+        href: chatHref(item),
+        "aria-current": selected ? "true" : null,
+      },
+      el("div", { class: "chat-session-head" },
+        item.is_active ? dot("positive") : null,
+        el("span", { class: item.title ? "chat-session-title" : "chat-session-title mono" },
+          item.title || item.conversation_key || "—")),
+      el("div", { class: "chat-session-meta small muted" },
+        item.model || "—",
+        item.last_seen_at ? ` · ${timeLabel(item.last_seen_at)}` : ""));
+      link.addEventListener("click", () => { cachedSidebarScrollTop = listWrap.scrollTop; });
+      return link;
+    }));
+    if (sessions.length < sessionsTotal) {
+      const btn = el("button", { type: "button", class: "btn btn-sm", disabled: loadingMore },
+        loadingMore ? "Loading…" : `Load more (${count(sessionsTotal - sessions.length)})`);
+      btn.addEventListener("click", () => chat.loadSessions({ append: true }));
+      listFooter.append(btn);
+      listFooter.hidden = false;
+    }
+    listWrap.scrollTop = scrollTop;
+  };
+
+  chat.loadSessions = async function({ append = false } = {}) {
+    const seq = ++sidebarFetchSeq;
+    if (append) {
+      loadingMore = true;
+      chat.renderSessionList();
+    }
+    try {
+      const res = await api.sessions(append ? SESSION_LIMIT : Math.max(SESSION_LIMIT, cachedSessions.length), append ? sessions.length : 0, { q: sidebarQuery });
+      if (!chat.isAlive() || seq !== sidebarFetchSeq) return;
+      const items = (res && res.items) || [];
+      sessions = append ? [...sessions, ...items] : items;
+      sessionsTotal = typeof res?.total === "number" ? res.total : sessions.length;
+      cachedSessions = sessions;
+      cachedSessionsTotal = sessionsTotal;
+      cachedSidebarQuery = sidebarQuery;
+    } catch {
+      // Keep existing list on transient error.
+    } finally {
+      if (chat.isAlive() && seq === sidebarFetchSeq) {
+        loadingMore = false;
+        chat.renderSessionList();
+      }
+    }
+  };
+
+  searchInput.addEventListener("input", () => {
+    sidebarQuery = searchInput.value;
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => chat.loadSessions({ append: false }), SEARCH_DEBOUNCE_MS);
+  });
+
+  newChatBtn.addEventListener("click", () => {
+    if (chat.activeAbort) chat.activeAbort.abort();
+    if (location.hash === "#/chat") {
+      chat.resetToNewChat();
+    } else {
+      location.hash = "#/chat";
+    }
+  });
+
+  const sidebar = el("aside", { class: "card chat-sidebar", "aria-label": "Conversations" },
+    el("div", { class: "card-head chat-sidebar-head" },
+      el("h2", { class: "card-title" }, "Chats"),
+      newChatBtn),
+    el("div", { class: "chat-sidebar-search" }, searchInput),
+    listWrap,
+    listFooter);
+
+  function restore() {
+    if (cachedSessions.length && cachedSidebarQuery === sidebarQuery) {
+      sessions = cachedSessions;
+      sessionsTotal = cachedSessionsTotal;
+      const scrollTop = cachedSidebarScrollTop;
+      chat.renderSessionList();
+      listWrap.scrollTop = scrollTop;
+      if (typeof globalThis.requestAnimationFrame === "function") {
+        globalThis.requestAnimationFrame(() => {
+          if (chat.isAlive()) listWrap.scrollTop = cachedSidebarScrollTop;
+        });
+      }
+    }
+
+  }
+  function cleanup() {
+    cachedSidebarScrollTop = listWrap.scrollTop;
+    if (searchTimer) clearTimeout(searchTimer);
+  }
+  return { node: sidebar, restore, cleanup };
+}

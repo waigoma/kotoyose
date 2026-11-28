@@ -1,0 +1,314 @@
+use crate::DomainError;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// 拡張設定を YAML 値のまま保持する。秘密値を含み得るためログへ出力しない。
+pub type Settings = BTreeMap<String, serde_yaml_ng::Value>;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+/// v2 設定全体。構造体を直接組み立てた場合も、利用前に validate を呼ぶ。
+pub struct ConfigV2 {
+    pub version: u32,
+    #[serde(default)]
+    pub connections: BTreeMap<String, Connection>,
+    #[serde(default)]
+    pub aliases: BTreeMap<String, Alias>,
+    #[serde(default)]
+    pub pools: BTreeMap<String, Pool>,
+    #[serde(default)]
+    pub clients: BTreeMap<String, ClientPolicy>,
+    #[serde(default)]
+    pub mcps: BTreeMap<String, McpServer>,
+    #[serde(default)]
+    pub prompts: BTreeMap<String, PromptFile>,
+    #[serde(default)]
+    pub skills: BTreeMap<String, SkillDef>,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+impl Default for ConfigV2 {
+    fn default() -> Self {
+        Self {
+            version: 2,
+            connections: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+            pools: BTreeMap::new(),
+            clients: BTreeMap::new(),
+            mcps: BTreeMap::new(),
+            prompts: BTreeMap::new(),
+            skills: BTreeMap::new(),
+            settings: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+/// Runtime adapter の選択。認証方式と実行場所は別の軸で指定する。
+pub enum Driver {
+    Claude,
+    Codex,
+    Acp,
+    Openai,
+}
+
+// 秘密情報を診断出力へ漏らさないため Debug は値を伏せる。
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+/// 認証情報の参照。環境変数やファイルは解決せず、秘密値は Debug に公開しない。
+pub enum AuthConfig {
+    Subscription {
+        #[serde(default)]
+        config_dir: Option<String>,
+        #[serde(default)]
+        home: Option<String>,
+    },
+    ApiKey {
+        #[serde(default)]
+        secret: Option<String>,
+        #[serde(default)]
+        env: Option<String>,
+        #[serde(default)]
+        base_url: Option<String>,
+    },
+    LocalLlm {
+        base_url: String,
+    },
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+/// 学習利用リスク。省略時は NoTraining とし、移行時の不明な API 接続は Unknown とする。
+pub enum DataPolicy {
+    #[default]
+    NoTraining,
+    #[serde(alias = "trains")]
+    TrainingAllowed,
+    Unknown,
+}
+
+impl DataPolicy {
+    /// NoTraining は常に許可。それ以外は明示的な public/personal の入力だけ許可する。
+    pub fn can_send(self, origin_hint: Option<&str>) -> bool {
+        self == Self::NoTraining || matches!(origin_hint, Some("public" | "personal"))
+    }
+    /// 学習リスクのある接続への workspace・tool 等の自動公開を拒否する。
+    pub fn allows_capabilities(self) -> bool {
+        self == Self::NoTraining
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// 実行場所。Child の名前は validate により安全な slug に制限する。
+pub enum Placement {
+    #[default]
+    Local,
+    Isolated,
+    Child(String),
+}
+impl Serialize for Placement {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Local => s.serialize_str("local"),
+            Self::Isolated => s.serialize_str("isolated"),
+            Self::Child(name) => s.serialize_str(&format!("child:{name}")),
+        }
+    }
+}
+impl<'de> Deserialize<'de> for Placement {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(d)?;
+        match value.as_str() {
+            "local" => Ok(Self::Local),
+            "isolated" => Ok(Self::Isolated),
+            _ => value
+                .strip_prefix("child:")
+                .filter(|name| valid_slug(name))
+                .map(|name| Self::Child(name.into()))
+                .ok_or_else(|| serde::de::Error::custom("invalid placement")),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+/// 権限の上限。Read < Write < Full の順で、Full は無制限アクセスを示す。
+pub enum Surface {
+    #[default]
+    Read,
+    Write,
+    Full,
+}
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+/// Auto は自動判断、Client は呼び出し元による個別承認を要求する。
+pub enum ApprovalMode {
+    #[default]
+    Auto,
+    Client,
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+/// 認証・driver・実行先の組。秘密情報を持つため Debug では値を伏せる。
+pub struct Connection {
+    pub driver: Driver,
+    pub auth: AuthConfig,
+    #[serde(default)]
+    pub on: Placement,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub data_policy: DataPolicy,
+    #[serde(default = "yes")]
+    pub show_quota: bool,
+}
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+/// 公開する model と実行ポリシー。cwd の上書きは明示許可と roots の両方が必要。
+pub struct Alias {
+    pub connection: String,
+    pub model: String,
+    pub description: Option<String>,
+    pub place: Placement,
+    pub surface: Surface,
+    pub approval: ApprovalMode,
+    pub cwd: Option<String>,
+    pub allow_cwd_override: bool,
+    pub cwd_allowed_roots: Vec<String>,
+    pub reasoning_effort: Option<String>,
+    pub timeout_seconds: Option<u64>,
+    pub fixed_conversation_key: Option<String>,
+    pub mcps: Vec<String>,
+    pub prompts: Vec<String>,
+    pub skills: Vec<String>,
+    pub delegates: Vec<String>,
+    pub bare: bool,
+}
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+/// Alias または pool の候補。候補は非空で、循環参照を許可しない。
+pub struct Pool {
+    pub candidates: Vec<String>,
+    pub description: Option<String>,
+}
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+/// 呼び出し元の権限上限。空の許可リストは拒否を意味し、Full は別途 allow_full が必要。
+pub struct ClientPolicy {
+    pub aliases: Vec<String>,
+    pub places: Vec<Placement>,
+    pub max_surface: Surface,
+    pub allow_full: bool,
+    pub scopes: Vec<String>,
+    pub workspace_roots: Vec<String>,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+/// MCP の接続定義。env と headers は値を保持するだけで解決・送信しない。
+pub enum McpServer {
+    Stdio {
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+    },
+    Http {
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+    },
+    Sse {
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+    },
+}
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+/// Prompt の参照先。パスの実在確認や本文の読み込みは行わない。
+pub struct PromptFile {
+    pub path: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+/// Skill 本文の参照先。パスの実在確認や本文の読み込みは行わない。
+pub struct SkillDef {
+    pub path: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+pub(crate) fn valid_slug(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
+impl ConfigV2 {
+    /// YAML を解析して不変条件も検証する。エラーには入力値を含めない。
+    pub fn from_yaml_str(input: &str) -> Result<Self, DomainError> {
+        let config: Self = serde_yaml_ng::from_str(input)
+            .map_err(|_| DomainError::Validation("invalid v2 YAML schema".into()))?;
+        config.validate()?;
+        Ok(config)
+    }
+    /// 検証後に設定を YAML 化する。戻り値は秘密情報を含み得る。
+    pub fn to_yaml_string(&self) -> Result<String, DomainError> {
+        self.validate()?;
+        serde_yaml_ng::to_string(self)
+            .map_err(|_| DomainError::Validation("cannot serialize v2 configuration".into()))
+    }
+    /// バージョン・参照・循環・実行場所・権限・字句パスを I/O なしで検証する。
+    pub fn validate(&self) -> Result<(), DomainError> {
+        crate::validation::validate(self)
+    }
+}
+
+impl std::fmt::Debug for ConfigV2 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfigV2")
+            .field("version", &self.version)
+            .field("connections", &self.connections.len())
+            .field("aliases", &self.aliases.len())
+            .field("contents", &"<redacted>")
+            .finish()
+    }
+}
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection")
+            .field("driver", &self.driver)
+            .field("auth", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+impl std::fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Subscription { .. } => "Subscription(<redacted>)",
+            Self::ApiKey { .. } => "ApiKey(<redacted>)",
+            Self::LocalLlm { .. } => "LocalLlm(<redacted>)",
+        })
+    }
+}
+impl std::fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Stdio { .. } => "Stdio(<redacted>)",
+            Self::Http { .. } => "Http(<redacted>)",
+            Self::Sse { .. } => "Sse(<redacted>)",
+        })
+    }
+}

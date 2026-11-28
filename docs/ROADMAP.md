@@ -2,8 +2,12 @@
 
 ## いまの到達点
 
-2026 年 11 月時点の最新版は 1.4.0。
+2026 年 11 月時点の最新版は 1.5.1。
 
+- 1.5.1 で、コンソール Chat 画面 (`#/chat`) のコンポーザー、スクロール、会話リストの位置保持を直した。
+- 1.5.0 で、コンソールに Chat 画面 (`#/chat`) と `/admin/chat/*` を足し、`GET /v1/sessions` で会話一覧を取れるようにした。単発専用だった `/playground` は削除した。
+- 1.4.2 から 1.4.5 で、`kotoyose.provider-data/1` の Web UI フォーム、Bump version、`tar.gz` と `zip` の展開、Windows での Antigravity と Cursor の ACP を足した。
+- 1.4.1 で、会話タイトルとサーバー側の検索、Codex の `.jsonl.zst` 取り込みを足した。
 - 1.4.0 で、Claude / Codex / Antigravity / Cursor / Grok のローカル会話履歴の冪等インポート (CLI・コンソール・増分台帳・ライブ重複回避・資格情報 Redaction)、別モデルへ会話を引き継ぐ Cross-Model Continue / Fork (`work` → `no_training` 強制ガード付き)、Child 端末からの送信前サニタイズ付きマルチマシン収集 (`session-collect/1`)、読み取り専用 Export API (`GET /v1/sessions/export`)、および委譲・サブエージェントログの既定非表示を入れた。
 
 - 1.0.0 で、Claude、Codex、Cursor、Antigravity、Grok Build の公式 CLI と SDK に対応した。alias、jail、学習の方針、コンソール、OpenAI 互換の chat API、実行 API を備える。公開は `release` ブランチからの CI で行う。
@@ -21,12 +25,52 @@
 
 ## v1.0 のあと
 
-1. **Kotoyose を ACP のエージェントとして公開する。** T3 Code や Zed のような ACP クライアントから、alias を 1 つのエージェントとして呼べるようにする。第 1 段 (alias の選択、本文と道具の進捗の中継、取消、使用量) は実装済み ([ACP エージェント](acp-agent.md))。残りは、道具の実行許可をクライアントの承認 (スマホからの承認) に回すことと、会話の再開 (`session/load`)。独自のチャット UI はこれで足りるかを見極めてから判断する。
+1. **Kotoyose を ACP のエージェントとして公開する。** T3 Code や Zed のような ACP クライアントから、alias を 1 つのエージェントとして呼べるようにする。第 1 段 (alias の選択、本文と道具の進捗の中継、取消、使用量) は実装済み ([ACP エージェント](acp-agent.md))。コンソールの Chat 画面は 1.5.0 で入った。残りは、道具の実行許可をクライアントの承認に回すことと、会話の再開 (`session/load`)。
 2. **委譲の第 2 段。** 頼んだ子の途中経過を親に流す。非同期で頼み、状態の確認と取消をする。
 3. **OpenAI 互換 endpoint を provider として扱う。** Gemini の無料枠や OpenRouter に接続する。あわせて、Claude Code から Anthropic 互換 endpoint へ、Codex から OpenAI 互換 model provider へ接続できるか確かめる。
 4. 3 の実際の追加を通じて、provider とプラグインの構成を固める。
 5. **child**: 別の機械 (例として Windows) に child を入れ、host の alias をその機械のファイルで動かす。配布の単位にもなる。1.3.0 までに、Windows と Ubuntu の配布物、データの宣言による provider、alias の同一性、画面からの更新が入った。残りは、モデルと実行場所を選べる alias のテンプレートと、Windows の Grok での MCP。
 6. その後、Kotoyose の MCP サーバーを、委譲以外の用途 (別の環境での実行など) にも広げることを検討する。
+
+## v2.0 ロードマップ (Pure Rust フルリファクタリング)
+
+v1 の残件のうち、実行経路と child の中身は v2 で作り直す。1.4 から 1.5 で入った会話の取り込み、Chat 画面、`kotoyose.provider-data/1` は v2 でも残す。判断は [ADR-0013](adr/0013-kotoyose-v2-pure-rust.md)、実装の境界は [設計](design/v2-pure-rust.md)。
+
+## Phase 0: ワークスペースと domain
+
+- [x] Cargo workspace を切り、domain / protocol / storage / runtime / server / cli と既存の child-app をメンバーにする ✅ 2026-11-29
+- [x] Config v2、配置ポリシー、TurnEvent、検証を kotoyose-domain に置く ✅ 2026-11-29
+- [x] `kotoyose migrate-config` と `kotoyose validate-config` を置く ✅ 2026-11-29
+
+## Phase 1: ワイヤの型
+
+- [x] kotoyose-protocol に OpenAI 互換、SSE、Host と Child の frame、`kotoyose.provider-data/1` を置く ✅ 2026-11-29
+
+## Phase 2: 永続化
+
+- [x] 既存の kotoyose 会話表と取り込み表を sqlx で読み書きする ✅ 2026-11-29
+- [x] secrets は AES-GCM のまま、API key はハッシュのまま扱う ✅ 2026-11-29
+- [x] セッション取り込みを Rust に移す ✅ 2026-11-29
+
+## Phase 3: 実行
+
+- [-] AgentRuntime と 4 driver（claude、codex、acp、openai）を kotoyose-runtime に置く 🏗️ 2026-11-29
+- [ ] MCP と、alias の local / isolated / `child:<名前>` を同じ実行経路に載せる
+
+## Phase 4: Host
+
+- [ ] axum の Host で `/v1/chat/completions` と `/v1/sessions` を出す
+- [ ] いまの console をバイナリから配信する
+
+## Phase 5: Child
+
+- [ ] child の turn 実行を Pure Rust にし、同梱 Python を外す
+- [ ] 登録、接続、更新は現行の child-app から引き継ぐ
+
+## Phase 6: 画面の分割とリリース判定
+
+- [x] `providers.js` と `chat.js` などを機能フォルダへ分ける。ビルド工程は足さない ✅ 2026-11-29
+- [ ] 会話履歴を壊さないこと、公開書き出し、Rust の試験をリリース条件にする
 
 ## やらないと決めたこと
 
