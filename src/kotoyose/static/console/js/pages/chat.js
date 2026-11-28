@@ -2,7 +2,7 @@
 // inline tool approvals, cwd/effort options, attachments, and cross-model fork.
 
 import { api } from "../api.js";
-import { dot, el, errorLine, rowMeta } from "../dom.js";
+import { dot, el, errorLine, rowMeta, svgEl } from "../dom.js";
 import { count, durationLabel, timeLabel, tokenPair } from "../format.js";
 import { renderMarkdown } from "../markdown.js";
 import { pathPicker } from "../path-picker.js";
@@ -639,7 +639,10 @@ export async function renderChat(main, { config, rest }) {
   // Attachments & Composer
   const attachListEl = el("div", { class: "chat-attachments", hidden: true });
   const fileInput = el("input", { type: "file", multiple: true, hidden: true, "aria-label": "Attach files" });
-  const attachBtn = el("button", { type: "button", class: "btn btn-sm chat-attach-btn", "aria-label": "Attach files", title: "Attach files" }, "+");
+  const attachBtn = el("button", { type: "button", class: "btn btn-sm chat-attach-btn", "aria-label": "Attach files", title: "Attach files" },
+    svgEl("svg", { width: 14, height: 14, viewBox: "0 0 16 16", "aria-hidden": "true", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", fill: "none" },
+      svgEl("path", { d: "M8 3V13" }),
+      svgEl("path", { d: "M3 8H13" })));
   attachBtn.addEventListener("click", () => fileInput.click());
 
   function renderAttachments() {
