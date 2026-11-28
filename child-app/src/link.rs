@@ -518,7 +518,11 @@ pub async fn hello_frame(
 ) -> Result<Frame> {
     let catalog = state::catalog(home, python).await?;
     let platform = crate::declarations::platform_key();
-    let features = hello_features(&platform, python.is_some(), crate::update::can_update());
+    let features = if crate::native_runner::is_default() {
+        crate::native_runner::features(&platform, crate::update::can_update())
+    } else {
+        hello_features(&platform, python.is_some(), crate::update::can_update())
+    };
     let mut body = json!({
         "protocol":2, "version":VERSION, "adapters":catalog.adapters, "mcp":catalog.mcp,
         "features":features, "platform":platform, "build_id":crate::update::build_id(),

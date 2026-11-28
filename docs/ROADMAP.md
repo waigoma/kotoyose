@@ -54,18 +54,18 @@ v1 の残件のうち、実行経路と child の中身は v2 で作り直す。
 
 ## Phase 3: 実行
 
-- [-] AgentRuntime と 4 driver（claude、codex、acp、openai）を kotoyose-runtime に置く 🏗️ 2026-11-29
-- [ ] MCP と、alias の local / isolated / `child:<名前>` を同じ実行経路に載せる
+- [x] AgentRuntime と 4 driver（claude、codex、acp、openai）を kotoyose-runtime に置く ✅ 2026-11-29
+- [x] MCP と、alias の local / isolated / `child:<名前>` を同じ実行経路に載せる ✅ 2026-11-29
 
 ## Phase 4: Host
 
-- [ ] axum の Host で `/v1/chat/completions` と `/v1/sessions` を出す
-- [ ] いまの console をバイナリから配信する
+- [-] axum の Host で `/v1/chat/completions` と `/v1/sessions` を出す 🏗️ 2026-11-29
+- [x] いまの console をバイナリから配信する ✅ 2026-11-29
 
 ## Phase 5: Child
 
-- [ ] child の turn 実行を Pure Rust にし、同梱 Python を外す
-- [ ] 登録、接続、更新は現行の child-app から引き継ぐ
+- [x] child の turn 実行を Pure Rust にし、同梱 Python を外す ✅ 2026-11-29
+- [x] 登録、接続、更新は現行の child-app から引き継ぐ ✅ 2026-11-29
 
 ## Phase 6: 画面の分割とリリース判定
 

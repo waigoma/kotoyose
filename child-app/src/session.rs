@@ -139,6 +139,11 @@ impl<'a> Mux<'a> {
 
     fn host_frame(&mut self, frame: Frame) -> Result<()> {
         let id = frame.envelope.stream;
+        let frame = if frame.envelope.kind == "turn_cancel" {
+            Frame::try_new(frame.envelope.stream, "cancel", frame.payload()?)?
+        } else {
+            frame
+        };
         let kind = frame.envelope.kind.as_str();
         if let Some(operation) = Operation::start(kind) {
             if self.work.contains_key(&id) {
@@ -212,7 +217,8 @@ impl<'a> Mux<'a> {
             let forwards = self.work.get(&id).is_some_and(|work| {
                 work.cancel_by.is_none()
                     && !work.terminal
-                    && ((kind == "login_input" && work.operation == Operation::Login)
+                    && ((kind == "permission_response" && work.operation == Operation::Turn)
+                        || (kind == "login_input" && work.operation == Operation::Login)
                         || (kind == "mcp_response"
                             && work.relayed_mcp
                             && !self.pipe.start_pending(id)))

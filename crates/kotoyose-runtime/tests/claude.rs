@@ -1,0 +1,115 @@
+#![cfg(unix)]
+mod common;
+use common::*;
+use kotoyose_domain::{AuthConfig, McpServer};
+use kotoyose_runtime::{AgentDriver, ClaudeDriver, TurnEvent};
+
+#[tokio::test]
+async fn subscription_and_custom_endpoint_stream_control_and_mcp() {
+    for api in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let checks = if api {
+            "assert os.environ['ANTHROPIC_AUTH_TOKEN']=='resolved-key' and os.environ['ANTHROPIC_BASE_URL']=='https://example.test'\nassert 'ANTHROPIC_API_KEY' not in os.environ"
+        } else {
+            "assert os.environ['CLAUDE_CONFIG_DIR']=='/tmp/test-claude-home'\nassert all(k not in os.environ for k in ['ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','ANTHROPIC_BASE_URL','CLAUDE_CODE_OAUTH_TOKEN'])"
+        };
+        let body = format!(
+            "{checks}\n{}",
+            r#"
+for flag,value in [('--output-format','stream-json'),('--input-format','stream-json'),('--model','test-model'),('--resume','saved'),('--system-prompt','instructions')]: assert sys.argv[sys.argv.index(flag)+1]==value
+assert '--verbose' in sys.argv
+mcp_path=sys.argv[sys.argv.index('--mcp-config')+1]
+assert json.load(open(mcp_path))['mcpServers']['fixture']['command']=='echo'
+v=read();assert v['request']['subtype']=='initialize'
+emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id'],'response':{}}})
+v=read();assert v['type']=='user' and 'hello' in v['message']['content']
+emit({'type':'system','subtype':'init','session_id':'claude-session'})
+emit({'type':'stream_event','event':{'type':'content_block_delta','delta':{'type':'text_delta','text':'claude text'}}})
+emit({'type':'stream_event','event':{'type':'content_block_delta','delta':{'type':'thinking_delta','thinking':'reason'}}})
+emit({'type':'assistant','message':{'content':[{'type':'text','text':'claude text'},{'type':'tool_use','id':'tool','name':'Read','input':{}}]}})
+emit({'type':'control_request','request_id':'p','request':{'subtype':'can_use_tool','tool_name':'Read','tool_use_id':'tool','input':{'file_path':'x'}}})
+v=read();assert v['response']['request_id']=='p' and v['response']['response']['behavior']=='allow' and v['response']['response']['updatedInput']=={'file_path':'x'}
+emit({'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':'tool','content':'contents'}]}})
+emit({'type':'result','is_error':False,'session_id':'claude-session','usage':{'input_tokens':2,'output_tokens':3,'cache_read_input_tokens':1},'total_cost_usd':0.01})
+"#
+        );
+        let binary = script(dir.path(), &body);
+        let auth = if api {
+            AuthConfig::ApiKey {
+                secret: None,
+                env: None,
+                base_url: Some("https://example.test".into()),
+            }
+        } else {
+            AuthConfig::Subscription {
+                config_dir: Some("/tmp/test-claude-home".into()),
+                home: None,
+            }
+        };
+        let mut req = request();
+        req.resume_session_id = Some("saved".into());
+        req.system_prompt = Some("instructions".into());
+        req.resolved_secret = Some("resolved-key".into());
+        req.mcps.insert(
+            "fixture".into(),
+            McpServer::Stdio {
+                command: "echo".into(),
+                args: vec![],
+                env: Default::default(),
+            },
+        );
+        let registry = approvals(&mut req);
+        let events = collect(
+            ClaudeDriver { binary, auth }.run_turn(req).await.unwrap(),
+            Some(&registry),
+        )
+        .await;
+        success(&events, Some("claude-session"));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, TurnEvent::TextDelta { .. }))
+                .count(),
+            1
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, TurnEvent::ToolCall { .. }))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, TurnEvent::ToolResult { .. }))
+        );
+    }
+}
+#[tokio::test]
+async fn standard_api_key_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+assert os.environ['ANTHROPIC_API_KEY']=='key'
+assert 'ANTHROPIC_AUTH_TOKEN' not in os.environ and 'ANTHROPIC_BASE_URL' not in os.environ
+v=read();emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id']}})
+read()
+emit({'type':'assistant','message':{'content':[{'type':'text','text':'final'}]}})
+emit({'type':'result','is_error':False,'session_id':'s'})
+"#,
+    );
+    let mut req = request();
+    req.resolved_secret = Some("key".into());
+    let driver = ClaudeDriver {
+        binary,
+        auth: AuthConfig::ApiKey {
+            secret: None,
+            env: None,
+            base_url: None,
+        },
+    };
+    success(
+        &collect(driver.run_turn(req).await.unwrap(), None).await,
+        Some("s"),
+    );
+}

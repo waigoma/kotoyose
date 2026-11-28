@@ -18,6 +18,7 @@ mod frame;
 mod host_mcp;
 mod instance;
 mod link;
+mod native_runner;
 mod outbox;
 mod process;
 mod runner;

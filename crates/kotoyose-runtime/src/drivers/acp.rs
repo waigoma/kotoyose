@@ -1,0 +1,373 @@
+use super::{permission, prompt, text, transport::JsonProcess};
+use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
+use async_trait::async_trait;
+use kotoyose_domain::TurnEvent;
+use serde_json::{Value, json};
+
+/// ACP v1 CLI。command は managed_command の結果も受理する。
+pub struct AcpDriver {
+    pub command: Vec<String>,
+    pub home_auth_methods: Vec<String>,
+}
+impl AcpDriver {
+    /// executable と固定引数を受け取る。空の command は実行時に拒否する。
+    pub fn new(command: Vec<String>) -> Self {
+        Self {
+            command,
+            home_auth_methods: vec!["cursor_login".into()],
+        }
+    }
+}
+#[async_trait]
+impl AgentDriver for AcpDriver {
+    async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
+        let input = match &req.system_prompt {
+            Some(system) => format!("system: {system}\n\n{}", prompt(&req)?),
+            None => prompt(&req)?,
+        };
+        let binary = self
+            .command
+            .first()
+            .ok_or_else(|| RuntimeError::ProcessFailed("empty ACP command".into()))?;
+        let mut cmd = isolation::command(binary, &self.command[1..], req.cwd.as_deref());
+        if self.home_auth_methods.iter().any(|m| m == "cursor_login") {
+            cmd.env("NO_OPEN_BROWSER", "1");
+        }
+        let mut process = JsonProcess::spawn(cmd)?;
+        let methods = self.home_auth_methods.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        tokio::spawn(async move {
+            let mut session = String::new();
+            let work = async {
+                let init=process.request("initialize",json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}})).await?;
+                if init["protocolVersion"] != 1 {
+                    return Err(RuntimeError::ProtocolError(
+                        "unsupported ACP version".into(),
+                    ));
+                }
+                if (!init["authMethods"].is_null() && !init["authMethods"].is_array())
+                    || (!init["agentCapabilities"].is_null()
+                        && !init["agentCapabilities"].is_object())
+                {
+                    return Err(RuntimeError::ProtocolError(
+                        "invalid ACP capabilities".into(),
+                    ));
+                }
+                let auth = methods.iter().find(|m| {
+                    init["authMethods"].as_array().is_some_and(|a| {
+                        a.iter().any(|v| {
+                            v["id"] == m.as_str() && (v["type"].is_null() || v["type"] == "agent")
+                        })
+                    })
+                });
+                let resumed = req.resume_session_id.is_some()
+                    && init["agentCapabilities"]["loadSession"] == true;
+                let cwd = req
+                    .cwd
+                    .clone()
+                    .unwrap_or(std::env::current_dir()?.to_string_lossy().into());
+                if !std::path::Path::new(&cwd).is_absolute() {
+                    return Err(RuntimeError::IsolationError(
+                        "ACP cwd must be absolute".into(),
+                    ));
+                }
+                let mut mcps = Vec::new();
+                for (name, server) in &req.mcps {
+                    let mut value = serde_json::to_value(server)?;
+                    value["name"] = json!(name);
+                    if let Some(env) = value["env"].as_object() {
+                        value["env"] = json!(
+                            env.iter()
+                                .map(|(name, value)| json!({"name":name,"value":value}))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                    if matches!(value["type"].as_str(), Some("http" | "sse"))
+                        && init["agentCapabilities"]["mcpCapabilities"]
+                            [value["type"].as_str().unwrap()]
+                            != true
+                    {
+                        return Err(RuntimeError::ProtocolError(
+                            "unsupported MCP transport".into(),
+                        ));
+                    }
+                    if let Some(headers) = value["headers"].as_object() {
+                        value["headers"] = json!(
+                            headers
+                                .iter()
+                                .map(|(name, value)| json!({"name":name,"value":value}))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                    if value["type"] == "stdio" {
+                        value.as_object_mut().expect("MCP object").remove("type");
+                    }
+                    mcps.push(value);
+                }
+                let mut params = json!({"cwd":cwd,"mcpServers":mcps});
+                if resumed {
+                    params["sessionId"] = json!(req.resume_session_id);
+                }
+                let method = if resumed {
+                    "session/load"
+                } else {
+                    "session/new"
+                };
+                let result = match process.request(method, params.clone()).await {
+                    Err(RuntimeError::AuthenticationFailed) => {
+                        let auth = auth.ok_or(RuntimeError::AuthenticationFailed)?;
+                        process
+                            .request("authenticate", json!({"methodId":auth}))
+                            .await?;
+                        process.request(method, params).await?
+                    }
+                    r => r?,
+                };
+                session = if resumed {
+                    req.resume_session_id.clone().unwrap()
+                } else {
+                    text(&result, "sessionId")
+                };
+                if session.is_empty() {
+                    return Err(RuntimeError::ProtocolError("missing ACP session id".into()));
+                }
+                if !resumed
+                    || result.get("models").is_some()
+                    || result.get("configOptions").is_some()
+                {
+                    select_model(&mut process, &result, &session, &req.model).await?;
+                }
+                let prompt_id = process
+                    .start(
+                        "session/prompt",
+                        json!({"sessionId":session,"prompt":[{"type":"text","text":input}]}),
+                    )
+                    .await?;
+                loop {
+                    let v = process.read_rpc().await?;
+                    if v["id"] == prompt_id && v.get("method").is_none() {
+                        let r = super::transport::response(&v)?;
+                        tx.send(TurnEvent::Done {
+                            runtime_session_id: Some(session.clone()),
+                            finish_reason: text(&r, "stopReason"),
+                        })
+                        .await
+                        .map_err(|_| RuntimeError::Cancelled)?;
+                        return Ok(());
+                    }
+                    let p = &v["params"];
+                    let matches = p["sessionId"] == session;
+                    if v.get("id").is_some() && v.get("method").is_some() {
+                        if v["method"] == "session/request_permission" {
+                            let tool = &p["toolCall"];
+                            let allow = matches
+                                && permission(
+                                    &req,
+                                    &tx,
+                                    &text(tool, "toolCallId"),
+                                    &text(tool, "title"),
+                                    &text(tool, "kind"),
+                                )
+                                .await?;
+                            let kind = if allow { "allow_once" } else { "reject_once" };
+                            let option = p["options"]
+                                .as_array()
+                                .and_then(|a| a.iter().find(|v| v["kind"] == kind))
+                                .and_then(|v| v["optionId"].as_str());
+                            let outcome = if let Some(id) = option {
+                                json!({"outcome":"selected","optionId":id})
+                            } else {
+                                json!({"outcome":"cancelled"})
+                            };
+                            process.send(json!({"jsonrpc":"2.0","id":v["id"],"result":{"outcome":outcome}})).await?;
+                        } else {
+                            process.send(json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"Method not found"}})).await?;
+                        }
+                    } else if v["method"] == "session/update"
+                        && matches
+                        && let Some(e) = update(&p["update"])
+                    {
+                        tx.send(e).await.map_err(|_| RuntimeError::Cancelled)?;
+                    }
+                }
+            };
+            let result = tokio::select! {_=tx.closed()=>Err(RuntimeError::Cancelled),r=tokio::time::timeout(std::time::Duration::from_secs(req.timeout_seconds),work)=>r.unwrap_or(Err(RuntimeError::Timeout))};
+            if let Err(e) = result {
+                let _=process.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}})).await;
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(200),
+                    process.guard.0.wait(),
+                )
+                .await;
+                let _ = tx.send(e.event()).await;
+            }
+            process.close().await;
+        });
+        Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)))
+    }
+}
+fn update(u: &Value) -> Option<TurnEvent> {
+    match u["sessionUpdate"].as_str()? {
+        "agent_message_chunk" => Some(TurnEvent::TextDelta {
+            text: text(&u["content"], "text"),
+        }),
+        "agent_thought_chunk" => Some(TurnEvent::ThinkingDelta {
+            text: text(&u["content"], "text"),
+        }),
+        "tool_call" => Some(TurnEvent::ToolCall {
+            id: text(u, "toolCallId"),
+            name: text(u, "title"),
+            kind: text(u, "kind"),
+            title: text(u, "title"),
+            status: text(u, "status"),
+        }),
+        "tool_call_update" => Some(TurnEvent::ToolResult {
+            id: text(u, "toolCallId"),
+            is_error: u["status"] == "failed",
+            summary: u["content"].to_string(),
+        }),
+        _ => None,
+    }
+}
+fn choices<'a>(options: &'a Value, out: &mut Vec<(&'a str, &'a str)>, key: &str) {
+    if let Some(a) = options.as_array() {
+        for v in a {
+            if v.get("group").is_some() {
+                choices(&v["options"], out, key);
+            } else if let Some(id) = v[key].as_str() {
+                out.push((id, v["name"].as_str().unwrap_or_default()));
+            }
+        }
+    }
+}
+async fn select_model(
+    p: &mut JsonProcess,
+    result: &Value,
+    sid: &str,
+    model: &str,
+) -> Result<(), RuntimeError> {
+    let mut advertised = Vec::new();
+    choices(
+        &result["models"]["availableModels"],
+        &mut advertised,
+        "modelId",
+    );
+    let config = result["configOptions"].as_array().and_then(|a| {
+        a.iter()
+            .find(|v| v["type"] == "select" && (v["category"] == "model" || v["id"] == "model"))
+    });
+    let mut configured = Vec::new();
+    if let Some(c) = config {
+        choices(&c["options"], &mut configured, "value");
+    }
+    let exact = advertised
+        .iter()
+        .chain(&configured)
+        .any(|(id, _)| *id == model);
+    let mut ids: Vec<&str> = advertised
+        .iter()
+        .chain(&configured)
+        .filter(|(id, name)| {
+            if exact {
+                *id == model
+            } else {
+                name.eq_ignore_ascii_case(model)
+            }
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() {
+        if let Some((base, level)) = model.rsplit_once('-')
+            && configured.iter().any(|(id, _)| *id == base)
+            && let Some(options) = result["configOptions"].as_array()
+            && let Some(thought) = options.iter().find(|option| {
+                let mut values = Vec::new();
+                choices(&option["options"], &mut values, "value");
+                option["type"] == "select"
+                    && option["category"] == "thought_level"
+                    && values.iter().any(|(id, _)| *id == level)
+            })
+        {
+            let model_option = config.ok_or(RuntimeError::UnsupportedModel)?;
+            let after_model = set_config(p, sid, options, &model_option["id"], base).await?;
+            let confirmed = after_model
+                .as_array()
+                .ok_or(RuntimeError::UnsupportedModel)?;
+            let after_thought = set_config(p, sid, confirmed, &thought["id"], level).await?;
+            if after_thought.as_array().is_some_and(|a| {
+                a.iter()
+                    .any(|v| v["id"] == model_option["id"] && v["currentValue"] == base)
+            }) {
+                return Ok(());
+            }
+        }
+        return Err(RuntimeError::UnsupportedModel);
+    }
+    if ids.len() != 1 {
+        return Err(RuntimeError::UnsupportedModel);
+    }
+    let id = ids[0];
+    if advertised.iter().any(|(i, _)| *i == id) {
+        if result["models"]["currentModelId"] == id {
+            return Ok(());
+        }
+        match p
+            .request("session/set_model", json!({"sessionId":sid,"modelId":id}))
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(RuntimeError::ProtocolError(ref s)) if s == "method unavailable" => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if configured.iter().any(|(i, _)| *i == id) {
+        let c = config.unwrap();
+        if c["currentValue"] == id {
+            return Ok(());
+        }
+        let r = p
+            .request(
+                "session/set_config_option",
+                json!({"sessionId":sid,"configId":c["id"],"value":id}),
+            )
+            .await?;
+        if r["configOptions"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|v| v["id"] == c["id"] && v["currentValue"] == id)
+        }) {
+            return Ok(());
+        }
+    }
+    Err(RuntimeError::UnsupportedModel)
+}
+
+async fn set_config(
+    p: &mut JsonProcess,
+    sid: &str,
+    options: &[Value],
+    id: &Value,
+    value: &str,
+) -> Result<Value, RuntimeError> {
+    if options
+        .iter()
+        .any(|v| v["id"] == *id && v["currentValue"] == value)
+    {
+        return Ok(json!(options));
+    }
+    let result = p
+        .request(
+            "session/set_config_option",
+            json!({"sessionId":sid,"configId":id,"value":value}),
+        )
+        .await?;
+    if result["configOptions"].as_array().is_some_and(|a| {
+        a.iter()
+            .any(|v| v["id"] == *id && v["currentValue"] == value)
+    }) {
+        Ok(result["configOptions"].clone())
+    } else {
+        Err(RuntimeError::UnsupportedModel)
+    }
+}

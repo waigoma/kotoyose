@@ -7,6 +7,13 @@ rust-version = "1.100"
 publish = false
 
 [dependencies]
+kotoyose-domain = { path = "../crates/kotoyose-domain" }
+kotoyose-protocol = { path = "../crates/kotoyose-protocol" }
+kotoyose-runtime = { path = "../crates/kotoyose-runtime" }
+kotoyose-storage = { path = "../crates/kotoyose-storage" }
+regex = "1"
+reqwest.workspace = true
+chrono.workspace = true
 anyhow = "1"
 axum = { version = "0.8.9", default-features = false, features = ["json"] }
 base64 = "0.23"

@@ -1,1 +1,93 @@
-fn main() {}
+use std::path::PathBuf;
+
+use anyhow::Context;
+use futures_util::FutureExt;
+use kotoyose_domain::ConfigV2;
+use kotoyose_server::{AdminAuthConfig, AppState, build_router};
+use kotoyose_storage::{SecretStore, StoragePool};
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "kotoyose_server=info,tower_http=info".into()),
+        )
+        .init();
+    let instance = uuid::Uuid::new_v4();
+    let state = bootstrap().await?;
+    let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let port: u16 = std::env::var("PORT")
+        .unwrap_or_else(|_| "8000".into())
+        .parse()
+        .context("PORT must be a number")?;
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
+    tracing::info!(%instance, %host, port, "kotoyose server listening");
+    axum::serve(listener, build_router(state))
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+async fn bootstrap() -> anyhow::Result<std::sync::Arc<AppState>> {
+    let explicit = std::env::var_os("KOTOYOSE_CONFIG").is_some();
+    let config_path = std::env::var("KOTOYOSE_CONFIG")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("config.v2.yml"));
+    let (config, stored_path) = if config_path.exists() {
+        let text = tokio::fs::read_to_string(&config_path)
+            .await
+            .with_context(|| format!("failed to read {}", config_path.display()))?;
+        let config = ConfigV2::from_yaml_str(&text).context("invalid KOTOYOSE_CONFIG")?;
+        (config, Some(config_path))
+    } else if explicit {
+        anyhow::bail!("{} does not exist", config_path.display());
+    } else {
+        tracing::warn!("config.v2.yml not found; starting with an empty v2 config");
+        (ConfigV2::default(), None)
+    };
+    let pool = StoragePool::from_env().await?;
+    Ok(AppState::new(
+        config,
+        stored_path,
+        pool,
+        AdminAuthConfig::from_env(),
+        load_secrets()?,
+    ))
+}
+
+fn load_secrets() -> anyhow::Result<Option<SecretStore>> {
+    let Some(encoded) = std::env::var("KOTOYOSE_SECRETS_KEY")
+        .ok()
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    let path = std::env::var("KOTOYOSE_SECRETS_PATH").unwrap_or_else(|_| "secrets.v2.json".into());
+    Ok(Some(SecretStore::from_encoded_key(path, &encoded)?))
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = tokio::signal::ctrl_c().map(|_| ());
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "failed to install SIGTERM handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+    tracing::info!("shutdown signal received");
+}

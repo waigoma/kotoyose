@@ -1,0 +1,794 @@
+//! mTLS の既存 mux に接続する、プロセスを持たない Rust runner。
+mod collect;
+pub(crate) mod declarations;
+
+use crate::{
+    VERSION,
+    frame::{Frame, IPC, Operation},
+    outbox::Outbox,
+    runner::Event,
+    state::{self, Policy},
+};
+use anyhow::{Context, Result, bail, ensure};
+use futures_util::StreamExt;
+use kotoyose_domain::{ApprovalMode, AuthConfig, Surface, TurnEvent};
+use kotoyose_protocol::{ProviderDeclaration, StatusOperation, parse_declaration};
+use kotoyose_runtime::{
+    AcpDriver, AgentDriver, ApprovalRegistry, ClaudeDriver, CodexDriver, OpenAiDriver,
+    RuntimeDispatcher, TurnApprovals, TurnRequest, installer, isolation,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinSet,
+};
+
+/// 同梱 Python がない v2 配布では Rust を使う。開発用 Python は既定値を変えない。
+pub(crate) fn is_default() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| state::bundled_python(&exe))
+        .is_none()
+}
+
+/// Native で処理できる機能だけを hello に載せ、Python の存在に依存させない。
+pub(crate) fn features(platform: &str, app_update: bool) -> Vec<&'static str> {
+    let mut features = vec![
+        "codex-turns",
+        "login-status",
+        "provider-data/1",
+        "workspace-policy/1",
+        "session-collect/1",
+        "local-llm/1",
+    ];
+    if platform == "windows-x64" {
+        features.push("provider-data-unrestricted/1");
+    }
+    if app_update {
+        features.push(crate::update::FEATURE);
+    }
+    features
+}
+
+async fn emit(sender: &mpsc::Sender<Event>, frame: Frame) -> Result<()> {
+    sender
+        .send(Event::Read(Ok(Some(frame))))
+        .await
+        .context("runner receiver closed")
+}
+
+/// 既存 runner と同じ ready / terminal / stream_done 順序で応答する。
+/// タスク集合の破棄は全ストリームを閉じ、runtime driver の cancel を発火させる。
+pub(crate) async fn serve(
+    home: PathBuf,
+    pipe: Outbox,
+    sender: mpsc::Sender<Event>,
+    fingerprint: String,
+) {
+    let registry = Arc::new(ApprovalRegistry::default());
+    let runtime = Arc::new(RuntimeDispatcher::default());
+    let mut tasks = JoinSet::new();
+    let mut cancel = HashMap::<u32, oneshot::Sender<()>>::new();
+    if emit(
+        &sender,
+        Frame::new(0, "runner_ready", json!({"ipc": IPC,"version":VERSION})),
+    )
+    .await
+    .is_err()
+    {
+        return;
+    }
+    loop {
+        tokio::select! {
+            Some(result) = tasks.join_next(), if !tasks.is_empty() => {
+                if let Ok(id) = result { cancel.remove(&id); }
+            }
+            frame = pipe.next() => {
+                let id = frame.envelope.stream;
+                let kind = frame.envelope.kind.as_str();
+                if kind == "runner_shutdown" {
+                    tasks.abort_all();
+                    while tasks.join_next().await.is_some() {}
+                    let _ = emit(&sender, Frame::new(0,"runner_stopped",json!({}))).await;
+                    return;
+                }
+                if kind == "runner_init" { continue; }
+                if matches!(kind, "cancel" | "turn_cancel" | "release" | "status_cancel" | "session_collect_cancel" | "login_cancel" | "quota_cancel") {
+                    if let Some(stop) = cancel.remove(&id) { let _ = stop.send(()); }
+                    continue;
+                }
+                if kind == "permission_response" {
+                    if let Ok(payload) = frame.payload()
+                        && let (Some(request), Ok(decision)) = (payload["request_id"].as_str(), serde_json::from_value(payload["decision"].clone())) {
+                        registry.decide(&format!("{fingerprint}:{id}"), request, decision);
+                    }
+                    continue;
+                }
+                let Some(operation) = Operation::start(kind) else { continue; };
+                if cancel.contains_key(&id) { continue; }
+                let (stop, stopped) = oneshot::channel();
+                cancel.insert(id, stop);
+                let home = home.clone();
+                let sender = sender.clone();
+                let fingerprint = fingerprint.clone();
+                let registry = registry.clone();
+                let runtime = runtime.clone();
+                tasks.spawn_local(async move {
+                    let work = execute(&home, &fingerprint, &frame, &sender, registry, runtime);
+                    let result = tokio::select! {
+                        _ = stopped => Ok(()),
+                        result = work => result,
+                    };
+                    if let Err(error) = result {
+                        let _ = emit(&sender, operation.error(id, &kotoyose_storage::importer::redact(&error.to_string()), "")).await;
+                    }
+                    let _ = emit(&sender, Frame::new(0,"runner_stream_done",json!({"stream":id}))).await;
+                    id
+                });
+            }
+        }
+    }
+}
+
+fn policy(home: &Path) -> Result<Policy> {
+    let policy = Policy::parse(&std::fs::read_to_string(home.join("policy.json"))?)?;
+    policy.validate(home)?;
+    Ok(policy)
+}
+
+async fn execute(
+    home: &Path,
+    fingerprint: &str,
+    frame: &Frame,
+    sender: &mpsc::Sender<Event>,
+    registry: Arc<ApprovalRegistry>,
+    runtime: Arc<RuntimeDispatcher>,
+) -> Result<()> {
+    let policy = policy(home)?;
+    let payload = frame.payload()?;
+    let id = frame.envelope.stream;
+    match Operation::start(&frame.envelope.kind) {
+        Some(Operation::Turn) => {
+            let (driver, mut request) = resolve_turn(home, fingerprint, &policy, &payload)?;
+            if payload["conversation_key"]
+                .as_str()
+                .is_none_or(str::is_empty)
+            {
+                request.conversation_key = format!("{fingerprint}:stream:{id}");
+                runtime.sessions.remove(&request.conversation_key);
+            }
+            request.approvals = Some(Arc::new(TurnApprovals::new(
+                registry,
+                format!("{fingerprint}:{id}"),
+            )));
+            let mut stream = runtime.run_with_driver(driver.as_ref(), request).await?;
+            let mut terminal = false;
+            let mut text = String::new();
+            while let Some(event) = stream.next().await {
+                let (kind, body) = event_frame(event, &mut text)?;
+                let kind = if kind == "result" && frame.envelope.kind == "turn_start" {
+                    "done"
+                } else {
+                    kind
+                };
+                terminal = matches!(kind, "result" | "error" | "done");
+                emit(sender, Frame::try_new(id, kind, body)?).await?;
+                if terminal {
+                    break;
+                }
+            }
+            ensure!(terminal, "driver stream ended without completion");
+            Ok(())
+        }
+        Some(Operation::Status) => {
+            let (command, spec) = resolve_status(home, fingerprint, &policy, &payload)?;
+            let state = status(&command, &spec).await?;
+            emit(
+                sender,
+                Frame::new(id, "status_result", json!({"state":state})),
+            )
+            .await
+        }
+        Some(Operation::SessionCollect) => {
+            let user_home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(PathBuf::from)
+                .context("user home unavailable")?;
+            collect::run(sender, id, &policy, &payload, &user_home).await
+        }
+        _ => bail!("operation is unavailable in the native runner"),
+    }
+}
+
+fn string<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
+    value[name]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .context("missing request field")
+}
+
+fn cwd(policy: &Policy, payload: &Value) -> Result<String> {
+    // 未指定でも許可 root を使い、プロセス自身の cwd への暗黙フォールバックを防ぐ。
+    let requested = payload["cwd"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| policy.workspace_roots.first().cloned())
+        .context("cwd requires an allowed workspace root")?;
+    let resolved = isolation::validate_cwd(&requested, &policy.workspace_roots)?;
+    if let Some(roots) = payload["preset"]["cwd_allowed_roots"]
+        .as_array()
+        .filter(|r| !r.is_empty())
+    {
+        let roots = roots
+            .iter()
+            .map(|v| v.as_str().map(PathBuf::from).context("invalid cwd root"))
+            .collect::<Result<Vec<_>>>()?;
+        isolation::validate_cwd(&resolved, &roots)?;
+    }
+    Ok(resolved.to_string_lossy().into_owned())
+}
+
+fn allowed(policy: &Policy, names: &[&str]) -> Result<()> {
+    ensure!(
+        policy.adapters.iter().any(|a| names.contains(&a.as_str())),
+        "provider or adapter is not allowed"
+    );
+    Ok(())
+}
+
+fn safe_id(id: &str) -> Result<()> {
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 48
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+        "invalid provider ID"
+    );
+    Ok(())
+}
+
+/// 承認ファイルの原文から検証し、要求された SHA・ホスト・OS・能力を照合する。
+fn declaration(
+    home: &Path,
+    fingerprint: &str,
+    id: &str,
+    sha: Option<&str>,
+    capability: &str,
+) -> Result<ProviderDeclaration> {
+    safe_id(id)?;
+    let path = home
+        .join("provider-declarations/approved")
+        .join(format!("{id}.json"));
+    for path in [
+        home.join("provider-declarations"),
+        home.join("provider-declarations/approved"),
+        path.clone(),
+    ] {
+        ensure!(
+            !std::fs::symlink_metadata(path)?.file_type().is_symlink(),
+            "unsafe approval path"
+        );
+    }
+    ensure!(
+        std::fs::metadata(&path)?.len() <= 24 * 1024,
+        "approval too large"
+    );
+    let approval: Value = state::read_json(&path)?;
+    let row = parse_declaration(string(&approval, "document")?.as_bytes())?;
+    ensure!(
+        row.id == id
+            && approval["sha256"] == row.sha256
+            && sha.is_none_or(|sha| sha == row.sha256)
+            && approval["host_fingerprint"] == fingerprint
+            && approval["platform"] == crate::declarations::platform_key(),
+        "unapproved or changed provider declaration"
+    );
+    let approved = approval["capability"].as_str().unwrap_or("");
+    let supports = |max: &str| match capability {
+        "read" => matches!(max, "read" | "write" | "mcp"),
+        "write" => matches!(max, "write" | "mcp"),
+        "mcp" => max == "mcp",
+        "unrestricted" => max == "unrestricted",
+        _ => false,
+    };
+    ensure!(supports(approved), "provider capability is not approved");
+    let platform = row
+        .platforms
+        .iter()
+        .find(|p| {
+            p.os == if cfg!(target_os = "macos") {
+                "darwin"
+            } else {
+                std::env::consts::OS
+            } && p.arch
+                == match std::env::consts::ARCH {
+                    "x86_64" => "x64",
+                    "aarch64" => "arm64",
+                    a => a,
+                }
+        })
+        .context("unsupported provider platform")?;
+    let maximum = match platform.max_capability {
+        kotoyose_protocol::Capability::Read => "read",
+        kotoyose_protocol::Capability::Write => "write",
+        kotoyose_protocol::Capability::Mcp => "mcp",
+        kotoyose_protocol::Capability::Unrestricted => "unrestricted",
+    };
+    ensure!(
+        supports(maximum),
+        "provider capability exceeds platform maximum"
+    );
+    Ok(row)
+}
+
+fn approved_declaration(
+    home: &Path,
+    fingerprint: &str,
+    id: &str,
+    sha: Option<&str>,
+) -> Result<ProviderDeclaration> {
+    safe_id(id)?;
+    let path = home
+        .join("provider-declarations/approved")
+        .join(format!("{id}.json"));
+    ensure!(
+        std::fs::metadata(&path)?.len() <= 24 * 1024,
+        "approval too large"
+    );
+    let approval: Value = state::read_json(&path)?;
+    let capability = string(&approval, "capability")?;
+    declaration(home, fingerprint, id, sha, capability)
+}
+
+fn artifact_root(home: &Path) -> PathBuf {
+    home.join("tools/provider-data-v2")
+}
+
+fn resolve_turn(
+    home: &Path,
+    fingerprint: &str,
+    policy: &Policy,
+    payload: &Value,
+) -> Result<(Box<dyn AgentDriver>, TurnRequest)> {
+    let route = &payload["route"];
+    let preset = &payload["preset"];
+    let driver = string(route, "driver")?;
+    let model = preset["model"]
+        .as_str()
+        .or(route["model"].as_str())
+        .or(payload["model"].as_str())
+        .context("missing model")?
+        .to_owned();
+    let cwd = if matches!(driver, "openai" | "openai.chat")
+        && payload["cwd"].as_str().is_none_or(str::is_empty)
+        && policy.workspace_roots.is_empty()
+    {
+        None
+    } else {
+        Some(cwd(policy, payload)?)
+    };
+    let surface: Surface = serde_json::from_value(
+        preset["agent"]["surface"]
+            .as_str()
+            .map(|s| json!(s))
+            .unwrap_or(json!("read")),
+    )?;
+    let approval: ApprovalMode = serde_json::from_value(
+        preset["approval"]
+            .as_str()
+            .map(|s| json!(s))
+            .unwrap_or(json!("client")),
+    )?;
+    let mut mcps = BTreeMap::new();
+    if let Some(refs) = preset["mcp_refs"].as_array() {
+        for name in refs {
+            let name = name.as_str().context("invalid MCP reference")?;
+            let key = name.strip_prefix("child:").unwrap_or(name);
+            let spec = policy
+                .mcp
+                .get(key)
+                .context("MCP is not allowed by child policy")?;
+            mcps.insert(key.to_owned(), serde_json::from_value(spec.clone())?);
+        }
+    }
+    ensure!(
+        payload.get("host_mcps").is_none(),
+        "host MCP relay is unavailable in native runner"
+    );
+    let auth = AuthConfig::Subscription {
+        config_dir: None,
+        home: None,
+    };
+    let resolved: Box<dyn AgentDriver> = match driver {
+        "claude" | "claude.agent" | "claude.agent-sdk" => {
+            allowed(policy, &[driver])?;
+            ensure!(
+                payload.get("declaration_sha256").is_none(),
+                "unexpected declaration"
+            );
+            Box::new(ClaudeDriver::new(auth))
+        }
+        "codex" | "codex.app_server" | "codex.app-server" => {
+            allowed(policy, &[driver])?;
+            ensure!(
+                payload.get("declaration_sha256").is_none(),
+                "unexpected declaration"
+            );
+            ensure!(
+                surface != Surface::Full
+                    || matches!(
+                        policy.codex_sandbox_max,
+                        state::CodexSandbox::DangerFullAccess
+                    ),
+                "surface exceeds child sandbox policy"
+            );
+            ensure!(
+                surface == Surface::Read
+                    || !matches!(policy.codex_sandbox_max, state::CodexSandbox::ReadOnly),
+                "surface exceeds child sandbox policy"
+            );
+            Box::new(CodexDriver::new(auth))
+        }
+        "acp" | "cli.acp" => {
+            let id = route["provider"]
+                .as_str()
+                .or(route["profile"].as_str())
+                .or(payload["connection"]["provider"].as_str())
+                .context("missing provider")?;
+            let sha = string(payload, "declaration_sha256")?;
+            ensure!(
+                surface != Surface::Read || mcps.is_empty(),
+                "data provider MCP requires write surface"
+            );
+            let capability = if payload["capability"] == "unrestricted" || surface == Surface::Full
+            {
+                ensure!(
+                    preset["allow"]["full"] == true
+                        && matches!(surface, Surface::Write | Surface::Full),
+                    "unrestricted requires explicit full approval and write surface"
+                );
+                ensure!(
+                    preset.get("tools").is_none()
+                        && preset["deny"].as_array().is_none_or(Vec::is_empty),
+                    "unrestricted cannot enforce tools or deny"
+                );
+                "unrestricted"
+            } else if !mcps.is_empty() {
+                "mcp"
+            } else if surface == Surface::Write {
+                "write"
+            } else {
+                "read"
+            };
+            ensure!(
+                payload["capability"]
+                    .as_str()
+                    .is_none_or(|c| c == capability),
+                "capability does not match surface"
+            );
+            let row = declaration(home, fingerprint, id, Some(sha), capability)?;
+            let mut names = vec![row.id.as_str(), row.profile_id.as_str()];
+            names.extend(row.aliases.iter().map(String::as_str));
+            allowed(policy, &names)?;
+            // runtime ACP は宣言の private-home / Landlock を強制できないため、安全側で拒否する。
+            ensure!(
+                row.isolation.is_none(),
+                "provider isolation is not supported by the native ACP driver"
+            );
+            let acp = row.acp.as_ref().context("provider is not ACP")?;
+            let args = match if capability == "unrestricted" {
+                Surface::Full
+            } else {
+                surface
+            } {
+                Surface::Read => &acp.read_argv,
+                Surface::Write => &acp.write_argv,
+                Surface::Full => &acp.unrestricted_argv,
+            }
+            .as_ref()
+            .context("surface has no declared ACP arguments")?;
+            let mut command = installer::managed_command(&row, &artifact_root(home))?;
+            command.extend(args.iter().map(|a| a.replace("{model}", &model)));
+            let mut driver = AcpDriver::new(command);
+            driver.home_auth_methods = acp.home_auth_methods.clone();
+            Box::new(driver)
+        }
+        "openai" | "openai.chat" => {
+            let name = payload["connection"]["local_llm"]
+                .as_str()
+                .or(payload["connection"]["id"].as_str())
+                .or(payload["connection"]["name"].as_str())
+                .or(preset["connection"].as_str())
+                .context("missing local_llm connection ID")?;
+            let entry = policy
+                .local_llm
+                .get(name)
+                .context("local_llm connection is not allowed")?;
+            ensure!(
+                entry.models.contains(&model),
+                "local_llm model is not allowed"
+            );
+            ensure!(
+                mcps.is_empty() && surface == Surface::Read,
+                "local_llm requires read surface without MCP"
+            );
+            Box::new(OpenAiDriver::new(AuthConfig::LocalLlm {
+                base_url: entry.url.clone(),
+            }))
+        }
+        _ => bail!("unsupported native driver"),
+    };
+    let messages = if let Some(messages) = payload
+        .get("messages")
+        .or(payload["prompt"].get("messages"))
+    {
+        serde_json::from_value(messages.clone())?
+    } else {
+        let text = payload["prompt"]["text"]
+            .as_str()
+            .or(payload["prompt"].as_str())
+            .or(payload["text"].as_str())
+            .context("missing prompt")?;
+        serde_json::from_value(json!([{"role":"user","content":text}]))?
+    };
+    Ok((
+        resolved,
+        TurnRequest {
+            conversation_key: format!(
+                "{fingerprint}:{driver}:{}:{}:{}:{}",
+                payload["alias"].as_str().unwrap_or(""),
+                cwd.as_deref().unwrap_or(""),
+                route["profile"].as_str().unwrap_or(""),
+                payload["conversation_key"].as_str().unwrap_or("")
+            ),
+            alias_name: payload["alias"].as_str().unwrap_or("").into(),
+            model,
+            messages,
+            cwd,
+            reasoning_effort: preset["reasoning_effort"].as_str().map(str::to_owned),
+            surface,
+            approval,
+            timeout_seconds: preset["timeout_seconds"]
+                .as_u64()
+                .unwrap_or(300)
+                .clamp(1, 3600),
+            resume_session_id: payload["resume_session_id"].as_str().map(str::to_owned),
+            system_prompt: payload["system_prompt"].as_str().map(str::to_owned),
+            mcps,
+            resolved_secret: None,
+            approvals: None,
+        },
+    ))
+}
+
+fn event_frame(event: TurnEvent, text: &mut String) -> Result<(&'static str, Value)> {
+    let body = serde_json::to_value(&event)?;
+    Ok(match event {
+        TurnEvent::TextDelta { text: delta } => {
+            ensure!(
+                text.len() + delta.len() <= crate::frame::MAX_RECORD / 2,
+                "turn text exceeds result capacity"
+            );
+            text.push_str(&delta);
+            ("delta", json!({"text":delta}))
+        }
+        TurnEvent::ToolCall { .. } => ("tool_call", body),
+        TurnEvent::PermissionRequest { .. } => ("permission_request", body),
+        TurnEvent::Done {
+            runtime_session_id,
+            finish_reason,
+        } => (
+            "result",
+            json!({"text":text,"runtime_session_id":runtime_session_id,"finish_reason":finish_reason}),
+        ),
+        TurnEvent::Error { .. } => ("error", body),
+        _ => ("turn_event", body),
+    })
+}
+
+fn resolve_status(
+    home: &Path,
+    fingerprint: &str,
+    policy: &Policy,
+    payload: &Value,
+) -> Result<(Vec<String>, StatusOperation)> {
+    let provider = string(payload, "provider")?;
+    let builtin = match provider {
+        "claude" => Some((
+            "claude",
+            vec!["auth", "status", "--json"],
+            "claude.agent-sdk",
+        )),
+        "codex" => Some(("codex", vec!["login", "status"], "codex.app-server")),
+        _ => None,
+    };
+    let (mut command, spec) = if let Some((binary, args, adapter)) = builtin {
+        allowed(policy, &[provider, adapter])?;
+        (
+            vec![binary.to_owned()],
+            StatusOperation {
+                argv: args.into_iter().map(str::to_owned).collect(),
+                timeout_seconds: 15,
+                signed_out_pattern: Some("(?i)not logged in|not authenticated".into()),
+                success_json_field: if provider == "claude" {
+                    Some("loggedIn".into())
+                } else {
+                    None
+                },
+                success_json_value: if provider == "claude" {
+                    Some(json!(true))
+                } else {
+                    None
+                },
+            },
+        )
+    } else {
+        let id = payload["profile"].as_str().unwrap_or(provider);
+        let row = approved_declaration(
+            home,
+            fingerprint,
+            id,
+            payload["declaration_sha256"].as_str(),
+        )?;
+        allowed(
+            policy,
+            &[provider, row.id.as_str(), row.profile_id.as_str()],
+        )?;
+        (
+            installer::managed_command(&row, &artifact_root(home))?,
+            row.status,
+        )
+    };
+    if let Some(requested) = payload.get("command") {
+        ensure!(
+            *requested == json!(spec.argv),
+            "status command does not match declaration"
+        );
+    }
+    command.extend(spec.argv.iter().cloned());
+    Ok((command, spec))
+}
+
+async fn status(command: &[String], spec: &StatusOperation) -> Result<&'static str> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+    let mut cmd = tokio::process::Command::new(command.first().context("empty status command")?);
+    cmd.args(&command[1..])
+        .env_clear()
+        .envs(isolation::safe_env())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let mut child = cmd.spawn()?;
+    let mut stdout = child.stdout.take().context("status stdout")?;
+    let mut stderr = child.stderr.take().context("status stderr")?;
+    let work = async {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut stdout = (&mut stdout).take(65537);
+        let mut stderr = (&mut stderr).take(65537);
+        let (a, b, c) = tokio::join!(
+            stdout.read_to_end(&mut out),
+            stderr.read_to_end(&mut err),
+            child.wait()
+        );
+        a?;
+        b?;
+        let exit = c?;
+        ensure!(
+            out.len() <= 65536 && err.len() <= 65536,
+            "status output too large"
+        );
+        classify_status(exit.success(), &out, &err, spec)
+    };
+    tokio::time::timeout(Duration::from_secs(u64::from(spec.timeout_seconds)), work)
+        .await
+        .context("status timed out")?
+}
+
+fn classify_status(
+    success: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+    spec: &StatusOperation,
+) -> Result<&'static str> {
+    if let Some(pattern) = &spec.signed_out_pattern {
+        let pattern = regex::Regex::new(pattern)?;
+        if pattern.is_match(&String::from_utf8_lossy(stdout))
+            || pattern.is_match(&String::from_utf8_lossy(stderr))
+        {
+            return Ok("logged_out");
+        }
+    }
+    if let Some(field) = &spec.success_json_field {
+        let value: Value = serde_json::from_slice(stdout).context("invalid status JSON")?;
+        return Ok(
+            if success
+                && value
+                    .get(field)
+                    .is_some_and(|v| Some(v) == spec.success_json_value.as_ref())
+            {
+                "logged_in"
+            } else {
+                "logged_out"
+            },
+        );
+    }
+    Ok(if success { "logged_in" } else { "logged_out" })
+}
+
+/// 承認された pin を使って、展開前後と固定引数のファイルを検証する。
+pub(crate) fn install_artifact(
+    home: &Path,
+    fingerprint: &str,
+    id: &str,
+    sha: &str,
+    bytes: &[u8],
+) -> Result<PathBuf> {
+    let row = approved_declaration(home, fingerprint, id, Some(sha))?;
+    Ok(installer::install_bytes(&row, bytes, &artifact_root(home))?)
+}
+
+fn hash(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub(crate) async fn install(home: &Path, id: &str, sha: &str) -> Result<Value> {
+    use futures_util::StreamExt;
+    let fingerprint = state::Host::load(home)?.fingerprint;
+    let row = approved_declaration(home, &fingerprint, id, Some(sha))?;
+    let platform = row
+        .platforms
+        .iter()
+        .find(|p| format!("{}-{}", p.os, p.arch) == crate::declarations::platform_key())
+        .context("unsupported platform")?;
+    let url = platform
+        .install
+        .urls
+        .first()
+        .context("missing artifact URL")?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(90))
+        .build()?;
+    let response = client.get(url).send().await?.error_for_status()?;
+    ensure!(
+        response
+            .content_length()
+            .is_none_or(|n| n <= 512 * 1024 * 1024),
+        "artifact too large"
+    );
+    let mut stream = response.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        ensure!(
+            bytes.len() + chunk.len() <= 512 * 1024 * 1024,
+            "artifact too large"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    let home = home.to_owned();
+    let id = id.to_owned();
+    let sha = sha.to_owned();
+    tokio::task::spawn_blocking(move || install_artifact(&home, &fingerprint, &id, &sha, &bytes))
+        .await??;
+    Ok(json!({"installed":true}))
+}
+
+#[cfg(test)]
+mod tests;

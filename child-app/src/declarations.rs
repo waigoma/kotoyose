@@ -194,6 +194,9 @@ fn store_catalog_validated(home: &Path, payload: &Value) -> Result<()> {
     if total > MAX_CATALOG {
         bail!("invalid provider catalog");
     }
+    if crate::native_runner::is_default() {
+        return crate::native_runner::declarations::store(home, payload);
+    }
     python_validate(&json!({
         "action": "store_offers",
         "home": home.to_string_lossy(),
@@ -203,11 +206,14 @@ fn store_catalog_validated(home: &Path, payload: &Value) -> Result<()> {
 }
 
 pub fn list(home: &Path) -> Value {
-    let mut value =
-        match python_validate(&json!({"action": "preview", "home": home.to_string_lossy()})) {
-            Ok(value) => value,
-            Err(err) => json!({"offers": [], "error": err.to_string()}),
-        };
+    let mut value = match if crate::native_runner::is_default() {
+        crate::native_runner::declarations::preview(home)
+    } else {
+        python_validate(&json!({"action": "preview", "home": home.to_string_lossy()}))
+    } {
+        Ok(value) => value,
+        Err(err) => json!({"offers": [], "error": err.to_string()}),
+    };
     if value.get("error").is_none()
         && let Some(error) = store_errors()
             .lock()
@@ -227,6 +233,15 @@ pub fn approve(
     capability: &str,
     confirm_unrestricted: bool,
 ) -> Result<Value> {
+    if crate::native_runner::is_default() {
+        return crate::native_runner::declarations::approve(
+            home,
+            id,
+            sha256,
+            capability,
+            confirm_unrestricted,
+        );
+    }
     python_validate(&json!({
         "action": "approve",
         "home": home.to_string_lossy(),
@@ -238,6 +253,9 @@ pub fn approve(
 }
 
 pub fn revoke(home: &Path, id: &str) -> Result<Value> {
+    if crate::native_runner::is_default() {
+        return crate::native_runner::declarations::revoke(home, id);
+    }
     python_validate(&json!({"action": "revoke", "home": home.to_string_lossy(), "id": id}))
 }
 
@@ -250,6 +268,9 @@ pub(crate) fn has_approval_file(home: &Path, id: &str) -> bool {
 }
 
 pub async fn install(home: &Path, id: &str, sha256: &str) -> Result<Value> {
+    if crate::native_runner::is_default() {
+        return crate::native_runner::install(home, id, sha256).await;
+    }
     use tokio::io::AsyncWriteExt;
 
     let mut command = Command::new(python_program()?);
@@ -275,6 +296,9 @@ pub async fn install(home: &Path, id: &str, sha256: &str) -> Result<Value> {
 }
 
 fn advertised(home: &Path) -> Vec<Value> {
+    if crate::native_runner::is_default() {
+        return crate::native_runner::declarations::advertised(home);
+    }
     if !root(home).join("approved").is_dir() {
         return Vec::new();
     }

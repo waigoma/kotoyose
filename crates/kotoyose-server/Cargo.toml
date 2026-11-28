@@ -10,4 +10,38 @@ publish.workspace = true
 kotoyose-domain = { path = "../kotoyose-domain" }
 kotoyose-protocol = { path = "../kotoyose-protocol" }
 kotoyose-storage = { path = "../kotoyose-storage" }
-kotoyose-runtime = { path = "../kotoyose-runtime" }
+axum.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+ring.workspace = true
+base64.workspace = true
+hex.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+rust-embed.workspace = true
+mime_guess.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+http-body-util = "0.1"
+
+[dev-dependencies]
+axum.workspace = true
+base64.workspace = true
+http = "1"
+http-body-util = "0.1"
+kotoyose-domain = { path = "../kotoyose-domain" }
+kotoyose-storage = { path = "../kotoyose-storage" }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tower.workspace = true

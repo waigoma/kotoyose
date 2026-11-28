@@ -1,0 +1,403 @@
+use super::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn setup() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("host.json"),json!({"fingerprint":"ab".repeat(32),"address":"127.0.0.1:1","name":"host","host_cert_pem":""}).to_string()).unwrap();
+    write_policy(home.path(), json!({}));
+    home
+}
+
+fn write_policy(home: &Path, extra: Value) {
+    let mut policy = json!({"workspace_roots":[home],"adapters":["claude","codex","fake-cli"],"mcp":{},"session_import_sources":["claude"]});
+    policy
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    std::fs::write(home.join("policy.json"), policy.to_string()).unwrap();
+}
+
+fn turn(home: &Path) -> Value {
+    json!({"route":{"driver":"claude","model":"m"},"cwd":home,"prompt":{"text":"hello"},"conversation_key":"c"})
+}
+
+#[test]
+fn policy_refuses_provider_cwd_and_symlink_escape() {
+    let home = setup();
+    let outside = tempfile::tempdir().unwrap();
+    let policy = policy(home.path()).unwrap();
+    let mut payload = turn(home.path());
+    payload["route"]["driver"] = json!("unknown");
+    assert!(resolve_turn(home.path(), "host", &policy, &payload).is_err());
+    payload["route"]["driver"] = json!("claude");
+    payload["cwd"] = json!(outside.path());
+    assert!(resolve_turn(home.path(), "host", &policy, &payload).is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(outside.path(), home.path().join("escape")).unwrap();
+        payload["cwd"] = json!(home.path().join("escape"));
+        assert!(resolve_turn(home.path(), "host", &policy, &payload).is_err());
+    }
+    payload = turn(home.path());
+    let mut denied = policy;
+    denied.adapters.clear();
+    assert!(resolve_turn(home.path(), "host", &denied, &payload).is_err());
+}
+
+fn cursor_status() -> StatusOperation {
+    StatusOperation {
+        argv: vec!["status".into(), "--format".into(), "json".into()],
+        timeout_seconds: 2,
+        signed_out_pattern: None,
+        success_json_field: Some("isAuthenticated".into()),
+        success_json_value: Some(json!(true)),
+    }
+}
+
+#[test]
+fn status_requires_exact_json_boolean_and_handles_signed_out() {
+    let spec = cursor_status();
+    for (value, expected) in [
+        ("false", "logged_out"),
+        ("true", "logged_in"),
+        ("\"true\"", "logged_out"),
+        ("null", "logged_out"),
+    ] {
+        assert_eq!(
+            classify_status(
+                true,
+                format!("{{\"isAuthenticated\":{value}}}").as_bytes(),
+                b"",
+                &spec
+            )
+            .unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        classify_status(false, b"{\"isAuthenticated\":true}", b"", &spec).unwrap(),
+        "logged_out"
+    );
+    assert!(classify_status(true, b"not json", b"", &spec).is_err());
+    let spec = StatusOperation {
+        success_json_field: None,
+        success_json_value: None,
+        signed_out_pattern: Some("(?i)\\bnot authenticated\\b".into()),
+        ..spec
+    };
+    assert_eq!(
+        classify_status(true, b"", b"Not authenticated", &spec).unwrap(),
+        "logged_out"
+    );
+}
+
+async fn next(events: &mut mpsc::Receiver<Event>) -> Frame {
+    match tokio::time::timeout(Duration::from_secs(10), events.recv())
+        .await
+        .expect("frame timeout")
+        .expect("runner closed")
+    {
+        Event::Read(Ok(Some(frame))) => frame,
+        _ => panic!("unexpected runner event"),
+    }
+}
+
+async fn start(home: &Path) -> (Outbox, mpsc::Receiver<Event>, tokio::task::JoinHandle<()>) {
+    let pipe = Outbox::default();
+    let (sender, mut events) = mpsc::channel(64);
+    let task = tokio::task::spawn_local(serve(
+        home.to_owned(),
+        pipe.clone(),
+        sender,
+        "ab".repeat(32),
+    ));
+    assert_eq!(next(&mut events).await.envelope.kind, "runner_ready");
+    pipe.enable_data(true);
+    (pipe, events, task)
+}
+
+async fn stop(pipe: Outbox, mut events: mpsc::Receiver<Event>, task: tokio::task::JoinHandle<()>) {
+    assert!(pipe.priority(Frame::new(0, "runner_shutdown", json!({}))));
+    assert_eq!(next(&mut events).await.envelope.kind, "runner_stopped");
+    task.await.unwrap();
+}
+
+async fn http_server(hang: bool) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = vec![];
+        let mut buffer = [0; 4096];
+        let end = loop {
+            let n = socket.read(&mut buffer).await.unwrap();
+            assert!(n > 0);
+            request.extend_from_slice(&buffer[..n]);
+            if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                break end + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+        assert!(headers.starts_with("post /v1/chat/completions "));
+        assert!(!headers.contains("authorization:"));
+        let len: usize = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        while request.len() < end + len {
+            let n = socket.read(&mut buffer).await.unwrap();
+            assert!(n > 0);
+            request.extend_from_slice(&buffer[..n]);
+        }
+        let body: Value = serde_json::from_slice(&request[end..end + len]).unwrap();
+        assert_eq!(body["model"], "m");
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n").await.unwrap();
+        if hang {
+            let n = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut buffer))
+                .await
+                .expect("request cancelled")
+                .unwrap();
+            assert_eq!(n, 0);
+        } else {
+            socket.write_all(b"data: [DONE]\n\n").await.unwrap();
+        }
+    });
+    (url, task)
+}
+
+#[tokio::test]
+async fn openai_streams_frames_and_cancellation_closes_http() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for hang in [false, true] {
+                let home = setup();
+                let (url, server) = http_server(hang).await;
+                write_policy(
+                    home.path(),
+                    json!({"local_llm":{"local":{"url":url,"models":["m"]}}}),
+                );
+                let (pipe, mut events, task) = start(home.path()).await;
+                let mut payload = turn(home.path());
+                payload["route"]["driver"] = json!("openai.chat");
+                payload["connection"] =
+                    json!({"kind":"local_llm","local_llm":"local","provider":"openai_compat"});
+                assert!(pipe.push(Frame::new(1, "turn_start", payload)));
+                let delta = next(&mut events).await;
+                assert_eq!(delta.envelope.kind, "delta");
+                assert_eq!(delta.payload().unwrap()["text"], "hello");
+                if hang {
+                    assert!(pipe.priority(Frame::new(1, "turn_cancel", json!({}))));
+                } else {
+                    let result = next(&mut events).await;
+                    assert_eq!(result.envelope.kind, "done");
+                    assert_eq!(result.payload().unwrap()["text"], "hello");
+                }
+                assert_eq!(next(&mut events).await.envelope.kind, "runner_stream_done");
+                server.await.unwrap();
+                stop(pipe, events, task).await;
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rust_session_collection_redacts_every_string_and_rejects_source() {
+    let home = setup();
+    let user = tempfile::tempdir().unwrap();
+    let root = user.path().join(".claude/projects/project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("session.jsonl"),concat!(
+        "{\"type\":\"user\",\"sessionId\":\"sk-sessionsecret\",\"message\":{\"content\":\"hello sk-promptsecret\"}}\n",
+        "{\"type\":\"assistant\",\"message\":{\"content\":\"Bearer responsesecret\",\"model\":\"sk-modelsecret\"}}\n"
+    )).unwrap();
+    let policy = policy(home.path()).unwrap();
+    let (sender, mut events) = mpsc::channel(16);
+    collect::run(
+        &sender,
+        3,
+        &policy,
+        &json!({"source_kind":"claude"}),
+        user.path(),
+    )
+    .await
+    .unwrap();
+    let batch = next(&mut events).await;
+    assert_eq!(batch.envelope.kind, "session_collect_batch");
+    let raw = batch.payload().unwrap();
+    assert_eq!(raw["turns"].as_array().unwrap().len(), 1);
+    assert!(batch.body.contains("[REDACTED]"));
+    for secret in [
+        "sk-sessionsecret",
+        "sk-promptsecret",
+        "responsesecret",
+        "sk-modelsecret",
+    ] {
+        assert!(!batch.body.contains(secret));
+    }
+    assert_eq!(
+        next(&mut events).await.envelope.kind,
+        "session_collect_done"
+    );
+    assert!(
+        collect::run(
+            &sender,
+            4,
+            &policy,
+            &json!({"source_kind":"grok"}),
+            user.path()
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        collect::run(&sender, 4, &policy, &json!({"max_files":-1}), user.path())
+            .await
+            .is_err()
+    );
+}
+
+#[cfg(unix)]
+fn approved_cli(home: &Path, bytes: &[u8]) -> String {
+    let document=json!({"schema":"kotoyose.provider-data/1","identity":{"id":"fake-cli","profile_id":"fake-cli","display_name":"Fake CLI","publisher":"Test"},"driver":{"id":"cli.acp","contract_version":1},"platforms":{crate::declarations::platform_key():{"max_capability":"read","install":{"version":"1.0.0","urls":["https://example.com/fake"],"sha256":hash(bytes),"format":"raw","binary":"fake-cli"}}},"connection_kinds":["subscription"],"network":{"download_hosts":["example.com"],"login_hosts":[],"runtime_hosts":[]},"operations":{"login":{"argv":["login"],"timeout_seconds":30},"status":{"argv":["status","--format","json"],"timeout_seconds":15}},"acp":{"argv":["acp","--model","{model}"],"placeholders":["model"]}}).to_string();
+    let sha = hash(document.as_bytes());
+    declarations::store(
+        home,
+        &json!({"offers":[{"id":"fake-cli","sha256":sha,"document":document}]}),
+    )
+    .unwrap();
+    declarations::approve(home, "fake-cli", &sha, "read", false).unwrap();
+    install_artifact(home, &"ab".repeat(32), "fake-cli", &sha, bytes).unwrap();
+    sha
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn managed_acp_streams_and_sends_cancel_without_python() {
+    tokio::task::LocalSet::new().run_until(async {
+        for hang in [false,true] {
+            let home=setup();
+            let marker=home.path().join("cancelled");
+            let ending=if hang {format!("IFS= read -r cancel\nprintf '%s' \"$cancel\" > '{}'\n",marker.display())} else {"printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"stopReason\":\"end_turn\"}}'\n".into()};
+            let script=format!(r#"#!/bin/sh
+IFS= read -r init
+printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1}}}}'
+IFS= read -r new
+printf '%s\n' '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s","models":{{"availableModels":[{{"modelId":"m"}}]}}}}}}'
+IFS= read -r model
+printf '%s\n' '{{"jsonrpc":"2.0","id":3,"result":{{}}}}'
+IFS= read -r prompt
+printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"native"}}}}}}}}'
+{ending}"#);
+            let sha=approved_cli(home.path(),script.as_bytes());
+            let (pipe,mut events,task)=start(home.path()).await;
+            let mut payload=turn(home.path()); payload["route"]=json!({"driver":"cli.acp","profile":"fake-cli","model":"m"}); payload["declaration_sha256"]=json!(sha);
+            assert!(pipe.push(Frame::new(2,"turn",payload)));
+            let delta=next(&mut events).await; assert_eq!(delta.envelope.kind,"delta","{}",delta.body); assert_eq!(delta.payload().unwrap()["text"],"native");
+            if hang {pipe.priority(Frame::new(2,"cancel",json!({})));} else {assert_eq!(next(&mut events).await.envelope.kind,"result");}
+            assert_eq!(next(&mut events).await.envelope.kind,"runner_stream_done");
+            if hang {
+                tokio::time::timeout(Duration::from_secs(3),async {while !marker.exists() {tokio::time::sleep(Duration::from_millis(10)).await;}}).await.unwrap();
+                assert!(std::fs::read_to_string(&marker).unwrap().contains("session/cancel"));
+            }
+            stop(pipe,events,task).await;
+        }
+    }).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn declared_cursor_status_runs_pinned_command_and_rejects_tampering() {
+    let home = setup();
+    let marker = home.path().join("logged-in");
+    let script = format!(
+        "#!/bin/sh\ntest \"$*\" = 'status --format json' || exit 2\nif test -e '{}'; then printf '%s' '{{\"isAuthenticated\":true}}'; else printf '%s' '{{\"isAuthenticated\":false}}'; fi\n",
+        marker.display()
+    );
+    let sha = approved_cli(home.path(), script.as_bytes());
+    let policy = policy(home.path()).unwrap();
+    let payload = json!({"provider":"fake-cli","command":["status","--format","json"],"declaration_sha256":sha});
+    let (command, spec) = resolve_status(home.path(), &"ab".repeat(32), &policy, &payload).unwrap();
+    assert_eq!(status(&command, &spec).await.unwrap(), "logged_out");
+    std::fs::write(marker, "").unwrap();
+    assert_eq!(status(&command, &spec).await.unwrap(), "logged_in");
+    let mut invalid = payload.clone();
+    invalid["command"] = json!(["arbitrary"]);
+    assert!(resolve_status(home.path(), &"ab".repeat(32), &policy, &invalid).is_err());
+    invalid = payload;
+    invalid["declaration_sha256"] = json!("00".repeat(32));
+    assert!(resolve_status(home.path(), &"ab".repeat(32), &policy, &invalid).is_err());
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&command[0], std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&command[0], "corrupt").unwrap();
+    invalid["declaration_sha256"] = json!(sha);
+    assert!(resolve_status(home.path(), &"ab".repeat(32), &policy, &invalid).is_err());
+}
+
+#[tokio::test]
+async fn native_hello_and_runner_work_without_a_python_bundle() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let home = setup();
+            let hello = crate::link::hello_frame(home.path(), None, &"ab".repeat(32))
+                .await
+                .unwrap();
+            let payload = hello.payload().unwrap();
+            for feature in ["session-collect/1", "local-llm/1"] {
+                assert!(
+                    payload["features"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(feature))
+                );
+            }
+            assert_eq!(payload["session_import_sources"], json!(["claude"]));
+            let pipe = Outbox::default();
+            let mut runner = crate::runner::Runner::start(
+                home.path(),
+                Duration::from_secs(30),
+                &pipe,
+                false,
+                &"ab".repeat(32),
+            )
+            .unwrap();
+            let ready = next(&mut runner.events).await;
+            runner.ready(&ready, &pipe).unwrap();
+            let mut payload = turn(home.path());
+            payload["route"]["driver"] = json!("disallowed");
+            pipe.push(Frame::new(4, "turn", payload));
+            assert_eq!(next(&mut runner.events).await.envelope.kind, "error");
+            assert_eq!(
+                next(&mut runner.events).await.envelope.kind,
+                "runner_stream_done"
+            );
+            runner
+                .shutdown(&pipe, tokio::time::Instant::now(), "idle")
+                .unwrap();
+            let stopped = next(&mut runner.events).await;
+            runner.stopped(&stopped).unwrap();
+            runner.close("idle").await.unwrap();
+        })
+        .await;
+}
+
+#[test]
+fn local_llm_needs_no_filesystem_root_but_limits_models_and_cwd() {
+    let home = setup();
+    write_policy(
+        home.path(),
+        json!({"workspace_roots":[],"local_llm":{"local":{"url":"http://127.0.0.1:11434/v1","models":["m"]}}}),
+    );
+    let policy = policy(home.path()).unwrap();
+    let payload = json!({"route":{"driver":"openai.chat","model":"m"},"connection":{"local_llm":"local"},"prompt":{"text":"hello"}});
+    let (_, request) = resolve_turn(home.path(), "host", &policy, &payload).unwrap();
+    assert!(request.cwd.is_none());
+    let mut invalid = payload.clone();
+    invalid["route"]["model"] = json!("unapproved");
+    assert!(resolve_turn(home.path(), "host", &policy, &invalid).is_err());
+    invalid = payload;
+    invalid["cwd"] = json!(home.path());
+    assert!(resolve_turn(home.path(), "host", &policy, &invalid).is_err());
+}

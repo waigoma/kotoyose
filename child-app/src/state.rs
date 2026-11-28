@@ -411,22 +411,35 @@ pub async fn catalog(home: &Path, python: Option<&Path>) -> Result<Catalog> {
     let source = fs::read_to_string(home.join("policy.json")).context("cannot read policy.json")?;
     let policy = Policy::parse(&source)?;
     policy.validate(home)?;
-    let mut available = match available_adapters(home, python).await {
-        Ok(adapters) => adapters,
-        Err(crate::components::AvailabilityError::Busy) => {
-            let mut adapters = crate::components::cached_adapters(home, python).await;
-            adapters.extend(legacy_adapters(python));
-            adapters
+    let mut available = if crate::native_runner::is_default() {
+        [
+            "claude",
+            "claude.agent-sdk",
+            "codex",
+            "codex.app-server",
+            "codex.app_server",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    } else {
+        match available_adapters(home, python).await {
+            Ok(adapters) => adapters,
+            Err(crate::components::AvailabilityError::Busy) => {
+                let mut adapters = crate::components::cached_adapters(home, python).await;
+                adapters.extend(legacy_adapters(python));
+                adapters
+            }
+            Err(error)
+                if policy
+                    .adapters
+                    .iter()
+                    .any(|name| crate::components::manages_adapter(name)) =>
+            {
+                return Err(error.into());
+            }
+            Err(_) => legacy_adapters(python),
         }
-        Err(error)
-            if policy
-                .adapters
-                .iter()
-                .any(|name| crate::components::manages_adapter(name)) =>
-        {
-            return Err(error.into());
-        }
-        Err(_) => legacy_adapters(python),
     };
     let providers: Vec<_> = crate::declarations::installed_providers(home.to_owned())
         .await

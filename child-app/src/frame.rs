@@ -142,7 +142,7 @@ pub enum Operation {
 impl Operation {
     pub fn start(kind: &str) -> Option<Self> {
         match kind {
-            "turn" => Some(Self::Turn),
+            "turn" | "turn_start" => Some(Self::Turn),
             "login" => Some(Self::Login),
             "status" => Some(Self::Status),
             "quota" => Some(Self::Quota),
@@ -163,10 +163,14 @@ impl Operation {
 
     pub fn output(self, kind: &str) -> Option<bool> {
         match (self, kind) {
-            (Self::Turn, "delta" | "event" | "mcp_request")
+            (
+                Self::Turn,
+                "delta" | "event" | "mcp_request" | "turn_event" | "tool_call"
+                | "permission_request",
+            )
             | (Self::Login, "login_output")
             | (Self::SessionCollect, "session_collect_batch") => Some(false),
-            (Self::Turn, "result" | "error")
+            (Self::Turn, "result" | "done" | "error")
             | (Self::Login, "login_exit" | "login_error")
             | (Self::Status, "status_result" | "status_error")
             | (Self::Quota, "quota_result" | "quota_error")
