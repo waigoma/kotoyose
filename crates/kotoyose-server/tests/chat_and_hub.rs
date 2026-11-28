@@ -1,0 +1,882 @@
+use async_trait::async_trait;
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use kotoyose_domain::{
+    Alias, AuthConfig, ClientPolicy, ConfigV2, Connection, DataPolicy, Driver, Placement, Pool,
+    Surface, TurnEvent,
+};
+use kotoyose_runtime::{AgentDriver, RuntimeError, TurnRequest, TurnStream};
+use kotoyose_server::{AdminAuthConfig, AppState, build_router};
+use kotoyose_storage::StoragePool;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tower::ServiceExt;
+
+struct Mock {
+    approval: bool,
+    dropped: Arc<AtomicBool>,
+}
+struct Dropped(Arc<AtomicBool>);
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+#[async_trait]
+impl AgentDriver for Mock {
+    async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
+        if req.model == "limited" {
+            return Ok(Box::pin(futures_util::stream::iter([TurnEvent::Error {
+                code: "rate_limited".into(),
+                message: "busy".into(),
+                retryable: true,
+            }])));
+        }
+        let approval = self.approval;
+        let dropped = self.dropped.clone();
+        Ok(Box::pin(async_stream::stream! {
+            let _guard=Dropped(dropped);
+            if approval {
+                let (event,pending)=req.approvals.as_ref().expect("approvals enabled").request("tool","Permission","read").unwrap();
+                yield event;
+                assert_eq!(pending.wait().await.unwrap(),kotoyose_domain::ApprovalDecision::AllowOnce);
+            }
+            yield TurnEvent::TextDelta {text:"hello".into()};
+            if req.model=="hang" { std::future::pending::<()>().await; }
+            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None};
+            yield TurnEvent::Done {runtime_session_id:Some("native-id".into()),finish_reason:"stop".into()};
+        }))
+    }
+}
+fn config() -> ConfigV2 {
+    let mut c = ConfigV2::default();
+    c.connections.insert(
+        "local".into(),
+        Connection {
+            driver: Driver::Openai,
+            auth: AuthConfig::LocalLlm {
+                base_url: "http://localhost:9".into(),
+            },
+            on: Placement::Local,
+            provider: None,
+            data_policy: DataPolicy::NoTraining,
+            show_quota: false,
+        },
+    );
+    for (name, model) in [("fast", "ok"), ("primary", "limited"), ("hang", "hang")] {
+        c.aliases.insert(
+            name.into(),
+            Alias {
+                connection: "local".into(),
+                model: model.into(),
+                ..Default::default()
+            },
+        );
+    }
+    c.pools.insert(
+        "pool".into(),
+        Pool {
+            candidates: vec!["primary".into(), "fast".into()],
+            ..Default::default()
+        },
+    );
+    c.clients.insert(
+        "caller".into(),
+        ClientPolicy {
+            aliases: vec!["*".into()],
+            places: vec![Placement::Local, Placement::Child("child".into())],
+            max_surface: Surface::Read,
+            ..Default::default()
+        },
+    );
+    c
+}
+fn state(config: ConfigV2, approval: bool) -> (Arc<AppState>, Arc<AtomicBool>) {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let drivers: HashMap<String, Arc<dyn AgentDriver>> = HashMap::from([(
+        "local".into(),
+        Arc::new(Mock {
+            approval,
+            dropped: dropped.clone(),
+        }) as Arc<dyn AgentDriver>,
+    )]);
+    (
+        AppState::with_drivers(
+            config,
+            None,
+            StoragePool::memory(),
+            AdminAuthConfig::new("admin", None),
+            None,
+            drivers,
+        ),
+        dropped,
+    )
+}
+fn request(method: &str, path: &str, body: Value, token: Option<&str>) -> Request<Body> {
+    let mut r = Request::builder()
+        .method(method)
+        .uri(format!("http://localhost{path}"))
+        .header("origin", "http://localhost")
+        .header("x-kotoyose-admin", "1")
+        .header("content-type", "application/json");
+    if let Some(token) = token {
+        r = r.header("authorization", format!("Bearer {token}"));
+    }
+    r.body(Body::from(body.to_string())).unwrap()
+}
+fn chat(path: &str, model: &str, stream: bool, token: Option<&str>) -> Request<Body> {
+    let mut r = request(
+        "POST",
+        path,
+        json!({"model":model,"stream":stream,"messages":[{"role":"user","content":"hi"}]}),
+        token,
+    );
+    r.headers_mut()
+        .insert("x-conversation-key", "conversation".parse().unwrap());
+    r
+}
+async fn json_body(response: axum::response::Response) -> Value {
+    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+async fn send(app: &Router, r: Request<Body>) -> axum::response::Response {
+    app.clone().oneshot(r).await.unwrap()
+}
+
+#[tokio::test]
+async fn completions_and_sse_persist_for_admin_and_client() {
+    for admin in [false, true] {
+        let (state, _) = state(config(), false);
+        let (_, token) = state.api_keys.create("key", Some("caller")).await.unwrap();
+        let app = build_router(state.clone());
+        let (path, token, owner) = if admin {
+            ("/admin/chat/completions", None, "admin")
+        } else {
+            ("/v1/chat/completions", Some(token.as_str()), "key")
+        };
+        let response = send(&app, chat(path, "fast", false, token)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-session-event"], "created");
+        assert_eq!(response.headers()["x-resolved-model"], "fast");
+        let body = json_body(response).await;
+        assert_eq!(body["choices"][0]["message"]["content"], "hello");
+        assert_eq!(body["usage"]["completion_tokens"], 2);
+        for events in [false, true] {
+            let mut r = chat(path, "fast", true, token);
+            if events {
+                r.headers_mut()
+                    .insert("x-kotoyose-events", "true".parse().unwrap());
+            }
+            let response = send(&app, r).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["x-session-event"], "resumed");
+            let text = String::from_utf8(
+                response
+                    .into_body()
+                    .collect()
+                    .await
+                    .unwrap()
+                    .to_bytes()
+                    .to_vec(),
+            )
+            .unwrap();
+            assert!(text.contains("[DONE]"));
+            assert!(text.contains("hello"));
+            assert_eq!(text.contains("event: kotoyose"), events);
+        }
+        let detail = state
+            .sessions
+            .get_session_detail("conversation", None, None, Some(owner))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.interactions.len(), 3);
+        for r in detail.interactions {
+            assert_eq!(r.status, "completed");
+            assert_eq!(r.runtime_session_id.as_deref(), Some("native-id"));
+            assert_eq!(state.sessions.list_events(r.id).await.unwrap().len(), 3);
+        }
+    }
+}
+#[tokio::test]
+async fn pool_failover_commits_secondary_headers_and_cooldown() {
+    let (state, _) = state(config(), false);
+    let app = build_router(state.clone());
+    let response = send(&app, chat("/admin/chat/completions", "pool", true, None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-resolved-model"], "fast");
+    assert!(
+        state.pool_state.read().await["pool/primary"]
+            .cooldown_until
+            .is_some()
+    );
+    let text = response.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&text).contains("[DONE]"));
+}
+#[tokio::test]
+async fn approval_roundtrip_and_cross_client_isolation() {
+    for admin in [false, true] {
+        let (state, _) = state(config(), true);
+        let (_, a) = state.api_keys.create("a", Some("caller")).await.unwrap();
+        let (_, b) = state.api_keys.create("b", Some("caller")).await.unwrap();
+        let app = build_router(state);
+        let path = if admin {
+            "/admin/chat/completions"
+        } else {
+            "/v1/chat/completions"
+        };
+        let mut req = chat(path, "fast", true, (!admin).then_some(a.as_str()));
+        req.headers_mut()
+            .insert("x-kotoyose-events", "1".parse().unwrap());
+        req.headers_mut()
+            .insert("x-kotoyose-approvals", "1".parse().unwrap());
+        let response = send(&app, req).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut body = response.into_body();
+        let data = tokio::time::timeout(Duration::from_secs(2), body.frame())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        let event: Value = serde_json::from_str(
+            String::from_utf8_lossy(&data)
+                .lines()
+                .find_map(|s| s.strip_prefix("data: "))
+                .unwrap(),
+        )
+        .unwrap();
+        let id = event["request_id"].as_str().unwrap();
+        let cross = send(
+            &app,
+            request(
+                "POST",
+                &format!("/v1/chat/approvals/{id}"),
+                json!({"decision":"allow_once"}),
+                Some(&b),
+            ),
+        )
+        .await;
+        assert_eq!(cross.status(), StatusCode::NOT_FOUND);
+        let prefix = if admin { "/admin" } else { "/v1" };
+        let response = send(
+            &app,
+            request(
+                "POST",
+                &format!("{prefix}/chat/approvals/{id}"),
+                json!({"decision":"allow_once"}),
+                (!admin).then_some(a.as_str()),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let remaining = tokio::time::timeout(Duration::from_secs(2), body.collect())
+            .await
+            .unwrap()
+            .unwrap()
+            .to_bytes();
+        assert!(String::from_utf8_lossy(&remaining).contains("[DONE]"));
+    }
+}
+#[tokio::test]
+async fn disconnect_drops_runtime_stream() {
+    let (state, dropped) = state(config(), false);
+    let app = build_router(state);
+    let response = send(&app, chat("/admin/chat/completions", "hang", true, None)).await;
+    let mut body = response.into_body();
+    let _ = body.frame().await;
+    drop(body);
+    tokio::task::yield_now().await;
+    assert!(dropped.load(Ordering::SeqCst));
+}
+#[tokio::test]
+async fn child_dispatch_roundtrip() {
+    let mut c = config();
+    let mut child = c.connections["local"].clone();
+    child.on = Placement::Child("child".into());
+    c.connections.insert("child".into(), child);
+    c.aliases.insert(
+        "remote".into(),
+        Alias {
+            connection: "child".into(),
+            model: "remote".into(),
+            place: Placement::Child("child".into()),
+            ..Default::default()
+        },
+    );
+    let (state, _) = state(c, false);
+    let (_, token) = state.api_keys.create("key", Some("caller")).await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    state.child_hub.register_child("child", tx);
+    let hub = state.child_hub.clone();
+    let task = tokio::spawn(async move {
+        let frame = rx.recv().await.unwrap();
+        assert_eq!(frame.kind, "turn");
+        assert_eq!(frame.payload["alias"], "remote");
+        hub.handle_incoming_frame(
+            "child",
+            kotoyose_protocol::Frame {
+                stream: frame.stream,
+                kind: "delta".into(),
+                payload: json!({"text":"remote hello"}),
+            },
+        )
+        .await
+        .unwrap();
+        hub.handle_incoming_frame(
+            "child",
+            kotoyose_protocol::Frame {
+                stream: frame.stream,
+                kind: "result".into(),
+                payload: json!({"text":"remote hello","finish_reason":"stop"}),
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let app = build_router(state);
+    let response = send(
+        &app,
+        chat("/v1/chat/completions", "remote", false, Some(&token)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(response).await["choices"][0]["message"]["content"],
+        "remote hello"
+    );
+    task.await.unwrap();
+}
+#[tokio::test]
+async fn continue_preview_transfer_policy_and_scope() {
+    let (state, _) = state(config(), false);
+    let (_, a) = state.api_keys.create("a", Some("caller")).await.unwrap();
+    let (_, b) = state.api_keys.create("b", Some("caller")).await.unwrap();
+    let app = build_router(state.clone());
+    assert_eq!(
+        send(&app, chat("/v1/chat/completions", "fast", false, Some(&a)))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let body = json!({"source_conversation_key":"conversation","model":"fast","message":"next"});
+    let preview = send(
+        &app,
+        request(
+            "POST",
+            "/admin/sessions/handoff-preview",
+            body.clone(),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    assert!(
+        json_body(preview).await["summary"]
+            .as_str()
+            .unwrap()
+            .contains("hello")
+    );
+    let cross = send(
+        &app,
+        request("POST", "/v1/sessions/continue", body.clone(), Some(&b)),
+    )
+    .await;
+    assert_eq!(cross.status(), StatusCode::NOT_FOUND);
+    let continued = send(
+        &app,
+        request("POST", "/v1/sessions/continue", body.clone(), Some(&a)),
+    )
+    .await;
+    assert_eq!(continued.status(), StatusCode::OK);
+    assert_ne!(
+        json_body(continued).await["conversation_key"],
+        "conversation"
+    );
+    state
+        .config
+        .write()
+        .await
+        .connections
+        .get_mut("local")
+        .unwrap()
+        .data_policy = DataPolicy::TrainingAllowed;
+    let blocked = send(
+        &app,
+        request("POST", "/admin/sessions/continue", body, None),
+    )
+    .await;
+    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+    let preview = send(
+        &app,
+        request(
+            "POST",
+            "/admin/sessions/handoff-preview",
+            json!({"source_conversation_key":"conversation","model":"fast"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(preview).await["transfer_policy"]["allowed"],
+        false
+    );
+}
+#[tokio::test]
+async fn crud_validates_references_csrf_and_persists_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    let state = AppState::new(
+        ConfigV2::default(),
+        Some(path.clone()),
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        None,
+    );
+    let app = build_router(state.clone());
+    for (kind, name, body) in [
+        (
+            "connections",
+            "local",
+            json!({"driver":"openai","auth":{"kind":"local_llm","base_url":"http://localhost:9"}}),
+        ),
+        ("aliases", "fast", json!({"connection":"local","model":"m"})),
+        ("pools", "pool", json!({"candidates":["fast"]})),
+        ("mcps", "mcp", json!({"type":"stdio","command":"true"})),
+    ] {
+        let path = format!("/admin/{kind}/{name}");
+        let mut req = request("PUT", &path, body.clone(), None);
+        req.headers_mut().remove("x-kotoyose-admin");
+        assert_eq!(send(&app, req).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            send(&app, request("PUT", &path, body, None)).await.status(),
+            StatusCode::OK
+        );
+        let response = send(
+            &app,
+            request("GET", &format!("/admin/{kind}"), json!({}), None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(json_body(response).await[kind][name].is_object());
+    }
+    assert!(ConfigV2::from_yaml_str(&tokio::fs::read_to_string(&path).await.unwrap()).is_ok());
+    assert_eq!(
+        send(
+            &app,
+            request("DELETE", "/admin/connections/local", json!({}), None)
+        )
+        .await
+        .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    for path in ["/admin/pools/state", "/admin/browse?path=/tmp"] {
+        assert_eq!(
+            send(&app, request("GET", path, json!({}), None))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+    }
+    for path in [
+        "/admin/pools/pool",
+        "/admin/aliases/fast",
+        "/admin/connections/local",
+        "/admin/mcps/mcp",
+    ] {
+        assert_eq!(
+            send(&app, request("DELETE", path, json!({}), None))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+#[tokio::test]
+async fn enrollment_is_single_use_and_expires() {
+    let hub = kotoyose_server::child_hub::ChildHub::default();
+    let code = hub.issue_enrollment("child".into(), Duration::from_secs(1));
+    assert_eq!(hub.verify_enrollment(&code).as_deref(), Some("child"));
+    assert!(hub.verify_enrollment(&code).is_none());
+    let code = hub.issue_enrollment("child".into(), Duration::ZERO);
+    assert!(hub.verify_enrollment(&code).is_none());
+}
+
+#[tokio::test]
+async fn child_approval_is_remapped_and_forwarded() {
+    let (state, _) = state(config(), false);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    state.child_hub.register_child("child", tx);
+    let request: kotoyose_protocol::TurnStartRequest =
+        serde_json::from_value(json!({"alias":"remote","prompt":"hi"})).unwrap();
+    let approvals = Arc::new(kotoyose_runtime::TurnApprovals::new(
+        state.approvals.clone(),
+        "owner",
+    ));
+    let mut stream = state
+        .child_hub
+        .dispatch_turn_with_approvals("child", request, Some(approvals))
+        .await
+        .unwrap();
+    let start = rx.recv().await.unwrap();
+    state.child_hub.handle_incoming_frame("child",kotoyose_protocol::Frame {stream:start.stream,kind:"permission_request".into(),payload:json!({"type":"permission_request","request_id":"child-id","tool_call_id":"tool","title":"Read","tool_kind":"read"})}).await.unwrap();
+    use futures_util::StreamExt;
+    let event = stream.next().await.unwrap();
+    let TurnEvent::PermissionRequest { request_id, .. } = event else {
+        panic!("expected permission")
+    };
+    assert_ne!(request_id, "child-id");
+    assert!(!state.approvals.decide(
+        "other",
+        &request_id,
+        kotoyose_domain::ApprovalDecision::AllowOnce
+    ));
+    assert!(state.approvals.decide(
+        "owner",
+        &request_id,
+        kotoyose_domain::ApprovalDecision::AllowOnce
+    ));
+    let task = tokio::spawn(async move { stream.next().await });
+    let reply = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.kind, "permission_response");
+    assert_eq!(reply.payload["request_id"], "child-id");
+    assert_eq!(reply.payload["decision"], "allow_once");
+    state
+        .child_hub
+        .handle_incoming_frame(
+            "child",
+            kotoyose_protocol::Frame {
+                stream: start.stream,
+                kind: "result".into(),
+                payload: json!({"text":"","finish_reason":"stop"}),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(task.await.unwrap(), Some(TurnEvent::Done { .. })));
+}
+
+#[tokio::test]
+async fn websocket_uses_framed_protocol_and_rejects_reused_codes() {
+    use futures_util::{SinkExt, StreamExt};
+    let (state, _) = state(config(), false);
+    let code = state
+        .child_hub
+        .issue_enrollment("ws-child".into(), Duration::from_secs(60));
+    let app = build_router(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = format!("ws://{addr}/child/ws?code={code}");
+    let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let hello = kotoyose_protocol::encode_frame(
+        0,
+        "hello",
+        &json!({"protocol":1,"version":"test","platform":"linux","features":[]}),
+    )
+    .unwrap();
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Binary(hello))
+        .await
+        .unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let frame = kotoyose_protocol::decode_frame(&reply.into_data()).unwrap();
+    assert_eq!(frame.kind, "hello_ok");
+    assert!(state.child_hub.names().contains(&"ws-child".into()));
+    assert!(tokio_tungstenite::connect_async(&url).await.is_err());
+    socket.close(None).await.unwrap();
+    server.abort();
+}
+
+#[tokio::test]
+async fn crud_prompts_skills_reload_import_and_bump_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.yml");
+    let state = AppState::new(
+        ConfigV2::default(),
+        Some(config_path.clone()),
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        None,
+    );
+    let app = build_router(state.clone());
+    for plural in ["prompts", "skills"] {
+        let response = send(
+            &app,
+            request(
+                "PUT",
+                &format!("/admin/{plural}/example"),
+                json!({"path":"/tmp/example.md"}),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            send(
+                &app,
+                request(
+                    "DELETE",
+                    &format!("/admin/{plural}/example"),
+                    json!({}),
+                    None
+                )
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+    }
+    let yaml = "version: 2\nprompts:\n  loaded:\n    path: /tmp/prompt.md\n";
+    tokio::fs::write(&config_path, yaml).await.unwrap();
+    assert_eq!(
+        send(&app, request("POST", "/admin/reload", json!({}), None))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert!(state.config.read().await.prompts.contains_key("loaded"));
+    tokio::fs::write(&config_path, "version: 9").await.unwrap();
+    assert_eq!(
+        send(&app, request("POST", "/admin/reload", json!({}), None))
+            .await
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert!(state.config.read().await.prompts.contains_key("loaded"));
+    let transcript = dir.path().join("session.jsonl");
+    tokio::fs::write(&transcript,format!("{}\n{}\n",json!({"type":"user","sessionId":"imported","message":{"content":"hi sk-secret123"}}),json!({"type":"assistant","message":{"model":"test","content":[{"type":"text","text":"reply"}]}}))).await.unwrap();
+    let response = send(
+        &app,
+        request(
+            "POST",
+            "/admin/imports/run",
+            json!({"source_kind":"claude","path":transcript}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["imported"], 1);
+    let detail = state
+        .sessions
+        .get_session_detail("imported", None, None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!detail.interactions[0].prompt.contains("sk-secret123"));
+    assert_eq!(detail.interactions[0].response.as_deref(), Some("reply"));
+    let response = send(
+        &app,
+        request(
+            "POST",
+            "/admin/provider-declarations/grok-build/bump-version",
+            json!({"version":"invalid"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let response = send(
+        &app,
+        request(
+            "POST",
+            "/admin/provider-declarations/grok-build/bump-version",
+            json!({"version":"1.2.3","url_overrides":{"unknown":["http://localhost/"]}}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn policy_csrf_and_admin_visibility() {
+    let mut c = config();
+    c.clients.get_mut("caller").unwrap().aliases = vec!["fast".into()];
+    let (state, _) = state(c, false);
+    let (_, token) = state.api_keys.create("key", Some("caller")).await.unwrap();
+    let app = build_router(state.clone());
+    assert_eq!(
+        send(
+            &app,
+            chat("/v1/chat/completions", "pool", false, Some(&token))
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(
+            &app,
+            chat("/v1/chat/completions", "primary", false, Some(&token))
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    let mut cwd = chat("/v1/chat/completions", "fast", false, Some(&token));
+    *cwd.body_mut() = Body::from(
+        json!({"model":"fast","messages":[{"role":"user","content":"hi"}],"cwd":"/etc"})
+            .to_string(),
+    );
+    assert_eq!(send(&app, cwd).await.status(), StatusCode::FORBIDDEN);
+    let limited = request(
+        "POST",
+        "/v1/chat/completions",
+        json!({"model":"fast","messages":[{"role":"user","content":"hi"}],"max_tokens":10}),
+        Some(&token),
+    );
+    assert_eq!(
+        send(&app, limited).await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let mut missing_csrf = chat("/admin/chat/completions", "fast", false, None);
+    missing_csrf.headers_mut().remove("x-kotoyose-admin");
+    assert_eq!(
+        send(&app, missing_csrf).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(&app, chat("/admin/chat/completions", "fast", false, None))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let response = send(
+        &app,
+        request("GET", "/admin/sessions/conversation", json!({}), None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(response).await["turns"].as_array().unwrap().len(),
+        1
+    );
+    let (_, reserved) = state
+        .api_keys
+        .create("admin", Some("caller"))
+        .await
+        .unwrap();
+    assert_eq!(
+        send(
+            &app,
+            chat("/v1/chat/completions", "fast", false, Some(&reserved))
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn child_controls_and_declaration_push_use_correct_streams() {
+    let (state, _) = state(config(), false);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let old = state.child_hub.register_child("child", tx.clone());
+    let current = state.child_hub.register_child("child", tx);
+    state.child_hub.disconnect("child", &old);
+    assert!(state.child_hub.is_current("child", &current));
+    let hub = state.child_hub.clone();
+    let peer = tokio::spawn(async move {
+        let frame = rx.recv().await.unwrap();
+        assert_eq!(frame.kind, "status");
+        assert!(frame.stream >= 2);
+        hub.handle_incoming_frame(
+            "child",
+            kotoyose_protocol::Frame {
+                stream: frame.stream,
+                kind: "status_result".into(),
+                payload: json!({"state":"logged_in"}),
+            },
+        )
+        .await
+        .unwrap();
+        let frame = rx.recv().await.unwrap();
+        assert_eq!(frame.kind, "session_collect");
+        hub.handle_incoming_frame(
+            "child",
+            kotoyose_protocol::Frame {
+                stream: frame.stream,
+                kind: "session_collect_batch".into(),
+                payload: json!({"turns":[]}),
+            },
+        )
+        .await
+        .unwrap();
+        hub.handle_incoming_frame(
+            "child",
+            kotoyose_protocol::Frame {
+                stream: frame.stream,
+                kind: "session_collect_done".into(),
+                payload: json!({"files_scanned":1}),
+            },
+        )
+        .await
+        .unwrap();
+        let frame = rx.recv().await.unwrap();
+        assert_eq!(frame.kind, "provider_catalog");
+        assert_eq!(frame.stream, 0);
+        assert!(frame.payload["offers"].is_array());
+    });
+    let app = build_router(state);
+    let response = send(
+        &app,
+        request(
+            "POST",
+            "/admin/children/child/status",
+            json!({"provider":"claude"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["state"], "logged_in");
+    let response = send(
+        &app,
+        request(
+            "POST",
+            "/admin/children/child/collect",
+            json!({"source_kind":"claude","max_files":1,"max_turns":1}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["result"]["files_scanned"], 1);
+    assert_eq!(
+        send(
+            &app,
+            request(
+                "POST",
+                "/admin/children/child/push-declarations",
+                json!({}),
+                None
+            )
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    peer.await.unwrap();
+}

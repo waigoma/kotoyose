@@ -61,7 +61,7 @@ impl JsonProcess {
     }
     pub async fn read_rpc(&mut self) -> Result<Value, RuntimeError> {
         let value = self.read().await?;
-        if value["jsonrpc"] != "2.0" {
+        if value.get("jsonrpc").is_some_and(|v| v != "2.0") {
             return Err(RuntimeError::ProtocolError(
                 "invalid JSON-RPC version".into(),
             ));

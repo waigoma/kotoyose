@@ -1,3 +1,12 @@
 pub(crate) mod admin_api;
 pub(crate) mod health;
 pub(crate) mod sessions;
+
+pub(crate) mod admin_crud;
+pub(crate) mod chat;
+pub(crate) mod children;
+pub(crate) mod sessions_continue;
+
+mod transcript;
+
+pub(crate) mod declaration_bump;

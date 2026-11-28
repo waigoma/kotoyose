@@ -1,0 +1,191 @@
+# Kotoyose Config v2 の見本。
+#
+#   cp config.v2.example.yml config.v2.yml
+#   cargo run -p kotoyose-cli -- validate-config config.v2.yml
+#
+# 未知のキーは拒否する。名前は空でなく、`..` とパス区切りを含まない slug
+# （英数字と `-` `_` `.`）。秘密の値は書かない。`auth.secret` は secret store の名前、
+# `auth.env` は環境変数名、`base_url` は説明用の予約ホストだけを置く。
+# prompt と skill の path は実在を確認しない。cwd と workspace root は
+# 絶対パス、`~/...`、Windows のドライブか UNC だけを受け付ける。
+
+version: 2
+
+# driver は claude / codex / acp / openai。配置 `on` の既定は local。
+# child 接続の alias は、同じ `child:<slug>` を place に書く。
+connections:
+  claude-sub:
+    driver: claude
+    auth:
+      kind: subscription
+      # 公式 CLI の設定ディレクトリ。Kotoyose はこの中のログインファイルを読まない。
+      config_dir: ~/kotoyose/claude
+    on: local
+    provider: claude
+    data_policy: no_training
+    show_quota: true
+  codex-sub:
+    driver: codex
+    auth:
+      kind: subscription
+      home: ~/kotoyose/codex
+    on: isolated
+    provider: codex
+    data_policy: no_training
+  acp-win:
+    driver: acp
+    auth:
+      kind: subscription
+    on: "child:win"
+    provider: example-acp
+    data_policy: no_training
+  openai-api:
+    driver: openai
+    auth:
+      kind: api_key
+      # 生の鍵ではなく store の名前。環境変数にするときは secret を消して env だけを書く。
+      secret: example-openai-key
+      base_url: https://example.invalid/v1
+    on: local
+    provider: openai
+    # 学習利用が不明な API は unknown。no_training 以外へ workspace や MCP は付かない。
+    data_policy: unknown
+    show_quota: true
+  local-llm:
+    driver: openai
+    auth:
+      kind: local_llm
+      base_url: https://example.invalid/v1
+    on: local
+    provider: local
+    data_policy: no_training
+    show_quota: false
+
+# place: local / isolated / child:<slug>。surface は read < write < full。
+# approval は auto（既定）か client。cwd の上書きは allow_cwd_override と
+# cwd_allowed_roots の両方が必要。delegates と pool は循環できない。
+aliases:
+  host-local:
+    connection: claude-sub
+    model: example-claude
+    description: ホスト上の local 実行
+    place: local
+    surface: write
+    approval: client
+    cwd: ~/workspaces/example
+    allow_cwd_override: true
+    cwd_allowed_roots:
+      - ~/workspaces
+    reasoning_effort: medium
+    timeout_seconds: 120
+    mcps:
+      - example-stdio
+      - example-http
+    prompts:
+      - example-prompt
+    skills:
+      - hello-kotoyose
+    delegates:
+      - openai-chat
+    bare: false
+  host-isolated:
+    connection: codex-sub
+    model: example-codex
+    description: ホスト上の isolated 実行
+    place: isolated
+    surface: read
+    approval: auto
+    bare: true
+  child-win:
+    connection: acp-win
+    model: example-acp
+    description: 子機 win で実行する。connection.on と同じ place が必要
+    place: "child:win"
+    surface: write
+    approval: client
+    # surface: full にするときは、この alias を許可する client すべてに allow_full: true が必要。
+    # aliases: ["*"] もその client がこの alias を許可したことになる。
+  openai-chat:
+    connection: openai-api
+    model: example-openai
+    description: API key の openai 互換エンドポイント
+    place: local
+    surface: read
+    approval: auto
+    fixed_conversation_key: example-thread
+  local-llm:
+    connection: local-llm
+    model: example-local
+    description: base_url だけを持つ local_llm
+    place: local
+    surface: read
+
+# candidates は 1 個以上。alias と同じ名前は使えない。
+pools:
+  assist:
+    description: local と isolated の候補
+    candidates:
+      - host-local
+      - host-isolated
+
+# 空の aliases は何も許可しない。scope は sessions:export と sessions:continue だけ。
+clients:
+  console:
+    aliases:
+      - host-local
+      - host-isolated
+      - openai-chat
+      - local-llm
+      - assist
+    places:
+      - local
+      - isolated
+    max_surface: write
+    allow_full: false
+    scopes:
+      - sessions:export
+      - sessions:continue
+    workspace_roots:
+      - ~/workspaces
+  child-win:
+    aliases:
+      - child-win
+    places:
+      - "child:win"
+    max_surface: write
+    allow_full: false
+    scopes: []
+    workspace_roots:
+      - ~/workspaces
+
+# type は stdio / http / sse。command と url は空にできない。
+# env と headers は値を保持するだけで、ここでは解決も送信もしない。
+mcps:
+  example-stdio:
+    type: stdio
+    command: example-mcp
+    args:
+      - --stdio
+    env:
+      EXAMPLE_MCP_TOKEN: "<set-in-your-environment>"
+  example-http:
+    type: http
+    url: https://example.invalid/mcp
+    headers:
+      Authorization: "Bearer <set-in-your-environment>"
+  example-sse:
+    type: sse
+    url: https://example.invalid/sse
+
+prompts:
+  example-prompt:
+    path: docs/example-prompt.md
+    description: system prompt へ追記する見本。ファイルの実在は検証しない
+
+skills:
+  hello-kotoyose:
+    path: skills/example-bundle/skills/hello-kotoyose/SKILL.md
+    description: skill 配線の見本。本文は起動時に読まない
+
+# 任意のマップ。移行ツールが予約するキーは migration_v1_subscription_secrets だけ。
+settings: {}

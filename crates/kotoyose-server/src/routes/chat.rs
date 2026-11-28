@@ -1,0 +1,540 @@
+use super::transcript::recorded_stream;
+use crate::{
+    auth::{ApiKeyPrincipal, RequireAdmin},
+    error::AppError,
+    state::AppState,
+};
+use axum::{
+    Json,
+    body::Body,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, request::Parts},
+    response::{IntoResponse, Response},
+};
+use futures_util::StreamExt;
+use kotoyose_domain::{
+    ApprovalDecision, ClientPolicy, Placement, TurnEvent,
+    policy::{authorize_alias, path_within, validate_cwd},
+};
+use kotoyose_protocol::{ChatCompletionRequest, turn_event_to_sse};
+use kotoyose_runtime::{RuntimeError, TurnApprovals, TurnRequest, TurnStream};
+use kotoyose_storage::InteractionRecord;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, sync::Arc};
+
+pub(crate) fn require_admin_csrf(parts: &Parts) -> Result<(), AppError> {
+    crate::auth::enforce_csrf(parts)
+        .map_err(|_| AppError::new(StatusCode::FORBIDDEN, "CSRF verification failed"))
+}
+pub async fn client(
+    principal: ApiKeyPrincipal,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<ChatCompletionRequest>,
+) -> Result<Response, AppError> {
+    execute(
+        state,
+        Some(principal.policy),
+        principal.key.name,
+        headers,
+        body,
+    )
+    .await
+}
+pub async fn admin(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    parts: Parts,
+    Json(body): Json<ChatCompletionRequest>,
+) -> Result<Response, AppError> {
+    require_admin_csrf(&parts)?;
+    execute(state, None, "admin".into(), parts.headers, body).await
+}
+fn flag(headers: &HeaderMap, name: &str) -> bool {
+    headers
+        .get(name)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+fn runtime_error(error: RuntimeError) -> AppError {
+    AppError::new(StatusCode::BAD_GATEWAY, error.to_string())
+}
+pub(crate) fn candidates(
+    config: &kotoyose_domain::ConfigV2,
+    model: &str,
+) -> Result<Vec<String>, AppError> {
+    let mut pending = vec![model.to_owned()];
+    let mut visited = BTreeSet::new();
+    let mut aliases = Vec::new();
+    while let Some(name) = pending.pop() {
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        if let Some(pool) = config.pools.get(&name) {
+            pending.extend(pool.candidates.iter().rev().cloned());
+        } else if config.aliases.contains_key(&name) {
+            aliases.push(name);
+        } else {
+            return Err(AppError::new(StatusCode::NOT_FOUND, "model not found"));
+        }
+    }
+    Ok(aliases)
+}
+pub(crate) async fn execute(
+    state: Arc<AppState>,
+    policy: Option<ClientPolicy>,
+    owner: String,
+    headers: HeaderMap,
+    body: ChatCompletionRequest,
+) -> Result<Response, AppError> {
+    // 現行 TurnRequest に token 上限を渡す契約がないため、指定を黙って無視しない。
+    if body.max_tokens.is_some() {
+        return Err(AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "max_tokens is not supported by the current runtime contract",
+        ));
+    }
+    if body.messages.is_empty() {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "messages cannot be empty",
+        ));
+    }
+    let config = state.config.read().await.clone();
+    if let Some(policy) = &policy
+        && config.pools.contains_key(&body.model)
+        && !super::health::policy_grants(policy, &body.model, &config)
+    {
+        return Err(AppError::new(StatusCode::FORBIDDEN, "pool is not allowed"));
+    }
+    let names = candidates(&config, &body.model)?;
+    let conversation = headers
+        .get("x-conversation-key")
+        .and_then(|h| h.to_str().ok())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    // 呼び出し元を含め、同じ会話キーでも所有者間で runtime の再開 ID を共有しない。
+    let cache_key = format!("{}:{owner}:{conversation}", owner.len());
+    let existing = state
+        .sessions
+        .get_session_detail(&conversation, None, None, Some(&owner))
+        .await?;
+    let session_event = if existing.is_some() {
+        "resumed"
+    } else {
+        "created"
+    };
+    let mut selected = None;
+    let mut last_error = None;
+    for name in names {
+        let cache_key = format!("{cache_key}:{}:{name}", name.len());
+        let alias = &config.aliases[&name];
+        if let Some(policy) = &policy {
+            authorize_alias(policy, &name, &config)?;
+        }
+        let cwd = validate_cwd(alias, body.cwd.as_deref())?;
+        if let (Some(policy), Some(cwd)) = (&policy, &cwd) {
+            let mut allowed = false;
+            for root in &policy.workspace_roots {
+                allowed |= path_within(cwd, root)?;
+            }
+            if !allowed {
+                return Err(AppError::new(
+                    StatusCode::FORBIDDEN,
+                    "cwd outside client roots",
+                ));
+            }
+        }
+        let pool_key = format!("{}/{name}", body.model);
+        if config.pools.contains_key(&body.model)
+            && state
+                .pool_state
+                .read()
+                .await
+                .get(&pool_key)
+                .and_then(|s| s.cooldown_until)
+                .is_some_and(|t| t > chrono::Utc::now())
+        {
+            continue;
+        }
+        let connection = &config.connections[&alias.connection];
+        let approvals = flag(&headers, "x-kotoyose-approvals")
+            .then(|| Arc::new(TurnApprovals::new(state.approvals.clone(), owner.clone())));
+        if !body.stream && alias.approval == kotoyose_domain::ApprovalMode::Client {
+            return Err(AppError::new(
+                StatusCode::BAD_REQUEST,
+                "interactive approvals require streaming",
+            ));
+        }
+        let mut system = Vec::new();
+        for prompt in &alias.prompts {
+            system.push(
+                tokio::fs::read_to_string(&config.prompts[prompt].path)
+                    .await
+                    .map_err(|_| {
+                        AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "prompt read failed")
+                    })?,
+            );
+        }
+        let resolved_secret = match &connection.auth {
+            kotoyose_domain::AuthConfig::ApiKey {
+                secret: Some(key), ..
+            } => state
+                .secrets
+                .read()
+                .await
+                .as_ref()
+                .ok_or_else(|| {
+                    AppError::new(StatusCode::SERVICE_UNAVAILABLE, "secret store unavailable")
+                })?
+                .get(key)?,
+            _ => None,
+        };
+        let req = TurnRequest {
+            conversation_key: cache_key.clone(),
+            alias_name: name.clone(),
+            model: alias.model.clone(),
+            messages: if connection.driver == kotoyose_domain::Driver::Openai
+                && body.messages.len() == 1
+            {
+                let mut messages = Vec::new();
+                if let Some(detail) = &existing {
+                    for row in &detail.interactions {
+                        if row.status != "completed" {
+                            continue;
+                        }
+                        if let Some(previous) = row
+                            .metadata
+                            .get("messages")
+                            .and_then(|v| {
+                                serde_json::from_value::<Vec<kotoyose_protocol::ChatMessage>>(
+                                    v.clone(),
+                                )
+                                .ok()
+                            })
+                            .or_else(|| {
+                                serde_json::from_str::<Vec<kotoyose_protocol::ChatMessage>>(
+                                    &row.prompt,
+                                )
+                                .ok()
+                            })
+                        {
+                            messages.extend(previous);
+                        } else if !row.prompt.is_empty() {
+                            messages.push(kotoyose_protocol::ChatMessage {
+                                role: "user".into(),
+                                content: kotoyose_protocol::MessageContent::Text(
+                                    row.prompt.clone(),
+                                ),
+                            });
+                        }
+                        if let Some(response) = &row.response {
+                            messages.push(kotoyose_protocol::ChatMessage {
+                                role: "assistant".into(),
+                                content: kotoyose_protocol::MessageContent::Text(response.clone()),
+                            });
+                        }
+                    }
+                }
+                messages.extend(body.messages.clone());
+                messages
+            } else {
+                body.messages.clone()
+            },
+            cwd,
+            reasoning_effort: body
+                .reasoning_effort
+                .clone()
+                .or_else(|| alias.reasoning_effort.clone()),
+            surface: alias.surface,
+            approval: alias.approval,
+            timeout_seconds: alias.timeout_seconds.unwrap_or(300),
+            resume_session_id: state
+                .sessions
+                .lookup_session(&cache_key, None, Some(&name), None)
+                .await?
+                .or_else(|| {
+                    existing
+                        .as_ref()
+                        .and_then(|d| d.interactions.last())
+                        .filter(|r| r.model == name)
+                        .and_then(|r| r.runtime_session_id.clone())
+                }),
+            system_prompt: (!system.is_empty()).then(|| system.join("\n\n")),
+            mcps: alias
+                .mcps
+                .iter()
+                .map(|n| (n.clone(), config.mcps[n].clone()))
+                .collect(),
+            resolved_secret,
+            approvals,
+        };
+        let result = match &alias.place {
+            Placement::Child(child) => {
+                let start = kotoyose_protocol::TurnStartRequest {
+                    alias: name.clone(),
+                    conversation_key: Some(cache_key.clone()),
+                    cwd: req.cwd.clone(),
+                    prompt: json!({"messages":req.messages}),
+                    preset: Some(
+                        json!({"model":alias.model,"connection":alias.connection,"agent":{"surface":alias.surface},"approval":alias.approval,"mcp_refs":alias.mcps,"reasoning_effort":req.reasoning_effort}),
+                    ),
+                    route: Some(json!({"driver":connection.driver,"model":alias.model})),
+                    connection: Some(json!({"id":alias.connection})),
+                    prompts: None,
+                    skills: None,
+                    skill_folders: None,
+                    capability: None,
+                    declaration_sha256: None,
+                    extra: Default::default(),
+                };
+                state
+                    .child_hub
+                    .dispatch_turn_with_approvals(child, start, req.approvals.clone())
+                    .await
+            }
+            Placement::Local => {
+                if let Some(driver) = state.drivers.get(&alias.connection) {
+                    state.runtime.run_with_driver(driver.as_ref(), req).await
+                } else {
+                    state.runtime.run_turn(connection, req).await
+                }
+            }
+            Placement::Isolated => Err(RuntimeError::IsolationError(
+                "isolated executor is unavailable".into(),
+            )),
+        };
+        let mut stream = match result {
+            Ok(s) => s,
+            Err(e) if retryable_start_error(&e) && config.pools.contains_key(&body.model) => {
+                cooldown(&state, &pool_key, &e.to_string()).await;
+                last_error = Some(runtime_error(e));
+                continue;
+            }
+            Err(e) => return Err(runtime_error(e)),
+        };
+        // 応答ヘッダーを確定する前に確認し、まだ出力がないときだけ再試行する。
+        let mut buffered = Vec::new();
+        let first = loop {
+            let event = tokio::time::timeout(
+                std::time::Duration::from_secs(alias.timeout_seconds.unwrap_or(300)),
+                stream.next(),
+            )
+            .await
+            .map_err(|_| AppError::new(StatusCode::GATEWAY_TIMEOUT, "turn timed out"))?;
+            match event {
+                Some(event @ (TurnEvent::ThinkingDelta { .. } | TurnEvent::Usage { .. })) => {
+                    buffered.push(event)
+                }
+                other => break other,
+            }
+            if buffered.len() >= 128 {
+                break None;
+            }
+        };
+        if let Some(TurnEvent::Error {
+            code,
+            message,
+            retryable: true,
+        }) = &first
+            && matches!(
+                code.as_str(),
+                "rate_limited" | "unavailable" | "capacity_exhausted"
+            )
+            && config.pools.contains_key(&body.model)
+        {
+            cooldown(&state, &pool_key, message).await;
+            last_error = Some(AppError::new(StatusCode::SERVICE_UNAVAILABLE, message));
+            continue;
+        }
+        state
+            .pool_state
+            .write()
+            .await
+            .entry(pool_key)
+            .or_default()
+            .last_used = Some(chrono::Utc::now());
+        let combined: TurnStream =
+            Box::pin(futures_util::stream::iter(buffered.into_iter().chain(first)).chain(stream));
+        selected = Some((name, cache_key, combined));
+        break;
+    }
+    let (model, cache_key, stream) = selected.ok_or_else(|| {
+        last_error.unwrap_or_else(|| {
+            AppError::new(StatusCode::SERVICE_UNAVAILABLE, "no available pool members")
+        })
+    })?;
+    let prompt = extract_prompt_text(&body.messages);
+    let record = InteractionRecord {
+        conversation_key: Some(conversation.clone()),
+        api_key_name: Some(owner),
+        model: model.clone(),
+        provider: config.connections[&config.aliases[&model].connection]
+            .provider
+            .clone()
+            .unwrap_or_else(|| {
+                format!(
+                    "{:?}",
+                    config.connections[&config.aliases[&model].connection].driver
+                )
+                .to_lowercase()
+            }),
+        prompt,
+        streamed: body.stream,
+        session_event: Some(session_event.into()),
+        metadata: json!({"messages": &body.messages}),
+        ..Default::default()
+    };
+    let id = record.request_id.clone();
+    let events = flag(&headers, "x-kotoyose-events") || flag(&headers, "x-kotoyose-approvals");
+    let mut stream = recorded_stream(state.clone(), stream, record, cache_key);
+    let mut response = if body.stream {
+        let chunk_id = format!("chatcmpl-{id}");
+        let created = chrono::Utc::now().timestamp() as u64;
+        let model = model.clone();
+        let bytes = async_stream::stream! {
+            while let Some(event) = stream.next().await {
+                let standard = matches!(event, TurnEvent::TextDelta {..} | TurnEvent::Done {..} | TurnEvent::Error {..});
+                if (standard || events) && let Some(mut frame) = turn_event_to_sse(&chunk_id, created, &model, &event) {
+                    if !standard { frame = format!("event: kotoyose\n{frame}"); }
+                    if matches!(event, TurnEvent::Error {..}) { frame.push_str("data: [DONE]\n\n"); }
+                    yield Ok::<_, std::convert::Infallible>(bytes::Bytes::from(frame));
+                }
+            }
+        };
+        (
+            [
+                ("content-type", "text/event-stream"),
+                ("cache-control", "no-cache"),
+            ],
+            Body::from_stream(bytes),
+        )
+            .into_response()
+    } else {
+        let mut text = String::new();
+        let mut usage = json!({"prompt_tokens":0,"completion_tokens":0,"total_tokens":0});
+        let mut tools = Vec::new();
+        let mut finish = "stop".to_owned();
+        while let Some(event) = stream.next().await {
+            match event {
+                TurnEvent::TextDelta { text: t } => text.push_str(&t),
+                TurnEvent::ToolCall {
+                    id, name, title, ..
+                } => tools.push(
+                    json!({"id":id,"type":"function","function":{"name":name,"arguments":title}}),
+                ),
+                TurnEvent::Usage {
+                    prompt_tokens,
+                    completion_tokens,
+                    cache_read_tokens,
+                    cache_write_tokens,
+                    cost_usd,
+                } => {
+                    usage = json!({"prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,"total_tokens":prompt_tokens+completion_tokens,"cache_read_tokens":cache_read_tokens,"cache_write_tokens":cache_write_tokens,"cost_usd":cost_usd})
+                }
+                TurnEvent::Done { finish_reason, .. } => finish = finish_reason,
+                TurnEvent::Error { message, .. } => {
+                    return Err(AppError::new(StatusCode::BAD_GATEWAY, message));
+                }
+                _ => {}
+            }
+        }
+        let mut message = json!({"role":"assistant","content":text});
+        if !tools.is_empty() {
+            message["tool_calls"] = json!(tools);
+        }
+        Json(json!({"id":format!("chatcmpl-{id}"),"object":"chat.completion","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"message":message,"finish_reason":finish}],"usage":usage})).into_response()
+    };
+    response
+        .headers_mut()
+        .insert("x-session-event", session_event.parse().unwrap());
+    response.headers_mut().insert(
+        "x-resolved-model",
+        model
+            .parse()
+            .map_err(|_| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "invalid model name"))?,
+    );
+    Ok(response)
+}
+fn retryable_start_error(error: &RuntimeError) -> bool {
+    matches!(
+        error,
+        RuntimeError::CapacityExhausted | RuntimeError::Timeout
+    ) || matches!(error, RuntimeError::ProviderError(message) if matches!(message.as_str(), "HTTP 502" | "HTTP 503" | "HTTP 504"))
+}
+async fn cooldown(state: &AppState, key: &str, message: &str) {
+    let mut states = state.pool_state.write().await;
+    let entry = states.entry(key.into()).or_default();
+    entry.cooldown_until = Some(chrono::Utc::now() + chrono::Duration::seconds(30));
+    entry.last_error = Some(message.into());
+}
+#[derive(Deserialize)]
+pub struct DecisionBody {
+    decision: ApprovalDecision,
+}
+pub async fn client_approval(
+    principal: ApiKeyPrincipal,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<DecisionBody>,
+) -> Result<Json<Value>, AppError> {
+    decide(&state, &principal.key.name, &id, body.decision)
+}
+pub async fn admin_approval(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    parts: Parts,
+    Json(body): Json<DecisionBody>,
+) -> Result<Json<Value>, AppError> {
+    require_admin_csrf(&parts)?;
+    let owner = state
+        .approval_owners
+        .lock()
+        .expect("approval owners")
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| "admin".into());
+    decide(&state, &owner, &id, body.decision)
+}
+fn decide(
+    state: &AppState,
+    owner: &str,
+    id: &str,
+    decision: ApprovalDecision,
+) -> Result<Json<Value>, AppError> {
+    if state.approvals.decide(owner, id, decision) {
+        state
+            .approval_owners
+            .lock()
+            .expect("approval owners")
+            .remove(id);
+        Ok(Json(json!({"status":"resolved"})))
+    } else {
+        Err(AppError::new(StatusCode::NOT_FOUND, "approval not found"))
+    }
+}
+
+fn extract_prompt_text(messages: &[kotoyose_protocol::ChatMessage]) -> String {
+    let target = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .or_else(|| messages.last());
+    let Some(message) = target else {
+        return String::new();
+    };
+    match &message.content {
+        kotoyose_protocol::MessageContent::Text(text) => text.clone(),
+        kotoyose_protocol::MessageContent::Parts(parts) => parts
+            .iter()
+            .filter_map(|part| match part {
+                kotoyose_protocol::ContentPart::Text { text } => Some(text.as_str()),
+                kotoyose_protocol::ContentPart::ImageUrl { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}

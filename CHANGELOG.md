@@ -1,5 +1,15 @@
 # Kotoyose の変更履歴
 
+## [2.0.0] - Unreleased
+
+実行系を Python から Pure Rust の Cargo workspace へ移しています。
+
+- **Pure Rust workspace**: `kotoyose-domain`、`kotoyose-protocol`、`kotoyose-storage`、`kotoyose-runtime`、`kotoyose-server`、`kotoyose-cli` と、既存の `kotoyose-child-app` を一つの workspace にまとめました。
+- **ネイティブ driver 4 種**: `claude`、`codex`、`acp`、`openai` を Rust runtime の driver として実装しました。
+- **子機の Pure Rust runner**: 同梱 Python が無い配布では `child-app` の `native_runner` が turn を実行します。
+- **埋め込みコンソール**: 管理コンソールを `kotoyose-server` へ埋め込み、Chat と Providers の JavaScript をディレクトリへ分割しました。
+- **設定移行**: `kotoyose-cli migrate-config` が v1 YAML を Config v2 へ写し、`validate-config` が検証します。見本は `config.v2.example.yml` です。
+
 ## 1.5.1 (2026-11-29)
 
 Chat 画面 (`#/chat`) の操作性・ビジュアルを改善しました。

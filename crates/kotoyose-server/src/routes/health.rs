@@ -47,7 +47,7 @@ fn model_row(name: &str) -> Value {
 }
 
 /// `kotoyose_domain::policy::client_grants_alias` と同じ探索。pool 名自体も公開対象にする。
-fn policy_grants(policy: &ClientPolicy, target: &str, config: &ConfigV2) -> bool {
+pub(crate) fn policy_grants(policy: &ClientPolicy, target: &str, config: &ConfigV2) -> bool {
     let mut pending: Vec<&str> = policy.aliases.iter().map(String::as_str).collect();
     let mut visited = BTreeSet::new();
     while let Some(name) = pending.pop() {

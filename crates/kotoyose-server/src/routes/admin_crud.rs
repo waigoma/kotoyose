@@ -1,0 +1,141 @@
+use super::chat::require_admin_csrf;
+use crate::{auth::RequireAdmin, error::AppError, state::AppState};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{StatusCode, request::Parts},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::Arc};
+
+macro_rules! crud {
+    ($list:ident, $put:ident, $delete:ident, $field:ident) => {
+        pub async fn $list(_admin:RequireAdmin, State(state):State<Arc<AppState>>) -> Json<Value> {
+            Json(json!({stringify!($field): state.config.read().await.$field}))
+        }
+        pub async fn $put(_admin:RequireAdmin, State(state):State<Arc<AppState>>, Path(name):Path<String>, parts:Parts, Json(body):Json<Value>) -> Result<Json<Value>,AppError> {
+            require_admin_csrf(&parts)?;
+            let mut guard=state.config.write().await;
+            let mut config=guard.clone();
+            let entry=serde_json::from_value(body).map_err(|_| AppError::new(StatusCode::UNPROCESSABLE_ENTITY,"invalid configuration entry"))?;
+            config.$field.insert(name.clone(),entry);
+            state.write_config(&config).await?;
+            *guard=config;
+            Ok(Json(json!({"status":"ok","name":name})))
+        }
+        pub async fn $delete(_admin:RequireAdmin, State(state):State<Arc<AppState>>, Path(name):Path<String>, parts:Parts) -> Result<Json<Value>,AppError> {
+            require_admin_csrf(&parts)?;
+            let mut guard=state.config.write().await;
+            let mut config=guard.clone();
+            if config.$field.remove(&name).is_none() { return Err(AppError::new(StatusCode::NOT_FOUND,"entry not found")); }
+            state.write_config(&config).await?;
+            *guard=config;
+            Ok(Json(json!({"status":"ok"})))
+        }
+    }
+}
+crud!(connections, put_connection, delete_connection, connections);
+crud!(aliases, put_alias, delete_alias, aliases);
+crud!(pools, put_pool, delete_pool, pools);
+crud!(mcps, put_mcp, delete_mcp, mcps);
+crud!(prompts, put_prompt, delete_prompt, prompts);
+crud!(skills, put_skill, delete_skill, skills);
+pub async fn pool_state(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({"pools":*state.pool_state.read().await}))
+}
+pub async fn reload(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    parts: Parts,
+) -> Result<Json<Value>, AppError> {
+    require_admin_csrf(&parts)?;
+    let path = state
+        .config_path
+        .as_ref()
+        .ok_or_else(|| AppError::new(StatusCode::CONFLICT, "config path is not configured"))?;
+    let mut guard = state.config.write().await;
+    let text = tokio::fs::read_to_string(path)
+        .await
+        .map_err(|_| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "config read failed"))?;
+    *guard = kotoyose_domain::ConfigV2::from_yaml_str(&text)?;
+    Ok(Json(json!({"status":"ok"})))
+}
+#[derive(Deserialize)]
+pub struct BrowseQuery {
+    path: Option<PathBuf>,
+}
+pub async fn browse(
+    _admin: RequireAdmin,
+    Query(query): Query<BrowseQuery>,
+) -> Result<Json<Value>, AppError> {
+    let path = query.path.unwrap_or_else(|| PathBuf::from("/"));
+    if !path.is_absolute() {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "absolute path required",
+        ));
+    }
+    let path = tokio::fs::canonicalize(path)
+        .await
+        .map_err(|_| AppError::new(StatusCode::NOT_FOUND, "directory not found"))?;
+    let mut reader = tokio::fs::read_dir(&path)
+        .await
+        .map_err(|_| AppError::new(StatusCode::FORBIDDEN, "directory unavailable"))?;
+    let mut entries = Vec::new();
+    while let Some(entry) = reader
+        .next_entry()
+        .await
+        .map_err(|_| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "directory read failed"))?
+    {
+        if entries.len() >= 2000 {
+            break;
+        }
+        if entry.file_type().await.is_ok_and(|t| t.is_dir()) {
+            entries.push(json!({"name":entry.file_name().to_string_lossy(),"path":entry.path(),"is_dir":true}));
+        }
+    }
+    entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Ok(Json(
+        json!({"path":path,"parent":path.parent(),"entries":entries,"directories":entries}),
+    ))
+}
+#[derive(Deserialize)]
+pub struct ImportBody {
+    path: PathBuf,
+    source_kind: String,
+}
+pub async fn imports(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    parts: Parts,
+    Json(body): Json<ImportBody>,
+) -> Result<Json<Value>, AppError> {
+    require_admin_csrf(&parts)?;
+    let turns = tokio::task::spawn_blocking(move || match body.source_kind.as_str() {
+        "claude" => kotoyose_storage::importer::parse_claude(&body.path),
+        "codex" => kotoyose_storage::importer::parse_codex(&body.path),
+        _ => Err(kotoyose_storage::StorageError::Invalid(
+            "unsupported source kind",
+        )),
+    })
+    .await
+    .map_err(|_| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "import task failed"))??;
+    let count = turns.len();
+    for turn in turns {
+        let id=state.sessions.record_received(kotoyose_storage::InteractionRecord {
+            conversation_key:Some(turn.session_id.clone()), runtime_session_id:Some(turn.session_id), provider:turn.source_kind, model:turn.model,
+            source:Some("import".into()), prompt:turn.prompt, received_at:turn.received_at, metadata:json!({"session_title":turn.session_title,"is_subagent":turn.is_subagent}), ..Default::default()
+        }).await?;
+        state
+            .sessions
+            .record_completed(
+                id,
+                &turn.response,
+                turn.tokens_in.and_then(|n| i32::try_from(n).ok()),
+                turn.tokens_out.and_then(|n| i32::try_from(n).ok()),
+            )
+            .await?;
+    }
+    Ok(Json(json!({"status":"ok","imported":count})))
+}

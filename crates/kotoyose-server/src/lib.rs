@@ -1,16 +1,18 @@
 //! Kotoyose v2 の HTTP サーバ。
 //!
 //! 管理コンソール、管理 API、API キーで絞った読み取りを提供する。
-//! チャット実行と child hub は Phase 4B で `AppState` に接続する。
+//! Runtime と ChildHub を通じたチャット、承認、セッション継続を提供する。
 
 mod auth;
+pub mod child_hub;
 mod console;
-mod error;
+pub mod error;
 mod router;
 mod routes;
 mod state;
 
 pub use auth::AdminAuthConfig;
+pub use child_hub::ChildHub;
 pub use console::console_version;
 pub use router::build_router;
-pub use state::AppState;
+pub use state::{AppState, PoolRuntimeState};

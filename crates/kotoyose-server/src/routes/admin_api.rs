@@ -181,7 +181,7 @@ pub async fn create_key(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    if !valid_key_name(&name) {
+    if name == "admin" || !valid_key_name(&name) {
         return Err(AppError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid key name",
@@ -431,15 +431,9 @@ pub async fn machine(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -
 }
 
 async fn save_config(state: &AppState, config: ConfigV2) -> Result<(), AppError> {
-    config.validate()?;
-    if let Some(path) = &state.config_path {
-        let yaml = config.to_yaml_string()?;
-        tokio::fs::write(path, yaml).await.map_err(|err| {
-            tracing::error!(error = %err, "config write failed");
-            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "config write failed")
-        })?;
-    }
-    *state.config.write().await = config;
+    let mut guard = state.config.write().await;
+    state.write_config(&config).await?;
+    *guard = config;
     Ok(())
 }
 
@@ -699,7 +693,7 @@ fn legacy_mcp(mcp: &McpServer) -> Value {
     }
 }
 
-fn catalog(rows: &[ProviderDeclaration]) -> Value {
+pub(super) fn catalog(rows: &[ProviderDeclaration]) -> Value {
     let mut offered = rows.to_vec();
     offered.sort_by(|left, right| left.id.cmp(&right.id));
     let bundled = bundled_declarations();

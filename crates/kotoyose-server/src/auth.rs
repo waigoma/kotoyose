@@ -209,6 +209,10 @@ impl FromRequestParts<std::sync::Arc<AppState>> for ApiKeyPrincipal {
             .await
             .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage error"))?
             .ok_or_else(api_key_unauthorized)?;
+        // admin は Console の記録と承認の予約 principal。API キーによるなりすましを拒否する。
+        if key.name == "admin" {
+            return Err(api_key_unauthorized());
+        }
         let client_name = key.caller.clone().ok_or_else(api_key_unauthorized)?;
         let policy = state
             .config

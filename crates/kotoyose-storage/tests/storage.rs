@@ -279,15 +279,19 @@ fn secrets_roundtrip_wrong_key_metadata_and_permissions() {
 }
 #[test]
 fn redaction_and_bounded_decompression() {
-    for value in [
-        "Bearer abc.def-123",
-        "sk-secret_123",
-        "kys_secret_123",
-        "ghp_secret123",
-        "AKIA1234567890123456",
-        "-----BEGIN RSA PRIVATE KEY-----\nsecret\n-----END RSA PRIVATE KEY-----",
-        "-----BEGIN PRIVATE KEY-----\ntruncated secret",
-    ] {
+    let synthetic_values = [
+        format!("{} abc.def-123", "Bearer"),
+        format!("{}-secret_123", "sk"),
+        format!("{}_secret_123", "kys"),
+        format!("{}_secret123", "ghp"),
+        format!("{}1234567890123456", "AKIA"),
+        format!(
+            "-----BEGIN {} PRIVATE KEY-----\nsecret\n-----END {} PRIVATE KEY-----",
+            "RSA", "RSA"
+        ),
+        format!("-----BEGIN {} KEY-----\ntruncated secret", "PRIVATE"),
+    ];
+    for value in &synthetic_values {
         assert_eq!(redact(value), "[REDACTED]");
     }
     assert_eq!(redact("ordinary words"), "ordinary words");

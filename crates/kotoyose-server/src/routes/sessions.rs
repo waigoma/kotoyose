@@ -459,7 +459,11 @@ fn prompt_title(turns: &[InteractionRecord]) -> Option<String> {
 /// 進行中ターンの本文はここからは返せない。
 async fn completed_interactions(state: &AppState) -> Result<Vec<InteractionRecord>, AppError> {
     let mut rows = export_scope(&state.sessions, None).await?;
+    rows.extend(export_scope(&state.sessions, Some("admin")).await?);
     for key in state.api_keys.list().await? {
+        if key.name == "admin" {
+            continue;
+        }
         rows.extend(export_scope(&state.sessions, Some(key.name.as_str())).await?);
     }
     rows.sort_by(|left, right| {
@@ -511,7 +515,17 @@ async fn admin_turns(
     {
         turns.extend(detail.interactions);
     }
+    if let Some(detail) = state
+        .sessions
+        .get_session_detail(key, runtime, provider, Some("admin"))
+        .await?
+    {
+        turns.extend(detail.interactions);
+    }
     for api_key in state.api_keys.list().await? {
+        if api_key.name == "admin" {
+            continue;
+        }
         if let Some(detail) = state
             .sessions
             .get_session_detail(key, runtime, provider, Some(api_key.name.as_str()))

@@ -5,7 +5,9 @@ use axum::routing::{delete, get, post, put};
 use tower_http::trace::TraceLayer;
 
 use crate::console;
-use crate::routes::{admin_api, health, sessions};
+use crate::routes::{
+    admin_api, admin_crud, chat, children, declaration_bump, health, sessions, sessions_continue,
+};
 use crate::state::AppState;
 
 /// 管理 UI、管理 API、外部の読み取り API を一つのルータに束ねる。
@@ -78,6 +80,64 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             delete(admin_api::delete_declaration),
         )
         .route("/admin/machine", get(admin_api::machine))
+        .route("/v1/chat/completions", post(chat::client))
+        .route("/admin/chat/completions", post(chat::admin))
+        .route("/v1/chat/approvals/{id}", post(chat::client_approval))
+        .route("/admin/chat/approvals/{id}", post(chat::admin_approval))
+        .route("/v1/sessions/continue", post(sessions_continue::client))
+        .route("/admin/sessions/continue", post(sessions_continue::admin))
+        .route(
+            "/admin/sessions/handoff-preview",
+            post(sessions_continue::preview),
+        )
+        .route("/child/ws", get(children::websocket))
+        .route("/admin/children", get(children::list))
+        .route("/admin/children/enroll", post(children::enroll))
+        .route("/admin/children/{name}", delete(children::delete))
+        .route("/admin/children/{name}/status", post(children::command))
+        .route("/admin/children/{name}/collect", post(children::command))
+        .route(
+            "/admin/children/{name}/push-declarations",
+            post(children::command),
+        )
+        .route("/admin/pools/state", get(admin_crud::pool_state))
+        .route("/admin/reload", post(admin_crud::reload))
+        .route("/admin/browse", get(admin_crud::browse))
+        .route("/admin/imports/run", post(admin_crud::imports))
+        .route(
+            "/admin/provider-declarations/{id}/bump-version",
+            post(declaration_bump::bump),
+        )
+        .route("/admin/connections", get(admin_crud::connections))
+        .route(
+            "/admin/connections/{name}",
+            put(admin_crud::put_connection).delete(admin_crud::delete_connection),
+        )
+        .route("/admin/aliases", get(admin_crud::aliases))
+        .route(
+            "/admin/aliases/{name}",
+            put(admin_crud::put_alias).delete(admin_crud::delete_alias),
+        )
+        .route("/admin/pools", get(admin_crud::pools))
+        .route(
+            "/admin/pools/{name}",
+            put(admin_crud::put_pool).delete(admin_crud::delete_pool),
+        )
+        .route("/admin/mcps", get(admin_crud::mcps))
+        .route(
+            "/admin/mcps/{name}",
+            put(admin_crud::put_mcp).delete(admin_crud::delete_mcp),
+        )
+        .route("/admin/prompts", get(admin_crud::prompts))
+        .route(
+            "/admin/prompts/{name}",
+            put(admin_crud::put_prompt).delete(admin_crud::delete_prompt),
+        )
+        .route("/admin/skills", get(admin_crud::skills))
+        .route(
+            "/admin/skills/{name}",
+            put(admin_crud::put_skill).delete(admin_crud::delete_skill),
+        )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

@@ -1473,6 +1473,8 @@ name = "kotoyose-server"
 version = "2.0.0"
 dependencies = [
  "anyhow",
+ "async-stream",
+ "async-trait",
  "axum",
  "base64 0.23.1",
  "bytes",
@@ -1483,10 +1485,13 @@ dependencies = [
  "http-body-util",
  "kotoyose-domain",
  "kotoyose-protocol",
+ "kotoyose-runtime",
  "kotoyose-storage",
  "mime_guess",
+ "reqwest",
  "ring",
  "rust-embed",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -1495,6 +1500,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite 0.29.0",
  "tower",
  "tower-http",
  "tracing",
@@ -1507,11 +1513,9 @@ name = "kotoyose-storage"
 version = "2.0.0"
 dependencies = [
  "aes-gcm",
- "anyhow",
  "base64 0.23.1",
  "chrono",
  "hex",
- "kotoyose-domain",
  "regex",
  "ring",
  "rusqlite",
