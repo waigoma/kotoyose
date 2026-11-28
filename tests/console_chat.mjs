@@ -38,6 +38,7 @@ class Element {
   replaceChildren(...children) {
     for (const c of this.children) c.parent = null;
     this.children = [];
+    this.scrollTop = 0;
     this.append(...children);
   }
   setAttribute(k, v) {
@@ -136,6 +137,22 @@ api.chatStream = async (body, opts) => {
 const cleanup1 = await renderChat(main, { config, rest: [] });
 await flush();
 
+const composer = main.querySelectorAll("form").find((n) => n.className === "chat-composer");
+const attachBtn = composer.querySelectorAll("button").find((n) => n.getAttribute("aria-label") === "Attach files");
+assert.ok(attachBtn, "Missing accessible Attach files button");
+assert.equal(attachBtn.textContent, "+");
+assert.equal(attachBtn.getAttribute("title"), "Attach files");
+assert.ok(composer.querySelectorAll("select").some((n) => n.className.includes("chat-model-select")));
+assert.equal(main.querySelectorAll("header")[0].querySelectorAll("select").length, 0);
+const optionsToggle = composer.querySelectorAll("button").find((n) => n.textContent === "Options");
+const options = composer.children[0];
+assert.equal(options.hidden, true);
+await optionsToggle.fire("click");
+assert.equal(options.hidden, false);
+assert.equal(optionsToggle.getAttribute("aria-expanded"), "true");
+await optionsToggle.fire("click");
+assert.equal(options.hidden, true);
+
 const textarea = main.querySelectorAll("textarea")[0];
 assert.ok(textarea, "Missing chat textarea");
 textarea.value = "Test prompt";
@@ -200,5 +217,49 @@ assert.equal(continueCalls[0].source_conversation_key, "import:claude:abc");
 assert.equal(continueCalls[0].message, "Continue this");
 assert.ok(main.textContent.includes("Forked reply"));
 cleanup2();
+
+// 3. Loaded-more sessions and scroll survive navigation before and after refresh.
+const sessionItems = Array.from({ length: 75 }, (_, i) => ({
+  conversation_key: `chat:scroll-${i}`, title: `Scroll chat ${i}`, model: "local-claude",
+}));
+const sessionRequests = [];
+api.sessions = async (limit, offset) => {
+  sessionRequests.push([limit, offset]);
+  return { items: sessionItems.slice(offset, offset + limit), total: sessionItems.length };
+};
+api.sessionDetail = async () => ({ title: "Scroll chat", turns: [] });
+const sidebarList = () => main.querySelectorAll("div").find((n) => n.className === "chat-sidebar-list");
+const cleanup3 = await renderChat(main, { config, rest: ["chat:scroll-0"] });
+const loadMore = main.querySelectorAll("button").find((n) => n.textContent.startsWith("Load more"));
+await loadMore.fire("click");
+assert.equal(sidebarList().children.length, 75);
+sidebarList().scrollTop = 640;
+await sidebarList().fire("scroll");
+await sidebarList().children[60].fire("click");
+cleanup3();
+
+let resolveSessions;
+api.sessions = (limit, offset) => {
+  sessionRequests.push([limit, offset]);
+  return new Promise((resolve) => { resolveSessions = resolve; });
+};
+const frames = [];
+globalThis.requestAnimationFrame = (callback) => { frames.push(callback); };
+const navigating = renderChat(main, { config, rest: ["chat:scroll-60"] });
+assert.equal(sidebarList().children.length, 75, "Cached list must render before refresh resolves");
+assert.equal(sidebarList().scrollTop, 640, "Navigation must immediately restore sidebar scroll");
+assert.deepEqual(sessionRequests.at(-1), [75, 0], "Refresh must retain loaded-more sessions");
+frames.splice(0).forEach((callback) => callback());
+assert.equal(sidebarList().scrollTop, 640, "Animation frame must preserve restored scroll");
+await flush();
+assert.equal(sidebarList().scrollTop, 640, "Conversation detail rendering must preserve scroll");
+sidebarList().scrollTop = 700;
+await sidebarList().fire("scroll");
+resolveSessions({ items: sessionItems, total: 75 });
+const cleanup4 = await navigating;
+assert.equal(sidebarList().scrollTop, 700, "Background refresh must preserve current scroll");
+assert.equal(sidebarList().children.length, 75);
+cleanup4();
+delete globalThis.requestAnimationFrame;
 
 console.log("Console chat tests passed");
