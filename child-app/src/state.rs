@@ -133,16 +133,15 @@ pub fn replace_checked(
             metadata.is_file() && metadata.file_attributes() & 0x400 == 0,
             "unsafe state file"
         );
-        let mut permissions = metadata.permissions();
-        if permissions.readonly() {
-            permissions.set_readonly(false);
-            if let Err(error) = fs::set_permissions(path, permissions.clone()) {
-                if error.kind() != io::ErrorKind::PermissionDenied {
-                    return Err(error.into());
-                }
-                windows::restrict_to_user(path)?;
-                fs::set_permissions(path, permissions)?;
+        let permissions = windows::writable_permissions(&metadata);
+        if metadata.permissions().readonly()
+            && let Err(error) = fs::set_permissions(path, permissions.clone())
+        {
+            if error.kind() != io::ErrorKind::PermissionDenied {
+                return Err(error.into());
             }
+            windows::restrict_to_user(path)?;
+            fs::set_permissions(path, permissions)?;
         }
     }
     #[cfg(windows)]
@@ -156,9 +155,8 @@ pub fn replace_checked(
                 "unsafe state file"
             );
             windows::restrict_to_user(path)?;
-            let mut permissions = metadata.permissions();
-            if permissions.readonly() {
-                permissions.set_readonly(false);
+            let permissions = windows::writable_permissions(&metadata);
+            if metadata.permissions().readonly() {
                 fs::set_permissions(path, permissions)?;
             }
             error.file.persist(path)?;
@@ -456,40 +454,20 @@ pub struct Catalog {
 
 pub const SETTINGS_PORT_FILE: &str = "settings.port";
 
-pub async fn catalog(home: &Path, python: Option<&Path>) -> Result<Catalog> {
+pub async fn catalog(home: &Path) -> Result<Catalog> {
     let source = fs::read_to_string(home.join("policy.json")).context("cannot read policy.json")?;
     let policy = Policy::parse(&source)?;
     policy.validate(home)?;
-    let mut available = if crate::native_runner::is_default() {
-        [
-            "claude",
-            "claude.agent-sdk",
-            "codex",
-            "codex.app-server",
-            "codex.app_server",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
-    } else {
-        match available_adapters(home, python).await {
-            Ok(adapters) => adapters,
-            Err(crate::components::AvailabilityError::Busy) => {
-                let mut adapters = crate::components::cached_adapters(home, python).await;
-                adapters.extend(legacy_adapters(python));
-                adapters
-            }
-            Err(error)
-                if policy
-                    .adapters
-                    .iter()
-                    .any(|name| crate::components::manages_adapter(name)) =>
-            {
-                return Err(error.into());
-            }
-            Err(_) => legacy_adapters(python),
-        }
-    };
+    let mut available: Vec<String> = [
+        "claude",
+        "claude.agent-sdk",
+        "codex",
+        "codex.app-server",
+        "codex.app_server",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
     let providers: Vec<_> = crate::declarations::installed_providers(home.to_owned())
         .await
         .into_iter()
@@ -613,83 +591,8 @@ impl Policy {
 
 pub async fn available_adapters(
     home: &Path,
-    python: Option<&Path>,
 ) -> Result<Vec<String>, crate::components::AvailabilityError> {
-    let sites = python.map_or_else(Vec::new, site_packages);
-    let mut available = crate::components::available(home, python, &sites).await?;
-    available.extend(legacy_adapters(python));
-    Ok(available)
-}
-
-pub fn legacy_adapters(python: Option<&Path>) -> Vec<String> {
-    let sites = python.map_or_else(Vec::new, site_packages);
-    ["cursor.sdk", "antigravity.sdk", "cli.acp", "cli.print"]
-        .into_iter()
-        .filter(|name| installed(name, &sites))
-        .map(str::to_owned)
-        .collect()
-}
-
-pub fn python_root(python: &Path) -> Option<&Path> {
-    let bin = python.parent()?;
-    Some(
-        if bin
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("Scripts") || name == "bin")
-        {
-            bin.parent().unwrap_or(bin)
-        } else {
-            bin
-        },
-    )
-}
-
-pub fn site_packages(python: &Path) -> Vec<PathBuf> {
-    let Some(root) = python_root(python) else {
-        return Vec::new();
-    };
-    if cfg!(windows) {
-        return vec![root.join("Lib").join("site-packages")];
-    }
-    let mut sites: Vec<_> = ["lib", "lib64"]
-        .into_iter()
-        .flat_map(|lib| fs::read_dir(root.join(lib)).into_iter().flatten().flatten())
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("python"))
-        .flat_map(|entry| ["site-packages", "dist-packages"].map(|name| entry.path().join(name)))
-        .collect();
-    sites.sort();
-    sites
-}
-
-fn installed(name: &str, sites: &[PathBuf]) -> bool {
-    let (distribution, binary) = match name {
-        "cursor.sdk" if cfg!(unix) => ("cursor_sdk", Some("cursor-agent")),
-        "antigravity.sdk" if cfg!(unix) => ("google_antigravity", Some("agy")),
-        "cli.acp" if cfg!(unix) => ("", Some("agy")),
-        "cli.print" if cfg!(unix) => ("kotoyose", None),
-        _ => return false,
-    };
-    binary.is_some_and(|name| path_executable(name).is_some())
-        || (!distribution.is_empty()
-            && sites
-                .iter()
-                .any(|site| has_distribution(site, distribution)))
-}
-
-fn has_distribution(site: &Path, distribution: &str) -> bool {
-    fs::read_dir(site)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|entry| {
-            let file = entry.file_name();
-            let file = file.to_string_lossy();
-            (file.ends_with(".dist-info") || file.ends_with(".egg-info"))
-                && (file
-                    .strip_prefix(distribution)
-                    .is_some_and(|s| s.starts_with('-'))
-                    || file == format!("{distribution}.egg-info"))
-        })
+    crate::components::available(home).await
 }
 
 pub fn path_executable(name: &str) -> Option<PathBuf> {
@@ -733,83 +636,6 @@ fn executable(path: &Path) -> bool {
     metadata.is_file()
 }
 
-/// installer の配置 (`<版>\\bin\\<exe>` と `<版>\\python\\`) の同梱ランタイム。
-pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
-    let path = exe.parent()?.parent()?.join(if cfg!(windows) {
-        "python/python.exe"
-    } else {
-        "python/bin/python3"
-    });
-    executable(&path).then_some(path)
-}
-
-pub fn python() -> Result<PathBuf> {
-    if let Some(path) = bundled_python(&env::current_exe()?) {
-        ensure!(
-            path.with_file_name("kotoyose-ready").is_file(),
-            "runtime parts are missing; run kotoyose-child-app repair"
-        );
-        return Ok(path);
-    }
-    if let Some(path) = env::var_os("KOTOYOSE_CHILD_PYTHON") {
-        let path = PathBuf::from(path);
-        ensure!(
-            path.is_absolute() && executable(&path),
-            "KOTOYOSE_CHILD_PYTHON must name an absolute Python executable"
-        );
-        return Ok(path);
-    }
-    let (bin, executable_name) = if cfg!(windows) {
-        ("Scripts", "python.exe")
-    } else {
-        ("bin", "python3")
-    };
-    if let Some(path) = env::var_os("VIRTUAL_ENV") {
-        let path = PathBuf::from(path).join(bin).join(executable_name);
-        if executable(&path) {
-            return Ok(std::path::absolute(path)?);
-        }
-    }
-    // `uv tool install <kotoyose の wheel>` で入れた Kotoyose。環境変数なしで (自動起動でも) 見つける。
-    for dir in uv_tool_dirs() {
-        let path = dir.join("kotoyose").join(bin).join(executable_name);
-        if executable(&path) {
-            return Ok(path);
-        }
-    }
-    path_executable(executable_name).ok_or_else(|| anyhow!("runner Python is unavailable"))
-}
-
-/// uv の tool の置き場所の候補 (`uv tool dir` と同じ規則)。`UV_TOOL_DIR` があればそれだけ。
-fn uv_tool_dirs() -> Vec<PathBuf> {
-    if let Some(dir) = env::var_os("UV_TOOL_DIR").filter(|value| !value.is_empty()) {
-        return vec![PathBuf::from(dir)];
-    }
-    let mut dirs = Vec::new();
-    if cfg!(windows) {
-        if let Some(appdata) = env::var_os("APPDATA").filter(|value| !value.is_empty()) {
-            // 版によって `%APPDATA%\uv\tools` と `%APPDATA%\uv\data\tools` がある。両方を見る。
-            let uv = PathBuf::from(appdata).join("uv");
-            dirs.push(uv.join("tools"));
-            dirs.push(uv.join("data").join("tools"));
-        }
-    } else {
-        if let Some(data) = env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
-            dirs.push(PathBuf::from(data).join("uv").join("tools"));
-        }
-        if let Some(home) = env::var_os("HOME").filter(|value| !value.is_empty()) {
-            dirs.push(
-                PathBuf::from(home)
-                    .join(".local")
-                    .join("share")
-                    .join("uv")
-                    .join("tools"),
-            );
-        }
-    }
-    dirs.into_iter().filter(|dir| dir.is_absolute()).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -830,28 +656,6 @@ mod tests {
         assert!(fs::metadata(&path).unwrap().permissions().readonly());
         write_secret(&path, b"new").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
-    }
-
-    #[test]
-    fn bundled_python_is_resolved_relative_to_the_app() {
-        let dir = tempfile::tempdir().unwrap();
-        // installer の配置: <版>/bin/<exe> と <版>/python/。
-        let exe = dir.path().join("bin").join("kotoyose-child-app");
-        let python = if cfg!(windows) {
-            dir.path().join("python").join("python.exe")
-        } else {
-            dir.path().join("python").join("bin").join("python3")
-        };
-        assert_eq!(bundled_python(&exe), None);
-        fs::create_dir_all(python.parent().unwrap()).unwrap();
-        fs::write(&python, []).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(bundled_python(&exe), None);
-            fs::set_permissions(&python, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        assert_eq!(bundled_python(&exe), Some(python));
     }
 
     #[test]

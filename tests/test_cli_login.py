@@ -693,7 +693,7 @@ def test_console_ui_and_tilde_expansion_api_and_node_dom(
     if shutil.which("node") is None:
         pytest.skip("node not installed")
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "assets/console"
     script = f"""
 import assert from 'node:assert/strict';
 

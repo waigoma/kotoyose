@@ -40,9 +40,6 @@ x509-parser = "0.18"
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }
 
-[build-dependencies]
-toml = { version = "1", default-features = false, features = ["parse", "serde"] }
-
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

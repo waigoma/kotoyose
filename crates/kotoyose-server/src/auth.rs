@@ -1,6 +1,6 @@
 //! 管理セッションと API キーの認証。
 //!
-//! CSRF の判定は `src/kotoyose/auth.py` の `verify_admin_csrf` に合わせる。
+//! CSRF の判定は `the legacy authentication contract` の `verify_admin_csrf` に合わせる。
 //! Cookie 名は v2 の契約どおり `kotoyose_admin_session` とする。
 //! ブラウザは `Set-Cookie` をそのまま返すため、コンソール JS は名前を知らない。
 //! 状態を変えるメソッドでは Basic 認証でも CSRF を要求する。コンソールは常に

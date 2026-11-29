@@ -72,7 +72,7 @@ globalThis.document = {
   getElementById: (id) => document.body.querySelectorAll("h2").find((node) => node.getAttribute("id") === id),
 };
 globalThis.window = {};
-const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "src/kotoyose/static/console"), "js", module)));
+const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", module)));
 const { api } = await load("api.js");
 const { el } = await load("dom.js");
 const main = el("main");

@@ -41,7 +41,6 @@ use crate::{
 
 mod confirmation;
 mod login;
-pub(super) use login::Jobs as LoginJobs;
 
 const IDLE: Duration = Duration::from_secs(600);
 const CODE_TTL: Duration = Duration::from_secs(120);
@@ -191,8 +190,6 @@ struct Web {
     commands: mpsc::Sender<Command>,
     access: Arc<Access>,
     activity: watch::Sender<Instant>,
-    component_runtime: Option<components::Runtime>,
-    login: login::Jobs,
     confirmations: Arc<confirmation::Confirmations>,
 }
 
@@ -236,7 +233,7 @@ fn router(web: Web) -> Router {
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("../../src/kotoyose/static/console/console.css"),
+                    include_str!("../../assets/console/console.css"),
                 )
             }),
         )
@@ -329,7 +326,6 @@ impl Server {
         home: PathBuf,
         state: Arc<Control>,
         commands: mpsc::Sender<Command>,
-        login: LoginJobs,
     ) -> io::Result<Self> {
         let socket = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let port = socket.local_addr()?.port();
@@ -351,8 +347,6 @@ impl Server {
             commands,
             access: access.clone(),
             activity: activity.clone(),
-            component_runtime: components::Runtime::installed(),
-            login,
             confirmations: Arc::default(),
         };
         let server_access = access.clone();
@@ -516,8 +510,7 @@ async fn status(State(web): State<Web>) -> Json<serde_json::Value> {
 async fn policy_adapters(
     home: &std::path::Path,
 ) -> Result<(Vec<String>, Option<String>), ApiError> {
-    let python = state::python().ok();
-    let (mut adapters, warning) = match state::available_adapters(home, python.as_deref()).await {
+    let (mut adapters, warning) = match state::available_adapters(home).await {
         Ok(adapters) => (adapters, None),
         Err(components::AvailabilityError::Busy) => {
             return Err(ApiError::new(
@@ -525,10 +518,6 @@ async fn policy_adapters(
                 messages::COMPONENT_BUSY,
             ));
         }
-        Err(components::AvailabilityError::Failed) => (
-            state::legacy_adapters(python.as_deref()),
-            Some(messages::COMPONENT_PROBE_FAILED.into()),
-        ),
     };
     adapters.extend(
         crate::declarations::installed_providers(home.to_owned())
@@ -702,27 +691,11 @@ async fn save_settings(
 }
 
 async fn component_status(State(web): State<Web>) -> Json<components::Status> {
-    Json(
-        components::status(
-            &web.home,
-            web.component_runtime.as_ref(),
-            components::ProbeMode::Status,
-            &web.state.repairs,
-        )
-        .await,
-    )
+    Json(components::status(&web.home, components::ProbeMode::Status).await)
 }
 
 async fn check_components(State(web): State<Web>) -> Json<components::Status> {
-    Json(
-        components::status(
-            &web.home,
-            web.component_runtime.as_ref(),
-            components::ProbeMode::Check,
-            &web.state.repairs,
-        )
-        .await,
-    )
+    Json(components::status(&web.home, components::ProbeMode::Check).await)
 }
 
 #[derive(Deserialize)]
@@ -782,7 +755,6 @@ async fn revoke_declaration(
         .map_err(|_| ApiError::internal("Could not revoke the provider declaration."))?
         .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error.to_string()))?;
     web.state.modify(|changes| changes.policy += 1);
-    let _ = web.login.cancel(&id).await;
     Ok(Json(view))
 }
 
@@ -831,7 +803,6 @@ async fn change_component(
     let (progress, receiver) = mpsc::channel(64);
     let (result, outcome) = oneshot::channel();
     let job = components::Job {
-        runtime: web.component_runtime.clone(),
         provider,
         change: edit.change,
         progress,

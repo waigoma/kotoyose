@@ -43,7 +43,7 @@ def _version() -> str:
 
 
 def _page_sources(version: str, page: str) -> str:
-    pages = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/pages"
+    pages = Path(__file__).resolve().parents[1] / "assets/console/js/pages"
     paths = [pages / f"{page}.js", *sorted((pages / page).glob("*.js"))]
     sources = []
     for path in paths:
@@ -59,7 +59,7 @@ def _page_sources(version: str, page: str) -> str:
 
 @pytest.mark.parametrize("page", ["chat", "providers"])
 def test_console_page_modules_are_served_without_build_step(page):
-    pages = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/pages"
+    pages = Path(__file__).resolve().parents[1] / "assets/console/js/pages"
     modules = sorted((pages / page).glob("*.js"))
     assert modules
     assert len((pages / f"{page}.js").read_text().splitlines()) == 2
@@ -453,7 +453,7 @@ def test_console_peek_and_quota_behavior_in_node(tmp_path):
 
     from pathlib import Path
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "assets/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -647,7 +647,7 @@ def test_console_peek_locks_page_scroll_and_is_resizable():
     """side peek: 開いている間は背後をスクロールさせず、左端の把手で幅を変えられる。"""
     from pathlib import Path
 
-    root = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
+    root = Path(__file__).resolve().parents[1] / "assets/console"
     js = (root / "js/peek.js").read_text(encoding="utf-8")
     css = (root / "console.css").read_text(encoding="utf-8")
     assert "lockPageScroll()" in js and "unlockPageScroll()" in js
@@ -667,7 +667,7 @@ def test_console_routes_model_suggestions_send_connection_in_node(tmp_path):
 
     from pathlib import Path
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "assets/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -882,7 +882,7 @@ def test_console_providers_families_and_attention_in_node(tmp_path):
 
     from pathlib import Path
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "assets/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -1367,7 +1367,7 @@ def test_console_quota_labels_are_normalized_across_providers(tmp_path):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed")
-    module = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/pages/providers.js"
+    module = Path(__file__).resolve().parents[1] / "assets/console/js/pages/providers.js"
     script = tmp_path / "labels.mjs"
     script.write_text(
         f"import {{ quotaDisplayLabel }} from {json.dumps(module.as_uri())};\n"
@@ -1397,7 +1397,7 @@ def test_console_providers_compact_duplicate_quota_and_google_family_in_node(tmp
     if node is None:
         pytest.skip("node not installed")
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "assets/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -1778,7 +1778,7 @@ def test_console_providers_show_quota_hiding_header_and_form_in_node(tmp_path):
     if node is None:
         pytest.skip("node is not installed")
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "assets/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -2218,7 +2218,7 @@ def test_dashboard_quota_respects_show_quota(tmp_path):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed")
-    module = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/pages/dashboard.js"
+    module = Path(__file__).resolve().parents[1] / "assets/console/js/pages/dashboard.js"
     script = tmp_path / "dash.mjs"
     script.write_text(
         "globalThis.document = { getElementById: () => null };\n"
@@ -2254,7 +2254,7 @@ def test_console_providers_api_key_and_endpoint_states_and_check_now_in_node(tmp
     if node is None:
         pytest.skip("node not installed")
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "assets/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -2559,7 +2559,7 @@ def test_console_endpoint_client_strings():
     """Endpoint/machine/aliases console pages use user-facing Client wording instead of Caller."""
     from pathlib import Path
 
-    console_js = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/pages"
+    console_js = Path(__file__).resolve().parents[1] / "assets/console/js/pages"
     endpoint_js = (console_js / "endpoint.js").read_text(encoding="utf-8")
     machine_js = (console_js / "machine.js").read_text(encoding="utf-8")
     aliases_js = (console_js / "aliases.js").read_text(encoding="utf-8")
@@ -2593,7 +2593,7 @@ def test_console_endpoint_clients_peek_dom_in_node(tmp_path):
     if shutil.which("node") is None:
         pytest.skip("node not installed")
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "assets/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -2956,7 +2956,7 @@ def test_suggested_connection_id_follows_provider_method_rule(tmp_path):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed")
-    module = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/pages/providers.js"
+    module = Path(__file__).resolve().parents[1] / "assets/console/js/pages/providers.js"
     script = tmp_path / "suggest.mjs"
     script.write_text(
         "globalThis.document = { getElementById: () => null, createElement: () => ({}) };\n"
@@ -3025,7 +3025,7 @@ def test_console_provider_resolution_and_order_in_node(tmp_path):
     if node is None:
         pytest.skip("node is not installed")
 
-    module = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/provider-ui.js"
+    module = Path(__file__).resolve().parents[1] / "assets/console/js/provider-ui.js"
     script = tmp_path / "verify_provider_ui.mjs"
     script.write_text(
         f"""
@@ -3067,7 +3067,7 @@ def test_console_admin_actions_in_node(tmp_path, case):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not installed")
-    source = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
+    source = Path(__file__).resolve().parents[1] / "assets/console"
     console = tmp_path / "console"
     shutil.copytree(source, console)
     (console / "package.json").write_text('{"type":"module"}', encoding="utf-8")
@@ -3084,7 +3084,7 @@ def test_console_chat_and_markdown_in_node(tmp_path, script_name):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not installed")
-    source = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
+    source = Path(__file__).resolve().parents[1] / "assets/console"
     console = tmp_path / "console"
     shutil.copytree(source, console)
     (console / "package.json").write_text('{"type":"module"}', encoding="utf-8")

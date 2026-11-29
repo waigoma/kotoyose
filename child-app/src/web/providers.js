@@ -557,7 +557,9 @@ function renderLogin(card) {
   card.cancelButton = null;
   if (!provider.local_login || view.state === 'unsupported') {
     login.replaceChildren();
-    if (provider.login) {
+    if (view.message) {
+      login.append(element('p', 'hint', [view.message, view.command].filter(Boolean).join(' ')));
+    } else if (provider.login) {
       const { cli_name: name, command } = provider.login;
       login.append(element('p', 'hint', text.loginInstructions(name, command.join(' '))));
     }

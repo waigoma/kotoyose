@@ -28,7 +28,7 @@ globalThis.document = {
   createTextNode: (text) => Object.assign(new Element("#text"), { text }),
 };
 
-const consoleDir = process.argv[2] || join(process.cwd(), "src/kotoyose/static/console");
+const consoleDir = process.argv[2] || join(process.cwd(), "assets/console");
 const { renderMarkdown } = await import(pathToFileURL(join(consoleDir, "js/markdown.js")));
 
 // 1. Headings, formatting, lists, blockquote, table, code fence

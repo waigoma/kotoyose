@@ -16,6 +16,7 @@ config.v2.example.yml
 Cargo.toml
 Cargo.lock
 crates/
+assets/
 execution.example.json
 conversation.example.json
 examples/provider-declarations/grok-build.json

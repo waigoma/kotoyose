@@ -23,10 +23,6 @@ pub enum Event<'a> {
     RunnerFailure,
     PolicySaved,
     IdleSaved,
-    ProviderRepair {
-        provider: &'a str,
-        message: &'a str,
-    },
     #[cfg_attr(not(windows), allow(dead_code))]
     AppUpdateFailed(&'a str),
 }
@@ -114,9 +110,7 @@ pub fn record(home: &Path, event: Event<'_>) {
         Event::RunnerFailure => "runner failed".into(),
         Event::PolicySaved => "policy saved".into(),
         Event::IdleSaved => "runner idle timeout saved".into(),
-        Event::ProviderRepair { provider, message } => {
-            format!("automatic provider repair [{provider}]: {message}")
-        }
+
         Event::AppUpdateFailed(reason) => format!("app update failed: {reason}"),
     };
     let timestamp = time::OffsetDateTime::now_utc()

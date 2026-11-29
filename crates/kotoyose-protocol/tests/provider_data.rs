@@ -3,9 +3,9 @@ use kotoyose_protocol::{
 };
 use serde_json::{Value, json};
 
-const GROK: &[u8] = include_bytes!("../../../src/kotoyose/provider_declarations/grok-build.json");
-const AGY: &[u8] = include_bytes!("../../../src/kotoyose/provider_declarations/agy-cli.json");
-const CURSOR: &[u8] = include_bytes!("../../../src/kotoyose/provider_declarations/cursor-cli.json");
+const GROK: &[u8] = include_bytes!("../../../assets/provider-declarations/grok-build.json");
+const AGY: &[u8] = include_bytes!("../../../assets/provider-declarations/agy-cli.json");
+const CURSOR: &[u8] = include_bytes!("../../../assets/provider-declarations/cursor-cli.json");
 
 fn mutate(raw: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
     let mut value: Value = serde_json::from_slice(raw).unwrap();

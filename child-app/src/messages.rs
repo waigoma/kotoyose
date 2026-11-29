@@ -39,28 +39,9 @@ pub const APP_RESTART: &str = "Restarting Kotoyose Child.";
 pub const RESTART_UNNEEDED: &str = "The app already uses the installed build.";
 pub const UPDATE_UNAVAILABLE: &str = "The update is unavailable. Refresh Settings and try again.";
 pub const APP_EXIT: &str = "Closing Kotoyose Child.";
-pub const PYTHON_START: &str = "Could not start the bundled Python runtime.";
-pub const COMPONENT_PROBE_FAILED: &str = "Could not check the Python runtime for components.";
-pub const COMPONENT_RUNTIME_REQUIRED: &str =
-    "Install or repair the bundled Python runtime before managing packages.";
-pub const COMPONENT_PINS_MISSING: &str = "The locked package list is missing. Run Setup again.";
-pub const COMPONENT_TIMEOUT: &str = "The package operation timed out and may have left packages partially changed. Select Repair to reinstall this provider.";
-pub const COMPONENT_REPAIR_STATE: &str = "Could not update the provider's repair status.";
-pub const COMPONENT_PIP_FAILED: &str = "The package operation failed. See the progress log for details, then select Repair to reinstall this provider.";
-pub const COMPONENT_PACKAGES_CHANGED: &str =
-    "Package operation complete. Reconnecting to the host.";
 pub const COMPONENT_CLI_CHANGED: &str = "CLI preference saved. Reconnecting to the host.";
-pub const COMPONENT_CLI_UPDATED: &str = "Managed CLI updated.";
-pub const COMPONENT_CLI_FAILED: &str =
-    "Could not change the managed CLI. Check that it is available and idle.";
 pub const COMPONENT_UNKNOWN: &str = "Unknown provider.";
 pub const COMPONENT_BUSY: &str = "A component change is already in progress.";
-pub const COMPONENT_CANCELLED: &str = "The package operation was cancelled.";
-pub const COMPONENT_REINSTALL_REQUIRED: &str =
-    "This provider needs reinstalling. Check Providers in child Settings.";
-
-pub const LOGIN_START_FAILED: &str = "Could not start local login.";
-pub const LOGIN_NOT_RUNNING: &str = "No local login is running.";
 pub const LOGIN_NOT_WAITING: &str = "No local login is waiting for input.";
 pub const LOGIN_CODE_INVALID: &str = "Enter the authorization code from the sign-in page.";
 
@@ -76,20 +57,9 @@ pub fn drive_warning(path: &std::path::Path) -> String {
     )
 }
 
-#[cfg(any(windows, target_os = "linux"))]
-pub const REPAIR_WHEEL: &str = "Could not identify the bundled Kotoyose wheel.";
-
-#[cfg(any(windows, target_os = "linux"))]
-pub fn repair_failed(status: std::process::ExitStatus) -> String {
-    format!("Could not install the runtime packages ({status}).")
-}
-
 #[cfg(windows)]
 pub mod windows {
-    pub const REPAIR_SOURCE: &str = "Run repair from the installed Kotoyose Child app.";
     pub const REPAIR_LOCKED: &str = "Exit Kotoyose Child from the system tray, then try again.";
-    pub const REPAIR_DONE: &str =
-        "The runtime is ready. You can open Kotoyose Child from the Start menu.";
     pub const AUTOSTART_DISABLED: &str = "Start at sign-in is off.";
     pub const AUTOSTART_ENABLED: &str = "Start at sign-in is on.";
     pub const AUTOSTART_MIGRATED: &str =

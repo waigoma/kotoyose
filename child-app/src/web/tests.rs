@@ -83,8 +83,6 @@ fn test_router(home: PathBuf) -> (Arc<Access>, Arc<Control>, Router) {
         commands,
         access: access.clone(),
         activity,
-        component_runtime: None,
-        login: LoginJobs::default(),
         confirmations: Arc::default(),
     });
     (access, state, app)
@@ -539,14 +537,9 @@ async fn idle_expiry_closes_loopback_and_rotates_the_token() {
     let home = tempfile::tempdir().unwrap();
     let state = Arc::new(Control::new(|| {}));
     let (commands, _inbox) = mpsc::channel(1);
-    let mut first = Server::start(
-        home.path().to_owned(),
-        state.clone(),
-        commands.clone(),
-        LoginJobs::default(),
-    )
-    .await
-    .unwrap();
+    let mut first = Server::start(home.path().to_owned(), state.clone(), commands.clone())
+        .await
+        .unwrap();
     let first_url = first.open().unwrap();
     let (address, first_token) = open_page(&first_url).await;
     let unused = first.open().unwrap();
@@ -573,14 +566,9 @@ async fn idle_expiry_closes_loopback_and_rotates_the_token() {
             .is_none()
     );
 
-    let second = Server::start(
-        home.path().to_owned(),
-        state,
-        commands,
-        LoginJobs::default(),
-    )
-    .await
-    .unwrap();
+    let second = Server::start(home.path().to_owned(), state, commands)
+        .await
+        .unwrap();
     let second_url = second.open().unwrap();
     let (address, second_token) = open_page(&second_url).await;
     assert_ne!(first_token, second_token);
@@ -672,4 +660,32 @@ async fn desktop_opens_loopback_lazily_and_closes_on_exit() {
             assert!(tokio::net::TcpStream::connect(address).await.is_err());
         })
         .await;
+}
+
+#[tokio::test]
+async fn pure_rust_login_returns_cli_instructions_and_rejects_unknown_providers() {
+    let home = tempfile::tempdir().unwrap();
+    let (access, _, app) = test_router(home.path().into());
+    let now = Instant::now();
+    let code = access.issue(now).unwrap();
+    let token = access.exchange(&code, now).unwrap().unwrap();
+    for (provider, command) in [
+        ("claude", "claude auth login"),
+        ("codex", "codex login"),
+        ("grok", "grok login"),
+        ("cursor", "agent login"),
+    ] {
+        for path in [
+            format!("/api/login/{provider}"),
+            format!("/api/login/status/{provider}"),
+        ] {
+            let response = call_api(&app, &access, &token, &path, Some(json!({}))).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = body_json(response).await;
+            assert_eq!(body["state"], "unsupported");
+            assert_eq!(body["command"], command);
+        }
+    }
+    let response = call_api(&app, &access, &token, "/api/login/unknown", Some(json!({}))).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

@@ -73,7 +73,7 @@ globalThis.document = {
   querySelector: () => null,
 };
 globalThis.window = {};
-const load = (module) => import(pathToFileURL(join(process.argv[2] || "src/kotoyose/static/console", "js", module)));
+const load = (module) => import(pathToFileURL(join(process.argv[2] || "assets/console", "js", module)));
 const { api } = await load("api.js");
 const { el } = await load("dom.js");
 const main = el("main");
@@ -90,9 +90,8 @@ const byClass = (root, name) => root.children.flatMap((child) => [
 
 
 const { readFileSync } = await import("node:fs");
-const { spawnSync } = await import("node:child_process");
 const { mountDeclarationCatalog, renderDeclarationCatalog } = await load("provider-declarations.js");
-const documentText = readFileSync("src/kotoyose/provider_declarations/grok-build.json", "utf8");
+const documentText = readFileSync("assets/provider-declarations/grok-build.json", "utf8");
 const preset = { id: "grok-build", display_name: "<img src=x onerror=alert(1)>", publisher: "<script>bad</script>",
   version: "1.0.89", platforms: [{ platform: "linux-x64", max_capability: "mcp" }], document: documentText };
 let catalog = { bundled: [preset], declarations: [] };
@@ -175,10 +174,8 @@ const jsonEditor = main.querySelectorAll("textarea").find((n) => n.getAttribute(
 const generated = JSON.parse(jsonEditor.value);
 assert.deepEqual(generated.network.download_hosts, ["example.com"]);
 assert.equal(generated.schema, "kotoyose.provider-data/1");
-const validated = spawnSync(".venv/bin/python", ["-c",
-  "import sys; from kotoyose.provider_data import parse_declaration; parse_declaration(sys.stdin.buffer.read())"],
-  { input: jsonEditor.value, encoding: "utf8" });
-assert.equal(validated.status, 0, validated.stderr);
+assert.equal(generated.identity.id, "example-cli");
+assert.equal(generated.platforms[Object.keys(generated.platforms)[0]].install.binary, "example-cli");
 const uploads = [];
 api.uploadProviderDeclaration = async (bytes) => { uploads.push(bytes); return { bundled: [preset], declarations: [] }; };
 const valid = jsonEditor.value;

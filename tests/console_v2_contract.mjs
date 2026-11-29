@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { api } from "../src/kotoyose/static/console/js/api.js";
+import { api } from "../assets/console/js/api.js";
 
-const root = "src/kotoyose/static/console/js";
+const root = "assets/console/js";
 async function files(dir) {
   return (await Promise.all((await readdir(dir, { withFileTypes: true })).map((entry) => entry.isDirectory() ? files(join(dir, entry.name)) : join(dir, entry.name)))).flat();
 }
@@ -43,10 +43,10 @@ for (const path of sourceFiles.filter((path) => path.endsWith('.js'))) {
 }
 console.log(`Console v2 contract: ${Object.keys(api).length} API methods and ${sourceFiles.length} files verified`);
 
-const { usageByRef } = await import("../src/kotoyose/static/console/js/library.js");
+const { usageByRef } = await import("../assets/console/js/library.js");
 assert.deepEqual(usageByRef({ aliases: { child: { place: "child:win", mcps: ["mcp"] } } }, "mcps").get("mcp"), { models: ["child"] });
 
-const { providerOf } = await import("../src/kotoyose/static/console/js/provider-ui.js");
+const { providerOf } = await import("../assets/console/js/provider-ui.js");
 for (const [id, driver, provider] of [
   ["grok-cli", "acp", "grok"], ["antigravity-cli", "acp", "antigravity"],
   ["cursor-cli", "acp", "cursor"], ["claude-cli", "claude", "claude"], ["codex-cli", "codex", "codex"],

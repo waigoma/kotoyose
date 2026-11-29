@@ -74,7 +74,7 @@ globalThis.location = { hash: "#/chat", pathname: "/admin/ui", search: "", assig
 const historyUrls = [];
 globalThis.history = { replaceState(_s, _t, url) { historyUrls.push(url); } };
 
-const consoleDir = process.argv[2] || join(process.cwd(), "src/kotoyose/static/console");
+const consoleDir = process.argv[2] || join(process.cwd(), "assets/console");
 const load = (mod) => import(pathToFileURL(join(consoleDir, "js", mod)));
 const { api } = await load("api.js");
 const { el } = await load("dom.js");

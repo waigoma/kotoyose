@@ -16,7 +16,7 @@ from kotoyose.config import reload_config
 from kotoyose.routes import admin_ui
 
 
-_CONSOLE_DIR = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
+_CONSOLE_DIR = Path(__file__).resolve().parents[1] / "assets/console"
 _FAKE_USER = "admin-test-user"
 _FAKE_TOKEN = "fake-test-kotoyose-token"
 

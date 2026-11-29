@@ -71,7 +71,7 @@ globalThis.document = {
   querySelector: () => null,
 };
 globalThis.window = {};
-const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "src/kotoyose/static/console"), "js", module)));
+const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", module)));
 const { api } = await load("api.js");
 const { el } = await load("dom.js");
 const main = el("main");

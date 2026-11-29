@@ -30,6 +30,17 @@ use windows_sys::Win32::{
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
+// Windows の readonly はファイル属性であり、Unix のアクセス権は変更しない。
+#[expect(
+    clippy::permissions_set_readonly_false,
+    reason = "Windows-only file attribute change; the owner-only ACL is preserved"
+)]
+pub(super) fn writable_permissions(metadata: &fs::Metadata) -> fs::Permissions {
+    let mut permissions = metadata.permissions();
+    permissions.set_readonly(false);
+    permissions
+}
+
 struct UserToken {
     // TOKEN_USER contains a pointer to the SID bytes inside this allocation.
     buffer: Vec<usize>,

@@ -3,6 +3,7 @@ use std::{ops::Range, time::Duration};
 
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json, value::RawValue};
+#[cfg(test)]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const MAX_RECORD: usize = 1024 * 1024;
@@ -103,6 +104,7 @@ impl Frame {
     }
 }
 
+#[cfg(test)]
 pub async fn read_record(input: &mut (impl AsyncRead + Unpin)) -> Result<Option<Frame>> {
     let mut prefix = [0; 4];
     if input.read(&mut prefix[..1]).await? == 0 {
@@ -119,6 +121,7 @@ pub async fn read_record(input: &mut (impl AsyncRead + Unpin)) -> Result<Option<
     Ok(Some(Frame::parse(String::from_utf8(raw)?)?))
 }
 
+#[cfg(test)]
 pub async fn write_record(output: &mut (impl AsyncWrite + Unpin), body: &str) -> Result<()> {
     ensure!(
         (1..=MAX_SKILL_TURN_RECORD).contains(&body.len()),

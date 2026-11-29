@@ -1,6 +1,6 @@
 //! `kotoyose.provider-data/1` の構文解析とセキュリティ検証。
 //!
-//! 受理条件は `src/kotoyose/provider_data.py` に合わせる。`kotoyose.provider/1` は外部パッケージ用として拒否する。
+//! 受理条件は `the provider declaration contract` に合わせる。`kotoyose.provider/1` は外部パッケージ用として拒否する。
 //! ダイジェストは再シリアライズせず、渡された UTF-8 バイト列そのものの SHA-256 である。
 
 mod model;
@@ -88,11 +88,9 @@ const STATUS_ARGVS: &[&[&str]] = &[
 ];
 const PRINT_ARGV: &[&[&str]] = &[&["--", "{prompt}"], &["--prompt={prompt}"]];
 
-const GROK_BUILD: &[u8] =
-    include_bytes!("../../../src/kotoyose/provider_declarations/grok-build.json");
-const AGY_CLI: &[u8] = include_bytes!("../../../src/kotoyose/provider_declarations/agy-cli.json");
-const CURSOR_CLI: &[u8] =
-    include_bytes!("../../../src/kotoyose/provider_declarations/cursor-cli.json");
+const GROK_BUILD: &[u8] = include_bytes!("../../../assets/provider-declarations/grok-build.json");
+const AGY_CLI: &[u8] = include_bytes!("../../../assets/provider-declarations/agy-cli.json");
+const CURSOR_CLI: &[u8] = include_bytes!("../../../assets/provider-declarations/cursor-cli.json");
 
 /// 宣言バイト列の SHA-256 を小文字 16 進で返す。
 pub fn document_sha256(raw: &[u8]) -> String {

@@ -2,7 +2,7 @@
 //!
 //! `rust-embed` のフォルダは `CARGO_MANIFEST_DIR`（クレートのルート）からの相対パスである。
 //! ソースファイル起点の `../../../` ではリポジトリの外に出るため、
-//! `../../src/kotoyose/static/console` を埋め込む。
+//! `../../assets/console` を埋め込む。
 
 use std::sync::{Arc, LazyLock};
 
@@ -25,7 +25,7 @@ use crate::auth::{
 use crate::state::AppState;
 
 #[derive(Embed)]
-#[folder = "../../src/kotoyose/static/console"]
+#[folder = "../../assets/console"]
 struct ConsoleAssets;
 
 static CONSOLE_VERSION: LazyLock<String> = LazyLock::new(|| {

@@ -32,12 +32,8 @@ use tokio::{
     task::JoinSet,
 };
 
-/// 同梱 Python がない v2 配布では Rust を使う。開発用 Python は既定値を変えない。
 pub(crate) fn is_default() -> bool {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| state::bundled_python(&exe))
-        .is_none()
+    true
 }
 
 /// Native で処理できる機能だけを hello に載せ、Python の存在に依存させない。

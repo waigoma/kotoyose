@@ -113,7 +113,7 @@ SELECT pg_advisory_xact_lock(hashtextextended('kotoyose-schema', 0));
             CREATE UNIQUE INDEX IF NOT EXISTS idx_interaction_events_interaction_seq
                 ON kotoyose.interaction_events (interaction_id, seq);
 
-            -- NOTE: must stay in sync with src/kotoyose/session_store.py PostgresSessionStore.create_schema
+            -- NOTE: must stay in sync with the legacy session store PostgresSessionStore.create_schema
             CREATE TABLE IF NOT EXISTS kotoyose.claude_session_store (
                 project_key  TEXT NOT NULL,
                 session_id   TEXT NOT NULL,

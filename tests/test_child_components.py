@@ -157,7 +157,7 @@ def test_installer_checks_the_lock_without_starting_the_helper():
 
 def test_installer_names_every_provider_repair_marker():
     installer = (ROOT / "child-app/installer/setup.nsi").read_text(encoding="utf-8")
-    catalog = json.loads((ROOT / "src/kotoyose/child_components.json").read_text(encoding="utf-8"))
+    catalog = json.loads((ROOT / "assets/child_components.json").read_text(encoding="utf-8"))
     assert catalog == json.loads(json.dumps(catalog_document(providers())))
     assert r'!include "${PAYLOAD}\provider-repairs.nsh"' in installer
     sdk = [row for row in catalog["providers"] if row["packages"]]

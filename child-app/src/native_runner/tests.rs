@@ -340,7 +340,7 @@ async fn native_hello_and_runner_work_without_a_python_bundle() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let home = setup();
-            let hello = crate::link::hello_frame(home.path(), None, &"ab".repeat(32))
+            let hello = crate::link::hello_frame(home.path(), &"ab".repeat(32))
                 .await
                 .unwrap();
             let payload = hello.payload().unwrap();
@@ -556,7 +556,7 @@ async fn approved_windows_providers_are_advertised_in_hello() {
         declarations::approve(home.path(), &row.id, &row.sha256, "unrestricted", true).unwrap();
         install_artifact(home.path(), &"ab".repeat(32), &row.id, &row.sha256, bytes).unwrap();
     }
-    let hello = crate::link::hello_frame(home.path(), None, &"ab".repeat(32))
+    let hello = crate::link::hello_frame(home.path(), &"ab".repeat(32))
         .await
         .unwrap()
         .payload()
@@ -602,7 +602,7 @@ async fn declaration_store_preview_and_legacy_install_are_advertised() {
         declarations::advertised(home.path())[0]["provider"],
         "fake-cli"
     );
-    let hello = crate::link::hello_frame(home.path(), None, &"ab".repeat(32))
+    let hello = crate::link::hello_frame(home.path(), &"ab".repeat(32))
         .await
         .unwrap()
         .payload()
