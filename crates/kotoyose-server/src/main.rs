@@ -49,24 +49,55 @@ async fn bootstrap() -> anyhow::Result<std::sync::Arc<AppState>> {
         (ConfigV2::default(), None)
     };
     let pool = StoragePool::from_env().await?;
+    let storage_mode = if pool.postgres().is_some() {
+        "postgres"
+    } else {
+        "memory"
+    };
+    let secrets = load_secrets()?;
+    tracing::info!(
+        storage = storage_mode,
+        secrets_enabled = secrets.is_some(),
+        config = ?stored_path,
+        "kotoyose bootstrap complete"
+    );
     Ok(AppState::new(
         config,
         stored_path,
         pool,
         AdminAuthConfig::from_env(),
-        load_secrets()?,
+        secrets,
     ))
 }
 
 fn load_secrets() -> anyhow::Result<Option<SecretStore>> {
-    let Some(encoded) = std::env::var("KOTOYOSE_SECRETS_KEY")
+    let path = std::env::var("KOTOYOSE_SECRETS_PATH").unwrap_or_else(|_| "secrets.v2.json".into());
+    if let Some(encoded) = std::env::var("KOTOYOSE_SECRETS_KEY")
         .ok()
         .filter(|value| !value.is_empty())
-    else {
-        return Ok(None);
-    };
-    let path = std::env::var("KOTOYOSE_SECRETS_PATH").unwrap_or_else(|_| "secrets.v2.json".into());
-    Ok(Some(SecretStore::from_encoded_key(path, &encoded)?))
+    {
+        return Ok(Some(SecretStore::from_encoded_key(path, &encoded)?));
+    }
+    let key_file = std::env::var("KOTOYOSE_MASTER_KEY_FILE")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| PathBuf::from(h).join(".local/share/kotoyose/master.key"))
+        });
+    if let Some(file) = key_file
+        && file.is_file()
+    {
+        let raw = std::fs::read(&file)
+            .with_context(|| format!("failed to read master key {}", file.display()))?;
+        if raw.len() == 32 {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&raw);
+            return Ok(Some(SecretStore::new(path, key)));
+        }
+    }
+    Ok(None)
 }
 
 async fn shutdown_signal() {
