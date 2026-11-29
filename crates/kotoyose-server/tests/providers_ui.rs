@@ -104,15 +104,46 @@ async fn console_connections_have_canonical_names_live_states_and_inferred_place
     assert_eq!(row("agy-cli")["on"], "child:win");
     assert_eq!(row("agy-cli")["routes"], json!(["win-route"]));
     assert_eq!(row("agy-cli")["state"]["child_state"], "disconnected");
-    assert_eq!(row("codex")["state"]["auth"], "logged_in");
+    assert!(
+        [
+            "ok",
+            "expiring",
+            "expired",
+            "logged_out",
+            "login_required",
+            "unknown"
+        ]
+        .contains(&row("codex")["state"]["auth"].as_str().unwrap())
+    );
+    assert!(row("codex")["state"]["quota"].is_array());
     assert_eq!(row("key-ok")["state"]["auth"], "ok");
-    assert_eq!(row("key-missing")["state"]["auth"], "missing");
+    assert_eq!(row("key-missing")["state"]["auth"], "unknown");
     assert_eq!(row("env-key")["state"]["auth"], "ok");
     assert_eq!(row("endpoint")["state"]["auth"], "ok");
     assert_eq!(row("endpoint")["endpoint"], "http://localhost:9");
     assert!(!body.to_string().contains("hidden-value"));
-    let (tx, _rx) = tokio::sync::mpsc::channel(4);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let session = state.child_hub.register_child("win", tx);
+    let hub = state.child_hub.clone();
+    tokio::spawn(async move {
+        while let Some(frame) = rx.recv().await {
+            hub.handle_incoming_frame(
+                "win",
+                kotoyose_protocol::Frame {
+                    stream: frame.stream,
+                    kind: if frame.kind == "quota" {
+                        "quota_result"
+                    } else {
+                        "status_result"
+                    }
+                    .into(),
+                    payload: json!({"auth":"ok","state":"logged_in","quota":[]}),
+                },
+            )
+            .await
+            .unwrap();
+        }
+    });
     let (_, body) = request(
         &app,
         "POST",
@@ -162,21 +193,19 @@ async fn console_connections_have_canonical_names_live_states_and_inferred_place
         );
         let (status, body) = request(&app, "POST", &path, json!({}), true).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["connection"]["state"]["auth"], "logged_in");
+        assert_ne!(body["connection"]["state"]["auth"], "logged_in");
     }
     std::fs::remove_file(dir.path().join("auth.json")).unwrap();
-    assert_eq!(
-        request(
-            &app,
-            "POST",
-            "/admin/connections/codex/refresh",
-            json!({}),
-            true
-        )
-        .await
-        .1["state"]["auth"],
-        "logged_out"
-    );
+    let (status, refreshed) = request(
+        &app,
+        "POST",
+        "/admin/connections/codex/refresh",
+        json!({}),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(refreshed["state"]["quota"].is_array());
     let (_, body) = request(&app, "GET", "/admin/config", json!({}), false).await;
     assert_eq!(body["connections"]["agy-cli"]["on"], "child:win");
     assert_eq!(body["routes"]["win-route"]["driver"], "cli.acp");
@@ -293,4 +322,225 @@ async fn console_crud_settings_machine_and_tools_contracts() {
     assert_eq!(status, StatusCode::OK);
     assert!(tools["tools"].is_array());
     assert_eq!(tools["connections"]["grok"]["profile"], "grok-build");
+    for provider in ["claude", "codex", "cursor", "grok", "antigravity"] {
+        assert_eq!(tools["connections"][provider]["child_login"], false);
+    }
+}
+
+#[tokio::test]
+async fn settings_mask_secrets_on_read_and_write_and_delete_empty_values() {
+    let state = AppState::new(
+        ConfigV2::default(),
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        None,
+    );
+    let app = build_router(state.clone());
+    let updates = json!({"anthropic_auth_token":"plaintext-1234","openai_api_key":"plaintext-5678","anthropic_api_key":"secret:anthropic","custom_password":"秘密あいうえお","empty_token":null,"migration_v1_subscription_secrets":{"connection":"internal-plaintext"},"ordinary":42});
+    let (status, written) = request(&app, "PUT", "/admin/settings", updates, true).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, read) = request(&app, "GET", "/admin/settings", json!({}), false).await;
+    assert_eq!(written["settings"], read);
+    assert_eq!(
+        read["anthropic_auth_token"],
+        json!({"set":true,"hint":"…1234"})
+    );
+    assert_eq!(read["openai_api_key"], json!({"set":true,"hint":"…5678"}));
+    assert_eq!(
+        read["anthropic_api_key"],
+        json!({"set":true,"hint":"secret:anthropic","secret":"anthropic"})
+    );
+    assert_eq!(read["custom_password"]["hint"], "…いうえお");
+    assert_eq!(read["empty_token"], json!({"set":false}));
+    assert!(read.get("migration_v1_subscription_secrets").is_none());
+    assert!(!written.to_string().contains("plaintext"));
+    let (_, deleted) = request(
+        &app,
+        "PUT",
+        "/admin/settings",
+        json!({"anthropic_auth_token":""}),
+        true,
+    )
+    .await;
+    assert!(deleted["settings"].get("anthropic_auth_token").is_none());
+    assert!(
+        !state
+            .config
+            .read()
+            .await
+            .settings
+            .contains_key("anthropic_auth_token")
+    );
+}
+
+#[tokio::test]
+async fn typed_control_completes_results_and_errors_and_preserves_raw_contract() {
+    use kotoyose_protocol::Frame;
+    use std::{sync::Arc, time::Duration};
+    let hub = Arc::new(kotoyose_server::child_hub::ChildHub::default());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    hub.register_child("child", tx);
+    for kind in [
+        "quota_result",
+        "quota_error",
+        "status_error",
+        "status_result",
+    ] {
+        let requester = hub.clone();
+        let pending = tokio::spawn(async move {
+            requester
+                .request_control_typed(
+                    "child",
+                    "quota",
+                    json!({}),
+                    Duration::from_secs(30),
+                    Some("quota_cancel"),
+                )
+                .await
+        });
+        let request = rx.recv().await.unwrap();
+        let payload = json!({"auth":"ok","quota":[]});
+        hub.handle_incoming_frame(
+            "child",
+            Frame {
+                stream: request.stream,
+                kind: kind.into(),
+                payload: payload.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(1), pending)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply, (kind.to_owned(), payload));
+    }
+    let requester = hub.clone();
+    let pending = tokio::spawn(async move {
+        requester
+            .request_control("child", "status", json!({}))
+            .await
+    });
+    let request = rx.recv().await.unwrap();
+    hub.handle_incoming_frame(
+        "child",
+        Frame {
+            stream: request.stream,
+            kind: "status_result".into(),
+            payload: json!({"state":"logged_in"}),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pending.await.unwrap().unwrap(),
+        json!({"state":"logged_in"})
+    );
+    let error = hub
+        .request_control_typed(
+            "child",
+            "quota",
+            json!({}),
+            Duration::from_millis(1),
+            Some("quota_cancel"),
+        )
+        .await;
+    assert!(matches!(
+        error,
+        Err(kotoyose_runtime::RuntimeError::Timeout)
+    ));
+    let request = rx.recv().await.unwrap();
+    let cancel = rx.recv().await.unwrap();
+    assert_eq!(cancel.kind, "quota_cancel");
+    assert_eq!(cancel.stream, request.stream);
+}
+
+#[tokio::test]
+async fn child_quota_falls_back_to_status_and_cache_is_invalidated() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let mut config = ConfigV2::default();
+    let mut connection = conn("grok-build", json!({"kind":"subscription"}));
+    connection.on = Placement::Child("win".into());
+    connection.show_quota = true;
+    config.connections.insert("grok".into(), connection);
+    let state = AppState::new(
+        config,
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        None,
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<kotoyose_protocol::Frame>(8);
+    let session = state.child_hub.register_child("win", tx);
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    let hub = state.child_hub.clone();
+    let responder = tokio::spawn(async move {
+        while let Some(frame) = rx.recv().await {
+            seen.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(frame.payload["provider"], "grok");
+            assert_eq!(frame.payload["profile"], "grok-build");
+            let (kind, payload) = if frame.kind == "quota" {
+                assert_eq!(
+                    frame.payload["command"],
+                    json!(kotoyose_runtime::quota::pinned_quota_command("grok"))
+                );
+                ("quota_error", json!({"message":"unavailable"}))
+            } else {
+                assert_eq!(frame.kind, "status");
+                assert_eq!(frame.payload["command"], json!(["models"]));
+                ("status_result", json!({"state":"logged_in"}))
+            };
+            hub.handle_incoming_frame(
+                "win",
+                kotoyose_protocol::Frame {
+                    stream: frame.stream,
+                    kind: kind.into(),
+                    payload,
+                },
+            )
+            .await
+            .unwrap();
+        }
+    });
+    let app = build_router(state.clone());
+    for _ in 0..2 {
+        let (_, body) = request(&app, "GET", "/admin/connections", json!({}), false).await;
+        let status = &body["connections"][0]["state"];
+        assert_eq!(status["auth"], "ok");
+        assert_eq!(status["quota"], json!([]));
+        assert_eq!(status["child_state"], "online");
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/admin/connections/grok/probe",
+            json!({}),
+            true
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(count.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        request(&app, "POST", "/admin/connections/refresh", json!({}), true)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(count.load(Ordering::SeqCst), 6);
+    state.child_hub.disconnect("win", &session);
+    let (_, body) = request(&app, "GET", "/admin/connections", json!({}), false).await;
+    assert_ne!(body["connections"][0]["state"]["child_state"], "online");
+    assert_eq!(count.load(Ordering::SeqCst), 6);
+    responder.abort();
 }

@@ -29,3 +29,5 @@ flate2.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 url.workspace = true
+chrono.workspace = true
+regex.workspace = true

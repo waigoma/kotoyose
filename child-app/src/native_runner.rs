@@ -188,6 +188,15 @@ async fn execute(
             ensure!(terminal, "driver stream ended without completion");
             Ok(())
         }
+        Some(Operation::Quota) => {
+            let req = resolve_quota(home, fingerprint, &policy, &payload)?;
+            let result = kotoyose_runtime::quota::probe_quota(&req).await;
+            emit(
+                sender,
+                Frame::new(id, "quota_result", serde_json::to_value(result)?),
+            )
+            .await
+        }
         Some(Operation::Status) => {
             let (command, spec) = resolve_status(home, fingerprint, &policy, &payload)?;
             let state = status(&command, &spec).await?;
@@ -633,42 +642,167 @@ fn event_frame(event: TurnEvent, text: &mut String) -> Result<(&'static str, Val
     })
 }
 
+fn cli_binary(name: &str) -> PathBuf {
+    if let Some(path) = state::path_executable(name) {
+        return path;
+    }
+    #[cfg(windows)]
+    for (key, suffix) in [
+        ("USERPROFILE", format!(".local/bin/{name}.exe")),
+        ("APPDATA", format!("npm/{name}.cmd")),
+        ("LOCALAPPDATA", format!("Programs/{name}/{name}.exe")),
+    ] {
+        if let Some(root) = std::env::var_os(key) {
+            let path = PathBuf::from(root).join(suffix);
+            if path.is_file() {
+                return path;
+            }
+        }
+    }
+    name.into()
+}
+
+fn provider_command(
+    home: &Path,
+    fingerprint: &str,
+    policy: &Policy,
+    payload: &Value,
+    provider: &str,
+) -> Result<Vec<String>> {
+    match provider {
+        "claude" => allowed(policy, &["claude", "claude.agent", "claude.agent-sdk"])?,
+        "codex" => allowed(policy, &["codex", "codex.app_server", "codex.app-server"])?,
+        _ => {
+            let id = payload["profile"].as_str().unwrap_or(provider);
+            allowed(policy, &[id, provider, "cli.acp", "acp"])?;
+            let approval = home
+                .join("provider-declarations/approved")
+                .join(format!("{id}.json"));
+            safe_id(id)?;
+            if approval.exists() {
+                let row = approved_declaration(
+                    home,
+                    fingerprint,
+                    id,
+                    payload["declaration_sha256"].as_str(),
+                )?;
+                return Ok(installer::managed_command(&row, &artifact_root(home))?);
+            }
+        }
+    }
+    let binary = match provider {
+        "antigravity" => "agy",
+        "cursor" => "agent",
+        p => p,
+    };
+    Ok(vec![cli_binary(binary).to_string_lossy().into_owned()])
+}
+
+fn probe_env() -> BTreeMap<String, String> {
+    let mut env = isolation::safe_env()
+        .into_iter()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    for key in [
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "GROK_HOME",
+        "CURSOR_CONFIG_DIR",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            env.insert(key.into(), value);
+        }
+    }
+    #[cfg(windows)]
+    if let Ok(value) = std::env::var("USERPROFILE") {
+        env.insert("HOME".into(), value);
+    }
+    env
+}
+
+fn resolve_quota(
+    home: &Path,
+    fingerprint: &str,
+    policy: &Policy,
+    payload: &Value,
+) -> Result<kotoyose_runtime::quota::QuotaProbeRequest> {
+    use kotoyose_runtime::quota::{QuotaProbeRequest, normalize_provider, pinned_quota_command};
+    let provider = normalize_provider(string(payload, "provider")?);
+    let pinned = pinned_quota_command(&provider).context("unsupported quota provider")?;
+    ensure!(
+        payload.get("command") == Some(&json!(pinned)),
+        "quota command does not match pinned command"
+    );
+    let command = provider_command(home, fingerprint, policy, payload, &provider)?;
+    let env = probe_env();
+    let auth_file = if provider == "codex" {
+        env.get("CODEX_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                    .map(|p| PathBuf::from(p).join(".codex"))
+            })
+            .map(|p| p.join("auth.json"))
+    } else {
+        None
+    };
+    Ok(QuotaProbeRequest {
+        timeout: Duration::from_secs(if matches!(provider.as_str(), "claude" | "antigravity") {
+            35
+        } else {
+            20
+        }),
+        provider,
+        binary: command[0].clone().into(),
+        prefix_args: command[1..].to_vec(),
+        env,
+        auth_file,
+        fetch_quota: true,
+    })
+}
+
 fn resolve_status(
     home: &Path,
     fingerprint: &str,
     policy: &Policy,
     payload: &Value,
 ) -> Result<(Vec<String>, StatusOperation)> {
-    let provider = string(payload, "provider")?;
-    let builtin = match provider {
-        "claude" => Some((
-            "claude",
-            vec!["auth", "status", "--json"],
-            "claude.agent-sdk",
-        )),
-        "codex" => Some(("codex", vec!["login", "status"], "codex.app-server")),
-        _ => None,
+    let normalized = kotoyose_runtime::quota::normalize_provider(string(payload, "provider")?);
+    let provider = normalized.as_str();
+    let args: &[&str] = match provider {
+        "claude" => &["auth", "status", "--json"],
+        "codex" => &["login", "status"],
+        "cursor" => &["status", "--format", "json"],
+        "grok" => &["models"],
+        "antigravity" => &["auth", "status"],
+        _ => &[],
     };
-    let (mut command, spec) = if let Some((binary, args, adapter)) = builtin {
-        allowed(policy, &[provider, adapter])?;
-        (
-            vec![binary.to_owned()],
-            StatusOperation {
-                argv: args.into_iter().map(str::to_owned).collect(),
-                timeout_seconds: 15,
-                signed_out_pattern: Some("(?i)not logged in|not authenticated".into()),
-                success_json_field: if provider == "claude" {
-                    Some("loggedIn".into())
-                } else {
-                    None
-                },
-                success_json_value: if provider == "claude" {
-                    Some(json!(true))
-                } else {
-                    None
-                },
+    let (mut command, spec) = if matches!(
+        provider,
+        "claude" | "codex" | "cursor" | "grok" | "antigravity"
+    ) {
+        let command = provider_command(home, fingerprint, policy, payload, provider)?;
+        let spec = StatusOperation {
+            argv: args.iter().map(|s| (*s).into()).collect(),
+            timeout_seconds: 15,
+            signed_out_pattern: Some("(?i)not logged in|not authenticated".into()),
+            success_json_field: match provider {
+                "claude" => Some("loggedIn".into()),
+                "cursor" => Some("isAuthenticated".into()),
+                _ => None,
             },
-        )
+            success_json_value: if matches!(provider, "claude" | "cursor") {
+                Some(json!(true))
+            } else {
+                None
+            },
+        };
+        (command, spec)
     } else {
         let id = payload["profile"].as_str().unwrap_or(provider);
         let row = approved_declaration(
@@ -677,10 +811,7 @@ fn resolve_status(
             id,
             payload["declaration_sha256"].as_str(),
         )?;
-        allowed(
-            policy,
-            &[provider, row.id.as_str(), row.profile_id.as_str()],
-        )?;
+        allowed(policy, &[provider, &row.id, &row.profile_id])?;
         (
             installer::managed_command(&row, &artifact_root(home))?,
             row.status,
@@ -704,7 +835,7 @@ async fn status(command: &[String], spec: &StatusOperation) -> Result<&'static s
     let mut cmd = tokio::process::Command::new(command.first().context("empty status command")?);
     cmd.args(&command[1..])
         .env_clear()
-        .envs(isolation::safe_env())
+        .envs(probe_env())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

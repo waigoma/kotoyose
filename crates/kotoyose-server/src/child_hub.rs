@@ -9,7 +9,7 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot};
 struct Control {
-    reply: oneshot::Sender<Value>,
+    reply: oneshot::Sender<(String, Value)>,
     batches: Vec<Value>,
 }
 
@@ -161,6 +161,22 @@ impl ChildHub {
         kind: &str,
         payload: Value,
     ) -> Result<Value, RuntimeError> {
+        self.request_control_typed(name, kind, payload, Duration::from_secs(30), None)
+            .await
+            .map(|(_, payload)| payload)
+    }
+
+    /// 終端フレームの種別と payload を返す。error フレームも即座に完了する。
+    /// collect の batch は request_control と同じ形式にまとめる。
+    /// timeout 時は指定された cancel_kind を同じ stream へ best-effort で送信する。
+    pub async fn request_control_typed(
+        self: &Arc<Self>,
+        name: &str,
+        kind: &str,
+        payload: Value,
+        timeout: Duration,
+        cancel_kind: Option<&str>,
+    ) -> Result<(String, Value), RuntimeError> {
         let stream = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 2;
         if stream > kotoyose_protocol::MAX_STREAM {
             return Err(RuntimeError::CapacityExhausted);
@@ -187,10 +203,21 @@ impl ChildHub {
             },
         )
         .await?;
-        tokio::time::timeout(Duration::from_secs(30), rx)
-            .await
-            .map_err(|_| RuntimeError::Timeout)?
-            .map_err(|_| RuntimeError::Cancelled)
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(reply) => reply.map_err(|_| RuntimeError::Cancelled),
+            Err(_) => {
+                if let Some(cancel) = cancel_kind
+                    && let Some(child) = self.children.lock().expect("children").get(name)
+                {
+                    let _ = child.outbox.try_send(Frame {
+                        stream,
+                        kind: cancel.into(),
+                        payload: json!({}),
+                    });
+                }
+                Err(RuntimeError::Timeout)
+            }
+        }
     }
 
     /// turn を開始する。返された stream の破棄で Child に cancel を送る。
@@ -272,6 +299,9 @@ impl ChildHub {
                         return Ok(());
                     }
                     "status_result"
+                    | "status_error"
+                    | "quota_result"
+                    | "quota_error"
                     | "session_collect_done"
                     | "session_collect_error"
                     | "result"
@@ -283,7 +313,7 @@ impl ChildHub {
                             } else {
                                 json!({"result":frame.payload,"batches":control.batches})
                             };
-                            let _ = control.reply.send(response);
+                            let _ = control.reply.send((frame.kind, response));
                         }
                         return Ok(());
                     }

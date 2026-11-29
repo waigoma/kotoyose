@@ -124,6 +124,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/admin/connections/{name}/refresh",
             post(admin_providers::probe),
         )
+        .route("/admin/connections/refresh", post(admin_providers::refresh))
         .route("/admin/tools", get(admin_providers::tools))
         .route(
             "/admin/settings",

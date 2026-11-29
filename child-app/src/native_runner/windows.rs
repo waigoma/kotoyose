@@ -66,7 +66,12 @@ pub(super) fn launch(args: &[OsString]) -> Result<i32> {
 #[cfg(windows)]
 pub(super) fn wrap(command: Vec<String>) -> Result<Vec<String>> {
     let mut env = super::isolation::safe_env();
-    for key in ["GROK_HOME", "CURSOR_CONFIG_DIR"] {
+    for key in [
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "GROK_HOME",
+        "CURSOR_CONFIG_DIR",
+    ] {
         if let Some(value) = std::env::var_os(key) {
             env.insert(key.into(), value);
         }

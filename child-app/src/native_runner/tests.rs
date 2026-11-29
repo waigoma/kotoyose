@@ -673,3 +673,22 @@ fn declaration_preview_and_store_heal_legacy_directory_acls() {
         std::fs::remove_file(root.join("probe.json")).unwrap();
     }
 }
+
+#[test]
+fn quota_requires_pinned_command_and_allowed_adapter() {
+    let home = setup();
+    let mut policy = policy(home.path()).unwrap();
+    let mut payload = json!({"provider":"claude","command":kotoyose_runtime::quota::pinned_quota_command("claude")});
+    let req = resolve_quota(home.path(), "host", &policy, &payload).unwrap();
+    assert_eq!(req.provider, "claude");
+    assert!(req.fetch_quota);
+    payload["command"] = json!(["arbitrary"]);
+    assert!(resolve_quota(home.path(), "host", &policy, &payload).is_err());
+    payload.as_object_mut().unwrap().remove("command");
+    assert!(resolve_quota(home.path(), "host", &policy, &payload).is_err());
+    payload["command"] = json!(kotoyose_runtime::quota::pinned_quota_command("claude"));
+    policy.adapters.clear();
+    assert!(resolve_quota(home.path(), "host", &policy, &payload).is_err());
+    payload["provider"] = json!("cursor");
+    assert!(resolve_quota(home.path(), "host", &policy, &payload).is_err());
+}

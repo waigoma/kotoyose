@@ -158,7 +158,7 @@ async fn version(bin: &std::path::Path) -> Option<String> {
     let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     (!text.is_empty()).then_some(text.chars().take(200).collect())
 }
-async fn subscription(conn: &Connection, bin: &std::path::Path) -> Value {
+async fn file_subscription(conn: &Connection, bin: &std::path::Path) -> Value {
     let AuthConfig::Subscription {
         config_dir,
         home: user_home,
@@ -238,9 +238,177 @@ async fn subscription(conn: &Connection, bin: &std::path::Path) -> Value {
         }
         authenticated
     });
-    json!({"auth":if authenticated {"logged_in"} else {"logged_out"}, "cli_version":cli_version})
+    json!({"auth":if authenticated {"ok"} else {"logged_out"}, "cli_version":cli_version,"quota":[]})
 }
-async fn live_state(state: &AppState, conn: &Connection, on: &Placement) -> Value {
+fn binary_available(bin: &std::path::Path) -> bool {
+    let executable = |path: &std::path::Path| {
+        let Ok(meta) = path.metadata() else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        {
+            meta.is_file()
+        }
+    };
+    if bin.components().count() > 1 {
+        return executable(bin);
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|path| executable(&path.join(bin))))
+}
+
+async fn subscription(conn: &Connection, bin: &std::path::Path) -> Value {
+    use kotoyose_runtime::quota::{QuotaProbeRequest, probe_quota};
+    let AuthConfig::Subscription {
+        config_dir,
+        home: user_home,
+    } = &conn.auth
+    else {
+        unreachable!()
+    };
+    let p = provider(conn);
+    if p == "cursor" {
+        return file_subscription(conn, bin).await;
+    }
+    if p == "claude" && config_dir.is_none() && user_home.is_none() {
+        return json!({"auth": if env_set("CLAUDE_CODE_OAUTH_TOKEN") || env_set("ANTHROPIC_API_KEY") {"ok"} else {"unknown"}, "quota":[], "cli_version":version(bin).await});
+    }
+    let mut env = std::collections::BTreeMap::new();
+    let config = if p == "claude" {
+        config_dir.as_deref()
+    } else {
+        config_dir.as_deref().or(user_home.as_deref())
+    }
+    .map(expand);
+    let user = user_home.as_deref().or(config_dir.as_deref()).map(expand);
+    let key = match p {
+        "claude" => Some("CLAUDE_CONFIG_DIR"),
+        "codex" => Some("CODEX_HOME"),
+        "grok" => Some("GROK_HOME"),
+        _ => None,
+    };
+    if let (Some(key), Some(root)) = (key, config.as_ref()) {
+        env.insert(key.into(), root.to_string_lossy().into_owned());
+    }
+    let user = if p == "claude" {
+        user_home.as_deref().map(expand)
+    } else {
+        user
+    };
+    if let Some(root) = user.filter(|_| matches!(p, "grok" | "antigravity" | "claude")) {
+        env.insert("HOME".into(), root.to_string_lossy().into_owned());
+    }
+    let req = QuotaProbeRequest {
+        provider: p.into(),
+        binary: bin.into(),
+        prefix_args: vec![],
+        env,
+        auth_file: if p == "codex" {
+            Some(
+                config
+                    .unwrap_or_else(|| home().join(".codex"))
+                    .join("auth.json"),
+            )
+        } else {
+            None
+        },
+        fetch_quota: conn.show_quota,
+        timeout: Duration::from_secs(if matches!(p, "claude" | "antigravity") {
+            35
+        } else {
+            20
+        }),
+    };
+    let (cli_version, result) = tokio::join!(version(bin), probe_quota(&req));
+    if cli_version.is_none()
+        && result.auth == "unknown"
+        && result.quota.is_empty()
+        && result.last_error.as_deref() == Some("Quota probe failed")
+        && !binary_available(bin)
+    {
+        return file_subscription(conn, bin).await;
+    }
+    let mut result = serde_json::to_value(result).expect("quota result");
+    result["cli_version"] = json!(cli_version);
+    result
+}
+
+fn canonical_auth(value: &Value) -> &'static str {
+    match value.as_str() {
+        Some("ok" | "logged_in") => "ok",
+        Some("expiring") => "expiring",
+        Some("expired") => "expired",
+        Some("logged_out") => "logged_out",
+        Some("login_required") => "login_required",
+        _ => "unknown",
+    }
+}
+
+async fn child_probe(state: &AppState, conn: &Connection, name: &str) -> Value {
+    let p = provider(conn);
+    let profile = conn.provider.as_deref().filter(|profile| *profile != p);
+    if conn.show_quota
+        && let Some(cmd) = kotoyose_runtime::quota::pinned_quota_command(p)
+        && let Ok((kind, mut val)) = state
+            .child_hub
+            .request_control_typed(
+                name,
+                "quota",
+                json!({"provider":p,"profile":profile,"command":cmd}),
+                Duration::from_secs(45),
+                Some("quota_cancel"),
+            )
+            .await
+        && kind == "quota_result"
+    {
+        val["auth"] = json!(canonical_auth(&val["auth"]));
+        let mut result = json!({"quota":[]});
+        for key in [
+            "auth",
+            "quota",
+            "quota_source",
+            "plan",
+            "expires_at",
+            "last_error",
+        ] {
+            if let Some(value) = val.get(key) {
+                result[key] = value.clone();
+            }
+        }
+        return result;
+    }
+    let cmd: &[&str] = match p {
+        "claude" => &["auth", "status", "--json"],
+        "codex" => &["login", "status"],
+        "cursor" => &["status", "--format", "json"],
+        "grok" => &["models"],
+        "antigravity" => &["auth", "status"],
+        _ => return json!({"auth":"unknown","quota":[],"last_error":"Unsupported status provider"}),
+    };
+    match state
+        .child_hub
+        .request_control_typed(
+            name,
+            "status",
+            json!({"provider":p,"profile":profile,"command":cmd}),
+            Duration::from_secs(15),
+            Some("status_cancel"),
+        )
+        .await
+    {
+        Ok((kind, val)) if kind == "status_result" => {
+            json!({"auth":canonical_auth(&val["state"]),"quota":[]})
+        }
+        _ => json!({"auth":"unknown","quota":[],"last_error":"Child status unavailable"}),
+    }
+}
+
+async fn live_state(state: &AppState, id: &str, conn: &Connection, on: &Placement) -> Value {
     if let Placement::Child(name) = on {
         let record = state
             .child_registry
@@ -261,10 +429,53 @@ async fn live_state(state: &AppState, conn: &Connection, on: &Placement) -> Valu
         } else {
             "waiting"
         };
-        return json!({"child":name,"child_state":status,"auth":"unknown","detail":status,"cli_version":null,"last_heartbeat":record.as_ref().map(|r| r["last_heartbeat"].clone())});
+        let mut result = if status == "online" {
+            child_probe(state, conn, name).await
+        } else {
+            json!({"auth":"unknown","quota":[],"last_error":"Child unreachable"})
+        };
+        let metadata = json!({"child":name,"child_state":status,"auth":"unknown","detail":status,"cli_version":null,"last_heartbeat":record.as_ref().map(|r| r["last_heartbeat"].clone())});
+        for key in ["child", "child_state", "last_heartbeat"] {
+            result[key] = metadata[key].clone();
+        }
+        return result;
     }
     match &conn.auth {
-        AuthConfig::Subscription { .. } => subscription(conn, &binary(provider(conn))).await,
+        AuthConfig::Subscription {
+            config_dir,
+            home: user_home,
+        } => {
+            let mut result = subscription(conn, &binary(provider(conn))).await;
+            if provider(conn) == "claude" && config_dir.is_none() && user_home.is_none() {
+                let reference = state
+                    .config
+                    .read()
+                    .await
+                    .settings
+                    .get("migration_v1_subscription_secrets")
+                    .and_then(|v| v.get(id))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+                if let Some(reference) = reference {
+                    let name = reference.strip_prefix("secret:").unwrap_or(&reference);
+                    let configured = if let Some(env) = reference.strip_prefix("env:") {
+                        env_set(env)
+                    } else {
+                        state.secrets.read().await.as_ref().is_some_and(|store| {
+                            store
+                                .get(name)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|value| !value.is_empty())
+                        })
+                    };
+                    if configured {
+                        result["auth"] = json!("ok");
+                    }
+                }
+            }
+            result
+        }
         AuthConfig::LocalLlm { .. } => json!({"auth":"ok","cli_version":null}),
         AuthConfig::ApiKey { secret, env, .. } => {
             let stored = if let Some(name) = secret {
@@ -277,38 +488,45 @@ async fn live_state(state: &AppState, conn: &Connection, on: &Placement) -> Valu
             } else {
                 false
             };
-            json!({"auth":if stored || env.as_deref().is_some_and(env_set) || secret.as_deref().and_then(|s|s.strip_prefix("env:")).is_some_and(env_set) {"ok"} else {"missing"},"cli_version":null})
+            json!({"auth":if stored || env.as_deref().is_some_and(env_set) || secret.as_deref().and_then(|s|s.strip_prefix("env:")).is_some_and(env_set) {"ok"} else {"unknown"},"cli_version":null})
         }
     }
 }
 async fn view(state: &AppState, config: &ConfigV2, id: &str, conn: &Connection) -> Value {
     let on = place(config, id, conn);
-    let key = serde_json::to_string(&(id, conn, &on)).expect("cache key");
+    let child_online = match &on {
+        Placement::Child(name) => state.child_hub.names().contains(name),
+        _ => false,
+    };
+    let key = serde_json::to_string(&(id, conn, &on, child_online)).expect("cache key");
     let cached = state
         .provider_cache
         .read()
         .await
         .get(&key)
-        .filter(|(t, _)| t.elapsed() < Duration::from_secs(60))
+        .filter(|(t, v)| {
+            t.elapsed() < Duration::from_secs(if v["last_error"].is_null() { 300 } else { 30 })
+        })
         .map(|(_, v)| v.clone());
-    let status = if !matches!(on, Placement::Child(_))
-        && let Some(v) = cached
-    {
+    let status = if let Some(v) = cached {
         v
     } else {
-        let mut v = live_state(state, conn, &on).await;
+        let mut v = live_state(state, id, conn, &on).await;
         v["checked_at"] = json!(chrono::Utc::now().to_rfc3339());
         let mut cache = state.provider_cache.write().await;
-        cache.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(60));
+        cache.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(300));
         cache.insert(key, (Instant::now(), v.clone()));
         v
     };
     let mut result = connection_view(config, id, conn);
     result["state"] = status;
+    if !result["state"]["quota"].is_array() {
+        result["state"]["quota"] = json!([]);
+    }
     result
 }
 
-/// Console 用の配列と状態を返す。ホストの認証プローブは 60 秒間再利用する。
+/// Console 用の配列と状態を返す。成功は 5 分、失敗は 30 秒間再利用する。
 pub async fn connections(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
     let config = state.config.read().await.clone();
     let rows = join_all(
@@ -333,9 +551,12 @@ pub async fn probe(
         .connections
         .get(&name)
         .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "connection not found"))?;
-    let key =
-        serde_json::to_string(&(&name, conn, place(&config, &name, conn))).expect("cache key");
-    state.provider_cache.write().await.remove(&key);
+    let prefix = format!("[{},", serde_json::to_string(&name).expect("id"));
+    state
+        .provider_cache
+        .write()
+        .await
+        .retain(|key, _| !key.starts_with(&prefix));
     let row = view(&state, &config, &name, conn).await;
     Ok(Json(
         json!({"status":"ok","state":row["state"],"connection":row}),
@@ -505,12 +726,47 @@ pub(crate) async fn machine_drivers() -> Value {
 pub async fn tools(_admin: RequireAdmin) -> Json<Value> {
     let tools = join_all(managed_grok().into_iter().map(|path| async move { let v = version(&path).await; json!({"profile":"grok-build","provider":"grok","version":path.parent().and_then(|p|p.file_name()).map(|n|n.to_string_lossy()),"installed":v.is_some(),"path":path,"binary_version":v}) })).await;
     Json(
-        json!({"tools":tools,"connections":{"claude":{"child_login":true},"codex":{"child_login":true},"cursor":{"profile":"cursor-cli","child_login":true},"antigravity":{"profile":"agy-cli","child_login":true},"grok":{"profile":"grok-build","child_login":true}}}),
+        json!({"tools":tools,"connections":{"claude":{"child_login":false},"codex":{"child_login":false},"cursor":{"profile":"cursor-cli","child_login":false},"antigravity":{"profile":"agy-cli","child_login":false},"grok":{"profile":"grok-build","child_login":false}}}),
     )
 }
-/// 拡張 settings を保存時の形式で返す。
+fn masked_settings(settings: &kotoyose_domain::Settings) -> Value {
+    let mut result = json!(settings);
+    let map = result.as_object_mut().expect("settings object");
+    map.remove("migration_v1_subscription_secrets");
+    for (key, value) in map.iter_mut() {
+        let key = key.to_lowercase();
+        if ["token", "secret", "password", "api_key"]
+            .iter()
+            .any(|part| key.contains(part))
+        {
+            *value = match value.as_str().filter(|s| !s.is_empty()) {
+                Some(s) if s.starts_with("secret:") => {
+                    json!({"set":true,"hint":s,"secret":s.strip_prefix("secret:").expect("prefix checked")})
+                }
+                Some(s) => {
+                    json!({"set":true,"hint":format!("…{}", s.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<String>())})
+                }
+                None => json!({"set":false}),
+            };
+        }
+    }
+    result
+}
+
+/// 全接続のキャッシュを破棄し、Admin + CSRF で再プローブする。
+pub async fn refresh(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    parts: Parts,
+) -> Result<Json<Value>, AppError> {
+    require_admin_csrf(&parts)?;
+    state.provider_cache.write().await.clear();
+    Ok(connections(_admin, State(state)).await)
+}
+
+/// 内部移行情報を除外し、秘密設定をマスクして返す。
 pub async fn settings(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
-    Json(json!(state.config.read().await.settings))
+    Json(masked_settings(&state.config.read().await.settings))
 }
 /// Admin + CSRF で settings の指定キーを更新し、既存のキーを保持する。
 pub async fn put_settings(
@@ -535,11 +791,17 @@ pub async fn put_settings(
     }
     let mut guard = state.config.write().await;
     let mut next = guard.clone();
-    next.settings.extend(updates);
+    for (key, value) in updates {
+        if value.as_str() == Some("") {
+            next.settings.remove(&key);
+        } else {
+            next.settings.insert(key, value);
+        }
+    }
     state.write_config(&next).await?;
     *guard = next;
     Ok(Json(
-        json!({"status":"ok","settings":guard.settings,"provider_order":guard.settings.get("provider_order")}),
+        json!({"status":"ok","settings":masked_settings(&guard.settings),"provider_order":guard.settings.get("provider_order")}),
     ))
 }
 
@@ -549,7 +811,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn executable(dir: &std::path::Path, script: &str) -> PathBuf {
-        let path = dir.join("fake-cli");
+        let path = dir.join(format!("fake-cli-{}", uuid::Uuid::new_v4()));
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         path
@@ -560,7 +822,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let conn: Connection = serde_json::from_value(json!({"driver":"acp","provider":"cursor-cli","auth":{"kind":"subscription","config_dir":dir.path()}})).unwrap();
         for (value, expected) in [
-            ("true", "logged_in"),
+            ("true", "ok"),
             ("false", "logged_out"),
             ("\"true\"", "logged_out"),
         ] {
@@ -574,8 +836,24 @@ mod tests {
         }
         std::fs::write(dir.path().join("auth.json"), b"nonempty").unwrap();
         let result = subscription(&conn, &dir.path().join("unavailable")).await;
-        assert_eq!(result["auth"], "logged_in");
+        assert_eq!(result["auth"], "ok");
         assert!(result["cli_version"].is_null());
+    }
+
+    #[tokio::test]
+    async fn unavailable_codex_uses_file_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn: Connection = serde_json::from_value(
+            json!({"driver":"codex","auth":{"kind":"subscription","config_dir":dir.path()}}),
+        )
+        .unwrap();
+        let bin = dir.path().join("unavailable");
+        std::fs::write(dir.path().join("auth.json"), "{}").unwrap();
+        let result = subscription(&conn, &bin).await;
+        assert_eq!(result["auth"], "ok");
+        assert_eq!(result["quota"], json!([]));
+        std::fs::remove_file(dir.path().join("auth.json")).unwrap();
+        assert_eq!(subscription(&conn, &bin).await["auth"], "logged_out");
     }
 
     #[tokio::test]
