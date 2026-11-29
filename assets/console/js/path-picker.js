@@ -43,12 +43,14 @@ export function pathPicker(input, { directories = false, start = "" } = {}) {
     try {
       const data = await api.browse(path);
       if (run !== generation) return;
-      location.textContent = data.current;
-      status.textContent = data.entries.length === 0 ? "This directory is empty." : "";
+      const current = data.current || data.path;
+      const items = data.entries || [...(data.directories || []), ...(data.files || [])];
+      location.textContent = current;
+      status.textContent = items.length === 0 ? "This directory is empty." : "";
       const controls = [
         data.parent ? button("Parent directory", () => load(data.parent)) : null,
-        directories ? button("Choose this directory", () => choose(data.current)) : null,
-        ...data.entries.filter((entry) => entry.is_dir || !directories).map((entry) => entry.is_dir
+        directories ? button("Choose this directory", () => choose(current)) : null,
+        ...items.filter((entry) => entry.is_dir || !directories).map((entry) => entry.is_dir
           ? button(entry.name, () => load(entry.path), "Directory")
           : button(entry.name, () => choose(entry.path), "File")),
       ].filter(Boolean);
@@ -61,7 +63,7 @@ export function pathPicker(input, { directories = false, start = "" } = {}) {
         return;
       }
       status.textContent = `Could not browse: ${error.message}`;
-      const home = button("Go to home directory", () => load(""));
+      const home = button("Go to home directory", () => load("~"));
       entries.replaceChildren(home);
       if (document.activeElement === panel) home.focus();
     }

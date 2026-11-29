@@ -61,7 +61,7 @@ async fn permission(
 fn tool_kind(name: &str) -> &'static str {
     match name.to_ascii_lowercase().as_str() {
         "read" | "read_file" | "glob" | "list" | "ls" => "read",
-        "grep" | "search" | "websearch" | "webfetch" => "search",
+        "grep" | "search" => "search",
         "edit" | "write" | "apply_patch" | "filechange" => "edit",
         "bash" | "shell" | "commandexecution" => "execute",
         _ => "other",
@@ -89,5 +89,17 @@ fn usage(v: &serde_json::Value) -> TurnEvent {
             .unwrap_or(0),
         cache_write_tokens: v["cache_creation_input_tokens"].as_u64().unwrap_or(0),
         cost_usd: None,
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    #[test]
+    fn outbound_web_tools_are_not_reads() {
+        assert_eq!(tool_kind("WebFetch"), "other");
+        assert_eq!(tool_kind("WebSearch"), "other");
+        assert_eq!(tool_kind("Read"), "read");
+        assert_eq!(tool_kind("Grep"), "search");
     }
 }

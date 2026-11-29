@@ -11,7 +11,9 @@ alias に接続、モデル、prompt、skill、MCP、実行場所、権限を定
 ## Pure Rust の構成
 
 v2.0.0 は単一の Cargo workspace です。
-Python ランタイムと OpenSSL への依存はなく、TLS には `rustls` を使います。
+ランタイムは 100% Pure Rust で、`kotoyose-server` と `kotoyose-child-app` の実行に Python は一切不要です。
+任意で使うビルドとリリースのパッケージ用スクリプト (`scripts/*.py`、`child-app/installer/`) は、Python 3.11 以降の標準ライブラリだけを使います。
+OpenSSL への依存はなく、TLS には `rustls` を使います。
 各 provider CLI の導入要件は別途確認してください。
 
 | Crate | 責務 |
@@ -74,6 +76,11 @@ Host に `KOTOYOSE_CHILD_PORT=8443` を設定して mTLS WebSocket を有効に�
 会話収集は子機ポリシーの明示許可が必要で、送信前に機密内容を除去します。
 
 ## 安全性
+
+**`place: local` は、ファイルシステムやネットワークの信頼境界ではありません。**
+CLI はサーバーを動かす利用者の権限で起動し、`surface` と承認設定は OS レベルの隔離の代わりになりません。
+信頼できない入力やコードを扱う実行、サンドボックスが必要な実行には、Linux の `bwrap` を使う `place: isolated` を指定してください。
+`isolated` が制限するのは主にファイルシステムです。ネットワークは Host と共有するため、通信の制限は別途用意してください。
 
 Linux の隔離実行は `bwrap` の `--unshare-all --cap-drop ALL` を使います。
 バイナリとツールを厳密な読み取り専用 bind で公開し、Host の secret を除外します。

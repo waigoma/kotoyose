@@ -33,7 +33,7 @@ export async function renderCombos(main, context) {
   const cooldowns = el("section", { class: "card card-body" }, el("h2", { class: "card-title" }, "Cooldown state"),
     state.error ? el("p", { class: "error" }, state.error) : runtime.length ?
       el("div", { class: "rows" }, runtime.map(([name, value]) => el("div", { class: "row" },
-        el("a", { href: `#/aliases/${encodeURIComponent(name)}` }, name),
+        el("a", { href: `#/aliases/${encodeURIComponent(name.split("/").at(-1))}` }, name),
         el("span", { class: "row-sub" }, value.cooldown_until ? `Cooldown until ${timeLabel(value.cooldown_until)}` : "Ready", value.last_error ? ` · ${value.last_error}` : "")))) :
       el("p", { class: "muted" }, "No cooldowns recorded."));
   resourcePage(main, context, { key: "pools", page: "combos", title: "Combos", put: api.putPool, remove: api.deletePool,

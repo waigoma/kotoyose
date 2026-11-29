@@ -1,11 +1,4 @@
 # gitleaks の誤検知として人が確かめた箇所 (2026-11-21)。release の workflow だけが読む。
 # どれも試験用の合成値・環境変数名・example の digest・placeholder の curl。
 # 行が変わると外れて CI が止まるので、そのときはもう一度確かめてから足し直す。
-public/docs/standards/examples/code-search-evaluation.json:generic-api-key:121
-public/docs/standards/examples/code-search-evaluation.json:generic-api-key:283
-public/docs/standards/examples/code-search-evaluation.json:generic-api-key:449
-public/docs/standards/examples/research-benchmark.json:generic-api-key:81
-public/docs/standards/examples/skill-generation-evaluation.json:generic-api-key:127
-public/docs/standards/examples/skill-generation-evaluation.json:generic-api-key:299
-public/docs/standards/templates/benchmark-manifest.json:generic-api-key:74
 public/docs/usage-guide.md:curl-auth-header:124

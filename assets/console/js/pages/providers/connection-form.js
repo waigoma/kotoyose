@@ -21,7 +21,7 @@ export function suggestConnectionId(provider, kind, claudeAuthMode, connections)
 export function connectionForm(conn, isNew, secretNames, connections, refresh, tracker, { onError = null, defaultProvider = "", filterState = {} } = {}) {
   const start = conn || {};
   const auth = start.auth || { kind: "subscription" };
-  const provider = start.profile || defaultProvider || "claude";
+  const provider = isNew ? (start.provider || start.profile || defaultProvider || "claude") : (Object.hasOwn(start, "profile") ? (start.profile ?? "") : (start.provider ?? ""));
   const id = textInput(isNew ? suggestConnectionId(provider, auth.kind, "config_dir", connections) : start.id, { required: true, disabled: !isNew, "aria-label": "Connection ID" });
   const driver = selectInput(start.driver || ({ claude: "claude", codex: "codex", openai: "openai", openai_compat: "openai" }[provider] || "acp"), ["claude", "codex", "acp", "openai"]);
   const profile = textInput(provider, { "aria-label": "Provider declaration" });

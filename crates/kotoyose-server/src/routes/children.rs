@@ -249,17 +249,11 @@ async fn ingest_batches(
                 .map_err(|_| AppError::new(StatusCode::BAD_GATEWAY, "invalid collected turn"))?;
             let key = format!("child:{child}:{}:{}", turn.source_kind, turn.session_id);
             let prompt = kotoyose_runtime::redact::redact(&turn.prompt, &[]);
-            let existing = state
+            if state
                 .sessions
-                .get_session_detail(&key, None, None, None)
-                .await?;
-            if existing.is_some_and(|detail| {
-                detail.interactions.iter().any(|r| {
-                    (r.runtime_session_id.as_deref() == Some(&turn.session_id)
-                        && r.received_at == turn.received_at)
-                        || r.prompt == prompt
-                })
-            }) {
+                .exists_duplicate(&key, turn.received_at, &prompt)
+                .await?
+            {
                 continue;
             }
             let id = state.sessions.record_received(kotoyose_storage::InteractionRecord {
@@ -313,5 +307,19 @@ mod tests {
             Some("[REDACTED]")
         );
         assert_eq!(detail.interactions[0].tokens_in, Some(3));
+        let mut same_prompt = response["batches"][0]["turns"][0].clone();
+        same_prompt["received_at"] = json!("2026-01-01T00:01:00Z");
+        let mut other_session = same_prompt.clone();
+        other_session["session_id"] = json!("other");
+        assert_eq!(
+            ingest_batches(
+                &state,
+                "child",
+                &json!({"batches":[{"turns":[same_prompt,other_session]}]})
+            )
+            .await
+            .unwrap(),
+            2
+        );
     }
 }

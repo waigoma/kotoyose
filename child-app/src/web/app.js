@@ -68,7 +68,7 @@ const text = {
   appControls: "App controls",
   appUpdate: "App update",
   updateAvailable: (offer) => `Update available: ${offer.version} (${offer.build_id})`,
-  updateManual: "Update by hand. In your checkout, switch to the new release, run uv sync and cargo build --locked --release --manifest-path child-app/Cargo.toml, then restart.",
+  updateManual: "Update by hand. In your checkout, switch to the new release, run cargo build --locked --release -p kotoyose-child-app, then restart.",
   updateDefer: "Install on restart",
   updateDownloading: (received, size) => `Downloading… ${Math.floor(100 * received / size)}%`,
   updateVerifying: "Verifying update…",

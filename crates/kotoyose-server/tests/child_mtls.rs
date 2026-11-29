@@ -674,3 +674,40 @@ async fn heartbeat_refreshes_and_withdraws_update_offer() {
     assert_eq!(next_offer(&mut ws).await.payload, json!({}));
     host.finish().await;
 }
+
+#[tokio::test]
+async fn oversized_outbound_frame_does_not_disconnect_child() {
+    let child = identity();
+    let host = TestHost::start(Some(json!({"children":[record(&child, false)],"codes":[]}))).await;
+    let mut ws = host.connect(Some(&child)).await;
+    assert_eq!(hello(&mut ws).await.kind, "hello_ok");
+    host.state
+        .child_hub
+        .send(
+            "win",
+            Frame {
+                stream: 1,
+                kind: "turn".into(),
+                payload: json!({"prompt":"x".repeat(1024 * 1024)}),
+            },
+        )
+        .await
+        .unwrap();
+    host.state
+        .child_hub
+        .send(
+            "win",
+            Frame {
+                stream: 3,
+                kind: "probe".into(),
+                payload: json!({}),
+            },
+        )
+        .await
+        .unwrap();
+    let next = recv(&mut ws).await;
+    assert_eq!(next.stream, 3);
+    assert_eq!(next.kind, "probe");
+    assert_eq!(host.state.child_hub.names(), ["win"]);
+    host.finish().await;
+}

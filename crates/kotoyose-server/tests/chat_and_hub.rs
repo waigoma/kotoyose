@@ -50,6 +50,14 @@ impl AgentDriver for Mock {
                 },
             ])));
         }
+        match req.model.as_str() {
+            "setup-error" => return Err(RuntimeError::ProcessFailed("missing executable".into())),
+            "typed-timeout" => return Err(RuntimeError::Timeout),
+            "capacity" => return Err(RuntimeError::CapacityExhausted),
+            "auth-error" => return Err(RuntimeError::AuthenticationFailed),
+            "first-timeout" => return Ok(Box::pin(futures_util::stream::pending())),
+            _ => {}
+        }
         if req.model == "typed-limit" {
             return Err(RuntimeError::RateLimited {
                 message: "busy".into(),
@@ -1415,4 +1423,151 @@ async fn assistant_secret_is_redacted_in_response_and_database() {
             .unwrap()
             .contains("private-token")
     );
+}
+
+#[tokio::test]
+async fn auth_disabled_still_requires_csrf_and_loopback_host() {
+    let (state, _) = state(config(), false);
+    let app = build_router(state);
+    let mut req = request("PUT", "/admin/settings", json!({}), None);
+    req.headers_mut().remove("x-kotoyose-admin");
+    assert_eq!(send(&app, req).await.status(), StatusCode::FORBIDDEN);
+    for host in [
+        "evil.example",
+        "localhost.evil",
+        "127.0.0.1.evil",
+        "[::1]:bad",
+    ] {
+        let mut req = request("GET", "/admin/config", json!({}), None);
+        req.headers_mut().insert("host", host.parse().unwrap());
+        assert_eq!(
+            send(&app, req).await.status(),
+            StatusCode::FORBIDDEN,
+            "{host}"
+        );
+    }
+    for host in ["localhost", "localhost:8000", "127.0.0.1:80", "[::1]:8000"] {
+        let mut req = request("GET", "/admin/config", json!({}), None);
+        req.headers_mut().insert("host", host.parse().unwrap());
+        assert_eq!(send(&app, req).await.status(), StatusCode::OK, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn running_interaction_with_no_events_exists() {
+    let (state, _) = state(config(), false);
+    let id = state
+        .sessions
+        .record_received(Default::default())
+        .await
+        .unwrap();
+    let app = build_router(state);
+    let response = send(
+        &app,
+        request(
+            "GET",
+            &format!("/admin/interactions/{id}/events"),
+            json!({}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["events"], json!([]));
+    let response = send(
+        &app,
+        request("GET", "/admin/interactions/99999/events", json!({}), None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn browse_home_defaults_and_files_contract() {
+    let (state, _) = state(config(), false);
+    let app = build_router(state);
+    for query in ["", "?path=", "?path=~"] {
+        let response = send(
+            &app,
+            request("GET", &format!("/admin/browse{query}"), json!({}), None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let value = json_body(response).await;
+        assert_eq!(value["current"], value["path"]);
+        assert_eq!(
+            value["path"],
+            std::fs::canonicalize(std::env::var("HOME").unwrap())
+                .unwrap()
+                .to_string_lossy()
+                .as_ref()
+        );
+        assert!(value["directories"].is_array());
+        assert!(value["files"].is_array());
+    }
+}
+
+#[tokio::test]
+async fn pool_retries_setup_and_timeouts_without_rate_limit_cooldown() {
+    for model in [
+        "setup-error",
+        "typed-timeout",
+        "first-timeout",
+        "capacity",
+        "auth-error",
+    ] {
+        let mut config = config();
+        let alias = config.aliases.get_mut("primary").unwrap();
+        alias.model = model.into();
+        alias.timeout_seconds = Some(1);
+        let (state, _) = state(config, false);
+        let response = send(
+            &build_router(state.clone()),
+            chat("/admin/chat/completions", "pool", false, None),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            if matches!(model, "capacity" | "auth-error") {
+                StatusCode::BAD_GATEWAY
+            } else {
+                StatusCode::OK
+            },
+            "{model}"
+        );
+        assert!(
+            state
+                .pool_state
+                .read()
+                .await
+                .get("pool/primary")
+                .is_none_or(|s| s.cooldown_until.is_none())
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_cwd_symlink_escape_is_rejected_before_execution() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("master.key"), "private").unwrap();
+    let link = root.path().join("escape");
+    std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+    let mut config = config();
+    let alias = config.aliases.get_mut("fast").unwrap();
+    alias.allow_cwd_override = true;
+    alias.cwd_allowed_roots = vec![root.path().to_string_lossy().into_owned()];
+    let (state, _) = state(config, false);
+    let response = send(
+        &build_router(state),
+        request(
+            "POST",
+            "/admin/chat/completions",
+            json!({"model":"fast","cwd":link,"messages":[{"role":"user","content":"hi"}]}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }

@@ -76,13 +76,14 @@ impl JsonProcess {
                 .await;
                 let tail = self.stderr.lock().expect("stderr tail");
                 let context = crate::redact::redact(&String::from_utf8_lossy(&tail), &self.secrets);
+                tracing::warn!(stderr = %context, "process exited unexpectedly");
                 let classified = RuntimeError::classify_provider(&json!({"message":context}));
                 if matches!(classified, RuntimeError::RateLimited { .. }) {
                     return Err(classified);
                 }
-                return Err(RuntimeError::ProcessFailed(format!(
-                    "missing completion; stderr: {context}"
-                )));
+                return Err(RuntimeError::ProcessFailed(
+                    "process exited unexpectedly".into(),
+                ));
             }
             let n = buf
                 .iter()
@@ -183,7 +184,7 @@ mod tests {
             .unwrap()
             .unwrap_err();
         let message = error.to_string();
-        assert!(message.contains("END [REDACTED] [REDACTED]"));
+        assert!(message.contains("process exited unexpectedly"));
         assert!(!message.contains("secret-value"));
         assert!(process.stderr.lock().unwrap().len() <= 4096);
         process.close().await;

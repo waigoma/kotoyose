@@ -5,9 +5,8 @@ description: kotoyose の skills 配線が効いているか確認するため�
 
 # hello-kotoyose
 
-これは kotoyose の skills 配線確認用サンプルですわ。
+これは kotoyose の skills 配線確認用サンプルです。
 
-このスキルが呼び出せたら、`plugins` (--plugin-dir) 経由の skill 読み込みと
-`skills` 名前フィルタが `bare: true` のまま機能していることの証左になります。
+この本文が渡っていれば、`config.v2.yml` の `skills` と alias の `skills` の配線が機能しています。
 
-呼び出されたら「hello from kotoyose skill bundle」とだけ返してください。
+動作確認を求められたら「hello from kotoyose skill bundle」とだけ返してください。

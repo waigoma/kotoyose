@@ -231,6 +231,19 @@ pub fn authenticate_admin(
     state: &AppState,
 ) -> Result<AdminPrincipal, Box<Response>> {
     if state.auth.auth_disabled() {
+        enforce_csrf(parts)?;
+        if let Some(host) = parts.headers.get(header::HOST)
+            && !host
+                .to_str()
+                .ok()
+                .and_then(|h| split_host_port(h, 80))
+                .is_some_and(|(h, _)| matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1"))
+        {
+            return Err(fail(json_error(
+                StatusCode::FORBIDDEN,
+                "loopback Host required",
+            )));
+        }
         return Ok(AdminPrincipal {
             user: "auth-disabled".into(),
             scheme: "disabled",

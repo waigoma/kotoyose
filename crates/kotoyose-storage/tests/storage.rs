@@ -482,3 +482,75 @@ async fn no_database_pool_supports_shared_repository_clones() {
         id
     );
 }
+
+#[tokio::test]
+async fn targeted_interaction_lookup_dedup_and_pagination() {
+    let repo = kotoyose_storage::SessionRepository::default();
+    let received_at = chrono::Utc::now();
+    let mut ids = Vec::new();
+    for key in ["a", "b", "a"] {
+        ids.push(
+            repo.record_received(kotoyose_storage::InteractionRecord {
+                conversation_key: Some(key.into()),
+                received_at,
+                prompt: "same".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        );
+    }
+    assert!(repo.find_by_id(ids[0]).await.unwrap().is_some());
+    assert!(repo.find_by_id(99999).await.unwrap().is_none());
+    assert!(
+        repo.exists_duplicate("a", received_at, "same")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo
+            .exists_duplicate("a", received_at, "other")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo
+            .exists_duplicate("c", received_at, "same")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo
+            .exists_duplicate("a", received_at + chrono::Duration::seconds(1), "same")
+            .await
+            .unwrap()
+    );
+    for id in &ids {
+        repo.record_completed(*id, "ok", None, None).await.unwrap();
+    }
+    let filter = kotoyose_storage::InteractionListFilter {
+        conversation_key: Some("a".into()),
+        ..Default::default()
+    };
+    let (rows, total) = repo.list_paginated(&filter, 1, 1).await.unwrap();
+    assert_eq!(total, 2);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, ids[0]);
+    assert!(
+        repo.list_paginated(&filter, 1, 2)
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    repo.soft_delete_session("a", None, None, None)
+        .await
+        .unwrap();
+    assert!(repo.find_by_id(ids[0]).await.unwrap().is_none());
+    assert!(
+        !repo
+            .exists_duplicate("a", received_at, "same")
+            .await
+            .unwrap()
+    );
+}

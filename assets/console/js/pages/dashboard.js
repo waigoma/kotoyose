@@ -37,7 +37,7 @@ export function attentionItems(config, pools, connections = []) {
   }
   for (const [name, runtime] of Object.entries(pools.pools || {})) {
     if (runtime.cooldown_until && Date.parse(runtime.cooldown_until) > Date.now()) {
-      items.push({ tone: "warning", title: `Alias ${name} cooling down`, detail: [runtime.last_error, `Until ${timeLabel(runtime.cooldown_until)}`], action: { label: "Open alias", href: `#/aliases/${encodeURIComponent(name)}` } });
+      items.push({ tone: "warning", title: `Alias ${name} cooling down`, detail: [runtime.last_error, `Until ${timeLabel(runtime.cooldown_until)}`], action: { label: "Open alias", href: `#/aliases/${encodeURIComponent(name.split("/").at(-1))}` } });
     }
   }
   return items;

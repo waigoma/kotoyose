@@ -75,6 +75,42 @@ async fn postgres_schema_preserves_v1_data_and_repository_lifecycle() {
     repo.record_completed(id, "reply", Some(5), Some(9))
         .await
         .unwrap();
+    assert!(repo.find_by_id(id).await.unwrap().is_some());
+    assert!(
+        !repo
+            .exists_duplicate(&key, chrono::Utc::now(), "first prompt")
+            .await
+            .unwrap()
+    );
+    let (page, total) = repo
+        .list_paginated(
+            &InteractionListFilter {
+                owners: vec!["scope-a".into()],
+                conversation_key: Some(key.clone()),
+                ..Default::default()
+            },
+            1,
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(page[0].id, id);
+    assert_eq!(
+        repo.list_paginated(
+            &InteractionListFilter {
+                owners: vec!["scope-a".into()],
+                conversation_key: Some(key.clone()),
+                ..Default::default()
+            },
+            1,
+            5
+        )
+        .await
+        .unwrap()
+        .1,
+        1
+    );
     let event = InteractionEventRow {
         id: 0,
         interaction_id: id,

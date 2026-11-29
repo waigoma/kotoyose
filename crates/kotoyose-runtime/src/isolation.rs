@@ -38,6 +38,7 @@ pub fn safe_env() -> BTreeMap<OsString, OsString> {
 pub fn validate_cwd(cwd: &Path, roots: &[PathBuf]) -> Result<PathBuf, RuntimeError> {
     let actual = cwd.canonicalize()?;
     if !actual.is_dir()
+        || !safe_tool_directory(&actual)
         || !roots
             .iter()
             .any(|r| r.canonicalize().is_ok_and(|r| actual.starts_with(r)))
@@ -209,6 +210,11 @@ pub fn isolated_command_with_mounts(
         }
         if let Some(cwd) = cwd {
             let cwd = existing_directory(cwd)?;
+            if !safe_tool_directory(&cwd) {
+                return Err(RuntimeError::IsolationError(
+                    "unsafe working directory".into(),
+                ));
+            }
             cmd.arg(if surface == kotoyose_domain::Surface::Read {
                 "--ro-bind"
             } else {
@@ -269,7 +275,6 @@ fn safe_executable_parent(path: &Path) -> bool {
     true
 }
 
-#[cfg(target_os = "linux")]
 fn safe_tool_directory(path: &Path) -> bool {
     let Ok(path) = path.canonicalize() else {
         return false;
@@ -282,12 +287,15 @@ fn safe_tool_directory(path: &Path) -> bool {
     }
     if let Some(home) = std::env::var_os("HOME") {
         let home = PathBuf::from(home);
+        let home = home.canonicalize().unwrap_or(home);
         for forbidden in [
             home.clone(),
             home.join(".local"),
             home.join(".local/share/kotoyose"),
         ] {
-            if forbidden.canonicalize().is_ok_and(|p| p == path) {
+            if forbidden.starts_with(&path)
+                || forbidden.canonicalize().is_ok_and(|p| p.starts_with(&path))
+            {
                 return false;
             }
         }
@@ -393,6 +401,17 @@ mod tests {
         assert!(!safe_tool_directory(&credentials));
         assert!(!safe_executable_parent(&credentials));
         assert!(!safe_executable_parent(&link));
+        assert!(validate_cwd(&link, &[dir.path().to_path_buf()]).is_err());
+        assert!(validate_cwd(&link, std::slice::from_ref(&credentials)).is_err());
+        let allowed = tempfile::tempdir().unwrap();
+        let escape = allowed.path().join("escape");
+        std::os::unix::fs::symlink(dir.path(), &escape).unwrap();
+        assert!(validate_cwd(&escape, &[allowed.path().to_path_buf()]).is_err());
+        if let Some(home) = std::env::var_os("HOME") {
+            for ancestor in Path::new(&home).ancestors() {
+                assert!(!safe_tool_directory(ancestor));
+            }
+        }
         assert!(!safe_tool_directory(Path::new("/")));
         if let Some(home) = std::env::var_os("HOME") {
             assert!(!safe_tool_directory(Path::new(&home)));

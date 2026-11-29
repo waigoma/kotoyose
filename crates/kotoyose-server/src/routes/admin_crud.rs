@@ -12,7 +12,9 @@ use std::{path::PathBuf, sync::Arc};
 macro_rules! crud {
     ($list:ident, $put:ident, $delete:ident, $field:ident) => {
         pub async fn $list(_admin:RequireAdmin, State(state):State<Arc<AppState>>) -> Json<Value> {
-            Json(json!({stringify!($field): state.config.read().await.$field}))
+            let mut value = json!({stringify!($field): state.config.read().await.$field});
+            if stringify!($field) == "mcps" { super::admin_providers::mask_inline_secrets(&mut value); }
+            Json(value)
         }
         pub async fn $put(_admin:RequireAdmin, State(state):State<Arc<AppState>>, Path(name):Path<String>, parts:Parts, Json(body):Json<Value>) -> Result<Json<Value>,AppError> {
             require_admin_csrf(&parts)?;
@@ -70,7 +72,12 @@ pub async fn browse(
     State(state): State<Arc<AppState>>,
     Query(query): Query<BrowseQuery>,
 ) -> Result<Json<Value>, AppError> {
-    let path = query.path.unwrap_or_else(|| PathBuf::from("/"));
+    let path = match query.path {
+        Some(p) if !p.as_os_str().is_empty() && p != std::path::Path::new("~") => p,
+        _ => std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "home unavailable"))?,
+    };
     if !path.is_absolute() {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
@@ -105,13 +112,17 @@ pub async fn browse(
         if entries.len() >= 2000 {
             break;
         }
-        if entry.file_type().await.is_ok_and(|t| t.is_dir()) {
-            entries.push(json!({"name":entry.file_name().to_string_lossy(),"path":entry.path(),"is_dir":true}));
+        if let Ok(kind) = entry.file_type().await
+            && (kind.is_dir() || kind.is_file())
+        {
+            entries.push(json!({"name":entry.file_name().to_string_lossy(),"path":entry.path(),"is_dir":kind.is_dir()}));
         }
     }
     entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let directories: Vec<_> = entries.iter().filter(|e| e["is_dir"] == true).collect();
+    let files: Vec<_> = entries.iter().filter(|e| e["is_dir"] == false).collect();
     Ok(Json(
-        json!({"path":path,"parent":parent,"entries":entries,"directories":entries}),
+        json!({"current":path,"path":path,"parent":parent,"entries":entries,"directories":directories,"files":files}),
     ))
 }
 #[derive(Deserialize)]

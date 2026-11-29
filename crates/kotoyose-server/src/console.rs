@@ -26,6 +26,7 @@ use crate::state::AppState;
 
 #[derive(Embed)]
 #[folder = "../../assets/console"]
+#[exclude = "*.test.mjs"]
 struct ConsoleAssets;
 
 static CONSOLE_VERSION: LazyLock<String> = LazyLock::new(|| {
@@ -462,4 +463,16 @@ fn percent_decode(value: &str) -> String {
         index += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConsoleAssets;
+
+    #[test]
+    fn test_files_are_not_embedded() {
+        assert!(ConsoleAssets::get("index.html").is_some());
+        assert!(ConsoleAssets::get("js/provider-declaration-view.test.mjs").is_none());
+        assert!(ConsoleAssets::iter().all(|path| !path.ends_with(".test.mjs")));
+    }
 }

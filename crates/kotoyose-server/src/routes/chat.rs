@@ -131,28 +131,6 @@ pub(crate) async fn execute(
         if let Some(policy) = &policy {
             authorize_alias(policy, &name, &config)?;
         }
-        let (declaration_sha256, capability) = if let Placement::Child(child) = &alias.place {
-            child_capability(&state, child, alias, &config.connections[&alias.connection]).await?
-        } else {
-            (None, None)
-        };
-        let cwd = if matches!(alias.place, Placement::Child(_)) {
-            child_cwd(alias, body.cwd.as_deref(), capability.as_deref())?
-        } else {
-            validate_cwd(alias, body.cwd.as_deref())?
-        };
-        if let (Some(policy), Some(cwd)) = (&policy, &cwd) {
-            let mut allowed = false;
-            for root in &policy.workspace_roots {
-                allowed |= path_within(cwd, root)?;
-            }
-            if !allowed {
-                return Err(AppError::new(
-                    StatusCode::FORBIDDEN,
-                    "cwd outside client roots",
-                ));
-            }
-        }
         let pool_key = format!("{}/{name}", body.model);
         if config.pools.contains_key(&body.model)
             && state
@@ -165,149 +143,230 @@ pub(crate) async fn execute(
         {
             continue;
         }
-        let connection = &config.connections[&alias.connection];
-        let approvals = flag(&headers, "x-kotoyose-approvals")
-            .then(|| Arc::new(TurnApprovals::new(state.approvals.clone(), owner.clone())));
-        if !body.stream && alias.approval == kotoyose_domain::ApprovalMode::Client {
-            return Err(AppError::new(
-                StatusCode::BAD_REQUEST,
-                "interactive approvals require streaming",
-            ));
-        }
-        let mut system = Vec::new();
-        for prompt in &alias.prompts {
-            system.push(
-                tokio::fs::read_to_string(&config.prompts[prompt].path)
+        let prepared = async {
+            let (declaration_sha256, capability) = if let Placement::Child(child) = &alias.place {
+                child_capability(&state, child, alias, &config.connections[&alias.connection])
+                    .await?
+            } else {
+                (None, None)
+            };
+            let cwd = if matches!(alias.place, Placement::Child(_)) {
+                child_cwd(alias, body.cwd.as_deref(), capability.as_deref())?
+            } else {
+                let cwd = validate_cwd(alias, body.cwd.as_deref())?;
+                cwd.map(|cwd| {
+                    let roots: Vec<_> = if alias.cwd_allowed_roots.is_empty() {
+                        alias.cwd.iter().map(std::path::PathBuf::from).collect()
+                    } else {
+                        alias
+                            .cwd_allowed_roots
+                            .iter()
+                            .map(std::path::PathBuf::from)
+                            .collect()
+                    };
+                    kotoyose_runtime::isolation::validate_cwd(std::path::Path::new(&cwd), &roots)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .map_err(|_| {
+                            AppError::new(StatusCode::FORBIDDEN, "cwd outside allowed roots")
+                        })
+                })
+                .transpose()?
+            };
+            if let (Some(policy), Some(cwd)) = (&policy, &cwd) {
+                let mut allowed = false;
+                for root in &policy.workspace_roots {
+                    allowed |= if matches!(alias.place, Placement::Child(_)) {
+                        path_within(cwd, root)?
+                    } else {
+                        kotoyose_runtime::isolation::validate_cwd(
+                            std::path::Path::new(cwd),
+                            &[root.into()],
+                        )
+                        .is_ok()
+                    };
+                }
+                if !allowed {
+                    return Err(AppError::new(
+                        StatusCode::FORBIDDEN,
+                        "cwd outside client roots",
+                    ));
+                }
+            }
+            let connection = &config.connections[&alias.connection];
+            let approvals = flag(&headers, "x-kotoyose-approvals")
+                .then(|| Arc::new(TurnApprovals::new(state.approvals.clone(), owner.clone())));
+            if !body.stream && alias.approval == kotoyose_domain::ApprovalMode::Client {
+                return Err(AppError::new(
+                    StatusCode::BAD_REQUEST,
+                    "interactive approvals require streaming",
+                ));
+            }
+            let mut system = Vec::new();
+            for prompt in &alias.prompts {
+                system.push(
+                    tokio::fs::read_to_string(&config.prompts[prompt].path)
+                        .await
+                        .map_err(|_| {
+                            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "prompt read failed")
+                        })?,
+                );
+            }
+            let resolved_secret = match &connection.auth {
+                kotoyose_domain::AuthConfig::ApiKey {
+                    secret: Some(key), ..
+                } => state
+                    .secrets
+                    .read()
                     .await
-                    .map_err(|_| {
-                        AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "prompt read failed")
-                    })?,
-            );
-        }
-        let resolved_secret = match &connection.auth {
-            kotoyose_domain::AuthConfig::ApiKey {
-                secret: Some(key), ..
-            } => state
-                .secrets
-                .read()
-                .await
-                .as_ref()
-                .ok_or_else(|| {
-                    AppError::new(StatusCode::SERVICE_UNAVAILABLE, "secret store unavailable")
-                })?
-                .get(key)?,
-            _ => None,
-        };
-        let mut output_secrets: Vec<String> = resolved_secret.iter().cloned().collect();
-        if let kotoyose_domain::AuthConfig::ApiKey { env: Some(env), .. } = &connection.auth
-            && let Ok(value) = std::env::var(env)
-        {
-            output_secrets.push(value);
-        }
-        if let Some(store) = state.secrets.read().await.as_ref() {
-            for metadata in store.list_metadata()? {
-                if let Some(value) = store.get(&metadata.name)? {
+                    .as_ref()
+                    .ok_or_else(|| {
+                        AppError::new(StatusCode::SERVICE_UNAVAILABLE, "secret store unavailable")
+                    })?
+                    .get(key)?,
+                _ => None,
+            };
+            let mut output_secrets: Vec<String> = resolved_secret.iter().cloned().collect();
+            if let kotoyose_domain::AuthConfig::ApiKey { env: Some(env), .. } = &connection.auth
+                && let Ok(value) = std::env::var(env)
+            {
+                output_secrets.push(value);
+            }
+            if let Some(store) = state.secrets.read().await.as_ref() {
+                for metadata in store.list_metadata()? {
+                    if let Some(value) = store.get(&metadata.name)? {
+                        output_secrets.push(value);
+                    }
+                }
+            }
+            for key in [
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "OPENAI_API_KEY",
+                "XAI_API_KEY",
+                "GROK_API_KEY",
+            ] {
+                if let Ok(value) = std::env::var(key) {
                     output_secrets.push(value);
                 }
             }
-        }
-        for key in [
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "OPENAI_API_KEY",
-            "XAI_API_KEY",
-            "GROK_API_KEY",
-        ] {
-            if let Ok(value) = std::env::var(key) {
-                output_secrets.push(value);
-            }
-        }
-        let cooldown_seconds = config
-            .pools
-            .get(&body.model)
-            .and_then(|p| p.cooldown_seconds)
-            .unwrap_or(30);
-        let req = TurnRequest {
-            conversation_key: cache_key.clone(),
-            alias_name: name.clone(),
-            model: alias.model.clone(),
-            messages: if connection.driver == kotoyose_domain::Driver::Openai
-                && body.messages.len() == 1
-            {
-                let mut messages = Vec::new();
-                if let Some(detail) = &existing {
-                    for row in &detail.interactions {
-                        if row.status != "completed" {
-                            continue;
-                        }
-                        if let Some(previous) = row
-                            .metadata
-                            .get("messages")
-                            .and_then(|v| {
-                                serde_json::from_value::<Vec<kotoyose_protocol::ChatMessage>>(
-                                    v.clone(),
-                                )
-                                .ok()
-                            })
-                            .or_else(|| {
-                                serde_json::from_str::<Vec<kotoyose_protocol::ChatMessage>>(
-                                    &row.prompt,
-                                )
-                                .ok()
-                            })
-                        {
-                            messages.extend(previous);
-                        } else if !row.prompt.is_empty() {
-                            messages.push(kotoyose_protocol::ChatMessage {
-                                role: "user".into(),
-                                content: kotoyose_protocol::MessageContent::Text(
-                                    row.prompt.clone(),
-                                ),
-                            });
-                        }
-                        if let Some(response) = &row.response {
-                            messages.push(kotoyose_protocol::ChatMessage {
-                                role: "assistant".into(),
-                                content: kotoyose_protocol::MessageContent::Text(response.clone()),
-                            });
+            let cooldown_seconds = config
+                .pools
+                .get(&body.model)
+                .and_then(|p| p.cooldown_seconds)
+                .unwrap_or(30);
+            let req = TurnRequest {
+                conversation_key: cache_key.clone(),
+                alias_name: name.clone(),
+                model: alias.model.clone(),
+                messages: if connection.driver == kotoyose_domain::Driver::Openai
+                    && body.messages.len() == 1
+                {
+                    let mut messages = Vec::new();
+                    if let Some(detail) = &existing {
+                        for row in &detail.interactions {
+                            if row.status != "completed" {
+                                continue;
+                            }
+                            if let Some(previous) = row
+                                .metadata
+                                .get("messages")
+                                .and_then(|v| {
+                                    serde_json::from_value::<Vec<kotoyose_protocol::ChatMessage>>(
+                                        v.clone(),
+                                    )
+                                    .ok()
+                                })
+                                .or_else(|| {
+                                    serde_json::from_str::<Vec<kotoyose_protocol::ChatMessage>>(
+                                        &row.prompt,
+                                    )
+                                    .ok()
+                                })
+                            {
+                                messages.extend(previous);
+                            } else if !row.prompt.is_empty() {
+                                messages.push(kotoyose_protocol::ChatMessage {
+                                    role: "user".into(),
+                                    content: kotoyose_protocol::MessageContent::Text(
+                                        row.prompt.clone(),
+                                    ),
+                                });
+                            }
+                            if let Some(response) = &row.response {
+                                messages.push(kotoyose_protocol::ChatMessage {
+                                    role: "assistant".into(),
+                                    content: kotoyose_protocol::MessageContent::Text(
+                                        response.clone(),
+                                    ),
+                                });
+                            }
                         }
                     }
-                }
-                messages.extend(body.messages.clone());
-                messages
-            } else {
-                body.messages.clone()
-            },
-            cwd,
-            reasoning_effort: body
-                .reasoning_effort
-                .clone()
-                .or_else(|| alias.reasoning_effort.clone()),
-            surface: alias.surface,
-            approval: alias.approval,
-            timeout_seconds: alias.timeout_seconds.unwrap_or(300),
-            resume_session_id: state
-                .sessions
-                .lookup_session(&cache_key, None, Some(&name), None)
-                .await?
-                .or_else(|| {
-                    existing
-                        .as_ref()
-                        .and_then(|d| d.interactions.last())
-                        .filter(|r| r.model == name)
-                        .and_then(|r| r.runtime_session_id.clone())
-                }),
-            system_prompt: (!system.is_empty()).then(|| system.join("\n\n")),
-            mcps: alias
-                .mcps
-                .iter()
-                .map(|n| (n.clone(), config.mcps[n].clone()))
-                .collect(),
-            resolved_secret,
-            approvals,
-            isolated: alias.place == Placement::Isolated,
+                    messages.extend(body.messages.clone());
+                    messages
+                } else {
+                    body.messages.clone()
+                },
+                cwd,
+                reasoning_effort: body
+                    .reasoning_effort
+                    .clone()
+                    .or_else(|| alias.reasoning_effort.clone()),
+                surface: alias.surface,
+                approval: alias.approval,
+                timeout_seconds: alias.timeout_seconds.unwrap_or(300),
+                resume_session_id: state
+                    .sessions
+                    .lookup_session(&cache_key, None, Some(&name), None)
+                    .await?
+                    .or_else(|| {
+                        existing
+                            .as_ref()
+                            .and_then(|d| d.interactions.last())
+                            .filter(|r| r.model == name)
+                            .and_then(|r| r.runtime_session_id.clone())
+                    }),
+                system_prompt: (!system.is_empty()).then(|| system.join("\n\n")),
+                mcps: alias
+                    .mcps
+                    .iter()
+                    .map(|n| (n.clone(), config.mcps[n].clone()))
+                    .collect(),
+                resolved_secret,
+                approvals,
+                isolated: alias.place == Placement::Isolated,
+            };
+            Ok::<_, AppError>((
+                req,
+                system,
+                capability,
+                declaration_sha256,
+                output_secrets,
+                cooldown_seconds,
+                pool_key,
+            ))
+        }
+        .await;
+        let (
+            req,
+            system,
+            capability,
+            declaration_sha256,
+            output_secrets,
+            cooldown_seconds,
+            pool_key,
+        ) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error)
+                if config.pools.contains_key(&body.model) && error.status.is_server_error() =>
+            {
+                last_error = Some(error);
+                continue;
+            }
+            Err(error) => return Err(error),
         };
+        let connection = &config.connections[&alias.connection];
         let result = match &alias.place {
             Placement::Child(child) => {
                 use kotoyose_domain::{AuthConfig, DataPolicy, Driver, Surface};
@@ -395,13 +454,15 @@ pub(crate) async fn execute(
                     } => *seconds,
                     _ => cooldown_seconds,
                 };
-                cooldown(
-                    &state,
-                    &pool_key,
-                    &kotoyose_runtime::redact::redact(&e.to_string(), &output_secrets),
-                    seconds,
-                )
-                .await;
+                if matches!(e, RuntimeError::RateLimited { .. }) {
+                    cooldown(
+                        &state,
+                        &pool_key,
+                        &kotoyose_runtime::redact::redact(&e.to_string(), &output_secrets),
+                        seconds,
+                    )
+                    .await;
+                }
                 last_error = Some(AppError::new(
                     StatusCode::BAD_GATEWAY,
                     kotoyose_runtime::redact::redact(&e.to_string(), &output_secrets),
@@ -422,8 +483,18 @@ pub(crate) async fn execute(
                 std::time::Duration::from_secs(alias.timeout_seconds.unwrap_or(300)),
                 stream.next(),
             )
-            .await
-            .map_err(|_| AppError::new(StatusCode::GATEWAY_TIMEOUT, "turn timed out"))?;
+            .await;
+            let event = match event {
+                Ok(event) => event,
+                Err(_) if config.pools.contains_key(&body.model) => {
+                    break Some(TurnEvent::Error {
+                        code: "timeout".into(),
+                        message: "turn timed out".into(),
+                        retryable: true,
+                    });
+                }
+                Err(_) => return Err(AppError::new(StatusCode::GATEWAY_TIMEOUT, "turn timed out")),
+            };
             match event {
                 Some(event @ (TurnEvent::ThinkingDelta { .. } | TurnEvent::Usage { .. })) => {
                     buffered.push(event)
@@ -437,11 +508,15 @@ pub(crate) async fn execute(
         if let Some(TurnEvent::Error {
             message,
             retryable: true,
-            ..
+            code,
         }) = &first
             && config.pools.contains_key(&body.model)
+            && code != "capacity_exhausted"
+            && code != "authentication_failed"
         {
-            cooldown(&state, &pool_key, message, cooldown_seconds).await;
+            if code == "rate_limited" {
+                cooldown(&state, &pool_key, message, cooldown_seconds).await;
+            }
             last_error = Some(AppError::new(StatusCode::SERVICE_UNAVAILABLE, message));
             continue;
         }
@@ -562,11 +637,14 @@ pub(crate) async fn execute(
     Ok(response)
 }
 fn retryable_start_error(error: &RuntimeError) -> bool {
-    matches!(
+    !matches!(
         error,
-        RuntimeError::RateLimited { .. } | RuntimeError::CapacityExhausted | RuntimeError::Timeout
-    ) || matches!(error, RuntimeError::ProviderError(message) if matches!(message.as_str(), "HTTP 502" | "HTTP 503" | "HTTP 504"))
+        RuntimeError::AuthenticationFailed
+            | RuntimeError::CapacityExhausted
+            | RuntimeError::Cancelled
+    )
 }
+
 async fn cooldown(state: &AppState, key: &str, message: &str, seconds: u64) {
     let mut states = state.pool_state.write().await;
     let entry = states.entry(key.into()).or_default();

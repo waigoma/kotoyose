@@ -10,7 +10,9 @@ Clients use the OpenAI-compatible chat API while operators manage connections an
 
 ## Architecture
 
-v2.0.0 is a single Cargo workspace with zero Python runtime dependencies and zero OpenSSL dependencies; TLS uses `rustls`.
+v2.0.0 is a single Cargo workspace. The runtime is 100% Pure Rust: running `kotoyose-server` or `kotoyose-child-app` requires no Python at all.
+The optional build and release packaging scripts (`scripts/*.py`, `child-app/installer/`) use only the Python 3.11+ standard library.
+There are zero OpenSSL dependencies; TLS uses `rustls`.
 Provider CLIs may have their own installation requirements.
 
 | Crate | Responsibility |
@@ -69,6 +71,11 @@ The link supports `Operation::Turn`, `Operation::Status`, `Operation::Quota` and
 Session collection requires explicit Child policy permission; sensitive content is sanitized before transmission.
 
 ## Security
+
+**`place: local` is not a filesystem or network trust boundary.**
+The CLI runs with the privileges of the server user, and `surface` and approval settings do not replace OS-level isolation.
+For untrusted input or code, or any work that needs a sandbox, use `place: isolated`, which runs under `bwrap` on Linux.
+`isolated` mainly restricts the filesystem. It shares the Host network, so restrict network access separately.
 
 Linux isolated execution uses `bwrap` with `--unshare-all --cap-drop ALL` and strict read-only binary/tool binds that exclude host secrets.
 Full access requires explicit `Surface::Full` authorization; Child unrestricted execution also requires Child approval.

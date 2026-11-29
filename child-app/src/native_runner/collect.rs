@@ -185,7 +185,7 @@ fn discover(root: &Path, source: &str, stop: &AtomicBool, max: usize) -> Result<
     let mut files = Vec::new();
     let mut visited = 0;
     while let Some(directory) = stack.pop() {
-        if stop.load(Ordering::Relaxed) || files.len() >= max {
+        if stop.load(Ordering::Relaxed) {
             break;
         }
         for entry in std::fs::read_dir(directory)? {
@@ -206,14 +206,17 @@ fn discover(root: &Path, source: &str, stop: &AtomicBool, max: usize) -> Result<
                 };
                 if matches {
                     files.push(entry.path());
-                    if files.len() >= max {
-                        break;
-                    }
                 }
             }
         }
     }
-    files.sort();
+    files.sort_by_cached_key(|p| {
+        (
+            std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok()),
+            p.clone(),
+        )
+    });
+    files.truncate(max);
     Ok(files)
 }
 
@@ -233,5 +236,26 @@ fn redact_value(value: &mut Value) {
         Value::Array(values) => values.iter_mut().for_each(redact_value),
         Value::Object(values) => values.values_mut().for_each(redact_value),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    #[test]
+    fn newest_files_are_selected_before_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for (name, seconds) in [("a.jsonl", 1), ("z.jsonl", 3), ("m.jsonl", 2)] {
+            let path = root.join(name);
+            let file = std::fs::File::create(path).unwrap();
+            file.set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds)),
+            )
+            .unwrap();
+        }
+        let selected = discover(root, "claude", &AtomicBool::new(false), 2).unwrap();
+        assert_eq!(selected, vec![root.join("z.jsonl"), root.join("m.jsonl")]);
     }
 }

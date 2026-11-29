@@ -47,6 +47,9 @@ pub async fn get_config(
         "settings".into(),
         super::admin_providers::mask_settings(&config.settings),
     );
+    if let Some(mcps) = value.get_mut("mcps") {
+        super::admin_providers::mask_inline_secrets(mcps);
+    }
     Ok(Json(value))
 }
 
@@ -247,7 +250,7 @@ pub async fn list_secrets(
     _admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, AppError> {
-    let secrets = with_secrets(&state, |store| {
+    let mut secrets = with_secrets(&state, |store| {
         let mut views = Vec::new();
         for metadata in store.list_metadata()? {
             let stored = store.get(&metadata.name)?;
@@ -263,6 +266,33 @@ pub async fn list_secrets(
         Ok(views)
     })
     .await?;
+    let config = state.config.read().await;
+    let refs = json!({"connections": config.connections, "mcps": config.mcps, "settings": config.settings});
+    fn references(value: &Value, target: &str) -> bool {
+        match value {
+            Value::String(s) => s == target,
+            Value::Object(m) => m.values().any(|v| references(v, target)),
+            Value::Array(a) => a.iter().any(|v| references(v, target)),
+            _ => false,
+        }
+    }
+    for secret in &mut secrets {
+        let target = format!("secret:{}", secret["name"].as_str().unwrap_or_default());
+        let mut used = Vec::new();
+        for section in ["connections", "mcps", "settings"] {
+            if let Some(map) = refs[section].as_object() {
+                for (name, value) in map {
+                    if references(value, &target)
+                        || (section == "connections"
+                            && value["auth"]["secret"].as_str() == secret["name"].as_str())
+                    {
+                        used.push(format!("{section}.{name}"));
+                    }
+                }
+            }
+        }
+        secret["used_by"] = json!(used);
+    }
     Ok(Json(json!({
         "key_id": Value::Null,
         "secrets": secrets,

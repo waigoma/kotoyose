@@ -344,6 +344,10 @@ async fn connection(
                 let Some(frame) = frame else { break; };
                 if !state.child_hub.is_current(&name, &registration.id) { break; }
                 registry.authenticate(fingerprint.as_deref().expect("authenticated"))?;
+                if let Err(error) = encode_frame(frame.stream, &frame.kind, &frame.payload) {
+                    tracing::warn!(stream = frame.stream, %error, "skipping invalid outbound Child frame");
+                    continue;
+                }
                 send(&mut ws, frame.stream, &frame.kind, &frame.payload).await?;
             }
             frame = receive(&mut ws) => {

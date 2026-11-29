@@ -78,8 +78,8 @@ Console で client に対応する Client API key を発行し、外部 API に 
 | `GET /v1/sessions/export` | `sessions:export` scope による読み出し |
 | `POST /v1/sessions/continue` | `sessions:continue` scope による会話継続 |
 
-旧実行 API v1 と ACP エージェントの文書には旧契約が含まれます。
-[実行 API](hub-execution-v1.md) と [ACP](acp-agent.md) の提供状況を確認してください。
+v1 の実行 API (`/v1/executions` と `/v1/capabilities`) は v2.0.0 では公開していません。
+クライアント向け ACP エージェントは [提供状況](acp-agent.md) を確認してください。
 
 ## Provider と quota
 

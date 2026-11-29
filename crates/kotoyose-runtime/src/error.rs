@@ -44,7 +44,6 @@ impl RuntimeError {
     pub fn classify_provider(value: &serde_json::Value) -> Self {
         let text = value.to_string().to_ascii_lowercase();
         if [
-            "429",
             "rate_limit",
             "rate-limit",
             "ratelimitexceeded",
@@ -53,9 +52,14 @@ impl RuntimeError {
             "quota exceeded",
             "overloaded",
             "rate limit",
+            "too many requests",
+            "usage limit",
         ]
         .iter()
         .any(|marker| text.contains(marker))
+            || regex::Regex::new(r#"(?:\b(?:http|status|error|code)[\s:\"']+429\b|\"429\")"#)
+                .expect("status pattern")
+                .is_match(&text)
         {
             Self::RateLimited {
                 message: "provider usage limit reached".into(),
@@ -94,6 +98,31 @@ mod tests {
     use super::*;
     #[test]
     fn classifies_provider_limits_without_copying_diagnostics() {
+        for text in ["port 14290", "request 4290", "id 1429", "429 unrelated"] {
+            assert!(
+                matches!(
+                    RuntimeError::classify_provider(&serde_json::json!({"message":text})),
+                    RuntimeError::ProviderError(_)
+                ),
+                "{text}"
+            );
+        }
+        for text in [
+            "status: 429",
+            "status 429",
+            "error 429",
+            "code: 429",
+            "too many requests",
+            "usage limit",
+        ] {
+            assert!(
+                matches!(
+                    RuntimeError::classify_provider(&serde_json::json!({"message":text})),
+                    RuntimeError::RateLimited { .. }
+                ),
+                "{text}"
+            );
+        }
         for marker in [
             "HTTP 429",
             "error_rate_limit",

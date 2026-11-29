@@ -3,8 +3,13 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?-u:\b)(?:sk-(?:ant-|proj-)?[a-z0-9_-]+|xai-[a-z0-9_-]+|gh[po]_[a-z0-9_]+|Bearer\s+[a-z0-9._~+/=-]{8,})")
+    Regex::new(r"(?i)(?-u:\b)(?:sk-(?:ant-|proj-)?[a-z0-9_-]+|xai-[a-z0-9_-]+|gh[pos]_[a-z0-9_]+|github_pat_[a-z0-9_]+|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|Bearer\s+[a-z0-9._~+/=-]{8,})")
         .expect("static token pattern")
+});
+
+static PRIVATE_KEYS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----")
+        .expect("private key pattern")
 });
 
 static BEARER_FRAGMENT: LazyLock<Regex> = LazyLock::new(|| {
@@ -18,6 +23,7 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
     let text = secrets.into_iter().fold(text.to_owned(), |text, secret| {
         text.replace(secret.as_str(), "[REDACTED]")
     });
+    let text = PRIVATE_KEYS.replace_all(&text, "[REDACTED]");
     TOKENS.replace_all(&text, "[REDACTED]").into_owned()
 }
 
@@ -77,7 +83,7 @@ impl OutputGuard {
             .map(String::len)
             .max()
             .unwrap_or(0)
-            .max(8);
+            .max(16);
         let limit = self.pending.len().saturating_sub(reserve);
         let mut cut = self.pending.floor_char_boundary(limit);
         // token の途中は伏せ字の判定が確定しない。通常文は空白がなくても配信する。
@@ -95,6 +101,28 @@ impl OutputGuard {
                 && start + secret.len() > cut
             {
                 cut = start;
+            }
+        }
+        for prefix in [
+            "eyJ",
+            "github_pat_",
+            "ghs_",
+            "AKIA",
+            "AIza",
+            "glpat-",
+            "-----BEGIN ",
+        ] {
+            for (start, _) in self.pending.match_indices(prefix) {
+                let end = if prefix == "-----BEGIN " {
+                    PRIVATE_KEYS.find_at(&self.pending, start).map(|m| m.end())
+                } else {
+                    self.pending[start..]
+                        .find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+                        .map(|n| start + n)
+                };
+                if end.is_none_or(|end| end > cut) {
+                    cut = cut.min(start);
+                }
             }
         }
         let tail = self.pending.split_off(cut);
@@ -141,5 +169,34 @@ mod stream_tests {
                 .push("ordinary output continues over several words")
                 .is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    #[test]
+    fn additional_secret_formats_and_split_output() {
+        for token in [
+            "eyJabcdefghijk.abcdefghijk.abcdefghijk".to_owned(),
+            "github_pat_ABC_def123".into(),
+            "ghs_ABC123".into(),
+            format!("AKIA{}", "A".repeat(16)),
+            format!("AIza{}", "a".repeat(35)),
+            format!("glpat-{}", "a".repeat(20)),
+            format!(
+                "{}{}\nabc\ndef\n{}{}",
+                "-----BEGIN ", "RSA PRIVATE KEY-----", "-----END ", "RSA PRIVATE KEY-----"
+            ),
+        ] {
+            assert_eq!(redact(&token, &[]), "[REDACTED]", "{token}");
+            let mut guard = OutputGuard::default();
+            let mut output = String::new();
+            for c in token.chars() {
+                output.push_str(&guard.push(&c.to_string()));
+            }
+            output.push_str(&guard.finish());
+            assert_eq!(output, "[REDACTED]", "{token}");
+        }
     }
 }

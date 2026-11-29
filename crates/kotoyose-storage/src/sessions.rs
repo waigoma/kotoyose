@@ -138,6 +138,17 @@ struct Memory {
     next_id: i64,
     next_event: i64,
 }
+/// 管理用一覧の絞り込み。owners は参照可能な API キー名で、匿名行も含む。
+#[derive(Default)]
+pub struct InteractionListFilter {
+    pub owners: Vec<String>,
+    pub model: Option<String>,
+    pub source: Option<String>,
+    pub status: Option<String>,
+    pub conversation_key: Option<String>,
+    pub include_subagents: bool,
+}
+
 #[derive(Clone, Default)]
 /// clone 間でメモリ状態を共有する。Postgres のエラー時にメモリへ暗黙退避しない。
 pub struct SessionRepository {
@@ -168,6 +179,123 @@ impl SessionRepository {
                 .map_err(|_| StorageError::Lock)?
                 .interactions
                 .clone())
+        }
+    }
+    /// 削除されていない interaction を ID で取得する。未存在・削除済みなら None。
+    pub async fn find_by_id(&self, id: i64) -> Result<Option<InteractionRecord>> {
+        if let Some(pool) = self.pool.postgres() {
+            let row: Option<(Value,)> = sqlx::query_as("SELECT to_jsonb(i) FROM kotoyose.interactions i WHERE id=$1 AND deleted_at IS NULL")
+                .bind(id).fetch_optional(pool).await?;
+            row.map(|(v,)| serde_json::from_value(v).map_err(StorageError::from))
+                .transpose()
+        } else {
+            Ok(self
+                .memory
+                .lock()
+                .map_err(|_| StorageError::Lock)?
+                .interactions
+                .iter()
+                .find(|r| r.id == id && r.deleted_at.is_none())
+                .cloned())
+        }
+    }
+    /// 削除されていない完了行を受信日時の降順でページ取得し、絞り込み後の総件数も返す。
+    /// limit は最大 500 行。進行中の行は含めない。
+    pub async fn list_paginated(
+        &self,
+        filter: &InteractionListFilter,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<InteractionRecord>, usize)> {
+        let limit = limit.min(500);
+        if let Some(pool) = self.pool.postgres() {
+            const CONDITION: &str = " FROM kotoyose.interactions i WHERE deleted_at IS NULL AND completed_at IS NOT NULL AND (api_key_name IS NULL OR api_key_name=ANY($1)) AND ($2::text IS NULL OR model=$2) AND ($3::text IS NULL OR source=$3) AND ($4::text IS NULL OR status=$4) AND ($5::text IS NULL OR conversation_key=$5) AND ($6 OR (COALESCE(metadata->>'is_subagent','false')!='true' AND COALESCE(metadata->>'agent_origin','')!='subagent'))";
+            let count_sql = format!("SELECT COUNT(*){CONDITION}");
+            let total: i64 = sqlx::query_scalar(&count_sql)
+                .bind(&filter.owners)
+                .bind(&filter.model)
+                .bind(&filter.source)
+                .bind(&filter.status)
+                .bind(&filter.conversation_key)
+                .bind(filter.include_subagents)
+                .fetch_one(pool)
+                .await?;
+            let sql = format!(
+                "SELECT to_jsonb(i){CONDITION} ORDER BY received_at DESC,id DESC LIMIT $7 OFFSET $8"
+            );
+            let rows: Vec<(Value,)> = sqlx::query_as(&sql)
+                .bind(&filter.owners)
+                .bind(&filter.model)
+                .bind(&filter.source)
+                .bind(&filter.status)
+                .bind(&filter.conversation_key)
+                .bind(filter.include_subagents)
+                .bind(limit as i64)
+                .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+                .fetch_all(pool)
+                .await?;
+            let rows = rows
+                .into_iter()
+                .map(|(v,)| serde_json::from_value(v).map_err(StorageError::from))
+                .collect::<Result<Vec<InteractionRecord>>>()?;
+            return Ok((rows, total as usize));
+        }
+        let memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
+        let mut rows: Vec<_> = memory
+            .interactions
+            .iter()
+            .filter(|r| {
+                r.deleted_at.is_none()
+                    && r.completed_at.is_some()
+                    && r.api_key_name
+                        .as_ref()
+                        .is_none_or(|name| filter.owners.contains(name))
+                    && filter.model.as_ref().is_none_or(|v| &r.model == v)
+                    && filter
+                        .source
+                        .as_deref()
+                        .is_none_or(|v| r.source.as_deref() == Some(v))
+                    && filter.status.as_ref().is_none_or(|v| &r.status == v)
+                    && filter
+                        .conversation_key
+                        .as_deref()
+                        .is_none_or(|v| r.conversation_key.as_deref() == Some(v))
+                    && (filter.include_subagents
+                        || (r.metadata["is_subagent"] != true
+                            && r.metadata["agent_origin"] != "subagent"))
+            })
+            .collect();
+        rows.sort_by_key(|r| std::cmp::Reverse((r.received_at, r.id)));
+        let total = rows.len();
+        Ok((
+            rows.into_iter().skip(offset).take(limit).cloned().collect(),
+            total,
+        ))
+    }
+    /// collect の同一会話・時刻・prompt の再送だけを重複と判定する。
+    pub async fn exists_duplicate(
+        &self,
+        key: &str,
+        received_at: DateTime<Utc>,
+        prompt: &str,
+    ) -> Result<bool> {
+        if let Some(pool) = self.pool.postgres() {
+            Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kotoyose.interactions WHERE conversation_key=$1 AND received_at=$2 AND prompt=$3 AND api_key_name IS NULL AND deleted_at IS NULL)")
+                .bind(key).bind(received_at).bind(prompt).fetch_one(pool).await?)
+        } else {
+            Ok(self
+                .memory
+                .lock()
+                .map_err(|_| StorageError::Lock)?
+                .interactions
+                .iter()
+                .any(|r| {
+                    r.conversation_key.as_deref() == Some(key)
+                        && r.received_at == received_at
+                        && r.prompt == prompt
+                        && r.api_key_name.is_none()
+                        && r.deleted_at.is_none()
+                }))
         }
     }
     /// 新規リクエストを in_progress として記録する。request_id の重複はエラー。
@@ -435,9 +563,16 @@ impl SessionRepository {
         provider: Option<&str>,
         scope: Option<&str>,
     ) -> Result<Option<SessionDetail>> {
-        let mut rows: Vec<_> = self
-            .records()
-            .await?
+        let records = if let Some(pool) = self.pool.postgres() {
+            let rows: Vec<(Value,)> = sqlx::query_as("SELECT to_jsonb(i) FROM kotoyose.interactions i WHERE conversation_key=$1 AND api_key_name IS NOT DISTINCT FROM $2 AND deleted_at IS NULL AND ($3::text IS NULL OR COALESCE(runtime_session_id,claude_session_id)=$3) AND ($4::text IS NULL OR provider=$4) ORDER BY received_at,id")
+                .bind(key).bind(scope).bind(runtime).bind(provider).fetch_all(pool).await?;
+            rows.into_iter()
+                .map(|(v,)| serde_json::from_value(v).map_err(StorageError::from))
+                .collect::<Result<Vec<InteractionRecord>>>()?
+        } else {
+            self.records().await?
+        };
+        let mut rows: Vec<_> = records
             .into_iter()
             .filter(|r| {
                 r.deleted_at.is_none()
@@ -539,6 +674,15 @@ impl SessionRepository {
         limit: usize,
         scope: Option<&str>,
     ) -> Result<Vec<InteractionRecord>> {
+        if let Some(pool) = self.pool.postgres() {
+            let (time, id) = cursor.map(|(t, i)| (Some(t), i)).unwrap_or((None, 0));
+            let rows: Vec<(Value,)> = sqlx::query_as("SELECT to_jsonb(i) FROM kotoyose.interactions i WHERE deleted_at IS NULL AND api_key_name IS NOT DISTINCT FROM $1 AND completed_at IS NOT NULL AND ($2::timestamptz IS NULL OR (completed_at,id)>($2,$3)) ORDER BY completed_at,id LIMIT $4")
+                .bind(scope).bind(time).bind(id).bind(limit.min(100) as i64).fetch_all(pool).await?;
+            return rows
+                .into_iter()
+                .map(|(v,)| serde_json::from_value(v).map_err(StorageError::from))
+                .collect();
+        }
         let mut rows: Vec<_> = self
             .records()
             .await?

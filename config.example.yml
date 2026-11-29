@@ -1,20 +1,18 @@
 # Kotoyose 設定サンプル (最小スターター)
 # credential_leak_guard: true  # 実行成果物と Chat 応答に対する認証情報の形状検査
 #
-# このファイルをコピーして config.yml を作成してください (config.yml は gitignore 対象)。
-#   cp config.example.yml config.yml
-# パスは KOTOYOSE_CONFIG 環境変数で変更できます。
+# これは v1 形式の見本です。v2.0.0 のサーバーはこの形式を読みません。
+# v1 から v2 への移行テストの入力として残しています。
+# 新しい設定は config.v2.example.yml をコピーして作成してください。
 #
-# ここに置くのは provider ごとの最小形と参照機構の実演だけです。
-# キーの網羅的な意味・型・既定値・不変条件は下記を参照してください。
+# 手元の v1 設定は次のコマンドで移行します (出力先の既存ファイルは上書きしません)。
+#   kotoyose-cli migrate-config config.yml --out config.v2.yml
+#   kotoyose-cli validate --config config.v2.yml
+# 移行時の警告と、生成された権限を確認してから使ってください。
+#
+# v2 のキーの意味・型・既定値は下記を参照してください。
 #   skills/kotoyose-config-bundle/skills/kotoyose-config/references/schema.md
 #   skills/kotoyose-config-bundle/skills/kotoyose-config/references/pitfalls.md
-#
-# 検証 (書き込み後に必ず走らせる):
-#   KOTOYOSE_CONFIG=config.yml .venv/bin/python -c "import kotoyose.config as c; c.get_config()"
-#
-# 相対パス (./skills/... など) はサーバーの作業ディレクトリ = リポジトリ直下から解決されます
-# systemd で起動する場合も同じ WorkingDirectory を指定してください。
 
 # ---------------------------------------------------------------------------
 # 共有リソース — 複数の preset から *_refs で再利用する

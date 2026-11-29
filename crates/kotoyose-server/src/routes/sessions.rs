@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use kotoyose_storage::{HourlyBucket, InteractionRecord, SessionRepository};
+use kotoyose_storage::{HourlyBucket, InteractionRecord};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -273,23 +273,31 @@ pub async fn list_interactions(
     Query(query): Query<InteractionQuery>,
 ) -> Result<Json<Value>, AppError> {
     let (limit, offset) = page(query.limit, query.offset, 50, 500)?;
-    let mut rows = completed_interactions(&state).await?;
-    if !query.include_subagents {
-        rows.retain(|row| !is_subagent(row));
+    let mut owners: Vec<_> = state
+        .api_keys
+        .list()
+        .await?
+        .into_iter()
+        .map(|key| key.name)
+        .collect();
+    if !owners.iter().any(|name| name == "admin") {
+        owners.push("admin".into());
     }
-    if let Some(model) = query.model.as_deref() {
-        rows.retain(|row| row.model == model);
-    }
-    if let Some(source) = query.source.as_deref() {
-        rows.retain(|row| row.source.as_deref() == Some(source));
-    }
-    if let Some(status) = query.status.as_deref() {
-        rows.retain(|row| row.status == status);
-    }
-    if let Some(key) = query.conversation_key.as_deref() {
-        rows.retain(|row| row.conversation_key.as_deref() == Some(key));
-    }
-    Ok(Json(page_value(rows, limit, offset)))
+    let filter = kotoyose_storage::InteractionListFilter {
+        owners,
+        model: query.model,
+        source: query.source,
+        status: query.status,
+        conversation_key: query.conversation_key,
+        include_subagents: query.include_subagents,
+    };
+    let (items, total) = state
+        .sessions
+        .list_paginated(&filter, limit, offset)
+        .await?;
+    Ok(Json(
+        json!({"items":items,"total":total,"limit":limit,"offset":offset}),
+    ))
 }
 
 pub async fn interaction_detail(
@@ -297,8 +305,7 @@ pub async fn interaction_detail(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, AppError> {
-    let rows = completed_interactions(&state).await?;
-    let row = rows.into_iter().find(|row| row.id == id).ok_or_else(|| {
+    let row = state.sessions.find_by_id(id).await?.ok_or_else(|| {
         AppError::new(StatusCode::NOT_FOUND, format!("interaction {id} not found"))
     })?;
     Ok(Json(serde_json::to_value(row).map_err(encode_error)?))
@@ -311,11 +318,7 @@ pub async fn interaction_events(
     Query(query): Query<EventQuery>,
 ) -> Result<Json<Value>, AppError> {
     let events = state.sessions.list_events(id).await?;
-    let known = !events.is_empty()
-        || completed_interactions(&state)
-            .await?
-            .iter()
-            .any(|row| row.id == id);
+    let known = state.sessions.find_by_id(id).await?.is_some();
     if !known {
         return Err(AppError::new(
             StatusCode::NOT_FOUND,
@@ -326,7 +329,7 @@ pub async fn interaction_events(
         .into_iter()
         .filter(|event| i64::from(event.seq) > query.after_seq)
         .collect();
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(json!({ "events": items, "items": items })))
 }
 
 pub async fn stats(
@@ -453,52 +456,6 @@ fn prompt_title(turns: &[InteractionRecord]) -> Option<String> {
             .find(|line| !line.trim().is_empty())
             .map(|line| line.trim().chars().take(120).collect())
     })
-}
-
-/// `SessionRepository` は完了行の `export_interactions` しか横断読み取りを公開していない。
-/// 進行中ターンの本文はここからは返せない。
-async fn completed_interactions(state: &AppState) -> Result<Vec<InteractionRecord>, AppError> {
-    let mut rows = export_scope(&state.sessions, None).await?;
-    rows.extend(export_scope(&state.sessions, Some("admin")).await?);
-    for key in state.api_keys.list().await? {
-        if key.name == "admin" {
-            continue;
-        }
-        rows.extend(export_scope(&state.sessions, Some(key.name.as_str())).await?);
-    }
-    rows.sort_by(|left, right| {
-        right
-            .received_at
-            .cmp(&left.received_at)
-            .then(right.id.cmp(&left.id))
-    });
-    Ok(rows)
-}
-
-async fn export_scope(
-    sessions: &SessionRepository,
-    scope: Option<&str>,
-) -> Result<Vec<InteractionRecord>, AppError> {
-    let mut all = Vec::new();
-    let mut cursor = None;
-    for _ in 0..1_000 {
-        let batch = sessions.export_interactions(cursor, 100, scope).await?;
-        if batch.is_empty() {
-            break;
-        }
-        let last = batch.last().cloned();
-        let full = batch.len() == 100;
-        all.extend(batch);
-        if !full {
-            break;
-        }
-        let Some(last) = last else { break };
-        let Some(completed) = last.completed_at else {
-            break;
-        };
-        cursor = Some((completed, last.id));
-    }
-    Ok(all)
 }
 
 async fn admin_turns(

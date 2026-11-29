@@ -18,6 +18,7 @@ async fn main() -> anyhow::Result<()> {
     let instance = uuid::Uuid::new_v4();
     let state = bootstrap().await?;
     let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    validate_bind(&host, &state.auth)?;
     let port: u16 = std::env::var("PORT")
         .unwrap_or_else(|_| "8000".into())
         .parse()
@@ -141,4 +142,29 @@ async fn shutdown_signal() {
         _ = terminate => {}
     }
     tracing::info!("shutdown signal received");
+}
+
+fn validate_bind(host: &str, auth: &AdminAuthConfig) -> anyhow::Result<()> {
+    if auth.auth_disabled() && !matches!(host, "127.0.0.1" | "::1" | "localhost") {
+        anyhow::bail!("Refusing to bind non-loopback address without KOTOYOSE_TOKEN");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    #[test]
+    fn unauthenticated_listener_requires_loopback() {
+        let disabled = AdminAuthConfig::new("admin", None);
+        for host in ["127.0.0.1", "::1", "localhost"] {
+            assert!(validate_bind(host, &disabled).is_ok());
+        }
+        for host in ["0.0.0.0", "::", "198.51.100.5", "localhost.evil"] {
+            assert!(validate_bind(host, &disabled).is_err());
+            assert!(
+                validate_bind(host, &AdminAuthConfig::new("admin", Some("token".into()))).is_ok()
+            );
+        }
+    }
 }

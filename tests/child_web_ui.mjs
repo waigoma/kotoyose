@@ -1615,7 +1615,7 @@ test('Linux source shows manual instructions without an offer or install button'
   assert.equal(get('update-start').hidden, true);
   assert.equal(get('restart').hidden, true);
   assert.equal(get('update-offer').hidden, true);
-  assert.match(get('update-state').textContent, /Update by hand.*uv sync.*cargo build/);
+  assert.match(get('update-state').textContent, /Update by hand.*cargo build --locked --release -p kotoyose-child-app/);
 });
 
 test('Workspace edits and saves session history collection sources and origin label', async () => {

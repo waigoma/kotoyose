@@ -170,6 +170,17 @@ main.append(connectionNode);
 await connectionNode.fire("submit", { preventDefault() {} });
 assert.deepEqual(connectionWrites, [["key", { driver: "openai", provider: "openai", on: "child:win", data_policy: "training_allowed", show_quota: true, auth: connection.auth }]]);
 
+for (const provider of ["custom-provider", ""]) {
+  main.replaceChildren();
+  // A raw connection has provider and no Console profile projection.
+  const raw = { ...connection, provider };
+  delete raw.profile;
+  const rawNode = connectionForm(raw, false, [], [], async () => {}, createDirtyTracker());
+  main.append(rawNode);
+  await rawNode.fire("submit", { preventDefault() {} });
+  assert.equal(connectionWrites.at(-1)[1].provider, provider || null);
+}
+
 // Running execution polling must advance the sequence and stop on teardown.
 main.replaceChildren();
 const { renderExecutions } = await load("pages/executions.js");
@@ -179,7 +190,7 @@ api.sessionDetail = async () => ({ turns: [running] });
 api.interaction = async () => running;
 api.handoffPreview = async () => ({});
 const eventQueries = [];
-api.interactionEvents = async (id, after = -1) => { eventQueries.push(after); return { items: [{ seq: 2, kind: "thinking", text: "working" }] }; };
+api.interactionEvents = async (id, after = -1) => { eventQueries.push(after); return { events: [{ seq: 2, kind: "thinking", text: "working" }] }; };
 const timers = new Map();
 const realSetTimeout = globalThis.setTimeout;
 const realClearTimeout = globalThis.clearTimeout;

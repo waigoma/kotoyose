@@ -244,11 +244,26 @@ async fn console_crud_settings_machine_and_tools_contracts() {
         StatusCode::CONFLICT
     );
     assert_eq!(
-        request(&app, "PUT", "/admin/connections/new", body, true)
+        request(&app, "PUT", "/admin/connections/new", body.clone(), true)
             .await
             .0,
         StatusCode::OK
     );
+    let mut without_secret = body.clone();
+    without_secret.as_object_mut().unwrap().remove("secret");
+    let (status, updated) = request(
+        &app,
+        "PUT",
+        "/admin/connections/new",
+        without_secret.clone(),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["connection"]["secret"], "subscription-reference");
+    without_secret["secret"] = json!("");
+    let (_, cleared) = request(&app, "PUT", "/admin/connections/new", without_secret, true).await;
+    assert!(cleared["connection"]["secret"].is_null());
     assert_eq!(
         request(&app, "DELETE", "/admin/connections/new", json!({}), true)
             .await
@@ -601,4 +616,78 @@ async fn console_config_returns_native_v2_library_shapes() {
     }
     assert!(body["mcps"]["stdio"].get("server").is_none());
     assert!(body.get("route_sanctions").is_none());
+}
+
+#[tokio::test]
+async fn mcp_and_config_secrets_are_masked_and_references_report_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = SecretStore::new(dir.path().join("secrets.json"), [7; 32]);
+    secrets.set("shared", "private-value", None).unwrap();
+    secrets.set("unused", "unused-value", None).unwrap();
+    let mut config = ConfigV2::default();
+    config.connections.insert(
+        "client".into(),
+        conn("claude", json!({"kind":"api_key","secret":"shared"})),
+    );
+    config.mcps.insert("local".into(), serde_json::from_value(json!({"type":"stdio","command":"mcp","env":{"API_KEY":"inline-secret","API_TOKEN":"secret:shared","ORDINARY":"visible"}})).unwrap());
+    config.mcps.insert("remote".into(), serde_json::from_value(json!({"type":"http","url":"https://example.invalid","headers":{"Authorization":"Bearer private","X-API-KEY":"secret:shared"}})).unwrap());
+    config.settings.insert(
+        "nested".into(),
+        serde_yaml_ng::from_str("access_token: secret:shared\npassword: inline-password").unwrap(),
+    );
+    let app = build_router(AppState::new(
+        config,
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", Some("test-token".into())),
+        Some(secrets),
+    ));
+    let auth_get = |path: &str| {
+        let app = app.clone();
+        let path = path.to_owned();
+        async move {
+            let req = Request::builder()
+                .method("GET")
+                .uri(format!("http://localhost{path}"))
+                .header("authorization", "Basic YWRtaW46dGVzdC10b2tlbg==")
+                .body(Body::empty())
+                .unwrap();
+            let response = app.oneshot(req).await.unwrap();
+            let status = response.status();
+            let data = response.into_body().collect().await.unwrap().to_bytes();
+            (status, serde_json::from_slice::<Value>(&data).unwrap())
+        }
+    };
+    for path in ["/admin/config", "/admin/mcps"] {
+        let (status, value) = auth_get(path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["mcps"]["local"]["env"]["API_KEY"], "***");
+        assert_eq!(value["mcps"]["local"]["env"]["API_TOKEN"], "secret:shared");
+        assert_eq!(value["mcps"]["remote"]["headers"]["Authorization"], "***");
+        assert!(!value.to_string().contains("inline-password"));
+    }
+    let (status, value) = auth_get("/admin/secrets").await;
+    assert_eq!(status, StatusCode::OK);
+    let shared = value["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "shared")
+        .unwrap();
+    assert_eq!(
+        shared["used_by"],
+        json!([
+            "connections.client",
+            "mcps.local",
+            "mcps.remote",
+            "settings.nested"
+        ])
+    );
+    let unused = value["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "unused")
+        .unwrap();
+    assert_eq!(unused["used_by"], json!([]));
 }

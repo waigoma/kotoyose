@@ -352,7 +352,7 @@ async fn child_probe(state: &AppState, conn: &Connection, name: &str) -> Value {
                 name,
                 "quota",
                 json!({"provider":p,"profile":profile,"command":cmd}),
-                Duration::from_secs(45),
+                Duration::from_secs(60),
                 Some("quota_cancel"),
             )
             .await
@@ -611,6 +611,7 @@ pub async fn put_connection(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
+    let secret_supplied = body.get("secret").is_some();
     let subscription_secret = body
         .get("secret")
         .and_then(Value::as_str)
@@ -647,10 +648,11 @@ pub async fn put_connection(
                 serde_yaml_ng::Value::String(name.clone()),
                 serde_yaml_ng::Value::String(secret),
             );
-        } else if let Some(metadata) = next
-            .settings
-            .get_mut(metadata_key)
-            .and_then(serde_yaml_ng::Value::as_mapping_mut)
+        } else if (secret_supplied || !matches!(conn.auth, AuthConfig::Subscription { .. }))
+            && let Some(metadata) = next
+                .settings
+                .get_mut(metadata_key)
+                .and_then(serde_yaml_ng::Value::as_mapping_mut)
         {
             metadata.remove(serde_yaml_ng::Value::String(name.clone()));
         }
@@ -726,23 +728,8 @@ pub(crate) fn mask_settings(settings: &kotoyose_domain::Settings) -> Value {
     let mut result = json!(settings);
     let map = result.as_object_mut().expect("settings object");
     map.remove("migration_v1_subscription_secrets");
-    for (key, value) in map.iter_mut() {
-        let key = key.to_lowercase();
-        if ["token", "secret", "password", "api_key"]
-            .iter()
-            .any(|part| key.contains(part))
-        {
-            *value = match value.as_str().filter(|s| !s.is_empty()) {
-                Some(s) if s.starts_with("secret:") => {
-                    json!({"set":true,"hint":s,"secret":s.strip_prefix("secret:").expect("prefix checked")})
-                }
-                Some(s) => {
-                    json!({"set":true,"hint":format!("…{}", s.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<String>())})
-                }
-                None => json!({"set":false}),
-            };
-        }
-    }
+    mask_setting_values(&mut result);
+
     result
 }
 
@@ -858,5 +845,80 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(6));
         let bin = executable(dir.path(), "#!/bin/sh\necho fake-version\nexit 1\n");
         assert!(version(&bin).await.is_none());
+    }
+}
+
+pub(crate) fn mask_inline_secrets(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                let key = key.to_ascii_lowercase();
+                if (key == "authorization"
+                    || key == "proxy-authorization"
+                    || key.contains("key")
+                    || key.contains("token")
+                    || key.contains("secret")
+                    || key.contains("password"))
+                    && let Some(text) = value.as_str()
+                    && !text.is_empty()
+                    && !text.starts_with("secret:")
+                {
+                    *value = json!("***");
+                } else {
+                    mask_inline_secrets(value);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(mask_inline_secrets),
+        _ => {}
+    }
+}
+
+fn mask_setting_values(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                let key = key.to_ascii_lowercase();
+                if ["token", "secret", "password", "api_key", "authorization"]
+                    .iter()
+                    .any(|part| key.contains(part))
+                    && !value.is_object()
+                    && !value.is_array()
+                {
+                    *value = match value.as_str().filter(|s| !s.is_empty()) {
+                        Some(s) if s.starts_with("secret:") => {
+                            json!({"set":true,"hint":s,"secret":s.strip_prefix("secret:").unwrap()})
+                        }
+                        Some(s) => {
+                            json!({"set":true,"hint":format!("…{}",s.chars().skip(s.chars().count().saturating_sub(4)).collect::<String>())})
+                        }
+                        None => json!({"set":false}),
+                    };
+                } else {
+                    mask_setting_values(value);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(mask_setting_values),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod audit_mask_tests {
+    use super::*;
+    #[test]
+    fn masks_nested_settings_and_mcp_secrets() {
+        let mut value = json!({"mcp":{"env":{"API_KEY":"inline","TOKEN":"secret:ref","EMPTY_TOKEN":""},"headers":{"Authorization":"Bearer inline"}},"array":[{"password":"private"}]});
+        mask_inline_secrets(&mut value);
+        assert_eq!(value["mcp"]["env"]["API_KEY"], "***");
+        assert_eq!(value["mcp"]["env"]["TOKEN"], "secret:ref");
+        assert_eq!(value["mcp"]["env"]["EMPTY_TOKEN"], "");
+        assert_eq!(value["mcp"]["headers"]["Authorization"], "***");
+        assert_eq!(value["array"][0]["password"], "***");
+        let mut settings = json!({"nested":{"API_KEY":"inline"}});
+        mask_setting_values(&mut settings);
+        assert_eq!(settings["nested"]["API_KEY"]["set"], true);
+        assert!(!settings.to_string().contains("inline"));
     }
 }

@@ -151,7 +151,7 @@ function sessionsCard(sessions, sessionsTotal, sessionsError, target, isAlive, r
         q: searchQuery,
       });
       if (!isAlive() || seq !== fetchSeq) return;
-      const items = (res && res.items) || [];
+      const items = (res && (res.events || res.items)) || [];
       sessions = append ? [...sessions, ...items] : items;
       total = (res && typeof res.total === "number") ? res.total : sessions.length;
       sessionsError = null;
@@ -368,7 +368,7 @@ function renderTurnCard(turn, index, resumeNote, isTarget, registerStream, isAli
       try {
         const events = await api.interactionEvents(turn.id, lastSeq);
         if (finalized || !isAlive()) return;
-        (events.items || []).forEach(appendEvent);
+        (events.events || events.items || []).forEach(appendEvent);
         const latest = await api.interaction(turn.id);
         if (finalized || !isAlive()) return;
         if (latest.status !== "in_progress" && latest.status !== "running") {
@@ -391,7 +391,7 @@ function renderTurnCard(turn, index, resumeNote, isTarget, registerStream, isAli
     api.interactionEvents(turn.id)
       .then((res) => {
         if (!isAlive()) return;
-        const initial = (res && res.items) || [];
+        const initial = (res && (res.events || res.items)) || [];
         if (initial.length > 0) {
           initial.forEach(appendEvent);
         } else if (!hasEvents) {
@@ -613,7 +613,7 @@ export async function renderExecutions(main, { rest, config }) {
 
   const sessionsPromise = api.sessions(SESSION_LIMIT, 0, { includeSubagents: showSubagents, q: searchQuery })
     .then((res) => {
-      sessions = (res && res.items) || [];
+      sessions = (res && (res.events || res.items)) || [];
       sessionsTotal = (res && typeof res.total === "number") ? res.total : sessions.length;
     })
     .catch((err) => {

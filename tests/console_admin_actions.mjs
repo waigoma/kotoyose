@@ -188,12 +188,12 @@ const cases = {
     api.browse = async (path) => {
       calls.push(path);
       if (path === "/fixture/sub") {
-        return { current: path, parent: "/fixture", entries: [
+        return { current: path, path, parent: "/fixture", directories: [], files: [{ name: "prompt.md", path: "/fixture/sub/prompt.md", is_dir: false }], entries: [
           { name: "prompt.md", path: "/fixture/sub/prompt.md", is_dir: false },
         ] };
       }
       assert.equal(path, "/fixture");
-      return { current: path, entries: [{ name: "sub", path: "/fixture/sub", is_dir: true }] };
+      return { path, parent: null, directories: [{ name: "sub", path: "/fixture/sub", is_dir: true }], files: [] };
     };
     const input = el("input", { type: "text" });
     const picker = pathPicker(input, { start: "/fixture" });

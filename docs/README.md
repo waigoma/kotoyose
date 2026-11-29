@@ -15,6 +15,3 @@ Python ランタイムと OpenSSL は不要で、TLS は `rustls` を使いま�
 v2 の提供状況は各文書の冒頭を確認してください。
 
 - [ACP エージェント](acp-agent.md)
-- [実行 API v1](hub-execution-v1.md)
-- [エージェント開発標準 v1](standards/agent-development-standard-v1.md)
-- [適合チェックリスト](standards/conformance-v1.md)
