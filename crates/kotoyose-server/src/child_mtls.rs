@@ -164,7 +164,7 @@ pub async fn serve(
                 let registry = registry.clone();
                 connections.spawn(async move {
                     if let Err(error) = connection(tcp, acceptor, state, registry).await {
-                        tracing::debug!(%error, "Child connection closed");
+                        tracing::warn!(%error, "Child connection closed");
                     }
                 });
             }
@@ -279,7 +279,23 @@ async fn connection(
         .to_owned();
     let (tx, mut rx) = mpsc::channel(64);
     let registration = Registration {
-        id: state.child_hub.register_child(&name, tx),
+        id: state.child_hub.register_child_with_info(
+            &name,
+            tx,
+            Some(crate::child_hub::ChildHelloInfo {
+                platform: first.payload["platform"].as_str().map(str::to_owned),
+                features: serde_json::from_value(first.payload["features"].clone())
+                    .unwrap_or_default(),
+                providers: first.payload["providers"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default(),
+                workspace_roots: serde_json::from_value(
+                    first.payload["workspace_policy"]["workspace_roots"].clone(),
+                )
+                .unwrap_or_default(),
+            }),
+        ),
         name: name.clone(),
         state: state.clone(),
     };

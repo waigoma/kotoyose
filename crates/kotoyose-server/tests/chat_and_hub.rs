@@ -880,3 +880,109 @@ async fn child_controls_and_declaration_push_use_correct_streams() {
     );
     peer.await.unwrap();
 }
+
+#[tokio::test]
+async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
+    use kotoyose_server::child_hub::ChildHelloInfo;
+    for (driver, expected, requested, image) in [
+        (
+            Driver::Codex,
+            "codex.app-server",
+            Some("C:\\work\\project"),
+            false,
+        ),
+        (Driver::Acp, "cli.acp", None, false),
+        (Driver::Acp, "cli.acp", Some("C:\\work\\project"), true),
+        (Driver::Claude, "claude.agent-sdk", None, false),
+        (Driver::Openai, "openai", None, false),
+    ] {
+        let mut c = config();
+        let mut connection = c.connections["local"].clone();
+        connection.driver = driver;
+        connection.auth = AuthConfig::Subscription {
+            config_dir: None,
+            home: None,
+        };
+        connection.provider = Some("grok-build".into());
+        c.connections.insert("child".into(), connection);
+        c.aliases.insert(
+            "remote".into(),
+            Alias {
+                connection: "child".into(),
+                model: "remote-model".into(),
+                place: Placement::Child("child".into()),
+                surface: Surface::Write,
+                cwd: Some("/srv/kotoyose-workspace".into()),
+                allow_cwd_override: true,
+                cwd_allowed_roots: vec!["C:\\work".into()],
+                ..Default::default()
+            },
+        );
+        let (state, _) = state(c, false);
+        let decl = kotoyose_protocol::bundled_declarations()
+            .into_iter()
+            .find(|d| d.id == "grok-build")
+            .unwrap();
+        let sha = decl.sha256.clone();
+        *state.declarations.write().await = vec![decl];
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        state.child_hub.register_child_with_info(
+            "child",
+            tx,
+            Some(ChildHelloInfo {
+                platform: Some("windows-x64".into()),
+                providers: vec![
+                    json!({"provider":"grok-build","sha256":sha,"capability":"unrestricted"}),
+                ],
+                ..Default::default()
+            }),
+        );
+        let hub = state.child_hub.clone();
+        let peer = tokio::spawn(async move {
+            let frame = rx.recv().await.unwrap();
+            let p = &frame.payload;
+            assert_eq!(p["route"]["driver"], expected);
+            assert_eq!(p["route"]["connection"], "child");
+            assert_eq!(p["preset"]["cwd_allowed_roots"], json!(["C:\\work"]));
+            assert_eq!(p["preset"]["agent"]["place"], "host");
+            assert_eq!(p["preset"]["on"], "child:child");
+            assert_eq!(p["connection"]["kind"], "subscription");
+            assert_eq!(p["prompts"], json!([]));
+            assert_eq!(p["skills"], json!([]));
+            if image {
+                assert_eq!(p["prompt"]["parts"][0], json!({"type":"text","text":"hi"}));
+                assert_eq!(p["prompt"]["parts"][1]["type"], "image");
+            } else {
+                assert_eq!(p["prompt"]["text"], "hi");
+            }
+            if driver == Driver::Acp {
+                assert_eq!(p["declaration_sha256"], sha);
+                assert_eq!(p["capability"], "unrestricted");
+                assert_eq!(p["preset"]["allow"]["full"], true);
+                assert_eq!(p["cwd"], requested.unwrap_or("C:\\work"));
+            } else if let Some(requested) = requested {
+                assert_eq!(p["cwd"], requested);
+            } else {
+                assert!(p.get("cwd").is_none());
+            }
+            hub.handle_incoming_frame(
+                "child",
+                kotoyose_protocol::Frame {
+                    stream: frame.stream,
+                    kind: "result".into(),
+                    payload: json!({"text":"ok"}),
+                },
+            )
+            .await
+            .unwrap();
+        });
+        let content = if image {
+            json!([{"type":"text","text":"hi"},{"type":"image_url","image_url":{"url":"https://example.com/image.png"}}])
+        } else {
+            json!("hi")
+        };
+        let response = send(&build_router(state),request("POST","/admin/chat/completions",json!({"model":"remote","messages":[{"role":"user","content":content}],"cwd":requested}),None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        peer.await.unwrap();
+    }
+}

@@ -401,3 +401,24 @@ fn local_llm_needs_no_filesystem_root_but_limits_models_and_cwd() {
     invalid["cwd"] = json!(home.path());
     assert!(resolve_turn(home.path(), "host", &policy, &invalid).is_err());
 }
+
+#[test]
+fn legacy_and_native_prompts_resolve_with_legacy_driver_names() {
+    let home = setup();
+    let policy = policy(home.path()).unwrap();
+    for driver in ["claude.agent-sdk", "codex.app-server"] {
+        for prompt in [
+            json!({"text":"hello"}),
+            json!({"messages":[{"role":"user","content":"hello"}]}),
+            json!({"parts":[{"type":"text","text":"hello"},{"type":"image","url":"https://example.com/image.png"}]}),
+        ] {
+            let payload = json!({"route":{"driver":driver,"model":"m"},"prompt":prompt,"prompts":["system one","system two"],"cwd":home.path()});
+            let (_, request) = resolve_turn(home.path(), "host", &policy, &payload).unwrap();
+            assert_eq!(request.messages.len(), 1);
+            assert_eq!(
+                request.system_prompt.as_deref(),
+                Some("system one\n\nsystem two")
+            );
+        }
+    }
+}

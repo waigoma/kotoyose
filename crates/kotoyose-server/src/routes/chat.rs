@@ -134,7 +134,16 @@ pub(crate) async fn execute(
         if let Some(policy) = &policy {
             authorize_alias(policy, &name, &config)?;
         }
-        let cwd = validate_cwd(alias, body.cwd.as_deref())?;
+        let (declaration_sha256, capability) = if let Placement::Child(child) = &alias.place {
+            child_capability(&state, child, alias, &config.connections[&alias.connection]).await
+        } else {
+            (None, None)
+        };
+        let cwd = if matches!(alias.place, Placement::Child(_)) {
+            child_cwd(alias, body.cwd.as_deref(), capability.as_deref())?
+        } else {
+            validate_cwd(alias, body.cwd.as_deref())?
+        };
         if let (Some(policy), Some(cwd)) = (&policy, &cwd) {
             let mut allowed = false;
             for root in &policy.workspace_roots {
@@ -278,17 +287,27 @@ pub(crate) async fn execute(
                     alias: name.clone(),
                     conversation_key: Some(cache_key.clone()),
                     cwd: req.cwd.clone(),
-                    prompt: json!({"messages":req.messages}),
-                    preset: Some(
-                        json!({"model":alias.model,"connection":alias.connection,"agent":{"surface":alias.surface},"approval":alias.approval,"mcp_refs":alias.mcps,"reasoning_effort":req.reasoning_effort}),
+                    prompt: child_prompt(&req.messages),
+                    preset: Some(json!({
+                        "provider": match connection.driver { kotoyose_domain::Driver::Codex => "codex", kotoyose_domain::Driver::Claude => "claude", kotoyose_domain::Driver::Acp => "cli_acp", kotoyose_domain::Driver::Openai => "openai_compat" },
+                        "model":alias.model,"route":alias.connection,"connection":alias.connection,"on":format!("child:{child}"),
+                        "agent":{"place":"host","surface":alias.surface},
+                        "allow":{"full":alias.surface == kotoyose_domain::Surface::Full || capability.as_deref() == Some("unrestricted")},
+                        "allow_cwd_override":alias.allow_cwd_override,"cwd_allowed_roots":alias.cwd_allowed_roots,
+                        "bare":alias.bare,"mcp_refs":alias.mcps,"approval":alias.approval,
+                        "timeout_seconds":alias.timeout_seconds,"reasoning_effort":req.reasoning_effort
+                    })),
+                    route: Some(
+                        json!({"driver":match connection.driver { kotoyose_domain::Driver::Codex => "codex.app-server", kotoyose_domain::Driver::Claude => "claude.agent-sdk", kotoyose_domain::Driver::Acp => "cli.acp", kotoyose_domain::Driver::Openai => "openai" },"connection":alias.connection,"model":alias.model,"profile":connection.provider}),
                     ),
-                    route: Some(json!({"driver":connection.driver,"model":alias.model})),
-                    connection: Some(json!({"id":alias.connection})),
-                    prompts: None,
-                    skills: None,
+                    connection: Some(
+                        json!({"kind":match connection.auth { kotoyose_domain::AuthConfig::Subscription {..} => "subscription", kotoyose_domain::AuthConfig::ApiKey {..} => "api_key", kotoyose_domain::AuthConfig::LocalLlm {..} => "local_llm" },"provider":connection.provider,"data_policy":connection.data_policy,"id":alias.connection}),
+                    ),
+                    prompts: Some(json!(system)),
+                    skills: Some(json!(Vec::<String>::new())),
                     skill_folders: None,
-                    capability: None,
-                    declaration_sha256: None,
+                    capability,
+                    declaration_sha256,
                     extra: Default::default(),
                 };
                 state
@@ -535,4 +554,109 @@ fn extract_prompt_text(messages: &[kotoyose_protocol::ChatMessage]) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
     }
+}
+
+async fn child_capability(
+    state: &AppState,
+    child: &str,
+    alias: &kotoyose_domain::Alias,
+    connection: &kotoyose_domain::Connection,
+) -> (Option<String>, Option<String>) {
+    use kotoyose_domain::{Driver, Surface};
+    use kotoyose_protocol::Capability;
+    if connection.driver != Driver::Acp {
+        return (None, None);
+    }
+    let declarations = state.declarations.read().await;
+    let Some(decl) = declarations
+        .iter()
+        .find(|d| Some(&d.id) == connection.provider.as_ref())
+    else {
+        return (None, None);
+    };
+    let unrestricted = state.child_hub.child_info(child).is_some_and(|info| {
+        info.providers.iter().any(|row| {
+            row["sha256"] == decl.sha256
+                && row["capability"] == "unrestricted"
+                && row["provider"] == decl.id
+        }) || info.platform.as_deref().is_some_and(|p| {
+            p.starts_with("windows-")
+                && decl.platforms.iter().any(|pin| {
+                    format!("{}-{}", pin.os, pin.arch) == p
+                        && pin.max_capability == Capability::Unrestricted
+                })
+        })
+    });
+    let capability = if unrestricted || alias.surface == Surface::Full {
+        "unrestricted"
+    } else if alias.surface == Surface::Write {
+        if alias.mcps.is_empty() {
+            "write"
+        } else {
+            "mcp"
+        }
+    } else {
+        "read"
+    };
+    (Some(decl.sha256.clone()), Some(capability.into()))
+}
+
+fn child_cwd(
+    alias: &kotoyose_domain::Alias,
+    requested: Option<&str>,
+    capability: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    let within = |path: &str| -> Result<bool, AppError> {
+        for root in &alias.cwd_allowed_roots {
+            if path_within(path, root)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    if let Some(path) = requested {
+        if !alias.allow_cwd_override && alias.cwd.as_deref() != Some(path) {
+            return Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                "cwd override disabled",
+            ));
+        }
+        if !within(path)? {
+            return Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                "cwd outside allowed roots",
+            ));
+        }
+        return Ok(Some(path.into()));
+    }
+    if let Some(path) = &alias.cwd
+        && within(path)?
+    {
+        return Ok(Some(path.clone()));
+    }
+    if matches!(capability, Some("unrestricted" | "write" | "mcp")) {
+        return Ok(alias.cwd_allowed_roots.first().cloned());
+    }
+    Ok(None)
+}
+
+fn child_prompt(messages: &[kotoyose_protocol::ChatMessage]) -> Value {
+    use kotoyose_protocol::{ContentPart, MessageContent};
+    let target = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .or_else(|| messages.last());
+    if let Some(message) = target
+        && let MessageContent::Parts(parts) = &message.content
+        && parts
+            .iter()
+            .any(|p| matches!(p, ContentPart::ImageUrl { .. }))
+    {
+        return json!({"parts":parts.iter().map(|part| match part {
+            ContentPart::Text {text} => json!({"type":"text","text":text}),
+            ContentPart::ImageUrl {image_url} => json!({"type":"image","url":image_url.url,"detail":image_url.detail}),
+        }).collect::<Vec<_>>()});
+    }
+    json!({"text":extract_prompt_text(messages)})
 }

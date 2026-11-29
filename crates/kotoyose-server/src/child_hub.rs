@@ -17,7 +17,17 @@ struct TurnMailbox {
     tx: mpsc::Sender<TurnEvent>,
     has_text: bool,
 }
+/// hello で通知された Child の実行環境。未通知の配列は空にする。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct ChildHelloInfo {
+    pub platform: Option<String>,
+    pub features: Vec<String>,
+    pub providers: Vec<Value>,
+    pub workspace_roots: Vec<String>,
+}
 struct Child {
+    info: Option<ChildHelloInfo>,
     id: String,
     outbox: mpsc::Sender<Frame>,
 }
@@ -33,10 +43,20 @@ pub struct ChildHub {
 impl ChildHub {
     /// 同名接続を置き換え、古い接続の切断から守る世代 ID を返す。
     pub fn register_child(&self, name: &str, outbox: mpsc::Sender<Frame>) -> String {
+        self.register_child_with_info(name, outbox, None)
+    }
+    /// hello 情報を接続世代と一緒に保存する。再登録時は古い情報も置き換える。
+    pub fn register_child_with_info(
+        &self,
+        name: &str,
+        outbox: mpsc::Sender<Frame>,
+        info: Option<ChildHelloInfo>,
+    ) -> String {
         let id = uuid::Uuid::new_v4().to_string();
         self.children.lock().expect("children").insert(
             name.into(),
             Child {
+                info,
                 id: id.clone(),
                 outbox,
             },
@@ -51,6 +71,15 @@ impl ChildHub {
             .retain(|(child, _), _| child != name);
         id
     }
+    /// 接続中の Child の hello 情報を返す。未接続・未通知は None。
+    pub fn child_info(&self, name: &str) -> Option<ChildHelloInfo> {
+        self.children
+            .lock()
+            .expect("children")
+            .get(name)
+            .and_then(|child| child.info.clone())
+    }
+
     /// 古い WebSocket から新しい接続の turn に書き込めないよう世代を確認する。
     pub fn is_current(&self, name: &str, id: &str) -> bool {
         self.children
@@ -303,51 +332,105 @@ impl ChildHub {
             }
             (mailbox.tx.clone(), had_text)
         };
-        let event = match frame.kind.as_str() {
-            "event" | "turn_event" | "permission_request" | "tool_call" | "error" => {
-                serde_json::from_value(frame.payload)?
-            }
-            "delta" => TurnEvent::TextDelta {
-                text: frame.payload["text"]
-                    .as_str()
-                    .ok_or_else(|| RuntimeError::ProtocolError("missing delta text".into()))?
-                    .into(),
-            },
-            "result" => {
-                let result: TurnDonePayload = serde_json::from_value(frame.payload)?;
-                if !has_text && !result.text.is_empty() {
-                    tx.send(TurnEvent::TextDelta { text: result.text })
+        let parsed: Result<Option<TurnEvent>, RuntimeError> = async {
+            let event = match frame.kind.as_str() {
+                "error" if frame.payload.get("type").is_none() => TurnEvent::Error {
+                    code: frame.payload["code"]
+                        .as_str()
+                        .unwrap_or("child_error")
+                        .into(),
+                    message: frame.payload["message"]
+                        .as_str()
+                        .unwrap_or("child turn failed")
+                        .into(),
+                    retryable: frame.payload["retryable"].as_bool().unwrap_or(false),
+                },
+                "event" if frame.payload.get("type").is_none() => {
+                    let p = &frame.payload;
+                    let text = |key: &str| p[key].as_str().unwrap_or("").to_owned();
+                    let tool_id = || {
+                        p["payload"]["tool_use_id"]
+                            .as_str()
+                            .or_else(|| p["tool_call_id"].as_str())
+                            .unwrap_or("")
+                            .to_owned()
+                    };
+                    match p["kind"].as_str() {
+                        Some("thinking") => TurnEvent::ThinkingDelta {
+                            text: text("summary"),
+                        },
+                        Some("tool_use") => TurnEvent::ToolCall {
+                            id: tool_id(),
+                            name: text("tool_name"),
+                            kind: text("tool_kind"),
+                            title: text("summary"),
+                            status: "running".into(),
+                        },
+                        Some("tool_result") => TurnEvent::ToolResult {
+                            id: tool_id(),
+                            is_error: p["payload"]["is_error"].as_bool().unwrap_or(false),
+                            summary: text("summary"),
+                        },
+                        _ => return Ok(None),
+                    }
+                }
+                "event" | "turn_event" | "permission_request" | "tool_call" | "error" => {
+                    serde_json::from_value(frame.payload)?
+                }
+                "delta" => TurnEvent::TextDelta {
+                    text: frame.payload["text"]
+                        .as_str()
+                        .ok_or_else(|| RuntimeError::ProtocolError("missing delta text".into()))?
+                        .into(),
+                },
+                "result" => {
+                    let result: TurnDonePayload = serde_json::from_value(frame.payload)?;
+                    if !has_text && !result.text.is_empty() {
+                        tx.send(TurnEvent::TextDelta { text: result.text })
+                            .await
+                            .map_err(|_| RuntimeError::Cancelled)?;
+                    }
+                    if let Some(usage) = result.usage {
+                        tx.send(TurnEvent::Usage {
+                            prompt_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
+                            completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
+                            cache_read_tokens: usage["cache_read_tokens"].as_u64().unwrap_or(0),
+                            cache_write_tokens: usage["cache_write_tokens"].as_u64().unwrap_or(0),
+                            cost_usd: usage["cost_usd"].as_f64(),
+                        })
                         .await
                         .map_err(|_| RuntimeError::Cancelled)?;
+                    }
+                    TurnEvent::Done {
+                        runtime_session_id: result.runtime_session_id,
+                        finish_reason: result.finish_reason.unwrap_or_else(|| "stop".into()),
+                    }
                 }
-                if let Some(usage) = result.usage {
-                    tx.send(TurnEvent::Usage {
-                        prompt_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
-                        completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
-                        cache_read_tokens: usage["cache_read_tokens"].as_u64().unwrap_or(0),
-                        cache_write_tokens: usage["cache_write_tokens"].as_u64().unwrap_or(0),
-                        cost_usd: usage["cost_usd"].as_f64(),
-                    })
-                    .await
-                    .map_err(|_| RuntimeError::Cancelled)?;
-                }
-                TurnEvent::Done {
-                    runtime_session_id: result.runtime_session_id,
-                    finish_reason: result.finish_reason.unwrap_or_else(|| "stop".into()),
-                }
-            }
-            "done" => TurnEvent::Done {
-                runtime_session_id: frame.payload["runtime_session_id"]
-                    .as_str()
-                    .map(str::to_owned),
-                finish_reason: frame.payload["finish_reason"]
-                    .as_str()
-                    .unwrap_or("stop")
-                    .into(),
+                "done" => TurnEvent::Done {
+                    runtime_session_id: frame.payload["runtime_session_id"]
+                        .as_str()
+                        .map(str::to_owned),
+                    finish_reason: frame.payload["finish_reason"]
+                        .as_str()
+                        .unwrap_or("stop")
+                        .into(),
+                },
+                _ => return Ok(None),
+            };
+            Ok(Some(event))
+        }
+        .await;
+        let event = match parsed {
+            Ok(Some(event)) => event,
+            Ok(None) => return Ok(()),
+            Err(error) => TurnEvent::Error {
+                code: "child_protocol_error".into(),
+                message: error.to_string(),
+                retryable: false,
             },
-            _ => return Ok(()),
         };
-        tx.send(event).await.map_err(|_| RuntimeError::Cancelled)?;
+        // 終了済み stream の送信失敗も接続全体へ伝播させない。
+        let _ = tx.send(event).await;
 
         Ok(())
     }

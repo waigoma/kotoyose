@@ -408,7 +408,7 @@ fn resolve_turn(
     };
     let resolved: Box<dyn AgentDriver> = match driver {
         "claude" | "claude.agent" | "claude.agent-sdk" => {
-            allowed(policy, &[driver])?;
+            allowed(policy, &["claude", "claude.agent", "claude.agent-sdk"])?;
             ensure!(
                 payload.get("declaration_sha256").is_none(),
                 "unexpected declaration"
@@ -416,7 +416,7 @@ fn resolve_turn(
             Box::new(ClaudeDriver::new(auth))
         }
         "codex" | "codex.app_server" | "codex.app-server" => {
-            allowed(policy, &[driver])?;
+            allowed(policy, &["codex", "codex.app_server", "codex.app-server"])?;
             ensure!(
                 payload.get("declaration_sha256").is_none(),
                 "unexpected declaration"
@@ -530,6 +530,12 @@ fn resolve_turn(
         .or(payload["prompt"].get("messages"))
     {
         serde_json::from_value(messages.clone())?
+    } else if let Some(parts) = payload["prompt"]["parts"].as_array() {
+        let content = parts.iter().map(|part| match part["type"].as_str() {
+            Some("image") => json!({"type":"image_url","image_url":{"url":part["url"],"detail":part["detail"]}}),
+            _ => json!({"type":"text","text":part["text"]}),
+        }).collect::<Vec<_>>();
+        serde_json::from_value(json!([{"role":"user","content":content}]))?
     } else {
         let text = payload["prompt"]["text"]
             .as_str()
@@ -560,7 +566,21 @@ fn resolve_turn(
                 .unwrap_or(300)
                 .clamp(1, 3600),
             resume_session_id: payload["resume_session_id"].as_str().map(str::to_owned),
-            system_prompt: payload["system_prompt"].as_str().map(str::to_owned),
+            system_prompt: payload["system_prompt"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| {
+                    payload["prompts"]
+                        .as_array()
+                        .map(|texts| {
+                            texts
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join("\n\n")
+                        })
+                        .filter(|text| !text.is_empty())
+                }),
             mcps,
             resolved_secret: None,
             approvals: None,

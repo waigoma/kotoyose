@@ -412,3 +412,91 @@ async fn hello_requires_the_existing_windows_protocol_version() {
     assert_eq!(hello(&mut ws).await.kind, "hello_ok");
     host.finish().await;
 }
+
+#[tokio::test]
+async fn legacy_stream_payloads_preserve_mtls_connection() {
+    let child = identity();
+    let host = TestHost::start(Some(json!({"children":[record(&child, false)],"codes":[]}))).await;
+    let mut ws = host.connect(Some(&child)).await;
+    send(&mut ws, 0, "hello", json!({"protocol":2,"platform":"windows-x64","features":[],"providers":[{"provider":"grok-build","sha256":"abc","capability":"unrestricted"}],"workspace_policy":{"workspace_roots":["C:\\work"]}})).await;
+    assert_eq!(recv(&mut ws).await.kind, "hello_ok");
+    let info = host.state.child_hub.child_info("win").unwrap();
+    assert_eq!(info.platform.as_deref(), Some("windows-x64"));
+    assert_eq!(info.workspace_roots, ["C:\\work"]);
+    assert_eq!(info.providers[0]["sha256"], "abc");
+    for (kind, payload) in [
+        (
+            "error",
+            json!({"message":"legacy failure","retryable":false,"partial_result":{},"diagnostics":{}}),
+        ),
+        ("event", json!({"type":"thinking_delta","text":12})),
+        ("delta", json!({"text":42})),
+        ("result", json!({"text":false})),
+        (
+            "error",
+            json!({"type":"error","code":"v2","message":"native failure","retryable":true}),
+        ),
+    ] {
+        let request =
+            serde_json::from_value(json!({"alias":"remote","prompt":{"text":"hi"}})).unwrap();
+        let mut events = host
+            .state
+            .child_hub
+            .dispatch_turn("win", request)
+            .await
+            .unwrap();
+        let turn = loop {
+            let frame = recv(&mut ws).await;
+            if frame.kind == "turn" {
+                break frame;
+            }
+        };
+        send(&mut ws, turn.stream, "event", json!({"kind":"turn"})).await;
+        send(
+            &mut ws,
+            turn.stream,
+            "event",
+            json!({"kind":"future_progress"}),
+        )
+        .await;
+        for (progress, expected) in [
+            (
+                json!({"kind":"thinking","summary":"thinking"}),
+                "thinking_delta",
+            ),
+            (
+                json!({"kind":"tool_use","tool_name":"Read","summary":"read","payload":{"tool_use_id":"legacy-tool"}}),
+                "tool_call",
+            ),
+            (
+                json!({"kind":"tool_result","summary":"done","payload":{"tool_use_id":"legacy-tool","is_error":true}}),
+                "tool_result",
+            ),
+        ] {
+            send(&mut ws, turn.stream, "event", progress).await;
+            let event = timeout(WAIT, events.next()).await.unwrap().unwrap();
+            let value = serde_json::to_value(event).unwrap();
+            assert_eq!(value["type"], expected);
+            if expected.starts_with("tool_") {
+                assert_eq!(value["id"], "legacy-tool");
+            }
+            if expected == "tool_result" {
+                assert_eq!(value["is_error"], true);
+            }
+        }
+        send(&mut ws, turn.stream, kind, payload.clone()).await;
+        let event = timeout(WAIT, events.next()).await.unwrap().unwrap();
+        let TurnEvent::Error { code, message, .. } = event else {
+            panic!("expected stream error")
+        };
+        if payload["message"] == "legacy failure" {
+            assert_eq!(code, "child_error");
+            assert_eq!(message, "legacy failure");
+        }
+        assert!(host.state.child_hub.child_info("win").is_some());
+        send(&mut ws, 0, "heartbeat", json!({})).await;
+        assert_eq!(recv(&mut ws).await.kind, "heartbeat");
+        drop(events);
+    }
+    host.finish().await;
+}
