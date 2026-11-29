@@ -22,6 +22,7 @@ use crate::auth::{AdminAuthConfig, AdminSessionStore};
 /// Runtime と transport の共有状態を保持する。
 /// `RwLock` は async ハンドラから待つため tokio のロックを使う。
 pub struct AppState {
+    pub(crate) provider_cache: RwLock<crate::routes::admin_providers::ProbeCache>,
     pub runtime: Arc<RuntimeDispatcher>,
     pub approvals: Arc<ApprovalRegistry>,
     pub(crate) approval_owners: std::sync::Mutex<HashMap<String, String>>,
@@ -101,6 +102,7 @@ impl AppState {
         drivers: HashMap<String, Arc<dyn AgentDriver>>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            provider_cache: RwLock::new(HashMap::new()),
             runtime: Arc::new(RuntimeDispatcher::with_host_acp_discovery()),
             approvals: Arc::new(ApprovalRegistry::default()),
             approval_owners: std::sync::Mutex::new(HashMap::new()),

@@ -6,7 +6,8 @@ use tower_http::trace::TraceLayer;
 
 use crate::console;
 use crate::routes::{
-    admin_api, admin_crud, chat, children, declaration_bump, health, sessions, sessions_continue,
+    admin_api, admin_crud, admin_providers, chat, children, declaration_bump, health, sessions,
+    sessions_continue,
 };
 use crate::state::AppState;
 
@@ -108,10 +109,29 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/admin/provider-declarations/{id}/bump-version",
             post(declaration_bump::bump),
         )
-        .route("/admin/connections", get(admin_crud::connections))
+        .route("/admin/connections", get(admin_providers::connections))
         .route(
             "/admin/connections/{name}",
-            put(admin_crud::put_connection).delete(admin_crud::delete_connection),
+            put(admin_providers::put_connection)
+                .post(admin_providers::put_connection)
+                .delete(admin_crud::delete_connection),
+        )
+        .route(
+            "/admin/connections/{name}/probe",
+            post(admin_providers::probe),
+        )
+        .route(
+            "/admin/connections/{name}/refresh",
+            post(admin_providers::probe),
+        )
+        .route("/admin/tools", get(admin_providers::tools))
+        .route(
+            "/admin/settings",
+            get(admin_providers::settings).put(admin_providers::put_settings),
+        )
+        .route(
+            "/admin/settings/provider-order",
+            put(admin_providers::put_settings),
         )
         .route("/admin/aliases", get(admin_crud::aliases))
         .route(

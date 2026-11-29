@@ -470,7 +470,18 @@ async fn crud_validates_references_csrf_and_persists_atomically() {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(json_body(response).await[kind][name].is_object());
+        let payload = json_body(response).await;
+        if kind == "connections" {
+            assert!(
+                payload[kind]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["id"] == name)
+            );
+        } else {
+            assert!(payload[kind][name].is_object());
+        }
     }
     assert!(ConfigV2::from_yaml_str(&tokio::fs::read_to_string(&path).await.unwrap()).is_ok());
     assert_eq!(

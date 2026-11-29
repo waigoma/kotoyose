@@ -35,7 +35,7 @@ macro_rules! crud {
         }
     }
 }
-crud!(connections, put_connection, delete_connection, connections);
+
 crud!(aliases, put_alias, delete_alias, aliases);
 crud!(pools, put_pool, delete_pool, pools);
 crud!(mcps, put_mcp, delete_mcp, mcps);
@@ -138,4 +138,29 @@ pub async fn imports(
             .await?;
     }
     Ok(Json(json!({"status":"ok","imported":count})))
+}
+
+pub async fn delete_connection(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    parts: Parts,
+) -> Result<Json<Value>, AppError> {
+    require_admin_csrf(&parts)?;
+    let mut guard = state.config.write().await;
+    let mut next = guard.clone();
+    if next.connections.remove(&name).is_none() {
+        return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
+    }
+    if let Some(metadata) = next
+        .settings
+        .get_mut("migration_v1_subscription_secrets")
+        .and_then(serde_yaml_ng::Value::as_mapping_mut)
+    {
+        metadata.remove(serde_yaml_ng::Value::String(name));
+    }
+    state.write_config(&next).await?;
+    *guard = next;
+    state.provider_cache.write().await.clear();
+    Ok(Json(json!({"status":"ok"})))
 }

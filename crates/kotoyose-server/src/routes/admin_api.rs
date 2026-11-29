@@ -33,10 +33,40 @@ pub async fn get_config(
     };
     let mut models = Map::new();
     for (name, alias) in &config.aliases {
-        models.insert(name.clone(), legacy_alias(alias));
+        let mut model = legacy_alias(alias);
+        model["route"] = json!(name);
+        models.insert(name.clone(), model);
     }
     object.insert("models".into(), Value::Object(models));
-    object.insert("routes".into(), json!({}));
+    let connections: Map<String, Value> = config
+        .connections
+        .iter()
+        .map(|(id, conn)| {
+            (
+                id.clone(),
+                super::admin_providers::connection_view(&config, id, conn),
+            )
+        })
+        .collect();
+    object.insert("connections".into(), json!(connections));
+    let routes: Map<String, Value> = config
+        .aliases
+        .iter()
+        .filter_map(|(name, alias)| {
+            let conn = config.connections.get(&alias.connection)?;
+            Some((
+                name.clone(),
+                json!({
+                    "connection": alias.connection,
+                    "model": alias.model,
+                    "driver": super::admin_providers::driver_name(conn.driver),
+                    "on": alias.place,
+                }),
+            ))
+        })
+        .collect();
+    object.insert("routes".into(), json!(routes));
+    object.insert("catalog".into(), super::admin_providers::catalog());
     object.insert("route_sanctions".into(), json!({}));
     let mut mcps = Map::new();
     for (name, mcp) in &config.mcps {
@@ -424,7 +454,7 @@ pub async fn machine(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -
         "enabled": false,
         "sanction_enforcement": "off",
         "native_worker": Value::Null,
-        "drivers": {},
+        "drivers": super::admin_providers::machine_drivers().await,
         "clients": clients,
         "agent_container": Value::Null,
     }))
