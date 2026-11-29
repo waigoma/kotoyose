@@ -20,7 +20,7 @@ fn secure(path: &Path) -> Result<()> {
             "unsafe declaration store"
         );
     }
-    state::private_dir(path)?;
+    state::ensure_private_dir(path)?;
     Ok(())
 }
 
@@ -90,6 +90,9 @@ fn platform(row: &ProviderDeclaration) -> Option<&kotoyose_protocol::PlatformPin
 }
 
 pub(crate) fn preview(home: &Path) -> Result<Value> {
+    if root(home).exists() {
+        let _ = secure(&root(home));
+    }
     let stored = match read(&root(home).join("offered.json"), 128 * 1024) {
         Ok(value) => value,
         Err(error) if !root(home).join("offered.json").exists() => {

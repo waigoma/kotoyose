@@ -615,3 +615,61 @@ async fn declaration_store_preview_and_legacy_install_are_advertised() {
     );
     assert_eq!(hello["providers"][0]["provider"], "fake-cli");
 }
+
+#[test]
+fn declaration_preview_matches_bundled_provider_cards() {
+    let home = setup();
+    let rows = kotoyose_protocol::bundled_declarations();
+    let payload = json!({"offers": rows.iter().map(|row| json!({
+        "id":row.id, "sha256":row.sha256, "document":row.document
+    })).collect::<Vec<_>>()});
+    declarations::store(home.path(), &payload).unwrap();
+    let preview = declarations::preview(home.path()).unwrap();
+    for row in rows {
+        let offer = preview["offers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|offer| offer["id"] == row.id)
+            .unwrap();
+        assert_eq!(offer["profile_id"], row.profile_id);
+        assert_eq!(offer["display_name"], row.display_name);
+        assert_eq!(offer["status"], "pending");
+        let supported = row
+            .platforms
+            .iter()
+            .any(|pin| format!("{}-{}", pin.os, pin.arch) == crate::declarations::platform_key());
+        assert_eq!(!offer["capability"].is_null(), supported);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn declaration_preview_and_store_heal_legacy_directory_acls() {
+    let home = setup();
+    approved_cli(home.path(), b"test binary");
+    let root = home.path().join("provider-declarations");
+    let approved = root.join("approved");
+    let offered = root.join("offered.json");
+    let payload: Value = state::read_json(&offered).unwrap();
+    for preview_first in [true, false] {
+        state::protect_secret(&root).unwrap();
+        state::protect_secret(&approved).unwrap();
+        let mut permissions = std::fs::metadata(&offered).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&offered, permissions).unwrap();
+        if preview_first {
+            let preview = declarations::preview(home.path()).unwrap();
+            assert_eq!(preview["offers"][0]["status"], "approved");
+            std::fs::write(approved.join("probe.json"), b"{}").unwrap();
+            std::fs::remove_file(approved.join("probe.json")).unwrap();
+        }
+        declarations::store(home.path(), &payload).unwrap();
+        assert_eq!(
+            declarations::preview(home.path()).unwrap()["offers"][0]["status"],
+            "approved"
+        );
+        std::fs::write(root.join("probe.json"), b"{}").unwrap();
+        std::fs::remove_file(root.join("probe.json")).unwrap();
+    }
+}

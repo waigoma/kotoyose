@@ -337,6 +337,8 @@ pub struct Status {
     pub providers: Vec<Provider>,
     pub installed: Vec<Probe>,
     pub can_manage_packages: bool,
+    /// Python を必要としない native runner が既定かどうか。
+    pub native_runtime: bool,
     pub needs_reinstall: Vec<String>,
     auto_repair: BTreeMap<String, auto_repair::RepairStatus>,
     pub error: Option<&'static str>,
@@ -430,11 +432,13 @@ pub async fn status(
     mode: ProbeMode,
     repairs: &AutoRepairs,
 ) -> Status {
+    let native_runtime = crate::native_runner::is_default();
     let providers = providers();
     // A busy response must keep polling if it raced with the end of a repair.
     let auto_repair = repairs.snapshot();
     let Ok(_guard) = COMPONENT_LOCK.try_read() else {
         return Status {
+            native_runtime,
             providers,
             installed: Vec::new(),
             can_manage_packages: false,
@@ -445,6 +449,7 @@ pub async fn status(
     };
     if crate::native_runner::is_default() {
         return Status {
+            native_runtime,
             providers,
             installed: native_probe(home, mode).await,
             can_manage_packages: false,
@@ -480,6 +485,7 @@ pub async fn status(
     };
     let auto_repair = repairs.reconcile(&needs_reinstall);
     Status {
+        native_runtime,
         providers,
         can_manage_packages,
         needs_reinstall,
@@ -756,6 +762,11 @@ mod tests {
                 let status = status(home.path(), None, mode, &AutoRepairs::default()).await;
                 assert_eq!(status.error, None);
                 assert!(!status.can_manage_packages);
+                assert!(status.native_runtime);
+                assert_eq!(
+                    serde_json::to_value(&status).unwrap()["native_runtime"],
+                    true
+                );
                 assert!(status.needs_reinstall.is_empty());
                 assert_eq!(status.installed.len(), catalog().providers.len());
                 assert!(

@@ -437,14 +437,14 @@ function renderProviders(payload) {
 }
 
 function renderProviderPage() {
-  const { providers = [], installed = [], can_manage_packages: canManage, needs_reinstall: needsReinstall = [], auto_repair: repairs = {}, error } = componentView;
+  const { providers = [], installed = [], can_manage_packages: canManage, native_runtime: nativeRuntime = false, needs_reinstall: needsReinstall = [], auto_repair: repairs = {}, error } = componentView;
   const container = byId('component-rows');
   const previousCards = new Map(providerCards);
   const previousDeclarations = new Map(declarationCards);
   container.replaceChildren();
   providerCards.clear();
   declarationCards.clear();
-  message('components-warning', error || (canManage ? '' : text.packageUnavailable));
+  message('components-warning', error || (canManage || nativeRuntime ? '' : text.packageUnavailable));
   const offers = Array.isArray(declarationView.offers) ? declarationView.offers : [];
   const usedOffers = new Set();
   const unavailable = [];

@@ -71,6 +71,15 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
     }
 }
 
+/// 非公開ディレクトリを作成し、Windows では既存の継承不備も修復する。
+/// Windows の reparse point や他ユーザー所有のディレクトリは拒否する。
+pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
+    private_dir(path)?;
+    #[cfg(windows)]
+    windows::ensure_private_dir_acl(path)?;
+    Ok(())
+}
+
 pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     write_atomic(path, contents, |_| Ok(()))
 }
@@ -119,16 +128,44 @@ pub fn replace_checked(
     check()?;
     #[cfg(windows)]
     if let Ok(metadata) = fs::symlink_metadata(path) {
+        use std::os::windows::fs::MetadataExt;
         ensure!(
-            metadata.is_file() && !metadata.file_type().is_symlink(),
+            metadata.is_file() && metadata.file_attributes() & 0x400 == 0,
             "unsafe state file"
         );
         let mut permissions = metadata.permissions();
         if permissions.readonly() {
             permissions.set_readonly(false);
-            fs::set_permissions(path, permissions)?;
+            if let Err(error) = fs::set_permissions(path, permissions.clone()) {
+                if error.kind() != io::ErrorKind::PermissionDenied {
+                    return Err(error.into());
+                }
+                windows::restrict_to_user(path)?;
+                fs::set_permissions(path, permissions)?;
+            }
         }
     }
+    #[cfg(windows)]
+    match tmp.persist(path) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == io::ErrorKind::PermissionDenied => {
+            let metadata = fs::symlink_metadata(path)?;
+            use std::os::windows::fs::MetadataExt;
+            ensure!(
+                metadata.is_file() && metadata.file_attributes() & 0x400 == 0,
+                "unsafe state file"
+            );
+            windows::restrict_to_user(path)?;
+            let mut permissions = metadata.permissions();
+            if permissions.readonly() {
+                permissions.set_readonly(false);
+                fs::set_permissions(path, permissions)?;
+            }
+            error.file.persist(path)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    #[cfg(not(windows))]
     tmp.persist(path)?;
     Ok(())
 }
