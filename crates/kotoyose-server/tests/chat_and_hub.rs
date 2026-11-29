@@ -36,6 +36,26 @@ impl Drop for Dropped {
 #[async_trait]
 impl AgentDriver for Mock {
     async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
+        if req.model == "secret-output" {
+            return Ok(Box::pin(futures_util::stream::iter([
+                TurnEvent::TextDelta {
+                    text: "sk-ant-".into(),
+                },
+                TurnEvent::TextDelta {
+                    text: "private-token".into(),
+                },
+                TurnEvent::Done {
+                    runtime_session_id: None,
+                    finish_reason: "stop".into(),
+                },
+            ])));
+        }
+        if req.model == "typed-limit" {
+            return Err(RuntimeError::RateLimited {
+                message: "busy".into(),
+                retry_after_secs: Some(90),
+            });
+        }
         if req.model == "limited" {
             return Ok(Box::pin(futures_util::stream::iter([TurnEvent::Error {
                 code: "rate_limited".into(),
@@ -238,7 +258,9 @@ async fn completions_and_sse_persist_for_admin_and_client() {
 }
 #[tokio::test]
 async fn pool_failover_commits_secondary_headers_and_cooldown() {
-    let (state, _) = state(config(), false);
+    let mut config = config();
+    config.pools.get_mut("pool").unwrap().cooldown_seconds = Some(75);
+    let (state, _) = state(config, false);
     let app = build_router(state.clone());
     let response = send(&app, chat("/admin/chat/completions", "pool", true, None)).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -248,8 +270,28 @@ async fn pool_failover_commits_secondary_headers_and_cooldown() {
             .cooldown_until
             .is_some()
     );
+    let remaining = state.pool_state.read().await["pool/primary"]
+        .cooldown_until
+        .unwrap()
+        - chrono::Utc::now();
+    assert!((70..=75).contains(&remaining.num_seconds()));
     let text = response.into_body().collect().await.unwrap().to_bytes();
     assert!(String::from_utf8_lossy(&text).contains("[DONE]"));
+}
+#[tokio::test]
+async fn typed_rate_limit_uses_retry_after_and_next_candidate() {
+    let mut config = config();
+    config.aliases.get_mut("primary").unwrap().model = "typed-limit".into();
+    let (state, _) = state(config, false);
+    let app = build_router(state.clone());
+    let response = send(&app, chat("/admin/chat/completions", "pool", false, None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-resolved-model"], "fast");
+    let remaining = state.pool_state.read().await["pool/primary"]
+        .cooldown_until
+        .unwrap()
+        - chrono::Utc::now();
+    assert!((85..=90).contains(&remaining.num_seconds()));
 }
 #[tokio::test]
 async fn approval_roundtrip_and_cross_client_isolation() {
@@ -1302,4 +1344,75 @@ async fn admin_paths_reject_outside_roots_and_symlink_escape() {
             StatusCode::FORBIDDEN
         );
     }
+}
+
+#[tokio::test]
+async fn declaration_mutations_notify_every_connected_child() {
+    let (state, _) = state(config(), false);
+    let mut peers = Vec::new();
+    for name in ["one", "two"] {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        state.child_hub.register_child(name, tx);
+        peers.push(rx);
+    }
+    let app = build_router(state);
+    for (method, path, present) in [
+        (
+            "POST",
+            "/admin/provider-declarations/bundled/grok-build",
+            true,
+        ),
+        ("DELETE", "/admin/provider-declarations/grok-build", false),
+    ] {
+        let response = send(&app, request(method, path, json!({}), None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        for peer in &mut peers {
+            let frame = tokio::time::timeout(Duration::from_secs(2), peer.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(frame.kind, "provider_declarations");
+            assert_eq!(frame.stream, 0);
+            assert_eq!(
+                frame.payload["offers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["id"] == "grok-build"),
+                present
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn assistant_secret_is_redacted_in_response_and_database() {
+    let mut config = config();
+    config.aliases.get_mut("fast").unwrap().model = "secret-output".into();
+    let (state, _) = state(config, false);
+    let app = build_router(state.clone());
+    let response = send(&app, chat("/admin/chat/completions", "fast", false, None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["choices"][0]["message"]["content"], "[REDACTED]");
+    let detail = state
+        .sessions
+        .get_session_detail("conversation", None, None, Some("admin"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        detail.interactions[0].response.as_deref(),
+        Some("[REDACTED]")
+    );
+    let events = state
+        .sessions
+        .list_events(detail.interactions[0].id)
+        .await
+        .unwrap();
+    assert!(
+        !serde_json::to_string(&events)
+            .unwrap()
+            .contains("private-token")
+    );
 }

@@ -24,7 +24,7 @@ emit({'jsonrpc':'2.0','method':'item/started','params':{'item':{'type':'commandE
 emit({'jsonrpc':'2.0','id':900,'method':'item/commandExecution/requestApproval','params':{'threadId':'thread-id','turnId':'turn-id','itemId':'tool','reason':'list'}})
 v=read();assert v['id']==900 and v['result']['decision']=='accept'
 emit({'jsonrpc':'2.0','method':'item/completed','params':{'item':{'type':'commandExecution','id':'tool','status':'completed','aggregatedOutput':'ok'}}})
-emit({'jsonrpc':'2.0','method':'thread/tokenUsage/updated','params':{'tokenUsage':{'last':{'inputTokens':12,'outputTokens':2,'cachedInputTokens':4}}}})
+emit({'jsonrpc':'2.0','method':'thread/tokenUsage/updated','params':{'tokenUsage':{'total':{'inputTokens':12,'outputTokens':2,'cachedInputTokens':4},'last':{'inputTokens':1,'outputTokens':1,'cachedInputTokens':0}}}})
 emit({'jsonrpc':'2.0','method':'turn/completed','params':{'turn':{'id':'turn-id','status':'completed'}}})
 "#,
     );
@@ -171,4 +171,29 @@ open({marker:?},'w').write('done')
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn usage_limit_notification_is_retryable() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();reply(v,{})
+read();v=read();reply(v,{'thread':{'id':'thread-id'}})
+v=read();reply(v,{'turn':{'id':'turn-id'}})
+emit({'jsonrpc':'2.0','method':'error','params':{'error':{'codexErrorInfo':'usageLimitExceeded','message':'limit'}}})
+"#,
+    );
+    let driver = CodexDriver {
+        binary,
+        auth: AuthConfig::Subscription {
+            config_dir: None,
+            home: None,
+        },
+    };
+    let events = collect(driver.run_turn(request()).await.unwrap(), None).await;
+    assert!(
+        matches!(events.last(), Some(TurnEvent::Error { code, retryable: true, .. }) if code == "rate_limited")
+    );
 }

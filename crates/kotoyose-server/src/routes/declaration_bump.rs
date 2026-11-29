@@ -234,7 +234,10 @@ pub async fn bump(
         rows.retain(|d| d.id != id);
         rows.push(updated);
     }
-    Ok(Json(
-        json!({"version":body.version,"document":text,"sha256":digest,"applied":body.apply,"platforms":results,"catalog":super::admin_api::catalog(&rows)}),
-    ))
+    let result = json!({"version":body.version,"document":text,"sha256":digest,"applied":body.apply,"platforms":results,"catalog":super::admin_api::catalog(&rows)});
+    drop(rows);
+    if body.apply {
+        super::admin_api::push_declarations(state.clone());
+    }
+    Ok(Json(result))
 }

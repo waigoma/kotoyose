@@ -115,7 +115,7 @@ async fn http_status_is_typed() {
         assert!(matches!(
             (&result, code),
             (Err(RuntimeError::AuthenticationFailed), "auth")
-                | (Err(RuntimeError::CapacityExhausted), "capacity")
+                | (Err(RuntimeError::RateLimited { .. }), "capacity")
                 | (Err(RuntimeError::ProviderError(_)), "provider")
         ));
         task.await.unwrap();

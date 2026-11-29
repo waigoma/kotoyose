@@ -37,7 +37,7 @@ async fn timeout_and_reject_once() {
     let TurnEvent::PermissionRequest { request_id, .. } = event else {
         panic!()
     };
-    assert!(matches!(wait.wait().await, Err(RuntimeError::Timeout)));
+    assert_eq!(wait.wait().await.unwrap(), ApprovalDecision::RejectOnce);
     assert!(!registry.decide("alice", &request_id, ApprovalDecision::AllowOnce));
     let (_, wait) = approvals.request("tool", "title", "read").unwrap();
     assert!(registry.decide("alice", &wait.id, ApprovalDecision::RejectOnce));

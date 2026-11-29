@@ -96,8 +96,12 @@ export function orderedProviderIds(ids, config) {
 
 export function providerOf(connectionOrRoute, config) {
   const item = connectionOrRoute || {};
-  const provider = config.connections?.[item.connection]?.provider
-    || (item.driver ? config.catalog?.drivers?.[item.driver]?.provider || item.driver.split(".")[0] : item.provider);
+  const connection = config.connections?.[item.connection] || item;
+  let provider = (connection.provider || item.provider
+    || (item.driver ? config.catalog?.drivers?.[item.driver]?.provider || item.driver.split(".")[0] : ""))?.toLowerCase();
+  provider = ({ agy: "antigravity", "agy-cli": "antigravity", "antigravity-cli": "antigravity",
+    "grok-cli": "grok", "grok-build": "grok", "cursor-cli": "cursor", anthropic: "claude" })[provider] || provider;
+  if (provider === "openai" && (connection.auth?.type === "subscription" || connection.kind === "subscription")) provider = "codex";
   return PROVIDER_NAMES.has(provider) || API_PROVIDERS.has(provider) ? provider : "other";
 }
 

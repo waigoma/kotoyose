@@ -194,6 +194,8 @@ pub struct Alias {
 #[serde(default, deny_unknown_fields)]
 /// Alias または pool の候補。候補は非空で、循環参照を許可しない。
 pub struct Pool {
+    /// 制限された候補を除外する秒数。未設定時は 30 秒。
+    pub cooldown_seconds: Option<u64>,
     pub candidates: Vec<String>,
     pub description: Option<String>,
 }

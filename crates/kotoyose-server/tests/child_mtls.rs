@@ -429,6 +429,12 @@ async fn legacy_stream_payloads_preserve_mtls_connection() {
     let child = &listed["children"][0];
     assert_eq!(child["state"], "online");
     assert_eq!(child["child_state"], child["state"]);
+    assert_eq!(child["platform"], "windows-x64");
+    assert_eq!(child["workspace_roots"], json!(["C:\\work"]));
+    let persisted: Value =
+        serde_json::from_slice(&std::fs::read(host.home.path().join("children.json")).unwrap())
+            .unwrap();
+    assert_eq!(persisted["children"][0]["platform"], "windows-x64");
     assert_eq!(child["info"]["platform"], "windows-x64");
     assert_eq!(child["info"]["workspace_roots"], json!(["C:\\work"]));
     assert_eq!(child["info"]["providers"][0]["sha256"], "abc");

@@ -238,6 +238,7 @@ pub fn migrate_v1_yaml(yaml_str: &str) -> Result<MigrationReport> {
                 Pool {
                     candidates: strings(get(model, "candidates"))?,
                     description: string(model, "description"),
+                    cooldown_seconds: None,
                 },
             );
             if !get(model, "policy").is_null() || !get(model, "requires").is_null() {
@@ -403,6 +404,7 @@ pub fn migrate_v1_yaml(yaml_str: &str) -> Result<MigrationReport> {
             Pool {
                 candidates: strings(get(pool, "candidates"))?,
                 description: string(pool, "description"),
+                cooldown_seconds: get(pool, "cooldown_seconds").as_u64(),
             },
         );
     }

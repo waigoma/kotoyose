@@ -198,11 +198,10 @@ impl AgentDriver for ClaudeDriver {
                                 }
                             }
                         }
+                        Some("error") => return Err(RuntimeError::classify_provider(&v)),
                         Some("result") => {
                             if v["is_error"] == true {
-                                return Err(RuntimeError::ProviderError(
-                                    "Claude result failed".into(),
-                                ));
+                                return Err(RuntimeError::classify_provider(&v));
                             }
                             if v["usage"].is_object() {
                                 let mut e = usage(&v["usage"]);

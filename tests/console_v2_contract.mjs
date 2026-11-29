@@ -45,3 +45,12 @@ console.log(`Console v2 contract: ${Object.keys(api).length} API methods and ${s
 
 const { usageByRef } = await import("../src/kotoyose/static/console/js/library.js");
 assert.deepEqual(usageByRef({ aliases: { child: { place: "child:win", mcps: ["mcp"] } } }, "mcps").get("mcp"), { models: ["child"] });
+
+const { providerOf } = await import("../src/kotoyose/static/console/js/provider-ui.js");
+for (const [id, driver, provider] of [
+  ["grok-cli", "acp", "grok"], ["antigravity-cli", "acp", "antigravity"],
+  ["cursor-cli", "acp", "cursor"], ["claude-cli", "claude", "claude"], ["codex-cli", "codex", "codex"],
+]) assert.equal(providerOf({ id, driver, provider }, {}), provider);
+assert.equal(providerOf({ connection: "x", provider: "grok", driver: "acp" }, { connections: { x: { provider: "AGY" } } }), "antigravity");
+assert.equal(providerOf({ provider: "openai", auth: { type: "subscription" } }, {}), "codex");
+assert.equal(providerOf({ provider: "openai", auth: { type: "apikey" } }, {}), "openai");

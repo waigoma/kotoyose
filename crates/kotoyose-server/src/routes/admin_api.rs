@@ -353,7 +353,10 @@ pub async fn offer_bundled(
         })?;
     let mut rows = state.declarations.write().await;
     upsert(&mut rows, declaration);
-    Ok(Json(catalog(&rows)))
+    let result = catalog(&rows);
+    drop(rows);
+    push_declarations(state.clone());
+    Ok(Json(result))
 }
 
 pub async fn upload_declaration(
@@ -379,7 +382,10 @@ pub async fn upload_declaration(
         .map_err(|err| AppError::new(StatusCode::UNPROCESSABLE_ENTITY, err.to_string()))?;
     let mut rows = state.declarations.write().await;
     upsert(&mut rows, declaration);
-    Ok(Json(catalog(&rows)))
+    let result = catalog(&rows);
+    drop(rows);
+    push_declarations(state.clone());
+    Ok(Json(result))
 }
 
 pub async fn delete_declaration(
@@ -396,7 +402,10 @@ pub async fn delete_declaration(
             "provider declaration was not found",
         ));
     }
-    Ok(Json(catalog(&rows)))
+    let result = catalog(&rows);
+    drop(rows);
+    push_declarations(state.clone());
+    Ok(Json(result))
 }
 
 pub async fn machine(_admin: RequireAdmin) -> Json<Value> {
@@ -779,4 +788,33 @@ fn declared_length(headers: &HeaderMap) -> Result<usize, AppError> {
 fn encode_error(err: serde_json::Error) -> AppError {
     tracing::error!(error = %err, "json encode failed");
     AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "encode error")
+}
+
+/// 宣言更新後、接続中の Child へ最新の catalog を非同期で配信する。
+pub(super) fn push_declarations(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let offers = state
+            .declarations
+            .read()
+            .await
+            .iter()
+            .map(|row| json!({"id":row.id,"sha256":row.sha256,"document":row.document}))
+            .collect::<Vec<_>>();
+        for name in state.child_hub.names() {
+            let frame = kotoyose_protocol::Frame {
+                stream: 0,
+                kind: "provider_declarations".into(),
+                payload: json!({"offers":offers}),
+            };
+            if tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                state.child_hub.send(&name, frame),
+            )
+            .await
+            .is_err()
+            {
+                tracing::warn!("child declaration push timed out");
+            }
+        }
+    });
 }

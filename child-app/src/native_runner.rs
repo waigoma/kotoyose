@@ -1,6 +1,7 @@
 //! mTLS の既存 mux に接続する、プロセスを持たない Rust runner。
 mod collect;
 pub(crate) mod declarations;
+mod instructions;
 #[cfg(any(windows, test))]
 mod windows;
 
@@ -594,21 +595,7 @@ fn resolve_turn(
                 .unwrap_or(300)
                 .clamp(1, 3600),
             resume_session_id: payload["resume_session_id"].as_str().map(str::to_owned),
-            system_prompt: payload["system_prompt"]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| {
-                    payload["prompts"]
-                        .as_array()
-                        .map(|texts| {
-                            texts
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join("\n\n")
-                        })
-                        .filter(|text| !text.is_empty())
-                }),
+            system_prompt: instructions::system_prompt(payload)?,
             mcps,
             resolved_secret: None,
             approvals: None,
@@ -642,7 +629,8 @@ fn event_frame(event: TurnEvent, text: &mut String) -> Result<(&'static str, Val
     })
 }
 
-fn cli_binary(name: &str) -> PathBuf {
+/// PATH と Windows の既定保存先を探す。未検出時は元のコマンド名を返す。
+pub(crate) fn cli_binary(name: &str) -> PathBuf {
     if let Some(path) = state::path_executable(name) {
         return path;
     }
@@ -965,3 +953,7 @@ pub(crate) async fn install(home: &Path, id: &str, sha: &str) -> Result<Value> {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn installed_providers(home: &Path) -> Vec<Value> {
+    declarations::advertised(home)
+}

@@ -57,9 +57,6 @@ fn flag(headers: &HeaderMap, name: &str) -> bool {
         .and_then(|h| h.to_str().ok())
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
-fn runtime_error(error: RuntimeError) -> AppError {
-    AppError::new(StatusCode::BAD_GATEWAY, error.to_string())
-}
 pub(crate) fn candidates(
     config: &kotoyose_domain::ConfigV2,
     model: &str,
@@ -114,7 +111,7 @@ pub(crate) async fn execute(
         .and_then(|h| h.to_str().ok())
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        .unwrap_or_else(|| fallback_conversation(&owner, &body.model, &body.messages));
     // 呼び出し元を含め、同じ会話キーでも所有者間で runtime の再開 ID を共有しない。
     let cache_key = format!("{}:{owner}:{conversation}", owner.len());
     let existing = state
@@ -201,6 +198,36 @@ pub(crate) async fn execute(
                 .get(key)?,
             _ => None,
         };
+        let mut output_secrets: Vec<String> = resolved_secret.iter().cloned().collect();
+        if let kotoyose_domain::AuthConfig::ApiKey { env: Some(env), .. } = &connection.auth
+            && let Ok(value) = std::env::var(env)
+        {
+            output_secrets.push(value);
+        }
+        if let Some(store) = state.secrets.read().await.as_ref() {
+            for metadata in store.list_metadata()? {
+                if let Some(value) = store.get(&metadata.name)? {
+                    output_secrets.push(value);
+                }
+            }
+        }
+        for key in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "OPENAI_API_KEY",
+            "XAI_API_KEY",
+            "GROK_API_KEY",
+        ] {
+            if let Ok(value) = std::env::var(key) {
+                output_secrets.push(value);
+            }
+        }
+        let cooldown_seconds = config
+            .pools
+            .get(&body.model)
+            .and_then(|p| p.cooldown_seconds)
+            .unwrap_or(30);
         let req = TurnRequest {
             conversation_key: cache_key.clone(),
             alias_name: name.clone(),
@@ -338,7 +365,7 @@ pub(crate) async fn execute(
                     route: Some(route),
                     connection: Some(child_connection),
                     prompts: Some(json!(system)),
-                    skills: Some(json!(Vec::<String>::new())),
+                    skills: Some(json!(resolve_child_skills(&config, alias).await?)),
                     skill_folders: None,
                     capability,
                     declaration_sha256,
@@ -357,14 +384,36 @@ pub(crate) async fn execute(
                 }
             }
         };
+        let result = result.map(|stream| guarded_stream(stream, output_secrets.clone()));
         let mut stream = match result {
             Ok(s) => s,
             Err(e) if retryable_start_error(&e) && config.pools.contains_key(&body.model) => {
-                cooldown(&state, &pool_key, &e.to_string()).await;
-                last_error = Some(runtime_error(e));
+                let seconds = match &e {
+                    RuntimeError::RateLimited {
+                        retry_after_secs: Some(seconds),
+                        ..
+                    } => *seconds,
+                    _ => cooldown_seconds,
+                };
+                cooldown(
+                    &state,
+                    &pool_key,
+                    &kotoyose_runtime::redact::redact(&e.to_string(), &output_secrets),
+                    seconds,
+                )
+                .await;
+                last_error = Some(AppError::new(
+                    StatusCode::BAD_GATEWAY,
+                    kotoyose_runtime::redact::redact(&e.to_string(), &output_secrets),
+                ));
                 continue;
             }
-            Err(e) => return Err(runtime_error(e)),
+            Err(e) => {
+                return Err(AppError::new(
+                    StatusCode::BAD_GATEWAY,
+                    kotoyose_runtime::redact::redact(&e.to_string(), &output_secrets),
+                ));
+            }
         };
         // 応答ヘッダーを確定する前に確認し、まだ出力がないときだけ再試行する。
         let mut buffered = Vec::new();
@@ -386,17 +435,13 @@ pub(crate) async fn execute(
             }
         };
         if let Some(TurnEvent::Error {
-            code,
             message,
             retryable: true,
+            ..
         }) = &first
-            && matches!(
-                code.as_str(),
-                "rate_limited" | "unavailable" | "capacity_exhausted"
-            )
             && config.pools.contains_key(&body.model)
         {
-            cooldown(&state, &pool_key, message).await;
+            cooldown(&state, &pool_key, message, cooldown_seconds).await;
             last_error = Some(AppError::new(StatusCode::SERVICE_UNAVAILABLE, message));
             continue;
         }
@@ -519,13 +564,17 @@ pub(crate) async fn execute(
 fn retryable_start_error(error: &RuntimeError) -> bool {
     matches!(
         error,
-        RuntimeError::CapacityExhausted | RuntimeError::Timeout
+        RuntimeError::RateLimited { .. } | RuntimeError::CapacityExhausted | RuntimeError::Timeout
     ) || matches!(error, RuntimeError::ProviderError(message) if matches!(message.as_str(), "HTTP 502" | "HTTP 503" | "HTTP 504"))
 }
-async fn cooldown(state: &AppState, key: &str, message: &str) {
+async fn cooldown(state: &AppState, key: &str, message: &str, seconds: u64) {
     let mut states = state.pool_state.write().await;
     let entry = states.entry(key.into()).or_default();
-    entry.cooldown_until = Some(chrono::Utc::now() + chrono::Duration::seconds(30));
+    entry.cooldown_until = Some(
+        chrono::Duration::try_seconds(i64::try_from(seconds).unwrap_or(i64::MAX))
+            .and_then(|duration| chrono::Utc::now().checked_add_signed(duration))
+            .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC),
+    );
     entry.last_error = Some(message.into());
 }
 #[derive(Deserialize)]
@@ -715,4 +764,157 @@ fn child_prompt(messages: &[kotoyose_protocol::ChatMessage]) -> Value {
         }).collect::<Vec<_>>()});
     }
     json!({"text":extract_prompt_text(messages)})
+}
+
+fn fallback_conversation(
+    owner: &str,
+    alias: &str,
+    messages: &[kotoyose_protocol::ChatMessage],
+) -> String {
+    use sha2::{Digest, Sha256};
+    if messages.len() >= 3
+        && let Some(first) = messages.iter().find(|m| m.role == "user")
+    {
+        let text = extract_prompt_text(std::slice::from_ref(first));
+        let input = serde_json::to_vec(&(owner, alias, text)).expect("conversation tuple");
+        return format!("history-{}", &hex::encode(Sha256::digest(input))[..32]);
+    }
+    uuid::Uuid::new_v4().to_string()
+}
+
+async fn resolve_child_skills(
+    config: &kotoyose_domain::ConfigV2,
+    alias: &kotoyose_domain::Alias,
+) -> Result<Vec<Value>, AppError> {
+    let mut skills = Vec::new();
+    for name in &alias.skills {
+        let definition = config.skills.get(name).ok_or_else(|| {
+            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "skill not configured")
+        })?;
+        let path = std::path::Path::new(&definition.path);
+        let path = if path.is_dir() {
+            path.join("SKILL.md")
+        } else {
+            path.to_owned()
+        };
+        let text = tokio::fs::read_to_string(path)
+            .await
+            .map_err(|_| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "skill read failed"))?;
+        skills.push(json!({"name":name,"text":text}));
+    }
+    Ok(skills)
+}
+
+fn guarded_stream(stream: TurnStream, secrets: Vec<String>) -> TurnStream {
+    Box::pin(async_stream::stream! {
+        let mut stream = stream;
+        let mut text = kotoyose_runtime::redact::OutputGuard::new(secrets.clone());
+        let mut thinking = kotoyose_runtime::redact::OutputGuard::new(secrets.clone());
+        while let Some(event) = stream.next().await {
+            match &event {
+                TurnEvent::TextDelta { text: delta } => {
+                    let ready = text.push(delta);
+                    if !ready.is_empty() { yield TurnEvent::TextDelta { text: ready }; }
+                    continue;
+                }
+                TurnEvent::ThinkingDelta { text: delta } => {
+                    let ready = thinking.push(delta);
+                    if !ready.is_empty() { yield TurnEvent::ThinkingDelta { text: ready }; }
+                    continue;
+                }
+                _ => {}
+            }
+            if matches!(event, TurnEvent::Done { .. } | TurnEvent::Error { .. }) {
+                let ready = thinking.finish();
+                if !ready.is_empty() { yield TurnEvent::ThinkingDelta { text: ready }; }
+                let ready = text.finish();
+                if !ready.is_empty() { yield TurnEvent::TextDelta { text: ready }; }
+            }
+            let mut value = serde_json::to_value(&event).expect("turn event");
+            kotoyose_runtime::redact::redact_value(&mut value, &secrets);
+            yield serde_json::from_value(value).expect("redacted turn event");
+        }
+        let ready = thinking.finish();
+        if !ready.is_empty() { yield TurnEvent::ThinkingDelta { text: ready }; }
+        let ready = text.finish();
+        if !ready.is_empty() { yield TurnEvent::TextDelta { text: ready }; }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kotoyose_protocol::{ChatMessage, MessageContent};
+    fn message(role: &str, text: &str) -> ChatMessage {
+        ChatMessage {
+            role: role.into(),
+            content: MessageContent::Text(text.into()),
+        }
+    }
+    #[test]
+    fn history_keys_are_stable_and_scoped() {
+        let mut messages = vec![
+            message("user", "first"),
+            message("assistant", "answer"),
+            message("user", "next"),
+        ];
+        let key = fallback_conversation("client", "alias", &messages);
+        messages.push(message("assistant", "another"));
+        assert_eq!(key, fallback_conversation("client", "alias", &messages));
+        assert_ne!(key, fallback_conversation("other", "alias", &messages));
+        assert_ne!(key, fallback_conversation("client", "other", &messages));
+        messages[0] = message("user", "different");
+        assert_ne!(key, fallback_conversation("client", "alias", &messages));
+        assert_ne!(
+            fallback_conversation("client", "alias", &messages[..1]),
+            fallback_conversation("client", "alias", &messages[..1])
+        );
+    }
+    #[tokio::test]
+    async fn guards_split_output_and_error_before_persistence() {
+        let events = vec![
+            TurnEvent::TextDelta {
+                text: "a private-".into(),
+            },
+            TurnEvent::TextDelta {
+                text: "value sk-ant-token".into(),
+            },
+            TurnEvent::Error {
+                code: "failure".into(),
+                message: "private-value".into(),
+                retryable: false,
+            },
+        ];
+        let result: Vec<_> = guarded_stream(
+            Box::pin(futures_util::stream::iter(events)),
+            vec!["private-value".into()],
+        )
+        .collect()
+        .await;
+        let encoded = serde_json::to_string(&result).unwrap();
+        assert!(!encoded.contains("private-value"));
+        assert!(!encoded.contains("sk-ant-token"));
+        assert!(encoded.contains("[REDACTED]"));
+    }
+    #[tokio::test]
+    async fn child_skills_include_configured_contents() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "skill instructions").unwrap();
+        let mut config = kotoyose_domain::ConfigV2::default();
+        config.skills.insert(
+            "review".into(),
+            kotoyose_domain::SkillDef {
+                path: file.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+        );
+        let alias = kotoyose_domain::Alias {
+            skills: vec!["review".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_child_skills(&config, &alias).await.unwrap(),
+            vec![json!({"name":"review","text":"skill instructions"})]
+        );
+    }
 }

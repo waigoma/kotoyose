@@ -606,7 +606,7 @@ pub async fn run(
                             }).is_err() {
                                 tracing::warn!("host MCP catalog could not be stored");
                             }
-                        } else if frame.envelope.kind == "provider_catalog" {
+                        } else if matches!(frame.envelope.kind.as_str(), "provider_catalog" | "provider_declarations") {
                             match frame.payload() {
                                 Ok(payload) => {
                                     if let Err(error) =

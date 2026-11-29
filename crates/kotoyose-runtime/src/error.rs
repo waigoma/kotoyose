@@ -8,6 +8,12 @@ pub enum RuntimeError {
     AuthenticationFailed,
     #[error("unsupported model")]
     UnsupportedModel,
+    /// 利用制限。再試行までの秒数が通知された場合は保持する。
+    #[error("rate limited: {message}")]
+    RateLimited {
+        message: String,
+        retry_after_secs: Option<u64>,
+    },
     #[error("capacity exhausted")]
     CapacityExhausted,
     #[error("turn timed out")]
@@ -34,11 +40,37 @@ impl From<serde_json::Error> for RuntimeError {
     }
 }
 impl RuntimeError {
+    /// Provider の構造化エラーを分類する。応答本文や秘密値はエラーへ持ち込まない。
+    pub fn classify_provider(value: &serde_json::Value) -> Self {
+        let text = value.to_string().to_ascii_lowercase();
+        if [
+            "429",
+            "rate_limit",
+            "rate-limit",
+            "ratelimitexceeded",
+            "usagelimitexceeded",
+            "resource_exhausted",
+            "quota exceeded",
+            "overloaded",
+            "rate limit",
+        ]
+        .iter()
+        .any(|marker| text.contains(marker))
+        {
+            Self::RateLimited {
+                message: "provider usage limit reached".into(),
+                retry_after_secs: value["retry_after_secs"].as_u64(),
+            }
+        } else {
+            Self::ProviderError("provider request failed".into())
+        }
+    }
     pub(crate) fn event(&self) -> TurnEvent {
         TurnEvent::Error {
             code: match self {
                 Self::AuthenticationFailed => "authentication_failed",
                 Self::UnsupportedModel => "unsupported_model",
+                Self::RateLimited { .. } => "rate_limited",
                 Self::CapacityExhausted => "capacity_exhausted",
                 Self::Timeout => "timeout",
                 Self::Cancelled => "cancelled",
@@ -49,7 +81,54 @@ impl RuntimeError {
             }
             .into(),
             message: self.to_string(),
-            retryable: matches!(self, Self::CapacityExhausted | Self::Timeout),
+            retryable: matches!(
+                self,
+                Self::RateLimited { .. } | Self::CapacityExhausted | Self::Timeout
+            ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn classifies_provider_limits_without_copying_diagnostics() {
+        for marker in [
+            "HTTP 429",
+            "error_rate_limit",
+            "rate_limit_exceeded",
+            "overloaded",
+            "rateLimitExceeded",
+            "usageLimitExceeded",
+            "RESOURCE_EXHAUSTED",
+            "RATE_LIMITED",
+            "quota exceeded",
+        ] {
+            let error = RuntimeError::classify_provider(
+                &serde_json::json!({"error": marker,"retry_after_secs":17}),
+            );
+            assert!(
+                matches!(
+                    error,
+                    RuntimeError::RateLimited {
+                        retry_after_secs: Some(17),
+                        ..
+                    }
+                ),
+                "{marker}"
+            );
+            assert!(matches!(
+                error.event(),
+                TurnEvent::Error {
+                    retryable: true,
+                    ..
+                }
+            ));
+        }
+        assert!(matches!(
+            RuntimeError::classify_provider(&serde_json::json!({"message":"bad input"})),
+            RuntimeError::ProviderError(_)
+        ));
     }
 }

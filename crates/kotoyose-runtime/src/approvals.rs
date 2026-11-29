@@ -60,12 +60,12 @@ pub struct PendingApproval {
     rx: Option<oneshot::Receiver<ApprovalDecision>>,
 }
 impl PendingApproval {
-    /// 回答を待つ。期限切れや待機取消時は登録を解除する。
+    /// 回答を待つ。期限切れは当該要求だけを RejectOnce とし、登録を解除する。
     pub async fn wait(mut self) -> Result<ApprovalDecision, RuntimeError> {
-        tokio::time::timeout(self.registry.timeout, self.rx.take().expect("receiver"))
-            .await
-            .map_err(|_| RuntimeError::Timeout)?
-            .map_err(|_| RuntimeError::Cancelled)
+        match tokio::time::timeout(self.registry.timeout, self.rx.take().expect("receiver")).await {
+            Ok(result) => result.map_err(|_| RuntimeError::Cancelled),
+            Err(_) => Ok(ApprovalDecision::RejectOnce),
+        }
     }
 }
 impl Drop for PendingApproval {

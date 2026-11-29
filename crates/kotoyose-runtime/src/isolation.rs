@@ -71,7 +71,7 @@ pub(crate) fn command(binary: &str, args: &[String], cwd: Option<&str>) -> Comma
         .envs(safe_env())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);

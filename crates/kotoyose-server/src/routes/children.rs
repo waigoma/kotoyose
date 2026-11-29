@@ -163,6 +163,36 @@ pub async fn command(
         Some("collect") => "session_collect",
         _ => "provider_declarations",
     };
+    if kind == "session_collect" {
+        let (terminal, response) = state
+            .child_hub
+            .request_control_typed(
+                &name,
+                kind,
+                body,
+                Duration::from_secs(120),
+                Some("session_collect_cancel"),
+            )
+            .await
+            .map_err(|_| {
+                AppError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "child collection unavailable",
+                )
+            })?;
+        if terminal.ends_with("error") {
+            return Err(AppError::new(
+                StatusCode::BAD_GATEWAY,
+                "child collection failed",
+            ));
+        }
+        let imported = ingest_batches(&state, &name, &response).await?;
+        let batches = response["batches"].as_array().map_or(0, Vec::len);
+        let result = response.get("result").unwrap_or(&response);
+        return Ok(Json(
+            json!({"status":"ok","imported":imported,"batches":batches,"result":result}),
+        ));
+    }
     let response = state
         .child_hub
         .request_control(&name, kind, body)
@@ -199,4 +229,89 @@ pub async fn websocket(
         } }
         state.child_hub.disconnect(&name,&id);
     }))
+}
+
+async fn ingest_batches(
+    state: &AppState,
+    child: &str,
+    response: &Value,
+) -> Result<usize, AppError> {
+    let mut imported = 0;
+    for batch in response["batches"].as_array().into_iter().flatten() {
+        for item in batch
+            .get("turns")
+            .or_else(|| batch.get("sessions"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let turn: kotoyose_storage::ImportedTurn = serde_json::from_value(item.clone())
+                .map_err(|_| AppError::new(StatusCode::BAD_GATEWAY, "invalid collected turn"))?;
+            let key = format!("child:{child}:{}:{}", turn.source_kind, turn.session_id);
+            let prompt = kotoyose_runtime::redact::redact(&turn.prompt, &[]);
+            let existing = state
+                .sessions
+                .get_session_detail(&key, None, None, None)
+                .await?;
+            if existing.is_some_and(|detail| {
+                detail.interactions.iter().any(|r| {
+                    (r.runtime_session_id.as_deref() == Some(&turn.session_id)
+                        && r.received_at == turn.received_at)
+                        || r.prompt == prompt
+                })
+            }) {
+                continue;
+            }
+            let id = state.sessions.record_received(kotoyose_storage::InteractionRecord {
+                conversation_key: Some(key), runtime_session_id: Some(turn.session_id),
+                provider: turn.source_kind, model: turn.model, source: Some(format!("child:{child}")),
+                prompt, received_at: turn.received_at,
+                metadata: json!({"session_title":turn.session_title,"is_subagent":turn.is_subagent,"completed_at":turn.completed_at}),
+                ..Default::default()
+            }).await?;
+            state
+                .sessions
+                .record_completed(
+                    id,
+                    &kotoyose_runtime::redact::redact(&turn.response, &[]),
+                    turn.tokens_in.and_then(|n| n.try_into().ok()),
+                    turn.tokens_out.and_then(|n| n.try_into().ok()),
+                )
+                .await?;
+            imported += 1;
+        }
+    }
+    Ok(imported)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn collected_turns_are_completed_and_duplicates_are_skipped() {
+        let state = AppState::new(
+            kotoyose_domain::ConfigV2::default(),
+            None,
+            kotoyose_storage::StoragePool::memory(),
+            crate::AdminAuthConfig::new("admin", None),
+            None,
+        );
+        let turn = json!({"source_kind":"claude","session_id":"native","turn_index":0,"prompt":"hello","response":"sk-ant-secret","model":"claude","session_title":"title","received_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:00:01Z","tokens_in":3,"tokens_out":5,"is_subagent":false});
+        let response =
+            json!({"batches":[{"turns":[turn.clone(),turn.clone()]},{"sessions":[turn]}]});
+        assert_eq!(ingest_batches(&state, "child", &response).await.unwrap(), 1);
+        assert_eq!(ingest_batches(&state, "child", &response).await.unwrap(), 0);
+        let detail = state
+            .sessions
+            .get_session_detail("child:child:claude:native", None, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.interactions[0].status, "completed");
+        assert_eq!(
+            detail.interactions[0].response.as_deref(),
+            Some("[REDACTED]")
+        );
+        assert_eq!(detail.interactions[0].tokens_in, Some(3));
+    }
 }

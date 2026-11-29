@@ -131,10 +131,12 @@ pub enum ProbeMode {
     Check,
 }
 
-async fn native_probe(_home: &Path, mode: ProbeMode) -> Vec<Probe> {
+async fn native_probe(home: &Path, mode: ProbeMode) -> Vec<Probe> {
+    let managed = crate::native_runner::installed_providers(home);
     let mut rows = Vec::new();
     for provider in &catalog().providers {
-        let cli = state::path_executable(&provider.cli);
+        let binary = crate::native_runner::cli_binary(&provider.cli);
+        let cli = (binary.is_absolute() && binary.is_file()).then_some(binary);
         let mut system_version = None;
         if let Some(path) = &cli
             && matches!(mode, ProbeMode::Status | ProbeMode::Check)
@@ -149,17 +151,33 @@ async fn native_probe(_home: &Path, mode: ProbeMode) -> Vec<Probe> {
                 .ok()
                 .map(|text| crate::component_output::redact(text.trim(), None));
         }
+        let managed_available = managed.iter().any(|row| {
+            ["provider", "profile"]
+                .iter()
+                .filter_map(|key| row[key].as_str())
+                .any(|id| {
+                    let family = id
+                        .strip_suffix("-cli")
+                        .or_else(|| id.strip_suffix("-build"))
+                        .unwrap_or(id);
+                    family == provider.id || provider.provider.as_deref() == Some(family)
+                })
+        });
         rows.push(Probe {
             id: provider.id.clone(),
             catalog_version: catalog().version.clone(),
             packages: serde_json::json!({}),
             system_cli: cli.is_some(),
             system_version,
-            bundled_cli: false,
-            choice: state::CliChoice::System,
-            turns_supported: true,
-            sdk_importable: true,
-            managed_available: false,
+            bundled_cli: managed_available,
+            choice: if managed_available {
+                state::CliChoice::Bundled
+            } else {
+                state::CliChoice::System
+            },
+            turns_supported: cli.is_some() || managed_available,
+            sdk_importable: cli.is_some() || managed_available,
+            managed_available,
         });
     }
     rows

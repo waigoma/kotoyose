@@ -113,3 +113,63 @@ emit({'type':'result','is_error':False,'session_id':'s'})
         Some("s"),
     );
 }
+
+#[tokio::test]
+async fn approval_timeout_denies_tool_and_completes_turn() {
+    use std::{sync::Arc, time::Duration};
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id']}})
+read()
+emit({'type':'control_request','request_id':'tool','request':{'subtype':'can_use_tool','tool_name':'Bash','tool_use_id':'t','input':{}}})
+v=read();assert v['response']['response']['behavior']=='deny'
+emit({'type':'assistant','message':{'content':[{'type':'text','text':'continuing after denial'}]}})
+emit({'type':'result','is_error':False,'session_id':'s'})
+"#,
+    );
+    let registry = Arc::new(kotoyose_runtime::ApprovalRegistry::new(
+        Duration::from_millis(10),
+    ));
+    let mut req = request();
+    req.approval = kotoyose_domain::ApprovalMode::Client;
+    req.approvals = Some(Arc::new(kotoyose_runtime::TurnApprovals::new(
+        registry, "owner",
+    )));
+    let driver = ClaudeDriver {
+        binary,
+        auth: AuthConfig::Subscription {
+            config_dir: None,
+            home: None,
+        },
+    };
+    let events = collect(driver.run_turn(req).await.unwrap(), None).await;
+    success(&events, Some("s"));
+    assert!(events.contains(&TurnEvent::TextDelta {
+        text: "continuing after denial".into()
+    }));
+}
+
+#[tokio::test]
+async fn overloaded_result_is_rate_limited() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id']}})
+read();emit({'type':'result','is_error':True,'subtype':'error_rate_limit','error':'overloaded'})
+"#,
+    );
+    let driver = ClaudeDriver {
+        binary,
+        auth: AuthConfig::Subscription {
+            config_dir: None,
+            home: None,
+        },
+    };
+    let events = collect(driver.run_turn(request()).await.unwrap(), None).await;
+    assert!(
+        matches!(events.last(), Some(TurnEvent::Error { code, retryable: true, .. }) if code == "rate_limited")
+    );
+}

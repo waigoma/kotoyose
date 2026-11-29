@@ -230,6 +230,8 @@ impl ChildRegistry {
             if let Some(hello) = hello {
                 for key in [
                     "protocol",
+                    "platform",
+                    "workspace_roots",
                     "version",
                     "adapters",
                     "mcp",
@@ -243,6 +245,12 @@ impl ChildRegistry {
                         child.as_object_mut().expect("child").remove(key);
                     }
                 }
+            }
+            if let Some(roots) = hello
+                .and_then(|h| h.get("workspace_policy"))
+                .and_then(|p| p.get("workspace_roots"))
+            {
+                child["workspace_roots"] = roots.clone();
             }
             child["last_heartbeat"] = json!(chrono::Utc::now().to_rfc3339());
             Ok(())

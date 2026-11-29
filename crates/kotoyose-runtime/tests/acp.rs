@@ -138,3 +138,25 @@ v=read();reply(v,{'stopReason':'end_turn'})
         Some("s"),
     );
 }
+
+#[tokio::test]
+async fn quota_rpc_failure_is_retryable() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();emit({'jsonrpc':'2.0','id':v['id'],'error':{'code':-32001,'message':'RESOURCE_EXHAUSTED quota exceeded'}})
+"#,
+    );
+    let events = collect(
+        AcpDriver::new(vec![binary])
+            .run_turn(request())
+            .await
+            .unwrap(),
+        None,
+    )
+    .await;
+    assert!(
+        matches!(events.last(), Some(TurnEvent::Error { code, retryable: true, .. }) if code == "rate_limited")
+    );
+}

@@ -57,7 +57,16 @@ impl AgentDriver for OpenAiDriver {
         match response.status().as_u16() {
             200..=299 => {}
             401 | 403 => return Err(RuntimeError::AuthenticationFailed),
-            429 => return Err(RuntimeError::CapacityExhausted),
+            429 => {
+                return Err(RuntimeError::RateLimited {
+                    message: "HTTP 429".into(),
+                    retry_after_secs: response
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|h| h.to_str().ok())
+                        .and_then(|s| s.parse().ok()),
+                });
+            }
             code => return Err(RuntimeError::ProviderError(format!("HTTP {code}"))),
         }
         Ok(Box::pin(async_stream::stream! {
@@ -95,7 +104,7 @@ impl AgentDriver for OpenAiDriver {
                         }
                     };
                     if value.get("error").is_some() {
-                        yield RuntimeError::ProviderError("stream rejected".into()).event();
+                        yield RuntimeError::classify_provider(&value["error"]).event();
                         return;
                     }
                     if let Some(choices) = value["choices"].as_array() {

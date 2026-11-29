@@ -202,15 +202,18 @@ impl AgentDriver for CodexDriver {
                         "item/started" | "item/completed" => {
                             item_event(&p["item"], method == "item/completed")
                         }
-                        "thread/tokenUsage/updated" => Some(usage(&p["tokenUsage"]["last"])),
+                        "thread/tokenUsage/updated" => Some(usage(
+                            p["tokenUsage"]
+                                .get("total")
+                                .filter(|v| v.is_object())
+                                .unwrap_or(&p["tokenUsage"]["last"]),
+                        )),
                         "error" => {
-                            return Err(RuntimeError::ProviderError("Codex turn failed".into()));
+                            return Err(RuntimeError::classify_provider(p));
                         }
                         "turn/completed" => {
                             if p["turn"]["status"] == "failed" {
-                                return Err(RuntimeError::ProviderError(
-                                    "Codex turn failed".into(),
-                                ));
+                                return Err(RuntimeError::classify_provider(&p["turn"]));
                             }
                             if p["turn"]["status"] == "interrupted" {
                                 return Err(RuntimeError::Cancelled);

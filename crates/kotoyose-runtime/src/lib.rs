@@ -5,6 +5,7 @@ pub mod error;
 pub mod installer;
 pub mod isolation;
 pub mod quota;
+pub mod redact;
 pub mod types;
 pub use approvals::{ApprovalRegistry, TurnApprovals};
 pub use drivers::{acp::AcpDriver, claude::ClaudeDriver, codex::CodexDriver, openai::OpenAiDriver};
