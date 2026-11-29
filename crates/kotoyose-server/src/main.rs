@@ -24,9 +24,28 @@ async fn main() -> anyhow::Result<()> {
         .context("PORT must be a number")?;
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
     tracing::info!(%instance, %host, port, "kotoyose server listening");
-    axum::serve(listener, build_router(state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let child_home = kotoyose_server::child_mtls::child_home();
+    kotoyose_server::child_mtls::initialize(&child_home, &state)?;
+    let shutdown = shutdown_signal().shared();
+    if let Ok(port) = std::env::var("KOTOYOSE_CHILD_PORT") {
+        let port = port
+            .parse::<u16>()
+            .context("KOTOYOSE_CHILD_PORT must be a port number")?;
+        let bind = std::env::var("KOTOYOSE_CHILD_BIND").unwrap_or_else(|_| "0.0.0.0".into());
+        let child = kotoyose_server::child_mtls::serve(
+            &bind,
+            port,
+            child_home,
+            state.clone(),
+            shutdown.clone(),
+        );
+        let http = axum::serve(listener, build_router(state)).with_graceful_shutdown(shutdown);
+        tokio::try_join!(child, async { http.await.map_err(anyhow::Error::from) })?;
+    } else {
+        axum::serve(listener, build_router(state))
+            .with_graceful_shutdown(shutdown)
+            .await?;
+    }
     Ok(())
 }
 

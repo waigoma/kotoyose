@@ -52,7 +52,17 @@ impl AgentDriver for ClaudeDriver {
         } else {
             None
         };
-        let mut cmd = isolation::command(&self.binary, &args, req.cwd.as_deref());
+        let mut cmd = if req.isolated {
+            isolation::isolated_command(
+                &self.binary,
+                &args,
+                req.cwd.as_deref(),
+                req.surface,
+                isolation::auth_directory(&self.auth),
+            )?
+        } else {
+            isolation::command(&self.binary, &args, req.cwd.as_deref())
+        };
         match &self.auth {
             AuthConfig::Subscription { config_dir, .. } => {
                 if let Some(dir) = config_dir {

@@ -564,6 +564,7 @@ fn resolve_turn(
             mcps,
             resolved_secret: None,
             approvals: None,
+            isolated: false,
         },
     ))
 }

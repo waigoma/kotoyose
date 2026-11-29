@@ -1,0 +1,414 @@
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use futures_util::{SinkExt, StreamExt};
+use kotoyose_domain::{ConfigV2, TurnEvent};
+use kotoyose_protocol::{Frame, decode_frame, encode_frame};
+use kotoyose_server::{AdminAuthConfig, AppState, child_mtls};
+use kotoyose_storage::StoragePool;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{sync::Arc, time::Duration};
+use tokio::{net::TcpStream, sync::oneshot, time::timeout};
+use tokio_rustls::TlsConnector;
+use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+
+type Socket = WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
+const WAIT: Duration = Duration::from_secs(5);
+
+struct TestHost {
+    home: tempfile::TempDir,
+    state: Arc<AppState>,
+    port: u16,
+    stop: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<anyhow::Result<()>>,
+}
+impl TestHost {
+    async fn start(initial: Option<Value>) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        if let Some(initial) = initial {
+            std::fs::write(
+                home.path().join("children.json"),
+                serde_json::to_vec(&initial).unwrap(),
+            )
+            .unwrap();
+        }
+        let state = AppState::new(
+            ConfigV2::default(),
+            None,
+            StoragePool::memory(),
+            AdminAuthConfig::new("admin", Some("test-secret".into())),
+            None,
+        );
+        child_mtls::initialize(home.path(), &state).unwrap();
+        let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = reservation.local_addr().unwrap().port();
+        drop(reservation);
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(child_mtls::serve(
+            "127.0.0.1",
+            port,
+            home.path().to_path_buf(),
+            state.clone(),
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        Self {
+            home,
+            state,
+            port,
+            stop,
+            task,
+        }
+    }
+    async fn connect(&self, identity: Option<&rcgen::CertifiedKey<rcgen::KeyPair>>) -> Socket {
+        let certs = CertificateDer::pem_file_iter(self.home.path().join("host-cert.pem"))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(certs[0].clone()).unwrap();
+        let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots);
+        let config = if let Some(identity) = identity {
+            builder
+                .with_client_auth_cert(
+                    vec![identity.cert.der().clone()],
+                    PrivateKeyDer::try_from(identity.signing_key.serialize_der()).unwrap(),
+                )
+                .unwrap()
+        } else {
+            builder.with_no_client_auth()
+        };
+        let tcp = timeout(WAIT, async {
+            loop {
+                if let Ok(tcp) = TcpStream::connect(("127.0.0.1", self.port)).await {
+                    break tcp;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let tls = timeout(
+            WAIT,
+            TlsConnector::from(Arc::new(config))
+                .connect(ServerName::try_from("localhost").unwrap(), tcp),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        timeout(
+            WAIT,
+            tokio_tungstenite::client_async(format!("wss://localhost:{}/", self.port), tls),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .0
+    }
+    fn registry(&self) -> Arc<kotoyose_server::child_registry::ChildRegistry> {
+        self.state
+            .child_registry
+            .read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .clone()
+    }
+    async fn finish(self) {
+        self.stop.send(()).unwrap();
+        timeout(WAIT, self.task).await.unwrap().unwrap().unwrap();
+        assert!(self.state.child_hub.names().is_empty());
+    }
+}
+fn identity() -> rcgen::CertifiedKey<rcgen::KeyPair> {
+    rcgen::generate_simple_self_signed(vec!["child".into()]).unwrap()
+}
+fn record(identity: &rcgen::CertifiedKey<rcgen::KeyPair>, revoked: bool) -> Value {
+    json!({"name":"win","fingerprint":hex::encode(Sha256::digest(identity.cert.der())),"cert_pem":identity.cert.pem(),"generation":7,"revoked":revoked,"last_heartbeat":null,"custom_field":"preserved"})
+}
+async fn send(ws: &mut Socket, stream: u64, kind: &str, payload: Value) {
+    let bytes = encode_frame(stream, kind, &payload).unwrap();
+    let text = std::str::from_utf8(&bytes[4..]).unwrap().to_owned();
+    timeout(WAIT, ws.send(Message::Text(text.into())))
+        .await
+        .unwrap()
+        .unwrap();
+}
+async fn recv(ws: &mut Socket) -> Frame {
+    let message = timeout(WAIT, ws.next()).await.unwrap().unwrap().unwrap();
+    let Message::Text(text) = message else {
+        panic!("expected text frame");
+    };
+    let mut bytes = (text.len() as u32).to_be_bytes().to_vec();
+    bytes.extend_from_slice(text.as_bytes());
+    decode_frame(&bytes).unwrap()
+}
+async fn hello(ws: &mut Socket) -> Frame {
+    send(
+        ws,
+        0,
+        "hello",
+        json!({"protocol":2,"version":"1.5.1","features":[],"adapters":["codex"],"mcp":[]}),
+    )
+    .await;
+    recv(ws).await
+}
+
+#[tokio::test]
+async fn enrolled_child_dispatches_turn_over_mtls_and_preserves_registry() {
+    let child = identity();
+    let host = TestHost::start(Some(
+        json!({"children":[record(&child, false)],"codes":[],"extra":"keep"}),
+    ))
+    .await;
+    let mut ws = host.connect(Some(&child)).await;
+    let welcome = hello(&mut ws).await;
+    assert_eq!(welcome.kind, "hello_ok");
+    assert_eq!(welcome.payload["generation"], 7);
+    assert_eq!(host.state.child_hub.names(), ["win"]);
+    let request = serde_json::from_value(json!({"alias":"remote","prompt":"hi"})).unwrap();
+    let mut events = host
+        .state
+        .child_hub
+        .dispatch_turn("win", request)
+        .await
+        .unwrap();
+    let turn = recv(&mut ws).await;
+    assert_eq!(turn.kind, "turn");
+    send(&mut ws, turn.stream, "delta", json!({"text":"hello"})).await;
+    send(
+        &mut ws,
+        turn.stream,
+        "done",
+        json!({"runtime_session_id":"native","finish_reason":"stop"}),
+    )
+    .await;
+    assert!(
+        matches!(timeout(WAIT, events.next()).await.unwrap(), Some(TurnEvent::TextDelta {text}) if text == "hello")
+    );
+    assert!(
+        matches!(timeout(WAIT, events.next()).await.unwrap(), Some(TurnEvent::Done {runtime_session_id:Some(id),..}) if id == "native")
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(host.home.path().join("children.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["extra"], "keep");
+    assert_eq!(saved["children"][0]["custom_field"], "preserved");
+    assert!(saved["children"][0]["last_heartbeat"].is_string());
+    drop(events);
+    host.finish().await;
+}
+
+#[tokio::test]
+async fn unknown_revoked_and_missing_client_certificates_are_rejected() {
+    let child = identity();
+    let unknown = identity();
+    let host = TestHost::start(Some(json!({"children":[record(&child, true)],"codes":[]}))).await;
+    for (cert, reason) in [
+        (Some(&child), "child revoked"),
+        (Some(&unknown), "unknown child"),
+        (None, "client certificate required"),
+    ] {
+        let mut ws = host.connect(cert).await;
+        let rejection = hello(&mut ws).await;
+        assert_eq!(rejection.kind, "reject");
+        assert_eq!(rejection.payload["reason"], reason);
+        assert!(host.state.child_hub.names().is_empty());
+    }
+    host.finish().await;
+}
+
+#[tokio::test]
+async fn enrollment_without_certificate_persists_and_reconnects_and_code_is_single_use() {
+    let host = TestHost::start(None).await;
+    let child = identity();
+    let (code, _) = host
+        .registry()
+        .issue(
+            &format!("localhost:{}", host.port),
+            None,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+    let claims: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(code.split('.').nth(1).unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(claims["v"], 1);
+    assert_eq!(claims["fp"], host.registry().host_fingerprint);
+    let payload = json!({"name":"win","code":code,"cert_pem":child.cert.pem(),"fingerprint":hex::encode(Sha256::digest(child.cert.der()))});
+    let mut ws = host.connect(None).await;
+    send(&mut ws, 0, "enroll", payload.clone()).await;
+    assert_eq!(recv(&mut ws).await.kind, "enroll_ok");
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(host.home.path().join("children.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["children"][0]["name"], "win");
+    assert_eq!(saved["codes"][0]["used"], true);
+    let mut authenticated = host.connect(Some(&child)).await;
+    assert_eq!(hello(&mut authenticated).await.kind, "hello_ok");
+    let mut reused = payload;
+    reused["name"] = json!("another");
+    let another = identity();
+    reused["cert_pem"] = json!(another.cert.pem());
+    reused["fingerprint"] = json!(hex::encode(Sha256::digest(another.cert.der())));
+    let mut ws = host.connect(None).await;
+    send(&mut ws, 0, "enroll", reused).await;
+    assert_eq!(recv(&mut ws).await.kind, "reject");
+    host.finish().await;
+}
+
+#[tokio::test]
+async fn tampered_and_expired_codes_cannot_enroll_and_revocation_disconnects() {
+    let child = identity();
+    let host = TestHost::start(Some(json!({"children":[record(&child, false)],"codes":[]}))).await;
+    let another = identity();
+    let (code, _) = host
+        .registry()
+        .issue("localhost:8443", None, Duration::from_secs(60))
+        .unwrap();
+    let mut pieces: Vec<String> = code.split('.').map(str::to_owned).collect();
+    let mut sig = URL_SAFE_NO_PAD.decode(&pieces[2]).unwrap();
+    sig[0] ^= 1;
+    pieces[2] = URL_SAFE_NO_PAD.encode(sig);
+    let (expired, _) = host
+        .registry()
+        .issue("localhost:8443", None, Duration::ZERO)
+        .unwrap();
+    for code in [pieces.join("."), expired] {
+        let mut ws = host.connect(None).await;
+        send(&mut ws, 0, "enroll", json!({"name":"another","code":code,"cert_pem":another.cert.pem(),"fingerprint":hex::encode(Sha256::digest(another.cert.der()))})).await;
+        assert_eq!(recv(&mut ws).await.kind, "reject");
+    }
+    let mut ws = host.connect(Some(&child)).await;
+    assert_eq!(hello(&mut ws).await.kind, "hello_ok");
+    host.registry().revoke("win").unwrap();
+    host.state.child_hub.remove("win");
+    send(&mut ws, 0, "heartbeat", json!({})).await;
+    let closed = timeout(WAIT, ws.next()).await.unwrap();
+    assert!(!matches!(closed, Some(Ok(Message::Text(_)))));
+    host.finish().await;
+}
+
+#[test]
+fn generated_secrets_have_private_permissions() {
+    let home = tempfile::tempdir().unwrap();
+    let state = AppState::new(
+        ConfigV2::default(),
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", Some("test-secret".into())),
+        None,
+    );
+    child_mtls::initialize(home.path(), &state).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for file in ["host-key.pem", "host.secret"] {
+            assert_eq!(
+                std::fs::metadata(home.path().join(file))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+    }
+}
+
+async fn admin(host: &TestHost, method: &str, path: &str, body: Value) -> Value {
+    use axum::{body::Body, http::Request};
+    use base64::engine::general_purpose::STANDARD;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(
+            "authorization",
+            format!("Basic {}", STANDARD.encode("admin:test-secret")),
+        )
+        .header("host", "host.example:8000")
+        .header("origin", "http://host.example:8000")
+        .header("x-kotoyose-admin", "1")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = kotoyose_server::build_router(host.state.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+#[tokio::test]
+async fn admin_lists_persisted_offline_children_issues_real_codes_and_revokes() {
+    let child = identity();
+    let mut offline = record(&child, false);
+    offline["name"] = json!("offline");
+    offline["last_heartbeat"] = json!("2026-11-01T00:00:00Z");
+    let mut revoked = record(&child, true);
+    revoked["name"] = json!("revoked");
+    let host = TestHost::start(Some(
+        json!({"children":[record(&child, false),offline,revoked],"codes":[]}),
+    ))
+    .await;
+    let listed = admin(&host, "GET", "/admin/children", json!({})).await;
+    assert_eq!(listed["children"][0]["state"], "waiting");
+    assert_eq!(listed["children"][1]["state"], "disconnected");
+    assert_eq!(listed["children"][2]["state"], "revoked");
+    assert!(listed["children"][0].get("cert_pem").is_none());
+    let enrollment = admin(
+        &host,
+        "POST",
+        "/admin/children/enroll",
+        json!({"name":"win-lut","address":format!("localhost:{}",host.port)}),
+    )
+    .await;
+    let new_child = identity();
+    let mut ws = host.connect(None).await;
+    send(&mut ws, 0, "enroll", json!({"name":"win-lut","code":enrollment["code"],"cert_pem":new_child.cert.pem(),"fingerprint":hex::encode(Sha256::digest(new_child.cert.der()))})).await;
+    assert_eq!(recv(&mut ws).await.kind, "enroll_ok");
+    let mut ws = host.connect(Some(&new_child)).await;
+    assert_eq!(hello(&mut ws).await.kind, "hello_ok");
+    let listed = admin(&host, "GET", "/admin/children", json!({})).await;
+    assert_eq!(listed["children"][3]["state"], "online");
+    admin(&host, "DELETE", "/admin/children/win-lut", json!({})).await;
+    assert!(!host.state.child_hub.names().contains(&"win-lut".into()));
+    let mut ws = host.connect(Some(&new_child)).await;
+    assert_eq!(hello(&mut ws).await.payload["reason"], "child revoked");
+    let restarted = AppState::new(
+        ConfigV2::default(),
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        None,
+    );
+    let loaded = child_mtls::initialize(host.home.path(), &restarted).unwrap();
+    assert_eq!(loaded.children()[3]["generation"], 2);
+    assert_eq!(loaded.children()[3]["revoked"], true);
+    host.finish().await;
+}
+
+#[tokio::test]
+async fn hello_requires_the_existing_windows_protocol_version() {
+    let child = identity();
+    let host = TestHost::start(Some(json!({"children":[record(&child, false)],"codes":[]}))).await;
+    let mut ws = host.connect(Some(&child)).await;
+    send(&mut ws, 0, "hello", json!({"protocol":1,"version":"1.5.1"})).await;
+    assert_eq!(recv(&mut ws).await.payload["reason"], "protocol mismatch");
+    assert!(host.state.child_hub.names().is_empty());
+    let mut ws = host.connect(Some(&child)).await;
+    assert_eq!(hello(&mut ws).await.kind, "hello_ok");
+    host.finish().await;
+}

@@ -29,6 +29,7 @@ pub struct TurnRequest {
     pub mcps: BTreeMap<String, McpServer>,
     pub resolved_secret: Option<String>,
     pub approvals: Option<Arc<TurnApprovals>>,
+    pub isolated: bool,
 }
 /// 破棄すると実行中の turn を取り消すイベント列。
 pub type TurnStream = Pin<Box<dyn Stream<Item = TurnEvent> + Send>>;
@@ -62,28 +63,81 @@ pub struct RuntimeDispatcher {
     pub acp_commands: BTreeMap<String, Vec<String>>,
 }
 impl RuntimeDispatcher {
-    /// ローカル接続を開始する。隔離 / child は専用 executor へ委ねる。
+    /// PATH と既定データディレクトリから ACP コマンドを探索して構築する。
+    pub fn with_host_acp_discovery() -> Self {
+        let mut dispatcher = Self::default();
+        dispatcher.discover_host_acp_commands(None);
+        dispatcher
+    }
+
+    /// PATH と tools/grok/*/grok を探索する。既存の provider 設定は保持する。
+    pub fn discover_host_acp_commands(&mut self, kotoyose_data_dir: Option<&std::path::Path>) {
+        for names in [
+            &["cursor", "cursor-cli"][..],
+            &["agy", "agy-cli", "antigravity", "antigravity-cli"][..],
+            &["grok", "grok-cli", "grok-build"][..],
+        ] {
+            let found = names
+                .iter()
+                .find_map(|name| crate::isolation::find_executable(name));
+            let found = found.or_else(|| {
+                if names[0] != "grok" {
+                    return None;
+                }
+                let dir = kotoyose_data_dir
+                    .map(std::path::Path::to_path_buf)
+                    .or_else(|| {
+                        std::env::var_os("HOME").map(|home| {
+                            std::path::PathBuf::from(home).join(".local/share/kotoyose")
+                        })
+                    })?;
+                let mut entries: Vec<_> = std::fs::read_dir(dir.join("tools/grok"))
+                    .ok()?
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.path().join("grok"))
+                    .collect();
+                entries.sort();
+                entries
+                    .into_iter()
+                    .find_map(|path| path.to_str().and_then(crate::isolation::find_executable))
+            });
+            if let Some(path) = found {
+                for alias in names {
+                    self.acp_commands
+                        .entry((*alias).into())
+                        .or_insert_with(|| vec![path.to_string_lossy().into_owned(), "acp".into()]);
+                }
+            }
+        }
+    }
+
+    /// ローカル / 隔離接続を開始する。child は専用 executor へ委ねる。
     pub async fn run_turn(
         &self,
         connection: &Connection,
-        req: TurnRequest,
+        mut req: TurnRequest,
     ) -> Result<TurnStream, RuntimeError> {
-        if connection.on != kotoyose_domain::Placement::Local {
+        if !matches!(
+            connection.on,
+            kotoyose_domain::Placement::Local | kotoyose_domain::Placement::Isolated
+        ) {
             return Err(RuntimeError::IsolationError(
                 "non-local placement requires an external executor".into(),
             ));
         }
+        req.isolated |= connection.on == kotoyose_domain::Placement::Isolated;
         let driver: Box<dyn AgentDriver> = match connection.driver {
             Driver::Openai => Box::new(OpenAiDriver::new(connection.auth.clone())),
             Driver::Claude => Box::new(ClaudeDriver::new(connection.auth.clone())),
             Driver::Codex => Box::new(CodexDriver::new(connection.auth.clone())),
-            Driver::Acp => Box::new(AcpDriver::new(
+            Driver::Acp => Box::new(AcpDriver::with_auth(
                 self.acp_commands
                     .get(connection.provider.as_deref().unwrap_or_default())
                     .cloned()
                     .ok_or_else(|| {
                         RuntimeError::ProviderError("ACP managed command is not configured".into())
                     })?,
+                connection.auth.clone(),
             )),
         };
         self.run_with_driver(driver.as_ref(), req).await

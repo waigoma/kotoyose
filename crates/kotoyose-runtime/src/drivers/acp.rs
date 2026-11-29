@@ -1,19 +1,30 @@
 use super::{permission, prompt, text, transport::JsonProcess};
 use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
-use kotoyose_domain::TurnEvent;
+use kotoyose_domain::{AuthConfig, TurnEvent};
 use serde_json::{Value, json};
 
 /// ACP v1 CLI。command は managed_command の結果も受理する。
 pub struct AcpDriver {
     pub command: Vec<String>,
+    /// 接続固有の認証保存先。None はホストの環境を使用する。
+    pub auth: Option<AuthConfig>,
     pub home_auth_methods: Vec<String>,
 }
 impl AcpDriver {
+    /// 接続の認証設定と実行コマンドを設定する。
+    pub fn with_auth(command: Vec<String>, auth: AuthConfig) -> Self {
+        Self {
+            auth: Some(auth),
+            ..Self::new(command)
+        }
+    }
+
     /// executable と固定引数を受け取る。空の command は実行時に拒否する。
     pub fn new(command: Vec<String>) -> Self {
         Self {
             command,
+            auth: None,
             home_auth_methods: vec!["cursor_login".into()],
         }
     }
@@ -29,7 +40,26 @@ impl AgentDriver for AcpDriver {
             .command
             .first()
             .ok_or_else(|| RuntimeError::ProcessFailed("empty ACP command".into()))?;
-        let mut cmd = isolation::command(binary, &self.command[1..], req.cwd.as_deref());
+        let dir = self.auth.as_ref().and_then(isolation::auth_directory);
+        let mut cmd = if req.isolated {
+            isolation::isolated_command(
+                binary,
+                &self.command[1..],
+                req.cwd.as_deref(),
+                req.surface,
+                dir,
+            )?
+        } else {
+            isolation::command(binary, &self.command[1..], req.cwd.as_deref())
+        };
+        if let Some(dir) = dir {
+            let path = std::path::Path::new(dir);
+            cmd.env("HOME", dir)
+                .env("XDG_CONFIG_HOME", path.join(".config"))
+                .env("XDG_DATA_HOME", path.join(".local/share"))
+                .env("GROK_HOME", dir)
+                .env("CURSOR_CONFIG_DIR", dir);
+        }
         if self.home_auth_methods.iter().any(|m| m == "cursor_login") {
             cmd.env("NO_OPEN_BROWSER", "1");
         }
@@ -62,10 +92,11 @@ impl AgentDriver for AcpDriver {
                 });
                 let resumed = req.resume_session_id.is_some()
                     && init["agentCapabilities"]["loadSession"] == true;
-                let cwd = req
-                    .cwd
-                    .clone()
-                    .unwrap_or(std::env::current_dir()?.to_string_lossy().into());
+                let cwd = req.cwd.clone().unwrap_or(if req.isolated {
+                    "/tmp".into()
+                } else {
+                    std::env::current_dir()?.to_string_lossy().into()
+                });
                 if !std::path::Path::new(&cwd).is_absolute() {
                     return Err(RuntimeError::IsolationError(
                         "ACP cwd must be absolute".into(),

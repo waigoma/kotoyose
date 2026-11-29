@@ -25,6 +25,7 @@ pub fn request() -> TurnRequest {
         mcps: BTreeMap::new(),
         resolved_secret: None,
         approvals: None,
+        isolated: false,
     }
 }
 pub fn approvals(req: &mut TurnRequest) -> Arc<ApprovalRegistry> {

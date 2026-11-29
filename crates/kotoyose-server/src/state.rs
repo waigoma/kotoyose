@@ -26,6 +26,8 @@ pub struct AppState {
     pub approvals: Arc<ApprovalRegistry>,
     pub(crate) approval_owners: std::sync::Mutex<HashMap<String, String>>,
     pub child_hub: Arc<ChildHub>,
+    /// TLS リスナーと管理 API が共有する v1 永続レジストリ。
+    pub child_registry: std::sync::RwLock<Option<Arc<crate::child_registry::ChildRegistry>>>,
     pub pool_state: Arc<RwLock<HashMap<String, PoolRuntimeState>>>,
     pub drivers: HashMap<String, Arc<dyn AgentDriver>>,
     pub config: Arc<RwLock<ConfigV2>>,
@@ -76,7 +78,7 @@ impl AppState {
         }
         Ok(())
     }
-    /// メモリまたは渡された pool の上に状態を組む。宣言の提供リストは空で始まる。
+    /// メモリまたは渡された pool の上に状態を組む。Host の保存済み宣言も読み込む。
     pub fn new(
         config: ConfigV2,
         config_path: Option<PathBuf>,
@@ -97,10 +99,11 @@ impl AppState {
         drivers: HashMap<String, Arc<dyn AgentDriver>>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            runtime: Arc::new(RuntimeDispatcher::default()),
+            runtime: Arc::new(RuntimeDispatcher::with_host_acp_discovery()),
             approvals: Arc::new(ApprovalRegistry::default()),
             approval_owners: std::sync::Mutex::new(HashMap::new()),
             child_hub: Arc::new(ChildHub::default()),
+            child_registry: std::sync::RwLock::new(None),
             pool_state: Arc::new(RwLock::new(HashMap::new())),
             drivers,
             config: Arc::new(RwLock::new(config)),
@@ -110,7 +113,79 @@ impl AppState {
             secrets: Arc::new(RwLock::new(secrets)),
             auth: Arc::new(auth),
             admin_sessions: Arc::new(AdminSessionStore::default()),
-            declarations: Arc::new(RwLock::new(Vec::new())),
+            declarations: Arc::new(RwLock::new(load_host_declarations())),
         })
+    }
+}
+
+fn load_host_declarations() -> Vec<ProviderDeclaration> {
+    let path = std::env::var_os("KOTOYOSE_PROVIDER_DECLARATIONS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".local/share/kotoyose/provider-declarations")
+        });
+    load_declarations_from(&path)
+}
+
+pub(crate) fn load_declarations_from(path: &std::path::Path) -> Vec<ProviderDeclaration> {
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "cannot read provider declarations");
+            return Vec::new();
+        }
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) if entry.path().extension().is_some_and(|ext| ext == "json") => {
+                paths.push(entry.path())
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "cannot read provider declaration entry"),
+        }
+    }
+    paths.sort();
+    let mut declarations: Vec<ProviderDeclaration> = Vec::new();
+    for path in paths {
+        let parsed = std::fs::read(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|raw| {
+                kotoyose_protocol::parse_declaration(&raw).map_err(anyhow::Error::from)
+            });
+        match parsed {
+            Ok(row)
+                if !declarations
+                    .iter()
+                    .any(|old| old.id == row.id || old.profile_id == row.profile_id) =>
+            {
+                declarations.push(row)
+            }
+            Ok(_) => tracing::warn!(path = %path.display(), "duplicate provider declaration"),
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "invalid provider declaration")
+            }
+        }
+    }
+    declarations
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn host_declarations_load_original_documents_and_skip_invalid_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let expected = kotoyose_protocol::bundled_declarations().remove(0);
+        std::fs::write(directory.path().join("valid.json"), &expected.document).unwrap();
+        std::fs::write(directory.path().join("broken.json"), b"{}").unwrap();
+        std::fs::write(directory.path().join("ignored.txt"), b"{}").unwrap();
+        let loaded = super::load_declarations_from(directory.path());
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, expected.id);
+        assert_eq!(loaded[0].sha256, expected.sha256);
+        assert_eq!(loaded[0].document, expected.document);
+        assert!(super::load_declarations_from(&directory.path().join("missing")).is_empty());
     }
 }

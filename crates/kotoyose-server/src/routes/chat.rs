@@ -270,6 +270,7 @@ pub(crate) async fn execute(
                 .collect(),
             resolved_secret,
             approvals,
+            isolated: alias.place == Placement::Isolated,
         };
         let result = match &alias.place {
             Placement::Child(child) => {
@@ -295,16 +296,13 @@ pub(crate) async fn execute(
                     .dispatch_turn_with_approvals(child, start, req.approvals.clone())
                     .await
             }
-            Placement::Local => {
+            Placement::Local | Placement::Isolated => {
                 if let Some(driver) = state.drivers.get(&alias.connection) {
                     state.runtime.run_with_driver(driver.as_ref(), req).await
                 } else {
                     state.runtime.run_turn(connection, req).await
                 }
             }
-            Placement::Isolated => Err(RuntimeError::IsolationError(
-                "isolated executor is unavailable".into(),
-            )),
         };
         let mut stream = match result {
             Ok(s) => s,

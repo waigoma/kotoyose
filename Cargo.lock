@@ -1488,9 +1488,12 @@ dependencies = [
  "kotoyose-runtime",
  "kotoyose-storage",
  "mime_guess",
+ "pem",
+ "rcgen",
  "reqwest",
  "ring",
  "rust-embed",
+ "rustls",
  "semver",
  "serde",
  "serde_json",
@@ -1500,12 +1503,14 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
- "tokio-tungstenite 0.29.0",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
  "tower",
  "tower-http",
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]

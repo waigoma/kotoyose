@@ -549,7 +549,10 @@ async fn secrets_round_trip_hides_plaintext() {
 
 #[tokio::test]
 async fn provider_declarations_offer_upload_and_delete() {
-    let app = router(app_state(ConfigV2::default(), None));
+    let state = app_state(ConfigV2::default(), None);
+    // CRUD の初期状態は、実機に保存されている Host 宣言から独立させる。
+    state.declarations.write().await.clear();
+    let app = router(state);
     let initial = body_json(
         send(
             &app,

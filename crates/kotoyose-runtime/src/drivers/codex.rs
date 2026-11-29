@@ -38,7 +38,23 @@ impl AgentDriver for CodexDriver {
             };
             mcps.insert(name.clone(), value);
         }
-        let mut cmd = isolation::command(&self.binary, &["app-server".into()], req.cwd.as_deref());
+        let auth_dir = match &self.auth {
+            AuthConfig::Subscription { home, config_dir } => {
+                home.as_deref().or(config_dir.as_deref())
+            }
+            _ => None,
+        };
+        let mut cmd = if req.isolated {
+            isolation::isolated_command(
+                &self.binary,
+                &["app-server".into()],
+                req.cwd.as_deref(),
+                req.surface,
+                auth_dir,
+            )?
+        } else {
+            isolation::command(&self.binary, &["app-server".into()], req.cwd.as_deref())
+        };
         match &self.auth {
             AuthConfig::Subscription { home, config_dir } => {
                 if let Some(home) = home.as_ref().or(config_dir.as_ref()) {

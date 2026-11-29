@@ -5,6 +5,8 @@
 
 mod auth;
 pub mod child_hub;
+pub mod child_mtls;
+pub mod child_registry;
 mod console;
 pub mod error;
 mod router;

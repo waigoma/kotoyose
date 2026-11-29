@@ -17,11 +17,42 @@ use std::{sync::Arc, time::Duration};
 #[derive(Deserialize)]
 pub struct Enrollment {
     name: String,
+    address: Option<String>,
 }
 pub async fn list(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
-    Json(
-        json!({"children":state.child_hub.names().into_iter().map(|name|json!({"name":name,"connected":true})).collect::<Vec<_>>()}),
-    )
+    let online = state.child_hub.names();
+    let mut children = state
+        .child_registry
+        .read()
+        .expect("child registry slot")
+        .as_ref()
+        .map(|registry| registry.children())
+        .unwrap_or_default();
+    for name in &online {
+        if !children.iter().any(|child| child["name"] == *name) {
+            children.push(json!({"name":name}));
+        }
+    }
+    for child in &mut children {
+        let connected = child["revoked"] != true
+            && child["name"]
+                .as_str()
+                .is_some_and(|name| online.iter().any(|n| n == name));
+        let status = if child["revoked"] == true {
+            "revoked"
+        } else if connected {
+            "online"
+        } else if child["last_heartbeat"].is_null() {
+            "waiting"
+        } else {
+            "disconnected"
+        };
+        child["connected"] = json!(connected);
+        child["state"] = json!(status);
+        child["status"] = json!(status);
+        child.as_object_mut().expect("child").remove("cert_pem");
+    }
+    Json(json!({"children":children}))
 }
 pub async fn enroll(
     _admin: RequireAdmin,
@@ -30,13 +61,37 @@ pub async fn enroll(
     Json(body): Json<Enrollment>,
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
-    if body.name.is_empty()
-        || !body
-            .name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
-    {
+    if !crate::child_registry::valid_name(&body.name) {
         return Err(AppError::new(StatusCode::BAD_REQUEST, "invalid child name"));
+    }
+    if let Some(registry) = state
+        .child_registry
+        .read()
+        .expect("child registry slot")
+        .as_ref()
+    {
+        let port = std::env::var("KOTOYOSE_CHILD_PORT").unwrap_or_else(|_| "8443".into());
+        let address = body
+            .address
+            .or_else(|| std::env::var("KOTOYOSE_CHILD_ADDRESS").ok())
+            .unwrap_or_else(|| {
+                let host = parts
+                    .headers
+                    .get(axum::http::header::HOST)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<axum::http::uri::Authority>().ok())
+                    .map(|authority| authority.host().to_owned())
+                    .unwrap_or_else(|| "localhost".into());
+                format!("{host}:{port}")
+            });
+        let (code, expires_at) = registry
+            .issue(&address, Some(&body.name), Duration::from_secs(300))
+            .map_err(|_| {
+                AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "enrollment issue failed")
+            })?;
+        return Ok(Json(
+            json!({"code":code,"enrollment_code":code,"expires_in":300,"expires_at":expires_at,"address":address,"fingerprint":registry.host_fingerprint}),
+        ));
     }
     let code = state
         .child_hub
@@ -52,6 +107,16 @@ pub async fn delete(
     parts: Parts,
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
+    if let Some(registry) = state
+        .child_registry
+        .read()
+        .expect("child registry slot")
+        .as_ref()
+    {
+        registry.revoke(&name).map_err(|_| {
+            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "child revocation failed")
+        })?;
+    }
     state.child_hub.remove(&name);
     Ok(Json(json!({"status":"ok"})))
 }

@@ -82,6 +82,172 @@ pub(crate) fn command(binary: &str, args: &[String], cwd: Option<&str>) -> Comma
     cmd.creation_flags(0x08000000 | 0x00000200);
     cmd
 }
+/// Linux の bwrap で実行する。cwd と認証ディレクトリは既存のディレクトリに限る。
+/// Linux 以外、bwrap 不在、またはパスが無効な場合は失敗する。
+pub fn isolated_command(
+    binary: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    surface: kotoyose_domain::Surface,
+    home_dir: Option<&str>,
+) -> Result<Command, RuntimeError> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (binary, args, cwd, surface, home_dir);
+        Err(RuntimeError::IsolationError(
+            "bwrap isolation is only supported on Linux".into(),
+        ))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let bwrap = find_executable("/usr/bin/bwrap")
+            .or_else(|| find_executable("bwrap"))
+            .ok_or_else(|| RuntimeError::IsolationError("bwrap is not installed".into()))?;
+        let original = find_executable(binary).ok_or_else(|| {
+            RuntimeError::IsolationError(format!("executable not found: {binary}"))
+        })?;
+        let canonical = original.canonicalize()?;
+        let mut cmd = command(
+            bwrap
+                .to_str()
+                .ok_or_else(|| RuntimeError::IsolationError("invalid bwrap path".into()))?,
+            &[],
+            None,
+        );
+        cmd.stderr(Stdio::piped());
+        cmd.args([
+            "--unshare-all",
+            "--share-net",
+            "--die-with-parent",
+            "--new-session",
+            "--cap-drop",
+            "ALL",
+            "--tmpfs",
+            "/",
+        ]);
+        for path in [
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib64",
+            "/etc/ssl",
+            "/etc/resolv.conf",
+            "/etc/hosts",
+            "/etc/passwd",
+            "/etc/group",
+            "/etc/nsswitch.conf",
+            "/etc/ca-certificates",
+            "/etc/alternatives",
+        ] {
+            if Path::new(path).exists() {
+                cmd.args(["--ro-bind", path, path]);
+            }
+        }
+        cmd.args([
+            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home",
+        ]);
+        let mut tools = std::collections::BTreeSet::new();
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            for name in [".local", ".npm-global", ".nvm", ".cargo"] {
+                let path = home.join(name);
+                if path.is_dir() {
+                    tools.insert(path);
+                }
+            }
+        }
+        for path in [&original, &canonical] {
+            if !["/usr", "/bin", "/sbin", "/lib", "/lib64"]
+                .iter()
+                .any(|root| path.starts_with(root))
+                && let Some(parent) = path.parent()
+            {
+                tools.insert(parent.to_path_buf());
+            }
+        }
+        for path in tools {
+            cmd.arg("--ro-bind").arg(&path).arg(&path);
+        }
+        if let Some(cwd) = cwd {
+            let cwd = existing_directory(cwd)?;
+            cmd.arg(if surface == kotoyose_domain::Surface::Read {
+                "--ro-bind"
+            } else {
+                "--bind"
+            })
+            .arg(&cwd)
+            .arg(&cwd);
+            cmd.arg("--chdir").arg(cwd);
+        } else {
+            cmd.args(["--chdir", "/tmp"]);
+        }
+        if let Some(home) = home_dir {
+            let source = existing_directory(home)?;
+            let destination = std::path::absolute(home)?;
+            if let Some(parent) = destination.parent() {
+                cmd.arg("--dir").arg(parent);
+            }
+            cmd.arg("--bind").arg(source).arg(destination);
+        }
+        // ~/.local/bin のランチャーは自身の位置を基準に import する場合がある。
+        let keep_original = original.components().any(|c| c.as_os_str() == ".local")
+            && original.parent().is_some_and(|p| p.ends_with(".local/bin"));
+        cmd.arg("--")
+            .arg(if keep_original { &original } else { &canonical })
+            .args(args);
+        Ok(cmd)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn existing_directory(path: &str) -> Result<PathBuf, RuntimeError> {
+    let path = Path::new(path).canonicalize()?;
+    if !path.is_dir() {
+        return Err(RuntimeError::IsolationError("expected a directory".into()));
+    }
+    Ok(path)
+}
+
+pub(crate) fn find_executable(binary: &str) -> Option<PathBuf> {
+    let path = Path::new(binary);
+    if path.is_absolute() || path.components().count() > 1 {
+        return executable(path)
+            .then(|| std::path::absolute(path).ok())
+            .flatten();
+    }
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(binary))
+            .find(|path| executable(path))
+            .and_then(|path| std::path::absolute(path).ok())
+    })
+}
+
+fn executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub(crate) fn auth_directory(auth: &kotoyose_domain::AuthConfig) -> Option<&str> {
+    match auth {
+        kotoyose_domain::AuthConfig::Subscription { config_dir, home } => {
+            config_dir.as_deref().or(home.as_deref())
+        }
+        _ => None,
+    }
+}
 /// 所有する子プロセスとプロセスグループを回収する。
 pub async fn teardown(child: &mut Child) {
     kill_tree(child.id());
