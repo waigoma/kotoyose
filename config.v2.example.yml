@@ -1,7 +1,7 @@
 # Kotoyose Config v2 の見本。
 #
 #   cp config.v2.example.yml config.v2.yml
-#   cargo run -p kotoyose-cli -- validate-config config.v2.yml
+#   target/release/kotoyose-cli validate --config config.v2.yml
 #
 # 未知のキーは拒否する。名前は空でなく、`..` とパス区切りを含まない slug
 # （英数字と `-` `_` `.`）。秘密の値は書かない。`auth.secret` は secret store の名前、

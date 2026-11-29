@@ -1,14 +1,23 @@
 # Kotoyose の変更履歴
 
-## [2.0.0] - Unreleased
+## [2.0.0] - 2026-11-30
 
-実行系を Python から Pure Rust の Cargo workspace へ移しています。
+- 単一 Cargo workspace に `kotoyose-server`、`kotoyose-cli`、`kotoyose-child-app`、`kotoyose-runtime`、`kotoyose-storage`、`kotoyose-protocol`、`kotoyose-domain` を統合。Pure Rust 化し、Python ランタイムと同梱 Python を除去。TLS は `rustls` で OpenSSL 依存なし。
+- Claude / Codex / ACP / OpenAI 互換 driver、PostgreSQL、会話取り込みを Rust に移行。
+- Claude / Codex / Grok Build / Antigravity の Pure Rust quota probe を Host と mTLS 接続の Child に提供。Cursor は status probe に対応。
+- `assets/console/` から埋め込む v2 ネイティブ Console UI を `/admin/ui` で提供。
+- `kotoyose-child-app` v2.0.0 は Windows / Linux の Pure Rust エージェント。Windows インストーラーは 14 MB、Python 同梱なし。mTLS WebSocket (`:8443`)、`app-update/1`、`Operation::Turn` / `Status` / `Quota` / `SessionCollect` に対応。
+- Linux `bwrap` の `--unshare-all --cap-drop ALL` と、Host secret を除外する厳密な binary/tool ro-bind を適用。
+- 明示的な `Surface::Full` 認可と Child unrestricted 承認を検査。`/admin/browse` と `/admin/imports/run` は allowed-roots を強制。
+- `/admin/settings` と `/admin/config` をマスクし、`output_guard` で出力中の secret を除去。
+- `kotoyose-cli validate --config config.v2.yml` で検証し、`kotoyose-cli migrate-config config.yml --out config.v2.yml` で v1 から移行。
+- Cargo build、`./dev.sh`、systemd の release バイナリ起動へ公開手順を更新。検証は `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`node --test tests/*.mjs assets/console/js/*.test.mjs`。
+- 旧 ACP と実行 API 文書に v2 の提供状況を明記。現行ルーターは `/v1/executions` と `/v1/capabilities` を公開しない。
 
-- **Pure Rust workspace**: `kotoyose-domain`、`kotoyose-protocol`、`kotoyose-storage`、`kotoyose-runtime`、`kotoyose-server`、`kotoyose-cli` と、既存の `kotoyose-child-app` を一つの workspace にまとめました。
-- **ネイティブ driver 4 種**: `claude`、`codex`、`acp`、`openai` を Rust runtime の driver として実装しました。
-- **子機の Pure Rust runner**: 同梱 Python が無い配布では `child-app` の `native_runner` が turn を実行します。
-- **埋め込みコンソール**: 管理コンソールを `kotoyose-server` へ埋め込み、Chat と Providers の JavaScript をディレクトリへ分割しました。
-- **設定移行**: `kotoyose-cli migrate-config` が v1 YAML を Config v2 へ写し、`validate-config` が検証します。見本は `config.v2.example.yml` です。
+## v1 の履歴
+
+以下は当時の実装と配布形態の記録です。
+v2 の手順は [利用ガイド](docs/usage-guide.md) を参照してください。
 
 ## 1.5.1 (2026-11-29)
 
