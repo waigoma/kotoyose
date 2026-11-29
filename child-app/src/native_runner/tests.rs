@@ -259,7 +259,6 @@ async fn rust_session_collection_redacts_every_string_and_rejects_source() {
     );
 }
 
-#[cfg(unix)]
 fn approved_cli(home: &Path, bytes: &[u8]) -> String {
     let document=json!({"schema":"kotoyose.provider-data/1","identity":{"id":"fake-cli","profile_id":"fake-cli","display_name":"Fake CLI","publisher":"Test"},"driver":{"id":"cli.acp","contract_version":1},"platforms":{crate::declarations::platform_key():{"max_capability":"read","install":{"version":"1.0.0","urls":["https://example.com/fake"],"sha256":hash(bytes),"format":"raw","binary":"fake-cli"}}},"connection_kinds":["subscription"],"network":{"download_hosts":["example.com"],"login_hosts":[],"runtime_hosts":[]},"operations":{"login":{"argv":["login"],"timeout_seconds":30},"status":{"argv":["status","--format","json"],"timeout_seconds":15}},"acp":{"argv":["acp","--model","{model}"],"placeholders":["model"]}}).to_string();
     let sha = hash(document.as_bytes());
@@ -532,6 +531,10 @@ fn bundled_windows_declarations_offer_explicit_unrestricted_acp() {
 #[tokio::test]
 async fn approved_windows_providers_are_advertised_in_hello() {
     let home = setup();
+    write_policy(
+        home.path(),
+        json!({"adapters":["claude.agent-sdk","codex.app-server","grok-build","cursor-cli","agy-cli"]}),
+    );
     for mut row in kotoyose_protocol::bundled_declarations() {
         let bytes = b"test executable";
         let mut document: Value = serde_json::from_str(&row.document).unwrap();
@@ -560,6 +563,7 @@ async fn approved_windows_providers_are_advertised_in_hello() {
         .unwrap();
     let providers = hello["providers"].as_array().unwrap();
     for id in ["grok-build", "cursor-cli", "agy-cli"] {
+        assert!(hello["adapters"].as_array().unwrap().contains(&json!(id)));
         assert!(
             providers
                 .iter()
@@ -567,4 +571,47 @@ async fn approved_windows_providers_are_advertised_in_hello() {
                     && provider["capability"] == "unrestricted")
         );
     }
+}
+
+#[tokio::test]
+async fn declaration_store_preview_and_legacy_install_are_advertised() {
+    let home = setup();
+    let bytes = b"test binary";
+    approved_cli(home.path(), bytes);
+    let row = approved_declaration(home.path(), &"ab".repeat(32), "fake-cli", None).unwrap();
+    let pin = &row.platforms[0].install;
+    let current = artifact_root(home.path())
+        .join(&row.id)
+        .join(&pin.version)
+        .join(&pin.sha256);
+    let legacy = home
+        .path()
+        .join("tools/provider-data")
+        .join(&row.profile_id)
+        .join(&pin.sha256);
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    std::fs::rename(current, &legacy).unwrap();
+    let manifest_path = legacy.join("manifest.json");
+    let mut manifest: Value = state::read_json(&manifest_path).unwrap();
+    manifest["artifact"] = json!(format!("sha256:{}", pin.sha256));
+    std::fs::write(manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let preview = declarations::preview(home.path()).unwrap();
+    assert_eq!(preview["offers"][0]["installed"], true);
+    assert_eq!(preview["offers"][0]["status"], "approved");
+    assert_eq!(
+        declarations::advertised(home.path())[0]["provider"],
+        "fake-cli"
+    );
+    let hello = crate::link::hello_frame(home.path(), None, &"ab".repeat(32))
+        .await
+        .unwrap()
+        .payload()
+        .unwrap();
+    assert!(
+        hello["adapters"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("fake-cli"))
+    );
+    assert_eq!(hello["providers"][0]["provider"], "fake-cli");
 }

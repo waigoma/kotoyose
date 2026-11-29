@@ -117,6 +117,18 @@ pub fn replace_checked(
     tmp.write_all(contents)?;
     tmp.as_file().sync_all()?;
     check()?;
+    #[cfg(windows)]
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        ensure!(
+            metadata.is_file() && !metadata.file_type().is_symlink(),
+            "unsafe state file"
+        );
+        let mut permissions = metadata.permissions();
+        if permissions.readonly() {
+            permissions.set_readonly(false);
+            fs::set_permissions(path, permissions)?;
+        }
+    }
     tmp.persist(path)?;
     Ok(())
 }
@@ -646,6 +658,14 @@ fn has_distribution(site: &Path, distribution: &str) -> bool {
 pub fn path_executable(name: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?)
         .filter(|path| !path.as_os_str().is_empty())
+        .filter(|path| {
+            !cfg!(windows)
+                || !path.components().any(|part| {
+                    part.as_os_str()
+                        .to_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("WindowsApps"))
+                })
+        })
         .flat_map(|path| {
             let binary = path.join(name);
             #[cfg(windows)]
@@ -757,6 +777,23 @@ fn uv_tool_dirs() -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[cfg(windows)]
+    #[test]
+    fn replaces_legacy_readonly_file_after_check() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("legacy.json");
+        fs::write(&path, b"old").unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        assert!(
+            replace_checked(&path, b"rejected", |_| Ok(()), || anyhow::bail!("rejected")).is_err()
+        );
+        assert!(fs::metadata(&path).unwrap().permissions().readonly());
+        write_secret(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
 
     #[test]
     fn bundled_python_is_resolved_relative_to_the_app() {

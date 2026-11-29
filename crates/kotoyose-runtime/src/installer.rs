@@ -17,6 +17,7 @@ struct Manifest {
     artifact: String,
     version: String,
     executable: String,
+    #[serde(default)]
     entrypoint_arg_digests: BTreeMap<String, String>,
 }
 fn invalid() -> RuntimeError {
@@ -300,7 +301,13 @@ pub fn verify_install(pin: &InstallPin, root: &Path) -> Result<PathBuf, RuntimeE
         return Err(invalid());
     }
     let manifest: Manifest = serde_json::from_reader(File::open(m)?)?;
-    if manifest.artifact != pin.sha256 || manifest.version != pin.version {
+    if manifest
+        .artifact
+        .strip_prefix("sha256:")
+        .unwrap_or(&manifest.artifact)
+        != pin.sha256
+        || manifest.version != pin.version
+    {
         return Err(invalid());
     }
     let binary = root.join(relative(pin.entrypoint.as_deref().unwrap_or(&pin.binary))?);
@@ -339,7 +346,26 @@ pub fn managed_command(
     root: &Path,
 ) -> Result<Vec<String>, RuntimeError> {
     let pin = &platform(declaration)?.install;
-    let path = verify_install(pin, &release(declaration, pin, root)?)?;
+    let current = release(declaration, pin, root)?;
+    let legacy = root
+        .join(relative(&declaration.profile_id)?)
+        .join(relative(&pin.sha256)?);
+    let mut candidates = vec![current, legacy];
+    if root
+        .file_name()
+        .is_some_and(|name| name == "provider-data-v2")
+    {
+        candidates.push(
+            root.with_file_name("provider-data")
+                .join(relative(&declaration.profile_id)?)
+                .join(relative(&pin.sha256)?),
+        );
+    }
+    let target = candidates
+        .into_iter()
+        .find(|path| path.exists())
+        .ok_or_else(invalid)?;
+    let path = verify_install(pin, &target)?;
     let mut command = vec![path.to_string_lossy().into_owned()];
     for arg in &pin.entrypoint_args {
         command.push(

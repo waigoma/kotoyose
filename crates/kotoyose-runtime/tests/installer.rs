@@ -226,7 +226,7 @@ fn managed_command_resolves_fixed_file_arguments() {
         document: String::new(),
         sha256: String::new(),
         id: "test".into(),
-        profile_id: "test".into(),
+        profile_id: "legacy-profile".into(),
         aliases: vec![],
         display_name: "test".into(),
         publisher: "test".into(),
@@ -277,6 +277,37 @@ fn managed_command_resolves_fixed_file_arguments() {
                 .into_owned()
         ]
     );
+    let legacy_root = dir.path().join("tools/provider-data");
+    let legacy = legacy_root
+        .join(&declaration.profile_id)
+        .join(&declaration.platforms[0].install.sha256);
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    std::fs::rename(binary.parent().unwrap(), &legacy).unwrap();
+    let manifest_path = legacy.join("manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["artifact"] = serde_json::json!(format!(
+        "sha256:{}",
+        declaration.platforms[0].install.sha256
+    ));
+    std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    for root in [&legacy_root, &dir.path().join("tools/provider-data-v2")] {
+        let command = kotoyose_runtime::installer::managed_command(&declaration, root).unwrap();
+        assert_eq!(
+            std::path::Path::new(&command[0]).parent().unwrap(),
+            legacy.canonicalize().unwrap()
+        );
+    }
+    let command = kotoyose_runtime::installer::managed_command(&declaration, &legacy_root).unwrap();
     std::fs::write(&command[1], b"tamper").unwrap();
+    assert!(kotoyose_runtime::installer::managed_command(&declaration, &legacy_root).is_err());
+    std::fs::write(&command[1], b"script").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&command[0], std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(&command[0], b"tampered binary").unwrap();
+    assert!(kotoyose_runtime::installer::managed_command(&declaration, &legacy_root).is_err());
     assert!(kotoyose_runtime::installer::managed_command(&declaration, dir.path()).is_err());
 }

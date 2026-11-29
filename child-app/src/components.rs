@@ -29,6 +29,8 @@ pub struct Provider {
     initial: String,
     tone: String,
     pub driver: String,
+    #[serde(skip_serializing)]
+    cli: String,
     pub packages: Vec<String>,
     aliases: Vec<String>,
     provider: Option<String>,
@@ -127,6 +129,40 @@ pub enum ProbeMode {
     Availability,
     Status,
     Check,
+}
+
+async fn native_probe(_home: &Path, mode: ProbeMode) -> Vec<Probe> {
+    let mut rows = Vec::new();
+    for provider in &catalog().providers {
+        let cli = state::path_executable(&provider.cli);
+        let mut system_version = None;
+        if let Some(path) = &cli
+            && matches!(mode, ProbeMode::Status | ProbeMode::Check)
+            && let Ok(Ok(output)) = timeout(
+                Duration::from_secs(5),
+                command(path).arg("--version").output(),
+            )
+            .await
+            && output.status.success()
+        {
+            system_version = String::from_utf8(output.stdout)
+                .ok()
+                .map(|text| crate::component_output::redact(text.trim(), None));
+        }
+        rows.push(Probe {
+            id: provider.id.clone(),
+            catalog_version: catalog().version.clone(),
+            packages: serde_json::json!({}),
+            system_cli: cli.is_some(),
+            system_version,
+            bundled_cli: false,
+            choice: state::CliChoice::System,
+            turns_supported: true,
+            sdk_importable: true,
+            managed_available: false,
+        });
+    }
+    rows
 }
 
 async fn probe(home: &Path, python: &Path, mode: ProbeMode) -> Result<Vec<Probe>> {
@@ -251,6 +287,14 @@ pub async fn available(
     let _guard = COMPONENT_LOCK
         .try_read()
         .map_err(|_| AvailabilityError::Busy)?;
+    if crate::native_runner::is_default() {
+        return Ok(catalog()
+            .providers
+            .iter()
+            .filter(|row| matches!(row.driver.as_str(), "claude.agent-sdk" | "codex.app-server"))
+            .map(|row| row.driver.clone())
+            .collect());
+    }
     let mut cache = AVAILABILITY.lock().await;
     let cached = cache.get_or_insert_with(|| CachedAvailability {
         home: home.to_owned(),
@@ -399,6 +443,16 @@ pub async fn status(
             error: Some(messages::COMPONENT_BUSY),
         };
     };
+    if crate::native_runner::is_default() {
+        return Status {
+            providers,
+            installed: native_probe(home, mode).await,
+            can_manage_packages: false,
+            needs_reinstall: vec![],
+            auto_repair: repairs.reconcile(&[]),
+            error: None,
+        };
+    }
     let needs_reinstall: Vec<_> = providers
         .iter()
         .filter(|provider| {
@@ -673,6 +727,50 @@ async fn progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_status_without_python_on_path() {
+        const MARKER: &str = "KOTOYOSE_NATIVE_PROBE_TEST";
+        if std::env::var_os(MARKER).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "components::tests::native_status_without_python_on_path",
+                    "--nocapture",
+                ])
+                .env(MARKER, "1")
+                .env("PATH", "")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        assert!(crate::native_runner::is_default());
+        let home = tempfile::tempdir().unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for mode in [ProbeMode::Availability, ProbeMode::Status, ProbeMode::Check] {
+                let status = status(home.path(), None, mode, &AutoRepairs::default()).await;
+                assert_eq!(status.error, None);
+                assert!(!status.can_manage_packages);
+                assert!(status.needs_reinstall.is_empty());
+                assert_eq!(status.installed.len(), catalog().providers.len());
+                assert!(
+                    status
+                        .installed
+                        .iter()
+                        .all(|row| !row.system_cli && row.system_version.is_none())
+                );
+            }
+            assert_eq!(
+                available(home.path(), None, &[]).await.unwrap(),
+                vec!["claude.agent-sdk", "codex.app-server"]
+            );
+        });
+    }
 
     #[test]
     fn previous_provider_metadata_and_markers_are_carried() {

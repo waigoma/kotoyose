@@ -21,7 +21,6 @@ fn secure(path: &Path) -> Result<()> {
         );
     }
     state::private_dir(path)?;
-    state::protect_secret(path)?;
     Ok(())
 }
 
