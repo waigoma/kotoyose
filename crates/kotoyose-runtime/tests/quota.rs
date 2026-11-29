@@ -390,6 +390,7 @@ async fn unsupported_missing_binary_and_skip_heavy_calls() {
 mod unix {
     use super::*;
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use chrono::Timelike;
 
     fn script(provider: &str, body: &str) -> (tempfile::TempDir, QuotaProbeRequest) {
         let dir = tempfile::tempdir().unwrap();
@@ -412,7 +413,7 @@ printf '%s\n' '{"method":"notification"}' '{"id":1,"result":{}}'
 IFS= read -r initialized
 case "$initialized" in *'"method":"initialized"'*) ;; *) exit 3;; esac
 IFS= read -r account
-case "$account" in *'"refreshToken":false'*) ;; *) exit 4;; esac
+case "$account" in *'"refreshToken":'"${EXPECT_REFRESH:-false}"*) ;; *) exit 4;; esac
 printf '%s\n' '{"id":2,"result":{"account":{"planType":{"value":"plus"}}}}'
 IFS= read -r rates
 case "$rates" in *'account/rateLimits/read'*) ;; *) exit 5;; esac
@@ -426,8 +427,9 @@ IFS= read -r ignored || :
         let auth = dir.path().join("auth.json");
         for (expiry, expected) in [
             (Utc::now() + chrono::Duration::hours(100), "ok"),
+            (Utc::now() + chrono::Duration::hours(60), "ok"),
             (Utc::now() + chrono::Duration::hours(1), "expiring"),
-            (Utc::now() - chrono::Duration::hours(1), "expired"),
+            (Utc::now() - chrono::Duration::hours(1), "ok"),
         ] {
             let jwt = format!(
                 "head.{}.SECRET",
@@ -439,17 +441,106 @@ IFS= read -r ignored || :
             )
             .unwrap();
             req.auth_file = Some(auth.clone());
+            req.env.insert(
+                "EXPECT_REFRESH".into(),
+                (expiry <= Utc::now() + chrono::Duration::days(3)).to_string(),
+            );
             let r = probe_quota(&req).await;
             assert_eq!(r.auth, expected, "{r:?}");
             assert_eq!(r.plan.as_deref(), Some("plus"));
             assert_eq!(r.quota[0].used_percent, 42.0);
-            assert!(r.expires_at.is_some());
+            assert_eq!(r.expires_at.is_some(), expiry > Utc::now());
             assert!(r.last_error.is_none());
         }
         req.auth_file = None;
         req.env
             .insert("CODEX_HOME".into(), dir.path().display().to_string());
-        assert_eq!(probe_quota(&req).await.auth, "expired");
+        assert_eq!(probe_quota(&req).await.auth, "ok");
+    }
+
+    fn jwt(expiry: DateTime<Utc>) -> String {
+        format!(
+            "head.{}.signature",
+            URL_SAFE_NO_PAD.encode(json!({"exp":expiry.timestamp()}).to_string())
+        )
+    }
+
+    #[tokio::test]
+    async fn codex_uses_latest_token_expiry() {
+        let (dir, mut req) = script("codex", CODEX);
+        let later = Utc::now() + chrono::Duration::days(10);
+        let earlier = Utc::now() - chrono::Duration::days(1);
+        let auth = dir.path().join("auth.json");
+        req.auth_file = Some(auth.clone());
+        for (id, access) in [(earlier, later), (later, earlier)] {
+            std::fs::write(
+                &auth,
+                json!({"tokens":{"id_token":jwt(id),"access_token":jwt(access)}}).to_string(),
+            )
+            .unwrap();
+            let r = probe_quota(&req).await;
+            assert_eq!(r.auth, "ok", "{r:?}");
+            assert_eq!(
+                r.expires_at,
+                Some(later.with_nanosecond(0).unwrap().to_rfc3339())
+            );
+            assert!(r.last_error.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_rereads_persisted_refresh_expiry() {
+        let refreshed = Utc::now() + chrono::Duration::days(10);
+        let body = CODEX.replace(
+            "printf '%s\\n' '{\"id\":2,\"result\":{\"account\":{\"planType\":{\"value\":\"plus\"}}}}'",
+            &format!(
+                "printf '%s\\n' '{}' > \"$EXPECTED_HOME/auth.json\"\nprintf '%s\\n' '{{\"id\":2,\"result\":{{\"account\":{{\"planType\":{{\"value\":\"plus\"}}}}}}}}'",
+                json!({"tokens":{"access_token":jwt(refreshed)}})
+            ),
+        );
+        assert_ne!(body, CODEX);
+        let (dir, mut req) = script("codex", &body);
+        let auth = dir.path().join("auth.json");
+        std::fs::write(
+            &auth,
+            json!({"tokens":{"access_token":jwt(Utc::now() - chrono::Duration::hours(1))}})
+                .to_string(),
+        )
+        .unwrap();
+        req.auth_file = Some(auth);
+        req.env.insert("EXPECT_REFRESH".into(), "true".into());
+        let r = probe_quota(&req).await;
+        assert_eq!(r.auth, "ok", "{r:?}");
+        assert_eq!(
+            r.expires_at,
+            Some(refreshed.with_nanosecond(0).unwrap().to_rfc3339())
+        );
+        assert!(r.last_error.is_none());
+    }
+
+    #[tokio::test]
+    async fn codex_stale_expiry_is_preserved_without_successful_quota_rpc() {
+        for fetch_quota in [false, true] {
+            let body = CODEX.replace(
+                r#"{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":42,"windowDurationMins":300}}}}"#,
+                r#"{"id":3,"error":{"message":"unavailable"}}"#,
+            );
+            let (dir, mut req) = script("codex", &body);
+            let auth = dir.path().join("auth.json");
+            std::fs::write(
+                &auth,
+                json!({"tokens":{"access_token":jwt(Utc::now() - chrono::Duration::hours(1))}})
+                    .to_string(),
+            )
+            .unwrap();
+            req.auth_file = Some(auth);
+            req.fetch_quota = fetch_quota;
+            req.env.insert("EXPECT_REFRESH".into(), "true".into());
+            let r = probe_quota(&req).await;
+            assert_eq!(r.auth, "expired", "{r:?}");
+            assert!(r.expires_at.is_some());
+            assert_eq!(r.last_error.is_some(), fetch_quota);
+        }
     }
 
     #[tokio::test]
@@ -475,6 +566,30 @@ read -r a && exit 10
     }
 
     #[tokio::test]
+    async fn grok_waits_for_initialize_before_billing() {
+        let (_dir, mut req) = script(
+            "grok",
+            r#"
+import json, os, select
+assert json.loads(os.read(0, 4096))["id"] == 1
+assert not select.select([0], [], [], 0.1)[0], "billing arrived before initialize completed"
+print(json.dumps({"id": 1, "result": {}}), flush=True)
+assert json.loads(os.read(0, 4096))["id"] == 2
+print(json.dumps({"method": "progress"}), flush=True)
+print(json.dumps({"id": 2, "result": {"subscription_tier": "pro"}}), flush=True)
+os.read(0, 4096)
+"#,
+        );
+        let path = PathBuf::from(&req.prefix_args[0]);
+        let body = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, body.strip_prefix("set -eu\n").unwrap()).unwrap();
+        req.binary = "/usr/bin/python3".into();
+        let r = probe_quota(&req).await;
+        assert_eq!(r.auth, "ok", "{r:?}");
+        assert!(r.last_error.is_none());
+    }
+
+    #[tokio::test]
     async fn grok_stdio_billing_and_auth_error() {
         let (_dir, req) = script(
             "grok",
@@ -482,9 +597,10 @@ read -r a && exit 10
 [ "$*" = 'agent stdio' ]
 read -r init
 case "$init" in *'"protocolVersion":1'*) ;; *) exit 2;; esac
+printf '%s\n' '{"id":1,"result":{}}'
 read -r billing
 case "$billing" in *'_x.ai/billing'*) ;; *) exit 3;; esac
-printf '%s\n' '{"id":1,"result":{}}' '{"method":"progress"}' '{"id":2,"result":{"subscription_tier":"pro","config":{"creditUsagePercent":{"val":37}}}}'
+printf '%s\n' '{"method":"progress"}' '{"id":2,"result":{"subscription_tier":"pro","config":{"creditUsagePercent":{"val":37}}}}'
 read -r a || :
 "#,
         );
@@ -492,15 +608,31 @@ read -r a || :
         assert_eq!(r.auth, "ok", "{r:?}");
         assert_eq!(r.quota[0].used_percent, 37.0);
         for output in [
-            "printf '%s\\n' '{\"id\":2,\"error\":{\"message\":\"unauthorized SECRET_TOKEN\"}}'",
+            "printf '%s\\n' '{\"id\":1,\"result\":{}}'\nread -r a\nprintf '%s\\n' '{\"id\":2,\"error\":{\"message\":\"unauthorized SECRET_TOKEN\"}}'",
             "printf '%s\\n' '{\"id\":1,\"error\":{\"message\":\"not authenticated SECRET_TOKEN\"}}'",
             "printf '%s\\n' 'not logged in SECRET_TOKEN' >&2",
         ] {
-            let (_dir, req) = script("grok", &format!("read -r a\nread -r a\n{output}"));
+            let (_dir, req) = script("grok", &format!("read -r a\n{output}"));
             let r = probe_quota(&req).await;
             assert_eq!(r.auth, "logged_out", "{r:?}");
             assert!(r.last_error.is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn grok_initialize_failure_stops_before_billing() {
+        let (_dir, req) = script(
+            "grok",
+            r#"
+read -r init
+printf '%s\n' '{"id":1,"error":{"message":"initialize failed SECRET_TOKEN"}}'
+read -r billing && exit 2
+"#,
+        );
+        let r = probe_quota(&req).await;
+        assert_eq!(r.auth, "unknown");
+        assert_eq!(r.last_error.as_deref(), Some("Quota probe failed"));
+        assert!(r.quota.is_empty());
     }
 
     #[tokio::test]

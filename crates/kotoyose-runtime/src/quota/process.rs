@@ -172,8 +172,7 @@ impl Rpc {
             };
             // Codex は jsonrpc を省略する。通知は id の一致だけで除外する。
             let response_id = v.get("id").and_then(Value::as_u64);
-            // Grok は initialize と billing を連続送信するため、先行する初期化エラーも拾う。
-            if response_id == Some(id) || (response_id == Some(1) && v.get("error").is_some()) {
+            if response_id == Some(id) {
                 return Ok(v);
             }
         }
@@ -201,6 +200,7 @@ async fn codex_expiry(req: &QuotaProbeRequest) -> Option<String> {
     let mut bytes = Vec::new();
     f.take(OUTPUT_LIMIT).read_to_end(&mut bytes).await.ok()?;
     let p: Value = serde_json::from_slice(&bytes).ok()?;
+    let mut latest = None;
     for key in ["id_token", "access_token"] {
         let Some(token) = p
             .get("tokens")
@@ -219,10 +219,10 @@ async fn codex_expiry(req: &QuotaProbeRequest) -> Option<String> {
             continue;
         };
         if let Some(exp) = claim.get("exp").and_then(timestamp) {
-            return Some(exp.to_rfc3339());
+            latest = Some(latest.map_or(exp, |previous: chrono::DateTime<Utc>| previous.max(exp)));
         }
     }
-    None
+    latest.map(|exp| exp.to_rfc3339())
 }
 
 async fn codex(req: &QuotaProbeRequest, cwd: &Path, r: &mut QuotaResult) -> io::Result<()> {
@@ -233,6 +233,10 @@ async fn codex(req: &QuotaProbeRequest, cwd: &Path, r: &mut QuotaResult) -> io::
     {
         r.auth = "expired".into();
     }
+    let refresh_token = r.expires_at.as_deref().is_some_and(|s| {
+        DateTime::parse_from_rfc3339(s)
+            .is_ok_and(|expiry| expiry <= Utc::now() + chrono::Duration::days(3))
+    });
     let mut rpc = Rpc::spawn(req, pinned_quota_command("codex").unwrap(), cwd)?;
     rpc.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"kotoyose-quota-probe","version":"2.0.0"}}})).await?;
     let init = rpc.response(1).await?;
@@ -242,7 +246,7 @@ async fn codex(req: &QuotaProbeRequest, cwd: &Path, r: &mut QuotaResult) -> io::
     rpc.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))
         .await?;
     rpc.send(
-        json!({"jsonrpc":"2.0","id":2,"method":"account/read","params":{"refreshToken":false}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"account/read","params":{"refreshToken":refresh_token}}),
     )
     .await?;
     let account = rpc.response(2).await?;
@@ -254,6 +258,9 @@ async fn codex(req: &QuotaProbeRequest, cwd: &Path, r: &mut QuotaResult) -> io::
         .and_then(|v| v.get("account"))
         .ok_or_else(|| io::Error::other("Invalid account response"))?;
     let logged_in = !account.is_null();
+    if logged_in && refresh_token {
+        r.expires_at = codex_expiry(req).await.or(r.expires_at.take());
+    }
     r.auth = expiry_auth(r.expires_at.as_deref(), logged_in, Utc::now()).into();
     r.plan = plan(account);
     if logged_in && req.fetch_quota {
@@ -262,6 +269,11 @@ async fn codex(req: &QuotaProbeRequest, cwd: &Path, r: &mut QuotaResult) -> io::
         let rates = rpc.response(3).await?;
         if rates.get("error").is_some() {
             return Err(io::Error::other("RPC quota failed"));
+        }
+        r.auth = expiry_auth(r.expires_at.as_deref(), true, Utc::now()).into();
+        if r.auth == "expired" {
+            r.auth = "ok".into();
+            r.expires_at = None;
         }
         let parsed = parse_codex_rate_limits(&rates);
         r.quota = parsed.quota;
@@ -274,6 +286,22 @@ async fn codex(req: &QuotaProbeRequest, cwd: &Path, r: &mut QuotaResult) -> io::
 async fn grok(req: &QuotaProbeRequest, cwd: &Path, r: &mut QuotaResult) -> io::Result<()> {
     let mut rpc = Rpc::spawn(req, pinned_quota_command("grok").unwrap(), cwd)?;
     rpc.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}})).await?;
+    let init = rpc.response(1).await;
+    if init.as_ref().is_err() || init.as_ref().is_ok_and(|v| v.get("error").is_some()) {
+        let stderr = rpc.finish().await;
+        if login_required(&stderr) {
+            r.auth = "logged_out".into();
+            return Ok(());
+        }
+        let init = init?;
+        if let Some(error) = init.get("error") {
+            if login_required(&error.to_string()) {
+                r.auth = "logged_out".into();
+                return Ok(());
+            }
+            return Err(io::Error::other("RPC initialize failed"));
+        }
+    }
     rpc.send(json!({"jsonrpc":"2.0","id":2,"method":"_x.ai/billing","params":{}}))
         .await?;
     let response = rpc.response(2).await;

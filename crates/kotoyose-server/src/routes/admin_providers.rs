@@ -125,6 +125,7 @@ async fn command(
     args: &[&str],
     config_env: Option<(&str, &str)>,
     user_home: Option<&str>,
+    timeout: Duration,
 ) -> Option<std::process::Output> {
     let mut cmd = tokio::process::Command::new(bin);
     cmd.args(args)
@@ -136,13 +137,10 @@ async fn command(
     if let Some(dir) = user_home {
         cmd.env("HOME", expand(dir));
     }
-    tokio::time::timeout(Duration::from_secs(4), cmd.output())
-        .await
-        .ok()?
-        .ok()
+    tokio::time::timeout(timeout, cmd.output()).await.ok()?.ok()
 }
 async fn version(bin: &std::path::Path) -> Option<String> {
-    let output = command(bin, &["--version"], None, None).await?;
+    let output = command(bin, &["--version"], None, None, Duration::from_secs(3)).await?;
     if !output.status.success() {
         return None;
     }
@@ -202,6 +200,7 @@ async fn file_subscription(conn: &Connection, bin: &std::path::Path) -> Value {
                 &["status", "--format", "json"],
                 config_dir.as_deref().map(|dir| ("CURSOR_CONFIG_DIR", dir)),
                 user_home.as_deref().or(config_dir.as_deref()),
+                Duration::from_secs(12),
             )
             .await
         {
@@ -216,6 +215,7 @@ async fn file_subscription(conn: &Connection, bin: &std::path::Path) -> Value {
                 &["models"],
                 config_dir.as_deref().map(|dir| ("GROK_HOME", dir)),
                 user_home.as_deref().or(config_dir.as_deref()),
+                Duration::from_secs(12),
             )
             .await
         {
