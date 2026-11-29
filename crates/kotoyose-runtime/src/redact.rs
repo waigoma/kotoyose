@@ -3,7 +3,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?-u:\b)(?:sk-(?:ant-|proj-)?[a-z0-9_-]+|xai-[a-z0-9_-]+|gh[pos]_[a-z0-9_]+|github_pat_[a-z0-9_]+|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|Bearer\s+[a-z0-9._~+/=-]{8,})")
+    Regex::new(r"(?i)(?-u:\b)(?:sk-(?:ant-|proj-)?[a-z0-9_-]+|xai-[a-z0-9_-]+|kys_[a-z0-9_-]{8,}|gh[pos]_[a-z0-9_]+|github_pat_[a-z0-9_]+|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|Bearer\s+[a-z0-9._~+/=-]{8,})")
         .expect("static token pattern")
 });
 
@@ -110,6 +110,7 @@ impl OutputGuard {
             "AKIA",
             "AIza",
             "glpat-",
+            "kys_",
             "-----BEGIN ",
         ] {
             for (start, _) in self.pending.match_indices(prefix) {
@@ -184,6 +185,7 @@ mod audit_tests {
             format!("AKIA{}", "A".repeat(16)),
             format!("AIza{}", "a".repeat(35)),
             format!("glpat-{}", "a".repeat(20)),
+            format!("kys_{}", "x".repeat(16)),
             format!(
                 "{}{}\nabc\ndef\n{}{}",
                 "-----BEGIN ", "RSA PRIVATE KEY-----", "-----END ", "RSA PRIVATE KEY-----"

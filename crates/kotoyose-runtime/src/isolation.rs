@@ -38,7 +38,7 @@ pub fn safe_env() -> BTreeMap<OsString, OsString> {
 pub fn validate_cwd(cwd: &Path, roots: &[PathBuf]) -> Result<PathBuf, RuntimeError> {
     let actual = cwd.canonicalize()?;
     if !actual.is_dir()
-        || !safe_tool_directory(&actual)
+        || !safe_writable_directory(&actual)
         || !roots
             .iter()
             .any(|r| r.canonicalize().is_ok_and(|r| actual.starts_with(r)))
@@ -210,7 +210,7 @@ pub fn isolated_command_with_mounts(
         }
         if let Some(cwd) = cwd {
             let cwd = existing_directory(cwd)?;
-            if !safe_tool_directory(&cwd) {
+            if !safe_writable_directory(&cwd) {
                 return Err(RuntimeError::IsolationError(
                     "unsafe working directory".into(),
                 ));
@@ -228,7 +228,7 @@ pub fn isolated_command_with_mounts(
         }
         if let Some(home) = home_dir {
             let source = existing_directory(home)?;
-            if !safe_tool_directory(&source) {
+            if !safe_writable_directory(&source) {
                 return Err(RuntimeError::IsolationError(
                     "unsafe authentication directory".into(),
                 ));
@@ -299,8 +299,28 @@ fn safe_tool_directory(path: &Path) -> bool {
                 return false;
             }
         }
+        if within_directory(&path, &home.join(".local/share/kotoyose/child")) {
+            return false;
+        }
     }
     true
+}
+
+/// cwd や認証ディレクトリのように書き込みを許し得る場所。tools は読み取り専用の公開に限る。
+fn safe_writable_directory(path: &Path) -> bool {
+    safe_tool_directory(path)
+        && path.canonicalize().is_ok_and(|path| {
+            std::env::var_os("HOME").is_none_or(|home| {
+                let home = PathBuf::from(home);
+                let home = home.canonicalize().unwrap_or(home);
+                !within_directory(&path, &home.join(".local/share/kotoyose/tools"))
+            })
+        })
+}
+
+/// 解決済みの path が root 自身かその配下かを、root の字句パスと実パスの両方で判定する。
+fn within_directory(path: &Path, root: &Path) -> bool {
+    path.starts_with(root) || root.canonicalize().is_ok_and(|root| path.starts_with(root))
 }
 
 #[cfg(target_os = "linux")]
@@ -415,6 +435,52 @@ mod tests {
         assert!(!safe_tool_directory(Path::new("/")));
         if let Some(home) = std::env::var_os("HOME") {
             assert!(!safe_tool_directory(Path::new(&home)));
+        }
+    }
+
+    /// HOME を差し替えるため、同じテストを別プロセスで再実行する。
+    #[test]
+    fn child_state_is_forbidden_and_tools_are_never_writable() {
+        const MARKER: &str = "KOTOYOSE_TEST_ISOLATED_HOME";
+        if std::env::var_os(MARKER).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "isolation::tests::child_state_is_forbidden_and_tools_are_never_writable",
+                ])
+                .env("HOME", home.path())
+                .env(MARKER, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{stdout}");
+            assert!(stdout.contains("1 passed"), "{stdout}");
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let data = home.join(".local/share/kotoyose");
+        for name in ["child/nested", "tools/grok", "child-updates", "work"] {
+            std::fs::create_dir_all(data.join(name)).unwrap();
+        }
+        let roots = std::slice::from_ref(&home);
+        let link = home.join("link");
+        std::os::unix::fs::symlink(data.join("child"), &link).unwrap();
+        for path in [data.join("child"), data.join("child/nested"), link] {
+            assert!(!safe_tool_directory(&path), "{path:?}");
+            assert!(!safe_executable_parent(&path), "{path:?}");
+            assert!(validate_cwd(&path, roots).is_err(), "{path:?}");
+        }
+        for path in [data.join("tools"), data.join("tools/grok")] {
+            assert!(safe_executable_parent(&path), "{path:?}");
+            assert!(!safe_writable_directory(&path), "{path:?}");
+            assert!(validate_cwd(&path, roots).is_err(), "{path:?}");
+        }
+        for path in [data.join("child-updates"), data.join("work")] {
+            assert!(validate_cwd(&path, roots).is_ok(), "{path:?}");
+        }
+        for path in data.ancestors().take(4) {
+            assert!(!safe_tool_directory(path), "{path:?}");
         }
     }
 }

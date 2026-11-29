@@ -5,17 +5,14 @@ use axum::{
     extract::{Path, Query, State},
     http::{StatusCode, request::Parts},
 };
+use kotoyose_domain::McpServer;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
 macro_rules! crud {
     ($list:ident, $put:ident, $delete:ident, $field:ident) => {
-        pub async fn $list(_admin:RequireAdmin, State(state):State<Arc<AppState>>) -> Json<Value> {
-            let mut value = json!({stringify!($field): state.config.read().await.$field});
-            if stringify!($field) == "mcps" { super::admin_providers::mask_inline_secrets(&mut value); }
-            Json(value)
-        }
+        crud!($list, $delete, $field);
         pub async fn $put(_admin:RequireAdmin, State(state):State<Arc<AppState>>, Path(name):Path<String>, parts:Parts, Json(body):Json<Value>) -> Result<Json<Value>,AppError> {
             require_admin_csrf(&parts)?;
             let mut guard=state.config.write().await;
@@ -25,6 +22,13 @@ macro_rules! crud {
             state.write_config(&config).await?;
             *guard=config;
             Ok(Json(json!({"status":"ok","name":name})))
+        }
+    };
+    ($list:ident, $delete:ident, $field:ident) => {
+        pub async fn $list(_admin:RequireAdmin, State(state):State<Arc<AppState>>) -> Json<Value> {
+            let mut value = json!({stringify!($field): state.config.read().await.$field});
+            if stringify!($field) == "mcps" { super::admin_providers::mask_inline_secrets(&mut value); }
+            Json(value)
         }
         pub async fn $delete(_admin:RequireAdmin, State(state):State<Arc<AppState>>, Path(name):Path<String>, parts:Parts) -> Result<Json<Value>,AppError> {
             require_admin_csrf(&parts)?;
@@ -40,9 +44,70 @@ macro_rules! crud {
 
 crud!(aliases, put_alias, delete_alias, aliases);
 crud!(pools, put_pool, delete_pool, pools);
-crud!(mcps, put_mcp, delete_mcp, mcps);
+crud!(mcps, delete_mcp, mcps);
 crud!(prompts, put_prompt, delete_prompt, prompts);
 crud!(skills, put_skill, delete_skill, skills);
+
+/// 一覧で伏せた `***` は、同名 MCP の同じ env / headers キーに保存済みの値へ戻す。
+pub async fn put_mcp(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    parts: Parts,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, AppError> {
+    require_admin_csrf(&parts)?;
+    let mut entry: McpServer = serde_json::from_value(body).map_err(|_| {
+        AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid configuration entry",
+        )
+    })?;
+    let mut guard = state.config.write().await;
+    restore_masked_values(&mut entry, guard.mcps.get(&name))?;
+    let mut config = guard.clone();
+    config.mcps.insert(name.clone(), entry);
+    state.write_config(&config).await?;
+    *guard = config;
+    Ok(Json(json!({"status":"ok","name":name})))
+}
+
+fn restore_masked_values(
+    next: &mut McpServer,
+    current: Option<&McpServer>,
+) -> Result<(), AppError> {
+    let (values, saved) = match next {
+        McpServer::Stdio { env, .. } => (
+            env,
+            match current {
+                Some(McpServer::Stdio { env, .. }) => Some(env),
+                _ => None,
+            },
+        ),
+        McpServer::Http { headers, .. } | McpServer::Sse { headers, .. } => (
+            headers,
+            match current {
+                Some(McpServer::Http { headers, .. } | McpServer::Sse { headers, .. }) => {
+                    Some(headers)
+                }
+                _ => None,
+            },
+        ),
+    };
+    for (key, value) in values.iter_mut().filter(|(_, value)| *value == "***") {
+        *value = saved
+            .and_then(|saved| saved.get(key))
+            .ok_or_else(|| {
+                AppError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "masked placeholder '***' has no existing value to preserve",
+                )
+            })?
+            .clone();
+    }
+    Ok(())
+}
+
 pub async fn pool_state(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({"pools":*state.pool_state.read().await}))
 }

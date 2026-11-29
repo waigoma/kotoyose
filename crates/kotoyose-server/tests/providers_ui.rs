@@ -691,3 +691,95 @@ async fn mcp_and_config_secrets_are_masked_and_references_report_usage() {
         .unwrap();
     assert_eq!(unused["used_by"], json!([]));
 }
+
+#[tokio::test]
+async fn put_mcp_preserves_masked_secrets_and_rejects_unknown_placeholders() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    let mut config = ConfigV2::default();
+    config.mcps.insert("local".into(), serde_json::from_value(json!({"type":"stdio","command":"mcp","args":["--old"],"env":{"API_KEY":"original-secret"}})).unwrap());
+    config.mcps.insert("remote".into(), serde_json::from_value(json!({"type":"http","url":"https://example.invalid","headers":{"Authorization":"original-header"}})).unwrap());
+    let state = AppState::new(
+        config,
+        Some(path.clone()),
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        None,
+    );
+    let app = build_router(state.clone());
+
+    let edited = json!({"type":"stdio","command":"mcp","args":["--new"],"env":{"API_KEY":"***"}});
+    assert_eq!(
+        request(&app, "PUT", "/admin/mcps/local", edited.clone(), false)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(&app, "PUT", "/admin/mcps/local", edited.clone(), true)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let expected = json!({"type":"stdio","command":"mcp","args":["--new"],"env":{"API_KEY":"original-secret"}});
+    assert_eq!(
+        serde_json::to_value(&state.config.read().await.mcps["local"]).unwrap(),
+        expected
+    );
+
+    // Http と Sse は同じ headers を引き継ぐ。
+    let remote =
+        json!({"type":"sse","url":"https://example.invalid/sse","headers":{"Authorization":"***"}});
+    assert_eq!(
+        request(&app, "PUT", "/admin/mcps/remote", remote, true)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        serde_json::to_value(&state.config.read().await.mcps["remote"]).unwrap()["headers"]["Authorization"],
+        "original-header"
+    );
+
+    let before = state.config.read().await.clone();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    for (name, body) in [
+        ("brand-new", edited),
+        (
+            "local",
+            json!({"type":"stdio","command":"mcp","env":{"API_KEY":"***","NEW_KEY":"***"}}),
+        ),
+        (
+            "local",
+            json!({"type":"http","url":"https://example.invalid","headers":{"API_KEY":"***"}}),
+        ),
+    ] {
+        let (status, error) =
+            request(&app, "PUT", &format!("/admin/mcps/{name}"), body, true).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            error
+                .to_string()
+                .contains("masked placeholder '***' has no existing value to preserve")
+        );
+    }
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            "/admin/mcps/local",
+            json!({"type":"stdio","command":" ","env":{"API_KEY":"***"}}),
+            true
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(*state.config.read().await, before);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+    let persisted = ConfigV2::from_yaml_str(&saved).unwrap();
+    assert_eq!(
+        serde_json::to_value(&persisted.mcps["local"]).unwrap(),
+        expected
+    );
+}
