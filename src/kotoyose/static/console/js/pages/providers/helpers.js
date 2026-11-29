@@ -144,7 +144,7 @@ export function chevronIcon() {
 }
 
 function routesUsingConnection(config, connId) {
-  return Object.entries(config.routes || {})
+  return Object.entries(config.aliases || {})
     .filter(([, route]) => route && route.connection === connId)
     .map(([name]) => name)
     .sort();
@@ -152,7 +152,7 @@ function routesUsingConnection(config, connId) {
 
 export function normalizeConnections(config, connResponse) {
   if (connResponse && Array.isArray(connResponse.connections)) {
-    return connResponse.connections;
+    return connResponse.connections.map((conn) => ({ ...conn, routes: routesUsingConnection(config, conn.id) }));
   }
   return Object.entries(config.connections || {})
     .sort(([a], [b]) => a.localeCompare(b))
@@ -161,54 +161,6 @@ export function normalizeConnections(config, connResponse) {
       ...conn,
       routes: routesUsingConnection(config, id),
     }));
-}
-
-export function connectionBody(values, catalog = {}) {
-  const body = {
-    provider: values.provider.trim(),
-    kind: values.kind,
-  };
-  const cli = cliConnection(catalog, body.provider, body.kind);
-  if (values.kind === "subscription") {
-    if (isClaudeSubscription(body.provider, values.kind)) {
-      const mode = values.claudeAuthMode;
-      const configDir = (values.configDir || "").trim();
-      const secret = (values.secret || "").trim();
-      if (mode === "config_dir") {
-        if (configDir) body.config_dir = configDir;
-      } else if (mode === "secret") {
-        if (secret) body.secret = secret;
-      } else {
-        if (configDir) body.config_dir = configDir;
-        if (secret) body.secret = secret;
-      }
-    } else if (cli?.profile) {
-      const configDir = (values.configDir || "").trim();
-      if (configDir) body.config_dir = configDir;
-      body.profile = values.profile || cli.profile;
-      const home = (values.home || "").trim();
-      if (home) body.home = home;
-    } else {
-      const home = (values.home || "").trim();
-      if (home) body.home = home;
-      if (body.provider.toLowerCase() === "codex") {
-        const authFile = (values.authFile || "").trim();
-        if (authFile) body.auth_file = authFile;
-      }
-    }
-  } else if (values.kind === "api_key") {
-    body.secret = (values.secret || "").trim();
-  } else if (values.kind === "endpoint") {
-    body.endpoint = (values.endpoint || "").trim();
-    body.secret = (values.secret || "").trim();
-  }
-  body.data_policy = values.dataPolicy;
-  const quotaFrom = (values.quotaFrom || "").trim();
-  if (quotaFrom) body.quota_from = quotaFrom;
-  if (values.showQuota !== undefined) {
-    body.show_quota = Boolean(values.showQuota);
-  }
-  return body;
 }
 
 export function field(label, control, { wide = false, hint = null } = {}) {

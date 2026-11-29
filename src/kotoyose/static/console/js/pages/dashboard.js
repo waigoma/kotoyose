@@ -1,12 +1,13 @@
 // Dashboard: what needs attention, and the latest requests. Uses only the existing admin reads.
 
-import { childConnectionBadge, cliVersionLabel, providerOf, providerPanels } from "../provider-ui.js";
+import { cliVersionLabel, providerOf, providerPanels } from "../provider-ui.js";
 import { api } from "../api.js";
 import { setNavCount } from "../nav.js";
 import { dot, el, errorLine, rowMeta, responsiveTable } from "../dom.js";
-import { BLOCKED_STATES, authLabel, count, timeLabel } from "../format.js";
+import { count, timeLabel } from "../format.js";
 import {
   connectionAuthBadge,
+  connectionAttention,
   connectionHash,
   quotaSignature,
   renderCompactQuota,
@@ -15,60 +16,29 @@ import {
 
 const ACTIVITY_LIMIT = 10;
 
-function routeHref(name) {
-  return `#/routes/${encodeURIComponent(name)}`;
-}
-
 /** Items that need a person, built from the config, pool state, and connection health. */
 export function attentionItems(config, pools, connections = []) {
   const items = [];
   for (const conn of connections || []) {
     const state = (conn && conn.state) || {};
-    const auth = state.auth;
-    if (auth === "expired" || auth === "logged_out" || auth === "expiring") {
-      const statusText = childConnectionBadge(state)?.label || authLabel(state);
+    const attention = connectionAttention(conn);
+    if (attention.needsAttention) {
+      const statusText = attention.reasons.join(", ");
       const detailParts = [conn.provider, conn.kind];
       if (state.plan) detailParts.push(state.plan);
       if (state.last_error) detailParts.push(state.last_error);
       items.push({
-        tone: auth === "expiring" ? "warning" : "negative",
+        tone: attention.severity || "warning",
         title: `Connection ${conn.id}: ${statusText}`,
         detail: detailParts,
         action: { label: "Open connection", href: connectionHash(conn.id) },
       });
     }
   }
-  for (const [name, sanction] of Object.entries(config.route_sanctions || {})) {
-    if (sanction.sanction === "needs_ack") {
-      items.push({
-        tone: "warning",
-        ring: true,
-        title: `Route ${name} needs acknowledgement`,
-        detail: sanction.sanction_reasons?.length ? sanction.sanction_reasons : "Outside the official surface",
-        action: { label: "Open route", href: routeHref(name) },
-      });
-    } else if (sanction.ack_stale) {
-      items.push({
-        tone: "warning",
-        title: `The acknowledgement for ${name} is out of date`,
-        detail: "The route changed after it was acknowledged. Acknowledge it again.",
-        action: { label: "Open route", href: routeHref(name) },
-      });
+  for (const [name, runtime] of Object.entries(pools.pools || {})) {
+    if (runtime.cooldown_until && Date.parse(runtime.cooldown_until) > Date.now()) {
+      items.push({ tone: "warning", title: `Alias ${name} cooling down`, detail: [runtime.last_error, `Until ${timeLabel(runtime.cooldown_until)}`], action: { label: "Open alias", href: `#/aliases/${encodeURIComponent(name)}` } });
     }
-  }
-  for (const [poolName, pool] of Object.entries(pools.pools || {})) {
-    const blocked = (pool.candidates || []).filter((candidate) => BLOCKED_STATES.has(candidate.state));
-    if (blocked.length === 0) continue;
-    const authExpired = blocked.some((candidate) => candidate.state === "auth_expired");
-    items.push({
-      tone: authExpired ? "negative" : "warning",
-      title: `Pool ${poolName}: ${blocked.length} of ${pool.candidates.length} candidates blocked`,
-      detail: blocked
-        .map((candidate) => {
-          const state = candidate.state === "auth_expired" ? "auth expired" : "limited";
-          return candidate.until ? `${candidate.alias} ${state} until ${timeLabel(candidate.until)}` : `${candidate.alias} ${state}`;
-        }),
-    });
   }
   return items;
 }
@@ -192,18 +162,21 @@ export async function renderDashboard(main, { config, counts }) {
   main.append(
     el("header", { class: "page-head" },
       el("h1", { class: "page-title" }, "Dashboard"),
+      el("span", { class: "small muted" }, `${Object.keys(config.aliases || {}).length} aliases`),
       el("span", { class: "mono small muted" }, stamp)),
     attention.card,
     quota.card,
     activity.card,
   );
 
-  const [pools, interactions, connectionsRes, secretsRes] = await Promise.allSettled([
+  const [pools, interactions, connectionsRes, secretsRes, childrenRes] = await Promise.allSettled([
     api.poolState(),
     api.interactions(ACTIVITY_LIMIT),
     api.connections(),
     api.secrets(),
+    api.children(),
   ]);
+  if (!main.isConnected) return;
   const secretsList = secretsRes.status === "fulfilled" ? ((secretsRes.value && secretsRes.value.secrets) || []) : [];
   const setSecretNames = new Set(secretsList.filter((s) => s.set !== false).map((s) => s.name));
   const connections = connectionsRes.status === "fulfilled" && Array.isArray(connectionsRes.value && connectionsRes.value.connections)
@@ -212,6 +185,10 @@ export async function renderDashboard(main, { config, counts }) {
 
   if (pools.status === "fulfilled") {
     const items = attentionItems(config, pools.value, connections);
+    for (const child of childrenRes.status === "fulfilled" ? childrenRes.value.children || [] : []) {
+      const state = child.state || child.child_state;
+      if (state === "disconnected" || state === "revoked") items.push({ tone: "warning", title: `Child ${child.name}: ${state}`, action: { label: "Open children", href: "#/children" } });
+    }
     counts.attention = items.length;
     setNavCount("dashboard", items.length);
     attention.tally.parentNode.hidden = items.length === 0;
@@ -223,8 +200,7 @@ export async function renderDashboard(main, { config, counts }) {
     const reason = pools.reason;
     attention.body.replaceChildren(el("div", { class: "card-body stack" },
       errorLine(`Attention data is unavailable: ${reason.message}`),
-      el("p", { class: "hint" }, "Route acknowledgements below are still read from the configuration.")));
-    // The route items come from the config alone, so they still show.
+      el("p", { class: "hint" }, "Connection attention is shown below.")));
     const routeItems = attentionItems(config, { pools: {} }, connections);
     attention.body.append(...routeItems.map(attentionRow));
   }

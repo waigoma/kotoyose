@@ -50,6 +50,14 @@ pub async fn list(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> J
         child["connected"] = json!(connected);
         child["state"] = json!(status);
         child["status"] = json!(status);
+        child["child_state"] = json!(status);
+        if connected
+            && let Some(info) = child["name"]
+                .as_str()
+                .and_then(|name| state.child_hub.child_info(name))
+        {
+            child["info"] = json!({"platform": info.platform, "features": info.features, "providers": info.providers, "workspace_roots": info.workspace_roots});
+        }
         child.as_object_mut().expect("child").remove("cert_pem");
     }
     Json(json!({"children":children}))

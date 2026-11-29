@@ -6,7 +6,7 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use kotoyose_domain::{Alias, ClientPolicy, ConfigV2, McpServer, Placement, Surface};
+use kotoyose_domain::{ClientPolicy, ConfigV2, Placement, Surface};
 use kotoyose_protocol::{
     Capability, DataDriver, ProviderDeclaration, bundled_declarations, parse_declaration,
 };
@@ -31,13 +31,6 @@ pub async fn get_config(
             "encode error",
         ));
     };
-    let mut models = Map::new();
-    for (name, alias) in &config.aliases {
-        let mut model = legacy_alias(alias);
-        model["route"] = json!(name);
-        models.insert(name.clone(), model);
-    }
-    object.insert("models".into(), Value::Object(models));
     let connections: Map<String, Value> = config
         .connections
         .iter()
@@ -49,30 +42,11 @@ pub async fn get_config(
         })
         .collect();
     object.insert("connections".into(), json!(connections));
-    let routes: Map<String, Value> = config
-        .aliases
-        .iter()
-        .filter_map(|(name, alias)| {
-            let conn = config.connections.get(&alias.connection)?;
-            Some((
-                name.clone(),
-                json!({
-                    "connection": alias.connection,
-                    "model": alias.model,
-                    "driver": super::admin_providers::driver_name(conn.driver),
-                    "on": alias.place,
-                }),
-            ))
-        })
-        .collect();
-    object.insert("routes".into(), json!(routes));
     object.insert("catalog".into(), super::admin_providers::catalog());
-    object.insert("route_sanctions".into(), json!({}));
-    let mut mcps = Map::new();
-    for (name, mcp) in &config.mcps {
-        mcps.insert(name.clone(), legacy_mcp(mcp));
-    }
-    object.insert("mcps".into(), Value::Object(mcps));
+    object.insert(
+        "settings".into(),
+        super::admin_providers::mask_settings(&config.settings),
+    );
     Ok(Json(value))
 }
 
@@ -425,38 +399,16 @@ pub async fn delete_declaration(
     Ok(Json(catalog(&rows)))
 }
 
-pub async fn machine(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
-    let clients = {
-        let config = state.config.read().await;
-        config
-            .clients
-            .iter()
-            .map(|(name, policy)| {
-                json!({
-                    "name": name,
-                    "places": policy.places,
-                    "max_surface": policy.max_surface,
-                    "models": policy.aliases,
-                    "max_run_seconds": Value::Null,
-                    "max_memory_bytes": Value::Null,
-                    "max_cpus": Value::Null,
-                    "max_processes": Value::Null,
-                    "max_concurrent_runs": Value::Null,
-                })
-            })
-            .collect::<Vec<_>>()
-    };
+pub async fn machine(_admin: RequireAdmin) -> Json<Value> {
+    let bwrap = cfg!(target_os = "linux")
+        && (super::admin_providers::binary_available(std::path::Path::new("bwrap"))
+            || super::admin_providers::binary_available(std::path::Path::new("/usr/bin/bwrap")));
+    let landlock = kotoyose_runtime::isolation::landlock_available();
     Json(json!({
-        "platform": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
-        "version": env!("CARGO_PKG_VERSION"),
-        "rust_version": env!("CARGO_PKG_RUST_VERSION"),
-        "config_path": state.config_path.as_ref().map(|path| path.display().to_string()),
-        "enabled": false,
-        "sanction_enforcement": "off",
-        "native_worker": Value::Null,
+        "platform": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "isolation": {"bwrap": bwrap, "landlock": landlock, "enabled": bwrap},
         "drivers": super::admin_providers::machine_drivers().await,
-        "clients": clients,
-        "agent_container": Value::Null,
     }))
 }
 
@@ -693,34 +645,6 @@ fn valid_secret_name(name: &str) -> bool {
         && !name.contains('\\')
         && !name.contains("..")
         && name.len() <= 128
-}
-
-fn legacy_alias(alias: &Alias) -> Value {
-    let mut value = serde_json::to_value(alias).unwrap_or_else(|_| json!({}));
-    if let Some(object) = value.as_object_mut() {
-        let on = object.get("place").cloned().unwrap_or(Value::Null);
-        object.insert("on".into(), on);
-        object.insert("route".into(), Value::Null);
-        object.insert("mcp_servers".into(), json!({}));
-    }
-    value
-}
-
-fn legacy_mcp(mcp: &McpServer) -> Value {
-    match mcp {
-        McpServer::Stdio { command, args, env } => json!({
-            "type": "stdio",
-            "server": { "command": command, "args": args, "env": env },
-        }),
-        McpServer::Http { url, headers } => json!({
-            "type": "http",
-            "server": { "url": url, "headers": headers },
-        }),
-        McpServer::Sse { url, headers } => json!({
-            "type": "sse",
-            "server": { "url": url, "headers": headers },
-        }),
-    }
 }
 
 pub(super) fn catalog(rows: &[ProviderDeclaration]) -> Value {

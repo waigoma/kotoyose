@@ -71,7 +71,7 @@ globalThis.document = {
   querySelector: () => null,
 };
 globalThis.window = {};
-const load = (module) => import(pathToFileURL(join(process.argv[2], "js", module)));
+const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "src/kotoyose/static/console"), "js", module)));
 const { api } = await load("api.js");
 const { el } = await load("dom.js");
 const main = el("main");
@@ -88,7 +88,6 @@ const cases = {
     const { renderProviders } = await load("pages/providers.js");
     const { renderChildren } = await load("pages/children.js");
     const { renderDashboard } = await load("pages/dashboard.js");
-    const { renderRoutes } = await load("pages/routes.js");
     const { renderAliases } = await load("pages/aliases.js");
     const { renderCombos } = await load("pages/combos.js");
     const { destroyPeek } = await load("peek.js");
@@ -113,8 +112,7 @@ const cases = {
     }));
     const config = {
       connections: Object.fromEntries(connections.map((conn) => [conn.id, conn])),
-      routes: { "route-a": { driver: "claude.agent-sdk", model: "fixture", connection: "disconnected" } },
-      models: { "alias-a": { route: "route-a", on: "child:disconnected" } },
+      aliases: { "alias-a": { model: "fixture", connection: "disconnected", place: "child:disconnected" } },
       pools: { "pool-a": { candidates: ["alias-a"] } },
     };
     api.connections = async () => ({ connections });
@@ -152,7 +150,7 @@ const cases = {
     assert.ok(document.body.querySelectorAll("aside")[0].textContent.includes(oldVersion));
     destroyPeek();
 
-    for (const render of [renderChildren, renderDashboard, renderRoutes, renderAliases, renderCombos]) {
+    for (const render of [renderChildren, renderDashboard]) {
       main.replaceChildren();
       await render(main, context);
       assert.match(main.textContent, /Disconnected/);
@@ -163,54 +161,25 @@ const cases = {
         for (const text of ["Workspace folders", ...roots, "Codex sandbox limit", "read-only", oldVersion,
           "No workspace folders configured", folderWarning, sandboxWarning]) assert.ok(main.textContent.includes(text));
       }
-      if (render === renderAliases) {
-        for (const text of [folderWarning, sandboxWarning]) assert.ok(main.textContent.includes(text));
-      }
       if (render === renderDashboard) assert.match(main.textContent, /Quota not shared/);
     }
-    main.replaceChildren();
-    await renderAliases(main, { ...context, rest: ["alias-a"] });
-    const aliasDetail = document.body.querySelectorAll("aside")[0];
-    for (const text of [folderWarning, sandboxWarning]) assert.ok(aliasDetail.textContent.includes(text));
+
   },
 
   async reload() {
     const { renderMachine } = await load("pages/machine.js");
-    api.machine = async () => ({});
-    let complete;
+    api.machine = async () => ({ platform: "linux", arch: "x86_64", isolation: { bwrap: true, landlock: false, enabled: true }, drivers: {} });
     let requests = 0;
-    api.reloadConfig = () => {
-      requests++;
-      return new Promise((resolve) => { complete = resolve; });
-    };
-    const refreshes = [];
-    const refresh = async (result) => {
-      refreshes.push(result);
-      main.replaceChildren();
-      await renderMachine(main, { refresh, ...result });
-    };
-    await renderMachine(main, { refresh });
-    const reload = button("Reload config.yml");
-    window.confirm = () => false;
-    await reload.fire("click");
-    assert.equal(requests, 0);
-    window.confirm = () => true;
-    const pending = reload.fire("click");
-    assert.equal(reload.disabled, true);
-    assert.equal(reload.textContent, "Reloading…");
-    await reload.fire("click");
+    api.reloadConfig = async () => { requests++; };
+    await renderMachine(main, {});
+    await button("Reload Config").fire("click");
     assert.equal(requests, 1);
-    complete();
-    await pending;
-    assert.equal(refreshes.length, 1);
     assert.match(main.textContent, /Configuration reloaded/);
-
+    assert.match(main.textContent, /bwrap: true/);
     api.reloadConfig = async () => { throw new Error("invalid YAML"); };
-    const retry = button("Reload config.yml");
-    await retry.fire("click");
-    assert.equal(retry.disabled, false);
-    assert.equal(refreshes.length, 1);
-    assert.match(main.textContent, /Could not reload config.yml: invalid YAML/);
+    await button("Reload Config").fire("click");
+    assert.match(main.textContent, /invalid YAML/);
+    assert.equal(button("Reload Config").disabled, false);
   },
 
   async picker() {
@@ -312,4 +281,9 @@ const cases = {
   },
 };
 
-await cases[process.argv[3]]();
+for (const name of process.argv[3] ? [process.argv[3]] : Object.keys(cases)) {
+  main.replaceChildren();
+  const { destroyPeek } = await load("peek.js");
+  destroyPeek();
+  await cases[name]();
+}

@@ -1,4 +1,4 @@
-const IMAGE_UNSUPPORTED_DRIVERS = new Set(["cli.acp", "cli.print", "openai.chat"]);
+const IMAGE_UNSUPPORTED_DRIVERS = new Set(["acp", "cli.acp", "cli.print", "openai.chat"]);
 const STORAGE_MODEL_KEY = "kotoyose.chat.model";
 export function enc(value) {
   return encodeURIComponent(value);
@@ -31,11 +31,10 @@ export function aliasInfo(config, name) {
   if (config.pools && config.pools[name]) {
     return { kind: "pool", driver: "pool", on: "combo", supportsImages: true, preset: config.pools[name] };
   }
-  const preset = config.models && config.models[name];
+  const preset = config.aliases && config.aliases[name];
   if (!preset) return { kind: "unknown", driver: null, on: "local", supportsImages: true, preset: null };
-  const route = preset.route && config.routes ? config.routes[preset.route] : null;
-  const driver = route?.driver || preset.provider || null;
-  const on = preset.on || "local";
+  const driver = config.connections?.[preset.connection]?.driver || null;
+  const on = preset.place || "local";
   return {
     kind: "model",
     driver,
@@ -46,7 +45,7 @@ export function aliasInfo(config, name) {
 }
 
 export function availableModels(config) {
-  const models = Object.keys(config?.models || {}).sort();
+  const models = Object.keys(config?.aliases || {}).sort();
   const pools = Object.keys(config?.pools || {}).sort();
   return { models, pools, all: [...models, ...pools] };
 }

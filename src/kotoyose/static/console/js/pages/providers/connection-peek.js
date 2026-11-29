@@ -4,12 +4,10 @@ import { dot, el } from "../../dom.js";
 import { trainingRiskLabel, timeLabel } from "../../format.js";
 import { createDirtyTracker, createSettingsDisclosure, openPeek } from "../../peek.js";
 import { cliVersionLabel } from "../../provider-ui.js";
-import { providersHash, NEW_CONNECTION, connectionAuthBadge, isClaudeSubscription, cliConnection } from './helpers.js';
+import { providersHash, NEW_CONNECTION, connectionAuthBadge } from './helpers.js';
 import { renderQuotaRows } from './quota.js';
 import { connectionForm } from './connection-form.js';
-import { codexLoginSection, refreshConnectionControl } from './codex-login.js';
-import { claudeAuthFlow } from './login-flow.js';
-import { cliConfigDirSection, claudeTokenSection } from './connection-auth.js';
+import { cliConfigDirSection } from './connection-auth.js';
 
 function probeConnectionControl(id, refresh, statusEl) {
   const button = el("button", { class: "btn btn-sm", type: "button" }, "Check now");
@@ -49,7 +47,6 @@ export function openConnectionPeek(connections, selectedConnId, secretNames, set
   }
   const routes = isNew ? [] : (conn.routes || []);
   const formTracker = createDirtyTracker();
-  const tokenTracker = createDirtyTracker();
   let settingsDisclosure = null;
   const form = connectionForm(conn, isNew, secretNames, connections, refresh, formTracker, {
     catalog,
@@ -74,39 +71,7 @@ export function openConnectionPeek(connections, selectedConnId, secretNames, set
     headerBadge = badge;
     const checkStatus = el("p", { class: "error small", role: "alert" });
     const isChild = String(conn.on || "").startsWith("child:");
-    const isCodexSub = conn.provider === "codex" && conn.kind === "subscription";
-    const isClaudeSub = isClaudeSubscription(conn.provider, conn.kind);
-    const usesConfigDir = Boolean(!isChild && isClaudeSub && conn.config_dir);
-    const cli = cliConnection(catalog, conn.provider, conn.kind);
-    const usesPrintCliLogin = Boolean(!isChild && cli?.profile && cli.child_login && conn.config_dir);
-    const usesSecretStore = Boolean(!isChild && isClaudeSub && !usesConfigDir && conn.secret && !conn.secret.startsWith("env:"));
-    const codexLogin = isCodexSub && !isChild ? codexLoginSection(conn, refresh, checkStatus) : null;
-    const childLogin = isChild && cli?.child_login;
-    let loginMode = null;
-    if (childLogin || usesPrintCliLogin) loginMode = "cli_login";
-    else if (usesConfigDir) loginMode = "login";
-    else if (usesSecretStore) loginMode = "setup_token";
-    const claudeFlow = loginMode ? claudeAuthFlow(conn, loginMode, refresh, checkStatus) : null;
-
-    const headControls = el("div", { class: "chips" },
-      probeConnectionControl(conn.id, refresh, checkStatus),
-      isCodexSub && !isChild ? refreshConnectionControl(conn.id, refresh, checkStatus) : null,
-      codexLogin ? codexLogin.loginButton : null,
-      claudeFlow ? claudeFlow.button : null);
-    const claudeSecretStatus = !isChild && isClaudeSub && !usesConfigDir
-      ? [
-        el("dt", {}, "Secret configured"),
-        el("dd", { class: "mono" },
-          conn.secret && conn.secret.startsWith("env:")
-            ? `Yes (${conn.secret})`
-            : conn.secret && setSecretNames.has(conn.secret)
-              ? `Yes (${conn.secret})`
-              : `No (${conn.secret || "unconfigured"})`),
-      ]
-      : null;
-    const claudeDirStatus = (usesConfigDir || usesPrintCliLogin)
-      ? [el("dt", {}, "Config dir"), el("dd", { class: "mono" }, conn.config_dir)]
-      : null;
+    const headControls = el("div", { class: "chips" }, probeConnectionControl(conn.id, refresh, checkStatus));
     const quotaVia = conn.quota_from || state.quota_via || null;
     const effectivePolicy = conn.effective_data_policy || conn.data_policy || "unknown";
     const dataPolicy = trainingRiskLabel(effectivePolicy) || "Not used for training";
@@ -115,16 +80,15 @@ export function openConnectionPeek(connections, selectedConnId, secretNames, set
         el("h3", { class: "sub-title" }, "Status"),
         headControls),
       checkStatus,
-      codexLogin ? codexLogin.panelHost : null,
-      claudeFlow ? claudeFlow.panelHost : null,
+
+
       el("dl", { class: "kv" },
         el("dt", {}, "Auth"),
         el("dd", { class: "mono" },
           el("span", { class: "row-status" }, dot(badge.tone), badge.label),
           badge.detail && state.child_state === "disconnected"
             ? el("span", { class: "small muted" }, ` · ${badge.detail}`) : null),
-        claudeSecretStatus,
-        claudeDirStatus,
+        conn.config_dir ? [el("dt", {}, "Config directory"), el("dd", {}, conn.config_dir)] : null,
         isChild ? workspacePolicyFields(state.workspace_policy) : null,
         el("dt", {}, "Data policy"),
         el("dd", {}, dataPolicy),
@@ -144,18 +108,17 @@ export function openConnectionPeek(connections, selectedConnId, secretNames, set
       renderQuotaRows(state.quota, { via: quotaVia })
         || (state.child_state === "online" && state.child_quota_shared === false
           ? el("p", { class: "small muted" }, "Quota not shared") : null)));
-    if (usesConfigDir || usesPrintCliLogin) {
-      sections.push(cliConfigDirSection(conn, state, cli));
-    } else if (!isChild && isClaudeSub) {
-      sections.push(claudeTokenSection(conn, setSecretNames, refresh, tokenTracker));
+    if (conn.kind === "subscription") {
+      sections.push(cliConfigDirSection(conn));
+
     }
     sections.push(el("div", { class: "sub-section" },
       el("div", { class: "sub-head" },
-        el("h3", { class: "sub-title" }, "Routes using this connection"),
+        el("h3", { class: "sub-title" }, "Aliases using this connection"),
         el("span", { class: "mono small muted" }, String(routes.length))),
       routes.length
-        ? el("div", { class: "chips" }, routes.map((r) => el("a", { class: "chip", href: `#/routes/${encodeURIComponent(r)}` }, r)))
-        : el("span", { class: "hint" }, "No route references this connection.")));
+        ? el("div", { class: "chips" }, routes.map((r) => el("a", { class: "chip", href: `#/aliases/${encodeURIComponent(r)}` }, r)))
+        : el("span", { class: "hint" }, "No alias references this connection.")));
   }
   sections.push(settingsDisclosure.details);
   openPeek({
@@ -165,6 +128,6 @@ export function openConnectionPeek(connections, selectedConnId, secretNames, set
     badge: headerBadge,
     body: sections,
     onClose,
-    isDirty: () => formTracker.isDirty() || tokenTracker.isDirty(),
+    isDirty: () => formTracker.isDirty(),
   });
 }

@@ -62,15 +62,11 @@ export function deleteControl({ label, onDelete, setBusy, status, backHash, onDe
 /** Map resource names to the aliases that reference them. */
 export function usageByRef(config, refsField) {
   const map = new Map();
-  for (const [alias, preset] of Object.entries(config.models || {})) {
+  for (const [alias, preset] of Object.entries(config.aliases || {})) {
     const refs = (preset && preset[refsField]) || [];
     for (const ref of Array.isArray(refs) ? refs : [refs]) {
       if (!ref) continue;
-      let name = ref;
-      if (refsField === "mcp_refs") {
-        if (preset.on?.startsWith("child:") && !ref.startsWith("host:")) continue;
-        name = ref.replace(/^(host|local):/, "");
-      }
+      const name = ref;
       if (!map.has(name)) map.set(name, { models: [] });
       map.get(name).models.push(alias);
     }

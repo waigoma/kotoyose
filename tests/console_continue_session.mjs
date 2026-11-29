@@ -72,7 +72,7 @@ globalThis.document = {
   getElementById: (id) => document.body.querySelectorAll("h2").find((node) => node.getAttribute("id") === id),
 };
 globalThis.window = {};
-const load = (module) => import(pathToFileURL(join(process.argv[2], "js", module)));
+const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "src/kotoyose/static/console"), "js", module)));
 const { api } = await load("api.js");
 const { el } = await load("dom.js");
 const main = el("main");
@@ -111,7 +111,7 @@ api.handoffPreview = async (body) => {
   previews.push(body);
   return { ...allowed, policy_blocked_reason: body.model === "blocked" ? "Policy <denied>" : null };
 };
-const config = { models: { "codex-sol": {}, blocked: {} }, pools: { pool: {}, "codex-sol": {} } };
+const config = { aliases: { "codex-sol": {}, blocked: {} }, pools: { pool: {}, "codex-sol": {} } };
 const render = async (cfg = config, rest = ["session", source.source_conversation_key, "claude", "sess-1"]) => {
   main.replaceChildren();
   const cleanup = await renderExecutions(main, { config: cfg, rest });

@@ -10,16 +10,13 @@ export const NEW_CLIENT = "__new__";
 
 const CLIENT_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const PLACE_LABELS = [
-  ["host", "Host"],
+  ["local", "Host"],
   ["isolated", "Jail"],
-  ["child", "Any child"],
 ];
 const SURFACE_OPTIONS = [
-  ["", "Unrestricted (alias default)"],
-  ["none", "None"],
   ["read", "Read"],
-  ["exec", "Run commands"],
   ["write", "Write"],
+  ["full", "Full"],
 ];
 const SURFACE_LABEL_MAP = Object.fromEntries(
   SURFACE_OPTIONS.filter(([value]) => value !== ""),
@@ -239,9 +236,9 @@ function keysCard(data, clientsList, reload) {
 }
 
 function clientSummaryParts(client) {
-  const models = (client.models || []).includes("*")
+  const models = (client.aliases || []).includes("*")
     ? "All models"
-    : ((client.models || []).join(", ") || "no models");
+    : ((client.aliases || []).join(", ") || "no models");
   const places = (client.places || []).map(formatPlace).join(", ") || "none";
   const surface = client.max_surface ? (SURFACE_LABEL_MAP[client.max_surface] || client.max_surface) : "Unrestricted";
   const roots = client.workspace_roots || [];
@@ -361,7 +358,7 @@ function clientForm(config, existing, enrolledPlaces, refresh, tracker) {
   const isNew = existing === null;
   const start = existing || {
     name: "",
-    models: [],
+    aliases: [],
     places: ["isolated"],
     max_surface: null,
     workspace_roots: [],
@@ -380,8 +377,8 @@ function clientForm(config, existing, enrolledPlaces, refresh, tracker) {
     "aria-label": "Client name",
   });
 
-  const configuredAliases = [...Object.keys(config.models || {}), ...Object.keys(config.pools || {})];
-  const extraAliases = (start.models || []).filter((m) => m !== "*" && !configuredAliases.includes(m));
+  const configuredAliases = [...Object.keys(config.aliases || {}), ...Object.keys(config.pools || {})];
+  const extraAliases = (start.aliases || []).filter((m) => m !== "*" && !configuredAliases.includes(m));
   const aliasChoices = Array.from(new Set([...configuredAliases, ...extraAliases])).sort();
 
   const allModelsBox = el("input", {
@@ -389,7 +386,7 @@ function clientForm(config, existing, enrolledPlaces, refresh, tracker) {
     value: "*",
     "aria-label": "All models",
   });
-  allModelsBox.checked = (start.models || []).includes("*");
+  allModelsBox.checked = (start.aliases || []).includes("*");
 
   const aliasBoxes = aliasChoices.map((alias) => {
     const box = el("input", {
@@ -397,7 +394,7 @@ function clientForm(config, existing, enrolledPlaces, refresh, tracker) {
       value: alias,
       "aria-label": `Model ${alias}`,
     });
-    box.checked = (start.models || []).includes(alias);
+    box.checked = (start.aliases || []).includes(alias);
     return { alias, box };
   });
 
@@ -450,8 +447,9 @@ function clientForm(config, existing, enrolledPlaces, refresh, tracker) {
 
   const surfaceSelect = el("select", { class: "input", "aria-label": "Max permission" },
     SURFACE_OPTIONS.map(([value, label]) => el("option", { value }, label)));
-  surfaceSelect.value = start.max_surface || "";
+  surfaceSelect.value = start.max_surface || "read";
 
+  const allowFull = el("input", { type: "checkbox", checked: Boolean(start.allow_full), "aria-label": "Allow full" });
   const workspaces = workspaceDirsEditor(start.workspace_roots || [], () => tracker.markDirty());
 
   const form = el("form", { class: "form" });
@@ -515,6 +513,7 @@ function clientForm(config, existing, enrolledPlaces, refresh, tracker) {
       el("label", { class: "field" },
         el("span", { class: "field-label" }, "Max permission"),
         surfaceSelect),
+      el("label", { class: "field" }, "Allow full", allowFull),
       workspaces.node),
     status,
     deleteHint,
@@ -538,22 +537,15 @@ function clientForm(config, existing, enrolledPlaces, refresh, tracker) {
     const workspaceRoots = workspaces.values();
 
     const payload = {
-      models,
+      aliases: models,
       places,
       max_surface: maxSurface,
+      allow_full: allowFull.checked,
       workspace_roots: workspaceRoots,
     };
     if (existing) {
       for (const fieldName of [
-        "allow_full",
-        "external_mcps",
-        "allowed_env_vars",
-        "allowed_provenance",
-        "max_run_seconds",
-        "max_memory_bytes",
-        "max_processes",
-        "max_cpus",
-        "max_concurrent_runs",
+        "scopes",
       ]) {
         if (existing[fieldName] !== undefined) {
           payload[fieldName] = existing[fieldName];

@@ -90,6 +90,12 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
           "Manage account logins, API keys, and endpoints as Connections, and inspect installed machine drivers.")),
       el("a", { class: "btn btn-primary", href: connectionHash(NEW_CONNECTION, newConnFilter) }, "New connection")),
     providersToolbar(totalAttention, filterState),
+    el("button", { class: "btn btn-sm", type: "button", onclick: async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try { await api.refreshAllConnections(); await refresh(); }
+      catch (error) { orderStatus.textContent = error.message; button.disabled = false; }
+    } }, "Refresh All"),
     orderStatus,
     list,
     declarationHost,
@@ -102,6 +108,6 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   }
 }
 
-export { PROVIDER_TO_FAMILY, PROVIDER_FAMILIES, familyForProvider, providersHash, providerHash, connectionHash, normalizeConnections, connectionBody, connectionAuthBadge, connectionAttention } from './helpers.js';
+export { PROVIDER_TO_FAMILY, PROVIDER_FAMILIES, familyForProvider, providersHash, providerHash, connectionHash, normalizeConnections, connectionAuthBadge, connectionAttention } from './helpers.js';
 export { quotaDisplayLabel, renderQuotaRows, quotaSignature, renderCompactQuota } from './quota.js';
 export { suggestConnectionId } from './connection-form.js';

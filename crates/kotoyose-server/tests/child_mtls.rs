@@ -425,6 +425,15 @@ async fn legacy_stream_payloads_preserve_mtls_connection() {
     assert_eq!(info.platform.as_deref(), Some("windows-x64"));
     assert_eq!(info.workspace_roots, ["C:\\work"]);
     assert_eq!(info.providers[0]["sha256"], "abc");
+    let listed = admin(&host, "GET", "/admin/children", json!({})).await;
+    let child = &listed["children"][0];
+    assert_eq!(child["state"], "online");
+    assert_eq!(child["child_state"], child["state"]);
+    assert_eq!(child["info"]["platform"], "windows-x64");
+    assert_eq!(child["info"]["workspace_roots"], json!(["C:\\work"]));
+    assert_eq!(child["info"]["providers"][0]["sha256"], "abc");
+    assert_eq!(child["info"]["features"], json!([]));
+
     for (kind, payload) in [
         (
             "error",

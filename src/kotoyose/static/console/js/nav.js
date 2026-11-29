@@ -15,13 +15,12 @@ export const NAV_GROUPS = [
     { key: "children", label: "Children" },
   ] },
   { label: "Build", items: [
-    { key: "routes", label: "Routes", count: "routes" },
     { key: "combos", label: "Combos", count: "pools" },
-    { key: "aliases", label: "Aliases", count: "models" },
+    { key: "aliases", label: "Aliases", count: "aliases" },
   ] },
   { label: "Library", items: [
-    { key: "prompts", label: "Prompts", count: "prompt_files" },
-    { key: "skills", label: "Skills", count: "skill_definitions" },
+    { key: "prompts", label: "Prompts", count: "prompts" },
+    { key: "skills", label: "Skills", count: "skills" },
     { key: "mcps", label: "MCPs", count: "mcps" },
   ] },
   { label: "Monitor", items: [

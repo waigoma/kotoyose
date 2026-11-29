@@ -90,20 +90,6 @@ export function shortId(value, length = 12) {
   return text.length > length ? `${text.slice(0, length)}…` : text;
 }
 
-/** The sanction of a route, as the console shows it. */
-export const SANCTION = {
-  official: { label: "Official", tone: "positive" },
-  acknowledged: { label: "Acknowledged", tone: "ring-positive" },
-  needs_ack: { label: "Needs acknowledgement", tone: "ring-warning" },
-};
-
-export function sanctionOf(status) {
-  return SANCTION[status] || { label: status || "Unknown", tone: "" };
-}
-
-/** Candidate states in a pool view that still block a call. */
-export const BLOCKED_STATES = new Set(["limited", "auth_expired"]);
-
 /** Status dot tone for connection auth health. */
 export function authTone(auth) {
   if (auth === "ok") return "positive";

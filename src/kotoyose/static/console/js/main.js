@@ -23,7 +23,6 @@ import { renderMachine } from "./pages/machine.js";
 import { renderMcps } from "./pages/mcps.js";
 import { renderPrompts } from "./pages/prompts.js";
 import { renderProviders } from "./pages/providers.js";
-import { renderRoutes } from "./pages/routes.js";
 import { renderSecrets } from "./pages/secrets.js";
 import { renderSkills } from "./pages/skills.js";
 import { renderImports } from "./pages/imports.js";
@@ -35,7 +34,6 @@ const PAGES = {
   providers: renderProviders,
   endpoint: renderEndpoint,
   children: renderChildren,
-  routes: renderRoutes,
   combos: renderCombos,
   aliases: renderAliases,
   prompts: renderPrompts,
@@ -48,7 +46,7 @@ const PAGES = {
   secrets: renderSecrets,
 };
 
-/** `#/routes/<name>?k=v` → { page: "routes", rest: ["<name>"], query: URLSearchParams }. Unknown pages fall back to the dashboard. */
+/** `#/aliases/<name>?k=v` → { page: "aliases", rest: ["<name>"], query: URLSearchParams }. Unknown pages fall back to the dashboard. */
 export function parseHash(hash) {
   const raw = String(hash || "").replace(/^#\/?/, "");
   const qIndex = raw.indexOf("?");

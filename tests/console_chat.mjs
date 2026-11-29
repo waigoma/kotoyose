@@ -85,11 +85,11 @@ const main = el("main");
 document.body.append(main);
 
 const config = {
-  models: {
-    "local-claude": { route: "r-claude", on: "local", cwd: "/tmp/ws" },
-    "win-cursor": { route: "r-cursor", on: "child:win", cwd_allowed_roots: ["D:\\Programming\\ai\\tmp"] },
+  aliases: {
+    "local-claude": { connection: "r-claude", place: "local", cwd: "/tmp/ws" },
+    "win-cursor": { connection: "r-cursor", place: "child:win", cwd_allowed_roots: ["D:\\Programming\\ai\\tmp"] },
   },
-  routes: {
+  connections: {
     "r-claude": { driver: "claude.agent-sdk" },
     "r-cursor": { driver: "cli.acp" },
   },
@@ -111,6 +111,9 @@ api.chatStream = async (body, opts) => {
   streamCalls.push({ body, opts });
   const encoder = new TextEncoder();
   const chunks = [
+    'data:{"choices":[{"delta":{"role":"assistant"}}]}\r\n\r\n',
+    'event: kotoyose\r\ndata: {"kind":"tool_call","tool_call_id":"native","title":"Native progress"}\r\n\r\n',
+    'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":5}}\n\n',
     `data: ${JSON.stringify({ object: "kotoyose.event", kind: "tool_call", tool_call_id: "t1", tool_kind: "read", title: "read README.md", status: "in_progress" })}\n\n`,
     `data: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-42", tool_call_id: "t1", tool_kind: "execute", title: "Run tests" })}\n\n`,
     `data: ${JSON.stringify({ object: "kotoyose.event", kind: "tool_call_update", tool_call_id: "t1", status: "completed" })}\n\n`,
@@ -176,6 +179,8 @@ assert.ok(historyUrls.some((u) => u.startsWith("#/chat/chat%3A")));
 assert.ok(main.textContent.includes("Hello world!"));
 assert.ok(main.querySelectorAll("strong").some((n) => n.textContent === "world"));
 assert.ok(main.textContent.includes("read README.md"));
+assert.ok(main.textContent.includes("Native progress"));
+assert.match(main.textContent, /3.*5/s);
 const allowBtn = main.querySelectorAll("button").find((b) => b.textContent === "Allow once");
 assert.ok(allowBtn, "Missing Allow once button");
 await allowBtn.fire("click");

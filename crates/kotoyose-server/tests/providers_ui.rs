@@ -208,7 +208,9 @@ async fn console_connections_have_canonical_names_live_states_and_inferred_place
     assert!(refreshed["state"]["quota"].is_array());
     let (_, body) = request(&app, "GET", "/admin/config", json!({}), false).await;
     assert_eq!(body["connections"]["agy-cli"]["on"], "child:win");
-    assert_eq!(body["routes"]["win-route"]["driver"], "cli.acp");
+    assert_eq!(body["aliases"]["win-route"]["connection"], "agy-cli");
+    assert!(body.get("routes").is_none());
+    assert!(body.get("models").is_none());
     assert!(body["catalog"]["drivers"]["cli.acp"].is_object());
 }
 
@@ -303,6 +305,17 @@ async fn console_crud_settings_machine_and_tools_contracts() {
     assert!(saved.settings.contains_key("provider_order"));
     let (status, machine) = request(&app, "GET", "/admin/machine", json!({}), false).await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(machine["platform"], std::env::consts::OS);
+    assert_eq!(machine["arch"], std::env::consts::ARCH);
+    assert!(machine["isolation"]["bwrap"].is_boolean());
+    assert_eq!(
+        machine["isolation"]["enabled"],
+        machine["isolation"]["bwrap"]
+    );
+    assert_eq!(
+        machine["isolation"]["landlock"],
+        kotoyose_runtime::isolation::landlock_available()
+    );
     for driver in [
         "claude.agent-sdk",
         "codex.app-server",
@@ -355,6 +368,15 @@ async fn settings_mask_secrets_on_read_and_write_and_delete_empty_values() {
     assert_eq!(read["empty_token"], json!({"set":false}));
     assert!(read.get("migration_v1_subscription_secrets").is_none());
     assert!(!written.to_string().contains("plaintext"));
+    let (_, config) = request(&app, "GET", "/admin/config", json!({}), false).await;
+    assert_eq!(config["settings"], read);
+    assert!(!config.to_string().contains("plaintext"));
+    assert!(
+        config["settings"]
+            .get("migration_v1_subscription_secrets")
+            .is_none()
+    );
+
     let (_, deleted) = request(
         &app,
         "PUT",
@@ -543,4 +565,40 @@ async fn child_quota_falls_back_to_status_and_cache_is_invalidated() {
     assert_ne!(body["connections"][0]["state"]["child_state"], "online");
     assert_eq!(count.load(Ordering::SeqCst), 6);
     responder.abort();
+}
+
+#[tokio::test]
+async fn console_config_returns_native_v2_library_shapes() {
+    let mut config = ConfigV2::default();
+    config.mcps.insert("stdio".into(), serde_json::from_value(json!({"type":"stdio","command":"mcp","args":["--stdio"],"env":{"TOKEN":"secret:token"}})).unwrap());
+    config.mcps.insert(
+        "http".into(),
+        serde_json::from_value(json!({"type":"http","url":"https://mcp.invalid","headers":{}}))
+            .unwrap(),
+    );
+    config.prompts.insert(
+        "prompt".into(),
+        serde_json::from_value(json!({"path":"/prompt.md","description":"prompt"})).unwrap(),
+    );
+    config.skills.insert(
+        "skill".into(),
+        serde_json::from_value(json!({"path":"/SKILL.md","description":"skill"})).unwrap(),
+    );
+    let expected = serde_json::to_value(&config).unwrap();
+    let app = build_router(AppState::new(
+        config,
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        None,
+    ));
+    let (status, body) = request(&app, "GET", "/admin/config", json!({}), false).await;
+    assert_eq!(status, StatusCode::OK);
+    for field in [
+        "version", "aliases", "pools", "clients", "mcps", "prompts", "skills",
+    ] {
+        assert_eq!(body[field], expected[field], "{field}");
+    }
+    assert!(body["mcps"]["stdio"].get("server").is_none());
+    assert!(body.get("route_sanctions").is_none());
 }

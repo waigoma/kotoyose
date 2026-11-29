@@ -1,8 +1,6 @@
-import { api } from "../../api.js";
 import { dot, el } from "../../dom.js";
-import { sanctionOf } from "../../format.js";
 import { openPeek } from "../../peek.js";
-import { KNOWN_PROVIDERS, childConnectionBadge, providerPanelHead, cliVersionLabel, statusChip } from "../../provider-ui.js";
+import { KNOWN_PROVIDERS, childConnectionBadge, providerPanelHead, cliVersionLabel, statusChip, aliasDriver } from "../../provider-ui.js";
 import { connectionHash, CONNECTION_KIND_LABELS, providerHash, NEW_CONNECTION, loadDriversOpen, chevronIcon, saveDriversOpen, saveCollapsedProviders, providersHash, ENDPOINT_ONLY_PROVIDERS, connectionAuthBadge, isExpiredByTimestamp, connectionAttention } from './helpers.js';
 
 function connectionRow(conn, selected, filterState) {
@@ -24,7 +22,7 @@ function driverInstall(machine, driver) {
 function driverChip(driver, catalogEntry, install, routes, machineOk, selected, filterState) {
   // Level-2 list item: status, driver id, the places it can run, and how many routes use it.
   const places = catalogEntry?.places ? Object.keys(catalogEntry.places).sort() : [];
-  const routeLabel = `${routes.length} ${routes.length === 1 ? "route" : "routes"}`;
+  const routeLabel = `${routes.length} ${routes.length === 1 ? "alias" : "aliases"}`;
   return el("li", {},
     el("a", {
       class: "driver-chip driver-item",
@@ -41,31 +39,7 @@ function driverChip(driver, catalogEntry, install, routes, machineOk, selected, 
 
 
 function managedToolRow(tool, cliVersion) {
-  const label = (value) => cliVersionLabel(value.binary_version)
-    || cliVersionLabel(cliVersion)
-    || (value.installed ? cliVersionLabel(value.version) : null)
-    || `${value.profile} ${value.version}`;
-  const status = el("span", { class: "small mono muted", role: "status" }, label(tool));
-  const error = el("span", { class: "error small", role: "alert" });
-  const button = el("button", {
-    class: "btn btn-sm", type: "button", hidden: tool.installed,
-  }, "Install");
-  button.addEventListener("click", async () => {
-    button.disabled = true;
-    error.textContent = "";
-    status.textContent = `Installing v${tool.version}…`;
-    try {
-      const result = { ...tool, ...await api.installTool(tool.profile) };
-      status.replaceChildren(label(result));
-      button.hidden = result.installed;
-    } catch (failure) {
-      status.replaceChildren(label(tool));
-      error.textContent = failure.message;
-    } finally {
-      button.disabled = false;
-    }
-  });
-  return el("div", { class: "chips" }, status, button, error);
+  return el("span", { class: "small mono muted" }, cliVersionLabel(tool.binary_version || cliVersion) || `${tool.profile}: ${tool.installed ? "installed" : "not installed"}`);
 }
 
 export function providerSection(entry, config, machine, machineOk, {
@@ -179,21 +153,20 @@ export function collectDrivers(config, machine) {
     ...Object.keys((config.catalog && config.catalog.drivers) || {}),
     ...Object.keys((machine && machine.drivers) || {}),
   ]);
-  for (const route of Object.values(config.routes || {})) {
-    if (route && route.driver) names.add(route.driver);
+  for (const route of Object.values(config.aliases || {})) {
+    if (aliasDriver(config, route)) names.add(aliasDriver(config, route));
   }
   return [...names].sort();
 }
 
-function routesForDriver(config, driver) {
-  const sanctions = config.route_sanctions || {};
-  return Object.entries(config.routes || {})
-    .filter(([, route]) => route && route.driver === driver)
+function aliasesForDriver(config, driver) {
+
+  return Object.entries(config.aliases || {})
+    .filter(([, route]) => route && aliasDriver(config, route) === driver)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([name, route]) => ({
       name,
       route,
-      sanction: sanctions[name] || null,
     }));
 }
 
@@ -204,9 +177,6 @@ function driverPlacesLabel(catalogEntry) {
 }
 
 function driverStatusDot(install, routes, machineOk) {
-  if (routes.some((r) => r.sanction && r.sanction.sanction === "needs_ack")) {
-    return dot("ring-warning");
-  }
   if (install && install.cli_binary) {
     return dot("positive");
   }
@@ -216,19 +186,19 @@ function driverStatusDot(install, routes, machineOk) {
   return dot("");
 }
 
-function renderRoutesSection(routes, filterState = {}) {
+function renderAliasesSection(routes, filterState = {}) {
   return el("div", { class: "sub-section" },
     el("div", { class: "sub-head" },
-      el("h3", { class: "sub-title" }, "Routes using this driver"),
+      el("h3", { class: "sub-title" }, "Aliases using this driver"),
       el("span", { class: "mono small muted" }, String(routes.length))),
     routes.length === 0
-      ? el("p", { class: "hint" }, "No routes reference this driver yet.")
-      : el("div", { class: "driver-list" }, routes.map(({ name, route, sanction }) => {
-        const status = sanctionOf(sanction && sanction.sanction);
+      ? el("p", { class: "hint" }, "No aliases reference this driver yet.")
+      : el("div", { class: "driver-list" }, routes.map(({ name, route }) => {
+
         return el("div", { class: "sub-card" },
           el("div", { class: "sub-card-head" },
-            el("a", { class: "mono", href: `#/routes/${encodeURIComponent(name)}` }, name),
-            el("span", { class: "row-status small" }, dot(status.tone), status.label)),
+            el("a", { class: "mono", href: `#/aliases/${encodeURIComponent(name)}` }, name),
+            el("span", { class: "small" }, route.place || "local")),
           el("dl", { class: "kv" },
             el("dt", {}, "Model"),
             el("dd", { class: "mono" }, route.model || "—"),
@@ -236,9 +206,7 @@ function renderRoutesSection(routes, filterState = {}) {
             el("dd", { class: "mono" }, route.connection
               ? el("a", { href: connectionHash(route.connection, filterState) }, route.connection)
               : "—")),
-          sanction && sanction.ack_stale
-            ? el("p", { class: "error" }, "Acknowledgement is out of date after route or connection edits.")
-            : null);
+          );
       })));
 }
 
@@ -260,7 +228,7 @@ export function openDriverPeek(drivers, selected, config, machine, machineError,
   }
   const catalogEntry = ((config.catalog && config.catalog.drivers) || {})[selected];
   const install = driverInstall(machine, selected);
-  const routes = routesForDriver(config, selected);
+  const routes = aliasesForDriver(config, selected);
   const subtitleParts = [];
   if (catalogEntry && catalogEntry.provider) subtitleParts.push(`provider: ${catalogEntry.provider}`);
   const places = driverPlacesLabel(catalogEntry);
@@ -271,8 +239,10 @@ export function openDriverPeek(drivers, selected, config, machine, machineError,
     title: selected,
     subtitle: subtitleParts.join(" · ") || "Driver",
     body: [
-      renderInstallSection(install, machine, machineError),
-      renderRoutesSection(routes, filterState),
+      el("div", { class: "sub-section" }, el("h3", {}, "Installation"),
+        machineError ? el("p", { class: "error" }, machineError.message) :
+        el("p", {}, `Installed: ${Boolean(install?.installed)} · Available: ${Boolean(install?.available)} · ${cliVersionLabel(install?.cli_version) || "Version unavailable"}`)),
+      renderAliasesSection(routes, filterState),
     ],
     onClose,
   });
@@ -299,7 +269,7 @@ export function groupByProvider(connections, drivers, tools, config, setSecretNa
   }
   for (const tool of tools) entryFor(tool.provider).tools.push(tool);
   for (const driver of drivers) {
-    const routes = routesForDriver(config, driver);
+    const routes = aliasesForDriver(config, driver);
     if (driver === "cli.print" || driver === "cli.acp") {
       const providersByConnection = new Map(connections.map((conn) => [conn.id, conn.provider]));
       for (const route of routes) {

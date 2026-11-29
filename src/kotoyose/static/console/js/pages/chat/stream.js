@@ -147,14 +147,14 @@ export function mountStream(chat) {
       const decoder = new TextDecoder();
       let buffer = "";
 
-      const handleData = (rawJson) => {
+      const handleData = (rawJson, eventName = "") => {
         if (!rawJson || rawJson === "[DONE]") return;
         let parsed;
         try { parsed = JSON.parse(rawJson); } catch { return; }
         if (parsed.error) {
           throw new Error(parsed.error.message || "Chat stream failed");
         }
-        if (parsed.object === "kotoyose.event") {
+        if (parsed.object === "kotoyose.event" || eventName === "kotoyose") {
           if (parsed.kind === "permission_request" && parsed.request_id) {
             const card = buildApprovalCard(parsed, (id, decision) => api.decideChatApproval(id, decision));
             approvalsWrap.append(card);
@@ -175,24 +175,24 @@ export function mountStream(chat) {
         if (parsed.usage) usage = parsed.usage;
       };
 
+      const handleBlock = (block) => {
+        const lines = block.split("\n");
+        const event = lines.find((line) => line.startsWith("event:"))?.slice(6).trim() || "";
+        const data = lines.filter((line) => line.startsWith("data:")).map((line) => line.slice(5).replace(/^ /, "")).join("\n");
+        handleData(data, event);
+      };
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, "\n");
         let splitIdx;
         while ((splitIdx = buffer.indexOf("\n\n")) !== -1) {
-          const block = buffer.slice(0, splitIdx);
+          handleBlock(buffer.slice(0, splitIdx));
           buffer = buffer.slice(splitIdx + 2);
-          for (const line of block.split("\n")) {
-            if (line.startsWith("data: ")) handleData(line.slice(6).trim());
-          }
         }
+        if (done) break;
       }
-      if (buffer.trim()) {
-        for (const line of buffer.split("\n")) {
-          if (line.startsWith("data: ")) handleData(line.slice(6).trim());
-        }
-      }
+      if (buffer.trim()) handleBlock(buffer);
       if (!chat.isAlive()) return;
       if (!answerText) bodyWrap.replaceChildren(el("span", { class: "muted small" }, "(empty response)"));
       if (timeline.count() > 0) timeline.open(false);

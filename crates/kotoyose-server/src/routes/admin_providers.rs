@@ -47,15 +47,6 @@ fn place(config: &ConfigV2, id: &str, conn: &Connection) -> Placement {
     }
 }
 
-pub(crate) fn driver_name(driver: Driver) -> &'static str {
-    match driver {
-        Driver::Claude => "claude.agent-sdk",
-        Driver::Codex => "codex.app-server",
-        Driver::Acp => "cli.acp",
-        Driver::Openai => "openai",
-    }
-}
-
 pub(crate) fn connection_view(config: &ConfigV2, id: &str, conn: &Connection) -> Value {
     let mut view = serde_json::to_value(conn).expect("connection serialization");
     let auth = serde_json::to_value(&conn.auth).expect("auth serialization");
@@ -240,7 +231,8 @@ async fn file_subscription(conn: &Connection, bin: &std::path::Path) -> Value {
     });
     json!({"auth":if authenticated {"ok"} else {"logged_out"}, "cli_version":cli_version,"quota":[]})
 }
-fn binary_available(bin: &std::path::Path) -> bool {
+/// PATH または指定パスに実行可能なファイルがあるか検査する。実行はしない。
+pub(crate) fn binary_available(bin: &std::path::Path) -> bool {
     let executable = |path: &std::path::Path| {
         let Ok(meta) = path.metadata() else {
             return false;
@@ -729,7 +721,8 @@ pub async fn tools(_admin: RequireAdmin) -> Json<Value> {
         json!({"tools":tools,"connections":{"claude":{"child_login":false},"codex":{"child_login":false},"cursor":{"profile":"cursor-cli","child_login":false},"antigravity":{"profile":"agy-cli","child_login":false},"grok":{"profile":"grok-build","child_login":false}}}),
     )
 }
-fn masked_settings(settings: &kotoyose_domain::Settings) -> Value {
+/// 秘密設定は参照または表示用ヒントにし、内部の移行情報を除外する。
+pub(crate) fn mask_settings(settings: &kotoyose_domain::Settings) -> Value {
     let mut result = json!(settings);
     let map = result.as_object_mut().expect("settings object");
     map.remove("migration_v1_subscription_secrets");
@@ -766,7 +759,7 @@ pub async fn refresh(
 
 /// 内部移行情報を除外し、秘密設定をマスクして返す。
 pub async fn settings(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
-    Json(masked_settings(&state.config.read().await.settings))
+    Json(mask_settings(&state.config.read().await.settings))
 }
 /// Admin + CSRF で settings の指定キーを更新し、既存のキーを保持する。
 pub async fn put_settings(
@@ -801,7 +794,7 @@ pub async fn put_settings(
     state.write_config(&next).await?;
     *guard = next;
     Ok(Json(
-        json!({"status":"ok","settings":masked_settings(&guard.settings),"provider_order":guard.settings.get("provider_order")}),
+        json!({"status":"ok","settings":mask_settings(&guard.settings),"provider_order":guard.settings.get("provider_order")}),
     ))
 }
 

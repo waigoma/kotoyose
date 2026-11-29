@@ -1,4 +1,4 @@
-// Executions: conversation/session list on the left, ordered turns with resume lineage and live SSE events on the right.
+// Executions: conversation/session list on the left, ordered turns with resume lineage and live polled events on the right.
 
 import { api } from "../api.js";
 import { dot, el, errorLine, rowMeta } from "../dom.js";
@@ -361,52 +361,31 @@ function renderTurnCard(turn, index, resumeNote, isTarget, registerStream, isAli
       if (nearEnd) timeline.scrollTop = timeline.scrollHeight;
     };
 
-    const connectStream = () => {
+    let timer = null;
+    registerStream({ close: () => { finalized = true; clearTimeout(timer); } });
+    const connectStream = async () => {
       if (finalized || !isAlive()) return;
-      const source = new EventSource(
-        `/admin/interactions/${enc(turn.id)}/events/stream?after_seq=${lastSeq}`,
-      );
-      registerStream(source);
-      source.addEventListener("activity", (event) => {
-        if (!isAlive()) {
-          source.close();
-          return;
-        }
-        try {
-          appendEvent(JSON.parse(event.data));
-        } catch (err) {
-          // Ignore malformed event payloads.
-        }
-      });
-      source.onerror = async () => {
-        source.close();
+      try {
+        const events = await api.interactionEvents(turn.id, lastSeq);
         if (finalized || !isAlive()) return;
-        try {
-          const latest = await api.interaction(turn.id);
-          if (!isAlive()) return;
-          if (latest.status === "in_progress") {
-            connectStream();
-            return;
-          }
+        (events.items || []).forEach(appendEvent);
+        const latest = await api.interaction(turn.id);
+        if (finalized || !isAlive()) return;
+        if (latest.status !== "in_progress" && latest.status !== "running") {
           finalized = true;
           statusNode.replaceChildren(dot(statusTone(latest.status)), latest.status || "—");
-          metaNode.textContent = buildTurnMetaText(latest);
+          metaNode.replaceChildren(turnMeta(latest));
           outputBody.replaceChildren(
-            el("span", { class: "field-label" }, latest.error_message && !latest.response ? "Error" : "Output"),
-            collapsibleText(latest.response, latest.error_message ? "" : "(no output)"),
-            latest.error_message ? errorLine(latest.error_message) : null,
-          );
-          liveStatus.replaceChildren(
-            dot(statusTone(latest.status)),
-            hasEvents ? "Stream complete" : "Completed (no events)",
-          );
-          if (!hasEvents) {
-            timeline.replaceChildren(el("span", { class: "small muted" }, "No runtime events recorded."));
-          }
-        } catch (err) {
-          liveStatus.replaceChildren(dot("negative"), `Stream closed (${err.message})`);
+            el("span", { class: "field-label" }, "Output"),
+            collapsibleText(latest.response, "(no output)"),
+            latest.error_message ? errorLine(latest.error_message) : null);
+          liveStatus.replaceChildren(dot(statusTone(latest.status)), "Complete");
+          return;
         }
-      };
+      } catch (error) {
+        if (isAlive()) liveStatus.textContent = `Polling: ${error.message}`;
+      }
+      if (!finalized && isAlive()) timer = setTimeout(connectStream, 1500);
     };
 
     api.interactionEvents(turn.id)
@@ -445,7 +424,7 @@ function lineageNote(turns) {
 
 function continuePanel(source, config, isAlive) {
   const models = [...new Set([
-    ...Object.keys((config && config.models) || {}),
+    ...Object.keys((config && config.aliases) || {}),
     ...Object.keys((config && config.pools) || {}),
   ])].sort();
   if (!models.length) return null;

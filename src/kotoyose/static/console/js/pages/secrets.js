@@ -43,12 +43,7 @@ function collectFallbackUnmanaged(config) {
     }
   };
   for (const [mcpName, def] of Object.entries(config?.mcps || {}).sort()) {
-    scanMcp(`mcp:${mcpName}`, mcpName, def?.server);
-  }
-  for (const [aliasName, preset] of Object.entries(config?.models || {}).sort()) {
-    for (const [srvName, srv] of Object.entries(preset?.mcp_servers || {}).sort()) {
-      scanMcp(`alias:${aliasName}.mcp:${srvName}`, srvName, srv);
-    }
+    scanMcp(`mcp:${mcpName}`, mcpName, def);
   }
   return items;
 }
@@ -134,7 +129,7 @@ export async function renderSecrets(main, { config, refresh, notice }) {
     el("header", { class: "page-head" },
       el("div", {},
         el("h1", { class: "page-title" }, "Secrets"),
-        el("p", { class: "page-sub" }, "Write-only encrypted credentials referenced by routes, MCP servers, and settings."))),
+        el("p", { class: "page-sub" }, "Write-only encrypted credentials referenced by connections, MCP servers, and settings."))),
   );
 
   const settingsCard = el("section", { class: "card", "aria-label": "Server settings" },
