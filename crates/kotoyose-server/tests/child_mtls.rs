@@ -32,13 +32,14 @@ impl TestHost {
             )
             .unwrap();
         }
-        let state = AppState::new(
+        let mut state = AppState::new(
             ConfigV2::default(),
             None,
             StoragePool::memory(),
             AdminAuthConfig::new("admin", Some("test-secret".into())),
             None,
         );
+        Arc::get_mut(&mut state).unwrap().update_dir = home.path().join("updates");
         child_mtls::initialize(home.path(), &state).unwrap();
         let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = reservation.local_addr().unwrap().port();
@@ -498,5 +499,163 @@ async fn legacy_stream_payloads_preserve_mtls_connection() {
         assert_eq!(recv(&mut ws).await.kind, "heartbeat");
         drop(events);
     }
+    host.finish().await;
+}
+
+#[cfg(unix)]
+fn publish_update(host: &TestHost, version: &str, build: &str, bytes: &[u8]) -> Value {
+    let root = host.state.update_dir.join("windows-x64");
+    let snapshot = root.join(format!(".release-{version}"));
+    std::fs::create_dir_all(&snapshot).unwrap();
+    let offer = json!({"version":version,"build_id":build,"sha256":hex::encode(Sha256::digest(bytes)),"size":bytes.len()});
+    std::fs::write(snapshot.join("offer.json"), offer.to_string()).unwrap();
+    std::fs::write(
+        snapshot.join(format!("KotoyoseChild-Setup-{version}.exe")),
+        bytes,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(format!(".release-{version}"), root.join("next")).unwrap();
+    std::fs::rename(root.join("next"), root.join("current")).unwrap();
+    offer
+}
+
+async fn update_hello(ws: &mut Socket, build: &str) {
+    // v1.4.5 Windows omits platform.
+    send(
+        ws,
+        0,
+        "hello",
+        json!({"protocol":2,"features":["app-update/1"],"build_id":build}),
+    )
+    .await;
+    assert_eq!(recv(ws).await.kind, "hello_ok");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn legacy_windows_child_downloads_exact_published_package() {
+    use base64::engine::general_purpose::STANDARD;
+    let child = identity();
+    let host = TestHost::start(Some(json!({"children":[record(&child, false)],"codes":[]}))).await;
+    let bytes: Vec<u8> = (0..(2 * 65536 + 123)).map(|n| (n % 251) as u8).collect();
+    let offer = publish_update(&host, "2.0.0", &"b".repeat(40), &bytes);
+    let mut ws = host.connect(Some(&child)).await;
+    update_hello(&mut ws, &"a".repeat(40)).await;
+    let frame = recv(&mut ws).await;
+    assert_eq!(frame.stream, 0);
+    assert_eq!(frame.kind, "app_update_offer");
+    assert_eq!(frame.payload, offer);
+    send(
+        &mut ws,
+        0,
+        "app_update_get",
+        json!({"sha256":offer["sha256"]}),
+    )
+    .await;
+    let mut received = Vec::new();
+    let mut chunks = 0;
+    loop {
+        let frame = recv(&mut ws).await;
+        assert_eq!(frame.stream, 0);
+        match frame.kind.as_str() {
+            "app_update_chunk" => {
+                assert_eq!(frame.payload["offset"], received.len());
+                let chunk = STANDARD
+                    .decode(frame.payload["data"].as_str().unwrap())
+                    .unwrap();
+                assert_eq!(chunk.len(), (bytes.len() - received.len()).min(65536));
+                received.extend(chunk);
+                chunks += 1;
+            }
+            "app_update_end" => {
+                assert_eq!(frame.payload, json!({}));
+                break;
+            }
+            "heartbeat" => {}
+            kind => panic!("unexpected {kind}"),
+        }
+    }
+    assert_eq!(chunks, 3);
+    assert_eq!(received, bytes);
+    assert_eq!(hex::encode(Sha256::digest(received)), offer["sha256"]);
+    send(&mut ws, 0, "heartbeat", json!({})).await;
+    assert_eq!(recv(&mut ws).await.kind, "heartbeat");
+    host.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wrong_update_digest_returns_error_and_preserves_connection() {
+    let child = identity();
+    let host = TestHost::start(Some(json!({"children":[record(&child, false)],"codes":[]}))).await;
+    publish_update(&host, "2.0.0", &"b".repeat(40), b"installer");
+    let mut ws = host.connect(Some(&child)).await;
+    update_hello(&mut ws, &"a".repeat(40)).await;
+    assert_eq!(recv(&mut ws).await.kind, "app_update_offer");
+    send(
+        &mut ws,
+        0,
+        "app_update_get",
+        json!({"sha256":"0".repeat(64)}),
+    )
+    .await;
+    let error = recv(&mut ws).await;
+    assert_eq!(error.stream, 0);
+    assert_eq!(error.kind, "app_update_error");
+    assert_eq!(error.payload, json!({}));
+    send(&mut ws, 0, "heartbeat", json!({})).await;
+    assert_eq!(recv(&mut ws).await.kind, "heartbeat");
+    host.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn matching_child_build_receives_no_update_offer() {
+    let child = identity();
+    let host = TestHost::start(Some(json!({"children":[record(&child, false)],"codes":[]}))).await;
+    publish_update(&host, "2.0.0", &"b".repeat(40), b"installer");
+    let mut ws = host.connect(Some(&child)).await;
+    update_hello(&mut ws, &"b".repeat(40)).await;
+    send(&mut ws, 0, "heartbeat", json!({})).await;
+    assert_eq!(recv(&mut ws).await.kind, "heartbeat");
+    assert!(
+        timeout(Duration::from_millis(100), ws.next())
+            .await
+            .is_err()
+    );
+    host.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn heartbeat_refreshes_and_withdraws_update_offer() {
+    let child = identity();
+    let host = TestHost::start(Some(json!({"children":[record(&child, false)],"codes":[]}))).await;
+    let mut ws = host.connect(Some(&child)).await;
+    update_hello(&mut ws, &"a".repeat(40)).await;
+    let offer = publish_update(&host, "2.0.0", &"b".repeat(40), b"installer");
+    async fn next_offer(ws: &mut Socket) -> Frame {
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let frame = recv(ws).await;
+                if frame.kind == "app_update_offer" {
+                    return frame;
+                }
+                assert_eq!(frame.kind, "heartbeat");
+                send(ws, 0, "heartbeat", json!({})).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    // Each recv normally uses a shorter timeout; await the heartbeat before reading.
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    assert_eq!(next_offer(&mut ws).await.payload, offer);
+    let offer = publish_update(&host, "2.1.0", &"c".repeat(40), b"new installer");
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    assert_eq!(next_offer(&mut ws).await.payload, offer);
+    std::fs::remove_file(host.state.update_dir.join("windows-x64/current")).unwrap();
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    assert_eq!(next_offer(&mut ws).await.payload, json!({}));
     host.finish().await;
 }

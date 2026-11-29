@@ -1,6 +1,8 @@
 //! mTLS の既存 mux に接続する、プロセスを持たない Rust runner。
 mod collect;
 pub(crate) mod declarations;
+#[cfg(any(windows, test))]
+mod windows;
 
 use crate::{
     VERSION,
@@ -212,6 +214,18 @@ fn string<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
         .context("missing request field")
 }
 
+fn validate_cwd(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
+    #[cfg(windows)]
+    return windows::validate_cwd(path, roots);
+    #[cfg(not(windows))]
+    Ok(isolation::validate_cwd(path, roots)?)
+}
+
+#[cfg(windows)]
+pub(crate) fn launch_acp(args: &[std::ffi::OsString]) -> Result<i32> {
+    windows::launch(args)
+}
+
 fn cwd(policy: &Policy, payload: &Value) -> Result<String> {
     // 未指定でも許可 root を使い、プロセス自身の cwd への暗黙フォールバックを防ぐ。
     let requested = payload["cwd"]
@@ -220,7 +234,7 @@ fn cwd(policy: &Policy, payload: &Value) -> Result<String> {
         .map(PathBuf::from)
         .or_else(|| policy.workspace_roots.first().cloned())
         .context("cwd requires an allowed workspace root")?;
-    let resolved = isolation::validate_cwd(&requested, &policy.workspace_roots)?;
+    let resolved = validate_cwd(&requested, &policy.workspace_roots)?;
     if let Some(roots) = payload["preset"]["cwd_allowed_roots"]
         .as_array()
         .filter(|r| !r.is_empty())
@@ -229,7 +243,7 @@ fn cwd(policy: &Policy, payload: &Value) -> Result<String> {
             .iter()
             .map(|v| v.as_str().map(PathBuf::from).context("invalid cwd root"))
             .collect::<Result<Vec<_>>>()?;
-        isolation::validate_cwd(&resolved, &roots)?;
+        validate_cwd(&resolved, &roots)?;
     }
     Ok(resolved.to_string_lossy().into_owned())
 }
@@ -479,7 +493,7 @@ fn resolve_turn(
             allowed(policy, &names)?;
             // runtime ACP は宣言の private-home / Landlock を強制できないため、安全側で拒否する。
             ensure!(
-                row.isolation.is_none(),
+                row.isolation.is_none() || (cfg!(windows) && capability == "unrestricted"),
                 "provider isolation is not supported by the native ACP driver"
             );
             let acp = row.acp.as_ref().context("provider is not ACP")?;
@@ -496,6 +510,8 @@ fn resolve_turn(
             .context("surface has no declared ACP arguments")?;
             let mut command = installer::managed_command(&row, &artifact_root(home))?;
             command.extend(args.iter().map(|a| a.replace("{model}", &model)));
+            #[cfg(windows)]
+            let command = windows::wrap(command)?;
             let mut driver = AcpDriver::new(command);
             driver.home_auth_methods = acp.home_auth_methods.clone();
             Box::new(driver)
@@ -677,6 +693,8 @@ fn resolve_status(
         );
     }
     command.extend(spec.argv.iter().cloned());
+    #[cfg(windows)]
+    let command = windows::wrap(command)?;
     Ok((command, spec))
 }
 

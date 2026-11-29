@@ -646,7 +646,19 @@ fn has_distribution(site: &Path, distribution: &str) -> bool {
 pub fn path_executable(name: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?)
         .filter(|path| !path.as_os_str().is_empty())
-        .map(|path| path.join(name))
+        .flat_map(|path| {
+            let binary = path.join(name);
+            #[cfg(windows)]
+            if binary.extension().is_none() {
+                return vec![
+                    binary.with_extension("exe"),
+                    binary.with_extension("cmd"),
+                    binary.with_extension("bat"),
+                    binary,
+                ];
+            }
+            vec![binary]
+        })
         .find(|path| executable(path))
         .and_then(|path| std::path::absolute(path).ok())
 }

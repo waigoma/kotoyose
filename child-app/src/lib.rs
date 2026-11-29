@@ -473,6 +473,16 @@ pub fn cli() -> std::process::ExitCode {
     update::remember_executable();
     tracing();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    if args.first().is_some_and(|arg| arg == "--native-acp-launch") {
+        return match native_runner::launch_acp(&args[1..]) {
+            Ok(code) => std::process::ExitCode::from(u8::try_from(code).unwrap_or(1)),
+            Err(error) => {
+                eprintln!("{error:#}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     let result = (|| {
         #[cfg(target_os = "linux")]
         if let Some(result) = linux_install_command(&args) {

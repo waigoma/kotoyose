@@ -25,6 +25,8 @@ pub struct AppState {
     pub runtime: Arc<RuntimeDispatcher>,
     pub approvals: Arc<ApprovalRegistry>,
     pub(crate) approval_owners: std::sync::Mutex<HashMap<String, String>>,
+    /// Child パッケージの公開先。起動前にテスト用ディレクトリへ差し替え可能。
+    pub update_dir: PathBuf,
     pub child_hub: Arc<ChildHub>,
     /// TLS リスナーと管理 API が共有する v1 永続レジストリ。
     pub child_registry: std::sync::RwLock<Option<Arc<crate::child_registry::ChildRegistry>>>,
@@ -102,6 +104,7 @@ impl AppState {
             runtime: Arc::new(RuntimeDispatcher::with_host_acp_discovery()),
             approvals: Arc::new(ApprovalRegistry::default()),
             approval_owners: std::sync::Mutex::new(HashMap::new()),
+            update_dir: crate::child_update::directory(),
             child_hub: Arc::new(ChildHub::default()),
             child_registry: std::sync::RwLock::new(None),
             pool_state: Arc::new(RwLock::new(HashMap::new())),

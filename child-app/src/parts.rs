@@ -125,6 +125,9 @@ pub async fn repair(home: &Path, previous_version: Option<&OsStr>) -> Result<()>
 #[cfg(windows)]
 async fn repair_runtime(previous_version: Option<&OsStr>, log: &RepairLog) -> Result<()> {
     let exe = env::current_exe()?;
+    if pure_rust_repair(&exe, log)? {
+        return Ok(());
+    }
     let runtime = components::Runtime::installed().context(messages::windows::REPAIR_SOURCE)?;
     let mut previous_python = None;
     if let Some(previous_version) = previous_version {
@@ -157,13 +160,16 @@ async fn repair_runtime(previous_version: Option<&OsStr>, log: &RepairLog) -> Re
 #[cfg(target_os = "linux")]
 pub async fn repair_linux(version: &Path, previous: Option<&Path>, log_dir: &Path) -> Result<()> {
     let exe = version.join("bin/kotoyose-child-app");
+    let log = RepairLog::create(log_dir)?;
+    if pure_rust_repair(&exe, &log)? {
+        return Ok(());
+    }
     let runtime = components::Runtime {
         python: state::bundled_python(&exe).context("Bundled Python is missing.")?,
         payload: exe.with_file_name("parts"),
     };
     let previous_python =
         previous.and_then(|path| state::bundled_python(&path.join("bin/kotoyose-child-app")));
-    let log = RepairLog::create(log_dir)?;
     let result = install_runtime(&runtime, previous_python.as_deref(), &log).await;
     if let Err(error) = &result {
         log.write(&format!(
@@ -172,6 +178,31 @@ pub async fn repair_linux(version: &Path, previous: Option<&Path>, log_dir: &Pat
         ))?;
     }
     result
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
+fn pure_rust_repair(exe: &Path, log: &RepairLog) -> Result<bool> {
+    let root = exe
+        .parent()
+        .and_then(Path::parent)
+        .context("Invalid runtime path")?;
+    let payload = exe.with_file_name("parts");
+    let has_wheels = match std::fs::read_dir(payload) {
+        Ok(entries) => {
+            let mut found = false;
+            for entry in entries {
+                found |= entry?.path().extension().is_some_and(|ext| ext == "whl");
+            }
+            found
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if !root.join("python").exists() && !has_wheels {
+        log.record("Pure Rust runtime: no bundled Python packages to repair.")?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -236,11 +267,34 @@ async fn install_runtime(
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
+    #[test]
+    fn pure_rust_repair_succeeds_without_python_or_wheels() {
+        let root = tempfile::tempdir().unwrap();
+        let log = RepairLog::create(&root.path().join("logs")).unwrap();
+        let exe = root.path().join("bin/kotoyose-child-app.exe");
+        assert!(pure_rust_repair(&exe, &log).unwrap());
+        assert!(
+            fs::read_to_string(root.path().join("logs/repair.log"))
+                .unwrap()
+                .contains("Pure Rust")
+        );
+        fs::create_dir_all(root.path().join("bin/parts")).unwrap();
+        assert!(pure_rust_repair(&exe, &log).unwrap());
+        fs::write(root.path().join("bin/parts/legacy.whl"), []).unwrap();
+        assert!(!pure_rust_repair(&exe, &log).unwrap());
+        fs::remove_file(root.path().join("bin/parts/legacy.whl")).unwrap();
+        fs::create_dir(root.path().join("python")).unwrap();
+        assert!(!pure_rust_repair(&exe, &log).unwrap());
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn repair_log_captures_both_pip_streams_and_exit_status_then_replaces_the_file() {
         let home = tempfile::tempdir().unwrap();

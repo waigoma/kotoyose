@@ -345,7 +345,17 @@ async fn native_hello_and_runner_work_without_a_python_bundle() {
                 .await
                 .unwrap();
             let payload = hello.payload().unwrap();
-            for feature in ["session-collect/1", "local-llm/1"] {
+            assert_eq!(payload["version"], "2.0.0");
+            assert_eq!(payload["platform"], crate::declarations::platform_key());
+            assert_eq!(payload["build_id"], crate::update::build_id());
+            for feature in [
+                "codex-turns",
+                "login-status",
+                "provider-data/1",
+                "workspace-policy/1",
+                "session-collect/1",
+                "local-llm/1",
+            ] {
                 assert!(
                     payload["features"]
                         .as_array()
@@ -448,5 +458,113 @@ fn turn_accepts_v1_route_model_and_effort_with_legacy_fallbacks() {
         let (_, request) = resolve_turn(home.path(), "host", &policy, &payload).unwrap();
         assert_eq!(request.model, expected_model);
         assert_eq!(request.reasoning_effort.as_deref(), Some(expected_effort));
+    }
+}
+
+#[test]
+fn windows_workspace_boundaries_and_account_environment() {
+    assert!(windows::contains(r"D:\Work", r"d:\WORK\project"));
+    assert!(windows::contains(r"D:\Work", "d:/work"));
+    assert!(!windows::contains(r"D:\Work", r"D:\Workspace"));
+    assert!(!windows::contains(r"D:\Work", r"C:\Work"));
+    let env = [
+        ("USERPROFILE", r"C:\Users\User"),
+        ("HOME", r"C:\other"),
+        ("LOCALAPPDATA", r"C:\Users\User\AppData\Local"),
+        ("GROK_HOME", r"D:\grok"),
+        ("CURSOR_CONFIG_DIR", r"D:\cursor"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v.into()))
+    .collect();
+    let env = windows::acp_data_env(env);
+    for key in [
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "GROK_HOME",
+        "CURSOR_CONFIG_DIR",
+    ] {
+        assert!(env.contains_key(std::ffi::OsStr::new(key)));
+    }
+    assert_eq!(
+        env[std::ffi::OsStr::new("HOME")],
+        env[std::ffi::OsStr::new("USERPROFILE")]
+    );
+}
+
+#[test]
+fn windows_native_features_include_update_and_unrestricted() {
+    let features = features("windows-x64", true);
+    for expected in [
+        "app-update/1",
+        "provider-data/1",
+        "provider-data-unrestricted/1",
+        "codex-turns",
+        "login-status",
+        "workspace-policy/1",
+        "session-collect/1",
+        "local-llm/1",
+    ] {
+        assert!(features.contains(&expected));
+    }
+    assert!(!super::features("linux-x64", true).contains(&"provider-data-unrestricted/1"));
+}
+
+#[test]
+fn bundled_windows_declarations_offer_explicit_unrestricted_acp() {
+    let rows = kotoyose_protocol::bundled_declarations();
+    for id in ["grok-build", "cursor-cli", "agy-cli"] {
+        let row = rows.iter().find(|row| row.id == id).unwrap();
+        let pin = row
+            .platforms
+            .iter()
+            .find(|pin| pin.os == "windows" && pin.arch == "x64")
+            .unwrap();
+        assert_eq!(
+            pin.max_capability,
+            kotoyose_protocol::Capability::Unrestricted
+        );
+        assert!(row.acp.as_ref().unwrap().unrestricted_argv.is_some());
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn approved_windows_providers_are_advertised_in_hello() {
+    let home = setup();
+    for mut row in kotoyose_protocol::bundled_declarations() {
+        let bytes = b"test executable";
+        let mut document: Value = serde_json::from_str(&row.document).unwrap();
+        document["platforms"]["windows-x64"]["install"] = json!({"version":row.version,"urls":["https://example.com/tool.exe"],"sha256":hash(bytes),"format":"raw","binary":"tool.exe"});
+        document["network"]["download_hosts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("example.com"));
+        row = parse_declaration(document.to_string().as_bytes()).unwrap();
+        declarations::store(
+            home.path(),
+            &json!({"offers":[{"id":row.id,"sha256":row.sha256,"document":row.document}]}),
+        )
+        .unwrap();
+        assert!(
+            declarations::approve(home.path(), &row.id, &row.sha256, "unrestricted", false)
+                .is_err()
+        );
+        declarations::approve(home.path(), &row.id, &row.sha256, "unrestricted", true).unwrap();
+        install_artifact(home.path(), &"ab".repeat(32), &row.id, &row.sha256, bytes).unwrap();
+    }
+    let hello = crate::link::hello_frame(home.path(), None, &"ab".repeat(32))
+        .await
+        .unwrap()
+        .payload()
+        .unwrap();
+    let providers = hello["providers"].as_array().unwrap();
+    for id in ["grok-build", "cursor-cli", "agy-cli"] {
+        assert!(
+            providers
+                .iter()
+                .any(|provider| provider["provider"] == id
+                    && provider["capability"] == "unrestricted")
+        );
     }
 }

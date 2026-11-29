@@ -313,6 +313,28 @@ async fn connection(
             .collect();
         send(&mut ws, 0, "provider_catalog", &json!({"offers":offers})).await?;
     }
+    let update_platform = match first.payload.get("platform") {
+        None => "windows-x64",
+        Some(value) => value.as_str().unwrap_or(""),
+    };
+    let update_build = first.payload["build_id"]
+        .as_str()
+        .filter(|b| !b.is_empty())
+        .filter(|_| {
+            first.payload["features"]
+                .as_array()
+                .is_some_and(|f| f.iter().any(|f| f == "app-update/1"))
+        });
+    let mut offered = None;
+    refresh_update(
+        &mut ws,
+        &state.update_dir,
+        update_platform,
+        update_build,
+        &mut offered,
+    )
+    .await?;
+    let mut transfer: Option<crate::child_update::Transfer> = None;
     let mut beat = tokio::time::interval(HEARTBEAT);
     beat.tick().await;
     let mut last_heartbeat = tokio::time::Instant::now();
@@ -332,14 +354,60 @@ async fn connection(
                     registry.touch(&name, None)?;
                     last_heartbeat = tokio::time::Instant::now();
                     send(&mut ws, 0, "heartbeat", &json!({})).await?;
+                } else if frame.stream == 0 && frame.kind == "app_update_get" {
+                    let publication = crate::child_update::Publication::current(&state.update_dir, update_platform).await;
+                    match publication {
+                        Some(publication) if transfer.is_none() && update_build.is_some()
+                            && frame.payload == json!({"sha256": publication.offer.sha256}) => {
+                            transfer = Some(publication.stream());
+                        }
+                        _ => send(&mut ws, 0, "app_update_error", &json!({})).await?,
+                    }
                 } else { state.child_hub.handle_incoming_frame(&name, frame).await?; }
+            }
+            frame = async { transfer.as_mut().expect("active transfer").next().await }, if transfer.is_some() => {
+                match frame {
+                    Some(Ok(frame)) => send(&mut ws, frame.stream, &frame.kind, &frame.payload).await?,
+                    Some(Err(error)) => {
+                        tracing::warn!(%error, "Child update transfer failed");
+                        transfer = None;
+                        send(&mut ws, 0, "app_update_error", &json!({})).await?;
+                    }
+                    None => transfer = None,
+                }
             }
             _ = beat.tick() => {
                 if !state.child_hub.is_current(&name, &registration.id) || last_heartbeat.elapsed() > HEARTBEAT * 3 { break; }
                 registry.authenticate(fingerprint.as_deref().expect("authenticated"))?;
                 send(&mut ws, 0, "heartbeat", &json!({})).await?;
+                refresh_update(&mut ws, &state.update_dir, update_platform, update_build, &mut offered).await?;
             }
         }
+    }
+    Ok(())
+}
+
+async fn refresh_update(
+    ws: &mut Socket,
+    root: &Path,
+    platform: &str,
+    build: Option<&str>,
+    offered: &mut Option<crate::child_update::Publication>,
+) -> Result<()> {
+    let Some(build) = build else {
+        return Ok(());
+    };
+    let current = crate::child_update::Publication::current(root, platform)
+        .await
+        .filter(|p| p.offer.build_id != build);
+    if *offered != current {
+        let payload = current
+            .as_ref()
+            .map(|p| serde_json::to_value(&p.offer))
+            .transpose()?
+            .unwrap_or(json!({}));
+        send(ws, 0, "app_update_offer", &payload).await?;
+        *offered = current;
     }
     Ok(())
 }

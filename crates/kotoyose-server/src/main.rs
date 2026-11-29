@@ -26,6 +26,7 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(%instance, %host, port, "kotoyose server listening");
     let child_home = kotoyose_server::child_mtls::child_home();
     kotoyose_server::child_mtls::initialize(&child_home, &state)?;
+    tracing::info!(update_dir = %state.update_dir.display(), "Child update publication directory");
     let shutdown = shutdown_signal().shared();
     if let Ok(port) = std::env::var("KOTOYOSE_CHILD_PORT") {
         let port = port
