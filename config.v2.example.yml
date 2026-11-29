@@ -48,7 +48,8 @@ connections:
       base_url: https://example.invalid/v1
     on: local
     provider: openai
-    # 学習利用が不明な API は unknown。no_training 以外へ workspace や MCP は付かない。
+    # 学習利用が不明な API は unknown。Host (local / isolated) の実行では、
+    # no_training 以外へ workspace・MCP・skill は付かず、surface は read になる。
     data_policy: unknown
     show_quota: true
   local-llm:

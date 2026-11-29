@@ -6,8 +6,8 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use kotoyose_domain::{
-    Alias, AuthConfig, ClientPolicy, ConfigV2, Connection, DataPolicy, Driver, Placement, Pool,
-    Surface, TurnEvent,
+    Alias, ApprovalMode, AuthConfig, ClientPolicy, ConfigV2, Connection, DataPolicy, Driver,
+    McpServer, Placement, Pool, PromptFile, SkillDef, Surface, TurnEvent,
 };
 use kotoyose_runtime::{AgentDriver, RuntimeError, TurnRequest, TurnStream};
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
@@ -1570,4 +1570,317 @@ async fn local_cwd_symlink_escape_is_rejected_before_execution() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+/// driver に渡る解決済みの入力を記録する。
+#[derive(Default)]
+struct Capture(std::sync::Mutex<Vec<TurnRequest>>);
+#[async_trait]
+impl AgentDriver for Capture {
+    async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
+        self.0.lock().unwrap().push(req);
+        Ok(Box::pin(futures_util::stream::iter([TurnEvent::Done {
+            runtime_session_id: None,
+            finish_reason: "stop".into(),
+        }])))
+    }
+}
+impl Capture {
+    fn take(&self) -> TurnRequest {
+        let mut requests = self.0.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        requests.pop().unwrap()
+    }
+}
+fn capture_state(config: ConfigV2) -> (Arc<AppState>, Arc<Capture>) {
+    let capture = Arc::new(Capture::default());
+    let drivers: HashMap<String, Arc<dyn AgentDriver>> =
+        HashMap::from([("local".into(), capture.clone() as Arc<dyn AgentDriver>)]);
+    let state = AppState::with_drivers(
+        config,
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        None,
+        drivers,
+    );
+    (state, capture)
+}
+/// 本文を書いた一時ファイルを prompt `base` と skill `review` として alias `fast` に配線する。
+fn wire_prompt_and_skill(config: &mut ConfigV2, dir: &std::path::Path) {
+    let prompt = dir.join("prompt.md");
+    let skill = dir.join("skill");
+    std::fs::create_dir(&skill).unwrap();
+    std::fs::write(&prompt, "base prompt").unwrap();
+    std::fs::write(skill.join("SKILL.md"), "skill instructions").unwrap();
+    config.prompts.insert(
+        "base".into(),
+        PromptFile {
+            path: prompt.to_string_lossy().into_owned(),
+            ..Default::default()
+        },
+    );
+    config.skills.insert(
+        "review".into(),
+        SkillDef {
+            path: skill.to_string_lossy().into_owned(),
+            ..Default::default()
+        },
+    );
+    let alias = config.aliases.get_mut("fast").unwrap();
+    alias.prompts = vec!["base".into()];
+    alias.skills = vec!["review".into()];
+}
+fn chat_with_cwd(path: &str, cwd: &str, token: Option<&str>) -> Request<Body> {
+    request(
+        "POST",
+        path,
+        json!({"model":"fast","cwd":cwd,"messages":[{"role":"user","content":"hi"}]}),
+        token,
+    )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn host_cwd_expands_tilde_before_containment() {
+    // HOME は process 全体で共有するため書き換えず、実際の HOME の下に作業場所を作る。
+    let home = std::env::var("HOME").unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("kotoyose-test-")
+        .tempdir_in(&home)
+        .unwrap();
+    std::fs::create_dir_all(root.path().join("ws/sub")).unwrap();
+    std::fs::create_dir(root.path().join("outside")).unwrap();
+    let name = root.path().file_name().unwrap().to_str().unwrap();
+    let canonical = root.path().canonicalize().unwrap();
+    let tilde_root = format!("~/{name}/ws");
+
+    let mut config = config();
+    let alias = config.aliases.get_mut("fast").unwrap();
+    alias.cwd = Some(tilde_root.clone());
+    alias.allow_cwd_override = true;
+    alias.cwd_allowed_roots = vec![tilde_root.clone()];
+    config.clients.get_mut("caller").unwrap().workspace_roots = vec![tilde_root.clone()];
+    // alias は `~`、client は絶対パスという書き方の混在も同じ場所として扱う。
+    let mut absolute = config.clients["caller"].clone();
+    absolute.workspace_roots = vec![canonical.join("ws").to_string_lossy().into_owned()];
+    config.clients.insert("absolute".into(), absolute);
+    let (state, capture) = capture_state(config);
+    let (_, tilde_key) = state
+        .api_keys
+        .create("tilde", Some("caller"))
+        .await
+        .unwrap();
+    let (_, absolute_key) = state
+        .api_keys
+        .create("absolute", Some("absolute"))
+        .await
+        .unwrap();
+    let app = build_router(state);
+
+    for token in [&tilde_key, &absolute_key] {
+        let response = send(
+            &app,
+            chat("/v1/chat/completions", "fast", false, Some(token)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(capture.take().cwd.as_deref(), canonical.join("ws").to_str());
+        let models =
+            json_body(send(&app, request("GET", "/v1/models", json!({}), Some(token))).await).await;
+        assert!(
+            models["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["id"] == "fast")
+        );
+    }
+    for cwd in [
+        format!("{tilde_root}/sub"),
+        canonical.join("ws/sub").to_string_lossy().into_owned(),
+    ] {
+        let response = send(
+            &app,
+            chat_with_cwd("/v1/chat/completions", &cwd, Some(&tilde_key)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{cwd}");
+        assert_eq!(
+            capture.take().cwd.as_deref(),
+            canonical.join("ws/sub").to_str()
+        );
+    }
+    for cwd in [
+        format!("~/{name}/outside"),
+        format!("{tilde_root}/../outside"),
+        "~".into(),
+    ] {
+        let response = send(
+            &app,
+            chat_with_cwd("/v1/chat/completions", &cwd, Some(&tilde_key)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{cwd}");
+    }
+    assert!(capture.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn fixed_conversation_key_applies_only_without_request_key() {
+    let mut config = config();
+    for name in ["fast", "primary"] {
+        config.aliases.get_mut(name).unwrap().fixed_conversation_key = Some(format!("{name}-key"));
+    }
+    config.pools.get_mut("pool").unwrap().candidates = vec!["primary".into()];
+    let (state, capture) = capture_state(config);
+    let app = build_router(state.clone());
+    for (model, header, expected, event) in [
+        ("fast", None, "fast-key", "created"),
+        ("fast", None, "fast-key", "resumed"),
+        ("fast", Some(""), "fast-key", "resumed"),
+        ("fast", Some("explicit"), "explicit", "created"),
+        // pool では選ばれた候補の固定キーを使う。
+        ("pool", None, "primary-key", "created"),
+    ] {
+        let mut r = chat("/admin/chat/completions", model, false, None);
+        match header {
+            Some(value) => {
+                r.headers_mut()
+                    .insert("x-conversation-key", value.parse().unwrap());
+            }
+            None => {
+                r.headers_mut().remove("x-conversation-key");
+            }
+        }
+        let response = send(&app, r).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-session-event"], event, "{expected}");
+        response.into_body().collect().await.unwrap();
+        assert!(
+            capture
+                .take()
+                .conversation_key
+                .contains(&format!(":{expected}:"))
+        );
+    }
+    for (key, turns) in [("fast-key", 3), ("explicit", 1), ("primary-key", 1)] {
+        let detail = state
+            .sessions
+            .get_session_detail(key, None, None, Some("admin"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.interactions.len(), turns, "{key}");
+    }
+}
+
+#[tokio::test]
+async fn restricted_data_policy_strips_capabilities_on_host_turns() {
+    let files = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let workspace_path = workspace.path().to_string_lossy().into_owned();
+    for policy in [
+        DataPolicy::NoTraining,
+        DataPolicy::TrainingAllowed,
+        DataPolicy::Unknown,
+    ] {
+        for driver in [Driver::Openai, Driver::Claude, Driver::Codex, Driver::Acp] {
+            for place in [Placement::Local, Placement::Isolated] {
+                let dir = tempfile::tempdir_in(files.path()).unwrap();
+                let mut config = config();
+                wire_prompt_and_skill(&mut config, dir.path());
+                let connection = config.connections.get_mut("local").unwrap();
+                connection.data_policy = policy;
+                connection.driver = driver;
+                config.mcps.insert(
+                    "tool".into(),
+                    McpServer::Stdio {
+                        command: "example-mcp".into(),
+                        args: Vec::new(),
+                        env: Default::default(),
+                    },
+                );
+                let alias = config.aliases.get_mut("fast").unwrap();
+                alias.place = place.clone();
+                alias.surface = Surface::Full;
+                alias.approval = ApprovalMode::Client;
+                alias.mcps = vec!["tool".into()];
+                alias.cwd = Some(workspace_path.clone());
+                let (state, capture) = capture_state(config);
+                let app = build_router(state);
+                let allowed = policy == DataPolicy::NoTraining;
+                let mut r = chat("/admin/chat/completions", "fast", true, None);
+                r.headers_mut()
+                    .insert("x-kotoyose-approvals", "1".parse().unwrap());
+                let response = send(&app, r).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                response.into_body().collect().await.unwrap();
+                let req = capture.take();
+                assert_eq!(req.mcps.contains_key("tool"), allowed);
+                assert_eq!(req.cwd.is_some(), allowed);
+                assert_eq!(req.approvals.is_some(), allowed);
+                assert_eq!(
+                    req.surface,
+                    if allowed {
+                        Surface::Full
+                    } else {
+                        Surface::Read
+                    }
+                );
+                assert_eq!(
+                    req.approval,
+                    if allowed {
+                        ApprovalMode::Client
+                    } else {
+                        ApprovalMode::Auto
+                    }
+                );
+                assert_eq!(
+                    req.isolated,
+                    place == Placement::Isolated || (!allowed && driver != Driver::Openai)
+                );
+                assert_eq!(
+                    req.system_prompt.as_deref(),
+                    Some(if allowed {
+                        "base prompt\n\n# Skill: review\n\nskill instructions"
+                    } else {
+                        "base prompt"
+                    })
+                );
+                // 明示した cwd は黙って捨てずに拒否する。
+                let response = send(
+                    &app,
+                    chat_with_cwd("/admin/chat/completions", &workspace_path, None),
+                )
+                .await;
+                if !allowed {
+                    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+                    assert!(capture.0.lock().unwrap().is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn host_skills_extend_the_system_prompt() {
+    for place in [Placement::Local, Placement::Isolated] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config();
+        wire_prompt_and_skill(&mut config, dir.path());
+        config.aliases.get_mut("fast").unwrap().place = place;
+        let (state, capture) = capture_state(config);
+        let app = build_router(state);
+        let response = send(&app, chat("/admin/chat/completions", "fast", false, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            capture.take().system_prompt.as_deref(),
+            Some("base prompt\n\n# Skill: review\n\nskill instructions")
+        );
+        std::fs::remove_file(dir.path().join("skill/SKILL.md")).unwrap();
+        let response = send(&app, chat("/admin/chat/completions", "fast", false, None)).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(capture.0.lock().unwrap().is_empty());
+    }
 }

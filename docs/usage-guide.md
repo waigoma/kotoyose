@@ -54,6 +54,11 @@ target/release/kotoyose-cli validate --config config.v2.yml
 cwd の上書きには `allow_cwd_override` と `cwd_allowed_roots` の両方が必要で、client の許可範囲も適用されます。
 `full` には client の `allow_full: true` と対応する権限上限が必要です。
 `data_policy` は契約に合わせて `no_training`、`trains`、`unknown` を設定します。
+Host (`local` / `isolated`) の実行で `no_training` 以外の接続には、workspace、MCP、skill、個別承認を付けず、権限を `read` に固定します。
+この接続へのリクエストで `cwd` を指定すると拒否します。
+`claude` / `codex` / `acp` driver は隔離実行になるため、Linux の `bwrap` が必要です。認証の保存先は `config_dir` または `home` で指定します。
+子機の実行にはこの制限を適用しません。
+Host の実行では、`cwd` と各 root の先頭の `~/` をサーバーの `HOME` に展開します。
 API key の値は YAML に直接書かず、`auth.secret` の secret 名または `auth.env` の環境変数名を使います。
 
 ## Console UI とクライアント接続
@@ -65,7 +70,9 @@ v2 ネイティブ Console UI は [assets/console](../assets/console/) からサ
 管理認証は `KOTOYOSE_TOKEN` をパスワードとして使います。
 未設定では管理認証が省略されるため、ローカル開発以外では起動前に設定してください。
 管理ユーザー名は `KOTOYOSE_BASIC_USER` で変更できます。
-状態変更の管理 API は CSRF 対策の `X-Kotoyose-Admin: 1` も要求します。
+ブラウザーからの利用を含め、状態を変更する管理 API (`POST` / `PUT` / `PATCH` / `DELETE`) は、CSRF 対策として `X-Kotoyose-Admin: 1` と同一 origin の `Origin` ヘッダーの両方を要求します。
+`curl` などから呼ぶ場合も、接続先と同じ origin を `Origin` に指定してください。
+`Origin` がないリクエストは、`Referer` の origin で同じ照合をします。
 
 Console で client に対応する Client API key を発行し、外部 API に Bearer として渡します。
 外部クライアントの base URL は HTTP 接続先に `/v1` を付け、model に許可された alias または pool を指定します。
@@ -125,7 +132,8 @@ Console の Imports から会話を取り込めます。
 
 ## 実行時の保護
 
-Linux 隔離実行は `bwrap` の `--unshare-all --cap-drop ALL` を使います。
+Linux 隔離実行は `bwrap` の `--unshare-all --share-net --cap-drop ALL` を使います。
+filesystem・認証情報・PID・IPC は隔離しますが、provider API へ HTTPS 接続するためネットワークは Host と共有します。
 必要な binary/tool を厳密な読み取り専用 bind で公開し、Host secret を除外します。
 `Surface::Full` の明示認可に加え、Child unrestricted 実行では子機側の承認も検査します。
 `/admin/settings` と `/admin/config` は secret をマスクし、`output_guard` は出力中の secret を除去します。

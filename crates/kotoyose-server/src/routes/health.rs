@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::auth::ApiKeyPrincipal;
 use crate::error::AppError;
+use crate::routes::chat::{expand_host_alias_paths, policy_for_place};
 use crate::state::AppState;
 
 pub async fn health() -> Json<Value> {
@@ -22,10 +23,12 @@ pub async fn list_models(
     principal: ApiKeyPrincipal,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, AppError> {
-    let config = state.config.read().await.clone();
+    let mut config = state.config.read().await.clone();
+    expand_host_alias_paths(&mut config);
     let mut data = Vec::new();
-    for name in config.aliases.keys() {
-        if authorize_alias(&principal.policy, name, &config).is_ok() {
+    for (name, alias) in &config.aliases {
+        let policy = policy_for_place(&principal.policy, &alias.place);
+        if authorize_alias(&policy, name, &config).is_ok() {
             data.push(model_row(name));
         }
     }

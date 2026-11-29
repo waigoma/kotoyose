@@ -96,10 +96,25 @@ aliases:
 | `timeout_seconds` | 正の整数 | `300` | `0` は不可 |
 | `mcps` | 名前の一覧 | `[]` | `claude` / `codex` / `acp` に渡す。`openai` は使わない |
 | `prompts` | 名前の一覧 | `[]` | 本文を順に連結して system prompt にする |
-| `skills` | 名前の一覧 | `[]` | **`child:<slug>` の実行にだけ本文を渡す** |
+| `skills` | 名前の一覧 | `[]` | 本文を system prompt に追加する。子機には本文を渡す |
 | `delegates` | alias / pool 名の一覧 | `[]` | 参照と循環を検証する。v2 の Host に委譲の実行機能はない |
-| `fixed_conversation_key` | 文字列 | なし | 保存と移行はできる。v2 のチャット実行は参照しない |
+| `fixed_conversation_key` | 文字列 | なし | `X-Conversation-Key` がないリクエストの会話キー。保存先は呼び出し元ごとに分かれる |
 | `bare` | bool | `false` | `child:<slug>` の実行に渡す。Host の driver は参照しない |
+
+### data_policy と Host の実行
+
+接続の `data_policy` が `no_training` 以外の場合、`local` / `isolated` の実行は次のように制限されます。
+
+- `cwd`、`mcps`、`skills` を適用しない。リクエストで `cwd` を指定すると拒否する
+- `surface` は `read`、`approval` は `auto` に固定し、個別承認を使わない
+- `claude` / `codex` / `acp` driver は隔離実行にする
+
+`prompts` は適用します。`child:<slug>` の実行にはこの制限を適用しません。
+
+### cwd の `~`
+
+Host の実行では、`cwd`、`cwd_allowed_roots`、`workspace_roots`、リクエストの `cwd` の先頭の `~/` を
+サーバーの `HOME` に展開します。`child:<slug>` の alias のパスは展開しません。
 
 ### place と surface
 

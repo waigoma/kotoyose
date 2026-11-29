@@ -128,7 +128,7 @@ const text = {
   enrolling: "Enrolling…",
   policySaved: "Policy saved. The child will reconnect when active work finishes.",
   idleSaved: "Idle timeout saved. It takes effect the next time the runner starts.",
-  packageUnavailable: "Install or repair the bundled Python runtime to manage packages.",
+  packageUnavailable: "Package management is unavailable. Reinstall Kotoyose Child to restore the native runner.",
   install: "Install",
   installPackagesHint: (packages) => `Installs ${packages} and the bundled CLI.`,
   installManagedCliHint: (name, version) => `Installs the managed ${name} CLI (${version}).`,

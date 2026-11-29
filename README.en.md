@@ -77,7 +77,7 @@ The CLI runs with the privileges of the server user, and `surface` and approval 
 For untrusted input or code, or any work that needs a sandbox, use `place: isolated`, which runs under `bwrap` on Linux.
 `isolated` mainly restricts the filesystem. It shares the Host network, so restrict network access separately.
 
-Linux isolated execution uses `bwrap` with `--unshare-all --cap-drop ALL` and strict read-only binary/tool binds that exclude host secrets.
+Linux isolated execution uses `bwrap` with `--unshare-all --share-net --cap-drop ALL` and strict read-only binary/tool binds that exclude host secrets.
 Full access requires explicit `Surface::Full` authorization; Child unrestricted execution also requires Child approval.
 `/admin/browse` and `/admin/imports/run` enforce allowed roots. `/admin/settings` and `/admin/config` mask secret values, and `output_guard` redacts output secrets.
 Configure permissions and authentication before use; see [the guide](docs/usage-guide.md) and [security policy](SECURITY.md).

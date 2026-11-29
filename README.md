@@ -82,7 +82,7 @@ CLI はサーバーを動かす利用者の権限で起動し、`surface` と承
 信頼できない入力やコードを扱う実行、サンドボックスが必要な実行には、Linux の `bwrap` を使う `place: isolated` を指定してください。
 `isolated` が制限するのは主にファイルシステムです。ネットワークは Host と共有するため、通信の制限は別途用意してください。
 
-Linux の隔離実行は `bwrap` の `--unshare-all --cap-drop ALL` を使います。
+Linux の隔離実行は `bwrap` の `--unshare-all --share-net --cap-drop ALL` を使います。
 バイナリとツールを厳密な読み取り専用 bind で公開し、Host の secret を除外します。
 Full 権限には明示的な `Surface::Full` の認可が必要で、Child の unrestricted 実行には子機側の承認も必要です。
 `/admin/browse` と `/admin/imports/run` は allowed-roots を強制します。

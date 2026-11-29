@@ -35,6 +35,7 @@ aliases:
 ```
 
 この例は、`on: "child:win"` を指定した connection `claude-win` がある前提です。
+`place: local` と `place: isolated` の alias も同じ書き方で skill を使えます。
 
 | キー | 内容 |
 | --- | --- |
@@ -50,8 +51,9 @@ kotoyose-cli validate --config config.v2.yml
 
 ## 注意
 
-- v2.0.0 が skill の本文を実行へ渡すのは、`place: child:<slug>` の alias だけです。
-  `local` と `isolated` では参照を検証するだけです。Host で適用する指示文は `prompts` に登録してください。
+- skill の本文は、Host (`local` / `isolated`) では system prompt の `prompts` の後ろに追加し、
+  `child:<slug>` では子機へ渡します。
+- Host の実行では、`data_policy` が `no_training` 以外の接続に skill を適用しません。
 - 本文は frontmatter を含むファイル全体を、リクエストのたびに読みます。
 - 相対パスはサーバーの作業ディレクトリが基準です。`~` は展開しません。
 - 検証はファイルの実在を確認しません。読めない場合は実行時に失敗します。

@@ -14,7 +14,7 @@ Python ランタイムと同梱 Python を除去し、TLS は OpenSSL に依存�
 - [x] `kotoyose-child-app` v2.0.0: Pure Rust、14 MB Windows インストーラー、Linux 配布、mTLS WebSocket (`:8443`)、`app-update/1`。
 - [x] `Operation::Turn` / `Status` / `Quota` / `SessionCollect`。
 - [x] Claude / Codex / Grok Build / Antigravity の Host / Child quota probe、Cursor status probe。
-- [x] Linux `bwrap` の `--unshare-all --cap-drop ALL`、Host secret を除外する binary/tool ro-bind。
+- [x] Linux `bwrap` の `--unshare-all --share-net --cap-drop ALL`、Host secret を除外する binary/tool ro-bind。
 - [x] 明示的な `Surface::Full` 認可、Child unrestricted 承認の検査。
 - [x] `/admin/browse` と `/admin/imports/run` の allowed-roots 強制。
 - [x] `/admin/settings` と `/admin/config` のマスク、`output_guard` の出力 secret 除去。

@@ -3,23 +3,21 @@
 検証を通っても期待通りに動かない場合がある箇所です。
 キーの定義は [schema.md](schema.md) を参照してください。
 
-## 1. 検証を通る `~/` が Host の実行では使えない
+## 1. `~/` が展開されないキーがある
 
-検証は `cwd` や root に `~/...` を許可しますが、Host のチャット実行は `~` を展開しません。
-`cwd: ~/workspaces/example` の alias は、実行時に `cwd outside allowed roots` で拒否されます。
-`auth.config_dir` と `auth.home` も、文字列のまま CLI に渡ります。
+Host の実行は `cwd`、`cwd_allowed_roots`、`workspace_roots` の `~/` をサーバーの `HOME` に展開します。
+`auth.config_dir` と `auth.home` は、文字列のまま CLI に渡ります。
+`prompts` と `skills` の `path` も展開しません。
 Console の接続確認は `~/` を展開するため、確認が成功しても実行が失敗することがあります。
 
-**対処**: `cwd`、`cwd_allowed_roots`、`workspace_roots`、`config_dir`、`home`、
-prompt と skill の `path` に `~` を使わず、絶対パスを書きます。
+**対処**: `config_dir`、`home`、prompt と skill の `path` には絶対パスを書きます。
 見本の `~/` も置き換えてください。
 
-## 2. `skills` は `local` と `isolated` に効かない
+## 2. `skills` は system prompt が長くなる
 
-alias の `skills` の本文は、`place: child:<slug>` の実行にだけ渡ります。
-Host の実行では参照を検証するだけです。
+alias の `skills` は、選別せずに全ファイルの本文を毎回の実行に追加します。
 
-**対処**: Host で指示文を適用する場合は、`prompts` に登録して alias の `prompts` から参照します。
+**対処**: その alias で常に必要な skill だけを指定します。
 
 ## 3. 参照先のファイルは検証されない
 
@@ -37,13 +35,15 @@ Kotoyose が OS レベルで隔離するわけではありません。
 **対処**: 信頼できない入力や作業ディレクトリには、Linux の `bwrap` を使う `place: isolated` を指定します。
 `isolated` もネットワークは共有します。
 
-## 5. `data_policy` は通常のチャットを制限しない
+## 5. `data_policy` の制限は Host の実行だけ
 
-`no_training` 以外の接続を指定しても、Host の通常のチャットは `mcps` や `cwd` を取り外しません。
-Host がこの値で拒否するのは、保存済み会話を別の alias に引き継ぐ操作です
-(公開または個人の区分が記録された会話を除く)。子機の実行には値を渡します。
+`no_training` 以外の接続では、Host の実行が `cwd`、`mcps`、`skills` を外し、`surface` を `read` にします。
+リクエストの `cwd` は拒否します。CLI の driver は隔離実行になるため、`bwrap` がない環境では失敗します。
+認証の保存先を `config_dir` か `home` で指定していないサブスク接続は、隔離内で認証できません。
+CLI 自身の設定ディレクトリにある道具の設定は、Kotoyose の制限対象ではありません。
+子機の実行には値を渡すだけで、`mcps` や `cwd` を取り外しません。
 
-**対処**: 学習利用のおそれがある接続の alias には、`mcps` と `cwd` を付けないでください。
+**対処**: 学習利用のおそれがある接続を子機で使う alias には、`mcps` と `cwd` を付けないでください。
 
 ## 6. 空の許可リストは拒否
 

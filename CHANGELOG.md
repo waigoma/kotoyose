@@ -7,7 +7,11 @@
 - Claude / Codex / Grok Build / Antigravity の Pure Rust quota probe を Host と mTLS 接続の Child に提供。Cursor は status probe に対応。
 - `assets/console/` から埋め込む v2 ネイティブ Console UI を `/admin/ui` で提供。
 - `kotoyose-child-app` v2.0.0 は Windows / Linux の Pure Rust エージェント。Windows インストーラーは 14 MB、Python 同梱なし。mTLS WebSocket (`:8443`)、`app-update/1`、`Operation::Turn` / `Status` / `Quota` / `SessionCollect` に対応。
-- Linux `bwrap` の `--unshare-all --cap-drop ALL` と、Host secret を除外する厳密な binary/tool ro-bind を適用。
+- Linux `bwrap` の `--unshare-all --share-net --cap-drop ALL` と、Host secret を除外する厳密な binary/tool ro-bind を適用。filesystem・認証情報・PID・IPC を隔離し、provider API へ直接 HTTPS 接続するためネットワークは Host と共有する。
+- Host (`local` / `isolated`) の実行で `data_policy` が `no_training` 以外の接続は、workspace・MCP・skill・個別承認を外して `surface: read` に固定。リクエストの `cwd` は拒否し、CLI driver は隔離実行にする。
+- Host の実行で `cwd`、`cwd_allowed_roots`、client の `workspace_roots` とリクエストの `cwd` の `~/` を server の `HOME` に展開。
+- `X-Conversation-Key` がないリクエストに alias の `fixed_conversation_key` を適用。
+- alias の `skills` を `local` / `isolated` でも system prompt に追加。
 - 明示的な `Surface::Full` 認可と Child unrestricted 承認を検査。`/admin/browse` と `/admin/imports/run` は allowed-roots を強制。
 - `/admin/settings` と `/admin/config` をマスクし、`output_guard` で出力中の secret を除去。
 - `kotoyose-cli validate --config config.v2.yml` で検証し、`kotoyose-cli migrate-config config.yml --out config.v2.yml` で v1 から移行。

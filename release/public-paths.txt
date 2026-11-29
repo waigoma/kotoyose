@@ -34,7 +34,6 @@ docs/example-coding-git.md
 skills/README.md
 skills/example-bundle/
 skills/kotoyose-config-bundle/
-skills/kotoyose-delegation-bundle/
 scripts/build-child-installer.sh
 scripts/build-child-linux.sh
 scripts/publish-child-update.sh
