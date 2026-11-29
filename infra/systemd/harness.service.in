@@ -8,7 +8,7 @@ User=__DEPLOY_USER__
 WorkingDirectory=__REPO_ROOT__
 EnvironmentFile=__REPO_ROOT__/.env
 # spawn される agent 子 process は本サービスの環境変数をそのまま継承する。
-# systemd 既定の PATH には user-global bin が含まれず、agent が pnpm や uv 等の
+# systemd 既定の PATH には user-global bin が含まれず、agent が pnpm や cargo 等の
 # 開発ツールを見つけられなくなるため、install.sh が実体を探して組み立てた PATH を
 # ここへ埋める。決め打ちにすると導入方法が違う環境で黙って壊れる
 Environment=PATH=__SERVICE_PATH__
@@ -16,7 +16,7 @@ Environment=PATH=__SERVICE_PATH__
 # User= と同じ UID の既存 user manager に接続する。bus 自体は作成しない。
 Environment=XDG_RUNTIME_DIR=/run/user/__DEPLOY_UID__
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/__DEPLOY_UID__/bus
-ExecStart=__REPO_ROOT__/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
+ExecStart=__REPO_ROOT__/target/release/kotoyose-server
 Restart=on-failure
 RestartSec=5
 

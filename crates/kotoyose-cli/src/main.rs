@@ -22,6 +22,10 @@ enum Command {
     ValidateConfig {
         path: PathBuf,
     },
+    Validate {
+        #[arg(long)]
+        config: PathBuf,
+    },
     Version,
 }
 fn main() -> Result<()> {
@@ -53,7 +57,7 @@ fn main() -> Result<()> {
                 print!("{}", report.config.to_yaml_string()?);
             }
         }
-        Command::ValidateConfig { path } => {
+        Command::ValidateConfig { path } | Command::Validate { config: path } => {
             ConfigV2::from_yaml_str(
                 &fs::read_to_string(path).context("cannot read configuration")?,
             )?;

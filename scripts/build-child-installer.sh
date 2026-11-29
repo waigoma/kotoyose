@@ -11,7 +11,7 @@ elif [[ $# != 0 ]]; then
     exit 2
 fi
 
-version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
 if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
     echo "Unsupported installer version: $version" >&2
     exit 1
@@ -48,6 +48,8 @@ python3 child-app/installer/rust_licenses.py "$stage"
 : > "$stage/provider-repairs.nsh"
 
 cp child-app/installer/setup.nsi "$stage/setup.nsi"
+python3 child-app/installer/build_payload.py "$stage"
+
 if [[ -n "$dirty" ]]; then
     build_id=$(python3 child-app/installer/payload_fingerprint.py "$stage" "$build_id" \
         bin licenses stop-child.exe provider-repairs.nsh setup.nsi)

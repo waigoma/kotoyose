@@ -427,7 +427,7 @@ path_length:
     ${If} $CheckedDirectory != $INSTDIR
         StrLen $0 "$INSTDIR\$VersionDir"
         ${If} $0 >= 120
-            DetailPrint "The installation path may exceed Windows path limits after Python packages are added."
+            DetailPrint "The installation path may exceed Windows path limits for application files."
             MessageBox MB_ICONEXCLAMATION|MB_YESNO "Program files may exceed Windows path limits in this folder. Long paths stay under Windows' own setting. Choose No to pick a shorter path, or Yes to continue." /SD IDYES IDYES checked
             SetErrorLevel 1
             Abort

@@ -29,21 +29,24 @@ assert_eq "差分なしなら再起動しない" \
   "no-change" "$(plan_steps "" 0)"
 
 assert_eq "--force なら差分なしでも再起動する" \
-  "restart" "$(plan_steps "" 1)"
+  "build
+restart" "$(plan_steps "" 1)"
 
-assert_eq "ソースのみの変更では依存同期をしない" \
-  "restart" "$(plan_steps "src/kotoyose/routes/admin.py" 0)"
+assert_eq "ソース変更ではビルドして再起動する" \
+  "build
+restart" "$(plan_steps "crates/kotoyose-server/src/router.rs" 0)"
 
-assert_eq "pyproject.toml の変更で sync-deps が入る" \
-  "sync-deps
-restart" "$(plan_steps "pyproject.toml" 0)"
+assert_eq "Cargo.toml の変更で build が入る" \
+  "build
+restart" "$(plan_steps "Cargo.toml" 0)"
 
-assert_eq "uv.lock の変更でも sync-deps が入る" \
-  "sync-deps
-restart" "$(plan_steps "uv.lock" 0)"
+assert_eq "Cargo.lock の変更でも build が入る" \
+  "build
+restart" "$(plan_steps "Cargo.lock" 0)"
 
-assert_eq "入れ子のパスは依存ファイル扱いしない" \
-  "restart" "$(plan_steps "docs/pyproject.toml" 0)"
+assert_eq "その他の変更でもビルドして再起動する" \
+  "build
+restart" "$(plan_steps "docs/Cargo.toml" 0)"
 
 # ── run_step の終了コード ────────────────────────────────────────────────
 # シェル関数は外部コマンドより優先される。これを使って失敗する systemctl に

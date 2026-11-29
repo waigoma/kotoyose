@@ -9,15 +9,3 @@ public/docs/standards/examples/skill-generation-evaluation.json:generic-api-key:
 public/docs/standards/examples/skill-generation-evaluation.json:generic-api-key:299
 public/docs/standards/templates/benchmark-manifest.json:generic-api-key:74
 public/docs/usage-guide.md:curl-auth-header:124
-public/src/kotoyose/execution_billing.py:generic-api-key:47
-public/tests/codex_subscription_fixture.py:generic-api-key:13
-public/tests/test_admin_crud.py:generic-api-key:196
-public/tests/test_api_key_probe.py:generic-api-key:220
-public/tests/test_chat_request.py:generic-api-key:53
-public/tests/test_chat_request.py:generic-api-key:56
-public/tests/test_chat_request.py:generic-api-key:71
-public/tests/test_chat_streaming_service.py:generic-api-key:24
-public/tests/test_chat_streaming_service.py:generic-api-key:25
-public/tests/test_process_env.py:generic-api-key:74
-public/tests/test_process_env.py:generic-api-key:75
-public/tests/test_s5_login_refresh.py:generic-api-key:518

@@ -8,13 +8,6 @@
 #   ./scripts/deploy.sh --force    差分がなくても再起動する
 #   ./scripts/deploy.sh --dry-run  実行せず、行う工程だけを表示する
 #
-# 依存同期は uv を使う。実機の .venv は uv が作ったもの (.venv/pyvenv.cfg に
-# uv のバージョンが記録されている) で pip が入っていない。2026-08-25、
-# claude-agent-sdk 0.2.144 への更新がこの工程で
-# "No module named pip" のまま止まり、依存も再起動も行われなかった。
-# uv が無い環境のために pip へ落ちる道は残してある。
-# unit の ExecStart が .venv/bin/uvicorn を直接指すため、同期先は必ず .venv。
-
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,9 +30,7 @@ plan_steps() {
     return
   fi
 
-  if grep -qE '^(pyproject\.toml|uv\.lock)$' <<<"$changed"; then
-    echo "sync-deps"
-  fi
+  echo "build"
   echo "restart"
 }
 
@@ -79,7 +70,7 @@ record_deployed_sha() {
 #   $2 = その SHA が今の履歴に届くか (1/0)
 #
 # 記録が無い (初回) か届かない (履歴を作り直した) ときは "unknown" を返す。
-# 呼び手はそれを「全ファイルが変わった」とみなす。sync-deps は再実行しても
+# 呼び手はそれを「全ファイルが変わった」とみなす。build は再実行しても
 # 安全なので、判らないときは多めに流す方へ倒す。
 resolve_base() {
   local recorded="$1" reachable="$2"
@@ -128,7 +119,7 @@ health_url() {
   echo "http://127.0.0.1:${HEALTH_PORT}/health"
 }
 
-# 再起動の直後、uvicorn が app を読み込むまで数秒かかる。unit は Type=simple の
+# 再起動の直後、サーバーが起動するまで数秒かかる。unit は Type=simple の
 # ため systemctl はプロセスを起こした時点で戻り、まだ一つも応答できない状態で
 # 「成功」になる。--no-block を避けたのと同じ懸念が、systemd のジョブ完了までしか
 # 届いていなかった。応答できるところまで延ばす。
@@ -156,16 +147,8 @@ run_step() {
   local step="$1"
   case "$step" in
     no-change) echo "変更はありません。再起動しません。" ;;
-    sync-deps) if command -v uv >/dev/null 2>&1; then
-                 echo "==> uv pip install -e . (.venv へ)"
-                 VIRTUAL_ENV="$REPO_ROOT/.venv" uv pip install -e "$REPO_ROOT" || return 1
-               elif "$REPO_ROOT/.venv/bin/python" -m pip --version >/dev/null 2>&1; then
-                 echo "==> pip install -e ."
-                 "$REPO_ROOT/.venv/bin/python" -m pip install -e . || return 1
-               else
-                 echo "依存を同期できません: uv も .venv の pip も見つかりません" >&2
-                 return 1
-               fi ;;
+    build) echo "==> cargo build --release -p kotoyose-server"
+           cargo build --release -p kotoyose-server || return 1 ;;
     restart)   echo "==> restart $SERVICE_UNIT"
                # --no-block にしない: ジョブ投入だけで返ると、再起動後に
                # サービスが起動失敗しても終了コード 0 になり、UI が偽の成功を

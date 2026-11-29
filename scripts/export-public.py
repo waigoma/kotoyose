@@ -44,7 +44,8 @@ def selected(path, rules):
 def export(root, out):
     rules = compile_rules(root / "release/public-paths.txt")
     tracked = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z", "--cached"])
-    paths = sorted(set(os.fsdecode(tracked).split("\0")) - {""})
+    deleted = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z", "--deleted"])
+    paths = sorted(set(os.fsdecode(tracked).split("\0")) - set(os.fsdecode(deleted).split("\0")) - {""})
     included = {Path(path) for path in paths if selected(path, rules)}
     if not included:
         raise ValueError("no tracked files match the public allow-list")

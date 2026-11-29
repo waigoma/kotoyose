@@ -80,12 +80,12 @@ compose_service_path() {
 }
 
 # 実行環境からツールの在処を集めて compose_service_path へ渡す。
-# kotoyose 本体は .venv の uvicorn で動くため、ここで探すのは agent 用のツール。
+# Rust サーバーから起動する agent 用のツールを探す。
 # spawn される agent 子プロセスはこの PATH でツールを探す。
 discover_service_path() {
   local found_dirs=() tool found
   # agent が呼ぶ開発ツール。未導入のものは黙って飛ばす
-  for tool in pnpm uv node; do
+  for tool in pnpm cargo node; do
     found="$(command -v "$tool" 2>/dev/null)" || continue
     found_dirs+=("$(bin_dir_of "$found")")
   done
@@ -140,7 +140,7 @@ main() {
 
   echo "==> 前提チェック"
   [[ -f .env ]] || { echo ".env がありません。先に作成してください。" >&2; exit 2; }
-  require_cmd python3
+  require_cmd cargo
   require_cmd systemctl
   require_cmd sudo
   require_cmd curl
@@ -155,10 +155,10 @@ main() {
   echo "==> agent へ渡す PATH"
   echo "    ${SERVICE_PATH}"
 
-  echo "==> venv と依存の導入"
-  [[ -d .venv ]] || python3 -m venv .venv
-  .venv/bin/python -m pip install --upgrade pip
-  .venv/bin/python -m pip install -e .
+  echo "==> Rust サーバーのビルド"
+  cargo build --release -p kotoyose-server
+  # 既存設定は上書きしない。移行は明示的に実行する:
+  # cargo run -p kotoyose-cli -- migrate-config config.yml --out config.v2.yml
 
   echo "==> unit と polkit ルールのレンダリングと検査"
   local rendered_rules rendered_harness_service rendered_deploy_harness_service
