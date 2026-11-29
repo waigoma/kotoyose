@@ -283,26 +283,60 @@ pub(crate) async fn execute(
         };
         let result = match &alias.place {
             Placement::Child(child) => {
+                use kotoyose_domain::{AuthConfig, DataPolicy, Driver, Surface};
+                let mut preset = json!({
+                    "route": alias.connection, "on": format!("child:{child}"),
+                    "bare": alias.bare, "allow_cwd_override": alias.allow_cwd_override,
+                    "cwd_allowed_roots": alias.cwd_allowed_roots, "mcp_refs": alias.mcps,
+                });
+                if connection.driver != Driver::Claude {
+                    preset["agent"] = json!({"place": "host", "surface": if alias.surface == Surface::Read { "read" } else { "write" }});
+                }
+                if let Some(timeout) = alias.timeout_seconds {
+                    preset["timeout_seconds"] = json!(timeout);
+                }
+                if let Some(effort) = &req.reasoning_effort {
+                    preset["effort"] = json!(effort);
+                }
+                if alias.surface == Surface::Full || capability.as_deref() == Some("unrestricted") {
+                    preset["allow"] = json!({"full": true});
+                }
+                let mut route = json!({
+                    "driver": match connection.driver {
+                        Driver::Codex => "codex.app-server", Driver::Claude => "claude.agent-sdk",
+                        Driver::Acp => "cli.acp", Driver::Openai => "openai.chat",
+                    },
+                    "connection": alias.connection, "model": alias.model,
+                });
+                let mut child_connection = json!({
+                    "provider": connection.provider.as_deref().unwrap_or(match connection.driver {
+                        Driver::Codex => "codex", Driver::Claude => "claude",
+                        Driver::Acp | Driver::Openai => "openai",
+                    }),
+                    "kind": match connection.auth {
+                        AuthConfig::Subscription { .. } => "subscription",
+                        AuthConfig::ApiKey { .. } => "api_key", AuthConfig::LocalLlm { .. } => "local_llm",
+                    },
+                    "on": format!("child:{child}"),
+                    "data_policy": match connection.data_policy {
+                        DataPolicy::NoTraining => "no_training", DataPolicy::TrainingAllowed => "trains",
+                        DataPolicy::Unknown => "unknown",
+                    },
+                });
+                if connection.driver == Driver::Acp
+                    && let Some(profile) = &connection.provider
+                {
+                    route["profile"] = json!(profile);
+                    child_connection["profile"] = json!(profile);
+                }
                 let start = kotoyose_protocol::TurnStartRequest {
                     alias: name.clone(),
                     conversation_key: Some(cache_key.clone()),
                     cwd: req.cwd.clone(),
                     prompt: child_prompt(&req.messages),
-                    preset: Some(json!({
-                        "provider": match connection.driver { kotoyose_domain::Driver::Codex => "codex", kotoyose_domain::Driver::Claude => "claude", kotoyose_domain::Driver::Acp => "cli_acp", kotoyose_domain::Driver::Openai => "openai_compat" },
-                        "model":alias.model,"route":alias.connection,"connection":alias.connection,"on":format!("child:{child}"),
-                        "agent":{"place":"host","surface":alias.surface},
-                        "allow":{"full":alias.surface == kotoyose_domain::Surface::Full || capability.as_deref() == Some("unrestricted")},
-                        "allow_cwd_override":alias.allow_cwd_override,"cwd_allowed_roots":alias.cwd_allowed_roots,
-                        "bare":alias.bare,"mcp_refs":alias.mcps,"approval":alias.approval,
-                        "timeout_seconds":alias.timeout_seconds,"reasoning_effort":req.reasoning_effort
-                    })),
-                    route: Some(
-                        json!({"driver":match connection.driver { kotoyose_domain::Driver::Codex => "codex.app-server", kotoyose_domain::Driver::Claude => "claude.agent-sdk", kotoyose_domain::Driver::Acp => "cli.acp", kotoyose_domain::Driver::Openai => "openai" },"connection":alias.connection,"model":alias.model,"profile":connection.provider}),
-                    ),
-                    connection: Some(
-                        json!({"kind":match connection.auth { kotoyose_domain::AuthConfig::Subscription {..} => "subscription", kotoyose_domain::AuthConfig::ApiKey {..} => "api_key", kotoyose_domain::AuthConfig::LocalLlm {..} => "local_llm" },"provider":connection.provider,"data_policy":connection.data_policy,"id":alias.connection}),
-                    ),
+                    preset: Some(preset),
+                    route: Some(route),
+                    connection: Some(child_connection),
                     prompts: Some(json!(system)),
                     skills: Some(json!(Vec::<String>::new())),
                     skill_folders: None,

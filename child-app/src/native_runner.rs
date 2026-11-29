@@ -360,9 +360,9 @@ fn resolve_turn(
     let route = &payload["route"];
     let preset = &payload["preset"];
     let driver = string(route, "driver")?;
-    let model = preset["model"]
+    let model = route["model"]
         .as_str()
-        .or(route["model"].as_str())
+        .or(preset["model"].as_str())
         .or(payload["model"].as_str())
         .context("missing model")?
         .to_owned();
@@ -558,7 +558,10 @@ fn resolve_turn(
             model,
             messages,
             cwd,
-            reasoning_effort: preset["reasoning_effort"].as_str().map(str::to_owned),
+            reasoning_effort: preset["effort"]
+                .as_str()
+                .or(preset["reasoning_effort"].as_str())
+                .map(str::to_owned),
             surface,
             approval,
             timeout_seconds: preset["timeout_seconds"]

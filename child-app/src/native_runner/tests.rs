@@ -422,3 +422,31 @@ fn legacy_and_native_prompts_resolve_with_legacy_driver_names() {
         }
     }
 }
+
+#[test]
+fn turn_accepts_v1_route_model_and_effort_with_legacy_fallbacks() {
+    let home = setup();
+    let policy = policy(home.path()).unwrap();
+    for (preset, expected_model, expected_effort) in [
+        (json!({"effort":"high"}), "m", "high"),
+        (
+            json!({"model":"legacy","reasoning_effort":"low","effort":"high"}),
+            "m",
+            "high",
+        ),
+        (
+            json!({"model":"legacy","reasoning_effort":"low"}),
+            "legacy",
+            "low",
+        ),
+    ] {
+        let mut payload = turn(home.path());
+        payload["preset"] = preset;
+        if expected_model == "legacy" {
+            payload["route"].as_object_mut().unwrap().remove("model");
+        }
+        let (_, request) = resolve_turn(home.path(), "host", &policy, &payload).unwrap();
+        assert_eq!(request.model, expected_model);
+        assert_eq!(request.reasoning_effort.as_deref(), Some(expected_effort));
+    }
+}
