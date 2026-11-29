@@ -91,9 +91,22 @@ pub fn isolated_command(
     surface: kotoyose_domain::Surface,
     home_dir: Option<&str>,
 ) -> Result<Command, RuntimeError> {
+    isolated_command_with_mounts(binary, args, cwd, surface, home_dir, &[])
+}
+
+/// 追加の読み取り専用ファイルを sandbox 内へ公開する。src は既存ファイル、dst は絶対パス。
+/// 隔離条件と失敗条件は `isolated_command` と同じ。
+pub fn isolated_command_with_mounts(
+    binary: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    surface: kotoyose_domain::Surface,
+    home_dir: Option<&str>,
+    extra_ro_files: &[(&Path, &Path)],
+) -> Result<Command, RuntimeError> {
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (binary, args, cwd, surface, home_dir);
+        let _ = (binary, args, cwd, surface, home_dir, extra_ro_files);
         Err(RuntimeError::IsolationError(
             "bwrap isolation is only supported on Linux".into(),
         ))
@@ -147,12 +160,32 @@ pub fn isolated_command(
         cmd.args([
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home",
         ]);
+        for (src, dst) in extra_ro_files {
+            if !src.is_file() || !dst.is_absolute() {
+                return Err(RuntimeError::IsolationError(
+                    "invalid read-only file mount".into(),
+                ));
+            }
+            if (dst.starts_with("/run") || dst.starts_with("/tmp"))
+                && let Some(parent) = dst.parent()
+            {
+                cmd.arg("--dir").arg(parent);
+            }
+            cmd.arg("--ro-bind").arg(src).arg(dst);
+        }
         let mut tools = std::collections::BTreeSet::new();
         if let Some(home) = std::env::var_os("HOME") {
             let home = PathBuf::from(home);
-            for name in [".local", ".npm-global", ".nvm", ".cargo"] {
+            for name in [
+                ".local/bin",
+                ".local/lib",
+                ".local/share/kotoyose/tools",
+                ".npm-global",
+                ".nvm",
+                ".cargo/bin",
+            ] {
                 let path = home.join(name);
-                if path.is_dir() {
+                if path.is_dir() && safe_executable_parent(&path) {
                     tools.insert(path);
                 }
             }
@@ -163,6 +196,11 @@ pub fn isolated_command(
                 .any(|root| path.starts_with(root))
                 && let Some(parent) = path.parent()
             {
+                if !safe_executable_parent(parent) {
+                    return Err(RuntimeError::IsolationError(
+                        "unsafe executable parent directory".into(),
+                    ));
+                }
                 tools.insert(parent.to_path_buf());
             }
         }
@@ -184,6 +222,11 @@ pub fn isolated_command(
         }
         if let Some(home) = home_dir {
             let source = existing_directory(home)?;
+            if !safe_tool_directory(&source) {
+                return Err(RuntimeError::IsolationError(
+                    "unsafe authentication directory".into(),
+                ));
+            }
             let destination = std::path::absolute(home)?;
             if let Some(parent) = destination.parent() {
                 cmd.arg("--dir").arg(parent);
@@ -198,6 +241,58 @@ pub fn isolated_command(
             .args(args);
         Ok(cmd)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn safe_executable_parent(path: &Path) -> bool {
+    if !safe_tool_directory(path) {
+        return false;
+    }
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    if let Some(home) = std::env::var_os("HOME").and_then(|h| PathBuf::from(h).canonicalize().ok())
+        && path.starts_with(&home)
+    {
+        return [
+            ".local/bin",
+            ".local/lib",
+            ".local/share/kotoyose/tools",
+            ".npm-global",
+            ".nvm",
+            ".cargo/bin",
+        ]
+        .iter()
+        .any(|subdir| path.starts_with(home.join(subdir)))
+            || path.file_name().is_some_and(|name| name == "bin");
+    }
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn safe_tool_directory(path: &Path) -> bool {
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    if path == Path::new("/")
+        || path.join("master.key").exists()
+        || path.join("child/host.secret").exists()
+    {
+        return false;
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        for forbidden in [
+            home.clone(),
+            home.join(".local"),
+            home.join(".local/share/kotoyose"),
+        ] {
+            if forbidden.canonicalize().is_ok_and(|p| p == path) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 #[cfg(target_os = "linux")]
@@ -225,18 +320,15 @@ pub(crate) fn find_executable(binary: &str) -> Option<PathBuf> {
 }
 
 fn executable(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         path.metadata()
-            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     }
     #[cfg(not(unix))]
     {
-        true
+        path.is_file()
     }
 }
 
@@ -279,5 +371,31 @@ impl Drop for ProcessGuard {
     fn drop(&mut self) {
         kill_tree(self.1);
         let _ = self.0.start_kill();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credential_directories_and_their_symlinks_are_unsafe() {
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = dir.path().join("credentials");
+        std::fs::create_dir(&credentials).unwrap();
+        std::fs::create_dir(credentials.join("child")).unwrap();
+        std::fs::write(credentials.join("child/host.secret"), "secret").unwrap();
+        assert!(!safe_tool_directory(&credentials));
+        std::fs::remove_file(credentials.join("child/host.secret")).unwrap();
+        std::fs::write(credentials.join("master.key"), "secret").unwrap();
+        let link = dir.path().join("bin");
+        std::os::unix::fs::symlink(&credentials, &link).unwrap();
+        assert!(!safe_tool_directory(&credentials));
+        assert!(!safe_executable_parent(&credentials));
+        assert!(!safe_executable_parent(&link));
+        assert!(!safe_tool_directory(Path::new("/")));
+        if let Some(home) = std::env::var_os("HOME") {
+            assert!(!safe_tool_directory(Path::new(&home)));
+        }
     }
 }

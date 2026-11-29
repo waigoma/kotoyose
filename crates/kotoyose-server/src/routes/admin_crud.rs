@@ -67,6 +67,7 @@ pub struct BrowseQuery {
 }
 pub async fn browse(
     _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
     Query(query): Query<BrowseQuery>,
 ) -> Result<Json<Value>, AppError> {
     let path = query.path.unwrap_or_else(|| PathBuf::from("/"));
@@ -79,6 +80,19 @@ pub async fn browse(
     let path = tokio::fs::canonicalize(path)
         .await
         .map_err(|_| AppError::new(StatusCode::NOT_FOUND, "directory not found"))?;
+    let mut roots = environment_roots("KOTOYOSE_BROWSE_ROOTS");
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home));
+    }
+    for alias in state.config.read().await.aliases.values() {
+        roots.extend(alias.cwd.iter().map(PathBuf::from));
+        roots.extend(alias.cwd_allowed_roots.iter().map(PathBuf::from));
+    }
+    let roots = canonical_roots(roots);
+    require_contained(&path, &roots, "path outside allowed roots")?;
+    let parent = path
+        .parent()
+        .filter(|p| roots.iter().any(|root| p.starts_with(root)));
     let mut reader = tokio::fs::read_dir(&path)
         .await
         .map_err(|_| AppError::new(StatusCode::FORBIDDEN, "directory unavailable"))?;
@@ -97,7 +111,7 @@ pub async fn browse(
     }
     entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     Ok(Json(
-        json!({"path":path,"parent":path.parent(),"entries":entries,"directories":entries}),
+        json!({"path":path,"parent":parent,"entries":entries,"directories":entries}),
     ))
 }
 #[derive(Deserialize)]
@@ -109,9 +123,26 @@ pub async fn imports(
     _admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
     parts: Parts,
-    Json(body): Json<ImportBody>,
+    Json(mut body): Json<ImportBody>,
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
+    let mut roots = environment_roots("KOTOYOSE_IMPORT_ROOTS");
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        roots.extend([
+            home.join(".claude"),
+            home.join(".codex"),
+            home.join(".local/share/kotoyose"),
+        ]);
+    }
+    body.path = tokio::fs::canonicalize(&body.path)
+        .await
+        .map_err(|_| AppError::new(StatusCode::NOT_FOUND, "import path not found"))?;
+    require_contained(
+        &body.path,
+        &canonical_roots(roots),
+        "import path outside allowed roots",
+    )?;
     let turns = tokio::task::spawn_blocking(move || match body.source_kind.as_str() {
         "claude" => kotoyose_storage::importer::parse_claude(&body.path),
         "codex" => kotoyose_storage::importer::parse_codex(&body.path),
@@ -163,4 +194,28 @@ pub async fn delete_connection(
     *guard = next;
     state.provider_cache.write().await.clear();
     Ok(Json(json!({"status":"ok"})))
+}
+
+fn environment_roots(name: &str) -> Vec<PathBuf> {
+    std::env::var_os(name)
+        .map(|v| std::env::split_paths(&v).collect())
+        .unwrap_or_default()
+}
+fn canonical_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    roots
+        .into_iter()
+        .filter_map(|p| p.canonicalize().ok())
+        .filter(|p| p.is_dir())
+        .collect()
+}
+fn require_contained(
+    path: &std::path::Path,
+    roots: &[PathBuf],
+    message: &str,
+) -> Result<(), AppError> {
+    if roots.iter().any(|root| path.starts_with(root)) {
+        Ok(())
+    } else {
+        Err(AppError::new(StatusCode::FORBIDDEN, message))
+    }
 }

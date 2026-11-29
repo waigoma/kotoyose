@@ -47,18 +47,34 @@ impl AgentDriver for ClaudeDriver {
         let mcp = if !req.mcps.is_empty() {
             let mut file = tempfile::NamedTempFile::new()?;
             serde_json::to_writer(&mut file, &json!({"mcpServers":req.mcps}))?;
-            args.extend(["--mcp-config".into(), file.path().to_string_lossy().into()]);
+            args.extend([
+                "--mcp-config".into(),
+                if req.isolated {
+                    "/run/kotoyose/mcp-config.json".into()
+                } else {
+                    file.path().to_string_lossy().into()
+                },
+            ]);
             Some(file)
         } else {
             None
         };
         let mut cmd = if req.isolated {
-            isolation::isolated_command(
+            isolation::isolated_command_with_mounts(
                 &self.binary,
                 &args,
                 req.cwd.as_deref(),
                 req.surface,
                 isolation::auth_directory(&self.auth),
+                &mcp.as_ref()
+                    .map(|file| {
+                        (
+                            file.path(),
+                            std::path::Path::new("/run/kotoyose/mcp-config.json"),
+                        )
+                    })
+                    .into_iter()
+                    .collect::<Vec<_>>(),
             )?
         } else {
             isolation::command(&self.binary, &args, req.cwd.as_deref())

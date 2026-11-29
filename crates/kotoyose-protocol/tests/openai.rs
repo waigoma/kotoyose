@@ -198,3 +198,30 @@ fn sse_data_line_wraps_json() {
     let line = sse_data_line(&json!({"ok": true}));
     assert_eq!(line, "data: {\"ok\":true}\n\n");
 }
+
+#[test]
+fn stream_usage_option_defaults_and_roundtrips() {
+    for (options, expected) in [
+        (None, false),
+        (Some(json!({})), false),
+        (Some(json!({"include_usage":false})), false),
+        (Some(json!({"include_usage":true})), true),
+    ] {
+        let mut body =
+            json!({"model":"test","messages":[{"role":"user","content":"hi"}],"stream":true});
+        if let Some(options) = options {
+            body["stream_options"] = options;
+        }
+        let request: ChatCompletionRequest = serde_json::from_value(body).unwrap();
+        assert_eq!(
+            request
+                .stream_options
+                .as_ref()
+                .is_some_and(|o| o.include_usage),
+            expected
+        );
+        let roundtrip: ChatCompletionRequest =
+            serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
+        assert_eq!(roundtrip, request);
+    }
+}

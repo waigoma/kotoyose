@@ -135,7 +135,7 @@ pub(crate) async fn execute(
             authorize_alias(policy, &name, &config)?;
         }
         let (declaration_sha256, capability) = if let Placement::Child(child) = &alias.place {
-            child_capability(&state, child, alias, &config.connections[&alias.connection]).await
+            child_capability(&state, child, alias, &config.connections[&alias.connection]).await?
         } else {
             (None, None)
         };
@@ -298,7 +298,7 @@ pub(crate) async fn execute(
                 if let Some(effort) = &req.reasoning_effort {
                     preset["effort"] = json!(effort);
                 }
-                if alias.surface == Surface::Full || capability.as_deref() == Some("unrestricted") {
+                if alias.surface == Surface::Full {
                     preset["allow"] = json!({"full": true});
                 }
                 let mut route = json!({
@@ -445,10 +445,28 @@ pub(crate) async fn execute(
         let chunk_id = format!("chatcmpl-{id}");
         let created = chrono::Utc::now().timestamp() as u64;
         let model = model.clone();
+        let include_usage = body
+            .stream_options
+            .as_ref()
+            .is_some_and(|o| o.include_usage);
         let bytes = async_stream::stream! {
+            let base = json!({"id":chunk_id,"object":"chat.completion.chunk","created":created,"model":model});
+            let mut role = base.clone();
+            role["choices"] = json!([{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]);
+            yield Ok::<_, std::convert::Infallible>(bytes::Bytes::from(kotoyose_protocol::sse_data_line(&role)));
+            let mut usage = json!({"prompt_tokens":0,"completion_tokens":0,"total_tokens":0});
             while let Some(event) = stream.next().await {
+                if let TurnEvent::Usage { prompt_tokens, completion_tokens, .. } = &event {
+                    usage = json!({"prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,"total_tokens":prompt_tokens+completion_tokens});
+                }
                 let standard = matches!(event, TurnEvent::TextDelta {..} | TurnEvent::Done {..} | TurnEvent::Error {..});
                 if (standard || events) && let Some(mut frame) = turn_event_to_sse(&chunk_id, created, &model, &event) {
+                    if matches!(event, TurnEvent::Done {..}) && include_usage {
+                        let mut final_usage = base.clone();
+                        final_usage["choices"] = json!([]);
+                        final_usage["usage"] = usage.clone();
+                        frame = frame.replace("data: [DONE]\n\n", &format!("{}data: [DONE]\n\n", kotoyose_protocol::sse_data_line(&final_usage)));
+                    }
                     if !standard { frame = format!("event: kotoyose\n{frame}"); }
                     if matches!(event, TurnEvent::Error {..}) { frame.push_str("data: [DONE]\n\n"); }
                     yield Ok::<_, std::convert::Infallible>(bytes::Bytes::from(frame));
@@ -466,24 +484,16 @@ pub(crate) async fn execute(
     } else {
         let mut text = String::new();
         let mut usage = json!({"prompt_tokens":0,"completion_tokens":0,"total_tokens":0});
-        let mut tools = Vec::new();
         let mut finish = "stop".to_owned();
         while let Some(event) = stream.next().await {
             match event {
                 TurnEvent::TextDelta { text: t } => text.push_str(&t),
-                TurnEvent::ToolCall {
-                    id, name, title, ..
-                } => tools.push(
-                    json!({"id":id,"type":"function","function":{"name":name,"arguments":title}}),
-                ),
                 TurnEvent::Usage {
                     prompt_tokens,
                     completion_tokens,
-                    cache_read_tokens,
-                    cache_write_tokens,
-                    cost_usd,
+                    ..
                 } => {
-                    usage = json!({"prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,"total_tokens":prompt_tokens+completion_tokens,"cache_read_tokens":cache_read_tokens,"cache_write_tokens":cache_write_tokens,"cost_usd":cost_usd})
+                    usage = json!({"prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,"total_tokens":prompt_tokens+completion_tokens})
                 }
                 TurnEvent::Done { finish_reason, .. } => finish = finish_reason,
                 TurnEvent::Error { message, .. } => {
@@ -492,10 +502,7 @@ pub(crate) async fn execute(
                 _ => {}
             }
         }
-        let mut message = json!({"role":"assistant","content":text});
-        if !tools.is_empty() {
-            message["tool_calls"] = json!(tools);
-        }
+        let message = json!({"role":"assistant","content":text});
         Json(json!({"id":format!("chatcmpl-{id}"),"object":"chat.completion","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"message":message,"finish_reason":finish}],"usage":usage})).into_response()
     };
     response
@@ -595,18 +602,25 @@ async fn child_capability(
     child: &str,
     alias: &kotoyose_domain::Alias,
     connection: &kotoyose_domain::Connection,
-) -> (Option<String>, Option<String>) {
+) -> Result<(Option<String>, Option<String>), AppError> {
     use kotoyose_domain::{Driver, Surface};
     use kotoyose_protocol::Capability;
     if connection.driver != Driver::Acp {
-        return (None, None);
+        return Ok((None, None));
     }
     let declarations = state.declarations.read().await;
     let Some(decl) = declarations
         .iter()
         .find(|d| Some(&d.id) == connection.provider.as_ref())
     else {
-        return (None, None);
+        return if alias.surface == Surface::Full {
+            Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                "child has not approved unrestricted capability",
+            ))
+        } else {
+            Ok((None, None))
+        };
     };
     let unrestricted = state.child_hub.child_info(child).is_some_and(|info| {
         info.providers.iter().any(|row| {
@@ -614,14 +628,22 @@ async fn child_capability(
                 && row["capability"] == "unrestricted"
                 && row["provider"] == decl.id
         }) || info.platform.as_deref().is_some_and(|p| {
-            p.starts_with("windows-")
+            info.features
+                .iter()
+                .any(|f| f == "provider-data-unrestricted/1")
                 && decl.platforms.iter().any(|pin| {
                     format!("{}-{}", pin.os, pin.arch) == p
                         && pin.max_capability == Capability::Unrestricted
                 })
         })
     });
-    let capability = if unrestricted || alias.surface == Surface::Full {
+    let capability = if alias.surface == Surface::Full {
+        if !unrestricted {
+            return Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                "child has not approved unrestricted capability",
+            ));
+        }
         "unrestricted"
     } else if alias.surface == Surface::Write {
         if alias.mcps.is_empty() {
@@ -632,7 +654,7 @@ async fn child_capability(
     } else {
         "read"
     };
-    (Some(decl.sha256.clone()), Some(capability.into()))
+    Ok((Some(decl.sha256.clone()), Some(capability.into())))
 }
 
 fn child_cwd(

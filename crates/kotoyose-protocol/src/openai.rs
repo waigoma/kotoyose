@@ -163,6 +163,14 @@ impl<'de> Deserialize<'de> for ChatMessage {
     }
 }
 
+/// ストリーム末尾に OpenAI 形式の使用量を要求するオプション。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamOptions {
+    /// true の場合、完了後に choices が空の usage chunk を返す。
+    #[serde(default)]
+    pub include_usage: bool,
+}
+
 /// Chat Completions リクエスト。`stream` の省略は false。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatCompletionRequest {
@@ -170,6 +178,8 @@ pub struct ChatCompletionRequest {
     pub messages: Vec<ChatMessage>,
     #[serde(default)]
     pub stream: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_options: Option<StreamOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

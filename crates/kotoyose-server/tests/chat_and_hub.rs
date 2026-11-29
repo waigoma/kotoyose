@@ -52,6 +52,7 @@ impl AgentDriver for Mock {
                 yield event;
                 assert_eq!(pending.wait().await.unwrap(),kotoyose_domain::ApprovalDecision::AllowOnce);
             }
+            yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into()};
             yield TurnEvent::TextDelta {text:"hello".into()};
             if req.model=="hang" { std::future::pending::<()>().await; }
             yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None};
@@ -171,8 +172,16 @@ async fn completions_and_sse_persist_for_admin_and_client() {
         let body = json_body(response).await;
         assert_eq!(body["choices"][0]["message"]["content"], "hello");
         assert_eq!(body["usage"]["completion_tokens"], 2);
+        assert!(body["choices"][0]["message"].get("tool_calls").is_none());
         for events in [false, true] {
-            let mut r = chat(path, "fast", true, token);
+            let mut r = request(
+                "POST",
+                path,
+                json!({"model":"fast","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}),
+                token,
+            );
+            r.headers_mut()
+                .insert("x-conversation-key", "conversation".parse().unwrap());
             if events {
                 r.headers_mut()
                     .insert("x-kotoyose-events", "true".parse().unwrap());
@@ -190,6 +199,25 @@ async fn completions_and_sse_persist_for_admin_and_client() {
                     .to_vec(),
             )
             .unwrap();
+            let frames: Vec<_> = text.split("\n\n").filter(|s| !s.is_empty()).collect();
+            let first: Value =
+                serde_json::from_str(frames[0].strip_prefix("data: ").unwrap()).unwrap();
+            assert_eq!(first["choices"][0]["delta"]["role"], "assistant");
+            assert_eq!(*frames.last().unwrap(), "data: [DONE]");
+            let usage: Value =
+                serde_json::from_str(frames[frames.len() - 2].strip_prefix("data: ").unwrap())
+                    .unwrap();
+            assert_eq!(usage["choices"], json!([]));
+            assert_eq!(
+                usage["usage"],
+                json!({"prompt_tokens":3,"completion_tokens":2,"total_tokens":5})
+            );
+            for frame in frames
+                .iter()
+                .filter(|f| f.contains("chat.completion.chunk"))
+            {
+                assert!(frame.starts_with("data: "));
+            }
             assert!(text.contains("[DONE]"));
             assert!(text.contains("hello"));
             assert_eq!(text.contains("event: kotoyose"), events);
@@ -204,7 +232,7 @@ async fn completions_and_sse_persist_for_admin_and_client() {
         for r in detail.interactions {
             assert_eq!(r.status, "completed");
             assert_eq!(r.runtime_session_id.as_deref(), Some("native-id"));
-            assert_eq!(state.sessions.list_events(r.id).await.unwrap().len(), 3);
+            assert_eq!(state.sessions.list_events(r.id).await.unwrap().len(), 4);
         }
     }
 }
@@ -243,6 +271,8 @@ async fn approval_roundtrip_and_cross_client_isolation() {
         let response = send(&app, req).await;
         assert_eq!(response.status(), StatusCode::OK);
         let mut body = response.into_body();
+        let role = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert!(String::from_utf8_lossy(&role).contains("assistant"));
         let data = tokio::time::timeout(Duration::from_secs(2), body.frame())
             .await
             .unwrap()
@@ -493,9 +523,12 @@ async fn crud_validates_references_csrf_and_persists_atomically() {
         .status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    for path in ["/admin/pools/state", "/admin/browse?path=/tmp"] {
+    for path in [
+        "/admin/pools/state".to_owned(),
+        format!("/admin/browse?path={}", std::env::var("HOME").unwrap()),
+    ] {
         assert_eq!(
-            send(&app, request("GET", path, json!({}), None))
+            send(&app, request("GET", &path, json!({}), None))
                 .await
                 .status(),
             StatusCode::OK
@@ -621,7 +654,21 @@ async fn websocket_uses_framed_protocol_and_rejects_reused_codes() {
 
 #[tokio::test]
 async fn crud_prompts_skills_reload_import_and_bump_validation() {
-    let dir = tempfile::tempdir().unwrap();
+    if std::env::var_os("KOTOYOSE_IMPORT_TEST_CHILD").is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "crud_prompts_skills_reload_import_and_bump_validation",
+            ])
+            .env("KOTOYOSE_IMPORT_TEST_CHILD", "1")
+            .env("KOTOYOSE_IMPORT_ROOTS", root.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = tempfile::tempdir_in(std::env::var_os("KOTOYOSE_IMPORT_ROOTS").unwrap()).unwrap();
     let config_path = dir.path().join("config.yml");
     let state = AppState::new(
         ConfigV2::default(),
@@ -959,6 +1006,15 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
             Surface::Read,
             None,
         ),
+        (
+            Driver::Acp,
+            "cli.acp",
+            None,
+            false,
+            Some("grok-build"),
+            Surface::Read,
+            None,
+        ),
     ] {
         let mut c = config();
         let mut connection = c.connections["local"].clone();
@@ -1021,7 +1077,7 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
                 expected_preset["effort"] = json!(effort);
                 expected_preset["timeout_seconds"] = json!(120);
             }
-            if surface == Surface::Full || driver == Driver::Acp {
+            if surface == Surface::Full {
                 expected_preset["allow"] = json!({"full":true});
             }
             assert_eq!(p["preset"], expected_preset);
@@ -1056,9 +1112,25 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
             }
             if driver == Driver::Acp {
                 assert_eq!(p["declaration_sha256"], sha);
-                assert_eq!(p["capability"], "unrestricted");
-                assert_eq!(p["preset"]["allow"]["full"], true);
-                assert_eq!(p["cwd"], requested.unwrap_or("C:\\work"));
+                assert_eq!(
+                    p["capability"],
+                    match surface {
+                        Surface::Read => "read",
+                        Surface::Write => "write",
+                        Surface::Full => "unrestricted",
+                    }
+                );
+                assert_eq!(
+                    p["preset"]["allow"]["full"],
+                    if surface == Surface::Full {
+                        json!(true)
+                    } else {
+                        Value::Null
+                    }
+                );
+                if surface != Surface::Read {
+                    assert_eq!(p["cwd"], requested.unwrap_or("C:\\work"));
+                }
             } else if let Some(requested) = requested {
                 assert_eq!(p["cwd"], requested);
             } else {
@@ -1083,5 +1155,151 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
         let response = send(&build_router(state),request("POST","/admin/chat/completions",json!({"model":"remote","messages":[{"role":"user","content":content}],"cwd":requested,"reasoning_effort":effort}),None)).await;
         assert_eq!(response.status(), StatusCode::OK);
         peer.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn child_full_requires_approval_or_feature_and_platform_pin() {
+    use kotoyose_server::child_hub::ChildHelloInfo;
+    for (feature, platform_matches, explicit, allowed) in [
+        (false, true, false, false),
+        (true, true, false, true),
+        (true, false, false, false),
+        (false, false, true, true),
+    ] {
+        let mut c = config();
+        c.connections.get_mut("local").unwrap().driver = Driver::Acp;
+        c.connections.get_mut("local").unwrap().provider = Some("grok-build".into());
+        let alias = c.aliases.get_mut("fast").unwrap();
+        alias.place = Placement::Child("child".into());
+        alias.surface = Surface::Full;
+        let (state, _) = state(c, false);
+        let mut decl = kotoyose_protocol::bundled_declarations()
+            .into_iter()
+            .find(|d| d.id == "grok-build")
+            .unwrap();
+        let pin = decl
+            .platforms
+            .iter_mut()
+            .find(|p| p.os == "windows")
+            .unwrap();
+        pin.max_capability = kotoyose_protocol::Capability::Unrestricted;
+        let platform = if platform_matches {
+            format!("{}-{}", pin.os, pin.arch)
+        } else {
+            "unknown-unknown".into()
+        };
+        let providers = if explicit {
+            vec![json!({"provider":decl.id,"sha256":decl.sha256,"capability":"unrestricted"})]
+        } else {
+            vec![]
+        };
+        *state.declarations.write().await = vec![decl];
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        state.child_hub.register_child_with_info(
+            "child",
+            tx,
+            Some(ChildHelloInfo {
+                platform: Some(platform),
+                features: if feature {
+                    vec!["provider-data-unrestricted/1".into()]
+                } else {
+                    vec![]
+                },
+                providers,
+                ..Default::default()
+            }),
+        );
+        let hub = state.child_hub.clone();
+        let peer = tokio::spawn(async move {
+            if allowed {
+                let frame = rx.recv().await.unwrap();
+                assert_eq!(frame.payload["capability"], "unrestricted");
+                assert_eq!(frame.payload["preset"]["allow"]["full"], true);
+                hub.handle_incoming_frame(
+                    "child",
+                    kotoyose_protocol::Frame {
+                        stream: frame.stream,
+                        kind: "result".into(),
+                        payload: json!({"text":"ok"}),
+                    },
+                )
+                .await
+                .unwrap();
+            }
+        });
+        let response = send(
+            &build_router(state),
+            chat("/admin/chat/completions", "fast", false, None),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            if allowed {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+        peer.await.unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn admin_paths_reject_outside_roots_and_symlink_escape() {
+    let allowed = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), allowed.path().join("escape")).unwrap();
+    let mut c = config();
+    c.aliases.get_mut("fast").unwrap().cwd_allowed_roots =
+        vec![allowed.path().to_string_lossy().into_owned()];
+    let (state, _) = state(c, false);
+    let app = build_router(state);
+    let response = send(
+        &app,
+        request(
+            "GET",
+            &format!("/admin/browse?path={}", allowed.path().display()),
+            json!({}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(json_body(response).await["parent"].is_null());
+    for path in [
+        outside.path().to_path_buf(),
+        allowed.path().join("escape"),
+        "/etc/passwd".into(),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                request(
+                    "GET",
+                    &format!("/admin/browse?path={}", path.display()),
+                    json!({}),
+                    None
+                )
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &app,
+                request(
+                    "POST",
+                    "/admin/imports/run",
+                    json!({"source_kind":"claude","path":path}),
+                    None
+                )
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
     }
 }

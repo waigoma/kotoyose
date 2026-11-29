@@ -201,3 +201,81 @@ fn discovery_registers_grok_aliases_and_preserves_configuration() {
     dispatcher.discover_host_acp_commands(Some(dir.path()));
     assert_eq!(dispatcher.acp_commands["grok-build"], ["configured"]);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn sandbox_credentials_and_explicit_mcp_file_mount() {
+    if !isolation::bwrap_available() {
+        return;
+    }
+    let auth = tempfile::tempdir().unwrap();
+    std::fs::write(auth.path().join("master.key"), "secret").unwrap();
+    assert!(matches!(
+        isolation::isolated_command("/bin/cat", &[], None, Surface::Read, auth.path().to_str()),
+        Err(kotoyose_runtime::RuntimeError::IsolationError(_))
+    ));
+    for forbidden in [Some("/".to_owned()), std::env::var("HOME").ok()]
+        .into_iter()
+        .flatten()
+    {
+        assert!(
+            isolation::isolated_command("/bin/cat", &[], None, Surface::Read, Some(&forbidden))
+                .is_err()
+        );
+    }
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "{\"mcpServers\":{}}").unwrap();
+    let dst = std::path::Path::new("/run/kotoyose/mcp-config.json");
+    let mut cmd = isolation::isolated_command_with_mounts(
+        "/bin/cat",
+        &[dst.to_string_lossy().into_owned()],
+        None,
+        Surface::Read,
+        None,
+        &[(file.path(), dst)],
+    )
+    .unwrap();
+    let args: Vec<_> = cmd
+        .as_std()
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let tmp = args
+        .windows(2)
+        .position(|a| a == ["--tmpfs", "/tmp"])
+        .unwrap();
+    let mount = args
+        .windows(3)
+        .position(|a| {
+            a[0] == "--ro-bind"
+                && a[1] == file.path().to_string_lossy()
+                && a[2] == dst.to_string_lossy()
+        })
+        .unwrap();
+    assert!(mount > tmp);
+    if let Ok(home) = std::env::var("HOME") {
+        for forbidden in [
+            home.clone(),
+            format!("{home}/.local"),
+            format!("{home}/.local/share/kotoyose"),
+        ] {
+            assert!(
+                !args
+                    .windows(3)
+                    .any(|a| a[0] == "--ro-bind" && a[1] == forbidden)
+            );
+        }
+    }
+    let output = cmd.output().await.unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success()
+        && (error.contains("Operation not permitted")
+            || error.contains("No permissions to create new namespace")
+            || error.contains("Creating new namespace failed"))
+    {
+        eprintln!("bwrap execution unavailable: {error}");
+        return;
+    }
+    assert!(output.status.success(), "{error}");
+    assert_eq!(output.stdout, b"{\"mcpServers\":{}}");
+}
