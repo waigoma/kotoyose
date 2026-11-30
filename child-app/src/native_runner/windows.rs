@@ -16,8 +16,30 @@ pub(super) fn cli_candidates(name: &str, env: impl Fn(&str) -> Option<OsString>)
         ("LOCALAPPDATA", &["Microsoft", "WinGet", "Links"], &exe),
         ("USERPROFILE", &[".cargo", "bin"], &exe),
     ];
+    let provider_locations: &[(&str, &[&str], &str)] = match name {
+        "codex" => &[
+            (
+                "LOCALAPPDATA",
+                &["Programs", "OpenAI", "Codex", "bin"],
+                &exe,
+            ),
+            (
+                "USERPROFILE",
+                &[".codex", "packages", "standalone", "current", "bin"],
+                &exe,
+            ),
+        ],
+        "grok" => &[("USERPROFILE", &[".grok", "bin"], &exe)],
+        "agent" | "cursor-agent" => &[
+            ("LOCALAPPDATA", &["cursor-agent"], &cmd),
+            ("LOCALAPPDATA", &["cursor-agent"], &exe),
+        ],
+        "agy" => &[("LOCALAPPDATA", &["Programs", "Antigravity", "bin"], &exe)],
+        _ => &[],
+    };
     locations
         .into_iter()
+        .chain(provider_locations.iter().copied())
         .filter_map(|(key, directories, file)| {
             let mut path = PathBuf::from(env(key).filter(|root| !root.is_empty())?);
             path.extend(directories);

@@ -148,20 +148,30 @@ pub async fn bump(
                 .find(|d| d.id == id)
         })
         .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "declaration not found"))?;
+    if old
+        .platforms
+        .iter()
+        .all(|platform| platform.install.is_none())
+    {
+        return Err(invalid("declaration has no pinned install"));
+    }
     let mut document: Value =
         serde_json::from_str(&old.document).map_err(|_| invalid("invalid declaration"))?;
     let platforms = document["platforms"]
         .as_object_mut()
         .ok_or_else(|| invalid("missing platforms"))?;
-    if body
-        .url_overrides
-        .keys()
-        .any(|key| !platforms.contains_key(key))
-    {
-        return Err(invalid("unknown platform override"));
+    for key in body.url_overrides.keys() {
+        let platform = platforms
+            .get(key)
+            .ok_or_else(|| invalid("unknown platform override"))?;
+        if platform.get("install").is_none() {
+            return Err(invalid("platform override requires a pinned install"));
+        }
     }
     for (key, platform) in platforms.iter_mut() {
-        let pin = &mut platform["install"];
+        let Some(pin) = platform.get_mut("install") else {
+            continue;
+        };
         let urls = if let Some(urls) = body.url_overrides.get(key) {
             urls.clone()
         } else {
@@ -205,7 +215,9 @@ pub async fn bump(
     .map_err(|_| invalid("invalid updated declaration"))?;
     let mut results = Vec::new();
     for (key, platform) in document["platforms"].as_object_mut().expect("platforms") {
-        let pin = &mut platform["install"];
+        let Some(pin) = platform.get_mut("install") else {
+            continue;
+        };
         let mut hash = None;
         for url in pin["urls"].as_array().expect("URLs") {
             if let Ok(value) = hash_url(url.as_str().expect("URL"), &old.download_hosts).await {

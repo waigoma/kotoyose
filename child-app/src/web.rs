@@ -12,7 +12,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::StreamExt;
@@ -36,7 +36,7 @@ use crate::{
     control::Control,
     desktop::{Action, ActionError, Request as Command},
     local_log, messages, policy,
-    state::{self, Policy, SAVE_LOCK, Settings},
+    state::{self, InstallSource, Policy, SAVE_LOCK, Settings},
 };
 
 mod confirmation;
@@ -152,7 +152,7 @@ impl Access {
         }
         match *request.method() {
             Method::GET => Ok(true),
-            Method::POST | Method::DELETE => {
+            Method::POST | Method::PUT | Method::DELETE => {
                 if single(headers, header::ORIGIN) != Some(&self.origin) {
                     return Err(StatusCode::FORBIDDEN);
                 }
@@ -200,10 +200,18 @@ async fn guard(State(web): State<Web>, request: Request, next: Next) -> Response
                 web.activity.send_replace(Instant::now());
             }
             let path = request.uri().path();
-            let installing = request.method() == Method::POST
-                && path.starts_with("/api/provider-declarations/")
-                && path.ends_with("/install");
-            let deadline = Duration::from_secs(if installing { 95 } else { 45 });
+            let declarations = path.starts_with("/api/provider-declarations/")
+                || path == "/api/provider-declarations";
+            let running_installer = declarations
+                && request.method() == Method::POST
+                && (path.ends_with("/install") || path.ends_with("/update"));
+            let deadline = Duration::from_secs(if running_installer {
+                280
+            } else if declarations {
+                95
+            } else {
+                45
+            });
             timeout(deadline, next.run(request))
                 .await
                 .unwrap_or_else(|_| {
@@ -286,6 +294,18 @@ fn router(web: Web) -> Router {
         .route(
             "/api/provider-declarations/{id}/install",
             post(install_declaration),
+        )
+        .route(
+            "/api/provider-declarations/{id}/update",
+            post(update_declaration),
+        )
+        .route(
+            "/api/provider-declarations/{id}/source",
+            put(set_declaration_source),
+        )
+        .route(
+            "/api/provider-declarations/{id}/check",
+            post(check_declaration),
         )
         .route("/api/login/status/{provider}", post(login::check))
         .route(
@@ -762,6 +782,32 @@ async fn revoke_declaration(
 #[serde(deny_unknown_fields)]
 struct DeclarationInstall {
     sha256: String,
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeclarationUpdate {
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeclarationSource {
+    source: InstallSource,
+    #[serde(default)]
+    custom_path: Option<String>,
+}
+
+fn declaration_install_lock() -> Result<tokio::sync::MutexGuard<'static, ()>, ApiError> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    LOCK.try_lock().map_err(|_| {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "A provider declaration installation or update is in progress.",
+        )
+    })
 }
 
 async fn install_declaration(
@@ -769,18 +815,54 @@ async fn install_declaration(
     Path(id): Path<String>,
     Input(body): Input<DeclarationInstall>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _lock = LOCK.try_lock().map_err(|_| {
-        ApiError::new(
-            StatusCode::CONFLICT,
-            "A provider declaration installation is in progress.",
-        )
-    })?;
-    let result = crate::declarations::install(&web.home, &id, &body.sha256)
+    let _lock = declaration_install_lock()?;
+    let result = crate::declarations::install(&web.home, &id, &body.sha256, body.mode.as_deref())
         .await
         .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
     web.state.modify(|changes| changes.policy += 1);
     Ok(Json(result))
+}
+
+async fn update_declaration(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+    Input(body): Input<DeclarationUpdate>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _lock = declaration_install_lock()?;
+    let result = crate::native_runner::update_declaration(&web.home, &id, &body.sha256)
+        .await
+        .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+    web.state.modify(|changes| changes.policy += 1);
+    Ok(Json(result))
+}
+
+async fn set_declaration_source(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+    Input(body): Input<DeclarationSource>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _lock = declaration_install_lock()?;
+    let result = crate::native_runner::declarations::set_source(
+        &web.home,
+        &id,
+        body.source,
+        body.custom_path,
+    )
+    .await
+    .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error.to_string()))?;
+    web.state.modify(|changes| changes.policy += 1);
+    Ok(Json(result))
+}
+
+async fn check_declaration(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    tokio::task::spawn_blocking(move || crate::native_runner::declarations::check(&web.home, &id))
+        .await
+        .map_err(|_| ApiError::internal("Could not check the provider declarations."))?
+        .map(Json)
+        .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))
 }
 
 #[derive(Deserialize)]
@@ -1040,3 +1122,79 @@ async fn open_logs(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn declaration_routes_require_local_session_and_source_updates_policy() {
+    use tower::ServiceExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let access = Arc::new(Access::new(43210));
+    let state = Arc::new(Control::new(|| {}));
+    let (commands, _) = mpsc::channel(1);
+    let (activity, _) = watch::channel(Instant::now());
+    let app = router(Web {
+        home: home.path().to_owned(),
+        state: state.clone(),
+        commands,
+        access: access.clone(),
+        activity,
+        confirmations: Arc::default(),
+    });
+    let now = Instant::now();
+    let token = access
+        .exchange(&access.issue(now).unwrap(), now)
+        .unwrap()
+        .unwrap();
+    for (method, action, body, expected) in [
+        (
+            Method::PUT,
+            "source",
+            json!({"source":"pinned"}),
+            StatusCode::OK,
+        ),
+        (Method::POST, "check", json!({}), StatusCode::OK),
+        (
+            Method::POST,
+            "install",
+            json!({"sha256":"ab".repeat(32), "mode":"official"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            Method::POST,
+            "update",
+            json!({"sha256":"ab".repeat(32)}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        for (authorization, origin, status) in [
+            (
+                "Bearer invalid".into(),
+                access.origin.as_str(),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                format!("Bearer {token}"),
+                "http://elsewhere.invalid",
+                StatusCode::FORBIDDEN,
+            ),
+            (format!("Bearer {token}"), access.origin.as_str(), expected),
+        ] {
+            let request = Request::builder()
+                .method(method.clone())
+                .uri(format!("/api/provider-declarations/codex-cli/{action}"))
+                .header(header::HOST, &access.host)
+                .header(header::AUTHORIZATION, authorization)
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            assert_eq!(app.clone().oneshot(request).await.unwrap().status(), status);
+        }
+    }
+    assert_eq!(
+        Settings::load(home.path()).unwrap().provider_installs["codex-cli"].source,
+        InstallSource::Pinned
+    );
+    assert_eq!(state.changes().borrow().policy, 1);
+}

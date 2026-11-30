@@ -415,6 +415,60 @@ async fn hello_requires_the_existing_windows_protocol_version() {
 }
 
 #[tokio::test]
+async fn initial_and_manual_catalogs_follow_child_hello_features() {
+    let child = identity();
+    let host = TestHost::start(Some(json!({"children":[record(&child, false)],"codes":[]}))).await;
+    let mut rows = kotoyose_protocol::bundled_declarations();
+    let pinned = rows.iter_mut().find(|row| row.id == "cursor-cli").unwrap();
+    let mut document: Value = serde_json::from_str(&pinned.document).unwrap();
+    for platform in document["platforms"].as_object_mut().unwrap().values_mut() {
+        platform
+            .as_object_mut()
+            .unwrap()
+            .remove("official_installer");
+    }
+    *pinned = kotoyose_protocol::parse_declaration(document.to_string().as_bytes()).unwrap();
+    let all_count = rows.len();
+    *host.state.declarations.write().await = rows;
+
+    for (features, count) in [
+        (json!(["provider-data/1"]), 1),
+        (
+            json!(["provider-data/1", "provider-data-official/1"]),
+            all_count,
+        ),
+    ] {
+        let mut ws = host.connect(Some(&child)).await;
+        send(
+            &mut ws,
+            0,
+            "hello",
+            json!({"protocol":2,"features":features}),
+        )
+        .await;
+        assert_eq!(recv(&mut ws).await.kind, "hello_ok");
+        let initial = recv(&mut ws).await;
+        assert_eq!(initial.kind, "provider_catalog");
+        let offers = initial.payload["offers"].as_array().unwrap();
+        assert_eq!(offers.len(), count);
+        if count == 1 {
+            assert_eq!(offers[0]["id"], "cursor-cli");
+        }
+        admin(
+            &host,
+            "POST",
+            "/admin/children/win/push-declarations",
+            json!({}),
+        )
+        .await;
+        let pushed = recv(&mut ws).await;
+        assert_eq!(pushed.kind, initial.kind);
+        assert_eq!(pushed.payload, initial.payload);
+    }
+    host.finish().await;
+}
+
+#[tokio::test]
 async fn legacy_stream_payloads_preserve_mtls_connection() {
     let child = identity();
     let host = TestHost::start(Some(json!({"children":[record(&child, false)],"codes":[]}))).await;

@@ -11,6 +11,21 @@
   "platforms": {
     "linux-x64": {
       "max_capability": "mcp",
+      "official_installer": {
+        "shell": "bash",
+        "url": "https://x.ai/cli/install.sh",
+        "binary_name": "grok",
+        "binary_paths": [
+          "$HOME/.local/bin/grok",
+          "$HOME/.grok/bin/grok"
+        ],
+        "version_argv": [
+          "--version"
+        ],
+        "update_argv": [
+          "update"
+        ]
+      },
       "install": {
         "version": "1.0.89",
         "urls": [
@@ -24,6 +39,21 @@
     },
     "windows-x64": {
       "max_capability": "unrestricted",
+      "official_installer": {
+        "shell": "powershell",
+        "url": "https://x.ai/cli/install.ps1",
+        "binary_name": "grok.exe",
+        "binary_paths": [
+          "%USERPROFILE%/.grok/bin/grok.exe",
+          "%USERPROFILE%/.local/bin/grok.exe"
+        ],
+        "version_argv": [
+          "--version"
+        ],
+        "update_argv": [
+          "update"
+        ]
+      },
       "install": {
         "version": "1.0.89",
         "urls": [

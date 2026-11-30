@@ -93,7 +93,7 @@ const { readFileSync } = await import("node:fs");
 const { mountDeclarationCatalog, renderDeclarationCatalog } = await load("provider-declarations.js");
 const documentText = readFileSync("assets/provider-declarations/grok-build.json", "utf8");
 const preset = { id: "grok-build", display_name: "<img src=x onerror=alert(1)>", publisher: "<script>bad</script>",
-  version: "1.0.89", platforms: [{ platform: "linux-x64", max_capability: "mcp" }], document: documentText };
+  version: "1.0.89", platforms: [{ platform: "linux-x64", max_capability: "mcp", version: "1.0.89" }], document: documentText };
 let catalog = { bundled: [preset], declarations: [] };
 const installed = [];
 api.installBundledProviderDeclaration = async (id) => {
@@ -350,4 +350,32 @@ assert.equal(byClass(main, "decl-item").length, 1);
 assert.ok(main.textContent.includes("v2.0.0"));
 assert.ok(main.textContent.includes("Provider version updated and offered to children."));
 assert.equal(byClass(main, "decl-template-select")[0].parentNode.hidden, true);
+
+for (const id of ["claude-cli", "codex-cli"]) {
+  const doc = JSON.parse(readFileSync(`assets/provider-declarations/${id}.json`, "utf8"));
+  const row = { id, display_name: doc.identity.display_name, document: JSON.stringify(doc) };
+  main.replaceChildren(mountDeclarationCatalog(main, { bundled: [], declarations: [row] }));
+  await button("Edit JSON").fire("click");
+  await button("Form builder").fire("click");
+  assert.ok(input("login").querySelectorAll("option").some((option) => option.value === "auth login --claudeai"));
+  assert.ok(input("status").querySelectorAll("option").some((option) => option.value === "auth status --json"));
+  assert.equal(main.querySelectorAll("button").some((node) => node.textContent === "Bump version"), false);
+  for (const [driver, block, unused] of [["cli.acp", "acp", "print"], ["cli.print", "print", "acp"]]) {
+    input("driver").value = driver;
+    await button("Preview JSON").fire("click");
+    const intermediate = JSON.parse(currentEditor().value);
+    assert.ok(intermediate[block]);
+    assert.equal(unused in intermediate, false);
+    await button("Form builder").fire("click");
+  }
+  input("driver").value = doc.driver.id;
+  await button("Preview JSON").fire("click");
+  const result = JSON.parse(currentEditor().value);
+  assert.equal(result.driver.id, doc.driver.id);
+  assert.equal("acp" in result, false);
+  assert.equal("print" in result, false);
+  assert.deepEqual(result.platforms, doc.platforms);
+  assert.deepEqual(result.operations.login.argv, doc.operations.login.argv);
+  assert.deepEqual(result.operations.status.argv, doc.operations.status.argv);
+}
 console.log("Console provider declarations tests passed");

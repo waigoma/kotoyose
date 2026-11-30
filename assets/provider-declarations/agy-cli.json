@@ -25,6 +25,17 @@
   "platforms": {
     "linux-x64": {
       "max_capability": "read",
+      "official_installer": {
+        "shell": "bash",
+        "url": "https://antigravity.google/cli/install.sh",
+        "binary_name": "agy",
+        "binary_paths": [
+          "$HOME/.local/bin/agy"
+        ],
+        "version_argv": [
+          "--version"
+        ]
+      },
       "install": {
         "version": "1.5.18",
         "urls": [
@@ -38,6 +49,18 @@
     },
     "windows-x64": {
       "max_capability": "unrestricted",
+      "official_installer": {
+        "shell": "powershell",
+        "url": "https://antigravity.google/cli/install.ps1",
+        "binary_name": "agy.exe",
+        "binary_paths": [
+          "%USERPROFILE%/.local/bin/agy.exe",
+          "%LOCALAPPDATA%/Programs/Antigravity/bin/agy.exe"
+        ],
+        "version_argv": [
+          "--version"
+        ]
+      },
       "install": {
         "version": "1.5.18",
         "urls": [
@@ -51,6 +74,7 @@
   },
   "network": {
     "download_hosts": [
+      "antigravity.google",
       "storage.googleapis.com"
     ],
     "login_hosts": [

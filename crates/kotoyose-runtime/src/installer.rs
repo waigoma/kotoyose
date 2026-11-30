@@ -83,6 +83,12 @@ fn platform(declaration: &ProviderDeclaration) -> Result<&PlatformPin, RuntimeEr
         .find(|p| p.os == os && p.arch == arch)
         .ok_or_else(|| RuntimeError::ProviderError("unsupported platform".into()))
 }
+fn pinned_install(declaration: &ProviderDeclaration) -> Result<&InstallPin, RuntimeError> {
+    platform(declaration)?
+        .install
+        .as_ref()
+        .ok_or_else(|| RuntimeError::ProviderError("no pinned install for this platform".into()))
+}
 fn release(
     declaration: &ProviderDeclaration,
     pin: &InstallPin,
@@ -100,9 +106,9 @@ pub fn install_bytes(
     payload: &[u8],
     root: &Path,
 ) -> Result<PathBuf, RuntimeError> {
-    let p = platform(declaration)?;
-    let target = release(declaration, &p.install, root)?;
-    install_pin(&p.install, payload, &target)
+    let pin = pinned_install(declaration)?;
+    let target = release(declaration, pin, root)?;
+    install_pin(pin, payload, &target)
 }
 /// pin を指定してオフラインでインストールする。target は新規 release ディレクトリ。
 pub fn install_pin(
@@ -405,7 +411,7 @@ pub fn managed_command(
     declaration: &ProviderDeclaration,
     root: &Path,
 ) -> Result<Vec<String>, RuntimeError> {
-    let pin = &platform(declaration)?.install;
+    let pin = pinned_install(declaration)?;
     let current = release(declaration, pin, root)?;
     let legacy = root
         .join(relative(&declaration.profile_id)?)

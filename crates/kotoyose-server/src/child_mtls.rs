@@ -1,6 +1,7 @@
 //! v1 Child の TLS + JSON text WebSocket transport。
 use crate::{
     AppState,
+    child_hub::provider_catalog,
     child_registry::{ChildRegistry, atomic_write},
 };
 use anyhow::{Context, Result, ensure};
@@ -278,14 +279,15 @@ async fn connection(
         .context("invalid child name")?
         .to_owned();
     let (tx, mut rx) = mpsc::channel(64);
+    let features: Vec<String> =
+        serde_json::from_value(first.payload["features"].clone()).unwrap_or_default();
     let registration = Registration {
         id: state.child_hub.register_child_with_info(
             &name,
             tx,
             Some(crate::child_hub::ChildHelloInfo {
                 platform: first.payload["platform"].as_str().map(str::to_owned),
-                features: serde_json::from_value(first.payload["features"].clone())
-                    .unwrap_or_default(),
+                features: features.clone(),
                 providers: first.payload["providers"]
                     .as_array()
                     .cloned()
@@ -300,18 +302,12 @@ async fn connection(
         state: state.clone(),
     };
     send(&mut ws, 0, "hello_ok", &json!({"generation":record["generation"].as_u64().unwrap_or(1),"heartbeat_interval":HEARTBEAT.as_secs(),"protocol_version":PROTOCOL_VERSION,"host_fingerprint":registry.host_fingerprint,"features":[]})).await?;
-    if first.payload["features"]
-        .as_array()
-        .is_some_and(|features| features.iter().any(|f| f == "provider-data/1"))
-    {
-        let offers: Vec<_> = state
-            .declarations
-            .read()
-            .await
-            .iter()
-            .map(|row| json!({"id":row.id,"sha256":row.sha256,"document":row.document}))
-            .collect();
-        send(&mut ws, 0, "provider_catalog", &json!({"offers":offers})).await?;
+    if features.iter().any(|f| f == "provider-data/1") {
+        let payload = {
+            let rows = state.declarations.read().await;
+            provider_catalog(&rows, &features)
+        };
+        send(&mut ws, 0, "provider_catalog", &payload).await?;
     }
     let update_platform = match first.payload.get("platform") {
         None => "windows-x64",

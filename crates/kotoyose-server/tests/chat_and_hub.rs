@@ -1356,12 +1356,25 @@ async fn admin_paths_reject_outside_roots_and_symlink_escape() {
 
 #[tokio::test]
 async fn declaration_mutations_notify_every_connected_child() {
+    use kotoyose_server::child_hub::ChildHelloInfo;
+
     let (state, _) = state(config(), false);
     let mut peers = Vec::new();
-    for name in ["one", "two"] {
+    for (name, official) in [("legacy", false), ("updated", true)] {
         let (tx, rx) = tokio::sync::mpsc::channel(8);
-        state.child_hub.register_child(name, tx);
-        peers.push(rx);
+        let mut features = vec!["provider-data/1".into()];
+        if official {
+            features.push("provider-data-official/1".into());
+        }
+        state.child_hub.register_child_with_info(
+            name,
+            tx,
+            Some(ChildHelloInfo {
+                features,
+                ..Default::default()
+            }),
+        );
+        peers.push((rx, official));
     }
     let app = build_router(state);
     for (method, path, present) in [
@@ -1374,7 +1387,7 @@ async fn declaration_mutations_notify_every_connected_child() {
     ] {
         let response = send(&app, request(method, path, json!({}), None)).await;
         assert_eq!(response.status(), StatusCode::OK);
-        for peer in &mut peers {
+        for (peer, official) in &mut peers {
             let frame = tokio::time::timeout(Duration::from_secs(2), peer.recv())
                 .await
                 .unwrap()
@@ -1387,7 +1400,7 @@ async fn declaration_mutations_notify_every_connected_child() {
                     .unwrap()
                     .iter()
                     .any(|row| row["id"] == "grok-build"),
-                present
+                present && *official
             );
         }
     }

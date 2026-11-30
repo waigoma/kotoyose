@@ -6,7 +6,10 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Map, Value};
 
-use super::DeclarationError;
+use super::{DeclarationError, InstallerShell};
+
+const UNIX_BINARY_PREFIXES: &[&str] = &["$HOME/"];
+const WINDOWS_BINARY_PREFIXES: &[&str] = &["%USERPROFILE%/", "%LOCALAPPDATA%/", "%APPDATA%/"];
 
 static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9-]{0,47}$").expect("id"));
 static SHA256_RE: LazyLock<Regex> =
@@ -215,6 +218,83 @@ pub(super) fn check_url(url: &str, hosts: &[String]) -> Result<(), DeclarationEr
 
 pub(super) fn url_error() -> DeclarationError {
     DeclarationError::new("URL must be literal HTTPS on a declared host")
+}
+
+pub(super) fn official_installer_url(
+    value: &Value,
+    hosts: &[String],
+) -> Result<String, DeclarationError> {
+    let url = text(value, 2048)?;
+    if url.chars().any(|ch| {
+        !ch.is_ascii()
+            || ch.is_whitespace()
+            || matches!(
+                ch,
+                '\'' | '"' | ';' | '|' | '&' | '$' | '`' | '<' | '>' | '\\' | '[' | ']' | '{' | '}'
+            )
+    }) {
+        return Err(url_error());
+    }
+    let authority = url
+        .strip_prefix("https://")
+        .ok_or_else(url_error)?
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let parsed = url::Url::parse(&url).map_err(|_| url_error())?;
+    let host = parsed.host_str().ok_or_else(url_error)?;
+    // URL パーサーによる正規化前の authority も確認し、空の userinfo などを拒否する。
+    if authority.strip_suffix(":443").unwrap_or(authority) != host
+        || !hosts.iter().any(|allowed| allowed == host)
+        || parsed.fragment().is_some()
+        || PCT_CONTROL.is_match(&url)
+        || PCT_DOT.is_match(&url)
+    {
+        return Err(url_error());
+    }
+    Ok(url)
+}
+
+pub(super) fn official_binary_name(value: &Value) -> Result<String, DeclarationError> {
+    let name = text(value, 128)?;
+    if !PATH_SEGMENT.is_match(&name)
+        || name.starts_with('-')
+        || name.ends_with('.')
+        || name.contains("..")
+        || RESERVED_EXE.is_match(&name.to_ascii_lowercase())
+    {
+        return Err(DeclarationError::new(
+            "invalid official installer binary name",
+        ));
+    }
+    Ok(name)
+}
+
+pub(super) fn official_binary_path(
+    value: &Value,
+    shell: InstallerShell,
+) -> Result<String, DeclarationError> {
+    let path = text(value, 200)?;
+    let prefixes = match shell {
+        InstallerShell::Powershell => WINDOWS_BINARY_PREFIXES,
+        InstallerShell::Bash => UNIX_BINARY_PREFIXES,
+    };
+    let relative = prefixes.iter().find_map(|prefix| path.strip_prefix(prefix));
+    let valid = relative.is_some_and(|path| {
+        !path.contains("..")
+            && path.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-' | b'_' | b' ')
+            })
+            && path
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part.trim() == part)
+    });
+    if !valid {
+        return Err(DeclarationError::new(
+            "invalid official installer binary path",
+        ));
+    }
+    Ok(path)
 }
 
 pub(super) fn artifact_path(value: &Value) -> Result<String, DeclarationError> {

@@ -113,7 +113,8 @@ async fn native_probe(home: &Path, mode: ProbeMode) -> Vec<Probe> {
     let managed = crate::native_runner::installed_providers(home);
     let mut rows = Vec::new();
     for provider in &catalog().providers {
-        let binary = crate::native_runner::cli_binary(&provider.cli);
+        let binary =
+            crate::native_runner::official::resolve_native_cli(home, &provider.id, &provider.cli);
         let cli = (binary.is_absolute() && binary.is_file()).then_some(binary);
         let mut system_version = None;
         if let Some(path) = &cli
@@ -301,6 +302,7 @@ mod tests {
     fn native_status_without_python_on_path() {
         const MARKER: &str = "KOTOYOSE_NATIVE_PROBE_TEST";
         if std::env::var_os(MARKER).is_none() {
+            let empty_profile = tempfile::tempdir().unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -309,6 +311,10 @@ mod tests {
                 ])
                 .env(MARKER, "1")
                 .env("PATH", "")
+                .env("HOME", empty_profile.path())
+                .env("USERPROFILE", empty_profile.path())
+                .env("APPDATA", empty_profile.path())
+                .env("LOCALAPPDATA", empty_profile.path())
                 .output()
                 .unwrap();
             assert!(

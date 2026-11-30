@@ -34,7 +34,8 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
     const tone = invalid ? "negative" : installed ? (outdated ? "warning" : "positive") : "";
     const publisher = item.publisher || summary.publisher;
     const version = active?.version || item.version || item.platforms?.[0]?.version || active?.platforms?.[0]?.version || "";
-    const meta = [publisher, version ? `v${version}` : ""].filter(Boolean).join(" · ");
+    const versionLabel = version && version !== "official" ? `v${version}` : version;
+    const meta = [publisher, versionLabel].filter(Boolean).join(" · ");
     const main = el("div", { class: "decl-main candidate-info" },
       el("div", { class: "candidate-title" }, el("span", { class: "row-title" }, item.display_name || summary.title),
         el("span", { class: "chip chip-state" }, el("span", { class: `dot ${tone}`.trim(), "aria-hidden": "true" }), state),
@@ -48,7 +49,8 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
     const actions = el("div", { class: "candidate-actions" });
     if (preset && (!installed || outdated) && onOffer) actions.append(action(installed ? "Update preset" : "Offer to children", () => onOffer(item.id), "btn-primary"));
     if (active && !invalid && onEdit) actions.append(action("Edit JSON", () => onEdit(active)));
-    if (!invalid && onBump) {
+    const hasPinnedArtifacts = Boolean(summary.artifacts.length || (item.platforms || []).some((p) => p.version && p.version !== "official"));
+    if (!invalid && onBump && hasPinnedArtifacts) {
       const input = el("input", { name: "bump_version", class: "input input-mono", placeholder: "e.g. 1.0.95" });
       input.value = version;
       const status = el("p", { role: "status" });
@@ -181,7 +183,7 @@ export function mountDeclarationCatalog(parent, catalog) {
     const identity = base.identity || {};
     for (const [key, label] of [["id", "ID"], ["display_name", "Display name"], ["publisher", "Publisher"]])
       fields[key] = field(identityGrid, key, label, identity[key] || "");
-    fields.driver = field(identityGrid, "driver", "Driver", base.driver?.id || "cli.acp", ["cli.acp", "cli.print"]);
+    fields.driver = field(identityGrid, "driver", "Driver", base.driver?.id || "cli.acp", ["cli.acp", "cli.print", "claude.agent-sdk", "codex.app-server"]);
     form.append(el("h4", { class: "sub-title" }, "Platforms"), platformList, el("div", { class: "form-actions" }, button("Add platform", () => addPlatform())));
     const entries = Object.entries(base.platforms || {});
     if (entries.length) entries.forEach(([key, data]) => addPlatform(key, data));
@@ -191,11 +193,11 @@ export function mountDeclarationCatalog(parent, catalog) {
       fields[key] = field(networkGrid, key, label, (base.network?.[key] || []).join(", "));
     const operationsGrid = section("Operations");
     fields.login = field(operationsGrid, "login", "Login command preset", base.operations?.login?.argv?.join(" ") || "login",
-      ["login", "login --device-auth", "-p /usage --output-format json"]);
+      ["login", "login --device-auth", "auth login --claudeai", "-p /usage --output-format json"]);
     fields.flow = field(operationsGrid, "flow", "Login flow", base.operations?.login?.flow || "browser_wait",
       ["device_code", "browser_wait", "paste_code"]);
     fields.status = field(operationsGrid, "status", "Status command preset", base.operations?.status?.argv?.join(" ") || "status",
-      ["status", "login status", "models", "status --format json", "-p /usage --output-format json"]);
+      ["status", "login status", "models", "status --format json", "auth status --json", "-p /usage --output-format json"]);
     fields.pattern = field(operationsGrid, "signed_out_pattern", "Signed-out pattern (optional)", base.operations?.status?.signed_out_pattern || "");
     fields.argv = field(operationsGrid, "print_argv", "Print driver argv", base.print?.argv?.join(" ") || "-- {prompt}",
       ["-- {prompt}", "--prompt={prompt}"]);
@@ -229,8 +231,12 @@ export function mountDeclarationCatalog(parent, catalog) {
     for (const p of platforms) {
       const key = p.platform.value;
       if (doc.platforms[key]) throw new Error("Each platform may appear only once.");
+      const { install: _previousInstall, ...original } = p.original;
+      const platform = { ...original, max_capability: p.capability.value };
+      doc.platforms[key] = platform;
       const install = { version: p.version.value.trim(), binary: p.binary.value.trim(),
         sha256: p.sha256.value.trim(), format: p.format.value, urls: split(p.urls.value) };
+      if (!(install.version || install.binary || install.sha256 || install.urls.length)) continue;
       if (["tar.gz", "zip"].includes(install.format)) {
         if (p.layout.value === "directory") {
           install.directory = p.directory.value.trim();
@@ -239,9 +245,10 @@ export function mountDeclarationCatalog(parent, catalog) {
           if (args.length) install.entrypoint_args = args;
         } else install.member = p.member.value.trim();
       }
-      doc.platforms[key] = { ...p.original, max_capability: p.capability.value, install };
+      platform.install = install;
     }
-    const hosts = [...new Set(Object.values(doc.platforms).flatMap((p) => p.install.urls.map((url) => new URL(url).hostname)))];
+    const hosts = [...new Set(Object.values(doc.platforms).flatMap((p) =>
+      (p.install?.urls ?? []).map((url) => new URL(url).hostname)))];
     doc.network = { download_hosts: split(fields.download_hosts.value), login_hosts: split(fields.login_hosts.value),
       runtime_hosts: split(fields.runtime_hosts.value) };
     if (!doc.network.download_hosts.length) doc.network.download_hosts = hosts;
@@ -254,17 +261,16 @@ export function mountDeclarationCatalog(parent, catalog) {
     delete doc.operations.status.signed_out_pattern;
     if (fields.pattern.value.trim()) doc.operations.status.signed_out_pattern = fields.pattern.value.trim();
     if (doc.driver.id === "cli.acp") {
-      delete doc.print;
       if (!doc.acp || fields.acp.value !== doc.acp.argv?.join(" ")) {
         doc.acp = { ...doc.acp, argv: fields.acp.value.split(" "), placeholders: fields.acp.value === "acp" ? [] : ["model"] };
       }
       if (doc.platforms["windows-x64"] && doc.acp.argv.length === 1 && doc.acp.argv[0] === "acp") {
         doc.acp.unrestricted_argv ??= ["acp"];
       }
-    } else {
-      delete doc.acp;
+    } else delete doc.acp;
+    if (doc.driver.id === "cli.print") {
       doc.print = { ...doc.print, prompt: "argv", argv: fields.argv.value.split(" "), placeholders: ["prompt"] };
-    }
+    } else delete doc.print;
     editor.value = JSON.stringify(doc, null, 2);
     base = doc;
     return doc;

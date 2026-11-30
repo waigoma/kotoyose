@@ -3,6 +3,7 @@ mod collect;
 pub(crate) mod declarations;
 mod instructions;
 mod login;
+pub(crate) mod official;
 #[cfg(any(windows, test))]
 mod windows;
 
@@ -11,7 +12,7 @@ use crate::{
     frame::{Frame, IPC, Operation},
     outbox::Outbox,
     runner::Event,
-    state::{self, Policy},
+    state::{self, InstallSource, Policy, Settings},
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
@@ -44,6 +45,7 @@ pub(crate) fn features(platform: &str, app_update: bool) -> Vec<&'static str> {
         "login-status",
         "cli-login/1",
         "provider-data/1",
+        "provider-data-official/1",
         "workspace-policy/1",
         "session-collect/1",
         "local-llm/1",
@@ -460,7 +462,9 @@ fn resolve_turn(
                 "unexpected declaration"
             );
             let mut driver = ClaudeDriver::new(auth);
-            driver.binary = cli_binary("claude").to_string_lossy().into_owned();
+            driver.binary = official::resolve_native_cli(home, "claude", "claude")
+                .to_string_lossy()
+                .into_owned();
             Box::new(driver)
         }
         "codex" | "codex.app_server" | "codex.app-server" => {
@@ -483,7 +487,9 @@ fn resolve_turn(
                 "surface exceeds child sandbox policy"
             );
             let mut driver = CodexDriver::new(auth);
-            driver.binary = cli_binary("codex").to_string_lossy().into_owned();
+            driver.binary = official::resolve_native_cli(home, "codex", "codex")
+                .to_string_lossy()
+                .into_owned();
             Box::new(driver)
         }
         "acp" | "cli.acp" => {
@@ -544,7 +550,8 @@ fn resolve_turn(
             }
             .as_ref()
             .context("surface has no declared ACP arguments")?;
-            let mut command = installer::managed_command(&row, &artifact_root(home))?;
+            let settings = Settings::load(home).unwrap_or_default();
+            let mut command = official::resolve_declaration_command(home, &row, &settings)?.argv;
             command.extend(args.iter().map(|a| a.replace("{model}", &model)));
             #[cfg(windows)]
             let command = windows::wrap(command)?;
@@ -681,7 +688,7 @@ fn provider_command(
         "claude" => allowed(policy, &["claude", "claude.agent", "claude.agent-sdk"])?,
         "codex" => allowed(policy, &["codex", "codex.app_server", "codex.app-server"])?,
         _ => {
-            let id = payload["profile"].as_str().unwrap_or(provider);
+            let id = provider_declaration_id(home, payload, provider);
             allowed(policy, &[id, provider, "cli.acp", "acp"])?;
         }
     }
@@ -694,21 +701,28 @@ fn provider_binary(
     payload: &Value,
     provider: &str,
 ) -> Result<Vec<String>> {
-    if !matches!(provider, "claude" | "codex") {
-        let id = payload["profile"].as_str().unwrap_or(provider);
-        let approval = home
-            .join("provider-declarations/approved")
-            .join(format!("{id}.json"));
-        safe_id(id)?;
-        if approval.exists() {
-            let row = approved_declaration(
-                home,
-                fingerprint,
-                id,
-                payload["declaration_sha256"].as_str(),
-            )?;
-            return Ok(installer::managed_command(&row, &artifact_root(home))?);
-        }
+    if matches!(provider, "claude" | "codex") {
+        return Ok(vec![
+            official::resolve_native_cli(home, provider, provider)
+                .to_string_lossy()
+                .into_owned(),
+        ]);
+    }
+    let id = provider_declaration_id(home, payload, provider);
+    safe_id(id)?;
+    if home
+        .join("provider-declarations/approved")
+        .join(format!("{id}.json"))
+        .exists()
+    {
+        let row = approved_declaration(
+            home,
+            fingerprint,
+            id,
+            payload["declaration_sha256"].as_str(),
+        )?;
+        let settings = Settings::load(home).unwrap_or_default();
+        return Ok(official::resolve_declaration_command(home, &row, &settings)?.argv);
     }
     let binary = match provider {
         "antigravity" => "agy",
@@ -716,6 +730,23 @@ fn provider_binary(
         p => p,
     };
     Ok(vec![cli_binary(binary).to_string_lossy().into_owned()])
+}
+
+fn provider_declaration_id<'a>(home: &Path, payload: &'a Value, provider: &'a str) -> &'a str {
+    if let Some(profile) = payload["profile"].as_str() {
+        return profile;
+    }
+    let id = match provider {
+        "antigravity" => "agy-cli",
+        "cursor" => "cursor-cli",
+        "grok" => "grok-build",
+        _ => return provider,
+    };
+    if crate::declarations::has_approval_file(home, id) {
+        id
+    } else {
+        provider
+    }
 }
 
 fn probe_env() -> BTreeMap<String, String> {
@@ -833,7 +864,12 @@ fn resolve_status(
         )?;
         allowed(policy, &[provider, &row.id, &row.profile_id])?;
         (
-            installer::managed_command(&row, &artifact_root(home))?,
+            official::resolve_declaration_command(
+                home,
+                &row,
+                &Settings::load(home).unwrap_or_default(),
+            )?
+            .argv,
             row.status,
         )
     };
@@ -945,17 +981,57 @@ fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 
-pub(crate) async fn install(home: &Path, id: &str, sha: &str) -> Result<Value> {
-    use futures_util::StreamExt;
+fn default_install_mode(
+    platform: &kotoyose_protocol::PlatformPin,
+    source: Option<InstallSource>,
+) -> &'static str {
+    if platform.official_installer.is_some()
+        && !(source == Some(InstallSource::Pinned) && platform.install.is_some())
+    {
+        "official"
+    } else {
+        "pinned"
+    }
+}
+
+/// ローカル UI から選択した方式で承認済み CLI をインストールする。
+pub(crate) async fn install(home: &Path, id: &str, sha: &str, mode: Option<&str>) -> Result<Value> {
+    ensure!(
+        matches!(mode, None | Some("official" | "pinned")),
+        "unknown install mode"
+    );
     let fingerprint = state::Host::load(home)?.fingerprint;
     let row = approved_declaration(home, &fingerprint, id, Some(sha))?;
-    let platform = row
-        .platforms
-        .iter()
-        .find(|p| format!("{}-{}", p.os, p.arch) == crate::declarations::platform_key())
-        .context("unsupported platform")?;
+    let platform = declarations::platform(&row).context("unsupported platform")?;
+    let mode = match mode {
+        Some(mode) => mode,
+        None => {
+            let settings = Settings::load(home).unwrap_or_default();
+            let source = official::install_config(&settings, &row.id, &row.profile_id)
+                .map(|config| config.source);
+            default_install_mode(platform, source)
+        }
+    };
+    if mode == "official" {
+        let official_installer = platform
+            .official_installer
+            .as_ref()
+            .context("no official installer for this platform")?;
+        let result = official::run_official_installer(official_installer).await;
+        official::invalidate_version_cache(None);
+        let result = result?;
+        let (resolved_path, version) = official::installed_version(home, &row).await?;
+        let view = local_declaration_preview(home).await?;
+        return Ok(json!({
+            "ok": result.ok, "mode": "official", "output": result.output, "exit_code": result.exit_code,
+            "installed": resolved_path.is_some(), "resolved_path": resolved_path, "version": version,
+            "offers": view["offers"],
+        }));
+    }
     let url = platform
         .install
+        .as_ref()
+        .context("no pinned install for this platform")?
         .urls
         .first()
         .context("missing artifact URL")?;
@@ -985,7 +1061,25 @@ pub(crate) async fn install(home: &Path, id: &str, sha: &str) -> Result<Value> {
     let sha = sha.to_owned();
     tokio::task::spawn_blocking(move || install_artifact(&home, &fingerprint, &id, &sha, &bytes))
         .await??;
-    Ok(json!({"installed":true}))
+    official::invalidate_version_cache(None);
+    Ok(json!({"installed":true, "ok":true, "mode":"pinned"}))
+}
+
+/// 承認された宣言と SHA を照合し、Child のローカル操作から CLI を更新する。
+pub(crate) async fn update_declaration(home: &Path, id: &str, sha: &str) -> Result<Value> {
+    let fingerprint = state::Host::load(home)?.fingerprint;
+    let row = approved_declaration(home, &fingerprint, id, Some(sha))?;
+    let result = official::run_local_update(home, &row).await?;
+    let view = local_declaration_preview(home).await?;
+    Ok(json!({
+        "ok": result.ok, "output": result.output, "previous_version": result.previous_version,
+        "version": result.version, "resolved_path": result.resolved_path, "offers": view["offers"],
+    }))
+}
+
+async fn local_declaration_preview(home: &Path) -> Result<Value> {
+    let home = home.to_owned();
+    tokio::task::spawn_blocking(move || declarations::preview(&home)).await?
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use axum::{
     response::Response,
 };
 use futures_util::{SinkExt, StreamExt};
-use kotoyose_protocol::{Frame, decode_frame, encode_frame};
+use kotoyose_protocol::{decode_frame, encode_frame};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -137,23 +137,10 @@ pub async fn command(
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
     if parts.uri.path().ends_with("/push-declarations") {
-        let offers = state
-            .declarations
-            .read()
-            .await
-            .iter()
-            .map(|row| json!({"id":row.id,"sha256":row.sha256,"document":row.document}))
-            .collect::<Vec<_>>();
+        let rows = state.declarations.read().await.clone();
         state
             .child_hub
-            .send(
-                &name,
-                Frame {
-                    stream: 0,
-                    kind: "provider_catalog".into(),
-                    payload: json!({"offers":offers}),
-                },
-            )
+            .send_provider_catalog(&name, "provider_catalog", &rows)
             .await
             .map_err(|_| AppError::new(StatusCode::SERVICE_UNAVAILABLE, "child unavailable"))?;
         return Ok(Json(json!({"status":"sent"})));

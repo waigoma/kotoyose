@@ -561,8 +561,34 @@ async fn provider_declarations_offer_upload_and_delete() {
         .await,
     )
     .await;
-    assert_eq!(initial["bundled"].as_array().map(Vec::len), Some(3));
+    let bundled_ids: Vec<_> = initial["bundled"]
+        .as_array()
+        .expect("bundled")
+        .iter()
+        .map(|row| row["id"].as_str().expect("bundled ID"))
+        .collect();
+    assert_eq!(
+        bundled_ids,
+        [
+            "claude-cli",
+            "codex-cli",
+            "grok-build",
+            "agy-cli",
+            "cursor-cli"
+        ]
+    );
     assert_eq!(initial["declarations"].as_array().map(Vec::len), Some(0));
+    let no_pin = send(
+        &app,
+        admin(
+            "POST",
+            "/admin/provider-declarations/claude-cli/bump-version",
+            Some(json!({"version": "1.2.3"})),
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(no_pin.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let cursor = initial["bundled"]
         .as_array()
         .expect("bundled")

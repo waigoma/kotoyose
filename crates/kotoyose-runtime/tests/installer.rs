@@ -254,7 +254,8 @@ fn managed_command_resolves_fixed_file_arguments() {
             os: os.into(),
             arch: arch.into(),
             max_capability: Capability::Read,
-            install: pin,
+            official_installer: None,
+            install: Some(pin),
         }],
         download_hosts: vec![],
         login_hosts: vec![],
@@ -293,19 +294,15 @@ fn managed_command_resolves_fixed_file_arguments() {
                 .into_owned()
         ]
     );
+    let pin = declaration.platforms[0].install.as_ref().unwrap();
     let legacy_root = dir.path().join("tools/provider-data");
-    let legacy = legacy_root
-        .join(&declaration.profile_id)
-        .join(&declaration.platforms[0].install.sha256);
+    let legacy = legacy_root.join(&declaration.profile_id).join(&pin.sha256);
     std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     std::fs::rename(binary.parent().unwrap(), &legacy).unwrap();
     let manifest_path = legacy.join("manifest.json");
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-    manifest["artifact"] = serde_json::json!(format!(
-        "sha256:{}",
-        declaration.platforms[0].install.sha256
-    ));
+    manifest["artifact"] = serde_json::json!(format!("sha256:{}", pin.sha256));
     std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     for root in [&legacy_root, &dir.path().join("tools/provider-data-v2")] {
         let command = kotoyose_runtime::installer::managed_command(&declaration, root).unwrap();

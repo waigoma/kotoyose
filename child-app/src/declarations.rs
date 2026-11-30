@@ -58,7 +58,11 @@ pub(crate) fn platform_key() -> String {
         "aarch64" => "arm64",
         other => other,
     };
-    format!("{}-{arch}", std::env::consts::OS)
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        os => os,
+    };
+    format!("{os}-{arch}")
 }
 
 fn identifier(value: &str) -> bool {
@@ -149,8 +153,8 @@ pub(crate) fn has_approval_file(home: &Path, id: &str) -> bool {
             .is_file()
 }
 
-pub async fn install(home: &Path, id: &str, sha256: &str) -> Result<Value> {
-    crate::native_runner::install(home, id, sha256).await
+pub async fn install(home: &Path, id: &str, sha256: &str, mode: Option<&str>) -> Result<Value> {
+    crate::native_runner::install(home, id, sha256, mode).await
 }
 
 fn advertised(home: &Path) -> Vec<Value> {

@@ -28,6 +28,21 @@
   "platforms": {
     "linux-x64": {
       "max_capability": "read",
+      "official_installer": {
+        "shell": "bash",
+        "url": "https://cursor.com/install",
+        "binary_name": "agent",
+        "binary_paths": [
+          "$HOME/.local/bin/agent",
+          "$HOME/.local/bin/cursor-agent"
+        ],
+        "version_argv": [
+          "--version"
+        ],
+        "update_argv": [
+          "update"
+        ]
+      },
       "install": {
         "version": "2026.11.22-e9042b2",
         "urls": [
@@ -42,6 +57,23 @@
     },
     "windows-x64": {
       "max_capability": "unrestricted",
+      "official_installer": {
+        "shell": "powershell",
+        "url": "https://cursor.com/install?win32=true",
+        "binary_name": "agent.exe",
+        "binary_paths": [
+          "%LOCALAPPDATA%/cursor-agent/agent.cmd",
+          "%LOCALAPPDATA%/cursor-agent/cursor-agent.cmd",
+          "%LOCALAPPDATA%/cursor-agent/agent.exe",
+          "%USERPROFILE%/.local/bin/agent.exe"
+        ],
+        "version_argv": [
+          "--version"
+        ],
+        "update_argv": [
+          "update"
+        ]
+      },
       "install": {
         "version": "2026.11.22-e9042b2",
         "urls": [
@@ -60,6 +92,7 @@
   },
   "network": {
     "download_hosts": [
+      "cursor.com",
       "downloads.cursor.com"
     ],
     "login_hosts": [

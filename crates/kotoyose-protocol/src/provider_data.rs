@@ -74,32 +74,41 @@ const GROK_WRITE: &[&str] = &[
     "{model}",
     "stdio",
 ];
+const AGY_USAGE: &[&str] = &["-p", "/usage", "--output-format", "json"];
+const CLAUDE_LOGIN: &[&str] = &["auth", "login", "--claudeai"];
+const CLAUDE_STATUS: &[&str] = &["auth", "status", "--json"];
+const VERSION_ARGV: &[&str] = &["--version"];
+const UPDATE_ARGV: &[&str] = &["update"];
 const LOGIN_ARGVS: &[&[&str]] = &[
-    &["-p", "/usage", "--output-format", "json"],
+    AGY_USAGE,
     &["login"],
     &["login", "--device-auth"],
+    CLAUDE_LOGIN,
 ];
 const STATUS_ARGVS: &[&[&str]] = &[
     &["status", "--format", "json"],
-    &["-p", "/usage", "--output-format", "json"],
+    AGY_USAGE,
     &["status"],
     &["login", "status"],
     &["models"],
+    CLAUDE_STATUS,
 ];
 const PRINT_ARGV: &[&[&str]] = &[&["--", "{prompt}"], &["--prompt={prompt}"]];
 
 const GROK_BUILD: &[u8] = include_bytes!("../../../assets/provider-declarations/grok-build.json");
 const AGY_CLI: &[u8] = include_bytes!("../../../assets/provider-declarations/agy-cli.json");
 const CURSOR_CLI: &[u8] = include_bytes!("../../../assets/provider-declarations/cursor-cli.json");
+const CLAUDE_CLI: &[u8] = include_bytes!("../../../assets/provider-declarations/claude-cli.json");
+const CODEX_CLI: &[u8] = include_bytes!("../../../assets/provider-declarations/codex-cli.json");
 
 /// 宣言バイト列の SHA-256 を小文字 16 進で返す。
 pub fn document_sha256(raw: &[u8]) -> String {
     hex::encode(Sha256::digest(raw))
 }
 
-/// 同梱の grok-build、agy-cli、cursor-cli。原文が検証を落ちたらバグなので止める。
+/// 同梱の provider 宣言を検証して返す。同梱の原文が検証に失敗したときは panic する。
 pub fn bundled_declarations() -> Vec<ProviderDeclaration> {
-    [GROK_BUILD, AGY_CLI, CURSOR_CLI]
+    [CLAUDE_CLI, CODEX_CLI, GROK_BUILD, AGY_CLI, CURSOR_CLI]
         .into_iter()
         .map(|raw| parse_declaration(raw).expect("bundled provider declaration"))
         .collect()
@@ -111,9 +120,10 @@ pub fn parse_declaration(raw: &[u8]) -> Result<ProviderDeclaration, DeclarationE
     let body = parse_json(&document)?;
     check_depth(&body, 0)?;
     let driver = data_driver(driver_id(&body)?)?;
-    let block = match driver {
-        DataDriver::CliAcp => "acp",
-        DataDriver::CliPrint => "print",
+    let driver_fields: &[_] = match driver {
+        DataDriver::CliAcp => &["acp"],
+        DataDriver::CliPrint => &["print"],
+        DataDriver::ClaudeNative | DataDriver::CodexNative => &[],
     };
     let map = object(
         &body,
@@ -125,8 +135,10 @@ pub fn parse_declaration(raw: &[u8]) -> Result<ProviderDeclaration, DeclarationE
             "connection_kinds",
             "network",
             "operations",
-            block,
-        ],
+        ]
+        .into_iter()
+        .chain(driver_fields.iter().copied())
+        .collect::<Vec<_>>(),
         &[
             "output_guard_env",
             "child_turn",
@@ -158,6 +170,7 @@ pub fn parse_declaration(raw: &[u8]) -> Result<ProviderDeclaration, DeclarationE
     let (acp, print) = match driver {
         DataDriver::CliAcp => (Some(parse_acp(&map["acp"])?), None),
         DataDriver::CliPrint => (None, Some(parse_print(&map["print"])?)),
+        DataDriver::ClaudeNative | DataDriver::CodexNative => (None, None),
     };
     let isolation = match map.get("isolation") {
         Some(value) => Some(parse_isolation(value, acp.as_ref(), &platforms)?),
@@ -247,17 +260,17 @@ fn data_driver(id: &str) -> Result<DataDriver, DeclarationError> {
     match id {
         "cli.acp" => Ok(DataDriver::CliAcp),
         "cli.print" => Ok(DataDriver::CliPrint),
+        "claude.agent-sdk" => Ok(DataDriver::ClaudeNative),
+        "codex.app-server" => Ok(DataDriver::CodexNative),
         _ => Err(DeclarationError::new("unsupported data driver contract")),
     }
 }
 
 fn parse_contract(value: &Value, driver: DataDriver) -> Result<u32, DeclarationError> {
     let map = object(value, &["id", "contract_version"], &[])?;
-    let expected = match driver {
-        DataDriver::CliAcp => "cli.acp",
-        DataDriver::CliPrint => "cli.print",
-    };
-    if map["id"].as_str() != Some(expected) || strict_u64(&map["contract_version"]) != Some(1) {
+    if map["id"].as_str() != Some(driver.as_str())
+        || strict_u64(&map["contract_version"]) != Some(1)
+    {
         return Err(DeclarationError::new("unsupported data driver contract"));
     }
     Ok(1)
@@ -316,14 +329,27 @@ fn parse_platforms(
     let mut platforms = Vec::with_capacity(rows.len());
     for (key, row) in rows {
         let key = PlatformKey::parse(key).expect("platform key checked");
-        let map = object(row, &["install", "max_capability"], &[])?;
+        let map = object(row, &["max_capability"], &["install", "official_installer"])?;
         let max_capability = parse_capability(key, &map["max_capability"])?;
-        let install = parse_install(&map["install"], key, download_hosts)?;
+        let official_installer = map
+            .get("official_installer")
+            .map(|value| parse_official_installer(value, key, download_hosts))
+            .transpose()?;
+        let install = map
+            .get("install")
+            .map(|value| parse_install(value, key, download_hosts))
+            .transpose()?;
+        if official_installer.is_none() && install.is_none() {
+            return Err(DeclarationError::new(
+                "platform requires an installation method",
+            ));
+        }
         platforms.push(PlatformPin {
             os: key.os().to_owned(),
             arch: key.arch().to_owned(),
             key,
             max_capability,
+            official_installer,
             install,
         });
     }
@@ -349,6 +375,39 @@ fn parse_capability(key: PlatformKey, value: &Value) -> Result<Capability, Decla
         Some("read") => Capability::Read,
         Some("write") => Capability::Write,
         _ => Capability::Mcp,
+    })
+}
+
+fn parse_official_installer(
+    value: &Value,
+    key: PlatformKey,
+    download_hosts: &[String],
+) -> Result<OfficialInstaller, DeclarationError> {
+    let map = object(
+        value,
+        &["shell", "url", "binary_name", "binary_paths"],
+        &["version_argv", "update_argv"],
+    )?;
+    let shell = if key == PlatformKey::WindowsX64 {
+        InstallerShell::Powershell
+    } else {
+        InstallerShell::Bash
+    };
+    if map["shell"].as_str() != Some(shell.as_str()) {
+        return Err(DeclarationError::new(
+            "unsupported official installer shell for platform",
+        ));
+    }
+    Ok(OfficialInstaller {
+        shell,
+        url: official_installer_url(&map["url"], download_hosts)?,
+        binary_name: official_binary_name(&map["binary_name"])?,
+        binary_paths: array(&map["binary_paths"], 8, 1, |item| {
+            official_binary_path(item, shell)
+        })?,
+        version_argv: optional_argv(map, "version_argv", &[VERSION_ARGV])?
+            .unwrap_or_else(|| VERSION_ARGV.iter().map(|arg| (*arg).to_owned()).collect()),
+        update_argv: optional_argv(map, "update_argv", &[UPDATE_ARGV])?,
     })
 }
 
@@ -425,17 +484,17 @@ fn parse_install(
 }
 
 fn shared_version(platforms: &[PlatformPin]) -> Result<String, DeclarationError> {
-    let mut versions = BTreeSet::new();
-    for platform in platforms {
-        versions.insert(platform.install.version.clone());
-    }
-    if versions.len() == 1 {
-        Ok(versions.into_iter().next().expect("one version"))
-    } else {
-        Err(DeclarationError::new(
+    let mut versions = platforms
+        .iter()
+        .filter_map(|platform| platform.install.as_ref())
+        .map(|pin| pin.version.as_str());
+    let version = versions.next().unwrap_or("official");
+    if versions.any(|other| other != version) {
+        return Err(DeclarationError::new(
             "platforms must share an exact release version",
-        ))
+        ));
     }
+    Ok(version.to_owned())
 }
 
 fn parse_operations(
@@ -460,13 +519,18 @@ fn parse_operations(
             .as_str()
             .ok_or_else(|| DeclarationError::new("unsupported declaration login flow"))?,
     };
-    let paste = flow_name == "paste_code"
-        && same_argv(&login_argv, &["-p", "/usage", "--output-format", "json"])
-        && !login_hosts.is_empty();
+    let claude_login = same_argv(&login_argv, CLAUDE_LOGIN);
+    let agy_paste =
+        flow_name == "paste_code" && same_argv(&login_argv, AGY_USAGE) && !login_hosts.is_empty();
     let device = flow_name == "device_code"
         && same_argv(&login_argv, &["login", "--device-auth"])
         && !login_hosts.is_empty();
-    if flow_name != "browser_wait" && !paste && !device {
+    let valid_flow = if claude_login {
+        matches!(flow_name, "browser_wait" | "paste_code") && !login_hosts.is_empty()
+    } else {
+        flow_name == "browser_wait" || agy_paste || device
+    };
+    if !valid_flow {
         return Err(DeclarationError::new("unsupported declaration login flow"));
     }
     let flow = match flow_name {
@@ -487,7 +551,9 @@ fn parse_operations(
         None => None,
     };
     let cursor_json = same_argv(&status_argv, &["status", "--format", "json"]);
-    let (success_json_field, success_json_value) = if paste {
+    let (success_json_field, success_json_value) = if same_argv(&status_argv, CLAUDE_STATUS) {
+        (Some("loggedIn".to_owned()), Some(Value::Bool(true)))
+    } else if agy_paste {
         (
             Some("status".to_owned()),
             Some(serde_json::json!("SUCCESS")),
@@ -691,8 +757,10 @@ fn native_layout(
         .is_some_and(|argv| same_argv(argv, GROK_READ));
     let artifact_ok = platforms.iter().any(|row| {
         row.key == PlatformKey::LinuxX64
-            && row.install.format == ArchiveFormat::Raw
-            && format!("sha256:{}", row.install.sha256) == GROK_LINUX_SKILL_DIGEST
+            && row.install.as_ref().is_some_and(|pin| {
+                pin.format == ArchiveFormat::Raw
+                    && format!("sha256:{}", pin.sha256) == GROK_LINUX_SKILL_DIGEST
+            })
     });
     if layout != GROK_NATIVE_SKILL
         || isolation.is_none()
@@ -715,6 +783,9 @@ fn enforce_capabilities(
     isolation: &Option<Isolation>,
     platforms: &[PlatformPin],
 ) -> Result<(), DeclarationError> {
+    if matches!(driver, DataDriver::ClaudeNative | DataDriver::CodexNative) {
+        return Ok(());
+    }
     if driver == DataDriver::CliAcp {
         let any_read = platforms
             .iter()

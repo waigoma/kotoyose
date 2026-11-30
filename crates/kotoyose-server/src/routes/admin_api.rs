@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use kotoyose_domain::{ClientPolicy, ConfigV2, Placement, Surface};
 use kotoyose_protocol::{
-    Capability, DataDriver, ProviderDeclaration, bundled_declarations, parse_declaration,
+    Capability, PlatformPin, ProviderDeclaration, bundled_declarations, parse_declaration,
 };
 use kotoyose_storage::{ApiKeyMetadata, SecretStore, StorageError};
 use serde_json::{Map, Value, json};
@@ -731,7 +731,7 @@ fn bundled_row(row: &ProviderDeclaration, offered: &[ProviderDeclaration]) -> Va
         "profile_id": row.profile_id,
         "display_name": row.display_name,
         "publisher": row.publisher,
-        "driver": driver_name(row.driver),
+        "driver": row.driver.as_str(),
         "contract_version": row.contract_version,
         "version": row.version,
         "sha256": row.sha256,
@@ -739,7 +739,7 @@ fn bundled_row(row: &ProviderDeclaration, offered: &[ProviderDeclaration]) -> Va
         "platforms": row.platforms.iter().map(|pin| json!({
             "platform": format!("{}-{}", pin.os, pin.arch),
             "max_capability": capability_name(pin.max_capability),
-            "binary": pin.install.binary,
+            "binary": platform_binary(pin),
         })).collect::<Vec<_>>(),
         "installed": installed,
         "up_to_date": up_to_date,
@@ -753,22 +753,24 @@ fn offered_row(row: &ProviderDeclaration) -> Value {
         "display_name": row.display_name,
         "publisher": row.publisher,
         "sha256": row.sha256,
-        "driver": driver_name(row.driver),
+        "driver": row.driver.as_str(),
         "contract_version": row.contract_version,
         "document": row.document,
         "version": row.version,
         "platforms": row.platforms.iter().map(|pin| json!({
             "platform": format!("{}-{}", pin.os, pin.arch),
             "max_capability": capability_name(pin.max_capability),
-            "binary": pin.install.binary,
-            "version": pin.install.version,
+            "binary": platform_binary(pin),
+            "version": pin.install.as_ref().map_or("official", |install| install.version.as_str()),
         })).collect::<Vec<_>>(),
         "commands": command_list(row),
-        "artifacts": row.platforms.iter().flat_map(|pin| {
-            pin.install.urls.iter().map(|url| json!({
+        "artifacts": row.platforms.iter().filter_map(|pin| {
+            pin.install.as_ref().map(|install| (pin, install))
+        }).flat_map(|(pin, install)| {
+            install.urls.iter().map(|url| json!({
                 "url": url,
-                "sha256": pin.install.sha256,
-                "version": pin.install.version,
+                "sha256": install.sha256,
+                "version": install.version,
                 "platform": format!("{}-{}", pin.os, pin.arch),
             }))
         }).collect::<Vec<_>>(),
@@ -799,11 +801,11 @@ fn push_command(commands: &mut Vec<Value>, argv: &[String]) {
     }
 }
 
-fn driver_name(driver: DataDriver) -> &'static str {
-    match driver {
-        DataDriver::CliAcp => "cli.acp",
-        DataDriver::CliPrint => "cli.print",
-    }
+fn platform_binary(pin: &PlatformPin) -> Option<&str> {
+    pin.official_installer
+        .as_ref()
+        .map(|installer| installer.binary_name.as_str())
+        .or_else(|| pin.install.as_ref().map(|install| install.binary.as_str()))
 }
 
 fn capability_name(capability: Capability) -> &'static str {
@@ -846,22 +848,13 @@ fn encode_error(err: serde_json::Error) -> AppError {
 /// 宣言更新後、接続中の Child へ最新の catalog を非同期で配信する。
 pub(super) fn push_declarations(state: Arc<AppState>) {
     tokio::spawn(async move {
-        let offers = state
-            .declarations
-            .read()
-            .await
-            .iter()
-            .map(|row| json!({"id":row.id,"sha256":row.sha256,"document":row.document}))
-            .collect::<Vec<_>>();
+        let rows = state.declarations.read().await.clone();
         for name in state.child_hub.names() {
-            let frame = kotoyose_protocol::Frame {
-                stream: 0,
-                kind: "provider_declarations".into(),
-                payload: json!({"offers":offers}),
-            };
             if tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                state.child_hub.send(&name, frame),
+                state
+                    .child_hub
+                    .send_provider_catalog(&name, "provider_declarations", &rows),
             )
             .await
             .is_err()

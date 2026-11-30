@@ -299,10 +299,30 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     Ok(serde_json::from_slice(&text)?)
 }
 
+/// Child がローカルで選ぶ CLI の入手元。
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallSource {
+    #[default]
+    Official,
+    Pinned,
+    Custom,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ProviderInstallConfig {
+    #[serde(default)]
+    pub source: InstallSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_path: Option<String>,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Settings {
     #[serde(default = "default_idle")]
     pub runner_idle_seconds: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_installs: BTreeMap<String, ProviderInstallConfig>,
     /// `claude_cli` と `codex_cli` を含む、この版が知らない `app.json` のキー。
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -316,12 +336,17 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             runner_idle_seconds: default_idle(),
+            provider_installs: BTreeMap::new(),
             extra: Map::new(),
         }
     }
 }
 
 impl Settings {
+    pub fn load(home: &Path) -> Result<Self> {
+        settings(home)
+    }
+
     pub fn save(&self, home: &Path, expected: &str) -> Result<String> {
         let path = home.join("app.json");
         let contents = serde_json::to_vec_pretty(self)?;

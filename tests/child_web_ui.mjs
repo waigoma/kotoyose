@@ -63,7 +63,7 @@ class Element {
   }
 }
 
-function browser(reply, confirm = () => false) {
+function browser(reply, confirm = () => false, clipboard = []) {
   const elements = new Map(Array.from(html.matchAll(/\bid="([^"]+)"/g),
     ([, id]) => [id, new Element()]));
   const progress = elements.get('update-progress');
@@ -109,7 +109,16 @@ function browser(reply, confirm = () => false) {
       return timerId;
     },
     clearInterval: (id) => intervals.delete(id),
-    setTimeout: (callback) => timeouts.push(callback),
+    setTimeout: (callback, milliseconds) => {
+      callback.milliseconds = milliseconds;
+      timeouts.push(callback);
+      return callback;
+    },
+    clearTimeout: (id) => {
+      const index = timeouts.indexOf(id);
+      if (index !== -1) timeouts.splice(index, 1);
+    },
+    navigator: { clipboard: { writeText: async (value) => { clipboard.push(value); } } },
     fetch: async (path, options) => {
       const request = {
         path,
@@ -1489,6 +1498,7 @@ test('an enabled declaration shows that it is in use and can be stopped', async 
       return [200, { offers: [{
         id: 'grok-build', driver: 'cli.acp', capability: 'read', sha256, display_name: 'Grok Build',
         status: 'approved', approved_capability: 'read', installed: true, local_login: true,
+        install_source: 'official', official_installer: { command: 'official install command' },
       }] }];
     }
     assert.equal(path, '/api/policy');
@@ -1505,6 +1515,75 @@ test('an enabled declaration shows that it is in use and can be stopped', async 
   await flush();
   assert.deepEqual(policy.adapters, []);
   assert.ok(findButton(card(), 'Use on this child'));
+});
+
+for (const [provider, driver, capability] of [
+  ['claude', 'claude.agent-sdk', 'write'],
+  ['codex', 'codex.app-server', 'unrestricted'],
+]) test(`an installed ${provider} declaration supports login and use before installer approval`, async () => {
+  let policy = { ...emptyPolicy };
+  let revision = 'original';
+  const id = `${provider}-cli`;
+  const command = 'official install command';
+  const offer = {
+    id, profile_id: provider, driver, policy_adapter: driver, is_native: true, capability,
+    display_name: provider, sha256: 'ab'.repeat(32), status: 'pending', installed: true,
+    install_source: 'official', active_source: 'official', resolved_path: `/local/${provider}`,
+    official_installer: { command },
+  };
+  let login = 'unknown';
+  const clipboard = [];
+  const ui = browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/provider-declarations') return [200, { offers: [offer], error: 'Previous catalog error' }];
+    if (path === `/api/provider-declarations/${id}/check`) return [200, { offers: [offer] }];
+    if (path === `/api/login/status/${provider}`) return [200, { state: login }];
+    if (path === `/api/login/${provider}`) {
+      login = 'logged_in';
+      return [200, { state: login }];
+    }
+    assert.equal(path, '/api/policy');
+    if (method === 'GET') return [200, { ...policyRead(policy, revision), available_adapters: [driver] }];
+    policy = body.policy;
+    revision += '-saved';
+    return [200, { revision, warnings: [] }];
+  }, undefined, clipboard);
+  await flush();
+  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
+  const notice = ui.elements.get('host-declarations');
+  assert.equal(notice.querySelectorAll('p')[0].textContent, 'Previous catalog error');
+  assert.ok(findButton(card(), 'Approve installer'));
+  assert.equal(findButton(card(), 'Install (Official)'), undefined);
+  assert.ok(card().querySelectorAll('p').some((item) => item.textContent.includes('without a pinned SHA-256')));
+  const copy = findButton(card(), 'Copy');
+  await copy.listeners.get('click')();
+  assert.equal(copy.textContent, 'Copied');
+  const firstReset = ui.timeouts.find((timer) => timer.milliseconds === 2000);
+  await copy.listeners.get('click')();
+  assert.deepEqual(clipboard, [command, command]);
+  const resets = ui.timeouts.filter((timer) => timer.milliseconds === 2000);
+  assert.equal(resets.length, 1);
+  assert.notEqual(resets[0], firstReset);
+  resets[0]();
+  assert.equal(copy.textContent, 'Copy');
+
+  await findButton(card(), 'Check').listeners.get('click')();
+  await flush();
+  assert.equal(notice.querySelectorAll('p').length, 0);
+  await findButton(card(), 'Log in').listeners.get('click')();
+  await flush();
+  assert.equal(login, 'logged_in');
+  assert.ok(findButton(card(), 'Log in'));
+  await findButton(card(), 'Use on this child').listeners.get('click')();
+  await flush();
+  assert.deepEqual(policy.adapters, [driver]);
+  assert.ok(card().querySelectorAll('span').some((item) => item.textContent === 'In use on this child'));
+  await findButton(card(), 'Stop using on this child').listeners.get('click')();
+  await flush();
+  assert.deepEqual(policy.adapters, []);
+  assert.ok(findButton(card(), 'Approve installer'));
 });
 
 test('Settings handles app updates, progress, and a deferred restart', async () => {

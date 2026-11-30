@@ -1,5 +1,7 @@
 use kotoyose_domain::TurnEvent;
-use kotoyose_protocol::{Frame, TurnDonePayload, TurnStartRequest};
+use kotoyose_protocol::{
+    DataDriver, Frame, ProviderDeclaration, TurnDonePayload, TurnStartRequest,
+};
 use kotoyose_runtime::{RuntimeError, TurnApprovals, TurnStream};
 use serde_json::{Value, json};
 use std::{
@@ -30,6 +32,75 @@ struct Child {
     info: Option<ChildHelloInfo>,
     id: String,
     outbox: mpsc::Sender<Frame>,
+}
+
+pub(crate) fn provider_catalog(rows: &[ProviderDeclaration], features: &[String]) -> Value {
+    let supports_official = features.iter().any(|f| f == "provider-data-official/1");
+    let offers: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            supports_official
+                || (matches!(row.driver, DataDriver::CliAcp | DataDriver::CliPrint)
+                    && row
+                        .platforms
+                        .iter()
+                        .all(|p| p.official_installer.is_none() && p.install.is_some()))
+        })
+        .map(|row| json!({"id":row.id,"sha256":row.sha256,"document":row.document}))
+        .collect();
+    json!({"offers":offers})
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_filters_each_platform_and_driver_for_legacy_children() {
+        let bundled = kotoyose_protocol::bundled_declarations();
+        let acp = bundled.iter().find(|row| row.id == "cursor-cli").unwrap();
+        let native = bundled.iter().find(|row| row.id == "claude-cli").unwrap();
+        let mut pinned = acp.clone();
+        pinned.id = "pinned-acp".into();
+        for platform in &mut pinned.platforms {
+            platform.official_installer = None;
+        }
+        let mut print = pinned.clone();
+        print.id = "pinned-print".into();
+        print.driver = DataDriver::CliPrint;
+        let mut mixed = pinned.clone();
+        mixed.id = "mixed".into();
+        mixed.platforms[1].official_installer = acp.platforms[1].official_installer.clone();
+        let mut missing_pin = pinned.clone();
+        missing_pin.id = "missing-pin".into();
+        missing_pin.platforms[1].install = None;
+        let mut pinned_native = pinned.clone();
+        pinned_native.id = "pinned-native".into();
+        pinned_native.driver = native.driver;
+        let rows = [
+            native.clone(),
+            pinned,
+            print,
+            mixed,
+            missing_pin,
+            pinned_native,
+        ];
+        let legacy = provider_catalog(&rows, &["provider-data/1".into()]);
+        assert_eq!(
+            legacy["offers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|offer| offer["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["pinned-acp", "pinned-print"]
+        );
+        let updated = provider_catalog(
+            &rows,
+            &["provider-data/1".into(), "provider-data-official/1".into()],
+        );
+        assert_eq!(updated["offers"].as_array().unwrap().len(), rows.len());
+    }
 }
 /// 接続中の Child と turn の配送を管理する。全登録はプロセス内限定。
 #[derive(Default)]
@@ -168,6 +239,31 @@ impl ChildHub {
             .map(|c| c.outbox.clone())
             .ok_or(RuntimeError::CapacityExhausted)?;
         tx.send(frame).await.map_err(|_| RuntimeError::Cancelled)
+    }
+
+    pub(crate) async fn send_provider_catalog(
+        &self,
+        name: &str,
+        kind: &str,
+        rows: &[ProviderDeclaration],
+    ) -> Result<(), RuntimeError> {
+        let (tx, payload) = self
+            .children
+            .lock()
+            .expect("children")
+            .get(name)
+            .map(|child| {
+                let features = child.info.as_ref().map_or(&[][..], |info| &info.features);
+                (child.outbox.clone(), provider_catalog(rows, features))
+            })
+            .ok_or(RuntimeError::CapacityExhausted)?;
+        tx.send(Frame {
+            stream: 0,
+            kind: kind.into(),
+            payload,
+        })
+        .await
+        .map_err(|_| RuntimeError::Cancelled)
     }
 
     /// オンラインの Child で対話ログインを開始する。返した relay の破棄で中止する。
