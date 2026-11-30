@@ -1,10 +1,12 @@
-import { api } from "../../api.js";
-import { el, errorLine, rowMeta } from "../../dom.js";
-import { durationLabel, tokenPair } from "../../format.js";
-import { renderMarkdown } from "../../markdown.js";
-import { enc, newConversationKey } from './helpers.js';
-import { composeOutgoingContent } from './attachments.js';
-import { buildToolTimeline, buildApprovalCard } from './timeline.js';
+import { api } from "../../core/api.js";
+import { el } from "../../core/dom.js";
+import { errorLine } from "../../components/states.js";
+import { rowMeta } from "../../components/list.js";
+import { durationLabel, tokenPair } from "../../core/format.js";
+import { renderMarkdown } from "../../components/markdown.js";
+import { enc, newConversationKey } from "./helpers.js";
+import { composeOutgoingContent } from "./attachments.js";
+import { buildToolTimeline, buildApprovalCard } from "./timeline.js";
 
 export function mountStream(chat) {
   async function runForkTurn(rawText) {

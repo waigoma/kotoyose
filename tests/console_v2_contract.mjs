@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { api } from "../assets/console/js/api.js";
+import { api } from "../assets/console/js/core/api.js";
 
 const root = "assets/console/js";
 async function files(dir) {
@@ -51,10 +51,10 @@ for (const path of sourceFiles.filter((path) => path.endsWith('.js'))) {
 }
 console.log(`Console v2 contract: ${Object.keys(api).length} API methods and ${sourceFiles.length} files verified`);
 
-const { usageByRef } = await import("../assets/console/js/library.js");
+const { usageByRef } = await import("../assets/console/js/core/references.js");
 assert.deepEqual(usageByRef({ aliases: { child: { place: "child:win", mcps: ["mcp"] } } }, "mcps").get("mcp"), { models: ["child"] });
 
-const { providerOf } = await import("../assets/console/js/provider-ui.js");
+const { providerOf } = await import("../assets/console/js/components/provider-badges.js");
 for (const [id, driver, provider] of [
   ["grok-cli", "acp", "grok"], ["antigravity-cli", "acp", "antigravity"],
   ["cursor-cli", "acp", "cursor"], ["claude-cli", "claude", "claude"], ["codex-cli", "codex", "codex"],

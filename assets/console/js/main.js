@@ -1,8 +1,10 @@
-// Entry point: hash router and shell. Every navigation re-renders the shell and reloads /admin/config.
+// Entry point: wires the router (core) to the shell (sidebar + side peek) and the pages.
+// Every navigation re-renders the shell and reloads /admin/config.
 
-import { api } from "./api.js";
-import { el } from "./dom.js";
-import { PAGE_KEYS, renderSidebar } from "./nav.js";
+import { api } from "./core/api.js";
+import { el } from "./core/dom.js";
+import { createRouter } from "./core/router.js";
+import { renderSidebar } from "./components/nav.js";
 import {
   beginPeekRender,
   captureTriggerFocus,
@@ -11,22 +13,22 @@ import {
   isPeekOpen,
   restoreTriggerFocus,
   wasPeekReused,
-} from "./peek.js";
-import { renderAliases } from "./pages/aliases.js";
-import { renderChat } from "./pages/chat.js";
-import { renderChildren } from "./pages/children.js";
-import { renderCombos } from "./pages/combos.js";
-import { renderDashboard } from "./pages/dashboard.js";
-import { renderEndpoint } from "./pages/endpoint.js";
-import { renderExecutions } from "./pages/executions.js";
-import { renderMachine } from "./pages/machine.js";
-import { renderMcps } from "./pages/mcps.js";
-import { renderPrompts } from "./pages/prompts.js";
-import { renderProviders } from "./pages/providers.js";
-import { renderSecrets } from "./pages/secrets.js";
-import { renderSkills } from "./pages/skills.js";
-import { renderImports } from "./pages/imports.js";
-import { renderUsage } from "./pages/usage.js";
+} from "./components/peek.js";
+import { renderAliases } from "./pages/aliases/index.js";
+import { renderChat } from "./pages/chat/index.js";
+import { renderChildren } from "./pages/children/index.js";
+import { renderCombos } from "./pages/combos/index.js";
+import { renderDashboard } from "./pages/dashboard/index.js";
+import { renderEndpoint } from "./pages/endpoint/index.js";
+import { renderExecutions } from "./pages/executions/index.js";
+import { renderImports } from "./pages/imports/index.js";
+import { renderMachine } from "./pages/machine/index.js";
+import { renderMcps } from "./pages/mcps/index.js";
+import { renderPrompts } from "./pages/prompts/index.js";
+import { renderProviders } from "./pages/providers/index.js";
+import { renderSecrets } from "./pages/secrets/index.js";
+import { renderSkills } from "./pages/skills/index.js";
+import { renderUsage } from "./pages/usage/index.js";
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -46,39 +48,6 @@ const PAGES = {
   secrets: renderSecrets,
 };
 
-/** `#/aliases/<name>?k=v` → { page: "aliases", rest: ["<name>"], query: URLSearchParams }. Unknown pages fall back to the dashboard. */
-export function parseHash(hash) {
-  const raw = String(hash || "").replace(/^#\/?/, "");
-  const qIndex = raw.indexOf("?");
-  const pathPart = qIndex >= 0 ? raw.slice(0, qIndex) : raw;
-  const queryPart = qIndex >= 0 ? raw.slice(qIndex + 1) : "";
-  const parts = pathPart.split("/").filter(Boolean);
-  const decoded = parts.map((part) => {
-    try {
-      return decodeURIComponent(part);
-    } catch (cause) {
-      return part;
-    }
-  });
-  const page = PAGE_KEYS.has(decoded[0]) ? decoded[0] : "dashboard";
-  return { page, rest: decoded.slice(1), query: new URLSearchParams(queryPart) };
-}
-
-let generation = 0;
-let cleanupPage = null;
-let currentPage = null;
-
-function runCleanup() {
-  if (!cleanupPage) return;
-  const fn = cleanupPage;
-  cleanupPage = null;
-  try {
-    fn();
-  } catch (error) {
-    // Ignore teardown errors during navigation.
-  }
-}
-
 async function handleSignOut() {
   try {
     await api.logout();
@@ -88,65 +57,51 @@ async function handleSignOut() {
   location.assign("/admin/login");
 }
 
-async function render({ notice } = {}) {
-  const run = ++generation;
-  runCleanup();
-  const app = document.getElementById("app");
-  const { page, rest, query } = parseHash(location.hash);
-  captureTriggerFocus();
-  if (currentPage && currentPage !== page) {
-    destroyPeek();
-  }
-  currentPage = page;
-  const [configResult, sessionResult] = await Promise.allSettled([
-    api.config(),
-    api.session(),
-  ]);
-  const config = configResult.status === "fulfilled" ? configResult.value : null;
-  const configError = configResult.status === "rejected" ? configResult.reason : null;
-  const session = sessionResult.status === "fulfilled" ? sessionResult.value : null;
-  // A newer navigation started while this one was loading: let that one draw.
-  if (run !== generation) return;
+async function load() {
+  const [configResult, sessionResult] = await Promise.allSettled([api.config(), api.session()]);
+  return {
+    config: configResult.status === "fulfilled" ? configResult.value : null,
+    configError: configResult.status === "rejected" ? configResult.reason : null,
+    session: sessionResult.status === "fulfilled" ? sessionResult.value : null,
+  };
+}
 
+/** Draw the sidebar and an empty #main. Without the configuration no page can render, so say why and stop. */
+function frame({ page, data: { config, configError, session } }) {
   const counts = { attention: undefined };
   const main = el("main", { class: "main", id: "main" });
-  app.replaceChildren(
+  document.getElementById("app").replaceChildren(
     renderSidebar({ current: page, config, counts, session, onSignOut: handleSignOut }),
     main,
   );
-
   if (configError) {
     destroyPeek();
     main.append(el("p", { class: "error", role: "alert" },
       `Could not load the configuration: ${configError.message}`));
-    return;
+    return null;
   }
-  beginPeekRender();
-  const renderPage = PAGES[page];
-  if (renderPage) {
-    const teardown = await renderPage(main, { config, rest, query, counts, notice, refresh: render });
-    if (run !== generation || !main.isConnected) {
-      if (typeof teardown === "function") teardown();
-      return;
-    }
-    if (typeof teardown === "function") {
-      cleanupPage = teardown;
-    }
-    if (!wasPeekReused()) {
-      if (isPeekOpen()) {
-        closePeek({ force: true, skipOnClose: true });
-      } else {
-        restoreTriggerFocus(main);
-      }
-    }
-  } else {
-    destroyPeek();
-  }
+  return { main, context: { config, counts } };
 }
 
-window.addEventListener("hashchange", () => { render(); });
+const router = createRouter({
+  pages: PAGES,
+  fallback: "dashboard",
+  load,
+  frame,
+  hooks: {
+    navigate({ pageChanged }) {
+      captureTriggerFocus();
+      if (pageChanged) destroyPeek();
+    },
+    beforePage: beginPeekRender,
+    missingPage: destroyPeek,
+    // A page that did not reopen the peek this render leaves it closed, and focus goes back to its trigger.
+    afterPage(main) {
+      if (wasPeekReused()) return;
+      if (isPeekOpen()) closePeek({ force: true, skipOnClose: true });
+      else restoreTriggerFocus(main);
+    },
+  },
+});
 
-if (!location.hash) {
-  history.replaceState(null, "", "#/dashboard");
-}
-render();
+router.start();

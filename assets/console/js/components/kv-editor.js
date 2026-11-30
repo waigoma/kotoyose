@@ -1,0 +1,103 @@
+// Key / value rows (MCP headers, environment variables). Each value is either typed directly or a `secret:NAME`
+// reference picked from the Secrets store, so credentials do not have to live in the configuration file.
+
+import { el } from "../core/dom.js";
+import { selectInput, textInput } from "./form.js";
+
+const SECRET_PREFIX = "secret:";
+/** What the admin API sends in place of a stored credential; sending it back keeps the stored value. */
+export const MASKED_VALUE = "***";
+
+function looksSecret(hint, key) {
+  if (!hint || !key) return false;
+  if (hint instanceof RegExp) return hint.test(key);
+  return typeof hint === "function" ? Boolean(hint(key)) : false;
+}
+
+/**
+ * @param {object} options
+ * @param {Record<string, string>} [options.value]
+ * @param {string[]} [options.secretNames] names in the Secrets store
+ * @param {RegExp|((key: string) => boolean)|null} [options.secretKeyHint] keys that should rather use a reference;
+ *   a direct value under such a key gets a nudge
+ * @param {string} [options.keyLabel]
+ * @param {string} [options.addLabel]
+ * @returns {{ node: HTMLElement, read: () => Record<string, string> }} `read()` throws on a duplicate key
+ */
+export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, keyLabel = "Key", addLabel = "Add" } = {}) {
+  const rows = [];
+  const list = el("div", { class: "kv-editor" });
+
+  const addRow = (key = "", raw = "") => {
+    const text = String(raw ?? "");
+    const isSecret = text.startsWith(SECRET_PREFIX);
+    const masked = text === MASKED_VALUE;
+    const keyInput = textInput(key, { "aria-label": keyLabel, placeholder: keyLabel });
+    const mode = selectInput(isSecret ? "secret" : "value", ["value", "secret"], { "aria-label": "Value source" });
+    for (const option of mode.children) option.textContent = option.value === "secret" ? "Secret" : "Value";
+    const direct = textInput(isSecret || masked ? "" : text, {
+      "aria-label": "Value",
+      placeholder: masked ? "set (hidden)" : "Value",
+    });
+    const current = isSecret ? text.slice(SECRET_PREFIX.length) : "";
+    const known = [...new Set([...secretNames, ...(current ? [current] : [])])].sort();
+    const secret = el("select", { class: "input", "aria-label": "Secret" },
+      el("option", { value: "" }, known.length ? "Choose a secret" : "No secrets yet"),
+      known.map((name) => el("option", { value: name },
+        secretNames.includes(name) ? name : `${name} (missing)`)));
+    secret.value = current;
+    const nudge = el("p", { class: "hint kv-hint" }, "Looks like a credential. Prefer a Secrets reference.");
+    const remove = el("button", { class: "btn btn-sm btn-quiet-danger", type: "button", "aria-label": "Remove row" }, "Remove");
+    const node = el("div", { class: "kv-row kv-row--secret" }, keyInput, mode, direct, secret, remove, nudge);
+    const sync = () => {
+      const useSecret = mode.value === "secret";
+      direct.hidden = useSecret;
+      secret.hidden = !useSecret;
+      nudge.hidden = useSecret || !(direct.value || masked) || !looksSecret(secretKeyHint, keyInput.value.trim());
+    };
+    const row = {
+      node,
+      read() {
+        const name = keyInput.value.trim();
+        if (!name) return null;
+        if (mode.value === "secret") return [name, secret.value ? `${SECRET_PREFIX}${secret.value}` : ""];
+        // An untouched masked value is sent back as the mask so the server keeps what it stored.
+        return [name, direct.value === "" && masked ? MASKED_VALUE : direct.value];
+      },
+    };
+    mode.addEventListener("change", sync);
+    keyInput.addEventListener("input", sync);
+    direct.addEventListener("input", sync);
+    remove.addEventListener("click", () => {
+      rows.splice(rows.indexOf(row), 1);
+      node.remove();
+      list.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    sync();
+    rows.push(row);
+    list.append(node);
+    return row;
+  };
+
+  for (const [key, raw] of Object.entries(value || {})) addRow(key, raw);
+  const add = el("button", { class: "btn btn-sm", type: "button" }, addLabel);
+  add.addEventListener("click", () => {
+    addRow();
+    list.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  return {
+    node: el("div", { class: "kv-editor-wrap" }, list, el("div", {}, add)),
+    read() {
+      const result = {};
+      for (const row of rows) {
+        const entry = row.read();
+        if (!entry) continue;
+        const [key, text] = entry;
+        if (Object.hasOwn(result, key)) throw new Error(`Duplicate key: ${key}`);
+        result[key] = text;
+      }
+      return result;
+    },
+  };
+}

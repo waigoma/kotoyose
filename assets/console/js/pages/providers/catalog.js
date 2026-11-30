@@ -1,8 +1,10 @@
-import { dot, el } from "../../dom.js";
-import { checkingBadge, isCheckingUnknown } from "../../format.js";
-import { openPeek } from "../../peek.js";
-import { KNOWN_PROVIDERS, childConnectionBadge, providerPanelHead, cliVersionLabel, statusChip, aliasDriver } from "../../provider-ui.js";
-import { connectionHash, CONNECTION_KIND_LABELS, providerHash, NEW_CONNECTION, loadDriversOpen, chevronIcon, saveDriversOpen, saveCollapsedProviders, providersHash, ENDPOINT_ONLY_PROVIDERS, connectionAuthBadge, isExpiredByTimestamp, connectionAttention } from './helpers.js';
+import { dot, statusChip } from "../../components/badge.js";
+import { el } from "../../core/dom.js";
+import { checkingBadge, isCheckingUnknown } from "../../core/format.js";
+import { openPeek } from "../../components/peek.js";
+import { KNOWN_PROVIDERS, childConnectionBadge, providerPanelHead, cliVersionLabel, aliasDriver } from "../../components/provider-badges.js";
+import { connectionHash, providerHash, providersHash, connectionAuthBadge, isExpiredByTimestamp, connectionAttention } from "../../components/provider-connections.js";
+import { CONNECTION_KIND_LABELS, NEW_CONNECTION, loadDriversOpen, chevronIcon, saveDriversOpen, saveCollapsedProviders, ENDPOINT_ONLY_PROVIDERS } from "./helpers.js";
 
 function connectionRow(conn, selected, filterState) {
   return el("a", {

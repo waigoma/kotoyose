@@ -144,7 +144,7 @@ filesystem・認証情報・PID・IPC は隔離しますが、provider API へ H
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-node --test tests/*.mjs assets/console/js/*.test.mjs
+node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
 ```
 
 公開エクスポートのスクリプトには Python 3 が必要です。

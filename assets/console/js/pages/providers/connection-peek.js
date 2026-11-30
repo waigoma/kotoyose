@@ -1,13 +1,15 @@
-import { api } from "../../api.js";
-import { workspacePolicyFields } from "../../child-workspace.js";
-import { dot, el } from "../../dom.js";
-import { trainingRiskLabel, timeLabel } from "../../format.js";
-import { createDirtyTracker, createSettingsDisclosure, openPeek, updatePeekBadge } from "../../peek.js";
-import { cliVersionLabel } from "../../provider-ui.js";
-import { providersHash, NEW_CONNECTION, connectionAuthBadge } from './helpers.js';
-import { renderQuotaRows } from './quota.js';
-import { connectionForm } from './connection-form.js';
-import { connectionAuthSection } from './connection-auth.js';
+import { api } from "../../core/api.js";
+import { workspacePolicyFields } from "../../components/child-workspace.js";
+import { dot } from "../../components/badge.js";
+import { el } from "../../core/dom.js";
+import { trainingRiskLabel, timeLabel } from "../../core/format.js";
+import { createDirtyTracker, createSettingsDisclosure, openPeek, updatePeekBadge } from "../../components/peek.js";
+import { cliVersionLabel } from "../../components/provider-badges.js";
+import { providersHash, connectionAuthBadge } from "../../components/provider-connections.js";
+import { NEW_CONNECTION } from "./helpers.js";
+import { renderQuotaRows } from "../../components/provider-quota.js";
+import { connectionForm } from "./connection-form.js";
+import { connectionAuthSection } from "./connection-auth.js";
 
 function probeConnectionControl(id, refresh, statusEl) {
   const button = el("button", { class: "btn btn-sm", type: "button" }, "Check now");

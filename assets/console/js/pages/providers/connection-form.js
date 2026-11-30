@@ -1,9 +1,10 @@
-import { api } from "../../api.js";
-import { el } from "../../dom.js";
-import { pathField } from "../../path-picker.js";
-import { field, textInput, deleteControl, validateName } from "../../library.js";
-import { selectInput } from "../../resource-editor.js";
-import { providersHash, connectionHash, NEW_CONNECTION } from "./helpers.js";
+import { api } from "../../core/api.js";
+import { el } from "../../core/dom.js";
+import { pathField } from "../../components/path-picker.js";
+import { field, textInput, validateName, selectInput } from "../../components/form.js";
+import { deleteControl } from "../../components/confirm.js";
+import { providersHash, connectionHash } from "../../components/provider-connections.js";
+import { NEW_CONNECTION } from "./helpers.js";
 
 export function suggestConnectionId(provider, kind, claudeAuthMode, connections) {
   const base = (provider || "connection").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-") || "connection";

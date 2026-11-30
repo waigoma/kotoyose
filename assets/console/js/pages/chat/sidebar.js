@@ -1,7 +1,8 @@
-import { api } from "../../api.js";
-import { dot, el } from "../../dom.js";
-import { count, timeLabel } from "../../format.js";
-import { enc } from './helpers.js';
+import { api } from "../../core/api.js";
+import { dot } from "../../components/badge.js";
+import { el } from "../../core/dom.js";
+import { count, timeLabel } from "../../core/format.js";
+import { enc } from "./helpers.js";
 
 const SESSION_LIMIT = 50;
 const SEARCH_DEBOUNCE_MS = 200;

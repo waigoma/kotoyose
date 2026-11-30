@@ -1,10 +1,11 @@
-import { api } from "../../api.js";
-import { el, errorLine } from "../../dom.js";
-import { parseRoute, pickInitialModel } from './helpers.js';
-import { mountSidebar } from './sidebar.js';
-import { mountComposer } from './composer.js';
-import { mountConversation } from './conversation.js';
-import { mountStream } from './stream.js';
+import { api } from "../../core/api.js";
+import { el } from "../../core/dom.js";
+import { errorLine } from "../../components/states.js";
+import { parseRoute, pickInitialModel } from "./helpers.js";
+import { mountSidebar } from "./sidebar.js";
+import { mountComposer } from "./composer.js";
+import { mountConversation } from "./conversation.js";
+import { mountStream } from "./stream.js";
 
 export async function renderChat(main, { config, rest }) {
   const chat = { main, config, rest };

@@ -87,7 +87,7 @@ Configure permissions and authentication before use; see [the guide](docs/usage-
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-node --test tests/*.mjs assets/console/js/*.test.mjs
+node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
 ```
 
 ## Documentation

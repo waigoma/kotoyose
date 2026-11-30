@@ -94,7 +94,7 @@ Full 権限には明示的な `Surface::Full` の認可が必要で、Child の 
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-node --test tests/*.mjs assets/console/js/*.test.mjs
+node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
 ```
 
 ## 文書

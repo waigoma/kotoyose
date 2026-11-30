@@ -76,9 +76,9 @@ globalThis.history = { replaceState(_s, _t, url) { historyUrls.push(url); } };
 
 const consoleDir = process.argv[2] || join(process.cwd(), "assets/console");
 const load = (mod) => import(pathToFileURL(join(consoleDir, "js", mod)));
-const { api } = await load("api.js");
-const { el } = await load("dom.js");
-const { renderChat } = await load("pages/chat.js");
+const { api } = await load("core/api.js");
+const { el } = await load("core/dom.js");
+const { renderChat } = await load("pages/chat/index.js");
 
 const flush = () => new Promise((r) => setImmediate(r));
 const main = el("main");

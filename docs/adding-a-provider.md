@@ -33,5 +33,5 @@ Child では宣言、子機ポリシー、mTLS 経由の status / quota も確�
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-node --test tests/*.mjs assets/console/js/*.test.mjs
+node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
 ```

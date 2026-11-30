@@ -1,7 +1,8 @@
-import { el, errorLine, svgEl } from "../../dom.js";
-import { pathPicker } from "../../path-picker.js";
-import { aliasInfo, pickInitialModel, savePreferredModel, availableModels } from './helpers.js';
-import { formatBytes, readAttachments } from './attachments.js';
+import { el, svgEl } from "../../core/dom.js";
+import { errorLine } from "../../components/states.js";
+import { pathPicker } from "../../components/path-picker.js";
+import { aliasInfo, pickInitialModel, savePreferredModel, availableModels } from "./helpers.js";
+import { formatBytes, readAttachments } from "./attachments.js";
 
 export function mountComposer(chat) {
   const { config } = chat;

@@ -1,0 +1,33 @@
+/* Design tokens: colours, fonts, provider family tints. */
+
+:root {
+  color-scheme: dark;
+  --sidebar: #07080d;
+  --page: #0b0d14;
+  --card: #11141c;
+  --raised: #1a1e28;
+  --hairline: rgba(238, 240, 245, 0.08);
+  --hairline-soft: rgba(238, 240, 245, 0.06);
+  --text: #eef0f5;
+  --text-2: #a3a9b8;
+  --text-3: #7a8296;
+  --accent: #3fb9a6;
+  --accent-ink: #07080d;
+  --positive: #4cc38a;
+  --warning: #e5a54b;
+  --negative: #e5484d;
+  --font-ui: "Noto Sans JP", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+  --family-claude-bg: rgba(217, 119, 87, 0.16);
+  --family-claude-fg: #e39b82;
+  --family-openai-bg: rgba(63, 185, 166, 0.16);
+  --family-openai-fg: #6fd3c3;
+  --family-google-bg: rgba(96, 165, 250, 0.16);
+  --family-google-fg: #93c5fd;
+  --family-cursor-bg: rgba(167, 139, 250, 0.16);
+  --family-cursor-fg: #c4b5fd;
+  --family-xai-bg: rgba(226, 232, 240, 0.12);
+  --family-xai-fg: #e2e8f0;
+  --family-other-bg: rgba(163, 169, 184, 0.14);
+  --family-other-fg: #a3a9b8;
+}

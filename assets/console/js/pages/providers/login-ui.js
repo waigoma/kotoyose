@@ -1,5 +1,5 @@
-import { api } from "../../api.js";
-import { el } from "../../dom.js";
+import { api } from "../../core/api.js";
+import { el } from "../../core/dom.js";
 
 const ACTIVE = new Set(["starting", "awaiting_user", "awaiting_code"]);
 const LABELS = { starting: "Starting…", awaiting_user: "Open sign-in link…", awaiting_code: "Waiting for code…", succeeded: "Signed in", failed: "Failed", cancelled: "Cancelled" };

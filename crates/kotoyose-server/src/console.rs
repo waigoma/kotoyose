@@ -74,10 +74,38 @@ pub async fn login_page(
 }
 
 pub async fn login_css() -> Response {
-    match ConsoleAssets::get("console.css") {
-        Some(file) => asset_response(file.data.as_ref(), "text/css"),
+    match bundled_console_css() {
+        Some(css) => asset_response(css.as_bytes(), "text/css"),
         None => json_error(StatusCode::NOT_FOUND, "asset not found"),
     }
+}
+
+/// `console.css` の `@import url("...");` 行を参照先の本文で置き換えた 1 ファイル。
+///
+/// ログイン画面は認証前に読まれ、`css/` 配下の個別ファイルは認証付きの版付き URL でしか配信しないため、
+/// 取り込み先を展開して返す。取り込みは 1 段だけで、許可されないパスや欠けたファイルがあれば `None`。
+fn bundled_console_css() -> Option<String> {
+    let entry = ConsoleAssets::get("console.css")?;
+    let entry = String::from_utf8_lossy(&entry.data).into_owned();
+    let mut bundle = String::with_capacity(entry.len());
+    for line in entry.lines() {
+        match css_import_target(line) {
+            Some(path) if asset_path_allowed(path) => {
+                let file = ConsoleAssets::get(path)?;
+                bundle.push_str(&String::from_utf8_lossy(&file.data));
+            }
+            Some(_) => return None,
+            None => bundle.push_str(line),
+        }
+        bundle.push('\n');
+    }
+    Some(bundle)
+}
+
+fn css_import_target(line: &str) -> Option<&str> {
+    line.trim()
+        .strip_prefix("@import url(\"")?
+        .strip_suffix("\");")
 }
 
 pub async fn login_submit(State(state): State<Arc<AppState>>, request: Request) -> Response {
@@ -467,12 +495,34 @@ fn percent_decode(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::ConsoleAssets;
+    use super::{ConsoleAssets, bundled_console_css, content_type, css_import_target};
 
     #[test]
     fn test_files_are_not_embedded() {
         assert!(ConsoleAssets::get("index.html").is_some());
-        assert!(ConsoleAssets::get("js/provider-declaration-view.test.mjs").is_none());
+        assert!(ConsoleAssets::get("js/pages/providers/declaration-view.js").is_some());
+        assert!(ConsoleAssets::get("js/pages/providers/declaration-view.test.mjs").is_none());
         assert!(ConsoleAssets::iter().all(|path| !path.ends_with(".test.mjs")));
+    }
+
+    #[test]
+    fn console_css_imports_split_stylesheets() {
+        let entry = ConsoleAssets::get("console.css").expect("console.css");
+        let entry = String::from_utf8_lossy(&entry.data).into_owned();
+        let imports: Vec<&str> = entry.lines().filter_map(css_import_target).collect();
+        assert!(imports.contains(&"css/tokens.css"), "{imports:?}");
+        for path in &imports {
+            assert!(ConsoleAssets::get(path).is_some(), "missing {path}");
+            assert_eq!(content_type(path), "text/css");
+        }
+    }
+
+    #[test]
+    fn login_stylesheet_is_self_contained() {
+        let css = bundled_console_css().expect("bundle");
+        assert!(!css.contains("@import"));
+        assert!(css.contains("--accent:"));
+        assert!(css.contains(".login-page"));
+        assert!(css.contains(".card-head"));
     }
 }

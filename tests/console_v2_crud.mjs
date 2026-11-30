@@ -73,7 +73,7 @@ globalThis.document = {
 };
 globalThis.window = {};
 const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", module)));
-const { api } = await load("api.js");
+const { api } = await load("core/api.js");
 const originalFetch = globalThis.fetch;
 const conflictSession = { session_id: "existing-session", status: "awaiting_code" };
 globalThis.fetch = async () => ({ ok: false, status: 409, text: async () => JSON.stringify({ detail: "login already in progress", session: conflictSession }) });
@@ -87,7 +87,7 @@ try {
   globalThis.fetch = originalFetch;
 }
 
-const { el } = await load("dom.js");
+const { el } = await load("core/dom.js");
 const main = el("main");
 document.body.append(main);
 const button = (label, root = main) => {
@@ -99,7 +99,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 globalThis.location = { hash: "#/aliases" };
 globalThis.requestAnimationFrame = (callback) => callback();
-const { destroyPeek } = await load("peek.js");
+const { destroyPeek } = await load("components/peek.js");
 const config = {
   connections: { host: { driver: "claude", provider: "claude" } },
   aliases: { sample: { connection: "host", model: "model", description: "example", place: "child:win", surface: "write", approval: "client", cwd: "/workspace", allow_cwd_override: true, cwd_allowed_roots: ["/workspace"], reasoning_effort: "high", timeout_seconds: 60, fixed_conversation_key: "fixed", mcps: ["mcp"], prompts: ["prompt"], skills: ["skill"], delegates: ["other"], bare: true } },
@@ -116,7 +116,7 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
   const deletes = [];
   api[`put${singular}`] = async (...args) => writes.push(args);
   api[`delete${singular}`] = async (name) => deletes.push(name);
-  const render = (await load(`pages/${page}.js`))[exported];
+  const render = (await load(`pages/${page}/index.js`))[exported];
   const context = { config, rest: ["sample"], refresh: async () => {} };
   main.replaceChildren();
   destroyPeek();
@@ -154,7 +154,7 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
 }
 destroyPeek();
 main.replaceChildren();
-const { renderChildren } = await load("pages/children.js");
+const { renderChildren } = await load("pages/children/index.js");
 const activeChild = (await api.children()).children[0];
 api.children = async () => ({ children: [activeChild, { name: "retired", state: "revoked", revoked: true }] });
 let childRefreshes = 0;
@@ -201,7 +201,7 @@ console.log("Console v2 native CRUD tests passed");
 destroyPeek();
 main.replaceChildren();
 const { connectionForm } = await load("pages/providers/connection-form.js");
-const { createDirtyTracker } = await load("peek.js");
+const { createDirtyTracker } = await load("components/peek.js");
 const connection = { id: "key", driver: "openai", profile: "openai", on: "child:win", data_policy: "trains", show_quota: true, auth: { kind: "api_key", secret: null, env: "OPENAI_API_KEY", base_url: "https://endpoint.invalid/v1" } };
 const connectionWrites = [];
 api.putConnection = async (...args) => connectionWrites.push(args);
@@ -223,7 +223,7 @@ for (const provider of ["custom-provider", ""]) {
 
 // Running execution polling must advance the sequence and stop on teardown.
 main.replaceChildren();
-const { renderExecutions } = await load("pages/executions.js");
+const { renderExecutions } = await load("pages/executions/index.js");
 const running = { id: 1, model: "sample", status: "in_progress", prompt: "hello", response: "", received_at: new Date().toISOString() };
 api.sessions = async () => ({ items: [], total: 0 });
 api.sessionDetail = async () => ({ turns: [running] });
@@ -387,7 +387,7 @@ globalThis.fetch = async (path, init) => {
   requested.push(`${init.method} ${path}`);
   return { ok: true, status: 200, text: async () => "{}" };
 };
-const { api: network } = await import(`${pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", "api.js"))}?urls`);
+const { api: network } = await import(`${pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", "core", "api.js"))}?urls`);
 try {
   await network.connections();
   await network.connections({ cached: true });
@@ -401,7 +401,8 @@ assert.deepEqual(requested, [
   "POST /admin/connections/refresh", "POST /admin/connections/refresh?async=1",
 ]);
 
-const { connectionAuthBadge, connectionAttention, renderProviders } = await load("pages/providers.js");
+const { connectionAuthBadge, connectionAttention } = await load("components/provider-connections.js");
+const { renderProviders } = await load("pages/providers/index.js");
 const checking = { auth: "unknown", checking: true, quota: [] };
 for (const conn of [
   { kind: "subscription", provider: "codex", state: checking },
@@ -417,8 +418,8 @@ assert.deepEqual(connectionAuthBadge(rechecking, new Set()), { tone: "positive",
 assert.equal(connectionAttention(rechecking).needsAttention, false);
 assert.equal(connectionAuthBadge({ ...rechecking, on: "child:win", state: { child_state: "disconnected", checking: false } }, new Set()).label, "Disconnected");
 
-const { renderDashboard } = await load("pages/dashboard.js");
-const { CHECK_INTERVAL_MS } = await load("connection-poll.js");
+const { renderDashboard } = await load("pages/dashboard/index.js");
+const { CHECK_INTERVAL_MS } = await load("core/connection-poll.js");
 const row = (state) => ({ id: "sub", kind: "subscription", provider: "codex", on: "local", auth: { kind: "subscription" }, state });
 const pending = row(checking);
 const done = row({ auth: "logged_out", checking: false, quota: [] });

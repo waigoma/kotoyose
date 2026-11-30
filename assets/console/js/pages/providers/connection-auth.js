@@ -1,5 +1,5 @@
 import { connectionLogin } from "./login-ui.js";
-import { el } from "../../dom.js";
+import { el } from "../../core/dom.js";
 export function cliConfigDirSection(conn) {
   const commands = { claude: "claude auth login", anthropic: "claude auth login", codex: "codex login", grok: "grok login", cursor: "agent login", antigravity: "agy login" };
   return el("div", { class: "sub-section" }, el("h3", {}, "CLI login"),

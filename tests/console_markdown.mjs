@@ -29,7 +29,7 @@ globalThis.document = {
 };
 
 const consoleDir = process.argv[2] || join(process.cwd(), "assets/console");
-const { renderMarkdown } = await import(pathToFileURL(join(consoleDir, "js/markdown.js")));
+const { renderMarkdown } = await import(pathToFileURL(join(consoleDir, "js/components/markdown.js")));
 
 // 1. Headings, formatting, lists, blockquote, table, code fence
 const sample = [

@@ -1,4 +1,4 @@
-import { api } from "../../api.js";
+import { api } from "../../core/api.js";
 
 /**
  * 返す関数で section を登録する。一覧を描き直す前に `show` へ全順序と表示順を渡す。

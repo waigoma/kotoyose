@@ -241,7 +241,19 @@ fn router(web: Web) -> Router {
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("../../assets/console/console.css"),
+                    // assets/console/console.css の @import と同じ順に連結する (tests/console_css_bundle.mjs で照合)。
+                    concat!(
+                        include_str!("../../assets/console/css/tokens.css"),
+                        include_str!("../../assets/console/css/base.css"),
+                        include_str!("../../assets/console/css/components.css"),
+                        include_str!("../../assets/console/css/pages/login.css"),
+                        include_str!("../../assets/console/css/pages/dashboard.css"),
+                        include_str!("../../assets/console/css/pages/providers.css"),
+                        include_str!("../../assets/console/css/pages/endpoint.css"),
+                        include_str!("../../assets/console/css/pages/usage.css"),
+                        include_str!("../../assets/console/css/pages/executions.css"),
+                        include_str!("../../assets/console/css/pages/chat.css"),
+                    ),
                 )
             }),
         )

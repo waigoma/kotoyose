@@ -31,7 +31,7 @@ Python ランタイムと同梱 Python を除去し、TLS は OpenSSL に依存�
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-node --test tests/*.mjs assets/console/js/*.test.mjs
+node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
 ```
 
 公開成果物は `scripts/export-public.py` と `scripts/check-public.py` で検査します。

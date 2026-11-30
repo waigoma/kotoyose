@@ -74,8 +74,8 @@ globalThis.document = {
 };
 globalThis.window = {};
 const load = (module) => import(pathToFileURL(join(process.argv[2] || "assets/console", "js", module)));
-const { api } = await load("api.js");
-const { el } = await load("dom.js");
+const { api } = await load("core/api.js");
+const { el } = await load("core/dom.js");
 const main = el("main");
 document.body.append(main);
 const button = (label, root = main) => {
@@ -90,7 +90,7 @@ const byClass = (root, name) => root.children.flatMap((child) => [
 
 
 const { readFileSync } = await import("node:fs");
-const { mountDeclarationCatalog, renderDeclarationCatalog } = await load("provider-declarations.js");
+const { mountDeclarationCatalog, renderDeclarationCatalog } = await load("pages/providers/declarations.js");
 const documentText = readFileSync("assets/provider-declarations/grok-build.json", "utf8");
 const preset = { id: "grok-build", display_name: "<img src=x onerror=alert(1)>", publisher: "<script>bad</script>",
   version: "1.0.89", platforms: [{ platform: "linux-x64", max_capability: "mcp", version: "1.0.89" }], document: documentText };

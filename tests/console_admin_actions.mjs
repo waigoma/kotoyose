@@ -72,8 +72,8 @@ globalThis.document = {
 };
 globalThis.window = {};
 const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", module)));
-const { api } = await load("api.js");
-const { el } = await load("dom.js");
+const { api } = await load("core/api.js");
+const { el } = await load("core/dom.js");
 const main = el("main");
 document.body.append(main);
 const button = (label, root = main) => {
@@ -85,12 +85,12 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 const cases = {
   async childConnections() {
-    const { renderProviders } = await load("pages/providers.js");
-    const { renderChildren } = await load("pages/children.js");
-    const { renderDashboard } = await load("pages/dashboard.js");
-    const { renderAliases } = await load("pages/aliases.js");
-    const { renderCombos } = await load("pages/combos.js");
-    const { destroyPeek } = await load("peek.js");
+    const { renderProviders } = await load("pages/providers/index.js");
+    const { renderChildren } = await load("pages/children/index.js");
+    const { renderDashboard } = await load("pages/dashboard/index.js");
+    const { renderAliases } = await load("pages/aliases/index.js");
+    const { renderCombos } = await load("pages/combos/index.js");
+    const { destroyPeek } = await load("components/peek.js");
     const lastSeen = new Date(Date.now() - 7 * 60_000).toISOString();
     const roots = [String.raw`C:\programming\tmp\work`, "/path/<example>"];
     const workspace = { workspace_roots: roots, codex_sandbox_max: "read-only" };
@@ -167,23 +167,25 @@ const cases = {
   },
 
   async reload() {
-    const { renderMachine } = await load("pages/machine.js");
+    const { renderMachine } = await load("pages/machine/index.js");
     api.machine = async () => ({ platform: "linux", arch: "x86_64", isolation: { bwrap: true, landlock: false, enabled: true }, drivers: {} });
     let requests = 0;
     api.reloadConfig = async () => { requests++; };
     await renderMachine(main, {});
-    await button("Reload Config").fire("click");
+    await button("Reload config").fire("click");
     assert.equal(requests, 1);
     assert.match(main.textContent, /Configuration reloaded/);
-    assert.match(main.textContent, /bwrap: true/);
+    assert.match(main.textContent, /Bubblewrap \(bwrap\).*Available/);
+    assert.match(main.textContent, /Landlock.*Not available/);
+    assert.match(main.textContent, /x86_64/);
     api.reloadConfig = async () => { throw new Error("invalid YAML"); };
-    await button("Reload Config").fire("click");
+    await button("Reload config").fire("click");
     assert.match(main.textContent, /invalid YAML/);
-    assert.equal(button("Reload Config").disabled, false);
+    assert.equal(button("Reload config").disabled, false);
   },
 
   async picker() {
-    const { pathPicker } = await load("path-picker.js");
+    const { pathPicker } = await load("components/path-picker.js");
     const calls = [];
     api.browse = async (path) => {
       calls.push(path);
@@ -241,7 +243,7 @@ const cases = {
   },
 
   async settings() {
-    const { renderSecrets } = await load("pages/secrets.js");
+    const { renderSecrets } = await load("pages/secrets/index.js");
     const current = "fixture-token-should-never-render";
     const writes = [];
     globalThis.fetch = async (path, request) => {
@@ -283,7 +285,7 @@ const cases = {
 
 for (const name of process.argv[3] ? [process.argv[3]] : Object.keys(cases)) {
   main.replaceChildren();
-  const { destroyPeek } = await load("peek.js");
+  const { destroyPeek } = await load("components/peek.js");
   destroyPeek();
   await cases[name]();
 }

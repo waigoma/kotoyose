@@ -1,12 +1,13 @@
-import { api } from "../../api.js";
-import { anyChecking, connectionPoller } from "../../connection-poll.js";
-import { mountDeclarationCatalog } from "../../provider-declarations.js";
-import { el, preservingFocus } from "../../dom.js";
-import { orderedProviderIds } from "../../provider-ui.js";
-import { parseFilterFromQuery, normalizeConnections, loadCollapsedProviders, familyForProvider, PROVIDER_FAMILIES, providersHash, connectionHash, NEW_CONNECTION } from './helpers.js';
-import { collectDrivers, groupByProvider, providerSection, providersToolbar, openDriverPeek } from './catalog.js';
-import { providerReorder } from './reorder.js';
-import { openConnectionPeek } from './connection-peek.js';
+import { api } from "../../core/api.js";
+import { anyChecking, connectionPoller } from "../../core/connection-poll.js";
+import { mountDeclarationCatalog } from "./declarations.js";
+import { el, preservingFocus } from "../../core/dom.js";
+import { orderedProviderIds } from "../../components/provider-badges.js";
+import { parseFilterFromQuery, familyForProvider, PROVIDER_FAMILIES, providersHash, connectionHash } from "../../components/provider-connections.js";
+import { normalizeConnections, loadCollapsedProviders, NEW_CONNECTION } from "./helpers.js";
+import { collectDrivers, groupByProvider, providerSection, providersToolbar, openDriverPeek } from "./catalog.js";
+import { providerReorder } from "./reorder.js";
+import { openConnectionPeek } from "./connection-peek.js";
 
 export async function renderProviders(main, { config, rest, query, refresh }) {
   const selectedConnId = rest[0] === "connection" ? (rest[1] || null) : null;
@@ -160,7 +161,3 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   poller.watch(latest.connections);
   return poller.teardown;
 }
-
-export { PROVIDER_TO_FAMILY, PROVIDER_FAMILIES, familyForProvider, providersHash, providerHash, connectionHash, normalizeConnections, connectionAuthBadge, connectionAttention } from './helpers.js';
-export { quotaDisplayLabel, renderQuotaRows, quotaSignature, renderCompactQuota } from './quota.js';
-export { suggestConnectionId } from './connection-form.js';

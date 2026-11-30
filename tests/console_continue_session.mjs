@@ -73,8 +73,8 @@ globalThis.document = {
 };
 globalThis.window = {};
 const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", module)));
-const { api } = await load("api.js");
-const { el } = await load("dom.js");
+const { api } = await load("core/api.js");
+const { el } = await load("core/dom.js");
 const main = el("main");
 document.body.append(main);
 const button = (label, root = main) => {
@@ -86,8 +86,8 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 globalThis.location = { hash: "#/executions", pathname: "/admin/console", search: "" };
 globalThis.requestAnimationFrame = (callback) => callback();
-const { renderExecutions } = await load("pages/executions.js");
-const { destroyPeek } = await load("peek.js");
+const { renderExecutions } = await load("pages/executions/index.js");
+const { destroyPeek } = await load("components/peek.js");
 const calls = [];
 globalThis.fetch = async (path, init) => {
   calls.push([path, init.method, JSON.parse(init.body)]);

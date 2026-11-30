@@ -1,8 +1,9 @@
-import { api } from "../../api.js";
-import { el, errorLine } from "../../dom.js";
-import { executionsHref } from './helpers.js';
-import { formatBytes } from './attachments.js';
-import { renderHistoricalTurn } from './timeline.js';
+import { api } from "../../core/api.js";
+import { el } from "../../core/dom.js";
+import { errorLine } from "../../components/states.js";
+import { executionsHref } from "./helpers.js";
+import { formatBytes } from "./attachments.js";
+import { renderHistoricalTurn } from "./timeline.js";
 
 export function mountConversation(chat) {
   const titleNode = el("h1", { class: "chat-title" }, "New chat");
