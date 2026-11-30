@@ -1149,3 +1149,35 @@ p.card-body.muted {
   .kv-row--secret > :nth-child(3),
   .kv-row--secret > :nth-child(4) { grid-column: 1 / -1; }
 }
+
+/* ── notice, listEditor (js/components/states.js, list-editor.js) ── */
+
+.notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline);
+  border-left-width: 3px;
+  background: var(--page);
+  font-size: 13px;
+  color: var(--text-2);
+  min-width: 0;
+}
+.notice.is-warning { border-left-color: var(--warning); }
+.notice.is-negative { border-left-color: var(--negative); }
+.notice.is-info { border-left-color: var(--text-3); }
+.notice-text { margin: 0; flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+
+.list-editor-wrap { display: flex; flex-direction: column; gap: 8px; }
+.list-editor { display: flex; flex-direction: column; gap: 8px; }
+.list-editor:empty { display: none; }
+.list-editor-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: 6px;
+  align-items: center;
+}

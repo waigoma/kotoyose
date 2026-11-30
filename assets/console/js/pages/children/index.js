@@ -1,129 +1,119 @@
-// Children: enrollment codes, revocation, and deletion. The policy file stays on the child.
+// Children: machines enrolled to this host. List with state, detail in a side peek, and the enrollment-code flow.
 
 import { api } from "../../core/api.js";
-import { workspacePolicyFields, workspaceWarnings } from "../../components/child-workspace.js";
-import { dot } from "../../components/badge.js";
 import { el } from "../../core/dom.js";
-import { errorLine } from "../../components/states.js";
-import { rowMeta } from "../../components/list.js";
+import { statusChip } from "../../components/badge.js";
+import { card } from "../../components/card.js";
+import { field, textInput } from "../../components/form.js";
+import { listRow } from "../../components/list.js";
+import { pageHeader } from "../../components/page.js";
+import { openPeek } from "../../components/peek.js";
+import { emptyState, errorState, loadingState } from "../../components/states.js";
 import { childPresenceBadge } from "../../components/provider-badges.js";
+import { childPeekBody, childPlatform, childState, mcpNames } from "./detail.js";
 
-export async function renderChildren(main, { refresh }) {
-  const status = el("p", { class: "small muted", role: "status" });
-  const name = el("input", { class: "input", required: true, pattern: "[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", maxlength: 64, "aria-label": "Child name" });
-  const address = el("input", {
-    class: "input input-mono",
-    type: "text",
-    placeholder: "127.0.0.1:9443",
-    "aria-label": "Address children dial",
-  });
-  const codeLine = el("p", { class: "mono small" });
-  const issue = el("button", { class: "btn btn-sm", type: "button" }, "Issue enrollment code");
+const BACK = "#/children";
+const NAME_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.-]{0,63}";
+
+export const childHash = (name) => `${BACK}/${encodeURIComponent(name)}`;
+
+/** The presence chip of a child; falls back to the connection flags when the state is not one we know. */
+export function childChip(child) {
+  const presence = childPresenceBadge(childState(child), child.last_heartbeat);
+  if (presence) return presence;
+  if (child.revoked) return { tone: "negative", label: "Revoked" };
+  return child.connected ? { tone: "positive", label: "Online" } : { tone: "warning", label: "Disconnected" };
+}
+
+function enrollmentCard() {
+  const name = textInput("", { required: true, pattern: NAME_PATTERN, maxlength: 64, "aria-label": "Child name" }, { mono: false });
+  const address = textInput("", { placeholder: "127.0.0.1:9443", "aria-label": "Address children dial" });
+  const status = el("p", { class: "hint", role: "status" });
+  const code = el("p", { class: "mono", hidden: true });
+  const issue = el("button", { class: "btn btn-primary", type: "button" }, "Issue enrollment code");
   issue.addEventListener("click", async () => {
+    if (issue.disabled) return;
     issue.disabled = true;
-    status.className = "small muted";
+    status.className = "hint";
     status.textContent = "";
-    codeLine.textContent = "";
+    code.textContent = "";
+    code.hidden = true;
     try {
-      if (!name.value.trim() || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name.value.trim())) throw new Error("A child name slug is required.");
-      const issued = await api.enrollChild(name.value.trim(), address.value.trim());
-      codeLine.textContent = issued.code;
+      const slug = name.value.trim();
+      if (!slug || !new RegExp(`^${NAME_PATTERN}$`).test(slug)) throw new Error("A child name slug is required.");
+      const issued = await api.enrollChild(slug, address.value.trim());
+      code.textContent = issued.code;
+      code.hidden = false;
       status.textContent = issued.expires_at ? `Expires ${issued.expires_at}` : "Enrollment code issued.";
     } catch (error) {
-      status.className = "small error";
+      status.className = "error";
       status.textContent = error.message;
     } finally {
       issue.disabled = false;
     }
   });
+  return card({
+    title: "Enroll a child",
+    body: el("div", { class: "form" },
+      field("Child name", name, { hint: el("span", { class: "hint" }, "Letters, digits, dot, dash and underscore; used as the place name child:<name>.") }),
+      field("Address in the enrollment code", address, { hint: el("span", { class: "hint" }, "Where the child dials this host. Leave empty to use the default.") }),
+      el("div", { class: "form-actions" }, status, issue),
+      code),
+  });
+}
 
+function childRow(child, selected) {
+  const platform = childPlatform(child);
+  return listRow({
+    title: child.name,
+    titleMono: true,
+    sub: [platform, child.version || "no hello"].filter(Boolean).join(" · "),
+    chips: [...(child.adapters || []), ...mcpNames(child)],
+    meta: statusChip(childChip(child)),
+    href: childHash(child.name),
+    selected,
+  });
+}
+
+export async function renderChildren(main, { refresh = async () => {}, rest = [] } = {}) {
+  const selected = rest[0] || null;
+  const list = el("div", { class: "page-stack" }, card({ title: "Children", flush: true, body: loadingState() }));
   main.append(
-    el("header", { class: "page-head" },
-      el("div", {},
-        el("h1", { class: "page-title" }, "Children"),
-        el("p", { class: "page-sub" }, "Machines enrolled to this host. The policy file stays on the child."))),
-    el("section", { class: "card" },
-      el("div", { class: "card-body form" },
-        el("label", { class: "field" }, "Child name (required)", name),
-        el("label", { class: "field" },
-          el("span", { class: "field-label" }, "Address in the enrollment code"),
-          address),
-        el("div", { class: "form-actions" }, issue, status),
-        codeLine)),
+    pageHeader({
+      title: "Children",
+      subtitle: "Machines enrolled to this host. Agents can run on them as child:<name>; the policy file stays on the child.",
+    }),
+    enrollmentCard(),
+    list,
   );
 
-  let body;
+  let children;
   try {
-    body = await api.children();
+    children = (await api.children()).children || [];
   } catch (error) {
     if (!main.isConnected) return;
-    main.append(el("section", { class: "card card-body" }, errorLine(error.message)));
+    list.replaceChildren(card({ title: "Children", flush: true, body: errorState(error.message) }));
     return;
   }
   if (!main.isConnected) return;
 
-  const children = body.children || [];
-  if (!children.length) {
-    main.append(el("section", { class: "card card-body" },
-      el("p", { class: "muted" }, "No children enrolled.")));
-    return;
-  }
+  list.replaceChildren(card({
+    title: "Children",
+    count: children.length,
+    flush: true,
+    ariaLabel: "Children list",
+    body: children.length
+      ? el("div", { class: "rows" }, children.map((child) => childRow(child, child.name === selected)))
+      : emptyState("No children enrolled. Issue an enrollment code above, then enter it on the child."),
+  }));
 
-  const rows = children.map((child) => {
-    const revoked = child.revoked === true;
-    const remove = el("button", {
-      class: "btn btn-sm btn-quiet-danger",
-      type: "button",
-    }, revoked ? "Delete" : "Revoke");
-    remove.addEventListener("click", async () => {
-      if (remove.disabled || !window.confirm(revoked ? `Delete revoked child ${child.name}?` : `Revoke ${child.name}?`)) return;
-      remove.disabled = true;
-      try {
-        if (revoked) await api.deleteChild(child.name, { purge: true });
-        else await api.deleteChild(child.name);
-        if (main.isConnected) await refresh();
-      } catch (error) {
-        status.className = "small error";
-        status.textContent = error.message;
-        remove.disabled = false;
-      }
-    });
-    const adapters = (child.adapters || []).join(", ");
-    const mcp = (child.mcp || []).map((item) => typeof item === "string" ? item : item.name || "").join(", ");
-    const presence = childPresenceBadge(child.state || child.child_state, child.last_heartbeat);
-    const localLlms = Object.entries(child.local_llm || {});
-    return el("div", { class: "row" },
-      el("div", { class: "row-main" },
-        el("span", { class: "row-title" }, child.name),
-        rowMeta([
-          presence?.label,
-          child.version || "no hello",
-          child.build_id ? `Build ${child.build_id}` : null,
-          child.update_offer ? `Update available: ${child.update_offer.version} (${child.update_offer.build_id})` : null,
-          presence?.detail || child.last_heartbeat,
-        ]),
-        child.info ? el("div", { class: "small" },
-          rowMeta(child.info.platform, (child.info.features || []).join(", ")),
-          el("p", {}, `Providers: ${(child.info.providers || []).map((provider) => typeof provider === "string" ? provider : provider.name || provider.id || provider.provider || "Unknown").join(", ")}`),
-          el("p", {}, `Workspace roots: ${(child.info.workspace_roots || []).join(", ")}`)) : null,
-        el("dl", { class: "kv" }, workspacePolicyFields(child.workspace_policy)),
-        localLlms.length ? el("div", {},
-          el("p", { class: "small muted" }, "Local LLMs"),
-          el("ul", { class: "small" }, localLlms.map(([name, models]) =>
-            el("li", {}, el("code", {}, name), " · ", models.join(", "))))) : null,
-        workspaceWarnings(child.alias_warnings)),
-      el("div", { class: "row-sub" },
-        dot(presence?.tone),
-        adapters ? `adapters ${adapters}` : "no adapters",
-        mcp ? `mcp ${mcp}` : "no mcp"),
-      revoked ? null : el("button", { class: "btn btn-sm", type: "button", disabled: !child.connected, onclick: async (event) => {
-        const button = event.currentTarget;
-        button.disabled = true;
-        try { await api.pushChildDeclarations(child.name); status.textContent = "Declarations sent."; }
-        catch (error) { status.textContent = error.message; }
-        finally { button.disabled = false; }
-      } }, "Push declarations"),
-      remove);
+  if (!selected) return;
+  const child = children.find((item) => item.name === selected);
+  openPeek({
+    title: selected,
+    titleMono: true,
+    badge: child ? childChip(child) : null,
+    body: child ? childPeekBody(child, { api, back: BACK }) : errorState("Child not found."),
+    onClose: () => { location.hash = BACK; },
   });
-  main.append(el("section", { class: "card" }, el("div", { class: "rows" }, rows)));
 }

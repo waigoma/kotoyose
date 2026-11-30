@@ -44,11 +44,6 @@
   flex-direction: column;
 }
 
-.chat-sidebar-empty {
-  padding: 16px 14px;
-  margin: 0;
-}
-
 .chat-sidebar-foot {
   padding: 10px 12px;
   border-top: 1px solid var(--hairline-soft);

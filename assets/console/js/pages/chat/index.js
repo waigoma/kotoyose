@@ -1,6 +1,6 @@
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { errorLine } from "../../components/states.js";
+import { errorLine, loadingState } from "../../components/states.js";
 import { parseRoute, pickInitialModel } from "./helpers.js";
 import { mountSidebar } from "./sidebar.js";
 import { mountComposer } from "./composer.js";
@@ -12,7 +12,7 @@ export async function renderChat(main, { config, rest }) {
   main.classList.add("main--wide", "main--chat");
   const initialRoute = parseRoute(rest);
 
-  const disposed = false;
+  let disposed = false;
   chat.activeAbort = null;
 
   chat.conversationKey = initialRoute.conversationKey;
@@ -52,7 +52,7 @@ export async function renderChat(main, { config, rest }) {
   // Initial load: sessions list + current conversation if specified in URL
   const tasks = [chat.loadSessions()];
   if (chat.conversationKey) {
-    chat.messagesEl.replaceChildren(el("p", { class: "loading", role: "status" }, "Loading conversation…"));
+    chat.messagesEl.replaceChildren(loadingState("Loading conversation…"));
     tasks.push((async () => {
       try {
         const detail = await api.sessionDetail(chat.conversationKey, {
@@ -85,7 +85,7 @@ export async function renderChat(main, { config, rest }) {
 
   return function cleanup() {
     sidebar.cleanup();
-    const disposed = true;
+    disposed = true;
     if (chat.activeAbort) chat.activeAbort.abort();
   };
 }

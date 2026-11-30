@@ -4,10 +4,12 @@ import { pathPicker } from "../../components/path-picker.js";
 import { aliasInfo, pickInitialModel, savePreferredModel, availableModels } from "./helpers.js";
 import { formatBytes, readAttachments } from "./attachments.js";
 
-export function mountComposer(chat) {
+const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+
+function buildModelSelect(chat) {
   const { config } = chat;
   const { models, pools, all } = availableModels(config);
-  chat.modelSelect = el("select", { class: "input chat-model-select", "aria-label": "Model" });
+  const select = el("select", { class: "input chat-model-select", "aria-label": "Model" });
   if (models.length) {
     const group = el("optgroup", { label: "Aliases" });
     for (const name of models) {
@@ -15,40 +17,43 @@ export function mountComposer(chat) {
       const suffix = [info.driver, info.on && info.on !== "local" ? info.on : null].filter(Boolean).join(" · ");
       group.append(el("option", { value: name }, suffix ? `${name} (${suffix})` : name));
     }
-    chat.modelSelect.append(group);
+    select.append(group);
   }
   if (pools.length) {
     const group = el("optgroup", { label: "Combos" });
     for (const name of pools) {
       group.append(el("option", { value: name }, `${name} (combo)`));
     }
-    chat.modelSelect.append(group);
+    select.append(group);
   }
   if (!all.length) {
-    chat.modelSelect.append(el("option", { value: "" }, "No aliases configured"));
-    chat.modelSelect.disabled = true;
+    select.append(el("option", { value: "" }, "No aliases configured"));
+    select.disabled = true;
   } else {
-    chat.modelSelect.value = pickInitialModel(config, chat.turns);
+    select.value = pickInitialModel(config, chat.turns);
   }
+  return select;
+}
 
-  const optionsToggle = el("button", {
+/** The Options toggle and the bar it reveals (cwd, reasoning effort); installs `chat.syncCwdControls`. */
+function buildOptions(chat) {
+  const { config } = chat;
+  const toggle = el("button", {
     type: "button", class: "btn btn-sm", "aria-expanded": "false", "aria-controls": "chat-options-bar",
   }, "Options");
-
-  // Options bar (cwd, reasoning_effort, fork status)
   const cwdSlot = el("div", { class: "chat-cwd-slot" });
   const effortSelect = el("select", { class: "input", "aria-label": "Reasoning effort" },
     el("option", { value: "" }, "Default effort"),
-    ...["low", "medium", "high", "xhigh", "max"].map((lvl) => el("option", { value: lvl }, lvl)));
+    ...EFFORT_LEVELS.map((lvl) => el("option", { value: lvl }, lvl)));
   effortSelect.addEventListener("change", () => { chat.effortValue = effortSelect.value; });
 
-  const optionsBar = el("div", { class: "chat-options", id: "chat-options-bar", hidden: true },
+  const bar = el("div", { class: "chat-options", id: "chat-options-bar", hidden: true },
     el("label", { class: "field chat-opt-cwd" }, el("span", { class: "field-label" }, "Working directory (cwd)"), cwdSlot),
     el("label", { class: "field chat-opt-effort" }, el("span", { class: "field-label" }, "Reasoning effort"), effortSelect));
 
-  optionsToggle.addEventListener("click", () => {
-    optionsBar.hidden = !optionsBar.hidden;
-    optionsToggle.setAttribute("aria-expanded", String(!optionsBar.hidden));
+  toggle.addEventListener("click", () => {
+    bar.hidden = !bar.hidden;
+    toggle.setAttribute("aria-expanded", String(!bar.hidden));
   });
 
   chat.syncCwdControls = function() {
@@ -66,13 +71,13 @@ export function mountComposer(chat) {
     input.addEventListener("input", () => { chat.cwdValue = input.value; });
     const chips = roots.length
       ? el("div", { class: "chips chat-root-chips" }, roots.map((root) => {
-          const chip = el("button", { type: "button", class: "btn btn-sm" }, root);
-          chip.addEventListener("click", () => {
-            chat.cwdValue = root;
-            input.value = root;
-          });
-          return chip;
-        }))
+        const chip = el("button", { type: "button", class: "btn btn-sm" }, root);
+        chip.addEventListener("click", () => {
+          chat.cwdValue = root;
+          input.value = root;
+        });
+        return chip;
+      }))
       : null;
     const control = !isChild && info.kind === "model"
       ? pathPicker(input, { directories: true, start: preset?.cwd || "" })
@@ -82,48 +87,54 @@ export function mountComposer(chat) {
       : null;
     cwdSlot.replaceChildren(...[control, chips, note].filter(Boolean));
   };
+  return { toggle, bar };
+}
 
-  // Attachments & Composer
-  const attachListEl = el("div", { class: "chat-attachments", hidden: true });
+function attachmentChip(chat, item, idx) {
+  const remove = el("button", {
+    type: "button", class: "chat-attach-remove", "aria-label": `Remove ${item.name}`,
+  }, "×");
+  remove.addEventListener("click", () => {
+    chat.attachments.splice(idx, 1);
+    chat.renderAttachments();
+    chat.syncSendButton();
+  });
+  return el("span", { class: "chip chat-attach-chip" },
+    item.kind === "image" ? el("img", { class: "chat-attach-thumb", src: item.dataUrl, alt: "" }) : null,
+    el("span", {}, item.name),
+    el("span", { class: "mono small muted" }, formatBytes(item.size)),
+    remove);
+}
+
+/** The attach button, the file input, the attachment list; installs `chat.renderAttachments` and returns `addFiles` for paste / drop. */
+function buildAttachments(chat) {
+  const { config } = chat;
+  const list = el("div", { class: "chat-attachments", hidden: true });
   const fileInput = el("input", { type: "file", multiple: true, hidden: true, "aria-label": "Attach files" });
-  const attachBtn = el("button", { type: "button", class: "btn btn-sm chat-attach-btn", "aria-label": "Attach files", title: "Attach files" },
+  const button = el("button", { type: "button", class: "btn btn-sm chat-attach-btn", "aria-label": "Attach files", title: "Attach files" },
     svgEl("svg", { width: 14, height: 14, viewBox: "0 0 16 16", "aria-hidden": "true", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", fill: "none" },
       svgEl("path", { d: "M8 3V13" }),
       svgEl("path", { d: "M3 8H13" })));
-  attachBtn.addEventListener("click", () => fileInput.click());
+  button.addEventListener("click", () => fileInput.click());
 
   chat.renderAttachments = function() {
-    attachListEl.hidden = chat.attachments.length === 0;
+    list.hidden = chat.attachments.length === 0;
     if (!chat.attachments.length) {
-      attachListEl.replaceChildren();
+      list.replaceChildren();
       return;
     }
     const info = aliasInfo(config, chat.modelSelect.value);
     const hasUnsupportedImage = !info.supportsImages && chat.attachments.some((item) => item.kind === "image");
-    const chips = chat.attachments.map((item, idx) => {
-      const remove = el("button", {
-        type: "button", class: "chat-attach-remove", "aria-label": `Remove ${item.name}`,
-      }, "×");
-      remove.addEventListener("click", () => {
-        chat.attachments.splice(idx, 1);
-        chat.renderAttachments();
-        chat.syncSendButton();
-      });
-      return el("span", { class: "chip chat-attach-chip" },
-        item.kind === "image" ? el("img", { class: "chat-attach-thumb", src: item.dataUrl, alt: "" }) : null,
-        el("span", {}, item.name),
-        el("span", { class: "mono small muted" }, formatBytes(item.size)),
-        remove);
-    });
+    const chips = chat.attachments.map((item, idx) => attachmentChip(chat, item, idx));
     const warn = hasUnsupportedImage
       ? el("p", { class: "error small" }, `${info.driver} does not support image attachments. Switch model or remove images.`)
       : null;
-    attachListEl.replaceChildren(...[el("div", { class: "chips" }, chips), warn].filter(Boolean));
+    list.replaceChildren(...[el("div", { class: "chips" }, chips), warn].filter(Boolean));
   };
 
   async function addFiles(fileList) {
     chat.errorArea.replaceChildren();
-    await readAttachments(fileList, () => chat.attachments, message => chat.errorArea.replaceChildren(errorLine(message)));
+    await readAttachments(fileList, () => chat.attachments, (message) => chat.errorArea.replaceChildren(errorLine(message)));
     chat.renderAttachments();
     chat.syncSendButton();
   }
@@ -132,7 +143,12 @@ export function mountComposer(chat) {
     if (fileInput.files?.length) await addFiles(fileInput.files);
     fileInput.value = "";
   });
+  return { list, fileInput, button, addFiles };
+}
 
+/** The message box and Send / Stop button; installs `chat.textarea` and `chat.syncSendButton`. */
+function buildMessageInput(chat, addFiles) {
+  const { config } = chat;
   chat.textarea = el("textarea", {
     class: "input chat-input",
     rows: 2,
@@ -178,23 +194,15 @@ export function mountComposer(chat) {
       if (!chat.streaming && !sendBtn.disabled) void chat.submitMessage();
     }
   });
+  return sendBtn;
+}
 
-  chat.composerForm = el("form", { class: "chat-composer" },
-    optionsBar,
-    el("div", { class: "chat-composer-box" },
-      attachListEl,
-      fileInput,
-      chat.textarea,
-      el("div", { class: "chat-composer-bar" },
-        el("div", { class: "chat-composer-tools" }, attachBtn, chat.modelSelect, optionsToggle),
-        sendBtn)));
-
+function wireComposerForm(chat, addFiles) {
   chat.composerForm.addEventListener("dragover", (event) => { event.preventDefault(); });
   chat.composerForm.addEventListener("drop", (event) => {
     event.preventDefault();
     if (event.dataTransfer?.files?.length) void addFiles(event.dataTransfer.files);
   });
-
   chat.composerForm.addEventListener("submit", (event) => {
     event.preventDefault();
     if (chat.streaming) {
@@ -203,7 +211,6 @@ export function mountComposer(chat) {
     }
     void chat.submitMessage();
   });
-
   chat.modelSelect.addEventListener("change", () => {
     savePreferredModel(chat.modelSelect.value);
     chat.syncCwdControls();
@@ -211,5 +218,22 @@ export function mountComposer(chat) {
     void chat.syncHandoffBanner();
     chat.syncSendButton();
   });
+}
 
+export function mountComposer(chat) {
+  chat.modelSelect = buildModelSelect(chat);
+  const options = buildOptions(chat);
+  const attachments = buildAttachments(chat);
+  const sendBtn = buildMessageInput(chat, attachments.addFiles);
+
+  chat.composerForm = el("form", { class: "chat-composer" },
+    options.bar,
+    el("div", { class: "chat-composer-box" },
+      attachments.list,
+      attachments.fileInput,
+      chat.textarea,
+      el("div", { class: "chat-composer-bar" },
+        el("div", { class: "chat-composer-tools" }, attachments.button, chat.modelSelect, options.toggle),
+        sendBtn)));
+  wireComposerForm(chat, attachments.addFiles);
 }

@@ -2,6 +2,7 @@ import { dot, statusChip } from "../../components/badge.js";
 import { el } from "../../core/dom.js";
 import { checkingBadge, isCheckingUnknown } from "../../core/format.js";
 import { openPeek } from "../../components/peek.js";
+import { errorLine } from "../../components/states.js";
 import { KNOWN_PROVIDERS, childConnectionBadge, providerPanelHead, cliVersionLabel, aliasDriver } from "../../components/provider-badges.js";
 import { connectionHash, providerHash, providersHash, connectionAuthBadge, isExpiredByTimestamp, connectionAttention } from "../../components/provider-connections.js";
 import { CONNECTION_KIND_LABELS, NEW_CONNECTION, loadDriversOpen, chevronIcon, saveDriversOpen, saveCollapsedProviders, ENDPOINT_ONLY_PROVIDERS } from "./helpers.js";
@@ -226,7 +227,7 @@ export function openDriverPeek(drivers, selected, config, machine, machineError,
       title: selected,
       subtitle: "Not found",
       body: el("div", { class: "stack" },
-        el("p", { class: "error", role: "alert" }, `Driver "${selected}" was not found.`),
+        errorLine(`Driver "${selected}" was not found.`),
         el("a", { href: backHash }, "Back to providers")),
       onClose,
     });
@@ -246,7 +247,7 @@ export function openDriverPeek(drivers, selected, config, machine, machineError,
     subtitle: subtitleParts.join(" · ") || "Driver",
     body: [
       el("div", { class: "sub-section" }, el("h3", {}, "Installation"),
-        machineError ? el("p", { class: "error" }, machineError.message) :
+        machineError ? errorLine(machineError.message) :
         el("p", {}, `Installed: ${Boolean(install?.installed)} · Available: ${Boolean(install?.available)} · ${cliVersionLabel(install?.cli_version) || "Version unavailable"}`)),
       renderAliasesSection(routes, filterState),
     ],

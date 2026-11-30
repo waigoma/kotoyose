@@ -1,6 +1,7 @@
 import { api } from "../../core/api.js";
 import { dot } from "../../components/badge.js";
 import { el } from "../../core/dom.js";
+import { emptyState } from "../../components/states.js";
 import { count, timeLabel } from "../../core/format.js";
 import { enc } from "./helpers.js";
 
@@ -42,7 +43,7 @@ export function mountSidebar(chat) {
     listFooter.replaceChildren();
     listFooter.hidden = true;
     if (!sessions.length) {
-      listWrap.replaceChildren(el("p", { class: "muted small chat-sidebar-empty" },
+      listWrap.replaceChildren(emptyState(
         sidebarQuery.trim() ? `No matches for "${sidebarQuery.trim()}".` : "No conversations yet."));
       return;
     }

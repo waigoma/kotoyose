@@ -2,6 +2,9 @@ import { api } from "../../core/api.js";
 import { anyChecking, connectionPoller } from "../../core/connection-poll.js";
 import { mountDeclarationCatalog } from "./declarations.js";
 import { el, preservingFocus } from "../../core/dom.js";
+import { card } from "../../components/card.js";
+import { pageHeader } from "../../components/page.js";
+import { emptyState } from "../../components/states.js";
 import { orderedProviderIds } from "../../components/provider-badges.js";
 import { parseFilterFromQuery, familyForProvider, PROVIDER_FAMILIES, providersHash, connectionHash } from "../../components/provider-connections.js";
 import { normalizeConnections, loadCollapsedProviders, NEW_CONNECTION } from "./helpers.js";
@@ -71,10 +74,12 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
     preservingFocus(toolbar, () => toolbar.replaceChildren(providersToolbar(totalAttention, filterState)));
     preservingFocus(list, () => list.replaceChildren(...(sections.length > 0
       ? sections
-      : [el("div", { class: "card providers-empty-filter" },
-        el("div", { class: "card-body providers-empty-filter-body" },
-          el("span", { class: "muted" }, emptyMessage),
-          el("a", { class: "btn btn-sm", href: providersHash({ family: filterState.family, attention: false }) }, "Show all")))])));
+      : [card({
+        className: "providers-empty-filter",
+        flush: true,
+        body: emptyState(emptyMessage,
+          el("a", { class: "btn btn-sm", href: providersHash({ family: filterState.family, attention: false }) }, "Show all")),
+      })])));
     return true;
   }
 
@@ -141,13 +146,12 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   });
 
   main.append(
-    el("header", { class: "page-head" },
-      el("div", {},
-        el("h1", { class: "page-title" }, "Providers"),
-        el("p", { class: "page-sub" },
-          "Manage account logins, API keys, and endpoints as Connections, and inspect installed machine drivers.")),
-      el("div", { class: "providers-header-actions" }, toolbar, refreshButton,
-        el("a", { class: "btn btn-primary", href: connectionHash(NEW_CONNECTION, newConnFilter) }, "New connection"))),
+    pageHeader({
+      title: "Providers",
+      subtitle: "Manage account logins, API keys, and endpoints as Connections, and inspect installed machine drivers.",
+      actions: [toolbar, refreshButton,
+        el("a", { class: "btn btn-primary", href: connectionHash(NEW_CONNECTION, newConnFilter) }, "New connection")],
+    }),
     orderStatus,
     list,
     declarationHost,

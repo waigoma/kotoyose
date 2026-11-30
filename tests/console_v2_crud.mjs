@@ -102,7 +102,7 @@ globalThis.requestAnimationFrame = (callback) => callback();
 const { destroyPeek } = await load("components/peek.js");
 const config = {
   connections: { host: { driver: "claude", provider: "claude" } },
-  aliases: { sample: { connection: "host", model: "model", description: "example", place: "child:win", surface: "write", approval: "client", cwd: "/workspace", allow_cwd_override: true, cwd_allowed_roots: ["/workspace"], reasoning_effort: "high", timeout_seconds: 60, fixed_conversation_key: "fixed", mcps: ["mcp"], prompts: ["prompt"], skills: ["skill"], delegates: ["other"], bare: true } },
+  aliases: { sample: { connection: "host", model: "model", description: "example", place: "child:win", surface: "write", approval: "client", cwd: "/workspace", allow_cwd_override: true, cwd_allowed_roots: ["/workspace"], reasoning_effort: "high", timeout_seconds: 60, fixed_conversation_key: "fixed", mcps: ["mcp"], prompts: ["prompt"], skills: ["skill"], delegates: ["other"], skills_mode: "inline", bare: true } },
   pools: { sample: { candidates: ["sample"], description: "pool" } },
   prompts: { sample: { path: "/prompt.md", description: "prompt" } },
   skills: { sample: { path: "/SKILL.md", description: "skill" } },
@@ -110,7 +110,8 @@ const config = {
 };
 api.children = async () => ({ children: [{ name: "win", connected: true, state: "online", mcp: [{ name: "child-mcp" }] }] });
 api.poolState = async () => ({ pools: { sample: { cooldown_until: "2030-01-01T00:00:00Z", last_error: "rate limit" } } });
-for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"], ["combos", "Pool", "renderCombos"], ["prompts", "Prompt", "renderPrompts"], ["skills", "Skill", "renderSkills"], ["mcps", "Mcp", "renderMcps"]]) {
+// Prompts, Skills and MCPs have their own editors; tests/console_library_pages.mjs covers them.
+for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"], ["combos", "Pool", "renderCombos"]]) {
   const key = page === "combos" ? "pools" : page;
   const writes = [];
   const deletes = [];
@@ -125,19 +126,6 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
   const form = panel.querySelectorAll("form")[0];
   await form.fire("submit", { preventDefault() {} });
   assert.deepEqual(writes, [["sample", config[key].sample]], `${key} must round trip its native definition`);
-  if (key === "mcps") {
-    const type = panel.querySelectorAll("select")[0];
-    type.value = "http";
-    await type.fire("change", { bubbles: true });
-    const url = panel.querySelectorAll("input").find((input) => input.parentNode.textContent.startsWith("url"));
-    url.value = "https://mcp.invalid";
-    await form.fire("submit", { preventDefault() {} });
-    assert.deepEqual(writes.at(-1), ["sample", { type: "http", url: "https://mcp.invalid", headers: {} }]);
-    const headers = panel.querySelectorAll("textarea").at(-1);
-    headers.value = "{";
-    await form.fire("submit", { preventDefault() {} });
-    assert.equal(writes.length, 2, "Invalid JSON must not be submitted");
-  }
   const deletion = button("Delete", panel);
   await deletion.fire("click");
   assert.deepEqual(deletes, []);
@@ -170,31 +158,74 @@ await button("Issue enrollment code").fire("click");
 assert.deepEqual(enrolled, [["new-child", ""]]);
 assert.match(main.textContent, /one-time/);
 api.pushChildDeclarations = async (name) => assert.equal(name, "win");
-await button("Push declarations").fire("click", { currentTarget: button("Push declarations") });
-assert.match(main.textContent, /Declarations sent/);
-assert.equal(main.querySelectorAll("button").filter((node) => node.textContent === "Push declarations").length, 1);
-const deleteRevoked = button("Delete");
-assert.equal(deleteRevoked.disabled, false);
-const confirmations = [];
+main.replaceChildren();
+globalThis.location = { hash: "#/children/win" };
+await renderChildren(main, { refresh: async () => {}, rest: ["win"] });
+const winPanel = document.body.querySelectorAll("aside")[0];
+await button("Push declarations", winPanel).fire("click", { currentTarget: button("Push declarations", winPanel) });
+assert.match(winPanel.textContent, /Declarations sent/);
+assert.equal(winPanel.querySelectorAll("button").filter((node) => node.textContent === "Push declarations").length, 1);
+destroyPeek();
+// Details, revoke and delete live in the side peek; actions use a two-step button, not window.confirm.
 const childRequests = [];
-const originalConfirm = window.confirm;
-window.confirm = (message) => confirmations.push(message) > 1;
 globalThis.fetch = async (path, init) => {
   childRequests.push([init.method, path]);
   return { ok: true, text: async () => "{}" };
 };
+globalThis.window.confirm = () => { throw new Error("window.confirm must not be used"); };
 try {
-  await deleteRevoked.fire("click");
-  assert.deepEqual(childRequests, []);
-  assert.equal(childRefreshes, 0);
-  await deleteRevoked.fire("click");
-  await button("Revoke").fire("click");
-  assert.deepEqual(confirmations, ["Delete revoked child retired?", "Delete revoked child retired?", "Revoke win?"]);
-  assert.deepEqual(childRequests, [["DELETE", "/admin/children/retired?purge=1"], ["DELETE", "/admin/children/win"]]);
-  assert.equal(childRefreshes, 2);
+  for (const [name, label, confirmLabel, request] of [
+    ["retired", "Delete", "Confirm delete", ["DELETE", "/admin/children/retired?purge=1"]],
+    ["win", "Revoke", "Confirm revoke", ["DELETE", "/admin/children/win"]],
+  ]) {
+    destroyPeek();
+    main.replaceChildren();
+    globalThis.location = { hash: `#/children/${name}` };
+    await renderChildren(main, { refresh: async () => { childRefreshes += 1; }, rest: [name] });
+    const panel = document.body.querySelectorAll("aside")[0];
+    const action = button(label, panel);
+    const before = childRequests.length;
+    await action.fire("click");
+    assert.equal(childRequests.length, before, "first click only arms the button");
+    assert.equal(action.textContent, confirmLabel);
+    await action.fire("click");
+    assert.deepEqual(childRequests.at(-1), request);
+    assert.equal(location.hash, "#/children");
+  }
 } finally {
   globalThis.fetch = originalFetch;
-  window.confirm = originalConfirm;
+  destroyPeek();
+}
+// Alias editor: library inputs, skills_mode and list editors round trip through the form controls.
+{
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const { renderAliases } = await load("pages/aliases/index.js");
+  main.replaceChildren();
+  globalThis.location = { hash: "#/aliases/sample" };
+  await renderAliases(main, { config, rest: ["sample"], refresh: async () => {} });
+  const panel = document.body.querySelectorAll("aside")[0];
+  const text = panel.textContent;
+  for (const heading of ["Model & connection", "Execution", "Library", "Advanced"]) assert.ok(text.includes(heading), heading);
+  assert.ok(text.includes("Index (name, description, path; agent reads on demand)"));
+  assert.ok(text.includes("Inline (inject SKILL.md body)"));
+  const selects = panel.querySelectorAll("select");
+  const mode = selects.find((select) => select.getAttribute("aria-label") === "Skills mode");
+  assert.equal(mode.value, "inline");
+  mode.value = "index";
+  const effort = selects.find((select) => select.getAttribute("aria-label") === "Reasoning effort");
+  effort.value = "";
+  const roots = panel.querySelectorAll("textarea").find((area) => area.getAttribute("aria-label") === "Allowed roots");
+  roots.value = "/workspace\n\n  /other  \n";
+  await panel.querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+  assert.deepEqual(writes.at(-1), ["sample", { ...config.aliases.sample, skills_mode: "index", reasoning_effort: null, cwd_allowed_roots: ["/workspace", "/other"] }]);
+  destroyPeek();
+  main.replaceChildren();
+  await renderAliases(main, { config, rest: ["sample"], refresh: async () => {} });
+  assert.match(main.textContent, /New alias/);
+  assert.match(main.textContent, /model · example/);
+  assert.doesNotMatch(main.textContent, /New Aliases|Native v2/);
+  destroyPeek();
 }
 console.log("Console v2 native CRUD tests passed");
 // Native connection auth must preserve env/base_url, with no legacy top-level form keys.

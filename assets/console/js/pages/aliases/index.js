@@ -1,29 +1,89 @@
+// Aliases: named model + connection + execution settings. List with connection / place chips, editor in a side peek.
+
 import { api } from "../../core/api.js";
-import { resourcePage, textField, choiceField, boolField, refsField, jsonField } from "../../components/resource-page.js";
+import { el } from "../../core/dom.js";
+import { card } from "../../components/card.js";
+import { deleteControl } from "../../components/confirm.js";
+import { NEW, field, textInput, validateName } from "../../components/form.js";
+import { listRow } from "../../components/list.js";
+import { pageHeader } from "../../components/page.js";
+import { createDirtyTracker, openPeek } from "../../components/peek.js";
+import { emptyState, errorLine } from "../../components/states.js";
+import { aliasControls } from "./form.js";
+
 export const aliasHash = (name) => `#/aliases/${encodeURIComponent(name)}`;
-export async function renderAliases(main, context) {
+const BACK = "#/aliases";
+const DEFAULTS = { place: "local", surface: "read", approval: "auto", skills_mode: "index" };
+
+function aliasRow(name, alias, selected) {
+  return listRow({
+    title: name,
+    sub: [alias.model, alias.description].filter(Boolean).join(" · ") || null,
+    chips: [alias.connection, alias.place || "local"].filter(Boolean),
+    href: aliasHash(name),
+    selected,
+  });
+}
+
+function editor({ name: selectedName, isNew, value, config, children, refresh }) {
+  const tracker = createDirtyTracker();
+  const name = textInput(isNew ? "" : selectedName, { required: true, disabled: !isNew, "aria-label": "Name" });
+  const status = errorLine();
+  const { sections, controls } = aliasControls(value, config, children);
+  const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create" : "Save changes");
+  const deletion = isNew ? null : deleteControl({
+    label: "Delete", onDelete: () => api.deleteAlias(selectedName), status, backHash: BACK,
+    onDeleted: () => tracker.markClean(), setBusy: (busy) => { save.disabled = busy; },
+  });
+  const form = el("form", { class: "form", onsubmit: async (event) => {
+    event.preventDefault();
+    if (save.disabled) return;
+    const target = validateName(name.value, isNew);
+    if (target.error) { status.textContent = target.error; return; }
+    save.disabled = true;
+    status.textContent = "";
+    try {
+      await api.putAlias(target.name, Object.fromEntries(controls.map((control) => [control.key, control.read()])));
+      tracker.markClean();
+      if (isNew) location.hash = aliasHash(target.name);
+      else await refresh();
+    } catch (error) { status.textContent = error.message; }
+    finally { save.disabled = false; }
+  } }, field("Name", name), sections, status, el("div", { class: "form-actions" }, deletion, save));
+  tracker.attach(form);
+  return { body: form, isDirty: tracker.isDirty };
+}
+
+export async function renderAliases(main, { config, rest = [], refresh }) {
   let children = [];
   try { children = (await api.children()).children || []; } catch { /* Local aliases remain editable. */ }
   if (!main.isConnected) return;
-  resourcePage(main, context, { key: "aliases", title: "Aliases",
-    // Copy and dense rows kept as they were; Phase 3 of the console overhaul rewrites this page.
-    subtitle: "Native v2 definitions", newLabel: "New Aliases", inlineRows: true,
-    put: api.putAlias, remove: api.deleteAlias,
-    defaults: { place: "local", surface: "read", approval: "auto" },
-    fields: (value, config) => [
-      choiceField("connection", value.connection || Object.keys(config.connections || {})[0] || "", Object.keys(config.connections || {})),
-      textField("model", value.model, { required: true }), textField("description", value.description, { nullable: true }),
-      choiceField("place", value.place || "local", ["local", "isolated", ...children.map((child) => `child:${child.name}`)]),
-      choiceField("surface", value.surface || "read", ["read", "write", "full"]),
-      choiceField("approval", value.approval || "auto", ["auto", "client"]),
-      textField("cwd", value.cwd, { path: true, nullable: true }), boolField("allow_cwd_override", value.allow_cwd_override),
-      jsonField("cwd_allowed_roots", value.cwd_allowed_roots || []),
-      textField("reasoning_effort", value.reasoning_effort, { nullable: true }),
-      textField("timeout_seconds", value.timeout_seconds, { number: true, nullable: true }),
-      textField("fixed_conversation_key", value.fixed_conversation_key, { nullable: true }),
-      ...["mcps", "prompts", "skills"].map((key) => refsField(key, value[key], Object.keys(config[key] || {}))),
-      refsField("delegates", value.delegates, [...Object.keys(config.aliases || {}), ...Object.keys(config.pools || {})]),
-      boolField("bare", value.bare),
-    ],
-  });
+  const aliases = config.aliases || {};
+  const selected = rest[0] || null;
+  const names = Object.keys(aliases).sort();
+  main.append(
+    pageHeader({
+      title: "Aliases",
+      subtitle: "Named agents that clients call by name: a model, the connection that serves it, where it runs and what it may use.",
+      actions: el("a", { class: "btn btn-primary", href: aliasHash(NEW) }, "New alias"),
+    }),
+    card({
+      title: "All aliases",
+      count: names.length,
+      ariaLabel: "Aliases list",
+      flush: true,
+      body: names.length
+        ? el("div", { class: "rows" }, names.map((name) => aliasRow(name, aliases[name], name === selected)))
+        : emptyState("No aliases yet. Create one to give a model a name clients can call."),
+    }),
+  );
+  if (!selected) return;
+  const isNew = selected === NEW;
+  const value = isNew ? DEFAULTS : aliases[selected];
+  if (!value) {
+    openPeek({ title: selected, body: errorLine("Not found"), onClose: () => { location.hash = BACK; } });
+    return;
+  }
+  const { body, isDirty } = editor({ name: selected, isNew, value, config, children, refresh });
+  openPeek({ title: isNew ? "New alias" : selected, body, onClose: () => { location.hash = BACK; }, isDirty });
 }

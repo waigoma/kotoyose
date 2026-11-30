@@ -290,14 +290,6 @@
   }
 }
 
-.providers-empty-filter-body {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
 /* Connection status reads as words, not code. */
 .connection-row .state-chip {
   font-family: var(--font-ui);
@@ -334,5 +326,5 @@
 #data-declarations .decl-item > .decl-builder { flex-basis: 100%; grid-column: 1 / -1; }
 #data-declarations .decl-builder .sub-section { margin: 0; padding: 0; display: grid; gap: 12px; }
 #data-declarations .decl-builder .form { gap: 16px; }
-.providers-header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.providers-header-actions .providers-toolbar { margin: 0; padding: 0; }
+.page-actions .providers-toolbar { margin: 0; padding: 0; }
+.decl-main .state-chip { font-family: var(--font-ui); font-size: 12px; }

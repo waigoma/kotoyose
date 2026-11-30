@@ -6,8 +6,10 @@ import { anyChecking, connectionPoller } from "../../core/connection-poll.js";
 import { setNavCount } from "../../components/nav.js";
 import { dot, statusTone } from "../../components/badge.js";
 import { el, preservingFocus } from "../../core/dom.js";
-import { errorLine } from "../../components/states.js";
-import { rowMeta, responsiveTable } from "../../components/list.js";
+import { card } from "../../components/card.js";
+import { pageHeader } from "../../components/page.js";
+import { emptyState, errorLine, errorState, loadingState } from "../../components/states.js";
+import { dataTable, rowMeta } from "../../components/list.js";
 import { count, timeLabel } from "../../core/format.js";
 import { connectionAuthBadge, connectionAttention, connectionHash } from "../../components/provider-connections.js";
 import { quotaSignature, renderCompactQuota, renderQuotaRows } from "../../components/provider-quota.js";
@@ -52,29 +54,31 @@ function attentionRow(item) {
 }
 
 function attentionCard() {
-  const body = el("div", { class: "attention" }, el("p", { class: "card-body muted" }, "Loading…"));
-  const tally = el("span", { class: "mono muted small" }, "");
-  const card = el("section", { class: "card", "aria-label": "Needs attention" },
-    el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "Needs attention"), tally),
-    body);
-  return { card, body, tally };
+  const body = el("div", { class: "attention" }, loadingState());
+  const tally = el("span", { class: "mono muted small" });
+  tally.hidden = true;
+  const node = card({ title: "Needs attention", actions: tally, flush: true, body, ariaLabel: "Needs attention" });
+  return { card: node, body, tally };
 }
 
 function activityCard() {
-  const body = el("div", {}, el("p", { class: "card-body muted" }, "Loading…"));
-  const card = el("section", { class: "card", "aria-label": "Recent activity" },
-    el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "Recent activity"),
-      el("span", { class: "small muted" }, "Latest requests")),
-    body);
-  return { card, body };
+  const body = el("div", {}, loadingState());
+  const node = card({
+    title: "Recent activity",
+    actions: el("span", { class: "small muted" }, "Latest requests"),
+    flush: true,
+    body,
+    ariaLabel: "Recent activity",
+  });
+  return { card: node, body };
 }
 
 function quotaCard() {
-  const body = el("div", {}, el("p", { class: "card-body muted" }, "Loading…"));
-  const card = el("section", { class: "families-list", "aria-label": "Subscription quota" },
+  const body = el("div", {}, loadingState());
+  const section = el("section", { class: "families-list", "aria-label": "Subscription quota" },
     el("h2", { class: "card-title" }, "Quota"),
     body);
-  return { card, body };
+  return { card: section, body };
 }
 
 /** Providers の「Show quota on Dashboard」を外した connection は Dashboard の残量にも出さない。 */
@@ -91,11 +95,15 @@ function renderQuotaList(connections, config, setSecretNames, openQuota) {
       `${hidden} hidden by “Show quota on Dashboard” in Providers.`)
     : null;
   if (subs.length === 0) {
-    return el("div", { class: "card empty-line" },
-      el("span", {}, hidden > 0
-        ? "Quota is hidden for every subscription connection."
-        : "No subscription connections configured."),
-      hiddenNote);
+    return card({
+      flush: true,
+      body: [
+        emptyState(hidden > 0
+          ? "Quota is hidden for every subscription connection."
+          : "No subscription connections configured."),
+        hiddenNote,
+      ],
+    });
   }
   // 参照 (quota_from) と完全一致の残量は 1 行にまとめる。
   const owners = new Map();
@@ -134,22 +142,17 @@ function renderQuotaList(connections, config, setSecretNames, openQuota) {
 }
 
 function activityTable(items) {
-  if (items.length === 0) {
-    return el("p", { class: "card-body muted" }, "No requests yet.");
-  }
-  return responsiveTable(el("table", {},
-      el("thead", {}, el("tr", {},
-        el("th", {}, "Time"), el("th", {}, "Alias"), el("th", {}, "Status"),
-        el("th", { class: "num" }, "Tokens in"), el("th", { class: "num" }, "Tokens out"))),
-      el("tbody", {}, items.map((row) => el("tr", {},
-        el("td", { class: "mono small" }, timeLabel(row.received_at)),
-        el("td", { class: "item-name" }, row.model || ""),
-        el("td", { class: "small" },
-          el("span", { class: "row-status" }, dot(statusTone(row.status)), row.status || "—")),
-        el("td", { class: "mono small num" }, count(row.tokens_in)),
-        el("td", { class: "mono small num" }, count(row.tokens_out))))),
-    ),
-  );
+  if (items.length === 0) return emptyState("No requests yet.");
+  return dataTable(
+    [{ label: "Time" }, { label: "Alias" }, { label: "Status" },
+      { label: "Tokens in", num: true }, { label: "Tokens out", num: true }],
+    items.map((row) => [
+      el("span", { class: "mono small" }, timeLabel(row.received_at)),
+      el("span", { class: "item-name" }, row.model || ""),
+      el("span", { class: "row-status small" }, dot(statusTone(row.status)), row.status || "—"),
+      el("span", { class: "mono small" }, count(row.tokens_in)),
+      el("span", { class: "mono small" }, count(row.tokens_out)),
+    ]));
 }
 
 export async function renderDashboard(main, { config, counts }) {
@@ -158,10 +161,11 @@ export async function renderDashboard(main, { config, counts }) {
   const quota = quotaCard();
   const activity = activityCard();
   main.append(
-    el("header", { class: "page-head" },
-      el("h1", { class: "page-title" }, "Dashboard"),
-      el("span", { class: "small muted" }, `${Object.keys(config.aliases || {}).length} aliases`),
-      el("span", { class: "mono small muted" }, stamp)),
+    pageHeader({
+      title: "Dashboard",
+      subtitle: `${Object.keys(config.aliases || {}).length} aliases`,
+      actions: el("span", { class: "mono small muted" }, stamp),
+    }),
     attention.card,
     quota.card,
     activity.card,
@@ -191,7 +195,7 @@ export async function renderDashboard(main, { config, counts }) {
       }
       counts.attention = items.length;
       setNavCount("dashboard", items.length);
-      attention.tally.parentNode.hidden = items.length === 0;
+      attention.tally.hidden = items.length === 0;
       attention.tally.textContent = `${items.length} ${items.length === 1 ? "item" : "items"}`;
       const none = anyChecking(connections)
         ? { tone: "ring-positive", title: "Checking connections…" }
@@ -218,15 +222,13 @@ export async function renderDashboard(main, { config, counts }) {
   if (connectionsRes.status === "fulfilled") {
     drawQuota();
   } else {
-    quota.body.replaceChildren(el("div", { class: "card-body" },
-      errorLine(`Quota data is unavailable: ${connectionsRes.reason.message}`)));
+    quota.body.replaceChildren(errorState(`Quota data is unavailable: ${connectionsRes.reason.message}`));
   }
 
   if (interactions.status === "fulfilled") {
     activity.body.replaceChildren(activityTable(interactions.value.items || []));
   } else {
-    activity.body.replaceChildren(el("div", { class: "card-body" },
-      errorLine(`Recent activity is unavailable: ${interactions.reason.message}`)));
+    activity.body.replaceChildren(errorState(`Recent activity is unavailable: ${interactions.reason.message}`));
   }
 
   let shown = JSON.stringify(connections);
@@ -241,7 +243,7 @@ export async function renderDashboard(main, { config, counts }) {
       drawQuota();
     },
     onError(error) {
-      quota.body.append(errorLine(`Could not update connection status: ${error.message}`));
+      quota.body.append(errorState(`Could not update connection status: ${error.message}`));
     },
   });
   poller.watch(connections);

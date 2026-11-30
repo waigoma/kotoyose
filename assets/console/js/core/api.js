@@ -12,6 +12,11 @@ function enc(value) {
   return encodeURIComponent(value);
 }
 
+/** Encode each segment of a relative path, keeping the "/" between them. */
+function encPath(path) {
+  return String(path).split("/").map(enc).join("/");
+}
+
 function describeDetail(status, data) {
   const detail = data && data.detail;
   if (typeof detail === "string") return detail;
@@ -111,6 +116,16 @@ export const api = {
   skills: () => request("GET", "/admin/skills"),
   putSkill: (name, body) => request("PUT", `/admin/skills/${enc(name)}`, body),
   deleteSkill: (name) => request("DELETE", `/admin/skills/${enc(name)}`),
+  checkMcp: (name) => request("POST", `/admin/mcps/${enc(name)}/check`, {}),
+  moveMcpSecrets: (name) => request("POST", `/admin/mcps/${enc(name)}/move-secrets`, {}),
+  // Library documents. `kind` is "prompts" or "skills"; a skill file path keeps its "/" separators.
+  libraryEntry: (kind, name) => request("GET", `/admin/library/${enc(kind)}/${enc(name)}`),
+  putLibraryContent: (kind, name, content) => request("PUT", `/admin/library/${enc(kind)}/${enc(name)}/content`, { content }),
+  importLibraryEntry: (kind, name) => request("POST", `/admin/library/${enc(kind)}/${enc(name)}/import`, {}),
+  renameLibraryEntry: (kind, name, next) => request("POST", `/admin/library/${enc(kind)}/${enc(name)}/rename`, { name: next }),
+  skillFile: (name, path) => request("GET", `/admin/library/skills/${enc(name)}/files/${encPath(path)}`),
+  putSkillFile: (name, path, content) => request("PUT", `/admin/library/skills/${enc(name)}/files/${encPath(path)}`, { content }),
+  deleteSkillFile: (name, path) => request("DELETE", `/admin/library/skills/${enc(name)}/files/${encPath(path)}`),
   putClient: (name, body) => request("PUT", `/admin/clients/${enc(name)}`, body),
   deleteClient: (name) => request("DELETE", `/admin/clients/${enc(name)}`),
   startConnectionLogin: (id) => request("POST", `/admin/connections/${enc(id)}/login`, {}),

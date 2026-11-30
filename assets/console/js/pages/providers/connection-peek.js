@@ -2,6 +2,7 @@ import { api } from "../../core/api.js";
 import { workspacePolicyFields } from "../../components/child-workspace.js";
 import { dot } from "../../components/badge.js";
 import { el } from "../../core/dom.js";
+import { errorLine } from "../../components/states.js";
 import { trainingRiskLabel, timeLabel } from "../../core/format.js";
 import { createDirtyTracker, createSettingsDisclosure, openPeek, updatePeekBadge } from "../../components/peek.js";
 import { cliVersionLabel } from "../../components/provider-badges.js";
@@ -80,7 +81,7 @@ export function openConnectionPeek(connections, selectedConnId, secretNames, set
       title: selectedConnId,
       subtitle: "Not found",
       body: el("div", { class: "stack" },
-        el("p", { class: "error", role: "alert" }, `Connection "${selectedConnId}" was not found.`),
+        errorLine(`Connection "${selectedConnId}" was not found.`),
         el("a", { href: backHash }, "Back to providers")),
       onClose,
     });

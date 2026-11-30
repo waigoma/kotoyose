@@ -25,3 +25,16 @@ export function errorState(message, action = null) {
 export function errorLine(message) {
   return el("p", { class: "error", role: "alert" }, message || null);
 }
+
+/**
+ * A short banner inside a card or panel: a warning to act on (default) or a neutral note.
+ * @param {string|Node|Array<string|Node>} text
+ * @param {object} [options]
+ * @param {"warning"|"negative"|"info"} [options.tone]
+ * @param {Node|null} [options.action] a button or link on the right
+ */
+export function notice(text, { tone = "warning", action = null } = {}) {
+  return el("div", { class: `notice is-${tone}`, role: tone === "info" ? null : "note" },
+    el("p", { class: "notice-text" }, text),
+    action);
+}

@@ -158,8 +158,22 @@ const cases = {
       assert.doesNotMatch(main.textContent, /Quota unknown/);
       if (render === renderChildren) {
         for (const label of ["Waiting for child", "Revoked", "Online"]) assert.ok(main.textContent.includes(label));
-        for (const text of ["Workspace folders", ...roots, "Codex sandbox limit", "read-only", oldVersion,
-          "No workspace folders configured", folderWarning, sandboxWarning]) assert.ok(main.textContent.includes(text));
+        // Workspace policy and warnings are part of the child's detail panel.
+        main.replaceChildren();
+        await render(main, { ...context, rest: ["disconnected"] });
+        const childPanel = document.body.querySelectorAll("aside")[0];
+        for (const text of ["Workspace folders", ...roots, "Codex sandbox limit", "read-only", folderWarning, sandboxWarning]) {
+          assert.ok(childPanel.textContent.includes(text), text);
+        }
+        destroyPeek();
+        main.replaceChildren();
+        await render(main, { ...context, rest: ["child-a"] });
+        for (const text of [oldVersion]) assert.ok(document.body.querySelectorAll("aside")[0].textContent.includes(text));
+        destroyPeek();
+        main.replaceChildren();
+        await render(main, { ...context, rest: ["child-d"] });
+        assert.ok(document.body.querySelectorAll("aside")[0].textContent.includes("No workspace folders configured"));
+        destroyPeek();
       }
       if (render === renderDashboard) assert.match(main.textContent, /Quota not shared/);
     }

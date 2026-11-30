@@ -15,6 +15,17 @@ export function field(label, control, { wide = false, hint = null } = {}) {
     hint);
 }
 
+/**
+ * `div.field[role=group]` for a control made of several inputs (kvEditor, listEditor, …): a `<label>` may wrap only
+ * one control, and buttons inside a label confuse its accessible name.
+ */
+export function fieldGroup(label, control, { wide = false, hint = null } = {}) {
+  return el("div", { class: `field${wide ? " wide" : ""}`, role: "group", "aria-label": label },
+    el("span", { class: "field-label" }, label),
+    control,
+    hint);
+}
+
 export function textInput(value, props = {}, { mono = true } = {}) {
   return el("input", {
     class: mono ? "input input-mono" : "input",

@@ -2,6 +2,10 @@
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
+import { statusChip } from "../../components/badge.js";
+import { card } from "../../components/card.js";
+import { confirmButton } from "../../components/confirm.js";
+import { emptyState, errorLine, errorState } from "../../components/states.js";
 import { declarationSummary } from "./declaration-view.js";
 
 export { declarationSummary };
@@ -17,7 +21,7 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
   const rows = catalog?.declarations || [];
   const presets = catalog?.bundled || [];
   const list = el("div", { class: "candidate-list" });
-  if (catalog?.error) list.append(el("p", { class: "error", role: "alert" }, catalog.error));
+  if (catalog?.error) list.append(errorState(catalog.error));
   if (catalog?.startup_warnings?.length) list.append(el("div", { class: "error", role: "status" },
     el("h3", {}, "Configuration entries skipped at startup"),
     el("ul", {}, catalog.startup_warnings.map((warning) => el("li", {}, warning))),
@@ -27,7 +31,7 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
       const target = event?.currentTarget;
       if (target) target.disabled = true;
       try { await callback(); }
-      catch (error) { list.append(el("p", { class: "error", role: "alert" }, error.message || String(error))); }
+      catch (error) { list.append(errorLine(error.message || String(error))); }
       finally { if (target) target.disabled = false; }
     },
   }, label);
@@ -46,7 +50,7 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
     const meta = [publisher, installationLabel(declaration, version)].filter(Boolean).join(" · ");
     const main = el("div", { class: "decl-main candidate-info" },
       el("div", { class: "candidate-title" }, el("span", { class: "row-title" }, item.display_name || summary.title),
-        el("span", { class: "chip chip-state" }, el("span", { class: `dot ${tone}`.trim(), "aria-hidden": "true" }), state),
+        statusChip({ tone, label: state }),
         meta ? el("span", { class: "small muted" }, meta) : null),
       el("div", { class: "chips" }, (item.platforms || []).map((p) => el("span", { class: "chip" }, `${p.platform} · ${p.max_capability}`))));
     let details;
@@ -103,13 +107,18 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
         actions.append(action("Bump version", toggleDrawer));
       }
     }
-    if (installed && onRemove) actions.append(action("Remove", () => onRemove(active?.filename || item.id), "btn-quiet-danger"));
+    if (installed && onRemove) actions.append(confirmButton({
+      label: "Remove",
+      className: "btn btn-sm btn-quiet-danger",
+      onConfirm: () => onRemove(active?.filename || item.id),
+      status: { set textContent(text) { if (text) list.append(errorLine(text)); } },
+    }));
     article.append(main, actions);
     list.append(article);
   };
   for (const preset of presets) appendRow(preset, preset);
   for (const row of rows) if (!presets.some((preset) => preset.id === row.id)) appendRow(row);
-  if (!presets.length && !rows.length) list.append(el("p", { class: "hint" }, "No data declarations are loaded."));
+  if (!presets.length && !rows.length) list.append(emptyState("No data declarations are loaded."));
   return list;
 }
 
@@ -425,9 +434,14 @@ export function mountDeclarationCatalog(parent, catalog) {
   populate();
   show("form");
   refresh(catalog);
-  return el("section", { class: "card", id: "data-declarations" },
-    el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "Optional CLI providers for children"), custom),
-    el("div", { class: "card-body form" },
+  const section = card({
+    title: "Optional CLI providers for children",
+    actions: custom,
+    flush: true,
+    body: el("div", { class: "card-body form" },
       el("p", { class: "hint" }, "Host can offer extra CLI providers like Grok Build to connected children. Each child owner approves and installs them locally."),
-      createSlot, offered, message));
+      createSlot, offered, message),
+  });
+  section.id = "data-declarations";
+  return section;
 }

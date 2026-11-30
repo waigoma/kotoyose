@@ -17,7 +17,8 @@ function looksSecret(hint, key) {
 /**
  * @param {object} options
  * @param {Record<string, string>} [options.value]
- * @param {string[]} [options.secretNames] names in the Secrets store
+ * @param {string[]|null} [options.secretNames] names in the Secrets store; null when the store could not be listed
+ *   (references are then kept as they are instead of being marked missing)
  * @param {RegExp|((key: string) => boolean)|null} [options.secretKeyHint] keys that should rather use a reference;
  *   a direct value under such a key gets a nudge
  * @param {string} [options.keyLabel]
@@ -40,11 +41,13 @@ export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, k
       placeholder: masked ? "set (hidden)" : "Value",
     });
     const current = isSecret ? text.slice(SECRET_PREFIX.length) : "";
-    const known = [...new Set([...secretNames, ...(current ? [current] : [])])].sort();
+    const listed = secretNames || [];
+    const known = [...new Set([...listed, ...(current ? [current] : [])])].sort();
+    const empty = secretNames ? "No secrets yet" : "Secrets unavailable";
     const secret = el("select", { class: "input", "aria-label": "Secret" },
-      el("option", { value: "" }, known.length ? "Choose a secret" : "No secrets yet"),
+      el("option", { value: "" }, known.length ? "Choose a secret" : empty),
       known.map((name) => el("option", { value: name },
-        secretNames.includes(name) ? name : `${name} (missing)`)));
+        !secretNames || listed.includes(name) ? name : `${name} (missing)`)));
     secret.value = current;
     const nudge = el("p", { class: "hint kv-hint" }, "Looks like a credential. Prefer a Secrets reference.");
     const remove = el("button", { class: "btn btn-sm btn-quiet-danger", type: "button", "aria-label": "Remove row" }, "Remove");
