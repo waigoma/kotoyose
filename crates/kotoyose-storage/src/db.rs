@@ -9,6 +9,10 @@ impl StoragePool {
     pub fn new(pool: Option<sqlx::PgPool>) -> Self {
         Self(pool)
     }
+    /// PostgreSQL 接続プールを共有する。メモリモードでは None。
+    pub fn pg_pool(&self) -> Option<sqlx::PgPool> {
+        self.0.clone()
+    }
     pub fn postgres(&self) -> Option<&sqlx::PgPool> {
         self.0.as_ref()
     }

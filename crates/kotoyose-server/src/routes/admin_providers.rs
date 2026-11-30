@@ -1,3 +1,4 @@
+use super::admin_provider_auth::{probe_api_key, resolve_secret};
 use super::chat::require_admin_csrf;
 use crate::{auth::RequireAdmin, error::AppError, state::AppState};
 use axum::{
@@ -437,7 +438,6 @@ async fn live_state(state: &AppState, id: &str, conn: &Connection, on: &Placemen
             config_dir,
             home: user_home,
         } => {
-            let mut result = subscription(conn, &binary(provider(conn))).await;
             if provider(conn) == "claude" && config_dir.is_none() && user_home.is_none() {
                 let reference = state
                     .config
@@ -448,39 +448,24 @@ async fn live_state(state: &AppState, id: &str, conn: &Connection, on: &Placemen
                     .and_then(|v| v.get(id))
                     .and_then(|v| v.as_str())
                     .map(str::to_owned);
-                if let Some(reference) = reference {
-                    let name = reference.strip_prefix("secret:").unwrap_or(&reference);
-                    let configured = if let Some(env) = reference.strip_prefix("env:") {
-                        env_set(env)
-                    } else {
-                        state.secrets.read().await.as_ref().is_some_and(|store| {
-                            store
-                                .get(name)
-                                .ok()
-                                .flatten()
-                                .is_some_and(|value| !value.is_empty())
-                        })
-                    };
-                    if configured {
-                        result["auth"] = json!("ok");
-                    }
-                }
+                let token = resolve_secret(state, reference.as_deref(), None).await;
+                let configured = token.is_some()
+                    || env_set("CLAUDE_CODE_OAUTH_TOKEN")
+                    || env_set("ANTHROPIC_API_KEY");
+                return json!({"auth": if configured { "ok" } else { "unknown" }, "cli_version": version(&binary(provider(conn))).await, "quota": []});
             }
-            result
+            subscription(conn, &binary(provider(conn))).await
         }
         AuthConfig::LocalLlm { .. } => json!({"auth":"ok","cli_version":null}),
-        AuthConfig::ApiKey { secret, env, .. } => {
-            let stored = if let Some(name) = secret {
-                state
-                    .secrets
-                    .read()
-                    .await
-                    .as_ref()
-                    .is_some_and(|s| s.get(name).ok().flatten().is_some_and(|v| !v.is_empty()))
-            } else {
-                false
+        AuthConfig::ApiKey {
+            secret,
+            env,
+            base_url,
+        } => {
+            let Some(key) = resolve_secret(state, secret.as_deref(), env.as_deref()).await else {
+                return json!({"auth":"unknown","cli_version":null,"quota":[]});
             };
-            json!({"auth":if stored || env.as_deref().is_some_and(env_set) || secret.as_deref().and_then(|s|s.strip_prefix("env:")).is_some_and(env_set) {"ok"} else {"unknown"},"cli_version":null})
+            probe_api_key(provider(conn), base_url.as_deref(), &key).await
         }
     }
 }
@@ -504,7 +489,12 @@ async fn view(state: &AppState, config: &ConfigV2, id: &str, conn: &Connection) 
         v
     } else {
         let mut v = live_state(state, id, conn, &on).await;
-        v["checked_at"] = json!(chrono::Utc::now().to_rfc3339());
+        if !(matches!(conn.auth, AuthConfig::ApiKey { .. })
+            && v["auth"] == "unknown"
+            && v["last_error"].is_null())
+        {
+            v["checked_at"] = json!(chrono::Utc::now().to_rfc3339());
+        }
         let mut cache = state.provider_cache.write().await;
         cache.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(300));
         cache.insert(key, (Instant::now(), v.clone()));

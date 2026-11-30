@@ -250,22 +250,34 @@ pub async fn list_secrets(
     _admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, AppError> {
-    let mut secrets = with_secrets(&state, |store| {
+    let guard = secret_guard(&state).await?;
+    let store = guard.as_ref().expect("configured store");
+    let (key_id, mut secrets) = {
         let mut views = Vec::new();
-        for metadata in store.list_metadata()? {
-            let stored = store.get(&metadata.name)?;
-            views.push(secret_view(
+        for metadata in store.list_metadata_async().await? {
+            let mut view = secret_view(
                 &metadata.name,
                 metadata.purpose.as_deref().unwrap_or(""),
                 metadata.version,
                 metadata.updated_at,
-                stored.as_deref(),
-            ));
+                None,
+            );
+            view["hint"] = json!(
+                metadata
+                    .last4
+                    .as_ref()
+                    .filter(|v| !v.is_empty())
+                    .map(|v| format!("…{v}"))
+            );
+            view["last4"] = json!(metadata.last4);
+            view["set"] = json!(true);
+            view["decryptable"] = json!(metadata.decryptable);
+            view["key_id"] = json!(metadata.key_id);
+            views.push(view);
         }
         views.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
-        Ok(views)
-    })
-    .await?;
+        (store.key_id(), views)
+    };
     let config = state.config.read().await;
     let refs = json!({"connections": config.connections, "mcps": config.mcps, "settings": config.settings});
     fn references(value: &Value, target: &str) -> bool {
@@ -294,7 +306,7 @@ pub async fn list_secrets(
         secret["used_by"] = json!(used);
     }
     Ok(Json(json!({
-        "key_id": Value::Null,
+        "key_id": key_id,
         "secrets": secrets,
         "unmanaged": [],
     })))
@@ -329,7 +341,13 @@ pub async fn put_secret(
     } else {
         Some(purpose.as_str())
     };
-    let metadata = with_secrets(&state, |store| store.set(&name, value, purpose_ref)).await?;
+    let guard = secret_guard(&state).await?;
+    let metadata = guard
+        .as_ref()
+        .expect("configured store")
+        .set_async(&name, value, purpose_ref)
+        .await?;
+    state.provider_cache.write().await.clear();
     Ok(Json(secret_view(
         &metadata.name,
         metadata.purpose.as_deref().unwrap_or(""),
@@ -350,13 +368,19 @@ pub async fn delete_secret(
             "Invalid secret name",
         ));
     }
-    let removed = with_secrets(&state, |store| store.delete(&name)).await?;
+    let guard = secret_guard(&state).await?;
+    let removed = guard
+        .as_ref()
+        .expect("configured store")
+        .delete_async(&name)
+        .await?;
     if !removed {
         return Err(AppError::new(
             StatusCode::NOT_FOUND,
             format!("Secret '{name}' not found"),
         ));
     }
+    state.provider_cache.write().await.clear();
     Ok(Json(json!({ "status": "ok", "name": name })))
 }
 
@@ -458,10 +482,9 @@ async fn save_config(state: &AppState, config: ConfigV2) -> Result<(), AppError>
     Ok(())
 }
 
-async fn with_secrets<T>(
+async fn secret_guard(
     state: &AppState,
-    operation: impl FnOnce(&SecretStore) -> Result<T, StorageError>,
-) -> Result<T, AppError> {
+) -> Result<tokio::sync::RwLockReadGuard<'_, Option<SecretStore>>, AppError> {
     if state.auth.auth_disabled() {
         return Err(AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -469,13 +492,13 @@ async fn with_secrets<T>(
         ));
     }
     let guard = state.secrets.read().await;
-    let store = guard.as_ref().ok_or_else(|| {
-        AppError::new(
+    if guard.is_none() {
+        return Err(AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "secret store not configured",
-        )
-    })?;
-    operation(store).map_err(AppError::from)
+        ));
+    }
+    Ok(guard)
 }
 
 fn client_payload(name: &str, policy: &ClientPolicy, keys: &[ApiKeyMetadata]) -> Value {

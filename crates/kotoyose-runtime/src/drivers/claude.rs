@@ -83,6 +83,8 @@ impl AgentDriver for ClaudeDriver {
             AuthConfig::Subscription { config_dir, .. } => {
                 if let Some(dir) = config_dir {
                     cmd.env("CLAUDE_CONFIG_DIR", dir);
+                } else if let Some(token) = &req.resolved_secret {
+                    cmd.env("CLAUDE_CODE_OAUTH_TOKEN", token);
                 }
             }
             AuthConfig::ApiKey { env, base_url, .. } => {

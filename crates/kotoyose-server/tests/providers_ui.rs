@@ -56,17 +56,33 @@ async fn console_connections_have_canonical_names_live_states_and_inferred_place
             ..Default::default()
         },
     );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let probe_server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().fallback(|| async { StatusCode::OK }),
+        )
+        .await
+        .unwrap();
+    });
     let secret_dir = tempfile::tempdir().unwrap();
     let secrets = SecretStore::new(secret_dir.path().join("secrets.json"), [7; 32]);
     secrets.set("present", "hidden-value", None).unwrap();
     for (id, secret) in [("key-ok", "present"), ("key-missing", "absent")] {
-        let mut c = conn("claude", json!({"kind":"api_key","secret":secret}));
+        let mut c = conn(
+            "claude",
+            json!({"kind":"api_key","secret":secret,"base_url":base_url}),
+        );
         c.driver = kotoyose_domain::Driver::Openai;
         config.connections.insert(id.into(), c);
     }
     config.connections.insert(
         "env-key".into(),
-        conn("openai", json!({"kind":"api_key","env":"PATH"})),
+        conn(
+            "openai",
+            json!({"kind":"api_key","env":"PATH","base_url":format!("{base_url}/v1")}),
+        ),
     );
     config.connections.insert(
         "endpoint".into(),
@@ -118,6 +134,8 @@ async fn console_connections_have_canonical_names_live_states_and_inferred_place
     assert!(row("codex")["state"]["quota"].is_array());
     assert_eq!(row("key-ok")["state"]["auth"], "ok");
     assert_eq!(row("key-missing")["state"]["auth"], "unknown");
+    assert!(row("key-missing")["state"]["checked_at"].is_null());
+    probe_server.abort();
     assert_eq!(row("env-key")["state"]["auth"], "ok");
     assert_eq!(row("endpoint")["state"]["auth"], "ok");
     assert_eq!(row("endpoint")["endpoint"], "http://localhost:9");
@@ -782,4 +800,41 @@ async fn put_mcp_preserves_masked_secrets_and_rejects_unknown_placeholders() {
         serde_json::to_value(&persisted.mcps["local"]).unwrap(),
         expected
     );
+}
+
+#[tokio::test]
+async fn migrated_claude_subscription_uses_existing_secret_without_reentry() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = SecretStore::new(dir.path().join("secrets.json"), [7; 32]);
+    secrets
+        .set("v1-oauth", "existing-v1-token", Some("subscription"))
+        .unwrap();
+    let mut config = ConfigV2::default();
+    config.connections.insert(
+        "migrated".into(),
+        conn("claude", json!({"kind":"subscription"})),
+    );
+    config.settings.insert(
+        "migration_v1_subscription_secrets".into(),
+        serde_yaml_ng::from_str("migrated: secret:v1-oauth").unwrap(),
+    );
+    let state = AppState::new(
+        config,
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        Some(secrets),
+    );
+    let app = build_router(state);
+    let (status, value) = request(&app, "GET", "/admin/connections", json!({}), false).await;
+    assert_eq!(status, StatusCode::OK);
+    let row = value["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "migrated")
+        .unwrap();
+    assert_eq!(row["state"]["auth"], "ok");
+    assert_eq!(row["state"]["quota"], json!([]));
+    assert!(!value.to_string().contains("existing-v1-token"));
 }

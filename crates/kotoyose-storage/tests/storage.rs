@@ -554,3 +554,143 @@ async fn targeted_interaction_lookup_dedup_and_pagination() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn file_secrets_async_metadata_and_key_encodings() {
+    use base64::{Engine, prelude::BASE64_STANDARD};
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let key = [7; 32];
+    let path = dir.path().join("secrets.json");
+    let store = SecretStore::new(&path, key);
+    assert_eq!(store.key_id(), hex::encode(Sha256::digest(key))[..8]);
+    store.ensure_schema().await.unwrap();
+    for (value, hint) in [
+        ("abc", ""),
+        ("abcd", "abcd"),
+        ("秘密あいうえお", "いうえお"),
+    ] {
+        let metadata = store
+            .set_async("token", value, Some("subscription"))
+            .await
+            .unwrap();
+        assert_eq!(metadata.last4.as_deref(), Some(hint));
+        assert_eq!(
+            store.get_async("token").await.unwrap().as_deref(),
+            Some(value)
+        );
+        assert!(store.list_metadata_async().await.unwrap()[0].decryptable);
+    }
+    for bytes in [
+        key.to_vec(),
+        hex::encode(key).into_bytes(),
+        BASE64_STANDARD.encode(key).into_bytes(),
+    ] {
+        let file = dir.path().join("master.key");
+        std::fs::write(&file, bytes).unwrap();
+        let decoded =
+            SecretStore::from_env_or_file(&path, "KOTOYOSE_TEST_UNUSED_KEY_VARIABLE", &file)
+                .unwrap();
+        assert_eq!(decoded.key_id(), store.key_id());
+        assert_eq!(
+            decoded.get_async("token").await.unwrap(),
+            store.get("token").unwrap()
+        );
+    }
+    assert!(store.delete_async("token").await.unwrap());
+    assert!(!store.delete_async("token").await.unwrap());
+}
+
+// 使い捨て PostgreSQL が指定された場合、独立に構築した v1 行と相互運用する。
+#[tokio::test]
+async fn postgres_secrets_exact_v1_aad_roundtrip_and_mismatched_key() {
+    use aes_gcm::{
+        Aes256Gcm, KeyInit, Nonce,
+        aead::{Aead, Payload},
+    };
+    use sha2::{Digest, Sha256};
+    use sqlx::Row;
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let key = [7; 32];
+    let store = SecretStore::new_postgres(pool.clone(), key);
+    store.ensure_schema().await.unwrap();
+    let name = format!("test-secret-{}", uuid::Uuid::new_v4());
+    let key_id = hex::encode(Sha256::digest(key))[..8].to_owned();
+    assert_eq!(store.key_id(), key_id);
+    let nonce = [42; 12];
+    let aad = format!("{name}|3|{key_id}");
+    let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+    let value = "v1-秘密-token";
+    let ciphertext = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: value.as_bytes(),
+                aad: aad.as_bytes(),
+            },
+        )
+        .unwrap();
+    sqlx::query("INSERT INTO kotoyose.secrets(name,purpose,ciphertext,nonce,key_id,last4,created_at,updated_at,version) VALUES($1,'api_key',$2,$3,$4,'oken',now(),now(),3)")
+        .bind(&name).bind(&ciphertext).bind(nonce.as_slice()).bind(&key_id).execute(&pool).await.unwrap();
+    assert_eq!(
+        store.get_async(&name).await.unwrap().as_deref(),
+        Some(value)
+    );
+    let other = SecretStore::new_postgres(pool.clone(), [8; 32]);
+    let metadata = other
+        .list_metadata_async()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.name == name)
+        .unwrap();
+    assert!(!metadata.decryptable);
+    assert_eq!(metadata.last4.as_deref(), Some("oken"));
+    assert!(other.get_async(&name).await.is_err());
+    let updated = store.set_async(&name, "new-token", None).await.unwrap();
+    assert_eq!(updated.version, 4);
+    let row = sqlx::query("SELECT ciphertext,nonce FROM kotoyose.secrets WHERE name=$1")
+        .bind(&name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let nonce: Vec<u8> = row.get("nonce");
+    let encrypted: Vec<u8> = row.get("ciphertext");
+    assert_eq!(nonce.len(), 12);
+    assert_eq!(
+        cipher
+            .decrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: &encrypted,
+                    aad: format!("{name}|4|{key_id}").as_bytes()
+                }
+            )
+            .unwrap(),
+        b"new-token"
+    );
+    assert!(
+        cipher
+            .decrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: &encrypted,
+                    aad: aad.as_bytes()
+                }
+            )
+            .is_err()
+    );
+    let (a, b) = tokio::join!(
+        store.set_async(&name, "first", None),
+        store.set_async(&name, "second", None)
+    );
+    let mut versions = [a.unwrap().version, b.unwrap().version];
+    versions.sort();
+    assert_eq!(versions, [5, 6]);
+    assert!(store.get_async(&name).await.unwrap().is_some());
+    assert!(store.delete_async(&name).await.unwrap());
+    assert!(!store.delete_async(&name).await.unwrap());
+}

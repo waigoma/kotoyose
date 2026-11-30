@@ -173,3 +173,35 @@ read();emit({'type':'result','is_error':True,'subtype':'error_rate_limit','error
         matches!(events.last(), Some(TurnEvent::Error { code, retryable: true, .. }) if code == "rate_limited")
     );
 }
+
+#[tokio::test]
+async fn migrated_subscription_token_is_passed_to_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+assert os.environ['CLAUDE_CODE_OAUTH_TOKEN']=='migrated-token'
+assert 'CLAUDE_CONFIG_DIR' not in os.environ
+v=read();emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id']}})
+read()
+emit({'type':'result','is_error':False,'session_id':'s'})
+"#,
+    );
+    let mut req = request();
+    req.resolved_secret = Some("migrated-token".into());
+    let events = collect(
+        ClaudeDriver {
+            binary,
+            auth: AuthConfig::Subscription {
+                config_dir: None,
+                home: None,
+            },
+        }
+        .run_turn(req)
+        .await
+        .unwrap(),
+        None,
+    )
+    .await;
+    success(&events, Some("s"));
+}

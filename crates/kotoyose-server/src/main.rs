@@ -75,7 +75,7 @@ async fn bootstrap() -> anyhow::Result<std::sync::Arc<AppState>> {
     } else {
         "memory"
     };
-    let secrets = load_secrets()?;
+    let secrets = load_secrets(&pool).await?;
     tracing::info!(
         storage = storage_mode,
         secrets_enabled = secrets.is_some(),
@@ -91,14 +91,7 @@ async fn bootstrap() -> anyhow::Result<std::sync::Arc<AppState>> {
     ))
 }
 
-fn load_secrets() -> anyhow::Result<Option<SecretStore>> {
-    let path = std::env::var("KOTOYOSE_SECRETS_PATH").unwrap_or_else(|_| "secrets.v2.json".into());
-    if let Some(encoded) = std::env::var("KOTOYOSE_SECRETS_KEY")
-        .ok()
-        .filter(|value| !value.is_empty())
-    {
-        return Ok(Some(SecretStore::from_encoded_key(path, &encoded)?));
-    }
+async fn load_secrets(pool: &StoragePool) -> anyhow::Result<Option<SecretStore>> {
     let key_file = std::env::var("KOTOYOSE_MASTER_KEY_FILE")
         .ok()
         .filter(|v| !v.is_empty())
@@ -107,18 +100,30 @@ fn load_secrets() -> anyhow::Result<Option<SecretStore>> {
             std::env::var_os("HOME")
                 .map(|h| PathBuf::from(h).join(".local/share/kotoyose/master.key"))
         });
-    if let Some(file) = key_file
-        && file.is_file()
-    {
-        let raw = std::fs::read(&file)
-            .with_context(|| format!("failed to read master key {}", file.display()))?;
-        if raw.len() == 32 {
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&raw);
-            return Ok(Some(SecretStore::new(path, key)));
-        }
+    let has_env = std::env::var("KOTOYOSE_SECRETS_KEY")
+        .ok()
+        .is_some_and(|v| !v.is_empty());
+    if !has_env && !key_file.as_ref().is_some_and(|f| f.is_file()) {
+        return Ok(None);
     }
-    Ok(None)
+    let path = std::env::var("KOTOYOSE_SECRETS_PATH")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let file = key_file.unwrap_or_default();
+    let store = SecretStore::from_env_or_file(
+        path.as_deref().unwrap_or("secrets.v2.json"),
+        "KOTOYOSE_SECRETS_KEY",
+        &file,
+    )
+    .with_context(|| "failed to load secrets master key")?;
+    if path.is_none()
+        && let Some(pg) = pool.pg_pool()
+    {
+        let store = store.with_postgres(pg);
+        store.ensure_schema().await?;
+        return Ok(Some(store));
+    }
+    Ok(Some(store))
 }
 
 async fn shutdown_signal() {

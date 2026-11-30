@@ -252,45 +252,13 @@ pub(crate) async fn execute(
                 }
             }
             let system_prompt: Vec<_> = system.iter().chain(&host_skills).cloned().collect();
-            let resolved_secret = match &connection.auth {
-                kotoyose_domain::AuthConfig::ApiKey {
-                    secret: Some(key), ..
-                } => state
-                    .secrets
-                    .read()
-                    .await
-                    .as_ref()
-                    .ok_or_else(|| {
-                        AppError::new(StatusCode::SERVICE_UNAVAILABLE, "secret store unavailable")
-                    })?
-                    .get(key)?,
-                _ => None,
-            };
-            let mut output_secrets: Vec<String> = resolved_secret.iter().cloned().collect();
-            if let kotoyose_domain::AuthConfig::ApiKey { env: Some(env), .. } = &connection.auth
-                && let Ok(value) = std::env::var(env)
-            {
-                output_secrets.push(value);
-            }
-            if let Some(store) = state.secrets.read().await.as_ref() {
-                for metadata in store.list_metadata()? {
-                    if let Some(value) = store.get(&metadata.name)? {
-                        output_secrets.push(value);
-                    }
-                }
-            }
-            for key in [
-                "ANTHROPIC_API_KEY",
-                "ANTHROPIC_AUTH_TOKEN",
-                "CLAUDE_CODE_OAUTH_TOKEN",
-                "OPENAI_API_KEY",
-                "XAI_API_KEY",
-                "GROK_API_KEY",
-            ] {
-                if let Ok(value) = std::env::var(key) {
-                    output_secrets.push(value);
-                }
-            }
+            let (resolved_secret, output_secrets) = super::admin_provider_auth::execution_secrets(
+                &state,
+                &config,
+                connection,
+                &alias.connection,
+            )
+            .await?;
             let cooldown_seconds = config
                 .pools
                 .get(&body.model)
