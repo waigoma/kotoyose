@@ -254,7 +254,10 @@ function renderDeclarationPrimary(entry, offer) {
   const hint = offer.capability && !enabled && !needsInstallerApproval
     ? text.declarationStep(step) || ((offer.is_native || offer.status === 'approved') && loginStates.get(provider.id)?.state === 'checking'
       ? text.declarationCheckingLogin : '') : '';
-  if (hint) primary.append(textLine('p', 'hint declaration-step', hint));
+  entry.stepHint.textContent = hint;
+  const pending = !offer.is_native && offer.status !== 'approved';
+  const state = pending ? 'Needs approval' : !offer.installed ? 'Not installed' : enabled ? 'In use' : step === 'login' ? 'Logged out' : 'Ready to enable';
+  entry.chip.replaceChildren(element('span', 'dot ' + (enabled ? 'positive' : 'warning')), element('span', '', state));
   if (approvalStep === 'review') {
     primary.append(primaryButton(offer.is_native ? text.declarationApproveInstaller : text.reviewApproval, () => entry.run(
       () => api(endpoint, { sha256: offer.sha256, capability: 'read' }), text.declarationApproved)));
@@ -311,16 +314,10 @@ function renderDeclarationPrimary(entry, offer) {
   } else if (step === 'login' && !offer.is_native) {
     entry.primaryLoginButton = primaryButton(text.logIn, () => startLogin(provider.id));
     primary.append(entry.primaryLoginButton);
-  } else if (step === 'use') {
-    primary.append(primaryButton(text.useOnChild, () => changeProviderPolicy(provider, 'adapters', true)));
   }
-  if (enabled) {
-    const stop = button(text.stopUsingOnChild, () => changeProviderPolicy(provider, 'adapters', false));
-    stop.disabled = !revision || policyBusy || Boolean(policyError);
-    primary.append(
-      textLine('span', 'status-ok', text.inUseOnChild),
-      stop,
-    );
+  if (!offer.installed && (offer.is_native || offer.status === 'approved')) {
+    if (source === 'official' && offer.can_install_official) primary.append(primaryButton(text.declarationInstallOfficial, () => runDeclarationInstaller(entry, endpoint, 'official')));
+    if (source === 'pinned' && offer.can_install_pinned) primary.append(primaryButton(text.declarationInstallPinned, () => runDeclarationInstaller(entry, endpoint, 'pinned')));
   }
   primary.disabled = closed || Boolean(entry.operation.busy);
 }
@@ -339,6 +336,7 @@ function renderDeclarationStatus(entry, endpoint) {
   }
   row.append(status, button(text.check, () => entry.run(
     () => api(`${endpoint}/check`, {}), text.declarationChecked)));
+  if (offer.can_update) row.append(button(text.update, () => runDeclarationInstaller(entry, endpoint, 'update')));
   return row;
 }
 
@@ -392,7 +390,9 @@ async function runDeclarationInstaller(entry, endpoint, mode) {
 function renderDeclarationSource(entry, endpoint) {
   const { offer } = entry;
   const installer = offer.official_installer;
-  const section = element('div', 'form');
+  const section = element('details', 'form declaration-install-options');
+  section.open = entry.source === 'custom';
+  section.append(element('summary', '', 'Install options'));
   const label = element('label', 'declaration-source-row');
   const select = element('select', 'input');
   for (const name of ['official', 'pinned', 'custom']) {
@@ -438,18 +438,13 @@ function renderDeclarationSource(entry, endpoint) {
       if (offer.can_install_official) {
         const install = () => runDeclarationInstaller(entry, endpoint, 'official');
         if (offer.installed) installPanel.append(button(text.declarationReinstallOfficial, install));
-        else actions.append(primaryButton(text.declarationInstallOfficial, install));
-      }
-      if (offer.can_update) {
-        const update = button(text.update, () => runDeclarationInstaller(entry, endpoint, 'update'));
-        update.title = installer.update_command;
-        actions.append(update);
+        
       }
     } else if (entry.source === 'pinned') {
       const version = offer.artifacts?.[0]?.version || offer.version;
       if (version) mode.append(element('p', 'hint', text.declarationPinnedVersion(version)));
       if (offer.can_install_pinned && !offer.pinned_installed) {
-        actions.append(primaryButton(text.declarationInstallPinned, () => runDeclarationInstaller(entry, endpoint, 'pinned')));
+        if (offer.installed) actions.append(button(text.declarationInstallPinned, () => runDeclarationInstaller(entry, endpoint, 'pinned')));
       }
     }
     if (actions.children.length) mode.append(actions);
@@ -458,6 +453,7 @@ function renderDeclarationSource(entry, endpoint) {
     if (select.value === 'custom') {
       entry.customPathDraft = offer.custom_path || offer.resolved_path || '';
       entry.source = 'custom';
+      section.open = true;
       showMode();
       entry.refreshPrimary();
     } else {
@@ -597,13 +593,17 @@ function renderDeclarationCard(offer, payload, previous, catalogProvider) {
     checks.append(quota.wrapper);
     entry.quota = quota.input;
   }
-  content.append(primary);
-  cli.append(renderDeclarationStatus(entry, endpoint));
-  if (source) cli.append(renderDeclarationSource(entry, endpoint));
+  const chip = element('span', 'chip chip-state');
+  const stepHint = element('p', 'hint declaration-step');
+  Object.assign(entry, { chip, stepHint });
+  header.append(chip, primary);
+  content.append(stepHint);
+  const pending = !offer.is_native && offer.status !== 'approved';
+  if (!pending) cli.append(renderDeclarationStatus(entry, endpoint));
+  if (source && !pending) cli.append(renderDeclarationSource(entry, endpoint));
   else entry.pathInput = undefined;
   content.append(cli);
-  if (source || offer.quota_provider != null) content.append(checks);
-  else if (provider.local_login) details.append(checks);
+  if (offer.installed && !pending) content.append(checks);
   if (provider.local_login) {
     const login = element('div', 'form');
     Object.assign(entry, { login, cliAvailable: true });
@@ -794,8 +794,8 @@ function renderLogin(card) {
   const line = element('div', 'status-row');
   line.append(status);
   const signedInState = ['logged_in', 'logged_out'].includes(view.state);
-  if ((!card.declaration || card.offer?.is_native) && (signedInState || (['unknown', 'failed', 'cancelled'].includes(view.state) && card.cliAvailable))) {
-    card.loginButton = button(text.logIn, () => startLogin(provider.id));
+  if ((signedInState || (['unknown', 'failed', 'cancelled'].includes(view.state) && card.cliAvailable))) {
+    card.loginButton = button(view.state === 'logged_in' ? 'Re-login' : text.logIn, () => startLogin(provider.id));
     if (view.state === 'logged_out') card.loginButton.className += ' btn-primary';
     line.append(card.loginButton);
   }

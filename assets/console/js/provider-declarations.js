@@ -60,9 +60,15 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
       }
       main.append(details);
     }
+    const article = el("article", { class: "decl-item candidate-item" });
     const actions = el("div", { class: "candidate-actions" });
     if (preset && (!installed || outdated) && onOffer) actions.append(action(installed ? "Update preset" : "Offer to children", () => onOffer(item.id), "btn-primary"));
-    if (active && !invalid && onEdit) actions.append(action("Edit JSON", () => onEdit(active)));
+    if (active && !invalid && onEdit) {
+      const edit = action("Edit", () => onEdit(active, article, edit));
+      edit.setAttribute("aria-controls", "declaration-builder");
+      edit.setAttribute("aria-expanded", "false");
+      actions.append(edit);
+    };
     const hasPinnedArtifacts = Boolean(summary.artifacts.length || declaration.platforms?.some((p) =>
       p.has_pinned || (p.version && p.version !== "official")));
     if (!invalid && onBump && hasPinnedArtifacts && (!hasOfficial || active)) {
@@ -98,7 +104,8 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
       }
     }
     if (installed && onRemove) actions.append(action("Remove", () => onRemove(active?.filename || item.id), "btn-quiet-danger"));
-    list.append(el("article", { class: "decl-item candidate-item" }, main, actions));
+    article.append(main, actions);
+    list.append(article);
   };
   for (const preset of presets) appendRow(preset, preset);
   for (const row of rows) if (!presets.some((preset) => preset.id === row.id)) appendRow(row);
@@ -113,7 +120,25 @@ export function mountDeclarationCatalog(parent, catalog) {
   const form = el("div", { class: "form" });
   const json = el("div", { class: "form" });
   const builder = el("div", { class: "decl-builder sub-section form", id: "declaration-builder", hidden: true });
-  const openBuilder = (open) => { builder.hidden = !open; custom.setAttribute("aria-expanded", String(open)); };
+  const createSlot = el("div", { class: "decl-create-slot" });
+  const heading = el("h3", { class: "sub-title" });
+  let selectedArticle = null;
+  let selectedButton = null;
+  const openBuilder = (open, row = null, article = null, trigger = null) => {
+    if (selectedArticle) selectedArticle.className = "decl-item candidate-item";
+    selectedButton?.setAttribute("aria-expanded", "false");
+    selectedArticle = open ? article : null;
+    selectedButton = open ? trigger : null;
+    builder.hidden = !open;
+    custom.setAttribute("aria-expanded", String(open && !row));
+    if (!open) return;
+    if (article) article.className += " decl-item-selected";
+    trigger?.setAttribute("aria-expanded", "true");
+    heading.textContent = row ? `Editing ${row.display_name || row.id}` : "Create custom provider";
+    templateControls.hidden = Boolean(row) || !catalog.bundled?.length;
+    (article || createSlot).append(builder);
+    builder.scrollIntoView?.({ block: "nearest" });
+  };
   let base = {};
   let fields = {};
   let platforms = [];
@@ -273,7 +298,7 @@ export function mountDeclarationCatalog(parent, catalog) {
     updateDriver();
     form.append(acpHint, el("div", { class: "form-actions" },
       button("Preview JSON", () => { build(); show("json"); }),
-      el("div", { class: "form-actions-end" }, button("Save & offer to children", async () => { build(); await save(); }, true))));
+      el("div", { class: "form-actions-end" }, button("Cancel", () => openBuilder(false)), button("Save & offer to children", async () => { build(); await save(); }, true))));
   };
   const build = () => {
     const id = fields.id.value.trim();
@@ -345,8 +370,8 @@ export function mountDeclarationCatalog(parent, catalog) {
   };
   const refresh = (next) => {
     catalog = next;
-    offered.replaceChildren(renderDeclarationCatalog(catalog, { onRemove: remove, onEdit: (row) => {
-      load(row.document); openBuilder(true); show("json");
+    offered.replaceChildren(renderDeclarationCatalog(catalog, { onRemove: remove, onEdit: (row, article, trigger) => {
+      load(row.document); openBuilder(true, row, article, trigger); show("form");
     }, onOffer: async (id) => {
       refresh(await api.installBundledProviderDeclaration(id)); success("Provider offered to children.");
     }, onBump: async (id, version, apply) => {
@@ -390,12 +415,13 @@ export function mountDeclarationCatalog(parent, catalog) {
     load(template.document); show("form");
   });
   const templateControls = el("div", { class: "probe-actions" }, templateSelect, templateButton);
-  const custom = button("+ Custom provider", () => openBuilder(builder.hidden));
+  const custom = button("+ Custom provider", () => { load("{}"); show("form"); openBuilder(true); });
   custom.setAttribute("aria-controls", "declaration-builder");
   custom.setAttribute("aria-expanded", "false");
-  builder.append(el("div", { class: "sub-head" },
+  builder.append(el("div", { class: "sub-head" }, heading, button("Close", () => openBuilder(false))), el("div", { class: "sub-head" },
     el("div", { class: "seg-group", "aria-label": "Declaration editor mode" }, formTab, jsonTab),
-    el("div", { class: "probe-actions" }, templateControls, button("Close", () => openBuilder(false)))), form, json);
+    el("div", { class: "probe-actions" }, templateControls)), form, json);
+  createSlot.append(builder);
   populate();
   show("form");
   refresh(catalog);
@@ -403,5 +429,5 @@ export function mountDeclarationCatalog(parent, catalog) {
     el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "Optional CLI providers for children"), custom),
     el("div", { class: "card-body form" },
       el("p", { class: "hint" }, "Host can offer extra CLI providers like Grok Build to connected children. Each child owner approves and installs them locally."),
-      offered, builder, message));
+      createSlot, offered, message));
 }

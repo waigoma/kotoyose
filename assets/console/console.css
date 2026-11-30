@@ -2410,3 +2410,16 @@ p.card-body.muted {
     grid-template-columns: 1fr;
   }
 }
+
+/* Host declaration editor and provider header. */
+#data-declarations .decl-builder { padding: 16px; background: var(--bg-raised, #202530); border: 1px solid var(--border, #394150); border-radius: 10px; gap: 16px; margin: 0; width: 100%; box-sizing: border-box; }
+#data-declarations .decl-builder[hidden],
+#data-declarations .decl-create-slot:empty,
+#data-declarations .decl-create-slot:has(> [hidden]),
+#data-declarations p[role="status"]:empty { display: none; }
+#data-declarations .decl-item-selected { border-color: var(--accent, #8ba9ff); flex-wrap: wrap; }
+#data-declarations .decl-item > .decl-builder { flex-basis: 100%; grid-column: 1 / -1; }
+#data-declarations .decl-builder .sub-section { margin: 0; padding: 0; display: grid; gap: 12px; }
+#data-declarations .decl-builder .form { gap: 16px; }
+.providers-header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.providers-header-actions .providers-toolbar { margin: 0; padding: 0; }

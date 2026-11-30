@@ -213,3 +213,17 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 }
 .declaration-command [role="status"] { grid-column: 1 / -1; }
 .declaration-command [role="status"]:empty { display: none; }
+
+.provider-card .card-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.provider-card .provider-heading { margin-right: auto; }
+.provider-card .card-head > .actions { margin: 0; padding: 0; min-width: 0; }
+.provider-card .card-body.form { gap: 12px; }
+.provider-card .card-body > :empty { display: none; }
+/* 非表示・空のセクションを挟んでも二重線にならないよう、中身のある要素同士の間だけに区切り線を引く。 */
+.provider-card .card-body > :not(:empty) ~ :not(:empty) { border-top: 1px solid var(--border, #30363d); padding-top: 12px; }
+.provider-card .status-row { display: flex; align-items: center; gap: 8px; }
+.provider-card .row-status { flex: 1; min-width: 0; }
+.provider-card .declaration-cli-status { display: flex; gap: 8px; flex-wrap: wrap; }
+.provider-card .chip-state { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.provider-card .declaration-step:empty { display: none; }
+.provider-card .unrestricted-review { flex-basis: 100%; }

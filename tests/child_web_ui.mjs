@@ -1480,7 +1480,9 @@ test('use on this child saves the declaration id, not its driver', async () => {
   });
   await flush();
   const card = ui.elements.get('component-rows').querySelectorAll('article')[0];
-  await findButton(card, 'Use on this child').listeners.get('click')();
+  const enable = card.querySelectorAll('input').find((node) => node.type === 'checkbox');
+  enable.checked = true;
+  await enable.onchange();
   await flush();
   assert.deepEqual(policy.adapters, ['grok-build']);
 });
@@ -1510,11 +1512,13 @@ test('an enabled declaration shows that it is in use and can be stopped', async 
   await flush();
   const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
   assert.equal(findButton(card(), 'Use on this child'), undefined);
-  assert.ok(card().querySelectorAll('span').some((item) => item.textContent === 'In use on this child'));
-  await findButton(card(), 'Stop using on this child').listeners.get('click')();
+  assert.ok(card().querySelectorAll('span').some((item) => item.textContent === 'In use'));
+  const disable = card().querySelectorAll('div').find((node) => node.className === 'checks').querySelectorAll('input')[0];
+  disable.checked = false;
+  await disable.onchange();
   await flush();
   assert.deepEqual(policy.adapters, []);
-  assert.ok(findButton(card(), 'Use on this child'));
+  assert.equal(findButton(card(), 'Use on this child'), undefined);
 });
 
 for (const installed of [false, true]) test(`official install controls when CLI is ${installed ? 'installed' : 'missing'}`, async () => {
@@ -1546,12 +1550,12 @@ for (const installed of [false, true]) test(`official install controls when CLI 
     assert.ok(!panel.open && !panel.attributes.has('open'));
     assert.equal(panel.children[0].textContent, 'Install / reinstall command');
     assert.equal(reinstall.parentElement, panel);
-    assert.equal(update.parentElement.className, 'actions');
-    assert.equal(update.parentElement.parentElement, panel.parentElement);
+    assert.equal(update.parentElement.className, 'status-row');
+    assert.ok(card.querySelectorAll('fieldset').includes(update.parentElement.parentElement));
     assert.equal(install, undefined);
   } else {
     assert.equal(panel.tagName, 'div');
-    assert.equal(install.parentElement.parentElement, panel);
+    assert.equal(install.parentElement.parentElement.className, 'card-head');
     assert.match(install.className, /btn-primary/);
     assert.equal(reinstall, undefined);
     assert.equal(update, undefined);
@@ -1616,12 +1620,16 @@ for (const [provider, driver, capability] of [
   await findButton(card(), 'Log in').listeners.get('click')();
   await flush();
   assert.equal(login, 'logged_in');
-  assert.ok(findButton(card(), 'Log in'));
-  await findButton(card(), 'Use on this child').listeners.get('click')();
+  assert.ok(findButton(card(), 'Re-login'));
+  const enable = card().querySelectorAll('div').find((node) => node.className === 'checks').querySelectorAll('input')[0];
+  enable.checked = true;
+  await enable.onchange();
   await flush();
   assert.deepEqual(policy.adapters, [driver]);
-  assert.ok(card().querySelectorAll('span').some((item) => item.textContent === 'In use on this child'));
-  await findButton(card(), 'Stop using on this child').listeners.get('click')();
+  assert.ok(card().querySelectorAll('span').some((item) => item.textContent === 'In use'));
+  const disable = card().querySelectorAll('div').find((node) => node.className === 'checks').querySelectorAll('input')[0];
+  disable.checked = false;
+  await disable.onchange();
   await flush();
   assert.deepEqual(policy.adapters, []);
   assert.ok(findButton(card(), 'Approve installer'));
