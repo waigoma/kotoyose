@@ -1913,3 +1913,34 @@ for (const matched of [true, false]) test(`unsupported declaration is unavailabl
   assert.equal(group.querySelectorAll('summary')[0].textContent, 'Not available on this child');
   assert.deepEqual(group.querySelectorAll('li').map((node) => node.textContent), ['Cursor — Not available on windows-x64.']);
 });
+
+test('bundled host declarations merge with the matching available built-in card', async () => {
+  // Host の同梱宣言 ID (cursor-cli 等) と Child カタログ ID (cursor 等) が違っても 1 枚に統合する。
+  const catalog = JSON.parse(readFileSync(new URL('../assets/child_components.json', import.meta.url), 'utf8')).providers;
+  const offers = [['agy-cli', 'Antigravity'], ['cursor-cli', 'Cursor'], ['grok-build', 'Grok Build']]
+    .map(([id, name], index) => ({
+      id, profile_id: id, display_name: name, capability: 'read', status: 'pending', sha256: String(index).repeat(64),
+    }));
+  const ui = browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/components') return [200, {
+      providers: catalog, native_runtime: true, can_manage_packages: false, needs_reinstall: [],
+      installed: catalog.map(({ id }) => ({
+        id, packages: {}, system_cli: true, bundled_cli: false, choice: 'system',
+        turns_supported: true, sdk_importable: false, managed_available: true,
+      })),
+    }];
+    if (path === '/api/provider-declarations') return [200, { offers }];
+    return [200, {}];
+  });
+  await flush();
+  ui.showProviders();
+  await flush();
+  const titles = ui.elements.get('component-rows').querySelectorAll('article')
+    .map((card) => card.querySelectorAll('h2')[0].textContent);
+  for (const [, name] of offers.map((offer) => [offer.id, offer.display_name])) {
+    assert.equal(titles.filter((title) => title === name).length, 1, `${name} rendered once: ${titles.join(', ')}`);
+  }
+});
