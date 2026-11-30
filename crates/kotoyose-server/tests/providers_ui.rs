@@ -369,7 +369,8 @@ async fn console_crud_settings_machine_and_tools_contracts() {
     assert!(tools["tools"].is_array());
     assert_eq!(tools["connections"]["grok"]["profile"], "grok-build");
     for provider in ["claude", "codex", "cursor", "grok", "antigravity"] {
-        assert_eq!(tools["connections"][provider]["child_login"], false);
+        assert_eq!(tools["connections"][provider]["child_login"], true);
+        assert_eq!(tools["connections"][provider]["host_login"], true);
     }
 }
 
@@ -837,4 +838,168 @@ async fn migrated_claude_subscription_uses_existing_secret_without_reentry() {
     assert_eq!(row["state"]["auth"], "ok");
     assert_eq!(row["state"]["quota"], json!([]));
     assert!(!value.to_string().contains("existing-v1-token"));
+}
+
+#[tokio::test]
+async fn interactive_child_login_enforces_csrf_conflicts_validation_and_stream_lifecycle() {
+    use kotoyose_protocol::Frame;
+    let mut config = ConfigV2::default();
+    let mut connection = conn("claude", json!({"kind":"subscription"}));
+    connection.on = Placement::Child("desktop".into());
+    config.connections.insert("interactive".into(), connection);
+    let state = AppState::new(
+        config,
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        None,
+    );
+    let app = build_router(state.clone());
+    let (outbox, mut received) = tokio::sync::mpsc::channel(16);
+    state.child_hub.register_child("desktop", outbox);
+    let path = "/admin/connections/interactive/login";
+    assert_eq!(
+        request(&app, "POST", path, json!({}), false).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let child_state = state.clone();
+    let child = tokio::spawn(async move {
+        let start = received.recv().await.unwrap();
+        assert_eq!(start.kind, "login");
+        assert_eq!(
+            start.payload["command"],
+            json!(["auth", "login", "--claudeai"])
+        );
+        child_state
+            .child_hub
+            .handle_incoming_frame(
+                "desktop",
+                Frame {
+                    stream: start.stream,
+                    kind: "login_output".into(),
+                    payload: json!({"url":"https://claude.ai/oauth/authorize","user_code":null}),
+                },
+            )
+            .await
+            .unwrap();
+        let input = received.recv().await.unwrap();
+        assert_eq!(input.stream, start.stream);
+        assert_eq!(input.kind, "login_input");
+        assert_eq!(input.payload["code"], "accepted-code");
+        child_state
+            .child_hub
+            .handle_incoming_frame(
+                "desktop",
+                Frame {
+                    stream: start.stream,
+                    kind: "login_exit".into(),
+                    payload: json!({"returncode":0,"success":true}),
+                },
+            )
+            .await
+            .unwrap();
+        received
+    });
+    let (status, started) = request(&app, "POST", path, json!({}), true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(started["status"], "awaiting_code");
+    assert_eq!(started["flow"], "paste_code");
+    assert_eq!(started["url"], "https://claude.ai/oauth/authorize");
+    assert_eq!(
+        request(&app, "POST", path, json!({}), true).await.0,
+        StatusCode::CONFLICT
+    );
+    let session_path = format!("{path}/{}", started["session_id"].as_str().unwrap());
+    let code_path = format!("{session_path}/code");
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &code_path,
+            json!({"code":"accepted-code"}),
+            false
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    for invalid in ["", "has space", "line\ninjection"] {
+        assert_eq!(
+            request(&app, "POST", &code_path, json!({"code":invalid}), true)
+                .await
+                .0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    assert_eq!(
+        request(&app, "DELETE", &session_path, json!({}), false)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &code_path,
+            json!({"code":"accepted-code"}),
+            true
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let mut received = child.await.unwrap();
+    for _ in 0..20 {
+        let (_, snapshot) = request(&app, "GET", &session_path, json!({}), false).await;
+        if snapshot["status"] == "succeeded" {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        request(&app, "GET", &session_path, json!({}), false)
+            .await
+            .1["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        request(&app, "GET", &format!("{path}/unknown"), json!({}), false)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    let cancel_state = state.clone();
+    let cancel_child = tokio::spawn(async move {
+        let start = received.recv().await.unwrap();
+        assert_eq!(start.kind, "login");
+        cancel_state
+            .child_hub
+            .handle_incoming_frame(
+                "desktop",
+                Frame {
+                    stream: start.stream,
+                    kind: "login_output".into(),
+                    payload: json!({"url":"https://claude.com/oauth"}),
+                },
+            )
+            .await
+            .unwrap();
+        let cancel = received.recv().await.unwrap();
+        assert_eq!(cancel.stream, start.stream);
+        assert_eq!(cancel.kind, "login_cancel");
+    });
+    let (status, next) = request(&app, "POST", path, json!({}), true).await;
+    assert_eq!(status, StatusCode::OK);
+    let next_path = format!("{path}/{}", next["session_id"].as_str().unwrap());
+    assert_eq!(
+        request(&app, "DELETE", &next_path, json!({}), true).await.1["status"],
+        "cancelled"
+    );
+    cancel_child.await.unwrap();
+    assert_eq!(
+        request(&app, "GET", &next_path, json!({}), false).await.1["status"],
+        "cancelled"
+    );
 }

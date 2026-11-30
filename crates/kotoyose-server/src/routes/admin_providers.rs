@@ -33,7 +33,7 @@ pub(crate) fn provider(conn: &Connection) -> &str {
 }
 
 // v2 の省略時 local と明示 local は区別できないため、alias が一意な場合だけ補う。
-fn place(config: &ConfigV2, id: &str, conn: &Connection) -> Placement {
+pub(crate) fn place(config: &ConfigV2, id: &str, conn: &Connection) -> Placement {
     if conn.on != Placement::Local {
         return conn.on.clone();
     }
@@ -86,7 +86,7 @@ pub(crate) fn connection_view(config: &ConfigV2, id: &str, conn: &Connection) ->
 fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
-fn expand(path: &str) -> PathBuf {
+pub(crate) fn expand(path: &str) -> PathBuf {
     path.strip_prefix("~/")
         .map_or_else(|| PathBuf::from(path), |p| home().join(p))
 }
@@ -111,7 +111,7 @@ fn managed_grok() -> Vec<PathBuf> {
     paths.sort();
     paths
 }
-fn binary(provider: &str) -> PathBuf {
+pub(crate) fn binary(provider: &str) -> PathBuf {
     match provider {
         "claude" => "claude".into(),
         "codex" => "codex".into(),
@@ -710,7 +710,7 @@ pub(crate) async fn machine_drivers() -> Value {
 pub async fn tools(_admin: RequireAdmin) -> Json<Value> {
     let tools = join_all(managed_grok().into_iter().map(|path| async move { let v = version(&path).await; json!({"profile":"grok-build","provider":"grok","version":path.parent().and_then(|p|p.file_name()).map(|n|n.to_string_lossy()),"installed":v.is_some(),"path":path,"binary_version":v}) })).await;
     Json(
-        json!({"tools":tools,"connections":{"claude":{"child_login":false},"codex":{"child_login":false},"cursor":{"profile":"cursor-cli","child_login":false},"antigravity":{"profile":"agy-cli","child_login":false},"grok":{"profile":"grok-build","child_login":false}}}),
+        json!({"tools":tools,"connections":{"claude":{"child_login":true,"host_login":true},"codex":{"child_login":true,"host_login":true},"cursor":{"profile":"cursor-cli","child_login":true,"host_login":true},"antigravity":{"profile":"agy-cli","child_login":true,"host_login":true},"grok":{"profile":"grok-build","child_login":true,"host_login":true}}}),
     )
 }
 /// 秘密設定は参照または表示用ヒントにし、内部の移行情報を除外する。

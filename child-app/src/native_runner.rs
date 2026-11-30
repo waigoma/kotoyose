@@ -2,6 +2,7 @@
 mod collect;
 pub(crate) mod declarations;
 mod instructions;
+mod login;
 #[cfg(any(windows, test))]
 mod windows;
 
@@ -41,6 +42,7 @@ pub(crate) fn features(platform: &str, app_update: bool) -> Vec<&'static str> {
     let mut features = vec![
         "codex-turns",
         "login-status",
+        "cli-login/1",
         "provider-data/1",
         "workspace-policy/1",
         "session-collect/1",
@@ -74,6 +76,7 @@ pub(crate) async fn serve(
     let runtime = Arc::new(RuntimeDispatcher::default());
     let mut tasks = JoinSet::new();
     let mut cancel = HashMap::<u32, oneshot::Sender<()>>::new();
+    let mut login_inputs = HashMap::<u32, mpsc::Sender<String>>::new();
     if emit(
         &sender,
         Frame::new(0, "runner_ready", json!({"ipc": IPC,"version":VERSION})),
@@ -86,7 +89,7 @@ pub(crate) async fn serve(
     loop {
         tokio::select! {
             Some(result) = tasks.join_next(), if !tasks.is_empty() => {
-                if let Ok(id) = result { cancel.remove(&id); }
+                if let Ok(id) = result { cancel.remove(&id); login_inputs.remove(&id); }
             }
             frame = pipe.next() => {
                 let id = frame.envelope.stream;
@@ -98,6 +101,15 @@ pub(crate) async fn serve(
                     return;
                 }
                 if kind == "runner_init" { continue; }
+                if kind == "login_input" {
+                    if let Some(input) = login_inputs.get(&id)
+                        && let Ok(payload) = frame.payload()
+                        && let Some(code) = payload["code"].as_str()
+                        && let Ok(code) = kotoyose_runtime::login::validate_login_code(code) {
+                        let _ = input.try_send(code);
+                    }
+                    continue;
+                }
                 if matches!(kind, "cancel" | "turn_cancel" | "release" | "status_cancel" | "session_collect_cancel" | "login_cancel" | "quota_cancel") {
                     if let Some(stop) = cancel.remove(&id) { let _ = stop.send(()); }
                     continue;
@@ -113,19 +125,29 @@ pub(crate) async fn serve(
                 if cancel.contains_key(&id) { continue; }
                 let (stop, stopped) = oneshot::channel();
                 cancel.insert(id, stop);
+                let (input, inputs) = mpsc::channel(4);
+                if operation == Operation::Login { login_inputs.insert(id, input); }
                 let home = home.clone();
                 let sender = sender.clone();
                 let fingerprint = fingerprint.clone();
                 let registry = registry.clone();
                 let runtime = runtime.clone();
                 tasks.spawn_local(async move {
-                    let work = execute(&home, &fingerprint, &frame, &sender, registry, runtime);
+                    let work = execute(&home, &fingerprint, &frame, &sender, registry, runtime, inputs);
                     let result = tokio::select! {
-                        _ = stopped => Ok(()),
+                        _ = stopped => {
+                            if operation == Operation::Login {
+                                let _ = emit(&sender, Frame::new(id,"login_exit",json!({"returncode":-1,"success":false,"cancelled":true}))).await;
+                            }
+                            Ok(())
+                        },
                         result = work => result,
                     };
                     if let Err(error) = result {
-                        let _ = emit(&sender, operation.error(id, &kotoyose_storage::importer::redact(&error.to_string()), "")).await;
+                        let message = if operation == Operation::Login {
+                            kotoyose_runtime::login::sanitize_login_error(&error.to_string(), "login failed")
+                        } else { kotoyose_storage::importer::redact(&error.to_string()) };
+                        let _ = emit(&sender, operation.error(id, &message, "")).await;
                     }
                     let _ = emit(&sender, Frame::new(0,"runner_stream_done",json!({"stream":id}))).await;
                     id
@@ -148,11 +170,15 @@ async fn execute(
     sender: &mpsc::Sender<Event>,
     registry: Arc<ApprovalRegistry>,
     runtime: Arc<RuntimeDispatcher>,
+    inputs: mpsc::Receiver<String>,
 ) -> Result<()> {
     let policy = policy(home)?;
     let payload = frame.payload()?;
     let id = frame.envelope.stream;
     match Operation::start(&frame.envelope.kind) {
+        Some(Operation::Login) => {
+            login::run(home, fingerprint, &policy, &payload, sender, id, inputs).await
+        }
         Some(Operation::Turn) => {
             let (driver, mut request) = resolve_turn(home, fingerprint, &policy, &payload)?;
             if payload["conversation_key"]
@@ -659,19 +685,31 @@ fn provider_command(
         _ => {
             let id = payload["profile"].as_str().unwrap_or(provider);
             allowed(policy, &[id, provider, "cli.acp", "acp"])?;
-            let approval = home
-                .join("provider-declarations/approved")
-                .join(format!("{id}.json"));
-            safe_id(id)?;
-            if approval.exists() {
-                let row = approved_declaration(
-                    home,
-                    fingerprint,
-                    id,
-                    payload["declaration_sha256"].as_str(),
-                )?;
-                return Ok(installer::managed_command(&row, &artifact_root(home))?);
-            }
+        }
+    }
+    provider_binary(home, fingerprint, payload, provider)
+}
+
+fn provider_binary(
+    home: &Path,
+    fingerprint: &str,
+    payload: &Value,
+    provider: &str,
+) -> Result<Vec<String>> {
+    if !matches!(provider, "claude" | "codex") {
+        let id = payload["profile"].as_str().unwrap_or(provider);
+        let approval = home
+            .join("provider-declarations/approved")
+            .join(format!("{id}.json"));
+        safe_id(id)?;
+        if approval.exists() {
+            let row = approved_declaration(
+                home,
+                fingerprint,
+                id,
+                payload["declaration_sha256"].as_str(),
+            )?;
+            return Ok(installer::managed_command(&row, &artifact_root(home))?);
         }
     }
     let binary = match provider {

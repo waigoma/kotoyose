@@ -39,6 +39,7 @@ pub struct ChildHub {
     codes: Mutex<HashMap<String, (String, Instant)>>,
     next: std::sync::atomic::AtomicU64,
     controls: Mutex<HashMap<(String, u64), Control>>,
+    logins: Mutex<HashMap<(String, u64), mpsc::Sender<Frame>>>,
 }
 impl ChildHub {
     /// 同名接続を置き換え、古い接続の切断から守る世代 ID を返す。
@@ -53,7 +54,8 @@ impl ChildHub {
         info: Option<ChildHelloInfo>,
     ) -> String {
         let id = uuid::Uuid::new_v4().to_string();
-        self.children.lock().expect("children").insert(
+        let mut children = self.children.lock().expect("children");
+        children.insert(
             name.into(),
             Child {
                 info,
@@ -69,6 +71,11 @@ impl ChildHub {
             .lock()
             .expect("controls")
             .retain(|(child, _), _| child != name);
+        self.logins
+            .lock()
+            .expect("logins")
+            .retain(|(child, _), _| child != name);
+        drop(children);
         id
     }
     /// 接続中の Child の hello 情報を返す。未接続・未通知は None。
@@ -102,6 +109,10 @@ impl ChildHub {
                 .lock()
                 .expect("turns")
                 .retain(|(child, _), _| child != name);
+            self.logins
+                .lock()
+                .expect("logins")
+                .retain(|(child, _), _| child != name);
         }
     }
     /// 管理者による削除。進行中の turn も終了させる。
@@ -116,6 +127,10 @@ impl ChildHub {
             .lock()
             .expect("turns")
             .retain(|(c, _), _| c != name);
+        self.logins
+            .lock()
+            .expect("logins")
+            .retain(|(child, _), _| child != name);
     }
     /// 接続中の Child 名のスナップショットを返す。
     pub fn names(&self) -> Vec<String> {
@@ -153,6 +168,41 @@ impl ChildHub {
             .map(|c| c.outbox.clone())
             .ok_or(RuntimeError::CapacityExhausted)?;
         tx.send(frame).await.map_err(|_| RuntimeError::Cancelled)
+    }
+
+    /// オンラインの Child で対話ログインを開始する。返した relay の破棄で中止する。
+    /// payload は呼び出し側と Child の双方で固定の provider/command 契約を検証する。
+    pub async fn start_login(
+        self: &Arc<Self>,
+        name: &str,
+        payload: Value,
+    ) -> Result<LoginRelay, RuntimeError> {
+        let stream = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 2;
+        if stream > kotoyose_protocol::MAX_STREAM {
+            return Err(RuntimeError::CapacityExhausted);
+        }
+        let (tx, rx) = mpsc::channel(16);
+        let (generation, outbox) = {
+            // 登録と世代の取得を一緒に行い、再接続で古い relay を確実に閉じる。
+            let children = self.children.lock().expect("children");
+            let child = children.get(name).ok_or(RuntimeError::CapacityExhausted)?;
+            self.logins
+                .lock()
+                .expect("logins")
+                .insert((name.into(), stream), tx);
+            (child.id.clone(), child.outbox.clone())
+        };
+        let relay = LoginRelay {
+            hub: self.clone(),
+            name: name.into(),
+            generation,
+            stream,
+            outbox,
+            rx,
+            terminal: false,
+        };
+        relay.send("login", payload).await?;
+        Ok(relay)
     }
     /// 管理要求を送り、対応する result/done を最大 30 秒待つ。collect は batch も返す。
     pub async fn request_control(
@@ -289,6 +339,22 @@ impl ChildHub {
         name: &str,
         frame: Frame,
     ) -> Result<(), RuntimeError> {
+        if matches!(
+            frame.kind.as_str(),
+            "login_output" | "login_exit" | "login_error"
+        ) {
+            let key = (name.to_owned(), frame.stream);
+            let mut logins = self.logins.lock().expect("logins");
+            let terminal = frame.kind != "login_output";
+            if let Some(tx) = logins.get(&key) {
+                // 停止した HTTP 読み手や過剰な Child 出力で mTLS 全体を止めない。
+                let failed = tx.try_send(frame).is_err();
+                if terminal || failed {
+                    logins.remove(&key);
+                }
+            }
+            return Ok(());
+        }
         {
             let key = (name.to_owned(), frame.stream);
             let mut controls = self.controls.lock().expect("controls");
@@ -465,6 +531,90 @@ impl ChildHub {
         Ok(())
     }
 }
+/// 一つの Child 接続世代に束縛された対話ログインの入出力。
+/// 終端受信・切断後の入力は失敗し、未完了のまま破棄すると best-effort で中止する。
+pub struct LoginRelay {
+    hub: Arc<ChildHub>,
+    name: String,
+    generation: String,
+    stream: u64,
+    outbox: mpsc::Sender<Frame>,
+    rx: mpsc::Receiver<Frame>,
+    terminal: bool,
+}
+
+impl LoginRelay {
+    /// URL/ユーザーコードまたは終端フレームを返す。切断・完了後は None。
+    pub async fn recv(&mut self) -> Option<Frame> {
+        if self.terminal {
+            return None;
+        }
+        let frame = self.rx.recv().await;
+        self.terminal = frame
+            .as_ref()
+            .is_none_or(|frame| matches!(frame.kind.as_str(), "login_exit" | "login_error"));
+        frame
+    }
+
+    /// 検証済みの認証コードを同じ stream へ送る。接続世代の変更時は失敗する。
+    pub async fn submit_code(&self, code: &str) -> Result<(), RuntimeError> {
+        self.send("login_input", json!({"code":code})).await
+    }
+
+    /// 同じ stream へ中止を送り、ローカルの受信待ちも終了させる。
+    pub async fn cancel(&self) -> Result<(), RuntimeError> {
+        let result = self.send("login_cancel", json!({})).await;
+        self.hub
+            .logins
+            .lock()
+            .expect("logins")
+            .remove(&(self.name.clone(), self.stream));
+        result
+    }
+
+    async fn send(&self, kind: &str, payload: Value) -> Result<(), RuntimeError> {
+        if self.terminal
+            || !self.hub.is_current(&self.name, &self.generation)
+            || !self
+                .hub
+                .logins
+                .lock()
+                .expect("logins")
+                .contains_key(&(self.name.clone(), self.stream))
+        {
+            return Err(RuntimeError::Cancelled);
+        }
+        self.outbox
+            .send(Frame {
+                stream: self.stream,
+                kind: kind.into(),
+                payload,
+            })
+            .await
+            .map_err(|_| RuntimeError::Cancelled)
+    }
+}
+
+impl Drop for LoginRelay {
+    fn drop(&mut self) {
+        let active = self
+            .hub
+            .logins
+            .lock()
+            .expect("logins")
+            .remove(&(self.name.clone(), self.stream))
+            .is_some();
+        if active && !self.terminal {
+            // 保存済み outbox を使い、同名の新しい Child を中止しない。
+            let _ = self.outbox.try_send(Frame {
+                stream: self.stream,
+                kind: "login_cancel".into(),
+                payload: json!({}),
+            });
+        }
+    }
+}
+
 struct TurnGuard {
     hub: Arc<ChildHub>,
     name: String,

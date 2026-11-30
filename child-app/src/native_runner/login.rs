@@ -1,0 +1,254 @@
+use super::*;
+use kotoyose_runtime::login::{
+    InteractiveLogin, LoginFlowKind, LoginSpec, extract_allowed_url, extract_user_code, login_spec,
+    strip_ansi,
+};
+
+fn request(policy: &Policy, payload: &Value) -> Result<LoginSpec> {
+    let provider = kotoyose_runtime::quota::normalize_provider(string(payload, "provider")?);
+    let spec = login_spec(&provider, false).context("unsupported login provider")?;
+    ensure!(
+        policy
+            .logins
+            .iter()
+            .any(|name| kotoyose_runtime::quota::normalize_provider(name) == provider),
+        "login provider is not allowed by child policy"
+    );
+    ensure!(
+        payload.get("command") == Some(&json!(spec.command)),
+        "login command does not match pinned command"
+    );
+    Ok(spec)
+}
+
+pub(super) async fn run(
+    home: &Path,
+    fingerprint: &str,
+    policy: &Policy,
+    payload: &Value,
+    sender: &mpsc::Sender<Event>,
+    id: u32,
+    inputs: mpsc::Receiver<String>,
+) -> Result<()> {
+    let spec = request(policy, payload)?;
+    let command = provider_binary(home, fingerprint, payload, spec.provider)?;
+    run_command(&spec, &command, sender, id, inputs).await
+}
+
+async fn publish_ready(
+    text: &str,
+    spec: &LoginSpec,
+    sender: &mpsc::Sender<Event>,
+    id: u32,
+) -> Result<bool> {
+    let clean = strip_ansi(text);
+    let url = extract_allowed_url(&clean, spec.url_hosts);
+    let user_code = spec
+        .user_code_regex
+        .and_then(|pattern| extract_user_code(&clean, pattern));
+    if let Some(url) = url
+        && (!matches!(spec.flow, LoginFlowKind::DeviceCode) || user_code.is_some())
+    {
+        emit(
+            sender,
+            Frame::new(id, "login_output", json!({"url":url,"user_code":user_code})),
+        )
+        .await?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn run_command(
+    spec: &LoginSpec,
+    command: &[String],
+    sender: &mpsc::Sender<Event>,
+    id: u32,
+    mut inputs: mpsc::Receiver<String>,
+) -> Result<()> {
+    let env = probe_env()
+        .into_iter()
+        .filter(|(key, _)| {
+            matches!(
+                key.as_str(),
+                "HOME" | "CLAUDE_CONFIG_DIR" | "CODEX_HOME" | "GROK_HOME" | "CURSOR_CONFIG_DIR"
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut process = InteractiveLogin::spawn_command(command, spec, &env)?;
+    let work = async {
+        let initial_deadline = tokio::time::sleep(Duration::from_secs(20));
+        tokio::pin!(initial_deadline);
+        let mut text = String::new();
+        let mut ready = false;
+        let mut submitted = false;
+        let mut input_open = true;
+        let mut pending_parse = false;
+        let settle = tokio::time::sleep(Duration::from_millis(100));
+        tokio::pin!(settle);
+        loop {
+            tokio::select! {
+                _ = &mut initial_deadline, if !ready => bail!("login URL was not available within 20 seconds"),
+                _ = &mut settle, if pending_parse && !ready => {
+                    ready = publish_ready(&text, spec, sender, id).await?;
+                    pending_parse = false;
+                }
+                code = inputs.recv(), if input_open => {
+                    match code {
+                        Some(code) if ready && matches!(spec.flow, LoginFlowKind::PasteCode) && !submitted => {
+                            process.submit_code(&code).await?;
+                            submitted = true;
+                        }
+                        None => input_open = false,
+                        _ => {}
+                    }
+                }
+                output = process.next_output() => {
+                    let Some(output) = output else {
+                        if !ready { ready = publish_ready(&text, spec, sender, id).await?; }
+                        break;
+                    };
+                    ensure!(text.len() + output.len() <= 256 * 1024, "login output too large");
+                    text.push_str(&output);
+                    if !ready {
+                        pending_parse = true;
+                        settle.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(100));
+                    }
+                }
+            }
+        }
+        let exit = process.wait().await?;
+        ensure!(ready, "login ended without an allowed authentication URL");
+        let mut success = exit.success();
+        if success && !spec.status_command.is_empty() {
+            let mut status_command = command.to_vec();
+            status_command.extend(spec.status_command.iter().map(|arg| (*arg).to_owned()));
+            #[cfg(windows)]
+            let status_command = windows::wrap(status_command)?;
+            let status_spec = StatusOperation {
+                argv: spec
+                    .status_command
+                    .iter()
+                    .map(|arg| (*arg).to_owned())
+                    .collect(),
+                timeout_seconds: 15,
+                signed_out_pattern: Some("(?i)not logged in|not authenticated".into()),
+                success_json_field: match spec.provider {
+                    "claude" => Some("loggedIn".into()),
+                    "cursor" => Some("isAuthenticated".into()),
+                    _ => None,
+                },
+                success_json_value: if matches!(spec.provider, "claude" | "cursor") {
+                    Some(json!(true))
+                } else {
+                    None
+                },
+            };
+            success = status(&status_command, &status_spec).await? == "logged_in";
+        }
+        emit(
+            sender,
+            Frame::new(
+                id,
+                "login_exit",
+                json!({"returncode":exit.code().unwrap_or(-1),"success":success}),
+            ),
+        )
+        .await
+    };
+    match tokio::time::timeout(Duration::from_secs(spec.timeout_secs.min(600)), work).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => {
+            let _ = process.cancel().await;
+            Err(error)
+        }
+        Err(_) => {
+            let _ = process.cancel().await;
+            bail!("login timed out")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_command_and_explicit_login_policy_are_required() {
+        let mut policy = Policy::default();
+        policy.adapters.push("claude".into());
+        let payload = json!({"provider":"claude","command":["auth","login","--claudeai"]});
+        assert!(request(&policy, &payload).is_err());
+        policy.logins.push("anthropic".into());
+        assert_eq!(request(&policy, &payload).unwrap().provider, "claude");
+        policy.adapters.clear();
+        assert!(request(&policy, &payload).is_ok());
+        for command in [
+            json!(["setup-token"]),
+            json!(["auth", "login"]),
+            json!(["auth", "login", "--claudeai", "--other"]),
+            Value::Null,
+        ] {
+            let mut invalid = payload.clone();
+            invalid["command"] = command;
+            assert!(request(&policy, &invalid).is_err());
+        }
+        let unknown = json!({"provider":"unknown","command":["login"]});
+        assert!(request(&policy, &unknown).is_err());
+    }
+
+    #[test]
+    fn every_supported_provider_uses_the_shared_pinned_spec() {
+        for provider in ["claude", "codex", "cursor", "grok", "antigravity"] {
+            let spec = login_spec(provider, false).unwrap();
+            let policy = Policy {
+                logins: vec![provider.into()],
+                ..Policy::default()
+            };
+            let payload = json!({"provider":provider,"command":spec.command});
+            assert_eq!(request(&policy, &payload).unwrap().provider, provider);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_pty_paste_code_stream_preserves_the_full_url_and_safe_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("fake-login");
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\n[ -t 0 ] && [ \"$BROWSER\" = true ] && [ \"$TERM\" = xterm-256color ] || exit 2\nprintf 'https://accounts.google.com'\nsleep 0.02\nprintf '/oauth?request=complete\\n'\nIFS= read -r code\n[ \"$code\" = pasted-code ]\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let spec = login_spec("antigravity", false).unwrap();
+        let command = vec![binary.to_string_lossy().into_owned()];
+        let (sender, mut events) = mpsc::channel(4);
+        let (input, inputs) = mpsc::channel(4);
+        let exchange = async {
+            let Event::Read(Ok(Some(frame))) = events.recv().await.unwrap() else {
+                panic!("expected login output");
+            };
+            assert_eq!(frame.envelope.kind, "login_output");
+            assert_eq!(frame.envelope.stream, 18);
+            assert_eq!(
+                frame.payload().unwrap()["url"],
+                "https://accounts.google.com/oauth?request=complete"
+            );
+            input.send("pasted-code".into()).await.unwrap();
+            let Event::Read(Ok(Some(frame))) = events.recv().await.unwrap() else {
+                panic!("expected login exit");
+            };
+            assert_eq!(frame.envelope.kind, "login_exit");
+            assert_eq!(frame.payload().unwrap()["success"], true);
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (result, ()) =
+                tokio::join!(run_command(&spec, &command, &sender, 18, inputs), exchange);
+            result.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+}

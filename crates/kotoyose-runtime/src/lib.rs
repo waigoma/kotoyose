@@ -4,6 +4,7 @@ pub mod drivers;
 pub mod error;
 pub mod installer;
 pub mod isolation;
+pub mod login;
 pub mod quota;
 pub mod redact;
 pub mod types;

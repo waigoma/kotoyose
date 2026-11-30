@@ -6,8 +6,8 @@ use tower_http::trace::TraceLayer;
 
 use crate::console;
 use crate::routes::{
-    admin_api, admin_crud, admin_providers, chat, children, declaration_bump, health, sessions,
-    sessions_continue,
+    admin_api, admin_crud, admin_login, admin_providers, chat, children, declaration_bump, health,
+    sessions, sessions_continue,
 };
 use crate::state::AppState;
 
@@ -123,6 +123,15 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/admin/connections/{name}/refresh",
             post(admin_providers::probe),
+        )
+        .route("/admin/connections/{name}/login", post(admin_login::start))
+        .route(
+            "/admin/connections/{name}/login/{session_id}",
+            get(admin_login::get).delete(admin_login::cancel),
+        )
+        .route(
+            "/admin/connections/{name}/login/{session_id}/code",
+            post(admin_login::code),
         )
         .route("/admin/connections/refresh", post(admin_providers::refresh))
         .route("/admin/tools", get(admin_providers::tools))

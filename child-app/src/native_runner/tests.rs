@@ -350,6 +350,7 @@ async fn native_hello_and_runner_work_without_a_python_bundle() {
             for feature in [
                 "codex-turns",
                 "login-status",
+                "cli-login/1",
                 "provider-data/1",
                 "workspace-policy/1",
                 "session-collect/1",
