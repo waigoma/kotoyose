@@ -39,12 +39,16 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// リンク型の本文ファイル。prompt はそのファイル、skill はディレクトリ内の `SKILL.md` かファイル自体。
-fn linked_main_file(kind: LibraryKind, path: &str) -> PathBuf {
+fn linked_main_file(kind: LibraryKind, path: &str) -> Result<PathBuf, AppError> {
     let path = PathBuf::from(path);
+    if kind == LibraryKind::Skills {
+        library::refuse_symlink(&path)?;
+    }
     if kind == LibraryKind::Skills && library::linked_target(&path) == LinkedTarget::Directory {
-        path.join(SKILL_MAIN)
+        library::skill_dir_file(&path, SKILL_MAIN, false)?;
+        Ok(path.join(SKILL_MAIN))
     } else {
-        path
+        Ok(path)
     }
 }
 
@@ -87,10 +91,14 @@ pub async fn get_entry(
         Some(path) => {
             view["path"] = json!(path);
             let root = PathBuf::from(path);
-            let main = linked_main_file(kind, path);
+            let main = linked_main_file(kind, path)?;
             let (target, read, listing) = blocking(move || {
                 let target = library::linked_target(&root);
-                let read = library::read_text_file(&main);
+                let read = if kind == LibraryKind::Skills && target == LinkedTarget::Directory {
+                    library::read_skill_file(&root, SKILL_MAIN)
+                } else {
+                    library::read_text_file(&main)
+                };
                 let listing = (kind == LibraryKind::Skills && target == LinkedTarget::Directory)
                     .then(|| library::list_skill_dir(&root));
                 Ok((target, read, listing))
@@ -155,7 +163,7 @@ pub async fn put_content(
             })))
         }
         Some(path) => {
-            let target = linked_main_file(kind, &path);
+            let target = linked_main_file(kind, &path)?;
             let content = body.content;
             let info = blocking(move || {
                 if kind == LibraryKind::Skills
@@ -166,7 +174,14 @@ pub async fn put_content(
                         "linked skill path not found",
                     ));
                 }
-                library::atomic_write(&target, &content)
+                if kind == LibraryKind::Skills
+                    && library::linked_target(std::path::Path::new(&path))
+                        == LinkedTarget::Directory
+                {
+                    library::write_skill_file(std::path::Path::new(&path), SKILL_MAIN, &content)
+                } else {
+                    library::atomic_write(&target, &content)
+                }
             })
             .await?;
             Ok(Json(json!({
@@ -218,12 +233,9 @@ pub async fn get_file(
         }
         FileTarget::Linked(root) => {
             let relative = path.clone();
-            let (content, info) = blocking(move || {
-                let file = library::skill_dir_file(&root, &relative, false)?;
-                library::read_text_file(&file)
-            })
-            .await?
-            .ok_or_else(not_found)?;
+            let (content, info) = blocking(move || library::read_skill_file(&root, &relative))
+                .await?
+                .ok_or_else(not_found)?;
             Ok(Json(json!({
                 "path": path, "content": content, "size": info.size, "updated_at": info.updated_at,
             })))
@@ -256,11 +268,8 @@ pub async fn put_file(
         FileTarget::Linked(root) => {
             let relative = path.clone();
             let content = body.content;
-            let info = blocking(move || {
-                let file = library::skill_dir_file(&root, &relative, true)?;
-                library::atomic_write(&file, &content)
-            })
-            .await?;
+            let info =
+                blocking(move || library::write_skill_file(&root, &relative, &content)).await?;
             Ok(Json(json!({
                 "status": "ok", "path": path, "size": info.size, "updated_at": info.updated_at,
             })))
@@ -295,18 +304,9 @@ pub async fn delete_file(
             let relative = path.clone();
             blocking(move || {
                 let file = library::skill_dir_file(&root, &relative, false)?;
-                match std::fs::symlink_metadata(&file) {
-                    Ok(m) if m.is_file() => {
-                        std::fs::remove_file(&file).map(|_| true).map_err(|_| {
-                            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "file delete failed")
-                        })
-                    }
-                    Ok(_) => Err(AppError::new(
-                        StatusCode::CONFLICT,
-                        "path is not a regular file",
-                    )),
-                    Err(_) => Ok(false),
-                }
+                file.delete().map_err(|_| {
+                    AppError::new(StatusCode::CONFLICT, "file delete failed (links refused)")
+                })
             })
             .await?
         }

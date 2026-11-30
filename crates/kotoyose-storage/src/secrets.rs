@@ -400,6 +400,84 @@ impl SecretStore {
         tx.commit().await?;
         Ok(metadata)
     }
+    /// 同名の秘密値がない場合だけ作成する。競合時は既存値を変更せず None。
+    pub async fn create_async(
+        &self,
+        name: &str,
+        value: &str,
+        purpose: Option<&str>,
+    ) -> Result<Option<SecretMetadata>> {
+        if name.trim().is_empty() {
+            return Err(StorageError::Invalid("empty secret name"));
+        }
+        let Backend::Postgres(pool) = &self.backend else {
+            let _guard = self.lock.lock().map_err(|_| StorageError::Lock)?;
+            let _file_guard = self.file_lock()?;
+            let mut secrets = self.read()?;
+            if secrets.contains_key(name) {
+                return Ok(None);
+            }
+            let metadata = SecretMetadata {
+                name: name.into(),
+                purpose: purpose.map(str::to_owned),
+                version: 1,
+                updated_at: Utc::now(),
+                key_id: Some(self.key_id()),
+                last4: Some(last4(value)),
+                decryptable: true,
+            };
+            secrets.insert(
+                name.into(),
+                Secret {
+                    metadata: metadata.clone(),
+                    value: value.into(),
+                },
+            );
+            self.write(&secrets)?;
+            return Ok(Some(metadata));
+        };
+        let key_id = self.key_id();
+        let mut nonce = [0; 12];
+        SystemRandom::new()
+            .fill(&mut nonce)
+            .map_err(|_| StorageError::Crypto)?;
+        let aad = format!("{name}|1|{key_id}");
+        let ciphertext = Aes256Gcm::new_from_slice(&self.key)
+            .map_err(|_| StorageError::Crypto)?
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: value.as_bytes(),
+                    aad: aad.as_bytes(),
+                },
+            )
+            .map_err(|_| StorageError::Crypto)?;
+        let row = sqlx::query("INSERT INTO kotoyose.secrets (name,purpose,ciphertext,nonce,key_id,last4,created_at,updated_at,version) VALUES ($1,$2,$3,$4,$5,$6,now(),now(),1) ON CONFLICT (name) DO NOTHING RETURNING name,purpose,version,updated_at,key_id,last4")
+            .bind(name).bind(purpose.unwrap_or("")).bind(ciphertext).bind(nonce.as_slice()).bind(&key_id).bind(last4(value)).fetch_optional(pool).await?;
+        row.as_ref().map(|r| self.pg_metadata(r)).transpose()
+    }
+
+    /// 作成時のメタデータが現在も一致する行だけをロールバックする。他の更新は消さない。
+    pub async fn delete_created_async(&self, created: &SecretMetadata) -> Result<bool> {
+        let Backend::Postgres(pool) = &self.backend else {
+            let _guard = self.lock.lock().map_err(|_| StorageError::Lock)?;
+            let _file_guard = self.file_lock()?;
+            let mut secrets = self.read()?;
+            let matches = secrets.get(&created.name).is_some_and(|s| {
+                s.metadata.version == created.version
+                    && s.metadata.updated_at == created.updated_at
+                    && s.metadata.key_id == created.key_id
+            });
+            if matches {
+                secrets.remove(&created.name);
+                self.write(&secrets)?;
+            }
+            return Ok(matches);
+        };
+        Ok(sqlx::query("DELETE FROM kotoyose.secrets WHERE name=$1 AND version=$2 AND updated_at=$3 AND key_id=$4")
+            .bind(&created.name).bind(i32::try_from(created.version).map_err(|_| StorageError::Invalid("secret version"))?).bind(created.updated_at).bind(&created.key_id).execute(pool).await?.rows_affected() > 0)
+    }
+
     /// 秘密値を削除し、存在していたかを返す。
     pub async fn delete_async(&self, name: &str) -> Result<bool> {
         let Backend::Postgres(pool) = &self.backend else {
@@ -432,5 +510,67 @@ impl SecretStore {
             key_id: Some(key_id),
             last4: Some(row.try_get("last4")?),
         })
+    }
+}
+
+#[cfg(test)]
+mod create_tests {
+    use super::*;
+    #[tokio::test]
+    async fn create_only_and_rollback_preserve_foreign_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SecretStore::new(dir.path().join("secrets"), [7; 32]);
+        let created = store
+            .create_async("name", "ours", None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            store
+                .create_async("name", "other", None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.get("name").unwrap().as_deref(), Some("ours"));
+        store.set("name", "foreign", None).unwrap();
+        assert!(!store.delete_created_async(&created).await.unwrap());
+        assert_eq!(store.get("name").unwrap().as_deref(), Some("foreign"));
+        let created = store
+            .create_async("new", "ours", None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(store.delete_created_async(&created).await.unwrap());
+        assert!(store.get("new").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn concurrent_file_stores_have_one_creator() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let tasks: Vec<_> = (0..8)
+            .map(|_| {
+                let store = SecretStore::new(&path, [7; 32]);
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    tokio::runtime::Builder::new_current_thread()
+                        .build()
+                        .unwrap()
+                        .block_on(store.create_async("shared", "value", None))
+                        .unwrap()
+                        .is_some()
+                })
+            })
+            .collect();
+        assert_eq!(
+            tasks
+                .into_iter()
+                .map(|t| usize::from(t.join().unwrap()))
+                .sum::<usize>(),
+            1
+        );
     }
 }

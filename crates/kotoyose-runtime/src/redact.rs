@@ -27,6 +27,34 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
     TOKENS.replace_all(&text, "[REDACTED]").into_owned()
 }
 
+/// Check の文字列フィールドを秘匿化する。1–2 文字の秘密値はフィールド全体の一致時だけ伏せる。
+/// 通常の turn ストリームの閾値には影響しない。
+pub fn redact_check(text: &str, secrets: &[String]) -> String {
+    if secrets.iter().any(|s| !s.is_empty() && s == text) {
+        return "[REDACTED]".into();
+    }
+    let mut secrets: Vec<_> = secrets.iter().filter(|s| s.chars().count() >= 3).collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let text = secrets.into_iter().fold(text.to_owned(), |text, secret| {
+        text.replace(secret.as_str(), "[REDACTED]")
+    });
+    redact(&text, &[])
+}
+
+/// Check 応答の文字列フィールドを再帰的に伏せる。
+pub fn redact_check_value(value: &mut serde_json::Value, secrets: &[String]) {
+    match value {
+        serde_json::Value::String(text) => *text = redact_check(text, secrets),
+        serde_json::Value::Array(values) => values
+            .iter_mut()
+            .for_each(|v| redact_check_value(v, secrets)),
+        serde_json::Value::Object(values) => values
+            .values_mut()
+            .for_each(|v| redact_check_value(v, secrets)),
+        _ => {}
+    }
+}
+
 /// 値に含まれる文字列を再帰的に秘匿化する。構造・数値は保持する。
 pub fn redact_value(value: &mut serde_json::Value, secrets: &[String]) {
     match value {
@@ -44,6 +72,25 @@ pub fn redact_value(value: &mut serde_json::Value, secrets: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn check_redacts_short_secrets_without_corrupting_ordinary_fields() {
+        let secrets = vec!["a".into(), "ab".into(), "abc".into(), "tiny".into()];
+        let mut value =
+            serde_json::json!(["a", "ab", "abc", "value=abc", "tiny value", "table", ""]);
+        redact_check_value(&mut value, &secrets);
+        assert_eq!(
+            value,
+            serde_json::json!([
+                "[REDACTED]",
+                "[REDACTED]",
+                "[REDACTED]",
+                "value=[REDACTED]",
+                "[REDACTED] value",
+                "table",
+                ""
+            ])
+        );
+    }
     #[test]
     fn tokens_and_explicit_secrets() {
         let secrets = vec!["private-value".into(), "tiny".into()];

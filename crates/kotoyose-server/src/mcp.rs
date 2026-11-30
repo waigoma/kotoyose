@@ -225,7 +225,7 @@ pub(crate) async fn check(server: &McpServer, secrets: &[String]) -> Value {
             if let Some(version) = init.get("protocolVersion").and_then(Value::as_str) {
                 result["protocol_version"] = json!(version);
             }
-            kotoyose_runtime::redact::redact_value(&mut result, secrets);
+            kotoyose_runtime::redact::redact_check_value(&mut result, secrets);
             result
         }
         Err(error) => json!({
@@ -233,7 +233,7 @@ pub(crate) async fn check(server: &McpServer, secrets: &[String]) -> Value {
             "transport": transport,
             "tool_count": 0,
             "tools": [],
-            "error": kotoyose_runtime::redact::redact(&error, secrets),
+            "error": kotoyose_runtime::redact::redact_check(&error, secrets),
         }),
     }
 }
@@ -311,7 +311,9 @@ fn match_response(message: &Value, id: u64, method: &str) -> Option<Result<Value
 struct StdioRpc {
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
-    lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+    output: tokio::io::BufReader<tokio::io::Take<tokio::process::ChildStdout>>,
+    bytes_read: usize,
+    group: Option<u32>,
     workdir: std::path::PathBuf,
 }
 
@@ -321,12 +323,15 @@ impl StdioRpc {
         args: &[String],
         env: &BTreeMap<String, String>,
     ) -> Result<Self, String> {
-        use tokio::io::AsyncBufReadExt;
+        use tokio::io::AsyncReadExt;
         let workdir =
             std::env::temp_dir().join(format!("kotoyose-mcp-check-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&workdir)
             .map_err(|_| "cannot create a working directory".to_owned())?;
-        let spawned = tokio::process::Command::new(command)
+        let mut cmd = tokio::process::Command::new(command);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let spawned = cmd
             .args(args)
             .envs(env)
             .current_dir(&workdir)
@@ -345,9 +350,11 @@ impl StdioRpc {
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         Ok(Self {
+            group: child.id(),
             child,
             stdin,
-            lines: tokio::io::BufReader::new(stdout).lines(),
+            output: tokio::io::BufReader::new(stdout.take(MAX_RESPONSE_BYTES as u64 + 1)),
+            bytes_read: 0,
             workdir,
         })
     }
@@ -367,6 +374,7 @@ impl StdioRpc {
     }
 
     async fn shutdown(mut self) {
+        kotoyose_runtime::isolation::kill_tree(self.group.take());
         let _ = self.child.start_kill();
         let _ = self.child.wait().await;
         let _ = tokio::fs::remove_dir_all(&self.workdir).await;
@@ -375,6 +383,7 @@ impl StdioRpc {
 
 impl Drop for StdioRpc {
     fn drop(&mut self) {
+        kotoyose_runtime::isolation::kill_tree(self.group.take());
         // タイムアウトで future ごと破棄された場合も作業ディレクトリを残さない。
         let _ = std::fs::remove_dir_all(&self.workdir);
     }
@@ -384,12 +393,23 @@ impl Rpc for StdioRpc {
     async fn request(&mut self, id: u64, method: &str, params: Value) -> Result<Value, String> {
         self.send(&request_body(id, method, params)).await?;
         loop {
-            let line = self
-                .lines
-                .next_line()
+            use tokio::io::AsyncBufReadExt;
+            let mut line = Vec::new();
+            let count = self
+                .output
+                .read_until(b'\n', &mut line)
                 .await
-                .map_err(|_| "cannot read the server output".to_owned())?
-                .ok_or_else(|| "the server exited before responding".to_owned())?;
+                .map_err(|_| "cannot read the server output".to_owned())?;
+            self.bytes_read += count;
+            if self.bytes_read > MAX_RESPONSE_BYTES || line.len() > MAX_RESPONSE_BYTES {
+                return Err("server stdout exceeds MAX_RESPONSE_BYTES (4 MiB)".into());
+            }
+            if count == 0 {
+                return Err("the server exited before responding".into());
+            }
+            let Ok(line) = std::str::from_utf8(&line) else {
+                continue;
+            };
             let Ok(message) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
             };
@@ -454,20 +474,22 @@ fn status_error(status: reqwest::StatusCode) -> String {
 /// `text/event-stream` を最小限に解釈する。`\r` は捨て、空行で 1 イベントとする。
 struct SseReader {
     response: reqwest::Response,
-    buffer: String,
+    buffer: Vec<u8>,
 }
 
 impl SseReader {
     fn new(response: reqwest::Response) -> Self {
         Self {
             response,
-            buffer: String::new(),
+            buffer: Vec::new(),
         }
     }
     async fn next_event(&mut self) -> Result<Option<(String, String)>, String> {
         loop {
-            if let Some(end) = self.buffer.find("\n\n") {
-                let block: String = self.buffer.drain(..end + 2).collect();
+            if let Some(end) = self.buffer.windows(2).position(|b| b == b"\n\n") {
+                let bytes: Vec<_> = self.buffer.drain(..end + 2).collect();
+                let block = std::str::from_utf8(&bytes)
+                    .map_err(|_| "event stream is not UTF-8".to_owned())?;
                 let mut event = String::from("message");
                 let mut data = Vec::new();
                 for line in block.lines() {
@@ -486,7 +508,7 @@ impl SseReader {
                 return Ok(None);
             };
             self.buffer
-                .push_str(&String::from_utf8_lossy(&chunk).replace('\r', ""));
+                .extend(chunk.iter().copied().filter(|b| *b != b'\r'));
             if self.buffer.len() > MAX_RESPONSE_BYTES {
                 return Err("event stream too large".into());
             }
@@ -725,5 +747,121 @@ mod tests {
                 .unwrap_err(),
             "initialize failed: denied"
         );
+    }
+}
+
+#[cfg(test)]
+mod check_regression_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_bounds_both_single_lines_and_total_output() {
+        for script in [
+            "head -c 4194305 /dev/zero",
+            "yes not-a-json-response-with-a-bounded-line",
+        ] {
+            let mut rpc = StdioRpc::spawn("sh", &["-c".into(), script.into()], &BTreeMap::new())
+                .await
+                .unwrap();
+            let result = tokio::time::timeout(
+                Duration::from_secs(5),
+                rpc.request(1, "initialize", json!({})),
+            )
+            .await
+            .unwrap();
+            assert!(result.unwrap_err().contains("MAX_RESPONSE_BYTES"));
+            rpc.shutdown().await;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn stdio_cleanup_kills_descendants_on_finish_and_cancellation() {
+        use tokio::io::AsyncBufReadExt;
+        for cancel in [false, true] {
+            let mut rpc = StdioRpc::spawn(
+                "sh",
+                &["-c".into(), "sleep 60 & echo $!; wait".into()],
+                &BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+            let mut pid = String::new();
+            rpc.output.read_line(&mut pid).await.unwrap();
+            let pid: u32 = pid.trim().parse().unwrap();
+            if cancel {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(30), async move {
+                        let _ = rpc.request(1, "initialize", json!({})).await;
+                    })
+                    .await
+                    .is_err()
+                );
+            } else {
+                rpc.shutdown().await;
+            }
+            let mut running = true;
+            for _ in 0..50 {
+                running = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+                    s.split_whitespace()
+                        .nth(2)
+                        .is_some_and(|state| state != "Z")
+                });
+                if !running {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!running, "grandchild {pid} survived");
+        }
+    }
+
+    #[tokio::test]
+    async fn sse_preserves_utf8_split_across_chunks() {
+        use axum::{Router, body::Body, response::Response, routing::get};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/",
+            get(|| async {
+                let text = "event: message\r\ndata: 日本語🍵\r\n\r\n";
+                let chunks: Vec<_> = text
+                    .as_bytes()
+                    .iter()
+                    .map(|b| Ok::<_, std::io::Error>(bytes::Bytes::copy_from_slice(&[*b])))
+                    .collect();
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from_stream(futures_util::stream::iter(chunks)))
+                    .unwrap()
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let response = reqwest::get(format!("http://{address}/")).await.unwrap();
+        let mut reader = SseReader::new(response);
+        assert_eq!(
+            reader.next_event().await.unwrap(),
+            Some(("message".into(), "日本語🍵".into()))
+        );
+        server.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_masks_short_direct_and_resolved_values() {
+        let script = r#"read line; printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"x","version":"ab"},"protocolVersion":"2025"}}'; read line; read line; printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"prefix-tiny"}]}}'"#;
+        let server = McpServer::Stdio {
+            command: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: BTreeMap::new(),
+        };
+        let result = check(&server, &["x".into(), "ab".into(), "tiny".into()]).await;
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(result["server_info"]["name"], "[REDACTED]");
+        assert_eq!(result["server_info"]["version"], "[REDACTED]");
+        assert_eq!(result["tools"][0], "prefix-[REDACTED]");
     }
 }

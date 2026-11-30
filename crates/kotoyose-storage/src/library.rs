@@ -14,6 +14,21 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+fn reject_path_conflicts<'a>(path: &str, others: impl Iterator<Item = &'a str>) -> Result<()> {
+    if others.into_iter().any(|other| {
+        path.strip_prefix(other)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+            || other
+                .strip_prefix(path)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+    }) {
+        return Err(StorageError::Invalid(
+            "file path conflicts with a directory",
+        ));
+    }
+    Ok(())
+}
+
 /// 1 ファイルの上限 (バイト)。
 pub const MAX_FILE_BYTES: usize = 512 * 1024;
 /// 1 つの Skill が持てるファイル数の上限。
@@ -256,6 +271,14 @@ impl LibraryStore {
         if let Some(pool) = self.pool.postgres() {
             let mut tx = pool.begin().await?;
             lock_entry(&mut tx, kind, name).await?;
+            let paths: Vec<String> = sqlx::query_scalar(
+                "SELECT path FROM kotoyose.library_documents WHERE kind=$1 AND name=$2",
+            )
+            .bind(kind.as_str())
+            .bind(name)
+            .fetch_all(&mut *tx)
+            .await?;
+            reject_path_conflicts(path, paths.iter().map(String::as_str))?;
             let others: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM kotoyose.library_documents WHERE kind=$1 AND name=$2 AND path<>$3",
             )
@@ -286,6 +309,12 @@ impl LibraryStore {
             });
         }
         let mut rows = self.rows.lock().map_err(|_| StorageError::Lock)?;
+        reject_path_conflicts(
+            path,
+            rows.keys()
+                .filter(|(k, n, _)| *k == kind && n == name)
+                .map(|(_, _, p)| p.as_str()),
+        )?;
         let others = rows
             .keys()
             .filter(|(k, n, p)| *k == kind && n == name && p != path)
@@ -319,6 +348,9 @@ impl LibraryStore {
         for (path, content) in files {
             validate_document_path(kind, path)?;
             validate_content(content)?;
+        }
+        for (path, _) in files {
+            reject_path_conflicts(path, files.iter().map(|(p, _)| p.as_str()))?;
         }
         let mut seen = std::collections::BTreeSet::new();
         if !files.iter().all(|(path, _)| seen.insert(path.as_str())) {
@@ -471,4 +503,55 @@ async fn lock_entry(
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    #[tokio::test]
+    async fn file_directory_conflicts_are_rejected_in_both_orders() {
+        let store = LibraryStore::new(StoragePool::memory());
+        for (name, first, second) in [
+            ("parent", "references", "references/a.md"),
+            ("child", "references/a.md", "references"),
+        ] {
+            store
+                .put(LibraryKind::Skills, name, first, "original")
+                .await
+                .unwrap();
+            assert!(
+                store
+                    .put(LibraryKind::Skills, name, second, "bad")
+                    .await
+                    .is_err()
+            );
+            store
+                .put(LibraryKind::Skills, name, first, "updated")
+                .await
+                .unwrap();
+            store
+                .put(LibraryKind::Skills, name, "references-extra", "okay")
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .get(LibraryKind::Skills, name, first)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .content,
+                "updated"
+            );
+        }
+        assert!(
+            store
+                .replace_all(
+                    LibraryKind::Skills,
+                    "replace",
+                    &[("a".into(), "x".into()), ("a/b".into(), "y".into())]
+                )
+                .await
+                .is_err()
+        );
+    }
 }

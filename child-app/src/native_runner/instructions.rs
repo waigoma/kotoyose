@@ -145,6 +145,15 @@ mod tests {
             system_prompt(home, &payload, false).unwrap().as_deref(),
             Some("system\n\n# Skill: review\n\n---\ndescription: Review code\n---\nSteps")
         );
+        // 再利用時も Host と共通の検証を通し、改変済みの付属ファイルを渡さない。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file = dir.join("references/list.md");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::write(&file, "tampered").unwrap();
+            assert!(system_prompt(home, &payload, true).is_err());
+        }
         inline["skills_mode"] = json!("eager");
         assert!(system_prompt(home, &inline, true).is_err());
         // Host から来たツリーも検証する。

@@ -191,6 +191,7 @@ pub(crate) async fn resolve_skill_trees(
 /// リンク型 skill の実行時のファイル。`SKILL.md` は必須で、付属ファイルは symlink・`.git`・
 /// 非 UTF-8・上限超過・深すぎる階層を読み飛ばし、件数の上限で打ち切る。
 fn linked_skill_files(path: &Path) -> Result<BTreeMap<String, String>, AppError> {
+    refuse_symlink(path)?;
     let read_failed = || server_error("skill read failed");
     if !path.is_dir() {
         let (text, _) = read_text_file(path)
@@ -202,7 +203,7 @@ fn linked_skill_files(path: &Path) -> Result<BTreeMap<String, String>, AppError>
     if std::fs::symlink_metadata(&main).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(read_failed());
     }
-    let (text, _) = read_text_file(&main)
+    let (text, _) = read_skill_file(path, SKILL_MAIN)
         .map_err(|_| read_failed())?
         .ok_or_else(read_failed)?;
     let mut files = BTreeMap::from([(SKILL_MAIN.to_owned(), text)]);
@@ -221,9 +222,13 @@ fn linked_skill_files(path: &Path) -> Result<BTreeMap<String, String>, AppError>
             }
             let text = (metadata.len() <= MAX_FILE_BYTES as u64
                 && validate_relative_path(relative).is_ok())
-            .then(|| std::fs::read(path.join(relative)).ok())
-            .flatten()
-            .and_then(|bytes| String::from_utf8(bytes).ok());
+            .then(|| {
+                read_skill_file(path, relative)
+                    .ok()
+                    .flatten()
+                    .map(|(text, _)| text)
+            })
+            .flatten();
             match text {
                 Some(text) => {
                     files.insert(relative.to_owned(), text);
@@ -312,9 +317,9 @@ pub(crate) fn check_content_size(content: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-fn refuse_symlink(path: &Path) -> Result<Option<std::fs::Metadata>, AppError> {
+pub(crate) fn refuse_symlink(path: &Path) -> Result<Option<std::fs::Metadata>, AppError> {
     match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => Err(AppError::new(
+        Ok(m) if kotoyose_runtime::secure_files::is_link(&m) => Err(AppError::new(
             StatusCode::CONFLICT,
             "symbolic links are not written",
         )),
@@ -381,68 +386,86 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<FileInfo, AppEr
     })
 }
 
-/// リンク型 skill のディレクトリ内のファイルを指すパスを、symlink と外部への脱出を拒否して返す。
-///
-/// `create_parents` が真なら不足する中間ディレクトリを作る (中間に symlink があれば拒否)。
+/// リンク型 skill の親ディレクトリを固定して操作する。
 pub(crate) fn skill_dir_file(
     root: &Path,
     relative: &str,
     create_parents: bool,
-) -> Result<PathBuf, AppError> {
+) -> Result<kotoyose_runtime::secure_files::SecureFile, AppError> {
     validate_relative_path(relative)
         .map_err(|_| AppError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid relative path"))?;
-    match refuse_symlink(root)? {
-        Some(m) if m.is_dir() => {}
-        Some(_) => {
+    refuse_symlink(root)?;
+    kotoyose_runtime::secure_files::SecureFile::new(root, relative, create_parents).map_err(|e| {
+        AppError::new(
+            if e.kind() == std::io::ErrorKind::NotFound {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::CONFLICT
+            },
+            "skill file unavailable (links refused)",
+        )
+    })
+}
+
+pub(crate) fn read_skill_file(
+    root: &Path,
+    relative: &str,
+) -> Result<Option<(String, FileInfo)>, AppError> {
+    use std::io::Read;
+    let file = match skill_dir_file(root, relative, false)?.open() {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
             return Err(AppError::new(
                 StatusCode::CONFLICT,
-                "linked skill is a single file, not a directory",
+                "skill read failed (links refused)",
             ));
         }
-        None => {
-            return Err(AppError::new(
-                StatusCode::NOT_FOUND,
-                "linked skill path not found",
-            ));
-        }
-    }
-    let canonical_root = root
-        .canonicalize()
-        .map_err(|_| server_error("skill directory unavailable"))?;
-    let segments: Vec<_> = relative.split('/').collect();
-    let mut current = root.to_owned();
-    for segment in &segments[..segments.len() - 1] {
-        current.push(segment);
-        match refuse_symlink(&current)? {
-            Some(m) if m.is_dir() => {}
-            Some(_) => {
-                return Err(AppError::new(
-                    StatusCode::CONFLICT,
-                    "path component is not a directory",
-                ));
-            }
-            None if create_parents => std::fs::create_dir(&current)
-                .map_err(|_| server_error("directory create failed"))?,
-            None => return Err(AppError::new(StatusCode::NOT_FOUND, "file not found")),
-        }
-    }
-    let target = current.join(segments[segments.len() - 1]);
-    refuse_symlink(&target)?;
-    let parent = target
-        .parent()
-        .and_then(|p| p.canonicalize().ok())
-        .ok_or_else(|| server_error("skill directory unavailable"))?;
-    if !parent.starts_with(&canonical_root) {
+    };
+    let metadata = file
+        .metadata()
+        .map_err(|_| server_error("file read failed"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| server_error("file read failed"))?;
+    if bytes.len() > MAX_FILE_BYTES {
         return Err(AppError::new(
-            StatusCode::FORBIDDEN,
-            "path escapes the skill directory",
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "file too large",
         ));
     }
-    Ok(target)
+    let text = String::from_utf8(bytes)
+        .map_err(|_| AppError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "file is not UTF-8 text"))?;
+    Ok(Some((
+        text,
+        FileInfo {
+            path: relative.into(),
+            size: metadata.len(),
+            updated_at: modified(&metadata),
+        },
+    )))
+}
+
+pub(crate) fn write_skill_file(
+    root: &Path,
+    relative: &str,
+    content: &str,
+) -> Result<FileInfo, AppError> {
+    check_content_size(content)?;
+    let metadata = skill_dir_file(root, relative, true)?
+        .write(content.as_bytes())
+        .map_err(|_| AppError::new(StatusCode::CONFLICT, "file write failed (links refused)"))?;
+    Ok(FileInfo {
+        path: relative.into(),
+        size: metadata.len(),
+        updated_at: modified(&metadata),
+    })
 }
 
 /// リンク型 skill ディレクトリのファイル一覧。symlink と `.git` は含めず、上限で打ち切る。
 pub(crate) fn list_skill_dir(root: &Path) -> Result<(Vec<FileInfo>, bool), AppError> {
+    refuse_symlink(root)?;
     let mut files = Vec::new();
     let mut truncated = false;
     walk(
@@ -469,6 +492,7 @@ pub(crate) fn list_skill_dir(root: &Path) -> Result<(Vec<FileInfo>, bool), AppEr
 
 /// 取り込み用に skill ディレクトリの全ファイルを読む。上限超過・symlink・非 UTF-8 は全体を失敗にする。
 pub(crate) fn collect_skill_tree(root: &Path) -> Result<Vec<(String, String)>, AppError> {
+    refuse_symlink(root)?;
     let mut files = Vec::new();
     walk(
         root,
@@ -493,14 +517,15 @@ pub(crate) fn collect_skill_tree(root: &Path) -> Result<Vec<(String, String)>, A
                     format!("file name '{relative}' is not supported"),
                 )
             })?;
-            let bytes =
-                std::fs::read(root.join(relative)).map_err(|_| server_error("file read failed"))?;
-            let text = String::from_utf8(bytes).map_err(|_| {
-                AppError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    format!("file '{relative}' is not UTF-8 text"),
-                )
-            })?;
+            let (text, _) = read_skill_file(root, relative)
+                .map_err(|error| {
+                    if error.status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
+                        AppError::new(StatusCode::UNPROCESSABLE_ENTITY, error.detail)
+                    } else {
+                        error
+                    }
+                })?
+                .ok_or_else(|| server_error("file read failed"))?;
             files.push((relative.to_owned(), text));
             Ok(true)
         },

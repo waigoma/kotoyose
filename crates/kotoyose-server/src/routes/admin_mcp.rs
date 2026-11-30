@@ -85,20 +85,17 @@ pub async fn move_secrets(
                 } else {
                     format!("{base}-{attempt}")
                 };
-                match store.get_async(&candidate).await? {
-                    None => {
-                        store
-                            .set_async(&candidate, value, Some(&format!("MCP {name} {key}")))
-                            .await?;
-                        created.push(candidate.clone());
-                        chosen = Some(candidate);
-                        break;
-                    }
-                    Some(existing) if existing == *value => {
-                        chosen = Some(candidate);
-                        break;
-                    }
-                    Some(_) => continue,
+                if let Some(metadata) = store
+                    .create_async(&candidate, value, Some(&format!("MCP {name} {key}")))
+                    .await?
+                {
+                    created.push(metadata);
+                    chosen = Some(candidate);
+                    break;
+                }
+                if store.get_async(&candidate).await?.as_deref() == Some(value.as_str()) {
+                    chosen = Some(candidate);
+                    break;
                 }
             }
             let secret = chosen.ok_or_else(|| {
@@ -118,7 +115,7 @@ pub async fn move_secrets(
     if let Err(error) = result {
         // 今回作った Secrets だけを消し、既存の値は残す。
         for secret in &created {
-            let _ = store.delete_async(secret).await;
+            let _ = store.delete_created_async(secret).await;
         }
         return Err(error);
     }

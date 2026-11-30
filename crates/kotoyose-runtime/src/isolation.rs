@@ -168,9 +168,11 @@ pub fn isolated_command_with_mounts(
         for (src, dst) in extra_ro_files {
             let directory = std::fs::symlink_metadata(src)
                 .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
-            let valid_directory =
-                directory && safe_tool_directory(src) && dst.starts_with("/run/kotoyose/");
-            if !(src.is_file() || valid_directory) || !dst.is_absolute() {
+            let valid_directory = directory && safe_tool_directory(src) && valid_mount_target(dst);
+            if !(src.is_file() || valid_directory)
+                || !valid_mount_target(dst)
+                || !safe_tool_directory(src)
+            {
                 return Err(RuntimeError::IsolationError(
                     "invalid read-only file mount".into(),
                 ));
@@ -283,6 +285,18 @@ fn safe_executable_parent(path: &Path) -> bool {
     true
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn valid_mount_target(path: &Path) -> bool {
+    path.is_absolute()
+        && path.starts_with("/run/kotoyose")
+        && path != Path::new("/run/kotoyose")
+        && !path
+            .as_os_str()
+            .to_string_lossy()
+            .split('/')
+            .any(|c| c == "." || c == "..")
+}
+
 fn safe_tool_directory(path: &Path) -> bool {
     let Ok(path) = path.canonicalize() else {
         return false;
@@ -307,7 +321,22 @@ fn safe_tool_directory(path: &Path) -> bool {
                 return false;
             }
         }
-        if within_directory(&path, &home.join(".local/share/kotoyose/child")) {
+        if [
+            ".ssh",
+            ".config",
+            ".aws",
+            ".azure",
+            ".gnupg",
+            ".kube",
+            ".docker",
+            ".claude",
+            ".codex",
+            ".gemini",
+            ".local/share/kotoyose/child",
+        ]
+        .iter()
+        .any(|name| within_directory(&path, &home.join(name)))
+        {
             return false;
         }
     }
@@ -382,7 +411,9 @@ pub async fn teardown(child: &mut Child) {
     let _ = child.kill().await;
     let _ = child.wait().await;
 }
-fn kill_tree(pid: Option<u32>) {
+/// process_group(0) で起動した所有プロセス群を停止する。Windows は taskkill /T の best effort。
+/// Windows には Job Object による終了後の子孫回収保証はない。
+pub fn kill_tree(pid: Option<u32>) {
     if let Some(pid) = pid {
         #[cfg(unix)]
         {
@@ -474,6 +505,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mount_targets_reject_dot_and_parent_components() {
+        for path in [
+            "relative",
+            "/run/kotoyose/skills/../../etc",
+            "/run/kotoyose/./skills",
+            "/run/kotoyose",
+            "/run/kotoyose-else/skill",
+        ] {
+            assert!(!valid_mount_target(Path::new(path)), "{path}");
+        }
+        assert!(valid_mount_target(Path::new("/run/kotoyose/skills/demo")));
+    }
+
     /// HOME を差し替えるため、同じテストを別プロセスで再実行する。
     #[test]
     fn child_state_is_forbidden_and_tools_are_never_writable() {
@@ -498,6 +543,14 @@ mod tests {
         let data = home.join(".local/share/kotoyose");
         for name in ["child/nested", "tools/grok", "child-updates", "work"] {
             std::fs::create_dir_all(data.join(name)).unwrap();
+        }
+        for name in [
+            ".ssh", ".config", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".claude", ".codex",
+            ".gemini",
+        ] {
+            let path = home.join(name).join("nested");
+            std::fs::create_dir_all(&path).unwrap();
+            assert!(!safe_tool_directory(&path));
         }
         let roots = std::slice::from_ref(&home);
         let link = home.join("link");

@@ -232,10 +232,13 @@ fn one_line(text: &str) -> String {
 /// キャッシュ内の symlink は辿らず拒否する。
 pub fn materialize(root: &Path, tree: &SkillTree) -> Result<PathBuf, SkillError> {
     tree.validate()?;
+    if std::fs::symlink_metadata(root).is_ok_and(|m| crate::secure_files::is_link(&m)) {
+        return Err(SkillError::Invalid("skill cache root is a link".into()));
+    }
     std::fs::create_dir_all(root)?;
     let bucket = root.join(tree.content_hash());
     match std::fs::symlink_metadata(&bucket) {
-        Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
+        Ok(m) if m.is_dir() && !crate::secure_files::is_link(&m) => {}
         Ok(_) => {
             return Err(SkillError::Invalid(
                 "skill cache entry is not a directory".into(),
@@ -252,7 +255,7 @@ pub fn materialize(root: &Path, tree: &SkillTree) -> Result<PathBuf, SkillError>
     }
     touch(&bucket.join(LAST_USED))?;
     let target = bucket.join(&tree.name);
-    if existing_entry(&target)? {
+    if existing_entry(&target, tree)? {
         return Ok(target);
     }
     let staging = bucket.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4()));
@@ -260,7 +263,7 @@ pub fn materialize(root: &Path, tree: &SkillTree) -> Result<PathBuf, SkillError>
     let result = written.and_then(|()| {
         std::fs::rename(&staging, &target).or_else(|error| {
             // 同じ内容を別の turn が先に展開した場合はそれを使う。
-            if existing_entry(&target).unwrap_or(false) {
+            if existing_entry(&target, tree).unwrap_or(false) {
                 Ok(())
             } else {
                 Err(SkillError::Io(error))
@@ -275,26 +278,69 @@ pub fn materialize(root: &Path, tree: &SkillTree) -> Result<PathBuf, SkillError>
 }
 
 /// 展開済みの項目なら true。symlink やファイルは不正なキャッシュとして拒否する。
-fn existing_entry(target: &Path) -> Result<bool, SkillError> {
+fn existing_entry(target: &Path, tree: &SkillTree) -> Result<bool, SkillError> {
     match std::fs::symlink_metadata(target) {
-        Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {
-            match std::fs::symlink_metadata(target.join(SKILL_MAIN)) {
-                Ok(main) if main.is_file() => Ok(true),
-                _ => Err(SkillError::Invalid(
-                    "skill cache entry is incomplete".into(),
-                )),
+        Ok(m) if m.is_dir() && !crate::secure_files::is_link(&m) => {}
+        Ok(_) => {
+            return Err(SkillError::Invalid(
+                "skill cache entry is not a directory".into(),
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    }
+    fn verify(
+        root: &Path,
+        directory: &Path,
+        tree: &SkillTree,
+        seen: &mut usize,
+    ) -> Result<(), SkillError> {
+        for entry in std::fs::read_dir(directory)? {
+            let entry = entry?;
+            let path = entry.path();
+            let metadata = std::fs::symlink_metadata(&path)?;
+            let relative = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if crate::secure_files::is_link(&metadata) {
+                return Err(SkillError::Invalid("skill cache contains a link".into()));
+            }
+            if metadata.is_dir()
+                && tree
+                    .files
+                    .keys()
+                    .any(|p| p.starts_with(&format!("{relative}/")))
+            {
+                verify(root, &path, tree, seen)?;
+            } else if metadata.is_file()
+                && tree.files.get(&relative).is_some_and(|expected| {
+                    metadata.len() == expected.len() as u64
+                        && std::fs::read(&path).is_ok_and(|actual| actual == expected.as_bytes())
+                })
+            {
+                *seen += 1;
+            } else {
+                return Err(SkillError::Invalid("skill cache contents mismatch".into()));
             }
         }
-        Ok(_) => Err(SkillError::Invalid(
-            "skill cache entry is not a directory".into(),
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
+        Ok(())
     }
+    let mut seen = 0;
+    verify(target, target, tree, &mut seen)?;
+    if seen != tree.files.len() {
+        return Err(SkillError::Invalid(
+            "skill cache entry is incomplete".into(),
+        ));
+    }
+    Ok(true)
 }
 
 fn touch(path: &Path) -> Result<(), SkillError> {
-    if std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
+    if std::fs::symlink_metadata(path)
+        .is_ok_and(|m| !m.is_file() || crate::secure_files::is_link(&m))
+    {
         return Err(SkillError::Invalid(
             "skill cache marker is not a regular file".into(),
         ));
@@ -376,7 +422,7 @@ fn set_writable(path: &Path, _directory: bool) -> std::io::Result<()> {
 fn remove_tree(path: &Path) -> std::io::Result<()> {
     fn unlock(path: &Path) -> std::io::Result<()> {
         let metadata = std::fs::symlink_metadata(path)?;
-        if metadata.file_type().is_symlink() {
+        if crate::secure_files::is_link(&metadata) {
             return Ok(());
         }
         if metadata.is_dir() {
@@ -390,7 +436,7 @@ fn remove_tree(path: &Path) -> std::io::Result<()> {
         Ok(())
     }
     match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() || !m.is_dir() => std::fs::remove_file(path),
+        Ok(m) if crate::secure_files::is_link(&m) || !m.is_dir() => std::fs::remove_file(path),
         Ok(_) => {
             unlock(path)?;
             std::fs::remove_dir_all(path)
@@ -412,6 +458,9 @@ fn age(path: &Path, now: SystemTime) -> Option<Duration> {
 
 /// `max_age` より長く使われていない項目と、取り残された一時ディレクトリを消す。消した項目数を返す。
 pub fn gc(root: &Path, max_age: Duration) -> usize {
+    if !cache_root_is_directory(root) {
+        return 0;
+    }
     let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
     };
@@ -422,7 +471,15 @@ pub fn gc(root: &Path, max_age: Duration) -> usize {
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if entry.file_name().to_string_lossy().starts_with('.') || !metadata.is_dir() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.len() != 32
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !metadata.is_dir()
+            || crate::secure_files::is_link(&metadata)
+        {
             continue;
         }
         let last_used = age(&path.join(LAST_USED), now).or_else(|| age(&path, now));
@@ -447,8 +504,15 @@ pub fn gc(root: &Path, max_age: Duration) -> usize {
     removed
 }
 
+fn cache_root_is_directory(root: &Path) -> bool {
+    std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir() && !crate::secure_files::is_link(&m))
+}
+
 /// 前回から 1 時間以上たっていれば GC する。走査は root 直下と各項目の直下だけで軽い。
 pub fn gc_if_due(root: &Path) -> usize {
+    if !cache_root_is_directory(root) {
+        return 0;
+    }
     let marker = root.join(GC_MARKER);
     if age(&marker, SystemTime::now()).is_some_and(|age| age < GC_INTERVAL) {
         return 0;
@@ -696,6 +760,50 @@ mod tests {
         std::os::unix::fs::symlink(elsewhere.path(), root.path().join("linked")).unwrap();
         gc(root.path(), Duration::ZERO);
         assert!(elsewhere.path().join("keep").exists());
+    }
+
+    #[test]
+    fn reuse_rejects_modified_missing_and_extra_files() {
+        for mutation in 0..4 {
+            let root = tempfile::tempdir().unwrap();
+            let _cleanup = Cleanup(root.path().to_owned());
+            let t = tree("demo", &[("SKILL.md", "main"), ("refs/a", "ref")]);
+            let target = materialize(root.path(), &t).unwrap();
+            set_writable(&target, true).unwrap();
+            set_writable(&target.join("refs"), true).unwrap();
+            set_writable(&target.join("refs/a"), false).unwrap();
+            match mutation {
+                0 => std::fs::write(target.join("refs/a"), "tampered").unwrap(),
+                1 => std::fs::remove_file(target.join("refs/a")).unwrap(),
+                2 => std::fs::write(target.join("extra"), "extra").unwrap(),
+                _ => {
+                    std::fs::remove_file(target.join("refs/a")).unwrap();
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(target.join("SKILL.md"), target.join("refs/a"))
+                        .unwrap();
+                }
+            }
+            assert!(materialize(root.path(), &t).is_err(), "mutation {mutation}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gc_refuses_link_roots_and_preserves_non_hash_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cache");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(root.join("unrelated")).unwrap();
+        let t = tree("demo", &[("SKILL.md", "main")]);
+        let target = materialize(&root, &t).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert_eq!(gc(&link, Duration::ZERO), 0);
+        assert_eq!(gc_if_due(&link), 0);
+        assert!(!root.join(GC_MARKER).exists());
+        assert!(target.exists());
+        assert_eq!(gc(&root, Duration::ZERO), 1);
+        assert!(root.join("unrelated").exists());
     }
 
     #[test]

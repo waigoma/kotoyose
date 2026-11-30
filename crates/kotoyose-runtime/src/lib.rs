@@ -8,6 +8,7 @@ pub mod login;
 pub mod quota;
 pub mod redact;
 pub mod skills;
+pub mod secure_files;
 pub mod types;
 pub use approvals::{ApprovalRegistry, TurnApprovals};
 pub use drivers::{acp::AcpDriver, claude::ClaudeDriver, codex::CodexDriver, openai::OpenAiDriver};

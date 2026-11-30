@@ -581,3 +581,35 @@ async fn import_rolls_back_documents_when_config_write_fails() {
             .is_none()
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn content_refuses_a_symlinked_skill_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let linked = dir.path().join("linked");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("SKILL.md"), "outside").unwrap();
+    std::os::unix::fs::symlink(&root, &linked).unwrap();
+    let mut config = ConfigV2::default();
+    config.skills.insert("linked".into(), linked_skill(&linked));
+    let (_, app) = app_with(config, None);
+    assert_eq!(
+        get(&app, "/admin/library/skills/linked").await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        put(
+            &app,
+            "/admin/library/skills/linked/content",
+            json!({"content":"bad"})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("SKILL.md")).unwrap(),
+        "outside"
+    );
+}
