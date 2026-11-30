@@ -54,6 +54,7 @@
         "url": "https://antigravity.google/cli/install.ps1",
         "binary_name": "agy.exe",
         "binary_paths": [
+          "%LOCALAPPDATA%/agy/bin/agy.exe",
           "%USERPROFILE%/.local/bin/agy.exe",
           "%LOCALAPPDATA%/Programs/Antigravity/bin/agy.exe"
         ],
