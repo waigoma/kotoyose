@@ -14,8 +14,9 @@ export function connectionLogin(conn, onSuccess = () => {}) {
   const start = el("button", { type: "button", class: "btn btn-sm", disabled: Boolean(hint), title: hint },
     token ? "Set up token" : conn.state?.auth === "ok" ? "Re-authenticate" : "Log in");
   const panel = el("div", { class: "stack" });
+  const codePanel = el("div");
   const error = el("p", { class: "error small", role: "alert" });
-  const node = el("div", { class: "stack" }, start, hint ? el("p", { class: "hint" }, hint) : null, panel, error);
+  const node = el("div", { class: "stack" }, start, hint ? el("p", { class: "hint" }, hint) : null, panel, codePanel, error);
   let snapshot = null;
   let timer = null;
   let disposed = false;
@@ -23,6 +24,8 @@ export function connectionLogin(conn, onSuccess = () => {}) {
   let revision = 0;
   let notified = false;
   let codeInput = null;
+  let codeForm = null;
+  let codeSubmit = null;
   const stop = () => { clearTimeout(timer); timer = null; };
   const alive = () => !disposed && node.isConnected;
   const teardown = () => { disposed = true; revision++; stop(); };
@@ -45,18 +48,23 @@ export function connectionLogin(conn, onSuccess = () => {}) {
       parts.push(el("a", { href: snapshot.url, target: "_blank", rel: "noopener noreferrer" }, snapshot.url), copyButton(snapshot.url, "Copy link"));
     }
     if (snapshot.user_code) parts.push(el("pre", { class: "mono" }, snapshot.user_code), copyButton(snapshot.user_code, "Copy code"));
-    if (active && snapshot.flow === "paste_code" && ["awaiting_code", "awaiting_user"].includes(snapshot.status)) {
-      const input = el("input", { type: "text", "aria-label": "Sign-in code", autocomplete: "off", disabled: busy });
-      input.value = codeInput?.value || "";
-      codeInput = input;
-      const submit = el("button", { type: "submit", class: "btn btn-sm", disabled: busy }, "Submit code");
-      parts.push(el("form", { class: "stack", onsubmit: async (event) => {
-        event.preventDefault();
-        if (busy || !input.value.trim()) return;
-        const code = input.value.trim();
-        input.value = "";
-        await action(() => api.submitConnectionLoginCode(conn.id, snapshot.session_id, code));
-      } }, input, submit));
+    if (snapshot.flow === "paste_code" && snapshot.status === "awaiting_code") {
+      if (!codeForm) {
+        const input = codeInput = el("input", { type: "text", "aria-label": "Sign-in code", autocomplete: "off" });
+        const submit = codeSubmit = el("button", { type: "submit", class: "btn btn-sm" }, "Submit code");
+        codeForm = el("form", { class: "stack", onsubmit: async (event) => {
+          event.preventDefault();
+          if (busy || !input.value.trim()) return;
+          const code = input.value.trim();
+          input.value = "";
+          await action(() => api.submitConnectionLoginCode(conn.id, snapshot.session_id, code));
+        } }, input, submit);
+      }
+      codeInput.disabled = busy;
+      codeSubmit.disabled = busy;
+      if (!codeForm.isConnected) codePanel.replaceChildren(codeForm);
+    } else {
+      codePanel.replaceChildren();
     }
     if (active) parts.push(el("button", { type: "button", class: "btn btn-sm", disabled: busy, onclick: () => action(async () => {
       const result = await api.cancelConnectionLogin(conn.id, snapshot.session_id);
@@ -101,6 +109,10 @@ export function connectionLogin(conn, onSuccess = () => {}) {
       const result = await request();
       if (alive()) await update(result);
     } catch (failure) {
+      if (alive() && failure.status === 409 && failure.data?.session?.session_id) {
+        await update(failure.data.session);
+        return;
+      }
       if (alive() && !snapshot?.session_id) snapshot = { status: "failed" };
       if (alive()) error.textContent = `${failure.status === 422 ? "Invalid code or login request: " : ""}${failure.message}`;
     } finally {

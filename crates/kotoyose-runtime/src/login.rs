@@ -148,13 +148,14 @@ pub fn extract_allowed_url(text: &str, allowed_hosts: &[&str]) -> Option<String>
         if url.scheme() == "https"
             && url.username().is_empty()
             && url.password().is_none()
+            && url.port().is_none()
             && url.host_str().is_some_and(|host| {
                 allowed_hosts
                     .iter()
                     .any(|allowed| host.eq_ignore_ascii_case(allowed))
             })
         {
-            return Some(candidate.to_owned());
+            return Some(url.as_str().to_owned());
         }
     }
     None
@@ -269,7 +270,7 @@ pub struct InteractiveLogin {
     #[cfg(unix)]
     master: tokio::io::unix::AsyncFd<std::fs::File>,
     #[cfg(unix)]
-    pgid: i32,
+    pgid: Option<i32>,
     #[cfg(windows)]
     input: tokio::process::ChildStdin,
     #[cfg(windows)]
@@ -300,27 +301,49 @@ impl InteractiveLogin {
         #[cfg(unix)]
         {
             use std::os::fd::{AsRawFd, FromRawFd};
-            let (mut master, mut slave) = (-1, -1);
-            // openpty は所有権を返す。直後に RAII 化し、spawn 失敗経路でも両端を閉じる。
-            if unsafe {
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                )
-            } == -1
-            {
+            let master =
+                unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
+            if master == -1 {
                 return Err(io::Error::last_os_error());
             }
             let master = unsafe { std::fs::File::from_raw_fd(master) };
-            let slave = unsafe { std::fs::File::from_raw_fd(slave) };
-            for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
-                if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+            if unsafe { libc::grantpt(master.as_raw_fd()) } == -1
+                || unsafe { libc::unlockpt(master.as_raw_fd()) } == -1
+            {
+                return Err(io::Error::last_os_error());
+            }
+            #[cfg(target_os = "linux")]
+            let slave = {
+                let mut name = [0 as libc::c_char; 4096];
+                let error =
+                    unsafe { libc::ptsname_r(master.as_raw_fd(), name.as_mut_ptr(), name.len()) };
+                if error != 0 {
+                    return Err(io::Error::from_raw_os_error(error));
+                }
+                unsafe {
+                    libc::open(
+                        name.as_ptr(),
+                        libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
+                    )
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let slave = {
+                // ptsname の静的バッファが上書きされないよう、名前の取得から open まで直列化する。
+                static PTY_NAME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                let _guard = PTY_NAME
+                    .lock()
+                    .map_err(|_| io::Error::other("PTY name lock poisoned"))?;
+                let name = unsafe { libc::ptsname(master.as_raw_fd()) };
+                if name.is_null() {
                     return Err(io::Error::last_os_error());
                 }
+                unsafe { libc::open(name, libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) }
+            };
+            if slave == -1 {
+                return Err(io::Error::last_os_error());
             }
+            let slave = unsafe { std::fs::File::from_raw_fd(slave) };
             if unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
                 return Err(io::Error::last_os_error());
             }
@@ -354,7 +377,7 @@ impl InteractiveLogin {
             let master =
                 unsafe { tokio::io::unix::AsyncFd::register(master) }.map_err(io::Error::from)?;
             let child = command.spawn()?;
-            let pgid = child.id().expect("spawned child has PID") as i32;
+            let pgid = child.id().map(|pid| pid as i32);
             drop(slave);
             Ok(Self {
                 child,
@@ -453,12 +476,12 @@ impl InteractiveLogin {
         self.child.wait().await.map(|_| ())
     }
 
-    fn kill_group(&self) {
+    fn kill_group(&mut self) {
         #[cfg(unix)]
-        // wait 後は PID 再使用の危険があるため、稼働中だけグループにシグナルを送る。
-        if self.child.id().is_some() {
+        // リーダーの回収後も、保存したグループ ID で残る子孫を停止する。
+        if let Some(pgid) = self.pgid.take() {
             unsafe {
-                libc::kill(-self.pgid, libc::SIGKILL);
+                libc::kill(-pgid, libc::SIGKILL);
             }
         }
     }

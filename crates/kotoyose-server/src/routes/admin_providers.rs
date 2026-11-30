@@ -24,6 +24,7 @@ pub(crate) fn provider(conn: &Connection) -> &str {
         Driver::Openai => "openai",
         Driver::Acp => "acp",
     }) {
+        "anthropic" => "claude",
         "agy" | "agy-cli" | "antigravity" | "antigravity-cli" => "antigravity",
         "cursor" | "cursor-cli" => "cursor",
         "grok" | "grok-cli" | "grok-build" => "grok",
@@ -560,6 +561,7 @@ fn parse_connection(mut body: Value) -> Result<Connection, AppError> {
         let driver = match p.as_str() {
             "claude" => "claude",
             "codex" => "codex",
+            "anthropic" => "claude",
             "agy" | "agy-cli" | "antigravity" | "antigravity-cli" | "cursor" | "cursor-cli"
             | "grok" | "grok-cli" | "grok-build" => "acp",
             "openai" | "local" | "openai_compat" => "openai",

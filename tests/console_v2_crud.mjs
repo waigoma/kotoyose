@@ -74,6 +74,19 @@ globalThis.document = {
 globalThis.window = {};
 const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", module)));
 const { api } = await load("api.js");
+const originalFetch = globalThis.fetch;
+const conflictSession = { session_id: "existing-session", status: "awaiting_code" };
+globalThis.fetch = async () => ({ ok: false, status: 409, text: async () => JSON.stringify({ detail: "login already in progress", session: conflictSession }) });
+try {
+  await assert.rejects(api.startConnectionLogin("host"), (error) => {
+    assert.equal(error.status, 409);
+    assert.deepEqual(error.data.session, conflictSession);
+    return true;
+  });
+} finally {
+  globalThis.fetch = originalFetch;
+}
+
 const { el } = await load("dom.js");
 const main = el("main");
 document.body.append(main);
@@ -259,9 +272,13 @@ try {
   main.replaceChildren(widget.node);
   await button("Log in").fire("click");
   assert.equal(main.querySelectorAll("a").length, 0);
-  main.querySelectorAll("input")[0].value = " invalid ";
+  const persistentInput = main.querySelectorAll("input")[0];
+  persistentInput.focus();
+  persistentInput.value = " invalid ";
   await tick();
-  assert.equal(main.querySelectorAll("input")[0].value, " invalid ");
+  assert.equal(main.querySelectorAll("input")[0], persistentInput);
+  assert.equal(document.activeElement, persistentInput);
+  assert.equal(persistentInput.value, " invalid ");
   await main.querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
   assert.match(main.textContent, /Invalid code.*bad code/);
   assert.equal(main.querySelectorAll("input")[0].value, "");
@@ -299,6 +316,17 @@ try {
   main.replaceChildren();
   await tick();
   assert.equal(timers.size, 0);
+  widget.teardown();
+
+  api.startConnectionLogin = async () => { throw Object.assign(new Error("login already in progress"), { status: 409, data: { session: { ...device, flow: "paste_code" } } }); };
+  api.pollConnectionLogin = async () => ({ ...device, status: "succeeded" });
+  widget = connectionLogin(conn);
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  assert.equal(main.querySelectorAll("input").length, 0);
+  assert.match(main.textContent, /ABCD-1234/);
+  await tick();
+  assert.match(main.textContent, /Signed in/);
   widget.teardown();
 
   api.startConnectionLogin = async () => { throw new Error("start failed"); };

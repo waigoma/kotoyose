@@ -1,9 +1,10 @@
 // Thin wrapper over the existing admin API. Sends same-origin session cookies and CSRF header.
 
 export class ApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, data = null) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -67,7 +68,7 @@ async function request(method, path, body, options = {}) {
       data = null;
     }
   }
-  if (!response.ok) throw new ApiError(response.status, describeDetail(response.status, data));
+  if (!response.ok) throw new ApiError(response.status, describeDetail(response.status, data), data);
   return data;
 }
 
@@ -184,7 +185,7 @@ export const api = {
       if (text) {
         try { data = JSON.parse(text); } catch { data = null; }
       }
-      throw new ApiError(response.status, describeDetail(response.status, data));
+      throw new ApiError(response.status, describeDetail(response.status, data), data);
     }
     return response;
   },

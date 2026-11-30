@@ -388,10 +388,14 @@ impl SecretStore {
         let row = sqlx::query("INSERT INTO kotoyose.secrets (name,purpose,ciphertext,nonce,key_id,last4,created_at,updated_at,version)
             VALUES ($1,$2,$3,$4,$5,$6,now(),now(),$7) ON CONFLICT (name) DO UPDATE SET
             purpose=EXCLUDED.purpose,ciphertext=EXCLUDED.ciphertext,nonce=EXCLUDED.nonce,key_id=EXCLUDED.key_id,
-            last4=EXCLUDED.last4,updated_at=EXCLUDED.updated_at,version=kotoyose.secrets.version+1
+            last4=EXCLUDED.last4,updated_at=EXCLUDED.updated_at,version=EXCLUDED.version
             RETURNING name,purpose,version,updated_at,key_id,last4")
             .bind(name).bind(purpose.unwrap_or("")).bind(ciphertext).bind(nonce.as_slice()).bind(&key_id).bind(last4(value)).bind(version)
             .fetch_one(&mut *tx).await?;
+        if row.try_get::<i32, _>("version")? != version {
+            tx.rollback().await?;
+            return Err(StorageError::Invalid("secret version mismatch"));
+        }
         let metadata = self.pg_metadata(&row)?;
         tx.commit().await?;
         Ok(metadata)

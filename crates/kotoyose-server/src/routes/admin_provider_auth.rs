@@ -29,6 +29,16 @@ pub(super) async fn resolve_secret(
 }
 
 pub(super) async fn probe_api_key(provider: &str, base_url: Option<&str>, key: &str) -> Value {
+    if let Some(base) = base_url {
+        let safe = reqwest::Url::parse(base).is_ok_and(|url| {
+            url.scheme() == "https"
+                || (url.scheme() == "http"
+                    && matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost")))
+        });
+        if !safe {
+            return json!({"auth":"unknown","cli_version":null,"quota":[],"last_error":"API base URL requires HTTPS unless loopback"});
+        }
+    }
     let anthropic = matches!(provider, "claude" | "anthropic")
         || base_url
             .and_then(|url| reqwest::Url::parse(url).ok())
@@ -51,12 +61,17 @@ pub(super) async fn probe_api_key(provider: &str, base_url: Option<&str>, key: &
             .timeout(Duration::from_secs(8))
             .build()?;
         let request = client.get(url);
-        let request = if anthropic {
+        let request = if anthropic && base_url.is_none() {
             request
                 .header("x-api-key", key)
                 .header("anthropic-version", "2023-06-01")
         } else {
-            request.bearer_auth(key)
+            let request = request.bearer_auth(key);
+            if anthropic {
+                request.header("anthropic-version", "2023-06-01")
+            } else {
+                request
+            }
         };
         request.send().await
     }
@@ -134,7 +149,7 @@ pub(super) async fn execution_secrets(
     if let Some(store) = state.secrets.read().await.as_ref() {
         for metadata in store.list_metadata_async().await? {
             if metadata.decryptable
-                && let Some(value) = store.get_async(&metadata.name).await?
+                && let Some(value) = store.get_async(&metadata.name).await.ok().flatten()
             {
                 output_secrets.push(value);
             }
@@ -178,7 +193,8 @@ mod tests {
                         assert_eq!(req.method(), "GET");
                         assert_eq!(req.uri().to_string(), path);
                         if matches!(provider, "claude" | "anthropic") {
-                            assert_eq!(req.headers()["x-api-key"], "fixture-key");
+                            assert_eq!(req.headers()["authorization"], "Bearer fixture-key");
+                            assert!(!req.headers().contains_key("x-api-key"));
                             assert_eq!(req.headers()["anthropic-version"], "2023-06-01");
                         } else {
                             assert_eq!(req.headers()["authorization"], "Bearer fixture-key");
@@ -200,6 +216,25 @@ mod tests {
             if expected == "logged_out" {
                 assert_eq!(result["last_error"], "API key rejected");
             }
+            assert!(!result.to_string().contains("fixture-key"));
+        }
+    }
+
+    #[tokio::test]
+    async fn insecure_remote_and_invalid_base_urls_are_rejected() {
+        for base in [
+            "http://example.com",
+            "ftp://localhost",
+            "not a URL",
+            "http://localhost.evil.test",
+            "http://127.0.0.2",
+        ] {
+            let result = probe_api_key("claude", Some(base), "fixture-key").await;
+            assert_eq!(result["auth"], "unknown");
+            assert_eq!(
+                result["last_error"],
+                "API base URL requires HTTPS unless loopback"
+            );
             assert!(!result.to_string().contains("fixture-key"));
         }
     }

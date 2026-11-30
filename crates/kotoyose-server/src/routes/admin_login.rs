@@ -4,6 +4,7 @@ use axum::{
     Json,
     extract::{Path, State},
     http::{StatusCode, request::Parts},
+    response::{IntoResponse, Response},
 };
 use kotoyose_domain::{AuthConfig, Connection, Placement};
 use kotoyose_runtime::login::{
@@ -58,7 +59,7 @@ pub async fn start(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     parts: Parts,
-) -> Result<Json<Value>, AppError> {
+) -> Result<Response, AppError> {
     require_admin_csrf(&parts)?;
     let config = state.config.read().await;
     let conn = config.connections.get(&id).cloned().ok_or_else(not_found)?;
@@ -112,14 +113,16 @@ pub async fn start(
     {
         let mut sessions = state.login_sessions.lock().await;
         sessions.retain(|_, s| s.snapshot.borrow().active() || s.created.elapsed() < RETENTION * 2);
-        if sessions
-            .values()
-            .any(|s| s.snapshot.borrow().connection_id == id && s.snapshot.borrow().active())
-        {
-            return Err(AppError::new(
+        if let Some(existing) = sessions.values().find(|s| {
+            let snapshot = s.snapshot.borrow();
+            snapshot.connection_id == id && snapshot.active()
+        }) {
+            let existing_snapshot = existing.snapshot.borrow().clone();
+            return Ok((
                 StatusCode::CONFLICT,
-                "login already active for this connection",
-            ));
+                Json(json!({"detail": "login already in progress", "session": existing_snapshot})),
+            )
+                .into_response());
         }
         sessions.insert(session_id.clone(), session.clone());
     }
@@ -165,7 +168,7 @@ pub async fn start(
         }
     })
     .await;
-    Ok(Json(json!(session.snapshot.borrow().clone())))
+    Ok(Json(json!(session.snapshot.borrow().clone())).into_response())
 }
 fn not_found() -> AppError {
     AppError::new(
@@ -381,7 +384,21 @@ async fn run_host(
             return Err(());
         }
         if eof {
-            let status = runner.wait().await.map_err(|_| ())?;
+            let status = loop {
+                tokio::select! {
+                    status = runner.wait() => break status.map_err(|_| ())?,
+                    command = input.recv() => match command {
+                        Some(Input::Cancel(reply)) => {
+                            let _ = runner.cancel().await;
+                            session.snapshot.send_modify(|s| s.status = "cancelled".into());
+                            let _ = reply.send(());
+                            return Ok(());
+                        }
+                        Some(Input::Code(_, reply)) => { let _ = reply.send(false); }
+                        None => return Err(()),
+                    }
+                }
+            };
             if !status.success() {
                 return Err(());
             }
@@ -551,6 +568,51 @@ mod tests {
             rx,
         )
     }
+    #[tokio::test]
+    async fn cancel_after_pty_eof_does_not_wait_for_child_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = script(
+            dir.path(),
+            "#!/bin/sh\necho 'https://claude.ai/oauth'\nexec 0<&- 1>&- 2>&-\nsleep 60\n",
+        );
+        let state = AppState::new(
+            Default::default(),
+            None,
+            kotoyose_storage::StoragePool::memory(),
+            crate::auth::AdminAuthConfig::new("admin", None),
+            None,
+        );
+        let (session, rx) = session();
+        let spec = login_spec("claude", false).unwrap();
+        let mut updates = session.snapshot.subscribe();
+        let cancel = async {
+            while updates.borrow().url.is_none() {
+                updates.changed().await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let (reply, done) = oneshot::channel();
+            session.input.send(Input::Cancel(reply)).await.unwrap();
+            done.await.unwrap();
+        };
+        let work = run_host(
+            &state,
+            &session,
+            &spec,
+            HostLogin {
+                bin,
+                env: vec![],
+                setup_token: false,
+            },
+            rx,
+        );
+        let (result, ()) =
+            tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(work, cancel) })
+                .await
+                .unwrap();
+        result.unwrap();
+        assert_eq!(session.snapshot.borrow().status, "cancelled");
+    }
+
     #[tokio::test]
     async fn setup_token_is_saved_without_appearing_in_snapshot_and_failed_status_is_rejected() {
         use kotoyose_storage::{SecretStore, StoragePool};

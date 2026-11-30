@@ -12,12 +12,13 @@ fn url_requires_https_and_exact_allowlisted_host() {
         "javascript:https://claude.com/",
         "https://evil.test/?next=https://claude.com/",
         "https://claude.com./login",
+        "https://claude.com:8443/login",
     ] {
         assert_eq!(extract_allowed_url(text, &hosts), None, "{text}");
     }
     assert_eq!(
         extract_allowed_url("Open (https://CLAUDE.com/oauth?a=b).", &hosts).as_deref(),
-        Some("https://CLAUDE.com/oauth?a=b")
+        Some("https://claude.com/oauth?a=b")
     );
     assert_eq!(
         extract_allowed_url(
@@ -220,6 +221,45 @@ mod unix {
             .unwrap();
         assert!(!process.wait().await.unwrap().success());
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn cancellation_after_wait_kills_remaining_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = script(
+            dir.path(),
+            "#!/bin/sh\ntrap '' HUP\nsleep 60 &\nprintf 'child:%s\\n' \"$!\"\n",
+        );
+        let mut process =
+            InteractiveLogin::spawn(&bin, &login_spec("cursor", false).unwrap(), &[]).unwrap();
+        let text = output_until(&mut process, "child:").await;
+        let pid: i32 = text
+            .split("child:")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(process.wait().await.unwrap().success());
+        process.cancel().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+                if stat.as_ref().map_or(true, |s| {
+                    s.split(") ")
+                        .nth(1)
+                        .is_some_and(|tail| tail.starts_with('Z'))
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

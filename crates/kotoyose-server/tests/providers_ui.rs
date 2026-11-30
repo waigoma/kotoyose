@@ -844,7 +844,7 @@ async fn migrated_claude_subscription_uses_existing_secret_without_reentry() {
 async fn interactive_child_login_enforces_csrf_conflicts_validation_and_stream_lifecycle() {
     use kotoyose_protocol::Frame;
     let mut config = ConfigV2::default();
-    let mut connection = conn("claude", json!({"kind":"subscription"}));
+    let mut connection = conn("anthropic", json!({"kind":"subscription"}));
     connection.on = Placement::Child("desktop".into());
     config.connections.insert("interactive".into(), connection);
     let state = AppState::new(
@@ -905,10 +905,10 @@ async fn interactive_child_login_enforces_csrf_conflicts_validation_and_stream_l
     assert_eq!(started["status"], "awaiting_code");
     assert_eq!(started["flow"], "paste_code");
     assert_eq!(started["url"], "https://claude.ai/oauth/authorize");
-    assert_eq!(
-        request(&app, "POST", path, json!({}), true).await.0,
-        StatusCode::CONFLICT
-    );
+    let (status, conflict) = request(&app, "POST", path, json!({}), true).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(conflict["session"], started);
+    assert_eq!(conflict["detail"], "login already in progress");
     let session_path = format!("{path}/{}", started["session_id"].as_str().unwrap());
     let code_path = format!("{session_path}/code");
     assert_eq!(
