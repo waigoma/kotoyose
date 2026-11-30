@@ -9,7 +9,7 @@ use axum::{
 use kotoyose_domain::{AuthConfig, Connection, Placement};
 use kotoyose_runtime::login::{
     InteractiveLogin, LoginFlowKind, LoginSpec, extract_allowed_url, extract_claude_setup_token,
-    extract_user_code, login_spec, validate_login_code,
+    extract_user_code, login_spec, sanitize_login_error, validate_login_code,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -144,7 +144,7 @@ pub async fn start(
         .await;
         match result {
             Ok(Ok(())) => {}
-            Ok(Err(())) => fail(&worker_session, "Login failed"),
+            Ok(Err(reason)) => fail(&worker_session, &reason),
             Err(_) => fail(&worker_session, "Login timed out"),
         }
         if worker_session.snapshot.borrow().status == "succeeded" {
@@ -247,6 +247,8 @@ pub async fn cancel(
     Ok(Json(json!({"status":"cancelled"})))
 }
 fn fail(session: &LoginSession, error: &str) {
+    let connection_id = session.snapshot.borrow().connection_id.clone();
+    tracing::warn!(connection_id, reason = error, "provider login failed");
     session.snapshot.send_modify(|s| {
         if s.active() {
             s.status = "failed".into();
@@ -313,7 +315,7 @@ async fn run(
     spec: &LoginSpec,
     setup_token: bool,
     mut input: mpsc::Receiver<Input>,
-) -> Result<(), ()> {
+) -> Result<(), String> {
     match place {
         Placement::Child(name) => {
             let mut relay = state
@@ -323,7 +325,7 @@ async fn run(
                     json!({"provider":spec.provider,"command":spec.command}),
                 )
                 .await
-                .map_err(|_| ())?;
+                .map_err(|_| "child unavailable or disconnected".to_owned())?;
             run_child(session, spec, &mut relay, &mut input).await
         }
         Placement::Local => {
@@ -340,7 +342,7 @@ async fn run(
             )
             .await
         }
-        Placement::Isolated => Err(()),
+        Placement::Isolated => Err("interactive login unavailable for isolated connection".into()),
     }
 }
 struct HostLogin {
@@ -354,8 +356,14 @@ async fn run_host(
     spec: &LoginSpec,
     host: HostLogin,
     mut input: mpsc::Receiver<Input>,
-) -> Result<(), ()> {
-    let mut runner = InteractiveLogin::spawn(&host.bin, spec, &host.env).map_err(|_| ())?;
+) -> Result<(), String> {
+    let mut runner = InteractiveLogin::spawn(&host.bin, spec, &host.env).map_err(|e| {
+        format!(
+            "cannot start {}: {}",
+            host.bin.file_name().unwrap_or_default().to_string_lossy(),
+            e.kind()
+        )
+    })?;
     let mut text = String::new();
     let mut eof = false;
     let mut last_output = Instant::now();
@@ -364,12 +372,12 @@ async fn run_host(
         tokio::select! {
             command=input.recv()=>if let Some(command)=command {
                 match command {
-                    Input::Code(code,reply)=>{if session.snapshot.borrow().status != "awaiting_code" {let _=reply.send(false);continue;}let delivered=runner.submit_code(&code).await.is_ok();if delivered {session.snapshot.send_modify(|s|s.status="awaiting_user".into());}let _=reply.send(delivered);if !delivered {return Err(());}},
+                    Input::Code(code,reply)=>{if session.snapshot.borrow().status != "awaiting_code" {let _=reply.send(false);continue;}let delivered=runner.submit_code(&code).await.is_ok();if delivered {session.snapshot.send_modify(|s|s.status="awaiting_user".into());}let _=reply.send(delivered);if !delivered {return Err("CLI code delivery failed".into());}},
                     Input::Cancel(reply)=>{let _=runner.cancel().await;session.snapshot.send_modify(|s|s.status="cancelled".into());let _=reply.send(());return Ok(());}
                 }
             },
             chunk=runner.next_output(),if !eof=>match chunk {
-                Some(chunk)=>{text.push_str(&chunk);last_output=Instant::now();if text.len()>128*1024 {return Err(());}},
+                Some(chunk)=>{text.push_str(&chunk);last_output=Instant::now();if text.len()>128*1024 {return Err("CLI output too large".into());}},
                 None=>eof=true,
             },
             _=tokio::time::sleep(Duration::from_millis(50))=>{}
@@ -381,12 +389,12 @@ async fn run_host(
         }
         if session.snapshot.borrow().url.is_none() && tokio::time::Instant::now() >= url_deadline {
             let _ = runner.cancel().await;
-            return Err(());
+            return Err("login URL not shown within 20 seconds".into());
         }
         if eof {
             let status = loop {
                 tokio::select! {
-                    status = runner.wait() => break status.map_err(|_| ())?,
+                    status = runner.wait() => break status.map_err(|_| "cannot wait for CLI exit".to_owned())?,
                     command = input.recv() => match command {
                         Some(Input::Cancel(reply)) => {
                             let _ = runner.cancel().await;
@@ -395,15 +403,27 @@ async fn run_host(
                             return Ok(());
                         }
                         Some(Input::Code(_, reply)) => { let _ = reply.send(false); }
-                        None => return Err(()),
+                        None => return Err("login input closed".into()),
                     }
                 }
             };
+            // URL なしの正常終了 (既にログイン済み等) は従来どおり検証へ進む。
             if !status.success() {
-                return Err(());
+                let phase = if session.snapshot.borrow().url.is_none() {
+                    "before showing a login URL"
+                } else {
+                    "after login"
+                };
+                return Err(format!(
+                    "CLI exited with code {} {phase}",
+                    status
+                        .code()
+                        .map_or_else(|| "unknown (signal)".into(), |code| code.to_string())
+                ));
             }
             if host.setup_token {
-                let token = extract_claude_setup_token(&text).ok_or(())?;
+                let token =
+                    extract_claude_setup_token(&text).ok_or("setup-token extraction failed")?;
                 let connection_id = session.snapshot.borrow().connection_id.clone();
                 store_token(state, &connection_id, &token).await?;
             } else {
@@ -411,11 +431,11 @@ async fn run_host(
                 tokio::pin!(verification);
                 loop {
                     tokio::select! {
-                        success = &mut verification => {if !success {return Err(());}break;},
+                        success = &mut verification => {success?;break;},
                         command = input.recv() => match command {
                             Some(Input::Cancel(reply)) => { session.snapshot.send_modify(|s|s.status="cancelled".into());let _=reply.send(());return Ok(()); },
                             Some(Input::Code(_,reply)) => {let _=reply.send(false);},
-                            None => return Err(()),
+                            None => return Err("login input closed".into()),
                         }
                     }
                 }
@@ -427,42 +447,49 @@ async fn run_host(
         }
     }
 }
+fn child_login_error(payload: &Value) -> String {
+    sanitize_login_error(payload["message"].as_str().unwrap_or(""), "Login failed")
+}
 async fn run_child(
     session: &LoginSession,
     spec: &LoginSpec,
     relay: &mut LoginRelay,
     input: &mut mpsc::Receiver<Input>,
-) -> Result<(), ()> {
+) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
         tokio::select! {
             command=input.recv()=>if let Some(command)=command {
                 match command {
-                    Input::Code(code,reply)=>{if session.snapshot.borrow().status != "awaiting_code" {let _=reply.send(false);continue;}let ok=relay.submit_code(&code).await.is_ok();if ok {session.snapshot.send_modify(|s|s.status="awaiting_user".into());}let _=reply.send(ok);if !ok{return Err(());}},
+                    Input::Code(code,reply)=>{if session.snapshot.borrow().status != "awaiting_code" {let _=reply.send(false);continue;}let ok=relay.submit_code(&code).await.is_ok();if ok {session.snapshot.send_modify(|s|s.status="awaiting_user".into());}let _=reply.send(ok);if !ok{return Err("child unavailable or disconnected".into());}},
                     Input::Cancel(reply)=>{let _=relay.cancel().await;session.snapshot.send_modify(|s|s.status="cancelled".into());let _=reply.send(());return Ok(());}
                 }
             },
             frame=relay.recv()=>{
-                let frame=frame.ok_or(())?;
+                let frame=frame.ok_or("child relay closed")?;
                 match frame.kind.as_str(){
                     "login_output"=>{
-                        let url=frame.payload["url"].as_str().ok_or(())?;
+                        let url=frame.payload["url"].as_str().ok_or("child login URL missing")?;
                         let code=frame.payload["user_code"].as_str().unwrap_or("");
                         output(session,spec,&format!("{url}\n{code}"));
-                        if session.snapshot.borrow().url.is_none(){return Err(());}
+                        if session.snapshot.borrow().url.is_none(){return Err("child login URL invalid".into());}
                     },
-                    "login_exit"=>{if frame.payload["success"]!=true{return Err(());}session.snapshot.send_modify(|s|s.status="succeeded".into());return Ok(());},
-                    "login_error"=>return Err(()),
+                    "login_exit"=>{if frame.payload["success"]!=true{return Err(format!("child login exited with code {}", frame.payload["returncode"].as_i64().map_or_else(|| "unknown".into(), |code| code.to_string())));}session.snapshot.send_modify(|s|s.status="succeeded".into());return Ok(());},
+                    "login_error"=>return Err(child_login_error(&frame.payload)),
                     _=>{}
                 }
             },
-            _=tokio::time::sleep_until(deadline),if session.snapshot.borrow().url.is_none()=>{let _=relay.cancel().await;return Err(());}
+            _=tokio::time::sleep_until(deadline),if session.snapshot.borrow().url.is_none()=>{let _=relay.cancel().await;return Err("login URL not shown within 20 seconds".into());}
         }
     }
 }
-async fn verify(bin: &std::path::Path, spec: &LoginSpec, env: &[(String, String)]) -> bool {
+async fn verify(
+    bin: &std::path::Path,
+    spec: &LoginSpec,
+    env: &[(String, String)],
+) -> Result<(), String> {
     if spec.status_command.is_empty() {
-        return true;
+        return Ok(());
     }
     let status_spec = LoginSpec {
         provider: spec.provider,
@@ -474,21 +501,23 @@ async fn verify(bin: &std::path::Path, spec: &LoginSpec, env: &[(String, String)
         timeout_secs: 20,
     };
     let Ok(mut runner) = InteractiveLogin::spawn(bin, &status_spec, env) else {
-        return false;
+        return Err("verification failed: status command did not report authenticated".into());
     };
     tokio::time::timeout(Duration::from_secs(20), async {
         let mut text = String::new();
         while let Some(chunk) = runner.next_output().await {
             text.push_str(&chunk);
             if text.len() > 128 * 1024 {
-                return false;
+                return Err(
+                    "verification failed: status command did not report authenticated".into(),
+                );
             }
         }
         if !runner.wait().await.is_ok_and(|s| s.success()) {
-            return false;
+            return Err("verification failed: status command did not report authenticated".into());
         }
         let text = kotoyose_runtime::login::strip_ansi(&text);
-        match spec.provider {
+        let authenticated = match spec.provider {
             "claude" => {
                 serde_json::from_str::<Value>(text.trim()).is_ok_and(|v| v["loggedIn"] == true)
             }
@@ -496,12 +525,17 @@ async fn verify(bin: &std::path::Path, spec: &LoginSpec, env: &[(String, String)
                 .is_ok_and(|v| v["isAuthenticated"] == true),
             "grok" => !text.to_ascii_lowercase().contains("not authenticated"),
             _ => true,
+        };
+        if authenticated {
+            Ok(())
+        } else {
+            Err("verification failed: status command did not report authenticated".into())
         }
     })
     .await
-    .unwrap_or(false)
+    .unwrap_or_else(|_| Err("verification timed out".into()))
 }
-async fn store_token(state: &AppState, id: &str, token: &str) -> Result<(), ()> {
+async fn store_token(state: &AppState, id: &str, token: &str) -> Result<(), String> {
     let mut config = state.config.write().await;
     let mut next = config.clone();
     let reference = next
@@ -512,25 +546,30 @@ async fn store_token(state: &AppState, id: &str, token: &str) -> Result<(), ()> 
         .map(str::to_owned)
         .unwrap_or_else(|| format!("{id}-token"));
     if reference.starts_with("env:") {
-        return Err(());
+        return Err("setup-token storage failed".into());
     }
     let name = reference.strip_prefix("secret:").unwrap_or(&reference);
     let secrets = state.secrets.read().await;
     secrets
         .as_ref()
-        .ok_or(())?
+        .ok_or("setup-token storage unavailable")?
         .set_async(name, token, Some("subscription login"))
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| "setup-token storage failed".to_owned())?;
     let map = next
         .settings
         .entry("migration_v1_subscription_secrets".into())
         .or_insert_with(|| serde_yaml_ng::Value::Mapping(Default::default()));
-    map.as_mapping_mut().ok_or(())?.insert(
-        serde_yaml_ng::Value::String(id.into()),
-        serde_yaml_ng::Value::String(reference),
-    );
-    state.write_config(&next).await.map_err(|_| ())?;
+    map.as_mapping_mut()
+        .ok_or("setup-token storage unavailable")?
+        .insert(
+            serde_yaml_ng::Value::String(id.into()),
+            serde_yaml_ng::Value::String(reference),
+        );
+    state
+        .write_config(&next)
+        .await
+        .map_err(|_| "setup-token storage failed".to_owned())?;
     *config = next;
     Ok(())
 }
@@ -568,6 +607,62 @@ mod tests {
             rx,
         )
     }
+    #[test]
+    fn child_error_is_sanitized_and_surfaced() {
+        assert_eq!(
+            child_login_error(&json!({"message":"child unavailable"})),
+            "child unavailable"
+        );
+        let reason =
+            child_login_error(&json!({"message":"failed https://example.com/?token=secret"}));
+        assert!(!reason.contains("secret"));
+        assert!(!reason.contains("https://"));
+    }
+
+    #[tokio::test]
+    async fn host_failures_include_start_or_exit_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(
+            Default::default(),
+            None,
+            kotoyose_storage::StoragePool::memory(),
+            crate::auth::AdminAuthConfig::new("admin", None),
+            None,
+        );
+        Arc::get_mut(&mut state).unwrap().declarations_dir = dir.path().join("declarations");
+        for (bin, expected) in [
+            (
+                dir.path().join("missing-agent"),
+                "cannot start missing-agent",
+            ),
+            (
+                script(dir.path(), "#!/bin/sh\necho failure >&2\nexit 1\n"),
+                "code 1 before showing a login URL",
+            ),
+        ] {
+            let (session, rx) = session();
+            let reason = run_host(
+                &state,
+                &session,
+                &login_spec("claude", false).unwrap(),
+                HostLogin {
+                    bin,
+                    env: vec![("HOME".into(), dir.path().to_string_lossy().into_owned())],
+                    setup_token: false,
+                },
+                rx,
+            )
+            .await
+            .unwrap_err();
+            assert!(reason.contains(expected), "{reason}");
+            fail(&session, &reason);
+            assert_eq!(
+                session.snapshot.borrow().error.as_deref(),
+                Some(reason.as_str())
+            );
+        }
+    }
+
     #[tokio::test]
     async fn cancel_after_pty_eof_does_not_wait_for_child_exit() {
         let dir = tempfile::tempdir().unwrap();
@@ -575,13 +670,14 @@ mod tests {
             dir.path(),
             "#!/bin/sh\necho 'https://claude.ai/oauth'\nexec 0<&- 1>&- 2>&-\nsleep 60\n",
         );
-        let state = AppState::new(
+        let mut state = AppState::new(
             Default::default(),
             None,
             kotoyose_storage::StoragePool::memory(),
             crate::auth::AdminAuthConfig::new("admin", None),
             None,
         );
+        Arc::get_mut(&mut state).unwrap().declarations_dir = dir.path().join("declarations");
         let (session, rx) = session();
         let spec = login_spec("claude", false).unwrap();
         let mut updates = session.snapshot.subscribe();
@@ -600,7 +696,7 @@ mod tests {
             &spec,
             HostLogin {
                 bin,
-                env: vec![],
+                env: vec![("HOME".into(), dir.path().to_string_lossy().into_owned())],
                 setup_token: false,
             },
             rx,
@@ -618,7 +714,7 @@ mod tests {
         use kotoyose_storage::{SecretStore, StoragePool};
         let dir = tempfile::tempdir().unwrap();
         let secrets = SecretStore::new(dir.path().join("secrets.json"), [8; 32]);
-        let state = AppState::new(
+        let mut state = AppState::new(
             Default::default(),
             None,
             StoragePool::memory(),
@@ -629,6 +725,7 @@ mod tests {
             dir.path(),
             "#!/bin/sh\n[ -t 0 ] && [ -t 1 ] || exit 1\necho 'https://claude.ai/oauth'\nread code\n[ \"$code\" = accepted ] || exit 1\nprintf 'sk-ant-oat%s\\n' abcdefghijklmnopqrstuvwxyz0123456789\n",
         );
+        Arc::get_mut(&mut state).unwrap().declarations_dir = dir.path().join("declarations");
         let (session, rx) = session();
         let (reply, done) = oneshot::channel();
         let spec = login_spec("claude", true).unwrap();
@@ -649,7 +746,7 @@ mod tests {
             &spec,
             HostLogin {
                 bin,
-                env: vec![],
+                env: vec![("HOME".into(), dir.path().to_string_lossy().into_owned())],
                 setup_token: true,
             },
             rx,
@@ -685,7 +782,11 @@ mod tests {
             ("cursor", "{\"isAuthenticated\":false}"),
         ] {
             let bin = script(dir.path(), &format!("#!/bin/sh\nprintf '%s' '{body}'\n"));
-            assert!(!verify(&bin, &login_spec(provider, false).unwrap(), &[]).await);
+            assert!(
+                verify(&bin, &login_spec(provider, false).unwrap(), &[])
+                    .await
+                    .is_err()
+            );
         }
     }
 }
