@@ -1,4 +1,4 @@
-use super::{permission, prompt, text, transport::JsonProcess};
+use super::{mounts, permission, prompt, text, transport::JsonProcess};
 use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
 use kotoyose_domain::{AuthConfig, TurnEvent};
@@ -42,12 +42,13 @@ impl AgentDriver for AcpDriver {
             .ok_or_else(|| RuntimeError::ProcessFailed("empty ACP command".into()))?;
         let dir = self.auth.as_ref().and_then(isolation::auth_directory);
         let mut cmd = if req.isolated {
-            isolation::isolated_command(
+            isolation::isolated_command_with_mounts(
                 binary,
                 &self.command[1..],
                 req.cwd.as_deref(),
                 req.surface,
                 dir,
+                &mounts(&req),
             )?
         } else {
             isolation::command(binary, &self.command[1..], req.cwd.as_deref())

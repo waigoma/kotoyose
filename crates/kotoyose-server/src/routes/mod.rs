@@ -4,6 +4,8 @@ pub(crate) mod health;
 pub(crate) mod sessions;
 
 pub(crate) mod admin_crud;
+pub(crate) mod admin_library;
+pub(crate) mod admin_mcp;
 pub(crate) mod chat;
 pub(crate) mod children;
 pub(crate) mod sessions_continue;

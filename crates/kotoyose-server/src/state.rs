@@ -16,7 +16,7 @@ pub struct PoolRuntimeState {
 
 use kotoyose_domain::ConfigV2;
 use kotoyose_protocol::ProviderDeclaration;
-use kotoyose_storage::{ApiKeyStore, SecretStore, SessionRepository, StoragePool};
+use kotoyose_storage::{ApiKeyStore, LibraryStore, SecretStore, SessionRepository, StoragePool};
 use tokio::sync::RwLock;
 
 use crate::auth::{AdminAuthConfig, AdminSessionStore};
@@ -44,6 +44,10 @@ pub struct AppState {
     pub config_path: Option<PathBuf>,
     pub sessions: Arc<SessionRepository>,
     pub api_keys: Arc<ApiKeyStore>,
+    /// 管理型 Prompt / Skill の本文。PostgreSQL 未設定時はプロセス内にのみ保持する。
+    pub library: Arc<LibraryStore>,
+    /// Host turn の skill 展開先 (`<dir>/<content-hash>/<skill>/`)。CLI の自動探索パスや作業場所の外に置く。
+    pub skill_cache_dir: PathBuf,
     pub secrets: Arc<RwLock<Option<SecretStore>>>,
     pub auth: Arc<AdminAuthConfig>,
     pub admin_sessions: Arc<AdminSessionStore>,
@@ -125,6 +129,8 @@ impl AppState {
             config: Arc::new(RwLock::new(config)),
             config_path,
             sessions: Arc::new(SessionRepository::new(pool.clone())),
+            library: Arc::new(LibraryStore::new(pool.clone())),
+            skill_cache_dir: skill_cache_dir(),
             api_keys: Arc::new(ApiKeyStore::new(pool)),
             secrets: Arc::new(RwLock::new(secrets)),
             auth: Arc::new(auth),
@@ -133,6 +139,17 @@ impl AppState {
             declarations_dir,
         })
     }
+}
+
+/// `KOTOYOSE_SKILL_CACHE_DIR` を優先し、既定は他の Host 状態と同じ `~/.local/share/kotoyose/skill-cache`。
+fn skill_cache_dir() -> PathBuf {
+    std::env::var_os("KOTOYOSE_SKILL_CACHE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".local/share/kotoyose/skill-cache")
+        })
 }
 
 fn host_declarations_dir() -> PathBuf {

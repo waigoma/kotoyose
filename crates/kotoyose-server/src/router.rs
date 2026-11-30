@@ -6,8 +6,8 @@ use tower_http::trace::TraceLayer;
 
 use crate::console;
 use crate::routes::{
-    admin_api, admin_crud, admin_login, admin_providers, chat, children, declaration_bump, health,
-    sessions, sessions_continue,
+    admin_api, admin_crud, admin_library, admin_login, admin_mcp, admin_providers, chat, children,
+    declaration_bump, health, sessions, sessions_continue,
 };
 use crate::state::AppState;
 
@@ -153,20 +153,47 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/admin/pools/{name}",
             put(admin_crud::put_pool).delete(admin_crud::delete_pool),
         )
-        .route("/admin/mcps", get(admin_crud::mcps))
+        .route("/admin/mcps", get(admin_mcp::list))
         .route(
             "/admin/mcps/{name}",
             put(admin_crud::put_mcp).delete(admin_crud::delete_mcp),
         )
-        .route("/admin/prompts", get(admin_crud::prompts))
+        .route("/admin/mcps/{name}/check", post(admin_mcp::check))
+        .route(
+            "/admin/mcps/{name}/move-secrets",
+            post(admin_mcp::move_secrets),
+        )
+        .route("/admin/prompts", get(admin_library::prompts))
         .route(
             "/admin/prompts/{name}",
-            put(admin_crud::put_prompt).delete(admin_crud::delete_prompt),
+            put(admin_library::put_prompt).delete(admin_library::delete_prompt),
         )
-        .route("/admin/skills", get(admin_crud::skills))
+        .route("/admin/skills", get(admin_library::skills))
         .route(
             "/admin/skills/{name}",
-            put(admin_crud::put_skill).delete(admin_crud::delete_skill),
+            put(admin_library::put_skill).delete(admin_library::delete_skill),
+        )
+        .route(
+            "/admin/library/{kind}/{name}",
+            get(admin_library::get_entry),
+        )
+        .route(
+            "/admin/library/{kind}/{name}/content",
+            put(admin_library::put_content),
+        )
+        .route(
+            "/admin/library/{kind}/{name}/import",
+            post(admin_library::import),
+        )
+        .route(
+            "/admin/library/{kind}/{name}/rename",
+            post(admin_library::rename),
+        )
+        .route(
+            "/admin/library/skills/{name}/files/{*path}",
+            get(admin_library::get_file)
+                .put(admin_library::put_file)
+                .delete(admin_library::delete_file),
         )
         .layer(TraceLayer::new_for_http())
         .with_state(state)

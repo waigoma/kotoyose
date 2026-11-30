@@ -26,9 +26,7 @@ macro_rules! crud {
     };
     ($list:ident, $delete:ident, $field:ident) => {
         pub async fn $list(_admin:RequireAdmin, State(state):State<Arc<AppState>>) -> Json<Value> {
-            let mut value = json!({stringify!($field): state.config.read().await.$field});
-            if stringify!($field) == "mcps" { super::admin_providers::mask_inline_secrets(&mut value); }
-            Json(value)
+            Json(json!({stringify!($field): state.config.read().await.$field}))
         }
         pub async fn $delete(_admin:RequireAdmin, State(state):State<Arc<AppState>>, Path(name):Path<String>, parts:Parts) -> Result<Json<Value>,AppError> {
             require_admin_csrf(&parts)?;
@@ -44,9 +42,24 @@ macro_rules! crud {
 
 crud!(aliases, put_alias, delete_alias, aliases);
 crud!(pools, put_pool, delete_pool, pools);
-crud!(mcps, delete_mcp, mcps);
-crud!(prompts, put_prompt, delete_prompt, prompts);
-crud!(skills, put_skill, delete_skill, skills);
+
+/// MCP の削除。一覧は `admin_mcp::list` (伏せ字付き)。
+pub async fn delete_mcp(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    parts: Parts,
+) -> Result<Json<Value>, AppError> {
+    require_admin_csrf(&parts)?;
+    let mut guard = state.config.write().await;
+    let mut config = guard.clone();
+    if config.mcps.remove(&name).is_none() {
+        return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
+    }
+    state.write_config(&config).await?;
+    *guard = config;
+    Ok(Json(json!({"status":"ok"})))
+}
 
 /// 一覧で伏せた `***` は、同名 MCP の同じ env / headers キーに保存済みの値へ戻す。
 pub async fn put_mcp(

@@ -1,0 +1,786 @@
+//! Skill ツリーの展開とシステムプロンプトへの注入。
+//!
+//! skill のファイルツリーを Kotoyose のデータ領域 (`<root>/<content-hash>/<skill>/`) へ読み取り専用で
+//! 展開し、index (名前・説明・`SKILL.md` のパス) または inline (`SKILL.md` 本文) の形で
+//! システムプロンプトに渡す。展開先は内容のハッシュで決まるため、同じ内容の turn は同じ
+//! ディレクトリを再利用する。CLI の自動探索パスや作業ディレクトリには書き込まない。
+//!
+//! Host と Child の両方が同じ処理を使う。Child が受け取ったツリーは信頼せず、ここで再検証する。
+use kotoyose_domain::SkillsMode;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+/// Skill の主文書。
+pub const SKILL_MAIN: &str = "SKILL.md";
+/// 1 ファイルの上限 (バイト)。Library ストアと同じ値。
+pub const MAX_FILE_BYTES: usize = 512 * 1024;
+/// 1 つの skill が持てるファイル数の上限。Library ストアと同じ値。
+pub const MAX_FILES: usize = 256;
+/// 相対パスの最大階層数。Library ストアと同じ値。
+pub const MAX_PATH_DEPTH: usize = 8;
+/// 相対パスの最大長 (バイト)。Library ストアと同じ値。
+pub const MAX_PATH_BYTES: usize = 512;
+/// これより長く使われていないキャッシュ項目は GC で消す。
+pub const CACHE_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// 隔離実行で skill ディレクトリを公開する sandbox 内のパス。`<dir>/<skill>` に読み取り専用で bind する。
+pub const SANDBOX_SKILLS_DIR: &str = "/run/kotoyose/skills";
+/// index 方式の見出しと案内文。
+pub const INDEX_HEADER: &str = "# Skills\nThe following skills are available. Read a skill's SKILL.md before using it; read files under its directory only when needed.";
+
+const LAST_USED: &str = ".last-used";
+const GC_MARKER: &str = ".gc";
+const STAGING_PREFIX: &str = ".tmp-";
+const GC_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const STAGING_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const DESCRIPTION_MAX_CHARS: usize = 200;
+
+/// 1 つの skill の全ファイル。`files` のキーは `/` 区切りの相対パスで、`SKILL.md` を必ず含む。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillTree {
+    pub name: String,
+    /// 設定上の説明。あれば `SKILL.md` の frontmatter より優先する。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub files: BTreeMap<String, String>,
+}
+
+/// 展開・検証の失敗。パスや本文は含めない。
+#[derive(Debug, thiserror::Error)]
+pub enum SkillError {
+    #[error("invalid skill: {0}")]
+    Invalid(String),
+    #[error("skill cache I/O failed")]
+    Io(#[from] std::io::Error),
+}
+
+/// 隔離実行で sandbox に公開する読み取り専用ディレクトリ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadOnlyMount {
+    pub source: PathBuf,
+    pub target: PathBuf,
+}
+
+/// システムプロンプトの skill 部分と、隔離実行で必要な bind。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PreparedSkills {
+    /// システムプロンプトへ順に追加する段落。
+    pub blocks: Vec<String>,
+    pub mounts: Vec<ReadOnlyMount>,
+}
+
+impl SkillTree {
+    /// `SKILL.md` の本文。検証済みのツリーでは常に存在する。
+    pub fn main_text(&self) -> &str {
+        self.files.get(SKILL_MAIN).map_or("", String::as_str)
+    }
+
+    /// 名前・パス・件数・サイズを検証する。
+    pub fn validate(&self) -> Result<(), SkillError> {
+        if !valid_skill_name(&self.name) {
+            return Err(SkillError::Invalid("invalid skill name".into()));
+        }
+        if !self.files.contains_key(SKILL_MAIN) {
+            return Err(SkillError::Invalid(format!(
+                "'{}' has no SKILL.md",
+                self.name
+            )));
+        }
+        if self.files.len() > MAX_FILES {
+            return Err(SkillError::Invalid(format!(
+                "'{}' has more than {MAX_FILES} files",
+                self.name
+            )));
+        }
+        for (path, content) in &self.files {
+            if !valid_relative_path(path) {
+                return Err(SkillError::Invalid(format!(
+                    "'{}' has an invalid file path",
+                    self.name
+                )));
+            }
+            if content.len() > MAX_FILE_BYTES {
+                return Err(SkillError::Invalid(format!(
+                    "'{}' has a file larger than {MAX_FILE_BYTES} bytes",
+                    self.name
+                )));
+            }
+        }
+        // ファイルとディレクトリが同じ名前を取り合うツリー (`a` と `a/b`) は展開できない。
+        for path in self.files.keys() {
+            let segments: Vec<_> = path.split('/').collect();
+            if (1..segments.len()).any(|end| self.files.contains_key(&segments[..end].join("/"))) {
+                return Err(SkillError::Invalid(format!(
+                    "'{}' has a file that is also a directory",
+                    self.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// パス順の (パス, 本文) から求める SHA-256 (先頭 32 桁)。名前と説明は含めない。
+    pub fn content_hash(&self) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(b"kotoyose-skill-tree/1\0");
+        for (path, content) in &self.files {
+            hasher.update((path.len() as u64).to_be_bytes());
+            hasher.update(path.as_bytes());
+            hasher.update((content.len() as u64).to_be_bytes());
+            hasher.update(content.as_bytes());
+        }
+        hex::encode(hasher.finalize())[..32].to_owned()
+    }
+
+    /// index に載せる 1 行の説明。設定の説明、frontmatter の `description`、本文の最初の行の順に使う。
+    pub fn description(&self) -> String {
+        if let Some(text) = self
+            .description
+            .as_deref()
+            .map(one_line)
+            .filter(|t| !t.is_empty())
+        {
+            return text;
+        }
+        let main = self.main_text();
+        if let Some(text) = frontmatter_description(main) {
+            return text;
+        }
+        split_frontmatter(main)
+            .1
+            .lines()
+            .map(|line| one_line(line.trim().trim_start_matches('#')))
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
+    }
+}
+
+/// 設定の slug と同じ規則 (英数字と `-` `_` `.`、`..` を含まない)。
+pub fn valid_skill_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name != "."
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
+/// `/` 区切りの安全な相対パス。絶対パス・`..`・`.`・空の区切り・`\`・`:`・制御文字・前後空白を拒否する。
+pub fn valid_relative_path(path: &str) -> bool {
+    if path.is_empty() || path.len() > MAX_PATH_BYTES || path.starts_with('/') {
+        return false;
+    }
+    if path
+        .chars()
+        .any(|c| c == '\\' || c == ':' || c.is_control())
+    {
+        return false;
+    }
+    let segments: Vec<_> = path.split('/').collect();
+    segments.len() <= MAX_PATH_DEPTH
+        && segments
+            .iter()
+            .all(|s| !s.is_empty() && *s != "." && *s != ".." && s.trim() == *s)
+}
+
+/// 先頭の `---` で囲まれた YAML frontmatter と、その後の本文に分ける。
+fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let Some(rest) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    else {
+        return (None, text);
+    };
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            return (Some(&rest[..offset]), &rest[offset + line.len()..]);
+        }
+        offset += line.len();
+    }
+    (None, text)
+}
+
+/// `SKILL.md` の frontmatter にある `description`。無い・解析できない場合は None。
+pub fn frontmatter_description(text: &str) -> Option<String> {
+    let yaml = split_frontmatter(text).0?;
+    let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml).ok()?;
+    let text = one_line(value.get("description")?.as_str()?);
+    (!text.is_empty()).then_some(text)
+}
+
+fn one_line(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= DESCRIPTION_MAX_CHARS {
+        return text;
+    }
+    let mut short: String = text.chars().take(DESCRIPTION_MAX_CHARS - 1).collect();
+    short.push('…');
+    short
+}
+
+/// skill のツリーを `<root>/<hash>/<name>/` へ展開し、そのパスを返す。
+///
+/// 既に同じ内容が展開済みならそれを再利用する。新規の展開は一時ディレクトリへ書いてから
+/// rename で置き換え、ファイルは 0444、ディレクトリは 0555 (Windows はファイルの読み取り専用属性) にする。
+/// キャッシュ内の symlink は辿らず拒否する。
+pub fn materialize(root: &Path, tree: &SkillTree) -> Result<PathBuf, SkillError> {
+    tree.validate()?;
+    std::fs::create_dir_all(root)?;
+    let bucket = root.join(tree.content_hash());
+    match std::fs::symlink_metadata(&bucket) {
+        Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
+        Ok(_) => {
+            return Err(SkillError::Invalid(
+                "skill cache entry is not a directory".into(),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::create_dir(&bucket) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    touch(&bucket.join(LAST_USED))?;
+    let target = bucket.join(&tree.name);
+    if existing_entry(&target)? {
+        return Ok(target);
+    }
+    let staging = bucket.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4()));
+    let written = write_tree(&staging, tree);
+    let result = written.and_then(|()| {
+        std::fs::rename(&staging, &target).or_else(|error| {
+            // 同じ内容を別の turn が先に展開した場合はそれを使う。
+            if existing_entry(&target).unwrap_or(false) {
+                Ok(())
+            } else {
+                Err(SkillError::Io(error))
+            }
+        })
+    });
+    if result.is_err() || staging.exists() {
+        let _ = remove_tree(&staging);
+    }
+    result?;
+    Ok(target)
+}
+
+/// 展開済みの項目なら true。symlink やファイルは不正なキャッシュとして拒否する。
+fn existing_entry(target: &Path) -> Result<bool, SkillError> {
+    match std::fs::symlink_metadata(target) {
+        Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {
+            match std::fs::symlink_metadata(target.join(SKILL_MAIN)) {
+                Ok(main) if main.is_file() => Ok(true),
+                _ => Err(SkillError::Invalid(
+                    "skill cache entry is incomplete".into(),
+                )),
+            }
+        }
+        Ok(_) => Err(SkillError::Invalid(
+            "skill cache entry is not a directory".into(),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn touch(path: &Path) -> Result<(), SkillError> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
+        return Err(SkillError::Invalid(
+            "skill cache marker is not a regular file".into(),
+        ));
+    }
+    std::fs::write(path, b"")?;
+    Ok(())
+}
+
+fn write_tree(staging: &Path, tree: &SkillTree) -> Result<(), SkillError> {
+    use std::io::Write;
+    std::fs::create_dir(staging)?;
+    let mut directories = vec![staging.to_owned()];
+    for (relative, content) in &tree.files {
+        let mut path = staging.to_owned();
+        let segments: Vec<_> = relative.split('/').collect();
+        for segment in &segments[..segments.len() - 1] {
+            path.push(segment);
+            if !path.is_dir() {
+                std::fs::create_dir(&path)?;
+                directories.push(path.clone());
+            }
+        }
+        path.push(segments[segments.len() - 1]);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        set_read_only(&path, false)?;
+    }
+    // 子から順に閉じる。ルートは同じ親の中で rename するため 0555 のままでよい。
+    directories.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    for directory in directories {
+        set_read_only(&directory, true)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_read_only(path: &Path, directory: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        path,
+        std::fs::Permissions::from_mode(if directory { 0o555 } else { 0o444 }),
+    )
+}
+
+#[cfg(not(unix))]
+fn set_read_only(path: &Path, directory: bool) -> std::io::Result<()> {
+    // Windows のディレクトリの読み取り専用属性は書き込みを防がないため、ファイルだけに付ける。
+    if directory {
+        return Ok(());
+    }
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(path, permissions)
+}
+
+#[cfg(unix)]
+fn set_writable(path: &Path, directory: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        path,
+        std::fs::Permissions::from_mode(if directory { 0o700 } else { 0o600 }),
+    )
+}
+
+#[cfg(not(unix))]
+fn set_writable(path: &Path, _directory: bool) -> std::io::Result<()> {
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(path, permissions)
+}
+
+/// 読み取り専用の展開を消す。symlink は辿らずリンク自体を消す。
+fn remove_tree(path: &Path) -> std::io::Result<()> {
+    fn unlock(path: &Path) -> std::io::Result<()> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        if metadata.file_type().is_symlink() {
+            return Ok(());
+        }
+        if metadata.is_dir() {
+            set_writable(path, true)?;
+            for entry in std::fs::read_dir(path)? {
+                unlock(&entry?.path())?;
+            }
+        } else {
+            set_writable(path, false)?;
+        }
+        Ok(())
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() || !m.is_dir() => std::fs::remove_file(path),
+        Ok(_) => {
+            unlock(path)?;
+            std::fs::remove_dir_all(path)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// キャッシュ全体 (または 1 項目) を消す。読み取り専用の展開も消せる。テストや保守用。
+pub fn remove_cache(root: &Path) -> std::io::Result<()> {
+    remove_tree(root)
+}
+
+fn age(path: &Path, now: SystemTime) -> Option<Duration> {
+    let modified = std::fs::symlink_metadata(path).ok()?.modified().ok()?;
+    Some(now.duration_since(modified).unwrap_or_default())
+}
+
+/// `max_age` より長く使われていない項目と、取り残された一時ディレクトリを消す。消した項目数を返す。
+pub fn gc(root: &Path, max_age: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let now = SystemTime::now();
+    let mut removed = 0;
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if entry.file_name().to_string_lossy().starts_with('.') || !metadata.is_dir() {
+            continue;
+        }
+        let last_used = age(&path.join(LAST_USED), now).or_else(|| age(&path, now));
+        if last_used.is_some_and(|age| age >= max_age) {
+            if remove_tree(&path).is_ok() {
+                removed += 1;
+            }
+            continue;
+        }
+        // 中断した展開の一時ディレクトリ。
+        for staging in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+            if staging
+                .file_name()
+                .to_string_lossy()
+                .starts_with(STAGING_PREFIX)
+                && age(&staging.path(), now).is_some_and(|age| age > STAGING_MAX_AGE)
+            {
+                let _ = remove_tree(&staging.path());
+            }
+        }
+    }
+    removed
+}
+
+/// 前回から 1 時間以上たっていれば GC する。走査は root 直下と各項目の直下だけで軽い。
+pub fn gc_if_due(root: &Path) -> usize {
+    let marker = root.join(GC_MARKER);
+    if age(&marker, SystemTime::now()).is_some_and(|age| age < GC_INTERVAL) {
+        return 0;
+    }
+    if !root.is_dir() || touch(&marker).is_err() {
+        return 0;
+    }
+    gc(root, CACHE_MAX_AGE)
+}
+
+/// skill をシステムプロンプトの段落にする。
+///
+/// `file_access` が偽 (ファイルを読めない driver) なら展開せず、`SKILL.md` 本文だけを inline で渡す。
+/// `sandbox` が真なら、プロンプトには sandbox 内のパスを書き、対応する bind を返す。
+pub fn prepare(
+    root: &Path,
+    trees: &[SkillTree],
+    mode: SkillsMode,
+    file_access: bool,
+    sandbox: bool,
+) -> Result<PreparedSkills, SkillError> {
+    let mut prepared = PreparedSkills::default();
+    let mut index = Vec::new();
+    for tree in trees {
+        tree.validate()?;
+        let directory = if file_access {
+            let source = materialize(root, tree)?;
+            Some(if sandbox {
+                let target = Path::new(SANDBOX_SKILLS_DIR).join(&tree.name);
+                prepared.mounts.push(ReadOnlyMount {
+                    source,
+                    target: target.clone(),
+                });
+                target
+            } else {
+                source
+            })
+        } else {
+            None
+        };
+        match (mode, directory) {
+            (SkillsMode::Index, Some(directory)) => {
+                let description = tree.description();
+                let main = directory.join(SKILL_MAIN);
+                index.push(if description.is_empty() {
+                    format!("- {}: {}", tree.name, main.display())
+                } else {
+                    format!("- {}: {description} — {}", tree.name, main.display())
+                });
+            }
+            (_, directory) => prepared.blocks.push(inline_block(
+                &tree.name,
+                tree.main_text(),
+                directory.filter(|_| tree.files.len() > 1).as_deref(),
+            )),
+        }
+    }
+    if !index.is_empty() {
+        prepared
+            .blocks
+            .push(format!("{INDEX_HEADER}\n{}", index.join("\n")));
+    }
+    Ok(prepared)
+}
+
+/// 従来の inline 形式。付属ファイルがあれば展開先を 1 行添える。
+pub fn inline_block(name: &str, text: &str, directory: Option<&Path>) -> String {
+    let mut block = format!("# Skill: {name}\n\n{text}");
+    if let Some(directory) = directory {
+        block.push_str(&format!(
+            "\n\nFiles referenced by this skill are under {}; read them only when needed.",
+            directory.display()
+        ));
+    }
+    block
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 読み取り専用の展開は TempDir の削除で消えないため、先に書き込み可能にして消す。
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = remove_cache(&self.0);
+        }
+    }
+
+    fn tree(name: &str, files: &[(&str, &str)]) -> SkillTree {
+        SkillTree {
+            name: name.into(),
+            description: None,
+            files: files
+                .iter()
+                .map(|(p, c)| ((*p).to_owned(), (*c).to_owned()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn hash_is_stable_and_depends_only_on_files() {
+        let a = tree("a", &[("SKILL.md", "main"), ("references/x.md", "x")]);
+        let mut b = tree("b", &[("references/x.md", "x"), ("SKILL.md", "main")]);
+        b.description = Some("ignored".into());
+        assert_eq!(a.content_hash(), b.content_hash());
+        assert_eq!(a.content_hash().len(), 32);
+        // 区切りの位置が違えば別の内容。
+        let c = tree("a", &[("SKILL.md", "mainreferences/x.md"), ("x", "")]);
+        assert_ne!(a.content_hash(), c.content_hash());
+        assert_ne!(
+            a.content_hash(),
+            tree("a", &[("SKILL.md", "main2"), ("references/x.md", "x")]).content_hash()
+        );
+    }
+
+    #[test]
+    fn validation_rejects_unsafe_trees() {
+        assert!(tree("ok", &[("SKILL.md", "")]).validate().is_ok());
+        for bad in [
+            tree("../x", &[("SKILL.md", "")]),
+            tree("a/b", &[("SKILL.md", "")]),
+            tree("ok", &[("README.md", "")]),
+            tree("ok", &[("SKILL.md", ""), ("../escape", "")]),
+            tree("ok", &[("SKILL.md", ""), ("/abs", "")]),
+            tree("ok", &[("SKILL.md", ""), ("a\\b", "")]),
+            tree("ok", &[("SKILL.md", ""), ("c:x", "")]),
+            tree("ok", &[("SKILL.md", ""), ("a/./b", "")]),
+            tree("ok", &[("SKILL.md", ""), ("a", ""), ("a/b", "")]),
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        let big = "x".repeat(MAX_FILE_BYTES + 1);
+        assert!(tree("ok", &[("SKILL.md", &big)]).validate().is_err());
+    }
+
+    #[test]
+    fn descriptions_prefer_config_then_frontmatter_then_first_line() {
+        let main = "---\nname: demo\ndescription: >\n  Reviews pull\n  requests\n---\n# Demo\nbody";
+        let mut t = tree("demo", &[("SKILL.md", main)]);
+        assert_eq!(t.description(), "Reviews pull requests");
+        t.description = Some("  From config ".into());
+        assert_eq!(t.description(), "From config");
+        let t = tree(
+            "demo",
+            &[("SKILL.md", "---\nname: demo\n---\n\n# Heading line\nbody")],
+        );
+        assert_eq!(t.description(), "Heading line");
+        let t = tree(
+            "demo",
+            &[(
+                "SKILL.md",
+                "\u{feff}---\r\ndescription: crlf\r\n---\r\nbody",
+            )],
+        );
+        assert_eq!(t.description(), "crlf");
+        // 閉じない frontmatter は本文として扱う。
+        let t = tree("demo", &[("SKILL.md", "---\ndescription: open")]);
+        assert_eq!(t.description(), "---");
+        let long = "y".repeat(400);
+        let t = tree("demo", &[("SKILL.md", &long)]);
+        assert_eq!(t.description().chars().count(), DESCRIPTION_MAX_CHARS);
+        assert_eq!(frontmatter_description("description: no fence"), None);
+    }
+
+    #[test]
+    fn materialize_is_atomic_read_only_and_reused() {
+        let root = tempfile::tempdir().unwrap();
+        let _cleanup = Cleanup(root.path().to_owned());
+        let t = tree(
+            "demo",
+            &[("SKILL.md", "main"), ("references/a/b.md", "deep")],
+        );
+        let first = materialize(root.path(), &t).unwrap();
+        assert_eq!(first, root.path().join(t.content_hash()).join("demo"));
+        assert_eq!(
+            std::fs::read_to_string(first.join("SKILL.md")).unwrap(),
+            "main"
+        );
+        assert_eq!(
+            std::fs::read_to_string(first.join("references/a/b.md")).unwrap(),
+            "deep"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&first.join("SKILL.md")), 0o444);
+            assert_eq!(mode(&first.join("references/a/b.md")), 0o444);
+            assert_eq!(mode(&first), 0o555);
+            assert_eq!(mode(&first.join("references/a")), 0o555);
+        }
+        #[cfg(not(unix))]
+        assert!(
+            std::fs::metadata(first.join("SKILL.md"))
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        // 一時ディレクトリは残らない。
+        let bucket = first.parent().unwrap();
+        let names: Vec<_> = std::fs::read_dir(bucket)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().all(|n| !n.starts_with(STAGING_PREFIX)),
+            "{names:?}"
+        );
+        // 同じ内容は再利用し、内容が変われば別の場所に展開する。
+        assert_eq!(materialize(root.path(), &t).unwrap(), first);
+        let changed = tree("demo", &[("SKILL.md", "main v2")]);
+        let second = materialize(root.path(), &changed).unwrap();
+        assert_ne!(second, first);
+        assert_eq!(
+            std::fs::read_to_string(first.join("SKILL.md")).unwrap(),
+            "main"
+        );
+        // 読み取り専用の展開も GC で消せる。
+        assert_eq!(gc(root.path(), Duration::ZERO), 2);
+        assert!(!first.exists() && !second.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn materialize_refuses_symlinks_in_the_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let _cleanup = Cleanup(root.path().to_owned());
+        let elsewhere = tempfile::tempdir().unwrap();
+        let t = tree("demo", &[("SKILL.md", "main")]);
+        let bucket = root.path().join(t.content_hash());
+        std::os::unix::fs::symlink(elsewhere.path(), &bucket).unwrap();
+        assert!(materialize(root.path(), &t).is_err());
+        std::fs::remove_file(&bucket).unwrap();
+        std::fs::create_dir(&bucket).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), bucket.join("demo")).unwrap();
+        assert!(materialize(root.path(), &t).is_err());
+        std::fs::remove_file(bucket.join("demo")).unwrap();
+        std::fs::remove_file(bucket.join(LAST_USED)).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join("m"), bucket.join(LAST_USED)).unwrap();
+        assert!(materialize(root.path(), &t).is_err());
+        assert!(!elsewhere.path().join("m").exists());
+        // GC は symlink の先を消さない。
+        std::fs::write(elsewhere.path().join("keep"), "x").unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), root.path().join("linked")).unwrap();
+        gc(root.path(), Duration::ZERO);
+        assert!(elsewhere.path().join("keep").exists());
+    }
+
+    #[test]
+    fn gc_keeps_recent_entries_and_runs_at_most_hourly() {
+        let root = tempfile::tempdir().unwrap();
+        let t = tree("demo", &[("SKILL.md", "main")]);
+        let _cleanup = Cleanup(root.path().to_owned());
+        let dir = materialize(root.path(), &t).unwrap();
+        assert_eq!(gc(root.path(), CACHE_MAX_AGE), 0);
+        assert_eq!(gc_if_due(root.path()), 0);
+        assert!(root.path().join(GC_MARKER).exists());
+        assert!(dir.exists());
+        assert_eq!(gc(root.path().join("missing").as_path(), Duration::ZERO), 0);
+    }
+
+    #[test]
+    fn index_and_inline_prompts() {
+        let root = tempfile::tempdir().unwrap();
+        let _cleanup = Cleanup(root.path().to_owned());
+        let trees = [
+            tree(
+                "review",
+                &[
+                    ("SKILL.md", "---\ndescription: Review code\n---\nSteps"),
+                    ("references/checklist.md", "list"),
+                ],
+            ),
+            tree("plain", &[("SKILL.md", "Just text")]),
+        ];
+        let index = prepare(root.path(), &trees, SkillsMode::Index, true, false).unwrap();
+        let review = materialize(root.path(), &trees[0]).unwrap();
+        let plain = materialize(root.path(), &trees[1]).unwrap();
+        assert_eq!(
+            index.blocks,
+            [format!(
+                "{INDEX_HEADER}\n- review: Review code — {}\n- plain: Just text — {}",
+                review.join("SKILL.md").display(),
+                plain.join("SKILL.md").display()
+            )]
+        );
+        assert!(index.mounts.is_empty());
+
+        let inline = prepare(root.path(), &trees, SkillsMode::Inline, true, false).unwrap();
+        assert_eq!(
+            inline.blocks,
+            [
+                format!(
+                    "# Skill: review\n\n---\ndescription: Review code\n---\nSteps\n\nFiles referenced by this skill are under {}; read them only when needed.",
+                    review.display()
+                ),
+                "# Skill: plain\n\nJust text".to_owned(),
+            ]
+        );
+
+        // ファイルを読めない driver は index を指定しても inline で、展開もしない。
+        let empty = tempfile::tempdir().unwrap();
+        let no_files = prepare(empty.path(), &trees, SkillsMode::Index, false, true).unwrap();
+        assert_eq!(
+            no_files.blocks,
+            [
+                "# Skill: review\n\n---\ndescription: Review code\n---\nSteps".to_owned(),
+                "# Skill: plain\n\nJust text".to_owned(),
+            ]
+        );
+        assert!(no_files.mounts.is_empty());
+        assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+
+        // 隔離実行では sandbox 内のパスを書き、該当 skill だけを bind する。
+        let sandboxed = prepare(root.path(), &trees, SkillsMode::Index, true, true).unwrap();
+        assert!(
+            sandboxed.blocks[0]
+                .contains("- review: Review code — /run/kotoyose/skills/review/SKILL.md")
+        );
+        assert_eq!(
+            sandboxed.mounts,
+            [
+                ReadOnlyMount {
+                    source: review,
+                    target: "/run/kotoyose/skills/review".into()
+                },
+                ReadOnlyMount {
+                    source: plain,
+                    target: "/run/kotoyose/skills/plain".into()
+                },
+            ]
+        );
+    }
+}

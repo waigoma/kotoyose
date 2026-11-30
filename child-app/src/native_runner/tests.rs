@@ -378,6 +378,7 @@ async fn native_hello_and_runner_work_without_a_python_bundle() {
                 "workspace-policy/1",
                 "session-collect/1",
                 "local-llm/1",
+                "skill-folders/1",
             ] {
                 assert!(
                     payload["features"]
@@ -454,6 +455,40 @@ fn legacy_and_native_prompts_resolve_with_legacy_driver_names() {
             );
         }
     }
+}
+
+#[test]
+fn skill_folders_turn_uses_child_local_skill_paths() {
+    let home = setup();
+    let policy = policy(home.path()).unwrap();
+    let payload = json!({
+        "route":{"driver":"claude.agent-sdk","model":"m"},
+        "prompt":{"text":"hello"},
+        "cwd":home.path(),
+        "skills_mode":"index",
+        "skill_folders":[{"name":"demo","description":"Demo skill","files":{"SKILL.md":"body"}}]
+    });
+    let result = resolve_turn(home.path(), "host", &policy, &payload);
+    let cache = instructions::skill_cache_dir(home.path());
+    let system = result.as_ref().map(|(_, r)| r.system_prompt.clone());
+    let dir = std::fs::read_dir(&cache)
+        .ok()
+        .and_then(|mut entries| entries.next())
+        .map(|e| e.unwrap().path().join("demo"));
+    let _ = kotoyose_runtime::skills::remove_cache(&cache);
+    let dir = dir.unwrap();
+    assert!(dir.starts_with(home.path()));
+    assert_eq!(
+        system.unwrap().as_deref(),
+        Some(
+            format!(
+                "{}\n- demo: Demo skill — {}",
+                kotoyose_runtime::skills::INDEX_HEADER,
+                dir.join("SKILL.md").display()
+            )
+            .as_str()
+        )
+    );
 }
 
 #[test]
@@ -569,6 +604,7 @@ fn windows_native_features_include_update_and_unrestricted() {
         "workspace-policy/1",
         "session-collect/1",
         "local-llm/1",
+        "skill-folders/1",
     ] {
         assert!(features.contains(&expected));
     }

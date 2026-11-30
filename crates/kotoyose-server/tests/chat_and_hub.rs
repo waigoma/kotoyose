@@ -7,7 +7,7 @@ use axum::{
 use http_body_util::BodyExt;
 use kotoyose_domain::{
     Alias, ApprovalMode, AuthConfig, ClientPolicy, ConfigV2, Connection, DataPolicy, Driver,
-    McpServer, Placement, Pool, PromptFile, SkillDef, Surface, TurnEvent,
+    McpServer, Placement, Pool, PromptFile, SkillDef, SkillsMode, Surface, TurnEvent,
 };
 use kotoyose_runtime::{AgentDriver, RuntimeError, TurnRequest, TurnStream};
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
@@ -1601,9 +1601,19 @@ async fn local_cwd_symlink_escape_is_rejected_before_execution() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
-/// driver に渡る解決済みの入力を記録する。
+/// driver に渡る解決済みの入力を記録する。2 番目は skill の展開先で、破棄時に消す。
 #[derive(Default)]
-struct Capture(std::sync::Mutex<Vec<TurnRequest>>);
+struct Capture(
+    std::sync::Mutex<Vec<TurnRequest>>,
+    std::sync::Mutex<Option<std::path::PathBuf>>,
+);
+impl Drop for Capture {
+    fn drop(&mut self) {
+        if let Some(dir) = self.1.lock().unwrap().take() {
+            let _ = kotoyose_runtime::skills::remove_cache(&dir);
+        }
+    }
+}
 #[async_trait]
 impl AgentDriver for Capture {
     async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
@@ -1625,7 +1635,7 @@ fn capture_state(config: ConfigV2) -> (Arc<AppState>, Arc<Capture>) {
     let capture = Arc::new(Capture::default());
     let drivers: HashMap<String, Arc<dyn AgentDriver>> =
         HashMap::from([("local".into(), capture.clone() as Arc<dyn AgentDriver>)]);
-    let state = AppState::with_drivers(
+    let mut state = AppState::with_drivers(
         config,
         None,
         StoragePool::memory(),
@@ -1633,9 +1643,13 @@ fn capture_state(config: ConfigV2) -> (Arc<AppState>, Arc<Capture>) {
         None,
         drivers,
     );
+    // skill の展開を実データ領域に書かない。
+    let cache = std::env::temp_dir().join(format!("kotoyose-skill-cache-{}", uuid::Uuid::new_v4()));
+    *capture.1.lock().unwrap() = Some(cache.clone());
+    Arc::get_mut(&mut state).unwrap().skill_cache_dir = cache;
     (state, capture)
 }
-/// 本文を書いた一時ファイルを prompt `base` と skill `review` として alias `fast` に配線する。
+/// 本文を書いた一時ファイルを prompt `base` と skill `review` として alias `fast` (claude driver) に配線する。
 fn wire_prompt_and_skill(config: &mut ConfigV2, dir: &std::path::Path) {
     let prompt = dir.join("prompt.md");
     let skill = dir.join("skill");
@@ -1645,20 +1659,22 @@ fn wire_prompt_and_skill(config: &mut ConfigV2, dir: &std::path::Path) {
     config.prompts.insert(
         "base".into(),
         PromptFile {
-            path: prompt.to_string_lossy().into_owned(),
+            path: Some(prompt.to_string_lossy().into_owned()),
             ..Default::default()
         },
     );
     config.skills.insert(
         "review".into(),
         SkillDef {
-            path: skill.to_string_lossy().into_owned(),
+            path: Some(skill.to_string_lossy().into_owned()),
             ..Default::default()
         },
     );
     let alias = config.aliases.get_mut("fast").unwrap();
     alias.prompts = vec!["base".into()];
     alias.skills = vec!["review".into()];
+    // openai はファイルを読めず skill を常に inline にするため、ファイルを読める driver にする。
+    config.connections.get_mut("local").unwrap().driver = Driver::Claude;
 }
 fn chat_with_cwd(path: &str, cwd: &str, token: Option<&str>) -> Request<Body> {
     request(
@@ -1869,14 +1885,29 @@ async fn restricted_data_policy_strips_capabilities_on_host_turns() {
                     req.isolated,
                     place == Placement::Isolated || (!allowed && driver != Driver::Openai)
                 );
-                assert_eq!(
-                    req.system_prompt.as_deref(),
-                    Some(if allowed {
+                let system = req.system_prompt.as_deref().unwrap();
+                if !allowed {
+                    assert_eq!(system, "base prompt");
+                } else if driver == Driver::Openai {
+                    // ファイルを読めない driver は index 指定でも本文を注入する。
+                    assert_eq!(
+                        system,
                         "base prompt\n\n# Skill: review\n\nskill instructions"
-                    } else {
-                        "base prompt"
-                    })
+                    );
+                } else {
+                    assert!(
+                        system.starts_with("base prompt\n\n# Skills\n")
+                            && system.contains("\n- review: skill instructions — ")
+                            && system.ends_with("/review/SKILL.md"),
+                        "{system}"
+                    );
+                }
+                let sandboxed = allowed && place == Placement::Isolated && driver != Driver::Openai;
+                assert_eq!(
+                    system.contains("/run/kotoyose/skills/review/SKILL.md"),
+                    sandboxed
                 );
+                assert_eq!(req.read_only_mounts.len(), usize::from(sandboxed));
                 // 明示した cwd は黙って捨てずに拒否する。
                 let response = send(
                     &app,
@@ -1898,18 +1929,413 @@ async fn host_skills_extend_the_system_prompt() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = config();
         wire_prompt_and_skill(&mut config, dir.path());
-        config.aliases.get_mut("fast").unwrap().place = place;
+        config.aliases.get_mut("fast").unwrap().place = place.clone();
+        config.aliases.get_mut("fast").unwrap().skills_mode = SkillsMode::Inline;
         let (state, capture) = capture_state(config);
         let app = build_router(state);
         let response = send(&app, chat("/admin/chat/completions", "fast", false, None)).await;
         assert_eq!(response.status(), StatusCode::OK);
+        let req = capture.take();
+        // 付属ファイルのない skill の inline は従来と同じ本文。
         assert_eq!(
-            capture.take().system_prompt.as_deref(),
+            req.system_prompt.as_deref(),
             Some("base prompt\n\n# Skill: review\n\nskill instructions")
+        );
+        assert_eq!(
+            req.read_only_mounts.len(),
+            usize::from(place == Placement::Isolated)
         );
         std::fs::remove_file(dir.path().join("skill/SKILL.md")).unwrap();
         let response = send(&app, chat("/admin/chat/completions", "fast", false, None)).await;
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert!(capture.0.lock().unwrap().is_empty());
+    }
+}
+
+/// 既定の index 方式は名前・説明・展開先の SKILL.md だけを渡し、本文は渡さない。
+#[tokio::test]
+async fn host_index_mode_lists_materialized_skills() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config();
+    wire_prompt_and_skill(&mut config, dir.path());
+    std::fs::write(
+        dir.path().join("skill/SKILL.md"),
+        "---\nname: review\ndescription: Review a change\n---\nlong instructions",
+    )
+    .unwrap();
+    std::fs::create_dir(dir.path().join("skill/references")).unwrap();
+    std::fs::write(dir.path().join("skill/references/a.md"), "ref").unwrap();
+    for place in [Placement::Local, Placement::Isolated] {
+        let mut config = config.clone();
+        config.aliases.get_mut("fast").unwrap().place = place.clone();
+        let (state, capture) = capture_state(config);
+        let cache = state.skill_cache_dir.clone();
+        let app = build_router(state);
+        for _ in 0..2 {
+            let response = send(&app, chat("/admin/chat/completions", "fast", false, None)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let requests: Vec<_> = std::mem::take(&mut *capture.0.lock().unwrap());
+        // 同じ内容の turn は同じ展開を再利用する。
+        let buckets: Vec<_> = std::fs::read_dir(&cache)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_dir())
+            .collect();
+        assert_eq!(buckets.len(), 1);
+        let source = buckets[0].join("review");
+        assert_eq!(
+            std::fs::read_to_string(source.join("references/a.md")).unwrap(),
+            "ref"
+        );
+        let shown = if place == Placement::Isolated {
+            std::path::PathBuf::from("/run/kotoyose/skills/review")
+        } else {
+            source.clone()
+        };
+        for req in requests {
+            assert_eq!(
+                req.system_prompt.as_deref(),
+                Some(
+                    format!(
+                        "base prompt\n\n# Skills\nThe following skills are available. Read a skill's SKILL.md before using it; read files under its directory only when needed.\n- review: Review a change — {}",
+                        shown.join("SKILL.md").display()
+                    )
+                    .as_str()
+                )
+            );
+            if place == Placement::Isolated {
+                assert_eq!(req.read_only_mounts.len(), 1);
+                assert_eq!(req.read_only_mounts[0].source, source);
+                assert_eq!(req.read_only_mounts[0].target, shown);
+            } else {
+                assert!(req.read_only_mounts.is_empty());
+            }
+        }
+    }
+}
+
+/// 管理型 (path なし) の prompt / skill はストアから、リンク型はファイルから解決する。
+#[tokio::test]
+async fn managed_library_content_resolves_for_host_turns() {
+    use kotoyose_storage::LibraryKind;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config();
+    wire_prompt_and_skill(&mut config, dir.path());
+    config
+        .prompts
+        .insert("managed".into(), PromptFile::default());
+    config.skills.insert("tree".into(), SkillDef::default());
+    let alias = config.aliases.get_mut("fast").unwrap();
+    alias.prompts = vec!["managed".into(), "base".into()];
+    alias.skills = vec!["tree".into(), "review".into()];
+    alias.skills_mode = SkillsMode::Inline;
+    let (state, capture) = capture_state(config);
+    state
+        .library
+        .put(LibraryKind::Prompts, "managed", "", "managed prompt")
+        .await
+        .unwrap();
+    state
+        .library
+        .put(LibraryKind::Skills, "tree", "SKILL.md", "managed skill")
+        .await
+        .unwrap();
+    // SKILL.md 以外のファイルは注入せず、展開先で読めるようにする。
+    state
+        .library
+        .put(
+            LibraryKind::Skills,
+            "tree",
+            "references/extra.md",
+            "not injected",
+        )
+        .await
+        .unwrap();
+    let cache = state.skill_cache_dir.clone();
+    let app = build_router(state.clone());
+    let response = send(&app, chat("/admin/chat/completions", "fast", false, None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let system = capture.take().system_prompt.unwrap();
+    let tree_dir = std::fs::read_dir(&cache)
+        .unwrap()
+        .map(|e| e.unwrap().path().join("tree"))
+        .find(|p| p.is_dir())
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tree_dir.join("references/extra.md")).unwrap(),
+        "not injected"
+    );
+    assert_eq!(
+        system,
+        format!(
+            "managed prompt\n\nbase prompt\n\n# Skill: tree\n\nmanaged skill\n\nFiles referenced by this skill are under {}; read them only when needed.\n\n# Skill: review\n\nskill instructions",
+            tree_dir.display()
+        )
+    );
+    // 本文が失われた管理型 (メモリモードの再起動など) は黙って空にせず失敗させる。
+    state
+        .library
+        .delete_all(LibraryKind::Prompts, "managed")
+        .await
+        .unwrap();
+    let response = send(&app, chat("/admin/chat/completions", "fast", false, None)).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        json_body(response).await["detail"]
+            .as_str()
+            .unwrap()
+            .contains("managed prompt 'managed'")
+    );
+    assert!(capture.0.lock().unwrap().is_empty());
+}
+
+fn mcp_secret_state(
+    config: ConfigV2,
+    secrets: Option<kotoyose_storage::SecretStore>,
+) -> (Arc<AppState>, Arc<Capture>) {
+    let capture = Arc::new(Capture::default());
+    let drivers: HashMap<String, Arc<dyn AgentDriver>> =
+        HashMap::from([("local".into(), capture.clone() as Arc<dyn AgentDriver>)]);
+    let state = AppState::with_drivers(
+        config,
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        secrets,
+        drivers,
+    );
+    (state, capture)
+}
+
+fn secret_mcp_config() -> ConfigV2 {
+    let mut config = config();
+    config.mcps.insert(
+        "remote".into(),
+        serde_json::from_value(json!({"type":"http","url":"https://mcp.invalid","headers":{"Authorization":"secret:mcp-token","X-Partial":"Bearer secret:mcp-token","X-Plain":"plain"}})).unwrap(),
+    );
+    config.mcps.insert(
+        "local".into(),
+        serde_json::from_value(
+            json!({"type":"stdio","command":"mcp","env":{"API_KEY":"secret:mcp-env"}}),
+        )
+        .unwrap(),
+    );
+    config.aliases.get_mut("fast").unwrap().mcps = vec!["remote".into(), "local".into()];
+    config
+}
+
+/// `secret:NAME` を Secrets から解決して driver へ渡し、解決値を出力から伏せる。
+#[tokio::test]
+async fn mcp_secret_references_resolve_and_are_redacted() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = kotoyose_storage::SecretStore::new(dir.path().join("secrets.json"), [7; 32]);
+    store
+        .set("mcp-token", "resolved-header-value", None)
+        .unwrap();
+    store.set("mcp-env", "resolved-env-value", None).unwrap();
+    let (state, capture) = mcp_secret_state(secret_mcp_config(), Some(store));
+    let app = build_router(state);
+    let response = send(&app, chat("/admin/chat/completions", "fast", false, None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let req = capture.take();
+    match &req.mcps["remote"] {
+        McpServer::Http { headers, .. } => {
+            assert_eq!(headers["Authorization"], "resolved-header-value");
+            // 値全体の参照だけを解決する。
+            assert_eq!(headers["X-Partial"], "Bearer secret:mcp-token");
+            assert_eq!(headers["X-Plain"], "plain");
+        }
+        _ => panic!("unexpected MCP type"),
+    }
+    match &req.mcps["local"] {
+        McpServer::Stdio { env, .. } => assert_eq!(env["API_KEY"], "resolved-env-value"),
+        _ => panic!("unexpected MCP type"),
+    }
+}
+
+/// 解決値が出力に現れたら OutputGuard が伏せる。
+#[tokio::test]
+async fn resolved_mcp_secrets_are_masked_in_output() {
+    struct Echo;
+    #[async_trait]
+    impl AgentDriver for Echo {
+        async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
+            let leaked = match &req.mcps["local"] {
+                McpServer::Stdio { env, .. } => env["API_KEY"].clone(),
+                _ => String::new(),
+            };
+            Ok(Box::pin(futures_util::stream::iter([
+                TurnEvent::TextDelta {
+                    text: format!("value={leaked}"),
+                },
+                TurnEvent::Done {
+                    runtime_session_id: None,
+                    finish_reason: "stop".into(),
+                },
+            ])))
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = kotoyose_storage::SecretStore::new(dir.path().join("secrets.json"), [7; 32]);
+    store
+        .set("mcp-token", "resolved-header-value", None)
+        .unwrap();
+    store.set("mcp-env", "resolved-env-value", None).unwrap();
+    let drivers: HashMap<String, Arc<dyn AgentDriver>> =
+        HashMap::from([("local".into(), Arc::new(Echo) as Arc<dyn AgentDriver>)]);
+    let state = AppState::with_drivers(
+        secret_mcp_config(),
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        Some(store),
+        drivers,
+    );
+    let response = send(
+        &build_router(state),
+        chat("/admin/chat/completions", "fast", false, None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await.to_string();
+    assert!(!body.contains("resolved-env-value"), "{body}");
+    assert!(body.contains("[REDACTED]"), "{body}");
+}
+
+#[tokio::test]
+async fn missing_mcp_secret_fails_the_turn_without_running_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = kotoyose_storage::SecretStore::new(dir.path().join("secrets.json"), [7; 32]);
+    store
+        .set("mcp-token", "resolved-header-value", None)
+        .unwrap();
+    for secrets in [Some(store), None] {
+        let missing_store = secrets.is_none();
+        let (state, capture) = mcp_secret_state(secret_mcp_config(), secrets);
+        let response = send(
+            &build_router(state),
+            chat("/admin/chat/completions", "fast", false, None),
+        )
+        .await;
+        assert!(response.status().is_server_error());
+        let detail = json_body(response).await["detail"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        if missing_store {
+            assert!(
+                detail.contains("secret store is not configured"),
+                "{detail}"
+            );
+        } else {
+            assert!(detail.contains("missing secret 'mcp-env'"), "{detail}");
+        }
+        assert!(!detail.contains("resolved-header-value"));
+        assert!(capture.0.lock().unwrap().is_empty());
+    }
+}
+
+/// 子機には解決済みの本文を送り、MCP は名前だけを送る (Host の秘密値を送らない)。
+#[tokio::test]
+async fn child_turns_receive_resolved_library_and_mcp_names_only() {
+    use kotoyose_storage::LibraryKind;
+    let mut c = secret_mcp_config();
+    let mut connection = c.connections["local"].clone();
+    connection.driver = Driver::Claude;
+    connection.auth = AuthConfig::Subscription {
+        config_dir: None,
+        home: None,
+    };
+    c.connections.insert("child".into(), connection);
+    c.prompts.insert("managed".into(), PromptFile::default());
+    c.skills.insert("tree".into(), SkillDef::default());
+    c.aliases.insert(
+        "remote".into(),
+        Alias {
+            connection: "child".into(),
+            model: "remote-model".into(),
+            place: Placement::Child("child".into()),
+            prompts: vec!["managed".into()],
+            skills: vec!["tree".into()],
+            mcps: vec!["remote".into()],
+            ..Default::default()
+        },
+    );
+    for supports_folders in [false, true] {
+        // Secrets 未設定でも、子機の turn は Host の MCP 秘密値を解決しないため失敗しない。
+        let (state, _) = state(c.clone(), false);
+        state
+            .library
+            .put(LibraryKind::Prompts, "managed", "", "managed prompt")
+            .await
+            .unwrap();
+        state
+            .library
+            .put(LibraryKind::Skills, "tree", "SKILL.md", "managed skill")
+            .await
+            .unwrap();
+        state
+            .library
+            .put(LibraryKind::Skills, "tree", "references/a.md", "reference")
+            .await
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let info = kotoyose_server::child_hub::ChildHelloInfo {
+            features: if supports_folders {
+                vec![kotoyose_protocol::SKILL_FOLDERS_FEATURE.into()]
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        };
+        state
+            .child_hub
+            .register_child_with_info("child", tx, Some(info));
+        let hub = state.child_hub.clone();
+        let peer = tokio::spawn(async move {
+            let frame = rx.recv().await.unwrap();
+            let p = frame.payload.clone();
+            hub.handle_incoming_frame(
+                "child",
+                kotoyose_protocol::Frame {
+                    stream: frame.stream,
+                    kind: "result".into(),
+                    payload: json!({"text":"ok"}),
+                },
+            )
+            .await
+            .unwrap();
+            p
+        });
+        let response = send(
+            &build_router(state),
+            request(
+                "POST",
+                "/admin/chat/completions",
+                json!({"model":"remote","messages":[{"role":"user","content":"hi"}]}),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let p = peer.await.unwrap();
+        assert_eq!(p["prompts"], json!(["managed prompt"]));
+        if supports_folders {
+            // 対応する子機にはツリーを送り、子機側で展開させる。
+            assert!(p.get("skills").is_none());
+            assert_eq!(p["skills_mode"], "index");
+            assert_eq!(
+                p["skill_folders"],
+                json!([{"name":"tree","files":{"SKILL.md":"managed skill","references/a.md":"reference"}}])
+            );
+        } else {
+            // 未対応の子機には従来どおり SKILL.md の本文だけを送る。
+            assert_eq!(p["skills"], json!([{"name":"tree","text":"managed skill"}]));
+            assert!(p.get("skill_folders").is_none());
+            assert!(p.get("skills_mode").is_none());
+        }
+        assert_eq!(p["preset"]["mcp_refs"], json!(["remote"]));
+        assert!(!p.to_string().contains("secret:"));
     }
 }

@@ -98,8 +98,9 @@ pub fn isolated_command(
     isolated_command_with_mounts(binary, args, cwd, surface, home_dir, &[])
 }
 
-/// 追加の読み取り専用ファイルを sandbox 内へ公開する。src は既存ファイル、dst は絶対パス。
-/// 隔離条件と失敗条件は `isolated_command` と同じ。
+/// 追加の読み取り専用ファイルまたはディレクトリを sandbox 内へ公開する。dst は絶対パス。
+/// ディレクトリは symlink でなく、資格情報や Kotoyose の状態を含まない場所に限り、
+/// dst は `/run/kotoyose/` 配下に限る。隔離条件と失敗条件は `isolated_command` と同じ。
 pub fn isolated_command_with_mounts(
     binary: &str,
     args: &[String],
@@ -165,7 +166,11 @@ pub fn isolated_command_with_mounts(
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home",
         ]);
         for (src, dst) in extra_ro_files {
-            if !src.is_file() || !dst.is_absolute() {
+            let directory = std::fs::symlink_metadata(src)
+                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+            let valid_directory =
+                directory && safe_tool_directory(src) && dst.starts_with("/run/kotoyose/");
+            if !(src.is_file() || valid_directory) || !dst.is_absolute() {
                 return Err(RuntimeError::IsolationError(
                     "invalid read-only file mount".into(),
                 ));

@@ -279,3 +279,108 @@ async fn sandbox_credentials_and_explicit_mcp_file_mount() {
     assert!(output.status.success(), "{error}");
     assert_eq!(output.stdout, b"{\"mcpServers\":{}}");
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn sandbox_binds_only_the_turn_skill_directories_read_only() {
+    use kotoyose_domain::SkillsMode;
+    use kotoyose_runtime::skills::{SkillTree, prepare};
+    if !isolation::bwrap_available() {
+        return;
+    }
+    let cache = tempfile::tempdir().unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = kotoyose_runtime::skills::remove_cache(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(cache.path().to_owned());
+    let tree = SkillTree {
+        name: "demo".into(),
+        description: None,
+        files: [
+            ("SKILL.md".to_owned(), "skill body".to_owned()),
+            ("references/a.md".to_owned(), "ref".to_owned()),
+        ]
+        .into(),
+    };
+    // 別の turn の展開はこの turn の sandbox に公開しない。
+    let other = SkillTree {
+        name: "other".into(),
+        description: None,
+        files: [("SKILL.md".to_owned(), "other body".to_owned())].into(),
+    };
+    let other_dir = kotoyose_runtime::skills::materialize(cache.path(), &other).unwrap();
+    let prepared = prepare(
+        cache.path(),
+        std::slice::from_ref(&tree),
+        SkillsMode::Index,
+        true,
+        true,
+    )
+    .unwrap();
+    assert_eq!(prepared.mounts.len(), 1);
+    let mount = &prepared.mounts[0];
+    let target = "/run/kotoyose/skills/demo/SKILL.md";
+    assert!(prepared.blocks[0].contains(target));
+    let mut cmd = isolation::isolated_command_with_mounts(
+        "/bin/cat",
+        &[target.into()],
+        None,
+        Surface::Read,
+        None,
+        &[(mount.source.as_path(), mount.target.as_path())],
+    )
+    .unwrap();
+    let args: Vec<_> = cmd
+        .as_std()
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(args.windows(3).any(|a| a[0] == "--ro-bind"
+        && a[1] == mount.source.to_string_lossy()
+        && a[2] == "/run/kotoyose/skills/demo"));
+    let cache_root = cache.path().to_string_lossy();
+    let other_root = other_dir.to_string_lossy();
+    assert!(
+        !args
+            .iter()
+            .any(|a| *a == cache_root || a.starts_with(other_root.as_ref()))
+    );
+    // symlink のディレクトリと /run/kotoyose 外への bind は拒否する。
+    let link = cache.path().join("link");
+    std::os::unix::fs::symlink(&mount.source, &link).unwrap();
+    for (src, dst) in [
+        (
+            link.as_path(),
+            std::path::Path::new("/run/kotoyose/skills/x"),
+        ),
+        (mount.source.as_path(), std::path::Path::new("/usr/share/x")),
+        (mount.source.as_path(), std::path::Path::new("relative")),
+    ] {
+        assert!(
+            isolation::isolated_command_with_mounts(
+                "/bin/cat",
+                &[],
+                None,
+                Surface::Read,
+                None,
+                &[(src, dst)],
+            )
+            .is_err()
+        );
+    }
+    let output = cmd.output().await.unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success()
+        && (error.contains("Operation not permitted")
+            || error.contains("No permissions to create new namespace")
+            || error.contains("Creating new namespace failed"))
+    {
+        eprintln!("bwrap execution unavailable: {error}");
+        return;
+    }
+    assert!(output.status.success(), "{error}");
+    assert_eq!(output.stdout, b"skill body");
+}

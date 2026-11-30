@@ -1,4 +1,4 @@
-use super::{permission, prompt, text, tool_kind, transport::JsonProcess, usage};
+use super::{mounts, permission, prompt, text, tool_kind, transport::JsonProcess, usage};
 use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
 use kotoyose_domain::{ApprovalMode, AuthConfig, McpServer, Surface, TurnEvent};
@@ -45,12 +45,13 @@ impl AgentDriver for CodexDriver {
             _ => None,
         };
         let mut cmd = if req.isolated {
-            isolation::isolated_command(
+            isolation::isolated_command_with_mounts(
                 &self.binary,
                 &["app-server".into()],
                 req.cwd.as_deref(),
                 req.surface,
                 auth_dir,
+                &mounts(&req),
             )?
         } else {
             isolation::command(&self.binary, &["app-server".into()], req.cwd.as_deref())

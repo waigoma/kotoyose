@@ -30,6 +30,9 @@ pub struct TurnRequest {
     pub resolved_secret: Option<String>,
     pub approvals: Option<Arc<TurnApprovals>>,
     pub isolated: bool,
+    /// 隔離実行で sandbox に読み取り専用で公開するディレクトリ (この turn の skill 展開先)。
+    /// 隔離しない実行では使わない。
+    pub read_only_mounts: Vec<crate::skills::ReadOnlyMount>,
 }
 /// 破棄すると実行中の turn を取り消すイベント列。
 pub type TurnStream = Pin<Box<dyn Stream<Item = TurnEvent> + Send>>;

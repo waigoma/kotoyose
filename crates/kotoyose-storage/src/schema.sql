@@ -172,3 +172,11 @@ CREATE TABLE IF NOT EXISTS kotoyose.api_keys (
 
 ALTER TABLE kotoyose.interactions ADD COLUMN IF NOT EXISTS api_key_name TEXT;
 CREATE INDEX IF NOT EXISTS idx_interactions_key_session ON kotoyose.interactions (conversation_key, api_key_name, received_at);
+CREATE TABLE IF NOT EXISTS kotoyose.library_documents (
+    kind text NOT NULL CHECK (kind IN ('prompts', 'skills')),
+    name text NOT NULL,
+    path text NOT NULL DEFAULT '',
+    content text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (kind, name, path)
+);

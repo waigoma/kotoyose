@@ -10,6 +10,8 @@ pub mod child_registry;
 mod child_update;
 mod console;
 pub mod error;
+mod library;
+mod mcp;
 mod router;
 mod routes;
 mod state;

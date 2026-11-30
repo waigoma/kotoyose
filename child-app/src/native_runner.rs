@@ -49,6 +49,7 @@ pub(crate) fn features(platform: &str, app_update: bool) -> Vec<&'static str> {
         "workspace-policy/1",
         "session-collect/1",
         "local-llm/1",
+        kotoyose_protocol::SKILL_FOLDERS_FEATURE,
     ];
     if platform == "windows-x64" {
         features.push("provider-data-unrestricted/1");
@@ -628,11 +629,16 @@ fn resolve_turn(
                 .unwrap_or(300)
                 .clamp(1, 3600),
             resume_session_id: payload["resume_session_id"].as_str().map(str::to_owned),
-            system_prompt: instructions::system_prompt(payload)?,
+            system_prompt: instructions::system_prompt(
+                home,
+                payload,
+                !matches!(driver, "openai" | "openai.chat"),
+            )?,
             mcps,
             resolved_secret: None,
             approvals: None,
             isolated: false,
+            read_only_mounts: Vec::new(),
         },
     ))
 }

@@ -187,8 +187,19 @@ pub struct Alias {
     pub mcps: Vec<String>,
     pub prompts: Vec<String>,
     pub skills: Vec<String>,
+    /// skill をシステムプロンプトへ渡す方式。省略時は index。
+    pub skills_mode: SkillsMode,
     pub delegates: Vec<String>,
     pub bare: bool,
+}
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+/// Skill の注入方式。Index は名前・説明・`SKILL.md` のパスだけを渡し、本文はエージェントが必要時に読む。
+/// Inline は `SKILL.md` の本文をそのまま注入する。ファイルを読めない driver では常に Inline として扱う。
+pub enum SkillsMode {
+    #[default]
+    Index,
+    Inline,
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -234,17 +245,21 @@ pub enum McpServer {
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-/// Prompt の参照先。パスの実在確認や本文の読み込みは行わない。
+/// Prompt の定義。`path` があればリンク型 (外部ファイルが正本)、なければ管理型 (本文を Kotoyose が保存)。
+/// パスの実在確認や本文の読み込みは行わない。
 pub struct PromptFile {
-    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-/// Skill 本文の参照先。パスの実在確認や本文の読み込みは行わない。
+/// Skill の定義。`path` (ディレクトリまたは SKILL.md) があればリンク型、なければ管理型。
+/// パスの実在確認や本文の読み込みは行わない。
 pub struct SkillDef {
-    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
 }

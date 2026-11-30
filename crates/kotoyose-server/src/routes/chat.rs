@@ -13,11 +13,12 @@ use axum::{
 };
 use futures_util::StreamExt;
 use kotoyose_domain::{
-    ApprovalDecision, ApprovalMode, ClientPolicy, Driver, Placement, Surface, TurnEvent,
+    ApprovalDecision, ApprovalMode, ClientPolicy, Driver, Placement, SkillsMode, Surface,
+    TurnEvent,
     policy::{authorize_alias, path_within, validate_cwd},
 };
 use kotoyose_protocol::{ChatCompletionRequest, turn_event_to_sse};
-use kotoyose_runtime::{RuntimeError, TurnApprovals, TurnRequest, TurnStream};
+use kotoyose_runtime::{RuntimeError, TurnApprovals, TurnRequest, TurnStream, skills::SkillTree};
 use kotoyose_storage::InteractionRecord;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -234,31 +235,50 @@ pub(crate) async fn execute(
                     "interactive approvals require streaming",
                 ));
             }
-            let mut system = Vec::new();
-            for prompt in &alias.prompts {
-                system.push(
-                    tokio::fs::read_to_string(&config.prompts[prompt].path)
-                        .await
-                        .map_err(|_| {
-                            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "prompt read failed")
-                        })?,
-                );
+            // 管理型は Library ストア、リンク型はファイルから読む。子機にも同じ解決結果を送る。
+            let system = crate::library::resolve_prompts(&state.library, &config, alias).await?;
+            // CLI は組み込みの道具を持つため、制限時は server の作業場所が見えない隔離実行にする。
+            let isolated = alias.place == Placement::Isolated
+                || connection.on == Placement::Isolated
+                || (restricted && connection.driver != Driver::Openai);
+            let skill_trees = if restricted {
+                Vec::new()
+            } else {
+                crate::library::resolve_skill_trees(&state.library, &config, alias).await?
+            };
+            // 子機へは prompts と skills を分けて送るため、ここで展開・結合するのは Host だけ。
+            let host_skills = if on_child || skill_trees.is_empty() {
+                kotoyose_runtime::skills::PreparedSkills::default()
+            } else {
+                prepare_host_skills(
+                    state.skill_cache_dir.clone(),
+                    skill_trees.clone(),
+                    effective_skills_mode(connection.driver, alias.skills_mode),
+                    connection.driver != Driver::Openai,
+                    isolated,
+                )
+                .await?
+            };
+            let system_prompt: Vec<_> = system.iter().chain(&host_skills.blocks).cloned().collect();
+            let (resolved_secret, mut output_secrets) =
+                super::admin_provider_auth::execution_secrets(
+                    &state,
+                    &config,
+                    connection,
+                    &alias.connection,
+                )
+                .await?;
+            // Host で実行する MCP だけ `secret:NAME` を解決する。子機は自身の policy の MCP を使い、
+            // Host からは名前 (mcp_refs) しか送らない。
+            let mut mcps: std::collections::BTreeMap<_, _> = alias
+                .mcps
+                .iter()
+                .filter(|_| !restricted)
+                .map(|n| (n.clone(), config.mcps[n].clone()))
+                .collect();
+            if !on_child {
+                output_secrets.extend(crate::mcp::resolve_all(&state, &mut mcps).await?);
             }
-            // 子機へは prompts と skills を分けて送るため、ここで結合するのは Host だけ。
-            let mut host_skills = Vec::new();
-            if !on_child && !restricted {
-                for (skill, text) in resolve_skills(&config, alias).await? {
-                    host_skills.push(format!("# Skill: {skill}\n\n{text}"));
-                }
-            }
-            let system_prompt: Vec<_> = system.iter().chain(&host_skills).cloned().collect();
-            let (resolved_secret, output_secrets) = super::admin_provider_auth::execution_secrets(
-                &state,
-                &config,
-                connection,
-                &alias.connection,
-            )
-            .await?;
             let cooldown_seconds = config
                 .pools
                 .get(&body.model)
@@ -335,21 +355,16 @@ pub(crate) async fn execute(
                             .and_then(|r| r.runtime_session_id.clone())
                     }),
                 system_prompt: (!system_prompt.is_empty()).then(|| system_prompt.join("\n\n")),
-                mcps: alias
-                    .mcps
-                    .iter()
-                    .filter(|_| !restricted)
-                    .map(|n| (n.clone(), config.mcps[n].clone()))
-                    .collect(),
+                mcps,
                 resolved_secret,
                 approvals,
-                // CLI は組み込みの道具を持つため、制限時は server の作業場所が見えない隔離実行にする。
-                isolated: alias.place == Placement::Isolated
-                    || (restricted && connection.driver != Driver::Openai),
+                isolated,
+                read_only_mounts: host_skills.mounts,
             };
             Ok::<_, AppError>((
                 req,
                 system,
+                skill_trees,
                 capability,
                 declaration_sha256,
                 output_secrets,
@@ -361,6 +376,7 @@ pub(crate) async fn execute(
         let (
             req,
             system,
+            skill_trees,
             capability,
             declaration_sha256,
             output_secrets,
@@ -425,6 +441,16 @@ pub(crate) async fn execute(
                     route["profile"] = json!(profile);
                     child_connection["profile"] = json!(profile);
                 }
+                let supports_folders = state.child_hub.child_info(child).is_some_and(|info| {
+                    info.features
+                        .iter()
+                        .any(|f| f == kotoyose_protocol::SKILL_FOLDERS_FEATURE)
+                });
+                let (skills, skill_folders, extra) = child_skills(
+                    &skill_trees,
+                    supports_folders,
+                    effective_skills_mode(connection.driver, alias.skills_mode),
+                );
                 let start = kotoyose_protocol::TurnStartRequest {
                     alias: name.clone(),
                     conversation_key: Some(cache_key.clone()),
@@ -434,17 +460,11 @@ pub(crate) async fn execute(
                     route: Some(route),
                     connection: Some(child_connection),
                     prompts: Some(json!(system)),
-                    skills: Some(
-                        resolve_skills(&config, alias)
-                            .await?
-                            .into_iter()
-                            .map(|(name, text)| json!({"name":name,"text":text}))
-                            .collect(),
-                    ),
-                    skill_folders: None,
+                    skills,
+                    skill_folders,
                     capability,
                     declaration_sha256,
-                    extra: Default::default(),
+                    extra,
                 };
                 state
                     .child_hub
@@ -652,6 +672,79 @@ pub(crate) async fn execute(
     );
     Ok(response)
 }
+/// ファイルを読めない driver (openai) は index の指定に関わらず inline にする。
+fn effective_skills_mode(driver: Driver, mode: SkillsMode) -> SkillsMode {
+    if driver == Driver::Openai {
+        SkillsMode::Inline
+    } else {
+        mode
+    }
+}
+
+/// Host turn の skill をデータ領域へ展開し、プロンプトの段落と隔離実行の bind を作る。
+/// 古い展開の GC はここで (1 時間に 1 回まで) 裏で行う。
+async fn prepare_host_skills(
+    root: std::path::PathBuf,
+    trees: Vec<SkillTree>,
+    mode: SkillsMode,
+    file_access: bool,
+    isolated: bool,
+) -> Result<kotoyose_runtime::skills::PreparedSkills, AppError> {
+    let prepared = tokio::task::spawn_blocking(move || {
+        let prepared =
+            kotoyose_runtime::skills::prepare(&root, &trees, mode, file_access, isolated);
+        if file_access {
+            kotoyose_runtime::skills::gc_if_due(&root);
+        }
+        prepared
+    })
+    .await
+    .map_err(|_| {
+        AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "skill preparation failed",
+        )
+    })?;
+    prepared.map_err(|error| {
+        tracing::warn!(%error, "skill materialization failed");
+        AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("skill materialization failed: {error}"),
+        )
+    })
+}
+
+/// 子機へ送る skill。`skill-folders/1` を広告した子機にはツリーと注入方式を送り、子機側で展開させる。
+/// それ以外の子機、またはツリーが転送上限を超える場合は、従来どおり `SKILL.md` の本文だけを送る。
+fn child_skills(
+    trees: &[SkillTree],
+    supports_folders: bool,
+    mode: SkillsMode,
+) -> (
+    Option<Value>,
+    Option<Vec<Value>>,
+    serde_json::Map<String, Value>,
+) {
+    if supports_folders && !trees.is_empty() {
+        let folders: Vec<Value> = trees.iter().map(|t| json!(t)).collect();
+        let size = serde_json::to_vec(&folders).map_or(usize::MAX, |v| v.len());
+        if size <= kotoyose_protocol::MAX_SKILL_FOLDERS_BYTES {
+            let mut extra = serde_json::Map::new();
+            extra.insert("skills_mode".into(), json!(mode));
+            return (None, Some(folders), extra);
+        }
+        tracing::warn!(
+            size,
+            "skill files exceed the child transfer limit; sending SKILL.md text only"
+        );
+    }
+    let skills = trees
+        .iter()
+        .map(|t| json!({"name": t.name, "text": t.main_text()}))
+        .collect();
+    (Some(Value::Array(skills)), None, Default::default())
+}
+
 fn retryable_start_error(error: &RuntimeError) -> bool {
     !matches!(
         error,
@@ -908,30 +1001,6 @@ fn fallback_conversation(
     uuid::Uuid::new_v4().to_string()
 }
 
-/// alias が参照する skill を、設定順の (名前, 本文) として読み込む。
-async fn resolve_skills(
-    config: &kotoyose_domain::ConfigV2,
-    alias: &kotoyose_domain::Alias,
-) -> Result<Vec<(String, String)>, AppError> {
-    let mut skills = Vec::new();
-    for name in &alias.skills {
-        let definition = config.skills.get(name).ok_or_else(|| {
-            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "skill not configured")
-        })?;
-        let path = std::path::Path::new(&definition.path);
-        let path = if path.is_dir() {
-            path.join("SKILL.md")
-        } else {
-            path.to_owned()
-        };
-        let text = tokio::fs::read_to_string(path)
-            .await
-            .map_err(|_| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "skill read failed"))?;
-        skills.push((name.clone(), text));
-    }
-    Ok(skills)
-}
-
 fn guarded_stream(stream: TurnStream, secrets: Vec<String>) -> TurnStream {
     Box::pin(async_stream::stream! {
         let mut stream = stream;
@@ -1024,6 +1093,48 @@ mod tests {
         assert!(encoded.contains("[REDACTED]"));
     }
     #[test]
+    fn child_skill_payload_respects_feature_mode_and_transfer_limit() {
+        let tree = |content: &str| SkillTree {
+            name: "demo".into(),
+            description: Some("desc".into()),
+            files: [("SKILL.md".to_owned(), content.to_owned())].into(),
+        };
+        let trees = [tree("body")];
+        let (skills, folders, extra) = child_skills(&trees, false, SkillsMode::Index);
+        assert_eq!(skills, Some(json!([{"name":"demo","text":"body"}])));
+        assert!(folders.is_none() && extra.is_empty());
+        let (skills, folders, extra) = child_skills(
+            &trees,
+            true,
+            effective_skills_mode(Driver::Openai, SkillsMode::Index),
+        );
+        assert!(skills.is_none());
+        assert_eq!(
+            folders,
+            Some(vec![
+                json!({"name":"demo","description":"desc","files":{"SKILL.md":"body"}})
+            ])
+        );
+        assert_eq!(extra["skills_mode"], "inline");
+        assert_eq!(
+            effective_skills_mode(Driver::Claude, SkillsMode::Index),
+            SkillsMode::Index
+        );
+        // 転送上限を超えるツリーは本文だけの従来形式に戻す。
+        let big = "x".repeat(400 * 1024);
+        let mut large = tree("body");
+        for index in 0..3 {
+            large.files.insert(format!("f{index}.md"), big.clone());
+        }
+        let (skills, folders, _) = child_skills(&[large], true, SkillsMode::Index);
+        assert_eq!(skills, Some(json!([{"name":"demo","text":"body"}])));
+        assert!(folders.is_none());
+        // skill が無ければ従来どおり空の配列。
+        let (skills, folders, _) = child_skills(&[], true, SkillsMode::Index);
+        assert_eq!(skills, Some(json!([])));
+        assert!(folders.is_none());
+    }
+    #[test]
     fn tilde_expansion_leaves_child_paths_untouched() {
         let mut config = kotoyose_domain::ConfigV2::default();
         for (name, place) in [
@@ -1049,26 +1160,5 @@ mod tests {
         let remote = &config.aliases["remote"];
         assert_eq!(remote.cwd.as_deref(), Some("~/ws"));
         assert_eq!(remote.cwd_allowed_roots[0], "~");
-    }
-    #[tokio::test]
-    async fn skills_include_configured_contents() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), "skill instructions").unwrap();
-        let mut config = kotoyose_domain::ConfigV2::default();
-        config.skills.insert(
-            "review".into(),
-            kotoyose_domain::SkillDef {
-                path: file.path().to_string_lossy().into_owned(),
-                ..Default::default()
-            },
-        );
-        let alias = kotoyose_domain::Alias {
-            skills: vec!["review".into()],
-            ..Default::default()
-        };
-        assert_eq!(
-            resolve_skills(&config, &alias).await.unwrap(),
-            vec![("review".to_owned(), "skill instructions".to_owned())]
-        );
     }
 }

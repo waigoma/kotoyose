@@ -329,3 +329,26 @@ fn authentication_transports_and_validation_boundaries() {
     c.aliases.get_mut("agent").unwrap().timeout_seconds = Some(1);
     assert!(c.validate().is_ok());
 }
+
+#[test]
+fn prompts_and_skills_without_path_are_managed_and_round_trip() {
+    let yaml = "version: 2\nprompts:\n  managed: {description: kept}\n  linked: {path: /p.md}\nskills:\n  managed: {}\n  linked: {path: /skills/s}\n";
+    let c = ConfigV2::from_yaml_str(yaml).unwrap();
+    assert_eq!(c.prompts["managed"].path, None);
+    assert_eq!(c.prompts["linked"].path.as_deref(), Some("/p.md"));
+    assert_eq!(c.skills["managed"].path, None);
+    let written = c.to_yaml_string().unwrap();
+    assert!(!written.contains("path: null"), "{written}");
+    assert!(ConfigV2::from_yaml_str(&written).unwrap() == c);
+}
+
+#[test]
+fn skills_mode_defaults_to_index_and_accepts_inline() {
+    let yaml = "version: 2\nconnections:\n  c: {driver: claude, auth: {kind: subscription}}\naliases:\n  a: {connection: c, model: m}\n  b: {connection: c, model: m, skills_mode: inline}\n";
+    let c = ConfigV2::from_yaml_str(yaml).unwrap();
+    assert_eq!(c.aliases["a"].skills_mode, SkillsMode::Index);
+    assert_eq!(c.aliases["b"].skills_mode, SkillsMode::Inline);
+    let written = c.to_yaml_string().unwrap();
+    assert!(ConfigV2::from_yaml_str(&written).unwrap() == c);
+    assert!(ConfigV2::from_yaml_str(&yaml.replace("inline", "eager")).is_err());
+}

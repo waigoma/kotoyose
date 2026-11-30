@@ -9,6 +9,14 @@ use kotoyose_domain::{ApprovalDecision, ApprovalMode, Surface, TurnEvent};
 use kotoyose_protocol::{ContentPart, MessageContent};
 use tokio::sync::mpsc;
 
+/// 隔離実行で追加する読み取り専用 bind (skill の展開先)。
+fn mounts(req: &TurnRequest) -> Vec<(&std::path::Path, &std::path::Path)> {
+    req.read_only_mounts
+        .iter()
+        .map(|m| (m.source.as_path(), m.target.as_path()))
+        .collect()
+}
+
 fn prompt(req: &TurnRequest) -> Result<String, RuntimeError> {
     let mut out = Vec::new();
     for message in &req.messages {

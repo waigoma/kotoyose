@@ -138,8 +138,10 @@ pub(crate) fn validate(config: &ConfigV2) -> Result<(), DomainError> {
             return Err(invalid("MCP command or URL is empty"));
         }
     }
-    if config.prompts.values().any(|p| p.path.trim().is_empty())
-        || config.skills.values().any(|s| s.path.trim().is_empty())
+    // path 省略は管理型。指定する場合は空文字を許可しない。
+    let empty = |path: &Option<String>| path.as_deref().is_some_and(|p| p.trim().is_empty());
+    if config.prompts.values().any(|p| empty(&p.path))
+        || config.skills.values().any(|s| empty(&s.path))
     {
         return Err(invalid("resource path is empty"));
     }

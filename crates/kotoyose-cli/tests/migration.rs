@@ -12,9 +12,17 @@ fn migrates_repository_example_without_secret_diagnostics() {
         report.config.aliases["kotoyose-with-refs"].skills,
         ["hello-kotoyose"]
     );
+    // v1 と同じく SKILL.md の本文を注入する。新規 alias の既定 (index) とは異なる。
+    assert!(
+        report
+            .config
+            .aliases
+            .values()
+            .all(|alias| alias.skills_mode == SkillsMode::Inline)
+    );
     assert_eq!(
-        report.config.skills["hello-kotoyose"].path,
-        "./skills/example-bundle/skills/hello-kotoyose/SKILL.md"
+        report.config.skills["hello-kotoyose"].path.as_deref(),
+        Some("./skills/example-bundle/skills/hello-kotoyose/SKILL.md")
     );
     assert!(!format!("{report:?}").contains("YOUR_MCP_TOKEN"));
     assert!(!report.warnings.is_empty());

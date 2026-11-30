@@ -13,6 +13,13 @@ use thiserror::Error;
 pub const MAX_RECORD: usize = 1024 * 1024;
 /// skill folder 付き turn の上限。child-app の `MAX_SKILL_TURN_RECORD`。
 pub const MAX_SKILL_TURN_RECORD: usize = 2 * MAX_RECORD;
+/// skill のファイルツリーを `skill_folders` で受け取り、Child 側で展開できることを示す hello の機能名。
+///
+/// これを広告した Child にだけ、turn の `skill_folders` (`[{name, description?, files: {path: content}}]`) と
+/// `skills_mode` (`"index"` / `"inline"`) を送る。広告しない Child には従来の `skills` (`[{name, text}]`) を送る。
+pub const SKILL_FOLDERS_FEATURE: &str = "skill-folders/1";
+/// `skill_folders` に使える JSON の上限。通常レコード分を他の項目に残す。
+pub const MAX_SKILL_FOLDERS_BYTES: usize = MAX_SKILL_TURN_RECORD - MAX_RECORD;
 /// stream 番号の上限。0 は制御、1 は IPC。
 pub const MAX_STREAM: u64 = 1_000_000_000;
 /// child-app の IPC stream。

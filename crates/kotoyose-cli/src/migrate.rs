@@ -368,6 +368,8 @@ pub fn migrate_v1_yaml(yaml_str: &str) -> Result<MigrationReport> {
             mcps: mcp_refs,
             prompts: strings(get(model, "prompt_file_refs"))?,
             skills: strings(get(model, "skill_refs"))?,
+            // v1 は SKILL.md の本文を注入していた。移行後も同じ挙動にするため inline を明示する。
+            skills_mode: SkillsMode::Inline,
             delegates: strings(get(model, "delegates"))?,
             bare: get(model, "bare").as_bool().unwrap_or(false),
         };
@@ -465,7 +467,7 @@ pub fn migrate_v1_yaml(yaml_str: &str) -> Result<MigrationReport> {
         config.skills.insert(
             name.into(),
             SkillDef {
-                path,
+                path: Some(path),
                 description: string(skill, "description"),
             },
         );

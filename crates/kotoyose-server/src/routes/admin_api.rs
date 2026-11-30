@@ -47,9 +47,11 @@ pub async fn get_config(
         "settings".into(),
         super::admin_providers::mask_settings(&config.settings),
     );
-    if let Some(mcps) = value.get_mut("mcps") {
-        super::admin_providers::mask_inline_secrets(mcps);
-    }
+    // headers の直接値はすべて、env は秘密値らしいキーを伏せる。値の種別は mcp_values で返す。
+    let mut mcps = crate::mcp::masked_mcps(&config.mcps);
+    super::admin_providers::mask_inline_secrets(&mut mcps);
+    object.insert("mcps".into(), mcps);
+    object.insert("mcp_values".into(), crate::mcp::value_views(&config.mcps));
     Ok(Json(value))
 }
 
@@ -492,7 +494,7 @@ async fn save_config(state: &AppState, config: ConfigV2) -> Result<(), AppError>
     Ok(())
 }
 
-async fn secret_guard(
+pub(super) async fn secret_guard(
     state: &AppState,
 ) -> Result<tokio::sync::RwLockReadGuard<'_, Option<SecretStore>>, AppError> {
     if state.auth.auth_disabled() {

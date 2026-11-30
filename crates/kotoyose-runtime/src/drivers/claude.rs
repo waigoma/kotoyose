@@ -1,4 +1,4 @@
-use super::{permission, prompt, text, tool_kind, transport::JsonProcess, usage};
+use super::{mounts, permission, prompt, text, tool_kind, transport::JsonProcess, usage};
 use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
 use kotoyose_domain::{AuthConfig, TurnEvent};
@@ -74,6 +74,7 @@ impl AgentDriver for ClaudeDriver {
                         )
                     })
                     .into_iter()
+                    .chain(mounts(&req))
                     .collect::<Vec<_>>(),
             )?
         } else {
