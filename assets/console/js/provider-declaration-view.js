@@ -8,5 +8,7 @@ export function declarationSummary(row) {
     sha256: String(source.sha256 || ""),
     commands: (source.commands || []).map((command) => (command.argv || []).join(" ")),
     artifacts: (source.artifacts || []).map((artifact) => `${artifact.url || ""} ${artifact.sha256 || ""}`),
+    officialInstallers: (source.official_installers || []).map((item) =>
+      `${item.platform || ""}: ${item.command || ""}${item.binary_paths?.length ? ` (${item.binary_paths.join(", ")})` : ""}`),
   };
 }

@@ -6,6 +6,13 @@ import { declarationSummary } from "./provider-declaration-view.js";
 
 export { declarationSummary };
 
+function installationLabel(row, version, lowercase = false) {
+  const pinned = version && version !== "official" ? `v${version}` : "";
+  if (!row.official_installers?.length && version !== "official") return pinned;
+  const official = lowercase ? "official" : "Official";
+  return pinned ? `${official} · ${lowercase ? "pinned" : "Pinned"} ${pinned}` : official;
+}
+
 export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, onBump } = {}) {
   const rows = catalog?.declarations || [];
   const presets = catalog?.bundled || [];
@@ -26,30 +33,36 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
   }, label);
   const appendRow = (item, preset = null) => {
     const active = preset ? rows.find((row) => row.id === preset.id) : item;
+    const declaration = active || item;
     const installed = Boolean(active || preset?.installed);
-    const invalid = (active || item).status === "invalid";
-    const summary = declarationSummary(active || item);
+    const invalid = declaration.status === "invalid";
+    const summary = declarationSummary(declaration);
     const outdated = preset && !preset.up_to_date;
     const state = invalid ? "Invalid" : installed ? (outdated ? "Update available" : "Offered") : "Preset";
     const tone = invalid ? "negative" : installed ? (outdated ? "warning" : "positive") : "";
     const publisher = item.publisher || summary.publisher;
     const version = active?.version || item.version || item.platforms?.[0]?.version || active?.platforms?.[0]?.version || "";
-    const versionLabel = version && version !== "official" ? `v${version}` : version;
-    const meta = [publisher, versionLabel].filter(Boolean).join(" · ");
+    const meta = [publisher, installationLabel(declaration, version)].filter(Boolean).join(" · ");
     const main = el("div", { class: "decl-main candidate-info" },
       el("div", { class: "candidate-title" }, el("span", { class: "row-title" }, item.display_name || summary.title),
         el("span", { class: "chip chip-state" }, el("span", { class: `dot ${tone}`.trim(), "aria-hidden": "true" }), state),
         meta ? el("span", { class: "small muted" }, meta) : null),
       el("div", { class: "chips" }, (item.platforms || []).map((p) => el("span", { class: "chip" }, `${p.platform} · ${p.max_capability}`))));
     if (invalid) main.append(el("p", { class: "error" }, `Invalid: ${active.reason}`));
-    else if (active) main.append(el("details", { class: "decl-details" }, el("summary", {}, "Technical details"),
-      el("p", { class: "mono small" }, summary.sha256), el("h4", {}, "Commands"),
-      el("ul", {}, summary.commands.map((command) => el("li", {}, command))), el("h4", {}, "Artifacts"),
-      el("ul", {}, summary.artifacts.map((artifact) => el("li", {}, artifact)))));
+    else if (active || summary.officialInstallers.length) {
+      const details = el("details", { class: "decl-details" }, el("summary", {}, "Technical details"),
+        el("p", { class: "mono small" }, summary.sha256));
+      for (const [heading, entries] of [["Official installers", summary.officialInstallers],
+        ["Commands", summary.commands], ["Artifacts", summary.artifacts]]) {
+        if (entries.length) details.append(el("h4", {}, heading), el("ul", {}, entries.map((entry) => el("li", {}, entry))));
+      }
+      main.append(details);
+    }
     const actions = el("div", { class: "candidate-actions" });
     if (preset && (!installed || outdated) && onOffer) actions.append(action(installed ? "Update preset" : "Offer to children", () => onOffer(item.id), "btn-primary"));
     if (active && !invalid && onEdit) actions.append(action("Edit JSON", () => onEdit(active)));
-    const hasPinnedArtifacts = Boolean(summary.artifacts.length || (item.platforms || []).some((p) => p.version && p.version !== "official"));
+    const hasPinnedArtifacts = Boolean(summary.artifacts.length || declaration.platforms?.some((p) =>
+      p.has_pinned || (p.version && p.version !== "official")));
     if (!invalid && onBump && hasPinnedArtifacts) {
       const input = el("input", { name: "bump_version", class: "input input-mono", placeholder: "e.g. 1.0.95" });
       input.value = version;
@@ -110,7 +123,7 @@ export function mountDeclarationCatalog(parent, catalog) {
   }, label);
   const field = (container, key, label, value = "", options = null, multiline = false) => {
     const input = options ? el("select", { name: key, class: "input" }, options.map((v) => el("option", { value: v }, v)))
-      : el(multiline ? "textarea" : "input", { name: key, class: multiline ? "input input-mono textarea" : /^(id|version|binary|sha256|.*_hosts|signed_out_pattern|member)$/.test(key) ? "input input-mono" : "input", rows: multiline ? 3 : undefined });
+      : el(multiline ? "textarea" : "input", { name: key, class: multiline ? "input input-mono textarea" : /^(id|version|binary|sha256|.*_hosts|signed_out_pattern|member|official_url|official_binary_name)$/.test(key) ? "input input-mono" : "input", rows: multiline ? 3 : undefined });
     input.value = value;
     container.append(el("label", { class: multiline ? "field wide" : "field" }, el("span", { class: "field-label" }, label), input));
     return input;
@@ -129,6 +142,7 @@ export function mountDeclarationCatalog(parent, catalog) {
     populate();
   };
   const platformList = el("div", { class: "form" });
+  const defaultShell = (platform) => platform.startsWith("windows-") ? "powershell" : "bash";
   const addPlatform = (key = "linux-x64", data = {}) => {
     const row = el("div", { class: "probe-box form" });
     const grid = el("div", { class: "form-grid" });
@@ -138,18 +152,57 @@ export function mountDeclarationCatalog(parent, catalog) {
       ["linux-x64", "linux-arm64", "windows-x64", "windows-arm64", "darwin-x64", "darwin-arm64"]);
     controls.capability = field(grid, "max_capability", "Max capability", data.max_capability || "read",
       ["read", "write", "mcp", "unrestricted"]);
+
+    const official = data.official_installer || {};
+    const officialFields = el("div", { class: "form" });
+    const officialGrid = el("div", { class: "form-grid" });
+    const officialSection = el("div", { class: "form" },
+      el("h4", { class: "sub-title" }, "Official installer (default)"));
+    controls.official_shell = field(officialSection, "official_shell", "Installer shell",
+      official.shell ?? (data.install ? "" : defaultShell(key)), ["", "bash", "powershell"]);
+    controls.official_shell.children[0].textContent = "Disabled (pinned binary only)";
+    controls.official_url = field(officialGrid, "official_url", "Installer HTTPS URL", official.url);
+    controls.official_binary_name = field(officialGrid, "official_binary_name", "Binary name", official.binary_name);
+    controls.official_binary_paths = field(officialGrid, "official_binary_paths", "Candidate binary paths (one per line)",
+      (official.binary_paths || []).join("\n"), null, true);
+    controls.official_update = field(officialGrid, "official_update", "Update strategy",
+      official.update_argv?.length ? "update" : "reinstall", ["reinstall", "update"]);
+    controls.official_update.children[0].textContent = "Re-run official installer";
+    controls.official_update.children[1].textContent = "CLI subcommand: update";
+    const command = el("p", { class: "hint mono", "aria-label": "Installer command preview" });
+    officialFields.append(officialGrid, command);
+    officialSection.append(officialFields);
+    const updateOfficial = () => {
+      const shell = controls.official_shell.value;
+      const url = controls.official_url.value.trim();
+      officialFields.hidden = !shell;
+      command.textContent = !shell || !url ? "" : shell === "powershell"
+        ? `powershell -ExecutionPolicy ByPass -c "irm '${url}' | iex"`
+        : `curl -fsSL '${url}' | bash`;
+    };
+    controls.official_shell.addEventListener("change", updateOfficial);
+    controls.official_url.addEventListener("input", updateOfficial);
+    controls.platform.addEventListener("change", () => {
+      if (controls.official_shell.value) controls.official_shell.value = defaultShell(controls.platform.value);
+      updateOfficial();
+    });
+    updateOfficial();
+
+    const pinnedGrid = el("div", { class: "form-grid" });
+    const pinned = el("details", { class: "decl-pinned", open: Boolean(data.install) },
+      el("summary", {}, "Pinned binary (optional, SHA-256)"), pinnedGrid);
     for (const [name, label] of [["version", "Version"], ["binary", "Binary name"], ["sha256", "SHA-256"]])
-      controls[name] = field(grid, name, label, pin[name] || "");
-    controls.format = field(grid, "format", "Format", pin.format || "raw", ["raw", "tar.gz", "zip"]);
-    controls.urls = field(grid, "urls", "Download URLs (one per line)", (pin.urls || []).join("\n"), null, true);
-    controls.member = field(grid, "member", "Archive member (tar.gz / zip)", pin.member || "");
+      controls[name] = field(pinnedGrid, name, label, pin[name] || "");
+    controls.format = field(pinnedGrid, "format", "Format", pin.format || "raw", ["raw", "tar.gz", "zip"]);
+    controls.urls = field(pinnedGrid, "urls", "Download URLs (one per line)", (pin.urls || []).join("\n"), null, true);
+    controls.member = field(pinnedGrid, "member", "Archive member (tar.gz / zip)", pin.member || "");
     controls.original = data;
-    controls.layout = field(grid, "archive_layout", "Archive layout", pin.directory ? "directory" : "member", ["member", "directory"]);
+    controls.layout = field(pinnedGrid, "archive_layout", "Archive layout", pin.directory ? "directory" : "member", ["member", "directory"]);
     controls.layout.children[0].textContent = "Single binary (member)";
     controls.layout.children[1].textContent = "Directory bundle (directory + entrypoint)";
-    controls.directory = field(grid, "directory", "Archive directory", pin.directory || "");
-    controls.entrypoint = field(grid, "entrypoint", "Archive entrypoint", pin.entrypoint || "");
-    controls.entrypoint_args = field(grid, "entrypoint_args", "Entrypoint args (optional)", (pin.entrypoint_args || []).join(", "), null, true);
+    controls.directory = field(pinnedGrid, "directory", "Archive directory", pin.directory || "");
+    controls.entrypoint = field(pinnedGrid, "entrypoint", "Archive entrypoint", pin.entrypoint || "");
+    controls.entrypoint_args = field(pinnedGrid, "entrypoint_args", "Entrypoint args (optional)", (pin.entrypoint_args || []).join(", "), null, true);
     const updateMember = () => {
       const archive = ["tar.gz", "zip"].includes(controls.format.value);
       controls.layout.parentNode.hidden = !archive;
@@ -165,7 +218,7 @@ export function mountDeclarationCatalog(parent, catalog) {
       platforms.forEach((p, index) => { p.heading.textContent = `Platform ${index + 1}`; });
     });
     removePlatform.className = "btn btn-sm btn-quiet-danger";
-    row.append(el("div", { class: "sub-head" }, controls.heading, removePlatform), grid);
+    row.append(el("div", { class: "sub-head" }, controls.heading, removePlatform), grid, officialSection, pinned);
     platforms.push(controls);
     platformList.append(row);
   };
@@ -234,6 +287,14 @@ export function mountDeclarationCatalog(parent, catalog) {
       const { install: _previousInstall, ...original } = p.original;
       const platform = { ...original, max_capability: p.capability.value };
       doc.platforms[key] = platform;
+      const shell = p.official_shell.value;
+      const url = p.official_url.value.trim();
+      const binary_name = p.official_binary_name.value.trim();
+      const binary_paths = p.official_binary_paths.value.split("\n").map((path) => path.trim()).filter(Boolean);
+      if (shell && (url || binary_name || binary_paths.length)) {
+        platform.official_installer = { shell, url, binary_name, binary_paths, version_argv: ["--version"],
+          ...(p.official_update.value === "update" ? { update_argv: ["update"] } : {}) };
+      } else delete platform.official_installer;
       const install = { version: p.version.value.trim(), binary: p.binary.value.trim(),
         sha256: p.sha256.value.trim(), format: p.format.value, urls: split(p.urls.value) };
       if (!(install.version || install.binary || install.sha256 || install.urls.length)) continue;
@@ -247,11 +308,12 @@ export function mountDeclarationCatalog(parent, catalog) {
       }
       platform.install = install;
     }
-    const hosts = [...new Set(Object.values(doc.platforms).flatMap((p) =>
-      (p.install?.urls ?? []).map((url) => new URL(url).hostname)))];
     doc.network = { download_hosts: split(fields.download_hosts.value), login_hosts: split(fields.login_hosts.value),
       runtime_hosts: split(fields.runtime_hosts.value) };
-    if (!doc.network.download_hosts.length) doc.network.download_hosts = hosts;
+    if (!doc.network.download_hosts.length) {
+      const urls = Object.values(doc.platforms).flatMap((p) => [p.official_installer?.url, ...(p.install?.urls || [])]);
+      doc.network.download_hosts = [...new Set(urls.filter(Boolean).map((url) => new URL(url).hostname))];
+    }
     doc.connection_kinds = ["subscription"];
     doc.operations = {
       login: { ...doc.operations?.login, argv: fields.login.value.split(" "), flow: fields.flow.value,
@@ -287,8 +349,10 @@ export function mountDeclarationCatalog(parent, catalog) {
       else { load(result.document); openBuilder(true); show("json"); success("Version fetched. Preview JSON before saving."); }
     } }));
     const selected = templateSelect.value;
-    templateSelect.replaceChildren(...(catalog.bundled || []).map((item) =>
-      el("option", { value: item.id }, `${item.display_name} (v${item.version})`)));
+    templateSelect.replaceChildren(...(catalog.bundled || []).map((item) => {
+      const label = installationLabel(item, item.version, true);
+      return el("option", { value: item.id }, label ? `${item.display_name} (${label})` : item.display_name);
+    }));
     templateSelect.value = catalog.bundled?.some((item) => item.id === selected) ? selected : catalog.bundled?.[0]?.id || "";
     templateControls.hidden = !catalog.bundled?.length;
   };
@@ -304,7 +368,7 @@ export function mountDeclarationCatalog(parent, catalog) {
   const jsonTab = button("JSON editor", () => { if (!form.hidden && fields.id?.value.trim()) build(); show("json"); });
   formTab.className = "seg-btn";
   jsonTab.className = "seg-btn";
-  const file = el("input", { type: "file", hidden: true, accept: "application/json,.json", "aria-label": "Load declaration file" });
+  const file = el("input", { type: "file", class: "input", hidden: true, accept: "application/json,.json", "aria-label": "Load declaration file" });
   file.addEventListener("change", async () => {
     try { if (file.files?.[0]) { load(await file.files[0].text()); show("json"); } }
     catch (error) { message.className = "error"; message.textContent = error.message; }

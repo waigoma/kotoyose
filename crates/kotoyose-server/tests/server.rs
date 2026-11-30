@@ -578,6 +578,51 @@ async fn provider_declarations_offer_upload_and_delete() {
         ]
     );
     assert_eq!(initial["declarations"].as_array().map(Vec::len), Some(0));
+    for row in initial["bundled"].as_array().expect("bundled") {
+        let platforms = row["platforms"].as_array().expect("platforms");
+        let installers = row["official_installers"].as_array().expect("installers");
+        assert_eq!(installers.len(), platforms.len());
+        for platform in platforms {
+            assert_eq!(platform["has_official"], true);
+            assert_eq!(platform["has_pinned"], row["version"] != "official");
+            assert_eq!(platform["version"], row["version"]);
+        }
+    }
+    assert_eq!(
+        initial["bundled"][1]["official_installers"]
+            .as_array()
+            .expect("Codex installers")
+            .iter()
+            .find(|installer| installer["platform"] == "windows-x64")
+            .expect("Windows installer"),
+        &json!({
+            "platform": "windows-x64",
+            "shell": "powershell",
+            "url": "https://chatgpt.com/codex/install.ps1",
+            "command": "powershell -ExecutionPolicy ByPass -c \"irm 'https://chatgpt.com/codex/install.ps1' | iex\"",
+            "binary_name": "codex.exe",
+            "binary_paths": [
+                "%LOCALAPPDATA%/Programs/OpenAI/Codex/bin/codex.exe",
+                "%USERPROFILE%/.codex/packages/standalone/current/bin/codex.exe",
+                "%USERPROFILE%/.local/bin/codex.exe",
+                "%APPDATA%/npm/codex.cmd",
+            ],
+            "update_mode": "reinstall",
+            "update_command": "powershell -ExecutionPolicy ByPass -c \"irm 'https://chatgpt.com/codex/install.ps1' | iex\"",
+        })
+    );
+    let claude_linux = initial["bundled"][0]["official_installers"]
+        .as_array()
+        .expect("Claude installers")
+        .iter()
+        .find(|installer| installer["platform"] == "linux-x64")
+        .expect("Linux installer");
+    assert_eq!(
+        claude_linux["command"],
+        "curl -fsSL 'https://claude.ai/install.sh' | bash"
+    );
+    assert_eq!(claude_linux["update_mode"], "command");
+    assert_eq!(claude_linux["update_command"], "claude update");
     let no_pin = send(
         &app,
         admin(
@@ -681,4 +726,12 @@ async fn provider_declarations_offer_upload_and_delete() {
     .await;
     assert_eq!(uploaded_body["declarations"][0]["id"], "cursor-cli");
     assert_eq!(uploaded_body["declarations"][0]["display_name"], "Cursor");
+    assert_eq!(
+        uploaded_body["declarations"][0]["official_installers"],
+        cursor["official_installers"]
+    );
+    assert_eq!(
+        uploaded_body["declarations"][0]["platforms"],
+        cursor["platforms"]
+    );
 }

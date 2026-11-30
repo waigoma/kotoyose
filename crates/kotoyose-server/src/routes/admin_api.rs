@@ -736,11 +736,8 @@ fn bundled_row(row: &ProviderDeclaration, offered: &[ProviderDeclaration]) -> Va
         "version": row.version,
         "sha256": row.sha256,
         "document": row.document,
-        "platforms": row.platforms.iter().map(|pin| json!({
-            "platform": format!("{}-{}", pin.os, pin.arch),
-            "max_capability": capability_name(pin.max_capability),
-            "binary": platform_binary(pin),
-        })).collect::<Vec<_>>(),
+        "platforms": row.platforms.iter().map(platform_summary).collect::<Vec<_>>(),
+        "official_installers": official_installers(row),
         "installed": installed,
         "up_to_date": up_to_date,
     })
@@ -757,12 +754,8 @@ fn offered_row(row: &ProviderDeclaration) -> Value {
         "contract_version": row.contract_version,
         "document": row.document,
         "version": row.version,
-        "platforms": row.platforms.iter().map(|pin| json!({
-            "platform": format!("{}-{}", pin.os, pin.arch),
-            "max_capability": capability_name(pin.max_capability),
-            "binary": platform_binary(pin),
-            "version": pin.install.as_ref().map_or("official", |install| install.version.as_str()),
-        })).collect::<Vec<_>>(),
+        "platforms": row.platforms.iter().map(platform_summary).collect::<Vec<_>>(),
+        "official_installers": official_installers(row),
         "commands": command_list(row),
         "artifacts": row.platforms.iter().filter_map(|pin| {
             pin.install.as_ref().map(|install| (pin, install))
@@ -775,6 +768,44 @@ fn offered_row(row: &ProviderDeclaration) -> Value {
             }))
         }).collect::<Vec<_>>(),
     })
+}
+
+fn platform_summary(pin: &PlatformPin) -> Value {
+    json!({
+        "platform": format!("{}-{}", pin.os, pin.arch),
+        "max_capability": capability_name(pin.max_capability),
+        "binary": platform_binary(pin),
+        "version": pin.install.as_ref().map_or("official", |install| install.version.as_str()),
+        "has_official": pin.official_installer.is_some(),
+        "has_pinned": pin.install.is_some(),
+    })
+}
+
+fn official_installers(row: &ProviderDeclaration) -> Vec<Value> {
+    row.platforms
+        .iter()
+        .filter_map(|pin| {
+            let installer = pin.official_installer.as_ref()?;
+            let command = installer.display_command();
+            let (update_mode, update_command) = match &installer.update_argv {
+                Some(argv) => (
+                    "command",
+                    format!("{} {}", installer.binary_name, argv.join(" ")),
+                ),
+                None => ("reinstall", command.clone()),
+            };
+            Some(json!({
+                "platform": format!("{}-{}", pin.os, pin.arch),
+                "shell": installer.shell.as_str(),
+                "url": installer.url,
+                "command": command,
+                "binary_name": installer.binary_name,
+                "binary_paths": installer.binary_paths,
+                "update_mode": update_mode,
+                "update_command": update_command,
+            }))
+        })
+        .collect()
 }
 
 fn command_list(row: &ProviderDeclaration) -> Vec<Value> {
