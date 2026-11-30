@@ -183,6 +183,9 @@ const text = {
   declarationInstallFailed: "The installer failed.",
   declarationUpdateFailed: "The update failed.",
   declarationChecked: "CLI detection refreshed.",
+  declarationRemovePinned: "Remove pinned binary",
+  declarationRemovePinnedHint: "Deletes the downloaded pinned binary. The official install is not affected.",
+  declarationPinnedRemoved: "Pinned binary removed.",
   declarationSourceSaved: "Install source saved.",
   declarationSource: "Install source",
   declarationSourceOption: (source) => ({

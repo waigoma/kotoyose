@@ -126,11 +126,6 @@ function renderManagedCli(provider, installed) {
     return details;
   }
   details.append(element('p', 'hint', provider.managed.version));
-  if (installed.bundled_cli) {
-    const controls = element('div', 'actions');
-    controls.append(button(text.remove, () => changeComponent(provider.id, 'remove')));
-    details.append(controls);
-  }
   return details;
 }
 
@@ -463,6 +458,13 @@ function renderDeclarationSource(entry, endpoint) {
   };
   showMode();
   section.append(label, mode);
+  if (offer.pinned_present && offer.install_source !== 'pinned') {
+    const remove = button(text.declarationRemovePinned, () => entry.run(
+      () => api(`${endpoint}/remove-pinned`, { sha256: offer.sha256 }),
+      text.declarationPinnedRemoved));
+    remove.className += ' btn-danger';
+    section.append(element('p', 'hint', text.declarationRemovePinnedHint), remove);
+  }
   return section;
 }
 
@@ -716,9 +718,6 @@ function renderProviderPage() {
         needsRepair ? text.needsReinstall : text.notInstalled,
         needsRepair ? text.repair : text.install,
         text.installPackagesHint(provider.packages.join(', '))));
-    } else if (!sdk && probe?.managed_available && !probe.bundled_cli) {
-      runtime.append(primaryInstall(provider, text.managedCliMissing, text.install,
-        text.installManagedCliHint(provider.name, provider.managed.version)));
     }
     if (cliMissing) {
       const status = element('div', 'status-row');

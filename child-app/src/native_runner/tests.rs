@@ -1269,3 +1269,121 @@ fn default_install_mode_uses_saved_source_when_available() {
         "official"
     );
 }
+
+fn save_removal_source(home: &Path, source: InstallSource) {
+    let (revision, settings) = state::settings_revision(home);
+    let mut settings = settings.unwrap();
+    settings.provider_installs.insert(
+        "fake-cli".into(),
+        state::ProviderInstallConfig {
+            source,
+            custom_path: (source == InstallSource::Custom).then(|| {
+                std::env::current_exe()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            }),
+        },
+    );
+    settings.save(home, &revision).unwrap();
+}
+
+#[tokio::test]
+async fn remove_pinned_deletes_current_and_legacy_and_refreshes_presence() {
+    let home = setup();
+    let sha = approved_cli(home.path(), b"binary");
+    save_removal_source(home.path(), InstallSource::Custom);
+    let current = artifact_root(home.path()).join("fake-cli");
+    let legacy = home.path().join("tools/provider-data/fake-cli/legacy-sha");
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("binary"), b"legacy").unwrap();
+    assert_eq!(
+        declarations::preview(home.path()).unwrap()["offers"][0]["pinned_present"],
+        true
+    );
+    let result = declarations::remove_pinned(home.path(), "fake-cli", &sha)
+        .await
+        .unwrap();
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["offers"][0]["pinned_present"], false);
+    assert!(!current.exists());
+    assert!(!legacy.parent().unwrap().exists());
+}
+
+#[tokio::test]
+async fn remove_pinned_refuses_saved_pinned_source() {
+    let home = setup();
+    let sha = approved_cli(home.path(), b"binary");
+    save_removal_source(home.path(), InstallSource::Pinned);
+    let error = declarations::remove_pinned(home.path(), "fake-cli", &sha)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Switch the install source to Official or Custom")
+    );
+    assert!(artifact_root(home.path()).join("fake-cli").exists());
+}
+
+#[tokio::test]
+async fn remove_pinned_refuses_effective_pinned_source_without_config() {
+    let home = setup();
+    let sha = approved_cli(home.path(), b"binary");
+    let row = approved_declaration(home.path(), &"ab".repeat(32), "fake-cli", Some(&sha)).unwrap();
+    let settings = Settings::load(home.path()).unwrap();
+    assert!(official::install_config(&settings, &row.id, &row.profile_id).is_none());
+    assert!(official::platform_installer(&row).is_none());
+    assert_eq!(
+        official::resolve_declaration_command(home.path(), &row, &settings)
+            .unwrap()
+            .active_source,
+        InstallSource::Pinned
+    );
+    let error = declarations::remove_pinned(home.path(), "fake-cli", &sha)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Switch the install source to Official or Custom")
+    );
+    assert!(artifact_root(home.path()).join("fake-cli").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remove_pinned_refuses_symlink_and_preserves_outside_target() {
+    for ancestor in [false, true] {
+        let home = setup();
+        let sha = approved_cli(home.path(), b"binary");
+        save_removal_source(home.path(), InstallSource::Custom);
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep"), b"untouched").unwrap();
+        let link = if ancestor {
+            artifact_root(home.path())
+        } else {
+            artifact_root(home.path()).join("fake-cli")
+        };
+        std::fs::remove_dir_all(&link).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        let error = declarations::remove_pinned(home.path(), "fake-cli", &sha)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Refusing linked pinned artifact")
+        );
+        assert_eq!(
+            std::fs::read(outside.path().join("keep")).unwrap(),
+            b"untouched"
+        );
+        assert!(
+            std::fs::symlink_metadata(link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+}

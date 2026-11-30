@@ -284,6 +284,10 @@ fn router(web: Web) -> Router {
         .route("/api/components/check", get(check_components))
         .route("/api/provider-declarations", get(list_declarations))
         .route(
+            "/api/provider-declarations/{id}/remove-pinned",
+            post(remove_pinned_declaration),
+        )
+        .route(
             "/api/provider-declarations/{id}",
             post(approve_declaration).delete(revoke_declaration),
         )
@@ -817,6 +821,19 @@ async fn install_declaration(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let _lock = declaration_install_lock()?;
     let result = crate::declarations::install(&web.home, &id, &body.sha256, body.mode.as_deref())
+        .await
+        .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+    web.state.modify(|changes| changes.policy += 1);
+    Ok(Json(result))
+}
+
+async fn remove_pinned_declaration(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+    Input(body): Input<DeclarationUpdate>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _lock = declaration_install_lock()?;
+    let result = crate::native_runner::declarations::remove_pinned(&web.home, &id, &body.sha256)
         .await
         .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
     web.state.modify(|changes| changes.policy += 1);

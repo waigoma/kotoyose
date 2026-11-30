@@ -786,16 +786,13 @@ test('a CLI-only catalog row shows its pin and manual login while child turns ar
   assert.ok(rows.querySelectorAll('p').some((p) => p.textContent === 'Child turns are not enabled for this provider.'));
   assert.ok(rows.querySelectorAll('p').some((p) => p.textContent.includes('example sign-in')));
   assert.ok(rows.querySelectorAll('p').some((p) => p.textContent === '1.2.3'));
-  const install = findButton(rows, 'Install');
-  assert.match(install.className, /\bbtn-primary\b/);
-  assert.equal(insideDetails(install), false);
-  assert.ok(install.parentElement.children.some((item) => item.textContent === 'Managed CLI not installed'));
+  assert.equal(findButton(rows, 'Install'), undefined);
   assert.equal(rows.querySelectorAll('input').length, 1);
 
   installed = true;
   await ui.elements.get('refresh-components').onclick();
   assert.equal(findButton(rows, 'Install'), undefined);
-  assert.equal(insideDetails(findButton(rows, 'Remove')), true);
+  assert.equal(findButton(rows, 'Remove'), undefined);
 });
 
 test('native runtime keeps Claude and Codex cards and guides a missing official CLI', async () => {
@@ -1942,5 +1939,47 @@ test('bundled host declarations merge with the matching available built-in card'
     .map((card) => card.querySelectorAll('h2')[0].textContent);
   for (const [, name] of offers.map((offer) => [offer.id, offer.display_name])) {
     assert.equal(titles.filter((title) => title === name).length, 1, `${name} rendered once: ${titles.join(', ')}`);
+  }
+});
+
+test('pinned removal visibility and POST follow declaration source and presence', async () => {
+  for (const source of ['official', 'custom', 'pinned']) {
+    for (const present of [false, true]) {
+      const sha256 = 'ab'.repeat(32);
+      const offer = {
+        id: 'grok-build', driver: 'cli.acp', capability: 'read', sha256,
+        display_name: 'Grok Build', status: 'approved', approved_capability: 'read',
+        installed: true, local_login: true, has_pinned_install: true,
+        pinned_present: present, install_source: source,
+        official_installer: { command: 'official install command' },
+      };
+      const posts = [];
+      const ui = browser(({ path, method, body }) => {
+        if (path === '/api/session') return [200, { token: 'session-token' }];
+        if (path === '/api/status') return [200, status];
+        if (path === '/api/components') return [200, emptyComponents];
+        if (path === '/api/login/status/grok-build') return [200, { state: 'logged_in' }];
+        if (path === '/api/provider-declarations') return [200, { offers: [offer] }];
+        if (path === '/api/policy') return [200, { ...policyRead(emptyPolicy), available_adapters: ['grok-build'] }];
+        if (path === '/api/provider-declarations/grok-build/remove-pinned') {
+          posts.push({ method, body });
+          return [200, { ok: true, offers: [{ ...offer, pinned_present: false }] }];
+        }
+        assert.fail(path);
+      });
+      await flush();
+      const rows = ui.elements.get('component-rows');
+      const remove = findButton(rows, 'Remove pinned binary');
+      assert.equal(Boolean(remove), present && source !== 'pinned', source + '/' + present);
+      if (remove) {
+        assert.equal(insideDetails(remove), true);
+        await remove.listeners.get('click')();
+        await flush();
+        assert.equal(posts.length, 1);
+        assert.equal(posts[0].method, 'POST');
+        assert.deepEqual(posts[0].body, { sha256 });
+        assert.equal(findButton(rows, 'Remove pinned binary'), undefined);
+      }
+    }
   }
 });

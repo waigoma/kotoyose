@@ -310,6 +310,7 @@ fn preview_with_refresh(home: &Path, refresh_id: Option<&str>) -> Result<Value> 
             "official_installer": installer,
             "has_pinned_install": install.is_some(),
             "pinned_installed": pinned_installed,
+            "pinned_present": pinned_paths(home, &row.id, &row.profile_id).map(|paths| paths.iter().any(|p| p.is_dir())).unwrap_or(false),
             "install_source": config.map(|config| config.source).or_else(|| resolved.as_ref().map(|r| r.active_source)).unwrap_or_default(),
             "active_source": resolved.as_ref().map(|r| r.active_source),
             "custom_path": config.and_then(|config| config.custom_path.as_deref()),
@@ -457,4 +458,93 @@ pub(crate) fn advertised(home: &Path) -> Vec<Value> {
         official::resolve_declaration_command(home,&row,&settings).ok()?;
         Some(json!({"provider":row.id,"profile":row.profile_id,"driver":row.driver.as_str(),"sha256":row.sha256,"contract_version":row.contract_version,"capability":cap}))
     }).collect()
+}
+
+fn pinned_paths(home: &Path, id: &str, profile: &str) -> Result<Vec<PathBuf>> {
+    safe_id(id)?;
+    safe_id(profile)?;
+    Ok(vec![
+        home.join("tools/provider-data-v2").join(id),
+        home.join("tools/provider-data").join(profile),
+        home.join("tools/provider-data").join(id),
+    ])
+}
+
+fn validate_pinned_tree(path: &Path) -> Result<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        !meta.file_type().is_symlink(),
+        "Refusing linked pinned artifact"
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            meta.file_attributes() & 0x400 == 0,
+            "Refusing linked pinned artifact"
+        );
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            validate_pinned_tree(&entry?.path())?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn remove_pinned(home: &Path, id: &str, sha: &str) -> Result<Value> {
+    let _save = state::SAVE_LOCK.lock().await;
+    let _component = crate::components::COMPONENT_LOCK
+        .try_write()
+        .map_err(|_| anyhow::anyhow!("A component operation is in progress."))?;
+    let fingerprint = state::Host::load(home)?.fingerprint;
+    let row = approved_declaration(home, &fingerprint, id, Some(sha))?;
+    let settings = Settings::load(home)?;
+    ensure!(
+        official::install_config(&settings, &row.id, &row.profile_id)
+            .map(|config| config.source)
+            .unwrap_or_default()
+            != InstallSource::Pinned
+            && !official::resolve_declaration_command(home, &row, &settings)
+                .is_ok_and(|resolved| resolved.active_source == InstallSource::Pinned),
+        "Switch the install source to Official or Custom before removing the pinned binary."
+    );
+    let paths = pinned_paths(home, &row.id, &row.profile_id)?;
+    for path in &paths {
+        for ancestor in path.ancestors().take(3) {
+            if let Ok(meta) = std::fs::symlink_metadata(ancestor) {
+                ensure!(
+                    !meta.file_type().is_symlink(),
+                    "Refusing linked pinned artifact"
+                );
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    ensure!(
+                        meta.file_attributes() & 0x400 == 0,
+                        "Refusing linked pinned artifact"
+                    );
+                }
+            }
+        }
+        validate_pinned_tree(path)?;
+    }
+    for path in paths {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => anyhow::bail!(
+                "The pinned binary is in use. Stop running turns and try again. {error}"
+            ),
+        }
+    }
+    official::invalidate_version_cache(None);
+    let mut view = preview_with_refresh(home, Some(id))?;
+    view["ok"] = json!(true);
+    view["message"] = json!("Pinned binary removed.");
+    Ok(view)
 }
