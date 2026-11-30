@@ -44,6 +44,22 @@ fn raw_hash_mismatch_and_tamper() {
     assert!(install_pin(&pin, payload, &root).is_err());
 }
 #[test]
+fn io_error_names_step_without_host_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"file").unwrap();
+    let payload = b"executable";
+    let pin = pin(ArchiveFormat::Raw, payload);
+    let message = install_pin(&pin, payload, &blocker.join("release"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.starts_with("provider error: install create_dir failed: "),
+        "{message}"
+    );
+    assert!(!message.contains("blocker"), "{message}");
+}
+#[test]
 fn tar_gz_member() {
     let mut archive = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();

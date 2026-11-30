@@ -929,7 +929,12 @@ pub(crate) fn install_artifact(
     bytes: &[u8],
 ) -> Result<PathBuf> {
     let row = approved_declaration(home, fingerprint, id, Some(sha))?;
-    Ok(installer::install_bytes(&row, bytes, &artifact_root(home))?)
+    let root = artifact_root(home);
+    // Windows の継承不備は展開や改名を失敗させるため、親の tools から順に修復する。
+    for directory in [home.join("tools"), root.clone()] {
+        state::ensure_private_dir(&directory).context("cannot secure provider artifact store")?;
+    }
+    Ok(installer::install_bytes(&row, bytes, &root)?)
 }
 
 fn hash(bytes: &[u8]) -> String {

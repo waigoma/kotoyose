@@ -23,6 +23,16 @@ struct Manifest {
 fn invalid() -> RuntimeError {
     RuntimeError::ProviderError("unsafe or corrupt provider artifact".into())
 }
+/// ホストの絶対パスを含み得る本文は捨て、失敗した工程と OS エラーだけを残す。
+fn io_failure(step: &'static str) -> impl Fn(std::io::Error) -> RuntimeError {
+    move |error| {
+        let code = error
+            .raw_os_error()
+            .map(|code| format!(" (os error {code})"))
+            .unwrap_or_default();
+        RuntimeError::ProviderError(format!("install {step} failed: {}{code}", error.kind()))
+    }
+}
 fn relative(path: &str) -> Result<PathBuf, RuntimeError> {
     if path.is_empty() || path.contains(['\\', ':', '\0']) || path.split('/').any(|p| p == "..") {
         return Err(invalid());
@@ -41,15 +51,15 @@ fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 fn file_hash(path: &Path) -> Result<String, RuntimeError> {
-    let info = fs::symlink_metadata(path)?;
+    let info = fs::symlink_metadata(path).map_err(io_failure("verify"))?;
     if !info.is_file() || info.len() > MAX_FILE {
         return Err(invalid());
     }
-    let mut file = File::open(path)?;
+    let mut file = File::open(path).map_err(io_failure("verify"))?;
     let mut h = Sha256::new();
     let mut buf = [0u8; 65536];
     loop {
-        let n = file.read(&mut buf)?;
+        let n = file.read(&mut buf).map_err(io_failure("verify"))?;
         if n == 0 {
             break;
         }
@@ -107,10 +117,11 @@ pub fn install_pin(
         return verify_install(pin, target);
     }
     let parent = target.parent().ok_or_else(invalid)?;
-    fs::create_dir_all(parent)?;
+    fs::create_dir_all(parent).map_err(io_failure("create_dir"))?;
     let stage = tempfile::Builder::new()
         .prefix(".install-")
-        .tempdir_in(parent)?;
+        .tempdir_in(parent)
+        .map_err(io_failure("create_dir"))?;
     let binary = relative(pin.entrypoint.as_deref().unwrap_or(&pin.binary))?;
     let mut budget = Budget::default();
     match pin.format {
@@ -143,7 +154,8 @@ pub fn install_pin(
                 budget.count(size)?;
                 if let Some(dest) = destination(pin, &path, &binary)? {
                     if kind.is_dir() {
-                        fs::create_dir_all(stage.path().join(dest))?;
+                        fs::create_dir_all(stage.path().join(dest))
+                            .map_err(io_failure("extract"))?;
                     } else {
                         budget.write(&dest, size, &mut member, stage.path())?;
                     }
@@ -166,7 +178,8 @@ pub fn install_pin(
                 budget.count(size)?;
                 if let Some(dest) = destination(pin, &path, &binary)? {
                     if member.is_dir() {
-                        fs::create_dir_all(stage.path().join(dest))?;
+                        fs::create_dir_all(stage.path().join(dest))
+                            .map_err(io_failure("extract"))?;
                     } else {
                         budget.write(&dest, size, &mut member, stage.path())?;
                     }
@@ -180,13 +193,18 @@ pub fn install_pin(
     }
     let executable = stage.path().join(&binary);
     let digest = file_hash(&executable)?;
-    if fs::metadata(&executable)?.len() == 0 {
+    if fs::metadata(&executable)
+        .map_err(io_failure("verify"))?
+        .len()
+        == 0
+    {
         return Err(invalid());
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500))?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500))
+            .map_err(io_failure("extract"))?;
     }
     let mut args = BTreeMap::new();
     for arg in &pin.entrypoint_args {
@@ -206,16 +224,48 @@ pub fn install_pin(
         executable: digest,
         entrypoint_arg_digests: args,
     };
+    let record = serde_json::to_vec(&manifest)?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(stage.path().join("manifest.json"))?;
-    serde_json::to_writer(&mut file, &manifest)?;
-    file.flush()?;
-    file.sync_all()?;
+        .open(stage.path().join("manifest.json"))
+        .map_err(io_failure("write_manifest"))?;
+    file.write_all(&record)
+        .and_then(|()| file.flush())
+        .and_then(|()| file.sync_all())
+        .map_err(io_failure("write_manifest"))?;
+    // Windows は開いたファイルを含むディレクトリの改名を拒否する。
+    drop(file);
     verify_install(pin, stage.path())?;
-    fs::rename(stage.path(), target)?;
+    if let Err(error) = rename_stage(stage.path(), target) {
+        // 並行インストールが先に公開した release は置換せず、再検証して使う。
+        if target.exists() {
+            return verify_install(pin, target);
+        }
+        return Err(io_failure("rename")(error));
+    }
+    // 移動済みの path を TempDir の Drop に削除させない。
+    let _ = stage.keep();
     verify_install(pin, target)
+}
+/// staging を公開先へ改名する。Windows では Defender / EDR の走査などによる
+/// 一時的なロックに限り、合計約 5 秒の待機を挟んで 15 回まで再試行する。
+fn rename_stage(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    for attempt in 1..=15 {
+        match fs::rename(from, to) {
+            // 5: ACCESS_DENIED、32: SHARING_VIOLATION、33: LOCK_VIOLATION。
+            Err(error)
+                if !to.exists()
+                    && (error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(error.raw_os_error(), Some(5 | 32 | 33))) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(100 * attempt.min(4)));
+            }
+            result => return result,
+        }
+    }
+    fs::rename(from, to)
 }
 fn destination(
     pin: &InstallPin,
@@ -280,27 +330,35 @@ impl Budget {
         root: &Path,
     ) -> Result<(), RuntimeError> {
         let dest = root.join(path);
-        fs::create_dir_all(dest.parent().ok_or_else(invalid)?)?;
-        let mut file = OpenOptions::new().write(true).create_new(true).open(dest)?;
-        let copied = std::io::copy(&mut reader.take(size + 1), &mut file)?;
+        fs::create_dir_all(dest.parent().ok_or_else(invalid)?).map_err(io_failure("extract"))?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dest)
+            .map_err(io_failure("extract"))?;
+        let copied =
+            std::io::copy(&mut reader.take(size + 1), &mut file).map_err(io_failure("extract"))?;
         if copied != size {
             return Err(invalid());
         }
-        file.flush()?;
+        file.flush().map_err(io_failure("extract"))?;
         Ok(())
     }
 }
 /// manifest と executable / 固定ファイル引数のハッシュを毎回検証する。
 pub fn verify_install(pin: &InstallPin, root: &Path) -> Result<PathBuf, RuntimeError> {
-    if fs::symlink_metadata(root)?.file_type().is_symlink() {
+    let info = fs::symlink_metadata(root).map_err(io_failure("verify"))?;
+    if info.file_type().is_symlink() {
         return Err(invalid());
     }
-    let root = root.canonicalize()?;
+    let root = root.canonicalize().map_err(io_failure("verify"))?;
     let m = root.join("manifest.json");
-    if fs::symlink_metadata(&m)?.file_type().is_symlink() || fs::metadata(&m)?.len() > 65536 {
+    let info = fs::symlink_metadata(&m).map_err(io_failure("verify"))?;
+    if info.file_type().is_symlink() || info.len() > 65536 {
         return Err(invalid());
     }
-    let manifest: Manifest = serde_json::from_reader(File::open(m)?)?;
+    let file = File::open(m).map_err(io_failure("verify"))?;
+    let manifest: Manifest = serde_json::from_reader(file)?;
     if manifest
         .artifact
         .strip_prefix("sha256:")
@@ -331,11 +389,13 @@ fn check_containment(path: &Path, root: &Path) -> Result<(), RuntimeError> {
     let mut current = root.to_owned();
     for part in rel.components() {
         current.push(part);
-        if fs::symlink_metadata(&current)?.file_type().is_symlink() {
+        let info = fs::symlink_metadata(&current).map_err(io_failure("verify"))?;
+        if info.file_type().is_symlink() {
             return Err(invalid());
         }
     }
-    if !path.canonicalize()?.starts_with(root) {
+    let resolved = path.canonicalize().map_err(io_failure("verify"))?;
+    if !resolved.starts_with(root) {
         return Err(invalid());
     }
     Ok(())
