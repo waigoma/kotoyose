@@ -549,7 +549,9 @@ async fn secrets_round_trip_hides_plaintext() {
 
 #[tokio::test]
 async fn provider_declarations_offer_upload_and_delete() {
-    let state = app_state(ConfigV2::default(), None);
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = app_state(ConfigV2::default(), None);
+    Arc::get_mut(&mut state).unwrap().declarations_dir = dir.path().join("provider-declarations");
     // CRUD の初期状態は、実機に保存されている Host 宣言から独立させる。
     state.declarations.write().await.clear();
     let app = router(state);

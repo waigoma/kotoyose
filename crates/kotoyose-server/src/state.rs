@@ -47,6 +47,7 @@ pub struct AppState {
     pub secrets: Arc<RwLock<Option<SecretStore>>>,
     pub auth: Arc<AdminAuthConfig>,
     pub admin_sessions: Arc<AdminSessionStore>,
+    pub declarations_dir: PathBuf,
     pub declarations: Arc<RwLock<Vec<ProviderDeclaration>>>,
 }
 
@@ -108,6 +109,7 @@ impl AppState {
         secrets: Option<SecretStore>,
         drivers: HashMap<String, Arc<dyn AgentDriver>>,
     ) -> Arc<Self> {
+        let declarations_dir = host_declarations_dir();
         Arc::new(Self {
             login_sessions: Default::default(),
             provider_cache: Default::default(),
@@ -127,19 +129,19 @@ impl AppState {
             secrets: Arc::new(RwLock::new(secrets)),
             auth: Arc::new(auth),
             admin_sessions: Arc::new(AdminSessionStore::default()),
-            declarations: Arc::new(RwLock::new(load_host_declarations())),
+            declarations: Arc::new(RwLock::new(load_declarations_from(&declarations_dir))),
+            declarations_dir,
         })
     }
 }
 
-fn load_host_declarations() -> Vec<ProviderDeclaration> {
-    let path = std::env::var_os("KOTOYOSE_PROVIDER_DECLARATIONS_DIR")
+fn host_declarations_dir() -> PathBuf {
+    std::env::var_os("KOTOYOSE_PROVIDER_DECLARATIONS_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
                 .join(".local/share/kotoyose/provider-declarations")
-        });
-    load_declarations_from(&path)
+        })
 }
 
 pub(crate) fn load_declarations_from(path: &std::path::Path) -> Vec<ProviderDeclaration> {
@@ -186,6 +188,95 @@ pub(crate) fn load_declarations_from(path: &std::path::Path) -> Vec<ProviderDecl
     declarations
 }
 
+pub(crate) fn persist_declaration(
+    dir: &std::path::Path,
+    id: &str,
+    declaration: Option<&ProviderDeclaration>,
+) -> Result<(), crate::error::AppError> {
+    let save = || -> std::io::Result<()> {
+        use std::io::Write;
+        if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".." {
+            return Err(std::io::Error::other("invalid declaration id"));
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(dir)?;
+        let target = dir.join(format!("{id}.json"));
+        let mut stale = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path == target {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read(&path)
+                && let Ok(row) = kotoyose_protocol::parse_declaration(&raw)
+                && (row.id == id || declaration.is_some_and(|new| new.profile_id == row.profile_id))
+            {
+                stale.push(path);
+            }
+        }
+        // Keep originals so a failed cleanup can restore the prior disk state.
+        let mut originals = Vec::new();
+        for path in stale.iter().chain(std::iter::once(&target)) {
+            match std::fs::read(path) {
+                Ok(raw) => originals.push((path.clone(), raw)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let atomic_write = |path: &std::path::Path, raw: &[u8]| -> std::io::Result<()> {
+            let temp = dir.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
+            let result = (|| {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                let mut file = options.open(&temp)?;
+                file.write_all(raw)?;
+                file.sync_all()?;
+                std::fs::rename(&temp, path)
+            })();
+            let _ = std::fs::remove_file(temp);
+            result
+        };
+        let result = (|| {
+            if let Some(row) = declaration {
+                atomic_write(&target, row.document.as_bytes())?;
+            } else {
+                stale.push(target.clone());
+            }
+            for path in &stale {
+                match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            for (path, raw) in originals {
+                atomic_write(&path, &raw)?;
+            }
+        }
+        result
+    };
+    save().map_err(|e| {
+        crate::error::AppError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to persist provider declaration: {e}"),
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -195,11 +286,15 @@ mod tests {
         std::fs::write(directory.path().join("valid.json"), &expected.document).unwrap();
         std::fs::write(directory.path().join("broken.json"), b"{}").unwrap();
         std::fs::write(directory.path().join("ignored.txt"), b"{}").unwrap();
+        super::persist_declaration(directory.path(), &expected.id, Some(&expected)).unwrap();
+        assert!(!directory.path().join("valid.json").exists());
         let loaded = super::load_declarations_from(directory.path());
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, expected.id);
         assert_eq!(loaded[0].sha256, expected.sha256);
         assert_eq!(loaded[0].document, expected.document);
+        super::persist_declaration(directory.path(), &expected.id, None).unwrap();
+        assert!(super::load_declarations_from(directory.path()).is_empty());
         assert!(super::load_declarations_from(&directory.path().join("missing")).is_empty());
     }
 }

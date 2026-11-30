@@ -720,13 +720,14 @@ async fn crud_prompts_skills_reload_import_and_bump_validation() {
     }
     let dir = tempfile::tempdir_in(std::env::var_os("KOTOYOSE_IMPORT_ROOTS").unwrap()).unwrap();
     let config_path = dir.path().join("config.yml");
-    let state = AppState::new(
+    let mut state = AppState::new(
         ConfigV2::default(),
         Some(config_path.clone()),
         StoragePool::memory(),
         AdminAuthConfig::new("admin", None),
         None,
     );
+    Arc::get_mut(&mut state).unwrap().declarations_dir = dir.path().join("provider-declarations");
     let app = build_router(state.clone());
     for plural in ["prompts", "skills"] {
         let response = send(
@@ -1358,7 +1359,10 @@ async fn admin_paths_reject_outside_roots_and_symlink_escape() {
 async fn declaration_mutations_notify_every_connected_child() {
     use kotoyose_server::child_hub::ChildHelloInfo;
 
-    let (state, _) = state(config(), false);
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, _) = state(config(), false);
+    let declarations_dir = dir.path().join("provider-declarations");
+    Arc::get_mut(&mut state).unwrap().declarations_dir = declarations_dir.clone();
     let mut peers = Vec::new();
     for (name, official) in [("legacy", false), ("updated", true)] {
         let (tx, rx) = tokio::sync::mpsc::channel(8);
@@ -1387,6 +1391,18 @@ async fn declaration_mutations_notify_every_connected_child() {
     ] {
         let response = send(&app, request(method, path, json!({}), None)).await;
         assert_eq!(response.status(), StatusCode::OK);
+        let saved = declarations_dir.join("grok-build.json");
+        if present {
+            let declaration =
+                kotoyose_protocol::parse_declaration(&std::fs::read(&saved).unwrap()).unwrap();
+            let bundled = kotoyose_protocol::bundled_declarations()
+                .into_iter()
+                .find(|d| d.id == "grok-build")
+                .unwrap();
+            assert_eq!(declaration.sha256, bundled.sha256);
+        } else {
+            assert!(!saved.exists());
+        }
         for (peer, official) in &mut peers {
             let frame = tokio::time::timeout(Duration::from_secs(2), peer.recv())
                 .await

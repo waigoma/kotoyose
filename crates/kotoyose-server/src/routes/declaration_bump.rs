@@ -133,6 +133,23 @@ pub async fn bump(
     parts: Parts,
     Json(body): Json<BumpBody>,
 ) -> Result<Json<Value>, AppError> {
+    bump_with_hasher(state, id, parts, body, |url, hosts| async move {
+        hash_url(&url, &hosts).await
+    })
+    .await
+}
+
+async fn bump_with_hasher<F, Fut>(
+    state: Arc<AppState>,
+    id: String,
+    parts: Parts,
+    body: BumpBody,
+    hasher: F,
+) -> Result<Json<Value>, AppError>
+where
+    F: Fn(String, Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<String, AppError>>,
+{
     super::chat::require_admin_csrf(&parts)?;
     semver::Version::parse(&body.version).map_err(|_| invalid("invalid version"))?;
     let old = state
@@ -220,7 +237,12 @@ pub async fn bump(
         };
         let mut hash = None;
         for url in pin["urls"].as_array().expect("URLs") {
-            if let Ok(value) = hash_url(url.as_str().expect("URL"), &old.download_hosts).await {
+            if let Ok(value) = hasher(
+                url.as_str().expect("URL").to_owned(),
+                old.download_hosts.clone(),
+            )
+            .await
+            {
                 hash = Some(value);
                 break;
             }
@@ -243,7 +265,8 @@ pub async fn bump(
                 "declaration changed during download",
             ));
         }
-        rows.retain(|d| d.id != id);
+        crate::state::persist_declaration(&state.declarations_dir, &id, Some(&updated))?;
+        rows.retain(|d| d.id != id && d.profile_id != updated.profile_id);
         rows.push(updated);
     }
     let result = json!({"version":body.version,"document":text,"sha256":digest,"applied":body.apply,"platforms":results,"catalog":super::admin_api::catalog(&rows)});
@@ -252,4 +275,54 @@ pub async fn bump(
         super::admin_api::push_declarations(state.clone());
     }
     Ok(Json(result))
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn bump_apply_persists_new_document() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(
+            kotoyose_domain::ConfigV2::default(),
+            None,
+            kotoyose_storage::StoragePool::memory(),
+            crate::auth::AdminAuthConfig::new("admin", None),
+            None,
+        );
+        Arc::get_mut(&mut state).unwrap().declarations_dir =
+            dir.path().join("provider-declarations");
+        let old = kotoyose_protocol::bundled_declarations()
+            .into_iter()
+            .find(|d| d.id == "grok-build")
+            .unwrap();
+        state.declarations.write().await.clear();
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("http://localhost/admin/provider-declarations/grok-build/bump-version")
+            .header("origin", "http://localhost")
+            .header("x-kotoyose-admin", "1")
+            .body(())
+            .unwrap();
+        let (parts, _) = request.into_parts();
+        let Json(result) = bump_with_hasher(
+            state.clone(),
+            old.id.clone(),
+            parts,
+            BumpBody {
+                version: "99.0.0".into(),
+                apply: true,
+                url_overrides: BTreeMap::new(),
+            },
+            |_, _| async { Ok("ab".repeat(32)) },
+        )
+        .await
+        .unwrap();
+        let raw = std::fs::read(state.declarations_dir.join("grok-build.json")).unwrap();
+        let saved = kotoyose_protocol::parse_declaration(&raw).unwrap();
+        assert_eq!(saved.document, result["document"].as_str().unwrap());
+        assert_eq!(saved.sha256, result["sha256"].as_str().unwrap());
+        assert_ne!(saved.sha256, old.sha256);
+        assert_eq!(state.declarations.read().await[0].sha256, saved.sha256);
+    }
 }

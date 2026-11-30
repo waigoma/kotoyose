@@ -406,6 +406,11 @@ pub async fn offer_bundled(
             )
         })?;
     let mut rows = state.declarations.write().await;
+    crate::state::persist_declaration(
+        &state.declarations_dir,
+        &declaration.id,
+        Some(&declaration),
+    )?;
     upsert(&mut rows, declaration);
     let result = catalog(&rows);
     drop(rows);
@@ -435,6 +440,11 @@ pub async fn upload_declaration(
     let declaration = parse_declaration(&body)
         .map_err(|err| AppError::new(StatusCode::UNPROCESSABLE_ENTITY, err.to_string()))?;
     let mut rows = state.declarations.write().await;
+    crate::state::persist_declaration(
+        &state.declarations_dir,
+        &declaration.id,
+        Some(&declaration),
+    )?;
     upsert(&mut rows, declaration);
     let result = catalog(&rows);
     drop(rows);
@@ -448,14 +458,14 @@ pub async fn delete_declaration(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     let mut rows = state.declarations.write().await;
-    let before = rows.len();
-    rows.retain(|row| row.id != id);
-    if rows.len() == before {
+    if !rows.iter().any(|row| row.id == id) {
         return Err(AppError::new(
             StatusCode::NOT_FOUND,
             "provider declaration was not found",
         ));
     }
+    crate::state::persist_declaration(&state.declarations_dir, &id, None)?;
+    rows.retain(|row| row.id != id);
     let result = catalog(&rows);
     drop(rows);
     push_declarations(state.clone());
@@ -849,6 +859,7 @@ fn capability_name(capability: Capability) -> &'static str {
 }
 
 fn upsert(rows: &mut Vec<ProviderDeclaration>, declaration: ProviderDeclaration) {
+    rows.retain(|row| row.id == declaration.id || row.profile_id != declaration.profile_id);
     if let Some(existing) = rows.iter_mut().find(|row| row.id == declaration.id) {
         *existing = declaration;
     } else {
