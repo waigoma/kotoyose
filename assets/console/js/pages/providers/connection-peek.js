@@ -7,7 +7,7 @@ import { cliVersionLabel } from "../../provider-ui.js";
 import { providersHash, NEW_CONNECTION, connectionAuthBadge } from './helpers.js';
 import { renderQuotaRows } from './quota.js';
 import { connectionForm } from './connection-form.js';
-import { cliConfigDirSection } from './connection-auth.js';
+import { connectionAuthSection } from './connection-auth.js';
 
 function probeConnectionControl(id, refresh, statusEl) {
   const button = el("button", { class: "btn btn-sm", type: "button" }, "Check now");
@@ -64,6 +64,7 @@ export function openConnectionPeek(connections, selectedConnId, secretNames, set
   });
 
   const sections = [];
+  let disposeLogin = null;
   let headerBadge = null;
   if (!isNew) {
     const state = conn.state || {};
@@ -109,7 +110,12 @@ export function openConnectionPeek(connections, selectedConnId, secretNames, set
         || (state.child_state === "online" && state.child_quota_shared === false
           ? el("p", { class: "small muted" }, "Quota not shared") : null)));
     if (conn.kind === "subscription") {
-      sections.push(cliConfigDirSection(conn));
+      const auth = connectionAuthSection(conn, async () => {
+        await api.probeConnection(conn.id);
+        await refresh();
+      });
+      sections.push(auth.node);
+      disposeLogin = auth.teardown;
 
     }
     sections.push(el("div", { class: "sub-section" },
@@ -129,5 +135,6 @@ export function openConnectionPeek(connections, selectedConnId, secretNames, set
     body: sections,
     onClose,
     isDirty: () => formTracker.isDirty(),
+    onDispose: () => disposeLogin?.(),
   });
 }

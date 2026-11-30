@@ -209,6 +209,7 @@ function removeActiveNow() {
   if (!active) return;
   const state = active;
   active = null;
+  state.onDispose?.();
   if (state.closeTimer !== null) {
     clearTimeout(state.closeTimer);
     state.closeTimer = null;
@@ -252,6 +253,7 @@ export function closePeek({ force = false, skipOnClose = false } = {}) {
 
   const state = active;
   state.closing = true;
+  state.onDispose?.();
   document.removeEventListener("keydown", state.onKeyDown);
 
   pendingRestoreEl = state.triggerEl;
@@ -325,10 +327,11 @@ export function createSettingsDisclosure({ title = "Settings", open = true, cont
  * @param {boolean} [options.titleMono]
  * @param {{tone?: string, label?: string}|Node|null} [options.badge]
  * @param {Node|Node[]|string} options.body
+ * @param {Function} [options.onDispose] close・破棄・内容差し替え時の後片付け (複数回呼ばれても安全であること)。
  * @param {Function} [options.onClose]
  * @param {Function|null} [options.isDirty]
  */
-export function openPeek({ title, subtitle = null, titleMono = false, badge = null, body, onClose = null, isDirty = null }) {
+export function openPeek({ title, subtitle = null, titleMono = false, badge = null, body, onClose = null, isDirty = null, onDispose = null }) {
   peekReusedInRender = true;
   const subtitleContent = subtitle || "";
   const peekTitleClass = `card-title peek-title${titleMono ? " mono" : ""}`;
@@ -349,6 +352,8 @@ export function openPeek({ title, subtitle = null, titleMono = false, badge = nu
     active.subtitleEl.replaceChildren(subtitleContent);
     active.subtitleEl.hidden = !subtitleContent;
     applyBadge(active.badgeEl, badge);
+    active.onDispose?.();
+    active.onDispose = onDispose;
     active.bodyEl.replaceChildren();
     appendBody(active.bodyEl, body);
     active.bodyEl.scrollTop = 0;
@@ -424,6 +429,7 @@ export function openPeek({ title, subtitle = null, titleMono = false, badge = nu
     bodyEl,
     closeBtn,
     onClose,
+    onDispose,
     isDirty,
     triggerEl,
     triggerHref,

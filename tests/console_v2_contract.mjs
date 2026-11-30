@@ -17,6 +17,8 @@ globalThis.fetch = async (path, init) => {
   return { status: 200, ok: true, text: async () => "{}" };
 };
 const bodies = {
+  startConnectionLogin: ["id/name"], pollConnectionLogin: ["id/name", "session/name"],
+  submitConnectionLoginCode: ["id/name", "session/name", "code"], cancelConnectionLogin: ["id/name", "session/name"],
   saveSettings: [{ ordinary: 42 }], saveProviderOrder: [["claude"]],
   enrollChild: ["child name", "host:8443"], runImport: [{ path: "/tmp/source", source_kind: "codex" }],
   sessions: [20, 2, { includeSubagents: true, q: "some query" }],
@@ -27,6 +29,12 @@ const bodies = {
 for (const [name, method] of Object.entries(api)) {
   await method(...(bodies[name] || ["id/name", {}, "purpose"]));
   const call = calls.at(-1);
+  if (/ConnectionLogin/.test(name)) {
+    const expected = { startConnectionLogin: "POST", pollConnectionLogin: "GET", submitConnectionLoginCode: "POST", cancelConnectionLogin: "DELETE" };
+    assert.equal(call.method, expected[name]);
+    assert.equal(call.path, `/admin/connections/id%2Fname/login${name === "startConnectionLogin" ? "" : "/session%2Fname"}${name === "submitConnectionLoginCode" ? "/code" : ""}`);
+    if (name === "submitConnectionLoginCode") assert.deepEqual(JSON.parse(call.body), { code: "code" });
+  }
   if (/^put/.test(name)) assert.equal(call.method, "PUT", name);
   if (/^delete/.test(name)) assert.equal(call.method, "DELETE", name);
   if (/^(probe|refresh|enroll|collect|push|run|reload|create|revoke|install|upload|bump|decide)/.test(name)) assert.equal(call.method, "POST", name);

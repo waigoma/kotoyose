@@ -220,3 +220,108 @@ try {
   destroyPeek();
 }
 console.log("Console v2 connection and polling tests passed");
+
+const { connectionLogin } = await load("pages/providers/login-ui.js");
+globalThis.setTimeout = (callback, delay) => { assert.equal(delay, 1500); const id = ++timerId; timers.set(id, callback); return id; };
+globalThis.clearTimeout = (id) => timers.delete(id);
+try {
+  const calls = [];
+  let successes = 0;
+  const conn = { id: "child/login", kind: "subscription", provider: "codex", on: "child:win", state: { child_state: "online" } };
+  const device = { session_id: "session/name", flow: "device_code", status: "awaiting_user", url: "https://login.invalid", user_code: "ABCD-1234" };
+  api.startConnectionLogin = async (id) => { calls.push(["start", id]); return device; };
+  api.pollConnectionLogin = async (...args) => { calls.push(["poll", ...args]); return { ...device, status: "succeeded" }; };
+  let widget = connectionLogin(conn, () => { successes++; });
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  assert.match(main.textContent, /ABCD-1234/);
+  const link = main.querySelectorAll("a")[0];
+  assert.equal(link.getAttribute("href"), device.url);
+  assert.equal(link.getAttribute("target"), "_blank");
+  assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+  const tick = async () => { const [id, callback] = timers.entries().next().value; timers.delete(id); await callback(); };
+  await tick();
+  assert.match(main.textContent, /Signed in/);
+  assert.equal(successes, 1);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(calls, [["start", conn.id], ["poll", conn.id, device.session_id]]);
+  widget.teardown();
+
+  api.startConnectionLogin = async () => ({ ...device, flow: "paste_code", status: "awaiting_code", url: "javascript:alert(1)", user_code: null });
+  api.pollConnectionLogin = async () => ({ ...device, flow: "paste_code", status: "awaiting_code" });
+  const submitted = [];
+  api.submitConnectionLoginCode = async (...args) => {
+    submitted.push(args);
+    if (submitted.length === 1) throw Object.assign(new Error("bad code"), { status: 422 });
+    return { ...device, status: "succeeded" };
+  };
+  widget = connectionLogin({ ...conn, on: "local" });
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  assert.equal(main.querySelectorAll("a").length, 0);
+  main.querySelectorAll("input")[0].value = " invalid ";
+  await tick();
+  assert.equal(main.querySelectorAll("input")[0].value, " invalid ");
+  await main.querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+  assert.match(main.textContent, /Invalid code.*bad code/);
+  assert.equal(main.querySelectorAll("input")[0].value, "");
+  main.querySelectorAll("input")[0].value = " valid ";
+  await main.querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+  assert.deepEqual(submitted, [[conn.id, device.session_id, "invalid"], [conn.id, device.session_id, "valid"]]);
+  assert.equal(timers.size, 0);
+  widget.teardown();
+
+  api.cancelConnectionLogin = async (...args) => { calls.push(["DELETE", ...args]); return { status: "cancelled" }; };
+  widget = connectionLogin(conn);
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  await button("Cancel").fire("click");
+  assert.deepEqual(calls.at(-1), ["DELETE", conn.id, device.session_id]);
+  assert.match(main.textContent, /Cancelled/);
+  assert.equal(timers.size, 0);
+  widget.teardown();
+
+  for (const blocked of [{ ...conn, state: { child_state: "disconnected" } }, { ...conn, on: "isolated" }]) {
+    widget = connectionLogin(blocked);
+    main.replaceChildren(widget.node);
+    assert.equal(button("Log in").disabled, true);
+    assert.match(main.textContent, /offline|isolated/);
+    widget.teardown();
+  }
+  widget = connectionLogin(conn);
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  widget.teardown();
+  assert.equal(timers.size, 0);
+  widget = connectionLogin(conn);
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  main.replaceChildren();
+  await tick();
+  assert.equal(timers.size, 0);
+  widget.teardown();
+
+  api.startConnectionLogin = async () => { throw new Error("start failed"); };
+  widget = connectionLogin(conn);
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  assert.match(main.textContent, /Failed.*start failed/);
+  assert.equal(button("Log in").disabled, false);
+  assert.equal(timers.size, 0);
+  widget.teardown();
+
+  let resolveStart;
+  api.startConnectionLogin = () => new Promise((resolve) => { resolveStart = resolve; });
+  widget = connectionLogin(conn, () => { successes++; });
+  main.replaceChildren(widget.node);
+  const pending = button("Log in").fire("click");
+  widget.teardown();
+  resolveStart({ ...device, status: "succeeded" });
+  await pending;
+  assert.equal(successes, 1, "Unmounted widgets must ignore in-flight responses");
+  assert.equal(timers.size, 0);
+} finally {
+  globalThis.setTimeout = realSetTimeout;
+  globalThis.clearTimeout = realClearTimeout;
+}
+console.log("Console v2 interactive login tests passed");
