@@ -123,7 +123,7 @@ export const api = {
   childStatus: (name) => request("POST", `/admin/children/${enc(name)}/status`, {}),
   pushChildDeclarations: (name) => request("POST", `/admin/children/${enc(name)}/push-declarations`, {}),
   enrollChild: (name, address) => request("POST", "/admin/children/enroll", { name, ...(address ? { address } : {}) }),
-  deleteChild: (name) => request("DELETE", `/admin/children/${enc(name)}`),
+  deleteChild: (name, { purge = false } = {}) => request("DELETE", `/admin/children/${enc(name)}${purge ? "?purge=1" : ""}`),
   collectChildSessions: (name, body) => request("POST", `/admin/children/${enc(name)}/collect`, body),
   runImport: (body) => request("POST", "/admin/imports/run", body),
   createApiKey: (name, client) => request("POST", "/admin/api-keys", { name, client }),

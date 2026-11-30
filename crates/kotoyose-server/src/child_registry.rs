@@ -21,6 +21,13 @@ pub struct ChildRegistry {
     data: Mutex<Value>,
 }
 
+/// 失効済み Child の永続レコードを削除した結果。
+pub enum PurgeOutcome {
+    Deleted,
+    NotFound,
+    NotRevoked,
+}
+
 /// v1 の Child 名制約。ASCII 英数字で始まる 1〜64 文字。
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -271,6 +278,21 @@ impl ChildRegistry {
                 child["generation"] = json!(child["generation"].as_u64().unwrap_or(1) + 1);
             }
             Ok(())
+        })
+    }
+
+    /// 失効済みの登録を削除し、永続化に失敗した場合はエラーを返す。
+    pub fn purge_revoked(&self, name: &str) -> Result<PurgeOutcome> {
+        self.change(|data| {
+            let children = data["children"].as_array_mut().expect("array");
+            let Some(index) = children.iter().position(|child| child["name"] == name) else {
+                return Ok(PurgeOutcome::NotFound);
+            };
+            if children[index]["revoked"] != true {
+                return Ok(PurgeOutcome::NotRevoked);
+            }
+            children.remove(index);
+            Ok(PurgeOutcome::Deleted)
         })
     }
 }

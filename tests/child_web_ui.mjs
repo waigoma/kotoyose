@@ -1517,6 +1517,47 @@ test('an enabled declaration shows that it is in use and can be stopped', async 
   assert.ok(findButton(card(), 'Use on this child'));
 });
 
+for (const installed of [false, true]) test(`official install controls when CLI is ${installed ? 'installed' : 'missing'}`, async () => {
+  const command = 'official install command';
+  const offer = {
+    id: 'grok-build', driver: 'cli.acp', display_name: 'Grok Build',
+    status: 'approved', capability: 'read', install_source: 'official', installed,
+    can_install_official: true, can_update: installed, official_installer: { command },
+  };
+  const ui = browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/provider-declarations') return [200, { offers: [offer] }];
+    throw new Error(path);
+  });
+  await flush();
+  const card = ui.elements.get('component-rows').querySelectorAll('article')[0];
+  const preview = card.querySelectorAll('pre').find((node) => node.textContent === command);
+  assert.ok(preview);
+  const panel = preview.parentElement.parentElement;
+  assert.ok(panel.children.some((node) => node.tagName === 'p' && node.textContent.includes('without a pinned SHA-256')));
+  const install = findButton(card, 'Install (Official)');
+  const reinstall = findButton(card, 'Reinstall (Official)');
+  const update = findButton(card, 'Update');
+  if (installed) {
+    assert.equal(panel.tagName, 'details');
+    assert.ok(!panel.open && !panel.attributes.has('open'));
+    assert.equal(panel.children[0].textContent, 'Install / reinstall command');
+    assert.equal(reinstall.parentElement, panel);
+    assert.equal(update.parentElement.className, 'actions');
+    assert.equal(update.parentElement.parentElement, panel.parentElement);
+    assert.equal(install, undefined);
+  } else {
+    assert.equal(panel.tagName, 'div');
+    assert.equal(install.parentElement.parentElement, panel);
+    assert.match(install.className, /btn-primary/);
+    assert.equal(reinstall, undefined);
+    assert.equal(update, undefined);
+  }
+});
+
 for (const [provider, driver, capability] of [
   ['claude', 'claude.agent-sdk', 'write'],
   ['codex', 'codex.app-server', 'unrestricted'],

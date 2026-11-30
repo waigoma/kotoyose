@@ -238,6 +238,9 @@ const multiple = { bundled: [preset, agy, cursor], declarations: [preset, cursor
 main.replaceChildren(mountDeclarationCatalog(main, multiple));
 assert.equal(byClass(main, "decl-item").length, 5);
 assert.equal(main.querySelectorAll("button").filter((n) => n.textContent === "Bump version").length, 4);
+const pinnedRow = byClass(main, "decl-item")[2];
+assert.ok(button("Bump version", byClass(pinnedRow, "candidate-actions")[0]));
+assert.equal(byClass(pinnedRow, "decl-bump")[0].parentNode, byClass(pinnedRow, "decl-main")[0]);
 for (const name of [preset.display_name, agy.display_name, cursor.display_name])
   assert.equal(byClass(main, "row-title").filter((n) => n.textContent === name).length, 1);
 const selector = byClass(main, "decl-template-select")[0];
@@ -394,6 +397,22 @@ const hybrid = { ...grokTemplate, artifacts: [{ url: "https://example.com/grok",
 const pinnedOnly = { ...preset, id: "pinned-only", display_name: "Pinned only" };
 main.replaceChildren(mountDeclarationCatalog(main, { bundled: [...bundled, pinnedOnly], declarations: [hybrid] }));
 assert.equal(byClass(main, "decl-details").length, 5);
+for (const row of byClass(main, "decl-item").slice(0, bundled.length)) {
+  const actions = byClass(row, "candidate-actions")[0];
+  assert.equal(actions.querySelectorAll("button").some((node) => node.textContent.startsWith("Bump ")), false);
+}
+const hybridRow = byClass(main, "decl-item")[bundled.indexOf(grokTemplate)];
+const hybridDetails = byClass(hybridRow, "decl-details")[0];
+assert.equal(hybridDetails.getAttribute("open"), null);
+const hybridDrawer = byClass(hybridDetails, "decl-bump")[0];
+assert.equal(hybridDrawer.hidden, true);
+await button("Bump pinned version", hybridDetails).fire("click");
+assert.equal(hybridDrawer.hidden, false);
+assert.equal(main.querySelectorAll("button").filter((node) => node.textContent === "Bump pinned version").length, 1);
+const officialPlatformPreset = { ...preset, platforms: [{ ...preset.platforms[0], has_official: true }] };
+const officialPlatformRow = renderDeclarationCatalog({ bundled: [officialPlatformPreset], declarations: [preset] }, { onBump() {} });
+assert.equal(officialPlatformRow.querySelectorAll("button").some((node) => node.textContent === "Bump version"), false);
+assert.ok(button("Bump pinned version", byClass(officialPlatformRow, "decl-details")[0]));
 const templateOptions = byClass(main, "decl-template-select")[0];
 const preview = (root) => byClass(root, "mono").find((node) => node.getAttribute("aria-label") === "Installer command preview");
 const platformForm = (key) => byClass(main, "probe-box").find((row) => input("platform", row)?.value === key);

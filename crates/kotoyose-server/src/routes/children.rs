@@ -1,5 +1,5 @@
 use super::chat::require_admin_csrf;
-use crate::{auth::RequireAdmin, error::AppError, state::AppState};
+use crate::{auth::RequireAdmin, child_registry::PurgeOutcome, error::AppError, state::AppState};
 use axum::{
     Json,
     extract::{
@@ -108,25 +108,54 @@ pub async fn enroll(
         json!({"code":code,"enrollment_code":code,"expires_in":300}),
     ))
 }
+/// `purge=1`、`purge=true`、`purge=yes` で失効済みの登録を削除する。
+#[derive(Deserialize, Default)]
+pub struct DeleteQuery {
+    purge: Option<String>,
+}
+
 pub async fn delete(
     _admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
+    Query(query): Query<DeleteQuery>,
     parts: Parts,
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
-    if let Some(registry) = state
-        .child_registry
-        .read()
-        .expect("child registry slot")
-        .as_ref()
-    {
-        registry.revoke(&name).map_err(|_| {
-            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "child revocation failed")
-        })?;
-    }
+    let status = {
+        let registry = state.child_registry.read().expect("child registry slot");
+        if matches!(query.purge.as_deref(), Some("1" | "true" | "yes")) {
+            let outcome = registry
+                .as_ref()
+                .map_or(Ok(PurgeOutcome::NotFound), |registry| {
+                    registry.purge_revoked(&name)
+                })
+                .map_err(|_| {
+                    AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "child deletion failed")
+                })?;
+            match outcome {
+                PurgeOutcome::Deleted => "deleted",
+                PurgeOutcome::NotRevoked => {
+                    return Err(AppError::new(
+                        StatusCode::CONFLICT,
+                        "revoke child before deleting",
+                    ));
+                }
+                PurgeOutcome::NotFound => {
+                    return Err(AppError::new(StatusCode::NOT_FOUND, "child not found"));
+                }
+            }
+        } else {
+            if let Some(registry) = registry.as_ref() {
+                registry.revoke(&name).map_err(|_| {
+                    AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "child revocation failed")
+                })?;
+            }
+            "ok"
+        }
+    };
     state.child_hub.remove(&name);
-    Ok(Json(json!({"status":"ok"})))
+    Ok(Json(json!({"status":status})))
 }
 pub async fn command(
     _admin: RequireAdmin,

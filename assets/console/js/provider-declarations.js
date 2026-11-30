@@ -37,6 +37,7 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
     const installed = Boolean(active || preset?.installed);
     const invalid = declaration.status === "invalid";
     const summary = declarationSummary(declaration);
+    const hasOfficial = Boolean(summary.officialInstallers.length || (item.platforms || []).some((p) => p.has_official));
     const outdated = preset && !preset.up_to_date;
     const state = invalid ? "Invalid" : installed ? (outdated ? "Update available" : "Offered") : "Preset";
     const tone = invalid ? "negative" : installed ? (outdated ? "warning" : "positive") : "";
@@ -48,9 +49,10 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
         el("span", { class: "chip chip-state" }, el("span", { class: `dot ${tone}`.trim(), "aria-hidden": "true" }), state),
         meta ? el("span", { class: "small muted" }, meta) : null),
       el("div", { class: "chips" }, (item.platforms || []).map((p) => el("span", { class: "chip" }, `${p.platform} · ${p.max_capability}`))));
+    let details;
     if (invalid) main.append(el("p", { class: "error" }, `Invalid: ${active.reason}`));
-    else if (active || summary.officialInstallers.length) {
-      const details = el("details", { class: "decl-details" }, el("summary", {}, "Technical details"),
+    else if (active || hasOfficial) {
+      details = el("details", { class: "decl-details" }, el("summary", {}, "Technical details"),
         el("p", { class: "mono small" }, summary.sha256));
       for (const [heading, entries] of [["Official installers", summary.officialInstallers],
         ["Commands", summary.commands], ["Artifacts", summary.artifacts]]) {
@@ -63,7 +65,7 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
     if (active && !invalid && onEdit) actions.append(action("Edit JSON", () => onEdit(active)));
     const hasPinnedArtifacts = Boolean(summary.artifacts.length || declaration.platforms?.some((p) =>
       p.has_pinned || (p.version && p.version !== "official")));
-    if (!invalid && onBump && hasPinnedArtifacts) {
+    if (!invalid && onBump && hasPinnedArtifacts && (!hasOfficial || active)) {
       const input = el("input", { name: "bump_version", class: "input input-mono", placeholder: "e.g. 1.0.95" });
       input.value = version;
       const status = el("p", { role: "status" });
@@ -88,8 +90,12 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
         el("label", { class: "field" }, el("span", { class: "field-label" }, "New version"), input),
         el("p", { class: "hint" }, "Fetches each platform artifact from declared download hosts, computes SHA-256 automatically, and validates."),
         status, el("div", { class: "form-actions" }, preview, update));
-      main.append(drawer);
-      actions.append(action("Bump version", () => { drawer.hidden = !drawer.hidden; }));
+      const toggleDrawer = () => { drawer.hidden = !drawer.hidden; };
+      if (hasOfficial) details.append(action("Bump pinned version", toggleDrawer), drawer);
+      else {
+        main.append(drawer);
+        actions.append(action("Bump version", toggleDrawer));
+      }
     }
     if (installed && onRemove) actions.append(action("Remove", () => onRemove(active?.filename || item.id), "btn-quiet-danger"));
     list.append(el("article", { class: "decl-item candidate-item" }, main, actions));

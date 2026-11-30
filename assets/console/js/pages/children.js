@@ -1,4 +1,4 @@
-// Children: enrolled machines, a one-time code, and revoke. The policy file stays on the child.
+// Children: enrollment codes, revocation, and deletion. The policy file stays on the child.
 
 import { api } from "../api.js";
 import { workspacePolicyFields, workspaceWarnings } from "../child-workspace.js";
@@ -67,21 +67,22 @@ export async function renderChildren(main, { refresh }) {
   }
 
   const rows = children.map((child) => {
-    const revoke = el("button", {
+    const revoked = child.revoked === true;
+    const remove = el("button", {
       class: "btn btn-sm btn-quiet-danger",
       type: "button",
-      disabled: child.revoked ? true : null,
-    }, child.revoked ? "Revoked" : "Revoke");
-    revoke.addEventListener("click", async () => {
-      if (revoke.disabled || !window.confirm(`Revoke ${child.name}?`)) return;
-      revoke.disabled = true;
+    }, revoked ? "Delete" : "Revoke");
+    remove.addEventListener("click", async () => {
+      if (remove.disabled || !window.confirm(revoked ? `Delete revoked child ${child.name}?` : `Revoke ${child.name}?`)) return;
+      remove.disabled = true;
       try {
-        await api.deleteChild(child.name);
+        if (revoked) await api.deleteChild(child.name, { purge: true });
+        else await api.deleteChild(child.name);
         if (main.isConnected) await refresh();
       } catch (error) {
         status.className = "small error";
         status.textContent = error.message;
-        revoke.disabled = false;
+        remove.disabled = false;
       }
     });
     const adapters = (child.adapters || []).join(", ");
@@ -112,14 +113,14 @@ export async function renderChildren(main, { refresh }) {
         dot(presence?.tone),
         adapters ? `adapters ${adapters}` : "no adapters",
         mcp ? `mcp ${mcp}` : "no mcp"),
-      el("button", { class: "btn btn-sm", type: "button", disabled: !child.connected, onclick: async (event) => {
+      revoked ? null : el("button", { class: "btn btn-sm", type: "button", disabled: !child.connected, onclick: async (event) => {
         const button = event.currentTarget;
         button.disabled = true;
         try { await api.pushChildDeclarations(child.name); status.textContent = "Declarations sent."; }
         catch (error) { status.textContent = error.message; }
         finally { button.disabled = false; }
       } }, "Push declarations"),
-      revoke);
+      remove);
   });
   main.append(el("section", { class: "card" }, el("div", { class: "rows" }, rows)));
 }

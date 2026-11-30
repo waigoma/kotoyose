@@ -327,6 +327,17 @@ fn generated_secrets_have_private_permissions() {
 }
 
 async fn admin(host: &TestHost, method: &str, path: &str, body: Value) -> Value {
+    let (status, response) = admin_with_status(host, method, path, body).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    response
+}
+
+async fn admin_with_status(
+    host: &TestHost,
+    method: &str,
+    path: &str,
+    body: Value,
+) -> (axum::http::StatusCode, Value) {
     use axum::{body::Body, http::Request};
     use base64::engine::general_purpose::STANDARD;
     use http_body_util::BodyExt;
@@ -348,8 +359,54 @@ async fn admin(host: &TestHost, method: &str, path: &str, body: Value) -> Value 
         .oneshot(request)
         .await
         .unwrap();
-    assert_eq!(response.status(), axum::http::StatusCode::OK);
-    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+    let status = response.status();
+    let body =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    (status, body)
+}
+
+#[tokio::test]
+async fn admin_purges_only_revoked_children_and_old_certificates_stay_rejected() {
+    use axum::http::StatusCode;
+
+    let child = identity();
+    let host = TestHost::start(Some(json!({"children":[record(&child, false)],"codes":[]}))).await;
+    let child_path = "/admin/children/win";
+    let (status, body) = admin_with_status(
+        &host,
+        "DELETE",
+        &format!("{child_path}?purge=true"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["detail"], "revoke child before deleting");
+    let listed = admin(&host, "GET", "/admin/children", json!({})).await;
+    assert_eq!(listed["children"][0]["name"], "win");
+    assert_eq!(listed["children"][0]["revoked"], false);
+    let mut ws = host.connect(Some(&child)).await;
+    assert_eq!(hello(&mut ws).await.kind, "hello_ok");
+
+    let revoked = admin(&host, "DELETE", child_path, json!({})).await;
+    assert_eq!(revoked["status"], "ok");
+    let path = format!("{child_path}?purge=1");
+    let deleted = admin(&host, "DELETE", &path, json!({})).await;
+    assert_eq!(deleted["status"], "deleted");
+    let listed = admin(&host, "GET", "/admin/children", json!({})).await;
+    assert_eq!(listed["children"], json!([]));
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(host.home.path().join("children.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["children"], json!([]));
+
+    let mut reconnect = host.connect(Some(&child)).await;
+    let rejection = hello(&mut reconnect).await;
+    assert_eq!(rejection.kind, "reject");
+    assert_eq!(rejection.payload["reason"], "unknown child");
+    let (status, body) = admin_with_status(&host, "DELETE", &path, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["detail"], "child not found");
+    host.finish().await;
 }
 
 #[tokio::test]

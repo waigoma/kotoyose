@@ -155,7 +155,10 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
 destroyPeek();
 main.replaceChildren();
 const { renderChildren } = await load("pages/children.js");
-await renderChildren(main, { refresh: async () => {} });
+const activeChild = (await api.children()).children[0];
+api.children = async () => ({ children: [activeChild, { name: "retired", state: "revoked", revoked: true }] });
+let childRefreshes = 0;
+await renderChildren(main, { refresh: async () => { childRefreshes += 1; } });
 assert.match(main.textContent, /child-mcp/);
 assert.doesNotMatch(main.textContent, /\[object Object\]/);
 const enrolled = [];
@@ -169,6 +172,30 @@ assert.match(main.textContent, /one-time/);
 api.pushChildDeclarations = async (name) => assert.equal(name, "win");
 await button("Push declarations").fire("click", { currentTarget: button("Push declarations") });
 assert.match(main.textContent, /Declarations sent/);
+assert.equal(main.querySelectorAll("button").filter((node) => node.textContent === "Push declarations").length, 1);
+const deleteRevoked = button("Delete");
+assert.equal(deleteRevoked.disabled, false);
+const confirmations = [];
+const childRequests = [];
+const originalConfirm = window.confirm;
+window.confirm = (message) => confirmations.push(message) > 1;
+globalThis.fetch = async (path, init) => {
+  childRequests.push([init.method, path]);
+  return { ok: true, text: async () => "{}" };
+};
+try {
+  await deleteRevoked.fire("click");
+  assert.deepEqual(childRequests, []);
+  assert.equal(childRefreshes, 0);
+  await deleteRevoked.fire("click");
+  await button("Revoke").fire("click");
+  assert.deepEqual(confirmations, ["Delete revoked child retired?", "Delete revoked child retired?", "Revoke win?"]);
+  assert.deepEqual(childRequests, [["DELETE", "/admin/children/retired?purge=1"], ["DELETE", "/admin/children/win"]]);
+  assert.equal(childRefreshes, 2);
+} finally {
+  globalThis.fetch = originalFetch;
+  window.confirm = originalConfirm;
+}
 console.log("Console v2 native CRUD tests passed");
 // Native connection auth must preserve env/base_url, with no legacy top-level form keys.
 destroyPeek();

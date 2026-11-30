@@ -429,10 +429,16 @@ function renderDeclarationSource(entry, endpoint) {
       };
       mode.append(form);
     } else if (entry.source === 'official') {
-      mode.append(officialCommand(installer.command), element('p', 'hint', text.declarationOfficialNote));
+      const installPanel = offer.installed ? element('details') : mode;
+      if (offer.installed) {
+        installPanel.append(element('summary', '', text.declarationInstallCommand));
+        mode.append(installPanel);
+      }
+      installPanel.append(officialCommand(installer.command), element('p', 'hint', text.declarationOfficialNote));
       if (offer.can_install_official) {
-        const install = offer.installed ? button : primaryButton;
-        actions.append(install(text.declarationInstallOfficial, () => runDeclarationInstaller(entry, endpoint, 'official')));
+        const install = () => runDeclarationInstaller(entry, endpoint, 'official');
+        if (offer.installed) installPanel.append(button(text.declarationReinstallOfficial, install));
+        else actions.append(primaryButton(text.declarationInstallOfficial, install));
       }
       if (offer.can_update) {
         const update = button(text.update, () => runDeclarationInstaller(entry, endpoint, 'update'));

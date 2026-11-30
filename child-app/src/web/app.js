@@ -194,6 +194,8 @@ const text = {
   declarationInstalledStatus: "Installed",
   declarationBinaryPaths: "Expected binary paths",
   declarationInstallOfficial: "Install (Official)",
+  declarationInstallCommand: "Install / reinstall command",
+  declarationReinstallOfficial: "Reinstall (Official)",
   declarationApproveInstaller: "Approve installer",
   declarationOfficialNote: "Install (Official) runs the official upstream script from the declared host without a pinned SHA-256.",
   declarationInstallPinned: "Install pinned binary",
