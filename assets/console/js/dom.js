@@ -27,6 +27,28 @@ export function append(node, children) {
   return node;
 }
 
+/**
+ * Replace the contents of `container` without losing keyboard focus: the link, button, or summary
+ * that had it is matched again by its target, class, and provider section.
+ */
+export function preservingFocus(container, replace) {
+  const focusables = () => ["a", "button", "summary"].flatMap((tag) =>
+    Array.from(container.querySelectorAll(tag), (node) => {
+      let provider = "";
+      for (let parent = node; parent && parent !== container && !provider; parent = parent.parentNode) {
+        provider = parent.getAttribute?.("data-provider") || "";
+      }
+      return { node, key: JSON.stringify([tag, node.getAttribute("href"), node.className, provider]) };
+    }));
+  const before = focusables();
+  const focused = before.find((item) => item.node === document.activeElement);
+  const position = before.filter((item) => item.key === focused?.key).indexOf(focused);
+  replace();
+  if (!focused) return;
+  const matches = focusables().filter((item) => item.key === focused.key);
+  matches[position]?.node.focus({ preventScroll: true });
+}
+
 /** A small colored dot. `tone` is one of positive, warning, negative, ring-positive, ring-warning. */
 export function dot(tone) {
   return el("span", { class: `dot ${tone || ""}`, "aria-hidden": "true" });

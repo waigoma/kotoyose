@@ -196,6 +196,8 @@ const text = {
   adapterHint: "The host can check the CLI login state while this provider is enabled.",
   quotaHint: "On Linux, this also allows host-initiated CLI login.",
   adapterUnavailable: "Install the SDK and select an available CLI to use this provider.",
+  cliNotInstalled: "CLI not installed",
+  nativeCliMissing: "Official CLI not found on PATH. Install it in a terminal, then click Check.",
   packageDetails: "SDK packages",
   packageSummary: (version) => `SDK · ${version}`,
   logIn: "Log in",

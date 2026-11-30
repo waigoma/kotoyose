@@ -1,5 +1,5 @@
 import { el, svgEl } from "../../dom.js";
-import { authLabel, authTone } from "../../format.js";
+import { authLabel, authTone, checkingBadge, isCheckingUnknown, withCheckingDetail } from "../../format.js";
 import { childConnectionBadge } from "../../provider-ui.js";
 
 export const NEW_CONNECTION = "new";
@@ -178,6 +178,11 @@ export function connectionAuthBadge(conn, setSecretNames) {
   const state = (conn && conn.state) || {};
   const childBadge = childConnectionBadge(state);
   if (childBadge) return childBadge;
+  if (isCheckingUnknown(state)) return checkingBadge();
+  return withCheckingDetail(settledAuthBadge(conn, state, setSecretNames), state);
+}
+
+function settledAuthBadge(conn, state, setSecretNames) {
   const auth = state.auth || "unknown";
   if (isKeyOrEndpointConnection(conn)) {
     if (auth === "ok") {

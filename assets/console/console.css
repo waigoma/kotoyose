@@ -269,6 +269,7 @@ a:hover { color: #6fd3c3; }
 .card-body { padding: 20px; }
 .stack { display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
 .stack > p { margin: 0; }
+.peek-status { display: flex; flex-direction: column; gap: 12px; }
 
 .dot {
   display: inline-block;

@@ -87,11 +87,13 @@ export const api = {
   children: () => request("GET", "/admin/children"),
   secrets: () => request("GET", "/admin/secrets"),
   providerDeclarations: () => request("GET", "/admin/provider-declarations"),
-  refreshAllConnections: () => request("POST", "/admin/connections/refresh"),
+  refreshAllConnections: ({ async: asyncMode = false } = {}) =>
+    request("POST", asyncMode ? "/admin/connections/refresh?async=1" : "/admin/connections/refresh", {}),
   browse: (path) => request("GET", path ? `/admin/browse?path=${enc(path)}` : "/admin/browse"),
   saveSettings: (body) => request("PUT", "/admin/settings", body),
   saveProviderOrder: (providerOrder) => request("PUT", "/admin/settings/provider-order", { provider_order: providerOrder }),
-  connections: () => request("GET", "/admin/connections"),
+  connections: ({ cached = false } = {}) =>
+    request("GET", cached ? "/admin/connections?cached=1" : "/admin/connections"),
   putConnection: (name, body) => request("PUT", `/admin/connections/${enc(name)}`, body),
   deleteConnection: (name) => request("DELETE", `/admin/connections/${enc(name)}`),
   aliases: () => request("GET", "/admin/aliases"),

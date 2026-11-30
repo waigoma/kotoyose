@@ -5,14 +5,18 @@ const ACTIVE = new Set(["starting", "awaiting_user", "awaiting_code"]);
 const LABELS = { starting: "Starting…", awaiting_user: "Open sign-in link…", awaiting_code: "Waiting for code…", succeeded: "Signed in", failed: "Failed", cancelled: "Cancelled" };
 const POLL_MS = 1500;
 
-/** subscription 接続のログイン UI。mount 後に操作し、除去時は teardown を呼ぶ。成功通知は 1 回だけ行う。 */
+/**
+ * subscription 接続のログイン UI。mount 後に操作し、除去時は teardown を呼ぶ。成功通知は 1 回だけ行う。
+ * 接続状態が後から届いた場合は update でボタンの表示を合わせる。
+ */
 export function connectionLogin(conn, onSuccess = () => {}) {
   const child = String(conn.on || "").startsWith("child:");
   const hint = conn.on === "isolated" ? "Interactive login is unavailable for isolated connections."
     : child && conn.state?.child_state !== "online" ? "Child is offline or disconnected. Connect the Child to log in." : "";
   const token = !child && ["claude", "anthropic"].includes(conn.provider) && !conn.config_dir && !conn.auth?.config_dir && !conn.auth?.home;
+  const startLabel = (current) => token ? "Set up token" : current.state?.auth === "ok" ? "Re-authenticate" : "Log in";
   const start = el("button", { type: "button", class: "btn btn-sm", disabled: Boolean(hint), title: hint },
-    token ? "Set up token" : conn.state?.auth === "ok" ? "Re-authenticate" : "Log in");
+    startLabel(conn));
   const panel = el("div", { class: "stack" });
   const codePanel = el("div");
   const error = el("p", { class: "error small", role: "alert" });
@@ -127,5 +131,6 @@ export function connectionLogin(conn, onSuccess = () => {}) {
     snapshot = { status: "starting" };
     return action(() => api.startConnectionLogin(conn.id));
   });
-  return { node, teardown };
+  const refreshStatus = (current) => { if (!snapshot) start.textContent = startLabel(current); };
+  return { node, teardown, update: refreshStatus };
 }

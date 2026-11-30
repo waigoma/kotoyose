@@ -1,7 +1,13 @@
 import { api } from "../../api.js";
 
-export function providerReorder(list, status, orderedIds, visibleIds) {
+/**
+ * 返す関数で section を登録する。一覧を描き直す前に `show` へ全順序と表示順を渡す。
+ * `busy` の間 (drag・保存中) は描き直さない。
+ */
+export function providerReorder(list, status) {
   const sections = new Map();
+  let orderedIds = [];
+  let visibleIds = [];
   let saving = false;
   let drag = null;
 
@@ -36,7 +42,7 @@ export function providerReorder(list, status, orderedIds, visibleIds) {
     }
   }
 
-  return (id, section, handle) => {
+  function register(id, section, handle) {
     sections.set(id, section);
     handle.addEventListener("keydown", (event) => {
       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
@@ -72,5 +78,14 @@ export function providerReorder(list, status, orderedIds, visibleIds) {
     handle.addEventListener("pointerup", finishDrag);
     handle.addEventListener("pointercancel", finishDrag);
     handle.addEventListener("lostpointercapture", finishDrag);
+  }
+
+  register.show = (nextOrdered, nextVisible) => {
+    orderedIds = nextOrdered;
+    visibleIds = nextVisible;
+    sections.clear();
   };
+  register.order = () => orderedIds;
+  register.busy = () => saving || drag !== null;
+  return register;
 }

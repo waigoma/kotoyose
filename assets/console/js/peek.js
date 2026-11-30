@@ -303,6 +303,11 @@ function applyBadge(badgeEl, badge) {
   badgeEl.hidden = false;
 }
 
+/** Update the header badge of the open peek without rebuilding its body. */
+export function updatePeekBadge(badge) {
+  if (active && !active.closing) applyBadge(active.badgeEl, badge);
+}
+
 /** Collapsible <details> disclosure for edit forms inside a peek. Opens automatically on invalid input. */
 export function createSettingsDisclosure({ title = "Settings", open = true, content, form = null } = {}) {
   const summary = el("summary", { class: "peek-details-summary" },

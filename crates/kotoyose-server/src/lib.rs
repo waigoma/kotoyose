@@ -18,4 +18,5 @@ pub use auth::AdminAuthConfig;
 pub use child_hub::ChildHub;
 pub use console::console_version;
 pub use router::build_router;
+pub use routes::admin_providers::warm_provider_cache;
 pub use state::{AppState, PoolRuntimeState};

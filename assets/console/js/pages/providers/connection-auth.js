@@ -9,8 +9,8 @@ export function cliConfigDirSection(conn) {
     el("p", { class: "hint" }, "After signing in, use Check now or Refresh All."));
 }
 
-/** widget と CLI の代替手順をまとめ、drawer 用の teardown を返す。 */
+/** widget と CLI の代替手順をまとめ、drawer 用の teardown と状態更新を返す。 */
 export function connectionAuthSection(conn, onSuccess) {
   const login = connectionLogin(conn, onSuccess);
-  return { node: el("div", { class: "sub-section" }, login.node, cliConfigDirSection(conn)), teardown: login.teardown };
+  return { node: el("div", { class: "sub-section" }, login.node, cliConfigDirSection(conn)), teardown: login.teardown, update: login.update };
 }

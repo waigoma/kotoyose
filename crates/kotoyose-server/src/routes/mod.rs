@@ -13,5 +13,6 @@ mod transcript;
 pub(crate) mod declaration_bump;
 
 pub(crate) mod admin_providers;
+pub(crate) mod probe_cache;
 
 pub(crate) mod admin_login;

@@ -462,6 +462,30 @@ fn turn_accepts_v1_route_model_and_effort_with_legacy_fallbacks() {
 }
 
 #[test]
+fn windows_cli_candidates_cover_default_install_locations_in_order() {
+    let found = windows::cli_candidates("codex", |key| Some(format!("root-{key}").into()));
+    let expected = [
+        ["root-USERPROFILE", ".local", "bin", "codex.exe"].as_slice(),
+        &["root-APPDATA", "npm", "codex.cmd"],
+        &["root-APPDATA", "npm", "codex.exe"],
+        &["root-LOCALAPPDATA", "Programs", "codex", "codex.exe"],
+        &[
+            "root-LOCALAPPDATA",
+            "Microsoft",
+            "WinGet",
+            "Links",
+            "codex.exe",
+        ],
+        &["root-USERPROFILE", ".cargo", "bin", "codex.exe"],
+    ]
+    .map(|parts| parts.iter().collect::<PathBuf>());
+    assert_eq!(found, expected);
+    // 未設定や空の環境変数から相対パスの候補を作らない。
+    assert!(windows::cli_candidates("codex", |_| None).is_empty());
+    assert!(windows::cli_candidates("codex", |_| Some("".into())).is_empty());
+}
+
+#[test]
 fn windows_workspace_boundaries_and_account_environment() {
     assert!(windows::contains(r"D:\Work", r"d:\WORK\project"));
     assert!(windows::contains(r"D:\Work", "d:/work"));

@@ -491,7 +491,9 @@ function renderProviderPage() {
     quota.wrapper.title = text.quotaHint;
     if (sdk) checks.append(adapter.wrapper);
     if (provider.quota) checks.append(quota.wrapper);
-    const availability = element('p', 'hint', sdk ? text.adapterUnavailable : text.childTurnsUnavailable);
+    // Native runtime には SDK パッケージがないため、公式 CLI の有無だけを案内する。
+    const cliMissing = nativeRuntime && sdk && probe?.system_cli === false && probe.bundled_cli === false;
+    const availability = element('p', 'hint', sdk && !nativeRuntime ? text.adapterUnavailable : text.childTurnsUnavailable);
     const versions = provider.packages.map((pkg) => probe?.packages[pkg]).filter(Boolean);
     const needsRepair = needsReinstall.includes(provider.id)
       || (versions.length > 0 && (versions.length < provider.packages.length || !probe.sdk_importable));
@@ -509,8 +511,14 @@ function renderProviderPage() {
       runtime.append(primaryInstall(provider, text.managedCliMissing, text.install,
         text.installManagedCliHint(provider.name, provider.managed.version)));
     }
-    if (probe && (sdk || probe.managed_available || provider.local_login)) runtime.append(cliChoice(provider, probe));
-    runtime.append(details);
+    if (cliMissing) {
+      const status = element('div', 'status-row');
+      status.append(element('span', 'row-status', text.cliNotInstalled));
+      runtime.append(status, element('p', 'hint', text.nativeCliMissing));
+    } else if (probe && (sdk || probe.managed_available || provider.local_login)) {
+      runtime.append(cliChoice(provider, probe));
+    }
+    if (!(nativeRuntime && sdk)) runtime.append(details);
 
     const body = element('div', 'card-body form');
     body.append(login, checks, availability, runtime, operation.panel);

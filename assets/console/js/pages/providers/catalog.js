@@ -1,4 +1,5 @@
 import { dot, el } from "../../dom.js";
+import { checkingBadge, isCheckingUnknown } from "../../format.js";
 import { openPeek } from "../../peek.js";
 import { KNOWN_PROVIDERS, childConnectionBadge, providerPanelHead, cliVersionLabel, statusChip, aliasDriver } from "../../provider-ui.js";
 import { connectionHash, CONNECTION_KIND_LABELS, providerHash, NEW_CONNECTION, loadDriversOpen, chevronIcon, saveDriversOpen, saveCollapsedProviders, providersHash, ENDPOINT_ONLY_PROVIDERS, connectionAuthBadge, isExpiredByTimestamp, connectionAttention } from './helpers.js';
@@ -60,7 +61,10 @@ export function providerSection(entry, config, machine, machineOk, {
     connections.some((conn) => (conn.attention.severity || conn.badge.tone) === tone));
   const signedOut = connections.some((conn) => ["logged_out", "login_required", "expired"].includes(conn.state?.auth));
   const childBadge = connections.length === 1 && childConnectionBadge(connections[0].state);
-  const statusLabel = childBadge?.label || (signedOut ? "Logged out"
+  // 確認中の接続がある間は、問題が見つかっていない限り結果を断定しない。
+  const checking = !["negative", "warning"].includes(status)
+    && connections.some((conn) => isCheckingUnknown(conn.state)) ? checkingBadge() : null;
+  const statusLabel = checking?.label || childBadge?.label || (signedOut ? "Logged out"
     : { negative: "Needs attention", warning: "Needs attention", positive: "OK" }[status] || "Unknown");
   const cliVersion = connections.find((conn) => conn.state?.cli_version)?.state.cli_version
     || [...drivers.keys()].filter((driver) => driver !== "cli.print")
@@ -108,7 +112,7 @@ export function providerSection(entry, config, machine, machineOk, {
   const { head, label, toggle } = providerPanelHead(id, connLabel, {
     toggleProps: { "aria-expanded": String(!isCollapsed), "aria-controls": bodyId },
     chevron: el("span", { class: "family-chevron", "aria-hidden": "true" }, chevronIcon()),
-    statusTone: status,
+    statusTone: checking?.tone || status,
     statusLabel,
     before: handle,
     after: tools.length ? tools.map((tool) => managedToolRow(tool, cliVersion)) : cliVersionLabel(cliVersion),

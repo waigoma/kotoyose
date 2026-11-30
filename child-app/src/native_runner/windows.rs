@@ -1,8 +1,31 @@
 #[cfg(windows)]
 use anyhow::{Context, Result, ensure};
 #[cfg(windows)]
-use std::path::{Path, PathBuf};
-use std::{collections::BTreeMap, ffi::OsString};
+use std::path::Path;
+use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
+
+/// PATH 外の既定インストール先を優先順に返す。ファイルの存在は呼び出し側が確認する。
+pub(super) fn cli_candidates(name: &str, env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let exe = format!("{name}.exe");
+    let cmd = format!("{name}.cmd");
+    let locations: [(&str, &[&str], &str); 6] = [
+        ("USERPROFILE", &[".local", "bin"], &exe),
+        ("APPDATA", &["npm"], &cmd),
+        ("APPDATA", &["npm"], &exe),
+        ("LOCALAPPDATA", &["Programs", name], &exe),
+        ("LOCALAPPDATA", &["Microsoft", "WinGet", "Links"], &exe),
+        ("USERPROFILE", &[".cargo", "bin"], &exe),
+    ];
+    locations
+        .into_iter()
+        .filter_map(|(key, directories, file)| {
+            let mut path = PathBuf::from(env(key).filter(|root| !root.is_empty())?);
+            path.extend(directories);
+            path.push(file);
+            Some(path)
+        })
+        .collect()
+}
 
 pub(super) fn contains(root: &str, path: &str) -> bool {
     let root = root.replace('/', "\\").to_lowercase();

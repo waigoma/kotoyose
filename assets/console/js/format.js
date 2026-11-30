@@ -98,6 +98,22 @@ export function authTone(auth) {
   return "";
 }
 
+const CHECKING = "Checking…";
+
+/** Being checked in the background with no earlier auth status to show. */
+export function isCheckingUnknown(state) {
+  return state?.checking === true && (state.auth || "unknown") === "unknown";
+}
+
+export function checkingBadge() {
+  return { tone: "ring-positive", label: CHECKING };
+}
+
+/** Keep the earlier status while a background check runs, and only mention the check. */
+export function withCheckingDetail(badge, state) {
+  return state?.checking === true && !badge.detail ? { ...badge, detail: CHECKING } : badge;
+}
+
 /** Human-readable auth state summary ("expires in N days", "expired", "logged out", "login required", "unknown"). */
 export function authLabel(state) {
   const auth = state && state.auth ? state.auth : "unknown";

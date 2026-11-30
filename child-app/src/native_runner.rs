@@ -459,7 +459,9 @@ fn resolve_turn(
                 payload.get("declaration_sha256").is_none(),
                 "unexpected declaration"
             );
-            Box::new(ClaudeDriver::new(auth))
+            let mut driver = ClaudeDriver::new(auth);
+            driver.binary = cli_binary("claude").to_string_lossy().into_owned();
+            Box::new(driver)
         }
         "codex" | "codex.app_server" | "codex.app-server" => {
             allowed(policy, &["codex", "codex.app_server", "codex.app-server"])?;
@@ -480,7 +482,9 @@ fn resolve_turn(
                     || !matches!(policy.codex_sandbox_max, state::CodexSandbox::ReadOnly),
                 "surface exceeds child sandbox policy"
             );
-            Box::new(CodexDriver::new(auth))
+            let mut driver = CodexDriver::new(auth);
+            driver.binary = cli_binary("codex").to_string_lossy().into_owned();
+            Box::new(driver)
         }
         "acp" | "cli.acp" => {
             let id = route["provider"]
@@ -657,17 +661,11 @@ pub(crate) fn cli_binary(name: &str) -> PathBuf {
         return path;
     }
     #[cfg(windows)]
-    for (key, suffix) in [
-        ("USERPROFILE", format!(".local/bin/{name}.exe")),
-        ("APPDATA", format!("npm/{name}.cmd")),
-        ("LOCALAPPDATA", format!("Programs/{name}/{name}.exe")),
-    ] {
-        if let Some(root) = std::env::var_os(key) {
-            let path = PathBuf::from(root).join(suffix);
-            if path.is_file() {
-                return path;
-            }
-        }
+    if let Some(path) = windows::cli_candidates(name, |key| std::env::var_os(key))
+        .into_iter()
+        .find(|path| path.is_file())
+    {
+        return path;
     }
     name.into()
 }

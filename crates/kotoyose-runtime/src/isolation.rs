@@ -65,6 +65,9 @@ pub fn landlock_available() -> bool {
         && std::fs::read_to_string("/sys/kernel/security/lsm")
             .is_ok_and(|s| s.split(',').any(|v| v.trim() == "landlock"))
 }
+/// Windows の `.cmd` / `.bat` (npm の `codex.cmd` など) もパスのまま渡す。標準ライブラリが
+/// `cmd.exe /c` 経由にして引数をエスケープし、安全に渡せない引数は起動エラーにする。
+/// ここで `cmd.exe /C` を組むと、引数内の `&` などがコマンドとして実行される。
 pub(crate) fn command(binary: &str, args: &[String], cwd: Option<&str>) -> Command {
     let mut cmd = Command::new(binary);
     cmd.args(args)
@@ -399,6 +402,34 @@ impl Drop for ProcessGuard {
     fn drop(&mut self) {
         kill_tree(self.1);
         let _ = self.0.start_kill();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    #[tokio::test]
+    async fn batch_shims_run_without_interpreting_arguments() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("with space");
+        std::fs::create_dir(&dir).unwrap();
+        for extension in ["cmd", "BAT"] {
+            let shim = dir.join(format!("codex shim.{extension}"));
+            std::fs::write(&shim, "@echo off\r\necho first=[%1]\r\n").unwrap();
+            for argument in ["app-server", "x&echo INJECTED", "a\"&echo INJECTED&\""] {
+                let output = super::command(shim.to_str().unwrap(), &[argument.into()], None)
+                    .output()
+                    .await
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(output.status.success(), "{argument}: {stdout}");
+                assert!(stdout.starts_with("first=["), "{argument}: {stdout}");
+                assert_eq!(stdout.lines().count(), 1, "{argument}: {stdout}");
+            }
+            let refused = super::command(shim.to_str().unwrap(), &["a\nb".into()], None)
+                .output()
+                .await;
+            assert!(refused.is_err());
+        }
     }
 }
 

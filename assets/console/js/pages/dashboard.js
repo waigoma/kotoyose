@@ -2,8 +2,9 @@
 
 import { cliVersionLabel, providerOf, providerPanels } from "../provider-ui.js";
 import { api } from "../api.js";
+import { anyChecking, connectionPoller } from "../connection-poll.js";
 import { setNavCount } from "../nav.js";
-import { dot, el, errorLine, rowMeta, responsiveTable } from "../dom.js";
+import { dot, el, errorLine, preservingFocus, rowMeta, responsiveTable } from "../dom.js";
 import { count, timeLabel } from "../format.js";
 import {
   connectionAuthBadge,
@@ -86,7 +87,7 @@ export function quotaConnections(connections) {
   return { shown, hidden: subs.length - shown.length };
 }
 
-function renderQuotaList(connections, config, setSecretNames) {
+function renderQuotaList(connections, config, setSecretNames, openQuota) {
   const { shown: subs, hidden } = quotaConnections(connections);
   const hiddenNote = hidden > 0
     ? el("p", { class: "small muted quota-hidden-note" },
@@ -113,17 +114,23 @@ function renderQuotaList(connections, config, setSecretNames) {
     }
     const compactSource = quotaVia || duplicateOf;
     const bars = compactSource
-      ? renderCompactQuota(quota, { kind: quotaVia ? "via" : "same", sourceId: compactSource, via: quotaVia })
+      ? renderCompactQuota(quota, {
+        kind: quotaVia ? "via" : "same", sourceId: compactSource, via: quotaVia,
+        open: openQuota.has(conn.id),
+        onToggle: (open) => { if (open) openQuota.add(conn.id); else openQuota.delete(conn.id); },
+      })
       : renderQuotaRows(quota, { via: null });
     const badge = connectionAuthBadge(conn, setSecretNames);
+    const noQuota = state.checking === true && quota.length === 0 ? "Checking quota…"
+      : state.child_quota_shared === false ? "Quota not shared" : "No quota telemetry yet";
     return [conn, el("div", { class: "quota-row" },
       el("div", { class: "quota-conn-meta" },
         el("div", { class: "conn-row-top" },
           el("a", { class: "row-title", href: connectionHash(conn.id) }, conn.id),
           el("span", { class: "row-status" }, dot(badge.tone), badge.label)),
         rowMeta(state.plan, cliVersionLabel(state.cli_version), badge.detail)),
-      bars || (!state.child_state || state.child_state === "online" ? el("span", { class: "small muted" },
-        state.child_quota_shared === false ? "Quota not shared" : "No quota telemetry yet") : null))];
+      bars || (!state.child_state || state.child_state === "online"
+        ? el("span", { class: "small muted" }, noQuota) : null))];
   }));
   return el("div", { class: "families-list quota-list" }, hiddenNote,
     providerPanels(subs, (conn) => providerOf(conn, config), config, ["connection", "connections"], (conn) => rows.get(conn)));
@@ -172,41 +179,53 @@ export async function renderDashboard(main, { config, counts }) {
   const [pools, interactions, connectionsRes, secretsRes, childrenRes] = await Promise.allSettled([
     api.poolState(),
     api.interactions(ACTIVITY_LIMIT),
-    api.connections(),
+    api.connections({ cached: true }),
     api.secrets(),
     api.children(),
   ]);
   if (!main.isConnected) return;
   const secretsList = secretsRes.status === "fulfilled" ? ((secretsRes.value && secretsRes.value.secrets) || []) : [];
   const setSecretNames = new Set(secretsList.filter((s) => s.set !== false).map((s) => s.name));
-  const connections = connectionsRes.status === "fulfilled" && Array.isArray(connectionsRes.value && connectionsRes.value.connections)
+  let connections = connectionsRes.status === "fulfilled" && Array.isArray(connectionsRes.value && connectionsRes.value.connections)
     ? connectionsRes.value.connections
     : [];
+  const openQuota = new Set();
 
-  if (pools.status === "fulfilled") {
-    const items = attentionItems(config, pools.value, connections);
-    for (const child of childrenRes.status === "fulfilled" ? childrenRes.value.children || [] : []) {
-      const state = child.state || child.child_state;
-      if (state === "disconnected" || state === "revoked") items.push({ tone: "warning", title: `Child ${child.name}: ${state}`, action: { label: "Open children", href: "#/children" } });
+  function drawAttention() {
+    if (pools.status === "fulfilled") {
+      const items = attentionItems(config, pools.value, connections);
+      for (const child of childrenRes.status === "fulfilled" ? childrenRes.value.children || [] : []) {
+        const state = child.state || child.child_state;
+        if (state === "disconnected" || state === "revoked") items.push({ tone: "warning", title: `Child ${child.name}: ${state}`, action: { label: "Open children", href: "#/children" } });
+      }
+      counts.attention = items.length;
+      setNavCount("dashboard", items.length);
+      attention.tally.parentNode.hidden = items.length === 0;
+      attention.tally.textContent = `${items.length} ${items.length === 1 ? "item" : "items"}`;
+      const none = anyChecking(connections)
+        ? { tone: "ring-positive", title: "Checking connections…" }
+        : { tone: "positive", title: "Nothing needs attention" };
+      preservingFocus(attention.body, () => attention.body.replaceChildren(...(items.length === 0
+        ? [attentionRow(none)]
+        : items.map(attentionRow))));
+    } else {
+      const reason = pools.reason;
+      const routeItems = attentionItems(config, { pools: {} }, connections);
+      preservingFocus(attention.body, () => attention.body.replaceChildren(el("div", { class: "card-body stack" },
+        errorLine(`Attention data is unavailable: ${reason.message}`),
+        el("p", { class: "hint" }, "Connection attention is shown below.")),
+      ...routeItems.map(attentionRow)));
     }
-    counts.attention = items.length;
-    setNavCount("dashboard", items.length);
-    attention.tally.parentNode.hidden = items.length === 0;
-    attention.tally.textContent = `${items.length} ${items.length === 1 ? "item" : "items"}`;
-    attention.body.replaceChildren(...(items.length === 0
-      ? [attentionRow({ tone: "positive", title: "Nothing needs attention" })]
-      : items.map(attentionRow)));
-  } else {
-    const reason = pools.reason;
-    attention.body.replaceChildren(el("div", { class: "card-body stack" },
-      errorLine(`Attention data is unavailable: ${reason.message}`),
-      el("p", { class: "hint" }, "Connection attention is shown below.")));
-    const routeItems = attentionItems(config, { pools: {} }, connections);
-    attention.body.append(...routeItems.map(attentionRow));
   }
 
+  function drawQuota() {
+    preservingFocus(quota.body, () =>
+      quota.body.replaceChildren(renderQuotaList(connections, config, setSecretNames, openQuota)));
+  }
+
+  drawAttention();
   if (connectionsRes.status === "fulfilled") {
-    quota.body.replaceChildren(renderQuotaList(connections, config, setSecretNames));
+    drawQuota();
   } else {
     quota.body.replaceChildren(el("div", { class: "card-body" },
       errorLine(`Quota data is unavailable: ${connectionsRes.reason.message}`)));
@@ -218,4 +237,22 @@ export async function renderDashboard(main, { config, counts }) {
     activity.body.replaceChildren(el("div", { class: "card-body" },
       errorLine(`Recent activity is unavailable: ${interactions.reason.message}`)));
   }
+
+  let shown = JSON.stringify(connections);
+  const poller = connectionPoller(main, {
+    apply(response) {
+      const next = response?.connections || [];
+      const signature = JSON.stringify(next);
+      if (signature === shown) return;
+      shown = signature;
+      connections = next;
+      drawAttention();
+      drawQuota();
+    },
+    onError(error) {
+      quota.body.append(errorLine(`Could not update connection status: ${error.message}`));
+    },
+  });
+  poller.watch(connections);
+  return poller.teardown;
 }

@@ -101,7 +101,7 @@ export function quotaSignature(quota) {
   })));
 }
 
-export function renderCompactQuota(quota, { kind = "via", sourceId, via = null } = {}) {
+export function renderCompactQuota(quota, { kind = "via", sourceId, via = null, open = false, onToggle = () => {} } = {}) {
   const list = Array.isArray(quota) ? quota : [];
   if (list.length === 0 || !sourceId) return null;
   const idx = tightestWindowIndex(list);
@@ -126,10 +126,8 @@ export function renderCompactQuota(quota, { kind = "via", sourceId, via = null }
 
   const wrap = el("div", { class: "quota-compact-wrap" }, toggleBtn);
 
-  toggleBtn.addEventListener("click", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    expanded = !expanded;
+  const setExpanded = (value) => {
+    expanded = value;
     toggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
     wrap.classList.toggle("is-expanded", expanded);
     if (expanded) {
@@ -140,7 +138,15 @@ export function renderCompactQuota(quota, { kind = "via", sourceId, via = null }
     } else if (rowsNode && rowsNode.parentNode) {
       rowsNode.parentNode.removeChild(rowsNode);
     }
+  };
+
+  toggleBtn.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setExpanded(!expanded);
+    onToggle(expanded);
   });
+  if (open) setExpanded(true);
 
   return wrap;
 }

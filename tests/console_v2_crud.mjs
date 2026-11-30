@@ -353,3 +353,187 @@ try {
   globalThis.clearTimeout = realClearTimeout;
 }
 console.log("Console v2 interactive login tests passed");
+
+// Cached connection reads render at once and poll until the background checks finish.
+const requested = [];
+globalThis.fetch = async (path, init) => {
+  requested.push(`${init.method} ${path}`);
+  return { ok: true, status: 200, text: async () => "{}" };
+};
+const { api: network } = await import(`${pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", "api.js"))}?urls`);
+try {
+  await network.connections();
+  await network.connections({ cached: true });
+  await network.refreshAllConnections();
+  await network.refreshAllConnections({ async: true });
+} finally {
+  globalThis.fetch = originalFetch;
+}
+assert.deepEqual(requested, [
+  "GET /admin/connections", "GET /admin/connections?cached=1",
+  "POST /admin/connections/refresh", "POST /admin/connections/refresh?async=1",
+]);
+
+const { connectionAuthBadge, connectionAttention, renderProviders } = await load("pages/providers.js");
+const checking = { auth: "unknown", checking: true, quota: [] };
+for (const conn of [
+  { kind: "subscription", provider: "codex", state: checking },
+  { kind: "subscription", provider: "claude", state: checking },
+  { kind: "api_key", provider: "openai", state: checking },
+  { kind: "subscription", provider: "codex", on: "child:win", state: { ...checking, child_state: "online" } },
+]) {
+  assert.deepEqual(connectionAuthBadge(conn, new Set()), { tone: "ring-positive", label: "Checking…" });
+  assert.equal(connectionAttention(conn).needsAttention, false);
+}
+const rechecking = { kind: "subscription", provider: "codex", state: { auth: "ok", checking: true, quota: [] } };
+assert.deepEqual(connectionAuthBadge(rechecking, new Set()), { tone: "positive", label: "ok", detail: "Checking…" });
+assert.equal(connectionAttention(rechecking).needsAttention, false);
+assert.equal(connectionAuthBadge({ ...rechecking, on: "child:win", state: { child_state: "disconnected", checking: false } }, new Set()).label, "Disconnected");
+
+const { renderDashboard } = await load("pages/dashboard.js");
+const { CHECK_INTERVAL_MS } = await load("connection-poll.js");
+const row = (state) => ({ id: "sub", kind: "subscription", provider: "codex", on: "local", auth: { kind: "subscription" }, state });
+const pending = row(checking);
+const done = row({ auth: "logged_out", checking: false, quota: [] });
+const pollConfig = { connections: { sub: { driver: "codex" } }, aliases: {} };
+api.machine = api.tools = api.secrets = api.providerDeclarations = api.children = async () => ({});
+api.poolState = async () => ({ pools: {} });
+api.interactions = async () => ({ items: [] });
+let responses = [];
+const reads = [];
+api.connections = async (options) => {
+  reads.push(options);
+  const next = responses.length > 1 ? responses.shift() : responses[0];
+  if (next instanceof Error) throw next;
+  return { connections: [next] };
+};
+timers.clear();
+globalThis.setTimeout = (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id; };
+globalThis.clearTimeout = (id) => timers.delete(id);
+const poll = async () => {
+  assert.equal(timers.size, 1, "Exactly one poll must be scheduled");
+  const [id, { callback, delay }] = timers.entries().next().value;
+  assert.equal(delay, CHECK_INTERVAL_MS);
+  assert.equal(CHECK_INTERVAL_MS, 1000);
+  timers.delete(id);
+  await callback();
+};
+const context = { config: pollConfig, rest: [], query: new URLSearchParams(), refresh: async () => assert.fail("polling must not re-render the page"), counts: {} };
+const chip = () => main.querySelectorAll("a").find((item) => item.className === "connection-row")
+  .querySelectorAll("span").find((item) => item.className?.includes("state-chip")).textContent;
+try {
+  // Providers: the open peek and its unsaved input survive while rows update in place.
+  destroyPeek();
+  main.replaceChildren();
+  responses = [pending, pending, done];
+  globalThis.location = { hash: "#/providers/connection/sub" };
+  let teardown = await renderProviders(main, { ...context, rest: ["connection", "sub"] });
+  assert.deepEqual(reads, [{ cached: true }]);
+  assert.equal(chip(), "Checking…");
+  const panel = document.body.querySelectorAll("aside")[0];
+  assert.match(panel.textContent, /Checking…/);
+  const input = panel.querySelectorAll("input")[1];
+  input.value = "unsaved";
+  const rowLink = main.querySelectorAll("a").find((item) => item.className === "connection-row");
+  rowLink.focus();
+  await poll();
+  assert.equal(main.querySelectorAll("a").find((item) => item.className === "connection-row"), rowLink, "Unchanged responses must not redraw");
+  await poll();
+  assert.equal(timers.size, 0, "Polling must stop when every check is done");
+  assert.equal(chip(), "logged out");
+  assert.equal(document.activeElement, main.querySelectorAll("a").find((item) => item.className === "connection-row"), "Redrawing must keep focus");
+  assert.notEqual(document.activeElement, rowLink);
+  assert.equal(document.body.querySelectorAll("aside")[0], panel);
+  assert.equal(panel.querySelectorAll("input")[1], input);
+  assert.equal(input.value, "unsaved");
+  assert.match(panel.textContent, /logged out/);
+  assert.doesNotMatch(panel.textContent, /Checking…/);
+  teardown();
+  destroyPeek();
+
+  // Refresh All asks for a background refresh and shows progress until it finishes.
+  main.replaceChildren();
+  reads.length = 0;
+  responses = [done];
+  globalThis.location = { hash: "#/providers" };
+  teardown = await renderProviders(main, context);
+  assert.equal(timers.size, 0, "Settled connections must not be polled");
+  const refreshes = [];
+  let finishRefresh;
+  api.refreshAllConnections = (options) => { refreshes.push(options); return new Promise((resolve) => { finishRefresh = resolve; }); };
+  const refreshButton = button("Refresh All");
+  const clicked = refreshButton.fire("click");
+  assert.equal(refreshButton.textContent, "Checking…");
+  assert.equal(refreshButton.disabled, true);
+  finishRefresh({ connections: [row({ auth: "logged_out", checking: true, quota: [] })] });
+  await clicked;
+  assert.deepEqual(refreshes, [{ async: true }]);
+  assert.match(chip(), /logged out.*Checking…/);
+  responses = [new Error("offline"), row({ auth: "ok", checking: false, quota: [] })];
+  await poll();
+  assert.equal(refreshButton.textContent, "Checking…", "A failed read is retried");
+  await poll();
+  assert.equal(chip(), "ok");
+  assert.equal(refreshButton.textContent, "Refresh All");
+  assert.equal(refreshButton.disabled, false);
+  assert.equal(timers.size, 0);
+  teardown();
+
+  // Teardown and removal from the page both stop polling.
+  for (const leave of [(stop) => stop(), () => main.remove()]) {
+    main.replaceChildren();
+    responses = [pending];
+    teardown = await renderProviders(main, context);
+    reads.length = 0;
+    const [[id, { callback }]] = timers;
+    leave(teardown);
+    timers.delete(id); // The callback may already be queued when the page goes away.
+    await callback();
+    assert.equal(reads.length, 0);
+    teardown();
+    assert.equal(timers.size, 0);
+    if (!main.isConnected) document.body.append(main);
+  }
+
+  // A response that arrives after teardown is ignored.
+  main.replaceChildren();
+  responses = [pending];
+  teardown = await renderProviders(main, context);
+  let answer;
+  const settled = api.connections;
+  api.connections = () => new Promise((resolve) => { answer = resolve; });
+  const inFlight = poll();
+  teardown();
+  answer({ connections: [done] });
+  await inFlight;
+  assert.equal(chip(), "Checking…");
+  assert.equal(timers.size, 0);
+  api.connections = settled;
+
+  // Dashboard: quota and attention update when the background check completes.
+  main.replaceChildren();
+  reads.length = 0;
+  responses = [pending, row({ auth: "logged_out", checking: false, quota: [] })];
+  teardown = await renderDashboard(main, context);
+  assert.deepEqual(reads, [{ cached: true }]);
+  assert.match(main.textContent, /Checking quota…/);
+  assert.match(main.textContent, /Checking connections…/);
+  assert.doesNotMatch(main.textContent, /No quota telemetry yet|Nothing needs attention|Connection sub:/);
+  await poll();
+  assert.match(main.textContent, /Connection sub: logged out/);
+  assert.match(main.textContent, /No quota telemetry yet/);
+  assert.doesNotMatch(main.textContent, /Checking/);
+  assert.equal(timers.size, 0);
+  teardown();
+
+  main.replaceChildren();
+  responses = [pending];
+  teardown = await renderDashboard(main, context);
+  teardown();
+  assert.equal(timers.size, 0);
+} finally {
+  globalThis.setTimeout = realSetTimeout;
+  globalThis.clearTimeout = realClearTimeout;
+  destroyPeek();
+}
+console.log("Console v2 background status polling tests passed");

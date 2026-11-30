@@ -8,6 +8,14 @@ use kotoyose_domain::{Alias, ConfigV2, Connection, Placement};
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
 use kotoyose_storage::{SecretStore, StoragePool};
 use serde_json::{Value, json};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU16, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
 async fn request(
@@ -1002,4 +1010,252 @@ async fn interactive_child_login_enforces_csrf_conflicts_validation_and_stream_l
         request(&app, "GET", &next_path, json!({}), false).await.1["status"],
         "cancelled"
     );
+}
+
+/// 応答を `release` まで保留する API。probe を待たないことと、起動回数を確かめる。
+struct HeldApi {
+    base_url: String,
+    hits: Arc<AtomicUsize>,
+    status: Arc<AtomicU16>,
+    release: Arc<Semaphore>,
+}
+
+async fn held_api() -> HeldApi {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let status = Arc::new(AtomicU16::new(200));
+    let release = Arc::new(Semaphore::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let handler = {
+        let (hits, status, release) = (hits.clone(), status.clone(), release.clone());
+        move || async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            release.acquire().await.unwrap().forget();
+            StatusCode::from_u16(status.load(Ordering::SeqCst)).unwrap()
+        }
+    };
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(handler))
+            .await
+            .unwrap();
+    });
+    HeldApi {
+        base_url,
+        hits,
+        status,
+        release,
+    }
+}
+
+fn held_state(api: &HeldApi) -> (Arc<AppState>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = SecretStore::new(dir.path().join("secrets.json"), [7; 32]);
+    secrets.set("present", "hidden-value", None).unwrap();
+    let mut config = ConfigV2::default();
+    let mut api_key = conn(
+        "openai",
+        json!({"kind":"api_key","secret":"present","base_url":api.base_url}),
+    );
+    api_key.driver = kotoyose_domain::Driver::Openai;
+    config.connections.insert("held".into(), api_key);
+    let state = AppState::new(
+        config,
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        Some(secrets),
+    );
+    (state, dir)
+}
+
+/// probe を待つ実装なら、保留中の応答でタイムアウトする。
+async fn immediately(app: &Router, method: &str, path: &str) -> Value {
+    let (status, body) = tokio::time::timeout(
+        Duration::from_secs(2),
+        request(app, method, path, json!({}), method == "POST"),
+    )
+    .await
+    .expect("handler must not wait for a probe");
+    assert_eq!(status, StatusCode::OK);
+    body
+}
+
+async fn converged(app: &Router, id: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let body = immediately(app, "GET", "/admin/connections?cached=1").await;
+            let row = connection(&body, id);
+            if row["state"]["checking"] == false {
+                return row.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("background probe must complete")
+}
+
+fn connection<'a>(body: &'a Value, id: &str) -> &'a Value {
+    body["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap()
+}
+
+async fn wait_for_hits(api: &HeldApi, expected: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while api.hits.load(Ordering::SeqCst) < expected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("probe must start");
+}
+
+#[tokio::test]
+async fn cached_connections_return_before_probing_and_converge_in_the_background() {
+    let api = held_api().await;
+    let (state, _dir) = held_state(&api);
+    let app = build_router(state);
+    for _ in 0..3 {
+        let body = immediately(&app, "GET", "/admin/connections?cached=1").await;
+        let row = connection(&body, "held");
+        assert_eq!(row["provider"], "openai");
+        assert_eq!(row["state"]["checking"], true);
+        assert_eq!(row["state"]["auth"], "unknown");
+        assert_eq!(row["state"]["quota"], json!([]));
+        assert!(row["state"]["cli_version"].is_null());
+        assert!(row["state"]["checked_at"].is_null());
+    }
+    wait_for_hits(&api, 1).await;
+    api.release.add_permits(1);
+    let row = converged(&app, "held").await;
+    assert_eq!(row["state"]["auth"], "ok");
+    assert!(row["state"]["checked_at"].is_string());
+    // 同時の要求は 1 回の probe にまとめ、新しい値がある間は再実行しない。
+    assert_eq!(api.hits.load(Ordering::SeqCst), 1);
+    let synchronous = immediately(&app, "GET", "/admin/connections").await;
+    assert_eq!(connection(&synchronous, "held")["state"]["checking"], false);
+    assert_eq!(api.hits.load(Ordering::SeqCst), 1);
+    let invalid = Request::get("/admin/connections?cached=maybe")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.oneshot(invalid).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn async_refresh_keeps_the_previous_status_while_probing_again() {
+    let api = held_api().await;
+    let (state, _dir) = held_state(&api);
+    let app = build_router(state);
+    api.release.add_permits(1);
+    let (_, body) = request(&app, "GET", "/admin/connections", json!({}), false).await;
+    assert_eq!(connection(&body, "held")["state"]["auth"], "ok");
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/admin/connections/refresh?async=1",
+            json!({}),
+            false
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(api.hits.load(Ordering::SeqCst), 1);
+    api.status.store(401, Ordering::SeqCst);
+    for _ in 0..2 {
+        let body = immediately(&app, "POST", "/admin/connections/refresh?async=1").await;
+        let row = connection(&body, "held");
+        assert_eq!(row["state"]["checking"], true);
+        assert_eq!(row["state"]["auth"], "ok");
+    }
+    wait_for_hits(&api, 2).await;
+    api.release.add_permits(1);
+    let row = converged(&app, "held").await;
+    assert_eq!(row["state"]["auth"], "logged_out");
+    assert_eq!(api.hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn warmup_fills_the_cache_before_the_first_console_request() {
+    let api = held_api().await;
+    let (state, _dir) = held_state(&api);
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        kotoyose_server::warm_provider_cache(state.clone()),
+    )
+    .await
+    .expect("warmup must not wait for a probe");
+    wait_for_hits(&api, 1).await;
+    api.release.add_permits(1);
+    let app = build_router(state);
+    assert_eq!(converged(&app, "held").await["state"]["auth"], "ok");
+    assert_eq!(api.hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn cached_child_connections_report_presence_without_waiting_for_the_child() {
+    use kotoyose_protocol::Frame;
+    let mut config = ConfigV2::default();
+    let mut remote = conn("codex", json!({"kind":"subscription"}));
+    remote.on = Placement::Child("desktop".into());
+    config.connections.insert("remote".into(), remote);
+    let state = AppState::new(
+        config,
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        None,
+    );
+    let app = build_router(state.clone());
+    let body = immediately(&app, "GET", "/admin/connections?cached=1").await;
+    let offline = &connection(&body, "remote")["state"];
+    assert_eq!(offline["child"], "desktop");
+    assert_eq!(offline["child_state"], "waiting");
+    assert_eq!(offline["auth"], "unknown");
+    assert_eq!(offline["checking"], false);
+    assert_eq!(offline["quota"], json!([]));
+    assert!(offline.get("last_heartbeat").is_some());
+
+    let (tx, mut frames) = tokio::sync::mpsc::channel(4);
+    let session = state.child_hub.register_child("desktop", tx);
+    let body = immediately(&app, "GET", "/admin/connections?cached=1").await;
+    let online = &connection(&body, "remote")["state"];
+    assert_eq!(online["child_state"], "online");
+    assert_eq!(online["checking"], true);
+    assert_eq!(online["auth"], "unknown");
+    let frame = tokio::time::timeout(Duration::from_secs(5), frames.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame.kind, "quota");
+    state
+        .child_hub
+        .handle_incoming_frame(
+            "desktop",
+            Frame {
+                stream: frame.stream,
+                kind: "quota_result".into(),
+                payload: json!({"auth":"ok","quota":[]}),
+            },
+        )
+        .await
+        .unwrap();
+    let row = converged(&app, "remote").await;
+    assert_eq!(row["state"]["auth"], "ok");
+    assert_eq!(row["state"]["child_state"], "online");
+    assert!(frames.try_recv().is_err(), "only one probe per connection");
+
+    state.child_hub.disconnect("desktop", &session);
+    let body = immediately(&app, "POST", "/admin/connections/refresh?async=1").await;
+    let state = &connection(&body, "remote")["state"];
+    assert_eq!(state["child_state"], "waiting");
+    assert_eq!(state["checking"], false);
 }

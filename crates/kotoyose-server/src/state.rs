@@ -1,6 +1,10 @@
 use crate::{child_hub::ChildHub, error::AppError};
 use kotoyose_runtime::{AgentDriver, ApprovalRegistry, RuntimeDispatcher};
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 /// Pool 候補の直近の失敗・利用時刻。cooldown 中の候補は新規実行から除外する。
 #[derive(Default, Clone, serde::Serialize)]
@@ -23,7 +27,9 @@ use crate::auth::{AdminAuthConfig, AdminSessionStore};
 /// `RwLock` は async ハンドラから待つため tokio のロックを使う。
 pub struct AppState {
     pub(crate) login_sessions: crate::routes::admin_login::LoginSessions,
-    pub(crate) provider_cache: RwLock<crate::routes::admin_providers::ProbeCache>,
+    pub(crate) provider_cache: RwLock<crate::routes::probe_cache::ProbeCache>,
+    /// 裏で確認中の接続キー。同じ確認の二重起動を防ぐ。
+    pub(crate) probe_inflight: tokio::sync::Mutex<HashSet<String>>,
     pub runtime: Arc<RuntimeDispatcher>,
     pub approvals: Arc<ApprovalRegistry>,
     pub(crate) approval_owners: std::sync::Mutex<HashMap<String, String>>,
@@ -104,7 +110,8 @@ impl AppState {
     ) -> Arc<Self> {
         Arc::new(Self {
             login_sessions: Default::default(),
-            provider_cache: RwLock::new(HashMap::new()),
+            provider_cache: Default::default(),
+            probe_inflight: Default::default(),
             runtime: Arc::new(RuntimeDispatcher::with_host_acp_discovery()),
             approvals: Arc::new(ApprovalRegistry::default()),
             approval_owners: std::sync::Mutex::new(HashMap::new()),

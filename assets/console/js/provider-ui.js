@@ -1,6 +1,6 @@
 import { dot, el } from "./dom.js";
 import { api } from "./api.js";
-import { authLabel, authTone } from "./format.js";
+import { authLabel, authTone, checkingBadge, isCheckingUnknown, withCheckingDetail } from "./format.js";
 
 const CHILD_PRESENCE = {
   waiting: { tone: "", label: "Waiting for child" },
@@ -30,15 +30,16 @@ export function childConnectionBadge(state) {
   if (state?.child_state !== "online") {
     return childPresenceBadge(state?.child_state, state?.last_heartbeat);
   }
+  if (isCheckingUnknown(state)) return checkingBadge();
   if (state.auth === "unknown") {
     return state.last_error
       ? { tone: "warning", label: "unknown", detail: state.last_error }
       : { tone: "", label: "Login not checked" };
   }
-  return {
+  return withCheckingDetail({
     tone: authTone(state.auth),
     label: state.auth === "logged_out" ? "Logged out" : authLabel(state),
-  };
+  }, state);
 }
 
 export function statusChip(badge) {

@@ -141,6 +141,8 @@ async fn native_probe(home: &Path, mode: ProbeMode) -> Vec<Probe> {
                     family == provider.id || provider.provider.as_deref() == Some(family)
                 })
         });
+        // 組み込みの native driver は CLI の導入前でも turn を扱える。UI は CLI の有無で案内する。
+        let native = is_native_driver(&provider.driver);
         rows.push(Probe {
             id: provider.id.clone(),
             packages: serde_json::json!({}),
@@ -152,7 +154,7 @@ async fn native_probe(home: &Path, mode: ProbeMode) -> Vec<Probe> {
             } else {
                 state::CliChoice::System
             },
-            turns_supported: cli.is_some() || managed_available,
+            turns_supported: native || cli.is_some() || managed_available,
             sdk_importable: cli.is_some() || managed_available,
             managed_available,
         });
@@ -175,11 +177,15 @@ impl std::fmt::Display for AvailabilityError {
 
 impl std::error::Error for AvailabilityError {}
 
+fn is_native_driver(driver: &str) -> bool {
+    matches!(driver, "claude.agent-sdk" | "codex.app-server")
+}
+
 fn native_adapters() -> Vec<String> {
     catalog()
         .providers
         .iter()
-        .filter(|row| matches!(row.driver.as_str(), "claude.agent-sdk" | "codex.app-server"))
+        .filter(|row| is_native_driver(&row.driver))
         .map(|row| row.driver.clone())
         .collect()
 }
@@ -332,6 +338,11 @@ mod tests {
                         .iter()
                         .all(|row| !row.system_cli && row.system_version.is_none())
                 );
+                for row in &status.installed {
+                    let built_in = matches!(row.id.as_str(), "claude" | "codex");
+                    assert_eq!(row.turns_supported, built_in, "{}", row.id);
+                    assert!(!row.sdk_importable, "{}", row.id);
+                }
             }
             assert_eq!(
                 available(home.path()).await.unwrap(),

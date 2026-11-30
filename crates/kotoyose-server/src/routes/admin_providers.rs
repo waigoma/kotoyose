@@ -1,21 +1,20 @@
 use super::admin_provider_auth::{probe_api_key, resolve_secret};
 use super::chat::require_admin_csrf;
+use super::probe_cache::{self, Lookup};
 use crate::{auth::RequireAdmin, error::AppError, state::AppState};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{StatusCode, request::Parts},
 };
 use futures_util::future::join_all;
 use kotoyose_domain::{AuthConfig, ConfigV2, Connection, Driver, Placement};
+use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
-pub(crate) type ProbeCache = std::collections::HashMap<String, (Instant, Value)>;
+/// Child の quota と status を順に待つ上限より長くする。
+const BACKGROUND_PROBE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) fn provider(conn: &Connection) -> &str {
     match conn.provider.as_deref().unwrap_or(match conn.driver {
@@ -402,35 +401,52 @@ async fn child_probe(state: &AppState, conn: &Connection, name: &str) -> Value {
     }
 }
 
+/// レジストリと現在の接続から、待ち時間なしで Child の状態を組み立てる。
+fn child_presence(state: &AppState, name: &str) -> Value {
+    let record = state
+        .child_registry
+        .read()
+        .expect("registry")
+        .as_ref()
+        .and_then(|r| r.children().into_iter().find(|c| c["name"] == *name));
+    let online = state.child_hub.names().iter().any(|n| n == name);
+    let status = if record.as_ref().is_some_and(|r| r["revoked"] == true) {
+        "revoked"
+    } else if online {
+        "online"
+    } else if record
+        .as_ref()
+        .is_some_and(|r| !r["last_heartbeat"].is_null())
+    {
+        "disconnected"
+    } else {
+        "waiting"
+    };
+    json!({"child":name,"child_state":status,"last_heartbeat":record.map(|r| r["last_heartbeat"].clone())})
+}
+
+/// probe の結果がまだない状態。Child の場合は現在の接続状態を含める。
+fn unchecked_state(presence: Option<&Value>) -> Value {
+    let mut result = json!({"auth":"unknown","cli_version":null,"quota":[]});
+    if let Some(presence) = presence.and_then(Value::as_object) {
+        result
+            .as_object_mut()
+            .expect("state object")
+            .extend(presence.clone());
+    }
+    result
+}
+
 async fn live_state(state: &AppState, id: &str, conn: &Connection, on: &Placement) -> Value {
     if let Placement::Child(name) = on {
-        let record = state
-            .child_registry
-            .read()
-            .expect("registry")
-            .as_ref()
-            .and_then(|r| r.children().into_iter().find(|c| c["name"] == *name));
-        let online = state.child_hub.names().contains(name);
-        let status = if record.as_ref().is_some_and(|r| r["revoked"] == true) {
-            "revoked"
-        } else if online {
-            "online"
-        } else if record
-            .as_ref()
-            .is_some_and(|r| !r["last_heartbeat"].is_null())
-        {
-            "disconnected"
-        } else {
-            "waiting"
-        };
-        let mut result = if status == "online" {
+        let presence = child_presence(state, name);
+        let mut result = if presence["child_state"] == "online" {
             child_probe(state, conn, name).await
         } else {
             json!({"auth":"unknown","quota":[],"last_error":"Child unreachable"})
         };
-        let metadata = json!({"child":name,"child_state":status,"auth":"unknown","detail":status,"cli_version":null,"last_heartbeat":record.as_ref().map(|r| r["last_heartbeat"].clone())});
         for key in ["child", "child_state", "last_heartbeat"] {
-            result[key] = metadata[key].clone();
+            result[key] = presence[key].clone();
         }
         return result;
     }
@@ -470,56 +486,205 @@ async fn live_state(state: &AppState, id: &str, conn: &Connection, on: &Placemen
         }
     }
 }
-async fn view(state: &AppState, config: &ConfigV2, id: &str, conn: &Connection) -> Value {
-    let on = place(config, id, conn);
-    let child_online = match &on {
+fn cache_key(state: &AppState, id: &str, conn: &Connection, on: &Placement) -> String {
+    let child_online = match on {
         Placement::Child(name) => state.child_hub.names().contains(name),
         _ => false,
     };
-    let key = serde_json::to_string(&(id, conn, &on, child_online)).expect("cache key");
-    let cached = state
-        .provider_cache
-        .read()
-        .await
-        .get(&key)
-        .filter(|(t, v)| {
-            t.elapsed() < Duration::from_secs(if v["last_error"].is_null() { 300 } else { 30 })
-        })
-        .map(|(_, v)| v.clone());
-    let status = if let Some(v) = cached {
-        v
-    } else {
-        let mut v = live_state(state, id, conn, &on).await;
-        if !(matches!(conn.auth, AuthConfig::ApiKey { .. })
-            && v["auth"] == "unknown"
-            && v["last_error"].is_null())
-        {
-            v["checked_at"] = json!(chrono::Utc::now().to_rfc3339());
-        }
-        let mut cache = state.provider_cache.write().await;
-        cache.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(300));
-        cache.insert(key, (Instant::now(), v.clone()));
-        v
-    };
+    probe_cache::key(id, conn, on, child_online)
+}
+
+fn stamp_checked(conn: &Connection, status: &mut Value) {
+    if !(matches!(conn.auth, AuthConfig::ApiKey { .. })
+        && status["auth"] == "unknown"
+        && status["last_error"].is_null())
+    {
+        status["checked_at"] = json!(chrono::Utc::now().to_rfc3339());
+    }
+}
+
+async fn probe_status(state: &AppState, id: &str, conn: &Connection, on: &Placement) -> Value {
+    let mut status = live_state(state, id, conn, on).await;
+    stamp_checked(conn, &mut status);
+    status
+}
+
+fn row(config: &ConfigV2, id: &str, conn: &Connection, status: Value, checking: bool) -> Value {
     let mut result = connection_view(config, id, conn);
     result["state"] = status;
     if !result["state"]["quota"].is_array() {
         result["state"]["quota"] = json!([]);
     }
+    result["state"]["checking"] = json!(checking);
     result
 }
 
-/// Console 用の配列と状態を返す。成功は 5 分、失敗は 30 秒間再利用する。
-pub async fn connections(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
+/// 新しいキャッシュがなければ probe の完了を待つ。
+async fn view(state: &AppState, config: &ConfigV2, id: &str, conn: &Connection) -> Value {
+    let on = place(config, id, conn);
+    let key = cache_key(state, id, conn, &on);
+    let (ticket, cached) = {
+        let cache = state.provider_cache.read().await;
+        (cache.ticket(id), cache.lookup(&key))
+    };
+    let status = if let Lookup::Fresh(status) = cached {
+        status
+    } else {
+        let status = probe_status(state, id, conn, &on).await;
+        state
+            .provider_cache
+            .write()
+            .await
+            .store(ticket, id, key, status.clone());
+        status
+    };
+    row(config, id, conn, status, false)
+}
+
+/// probe を待たずに返す。新しい値がなければ裏で確認を始め、`checking` を立てる。
+async fn cached_view(
+    state: &Arc<AppState>,
+    config: &ConfigV2,
+    id: &str,
+    conn: &Connection,
+) -> Value {
+    let on = place(config, id, conn);
+    let presence = match &on {
+        Placement::Child(name) => Some(child_presence(state, name)),
+        _ => None,
+    };
+    if presence
+        .as_ref()
+        .is_some_and(|p| p["child_state"] != "online")
+    {
+        return row(config, id, conn, unchecked_state(presence.as_ref()), false);
+    }
+    let key = cache_key(state, id, conn, &on);
+    let cached = state.provider_cache.read().await.lookup(&key);
+    let (status, checking) = match cached {
+        Lookup::Fresh(status) => (status, false),
+        Lookup::Stale(status) => (status, true),
+        Lookup::Missing => (unchecked_state(presence.as_ref()), true),
+    };
+    if checking {
+        let fallback = unchecked_state(presence.as_ref());
+        spawn_probe(state, key, id.to_owned(), conn.clone(), on, fallback).await;
+    }
+    row(config, id, conn, status, checking)
+}
+
+/// 同じキーの確認が動いていなければ開始する。失敗や時間切れもキャッシュに残す。
+async fn spawn_probe(
+    state: &Arc<AppState>,
+    key: String,
+    id: String,
+    conn: Connection,
+    on: Placement,
+    mut fallback: Value,
+) {
+    let ticket = {
+        let mut inflight = state.probe_inflight.lock().await;
+        let cache = state.provider_cache.read().await;
+        // probe は保存してから in-flight を外すため、ここで再確認すれば二重起動しない。
+        if matches!(cache.lookup(&key), Lookup::Fresh(_)) || !inflight.insert(key.clone()) {
+            return;
+        }
+        cache.ticket(&id)
+    };
+    let state = state.clone();
+    tokio::spawn(async move {
+        // probe を別タスクにして、panic しても in-flight を外せるようにする。
+        let probe = tokio::spawn({
+            let (state, id, conn) = (state.clone(), id.clone(), conn.clone());
+            async move {
+                tokio::time::timeout(
+                    BACKGROUND_PROBE_TIMEOUT,
+                    probe_status(&state, &id, &conn, &on),
+                )
+                .await
+            }
+        });
+        let status = match probe.await {
+            Ok(Ok(status)) => status,
+            _ => {
+                tracing::warn!(connection = %id, "background provider probe did not complete");
+                fallback["last_error"] = json!("Status check failed");
+                stamp_checked(&conn, &mut fallback);
+                fallback
+            }
+        };
+        state
+            .provider_cache
+            .write()
+            .await
+            .store(ticket, &id, key.clone(), status);
+        state.probe_inflight.lock().await.remove(&key);
+    });
+}
+
+async fn probed_rows(state: &AppState) -> Value {
     let config = state.config.read().await.clone();
     let rows = join_all(
         config
             .connections
             .iter()
-            .map(|(id, conn)| view(&state, &config, id, conn)),
+            .map(|(id, conn)| view(state, &config, id, conn)),
     )
     .await;
-    Json(json!({"connections":rows}))
+    json!({"connections":rows})
+}
+
+async fn cached_rows(state: &Arc<AppState>) -> Value {
+    let config = state.config.read().await.clone();
+    let rows = join_all(
+        config
+            .connections
+            .iter()
+            .map(|(id, conn)| cached_view(state, &config, id, conn)),
+    )
+    .await;
+    json!({"connections":rows})
+}
+
+/// 全接続の状態確認を裏で始める。確認の完了は待たない。
+pub async fn warm_provider_cache(state: Arc<AppState>) {
+    cached_rows(&state).await;
+}
+
+fn query_flag<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        _ => Err(D::Error::custom("expected 1, 0, true, or false")),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct ConnectionsQuery {
+    /// probe を待たず、キャッシュと確認中の状態を返す。
+    #[serde(default, deserialize_with = "query_flag")]
+    pub cached: bool,
+}
+
+#[derive(Deserialize, Default)]
+pub struct RefreshQuery {
+    /// 再確認を裏で始め、完了を待たずに返す。
+    #[serde(default, rename = "async", deserialize_with = "query_flag")]
+    pub async_mode: bool,
+}
+
+/// Console 用の配列と状態を返す。成功は 5 分、失敗は 30 秒間再利用する。
+/// `cached` では期限切れの値も `checking` 付きで返し、裏で更新する。
+pub async fn connections(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ConnectionsQuery>,
+) -> Json<Value> {
+    Json(if query.cached {
+        cached_rows(&state).await
+    } else {
+        probed_rows(&state).await
+    })
 }
 /// Admin + CSRF でキャッシュを無効化し、秘密値を含まない状態を返す。
 pub async fn probe(
@@ -534,12 +699,7 @@ pub async fn probe(
         .connections
         .get(&name)
         .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "connection not found"))?;
-    let prefix = format!("[{},", serde_json::to_string(&name).expect("id"));
-    state
-        .provider_cache
-        .write()
-        .await
-        .retain(|key, _| !key.starts_with(&prefix));
+    state.provider_cache.write().await.invalidate(&name);
     let row = view(&state, &config, &name, conn).await;
     Ok(Json(
         json!({"status":"ok","state":row["state"],"connection":row}),
@@ -725,15 +885,21 @@ pub(crate) fn mask_settings(settings: &kotoyose_domain::Settings) -> Value {
     result
 }
 
-/// 全接続のキャッシュを破棄し、Admin + CSRF で再プローブする。
+/// Admin + CSRF で全接続を再確認する。`async` では直前の値を残して裏で更新する。
 pub async fn refresh(
     _admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
+    Query(query): Query<RefreshQuery>,
     parts: Parts,
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
-    state.provider_cache.write().await.clear();
-    Ok(connections(_admin, State(state)).await)
+    Ok(Json(if query.async_mode {
+        state.provider_cache.write().await.mark_stale();
+        cached_rows(&state).await
+    } else {
+        state.provider_cache.write().await.clear();
+        probed_rows(&state).await
+    }))
 }
 
 /// 内部移行情報を除外し、秘密設定をマスクして返す。
@@ -780,7 +946,7 @@ pub async fn put_settings(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::{os::unix::fs::PermissionsExt, time::Instant};
 
     fn executable(dir: &std::path::Path, script: &str) -> PathBuf {
         let path = dir.join(format!("fake-cli-{}", uuid::Uuid::new_v4()));

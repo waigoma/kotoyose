@@ -789,6 +789,57 @@ test('a CLI-only catalog row shows its pin and manual login while child turns ar
   assert.equal(insideDetails(findButton(rows, 'Remove')), true);
 });
 
+test('native runtime keeps Claude and Codex cards and guides a missing official CLI', async () => {
+  const providers = ['claude', 'codex'].map((id) => ({
+    ...component.providers[0], id, name: id === 'claude' ? 'Claude' : 'Codex',
+    driver: id === 'claude' ? 'claude.agent-sdk' : 'codex.app-server',
+    login: { cli_name: id, command: [id, 'login'], status: ['status'] },
+  }));
+  let installed = false;
+  const ui = browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/policy') {
+      return [200, { ...policyRead(), available_adapters: ['claude.agent-sdk', 'codex.app-server'] }];
+    }
+    if (path.startsWith('/api/login/status/')) {
+      return [200, { state: 'unsupported', message: 'Log in using the provider CLI in a terminal, then retry.' }];
+    }
+    if (path === '/api/components' || path === '/api/components/check') return [200, {
+      providers, native_runtime: true, can_manage_packages: false, needs_reinstall: [],
+      installed: providers.map(({ id }) => ({
+        id, packages: {}, system_cli: installed, system_version: installed ? '2.0.0' : null,
+        bundled_cli: false, choice: 'system', turns_supported: true, sdk_importable: installed,
+        managed_available: false,
+      })),
+    }];
+    assert.fail(path);
+  });
+  await flush();
+  ui.showProviders();
+  await flush();
+  const rows = ui.elements.get('component-rows');
+  const cards = () => rows.querySelectorAll('article');
+  const copy = (card) => ['p', 'span', 'summary', 'li']
+    .flatMap((tag) => card.querySelectorAll(tag).filter((node) => !node.hidden).map((node) => node.textContent));
+  assert.deepEqual(cards().map((card) => card.querySelectorAll('h2')[0].textContent), ['Claude', 'Codex']);
+  assert.equal(rows.querySelectorAll('details').some((node) => node.className === 'unavailable-providers'), false);
+  for (const card of cards()) {
+    assert.ok(copy(card).includes('CLI not installed'));
+    assert.ok(copy(card).includes('Official CLI not found on PATH. Install it in a terminal, then click Check.'));
+    assert.equal(copy(card).some((line) => /SDK|Child turns are not enabled/.test(line)), false);
+    assert.equal(findButton(card, 'Install'), undefined);
+  }
+
+  installed = true;
+  await ui.elements.get('refresh-components').onclick();
+  for (const card of cards()) {
+    assert.equal(copy(card).includes('CLI not installed'), false);
+    assert.ok(copy(card).some((line) => line.includes('System CLI · 2.0.0')));
+    assert.equal(copy(card).some((line) => /SDK/.test(line)), false);
+  }
+});
+
 test('package progress and its result stay in the changed card and reset on its next action', async () => {
   const second = {
     ...component.providers[0], id: 'other', name: 'Other', driver: 'other.sdk', local_login: false,
