@@ -1,15 +1,9 @@
 use std::{collections::BTreeMap, path::Path, process::Stdio, sync::OnceLock, time::Duration};
 
-use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use tokio::{
-    process::Command,
-    sync::{RwLock, RwLockWriteGuard, mpsc, oneshot},
-    time::timeout,
-};
+use tokio::{process::Command, sync::RwLock, time::timeout};
 
-use crate::{messages, state};
+use crate::messages;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Provider {
@@ -91,13 +85,9 @@ pub fn command(program: &Path) -> Command {
 #[derive(Deserialize, Serialize)]
 pub struct Probe {
     id: String,
-    packages: Value,
     system_cli: bool,
     system_version: Option<String>,
-    bundled_cli: bool,
-    choice: state::CliChoice,
     turns_supported: bool,
-    sdk_importable: bool,
     managed_available: bool,
 }
 
@@ -146,17 +136,9 @@ async fn native_probe(home: &Path, mode: ProbeMode) -> Vec<Probe> {
         let native = is_native_driver(&provider.driver);
         rows.push(Probe {
             id: provider.id.clone(),
-            packages: serde_json::json!({}),
             system_cli: cli.is_some(),
             system_version,
-            bundled_cli: managed_available,
-            choice: if managed_available {
-                state::CliChoice::Bundled
-            } else {
-                state::CliChoice::System
-            },
             turns_supported: native || cli.is_some() || managed_available,
-            sdk_importable: cli.is_some() || managed_available,
             managed_available,
         });
     }
@@ -202,11 +184,8 @@ pub async fn available(_home: &Path) -> Result<Vec<String>, AvailabilityError> {
 pub struct Status {
     pub providers: Vec<Provider>,
     pub installed: Vec<Probe>,
-    pub can_manage_packages: bool,
     /// Python を必要としない native runner が既定かどうか。
     pub native_runtime: bool,
-    pub needs_reinstall: Vec<String>,
-    auto_repair: BTreeMap<String, String>,
     pub error: Option<&'static str>,
 }
 
@@ -218,9 +197,6 @@ pub async fn status(home: &Path, mode: ProbeMode) -> Status {
             native_runtime,
             providers,
             installed: Vec::new(),
-            can_manage_packages: false,
-            needs_reinstall: Vec::new(),
-            auto_repair: BTreeMap::new(),
             error: Some(messages::COMPONENT_BUSY),
         };
     };
@@ -228,69 +204,7 @@ pub async fn status(home: &Path, mode: ProbeMode) -> Status {
         native_runtime,
         providers,
         installed: native_probe(home, mode).await,
-        can_manage_packages: false,
-        needs_reinstall: vec![],
-        auto_repair: BTreeMap::new(),
         error: None,
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Change {
-    Install,
-    Remove,
-    UseCli(state::CliChoice),
-}
-
-#[derive(Serialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-pub enum Event {
-    Progress { message: String },
-    Result { ok: bool, message: String },
-}
-
-pub struct Job {
-    pub provider: Provider,
-    pub change: Change,
-    pub progress: mpsc::Sender<String>,
-    pub result: oneshot::Sender<Event>,
-    pub lock: RwLockWriteGuard<'static, ()>,
-}
-
-impl Job {
-    pub async fn run(self, home: &Path) {
-        let result = self.apply(home).await;
-        let (ok, message) = match result {
-            Ok(message) => (true, message.to_owned()),
-            Err(error) => (false, error.to_string()),
-        };
-        drop(self.lock);
-        drop(self.progress);
-        let _ = self.result.send(Event::Result { ok, message });
-    }
-
-    async fn apply(&self, home: &Path) -> Result<&'static str> {
-        match self.change {
-            Change::Install | Change::Remove => {
-                anyhow::bail!(
-                    "Use provider declarations to install managed CLIs, or install the provider CLI in a terminal."
-                )
-            }
-            Change::UseCli(choice) => {
-                let _lock = state::SAVE_LOCK.lock().await;
-                let (revision, settings) = state::settings_revision(home);
-                let mut settings = settings.context(messages::SETTINGS_LOAD)?;
-                settings.extra.insert(
-                    format!("{}_cli", self.provider.id),
-                    serde_json::json!(choice),
-                );
-                settings
-                    .save(home, &revision)
-                    .context(messages::SETTINGS_SAVE)?;
-                Ok(messages::COMPONENT_CLI_CHANGED)
-            }
-        }
     }
 }
 
@@ -330,13 +244,17 @@ mod tests {
             for mode in [ProbeMode::Status, ProbeMode::Check] {
                 let status = status(home.path(), mode).await;
                 assert_eq!(status.error, None);
-                assert!(!status.can_manage_packages);
                 assert!(status.native_runtime);
-                assert_eq!(
-                    serde_json::to_value(&status).unwrap()["native_runtime"],
-                    true
-                );
-                assert!(status.needs_reinstall.is_empty());
+                let payload = serde_json::to_value(&status).unwrap();
+                assert_eq!(payload["native_runtime"], true);
+                for removed in ["can_manage_packages", "needs_reinstall", "auto_repair"] {
+                    assert!(payload.get(removed).is_none(), "{removed}");
+                }
+                for probe in payload["installed"].as_array().unwrap() {
+                    for removed in ["packages", "bundled_cli", "choice", "sdk_importable"] {
+                        assert!(probe.get(removed).is_none(), "{removed}");
+                    }
+                }
                 assert_eq!(status.installed.len(), catalog().providers.len());
                 assert!(
                     status
@@ -347,7 +265,6 @@ mod tests {
                 for row in &status.installed {
                     let built_in = matches!(row.id.as_str(), "claude" | "codex");
                     assert_eq!(row.turns_supported, built_in, "{}", row.id);
-                    assert!(!row.sdk_importable, "{}", row.id);
                 }
             }
             assert_eq!(

@@ -108,12 +108,6 @@ summary.card-head:focus-visible { outline-offset: -3px; }
   .input-row:has(.field + .field) .field { flex-basis: 100%; }
 }
 
-.component-details {
-  margin: 0;
-  padding-inline-start: 20px;
-  color: var(--text-2);
-  overflow-wrap: anywhere;
-}
 .component-operation:has(> p:empty + [hidden]) { display: none; }
 .component-operation [data-error] { color: var(--negative); }
 .component-output-preview, .component-output-log {

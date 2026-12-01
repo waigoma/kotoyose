@@ -15,7 +15,6 @@ use axum::{
     routing::{get, post, put},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use futures_util::StreamExt;
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
@@ -290,10 +289,7 @@ fn router(web: Web) -> Router {
         .route("/api/policy", get(load_policy).post(save_policy))
         .route("/api/settings", get(settings).post(save_settings))
         .route("/api/host-mcp", get(host_mcps).post(edit_host_mcp))
-        .route(
-            "/api/components",
-            get(component_status).post(change_component),
-        )
+        .route("/api/components", get(component_status))
         .route("/api/components/check", get(check_components))
         .route("/api/provider-declarations", get(list_declarations))
         .route(
@@ -893,51 +889,6 @@ async fn check_declaration(
         .map_err(|_| ApiError::internal("Could not check the provider declarations."))?
         .map(Json)
         .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))
-}
-
-#[derive(Deserialize)]
-struct ComponentEdit {
-    provider: String,
-    change: components::Change,
-    #[serde(default)]
-    interrupt: bool,
-}
-
-async fn change_component(
-    State(web): State<Web>,
-    Input(edit): Input<ComponentEdit>,
-) -> Result<Response, ApiError> {
-    let provider = components::provider(&edit.provider)
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, messages::COMPONENT_UNKNOWN))?;
-    let lock = components::COMPONENT_LOCK
-        .try_write()
-        .map_err(|_| ApiError::new(StatusCode::CONFLICT, messages::COMPONENT_BUSY))?;
-    let (progress, receiver) = mpsc::channel(64);
-    let (result, outcome) = oneshot::channel();
-    let job = components::Job {
-        provider,
-        change: edit.change,
-        progress,
-        result,
-        lock,
-    };
-    desktop_action(&web, Action::Components(Box::new(job)), edit.interrupt).await?;
-
-    let stream = futures_util::stream::unfold(receiver, |mut receiver| async {
-        let message = receiver.recv().await?;
-        Some((components::Event::Progress { message }, receiver))
-    })
-    .chain(futures_util::stream::once(outcome).filter_map(|result| async { result.ok() }))
-    .map(|event| {
-        let mut json = serde_json::to_vec(&event).expect("serializable component event");
-        json.push(b'\n');
-        Ok::<_, io::Error>(Bytes::from(json))
-    });
-    Ok((
-        [(header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8")],
-        Body::from_stream(stream),
-    )
-        .into_response())
 }
 
 async fn logs(State(web): State<Web>) -> Result<Json<Vec<String>>, ApiError> {

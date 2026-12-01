@@ -8,7 +8,6 @@ use anyhow::Result;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
-    components,
     control::{Connection, Control},
     enrollment, link, local_log, state, until_stopped, update, web,
 };
@@ -55,7 +54,6 @@ impl Mode {
 pub enum Action {
     Enroll { name: String, code: String },
     Exit { restart: bool },
-    Components(Box<components::Job>),
 }
 
 #[derive(Debug)]
@@ -280,13 +278,6 @@ pub async fn run(
                     {
                         report(reply, Ok(messages::APP_RESTART.into()), &notify);
                     } else {
-                        let reply = if matches!(action, Action::Components(_)) {
-                            // Acknowledge before reaping the runner so the progress stream can open.
-                            report(reply, Ok(String::new()), &notify);
-                            None
-                        } else {
-                            reply
-                        };
                         break (action, reply);
                     }
                 }
@@ -299,7 +290,6 @@ pub async fn run(
         }
         let (action, reply) = request;
         match action {
-            Action::Components(job) => job.run(&home).await,
             Action::Exit { restart } => {
                 report(
                     reply,

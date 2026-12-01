@@ -1,12 +1,10 @@
 'use strict';
 
-let componentsBusy = false;
 let componentsLoading = false;
-let repairPollPending = false;
 let providerVisit = 0;
 const providerCards = new Map();
 const declarationCards = new Map();
-let componentView = { providers: [], installed: [], needs_reinstall: [] };
+let componentView = { providers: [], installed: [] };
 let declarationView = { offers: [] };
 const loginStates = new Map();
 const startingLogins = new Set();
@@ -80,44 +78,6 @@ function changeProviderPolicy(provider, key, enable) {
   }));
 }
 
-function renderPackageDetails(provider, installed, versions, canManage, needsRepair) {
-  const details = element('details');
-  const summary = versions.length ? text.packageSummary(versions.join(' · ')) : text.packageDetails;
-  const packages = element('ul', 'component-details');
-  for (const pkg of provider.packages) {
-    packages.append(element('li', '', `${pkg} · ${installed?.packages[pkg] ?? text.notInstalled}`));
-  }
-  if (versions.length && !installed.sdk_importable) {
-    packages.append(element('li', '', text.sdkUnavailable));
-  }
-  const controls = element('div', 'actions');
-  if (canManage && versions.length) {
-    if (!needsRepair) controls.append(button(text.update, () => changeComponent(provider.id, 'install')));
-    controls.append(button(text.remove, () => changeComponent(provider.id, 'remove')));
-  }
-  details.append(element('summary', '', summary), packages, controls);
-  return details;
-}
-
-function cliChoice(provider, installed) {
-  const choice = checkBox(text.useInstalledCli, (checked) => {
-    choice.input.checked = !checked;
-    changeComponent(provider.id, { use_cli: checked ? 'system' : 'bundled' });
-  });
-  choice.input.checked = installed.choice === 'system';
-  choice.input.disabled = !installed.system_cli && !choice.input.checked;
-  const bundled = provider.packages.length
-    ? (installed.bundled_cli ? text.bundledCli : text.bundledMissing)
-    : (installed.bundled_cli ? text.managedCli : text.managedCliMissing);
-  const system = installed.system_cli
-    ? [text.cliFound, installed.system_version].filter(Boolean).join(' · ')
-    : text.noSystemCli;
-  const info = element('p', 'hint', `${bundled} · ${system}`);
-  const field = element('div', 'form');
-  field.append(choice.wrapper, info);
-  return field;
-}
-
 function renderManagedCli(provider, installed) {
   const details = element('details');
   details.append(element('summary', '', text.managedCli));
@@ -127,16 +87,6 @@ function renderManagedCli(provider, installed) {
   }
   details.append(element('p', 'hint', provider.managed.version));
   return details;
-}
-
-function primaryInstall(provider, status, label, hint) {
-  const control = button(label, () => changeComponent(provider.id, 'install'));
-  control.className += ' btn-primary';
-  const line = element('div', 'status-row');
-  line.append(element('span', 'row-status', status), control);
-  const action = element('div', 'form');
-  action.append(line, element('p', 'hint', hint));
-  return action;
 }
 
 function operationPanel() {
@@ -160,26 +110,7 @@ function setOperationResult(operation, ok, reason) {
   operation.result.toggleAttribute('data-error', !ok);
 }
 
-function showAutoRepair(operation, phase) {
-  if (operation.autoRepair === phase) return;
-  operation.autoRepair = phase;
-  if (!phase && !operation.showingAutoRepair) return;
-  operation.showingAutoRepair = Boolean(phase);
-  operation.result.textContent = {
-    pending: text.autoRepairPending,
-    installing: text.autoReinstallRunning,
-    done: text.autoRepairDone,
-    failed: text.autoRepairFailed,
-  }[phase] ?? '';
-  operation.result.toggleAttribute('data-error', phase === 'failed');
-}
-
-function autoRepairsPending() {
-  return Object.values(componentView.auto_repair ?? {}).some((phase) => phase === 'pending' || phase === 'installing');
-}
-
 async function applyCardChange(operation, task) {
-  operation.showingAutoRepair = false;
   operation.result.textContent = text.applyingComponent;
   operation.result.removeAttribute('data-error');
   operation.details.open = false;
@@ -640,9 +571,8 @@ function renderProviders(payload) {
 }
 
 function renderProviderPage() {
-  const { providers = [], installed = [], can_manage_packages: canManage, native_runtime: nativeRuntime = false, needs_reinstall: needsReinstall = [], auto_repair: repairs = {}, error } = componentView;
+  const { providers = [], installed = [], error } = componentView;
   const container = byId('component-rows');
-  const previousCards = new Map(providerCards);
   const previousDeclarations = new Map(declarationCards);
   const active = document.activeElement;
   const editingPath = active && [...previousDeclarations].find(([, entry]) => entry.pathInput === active);
@@ -650,7 +580,7 @@ function renderProviderPage() {
   container.replaceChildren();
   providerCards.clear();
   declarationCards.clear();
-  message('components-warning', error || (canManage || nativeRuntime ? '' : text.packageUnavailable));
+  message('components-warning', error);
   const offers = Array.isArray(declarationView.offers) ? declarationView.offers : [];
   const usedOffers = new Set();
   const unavailable = [];
@@ -680,9 +610,6 @@ function renderProviderPage() {
       }
       continue;
     }
-    const previous = previousCards.get(provider.id);
-    const operation = previous?.operation ?? operationPanel();
-    showAutoRepair(operation, repairs[provider.id]);
     const row = element('article', 'card provider-card');
     const mark = element('span', `provider-mark is-${provider.tone}`, provider.initial);
     mark.setAttribute('aria-hidden', 'true');
@@ -702,39 +629,23 @@ function renderProviderPage() {
     quota.wrapper.title = text.quotaHint;
     if (sdk) checks.append(adapter.wrapper);
     if (provider.quota) checks.append(quota.wrapper);
-    // Native runtime には SDK パッケージがないため、公式 CLI の有無だけを案内する。
-    const cliMissing = nativeRuntime && sdk && probe?.system_cli === false && probe.bundled_cli === false;
-    const availability = element('p', 'hint', sdk && !nativeRuntime ? text.adapterUnavailable : text.childTurnsUnavailable);
-    const versions = provider.packages.map((pkg) => probe?.packages[pkg]).filter(Boolean);
-    const needsRepair = needsReinstall.includes(provider.id)
-      || (versions.length > 0 && (versions.length < provider.packages.length || !probe.sdk_importable));
-    const details = sdk
-      ? renderPackageDetails(provider, probe, versions, canManage, needsRepair)
-      : renderManagedCli(provider, probe);
-    details.open = previous?.details.open ?? false;
+    const cliAvailable = probe?.system_cli || probe?.managed_available;
+    const availability = element('p', 'hint', text.childTurnsUnavailable);
     const runtime = element('fieldset', 'form');
-    if (sdk && canManage && (needsRepair || (probe && !versions.length))) {
-      runtime.append(primaryInstall(provider,
-        needsRepair ? text.needsReinstall : text.notInstalled,
-        needsRepair ? text.repair : text.install,
-        text.installPackagesHint(provider.packages.join(', '))));
-    }
-    if (cliMissing) {
-      const status = element('div', 'status-row');
-      status.append(element('span', 'row-status', text.cliNotInstalled));
-      runtime.append(status, element('p', 'hint', text.nativeCliMissing));
-    } else if (probe && (sdk || probe.managed_available || provider.local_login)) {
-      runtime.append(cliChoice(provider, probe));
-    }
-    if (!(nativeRuntime && sdk)) runtime.append(details);
+    const status = element('div', 'status-row');
+    status.append(element('span', 'row-status', cliAvailable
+      ? [text.cliFound, probe.system_version].filter(Boolean).join(' · ')
+      : text.cliNotInstalled));
+    runtime.append(status);
+    if (!cliAvailable && sdk) runtime.append(element('p', 'hint', text.nativeCliMissing));
+    if (!sdk) runtime.append(renderManagedCli(provider, probe));
 
     const body = element('div', 'card-body form');
-    body.append(login, checks, availability, runtime, operation.panel);
+    body.append(login, checks, availability, runtime);
     row.append(header, body);
     container.append(row);
-    const cliAvailable = probe?.choice === 'system' ? probe.system_cli : probe?.bundled_cli;
     const card = {
-      provider, login, details, runtime, cliAvailable, operation,
+      provider, login, runtime, cliAvailable,
       adapter: adapter.input, quota: quota.input, unavailable: availability,
     };
     providerCards.set(provider.id, card);
@@ -760,7 +671,7 @@ function renderProviderPage() {
 
 function updateProviderRuntimeControls() {
   const loginBusy = startingLogins.size > 0 || [...loginStates.values()].some((view) => view.state === 'running');
-  const changing = closed || componentsBusy || componentsLoading || autoRepairsPending();
+  const changing = closed || componentsLoading;
   for (const { provider, runtime, loginButton, primaryLoginButton, cancelButton } of [...providerCards.values(), ...declarationCards.values()]) {
     if (runtime) runtime.disabled = changing || loginBusy;
     if (loginButton) loginButton.disabled = changing || startingLogins.has(provider.id);
@@ -869,7 +780,7 @@ async function watchLogin(provider) {
 }
 
 function startLogin(provider) {
-  if (componentsBusy || componentsLoading || closed || startingLogins.has(provider)) return;
+  if (componentsLoading || closed || startingLogins.has(provider)) return;
   startingLogins.add(provider);
   updateProviderRuntimeControls();
   operate('components-message', null, async () => {
@@ -920,7 +831,7 @@ async function loadComponents(endpoint = 'components') {
 }
 
 function refreshComponents(endpoint) {
-  if (componentsBusy || componentsLoading) return;
+  if (componentsLoading) return;
   componentsLoading = true;
   updateProviderRuntimeControls();
   return operate('components-message', null, async () => {
@@ -933,23 +844,6 @@ function refreshComponents(endpoint) {
       updateProviderRuntimeControls();
     }
   });
-}
-
-function watchAutoRepairs() {
-  if (closed || activePage !== 'providers' || repairPollPending || !autoRepairsPending()) return;
-  repairPollPending = true;
-  setTimeout(async () => {
-    repairPollPending = false;
-    if (closed || activePage !== 'providers') return;
-    await refreshComponents();
-    if (closed || activePage !== 'providers') return;
-    if (autoRepairsPending()) {
-      watchAutoRepairs();
-    } else {
-      await operate('provider-policy-message', null, refreshProviderPolicy);
-      loadProviderLogins(providerVisit);
-    }
-  }, 1000);
 }
 
 function textLine(tag, className, value) {
@@ -998,74 +892,13 @@ async function enterProviders() {
   await refreshComponents();
   await loadHostDeclarations();
   if (closed || activePage !== 'providers' || visit !== providerVisit) return;
-  if (autoRepairsPending()) watchAutoRepairs();
-  else loadProviderLogins(visit);
+  loadProviderLogins(visit);
 }
 
 function loadProviderLogins(visit) {
   for (const { provider, declaration } of [...providerCards.values(), ...declarationCards.values()]) {
     if (provider.local_login && (declaration || provider.login?.status?.length)) checkLogin(provider.id, visit);
     else if (provider.local_login) setLogin(provider.id, { state: 'unknown' });
-  }
-}
-
-async function refreshProviderPolicy() {
-  if (policyDirty) {
-    availableAdapters = (await api('policy')).available_adapters;
-    updateProviderPolicyControls();
-  } else {
-    await loadPolicy();
-  }
-}
-
-async function streamComponentChange(operation, provider, change, interrupt) {
-  const response = await request('components', { provider, change, interrupt }, true);
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  const lines = [];
-  let pending = '';
-  let result;
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    pending += value;
-    const events = pending.split('\n');
-    pending = events.pop();
-    for (const line of events) {
-      const event = JSON.parse(line);
-      if (event.event === 'result') result = event;
-      else if (event.event === 'progress') lines.push(event.message);
-    }
-    if (lines.length > 100) lines.splice(0, lines.length - 100);
-    operation.details.hidden = lines.length === 0;
-    operation.preview.textContent = lines.slice(-5).join('\n');
-    operation.log.textContent = lines.join('\n');
-    operation.log.scrollTop = operation.log.scrollHeight;
-  }
-  if (!result) throw new Error(text.progressEnded);
-  return result;
-}
-
-async function changeComponent(provider, change) {
-  if (componentsBusy || componentsLoading || closed) return;
-  const operation = providerCards.get(provider).operation;
-  componentsBusy = true;
-  updateProviderRuntimeControls();
-  try {
-    const interrupt = await confirmInterruption();
-    if (interrupt === null) return;
-    if (await applyCardChange(operation, () => streamComponentChange(operation, provider, change, interrupt))) {
-      setLogin(provider, { state: 'unknown' });
-    }
-    if (closed) return;
-    await operate('components-message', null, async () => {
-      await loadComponents();
-      await refreshProviderPolicy();
-    });
-  } catch (error) {
-    setOperationResult(operation, false, error.message);
-  } finally {
-    componentsBusy = false;
-    updateProviderRuntimeControls();
   }
 }
 

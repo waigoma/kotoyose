@@ -17,7 +17,7 @@ const status = {
   version: 'test',
   runner_bytes: 0,
 };
-const emptyComponents = { providers: [], installed: [], needs_reinstall: [] };
+const emptyComponents = { providers: [], installed: [], };
 
 class Element {
   children = [];
@@ -631,11 +631,9 @@ const component = {
       login: { cli_name: 'Claude Code', command: ['claude', 'auth', 'login', '--claudeai'], status: ['auth', 'status', '--json'] },
     }],
     installed: [{
-      id: 'claude', packages: { 'claude-agent-sdk': '1' }, system_cli: true, system_version: null,
-      bundled_cli: true, choice: 'bundled', turns_supported: true, sdk_importable: true,
+      id: 'claude', system_cli: true, system_version: null,
+      turns_supported: true,
     }],
-    can_manage_packages: true,
-    needs_reinstall: ['claude'],
     error: null,
 };
 
@@ -652,117 +650,7 @@ function insideDetails(node) {
 const findButton = (card, label) => card.querySelectorAll('button').find((item) => item.textContent === label);
 const cardResult = (card) => card.querySelectorAll('p').find((item) => item.className === 'component-result');
 
-test('Providers collapses package details and runs CLI version checks only on Check', async () => {
-  const ui = browser(({ path }) => {
-    if (path === '/api/session') return [200, { token: 'session-token' }];
-    if (path === '/api/status') return [200, status];
-    if (path === '/api/components' || path === '/api/components/check') return [200, component];
-    if (path === '/api/policy') return [200, policyRead()];
-    if (path === '/api/login/status/claude') return [200, { state: 'logged_out' }];
-    assert.fail(path);
-  });
-  await flush();
-  ui.showProviders();
-  await flush();
-  assert.equal(ui.requests.filter(({ path }) => path === '/api/components').length, 1);
-  assert.equal(ui.requests.some(({ path }) => path === '/api/components/check'), false);
-  const [card] = ui.elements.get('component-rows').querySelectorAll('article');
-  const repair = findButton(card, 'Repair');
-  assert.match(repair.className, /\bbtn-primary\b/);
-  assert.equal(insideDetails(repair), false);
-  assert.ok(repair.parentElement.children.some((element) => element.textContent === 'Needs reinstall'));
-  assert.equal(card.querySelectorAll('details')[0].open, false);
-  ui.elements.get('refresh-components').onclick();
-  await flush();
-  assert.equal(ui.requests.filter(({ path }) => path === '/api/components/check').length, 1);
-});
-
-test('Providers polls automatic reinstall and offers Repair after a failure', async () => {
-  for (const outcome of ['done', 'failed']) {
-    let phase = 'pending';
-    const ui = browser(({ path, method, body }) => {
-      if (path === '/api/session') return [200, { token: 'session-token' }];
-      if (path === '/api/status') return [200, status];
-      if (path === '/api/policy') return [200, policyRead()];
-      if (path === '/api/login/status/claude') return [200, { state: 'logged_out' }];
-      if (path === '/api/components' && method === 'POST') {
-        assert.equal(body.provider, 'claude');
-        phase = undefined;
-        return [200, new ReadableStream({ start(controller) {
-          const result = { event: 'result', ok: true, message: 'Reinstalled manually.' };
-          controller.enqueue(new TextEncoder().encode(JSON.stringify(result) + '\n'));
-          controller.close();
-        } })];
-      }
-      if (path === '/api/components') return [200, {
-        ...component,
-        installed: phase === 'installing' ? [] : component.installed,
-        can_manage_packages: phase !== 'installing',
-        needs_reinstall: phase && phase !== 'done' ? ['claude'] : [],
-        auto_repair: phase ? { claude: phase } : {},
-      }];
-      assert.fail(path);
-    });
-    await flush();
-    ui.showProviders();
-    await flush();
-    const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
-    assert.match(cardResult(card()).textContent, /Waiting to reinstall/);
-    phase = 'installing';
-    await ui.timeouts.shift()();
-    assert.match(cardResult(card()).textContent, /Reinstalling automatically/);
-    assert.equal(ui.elements.get('refresh-components').disabled, true);
-    phase = outcome;
-    await ui.timeouts.shift()();
-    assert.equal(ui.timeouts.length, 0);
-    assert.equal(ui.elements.get('refresh-components').disabled, false);
-    if (outcome === 'done') {
-      assert.match(cardResult(card()).textContent, /Reinstalled automatically/);
-      assert.equal(findButton(card(), 'Repair'), undefined);
-    } else {
-      assert.match(cardResult(card()).textContent, /Automatic reinstall failed/);
-      await findButton(card(), 'Repair').listeners.get('click')();
-      assert.match(cardResult(card()).textContent, /Reinstalled manually/);
-    }
-  }
-});
-
-test('SDK install is visible when missing and installed packages put Update and Remove in details', async () => {
-  let installed = false;
-  const ui = browser(({ path }) => {
-    if (path === '/api/session') return [200, { token: 'session-token' }];
-    if (path === '/api/status') return [200, status];
-    if (path === '/api/policy') return [200, policyRead()];
-    if (path === '/api/login/status/claude') return [200, { state: 'logged_out' }];
-    if (path === '/api/components' || path === '/api/components/check') return [200, {
-      ...component, needs_reinstall: [],
-      installed: installed ? component.installed : [{
-        ...component.installed[0], packages: { 'claude-agent-sdk': null }, sdk_importable: false,
-      }],
-    }];
-    assert.fail(path);
-  });
-  await flush();
-  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
-  const install = findButton(card(), 'Install');
-  assert.match(install.className, /\bbtn-primary\b/);
-  assert.equal(insideDetails(install), false);
-  assert.ok(install.parentElement.children.some((item) => item.textContent === 'Not installed'));
-  assert.ok(card().querySelectorAll('p').some((item) => item.textContent.includes('Installs claude-agent-sdk')));
-  const login = findButton(card(), 'Log in');
-  assert.match(login.className, /\bbtn-primary\b/);
-  assert.equal(insideDetails(login), false);
-
-  installed = true;
-  await ui.elements.get('refresh-components').onclick();
-  assert.equal(findButton(card(), 'Install'), undefined);
-  assert.equal(findButton(card(), 'Repair'), undefined);
-  assert.equal(insideDetails(findButton(card(), 'Update')), true);
-  assert.equal(insideDetails(findButton(card(), 'Remove')), true);
-  assert.equal(card().querySelectorAll('details')[0].open, false);
-});
-
-test('a CLI-only catalog row shows its pin and manual login while child turns are unavailable', async () => {
+test('a CLI-only catalog row shows its pin and manual login without package controls', async () => {
   let installed = false;
   const provider = {
     id: 'example', name: 'Example', initial: 'E', tone: 'cli', driver: 'cli.acp',
@@ -774,7 +662,7 @@ test('a CLI-only catalog row shows its pin and manual login while child turns ar
     if (path === '/api/status') return [200, status];
     if (path === '/api/components' || path === '/api/components/check') return [200, {
       ...component, providers: [provider],
-      installed: [{ id: provider.id, choice: 'bundled', managed_available: true, bundled_cli: installed }],
+      installed: [{ id: provider.id, system_cli: installed, managed_available: true }],
     }];
     if (path === '/api/policy') return [200, policyRead()];
     assert.fail(path);
@@ -787,7 +675,7 @@ test('a CLI-only catalog row shows its pin and manual login while child turns ar
   assert.ok(rows.querySelectorAll('p').some((p) => p.textContent.includes('example sign-in')));
   assert.ok(rows.querySelectorAll('p').some((p) => p.textContent === '1.2.3'));
   assert.equal(findButton(rows, 'Install'), undefined);
-  assert.equal(rows.querySelectorAll('input').length, 1);
+  assert.equal(rows.querySelectorAll('input').length, 0);
 
   installed = true;
   await ui.elements.get('refresh-components').onclick();
@@ -795,7 +683,7 @@ test('a CLI-only catalog row shows its pin and manual login while child turns ar
   assert.equal(findButton(rows, 'Remove'), undefined);
 });
 
-test('native runtime keeps Claude and Codex cards and guides a missing official CLI', async () => {
+test('native provider cards keep CLI status and policy without package Install, Repair, or Remove controls', async () => {
   const providers = ['claude', 'codex'].map((id) => ({
     ...component.providers[0], id, name: id === 'claude' ? 'Claude' : 'Codex',
     driver: id === 'claude' ? 'claude.agent-sdk' : 'codex.app-server',
@@ -812,10 +700,10 @@ test('native runtime keeps Claude and Codex cards and guides a missing official 
       return [200, { state: 'unsupported', message: 'Log in using the provider CLI in a terminal, then retry.' }];
     }
     if (path === '/api/components' || path === '/api/components/check') return [200, {
-      providers, native_runtime: true, can_manage_packages: false, needs_reinstall: [],
+      providers, native_runtime: true,
       installed: providers.map(({ id }) => ({
-        id, packages: {}, system_cli: installed, system_version: installed ? '2.0.0' : null,
-        bundled_cli: false, choice: 'system', turns_supported: true, sdk_importable: installed,
+        id, system_cli: installed, system_version: installed ? '2.0.0' : null,
+        turns_supported: true,
         managed_available: false,
       })),
     }];
@@ -834,87 +722,21 @@ test('native runtime keeps Claude and Codex cards and guides a missing official 
     assert.ok(copy(card).includes('CLI not installed'));
     assert.ok(copy(card).includes('Official CLI not found on PATH. Install it in a terminal, then click Check.'));
     assert.equal(copy(card).some((line) => /SDK|Child turns are not enabled/.test(line)), false);
-    assert.equal(findButton(card, 'Install'), undefined);
+    for (const label of ['Install', 'Repair', 'Remove', 'Update']) assert.equal(findButton(card, label), undefined);
+    assert.equal(card.querySelectorAll('input').length, 2);
   }
 
+  assert.equal(ui.requests.filter(({ path }) => path === '/api/components/check').length, 0);
   installed = true;
   await ui.elements.get('refresh-components').onclick();
+  assert.equal(ui.requests.filter(({ path }) => path === '/api/components/check').length, 1);
   for (const card of cards()) {
     assert.equal(copy(card).includes('CLI not installed'), false);
     assert.ok(copy(card).some((line) => line.includes('System CLI · 2.0.0')));
-    assert.equal(copy(card).some((line) => /SDK/.test(line)), false);
+    assert.equal(copy(card).some((line) => /SDK|Bundled CLI|Use the installed CLI/.test(line)), false);
+    for (const label of ['Install', 'Repair', 'Remove', 'Update']) assert.equal(findButton(card, label), undefined);
+    assert.equal(card.querySelectorAll('input').length, 2);
   }
-});
-
-test('package progress and its result stay in the changed card and reset on its next action', async () => {
-  const second = {
-    ...component.providers[0], id: 'other', name: 'Other', driver: 'other.sdk', local_login: false,
-  };
-  const requests = [];
-  let output;
-  const ui = browser(({ path, method, body }) => {
-    if (path === '/api/session') return [200, { token: 'session-token' }];
-    if (path === '/api/status') return [200, status];
-    if (path === '/api/policy') return [200, policyRead()];
-    if (path === '/api/login/status/claude') return [200, { state: 'logged_out' }];
-    assert.equal(path, '/api/components');
-    if (method === 'POST') {
-      requests.push(body.provider);
-      return [200, new ReadableStream({ start(controller) { output = controller; } })];
-    }
-    return [200, {
-      ...component, providers: [component.providers[0], second],
-      installed: [...component.installed, { ...component.installed[0], id: second.id }],
-    }];
-  });
-  await flush();
-  const cards = () => ui.elements.get('component-rows').querySelectorAll('article');
-  const click = (index, label) => findButton(cards()[index], label).listeners.get('click')();
-  const progress = (index) => cards()[index].querySelectorAll('details').find((node) => node.className === 'component-output');
-  const emit = (...events) => output.enqueue(new TextEncoder().encode(events.map((event) => JSON.stringify(event) + '\n').join('')));
-  const finish = (ok, message) => {
-    emit({ event: 'result', ok, message });
-    output.close();
-  };
-
-  const install = click(0, 'Repair');
-  await flush();
-  assert.equal(cardResult(cards()[0]).textContent, 'Applying change…');
-  assert.equal(cardResult(cards()[1]).textContent, '');
-  emit(...Array.from({ length: 106 }, (_, i) => ({ event: 'progress', message: `Line ${i + 1}` })));
-  await flush();
-  assert.equal(progress(0).hidden, false);
-  assert.equal(progress(0).open, false);
-  assert.equal(progress(0).querySelectorAll('span')[0].textContent, 'Line 102\nLine 103\nLine 104\nLine 105\nLine 106');
-  const lines = progress(0).querySelectorAll('pre')[0].textContent.split('\n');
-  assert.equal(lines.length, 100);
-  assert.equal(lines[0], 'Line 7');
-  assert.equal(progress(1).hidden, true);
-  progress(0).open = true;
-  finish(false, 'pip failed.');
-  await install;
-  assert.equal(progress(0).open, true);
-  assert.equal(cardResult(cards()[0]).textContent, 'Failed. pip failed.');
-  assert.ok(cardResult(cards()[0]).attributes.has('data-error'));
-
-  const update = click(1, 'Update');
-  await flush();
-  finish(true, 'Packages updated.');
-  await update;
-  assert.equal(cardResult(cards()[0]).textContent, 'Failed. pip failed.');
-  assert.equal(cardResult(cards()[1]).textContent, 'Succeeded. Packages updated.');
-  assert.equal(cardResult(cards()[1]).attributes.has('data-error'), false);
-
-  const retry = click(0, 'Repair');
-  await flush();
-  assert.equal(progress(0).hidden, true);
-  assert.equal(progress(0).open, false);
-  assert.equal(progress(0).querySelectorAll('pre')[0].textContent, '');
-  finish(true, 'Packages repaired.');
-  await retry;
-  assert.equal(cardResult(cards()[0]).textContent, 'Succeeded. Packages repaired.');
-  assert.deepEqual(requests, ['claude', 'other', 'claude']);
-  assert.equal(ui.elements.get('components-message').textContent, '');
 });
 
 test('provider toggles save driver and quota names independently of a Workspace draft', async () => {
@@ -1111,10 +933,8 @@ test('a stored catalog error is shown and a matching declaration replaces its bu
       ],
       installed: [
         component.installed[0],
-        { id: 'cursor', packages: {}, system_cli: false, bundled_cli: false, choice: 'bundled', turns_supported: false, sdk_importable: false, managed_available: false },
+        { id: 'cursor', system_cli: false, turns_supported: false, managed_available: false },
       ],
-      can_manage_packages: true,
-      needs_reinstall: [],
     }];
     if (path === '/api/provider-declarations') {
       return [200, {
@@ -1161,11 +981,10 @@ for (const displayName of ['Grok Build', '  gRoK bUiLd  ']) {
       if (path === '/api/components') return [200, {
         providers,
         installed: providers.map(({ id }) => ({
-          id, packages: {}, system_cli: false, bundled_cli: false,
-          choice: 'bundled', turns_supported: false, sdk_importable: false,
+          id, system_cli: false,
+          turns_supported: false,
           managed_available: false,
         })),
-        can_manage_packages: true, needs_reinstall: [],
       }];
       if (path === '/api/provider-declarations') return [200, {
         offers: [{
@@ -1923,10 +1742,10 @@ test('bundled host declarations merge with the matching available built-in card'
     if (path === '/api/status') return [200, status];
     if (path === '/api/policy') return [200, policyRead()];
     if (path === '/api/components') return [200, {
-      providers: catalog, native_runtime: true, can_manage_packages: false, needs_reinstall: [],
+      providers: catalog, native_runtime: true,
       installed: catalog.map(({ id }) => ({
-        id, packages: {}, system_cli: true, bundled_cli: false, choice: 'system',
-        turns_supported: true, sdk_importable: false, managed_available: true,
+        id, system_cli: true,
+        turns_supported: true, managed_available: true,
       })),
     }];
     if (path === '/api/provider-declarations') return [200, { offers }];

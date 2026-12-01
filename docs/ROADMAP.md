@@ -26,7 +26,7 @@ Python ランタイムと同梱 Python を除去し、TLS は OpenSSL に依存�
 ## v2.0 リリース前の残作業
 
 - [ ] Child (win) の E2E: turn、skill の展開、pinned CLI の削除 (`node tests/smoke/e2e-v2.mjs --only win-claude,win-grok`)。
-- [ ] 本番の MCP で `secret:` 参照が turn 内で解決されることの確認 (Secrets へ移行後に `--only secretary-chat`)。
+- [x] 本番の MCP で `secret:` 参照が turn 内で解決されることの確認 (Secrets へ移行後に `--only secretary-chat`)。
 - [ ] PostgreSQL に保存した管理型の本文が再起動後も残ることの確認。
 - [ ] Child の v1 の名残 (SDK パッケージ管理・自動修復の UI と API) の削除と、win での確認。
 - [ ] タグ付けと公開エクスポートの検査。

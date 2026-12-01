@@ -39,7 +39,6 @@ pub const APP_RESTART: &str = "Restarting Kotoyose Child.";
 pub const RESTART_UNNEEDED: &str = "The app already uses the installed build.";
 pub const UPDATE_UNAVAILABLE: &str = "The update is unavailable. Refresh Settings and try again.";
 pub const APP_EXIT: &str = "Closing Kotoyose Child.";
-pub const COMPONENT_CLI_CHANGED: &str = "CLI preference saved. Reconnecting to the host.";
 pub const COMPONENT_UNKNOWN: &str = "Unknown provider.";
 pub const COMPONENT_BUSY: &str = "A component change is already in progress.";
 pub const LOGIN_NOT_WAITING: &str = "No local login is waiting for input.";

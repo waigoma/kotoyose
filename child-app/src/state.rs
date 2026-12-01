@@ -362,13 +362,6 @@ impl Settings {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CliChoice {
-    Bundled,
-    System,
-}
-
 pub static SAVE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub fn settings(home: &Path) -> Result<Settings> {
