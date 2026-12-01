@@ -1,7 +1,7 @@
 import { text } from './text.js';
 import { byId, message, show } from './view.js';
 import { api, closed, hasSession, operate } from './session.js';
-import { activePage, selectPage } from './main.js';
+import { activePage, selectPage } from './nav.js';
 import { renderAppUpdate } from './pages/settings.js';
 import { dot, statusChip } from './console/components/badge.js';
 import { errorState, notice } from './console/components/states.js';

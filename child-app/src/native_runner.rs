@@ -755,7 +755,7 @@ fn provider_declaration_id<'a>(home: &Path, payload: &'a Value, provider: &'a st
     }
 }
 
-fn probe_env() -> BTreeMap<String, String> {
+pub(crate) fn probe_env() -> BTreeMap<String, String> {
     let mut env = isolation::safe_env()
         .into_iter()
         .map(|(key, value)| {
@@ -821,6 +821,54 @@ fn resolve_quota(
         auth_file,
         fetch_quota: true,
     })
+}
+
+pub(crate) fn declaration_login_status(
+    home: &Path,
+    id: &str,
+) -> Result<(Vec<String>, Duration, String)> {
+    let fingerprint = state::Host::load(home)?.fingerprint;
+    let row = approved_declaration(home, &fingerprint, id, None)?;
+    ensure!(!row.status.argv.is_empty(), "empty status command");
+    let mut argv = official::resolve_declaration_command(
+        home,
+        &row,
+        &Settings::load(home).unwrap_or_default(),
+    )?
+    .argv;
+    let login = argv
+        .iter()
+        .chain(&row.login.argv)
+        .map(|arg| terminal_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let login = if cfg!(windows) && login.starts_with('\'') {
+        format!("& {login}")
+    } else {
+        login
+    };
+    argv.extend(row.status.argv);
+    Ok((
+        argv,
+        Duration::from_secs(u64::from(row.status.timeout_seconds)),
+        login,
+    ))
+}
+
+fn terminal_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/_-.=:".contains(&byte))
+    {
+        return arg.to_owned();
+    }
+    let escaped = if cfg!(windows) {
+        arg.replace('\'', "''")
+    } else {
+        arg.replace('\'', "'\\''")
+    };
+    format!("'{escaped}'")
 }
 
 fn resolve_status(

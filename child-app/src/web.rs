@@ -206,6 +206,9 @@ async fn guard(State(web): State<Web>, request: Request, next: Next) -> Response
                 && (path.ends_with("/install") || path.ends_with("/update"));
             let deadline = Duration::from_secs(if running_installer {
                 280
+            } else if path.starts_with("/api/login/status/") {
+                // 宣言の status コマンドには最大 120 秒が許可される。
+                125
             } else if declarations {
                 95
             } else {
@@ -278,6 +281,19 @@ const CONSOLE_MODULES: &[(&str, &str)] = &[
 const CHILD_MODULES: &[(&str, &str)] = &[
     ("/js/main.js", include_str!("web/js/main.js")),
     (
+        "/js/providers/login.js",
+        include_str!("web/js/providers/login.js"),
+    ),
+    (
+        "/js/providers/declaration-card.js",
+        include_str!("web/js/providers/declaration-card.js"),
+    ),
+    (
+        "/js/pages/providers.js",
+        include_str!("web/js/pages/providers.js"),
+    ),
+    ("/js/nav.js", include_str!("web/js/nav.js")),
+    (
         "/js/pages/connection.js",
         include_str!("web/js/pages/connection.js"),
     ),
@@ -337,15 +353,6 @@ fn router(web: Web) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
                     include_str!("web/style.css"),
-                )
-            }),
-        )
-        .route(
-            "/providers.js",
-            get(async || {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("web/providers.js"),
                 )
             }),
         )

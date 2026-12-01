@@ -212,6 +212,7 @@ export const text = {
   nativeCliMissing: "Official CLI not found on PATH. Install it in a terminal, then click Check.",
   logIn: "Log in",
   loggedIn: "Logged in",
+  loginInTerminal: (command) => `ターミナルで ${command} を実行してログインしてください`,
   loggedOut: "Not logged in",
   loginStarting: "Login in progress",
   cancelLogin: "Cancel",

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{path::Path, process::Stdio, time::Duration};
 
 use super::{ApiError, Input, Web};
 use crate::{components, messages};
@@ -48,7 +48,46 @@ pub(super) async fn check(
     RoutePath(provider): RoutePath<String>,
     Input(_): Input<Start>,
 ) -> Result<Json<Value>, ApiError> {
-    instructions(&web.home, &provider)
+    let mut view = instructions(&web.home, &provider)?;
+    let status = if let Some(entry) = components::provider(&provider) {
+        entry
+            .login_status(&web.home)
+            .map(|(argv, deadline)| (argv, deadline, None))
+    } else {
+        crate::native_runner::declaration_login_status(&web.home, &provider)
+            .ok()
+            .map(|(argv, deadline, login)| (argv, deadline, Some(login)))
+    };
+    if let Some((argv, deadline, login)) = status {
+        if let Some(login) = login {
+            view["command"] = json!(login);
+        }
+        if let Some(state) = checked_state(&argv, deadline).await {
+            view["state"] = json!(state);
+            view.0
+                .as_object_mut()
+                .expect("login instructions object")
+                .remove("message");
+        }
+    }
+    Ok(view)
+}
+
+async fn checked_state(argv: &[String], deadline: Duration) -> Option<&'static str> {
+    let (binary, args) = argv.split_first()?;
+    let mut command = components::command(Path::new(binary));
+    command
+        .args(args)
+        .env_clear()
+        .envs(crate::native_runner::probe_env())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let exit = tokio::time::timeout(deadline, command.status())
+        .await
+        .ok()?
+        .ok()?;
+    exit.code()
+        .map(|code| if code == 0 { "logged_in" } else { "logged_out" })
 }
 
 pub(super) async fn start(

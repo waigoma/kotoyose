@@ -1,7 +1,7 @@
 import { text } from '../text.js';
 import { byId, message, show } from '../view.js';
 import { api, closeSession, closed, operate, request } from '../session.js';
-import { activePage } from '../main.js';
+import { activePage } from '../nav.js';
 import { refreshStatus } from '../status.js';
 import { confirmInterruption } from './connection.js';
 

@@ -700,17 +700,84 @@ async fn pure_rust_login_returns_cli_instructions_and_rejects_unknown_providers(
         ("grok", "grok login"),
         ("cursor", "agent login"),
     ] {
-        for path in [
-            format!("/api/login/{provider}"),
-            format!("/api/login/status/{provider}"),
-        ] {
-            let response = call_api(&app, &access, &token, &path, Some(json!({}))).await;
-            assert_eq!(response.status(), StatusCode::OK);
-            let body = body_json(response).await;
-            assert_eq!(body["state"], "unsupported");
-            assert_eq!(body["command"], command);
-        }
+        let path = format!("/api/login/{provider}");
+        let response = call_api(&app, &access, &token, &path, Some(json!({}))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["state"], "unsupported");
+        assert_eq!(body["command"], command);
     }
     let response = call_api(&app, &access, &token, "/api/login/unknown", Some(json!({}))).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn login_check_classifies_real_cli_exit_codes_and_missing_commands() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let cli = home.path().join("fake-codex");
+    let mut settings = crate::state::Settings::default();
+    settings.provider_installs.insert(
+        "codex-cli".into(),
+        crate::state::ProviderInstallConfig {
+            source: crate::state::InstallSource::Custom,
+            custom_path: Some(cli.to_string_lossy().into_owned()),
+        },
+    );
+    settings
+        .save(home.path(), &crate::state::settings_revision(home.path()).0)
+        .unwrap();
+    let (access, _, app) = test_router(home.path().into());
+    let now = Instant::now();
+    let code = access.issue(now).unwrap();
+    let token = access.exchange(&code, now).unwrap().unwrap();
+
+    for (exit, expected) in [
+        (None, "unsupported"),
+        (Some(0), "logged_in"),
+        (Some(1), "logged_out"),
+    ] {
+        if let Some(exit) = exit {
+            std::fs::write(
+                &cli,
+                format!("#!/bin/sh\n[ \"$*\" = 'login status' ] || exit 99\nexit {exit}\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let response = call_api(
+            &app,
+            &access,
+            &token,
+            "/api/login/status/codex",
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["state"], expected);
+        assert_eq!(body["command"], "codex login");
+    }
+
+    let response = call_api(
+        &app,
+        &access,
+        &token,
+        "/api/login/status/agy",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(body_json(response).await["state"], "unsupported");
+
+    let response = call_api(
+        &app,
+        &access,
+        &token,
+        "/api/login/status/unknown",
+        Some(json!({})),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

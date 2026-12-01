@@ -34,5 +34,5 @@ registerHooks({
 export async function loadChild() {
   const query = '?test=' + ++instance;
   await import('/js/main.js' + query);
-  return import(web.href + 'providers.js' + query);
+  return import('/js/pages/providers.js' + query);
 }

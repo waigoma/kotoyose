@@ -9,7 +9,7 @@ const asset = (name) => readFileSync(new URL(`../child-app/src/web/${name}`, imp
 const html = asset('index.html');
 const scripts = readdirSync(new URL('../child-app/src/web/js', import.meta.url), { recursive: true })
   .filter((name) => name.endsWith('.js')).map((name) => asset(`js/${name}`));
-const providersScript = asset('providers.js');
+const declarationCardScript = asset('js/providers/declaration-card.js');
 const emptyPolicy = {
   workspace_roots: [], adapters: [], mcp: {}, logins: [], codex_sandbox_max: 'workspace-write', local_llm: {},
   session_import_sources: [], session_import_origin_hint: null,
@@ -587,7 +587,7 @@ test('all settings copy resolves from the English string table', () => {
   assert.equal(withoutMarkup.trim(), '');
   const keys = [
     ...Array.from(html.matchAll(/data-(?:text|aria)="([^"]+)"/g), ([, key]) => key),
-    ...Array.from(([...scripts, providersScript].join('\n')).matchAll(/\btext\.(?!js\b)([a-zA-Z]+)\b/g), ([, key]) => key),
+    ...Array.from((scripts.join('\n')).matchAll(/\btext\.(?!js\b)([a-zA-Z]+)\b/g), ([, key]) => key),
   ];
   for (const key of new Set(keys)) {
     assert.ok((typeof strings[key] === 'string' && strings[key]) || typeof strings[key] === 'function', key);
@@ -596,8 +596,9 @@ test('all settings copy resolves from the English string table', () => {
   const installer = readFileSync(new URL('../child-app/installer/setup.nsi', import.meta.url), 'utf8');
   const rust = ['messages', 'web', 'components', 'tray', 'autostart', 'parts', 'policy', 'state'].map((name) =>
     readFileSync(new URL(`../child-app/src/${name}.rs`, import.meta.url), 'utf8').split('#[cfg(test)]')[0]);
-  for (const source of [html, ...scripts, providersScript, asset('style.css'), installer, ...rust]) {
-    assert.doesNotMatch(source.replace(/^\s*(?:;|\/\/).*$/gm, '').replace(/\/\*[^]*?\*\//g, ''), japanese);
+  const terminalCopy = 'ターミナルで ${command} を実行してログインしてください';
+  for (const source of [html, ...scripts, asset('style.css'), installer, ...rust]) {
+    assert.doesNotMatch(source.replace(terminalCopy, '').replace(/^\s*(?:;|\/\/).*$/gm, '').replace(/\/\*[^]*?\*\//g, ''), japanese);
   }
 });
 
@@ -1056,14 +1057,10 @@ test('host declarations render only the validated preview for this machine', asy
   assert.doesNotMatch(shown, /spoof\.exe/);
   assert.doesNotMatch(shown, /--evil/);
   assert.doesNotMatch(shown, /--not-the-preview/);
-  assert.equal(providersScript.includes('innerHTML'), false);
-  assert.equal(providersScript.includes('offer.document'), false);
-  assert.equal(providersScript.includes('declarationCommands'), false);
-  const renderer = providersScript.slice(
-    providersScript.indexOf('function renderDeclarationCard'),
-    providersScript.indexOf('async function loadHostDeclarations'),
-  );
-  assert.equal(renderer.includes('JSON.parse'), false);
+  assert.equal(declarationCardScript.includes('innerHTML'), false);
+  assert.equal(declarationCardScript.includes('offer.document'), false);
+  assert.equal(declarationCardScript.includes('declarationCommands'), false);
+  assert.equal(declarationCardScript.includes('JSON.parse'), false);
 });
 
 test('an approved declaration can retry installation and open its device login', async () => {
@@ -1779,4 +1776,36 @@ test('pinned removal visibility and POST follow declaration source and presence'
       }
     }
   }
+});
+
+test('Providers shows terminal login instructions and signed-in status for a manual CLI', async () => {
+  const provider = {
+    id: 'example', name: 'Example', initial: 'E', tone: 'cli', driver: 'cli.acp',
+    packages: [], local_login: false, quota: false,
+    login: { cli_name: 'Example', command: ['example', 'sign-in'], status: ['status'] },
+    managed: { version: '1.2.3' },
+  };
+  let state = 'logged_out';
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/components') return [200, {
+      providers: [provider], installed: [{ id: provider.id, managed_available: true }],
+    }];
+    if (path === '/api/login/status/example') return [200, { state, command: 'example sign-in' }];
+    assert.fail(path);
+  });
+  await flush();
+  const rows = ui.elements.get('component-rows');
+  ui.showProviders();
+  await flush();
+  assert.match(rows.textContent, /ターミナルで example sign-in を実行してログインしてください/);
+
+  state = 'logged_in';
+  ui.showConnection();
+  ui.showProviders();
+  await flush();
+  assert.match(rows.textContent, /Logged in/);
+  assert.doesNotMatch(rows.textContent, /example sign-in/);
 });

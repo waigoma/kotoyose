@@ -74,6 +74,19 @@ pub fn provider(id: &str) -> Option<Provider> {
     catalog().providers.iter().find(|row| row.id == id).cloned()
 }
 
+impl Provider {
+    pub(crate) fn login_status(&self, home: &Path) -> Option<(Vec<String>, Duration)> {
+        let login = self
+            .login
+            .as_ref()
+            .filter(|login| !login.status.is_empty())?;
+        let binary = crate::native_runner::official::resolve_native_cli(home, &self.id, &self.cli);
+        let mut argv = vec![binary.to_str()?.to_owned()];
+        argv.extend(login.status.iter().cloned());
+        Some((argv, Duration::from_secs(15)))
+    }
+}
+
 pub fn command(program: &Path) -> Command {
     let mut command = Command::new(program);
     command.stdin(Stdio::null()).kill_on_drop(true);

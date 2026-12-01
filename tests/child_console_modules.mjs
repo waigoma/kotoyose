@@ -46,18 +46,13 @@ test("Child の全 JS モジュールと相対 import は配信先に登録さ�
     assert.equal(childModules.get(`/js/${file}`), `web/js/${file}`, `CHILD_MODULES: /js/${file}`);
   }
 
-  const providers = web.match(/\.route\(\s*"(\/providers\.js)",\s*get\(async \|\| \{[^}]*include_str!\("([^"]+)"\)/);
-  assert.ok(providers, "/providers.js");
-  const [, providersPath, providersSource] = providers;
-  assert.equal(providersSource, "web/providers.js");
-
-  for (const [path, source] of [...childModules, [providersPath, providersSource]]) {
+  for (const [path, source] of childModules) {
     for (const specifier of imports(source)) {
       if (!/^\.\.?\//.test(specifier)) continue;
       const target = new URL(specifier, `http://child.test${path}`).pathname;
       const registered = target.startsWith("/js/console/")
         ? consoleModules.has(target)
-        : childModules.has(target) || target === providersPath;
+        : childModules.has(target);
       assert.ok(registered, `${path} → ${specifier} (${target})`);
     }
   }

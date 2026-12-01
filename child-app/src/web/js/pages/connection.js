@@ -1,7 +1,7 @@
 import { text } from '../text.js';
 import { byId, message } from '../view.js';
 import { api, operate } from '../session.js';
-import { activePage, selectPage } from '../main.js';
+import { activePage, selectPage } from '../nav.js';
 import { enrollmentNeeded, refreshStatus, statusRequest } from '../status.js';
 
 export async function confirmInterruption() {
