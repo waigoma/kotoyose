@@ -7,6 +7,12 @@
 - **設定ファイル名**: 既定の設定ファイルを `config.v2.yml` から `config.yml` に、暗号化 secret の既定の保存先を `secrets.v2.json` から `secrets.json` に変えました。旧名は読みません。更新時は `config.v2.yml` を `config.yml` に、`secrets.v2.json` を `secrets.json` にリネームし、`KOTOYOSE_CONFIG` や `KOTOYOSE_SECRETS_PATH` で旧名を指定している場合は書き換えてください。設定見本も `config.example.yml` になりました。
 - **v1 からの移行の廃止**: `kotoyose-cli migrate-config` を削除しました。v1 の設定を移行する場合は、2.0.x の `kotoyose-cli` で変換してから更新してください。
 
+### 配布
+
+- **Host のビルド済みバイナリ**: Linux x64 向けの `kotoyose-<版>-linux-x64.tar.gz` と `.sha256` を Release に添付します。サーバー、CLI、設定見本、systemd unit の見本、ライセンスを同梱します。
+- **Linux の静的リンク**: Linux 版の Host と Child を musl で静的リンクし、glibc の版に依存せず起動できるようにしました。
+- **公開 workflow の分割**: Release の作成、Windows インストーラーのビルド、Linux パッケージのビルドと添付を別ジョブに分けました。apt によるインストールをジョブごとにまとめ、制限時間を延長しました。
+
 ## 2.0.1 (2026-12-02)
 
 Windows の Child インストーラーを修正しました。2.0.0 の Release にはインストーラーが添付されていないため、Windows の Child は 2.0.1 を使ってください。
