@@ -366,7 +366,7 @@ async fn native_hello_and_runner_work_without_a_python_bundle() {
                 .await
                 .unwrap();
             let payload = hello.payload().unwrap();
-            assert_eq!(payload["version"], "2.0.0");
+            assert_eq!(payload["version"], env!("CARGO_PKG_VERSION"));
             assert_eq!(payload["platform"], crate::declarations::platform_key());
             assert_eq!(payload["build_id"], crate::update::build_id());
             for feature in [

@@ -7,6 +7,12 @@ version=$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1], "
 scratch=$(mktemp -d)
 trap 'WINEPREFIX="$scratch/prefix" wineserver -k || true; rm -rf -- "$scratch"' EXIT
 export WINEPREFIX="$scratch/prefix" WINEDEBUG=-all
+# Setup opens Settings at the end, and Wine hands the URL to the host's xdg-open.
+# Record it instead, so the test never launches a browser on the build machine.
+mkdir -p "$scratch/host-bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "${0%%/*}/opened-urls"\n' > "$scratch/host-bin/xdg-open"
+chmod +x "$scratch/host-bin/xdg-open"
+export PATH="$scratch/host-bin:$PATH" BROWSER="$scratch/host-bin/xdg-open"
 wineboot -u
 install_dir='C:\KotoyoseChildTest'
 wine "$installer" /S "/D=$install_dir"
@@ -19,3 +25,7 @@ test -f "$uninstaller"
 wine "$uninstaller" /S "_?=$install_dir"
 wineserver -w
 test ! -f "$installed/bin/kotoyose-child-app.exe"
+# The drive root is never an install target. Wine does not surface the exit code reliably.
+wine "$installer" /S '/D=C:\.' || true
+wineserver -w
+test ! -e "$WINEPREFIX/drive_c/$version"

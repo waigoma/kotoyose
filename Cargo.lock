@@ -1386,7 +1386,7 @@ dependencies = [
 
 [[package]]
 name = "kotoyose-child-app"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "kotoyose-cli"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "kotoyose-domain"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "serde",
  "serde_yaml_ng",
@@ -1447,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "kotoyose-protocol"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "kotoyose-runtime"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1496,7 +1496,7 @@ dependencies = [
 
 [[package]]
 name = "kotoyose-server"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1541,7 +1541,7 @@ dependencies = [
 
 [[package]]
 name = "kotoyose-storage"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",

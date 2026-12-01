@@ -199,7 +199,7 @@ async fn health_returns_ok() {
     assert_eq!(response.status(), StatusCode::OK);
     let payload = body_json(response).await;
     assert_eq!(payload["status"], "ok");
-    assert_eq!(payload["version"], "2.0.0");
+    assert_eq!(payload["version"], env!("CARGO_PKG_VERSION"));
 }
 
 #[tokio::test]
