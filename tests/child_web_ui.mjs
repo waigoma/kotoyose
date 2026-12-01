@@ -1097,7 +1097,7 @@ test('an approved declaration can retry installation and open its device login',
       installed = true;
       return [200, { installed }];
     }
-    if (path === '/api/login/status/grok-build') return [200, { state: 'logged_out' }];
+    if (path === '/api/login/status/grok-build') return [200, { state: 'logged_out', command: 'grok login' }];
     if (path === '/api/login/grok-build' && method === 'POST') return [200, { state: 'running' }];
     assert.equal(path, '/api/login/grok-build');
     return [200, { state: 'running', url: 'https://auth.x.ai/device', device_code: 'ABCD-1234' }];
@@ -1122,6 +1122,9 @@ test('an approved declaration can retry installation and open its device login',
   assert.equal(ui.elements.get('components-message').textContent, '');
   assert.equal(findButton(card(), 'Install'), undefined);
   assert.equal(card().querySelectorAll('input')[0].disabled, false);
+  const cardLoginButtons = card().querySelectorAll('button').filter((item) => item.textContent === 'Log in');
+  assert.equal(cardLoginButtons.length, 2);
+  assert.match(card().textContent, /ターミナルで grok login を実行してログインしてください/);
   click('Log in');
   await flush();
   ui.timeouts.shift()();
@@ -1778,12 +1781,16 @@ test('pinned removal visibility and POST follow declaration source and presence'
   }
 });
 
-test('Providers shows terminal login instructions and signed-in status for a manual CLI', async () => {
+test('a manual CLI shows verified login state without login buttons', async () => {
   const provider = {
     id: 'example', name: 'Example', initial: 'E', tone: 'cli', driver: 'cli.acp',
     packages: [], local_login: false, quota: false,
-    login: { cli_name: 'Example', command: ['example', 'sign-in'], status: ['status'] },
+    login: { cli_name: 'Example', command: ['example', 'sign-in'], status: ['status', '--format', 'json'], status_check: true },
     managed: { version: '1.2.3' },
+  };
+  const unchecked = {
+    ...provider, id: 'unchecked', name: 'Unchecked',
+    login: { ...provider.login, status: ['models'], status_check: false },
   };
   let state = 'logged_out';
   const ui = await browser(({ path }) => {
@@ -1791,21 +1798,52 @@ test('Providers shows terminal login instructions and signed-in status for a man
     if (path === '/api/status') return [200, status];
     if (path === '/api/policy') return [200, policyRead()];
     if (path === '/api/components') return [200, {
-      providers: [provider], installed: [{ id: provider.id, managed_available: true }],
+      providers: [provider, unchecked], installed: [provider, unchecked].map(({ id }) => ({ id, managed_available: true })),
     }];
     if (path === '/api/login/status/example') return [200, { state, command: 'example sign-in' }];
     assert.fail(path);
   });
   await flush();
-  const rows = ui.elements.get('component-rows');
+  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
   ui.showProviders();
   await flush();
-  assert.match(rows.textContent, /ターミナルで example sign-in を実行してログインしてください/);
+  assert.match(card().textContent, /ターミナルで example sign-in を実行してログインしてください/);
+
+  assert.equal(findButton(card(), 'Log in'), undefined);
 
   state = 'logged_in';
   ui.showConnection();
   ui.showProviders();
   await flush();
-  assert.match(rows.textContent, /Logged in/);
-  assert.doesNotMatch(rows.textContent, /example sign-in/);
+  assert.match(card().textContent, /Logged in/);
+  assert.doesNotMatch(card().textContent, /example sign-in/);
+  assert.equal(findButton(card(), 'Re-login'), undefined);
+  assert.equal(ui.requests.some(({ path }) => path === '/api/login/status/unchecked'), false);
+});
+
+test('an installed non-native declaration without local login has no login panel', async () => {
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/provider-declarations') return [200, { offers: [{
+      id: 'cursor-cli', display_name: 'Cursor', sha256: 'ab'.repeat(32), capability: 'read',
+      status: 'approved', installed: true, is_native: false, local_login: false, status_check: true,
+    }] }];
+    if (path === '/api/login/status/cursor-cli') return [200, { state: 'logged_in' }];
+    if (path === '/api/provider-declarations/cursor-cli/check') return [200, {}];
+    assert.fail(path);
+  });
+  await flush();
+  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
+  const checks = () => ui.requests.filter(({ path }) => path === '/api/login/status/cursor-cli');
+  assert.equal(checks().length, 1);
+  assert.doesNotMatch(card().textContent, /Logged in/);
+  assert.equal(findButton(card(), 'Log in'), undefined);
+  assert.equal(findButton(card(), 'Re-login'), undefined);
+  await findButton(card(), 'Check').fire('click');
+  await flush();
+  assert.equal(checks().length, 1);
+  assert.doesNotMatch(card().textContent, /Logged in/);
 });

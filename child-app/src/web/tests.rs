@@ -781,3 +781,69 @@ async fn login_check_classifies_real_cli_exit_codes_and_missing_commands() {
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn login_check_uses_cursor_authentication_json_and_rejects_inconclusive_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut settings = crate::state::Settings::default();
+    for (id, args) in [("cursor", "status --format json"), ("grok", "models")] {
+        let cli = home.path().join(id);
+        std::fs::write(
+            &cli,
+            format!("#!/bin/sh\n[ \"$*\" = '{args}' ] || exit 99\ncat \"$0.output\"\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        settings.provider_installs.insert(
+            id.into(),
+            crate::state::ProviderInstallConfig {
+                source: crate::state::InstallSource::Custom,
+                custom_path: Some(cli.to_string_lossy().into_owned()),
+            },
+        );
+    }
+    settings
+        .save(home.path(), &crate::state::settings_revision(home.path()).0)
+        .unwrap();
+    let (access, _, app) = test_router(home.path().into());
+    let now = Instant::now();
+    let code = access.issue(now).unwrap();
+    let token = access.exchange(&code, now).unwrap().unwrap();
+
+    for (id, output, expected, command) in [
+        (
+            "cursor",
+            r#"{"isAuthenticated":false}"#,
+            "logged_out",
+            "agent login",
+        ),
+        (
+            "cursor",
+            r#"{"isAuthenticated":true}"#,
+            "logged_in",
+            "agent login",
+        ),
+        ("cursor", "{}", "unsupported", "agent login"),
+        ("grok", "models available", "unsupported", "grok login"),
+    ] {
+        std::fs::write(home.path().join(format!("{id}.output")), output).unwrap();
+        let response = call_api(
+            &app,
+            &access,
+            &token,
+            &format!("/api/login/status/{id}"),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["state"], expected, "{id}: {output}");
+        assert_eq!(body["command"], command);
+        if expected == "unsupported" {
+            assert!(body["message"].is_string());
+        }
+    }
+}

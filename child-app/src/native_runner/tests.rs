@@ -68,17 +68,25 @@ fn status_requires_exact_json_boolean_and_handles_signed_out() {
                 true,
                 format!("{{\"isAuthenticated\":{value}}}").as_bytes(),
                 b"",
-                &spec
+                &spec,
+                StatusMode::Runner,
             )
             .unwrap(),
             expected
         );
     }
     assert_eq!(
-        classify_status(false, b"{\"isAuthenticated\":true}", b"", &spec).unwrap(),
+        classify_status(
+            false,
+            b"{\"isAuthenticated\":true}",
+            b"",
+            &spec,
+            StatusMode::Runner
+        )
+        .unwrap(),
         "logged_out"
     );
-    assert!(classify_status(true, b"not json", b"", &spec).is_err());
+    assert!(classify_status(true, b"not json", b"", &spec, StatusMode::Runner).is_err());
     let spec = StatusOperation {
         success_json_field: None,
         success_json_value: None,
@@ -86,7 +94,7 @@ fn status_requires_exact_json_boolean_and_handles_signed_out() {
         ..spec
     };
     assert_eq!(
-        classify_status(true, b"", b"Not authenticated", &spec).unwrap(),
+        classify_status(true, b"", b"Not authenticated", &spec, StatusMode::Runner).unwrap(),
         "logged_out"
     );
 }

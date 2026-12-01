@@ -136,7 +136,7 @@ function renderDeclarationPrimary(entry, offer, { loginStates, startLogin }) {
   if (step === 'pinned' && !source && offer.can_install) {
     primary.append(primaryButton(text.install, () => entry.run(
       () => api(`${endpoint}/install`, { sha256: offer.sha256 }), text.declarationInstalled)));
-  } else if (step === 'login' && !offer.is_native && !loginStates.get(provider.id)?.command) {
+  } else if (step === 'login' && !offer.is_native) {
     entry.primaryLoginButton = primaryButton(text.logIn, () => startLogin(provider.id));
     primary.append(entry.primaryLoginButton);
   }
@@ -435,7 +435,7 @@ export function renderDeclarationCard(offer, payload, previous, catalogProvider,
   else entry.pathInput = undefined;
   content.append(cli);
   if (offer.installed && !pending) content.append(checks);
-  if (offer.installed && !pending) {
+  if (provider.local_login) {
     const panel = element('div', 'form');
     Object.assign(entry, { login: panel, cliAvailable: true });
     login.renderLogin(entry);

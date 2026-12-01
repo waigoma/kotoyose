@@ -1,7 +1,7 @@
-use std::{path::Path, process::Stdio, time::Duration};
+use std::path::Path;
 
 use super::{ApiError, Input, Web};
-use crate::{components, messages};
+use crate::{components, messages, native_runner};
 use axum::{
     Json,
     extract::{Path as RoutePath, State},
@@ -52,17 +52,17 @@ pub(super) async fn check(
     let status = if let Some(entry) = components::provider(&provider) {
         entry
             .login_status(&web.home)
-            .map(|(argv, deadline)| (argv, deadline, None))
+            .map(|(argv, spec)| (argv, spec, None))
     } else {
-        crate::native_runner::declaration_login_status(&web.home, &provider)
+        native_runner::declaration_login_status(&web.home, &provider)
             .ok()
-            .map(|(argv, deadline, login)| (argv, deadline, Some(login)))
+            .map(|(argv, spec, login)| (argv, spec, Some(login)))
     };
-    if let Some((argv, deadline, login)) = status {
+    if let Some((argv, spec, login)) = status {
         if let Some(login) = login {
             view["command"] = json!(login);
         }
-        if let Some(state) = checked_state(&argv, deadline).await {
+        if let Ok(state) = native_runner::login_status(&argv, &spec).await {
             view["state"] = json!(state);
             view.0
                 .as_object_mut()
@@ -71,23 +71,6 @@ pub(super) async fn check(
         }
     }
     Ok(view)
-}
-
-async fn checked_state(argv: &[String], deadline: Duration) -> Option<&'static str> {
-    let (binary, args) = argv.split_first()?;
-    let mut command = components::command(Path::new(binary));
-    command
-        .args(args)
-        .env_clear()
-        .envs(crate::native_runner::probe_env())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let exit = tokio::time::timeout(deadline, command.status())
-        .await
-        .ok()?
-        .ok()?;
-    exit.code()
-        .map(|code| if code == 0 { "logged_in" } else { "logged_out" })
 }
 
 pub(super) async fn start(

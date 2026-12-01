@@ -5,7 +5,7 @@ import { activePage } from '../nav.js';
 import {
   availableAdapters, editPolicy, loadPolicy, policyBusy, policyDirty, policyError,
   revision, savedPolicy, savePolicy, setAvailableAdapters,
-} from '../pages/workspace.js';
+} from './workspace.js';
 
 import { renderDeclarationCard } from '../providers/declaration-card.js';
 import { createLoginControls } from '../providers/login.js';
@@ -22,7 +22,7 @@ const reloadDeclaration = {
   async load(id, view) {
     await loadHostDeclarations(view);
     const current = declarationCards.get(id);
-    if (current?.offer.installed) checkLogin(current.provider.id, providerVisit);
+    if (current?.provider.local_login) checkLogin(current.provider.id, providerVisit);
   },
 };
 
@@ -275,7 +275,11 @@ export async function enterProviders() {
 
 function loadProviderLogins(visit) {
   for (const { provider, declaration, offer } of [...providerCards.values(), ...declarationCards.values()]) {
-    if ((declaration && offer.installed) || provider.login?.status?.length) checkLogin(provider.id, visit);
+    const localCheck = provider.local_login && (declaration || provider.login?.status?.length);
+    const statusCheck = declaration
+      ? offer.installed && offer.status_check
+      : provider.login?.status_check;
+    if (localCheck || statusCheck) checkLogin(provider.id, visit);
     else if (provider.local_login) login.setLogin(provider.id, { state: 'unknown' });
   }
 }
