@@ -272,12 +272,14 @@ pub fn isolated_command_with_mounts(
 
 #[cfg(target_os = "linux")]
 fn safe_executable_parent(path: &Path) -> bool {
-    if !safe_tool_directory(path) {
-        return false;
-    }
     let Ok(path) = path.canonicalize() else {
         return false;
     };
+    if !safe_directory_boundary(&path)
+        || (!safe_tool_directory(&path) && !safe_credential_bin(&path))
+    {
+        return false;
+    }
     if let Some(home) = std::env::var_os("HOME").and_then(|h| PathBuf::from(h).canonicalize().ok())
         && path.starts_with(&home)
     {
@@ -308,7 +310,70 @@ fn valid_mount_target(path: &Path) -> bool {
             .any(|c| c == "." || c == "..")
 }
 
+fn credential_directories() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Vec::new();
+    };
+    let home = PathBuf::from(home);
+    let home = home.canonicalize().unwrap_or(home);
+    CREDENTIAL_DIRECTORIES
+        .iter()
+        .chain(
+            [
+                ".config",
+                ".claude",
+                ".codex",
+                ".gemini",
+                ".local/share/kotoyose/child",
+            ]
+            .iter(),
+        )
+        .map(|name| home.join(name))
+        .collect()
+}
+
 fn safe_tool_directory(path: &Path) -> bool {
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    safe_directory_boundary(&path)
+        && !credential_directories()
+            .iter()
+            .any(|root| within_directory(&path, root))
+}
+
+#[cfg(target_os = "linux")]
+fn safe_credential_bin(path: &Path) -> bool {
+    let roots = credential_directories();
+    if path.file_name().is_none_or(|name| name != "bin")
+        || !roots.iter().any(|root| within_directory(path, root))
+        || roots.iter().any(|root| {
+            root.starts_with(path) || root.canonicalize().is_ok_and(|root| root.starts_with(path))
+        })
+    {
+        return false;
+    }
+    let Ok(mut entries) = std::fs::read_dir(path) else {
+        return false;
+    };
+    entries.all(|entry| {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        entry.file_type().is_ok_and(|kind| kind.is_file())
+            && executable(&entry.path())
+            && !["auth", "token", "credentials"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            && ![".json", ".toml", ".key", ".pem"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+            && !name.contains("secret")
+    })
+}
+
+fn safe_directory_boundary(path: &Path) -> bool {
     let Ok(path) = path.canonicalize() else {
         return false;
     };
@@ -331,22 +396,6 @@ fn safe_tool_directory(path: &Path) -> bool {
             {
                 return false;
             }
-        }
-        if CREDENTIAL_DIRECTORIES
-            .iter()
-            .chain(
-                [
-                    ".config",
-                    ".claude",
-                    ".codex",
-                    ".gemini",
-                    ".local/share/kotoyose/child",
-                ]
-                .iter(),
-            )
-            .any(|name| within_directory(&path, &home.join(name)))
-        {
-            return false;
         }
     }
     true
@@ -481,6 +530,104 @@ mod windows_tests {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_codex_bin_is_the_only_credential_subdirectory_exposed() {
+        use std::os::unix::fs::PermissionsExt;
+        const MARKER: &str = "KOTOYOSE_TEST_CODEX_BIN_HOME";
+        if std::env::var_os(MARKER).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let tools = home.path().join("bin");
+            std::fs::create_dir(&tools).unwrap();
+            let bwrap = tools.join("bwrap");
+            std::fs::write(&bwrap, "fake bwrap").unwrap();
+            std::fs::set_permissions(&bwrap, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "isolation::tests::standalone_codex_bin_is_the_only_credential_subdirectory_exposed"])
+                .env("HOME", home.path())
+                .env("PATH", tools)
+                .env(MARKER, "1")
+                .output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let credentials = home.join(".codex");
+        let bin = credentials.join("packages/standalone/releases/x/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(credentials.join("auth.json"), "secret").unwrap();
+        for name in ["codex", "codex-code-mode-host", "codex-exec-server"] {
+            let file = bin.join(name);
+            std::fs::write(&file, "binary").unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let build = || {
+            isolated_command(
+                bin.join("codex").to_str().unwrap(),
+                &[],
+                None,
+                kotoyose_domain::Surface::Read,
+                None,
+            )
+        };
+        assert!(safe_executable_parent(&bin));
+        assert!(!safe_tool_directory(&bin));
+        assert!(!safe_writable_directory(&bin));
+        let command = build().unwrap();
+        let args: Vec<_> = command.as_std().get_args().collect();
+        assert!(args.windows(3).any(|args| args
+            == [
+                std::ffi::OsStr::new("--ro-bind"),
+                bin.as_os_str(),
+                bin.as_os_str()
+            ]));
+        for root in bin
+            .ancestors()
+            .skip(1)
+            .take_while(|root| root.starts_with(&home))
+        {
+            assert!(!safe_executable_parent(root));
+            assert!(
+                !args
+                    .windows(3)
+                    .any(|args| args[0] == "--ro-bind" && args[1] == root)
+            );
+        }
+        for name in [
+            "auth.json",
+            "AUTH",
+            "token-cache",
+            "credentials",
+            "client-secret",
+            "config.toml",
+            "private.key",
+            "cert.pem",
+            "data.json",
+            "not-executable",
+        ] {
+            let file = bin.join(name);
+            std::fs::write(&file, "unsafe").unwrap();
+            if name != "not-executable" {
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            assert!(!safe_executable_parent(&bin), "{name}");
+            assert!(build().is_err(), "{name}");
+            std::fs::remove_file(file).unwrap();
+        }
+        let link = bin.join("linked");
+        std::os::unix::fs::symlink(bin.join("codex"), &link).unwrap();
+        assert!(build().is_err());
+        std::fs::remove_file(link).unwrap();
+        std::fs::create_dir(bin.join("subdir")).unwrap();
+        assert!(build().is_err());
+        assert!(!safe_executable_parent(&credentials));
+    }
 
     #[test]
     fn credential_directories_and_their_symlinks_are_unsafe() {

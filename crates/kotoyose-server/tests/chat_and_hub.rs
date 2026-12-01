@@ -2392,3 +2392,80 @@ async fn child_turns_receive_resolved_library_and_mcp_names_only() {
         assert!(!p.to_string().contains("secret:"));
     }
 }
+
+#[tokio::test]
+async fn cwd_errors_distinguish_missing_alias_from_request_cwd_denials() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let missing = root.path().join("missing");
+    for (cwd, expected_status, detail) in [
+        (
+            None,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "alias working directory does not exist",
+        ),
+        (
+            // 存在しないリクエスト cwd は存在を明かさず、許可ルート外と同じ 403 にする。
+            Some(missing.as_path()),
+            StatusCode::FORBIDDEN,
+            "cwd outside allowed roots",
+        ),
+        (
+            Some(outside.path()),
+            StatusCode::FORBIDDEN,
+            "permission denied: cwd outside allowed roots",
+        ),
+    ] {
+        let mut config = config();
+        let alias = config.aliases.get_mut("fast").unwrap();
+        alias.cwd = Some(missing.to_string_lossy().into_owned());
+        alias.allow_cwd_override = true;
+        alias.cwd_allowed_roots = vec![root.path().to_string_lossy().into_owned()];
+        let (state, _) = state(config, false);
+        let (_, token) = state.api_keys.create("key", Some("caller")).await.unwrap();
+        let response = send(
+            &build_router(state),
+            request(
+                "POST",
+                "/v1/chat/completions",
+                json!({"model":"fast","cwd":cwd,"messages":[{"role":"user","content":"hi"}]}),
+                Some(&token),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), expected_status);
+        assert_eq!(json_body(response).await, json!({"detail":detail}));
+    }
+}
+
+#[tokio::test]
+async fn offline_child_returns_503_and_preserves_pool_capacity_failover_policy() {
+    for model in ["primary", "pool"] {
+        let mut config = config();
+        config.aliases.get_mut("primary").unwrap().place = Placement::Child("win".into());
+        config
+            .clients
+            .get_mut("caller")
+            .unwrap()
+            .places
+            .push(Placement::Child("win".into()));
+        let (state, _) = state(config, false);
+        let (_, token) = state.api_keys.create("key", Some("caller")).await.unwrap();
+        let response = send(
+            &build_router(state.clone()),
+            chat("/v1/chat/completions", model, false, Some(&token)),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{model}"
+        );
+        assert_eq!(
+            json_body(response).await,
+            json!({"detail":"child 'win' is not connected"})
+        );
+        // CapacityExhausted has always stopped pool selection at this candidate.
+        assert!(state.pool_state.read().await.get("pool/fast").is_none());
+    }
+}

@@ -237,7 +237,7 @@ impl ChildHub {
             .expect("children")
             .get(name)
             .map(|c| c.outbox.clone())
-            .ok_or(RuntimeError::CapacityExhausted)?;
+            .ok_or_else(|| RuntimeError::ChildUnavailable(name.into()))?;
         tx.send(frame).await.map_err(|_| RuntimeError::Cancelled)
     }
 
@@ -256,7 +256,7 @@ impl ChildHub {
                 let features = child.info.as_ref().map_or(&[][..], |info| &info.features);
                 (child.outbox.clone(), provider_catalog(rows, features))
             })
-            .ok_or(RuntimeError::CapacityExhausted)?;
+            .ok_or_else(|| RuntimeError::ChildUnavailable(name.into()))?;
         tx.send(Frame {
             stream: 0,
             kind: kind.into(),
@@ -281,7 +281,9 @@ impl ChildHub {
         let (generation, outbox) = {
             // 登録と世代の取得を一緒に行い、再接続で古い relay を確実に閉じる。
             let children = self.children.lock().expect("children");
-            let child = children.get(name).ok_or(RuntimeError::CapacityExhausted)?;
+            let child = children
+                .get(name)
+                .ok_or_else(|| RuntimeError::ChildUnavailable(name.into()))?;
             self.logins
                 .lock()
                 .expect("logins")

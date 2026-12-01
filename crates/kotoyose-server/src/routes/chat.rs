@@ -188,6 +188,19 @@ pub(crate) async fn execute(
             } else {
                 let mut requested = body.cwd.clone();
                 requested.iter_mut().for_each(expand_home);
+                // alias 設定の cwd が無いのは管理側の設定不備なので、権限エラーと区別して返す。
+                // リクエスト指定の cwd は許可ルート判定の前に存在を明かさないよう、従来どおり 403 にする。
+                if requested.is_none()
+                    && let Some(cwd) = alias.cwd.as_deref()
+                    && std::fs::metadata(cwd)
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                {
+                    tracing::warn!(alias = %name, cwd, "alias working directory does not exist");
+                    return Err(AppError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "alias working directory does not exist",
+                    ));
+                }
                 let cwd = validate_cwd(alias, requested.as_deref())?;
                 cwd.map(|cwd| {
                     let roots: Vec<_> = if alias.cwd_allowed_roots.is_empty() {
@@ -508,8 +521,13 @@ pub(crate) async fn execute(
                 continue;
             }
             Err(e) => {
+                let status = if matches!(e, RuntimeError::ChildUnavailable(_)) {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
                 return Err(AppError::new(
-                    StatusCode::BAD_GATEWAY,
+                    status,
                     kotoyose_runtime::redact::redact(&e.to_string(), &output_secrets),
                 ));
             }
@@ -550,6 +568,7 @@ pub(crate) async fn execute(
         }) = &first
             && config.pools.contains_key(&body.model)
             && code != "capacity_exhausted"
+            && code != "child_unavailable"
             && code != "authentication_failed"
         {
             if code == "rate_limited" {
@@ -752,6 +771,7 @@ fn retryable_start_error(error: &RuntimeError) -> bool {
         error,
         RuntimeError::AuthenticationFailed
             | RuntimeError::CapacityExhausted
+            | RuntimeError::ChildUnavailable(_)
             | RuntimeError::Cancelled
     )
 }

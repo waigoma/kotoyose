@@ -16,6 +16,8 @@ pub enum RuntimeError {
     },
     #[error("capacity exhausted")]
     CapacityExhausted,
+    #[error("child '{0}' is not connected")]
+    ChildUnavailable(String),
     #[error("turn timed out")]
     Timeout,
     #[error("turn cancelled")]
@@ -76,6 +78,7 @@ impl RuntimeError {
                 Self::UnsupportedModel => "unsupported_model",
                 Self::RateLimited { .. } => "rate_limited",
                 Self::CapacityExhausted => "capacity_exhausted",
+                Self::ChildUnavailable(_) => "child_unavailable",
                 Self::Timeout => "timeout",
                 Self::Cancelled => "cancelled",
                 Self::ProcessFailed(_) => "process_failed",
@@ -87,7 +90,10 @@ impl RuntimeError {
             message: self.to_string(),
             retryable: matches!(
                 self,
-                Self::RateLimited { .. } | Self::CapacityExhausted | Self::Timeout
+                Self::RateLimited { .. }
+                    | Self::CapacityExhausted
+                    | Self::ChildUnavailable(_)
+                    | Self::Timeout
             ),
         }
     }
@@ -96,6 +102,25 @@ impl RuntimeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unavailable_child_remains_retryable_like_capacity_exhaustion() {
+        for error in [
+            RuntimeError::CapacityExhausted,
+            RuntimeError::ChildUnavailable("win".into()),
+        ] {
+            assert!(matches!(
+                error.event(),
+                TurnEvent::Error {
+                    retryable: true,
+                    ..
+                }
+            ));
+        }
+        assert!(
+            matches!(RuntimeError::ChildUnavailable("win".into()).event(), TurnEvent::Error { code, message, .. } if code == "child_unavailable" && message == "child 'win' is not connected")
+        );
+    }
+
     #[test]
     fn classifies_provider_limits_without_copying_diagnostics() {
         for text in ["port 14290", "request 4290", "id 1429", "429 unrelated"] {
