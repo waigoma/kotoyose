@@ -5,6 +5,9 @@ import { el } from "../core/dom.js";
 import { secretInput, selectInput, textInput } from "./form.js";
 
 const SECRET_PREFIX = "secret:";
+/** Header values may read `<Scheme> secret:NAME` (`Bearer secret:token`); the scheme is the "prefix". */
+const SCHEME_REFERENCE = /^([A-Za-z][A-Za-z0-9._-]*) secret:(.*)$/;
+const PREFIX_CHOICES = [{ value: "", label: "No prefix" }, "Bearer", "Basic", "Token"];
 /** What the admin API sends in place of a stored credential; sending it back keeps the stored value. */
 export const MASKED_VALUE = "***";
 
@@ -30,16 +33,20 @@ export function looksSecret(hint, key) {
  *   a direct value under such a key gets a nudge
  * @param {string} [options.keyLabel]
  * @param {string} [options.addLabel]
+ * @param {boolean} [options.prefixes] header mode: a secret reference may carry a scheme prefix (none / Bearer / Basic /
+ *   Token) and is read as `"<Prefix> secret:NAME"`; an existing `Bearer secret:x` is split back into prefix and
+ *   secret. A new reference under an `Authorization` key defaults to Bearer. Leave false for environment variables.
  * @returns {{ node: HTMLElement, read: () => Record<string, string> }} `read()` throws on a duplicate key, and on a
  *   hidden (masked) value whose key was renamed but whose value was not typed again
  */
-export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, keyLabel = "Key", addLabel = "Add" } = {}) {
+export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, keyLabel = "Key", addLabel = "Add", prefixes = false } = {}) {
   const rows = [];
   const list = el("div", { class: "kv-editor" });
 
   const addRow = (key = "", raw = "") => {
     const text = String(raw ?? "");
-    const isSecret = text.startsWith(SECRET_PREFIX);
+    const scheme = prefixes ? SCHEME_REFERENCE.exec(text) : null;
+    const isSecret = text.startsWith(SECRET_PREFIX) || Boolean(scheme);
     const masked = text === MASKED_VALUE;
     const keyInput = textInput(key, { "aria-label": keyLabel, placeholder: keyLabel });
     const mode = selectInput(isSecret ? "secret" : "value",
@@ -48,7 +55,7 @@ export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, k
     const direct = masked
       ? secretInput({ "aria-label": "Value", placeholder: "set (hidden)" })
       : textInput(isSecret ? "" : text, { "aria-label": "Value", placeholder: "Value" });
-    const current = isSecret ? text.slice(SECRET_PREFIX.length) : "";
+    const current = scheme ? scheme[2] : isSecret ? text.slice(SECRET_PREFIX.length) : "";
     const listed = secretNames || [];
     const known = [...new Set([...listed, ...(current ? [current] : [])])].sort();
     const empty = secretNames ? "No secrets yet" : "Secrets unavailable";
@@ -57,16 +64,23 @@ export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, k
       known.map((name) => el("option", { value: name },
         !secretNames || listed.includes(name) ? name : `${name} (missing)`)));
     secret.value = current;
+    const prefix = prefixes
+      ? selectInput(scheme ? scheme[1] : "", PREFIX_CHOICES, { "aria-label": "Prefix" })
+      : null;
+    // The reference controls sit together in the value column; without prefixes the select stands alone.
+    const reference = prefix ? el("div", { class: "kv-reference" }, prefix, secret) : secret;
+    let prefixTouched = Boolean(scheme);
     const nudge = el("p", { class: "hint kv-hint" }, "Looks like a credential. Prefer a Secrets reference.");
     // The server keeps a hidden value only under its own key: a renamed key needs the value typed again.
     const rekeyHint = el("p", { class: "hint kv-hint" }, "Re-enter the value for the renamed key.");
     const remove = el("button", { class: "btn btn-sm btn-quiet-danger", type: "button", "aria-label": "Remove row" }, "Remove");
-    const node = el("div", { class: "kv-row kv-row--secret" }, keyInput, mode, direct, secret, remove, nudge, rekeyHint);
+    const node = el("div", { class: "kv-row kv-row--secret" }, keyInput, mode, direct, reference, remove, nudge, rekeyHint);
     const rekeyed = () => masked && keyInput.value.trim() !== key;
     const sync = () => {
       const useSecret = mode.value === "secret";
       direct.hidden = useSecret;
       secret.hidden = !useSecret;
+      reference.hidden = !useSecret;
       direct.setAttribute("placeholder", masked && !rekeyed() ? "set (hidden)" : "Value");
       rekeyHint.hidden = useSecret || !rekeyed() || direct.value !== "";
       nudge.hidden = useSecret || !rekeyHint.hidden || !(direct.value || (masked && !rekeyed()))
@@ -77,7 +91,10 @@ export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, k
       read() {
         const name = keyInput.value.trim();
         if (!name) return null;
-        if (mode.value === "secret") return [name, secret.value ? `${SECRET_PREFIX}${secret.value}` : ""];
+        if (mode.value === "secret") {
+          if (!secret.value) return [name, ""];
+          return [name, `${prefix?.value ? `${prefix.value} ` : ""}${SECRET_PREFIX}${secret.value}`];
+        }
         if (direct.value === "" && masked) {
           // An untouched masked value is sent back as the mask so the server keeps what it stored.
           if (!rekeyed()) return [name, MASKED_VALUE];
@@ -86,7 +103,13 @@ export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, k
         return [name, direct.value];
       },
     };
-    mode.addEventListener("change", sync);
+    prefix?.addEventListener("change", () => { prefixTouched = true; });
+    mode.addEventListener("change", () => {
+      // Switching an Authorization header to a reference most likely wants `Bearer secret:NAME`.
+      if (prefix && mode.value === "secret" && !prefixTouched && !prefix.value
+        && keyInput.value.trim().toLowerCase() === "authorization") prefix.value = "Bearer";
+      sync();
+    });
     keyInput.addEventListener("input", sync);
     direct.addEventListener("input", sync);
     remove.addEventListener("click", () => {

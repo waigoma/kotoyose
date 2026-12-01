@@ -39,6 +39,8 @@ export function entityHash(route, name) {
  * @param {(name: string, value: object) => object} [options.row] listRow options besides title, href and selected
  * @param {Array<Node|null>} [options.notices] between the header and the list
  * @param {Node|null} [options.extra] after the list
+ * @param {Array<Node|null>} [options.headerActions] page header actions placed before the create link
+ * @param {Array<Node|null>} [options.listActions] actions in the list card's head
  * @param {object} [options.defaults] the value a new entry starts from
  * @param {(name: string, value: object) => object|Node|null} [options.badge] header badge of an existing entry's panel
  * @param {boolean} [options.showLoading] for an existing entry, show a loading panel while `editor` resolves; a
@@ -51,18 +53,19 @@ export function entityHash(route, name) {
 export async function entityPage(main, context, options) {
   const {
     route, title, subtitle, newLabel, singular, items = {}, listTitle, listLabel = `${title} list`, emptyText,
-    emptyAction = false, row = () => ({}), notices = [], extra = null, defaults = {}, badge = () => null,
+    emptyAction = false, row = () => ({}), notices = [], extra = null, headerActions = [], listActions = [], defaults = {}, badge = () => null,
     showLoading = false, editor,
   } = options;
   const selected = context.rest?.[0] || null;
   const names = Object.keys(items).sort();
   const newLink = (className) => el("a", { class: className, href: entityHash(route, NEW) }, newLabel);
   append(main, [
-    pageHeader({ title, subtitle, actions: newLink("btn btn-primary") }),
+    pageHeader({ title, subtitle, actions: [...headerActions, newLink("btn btn-primary")] }),
     notices,
     card({
       title: listTitle,
       count: names.length,
+      actions: listActions,
       ariaLabel: listLabel,
       flush: true,
       body: names.length === 0

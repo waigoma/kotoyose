@@ -58,6 +58,7 @@ pub async fn delete_mcp(
     }
     state.write_config(&config).await?;
     *guard = config;
+    state.mcp_status.write().await.invalidate(&name);
     Ok(Json(json!({"status":"ok"})))
 }
 
@@ -82,6 +83,7 @@ pub async fn put_mcp(
     config.mcps.insert(name.clone(), entry);
     state.write_config(&config).await?;
     *guard = config;
+    state.mcp_status.write().await.invalidate(&name);
     Ok(Json(json!({"status":"ok","name":name})))
 }
 

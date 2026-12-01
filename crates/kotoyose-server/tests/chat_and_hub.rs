@@ -2195,8 +2195,8 @@ async fn mcp_secret_references_resolve_and_are_redacted() {
     match &req.mcps["remote"] {
         McpServer::Http { headers, .. } => {
             assert_eq!(headers["Authorization"], "resolved-header-value");
-            // 値全体の参照だけを解決する。
-            assert_eq!(headers["X-Partial"], "Bearer secret:mcp-token");
+            // headers の scheme を保って参照を解決する。
+            assert_eq!(headers["X-Partial"], "Bearer resolved-header-value");
             assert_eq!(headers["X-Plain"], "plain");
         }
         _ => panic!("unexpected MCP type"),
@@ -2218,9 +2218,16 @@ async fn resolved_mcp_secrets_are_masked_in_output() {
                 McpServer::Stdio { env, .. } => env["API_KEY"].clone(),
                 _ => String::new(),
             };
+            let header_token = match &req.mcps["remote"] {
+                McpServer::Http { headers, .. } => headers["X-Partial"]
+                    .strip_prefix("Bearer ")
+                    .unwrap()
+                    .to_owned(),
+                _ => String::new(),
+            };
             Ok(Box::pin(futures_util::stream::iter([
                 TurnEvent::TextDelta {
-                    text: format!("value={leaked}"),
+                    text: format!("value={leaked}; header={header_token}"),
                 },
                 TurnEvent::Done {
                     runtime_session_id: None,
@@ -2253,6 +2260,7 @@ async fn resolved_mcp_secrets_are_masked_in_output() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = json_body(response).await.to_string();
     assert!(!body.contains("resolved-env-value"), "{body}");
+    assert!(!body.contains("resolved-header-value"), "{body}");
     assert!(body.contains("[REDACTED]"), "{body}");
 }
 

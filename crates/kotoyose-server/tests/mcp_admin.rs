@@ -961,3 +961,6 @@ async fn masked_stdio_value_is_restored_when_execution_context_is_unchanged() {
     let (status, _) = call(&app, "PUT", "/admin/mcps/local", Some(changed), true).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[path = "mcp_admin/status.rs"]
+mod status;

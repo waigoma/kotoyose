@@ -1019,7 +1019,7 @@ pub(crate) fn mask_inline_secrets(value: &mut Value) {
                     || key.contains("password"))
                     && let Some(text) = value.as_str()
                     && !text.is_empty()
-                    && !text.starts_with("secret:")
+                    && crate::mcp::secret_reference("headers", text).is_none()
                 {
                     *value = json!("***");
                 } else {

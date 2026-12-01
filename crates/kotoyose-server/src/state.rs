@@ -27,6 +27,8 @@ use crate::auth::{AdminAuthConfig, AdminSessionStore};
 /// `RwLock` は async ハンドラから待つため tokio のロックを使う。
 pub struct AppState {
     pub(crate) login_sessions: crate::routes::admin_login::LoginSessions,
+    pub(crate) mcp_status: RwLock<crate::routes::mcp_status::StatusCache>,
+    pub(crate) mcp_check_slots: tokio::sync::Semaphore,
     pub(crate) provider_cache: RwLock<crate::routes::probe_cache::ProbeCache>,
     /// 裏で確認中の接続キー。同じ確認の二重起動を防ぐ。
     pub(crate) probe_inflight: tokio::sync::Mutex<HashSet<String>>,
@@ -116,6 +118,8 @@ impl AppState {
         let declarations_dir = host_declarations_dir();
         Arc::new(Self {
             login_sessions: Default::default(),
+            mcp_status: Default::default(),
+            mcp_check_slots: tokio::sync::Semaphore::new(4),
             provider_cache: Default::default(),
             probe_inflight: Default::default(),
             runtime: Arc::new(RuntimeDispatcher::with_host_acp_discovery()),

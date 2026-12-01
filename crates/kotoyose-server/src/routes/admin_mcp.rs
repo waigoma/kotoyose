@@ -30,15 +30,17 @@ pub async fn check(
     parts: Parts,
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
-    let server = state
-        .config
-        .read()
-        .await
+    let config = state.config.read().await;
+    let server = config
         .mcps
         .get(&name)
         .cloned()
         .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "entry not found"))?;
-    check_server(&state, &name, server).await
+    let revision = state.mcp_status.read().await.revision;
+    drop(config);
+    let result = check_server(&state, &name, server.clone()).await?;
+    super::mcp_status::cache_result(&state, &name, &server, revision, &result.0).await;
+    Ok(result)
 }
 
 #[derive(Deserialize)]
@@ -72,21 +74,27 @@ pub async fn check_draft(
     check_server(&state, body.name.as_deref().unwrap_or("draft"), body.server).await
 }
 
-async fn check_server(
+pub(super) async fn check_server(
     state: &AppState,
     name: &str,
     mut server: McpServer,
 ) -> Result<Json<Value>, AppError> {
-    let transport = match &server {
-        kotoyose_domain::McpServer::Stdio { .. } => "stdio",
-        kotoyose_domain::McpServer::Http { .. } => "http",
-        kotoyose_domain::McpServer::Sse { .. } => "sse",
-    };
-    let mut secrets = match mcp::resolve_secrets(state, name, &mut server).await {
+    let transport = mcp::transport(&server);
+    let mut secrets = match mcp::resolve_secrets_checked(state, name, &mut server).await {
         Ok(secrets) => secrets,
         Err(error) => {
+            let (category, detail) = match error {
+                mcp::SecretError::Missing(name) | mcp::SecretError::Unconfigured(name) => (
+                    mcp::CheckCategory::AuthError,
+                    format!("missing secret '{name}'"),
+                ),
+                mcp::SecretError::Store(_) => (
+                    mcp::CheckCategory::Error,
+                    "secret store could not be read".into(),
+                ),
+            };
             return Ok(Json(json!({
-                "ok": false, "transport": transport, "tool_count": 0, "tools": [], "error": error.detail,
+                "ok": false, "category": category, "transport": transport, "tool_count": 0, "tools": [], "error": detail,
             })));
         }
     };
@@ -139,6 +147,8 @@ pub async fn rename(
     }
     state.write_config(&next).await?;
     *guard = next;
+    state.mcp_status.write().await.invalidate(&name);
+    state.mcp_status.write().await.invalidate(&body.name);
     state.provider_cache.write().await.clear();
     Ok(Json(
         json!({"status":"ok", "name":body.name, "updated_aliases":updated_aliases}),
@@ -204,7 +214,7 @@ pub async fn move_secrets(
                 || !mcp::values(server)
                     .1
                     .get(&selected.key)
-                    .is_some_and(|value| mcp::secret_reference(value).is_none())
+                    .is_some_and(|value| mcp::secret_reference(section, value).is_none())
             {
                 return Err(AppError::new(
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -222,7 +232,7 @@ pub async fn move_secrets(
                 .as_ref()
                 .is_some_and(|keys| !keys.iter().any(|selected| selected.key == *key))
                 || (body.keys.is_none() && value.is_empty())
-                || mcp::secret_reference(value).is_some()
+                || mcp::secret_reference(section, value).is_some()
             {
                 continue;
             }
@@ -270,6 +280,7 @@ pub async fn move_secrets(
     }
     if !moved.is_empty() {
         *guard = next;
+        state.mcp_status.write().await.invalidate(&name);
         state.provider_cache.write().await.clear();
     }
     Ok(Json(json!({"status": "ok", "moved": moved})))

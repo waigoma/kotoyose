@@ -121,6 +121,9 @@ export const api = {
   skills: () => request("GET", "/admin/skills"),
   putSkill: (name, body) => request("PUT", `/admin/skills/${enc(name)}`, body),
   deleteSkill: (name) => request("DELETE", `/admin/skills/${enc(name)}`),
+  // Cached connection state of every MCP server (older backends answer 404), and a re-check of all or some.
+  mcpStatus: () => request("GET", "/admin/mcps/status"),
+  refreshMcpStatus: (names = null) => request("POST", "/admin/mcps/status/refresh", names ? { names } : {}),
   renameMcp: (name, next) => request("POST", `/admin/mcps/${enc(name)}/rename`, { name: next }),
   // Check a definition from the form without saving it; `name` (the saved name, null for a new server) lets the
   // server fill in masked values it already stores.

@@ -154,6 +154,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             put(admin_crud::put_pool).delete(admin_crud::delete_pool),
         )
         .route("/admin/mcps", get(admin_mcp::list))
+        .route(
+            "/admin/mcps/status",
+            get(crate::routes::mcp_status::overview),
+        )
+        .route(
+            "/admin/mcps/status/refresh",
+            post(crate::routes::mcp_status::refresh),
+        )
         .route("/admin/mcps/check", post(admin_mcp::check_draft))
         .route("/admin/mcps/{name}/rename", post(admin_mcp::rename))
         .route(

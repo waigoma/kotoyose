@@ -6,7 +6,8 @@
 //   KOTOYOSE_E2E_API_KEY=... node tests/smoke/e2e-v2.mjs
 //   KOTOYOSE_E2E_API_KEY_FILE=/path/to/key node tests/smoke/e2e-v2.mjs --only harness-oneshot,win-claude
 //
-// 環境変数: KOTOYOSE_E2E_URL (既定 http://127.0.0.1:8000)、KOTOYOSE_E2E_TIMEOUT_MS (既定 240000)。
+// 環境変数: KOTOYOSE_E2E_URL (既定 http://127.0.0.1:8000)、KOTOYOSE_E2E_TIMEOUT_MS (既定 240000)、
+// KOTOYOSE_E2E_MCP_SERVERS (MCP 確認で期待するサーバー名のカンマ区切り。既定は secretary-chat の構成)。
 
 import { readFileSync } from "node:fs";
 
@@ -34,7 +35,7 @@ const PLAN = [
   { name: "claude streaming", alias: "harness-oneshot", kind: "stream" },
   { name: "conversation continue", alias: "harness-oneshot", kind: "continue" },
   { name: "skills index (isolated codex)", alias: "taskhub-coding", kind: "skill" },
-  { name: "MCP tools in turn", alias: "secretary-chat", kind: "mcp" },
+  { name: "MCP tools in turn", alias: "secretary-chat", kind: "mcp", servers: ["secretary-core", "task-hub-butler", "memory-retrieve", "websearch-mcp"] },
   { name: "child win (claude)", alias: "win-claude", kind: "ping" },
   { name: "child win (grok)", alias: "win-grok", kind: "ping" },
 ];
@@ -129,13 +130,21 @@ const checks = {
     if (!/^#\s*Git Conventions/im.test(content)) throw new Error(`did not return the SKILL.md heading: ${JSON.stringify(content.slice(0, 200))}`);
     return "skill content reached the agent";
   },
-  async mcp(alias) {
+  async mcp(alias, step) {
+    // alias に設定した MCP サーバーごとに、少なくとも 1 つのツールが見えていることを確かめる。
+    // 認証 (secret: 参照の解決) に失敗したサーバーはツールを返さないため、ここで検出できる。
+    const expected = (process.env.KOTOYOSE_E2E_MCP_SERVERS || step.servers?.join(",") || "")
+      .split(",").map((name) => name.trim()).filter(Boolean);
     const { content } = await chat(alias, [{
       role: "user",
-      content: "List up to three names of MCP tools that are available to you right now, comma-separated, and nothing else. If none are available reply with exactly: NONE",
+      content: "List the names of ALL MCP tools available to you right now, one per line, exactly as they are named, and nothing else. If none are available reply with exactly: NONE",
     }]);
     if (!content.trim() || /^NONE$/m.test(content.trim())) throw new Error(`no MCP tools visible: ${JSON.stringify(content.slice(0, 200))}`);
-    return `tools: ${content.trim().slice(0, 120)}`;
+    const normalize = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const visible = normalize(content);
+    const missing = expected.filter((server) => !visible.includes(`mcp${normalize(server)}`));
+    if (missing.length) throw new Error(`no tools from MCP server(s): ${missing.join(", ")}`);
+    return expected.length ? `tools from ${expected.join(", ")}` : `tools: ${content.trim().slice(0, 120)}`;
   },
 };
 
@@ -158,7 +167,7 @@ for (const step of PLAN) {
   }
   const t0 = Date.now();
   try {
-    const detail = await checks[step.kind](step.alias);
+    const detail = await checks[step.kind](step.alias, step);
     const seconds = ((Date.now() - t0) / 1000).toFixed(1);
     results.push({ ...step, status: "PASS", detail, seconds });
     console.log(`PASS  ${step.name} [${step.alias}] ${seconds}s — ${detail}`);

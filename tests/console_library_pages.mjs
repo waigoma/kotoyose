@@ -19,6 +19,7 @@ const { destroyPeek } = await load("components/peek.js");
 const { renderPrompts } = await load("pages/prompts/index.js");
 const { renderSkills, validateSkillPath, sortSkillFiles } = await load("pages/skills/index.js");
 const { renderMcps, checkResult, directKeys, movableKeys } = await load("pages/mcps/index.js");
+const { resetMcpStatusStore, relativeTime } = await load("pages/mcps/status.js");
 
 const original = { ...api };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -53,6 +54,7 @@ async function mount(render, config, rest, { refresh = async () => {}, notice = 
 
 function reset() {
   Object.assign(api, original);
+  resetMcpStatusStore();
   api.libraryList = async () => ({ storage: "postgres", items: {} });
   location.hash = "";
 }
@@ -577,4 +579,132 @@ test("new MCP server requires a command or URL", async () => {
   assert.deepEqual(puts, [["fresh", { type: "stdio", command: "fresh-mcp", args: [], env: {} }]]);
   assert.equal(location.hash, "#/mcps/fresh");
   destroyPeek();
+});
+
+const statusPayload = (items, checkedAt = new Date().toISOString()) => ({ checked_at: checkedAt, items });
+const rowOf = (main, name) => main.querySelectorAll("a").find((node) => node.attributes.href === `#/mcps/${name}`);
+const click = (node) => node.fire("click", { preventDefault() {}, stopPropagation() { this.stopped = true; } });
+
+test("MCP list shows a state chip per row from the cached status, with errors in the row and tooltip", async () => {
+  reset();
+  api.mcpStatus = async () => statusPayload({
+    remote: { state: "auth_error", tool_count: null, checked_at: new Date().toISOString(), error: "401 Unauthorized", transport: "http" },
+    local: { state: "connected", tool_count: 3, checked_at: new Date().toISOString(), error: null, transport: "stdio" },
+  });
+  const main = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  const local = rowOf(main, "local");
+  assert.match(local.textContent, /Connected· 3 tools/);
+  const remote = rowOf(main, "remote");
+  assert.match(remote.textContent, /Auth error/);
+  assert.match(remote.textContent, /401 Unauthorized/, "the error is in the row sub-line");
+  const chip = remote.querySelectorAll("span").find((node) => node.className.includes("state-chip") && /Auth error/.test(node.textContent));
+  assert.equal(chip.attributes.title, "401 Unauthorized");
+  assert.match(main.textContent, /Last checked just now/);
+
+  api.mcpStatus = async () => statusPayload({ remote: { state: "error", error: "boom" }, local: { state: "unreachable", error: "refused" } });
+  const again = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  assert.match(rowOf(again, "remote").textContent, /Error/);
+  assert.match(rowOf(again, "local").textContent, /Unreachable/);
+  api.mcpStatus = async () => statusPayload({}, null);
+  const none = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  assert.match(rowOf(none, "local").textContent, /Not checked/);
+  assert.match(none.textContent, /Not checked yet/);
+  assert.equal(relativeTime("2026-01-01T00:00:00Z", Date.parse("2026-01-01T00:05:00Z")), "5 min ago");
+});
+
+test("Check all and the per-row refresh call the API, show Checking while running, and update the chips", async () => {
+  reset();
+  api.mcpStatus = async () => statusPayload({});
+  const calls = [];
+  let release;
+  api.refreshMcpStatus = (names) => {
+    calls.push(names);
+    return new Promise((resolve) => {
+      release = () => resolve(statusPayload(Object.fromEntries((names || ["remote", "local"]).map((name) => [name, { state: "connected", tool_count: 2, error: null, checked_at: new Date().toISOString() }]))));
+    });
+  };
+  const main = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  const checkAll = () => buttons(main).find((node) => node.textContent === "Check all" || node.textContent === "Checking…");
+  checkAll().fire("click");
+  await flush();
+  assert.deepEqual(calls, [null]);
+  assert.match(rowOf(main, "remote").textContent, /Checking…/);
+  assert.equal(checkAll().disabled, true);
+  release();
+  await flush();
+  assert.match(rowOf(main, "remote").textContent, /Connected· 2 tools/);
+  assert.equal(checkAll().textContent, "Check all");
+
+  const refresh = buttons(rowOf(main, "local"))[0];
+  assert.equal(refresh.attributes["aria-label"], "Check local again");
+  const event = { preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  const hash = location.hash;
+  refresh.fire("click", event);
+  await flush();
+  assert.deepEqual(calls.at(-1), ["local"]);
+  assert.equal(event.stopped, true, "the row link is not followed");
+  assert.equal(event.prevented, true);
+  assert.equal(location.hash, hash);
+  assert.match(rowOf(main, "local").textContent, /Checking…/);
+  assert.doesNotMatch(rowOf(main, "remote").textContent, /Checking…/);
+  release();
+  await flush();
+  assert.match(rowOf(main, "local").textContent, /Connected/);
+
+  api.refreshMcpStatus = async () => { throw new Error("check timed out"); };
+  checkAll().fire("click");
+  await flush();
+  assert.match(main.textContent, /check timed out/);
+  assert.match(rowOf(main, "local").textContent, /Connected/, "a failed refresh keeps the cached chips");
+});
+
+test("a 404 from the status endpoint hides the status controls", async () => {
+  reset();
+  const { ApiError } = await load("core/api.js");
+  api.mcpStatus = async () => { throw new ApiError(404, "Not found"); };
+  const main = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  assert.ok(!buttons(main).some((node) => node.textContent === "Check all"));
+  assert.ok(!buttons(main).some((node) => node.attributes["aria-label"]?.startsWith("Check ")));
+  assert.doesNotMatch(main.textContent, /Not checked|Last checked/);
+  assert.match(rowOf(main, "remote").textContent, /remote/);
+});
+
+test("the MCP panel shows the state chip and re-checks the saved server after Check and Save", async () => {
+  reset();
+  api.secrets = async () => ({ secrets: [] });
+  api.mcpStatus = async () => statusPayload({ remote: { state: "unreachable", error: "refused" } });
+  const refreshes = [];
+  api.refreshMcpStatus = async (names) => { refreshes.push(names); return statusPayload({ remote: { state: "connected", tool_count: 4, checked_at: new Date().toISOString() } }); };
+  api.checkMcpDraft = async () => ({ ok: true, tool_count: 4, tools: [] });
+  api.putMcp = async () => {};
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  await flush();
+  assert.match(panel().querySelectorAll("span").find((node) => node.className.includes("peek-badge")).textContent, /http.*Unreachable/);
+  await button("Check").fire("click");
+  await flush();
+  assert.deepEqual(refreshes, [["remote"]]);
+  assert.match(panel().querySelectorAll("span").find((node) => node.className.includes("peek-badge")).textContent, /Connected/);
+  await type(input("URL"), "https://mcp.example/v3");
+  await submit();
+  await flush();
+  assert.deepEqual(refreshes, [["remote"], ["remote"]]);
+});
+
+test("MCP header editor offers the prefix hint and saves Bearer references", async () => {
+  reset();
+  api.secrets = async () => ({ secrets: [{ name: "team-token" }] });
+  api.mcpStatus = async () => { throw new Error("offline"); };
+  const puts = [];
+  api.putMcp = async (...args) => puts.push(args);
+  const config = { ...mcpConfig, mcps: { ...mcpConfig.mcps, remote: { type: "http", url: "https://mcp.example/mcp", headers: { Authorization: "Bearer secret:team-token" } } }, mcp_values: { remote: { headers: { Authorization: { kind: "secret", secret: "team-token", prefix: "Bearer", set: true } } } } };
+  await mount(renderMcps, config, ["remote"]);
+  assert.match(panel().textContent, /Store just the token in Secrets and pick Bearer as the prefix/);
+  await type(input("URL"), "https://mcp.example/v2");
+  await submit();
+  assert.deepEqual(puts, [["remote", { type: "http", url: "https://mcp.example/v2", headers: { Authorization: "Bearer secret:team-token" } }]]);
 });

@@ -90,3 +90,50 @@ test("renaming the key of a hidden value asks for the value again instead of sen
   assert.deepEqual(editor.read(), { API_KEY: MASKED_VALUE }, "back under its own key, the stored value is kept");
   assert.equal(value.attributes.placeholder, "set (hidden)");
 });
+
+const prefixed = (row) => {
+  const selects = row.all("select");
+  const named = (label) => selects.find((node) => node.attributes["aria-label"] === label);
+  return { ...controls(row), mode: named("Value source"), secret: named("Secret"), prefix: named("Prefix") };
+};
+
+test("header rows with prefixes parse and emit `<Prefix> secret:NAME`", () => {
+  const value = { Authorization: "Bearer secret:tok", "X-Key": "secret:key", Plain: "x" };
+  const editor = kvEditor({ value, secretNames: ["tok", "key"], prefixes: true });
+  assert.deepEqual(editor.read(), value);
+  const [auth, key, plain] = rowsOf(editor).map(prefixed);
+  assert.equal(auth.prefix.value, "Bearer");
+  assert.equal(auth.secret.value, "tok");
+  assert.equal(key.prefix.value, "");
+  assert.equal(plain.mode.value, "value");
+  auth.prefix.value = "Basic";
+  auth.prefix.fire("change");
+  key.prefix.value = "Token";
+  key.prefix.fire("change");
+  assert.deepEqual(editor.read(), { Authorization: "Basic secret:tok", "X-Key": "Token secret:key", Plain: "x" });
+  key.prefix.value = "";
+  key.prefix.fire("change");
+  assert.equal(editor.read()["X-Key"], "secret:key");
+});
+
+test("switching an Authorization row to a secret reference defaults the prefix to Bearer", () => {
+  const editor = kvEditor({ value: { authorization: "tok", "X-Other": "v" }, secretNames: ["tok"], prefixes: true });
+  const [auth, other] = rowsOf(editor).map(prefixed);
+  auth.mode.value = "secret";
+  auth.mode.fire("change");
+  assert.equal(auth.prefix.value, "Bearer");
+  auth.secret.value = "tok";
+  assert.deepEqual(editor.read(), { authorization: "Bearer secret:tok", "X-Other": "v" });
+  other.mode.value = "secret";
+  other.mode.fire("change");
+  assert.equal(other.prefix.value, "", "other keys start without a prefix");
+});
+
+test("env editors never show the prefix and keep `Bearer secret:x` as a literal value", () => {
+  const editor = kvEditor({ value: { A: "Bearer secret:x", B: "secret:y" }, secretNames: ["y"] });
+  const [a, b] = rowsOf(editor).map(prefixed);
+  assert.equal(a.prefix, undefined);
+  assert.equal(a.mode.value, "value");
+  assert.equal(b.mode.value, "secret");
+  assert.deepEqual(editor.read(), { A: "Bearer secret:x", B: "secret:y" });
+});

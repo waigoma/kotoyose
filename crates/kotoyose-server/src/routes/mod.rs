@@ -18,3 +18,5 @@ pub(crate) mod admin_providers;
 pub(crate) mod probe_cache;
 
 pub(crate) mod admin_login;
+
+pub(crate) mod mcp_status;

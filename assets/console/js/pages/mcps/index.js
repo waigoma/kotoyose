@@ -12,11 +12,13 @@ import { listEditor } from "../../components/list-editor.js";
 import { pathText } from "../../components/list.js";
 import { errorLine, notice } from "../../components/states.js";
 import { usageSection } from "../../components/used-by.js";
+import { beginPage, checkAllSlot, chipSlot, errorSlot, lastCheckedSlot, loadStatus, refreshStatus, rowRefreshSlot } from "./status.js";
 
 export const mcpHash = (name) => entityHash("mcps", name);
 
 const TRANSPORTS = ["stdio", "http", "sse"];
 const SECTIONS = ["headers", "env"];
+const SECRET_HEADER_HINT = "Store just the token in Secrets and pick Bearer as the prefix, or store the full header value.";
 const BUSY_WITH_EDITS = "Save or revert your changes first.";
 const CHECK_HINT = "Connects with the values in this form (unsaved changes included), runs initialize and tools/list, "
   + "and disconnects (15 s limit). Nothing is saved.";
@@ -112,6 +114,7 @@ function checkSection(controls, savedName) {
     slot.replaceChildren();
     try {
       slot.replaceChildren(checkResult(await api.checkMcpDraft(savedName(), server) || {}));
+      if (savedName()) refreshStatus([savedName()]);
     } catch (error) {
       controls.showValueAlert(error);
       slot.replaceChildren(errorLine(error.message));
@@ -202,7 +205,7 @@ const MASKED_ADVICE = "Type the hidden values again (or pick a Secrets reference
 export function mcpFields(server, secretNames) {
   const type = selectInput(server.type || "stdio", TRANSPORTS, { "aria-label": "Transport" });
   const url = textInput(server.url || "", { "aria-label": "URL", placeholder: "https://example.com/mcp" });
-  const headers = kvEditor({ value: server.headers || {}, secretNames, secretKeyHint: CREDENTIAL_KEYS.headers, keyLabel: "Header", addLabel: "Add header" });
+  const headers = kvEditor({ value: server.headers || {}, secretNames, secretKeyHint: CREDENTIAL_KEYS.headers, keyLabel: "Header", addLabel: "Add header", prefixes: true });
   const command = textInput(server.command || "", { "aria-label": "Command", placeholder: "npx" });
   const args = listEditor({ value: server.args || [], itemLabel: "Argument", placeholder: "--flag", addLabel: "Add argument", emptyText: "No arguments." });
   const env = kvEditor({ value: server.env || {}, secretNames, secretKeyHint: CREDENTIAL_KEYS.env, keyLabel: "Variable", addLabel: "Add variable" });
@@ -210,7 +213,8 @@ export function mcpFields(server, secretNames) {
   const envAlert = el("div", { class: "value-alert" });
   const remote = el("div", { class: "form" },
     field("URL", url),
-    fieldGroup("Headers", [headers.node, headersAlert], { hint: el("span", { class: "hint" }, "Stored header values are hidden. Leave a hidden value empty to keep it (only while the URL stays the same).") }));
+    fieldGroup("Headers", [headers.node, headersAlert], { hint: el("span", { class: "hint" }, "Stored header values are hidden. Leave a hidden value empty to keep it (only while the URL stays the same).") }),
+    el("p", { class: "hint" }, SECRET_HEADER_HINT));
   const local = el("div", { class: "form" },
     field("Command", command),
     fieldGroup("Arguments", args.node),
@@ -283,6 +287,7 @@ function editor({ context, name, isNew, server, secrets }) {
     try {
       if (isNew) {
         await api.putMcp(target, body);
+        refreshStatus([target]);
         return { hash: mcpHash(target) };
       }
       // Rename first (it also rewrites the aliases that use the server), then save the rest under the new name.
@@ -303,6 +308,7 @@ function editor({ context, name, isNew, server, secrets }) {
         failure.cause = error;
         throw failure;
       }
+      refreshStatus([current]);
       if (renamed) {
         flashes.set(current, renameMessage(renamed, current));
         return { hash: mcpHash(current) };
@@ -339,6 +345,8 @@ function editor({ context, name, isNew, server, secrets }) {
 
 export async function renderMcps(main, context) {
   const { config } = context;
+  beginPage(Object.keys(config.mcps || {}));
+  loadStatus();
   await entityPage(main, context, {
     route: "mcps",
     title: "MCPs",
@@ -351,11 +359,13 @@ export async function renderMcps(main, context) {
     emptyText: "No MCP servers yet.",
     emptyAction: true,
     defaults: { type: "stdio" },
+    headerActions: [checkAllSlot()],
+    listActions: [lastCheckedSlot()],
     row: (name, server) => ({
-      sub: pathText(target(server)),
-      meta: [transportChip(server), secretsChip(valueViews(config, name))],
+      sub: el("span", { class: "mcp-sub" }, pathText(target(server)), errorSlot(name)),
+      meta: [transportChip(server), secretsChip(valueViews(config, name)), chipSlot(name), rowRefreshSlot(name)],
     }),
-    badge: (_name, server) => transportChip(server),
+    badge: (name, server) => el("span", { class: "row-status" }, transportChip(server), chipSlot(name)),
     editor: async ({ name, isNew, value }) => {
       const secrets = await loadSecrets();
       return editor({ context, name, isNew, server: value, secrets });
