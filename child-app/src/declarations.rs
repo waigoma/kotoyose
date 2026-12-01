@@ -5,11 +5,8 @@
 
 use std::{
     collections::HashMap,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::Mutex,
-    time::Duration,
 };
 
 use anyhow::{Result, bail};
@@ -61,7 +58,11 @@ pub(crate) fn platform_key() -> String {
         "aarch64" => "arm64",
         other => other,
     };
-    format!("{}-{arch}", std::env::consts::OS)
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        os => os,
+    };
+    format!("{os}-{arch}")
 }
 
 fn identifier(value: &str) -> bool {
@@ -80,90 +81,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-fn python_program() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("KOTOYOSE_CHILD_PYTHON") {
-        let path = PathBuf::from(path);
-        if !path.is_absolute() {
-            bail!("KOTOYOSE_CHILD_PYTHON must name an absolute Python executable");
-        }
-        return Ok(path);
-    }
-    if let Some(root) = std::env::var_os("VIRTUAL_ENV") {
-        let candidate = PathBuf::from(root).join("bin").join("python3");
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    #[cfg(debug_assertions)]
-    {
-        let candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.venv/bin/python3");
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    crate::state::python()
-}
-
-fn validator(command: &mut Command) -> &mut Command {
-    command.env_clear();
-    for key in [
-        "PATH",
-        "HOME",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "SYSTEMROOT",
-        "TEMP",
-        "TMP",
-    ] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("PYTHON_DOTENV_DISABLED", "1")
-        .args(["-I", "-m", "kotoyose.provider_data_child", "validate"])
-}
-
-fn validation_result(output: std::process::Output) -> Result<Value> {
-    if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr);
-        let message = message.trim();
-        bail!(if message.is_empty() {
-            "invalid declaration".to_owned()
-        } else {
-            message.to_owned()
-        });
-    }
-    serde_json::from_slice(&output.stdout).map_err(|_| anyhow::anyhow!("invalid declaration"))
-}
-
-fn python_validate(payload: &Value) -> Result<Value> {
-    let mut child = validator(&mut Command::new(python_program()?))
-        .spawn()
-        .map_err(|_| anyhow::anyhow!("declaration validator is unavailable"))?;
-    child
-        .stdin
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("declaration validator is unavailable"))?
-        .write_all(&serde_json::to_vec(payload)?)
-        .map_err(|_| anyhow::anyhow!("declaration validator is unavailable"))?;
-    let output = child
-        .wait_with_output()
-        .map_err(|_| anyhow::anyhow!("declaration validator is unavailable"))?;
-    validation_result(output)
 }
 
 pub fn store_catalog(home: &Path, payload: &Value) -> Result<()> {
@@ -194,20 +111,14 @@ fn store_catalog_validated(home: &Path, payload: &Value) -> Result<()> {
     if total > MAX_CATALOG {
         bail!("invalid provider catalog");
     }
-    python_validate(&json!({
-        "action": "store_offers",
-        "home": home.to_string_lossy(),
-        "offers": offers,
-    }))?;
-    Ok(())
+    crate::native_runner::declarations::store(home, payload)
 }
 
 pub fn list(home: &Path) -> Value {
-    let mut value =
-        match python_validate(&json!({"action": "preview", "home": home.to_string_lossy()})) {
-            Ok(value) => value,
-            Err(err) => json!({"offers": [], "error": err.to_string()}),
-        };
+    let mut value = match crate::native_runner::declarations::preview(home) {
+        Ok(value) => value,
+        Err(err) => json!({"offers": [], "error": err.to_string()}),
+    };
     if value.get("error").is_none()
         && let Some(error) = store_errors()
             .lock()
@@ -227,18 +138,11 @@ pub fn approve(
     capability: &str,
     confirm_unrestricted: bool,
 ) -> Result<Value> {
-    python_validate(&json!({
-        "action": "approve",
-        "home": home.to_string_lossy(),
-        "id": id,
-        "sha256": sha256,
-        "capability": capability,
-        "confirm_unrestricted": confirm_unrestricted,
-    }))
+    crate::native_runner::declarations::approve(home, id, sha256, capability, confirm_unrestricted)
 }
 
 pub fn revoke(home: &Path, id: &str) -> Result<Value> {
-    python_validate(&json!({"action": "revoke", "home": home.to_string_lossy(), "id": id}))
+    crate::native_runner::declarations::revoke(home, id)
 }
 
 pub(crate) fn has_approval_file(home: &Path, id: &str) -> bool {
@@ -249,42 +153,12 @@ pub(crate) fn has_approval_file(home: &Path, id: &str) -> bool {
             .is_file()
 }
 
-pub async fn install(home: &Path, id: &str, sha256: &str) -> Result<Value> {
-    use tokio::io::AsyncWriteExt;
-
-    let mut command = Command::new(python_program()?);
-    validator(&mut command);
-    let mut child = tokio::process::Command::from(command)
-        .kill_on_drop(true)
-        .spawn()?;
-    let request = serde_json::to_vec(&json!({
-        "action": "install", "home": home.to_string_lossy(), "id": id, "sha256": sha256,
-    }))?;
-    let output = tokio::time::timeout(Duration::from_secs(90), async move {
-        child
-            .stdin
-            .take()
-            .expect("piped stdin")
-            .write_all(&request)
-            .await?;
-        child.wait_with_output().await
-    })
-    .await
-    .map_err(|_| anyhow::anyhow!("Artifact installation timed out"))??;
-    validation_result(output)
+pub async fn install(home: &Path, id: &str, sha256: &str, mode: Option<&str>) -> Result<Value> {
+    crate::native_runner::install(home, id, sha256, mode).await
 }
 
 fn advertised(home: &Path) -> Vec<Value> {
-    if !root(home).join("approved").is_dir() {
-        return Vec::new();
-    }
-    python_validate(&json!({
-        "action": "advertise",
-        "home": home.to_string_lossy(),
-    }))
-    .ok()
-    .and_then(|value| value["providers"].as_array().cloned())
-    .unwrap_or_default()
+    crate::native_runner::declarations::advertised(home)
 }
 
 pub async fn installed_providers(home: PathBuf) -> Vec<Value> {

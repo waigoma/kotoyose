@@ -1,35 +1,71 @@
 # Kotoyose ロードマップ
 
-## いまの到達点
+## v2.0.0 (Pure Rust) の到達点
 
-2026 年 11 月時点の最新版は 1.4.0。
+Host と Windows / Linux Child を単一 Cargo workspace に統合しました。
+Python ランタイムと同梱 Python を除去し、TLS は OpenSSL に依存しない `rustls` を使います。
 
-- 1.4.0 で、Claude / Codex / Antigravity / Cursor / Grok のローカル会話履歴の冪等インポート (CLI・コンソール・増分台帳・ライブ重複回避・資格情報 Redaction)、別モデルへ会話を引き継ぐ Cross-Model Continue / Fork (`work` → `no_training` 強制ガード付き)、Child 端末からの送信前サニタイズ付きマルチマシン収集 (`session-collect/1`)、読み取り専用 Export API (`GET /v1/sessions/export`)、および委譲・サブエージェントログの既定非表示を入れた。
+- [x] `kotoyose-domain`: Config v2、配置、権限、検証。
+- [x] `kotoyose-protocol`: API、SSE、Host / Child 通信、provider 宣言。
+- [x] `kotoyose-storage`: PostgreSQL、会話取り込み、暗号化 secret、API key。
+- [x] `kotoyose-runtime`: Claude / Codex / ACP / OpenAI 互換 driver と隔離。
+- [x] `kotoyose-server`: axum API と `assets/console/` の埋め込み Console UI (`/admin/ui`)。
+- [x] `kotoyose-cli`: v1 移行と v2 検証。
+- [x] `kotoyose-child-app` v2.0.0: Pure Rust、14 MB Windows インストーラー、Linux 配布、mTLS WebSocket (`:8443`)、`app-update/1`。
+- [x] `Operation::Turn` / `Status` / `Quota` / `SessionCollect`。
+- [x] Claude / Codex / Grok Build / Antigravity の Host / Child quota probe、Cursor status probe。
+- [x] Linux `bwrap` の `--unshare-all --share-net --cap-drop ALL`、Host secret を除外する binary/tool ro-bind。
+- [x] 明示的な `Surface::Full` 認可、Child unrestricted 承認の検査。
+- [x] `/admin/browse` と `/admin/imports/run` の allowed-roots 強制。
+- [x] `/admin/settings` と `/admin/config` のマスク、`output_guard` の出力 secret 除去。
+- [x] Console UI の共通部品化と Library (管理型 / リンク型の prompt・skill、skill ファイル、MCP の Secrets 参照・接続確認・名前変更)。
+- [x] skill の配信 (`skills_mode: index | inline`) と隔離実行・Child への展開。
+- [x] Host の ACP 実行コマンドを provider 宣言から組み立てる。
+- [x] Host 側の E2E スモーク (`tests/smoke/e2e-v2.mjs`): claude / codex / cursor / grok / agy、ストリーミング、会話の継続、隔離 codex への skill 配信、MCP 付き turn。
 
-- 1.0.0 で、Claude、Codex、Cursor、Antigravity、Grok Build の公式 CLI と SDK に対応した。alias、jail、学習の方針、コンソール、OpenAI 互換の chat API、実行 API を備える。公開は `release` ブランチからの CI で行う。
-- 1.1.0 で、agy、Cursor、Grok Build を共通の ACP driver (`cli.acp`) で動かすようにした。ホストのチャットと jail のコーディングの両方で、本物の CLI で確かめた。
-- driver の優先順は SDK → ACP → CLI。Claude と Codex は SDK に同梱の CLI を使い、別途の導入は要らない。ACP を話さない CLI には `cli.print` (`-p`) を残す。
-- 導入する CLI は公式の配布物だけを使い、固定したハッシュで照合する。配布物の script は実行しない。
-- ACP の turn の使用量を記録する。Grok は token 数と費用も返す。Cursor の ACP は使用量を返さない。
-- agy 専用の古い `antigravity.agy` driver は削除した。
-- 1.2.0 で、Kotoyose を ACP のエージェントとして使えるようにした (`kotoyose-acp`。T3 Code で確認)。途中で model を切り替えても会話を引き継ぎ、effort は model ごとに使えるものだけを選べる。
-- 1.2.0 で、agent が別の alias に作業を頼めるようにした (組み込みの MCP、`list_agents` / `ask_agent`)。jail のコーディングの agent からも、同じ作業場を読み取り専用で開く alias に頼める。孫は作れない。provider ごとのサブエージェント (`agent_refs`) はこれに置き換えて削除した。
-- 1.3.0 で、child (別の機械の Linux / Windows) の provider を、コードを変えずにデータの宣言で足せるようにした。Grok Build は Linux では閉じ込め (Landlock) で、Windows では `unrestricted` の別承認で使える。
-- 1.3.0 で、同じ alias ならどの機械でも同じ skill (フォルダーごと)・prompt・MCP を使えるようにした。ホストの MCP の中継と、child の alias からホストの alias への委譲も入った。
-- 1.3.0 で、child の機械のローカル LLM (loopback だけ、既定は無効) を使えるようにした。
-- 1.3.0 で、Ubuntu 向けの child の tar.gz を用意し、Windows と Ubuntu の child を設定画面から更新できるようにした。新しい版は、ホストが既存の接続で配る。
+## v2.0 リリース前の残作業
 
-## v1.0 のあと
+- [x] Child の E2E: win (claude / grok の turn) と Linux (Host と同居させた検証用 Child: claude の turn、Child への skill の index 配信)。
+- [x] 本番の MCP で `secret:` 参照が turn 内で解決されることの確認 (Secrets へ移行後に MCP 付き alias で E2E)。
+- [x] PostgreSQL に保存した管理型の本文が再起動後も残ることの確認。
+- [x] Child の v1 の名残 (SDK パッケージ管理・自動修復の UI と API) の削除 (Linux 版 Child の画面で確認)。
+- [ ] タグ付けと公開エクスポートの検査。
 
-1. **Kotoyose を ACP のエージェントとして公開する。** T3 Code や Zed のような ACP クライアントから、alias を 1 つのエージェントとして呼べるようにする。第 1 段 (alias の選択、本文と道具の進捗の中継、取消、使用量) は実装済み ([ACP エージェント](acp-agent.md))。残りは、道具の実行許可をクライアントの承認 (スマホからの承認) に回すことと、会話の再開 (`session/load`)。独自のチャット UI はこれで足りるかを見極めてから判断する。
-2. **委譲の第 2 段。** 頼んだ子の途中経過を親に流す。非同期で頼み、状態の確認と取消をする。
-3. **OpenAI 互換 endpoint を provider として扱う。** Gemini の無料枠や OpenRouter に接続する。あわせて、Claude Code から Anthropic 互換 endpoint へ、Codex から OpenAI 互換 model provider へ接続できるか確かめる。
-4. 3 の実際の追加を通じて、provider とプラグインの構成を固める。
-5. **child**: 別の機械 (例として Windows) に child を入れ、host の alias をその機械のファイルで動かす。配布の単位にもなる。1.3.0 までに、Windows と Ubuntu の配布物、データの宣言による provider、alias の同一性、画面からの更新が入った。残りは、モデルと実行場所を選べる alias のテンプレートと、Windows の Grok での MCP。
-6. その後、Kotoyose の MCP サーバーを、委譲以外の用途 (別の環境での実行など) にも広げることを検討する。
+## v2.1: 隔離実行の仕様 (ADR 予定)
 
-## やらないと決めたこと
+技術的な境界 (bwrap が公開するもの) とプロンプトで伝える境界が食い違わないよう、隔離実行の仕様を ADR にまとめる。
 
-- コンソールでプラグインの JavaScript を動かす UI mod。
-- Web UI から pip でコードプラグインを導入する機能。
-- ログイン PTY、リソース、実行の受け入れ判定、外向き通信制御、認証情報の注入、jail の起動のプラグイン化。
+- 隔離実行の turn に、書き込める場所・読み取り専用のリソース (skill の展開先など)・ネットワークの説明を Kotoyose が注入するか。プロンプト側の境界の書き方もそれに揃える。
+- 隔離実行と、作業ディレクトリ外の読み取りを禁じるプロンプトの組み合わせで、`skills_mode` の既定をどうするか。
+- 隔離実行の認証は、各 provider の Kotoyose 専用 `config_dir` で公式 CLI がログインする形を標準にする (ADR 0001 の形 (1))。
+- ネットワークの宛先制限 (v1 の egress relay 相当) を戻すか。
+
+## v2.1: Child UI の改修
+
+Console と同じ表示部品と作法に Child のローカル UI を揃える。Child は変更のたびに Windows での更新と実機確認が必要なため、v2.0 では v1 の名残の削除だけを行う。
+
+- Console の表示部品 (DOM ヘルパー、カード、一覧の行、状態チップ、空・エラー表示、フォーム、削除確認) を Child から配信して使う。API とセッションは Child 独自のまま。
+- Workspace / Settings の静的 HTML フォームを部品で組み立てる形に揃え、Providers の状態チップを Host と同じ見た目にする。
+- `window.confirm` (切断・終了・未保存ポリシーの破棄) をアプリ内の確認に置き換え、未保存の変更の確認を Console と共通化する。Host MCP と Local LLM の入力をキーと値・リストの編集欄にする。
+- `selectPage`、`renderDeclarationCard`、`renderProviderPage` などの大きい関数をページ・カード単位のモジュールに分ける。
+- `tests/child_web_ui.mjs` の偽 DOM を `tests/support/fake-dom.mjs` に寄せ、Child 画面のモックサーバーで実ブラウザの smoke テストを追加する。
+- (任意) Host から配られた MCP の接続状態、skill の展開状況、承認待ちの宣言数を表示する。
+- Linux 版 Child は画面からのログインに対応せず、ログイン済みでも「ターミナルでログイン」の固定案内が出る。ログイン状態に応じた文言にする。
+
+## リリース後の確認対象
+
+旧 ACP エージェントコマンドと実行 API v1 の契約文書は、現行 Rust バイナリの提供範囲と区別します。
+現行ルーターには `/v1/executions` と `/v1/capabilities` がありません。
+再提供する場合は認可、永続化、取消、再開を公開契約と合わせて検証する必要があります。
+時期や互換性の確約はありません。
+
+## 検証
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
+```
+
+公開成果物は `scripts/export-public.py` と `scripts/check-public.py` で検査します。
+起動と移行は [利用ガイド](usage-guide.md) を参照してください。

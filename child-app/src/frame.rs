@@ -3,6 +3,7 @@ use std::{ops::Range, time::Duration};
 
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json, value::RawValue};
+#[cfg(test)]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const MAX_RECORD: usize = 1024 * 1024;
@@ -103,6 +104,7 @@ impl Frame {
     }
 }
 
+#[cfg(test)]
 pub async fn read_record(input: &mut (impl AsyncRead + Unpin)) -> Result<Option<Frame>> {
     let mut prefix = [0; 4];
     if input.read(&mut prefix[..1]).await? == 0 {
@@ -119,6 +121,7 @@ pub async fn read_record(input: &mut (impl AsyncRead + Unpin)) -> Result<Option<
     Ok(Some(Frame::parse(String::from_utf8(raw)?)?))
 }
 
+#[cfg(test)]
 pub async fn write_record(output: &mut (impl AsyncWrite + Unpin), body: &str) -> Result<()> {
     ensure!(
         (1..=MAX_SKILL_TURN_RECORD).contains(&body.len()),
@@ -142,7 +145,7 @@ pub enum Operation {
 impl Operation {
     pub fn start(kind: &str) -> Option<Self> {
         match kind {
-            "turn" => Some(Self::Turn),
+            "turn" | "turn_start" => Some(Self::Turn),
             "login" => Some(Self::Login),
             "status" => Some(Self::Status),
             "quota" => Some(Self::Quota),
@@ -163,10 +166,14 @@ impl Operation {
 
     pub fn output(self, kind: &str) -> Option<bool> {
         match (self, kind) {
-            (Self::Turn, "delta" | "event" | "mcp_request")
+            (
+                Self::Turn,
+                "delta" | "event" | "mcp_request" | "turn_event" | "tool_call"
+                | "permission_request",
+            )
             | (Self::Login, "login_output")
             | (Self::SessionCollect, "session_collect_batch") => Some(false),
-            (Self::Turn, "result" | "error")
+            (Self::Turn, "result" | "done" | "error")
             | (Self::Login, "login_exit" | "login_error")
             | (Self::Status, "status_result" | "status_error")
             | (Self::Quota, "quota_result" | "quota_error")

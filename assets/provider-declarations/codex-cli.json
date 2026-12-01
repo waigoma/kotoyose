@@ -1,0 +1,83 @@
+{
+  "schema": "kotoyose.provider-data/1",
+  "identity": {
+    "id": "codex-cli",
+    "profile_id": "codex",
+    "aliases": [
+      "codex"
+    ],
+    "display_name": "Codex",
+    "publisher": "OpenAI"
+  },
+  "driver": {
+    "id": "codex.app-server",
+    "contract_version": 1
+  },
+  "connection_kinds": [
+    "subscription"
+  ],
+  "platforms": {
+    "linux-x64": {
+      "max_capability": "write",
+      "official_installer": {
+        "shell": "bash",
+        "url": "https://chatgpt.com/codex/install.sh",
+        "binary_name": "codex",
+        "binary_paths": [
+          "$HOME/.local/bin/codex",
+          "$HOME/.codex/packages/standalone/current/bin/codex"
+        ],
+        "version_argv": [
+          "--version"
+        ]
+      }
+    },
+    "windows-x64": {
+      "max_capability": "unrestricted",
+      "official_installer": {
+        "shell": "powershell",
+        "url": "https://chatgpt.com/codex/install.ps1",
+        "binary_name": "codex.exe",
+        "binary_paths": [
+          "%LOCALAPPDATA%/Programs/OpenAI/Codex/bin/codex.exe",
+          "%USERPROFILE%/.codex/packages/standalone/current/bin/codex.exe",
+          "%USERPROFILE%/.local/bin/codex.exe",
+          "%APPDATA%/npm/codex.cmd"
+        ],
+        "version_argv": [
+          "--version"
+        ]
+      }
+    }
+  },
+  "network": {
+    "download_hosts": [
+      "chatgpt.com"
+    ],
+    "login_hosts": [
+      "auth.openai.com",
+      "chatgpt.com"
+    ],
+    "runtime_hosts": [
+      "api.openai.com",
+      "chatgpt.com"
+    ]
+  },
+  "operations": {
+    "login": {
+      "argv": [
+        "login",
+        "--device-auth"
+      ],
+      "flow": "device_code",
+      "timeout_seconds": 300
+    },
+    "status": {
+      "argv": [
+        "login",
+        "status"
+      ],
+      "timeout_seconds": 15
+    }
+  }
+}

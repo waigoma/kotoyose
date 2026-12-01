@@ -1,80 +1,12 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
+import { installFakeDom } from "./support/fake-dom.mjs";
 
-class Element {
-  constructor(tag) {
-    this.tag = tag;
-    this.attributes = {};
-    this.children = [];
-    this.listeners = {};
-    this.text = "";
-    this.value = "";
-    this.hidden = false;
-    this.disabled = false;
-    this.classList = { add() {}, remove() {} };
-  }
-
-  get parentNode() { return this.parent; }
-  get isConnected() { return this === document.body || Boolean(this.parent?.isConnected); }
-  get textContent() { return this.text + this.children.map((child) => child.textContent).join(""); }
-  set textContent(text) { this.text = text; this.replaceChildren(); }
-
-  append(...children) {
-    for (const child of children) child.parent = this;
-    this.children.push(...children);
-  }
-
-  replaceChildren(...children) {
-    for (const child of this.children) child.parent = null;
-    this.children = [];
-    this.append(...children);
-  }
-
-  remove() {
-    if (!this.parent) return;
-    this.parent.children = this.parent.children.filter((child) => child !== this);
-    this.parent = null;
-  }
-
-  setAttribute(name, value) {
-    this.attributes[name] = value;
-    if (name === "value") this.value = value;
-    if (name === "checked" || name === "hidden" || name === "disabled") this[name] = true;
-  }
-
-  getAttribute(name) { return this.attributes[name] ?? null; }
-  focus() { document.activeElement = this; }
-  addEventListener(name, callback) { (this.listeners[name] ??= []).push(callback); }
-  dispatchEvent(event) { return this.fire(event.type, event); }
-
-  async fire(name, event = {}) {
-    await Promise.all((this.listeners[name] || []).map((callback) => callback(event)));
-    if (event.bubbles) await this.parent?.fire(name, event);
-  }
-
-  querySelectorAll(tag) {
-    return this.children.flatMap((child) => [
-      ...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag),
-    ]);
-  }
-}
-
-globalThis.Node = Element;
-globalThis.document = {
-  body: new Element("body"),
-  createElement: (tag) => new Element(tag),
-  createElementNS: (_ns, tag) => new Element(tag),
-  createTextNode: (text) => Object.assign(new Element("#text"), { text }),
-  addEventListener() {},
-  removeEventListener() {},
-  querySelector: () => null,
-  getElementById: (id) => document.body.querySelectorAll("h2").find((node) => node.getAttribute("id") === id),
-};
-globalThis.window = {};
-const load = (module) => import(pathToFileURL(join(process.argv[2], "js", module)));
-const { api } = await load("api.js");
-const { el } = await load("dom.js");
+installFakeDom();
+const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", module)));
+const { api } = await load("core/api.js");
+const { el } = await load("core/dom.js");
 const main = el("main");
 document.body.append(main);
 const button = (label, root = main) => {
@@ -86,8 +18,8 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 globalThis.location = { hash: "#/executions", pathname: "/admin/console", search: "" };
 globalThis.requestAnimationFrame = (callback) => callback();
-const { renderExecutions } = await load("pages/executions.js");
-const { destroyPeek } = await load("peek.js");
+const { renderExecutions } = await load("pages/executions/index.js");
+const { destroyPeek } = await load("components/peek.js");
 const calls = [];
 globalThis.fetch = async (path, init) => {
   calls.push([path, init.method, JSON.parse(init.body)]);
@@ -111,7 +43,7 @@ api.handoffPreview = async (body) => {
   previews.push(body);
   return { ...allowed, policy_blocked_reason: body.model === "blocked" ? "Policy <denied>" : null };
 };
-const config = { models: { "codex-sol": {}, blocked: {} }, pools: { pool: {}, "codex-sol": {} } };
+const config = { aliases: { "codex-sol": {}, blocked: {} }, pools: { pool: {}, "codex-sol": {} } };
 const render = async (cfg = config, rest = ["session", source.source_conversation_key, "claude", "sess-1"]) => {
   main.replaceChildren();
   const cleanup = await renderExecutions(main, { config: cfg, rest });

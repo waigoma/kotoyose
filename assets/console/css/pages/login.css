@@ -1,0 +1,37 @@
+/* Sign-in page (login.html). */
+
+/* ── login page ───────────────────────────────────── */
+
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+}
+.login-card {
+  width: 100%;
+  max-width: 400px;
+}
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 500;
+  font-size: 16px;
+}
+.login-title {
+  margin: 0 0 16px;
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 500;
+}
+.login-card .error,
+.login-card .hint {
+  margin-bottom: 14px;
+}
+/* No height here: in the single-file stylesheet `.btn` came later and kept it at 32px. */
+.login-submit {
+  width: 100%;
+  justify-content: center;
+}

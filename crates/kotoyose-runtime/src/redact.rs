@@ -1,0 +1,251 @@
+//! 外部へ返す診断・出力の秘密値を除去する。
+use regex::Regex;
+use std::sync::LazyLock;
+
+static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?-u:\b)(?:sk-(?:ant-|proj-)?[a-z0-9_-]+|xai-[a-z0-9_-]+|kys_[a-z0-9_-]{8,}|gh[pos]_[a-z0-9_]+|github_pat_[a-z0-9_]+|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|Bearer\s+[a-z0-9._~+/=-]{8,})")
+        .expect("static token pattern")
+});
+
+static PRIVATE_KEYS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----")
+        .expect("private key pattern")
+});
+
+static BEARER_FRAGMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?-u:\b)Bearer\s+[a-z0-9._~+/=-]*").expect("static bearer fragment")
+});
+
+/// 8 文字以上の明示秘密値と既知形式の token を伏せる。短い一般語は置換しない。
+pub fn redact(text: &str, secrets: &[String]) -> String {
+    let mut secrets: Vec<_> = secrets.iter().filter(|s| s.chars().count() >= 8).collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let text = secrets.into_iter().fold(text.to_owned(), |text, secret| {
+        text.replace(secret.as_str(), "[REDACTED]")
+    });
+    let text = PRIVATE_KEYS.replace_all(&text, "[REDACTED]");
+    TOKENS.replace_all(&text, "[REDACTED]").into_owned()
+}
+
+/// Check の文字列フィールドを秘匿化する。1–2 文字の秘密値はフィールド全体の一致時だけ伏せる。
+/// 通常の turn ストリームの閾値には影響しない。
+pub fn redact_check(text: &str, secrets: &[String]) -> String {
+    if secrets.iter().any(|s| !s.is_empty() && s == text) {
+        return "[REDACTED]".into();
+    }
+    let mut secrets: Vec<_> = secrets.iter().filter(|s| s.chars().count() >= 3).collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let text = secrets.into_iter().fold(text.to_owned(), |text, secret| {
+        text.replace(secret.as_str(), "[REDACTED]")
+    });
+    redact(&text, &[])
+}
+
+/// Check 応答の文字列フィールドを再帰的に伏せる。
+pub fn redact_check_value(value: &mut serde_json::Value, secrets: &[String]) {
+    match value {
+        serde_json::Value::String(text) => *text = redact_check(text, secrets),
+        serde_json::Value::Array(values) => values
+            .iter_mut()
+            .for_each(|v| redact_check_value(v, secrets)),
+        serde_json::Value::Object(values) => values
+            .values_mut()
+            .for_each(|v| redact_check_value(v, secrets)),
+        _ => {}
+    }
+}
+
+/// 値に含まれる文字列を再帰的に秘匿化する。構造・数値は保持する。
+pub fn redact_value(value: &mut serde_json::Value, secrets: &[String]) {
+    match value {
+        serde_json::Value::String(text) => *text = redact(text, secrets),
+        serde_json::Value::Array(values) => {
+            values.iter_mut().for_each(|v| redact_value(v, secrets))
+        }
+        serde_json::Value::Object(values) => {
+            values.values_mut().for_each(|v| redact_value(v, secrets))
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn check_redacts_short_secrets_without_corrupting_ordinary_fields() {
+        let secrets = vec!["a".into(), "ab".into(), "abc".into(), "tiny".into()];
+        let mut value =
+            serde_json::json!(["a", "ab", "abc", "value=abc", "tiny value", "table", ""]);
+        redact_check_value(&mut value, &secrets);
+        assert_eq!(
+            value,
+            serde_json::json!([
+                "[REDACTED]",
+                "[REDACTED]",
+                "[REDACTED]",
+                "value=[REDACTED]",
+                "[REDACTED] value",
+                "table",
+                ""
+            ])
+        );
+    }
+    #[test]
+    fn tokens_and_explicit_secrets() {
+        let secrets = vec!["private-value".into(), "tiny".into()];
+        assert_eq!(
+            redact(
+                "private-value tiny sk-ant-abc sk-proj-abc sk-abc xai-abc ghp_abc gho_abc Bearer abcdefghijk",
+                &secrets
+            ),
+            "[REDACTED] tiny [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"
+        );
+        assert_eq!(redact("普通の文章", &secrets), "普通の文章");
+        assert_eq!(redact("鍵はsk-ant-tokenです", &[]), "鍵は[REDACTED]です");
+    }
+}
+
+/// 分割 delta の末尾を保留し、秘密値や token の途中を配信しない。
+#[derive(Default)]
+pub struct OutputGuard {
+    pending: String,
+    secrets: Vec<String>,
+}
+impl OutputGuard {
+    /// 同じ出力ストリームに適用する秘密値を設定する。
+    pub fn new(secrets: Vec<String>) -> Self {
+        Self {
+            pending: String::new(),
+            secrets,
+        }
+    }
+    /// 完結した安全な接頭部分を返す。未完の token と明示秘密値の最大長は保留する。
+    pub fn push(&mut self, delta: &str) -> String {
+        self.pending.push_str(delta);
+        let reserve = self
+            .secrets
+            .iter()
+            .filter(|s| s.chars().count() >= 8)
+            .map(String::len)
+            .max()
+            .unwrap_or(0)
+            .max(16);
+        let limit = self.pending.len().saturating_sub(reserve);
+        let mut cut = self.pending.floor_char_boundary(limit);
+        // token の途中は伏せ字の判定が確定しない。通常文は空白がなくても配信する。
+        for matched in TOKENS
+            .find_iter(&self.pending)
+            .chain(BEARER_FRAGMENT.find_iter(&self.pending))
+        {
+            if matched.start() < cut && matched.end() > cut {
+                cut = matched.start();
+            }
+        }
+        for secret in self.secrets.iter().filter(|s| s.chars().count() >= 8) {
+            if let Some(start) = self.pending.find(secret.as_str())
+                && start < cut
+                && start + secret.len() > cut
+            {
+                cut = start;
+            }
+        }
+        for prefix in [
+            "eyJ",
+            "github_pat_",
+            "ghs_",
+            "AKIA",
+            "AIza",
+            "glpat-",
+            "kys_",
+            "-----BEGIN ",
+        ] {
+            for (start, _) in self.pending.match_indices(prefix) {
+                let end = if prefix == "-----BEGIN " {
+                    PRIVATE_KEYS.find_at(&self.pending, start).map(|m| m.end())
+                } else {
+                    self.pending[start..]
+                        .find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+                        .map(|n| start + n)
+                };
+                if end.is_none_or(|end| end > cut) {
+                    cut = cut.min(start);
+                }
+            }
+        }
+        let tail = self.pending.split_off(cut);
+        let ready = std::mem::replace(&mut self.pending, tail);
+        redact(&ready, &self.secrets)
+    }
+    /// 終端で保留部分を秘匿化して返す。
+    pub fn finish(&mut self) -> String {
+        redact(&std::mem::take(&mut self.pending), &self.secrets)
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    #[test]
+    fn split_tokens_and_explicit_secrets_never_escape() {
+        let input = "hello private long value and sk-ant-token_12345 Bearer abcdefghijklmnop end of ordinary output";
+        for size in 1..input.len() {
+            let mut guard = OutputGuard::new(vec!["private long value".into()]);
+            let mut output = String::new();
+            for chunk in input.as_bytes().chunks(size) {
+                output.push_str(&guard.push(std::str::from_utf8(chunk).unwrap()));
+            }
+            output.push_str(&guard.finish());
+            assert_eq!(
+                output,
+                redact(input, &["private long value".into()]),
+                "chunk size {size}"
+            );
+        }
+    }
+    #[test]
+    fn ordinary_text_streams_before_completion() {
+        let mut japanese = OutputGuard::default();
+        assert!(
+            !japanese
+                .push("空白のない日本語も完了前から配信します")
+                .is_empty()
+        );
+        let mut guard = OutputGuard::default();
+        assert!(
+            !guard
+                .push("ordinary output continues over several words")
+                .is_empty()
+        );
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    #[test]
+    fn additional_secret_formats_and_split_output() {
+        for token in [
+            "eyJabcdefghijk.abcdefghijk.abcdefghijk".to_owned(),
+            "github_pat_ABC_def123".into(),
+            "ghs_ABC123".into(),
+            format!("AKIA{}", "A".repeat(16)),
+            format!("AIza{}", "a".repeat(35)),
+            format!("glpat-{}", "a".repeat(20)),
+            format!("kys_{}", "x".repeat(16)),
+            format!(
+                "{}{}\nabc\ndef\n{}{}",
+                "-----BEGIN ", "RSA PRIVATE KEY-----", "-----END ", "RSA PRIVATE KEY-----"
+            ),
+        ] {
+            assert_eq!(redact(&token, &[]), "[REDACTED]", "{token}");
+            let mut guard = OutputGuard::default();
+            let mut output = String::new();
+            for c in token.chars() {
+                output.push_str(&guard.push(&c.to_string()));
+            }
+            output.push_str(&guard.finish());
+            assert_eq!(output, "[REDACTED]", "{token}");
+        }
+    }
+}

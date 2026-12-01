@@ -1,0 +1,87 @@
+{
+  "schema": "kotoyose.provider-data/1",
+  "identity": {
+    "id": "claude-cli",
+    "profile_id": "claude",
+    "aliases": [
+      "claude"
+    ],
+    "display_name": "Claude Code",
+    "publisher": "Anthropic"
+  },
+  "driver": {
+    "id": "claude.agent-sdk",
+    "contract_version": 1
+  },
+  "connection_kinds": [
+    "subscription"
+  ],
+  "platforms": {
+    "linux-x64": {
+      "max_capability": "write",
+      "official_installer": {
+        "shell": "bash",
+        "url": "https://claude.ai/install.sh",
+        "binary_name": "claude",
+        "binary_paths": [
+          "$HOME/.local/bin/claude"
+        ],
+        "version_argv": [
+          "--version"
+        ],
+        "update_argv": [
+          "update"
+        ]
+      }
+    },
+    "windows-x64": {
+      "max_capability": "unrestricted",
+      "official_installer": {
+        "shell": "powershell",
+        "url": "https://claude.ai/install.ps1",
+        "binary_name": "claude.exe",
+        "binary_paths": [
+          "%USERPROFILE%/.local/bin/claude.exe",
+          "%APPDATA%/npm/claude.cmd"
+        ],
+        "version_argv": [
+          "--version"
+        ],
+        "update_argv": [
+          "update"
+        ]
+      }
+    }
+  },
+  "network": {
+    "download_hosts": [
+      "claude.ai"
+    ],
+    "login_hosts": [
+      "claude.ai",
+      "console.anthropic.com"
+    ],
+    "runtime_hosts": [
+      "api.anthropic.com"
+    ]
+  },
+  "operations": {
+    "login": {
+      "argv": [
+        "auth",
+        "login",
+        "--claudeai"
+      ],
+      "flow": "paste_code",
+      "timeout_seconds": 120
+    },
+    "status": {
+      "argv": [
+        "auth",
+        "status",
+        "--json"
+      ],
+      "timeout_seconds": 15
+    }
+  }
+}

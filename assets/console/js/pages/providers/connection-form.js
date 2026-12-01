@@ -1,0 +1,77 @@
+import { api } from "../../core/api.js";
+import { el } from "../../core/dom.js";
+import { pathField } from "../../components/path-picker.js";
+import { field, textInput, validateName, selectInput } from "../../components/form.js";
+import { deleteControl } from "../../components/confirm.js";
+import { providersHash, connectionHash } from "../../components/provider-connections.js";
+import { NEW_CONNECTION } from "./helpers.js";
+
+export function suggestConnectionId(provider, kind, claudeAuthMode, connections) {
+  const base = (provider || "connection").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-") || "connection";
+  const method = kind === "api_key" ? "apikey"
+    : kind === "endpoint" ? "endpoint"
+      : base === "claude" && claudeAuthMode === "secret" ? "token" : "cli";
+  const taken = new Set((connections || []).map((item) => (typeof item === "string" ? item : item?.id)));
+  const id = `${base}-${method}`;
+  if (!taken.has(id)) return id;
+  let n = 2;
+  while (taken.has(`${id}-${n}`)) n += 1;
+  return `${id}-${n}`;
+}
+
+export function connectionForm(conn, isNew, secretNames, connections, refresh, tracker, { onError = null, defaultProvider = "", filterState = {} } = {}) {
+  const start = conn || {};
+  const auth = start.auth || { kind: "subscription" };
+  const provider = isNew ? (start.provider || start.profile || defaultProvider || "claude") : (Object.hasOwn(start, "profile") ? (start.profile ?? "") : (start.provider ?? ""));
+  const id = textInput(isNew ? suggestConnectionId(provider, auth.kind, "config_dir", connections) : start.id, { required: true, disabled: !isNew, "aria-label": "Connection ID" });
+  const driver = selectInput(start.driver || ({ claude: "claude", codex: "codex", openai: "openai", openai_compat: "openai" }[provider] || "acp"), ["claude", "codex", "acp", "openai"]);
+  const profile = textInput(provider, { "aria-label": "Provider declaration" });
+  const placement = textInput(start.on || "local", { required: true, placeholder: "local, isolated, or child:<name>", "aria-label": "Place" });
+  const kind = selectInput(auth.kind, ["subscription", "api_key", "local_llm"]);
+  const configDir = textInput(auth.config_dir || "");
+  const home = textInput(auth.home || "");
+  const secret = textInput(auth.secret || "", { list: "connection-secret-names", autocomplete: "off" });
+  const env = textInput(auth.env || "", { placeholder: "API_KEY_ENV_NAME" });
+  const baseUrl = textInput(auth.base_url || "", { placeholder: "https://api.example.com/v1" });
+  const dataPolicy = selectInput(start.data_policy === "trains" ? "training_allowed" : start.data_policy || "no_training", ["no_training", "training_allowed", "unknown"]);
+  const showQuota = el("input", { type: "checkbox", checked: start.show_quota !== false });
+  const subscriptionFields = [pathField("Config directory", configDir, { directories: true }), pathField("Home directory", home, { directories: true })];
+  const keyFields = [field("Secret name", secret), field("Environment variable", env)];
+  const endpointField = field("Base URL", baseUrl);
+  const sync = () => {
+    subscriptionFields.forEach((node) => { node.hidden = kind.value !== "subscription"; });
+    keyFields.forEach((node) => { node.hidden = kind.value !== "api_key"; });
+    endpointField.hidden = kind.value === "subscription";
+    baseUrl.required = kind.value === "local_llm";
+  };
+  kind.addEventListener("change", sync);
+  sync();
+  const status = el("p", { class: "error", role: "alert" });
+  const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create connection" : "Save changes");
+  const remove = isNew ? null : deleteControl({ label: "Delete connection", onDelete: () => api.deleteConnection(start.id), status, backHash: providersHash(filterState), onDeleted: () => tracker.markClean(), setBusy: (busy) => { save.disabled = busy; } });
+  const form = el("form", { class: "form", onsubmit: async (event) => {
+    event.preventDefault();
+    if (save.disabled) return;
+    const target = validateName(id.value, isNew);
+    const fail = (message) => { status.textContent = message; onError?.(); };
+    if (target.error || target.name === NEW_CONNECTION) { fail(target.error || '"new" is reserved.'); return; }
+    if (!/^(local|isolated|child:[A-Za-z0-9_.-]+)$/.test(placement.value.trim())) { fail("Choose local, isolated, or child:<name>."); return; }
+    const optional = (input) => input.value.trim() || null;
+    const authBody = kind.value === "subscription" ? { kind: "subscription", config_dir: optional(configDir), home: optional(home) }
+      : kind.value === "api_key" ? { kind: "api_key", secret: optional(secret), env: optional(env), base_url: optional(baseUrl) }
+        : { kind: "local_llm", base_url: baseUrl.value.trim() };
+    save.disabled = true;
+    status.textContent = "";
+    try {
+      await api.putConnection(target.name, { driver: driver.value, provider: optional(profile), on: placement.value.trim(), auth: authBody, data_policy: dataPolicy.value, show_quota: showQuota.checked });
+      tracker.markClean();
+      if (isNew) location.hash = connectionHash(target.name, filterState);
+      else await refresh();
+    } catch (error) { fail(error.message); }
+    finally { save.disabled = false; }
+  } }, el("div", { class: "form-grid" }, field("Connection ID", id), field("Driver", driver), field("Provider declaration", profile), field("Place", placement), field("Authentication", kind), ...subscriptionFields, ...keyFields, endpointField, field("Data policy", dataPolicy), field("Show quota on Dashboard", showQuota)),
+    el("datalist", { id: "connection-secret-names" }, secretNames.map((name) => el("option", { value: name }))),
+    status, el("div", { class: "form-actions" }, remove, save));
+  tracker.attach(form);
+  return form;
+}

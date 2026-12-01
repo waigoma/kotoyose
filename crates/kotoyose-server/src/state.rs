@@ -1,0 +1,321 @@
+use crate::{child_hub::ChildHub, error::AppError};
+use kotoyose_runtime::{AgentDriver, ApprovalRegistry, RuntimeDispatcher};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
+
+/// Pool 候補の直近の失敗・利用時刻。cooldown 中の候補は新規実行から除外する。
+#[derive(Default, Clone, serde::Serialize)]
+pub struct PoolRuntimeState {
+    pub cooldown_until: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_error: Option<String>,
+    pub last_used: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+use kotoyose_domain::ConfigV2;
+use kotoyose_protocol::ProviderDeclaration;
+use kotoyose_storage::{ApiKeyStore, LibraryStore, SecretStore, SessionRepository, StoragePool};
+use tokio::sync::RwLock;
+
+use crate::auth::{AdminAuthConfig, AdminSessionStore};
+
+/// プロセス内で共有するサーバ状態。
+///
+/// Runtime と transport の共有状態を保持する。
+/// `RwLock` は async ハンドラから待つため tokio のロックを使う。
+pub struct AppState {
+    pub(crate) login_sessions: crate::routes::admin_login::LoginSessions,
+    pub(crate) mcp_status: RwLock<crate::routes::mcp_status::StatusCache>,
+    pub(crate) mcp_check_slots: tokio::sync::Semaphore,
+    pub(crate) provider_cache: RwLock<crate::routes::probe_cache::ProbeCache>,
+    /// 裏で確認中の接続キー。同じ確認の二重起動を防ぐ。
+    pub(crate) probe_inflight: tokio::sync::Mutex<HashSet<String>>,
+    pub runtime: Arc<RuntimeDispatcher>,
+    pub approvals: Arc<ApprovalRegistry>,
+    pub(crate) approval_owners: std::sync::Mutex<HashMap<String, String>>,
+    /// Child パッケージの公開先。起動前にテスト用ディレクトリへ差し替え可能。
+    pub update_dir: PathBuf,
+    pub child_hub: Arc<ChildHub>,
+    /// TLS リスナーと管理 API が共有する v1 永続レジストリ。
+    pub child_registry: std::sync::RwLock<Option<Arc<crate::child_registry::ChildRegistry>>>,
+    pub pool_state: Arc<RwLock<HashMap<String, PoolRuntimeState>>>,
+    pub drivers: HashMap<String, Arc<dyn AgentDriver>>,
+    pub config: Arc<RwLock<ConfigV2>>,
+    pub config_path: Option<PathBuf>,
+    pub sessions: Arc<SessionRepository>,
+    pub api_keys: Arc<ApiKeyStore>,
+    /// 管理型 Prompt / Skill の本文。PostgreSQL 未設定時はプロセス内にのみ保持する。
+    pub library: Arc<LibraryStore>,
+    /// Host turn の skill 展開先 (`<dir>/<content-hash>/<skill>/`)。CLI の自動探索パスや作業場所の外に置く。
+    pub skill_cache_dir: PathBuf,
+    pub secrets: Arc<RwLock<Option<SecretStore>>>,
+    pub auth: Arc<AdminAuthConfig>,
+    pub admin_sessions: Arc<AdminSessionStore>,
+    pub declarations_dir: PathBuf,
+    pub declarations: Arc<RwLock<Vec<ProviderDeclaration>>>,
+}
+
+impl AppState {
+    /// 現在の設定を検証し、設定パスがあれば同じディレクトリ内で原子的に保存する。
+    pub async fn persist_config(&self) -> Result<(), AppError> {
+        let config = self.config.read().await;
+        self.write_config(&config).await
+    }
+
+    pub(crate) async fn write_config(&self, config: &ConfigV2) -> Result<(), AppError> {
+        let yaml = config.to_yaml_string()?;
+        if let Some(path) = &self.config_path {
+            let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+            let result = async {
+                use tokio::io::AsyncWriteExt;
+                let mut options = tokio::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                options.mode(0o600);
+                let mut file = options.open(&temporary).await?;
+                if let Ok(metadata) = tokio::fs::metadata(path).await {
+                    file.set_permissions(metadata.permissions()).await?;
+                }
+                file.write_all(yaml.as_bytes()).await?;
+                file.sync_all().await?;
+                tokio::fs::rename(&temporary, path).await
+            }
+            .await;
+            if result.is_err() {
+                let _ = tokio::fs::remove_file(&temporary).await;
+            }
+            result.map_err(|_| {
+                AppError::new(
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    "config write failed",
+                )
+            })?;
+        }
+        Ok(())
+    }
+    /// メモリまたは渡された pool の上に状態を組む。Host の保存済み宣言も読み込む。
+    pub fn new(
+        config: ConfigV2,
+        config_path: Option<PathBuf>,
+        pool: StoragePool,
+        auth: AdminAuthConfig,
+        secrets: Option<SecretStore>,
+    ) -> Arc<Self> {
+        Self::with_drivers(config, config_path, pool, auth, secrets, HashMap::new())
+    }
+
+    /// 接続名をキーに driver を注入する。未指定の接続は標準 dispatcher を使う。
+    pub fn with_drivers(
+        config: ConfigV2,
+        config_path: Option<PathBuf>,
+        pool: StoragePool,
+        auth: AdminAuthConfig,
+        secrets: Option<SecretStore>,
+        drivers: HashMap<String, Arc<dyn AgentDriver>>,
+    ) -> Arc<Self> {
+        let declarations_dir = host_declarations_dir();
+        Arc::new(Self {
+            login_sessions: Default::default(),
+            mcp_status: Default::default(),
+            mcp_check_slots: tokio::sync::Semaphore::new(4),
+            provider_cache: Default::default(),
+            probe_inflight: Default::default(),
+            runtime: Arc::new(RuntimeDispatcher::with_host_acp_discovery()),
+            approvals: Arc::new(ApprovalRegistry::default()),
+            approval_owners: std::sync::Mutex::new(HashMap::new()),
+            update_dir: crate::child_update::directory(),
+            child_hub: Arc::new(ChildHub::default()),
+            child_registry: std::sync::RwLock::new(None),
+            pool_state: Arc::new(RwLock::new(HashMap::new())),
+            drivers,
+            config: Arc::new(RwLock::new(config)),
+            config_path,
+            sessions: Arc::new(SessionRepository::new(pool.clone())),
+            library: Arc::new(LibraryStore::new(pool.clone())),
+            skill_cache_dir: skill_cache_dir(),
+            api_keys: Arc::new(ApiKeyStore::new(pool)),
+            secrets: Arc::new(RwLock::new(secrets)),
+            auth: Arc::new(auth),
+            admin_sessions: Arc::new(AdminSessionStore::default()),
+            declarations: Arc::new(RwLock::new(load_declarations_from(&declarations_dir))),
+            declarations_dir,
+        })
+    }
+}
+
+/// `KOTOYOSE_SKILL_CACHE_DIR` を優先し、既定は他の Host 状態と同じ `~/.local/share/kotoyose/skill-cache`。
+fn skill_cache_dir() -> PathBuf {
+    std::env::var_os("KOTOYOSE_SKILL_CACHE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".local/share/kotoyose/skill-cache")
+        })
+}
+
+fn host_declarations_dir() -> PathBuf {
+    std::env::var_os("KOTOYOSE_PROVIDER_DECLARATIONS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".local/share/kotoyose/provider-declarations")
+        })
+}
+
+pub(crate) fn load_declarations_from(path: &std::path::Path) -> Vec<ProviderDeclaration> {
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "cannot read provider declarations");
+            return Vec::new();
+        }
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) if entry.path().extension().is_some_and(|ext| ext == "json") => {
+                paths.push(entry.path())
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "cannot read provider declaration entry"),
+        }
+    }
+    paths.sort();
+    let mut declarations: Vec<ProviderDeclaration> = Vec::new();
+    for path in paths {
+        let parsed = std::fs::read(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|raw| {
+                kotoyose_protocol::parse_declaration(&raw).map_err(anyhow::Error::from)
+            });
+        match parsed {
+            Ok(row)
+                if !declarations
+                    .iter()
+                    .any(|old| old.id == row.id || old.profile_id == row.profile_id) =>
+            {
+                declarations.push(row)
+            }
+            Ok(_) => tracing::warn!(path = %path.display(), "duplicate provider declaration"),
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "invalid provider declaration")
+            }
+        }
+    }
+    declarations
+}
+
+pub(crate) fn persist_declaration(
+    dir: &std::path::Path,
+    id: &str,
+    declaration: Option<&ProviderDeclaration>,
+) -> Result<(), crate::error::AppError> {
+    let save = || -> std::io::Result<()> {
+        use std::io::Write;
+        if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".." {
+            return Err(std::io::Error::other("invalid declaration id"));
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(dir)?;
+        let target = dir.join(format!("{id}.json"));
+        let mut stale = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path == target {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read(&path)
+                && let Ok(row) = kotoyose_protocol::parse_declaration(&raw)
+                && (row.id == id || declaration.is_some_and(|new| new.profile_id == row.profile_id))
+            {
+                stale.push(path);
+            }
+        }
+        // Keep originals so a failed cleanup can restore the prior disk state.
+        let mut originals = Vec::new();
+        for path in stale.iter().chain(std::iter::once(&target)) {
+            match std::fs::read(path) {
+                Ok(raw) => originals.push((path.clone(), raw)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let atomic_write = |path: &std::path::Path, raw: &[u8]| -> std::io::Result<()> {
+            let temp = dir.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
+            let result = (|| {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                let mut file = options.open(&temp)?;
+                file.write_all(raw)?;
+                file.sync_all()?;
+                std::fs::rename(&temp, path)
+            })();
+            let _ = std::fs::remove_file(temp);
+            result
+        };
+        let result = (|| {
+            if let Some(row) = declaration {
+                atomic_write(&target, row.document.as_bytes())?;
+            } else {
+                stale.push(target.clone());
+            }
+            for path in &stale {
+                match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            for (path, raw) in originals {
+                atomic_write(&path, &raw)?;
+            }
+        }
+        result
+    };
+    save().map_err(|e| {
+        crate::error::AppError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to persist provider declaration: {e}"),
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn host_declarations_load_original_documents_and_skip_invalid_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let expected = kotoyose_protocol::bundled_declarations().remove(0);
+        std::fs::write(directory.path().join("valid.json"), &expected.document).unwrap();
+        std::fs::write(directory.path().join("broken.json"), b"{}").unwrap();
+        std::fs::write(directory.path().join("ignored.txt"), b"{}").unwrap();
+        super::persist_declaration(directory.path(), &expected.id, Some(&expected)).unwrap();
+        assert!(!directory.path().join("valid.json").exists());
+        let loaded = super::load_declarations_from(directory.path());
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, expected.id);
+        assert_eq!(loaded[0].sha256, expected.sha256);
+        assert_eq!(loaded[0].document, expected.document);
+        super::persist_declaration(directory.path(), &expected.id, None).unwrap();
+        assert!(super::load_declarations_from(directory.path()).is_empty());
+        assert!(super::load_declarations_from(&directory.path().join("missing")).is_empty());
+    }
+}

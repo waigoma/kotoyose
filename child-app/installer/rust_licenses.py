@@ -8,7 +8,7 @@ import sys
 stage = Path(sys.argv[1])
 metadata = json.loads((stage / 'cargo-metadata.json').read_bytes())
 resolved = {node['id']: node['deps'] for node in metadata['resolve']['nodes']}
-pending = [metadata['resolve']['root']]
+pending = [next(package['id'] for package in metadata['packages'] if package['name'] == 'kotoyose-child-app')]
 used = set(pending)
 while pending:
     for dependency in resolved[pending.pop()]:

@@ -1,12 +1,19 @@
 [package]
 default-run = "kotoyose-child-app"
 name = "kotoyose-child-app"
-version = "1.5.1"
+version.workspace = true
 edition = "2024"
 rust-version = "1.100"
 publish = false
 
 [dependencies]
+kotoyose-domain = { path = "../crates/kotoyose-domain" }
+kotoyose-protocol = { path = "../crates/kotoyose-protocol" }
+kotoyose-runtime = { path = "../crates/kotoyose-runtime" }
+kotoyose-storage = { path = "../crates/kotoyose-storage" }
+regex = "1"
+reqwest.workspace = true
+chrono.workspace = true
 anyhow = "1"
 axum = { version = "0.8.9", default-features = false, features = ["json"] }
 base64 = "0.23"
@@ -32,9 +39,6 @@ x509-parser = "0.18"
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }
-
-[build-dependencies]
-toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

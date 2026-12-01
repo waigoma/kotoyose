@@ -28,6 +28,38 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Native toolchain
+        run: |
+          if ! command -v rustup >/dev/null 2>&1 && [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+            base=https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu
+            init="$RUNNER_TEMP/rustup-init"
+            curl --proto '=https' --tlsv1.2 -sSfo "$init" "$base/rustup-init"
+            curl --proto '=https' --tlsv1.2 -sSfo "$init.sha256" "$base/rustup-init.sha256"
+            echo "$(cut -d' ' -f1 "$init.sha256")  $init" | sha256sum -c -
+            chmod +x "$init"
+            "$init" -y --profile minimal --default-toolchain none --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
+          rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-mingw-w64-x86-64
+      - name: Verify Pure Rust workspace and console
+        run: |
+          cargo fmt --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          RUST_TEST_THREADS=1 cargo test --workspace
+          cargo check --target x86_64-pc-windows-gnu -p kotoyose-child-app
+          node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
+      - name: Public export and leak check
+        run: |
+          python3 scripts/export-public.py --out public
+          python3 scripts/check-public.py public
       - name: Create missing releases
         env:
           # Actions does not export the built-in token by itself; gh reads GH_TOKEN.
@@ -100,18 +132,15 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           test "$TAG" = "v$version"
           sudo apt-get update -q
-          sudo apt-get install -y -q nsis gcc-mingw-w64-x86-64 python3-venv
+          sudo apt-get install -y -q nsis gcc-mingw-w64-x86-64 wine wine64 xvfb
           rustup update stable --no-self-update
           rustup default stable
           rustup target add x86_64-pc-windows-gnu
-          python3 -m venv "$RUNNER_TEMP/child-build-venv"
-          source "$RUNNER_TEMP/child-build-venv/bin/activate"
-          python -m pip install --disable-pip-version-check uv==0.10.6
           scripts/build-child-installer.sh
-          scripts/test-child-installer-wine.sh "dist/KotoyoseChild-Setup-$version.exe"
+          xvfb-run -a scripts/test-child-installer-wine.sh "dist/KotoyoseChild-Setup-$version.exe"
           scripts/build-child-linux.sh
       - name: Attach installer, Linux package and checksums
         if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')

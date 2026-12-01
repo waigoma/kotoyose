@@ -1,162 +1,109 @@
-# Kotoyose
+# Kotoyose v2.0.0 (Pure Rust)
 
-**One word summons the AI you already use.**
+**Bring your AI tools together with a single alias.**
 
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
+[日本語](README.md) · [Apache-2.0](LICENSE)
 
-[日本語](README.md)
+Kotoyose is a self-hosted server that combines official AI CLIs and OpenAI-compatible endpoints behind named aliases.
+An alias selects a connection, model, prompts, skills, MCP servers, execution location and permission surface.
+Clients use the OpenAI-compatible chat API while operators manage connections and sessions in the Console UI.
 
-Kotoyose is a self-hosted server that brings official AI CLIs and SDKs such as Claude Code and OpenAI Codex together. You bundle a system prompt, skills, MCP servers, allowed tools and a place to run into one `alias`, then call it through an OpenAI-compatible API or a task execution API. Your subscriptions' allowances are tracked and shared out, and the same working environment is available to any chat UI or automation tool.
+## Architecture
 
-## Why
+v2.0.0 is a single Cargo workspace. The runtime is 100% Pure Rust: running `kotoyose-server` or `kotoyose-child-app` requires no Python at all.
+The optional build and release packaging scripts (`scripts/*.py`, `child-app/installer/`) use only the Python 3.11+ standard library.
+There are zero OpenSSL dependencies; TLS uses `rustls`.
+Provider CLIs may have their own installation requirements.
 
-The way we use AI today scatters configuration across every caller: a chat UI, n8n, a Discord bot, a task manager. The same prompts and MCP servers get copied into each tool, and keeping them in sync never quite happens.
-
-Going the other way and loading every skill and MCP server into one environment puts descriptions of unrelated tools into the context, so every call spends tokens it does not need.
-
-On top of that, subscriptions mostly work only inside each vendor's own app, and many tools that reach them from outside pull out the login token and call private endpoints, which risks the terms of service and the account. Kotoyose keeps the definition of each working environment in one place on the server, and lets you reach the official CLI or SDK from outside while still using it the official way.
-
-## What you get
-
-- **Define the environment once, use the same AI everywhere.** Bundle a system prompt (prompt files), skills, MCP servers, the other aliases it may delegate to, allowed tools (`tools` / `deny`) and the place to run (`host` / `isolated`) under an `alias`. Whether the call comes from a chat UI, n8n, a Discord bot, your own task manager or curl, the same name gives you the same environment. Prompts, skills and MCP servers are registered once and shared by many aliases.
-- **Hand work to another model.** Kotoyose is itself an MCP server (`list_agents` / `ask_agent`), so an agent can delegate a task to another alias, for example sending a research step from Claude to Grok. A delegated agent cannot delegate further. Jailed coding agents can delegate to aliases that open the same workspace read-only.
-- **Use it from T3 Code or Zed.** `kotoyose-acp` speaks ACP and lists your aliases as models. It streams text and tool progress, and keeps the conversation when you switch models.
-- **Only what the job needs, so fewer tokens.** Skills and MCP servers are chosen per alias. Only the pieces that use case needs reach the context, so you do not pay for descriptions of unrelated tools.
-- **Make the most of the subscriptions you pay for.** Kotoyose runs each vendor's official CLI or SDK, so work is billed to your subscription allowance rather than separate API pricing. Remaining 5-hour and weekly allowances come from the official surfaces and show up on the dashboard. A `combo` groups several aliases: it skips a candidate whose allowance is used up until it resets, or spreads load across subscriptions.
-- **No token extraction.** Sign in from the console with each vendor's own flow (paste a code, browser, device code). The CLI keeps its own credentials in an Kotoyose-dedicated directory; Kotoyose never reads or forwards them.
-- **Agents stay in a jail.** Coding agents run inside a jail (bubblewrap or a container) that can only reach allow-listed hosts. Output that would leak a credential is stopped before it leaves.
-- **Training routes need explicit consent.** Every connection declares whether its input is used for training. On routes that are, or might be, MCP servers and tools are off by default and must be acknowledged per alias.
-- **OpenAI-compatible API and a task execution API.** `POST /v1/chat/completions` supports streaming and image input and works unchanged from Open WebUI, n8n, the OpenAI SDK or curl. With `POST /v1/executions`, an external task manager can run a coding agent in the jail and get the diff back, with time limits, waiting for allowances to recover, cancellation and resume.
-- **An admin console and access control.** Manage connections and sign-ins, check allowances, edit aliases, routes, prompts, skills and MCP servers, issue API keys and browse execution records. CLIs can be installed from the console too: versions are pinned, downloads are integrity-checked, and package scripts never run. A `client` and its API keys decide who may use which alias, and where.
-
-## An alias, for example
-
-Register the pieces once, then give each use case only what it needs. Clients just name the alias, and get the same environment wherever they call from.
-
-```yaml
-models:
-  assistant-chat:                 # clients only ask for this name
-    route: claude-opus-subscription
-    prompt_file_refs: [identity, principles]
-    skill_refs: [summarize]
-    mcp_refs: [memory, websearch]
-  orchestrator-coding:                 # the same pieces build a different environment
-    route: codex-gpt-subscription
-    prompt_file_refs: [code-comment-rule]
-    agent: { place: isolated, surface: write }
-```
-
-Here the conversational `assistant-chat` carries only a summarizing skill and search-style MCP servers, while the coding `orchestrator-coding` gets a different route and an isolated place. They share pieces without loading tools they do not use, which keeps the context small.
-
-## How it works
-
-```mermaid
-flowchart LR
-    subgraph clients[From anywhere]
-        A[Chat UI / n8n / bots]
-        B[Task manager / curl]
-    end
-    subgraph kotoyose[Kotoyose]
-        ALIAS["alias<br/>prompt · skills · MCP · tools · place"]
-        ROUTE[route] --> CONN["connection<br/>sign-in · data policy · allowance"]
-        ALIAS --> ROUTE
-    end
-    subgraph places[Places]
-        HOST[host]
-        JAIL["jail<br/>allow-listed egress"]
-    end
-    A --> ALIAS
-    B --> ALIAS
-    CONN --> HOST
-    CONN --> JAIL
-    HOST --> CLI["Official CLI / SDK<br/>claude · codex · cursor agent · agy · grok"]
-    JAIL --> CLI
-```
-
-- `connection`: which official CLI or SDK account to use, whether its input is used for training, and its remaining allowance.
-- `route`: which driver, model and connection to run with.
-- `alias`: a named working environment that bundles a `route` with prompt files, skills, MCP servers, the aliases it may delegate to (`delegates`), `tools` / `deny`, the place to run (`host` / `isolated`) and training consent. A `combo` can group several aliases and send work to whichever has room.
-- `client`: decides, per API key, who may use which `alias`, and where.
-
-## Supported AI
-
-| AI | Sign-in | chat (host) | coding (jail) | allowance |
-| --- | --- | :---: | :---: | :---: |
-| Claude (Claude Code / Agent SDK) | CLI login, setup token, API key, Anthropic-compatible endpoint | ✓ | ✓ | ✓ |
-| OpenAI Codex | ChatGPT login, API key, custom model provider | ✓ | ✓ | ✓ |
-| Cursor | CLI login, SDK API key | ✓ | ✓ (CLI) | — |
-| Google Antigravity | CLI login, SDK API key / Vertex | ✓ | ✓ (CLI) | ✓ |
-| xAI Grok Build | CLI login | ✓ | ✓ | ✓ |
-
-What actually works depends on your plan, your OS and the CLI version you install.
-
-Claude Code and Codex use the binaries bundled with their SDKs. You can install the Linux x86_64 builds of Cursor, Antigravity, and Grok Build from the console’s Providers page.
-
-## Important
-
-- You are responsible for complying with each AI service's terms of service.
-- The Kotoyose repository does not bundle any vendor CLI or binary.
-- Kotoyose is not affiliated with any vendor listed above.
-- Company, product and service names are trademarks or registered trademarks of their owners.
-
-## Getting started
-
-You need Linux, Python 3.11+ and [`uv`](https://docs.astral.sh/uv/). Persistent API keys and the task execution API need PostgreSQL; the jail needs `bwrap` and Linux namespaces (or Docker for container workers).
-
-```sh
-git clone https://github.com/waigoma/kotoyose.git kotoyose
-cd kotoyose
-uv sync
-cp .env.example .env
-cp config.example.yml config.yml
-mkdir -p ~/kotoyose-workspace
-```
-
-Set the admin password `KOTOYOSE_TOKEN` in `.env`, then start the server.
-
-```sh
-uv run uvicorn kotoyose.app:app --host localhost --port 8000
-```
-
-Sign in to [the console](http://localhost:8000/admin/ui) with `KOTOYOSE_BASIC_USER` (default `kotoyose-service`) and `KOTOYOSE_TOKEN`. Create a connection under **Providers** and sign in with the vendor's flow, create the name to call under **Routes** and **Aliases**, then issue an API key under **Endpoint**:
-
-```sh
-curl http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer <CLIENT_API_KEY>" \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"<ALIAS>","messages":[{"role":"user","content":"Hello!"}]}'
-```
-
-To keep API keys across restarts, set the PostgreSQL settings (`POSTGRES_URL` and friends). For everything else, see [`config.example.yml`](config.example.yml) and [`execution.example.json`](execution.example.json).
-
-## API
-
-| endpoint | purpose |
+| Crate | Responsibility |
 | --- | --- |
-| `POST /v1/chat/completions` | OpenAI-compatible chat, with streaming and image input |
-| `GET /v1/models` | Aliases available to the API key |
-| `POST /v1/executions` | Task execution API (when configured) |
-| `GET /health`, `GET /ready` | Liveness and task-execution readiness |
-| `GET /admin/ui` | Admin console |
+| `kotoyose-server` | axum HTTP API, administration, embedded Console UI, Child mTLS |
+| `kotoyose-cli` | Config v2 validation and v1 migration |
+| `kotoyose-child-app` | Native Windows and Linux Child agent (`child-app/`) |
+| `kotoyose-runtime` | Claude, Codex, ACP and OpenAI-compatible drivers, quota, isolation |
+| `kotoyose-storage` | PostgreSQL persistence, session imports, encrypted secrets and API keys |
+| `kotoyose-protocol` | API, SSE, provider declarations and Host/Child wire types |
+| `kotoyose-domain` | Config v2, validation, placement and permission policies |
 
-Every API is documented as OpenAPI at [`/docs`](http://localhost:8000/docs) on the running server.
+## Quickstart
 
-See the [documentation index](docs/README.md) for usage guides and API contracts.
-[Guide to adding a provider (Japanese)](docs/adding-a-provider.md)
-
-## Contributing
-
-Issues and pull requests are welcome. Before sending one, run:
+Use the Rust toolchain required by [Cargo.toml](Cargo.toml) and a C/C++ build toolchain for native dependencies.
+Run these commands from the repository root:
 
 ```sh
-uv sync --extra dev
-uv run ruff check src tests
-uv run pytest -q
+cargo build --release -p kotoyose-server -p kotoyose-cli
+cp config.v2.example.yml config.v2.yml
+cp .env.example .env
+target/release/kotoyose-cli validate --config config.v2.yml
+# Export the variables configured in .env before starting the binary.
+target/release/kotoyose-server
 ```
 
-Please report vulnerabilities through GitHub's private vulnerability reporting, not as issues. See [SECURITY.md](SECURITY.md).
+The sample contains illustrative connections, models and workspace roots. Adjust them to the installed provider CLIs and permitted workspaces before sending a turn.
+The server reads process environment variables; it does not automatically load `.env`.
+Set `KOTOYOSE_TOKEN` before exposing administration outside local development. Open `/admin/ui` on the configured HTTP endpoint (default port `8000`).
+The v2-native Console UI is embedded from `assets/console/`; no separate frontend build or Python service is needed.
+Use Console to configure connections, aliases, clients and Client API keys. `/v1/*` uses Client Bearer keys, separate from admin authentication.
 
-## License
+For a v1 configuration, migrate **instead of copying the v2 sample** (the output must not already exist):
 
-[Apache License 2.0](LICENSE)
+```sh
+target/release/kotoyose-cli migrate-config config.yml --out config.v2.yml
+target/release/kotoyose-cli validate --config config.v2.yml
+```
+
+Review migration warnings and the generated policy before starting the server.
+The implemented migration syntax uses a positional input and `--out`.
+Alternatively, `./dev.sh` starts the server through Cargo. For systemd, adapt [the service template](infra/systemd/harness.service.in), which loads `.env` and runs the release binary.
+
+## Providers and quota
+
+Rust drivers support Claude, Codex, ACP CLIs and OpenAI-compatible services.
+Pure Rust quota probes cover Claude, Codex, Grok Build and Antigravity on both Host and Child; Child requests travel over mTLS.
+Cursor supports status probing; do not treat status as a measured quota balance.
+Provider availability and supported operations depend on the installed CLI, declaration and Child policy.
+
+## Library
+
+Prompts and skills can be managed (the body is stored by Kotoyose; the default) or linked to an external file that stays the source of truth.
+The Console edits bodies and skill files such as `references/`.
+By default a skill is delivered as an index of its name, description and `SKILL.md` location, and the agent reads it on demand (`skills_mode: index`); `inline` injects the body instead.
+MCP headers and env values can reference Secrets with `secret:NAME`, and the Console can check a server and move plain values to Secrets.
+
+## Windows and Linux Child
+
+`kotoyose-child-app` v2.0.0 is Pure Rust, with a 14 MB Windows installer and zero bundled Python.
+Enable the Host mTLS WebSocket listener with `KOTOYOSE_CHILD_PORT=8443`, enroll the Child and approve its providers and workspaces locally.
+The link supports `Operation::Turn`, `Operation::Status`, `Operation::Quota` and `Operation::SessionCollect`, plus auto-update via `app-update/1`.
+Session collection requires explicit Child policy permission; sensitive content is sanitized before transmission.
+
+## Security
+
+**`place: local` is not a filesystem or network trust boundary.**
+The CLI runs with the privileges of the server user, and `surface` and approval settings do not replace OS-level isolation.
+For untrusted input or code, or any work that needs a sandbox, use `place: isolated`, which runs under `bwrap` on Linux.
+`isolated` mainly restricts the filesystem. It shares the Host network, so restrict network access separately.
+Isolated CLIs never see the user's own CLI home; give isolated connections a Kotoyose-only `config_dir` and sign in with the official CLI.
+
+Linux isolated execution uses `bwrap` with `--unshare-all --share-net --cap-drop ALL` and strict read-only binary/tool binds that exclude host secrets.
+Full access requires explicit `Surface::Full` authorization; Child unrestricted execution also requires Child approval.
+`/admin/browse` and `/admin/imports/run` enforce allowed roots. `/admin/settings` and `/admin/config` mask secret values, and `output_guard` redacts output secrets.
+Configure permissions and authentication before use; see [the guide](docs/usage-guide.md) and [security policy](SECURITY.md).
+
+## Validation
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
+```
+
+The end-to-end smoke test against a running Host is `tests/smoke/e2e-v2.mjs`; see [the guide](docs/usage-guide.md).
+
+## Documentation
+
+- [Documentation index](docs/README.md)
+- [Usage guide](docs/usage-guide.md)
+- [Adding a provider](docs/adding-a-provider.md)
+- [Roadmap](docs/ROADMAP.md)
+- [Changelog](CHANGELOG.md)

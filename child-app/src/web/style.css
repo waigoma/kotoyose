@@ -108,12 +108,6 @@ summary.card-head:focus-visible { outline-offset: -3px; }
   .input-row:has(.field + .field) .field { flex-basis: 100%; }
 }
 
-.component-details {
-  margin: 0;
-  padding-inline-start: 20px;
-  color: var(--text-2);
-  overflow-wrap: anywhere;
-}
 .component-operation:has(> p:empty + [hidden]) { display: none; }
 .component-operation [data-error] { color: var(--negative); }
 .component-output-preview, .component-output-log {
@@ -174,3 +168,56 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 .unrestricted-review[hidden] { display: none; }
 .unrestricted-warning { color: var(--text); overflow-wrap: anywhere; }
 .declaration-step { width: 100%; color: var(--text-3); }
+
+.declaration-cli-status, .declaration-source-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.declaration-cli-status { flex: 1 1 160px; }
+.declaration-cli-status code { overflow-wrap: anywhere; color: var(--text-2); }
+.declaration-source-badge {
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: var(--raised);
+  color: var(--text-2);
+  font-size: 12px;
+}
+.declaration-source-row select { width: auto; max-width: 100%; }
+.declaration-path-row { flex-wrap: wrap; }
+.declaration-path-row .field { flex: 1 1 180px; min-width: 0; }
+.declaration-command {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--page);
+}
+.declaration-command pre {
+  max-height: 10rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.declaration-command [role="status"] { grid-column: 1 / -1; }
+.declaration-command [role="status"]:empty { display: none; }
+
+.provider-card .card-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.provider-card .provider-heading { margin-right: auto; }
+.provider-card .card-head > .actions { margin: 0; padding: 0; min-width: 0; }
+.provider-card .card-body.form { gap: 12px; }
+.provider-card .card-body > :empty { display: none; }
+/* 非表示・空のセクションを挟んでも二重線にならないよう、中身のある要素同士の間だけに区切り線を引く。 */
+.provider-card .card-body > :not(:empty) ~ :not(:empty) { border-top: 1px solid var(--border, #30363d); padding-top: 12px; }
+.provider-card .status-row { display: flex; align-items: center; gap: 8px; }
+.provider-card .row-status { flex: 1; min-width: 0; }
+.provider-card .declaration-cli-status { display: flex; gap: 8px; flex-wrap: wrap; }
+.provider-card .chip-state { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.provider-card .declaration-step:empty { display: none; }
+.provider-card .unrestricted-review { flex-basis: 100%; }

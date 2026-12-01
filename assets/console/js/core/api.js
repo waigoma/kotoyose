@@ -1,0 +1,222 @@
+// Thin wrapper over the existing admin API. Sends same-origin session cookies and CSRF header.
+
+export class ApiError extends Error {
+  constructor(status, message, data = null) {
+    super(message);
+    this.status = status;
+    this.data = data;
+  }
+}
+
+/** Encode one URL path (or hash route) segment: a name that may contain "/", spaces or "#". */
+export function encodeSegment(value) {
+  return encodeURIComponent(value);
+}
+
+const enc = encodeSegment;
+
+/** Encode each segment of a relative path, keeping the "/" between them. */
+export function encodePath(path) {
+  return String(path).split("/").map(enc).join("/");
+}
+
+const encPath = encodePath;
+
+function describeDetail(status, data) {
+  const detail = data && data.detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) => {
+        const field = (item.loc || []).slice(1).join(".");
+        return field ? `${field}: ${item.msg}` : item.msg;
+      })
+      .join("; ");
+  }
+  if (data && data.error && typeof data.error.message === "string") {
+    return data.error.message;
+  }
+  return `Request failed (${status})`;
+}
+
+function redirectToLogin() {
+  const next = `${location.pathname}${location.search}${location.hash}`;
+  location.assign(`/admin/login?next=${encodeURIComponent(next)}`);
+}
+
+async function request(method, path, body, options = {}) {
+  const init = {
+    method,
+    credentials: "same-origin",
+    headers: { Accept: "application/json", "X-Kotoyose-Admin": "1" },
+  };
+  if (options.signal) init.signal = options.signal;
+  if (options.raw !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = options.raw;
+  } else if (body !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  let response;
+  try {
+    response = await fetch(path, init);
+  } catch (cause) {
+    if (cause && cause.name === "AbortError") throw cause;
+    throw new ApiError(0, "Could not reach the server.");
+  }
+  if (response.status === 401) {
+    redirectToLogin();
+    throw new ApiError(401, "Authentication required");
+  }
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch (cause) {
+      data = null;
+    }
+  }
+  if (!response.ok) throw new ApiError(response.status, describeDetail(response.status, data), data);
+  return data;
+}
+
+export const api = {
+  session: () => request("GET", "/admin/session"),
+  logout: () => request("POST", "/admin/logout"),
+  reloadConfig: () => request("POST", "/admin/reload"),
+  settings: () => request("GET", "/admin/settings"),
+  config: () => request("GET", "/admin/config"),
+  tools: () => request("GET", "/admin/tools"),
+  machine: () => request("GET", "/admin/machine"),
+  poolState: () => request("GET", "/admin/pools/state"),
+  apiKeys: () => request("GET", "/admin/api-keys"),
+  clients: () => request("GET", "/admin/clients"),
+  stats: () => request("GET", "/admin/stats"),
+  children: () => request("GET", "/admin/children"),
+  secrets: () => request("GET", "/admin/secrets"),
+  providerDeclarations: () => request("GET", "/admin/provider-declarations"),
+  refreshAllConnections: ({ async: asyncMode = false } = {}) =>
+    request("POST", asyncMode ? "/admin/connections/refresh?async=1" : "/admin/connections/refresh", {}),
+  browse: (path) => request("GET", path ? `/admin/browse?path=${enc(path)}` : "/admin/browse"),
+  saveSettings: (body) => request("PUT", "/admin/settings", body),
+  saveProviderOrder: (providerOrder) => request("PUT", "/admin/settings/provider-order", { provider_order: providerOrder }),
+  connections: ({ cached = false } = {}) =>
+    request("GET", cached ? "/admin/connections?cached=1" : "/admin/connections"),
+  putConnection: (name, body) => request("PUT", `/admin/connections/${enc(name)}`, body),
+  deleteConnection: (name) => request("DELETE", `/admin/connections/${enc(name)}`),
+  aliases: () => request("GET", "/admin/aliases"),
+  putAlias: (name, body) => request("PUT", `/admin/aliases/${enc(name)}`, body),
+  deleteAlias: (name) => request("DELETE", `/admin/aliases/${enc(name)}`),
+  pools: () => request("GET", "/admin/pools"),
+  putPool: (name, body) => request("PUT", `/admin/pools/${enc(name)}`, body),
+  deletePool: (name) => request("DELETE", `/admin/pools/${enc(name)}`),
+  mcps: () => request("GET", "/admin/mcps"),
+  putMcp: (name, body) => request("PUT", `/admin/mcps/${enc(name)}`, body),
+  deleteMcp: (name) => request("DELETE", `/admin/mcps/${enc(name)}`),
+  prompts: () => request("GET", "/admin/prompts"),
+  putPrompt: (name, body) => request("PUT", `/admin/prompts/${enc(name)}`, body),
+  deletePrompt: (name) => request("DELETE", `/admin/prompts/${enc(name)}`),
+  skills: () => request("GET", "/admin/skills"),
+  putSkill: (name, body) => request("PUT", `/admin/skills/${enc(name)}`, body),
+  deleteSkill: (name) => request("DELETE", `/admin/skills/${enc(name)}`),
+  // Cached connection state of every MCP server (older backends answer 404), and a re-check of all or some.
+  mcpStatus: () => request("GET", "/admin/mcps/status"),
+  refreshMcpStatus: (names = null) => request("POST", "/admin/mcps/status/refresh", names ? { names } : {}),
+  renameMcp: (name, next) => request("POST", `/admin/mcps/${enc(name)}/rename`, { name: next }),
+  // Check a definition from the form without saving it; `name` (the saved name, null for a new server) lets the
+  // server fill in masked values it already stores.
+  checkMcpDraft: (name, server) => request("POST", "/admin/mcps/check", { name: name ?? null, server }),
+  // `keys`: [{ section: "headers"|"env", key }] — only these direct values move.
+  moveMcpSecrets: (name, keys) => request("POST", `/admin/mcps/${enc(name)}/move-secrets`, { keys }),
+  // Library documents. `kind` is "prompts" or "skills"; a skill file path keeps its "/" separators.
+  libraryList: (kind) => request("GET", `/admin/library/${enc(kind)}`),
+  libraryEntry: (kind, name) => request("GET", `/admin/library/${enc(kind)}/${enc(name)}`),
+  putLibraryContent: (kind, name, content) => request("PUT", `/admin/library/${enc(kind)}/${enc(name)}/content`, { content }),
+  importLibraryEntry: (kind, name) => request("POST", `/admin/library/${enc(kind)}/${enc(name)}/import`, {}),
+  renameLibraryEntry: (kind, name, next) => request("POST", `/admin/library/${enc(kind)}/${enc(name)}/rename`, { name: next }),
+  skillFile: (name, path) => request("GET", `/admin/library/skills/${enc(name)}/files/${encPath(path)}`),
+  putSkillFile: (name, path, content) => request("PUT", `/admin/library/skills/${enc(name)}/files/${encPath(path)}`, { content }),
+  deleteSkillFile: (name, path) => request("DELETE", `/admin/library/skills/${enc(name)}/files/${encPath(path)}`),
+  putClient: (name, body) => request("PUT", `/admin/clients/${enc(name)}`, body),
+  deleteClient: (name) => request("DELETE", `/admin/clients/${enc(name)}`),
+  startConnectionLogin: (id) => request("POST", `/admin/connections/${enc(id)}/login`, {}),
+  pollConnectionLogin: (id, sessionId) => request("GET", `/admin/connections/${enc(id)}/login/${enc(sessionId)}`),
+  submitConnectionLoginCode: (id, sessionId, code) => request("POST", `/admin/connections/${enc(id)}/login/${enc(sessionId)}/code`, { code }),
+  cancelConnectionLogin: (id, sessionId) => request("DELETE", `/admin/connections/${enc(id)}/login/${enc(sessionId)}`),
+  probeConnection: (name) => request("POST", `/admin/connections/${enc(name)}/probe`, {}),
+  refreshConnection: (name) => request("POST", `/admin/connections/${enc(name)}/refresh`, {}),
+  revokeApiKey: (name) => request("POST", `/admin/api-keys/${enc(name)}/revoke`, {}),
+  childStatus: (name) => request("POST", `/admin/children/${enc(name)}/status`, {}),
+  pushChildDeclarations: (name) => request("POST", `/admin/children/${enc(name)}/push-declarations`, {}),
+  enrollChild: (name, address) => request("POST", "/admin/children/enroll", { name, ...(address ? { address } : {}) }),
+  deleteChild: (name, { purge = false } = {}) => request("DELETE", `/admin/children/${enc(name)}${purge ? "?purge=1" : ""}`),
+  collectChildSessions: (name, body) => request("POST", `/admin/children/${enc(name)}/collect`, body),
+  runImport: (body) => request("POST", "/admin/imports/run", body),
+  createApiKey: (name, client) => request("POST", "/admin/api-keys", { name, client }),
+  deleteApiKey: (name) => request("DELETE", `/admin/api-keys/${enc(name)}`),
+  interactions: (limit = 100) => request("GET", `/admin/interactions?limit=${Number(limit)}`),
+  interaction: (id) => request("GET", `/admin/interactions/${enc(id)}`),
+  interactionEvents: (id, afterSeq = -1) => request("GET", `/admin/interactions/${enc(id)}/events?after_seq=${Number(afterSeq)}`),
+  sessions: (limit = 100, offset = 0, { includeSubagents = false, q = "" } = {}) => {
+    const params = new URLSearchParams({ limit: String(Number(limit)), offset: String(Number(offset)) });
+    if (includeSubagents) params.set("include_subagents", "true");
+    if (q && q.trim()) params.set("q", q.trim());
+    return request("GET", `/admin/sessions?${params.toString()}`);
+  },
+  setSessionTitle: (conversationKey, title) => request("PUT", "/admin/sessions/title", { conversation_key: conversationKey, title }),
+  sessionDetail(conversationKey, { runtimeSessionId = null, provider = null } = {}) {
+    const params = new URLSearchParams();
+    if (runtimeSessionId) params.set("runtime_session_id", runtimeSessionId);
+    if (provider) params.set("provider", provider);
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return request("GET", `/admin/sessions/${enc(conversationKey)}${suffix}`);
+  },
+  handoffPreview: (body) => request("POST", "/admin/sessions/handoff-preview", body),
+  continueSession: (body) => request("POST", "/admin/sessions/continue", body),
+  hourlyStats: (hours = 24) => request("GET", `/admin/stats/hourly?hours=${Number(hours)}`),
+  putSecret: (name, value, purpose = "") => request("PUT", `/admin/secrets/${enc(name)}`, { value, purpose }),
+  deleteSecret: (name) => request("DELETE", `/admin/secrets/${enc(name)}`),
+  installBundledProviderDeclaration: (id) => request("POST", `/admin/provider-declarations/bundled/${enc(id)}`),
+  uploadProviderDeclaration: (bytes) => request("POST", "/admin/provider-declarations", undefined, { raw: bytes }),
+  bumpProviderDeclarationVersion: (id, payload) => request("POST", `/admin/provider-declarations/${enc(id)}/bump-version`, payload),
+  deleteProviderDeclaration: (id) => request("DELETE", `/admin/provider-declarations/${enc(id)}`),
+  decideChatApproval: (requestId, decision) => request("POST", `/admin/chat/approvals/${enc(requestId)}`, { decision }),
+  async chatStream(body, { conversationKey = null, events = true, approvals = true, signal = null } = {}) {
+    const headers = {
+      Accept: "text/event-stream",
+      "Content-Type": "application/json",
+      "X-Kotoyose-Admin": "1",
+    };
+    if (conversationKey) headers["X-Conversation-Key"] = conversationKey;
+    if (events) headers["X-Kotoyose-Events"] = "1";
+    if (approvals) headers["X-Kotoyose-Approvals"] = "1";
+    let response;
+    try {
+      response = await fetch("/admin/chat/completions", {
+        method: "POST",
+        credentials: "same-origin",
+        headers,
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (cause) {
+      if (cause && cause.name === "AbortError") throw cause;
+      throw new ApiError(0, "Could not reach the server.");
+    }
+    if (response.status === 401) {
+      redirectToLogin();
+      throw new ApiError(401, "Authentication required");
+    }
+    if (!response.ok) {
+      const text = await response.text();
+      let data = null;
+      if (text) {
+        try { data = JSON.parse(text); } catch { data = null; }
+      }
+      throw new ApiError(response.status, describeDetail(response.status, data), data);
+    }
+    return response;
+  },
+};

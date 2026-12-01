@@ -93,7 +93,7 @@ Section "Start at sign-in" SEC_AUTOSTART
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_BASE} "Installs the app and its bundled Python runtime."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_BASE} "Installs the Pure Rust Kotoyose Child runtime."
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_AUTOSTART} "Opens Kotoyose Child in the system tray when you sign in to Windows."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
@@ -427,8 +427,8 @@ path_length:
     ${If} $CheckedDirectory != $INSTDIR
         StrLen $0 "$INSTDIR\$VersionDir"
         ${If} $0 >= 120
-            DetailPrint "The installation path may exceed Windows path limits after Python packages are added."
-            MessageBox MB_ICONEXCLAMATION|MB_YESNO "Python packages may exceed Windows path limits in this folder. Long paths stay under Windows' own setting. Choose No to pick a shorter path, or Yes to continue." /SD IDYES IDYES checked
+            DetailPrint "The installation path may exceed Windows path limits for application files."
+            MessageBox MB_ICONEXCLAMATION|MB_YESNO "Program files may exceed Windows path limits in this folder. Long paths stay under Windows' own setting. Choose No to pick a shorter path, or Yes to continue." /SD IDYES IDYES checked
             SetErrorLevel 1
             Abort
         ${EndIf}
@@ -446,7 +446,7 @@ Function ShowFinish
     Call ProviderRepairPending
     ${If} $0 == 1
         ${If} $RuntimeFailed == "1"
-            ${NSD_SetText} $mui.FinishPage.Text "The base runtime could not be installed. Run Setup again. Providers marked Needs reinstall can also be repaired in Providers once the runtime is ready."
+            ${NSD_SetText} $mui.FinishPage.Text "The runtime check failed. Run Setup again. Providers marked Needs reinstall can also be repaired in Providers once the runtime is ready."
         ${Else}
             ${NSD_SetText} $mui.FinishPage.Text "When Kotoyose Child starts, it tries to reinstall previously installed providers allowed by your child policy. You can repair the others in Providers."
         ${EndIf}
@@ -483,7 +483,6 @@ Section -Install
         ; Earlier installers had no marker, and only used the default location.
         ${If} $INSTDIR != "${PRODUCT_ROOT}"
         ${OrIfNot} ${FileExists} "${APP}"
-        ${OrIfNot} ${FileExists} "$INSTDIR\$VersionDir\python\python.exe"
             MessageBox MB_ICONSTOP|MB_OK "This location already contains a folder named ${PRODUCT_VERSION}. Choose a different installation directory." /SD IDOK
             SetErrorLevel 1
             Abort
@@ -504,13 +503,6 @@ Section -Install
     SetOutPath "$INSTDIR\$VersionDir\bin"
     File "${PAYLOAD}/bin/kotoyose-child-app.exe"
     File "${PAYLOAD}/bin/kotoyose-child-background.exe"
-    SetOutPath "$INSTDIR\$VersionDir\bin\parts"
-    File "${PAYLOAD}/bin/parts/*.whl"
-    File "${PAYLOAD}/bin/parts/requirements*.txt"
-    SetOutPath "$INSTDIR\$VersionDir\bin\parts\runtime"
-    File "${PAYLOAD}/bin/parts/runtime/*.whl"
-    SetOutPath "$INSTDIR\$VersionDir\python"
-    File /r "${PAYLOAD}/python/*"
     SetOutPath "$INSTDIR\$VersionDir\licenses"
     File /r "${PAYLOAD}/licenses/*"
 
@@ -520,7 +512,7 @@ Section -Install
     ${EndIf}
     !insertmacro SetupLog "extract: ok prev=$PreviousVersion"
     SetOutPath "$INSTDIR"
-    DetailPrint "Installing the bundled base runtime packages."
+    DetailPrint "Checking the Pure Rust runtime."
     ${If} $PreviousVersion == ""
         StrCpy $R0 '"${APP}" repair'
     ${Else}
@@ -530,11 +522,11 @@ Section -Install
     !insertmacro SetupLog "repair: status=$0"
     ${If} $0 != 0
         StrCpy $RuntimeFailed "1"
-        DetailPrint "Could not install the base runtime packages ($0)."
+        DetailPrint "The runtime check failed ($0)."
         ${If} $AppUpdate == "1"
             Call AbortInstall
         ${EndIf}
-        MessageBox MB_ICONEXCLAMATION|MB_OK "The app was installed, but the runtime packages could not be installed (status: $0). See repair.log in the child log folder (default: $LOCALAPPDATA\kotoyose-child\logs\repair.log). Run Setup again or run kotoyose-child-app.exe repair from the installed bin folder." /SD IDOK
+        MessageBox MB_ICONEXCLAMATION|MB_OK "The app was installed, but its runtime check failed (status: $0). See repair.log in the child log folder (default: $LOCALAPPDATA\kotoyose-child\logs\repair.log). Run Setup again or run kotoyose-child-app.exe repair from the installed bin folder." /SD IDOK
         SetErrorLevel 2
     ${EndIf}
     Call ProviderRepairPending

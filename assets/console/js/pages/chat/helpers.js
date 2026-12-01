@@ -1,0 +1,71 @@
+import { encodeSegment } from "../../core/api.js";
+const IMAGE_UNSUPPORTED_DRIVERS = new Set(["acp", "cli.acp", "cli.print", "openai.chat"]);
+const STORAGE_MODEL_KEY = "kotoyose.chat.model";
+export const enc = encodeSegment;
+
+export function newConversationKey() {
+  const raw = globalThis.crypto?.randomUUID
+    ? globalThis.crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `chat:${raw}`;
+}
+
+export function parseRoute(rest) {
+  if (!rest || rest.length === 0) return { conversationKey: null, provider: null, runtimeSessionId: null };
+  return {
+    conversationKey: rest[0] || null,
+    provider: rest[1] && rest[1] !== "~" ? rest[1] : null,
+    runtimeSessionId: rest[2] && rest[2] !== "~" ? rest[2] : null,
+  };
+}
+
+export function executionsHref(conversationKey, provider, runtimeSessionId) {
+  const key = enc(conversationKey || "");
+  if (!provider && !runtimeSessionId) return `#/executions/session/${key}`;
+  return `#/executions/session/${key}/${enc(provider || "~")}/${enc(runtimeSessionId || "~")}`;
+}
+
+export function aliasInfo(config, name) {
+  if (!config || !name) return { kind: "unknown", driver: null, on: "local", supportsImages: true, preset: null };
+  if (config.pools && config.pools[name]) {
+    return { kind: "pool", driver: "pool", on: "combo", supportsImages: true, preset: config.pools[name] };
+  }
+  const preset = config.aliases && config.aliases[name];
+  if (!preset) return { kind: "unknown", driver: null, on: "local", supportsImages: true, preset: null };
+  const driver = config.connections?.[preset.connection]?.driver || null;
+  const on = preset.place || "local";
+  return {
+    kind: "model",
+    driver,
+    on,
+    supportsImages: !IMAGE_UNSUPPORTED_DRIVERS.has(driver),
+    preset,
+  };
+}
+
+export function availableModels(config) {
+  const models = Object.keys(config?.aliases || {}).sort();
+  const pools = Object.keys(config?.pools || {}).sort();
+  return { models, pools, all: [...models, ...pools] };
+}
+
+export function pickInitialModel(config, turns = []) {
+  const { all } = availableModels(config);
+  const lastModel = [...turns].reverse().find((t) => t.model && all.includes(t.model))?.model;
+  if (lastModel) return lastModel;
+  try {
+    const saved = globalThis.sessionStorage?.getItem(STORAGE_MODEL_KEY);
+    if (saved && all.includes(saved)) return saved;
+  } catch {
+    // Ignore storage errors.
+  }
+  return all[0] || "";
+}
+
+export function savePreferredModel(name) {
+  try {
+    if (name) globalThis.sessionStorage?.setItem(STORAGE_MODEL_KEY, name);
+  } catch {
+    // Ignore storage errors.
+  }
+}

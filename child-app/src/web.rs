@@ -12,10 +12,9 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use futures_util::StreamExt;
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
@@ -36,12 +35,11 @@ use crate::{
     control::Control,
     desktop::{Action, ActionError, Request as Command},
     local_log, messages, policy,
-    state::{self, Policy, SAVE_LOCK, Settings},
+    state::{self, InstallSource, Policy, SAVE_LOCK, Settings},
 };
 
 mod confirmation;
 mod login;
-pub(super) use login::Jobs as LoginJobs;
 
 const IDLE: Duration = Duration::from_secs(600);
 const CODE_TTL: Duration = Duration::from_secs(120);
@@ -153,7 +151,7 @@ impl Access {
         }
         match *request.method() {
             Method::GET => Ok(true),
-            Method::POST | Method::DELETE => {
+            Method::POST | Method::PUT | Method::DELETE => {
                 if single(headers, header::ORIGIN) != Some(&self.origin) {
                     return Err(StatusCode::FORBIDDEN);
                 }
@@ -191,8 +189,6 @@ struct Web {
     commands: mpsc::Sender<Command>,
     access: Arc<Access>,
     activity: watch::Sender<Instant>,
-    component_runtime: Option<components::Runtime>,
-    login: login::Jobs,
     confirmations: Arc<confirmation::Confirmations>,
 }
 
@@ -203,10 +199,18 @@ async fn guard(State(web): State<Web>, request: Request, next: Next) -> Response
                 web.activity.send_replace(Instant::now());
             }
             let path = request.uri().path();
-            let installing = request.method() == Method::POST
-                && path.starts_with("/api/provider-declarations/")
-                && path.ends_with("/install");
-            let deadline = Duration::from_secs(if installing { 95 } else { 45 });
+            let declarations = path.starts_with("/api/provider-declarations/")
+                || path == "/api/provider-declarations";
+            let running_installer = declarations
+                && request.method() == Method::POST
+                && (path.ends_with("/install") || path.ends_with("/update"));
+            let deadline = Duration::from_secs(if running_installer {
+                280
+            } else if declarations {
+                95
+            } else {
+                45
+            });
             timeout(deadline, next.run(request))
                 .await
                 .unwrap_or_else(|_| {
@@ -236,7 +240,20 @@ fn router(web: Web) -> Router {
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("../../src/kotoyose/static/console/console.css"),
+                    // assets/console/console.css の @import と同じ順に連結する (tests/console_css_bundle.mjs で照合)。
+                    concat!(
+                        include_str!("../../assets/console/css/tokens.css"),
+                        include_str!("../../assets/console/css/base.css"),
+                        include_str!("../../assets/console/css/components.css"),
+                        include_str!("../../assets/console/css/pages/login.css"),
+                        include_str!("../../assets/console/css/pages/dashboard.css"),
+                        include_str!("../../assets/console/css/pages/providers.css"),
+                        include_str!("../../assets/console/css/pages/endpoint.css"),
+                        include_str!("../../assets/console/css/pages/usage.css"),
+                        include_str!("../../assets/console/css/pages/executions.css"),
+                        include_str!("../../assets/console/css/pages/chat.css"),
+                        include_str!("../../assets/console/css/pages/library.css"),
+                    ),
                 )
             }),
         )
@@ -272,12 +289,13 @@ fn router(web: Web) -> Router {
         .route("/api/policy", get(load_policy).post(save_policy))
         .route("/api/settings", get(settings).post(save_settings))
         .route("/api/host-mcp", get(host_mcps).post(edit_host_mcp))
-        .route(
-            "/api/components",
-            get(component_status).post(change_component),
-        )
+        .route("/api/components", get(component_status))
         .route("/api/components/check", get(check_components))
         .route("/api/provider-declarations", get(list_declarations))
+        .route(
+            "/api/provider-declarations/{id}/remove-pinned",
+            post(remove_pinned_declaration),
+        )
         .route(
             "/api/provider-declarations/{id}",
             post(approve_declaration).delete(revoke_declaration),
@@ -289,6 +307,18 @@ fn router(web: Web) -> Router {
         .route(
             "/api/provider-declarations/{id}/install",
             post(install_declaration),
+        )
+        .route(
+            "/api/provider-declarations/{id}/update",
+            post(update_declaration),
+        )
+        .route(
+            "/api/provider-declarations/{id}/source",
+            put(set_declaration_source),
+        )
+        .route(
+            "/api/provider-declarations/{id}/check",
+            post(check_declaration),
         )
         .route("/api/login/status/{provider}", post(login::check))
         .route(
@@ -329,7 +359,6 @@ impl Server {
         home: PathBuf,
         state: Arc<Control>,
         commands: mpsc::Sender<Command>,
-        login: LoginJobs,
     ) -> io::Result<Self> {
         let socket = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let port = socket.local_addr()?.port();
@@ -351,8 +380,6 @@ impl Server {
             commands,
             access: access.clone(),
             activity: activity.clone(),
-            component_runtime: components::Runtime::installed(),
-            login,
             confirmations: Arc::default(),
         };
         let server_access = access.clone();
@@ -516,8 +543,7 @@ async fn status(State(web): State<Web>) -> Json<serde_json::Value> {
 async fn policy_adapters(
     home: &std::path::Path,
 ) -> Result<(Vec<String>, Option<String>), ApiError> {
-    let python = state::python().ok();
-    let (mut adapters, warning) = match state::available_adapters(home, python.as_deref()).await {
+    let (mut adapters, warning) = match state::available_adapters(home).await {
         Ok(adapters) => (adapters, None),
         Err(components::AvailabilityError::Busy) => {
             return Err(ApiError::new(
@@ -525,10 +551,6 @@ async fn policy_adapters(
                 messages::COMPONENT_BUSY,
             ));
         }
-        Err(components::AvailabilityError::Failed) => (
-            state::legacy_adapters(python.as_deref()),
-            Some(messages::COMPONENT_PROBE_FAILED.into()),
-        ),
     };
     adapters.extend(
         crate::declarations::installed_providers(home.to_owned())
@@ -702,27 +724,11 @@ async fn save_settings(
 }
 
 async fn component_status(State(web): State<Web>) -> Json<components::Status> {
-    Json(
-        components::status(
-            &web.home,
-            web.component_runtime.as_ref(),
-            components::ProbeMode::Status,
-            &web.state.repairs,
-        )
-        .await,
-    )
+    Json(components::status(&web.home, components::ProbeMode::Status).await)
 }
 
 async fn check_components(State(web): State<Web>) -> Json<components::Status> {
-    Json(
-        components::status(
-            &web.home,
-            web.component_runtime.as_ref(),
-            components::ProbeMode::Check,
-            &web.state.repairs,
-        )
-        .await,
-    )
+    Json(components::status(&web.home, components::ProbeMode::Check).await)
 }
 
 #[derive(Deserialize)]
@@ -782,7 +788,6 @@ async fn revoke_declaration(
         .map_err(|_| ApiError::internal("Could not revoke the provider declaration."))?
         .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error.to_string()))?;
     web.state.modify(|changes| changes.policy += 1);
-    let _ = web.login.cancel(&id).await;
     Ok(Json(view))
 }
 
@@ -790,6 +795,32 @@ async fn revoke_declaration(
 #[serde(deny_unknown_fields)]
 struct DeclarationInstall {
     sha256: String,
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeclarationUpdate {
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeclarationSource {
+    source: InstallSource,
+    #[serde(default)]
+    custom_path: Option<String>,
+}
+
+fn declaration_install_lock() -> Result<tokio::sync::MutexGuard<'static, ()>, ApiError> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    LOCK.try_lock().map_err(|_| {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "A provider declaration installation or update is in progress.",
+        )
+    })
 }
 
 async fn install_declaration(
@@ -797,64 +828,67 @@ async fn install_declaration(
     Path(id): Path<String>,
     Input(body): Input<DeclarationInstall>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _lock = LOCK.try_lock().map_err(|_| {
-        ApiError::new(
-            StatusCode::CONFLICT,
-            "A provider declaration installation is in progress.",
-        )
-    })?;
-    let result = crate::declarations::install(&web.home, &id, &body.sha256)
+    let _lock = declaration_install_lock()?;
+    let result = crate::declarations::install(&web.home, &id, &body.sha256, body.mode.as_deref())
         .await
         .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
     web.state.modify(|changes| changes.policy += 1);
     Ok(Json(result))
 }
 
-#[derive(Deserialize)]
-struct ComponentEdit {
-    provider: String,
-    change: components::Change,
-    #[serde(default)]
-    interrupt: bool,
+async fn remove_pinned_declaration(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+    Input(body): Input<DeclarationUpdate>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _lock = declaration_install_lock()?;
+    let result = crate::native_runner::declarations::remove_pinned(&web.home, &id, &body.sha256)
+        .await
+        .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+    web.state.modify(|changes| changes.policy += 1);
+    Ok(Json(result))
 }
 
-async fn change_component(
+async fn update_declaration(
     State(web): State<Web>,
-    Input(edit): Input<ComponentEdit>,
-) -> Result<Response, ApiError> {
-    let provider = components::provider(&edit.provider)
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, messages::COMPONENT_UNKNOWN))?;
-    let lock = components::COMPONENT_LOCK
-        .try_write()
-        .map_err(|_| ApiError::new(StatusCode::CONFLICT, messages::COMPONENT_BUSY))?;
-    let (progress, receiver) = mpsc::channel(64);
-    let (result, outcome) = oneshot::channel();
-    let job = components::Job {
-        runtime: web.component_runtime.clone(),
-        provider,
-        change: edit.change,
-        progress,
-        result,
-        lock,
-    };
-    desktop_action(&web, Action::Components(Box::new(job)), edit.interrupt).await?;
+    Path(id): Path<String>,
+    Input(body): Input<DeclarationUpdate>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _lock = declaration_install_lock()?;
+    let result = crate::native_runner::update_declaration(&web.home, &id, &body.sha256)
+        .await
+        .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+    web.state.modify(|changes| changes.policy += 1);
+    Ok(Json(result))
+}
 
-    let stream = futures_util::stream::unfold(receiver, |mut receiver| async {
-        let message = receiver.recv().await?;
-        Some((components::Event::Progress { message }, receiver))
-    })
-    .chain(futures_util::stream::once(outcome).filter_map(|result| async { result.ok() }))
-    .map(|event| {
-        let mut json = serde_json::to_vec(&event).expect("serializable component event");
-        json.push(b'\n');
-        Ok::<_, io::Error>(Bytes::from(json))
-    });
-    Ok((
-        [(header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8")],
-        Body::from_stream(stream),
+async fn set_declaration_source(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+    Input(body): Input<DeclarationSource>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _lock = declaration_install_lock()?;
+    let result = crate::native_runner::declarations::set_source(
+        &web.home,
+        &id,
+        body.source,
+        body.custom_path,
     )
-        .into_response())
+    .await
+    .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error.to_string()))?;
+    web.state.modify(|changes| changes.policy += 1);
+    Ok(Json(result))
+}
+
+async fn check_declaration(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    tokio::task::spawn_blocking(move || crate::native_runner::declarations::check(&web.home, &id))
+        .await
+        .map_err(|_| ApiError::internal("Could not check the provider declarations."))?
+        .map(Json)
+        .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))
 }
 
 async fn logs(State(web): State<Web>) -> Result<Json<Vec<String>>, ApiError> {
@@ -1069,3 +1103,79 @@ async fn open_logs(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn declaration_routes_require_local_session_and_source_updates_policy() {
+    use tower::ServiceExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let access = Arc::new(Access::new(43210));
+    let state = Arc::new(Control::new(|| {}));
+    let (commands, _) = mpsc::channel(1);
+    let (activity, _) = watch::channel(Instant::now());
+    let app = router(Web {
+        home: home.path().to_owned(),
+        state: state.clone(),
+        commands,
+        access: access.clone(),
+        activity,
+        confirmations: Arc::default(),
+    });
+    let now = Instant::now();
+    let token = access
+        .exchange(&access.issue(now).unwrap(), now)
+        .unwrap()
+        .unwrap();
+    for (method, action, body, expected) in [
+        (
+            Method::PUT,
+            "source",
+            json!({"source":"pinned"}),
+            StatusCode::OK,
+        ),
+        (Method::POST, "check", json!({}), StatusCode::OK),
+        (
+            Method::POST,
+            "install",
+            json!({"sha256":"ab".repeat(32), "mode":"official"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            Method::POST,
+            "update",
+            json!({"sha256":"ab".repeat(32)}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        for (authorization, origin, status) in [
+            (
+                "Bearer invalid".into(),
+                access.origin.as_str(),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                format!("Bearer {token}"),
+                "http://elsewhere.invalid",
+                StatusCode::FORBIDDEN,
+            ),
+            (format!("Bearer {token}"), access.origin.as_str(), expected),
+        ] {
+            let request = Request::builder()
+                .method(method.clone())
+                .uri(format!("/api/provider-declarations/codex-cli/{action}"))
+                .header(header::HOST, &access.host)
+                .header(header::AUTHORIZATION, authorization)
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            assert_eq!(app.clone().oneshot(request).await.unwrap().status(), status);
+        }
+    }
+    assert_eq!(
+        Settings::load(home.path()).unwrap().provider_installs["codex-cli"].source,
+        InstallSource::Pinned
+    );
+    assert_eq!(state.changes().borrow().policy, 1);
+}

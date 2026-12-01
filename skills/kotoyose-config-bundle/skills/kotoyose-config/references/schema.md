@@ -1,219 +1,205 @@
-# config.yml 仕様表
+# config.v2.yml 仕様表
 
-`src/kotoyose/config.py` が正本。本書と食い違ったときはソースを信じ、本書を直すこと。
-行番号は 2026-07-29 時点のもの。`on` は 2026-11-22 に足した。
+正本は `crates/kotoyose-domain/src/` です。本書と食い違う場合はソースを信じ、本書を直してください。
+「実行時の扱い」は `crates/kotoyose-server/` と `crates/kotoyose-runtime/` の実装に基づきます。
 
-alias と connection の `on` は `local` (既定) か `child:<登録名>` だけです。`on: child:*` の alias は、subscription の `on` が同じ名前でなければならず、`api_key` / `endpoint`、無修飾の `mcp_refs: [kotoyose]`、空でない `mcp_servers` は読めません。`host:kotoyose` は子機からホストの組み込み委譲を参照します。`mcp_refs` の名前が host の `mcps` に無くても、child のカタログは turn まで見ないので、読み込みでは落ちません。
+## 1. トップレベル
 
-## 1. トップレベル 8 セクション
+| キー | 型 | 役割 |
+| --- | --- | --- |
+| `version` | `2` | 必須 |
+| `connections` | 名前 -> connection | driver、認証、実行先、データ利用方針 |
+| `aliases` | 名前 -> alias | モデル、実行場所、権限、参照する部品。キーが呼び出し名になる |
+| `pools` | 名前 -> pool | 複数の候補を 1 つの呼び出し名にまとめる |
+| `clients` | 名前 -> client | Client API key が持つ権限の上限 |
+| `mcps` | 名前 -> MCP server | alias の `mcps` が参照する |
+| `prompts` | 名前 -> prompt | alias の `prompts` が参照する |
+| `skills` | 名前 -> skill | alias の `skills` が参照する |
+| `settings` | 任意のマップ | 拡張設定 |
 
-| セクション | 型 | 役割 |
-|---|---|---|
-| `models` | `dict[str, ModelPreset]` | **キーが `/v1/models` で返るモデル名**になる。実体はここ |
-| `mcps` | `dict[str, McpDefinition]` | 共有 MCP server 定義。`mcp_refs` で参照 |
-| `prompt_files` | `dict[str, PromptFileDefinition]` | 共有 system prompt file。`prompt_file_refs` で参照 |
-| `skill_definitions` | `dict[str, SkillDefinition]` | 共有 Skill 定義。`skill_refs` で参照 |
-| `runtime_models` | `dict[str, RuntimeModelDefinition]` | provider + model + 接続先の組。`runtime_ref` で参照 |
-| `settings` | `HarnessSettings` | provider 認証情報。Admin UI の Settings 画面が書き込む |
+`version` 以外は省略でき、省略時は空です。未知のキーは拒否します (`settings` の中身を除く)。
 
-## 2. モデル alias と既定値
+名前は空でない slug (英数字と `-` `_` `.`) で、`.` と `..` を含む名前は使えません。
+alias と pool に同じ名前は付けられません。
 
-`models` で alias を定義します。省略項目には `ModelPreset` の既定値が適用され、未定義のモデル名は 404 になります。
+## 2. connections
 
-## 3. 参照の解決順序
-
-`*_refs` で共有設定を合成する。
-
-### `skill_refs` / `mcp_refs` — `config.py:566-588`
-
-1. `skill_refs` を**記載順**に走査し、各 `SkillDefinition` の `plugin` を `plugins` へ積み、
-   `skill` を `skills` へ積む
-2. `mcp_refs` を記載順に走査し、`mcps[名前].server` を `mcp_servers[名前]` へ入れる
-3. preset の inline `plugins` を末尾へ追加
-4. preset の inline `skills` を適用 — **`"all"` または `[]` は refs 由来を丸ごと上書き**。
-   リストなら refs 由来の後ろへ連結
-5. preset の inline `mcp_servers` で同名キーを**上書き**
-
-### skills 非対応 provider への fallback — `translation.py`
-
-`skill_refs` を native 注入できるのは **`claude` / `codex` だけ**。
-`cursor` / `antigravity` では、各 `SkillDefinition` の本文を
-system prompt へ**前置する** (`prompt_file_refs` の後ろに記載順で連結)。
-
-本文の出どころは `SkillDefinition.fallback_prompt` があればその path、
-無ければ `{plugin}/skills/{skill}/SKILL.md`。いずれも先頭の YAML frontmatter を
-落としてから使う — frontmatter は "Triggers: ..." 等の読み込み条件を書く場所で、
-常時前置する本文としては「条件が合えば読む」= 任意、と誤読されうるため。
-
-読めない path は黙ってスキップする (`prompt_file_refs` と同じ寛容さ)。
-注入したぶんは `runtime.skill_fallback_injected` に skill 名と文字数が出る。
-
-前置した skill は `TranslatedRuntimeConfig.skills` から外れ、その `plugin` も
-`plugin_paths` から外れる。「落とした」ではなく「別経路で渡した」ため、
-adapter の未対応リソース warning に混ざらないようにしている。
-inline の `plugins` は skill_refs 由来ではないので残る。
-
-**既定で有効。** 黙って捨てると config は規範が効いているかのように読めてしまう。
-無効化する手段は「その preset から `skill_refs` を外す」だけ — `skills: []` は
-`skill_refs` と併記できず validation で弾かれる (pitfalls #11)。
-`skills: "all"` を併記しても fallback は `skill_refs` を見るため前置は起きる。
-
-### `prompt_file_refs` — `config.py:590-592`
-
-`prompt_files[名前].path` を**記載順**に並べるだけ。inline との合成は無い。
-本文は `resolve_prompt_texts` が連結して system prompt へ append する。
-**存在しないファイルは黙ってスキップされる** (`config.py:766-784`)。
-
-### 別 alias への委譲
-
-provider の subagent (`agent_definitions` / `agent_refs` / inline `agents`) は撤去した。
-設定に残っていると load が失敗する。委譲は `mcp_refs: [kotoyose]` と `delegates` で行う。
-Claude の Task / Agent ツールは常に無効。
-
-### `runtime_ref` — `config.py:522-564`
-
-`runtime_models[名前]` の `provider` / `model` が preset の同名フィールドを**上書きする**
-(preset 側が負ける唯一の経路)。preset 側にも明示があって値が違う場合は
-`preset.runtime_ref.override` の warning ログが出るだけで、上書きは止まらない。
-
-`anthropic_base_url` / `anthropic_auth_token_env` は逆で、**preset 側が優先**され、
-preset が `null` のときだけ definition の値が使われる。
-`model_provider` は `codex` dict に未設定のときだけ注入される。
-
-## 4. ModelPreset 全キー
-
-`config.py:84-201`。「provider」列は値が実際に効く provider。
-
-### 共通
-
-| キー | 型 | 既定 | provider | 備考 |
-|---|---|---|---|---|
-| `provider` | `claude` \| `codex` \| `cursor` \| `antigravity` | `claude` | 全 | |
-| `model` | `str \| null` | `null` | 全 | provider ごとのモデル ID |
-| `runtime_ref` | `str \| null` | `null` | 全 | §3 参照 |
-| `cwd` | `str` | `~/kotoyose-workspace` | 全 | 明示・省略いずれも `expanduser` される |
-| `timeout_seconds` | `float > 0 \| null` | `null` | claude | CLI provider は各 provider 設定の timeout が優先 |
-| `fixed_conversation_key` | `str \| null` | `null` | 全 | ヘッダ無しでも会話キーを固定する |
-
-### Claude 実行制御
-
-| キー | 型 | 既定 | 備考 |
-|---|---|---|---|
-| `bare` | `bool` | `true` | `--bare`。CLAUDE.md / MCP / skills / agents / commands の自動検出を無効化 |
-| `tools` | `list[str] \| null` | `null` | built-in tool の allowlist。`null` = 全部、`[]` = built-in 無し (MCP tool は別枠で影響なし) |
-| `deny` | `list[str]` | `[]` | `disallowed_tools`。`tools` と併用可。Claude では `Task` と `Agent` が常に追加される |
-| `permission_mode` | `default` \| `acceptEdits` \| `bypassPermissions` \| `plan` \| `dontAsk` | `bypassPermissions` | |
-| `setting_sources` | `list["user"\|"project"\|"local"] \| null` | `null` | `null` は `build_options` で `["project"]` へ落ちる。`[]` = 一切読まない |
-| `require_isolation` | `bool` | `false` | `true` かつ `bare: false` なら `setting_sources: []` を強制 |
-| `thinking` | `adaptive` \| `enabled` \| `disabled` \| `null` | `null` | `enabled` は `thinking_budget_tokens` 必須 |
-| `thinking_budget_tokens` | `int \| null` | `null` | |
-| `effort` | `low` \| `medium` \| `high` \| `xhigh` \| `max` \| `null` | `null` | Haiku 4.5 / Sonnet 4.5 は非対応 |
-| `anthropic_base_url` | `str \| null` | `null` | claude 専用 |
-| `anthropic_auth_token_env` | `str \| null` | `null` | claude 専用。トークン本体ではなく**環境変数名** |
-
-### リソース参照
-
-| キー | 型 | 既定 | 備考 |
-|---|---|---|---|
-| `mcp_refs` / `prompt_file_refs` / `skill_refs` | `list[str]` | `[]` | 同一リスト内の重複は ValidationError。`mcp_refs: [kotoyose]` はホストの組み込み委譲 MCP。子機では `host:kotoyose` |
-| `delegates` | `list[str]` | `[]` | 委譲先 alias。`mcp_refs: [kotoyose]` と組で使う |
-| `mcp_servers` | `dict[str, dict]` | `{}` | inline 定義。§6 のスキーマ検証あり |
-| `plugins` | `list[str]` | `[]` | 束ディレクトリ。存在と `.claude-plugin/plugin.json` を起動時に検証 |
-| `skills` | `list[str]` \| `"all"` \| `null` | `null` | §3 の 4 番 |
-| `required_request_headers` | `list[str]` | `[]` | MCP header の `{{header:X}}` を使うなら宣言必須 |
-
-### per-request cwd 上書き
-
-| キー | 型 | 既定 | 備考 |
-|---|---|---|---|
-| `allow_cwd_override` | `bool` | `false` | `true` にすると `cwd_allowed_roots` が必須 |
-| `cwd_allowed_roots` | `list[str] \| null` | `null` | `resolve()` + `is_relative_to()` で検証。空要素も拒否 |
-
-### 旧 memory hook の後方互換 (新規設定では使わない)
-
-`memory_enabled` / `memory_force` / `memory_source` / `memory_channel` / `memory_sender`。
-hook 自体は commit `d1e51c5` で撤去済み。YAML の round-trip 維持のためだけに残っている。
-
-### provider 固有ブロック
-
-`codex` / `cursor` / `antigravity` はいずれも自由形式の `dict`。
-**スキーマ検証が無いため、綴りを誤っても loud には落ちない。**
-正本は各 adapter:
-
-| provider | adapter | 主なキー |
-|---|---|---|
-| `codex` | `runtime/codex.py` | `sandbox`, `approval_mode`, `codex_bin`, `config`, `profile`, `model_provider`, `dangerously_bypass_approvals_and_sandbox`, `timeout` |
-| `cursor` | `runtime/cursor.py` | SDK 移行済み。§5 の `_IGNORED_CLI_KEYS` に注意 |
-| `antigravity` | `runtime/antigravity_sdk.py` | `sdk` 内の `api_key_env`, `vertex`, `project`, `location`, `timeout_seconds` |
-
-## 5. サブ定義のスキーマ
-
-### `SkillDefinition`
-
-`description` (任意) / `plugin` (束ディレクトリ、存在検証あり) / `skill` (束内の skill 名) /
-`fallback_prompt` (任意、§3 の skills 非対応 provider 向け凝縮版の path。
-未指定なら `{plugin}/skills/{skill}/SKILL.md` を使う)。
-
-### `McpDefinition` (`config.py:386-396`)
-
-`description` (任意) / `server` (inline `mcp_servers` と同一スキーマ)。
-
-### `PromptFileDefinition` (`config.py:439-451`)
-
-`description` (任意) / `path` (保存時に `expanduser` される)。
-
-### `RuntimeModelDefinition` (`config.py:399-436`)
-
-`provider` (必須) / `model` (必須) / `model_provider` (**codex 専用**) /
-`anthropic_base_url`・`anthropic_auth_token_env` (**claude 専用**)。
-
-### `HarnessSettings` (`config.py:454-459`)
-
-`cursor_api_key` / `anthropic_auth_token` / `anthropic_base_url`。
-`resolve_setting` により **settings が環境変数より優先**される。
-
-## 6. 起動時に loud に落ちる不変条件
-
-config ロード時に `ValidationError` となり、サーバーが起動しない。
-
-| 条件 | 場所 |
-|---|---|
-| `*_refs` が未定義リソースを指す | `config.py:487-498` |
-| `runtime_ref` が未定義 runtime を指す | `config.py:483-486` |
-| 同一 `*_refs` 内に重複参照 | `config.py:219-231` |
-| `allow_cwd_override: true` なのに `cwd_allowed_roots` が空 / 空要素あり | `config.py:312-336` |
-| `require_isolation: true` かつ `bare: false` かつ `setting_sources != []` | `config.py:338-351` |
-| `skill_refs` と `skills: []` の同時指定 | `config.py:353-361` |
-| `thinking: enabled` なのに `thinking_budget_tokens` 未指定 | `config.py:304-310` |
-| `mcp_servers`: `url` があるのに `type` が `http`/`sse` でない | `config.py:254-257` |
-| `mcp_servers`: `type: http/sse` なのに `url` 欠落 | `config.py:258-261` |
-| `mcp_servers`: `type: stdio` なのに `command` 欠落 | `config.py:262-265` |
-| `mcp_servers`: `type` も `command` も `url` も無い | `config.py:266-270` |
-| `plugins`: ディレクトリ不存在 / `.claude-plugin/plugin.json` 欠落 | `config.py:292-300` |
-| `plugins` が文字列リストでない | `config.py:284-287` |
-| MCP header に `{{header:X}}` があるのに `required_request_headers` に `X` が無い | `config.py:513-519` |
-| `model_provider` を `provider != codex` で指定 | `config.py:428-429` |
-| `anthropic_base_url` / `anthropic_auth_token_env` を `provider != claude` で指定 | `config.py:430-435` |
-| 廃止済み `system_prompt_files` キーの使用 | `config.py:203-212` |
-| 廃止済みプロファイル束キーの使用 | `config.py:691-720` |
-
-## 7. 検証と反映
-
-### 検証 (書き込み前に必ず走らせる)
-
-`config.py:736` が import 時に `_load_yaml_config()` を呼ぶため、import がそのまま全検証になる。
-
-```bash
-KOTOYOSE_CONFIG=config.yml .venv/bin/python -c "import kotoyose.config as c; c.get_config()"
+```yaml
+connections:
+  claude-sub:
+    driver: claude
+    auth:
+      kind: subscription
+      config_dir: /srv/kotoyose/claude
+    on: local
+    provider: claude
+    data_policy: no_training
 ```
 
-無言で終了すれば通過。失敗すれば `ValidationError` が該当キーとともに出る。
+| キー | 型 | 既定 | 備考 |
+| --- | --- | --- | --- |
+| `driver` | `claude` / `codex` / `acp` / `openai` | 必須 | |
+| `auth` | 下の表 | 必須 | `kind` で形が決まる |
+| `on` | `local` / `isolated` / `child:<slug>` | `local` | |
+| `provider` | 文字列 | なし | `acp` では起動するコマンドの選択に使う |
+| `data_policy` | `no_training` / `training_allowed` / `unknown` | `no_training` | `trains` は `training_allowed` の別名 |
+| `show_quota` | bool | `true` | Console の利用枠表示 |
 
-### 反映
+### auth
 
-| 手段 | 効果 |
-|---|---|
-| `POST /admin/reload` (Basic 認証) | `config.yml` を読み直す。**進行中のセッションは維持される** |
-| サービス再起動 (`./scripts/deploy.sh`) | コード変更を伴うときのみ必要 |
+| `kind` | キー | 備考 |
+| --- | --- | --- |
+| `subscription` | `config_dir?`, `home?` | `claude`、`codex`、`acp` で使う公式 CLI のログイン保存先 |
+| `api_key` | `secret?`, `env?`, `base_url?` | `secret` は secret store の名前、`env` は環境変数名 |
+| `local_llm` | `base_url` (必須、空不可) | `openai` driver の鍵なし接続 |
 
-`/admin/reload` は `reload_config()` を呼ぶだけなので、設定だけの変更に再起動は要らない。
+driver ごとの対応は次の通りです。
+
+| driver | `subscription` | `api_key` | `local_llm` |
+| --- | --- | --- | --- |
+| `claude` | `config_dir` を `CLAUDE_CONFIG_DIR` に渡す | `ANTHROPIC_API_KEY`。`base_url` 指定時は `ANTHROPIC_BASE_URL` と `ANTHROPIC_AUTH_TOKEN` | 不可 |
+| `codex` | `home` (なければ `config_dir`) を `CODEX_HOME` に渡す | `OPENAI_API_KEY` と `OPENAI_BASE_URL` | 不可 |
+| `openai` | 不可 | `base_url` の既定は `https://api.openai.com/v1` | 可 |
+| `acp` | `config_dir` (なければ `home`) を CLI の `HOME` などに渡す | 鍵を CLI に渡さない | 鍵を CLI に渡さない |
+
+Host で `acp` を実行する場合、`provider` は検出対象の名前にします。
+`cursor` / `cursor-cli`、`agy` / `agy-cli` / `antigravity` / `antigravity-cli`、
+`grok` / `grok-cli` / `grok-build` です。
+サーバーは起動時に `PATH` から同名のコマンドを探します (`grok` は `~/.local/share/kotoyose/tools/grok/` も探します)。
+
+## 3. aliases
+
+```yaml
+aliases:
+  review:
+    connection: claude-sub
+    model: example-claude
+    place: local
+    surface: read
+    approval: auto
+    cwd: /srv/workspaces/example
+    prompts: [example-prompt]
+```
+
+| キー | 型 | 既定 | 実行時の扱い |
+| --- | --- | --- | --- |
+| `connection` | 文字列 | 必須 | `connections` の名前 |
+| `model` | 文字列 | 必須 | provider のモデル ID |
+| `description` | 文字列 | なし | 説明 |
+| `place` | `local` / `isolated` / `child:<slug>` | `local` | 実行場所 |
+| `surface` | `read` / `write` / `full` | `read` | 権限の上限 |
+| `approval` | `auto` / `client` | `auto` | `client` は呼び出し元が承認する。ストリーミングが必要 |
+| `cwd` | 絶対パス | なし | 作業ディレクトリ |
+| `allow_cwd_override` | bool | `false` | リクエストの `cwd` を許可する。`cwd_allowed_roots` が必須 |
+| `cwd_allowed_roots` | 絶対パスの一覧 | `[]` | `local` / `isolated` で空なら `cwd` 自体が許可範囲。`child:<slug>` では `cwd` もこの範囲内に書く |
+| `reasoning_effort` | 文字列 | なし | リクエストの指定が優先 |
+| `timeout_seconds` | 正の整数 | `300` | `0` は不可 |
+| `mcps` | 名前の一覧 | `[]` | `claude` / `codex` / `acp` に渡す。`openai` は使わない |
+| `prompts` | 名前の一覧 | `[]` | 本文を順に連結して system prompt にする |
+| `skills` | 名前の一覧 | `[]` | 本文を system prompt に追加する。子機には本文を渡す |
+| `delegates` | alias / pool 名の一覧 | `[]` | 参照と循環を検証する。v2 の Host に委譲の実行機能はない |
+| `fixed_conversation_key` | 文字列 | なし | `X-Conversation-Key` がないリクエストの会話キー。保存先は呼び出し元ごとに分かれる |
+| `bare` | bool | `false` | `child:<slug>` の実行に渡す。Host の driver は参照しない |
+
+### data_policy と Host の実行
+
+接続の `data_policy` が `no_training` 以外の場合、`local` / `isolated` の実行は次のように制限されます。
+
+- `cwd`、`mcps`、`skills` を適用しない。リクエストで `cwd` を指定すると拒否する
+- `surface` は `read`、`approval` は `auto` に固定し、個別承認を使わない
+- `claude` / `codex` / `acp` driver は隔離実行にする
+
+`prompts` は適用します。`child:<slug>` の実行にはこの制限を適用しません。
+
+### cwd の `~`
+
+Host の実行では、`cwd`、`cwd_allowed_roots`、`workspace_roots`、リクエストの `cwd` の先頭の `~/` を
+サーバーの `HOME` に展開します。`child:<slug>` の alias のパスは展開しません。
+
+### place と surface
+
+- `local` は Host の利用者権限で CLI を起動します。ファイルやネットワークの信頼境界ではありません。
+- `isolated` は Linux の `bwrap` で CLI を起動します。Linux 以外や `bwrap` がない環境では実行に失敗します。
+  ネットワークは共有します。`cwd` は `read` なら読み取り専用、`write` と `full` なら書き込み可能です。
+  認証の保存先は書き込み可能で公開します。`openai` driver は HTTP 接続のため隔離の対象になるプロセスがありません。
+- `child:<slug>` は登録した子機で実行します。子機側のポリシーも適用されます。
+- `connection.on` が `child:<slug>` の場合、`place` を同じ値にします。`place` が `child:<slug>` の場合も同様です。
+- `connection.on` が `isolated` の場合、Host の実行は `place: local` でも隔離されます。
+- `approval: auto` では、provider からの承認要求に対し、`read` は読み取りと検索、`write` は編集も、`full` はすべての操作を許可します。
+
+## 4. pools
+
+| キー | 型 | 既定 | 備考 |
+| --- | --- | --- | --- |
+| `candidates` | alias / pool 名の一覧 | 必須 | 1 個以上。記載順に試す |
+| `cooldown_seconds` | 整数 | `30` | 利用制限を受けた候補を外す秒数 |
+| `description` | 文字列 | なし | |
+
+pool と `delegates` の参照は循環できません。
+
+## 5. clients
+
+Client API key は client に結び付き、`/v1/*` の権限を決めます。
+
+| キー | 型 | 既定 | 備考 |
+| --- | --- | --- | --- |
+| `aliases` | alias / pool 名の一覧 | `[]` | 空は拒否。`"*"` はすべて許可 |
+| `places` | 配置の一覧 | `[]` | 空は拒否。alias の `place` を含める |
+| `max_surface` | `read` / `write` / `full` | `read` | alias の `surface` がこれを超えると拒否 |
+| `allow_full` | bool | `false` | `full` の alias に必要 |
+| `scopes` | 一覧 | `[]` | `sessions:export` と `sessions:continue` だけ |
+| `workspace_roots` | 絶対パスの一覧 | `[]` | `cwd` を持つ実行は、この範囲内である必要がある |
+
+`child:<slug>` で `surface: full` の alias を許可する client には、すべて `allow_full: true` が必要です。
+
+## 6. mcps
+
+| `type` | キー |
+| --- | --- |
+| `stdio` | `command` (必須)、`args`、`env` |
+| `http` | `url` (必須)、`headers` |
+| `sse` | `url` (必須)、`headers` |
+
+`env` と `headers` の値は、書いた文字列をそのまま CLI に渡します。変数の展開はしません。
+`codex` driver は `sse` に対応しません。
+`acp` driver の `http` と `sse` は、CLI が対応を申告する場合だけ使えます。
+
+## 7. prompts と skills
+
+```yaml
+prompts:
+  example-prompt:
+    path: docs/example-prompt.md
+skills:
+  hello-kotoyose:
+    path: skills/example-bundle/skills/hello-kotoyose/SKILL.md
+```
+
+| キー | 型 | 備考 |
+| --- | --- | --- |
+| `path` | 文字列 (必須、空不可) | 相対パスはサーバーの作業ディレクトリが基準。`~` は展開しない |
+| `description` | 文字列 | |
+
+本文はリクエストのたびに読みます。読めない場合、その実行は失敗します。
+skill の `path` はファイルか、`SKILL.md` を含むディレクトリを指定します。
+frontmatter を含むファイル全体を渡します。
+
+## 8. settings
+
+任意のキーと値を保持します。次のキーはサーバーが使います。
+
+| キー | 用途 |
+| --- | --- |
+| `provider_order` | Console の provider の並び順 (文字列の一覧) |
+| `migration_v1_subscription_secrets` | 移行ツールが予約する内部情報 |
+
+## 9. 検証と反映
+
+```sh
+kotoyose-cli validate --config config.v2.yml
+```
+
+| 手段 | 動作 |
+| --- | --- |
+| `POST /admin/reload` | 設定ファイルを読み直す。管理認証、`X-Kotoyose-Admin: 1`、接続先と同じ origin の `Origin` (または `Referer`) が必要。不正な内容なら現在の設定を保つ |
+| サーバーの再起動 | 起動時に設定ファイルがなかった場合は、こちらが必要。不正な内容では起動しない |

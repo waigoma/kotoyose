@@ -18,8 +18,8 @@ mod frame;
 mod host_mcp;
 mod instance;
 mod link;
+mod native_runner;
 mod outbox;
-mod process;
 mod runner;
 mod session;
 mod state;
@@ -129,7 +129,6 @@ async fn run(
     stopping: &mut watch::Receiver<bool>,
     monitor: &Control,
 ) -> Result<Option<update::Package>> {
-    process::prepare()?;
     let mut changes = Some(monitor.changes());
     let mut backoff = Backoff::new();
     loop {
@@ -141,11 +140,10 @@ async fn run(
         monitor.connection(home, Connection::Trying, None);
         let registration = async {
             let idle = state::idle(home).map_err(link::invalid_state)?;
-            let python = state::python().ok();
-            enrollment::recover(home, python.as_deref()).await?;
+            enrollment::recover(home).await?;
             let host = state::Host::load(home).map_err(link::invalid_state)?;
             let identity = Identity::load(home).map_err(link::invalid_state)?;
-            let hello = link::hello_frame(home, python.as_deref(), &host.fingerprint)
+            let hello = link::hello_frame(home, &host.fingerprint)
                 .await
                 .map_err(link::invalid_state)?;
             let (ws, interval) = link::hello(&host, identity, hello).await?;
@@ -472,6 +470,16 @@ pub fn cli() -> std::process::ExitCode {
     update::remember_executable();
     tracing();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    if args.first().is_some_and(|arg| arg == "--native-acp-launch") {
+        return match native_runner::launch_acp(&args[1..]) {
+            Ok(code) => std::process::ExitCode::from(u8::try_from(code).unwrap_or(1)),
+            Err(error) => {
+                eprintln!("{error:#}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     let result = (|| {
         #[cfg(target_os = "linux")]
         if let Some(result) = linux_install_command(&args) {

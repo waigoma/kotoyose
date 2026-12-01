@@ -1,9 +1,17 @@
-# Kotoyose の文書
+# Kotoyose v2.0.0 の文書
 
-- [使い方](usage-guide.md) — チャット API、クライアント接続、運用設定。
-- [ACP エージェント](acp-agent.md) — T3 Code や Zed から Kotoyose の alias を使う手順。
-- [実行 API v1](hub-execution-v1.md) — タスクオーケストレーターが使う実行、権限、再開の契約。
-- [エージェント開発標準 v1](standards/agent-development-standard-v1.md) — 実行契約、評価、設定の雛形。
-- [適合チェックリスト](standards/conformance-v1.md) — 実装と運用に必要な確認項目。
-- [provider の追加手順](adding-a-provider.md) — 現行の CLI と SDK の組み込み方。
-- [ロードマップ](ROADMAP.md) — 到達点と今後の予定。
+Host と Child は単一 Cargo workspace の Pure Rust 実装です。
+Python ランタイムと OpenSSL は不要で、TLS は `rustls` を使います。
+
+- [クイックスタートと構成](../README.md)
+- [利用ガイド](usage-guide.md): Config v2、Console、quota、Child、安全性、検証。
+- [provider の追加](adding-a-provider.md): Rust 実装と provider 宣言。
+- [ロードマップ](ROADMAP.md): v2.0.0 の到達点と提供範囲。
+- [変更履歴](../CHANGELOG.md)
+- [Security policy](../SECURITY.md)
+
+## 旧契約の参考資料
+
+v2 の提供状況は各文書の冒頭を確認してください。
+
+- [ACP エージェント](acp-agent.md)

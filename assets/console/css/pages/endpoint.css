@@ -1,0 +1,19 @@
+/* Endpoint page. */
+
+.copy-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.copy-box {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--page);
+  border: 1px solid var(--hairline);
+  font-size: 13px;
+}

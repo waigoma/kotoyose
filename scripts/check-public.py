@@ -17,32 +17,6 @@ SECRET = re.compile(
     r"-----BEGIN [A-Z0-9 ]+-----"
 )
 PRIVATE = tuple(map(ipaddress.ip_network, ("10." "0.0.0/8", "172." "16.0.0/12", "192." "168.0.0/16", "100." "64.0.0/10")))
-# Only these source files and their tests use the fixed isolation mount points.
-RUNTIME_HOME_FILES = {
-    "src/kotoyose/container_claude.py",
-    "src/kotoyose/container_codex.py",
-    "src/kotoyose/native_sessions.py",
-    "src/kotoyose/provider_jail.py",
-    "tests/test_agent_container.py",
-    "tests/test_container_claude.py",
-    "tests/test_container_codex.py",
-    "tests/test_container_print.py",
-    "tests/test_native_codex.py",
-    "tests/test_native_session_retention.py",
-    "tests/test_place_conformance.py",
-}
-RUNTIME_HOME_ROOT = "/home/"
-RUNTIME_HOMES = {
-    RUNTIME_HOME_ROOT + suffix for suffix in (
-        "agent/.claude", "agent/.codex", "agent/.codex/sessions",
-        "agent/.codex/sessions/", "agent/.cursor", "kotoyose/.codex",
-        "kotoyose/.codex/sessions", "kotoyose/.codex/sessions/",
-    )
-}
-RUNTIME_TEST_PATHS = {
-    ("tests/test_agent_container.py", RUNTIME_HOME_ROOT + "agent/x"),
-    ("tests/test_native_session_retention.py", RUNTIME_HOME_ROOT + "kotoyose/.codex/sessions/../../"),
-}
 
 
 def private_ip(value):
@@ -63,11 +37,7 @@ def public_email(value):
 def findings(line, path, denylist, fake_ips):
     if any(term in line.casefold() for term in denylist):
         yield "denylist"
-    if any(
-        not (path in RUNTIME_HOME_FILES and match[0] in RUNTIME_HOMES)
-        and (path, match[0]) not in RUNTIME_TEST_PATHS
-        for match in HOME_PATH.finditer(line)
-    ):
+    if HOME_PATH.search(line):
         yield "absolute-home"
     if (not (path == "release/public-fake-ips.txt" and tuple(line.split()) in fake_ips)
             and any(private_ip(match[0]) and (path, match[0]) not in fake_ips for match in IPV4.finditer(line))):

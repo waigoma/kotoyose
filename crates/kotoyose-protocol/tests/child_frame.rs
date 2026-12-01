@@ -1,0 +1,188 @@
+use kotoyose_domain::TurnEvent;
+use kotoyose_protocol::{
+    ChildHello, Frame, MAX_RECORD, MAX_SKILL_TURN_RECORD, MAX_STREAM, ProviderOffer, QuotaRequest,
+    SessionCollectDone, SessionCollectRequest, StatusRequest, StatusResult, TurnCancelPayload,
+    TurnDonePayload, TurnEventPayload, TurnStartRequest, decode_frame, encode_frame,
+};
+use serde_json::json;
+
+#[test]
+fn frame_round_trip_preserves_stream_kind_and_object_payload() {
+    let payload = json!({"text": "hello", "nested": {"ok": true}});
+    let encoded = encode_frame(7, "event", &payload).unwrap();
+    let frame = decode_frame(&encoded).unwrap();
+    assert_eq!(
+        frame,
+        Frame {
+            stream: 7,
+            kind: "event".into(),
+            payload,
+        }
+    );
+    assert!(encode_frame(0, "hello", &json!({})).is_ok());
+    assert!(encode_frame(MAX_STREAM, "ping", &json!({})).is_ok());
+    assert!(encode_frame(MAX_STREAM + 1, "ping", &json!({})).is_err());
+    assert!(encode_frame(1, "", &json!({})).is_err());
+    assert!(encode_frame(1, "event", &json!([1])).is_err());
+}
+
+#[test]
+fn rejects_oversized_frames_and_non_skill_turns_over_one_mebibyte() {
+    let huge = "x".repeat(MAX_RECORD);
+    let err = encode_frame(1, "delta", &json!({"text": huge})).unwrap_err();
+    assert!(
+        err.to_string().contains("length") || err.to_string().contains("frame"),
+        "{err}"
+    );
+
+    let mut prefix = (MAX_SKILL_TURN_RECORD as u32 + 1).to_be_bytes().to_vec();
+    prefix.extend_from_slice(b"{}");
+    assert!(decode_frame(&prefix).is_err());
+
+    let body = serde_json::to_vec(&json!({
+        "stream": 1,
+        "kind": "turn",
+        "payload": {"text": "x".repeat(MAX_RECORD)}
+    }))
+    .unwrap();
+    assert!(body.len() > MAX_RECORD);
+    assert!(body.len() < MAX_SKILL_TURN_RECORD);
+    let mut record = (body.len() as u32).to_be_bytes().to_vec();
+    record.extend_from_slice(&body);
+    assert!(decode_frame(&record).is_err());
+}
+
+#[test]
+fn skill_folder_turn_may_exceed_the_legacy_record_limit() {
+    let payload =
+        json!({"skill_folders": [{"name": "demo", "files": {"a": "x".repeat(MAX_RECORD)}}]});
+    let encoded = encode_frame(1, "turn", &payload).unwrap();
+    assert!(encoded.len() > MAX_RECORD + 4);
+    assert!(encoded.len() <= MAX_SKILL_TURN_RECORD + 4);
+    let frame = decode_frame(&encoded).unwrap();
+    assert_eq!(frame.kind, "turn");
+    assert!(frame.payload["skill_folders"].is_array());
+}
+
+#[test]
+fn typed_child_payloads_round_trip() {
+    let hello = ChildHello {
+        protocol: 2,
+        version: "2.0.0".into(),
+        platform: "linux-x64".into(),
+        features: vec!["provider-data/1".into()],
+        build_id: Some("dev".into()),
+        adapters: vec![],
+        mcp: vec![],
+        quota_providers: vec![],
+        extra: Default::default(),
+    };
+    let value = serde_json::to_value(&hello).unwrap();
+    assert_eq!(value["protocol"], 2);
+    assert_eq!(serde_json::from_value::<ChildHello>(value).unwrap(), hello);
+
+    let start = TurnStartRequest {
+        alias: "cursor".into(),
+        conversation_key: Some("c1".into()),
+        cwd: Some("/work".into()),
+        prompt: json!({"text": "hi"}),
+        preset: None,
+        route: None,
+        connection: None,
+        prompts: None,
+        skills: None,
+        skill_folders: None,
+        capability: Some("read".into()),
+        declaration_sha256: None,
+        extra: Default::default(),
+    };
+    assert_eq!(
+        serde_json::from_value::<TurnStartRequest>(serde_json::to_value(&start).unwrap()).unwrap(),
+        start
+    );
+
+    let event = TurnEventPayload(TurnEvent::TextDelta { text: "a".into() });
+    let encoded = serde_json::to_value(&event).unwrap();
+    assert_eq!(encoded["type"], "text_delta");
+    assert_eq!(
+        serde_json::from_value::<TurnEventPayload>(encoded).unwrap(),
+        event
+    );
+
+    let done = TurnDonePayload {
+        text: "bye".into(),
+        usage: None,
+        runtime_session_id: Some("sess".into()),
+        provider: None,
+        structured_output: None,
+        finish_reason: Some("stop".into()),
+    };
+    assert_eq!(
+        serde_json::from_value::<TurnDonePayload>(serde_json::to_value(&done).unwrap()).unwrap(),
+        done
+    );
+    assert_eq!(
+        serde_json::to_value(TurnCancelPayload {}).unwrap(),
+        json!({})
+    );
+
+    let status = StatusRequest {
+        provider: "cursor-cli".into(),
+        profile: Some("cursor-cli".into()),
+    };
+    assert_eq!(
+        serde_json::from_value::<StatusRequest>(serde_json::to_value(&status).unwrap()).unwrap(),
+        status
+    );
+    let result = StatusResult {
+        state: kotoyose_protocol::LoginState::LoggedIn,
+    };
+    assert_eq!(serde_json::to_value(&result).unwrap()["state"], "logged_in");
+
+    let quota = QuotaRequest {
+        provider: "cursor-cli".into(),
+        profile: None,
+        command: vec!["status".into()],
+    };
+    assert_eq!(
+        serde_json::from_value::<QuotaRequest>(serde_json::to_value(&quota).unwrap()).unwrap(),
+        quota
+    );
+
+    let offer = ProviderOffer {
+        id: "cursor-cli".into(),
+        sha256: "ab".repeat(32),
+        document: "{}".into(),
+    };
+    assert_eq!(
+        serde_json::from_value::<ProviderOffer>(serde_json::to_value(&offer).unwrap()).unwrap(),
+        offer
+    );
+
+    let collect = SessionCollectRequest {
+        source_kind: "all".into(),
+        since: None,
+        max_files: 200,
+        max_turns: 2000,
+        known_files: None,
+    };
+    assert_eq!(
+        serde_json::from_value::<SessionCollectRequest>(serde_json::to_value(&collect).unwrap())
+            .unwrap(),
+        collect
+    );
+    let stats = SessionCollectDone {
+        child_origin_hint: Some("personal".into()),
+        files_scanned: 1,
+        files_skipped_unchanged: 0,
+        turns_skipped_since: 0,
+        redactions_count: 0,
+        truncations_count: 0,
+        errors: vec![],
+    };
+    assert_eq!(
+        serde_json::from_value::<SessionCollectDone>(serde_json::to_value(&stats).unwrap())
+            .unwrap(),
+        stats
+    );
+}

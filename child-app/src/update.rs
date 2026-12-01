@@ -1098,7 +1098,8 @@ mod tests {
             {
                 assert!(std::fs::write(&installer._path, b"xyz").is_err());
                 assert!(std::fs::remove_file(&installer._path).is_err());
-                assert!(installer.verified_file().is_ok());
+                let mut installer = installer;
+                assert!(installer.verify(|_| Ok(())).is_ok());
             }
         }
     }

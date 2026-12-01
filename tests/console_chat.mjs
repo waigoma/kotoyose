@@ -1,95 +1,29 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
+import { installFakeDom } from "./support/fake-dom.mjs";
 
-class Element {
-  constructor(tag) {
-    this.tag = tag;
-    this.attributes = {};
-    this.children = [];
-    this.listeners = {};
-    this.text = "";
-    this.value = "";
-    this.hidden = false;
-    this.disabled = false;
-    this.open = false;
-    this.className = "";
-    this.style = {};
-    this.scrollTop = 0;
-    this.scrollHeight = 100;
-    this.clientHeight = 100;
-    this.classList = {
-      _set: new Set(),
-      add(...cls) { cls.forEach((c) => this._set.add(c)); },
-      remove(...cls) { cls.forEach((c) => this._set.delete(c)); },
-      contains(c) { return this._set.has(c); },
-    };
-  }
-  get parentNode() { return this.parent; }
-  get isConnected() { return this === document.body || Boolean(this.parent?.isConnected); }
-  get textContent() { return this.text + this.children.map((c) => c.textContent).join(""); }
-  set textContent(v) { this.text = String(v); this.replaceChildren(); }
-  append(...children) {
-    for (const c of children) {
-      c.parent = this;
-      this.children.push(c);
-    }
-  }
-  replaceChildren(...children) {
-    for (const c of this.children) c.parent = null;
-    this.children = [];
-    this.scrollTop = 0;
-    this.append(...children);
-  }
-  setAttribute(k, v) {
-    this.attributes[k] = v;
-    if (k === "value") this.value = v;
-    if (k === "hidden" || k === "disabled") this[k] = true;
-  }
-  getAttribute(k) { return this.attributes[k] ?? null; }
-  focus() { document.activeElement = this; }
-  click() { return this.fire("click"); }
-  addEventListener(k, fn) { (this.listeners[k] ??= []).push(fn); }
-  dispatchEvent(ev) { return this.fire(ev.type, ev); }
-  async fire(name, ev = {}) {
-    await Promise.all((this.listeners[name] || []).map((fn) => fn(ev)));
-  }
-  querySelectorAll(tag) {
-    return this.children.flatMap((c) => [...(c.tag === tag ? [c] : []), ...c.querySelectorAll(tag)]);
-  }
-}
-
-globalThis.Node = Element;
-globalThis.document = {
-  body: new Element("body"),
-  createElement: (tag) => new Element(tag),
-  createElementNS: (_ns, tag) => new Element(tag),
-  createTextNode: (text) => Object.assign(new Element("#text"), { text }),
-  addEventListener() {},
-  removeEventListener() {},
-  querySelector: () => null,
-};
-globalThis.window = {};
+installFakeDom();
 globalThis.location = { hash: "#/chat", pathname: "/admin/ui", search: "", assign() {} };
 const historyUrls = [];
 globalThis.history = { replaceState(_s, _t, url) { historyUrls.push(url); } };
 
-const consoleDir = process.argv[2] || join(process.cwd(), "src/kotoyose/static/console");
+const consoleDir = process.argv[2] || join(process.cwd(), "assets/console");
 const load = (mod) => import(pathToFileURL(join(consoleDir, "js", mod)));
-const { api } = await load("api.js");
-const { el } = await load("dom.js");
-const { renderChat } = await load("pages/chat.js");
+const { api } = await load("core/api.js");
+const { el } = await load("core/dom.js");
+const { renderChat } = await load("pages/chat/index.js");
 
 const flush = () => new Promise((r) => setImmediate(r));
 const main = el("main");
 document.body.append(main);
 
 const config = {
-  models: {
-    "local-claude": { route: "r-claude", on: "local", cwd: "/tmp/ws" },
-    "win-cursor": { route: "r-cursor", on: "child:win", cwd_allowed_roots: ["D:\\Programming\\ai\\tmp"] },
+  aliases: {
+    "local-claude": { connection: "r-claude", place: "local", cwd: "/tmp/ws" },
+    "win-cursor": { connection: "r-cursor", place: "child:win", cwd_allowed_roots: ["D:\\Programming\\ai\\tmp"] },
   },
-  routes: {
+  connections: {
     "r-claude": { driver: "claude.agent-sdk" },
     "r-cursor": { driver: "cli.acp" },
   },
@@ -111,6 +45,9 @@ api.chatStream = async (body, opts) => {
   streamCalls.push({ body, opts });
   const encoder = new TextEncoder();
   const chunks = [
+    'data:{"choices":[{"delta":{"role":"assistant"}}]}\r\n\r\n',
+    'event: kotoyose\r\ndata: {"kind":"tool_call","tool_call_id":"native","title":"Native progress"}\r\n\r\n',
+    'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":5}}\n\n',
     `data: ${JSON.stringify({ object: "kotoyose.event", kind: "tool_call", tool_call_id: "t1", tool_kind: "read", title: "read README.md", status: "in_progress" })}\n\n`,
     `data: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-42", tool_call_id: "t1", tool_kind: "execute", title: "Run tests" })}\n\n`,
     `data: ${JSON.stringify({ object: "kotoyose.event", kind: "tool_call_update", tool_call_id: "t1", status: "completed" })}\n\n`,
@@ -140,7 +77,8 @@ await flush();
 const composer = main.querySelectorAll("form").find((n) => n.className === "chat-composer");
 const attachBtn = composer.querySelectorAll("button").find((n) => n.getAttribute("aria-label") === "Attach files");
 assert.ok(attachBtn, "Missing accessible Attach files button");
-assert.equal(attachBtn.textContent, "+");
+assert.equal(attachBtn.getAttribute("aria-label"), "Attach files");
+assert.equal(attachBtn.querySelectorAll("svg").length, 1);
 assert.equal(attachBtn.getAttribute("title"), "Attach files");
 assert.ok(composer.querySelectorAll("select").some((n) => n.className.includes("chat-model-select")));
 assert.equal(main.querySelectorAll("header")[0].querySelectorAll("select").length, 0);
@@ -175,6 +113,8 @@ assert.ok(historyUrls.some((u) => u.startsWith("#/chat/chat%3A")));
 assert.ok(main.textContent.includes("Hello world!"));
 assert.ok(main.querySelectorAll("strong").some((n) => n.textContent === "world"));
 assert.ok(main.textContent.includes("read README.md"));
+assert.ok(main.textContent.includes("Native progress"));
+assert.match(main.textContent, /3.*5/s);
 const allowBtn = main.querySelectorAll("button").find((b) => b.textContent === "Allow once");
 assert.ok(allowBtn, "Missing Allow once button");
 await allowBtn.fire("click");

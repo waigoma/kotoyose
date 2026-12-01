@@ -1,132 +1,76 @@
-# config.yml の落とし穴
+# config.v2.yml の落とし穴
 
-過去に実際に踏まれた事故と、コードを読んで確認した罠。
-上から順に「沈黙して間違う」度合いが高い。
+検証を通っても期待通りに動かない場合がある箇所です。
+キーの定義は [schema.md](schema.md) を参照してください。
 
-## 1. モデル alias と既定値
+## 1. `~/` が展開されないキーがある
 
-`models` で alias を定義します。省略項目には `ModelPreset` の既定値が適用され、未定義のモデル名は 404 になります。
+Host の実行は `cwd`、`cwd_allowed_roots`、`workspace_roots` の `~/` をサーバーの `HOME` に展開します。
+`auth.config_dir` と `auth.home` は、文字列のまま CLI に渡ります。
+`prompts` と `skills` の `path` も展開しません。
+Console の接続確認は `~/` を展開するため、確認が成功しても実行が失敗することがあります。
 
-## 2. `config.yml` に書いたコメントは消える
+**対処**: `config_dir`、`home`、prompt と skill の `path` には絶対パスを書きます。
+見本の `~/` も置き換えてください。
 
-`config.py:751` の `save_config` は `yaml.dump(validated.model_dump())` でファイル全体を
-書き潰す。Admin UI から一度でも保存すると、人手で書いたコメント・キーの並び・
-アンカー参照はすべて失われ、全キーが既定値まで展開される。
+## 2. `skills` は system prompt が長くなる
 
-**対処**: 設定の意図を `config.yml` の中に書かない。本 skill の references か
-`config.example.yml` に書く。`config.example.yml` は `save_config` の対象外なので安全。
+alias の `skills` は、選別せずに全ファイルの本文を毎回の実行に追加します。
 
-## 3. 既定値にはバリデータが走らない (2026-07-30 に 1 件修正済み)
+**対処**: その alias で常に必要な skill だけを指定します。
 
-Pydantic v2 は **既定値をバリデータに通さない**。`Field(..., validate_default=True)` を
-付けない限り、値を省略したときだけ正規化が飛ぶ。
+## 3. 参照先のファイルは検証されない
 
-実際にこれで壊れていた箇所: `ModelPreset.cwd` の既定値 `~/kotoyose-workspace` は
-`expand_cwd` を通らず、`cwd` を省いた `provider: claude` の preset で
-文字列 `~/kotoyose-workspace` がそのまま SDK へ渡っていた。SDK は起動前に
-`Path(cwd).exists()` を検査するため、リクエスト時に
+`prompts` と `skills` の `path` は、検証で実在を確認しません。
+読めないファイルは実行時のエラーになります。
 
-```
-Working directory does not exist: ~/kotoyose-workspace
-```
+**対処**: 追加したら、サーバーの作業ディレクトリからパスを開けることを確認します。
+systemd で起動する場合は `WorkingDirectory` が基準です。
 
-で失敗する。CLI provider (codex / cursor / antigravity) は各 adapter が
-`Path(cwd).expanduser()` を自前で施していたため、claude 経路だけが露出していた。
+## 4. `place: local` は隔離ではない
 
-現在は `cwd` に `validate_default=True` を付けて修正済み
-(`test_omitted_cwd_is_expanded_like_explicit_cwd` でロック)。
+`surface: read` は操作の承認と provider のサンドボックス指定を制限しますが、
+Kotoyose が OS レベルで隔離するわけではありません。
 
-**対処**: `ModelPreset` に「既定値を持ち、かつバリデータで正規化されるフィールド」を
-新設するときは `validate_default=True` を必ず付ける。付け忘れても型検査は通り、
-値を明示している限りテストも通るため、**省略したときだけ本番で壊れる**。
+**対処**: 信頼できない入力や作業ディレクトリには、Linux の `bwrap` を使う `place: isolated` を指定します。
+`isolated` もネットワークは共有します。
 
-## 4. `cursor:` ブロックの CLI 由来キーは黙って無視される
+## 5. `data_policy` の制限は Host の実行だけ
 
-Cursor は SDK へ移行済み (2026-07-14)。`runtime/cursor.py:22`:
+`no_training` 以外の接続では、Host の実行が `cwd`、`mcps`、`skills` を外し、`surface` を `read` にします。
+リクエストの `cwd` は拒否します。CLI の driver は隔離実行になるため、`bwrap` がない環境では失敗します。
+認証の保存先を `config_dir` か `home` で指定していないサブスク接続は、隔離内で認証できません。
+CLI 自身の設定ディレクトリにある道具の設定は、Kotoyose の制限対象ではありません。
+子機の実行には値を渡すだけで、`mcps` や `cwd` を取り外しません。
 
-```python
-_IGNORED_CLI_KEYS = {"command", "args", "output_format", "stream_partial_output", "force", "resume_flag"}
-```
+**対処**: 学習利用のおそれがある接続を子機で使う alias には、`mcps` と `cwd` を付けないでください。
 
-これらを書いても debug ログが 1 行出るだけで、**エラーにも警告にもならない**。
+## 6. 空の許可リストは拒否
 
-より一般に、`codex` / `cursor` / `antigravity` の provider 固有ブロックは
-自由形式の `dict` でスキーマ検証が無い。**キーを綴り間違えても loud には落ちない。**
+client の `aliases`、`places`、`scopes` は、空だと何も許可しません。
+alias を追加したら、使う client の `aliases` と `places` を確認します。
+`cwd` を持つ alias には `workspace_roots` も必要です。
 
-**対処**: provider 固有キーを足すときは、対応する adapter (`src/kotoyose/runtime/<provider>.py`)
-でそのキーが実際に読まれていることを確認する。
+## 7. 保存済みの設定にコメントは残らない
 
-## 5. `permission_mode: plan` は「全ツール実行禁止」
+Console や管理 API からの保存は、設定ファイル全体を書き直します。
+コメント、キーの並び、アンカーは失われます。
 
-SDK 上 `plan` は no tool execution を意味する。MCP ツールの呼び出しまで塞ぐため、
-「会話専任で filesystem を触らせたくない」という意図には使えない (commit `cf80678`)。
+**対処**: 設定の意図は別の文書に書きます。
 
-**対処**: `permission_mode: bypassPermissions` のまま `deny` で絞る。
+## 8. 検証エラーは値を表示しない
 
-```yaml
-permission_mode: bypassPermissions
-deny:
-  - "Bash(*)"
-  - "Write(*)"
-  - "Edit(*)"
-```
+秘密値の漏れを防ぐため、スキーマの誤りは `invalid v2 YAML schema` とだけ表示されます。
+キーの綴り違い、型の誤り、未知の値が主な原因です。
 
-## 6. `allow_cwd_override: true` は許可根とセットで書く
+**対処**: 小さい単位で編集して都度検証します。差分と [schema.md](schema.md) を照合してください。
 
-`cwd_allowed_roots` が空だと任意ディレクトリを指定できてしまうため、
-`config.py:312-336` が起動時に拒否する。空文字列の要素も `Path("").resolve()` が
-cwd になって許可範囲が黙って広がるため個別に拒否される (commit `215bc69`)。
+## 9. `full` は alias だけでは使えない
 
-```yaml
-allow_cwd_override: true
-cwd_allowed_roots: [~/kotoyose-workspace, ~/.task-hub/workspaces]
-```
+client の経路では `max_surface: full` と `allow_full: true` の両方が必要です。
+子機で実行する場合は、子機側でも unrestricted の承認が必要です。
 
-## 7. `bare: false` は信頼境界を変える
+## 10. `delegates` を書いても委譲は始まらない
 
-`bare: false` にすると CLAUDE.md / `.claude/agents` / project MCP の自動検出が復活する。
-未信頼の cwd を扱う preset では、これが設定の混入経路になる。
-
-このため `require_isolation: true` が用意されており、`bare: false` かつ
-`setting_sources: []` 以外の組み合わせを `ModelPreset` レベルで拒否する
-(`config.py:338-351`)。admin API 経由の更新でも発火する。
-
-**対処**: 未信頼 cwd を扱う preset には `require_isolation: true` を付ける。
-
-なお `bare: false` 時に Claude サブプロセスへ認証 env が渡らない不具合は
-commit `b0e4904` で修正済み。現在は `--bare` フラグと env 注入が分離されている。
-
-## 8. `codex_bin` は preset ごとに固定する
-
-省略時の解決順は PATH -> SDK 同梱。実行環境によって拾うバイナリが変わり、
-preset ごとに挙動が揺れる (commit `dc4f096`)。
-
-```yaml
-codex:
-  codex_bin: ~/.local/bin/codex
-```
-
-## 9. `prompt_file_refs` の参照先が無くても落ちない
-
-`resolve_prompt_texts` (`config.py:766-784`) は存在しないファイルを黙ってスキップする。
-参照名の検証 (`config.py:496-498`) は `prompt_files` に定義があるかを見るだけで、
-**`path` の実在は確認しない**。system prompt が静かに空になる。
-
-**対処**: prompt file を足したら、実際にファイルが存在することを自分で確かめる。
-
-## 10. `agents` / `agent_definitions` / `agent_refs` は撤去済み
-
-これらのキーが config に残っていると load が失敗する。別 alias へ渡すときは
-`mcp_refs: [kotoyose]` と `delegates` を使う。Claude の Task / Agent ツールは常に無効。
-
-## 11. `skills: []` と `skill_refs` は同時に書けない
-
-`skill_refs` で個別 Skill を選びながら `skills: []` で全消灯するのは矛盾のため
-`config.py:353-361` が拒否する。`skills: "all"` や `[]` は refs 由来の選別を
-**丸ごと上書きする** (`config.py:583-584`) 点にも注意。
-
-## 12. `plugins` は空値と未指定が別物
-
-`null` は `[]` に正規化されるが、リスト以外の型は ValueError になる (commit `531c469`)。
-また各パスは存在と `.claude-plugin/plugin.json` を起動時に検証されるので、
-束を移動したら参照元の preset も直すこと。
+v2 の Host は委譲先の参照と循環を検証しますが、委譲を実行する機能を提供していません。
+v1 の移行で組み込みの委譲 MCP を使っていた場合は、移行の警告が出ます。

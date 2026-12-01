@@ -1,5 +1,42 @@
 # Kotoyose の変更履歴
 
+## 2.0.0 (2026-12-01)
+
+- 単一 Cargo workspace に `kotoyose-server`、`kotoyose-cli`、`kotoyose-child-app`、`kotoyose-runtime`、`kotoyose-storage`、`kotoyose-protocol`、`kotoyose-domain` を統合。Pure Rust 化し、Python ランタイムと同梱 Python を除去。TLS は `rustls` で OpenSSL 依存なし。
+- Claude / Codex / ACP / OpenAI 互換 driver、PostgreSQL、会話取り込みを Rust に移行。
+- Claude / Codex / Grok Build / Antigravity の Pure Rust quota probe を Host と mTLS 接続の Child に提供。Cursor は status probe に対応。
+- `assets/console/` から埋め込む v2 ネイティブ Console UI を `/admin/ui` で提供。
+- `kotoyose-child-app` v2.0.0 は Windows / Linux の Pure Rust エージェント。Windows インストーラーは 14 MB、Python 同梱なし。mTLS WebSocket (`:8443`)、`app-update/1`、`Operation::Turn` / `Status` / `Quota` / `SessionCollect` に対応。
+- Linux `bwrap` の `--unshare-all --share-net --cap-drop ALL` と、Host secret を除外する厳密な binary/tool ro-bind を適用。filesystem・認証情報・PID・IPC を隔離し、provider API へ直接 HTTPS 接続するためネットワークは Host と共有する。
+- Host (`local` / `isolated`) の実行で `data_policy` が `no_training` 以外の接続は、workspace・MCP・skill・個別承認を外して `surface: read` に固定。リクエストの `cwd` は拒否し、CLI driver は隔離実行にする。
+- Host の実行で `cwd`、`cwd_allowed_roots`、client の `workspace_roots` とリクエストの `cwd` の `~/` を server の `HOME` に展開。
+- `X-Conversation-Key` がないリクエストに alias の `fixed_conversation_key` を適用。
+- alias の `skills` を `local` / `isolated` でも system prompt に追加。
+- 明示的な `Surface::Full` 認可と Child unrestricted 承認を検査。`/admin/browse` と `/admin/imports/run` は allowed-roots を強制。
+- `/admin/settings` と `/admin/config` をマスクし、`output_guard` で出力中の secret を除去。
+- `kotoyose-cli validate --config config.v2.yml` で検証し、`kotoyose-cli migrate-config config.yml --out config.v2.yml` で v1 から移行。
+- Cargo build、`./dev.sh`、systemd の release バイナリ起動へ公開手順を更新。検証は `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'`。
+- 旧 ACP と実行 API 文書に v2 の提供状況を明記。現行ルーターは `/v1/executions` と `/v1/capabilities` を公開しない。
+- Console UI を共通部品 (`js/core`、`js/components`、`js/pages/<page>`) と分割 CSS で作り直し、全ページの見出し・カード・空表示・削除確認・未保存の編集の確認を統一。
+- Library: prompt と skill は Kotoyose が本文を保存する管理型 (PostgreSQL の `kotoyose.library_documents`) を既定とし、外部ファイルを正本にするものは `path` を残すリンク型にする。Console から本文と skill のファイル (`references/` 等) を編集でき、リンク型は管理型へ取り込める。
+- skill の配信: alias の `skills_mode` は `index` (既定) と `inline`。`index` は skill ツリーを Kotoyose のデータ領域へ読み取り専用で展開し、名前・説明・`SKILL.md` のパスを注入する。`inline` は従来どおり `SKILL.md` 本文を注入する。v1 から移行した alias は `inline`。
+- MCP: headers / env の値に `secret:NAME` を使え、実行時に Secrets から解決して出力から秘匿する。Console から接続確認 (保存前の定義も可)、名前変更、選択したキーの Secrets への移行ができる。
+- Host の ACP 実行コマンドを provider 宣言から組み立てる (Cursor は `agent acp`、Grok は宣言の argv)。
+- client の `workspace_roots` は、リクエストで指定された `cwd` だけを制限する (v1 と同じ)。alias 設定の `cwd` は制限しない。
+- 隔離実行で Codex 公式インストーラーの実行ファイル (`~/.codex/.../bin`) を起動できるようにし、資格情報ディレクトリそのものは公開しない。
+- Child: 宣言 ID と組み込みカタログの重複表示を解消し、未使用の pinned CLI を Console から削除できる。Host の provider 宣言を再起動後も保持する。
+
+### 既知の制限
+
+- `place: isolated` はネットワークを Host と共有する (`--share-net`)。v1 の egress relay による宛先制限は v2.0 にない。通信の制限が必要な場合は別途用意する。
+- `skills_mode: index` は、エージェントが作業ディレクトリ外 (skill の展開先) を読む必要がある。プロンプトで作業ディレクトリ外の読み取りを禁じている alias は `inline` にする。
+- 隔離実行の CLI は、利用者の普段のホーム (例: `~/.codex`) を sandbox に公開しない。隔離用の接続には Kotoyose 専用の `config_dir` を指定し、Console から公式 CLI でログインする。
+
+## v1 の履歴
+
+以下は当時の実装と配布形態の記録です。
+v2 の手順は [利用ガイド](docs/usage-guide.md) を参照してください。
+
 ## 1.5.1 (2026-11-29)
 
 Chat 画面 (`#/chat`) の操作性・ビジュアルを改善しました。

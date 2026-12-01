@@ -100,7 +100,7 @@ pub fn is_pending(home: &Path) -> bool {
 }
 
 /// Returns the recovered name when an interrupted enrollment has been committed.
-pub async fn recover(home: &Path, python: Option<&Path>) -> Result<Option<String>> {
+pub async fn recover(home: &Path) -> Result<Option<String>> {
     let path = home.join(PENDING);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
@@ -113,7 +113,7 @@ pub async fn recover(home: &Path, python: Option<&Path>) -> Result<Option<String
     if !pending.accepted {
         let identity = Identity::parse(pending.cert.as_bytes(), pending.key.as_bytes())
             .map_err(link::invalid_state)?;
-        let hello = link::hello_frame(home, python, &pending.host.fingerprint)
+        let hello = link::hello_frame(home, &pending.host.fingerprint)
             .await
             .map_err(link::invalid_state)?;
         match link::hello(&pending.host, identity, hello).await {
@@ -159,8 +159,7 @@ pub async fn enroll(
 
 // The second error field indicates whether a CLI caller should retry.
 pub async fn attempt(home: &Path, name: &str, code: &str) -> Result<String, (anyhow::Error, bool)> {
-    let python = state::python().ok();
-    match recover(home, python.as_deref()).await {
+    match recover(home).await {
         Ok(Some(name)) => return Ok(name),
         Ok(None) => {}
         Err(error) => {

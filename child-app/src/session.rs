@@ -1,10 +1,4 @@
-use std::{
-    cell::Cell,
-    collections::HashMap,
-    path::{Path, PathBuf},
-    rc::Rc,
-    time::Duration,
-};
+use std::{cell::Cell, collections::HashMap, path::Path, rc::Rc, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
@@ -17,12 +11,10 @@ use tokio::{
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
-    components,
     control::{self, Changes, Control},
     frame::{Frame, MAX_STREAM, Operation, write_timeout},
     link::{self, Socket},
     local_log::{self, Event as LogEvent},
-    messages,
     outbox::Outbox,
     runner::{self, Event, Phase, Runner},
     update,
@@ -73,7 +65,6 @@ impl Work {
 
 struct Mux<'a> {
     home: &'a Path,
-    bundled_python: Option<PathBuf>,
     host_fingerprint: &'a str,
     idle_time: Duration,
     idle_at: Option<Instant>,
@@ -96,7 +87,6 @@ impl<'a> Mux<'a> {
         host.enable_data(true);
         Self {
             home,
-            bundled_python: components::Runtime::installed().map(|runtime| runtime.python),
             host_fingerprint: "",
             idle_time,
             idle_at: None,
@@ -139,6 +129,11 @@ impl<'a> Mux<'a> {
 
     fn host_frame(&mut self, frame: Frame) -> Result<()> {
         let id = frame.envelope.stream;
+        let frame = if frame.envelope.kind == "turn_cancel" {
+            Frame::try_new(frame.envelope.stream, "cancel", frame.payload()?)?
+        } else {
+            frame
+        };
         let kind = frame.envelope.kind.as_str();
         if let Some(operation) = Operation::start(kind) {
             if self.work.contains_key(&id) {
@@ -160,15 +155,6 @@ impl<'a> Mux<'a> {
             }
             let relayed_mcp = if operation == Operation::Turn {
                 let payload = frame.payload()?;
-                if let Some(driver) = payload["route"]["driver"].as_str()
-                    && components::driver_needs_reinstall(self.bundled_python.as_deref(), driver)
-                {
-                    return self.host_priority(operation.error(
-                        id,
-                        messages::COMPONENT_REINSTALL_REQUIRED,
-                        "",
-                    ));
-                }
                 payload.get("host_mcps").is_some()
             } else {
                 false
@@ -212,7 +198,8 @@ impl<'a> Mux<'a> {
             let forwards = self.work.get(&id).is_some_and(|work| {
                 work.cancel_by.is_none()
                     && !work.terminal
-                    && ((kind == "login_input" && work.operation == Operation::Login)
+                    && ((kind == "permission_response" && work.operation == Operation::Turn)
+                        || (kind == "login_input" && work.operation == Operation::Login)
                         || (kind == "mcp_response"
                             && work.relayed_mcp
                             && !self.pipe.start_pending(id)))
@@ -386,7 +373,6 @@ impl<'a> Mux<'a> {
             }
             Ok(Event::Read(Ok(None))) => Err(anyhow::anyhow!("unexpected runner EOF")),
             Ok(Event::Read(Err(_))) => Err(anyhow::anyhow!("invalid or truncated runner record")),
-            Ok(Event::WriteFailed) => Err(anyhow::anyhow!("runner write failed or timed out")),
             Err(error) => Err(error),
         };
         if let Err(error) = result {
@@ -552,9 +538,6 @@ pub async fn run(
                 }
                 mux.host_priority(Frame::new(0, "heartbeat", beat))?;
                 send_at = now + heartbeat;
-                if let Some(runner) = &mux.runner {
-                    runner.reap_exited_descendants();
-                }
             }
             mux.update(now)?;
             if let Some(control) = control {
@@ -600,7 +583,7 @@ pub async fn run(
                             }).is_err() {
                                 tracing::warn!("host MCP catalog could not be stored");
                             }
-                        } else if frame.envelope.kind == "provider_catalog" {
+                        } else if matches!(frame.envelope.kind.as_str(), "provider_catalog" | "provider_declarations") {
                             match frame.payload() {
                                 Ok(payload) => {
                                     if let Err(error) =

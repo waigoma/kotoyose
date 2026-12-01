@@ -1,0 +1,314 @@
+//! Host と Child が共有する長さ接頭辞付き JSON フレーム。
+//!
+//! 上限は `child-app` の `frame.rs` に合わせる。本文が 1 MiB を超えてよいのは、
+//! `kind == "turn"` かつ `payload.skill_folders` が配列のときだけで、その上限は 2 MiB。
+
+use bytes::{Bytes, BytesMut};
+use kotoyose_domain::TurnEvent;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use thiserror::Error;
+
+/// 通常レコードの上限。child-app の `MAX_RECORD`。
+pub const MAX_RECORD: usize = 1024 * 1024;
+/// skill folder 付き turn の上限。child-app の `MAX_SKILL_TURN_RECORD`。
+pub const MAX_SKILL_TURN_RECORD: usize = 2 * MAX_RECORD;
+/// skill のファイルツリーを `skill_folders` で受け取り、Child 側で展開できることを示す hello の機能名。
+///
+/// これを広告した Child にだけ、turn の `skill_folders` (`[{name, description?, files: {path: content}}]`) と
+/// `skills_mode` (`"index"` / `"inline"`) を送る。広告しない Child には従来の `skills` (`[{name, text}]`) を送る。
+pub const SKILL_FOLDERS_FEATURE: &str = "skill-folders/1";
+/// `skill_folders` に使える JSON の上限。通常レコード分を他の項目に残す。
+pub const MAX_SKILL_FOLDERS_BYTES: usize = MAX_SKILL_TURN_RECORD - MAX_RECORD;
+/// stream 番号の上限。0 は制御、1 は IPC。
+pub const MAX_STREAM: u64 = 1_000_000_000;
+/// child-app の IPC stream。
+pub const IPC: u64 = 1;
+
+/// フレームの拒否理由。
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum FrameError {
+    #[error("invalid frame length")]
+    Length,
+    #[error("invalid frame")]
+    Frame,
+    #[error("invalid frame payload")]
+    Payload,
+    #[error("frame is not json")]
+    Json,
+}
+
+/// 長さ接頭辞を外した 1 フレーム。`payload` が無いときは空オブジェクト。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    pub stream: u64,
+    pub kind: String,
+    pub payload: Value,
+}
+
+/// 4 byte のビッグエンディアン長と JSON 本文を書く。
+pub fn encode_frame(stream: u64, kind: &str, payload: &Value) -> Result<Bytes, FrameError> {
+    if stream > MAX_STREAM || kind.is_empty() {
+        return Err(FrameError::Frame);
+    }
+    if !payload.is_object() {
+        return Err(FrameError::Payload);
+    }
+    let body = serde_json::to_vec(&EncodedFrame {
+        stream,
+        kind,
+        payload,
+    })
+    .map_err(|_| FrameError::Json)?;
+    check_body_len(kind, payload, body.len())?;
+    let len = u32::try_from(body.len()).map_err(|_| FrameError::Length)?;
+    let mut buffer = BytesMut::with_capacity(4 + body.len());
+    buffer.extend_from_slice(&len.to_be_bytes());
+    buffer.extend_from_slice(&body);
+    Ok(buffer.freeze())
+}
+
+/// 1 レコード全体を読む。長さと本文が一致しないバッファは拒否する。
+pub fn decode_frame(bytes: &[u8]) -> Result<Frame, FrameError> {
+    if bytes.len() < 4 {
+        return Err(FrameError::Length);
+    }
+    let len = u32::from_be_bytes(bytes[..4].try_into().expect("4 byte prefix")) as usize;
+    if !(1..=MAX_SKILL_TURN_RECORD).contains(&len) || bytes.len() != 4 + len {
+        return Err(FrameError::Length);
+    }
+    let text = std::str::from_utf8(&bytes[4..]).map_err(|_| FrameError::Json)?;
+    let body: Value = serde_json::from_str(text).map_err(|_| FrameError::Json)?;
+    let object = body.as_object().ok_or(FrameError::Frame)?;
+    let stream = json_u64(object.get("stream")).ok_or(FrameError::Frame)?;
+    if stream > MAX_STREAM {
+        return Err(FrameError::Frame);
+    }
+    let kind = object
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|kind| !kind.is_empty())
+        .ok_or(FrameError::Frame)?;
+    let payload = match object.get("payload") {
+        None => Value::Object(Map::new()),
+        Some(value) if value.is_object() => value.clone(),
+        Some(_) => return Err(FrameError::Payload),
+    };
+    check_body_len(kind, &payload, text.len())?;
+    Ok(Frame {
+        stream,
+        kind: kind.to_owned(),
+        payload,
+    })
+}
+
+fn check_body_len(kind: &str, payload: &Value, len: usize) -> Result<(), FrameError> {
+    let limit = if kind == "turn" && payload.get("skill_folders").is_some_and(Value::is_array) {
+        MAX_SKILL_TURN_RECORD
+    } else {
+        MAX_RECORD
+    };
+    if (1..=limit).contains(&len) {
+        Ok(())
+    } else {
+        Err(FrameError::Length)
+    }
+}
+
+fn json_u64(value: Option<&Value>) -> Option<u64> {
+    let number = value?.as_number()?;
+    if number.is_u64() {
+        number.as_u64()
+    } else {
+        None
+    }
+}
+
+#[derive(Serialize)]
+struct EncodedFrame<'a> {
+    stream: u64,
+    kind: &'a str,
+    payload: &'a Value,
+}
+
+/// Child の hello。未知のフィールドは `extra` に残す。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChildHello {
+    pub protocol: u64,
+    pub version: String,
+    pub platform: String,
+    pub features: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_id: Option<String>,
+    #[serde(default)]
+    pub adapters: Vec<Value>,
+    #[serde(default)]
+    pub mcp: Vec<Value>,
+    #[serde(default)]
+    pub quota_providers: Vec<String>,
+    #[serde(default, flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Host が turn stream に送る開始 payload。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TurnStartRequest {
+    pub alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    pub prompt: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompts: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_folders: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declaration_sha256: Option<String>,
+    #[serde(default, flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `event` フレームの payload。中身はドメインの `TurnEvent`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TurnEventPayload(pub TurnEvent);
+
+/// turn の `result` payload。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TurnDonePayload {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
+}
+
+/// `cancel` の空 payload。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnCancelPayload {}
+
+/// `status` の要求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusRequest {
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+/// ログイン状態。child protocol が認める 3 値。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginState {
+    LoggedIn,
+    LoggedOut,
+    Unknown,
+}
+
+/// `status_result`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusResult {
+    pub state: LoginState,
+}
+
+/// `quota` の要求。`command` は child が pin と突き合わせる。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaRequest {
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    pub command: Vec<String>,
+}
+
+/// 残量ウィンドウ 1 件。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaWindow {
+    pub window: String,
+    pub used_percent: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// `quota_result`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaResult {
+    pub auth: String,
+    pub quota: Vec<QuotaWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// カタログの 1 宣言。`document` は検証前の原文、`sha256` はそのバイト列のダイジェスト。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderOffer {
+    pub id: String,
+    pub sha256: String,
+    pub document: String,
+}
+
+/// `session_collect` の要求。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionCollectRequest {
+    pub source_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    pub max_files: u32,
+    pub max_turns: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_files: Option<Value>,
+}
+
+/// 秘匿化済みの 1 ファイル分。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionCollectBatch {
+    pub source_kind: String,
+    pub source_path_hash: String,
+    pub file_mtime_ns: i64,
+    pub file_size: u64,
+    pub turns: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_skipped_since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_index: Option<i64>,
+}
+
+/// 収集の統計。`child_origin_hint` は child の方針から足される。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCollectDone {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_origin_hint: Option<String>,
+    pub files_scanned: u64,
+    pub files_skipped_unchanged: u64,
+    pub turns_skipped_since: u64,
+    pub redactions_count: u64,
+    pub truncations_count: u64,
+    pub errors: Vec<String>,
+}

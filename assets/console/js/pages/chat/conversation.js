@@ -1,0 +1,153 @@
+import { api } from "../../core/api.js";
+import { el } from "../../core/dom.js";
+import { errorLine } from "../../components/states.js";
+import { executionsHref } from "./helpers.js";
+import { formatBytes } from "./attachments.js";
+import { renderHistoricalTurn } from "./timeline.js";
+
+export function mountConversation(chat) {
+  const titleNode = el("h1", { class: "chat-title" }, "New chat");
+  chat.titleWrap = el("div", { class: "chat-title-wrap" }, titleNode);
+  chat.renameBtn = el("button", { type: "button", class: "btn btn-sm", hidden: true }, "Rename");
+  chat.execLink = el("a", { class: "btn btn-sm", hidden: true, href: "#/executions" }, "Executions");
+
+  // Fork / Handoff banner
+  chat.handoffBanner = el("div", { class: "chat-handoff-banner", hidden: true, "aria-live": "polite" });
+  chat.forkBlockedReason = null;
+  let handoffRevision = 0;
+
+  chat.shouldForkOnSend = function() {
+    if (!chat.conversationKey || !chat.turns.length) return false;
+    if (chat.conversationKey.startsWith("import:")) return true;
+    return Boolean(chat.sessionLastModel && chat.modelSelect.value && chat.sessionLastModel !== chat.modelSelect.value);
+  };
+
+  chat.syncHandoffBanner = async function() {
+    const rev = ++handoffRevision;
+    chat.forkBlockedReason = null;
+    if (!chat.shouldForkOnSend()) {
+      chat.handoffBanner.hidden = true;
+      chat.handoffBanner.replaceChildren();
+      chat.syncSendButton();
+      return;
+    }
+    const isImport = chat.conversationKey.startsWith("import:");
+    const summary = el("span", { class: "small" }, isImport
+      ? `Imported conversation — sending will fork context onto ${chat.modelSelect.value}.`
+      : `Model switched (${chat.sessionLastModel} → ${chat.modelSelect.value}) — sending will fork context into a new conversation.`);
+    const detail = el("span", { class: "small muted mono" }, "Checking handoff…");
+    chat.handoffBanner.replaceChildren(summary, detail);
+    chat.handoffBanner.hidden = false;
+    if (typeof api.handoffPreview !== "function") return;
+    try {
+      const preview = await api.handoffPreview({
+        source_conversation_key: chat.conversationKey,
+        source_provider: chat.sourceProvider,
+        source_runtime_session_id: chat.sourceRuntimeSessionId,
+        model: chat.modelSelect.value,
+      });
+      if (!chat.isAlive() || rev !== handoffRevision) return;
+      if (preview.policy_blocked_reason) {
+        chat.forkBlockedReason = preview.policy_blocked_reason;
+        detail.replaceChildren(errorLine(preview.policy_blocked_reason));
+      } else {
+        detail.textContent = `${preview.handoff_turns_included}/${preview.handoff_turns_total} turns · ${formatBytes(preview.preview_bytes)}${preview.handoff_truncated ? " · truncated" : ""}`;
+      }
+      chat.syncSendButton();
+    } catch {
+      if (chat.isAlive() && rev === handoffRevision) detail.textContent = "";
+    }
+  };
+
+  chat.updateHeader = function() {
+    titleNode.textContent = chat.sessionTitle || (chat.conversationKey ? chat.conversationKey : "New chat");
+    titleNode.className = chat.sessionTitle || !chat.conversationKey ? "chat-title" : "chat-title mono";
+    chat.renameBtn.hidden = !chat.conversationKey;
+    chat.execLink.hidden = !chat.conversationKey;
+    if (chat.conversationKey) {
+      chat.execLink.setAttribute("href", executionsHref(chat.conversationKey, chat.sourceProvider, chat.sourceRuntimeSessionId));
+    }
+  };
+
+  chat.renameBtn.addEventListener("click", () => {
+    if (!chat.conversationKey) return;
+    const input = el("input", {
+      type: "text", class: "input", maxlength: 160, "aria-label": "Chat title",
+      value: chat.sessionCustomTitle || chat.sessionTitle || "",
+    });
+    const save = el("button", { type: "submit", class: "btn btn-sm btn-primary" }, "Save");
+    const cancel = el("button", { type: "button", class: "btn btn-sm" }, "Cancel");
+    const form = el("form", { class: "chat-rename-form" }, input, save, cancel);
+    const restore = () => { chat.titleWrap.replaceChildren(titleNode); };
+    cancel.addEventListener("click", restore);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      save.disabled = cancel.disabled = input.disabled = true;
+      try {
+        const nextTitle = input.value.trim() || null;
+        const saved = await api.setSessionTitle(chat.conversationKey, nextTitle);
+        if (!chat.isAlive()) return;
+        chat.sessionCustomTitle = saved.title;
+        chat.sessionTitle = saved.title || chat.conversationKey;
+        chat.updateHeader();
+        restore();
+        void chat.loadSessions();
+      } catch (err) {
+        if (chat.isAlive()) chat.errorArea.replaceChildren(errorLine(err.message));
+        save.disabled = cancel.disabled = input.disabled = false;
+      }
+    });
+    chat.titleWrap.replaceChildren(form);
+    input.focus();
+  });
+
+  // Messages area
+  chat.errorArea = el("div", { class: "chat-error-area" });
+  chat.messagesEl = el("div", { class: "chat-messages", role: "log", "aria-live": "off" });
+
+  function isNearBottom() {
+    if (typeof chat.messagesEl.scrollHeight !== "number") return true;
+    return chat.messagesEl.scrollHeight - chat.messagesEl.scrollTop - chat.messagesEl.clientHeight < 96;
+  }
+
+  chat.scrollToBottom = function(force = false) {
+    if (force || isNearBottom()) {
+      chat.messagesEl.scrollTop = chat.messagesEl.scrollHeight || 0;
+    }
+  };
+
+  chat.renderWelcome = function() {
+    chat.messagesEl.replaceChildren(el("div", { class: "chat-empty" },
+      el("h2", { class: "chat-empty-title" }, "Start a conversation"),
+      el("p", { class: "muted" }, "Choose an alias or combo below, set an optional working directory in Options, and send a message.")));
+  };
+
+  chat.renderTurns = function() {
+    if (!chat.turns.length) {
+      chat.renderWelcome();
+      return;
+    }
+    chat.messagesEl.replaceChildren(...chat.turns.flatMap((turn) => renderHistoricalTurn(turn)));
+    chat.scrollToBottom(true);
+  };
+
+  chat.resetToNewChat = function() {
+    chat.conversationKey = null;
+    chat.sourceProvider = null;
+    chat.sourceRuntimeSessionId = null;
+    chat.sessionTitle = null;
+    chat.sessionCustomTitle = null;
+    chat.sessionLastModel = null;
+    chat.turns = [];
+    chat.attachments = [];
+    chat.errorArea.replaceChildren();
+    chat.renderAttachments();
+    chat.updateHeader();
+    chat.renderWelcome();
+    void chat.syncHandoffBanner();
+    chat.renderSessionList();
+    chat.syncSendButton();
+    chat.textarea.focus();
+  };
+
+}

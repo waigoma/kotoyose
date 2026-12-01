@@ -43,7 +43,6 @@ pub type MemoryProbe = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
 pub struct Control {
     pub update: crate::update::Update,
-    pub repairs: crate::components::AutoRepairs,
     status: Mutex<Status>,
     wake: Box<dyn Fn() + Send + Sync>,
     changes: watch::Sender<Changes>,
@@ -54,7 +53,6 @@ impl Control {
         Self {
             status: Mutex::default(),
             update: crate::update::Update::default(),
-            repairs: crate::components::AutoRepairs::default(),
             wake: Box::new(wake),
             changes: watch::Sender::new(Changes::default()),
         }

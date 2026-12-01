@@ -32,7 +32,14 @@ fn git(args: &[&str]) -> Option<String> {
 
 fn build_id() -> String {
     println!("cargo:rerun-if-env-changed=KOTOYOSE_CHILD_BUILD_ID");
-    for path in ["src", "installer", "Cargo.toml", "Cargo.lock", "../scripts"] {
+    for path in [
+        "src",
+        "installer",
+        "Cargo.toml",
+        "../Cargo.toml",
+        "../Cargo.lock",
+        "../scripts",
+    ] {
         println!("cargo:rerun-if-changed={path}");
     }
     if let Ok(build) = env::var("KOTOYOSE_CHILD_BUILD_ID") {
@@ -57,33 +64,16 @@ fn build_id() -> String {
 
 fn main() {
     println!("cargo:rustc-env=KOTOYOSE_CHILD_BUILD_ID={}", build_id());
-    println!("cargo:rerun-if-changed=../pyproject.toml");
-    let source = std::fs::read_to_string("../pyproject.toml").expect("read pyproject.toml");
-    let project: toml::Table = source.parse().expect("parse pyproject.toml");
-    let version = project["project"]["version"]
-        .as_str()
-        .expect("project.version must be a string");
-    assert_eq!(
-        version,
-        env!("CARGO_PKG_VERSION"),
-        "Cargo.toml and pyproject.toml must use the same package version"
+    println!(
+        "cargo:rustc-env=KOTOYOSE_PACKAGE_VERSION={}",
+        env!("CARGO_PKG_VERSION")
     );
-    println!("cargo:rustc-env=KOTOYOSE_PACKAGE_VERSION={version}");
-
-    println!("cargo:rerun-if-changed=../src/kotoyose");
-    println!("cargo:rerun-if-env-changed=KOTOYOSE_BUILD_PYTHON");
-    let python = env::var_os("KOTOYOSE_BUILD_PYTHON")
-        .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
-    let catalog = Command::new(python)
-        .args(["-B", "-m", "kotoyose.child_catalog"])
-        .env("PYTHONPATH", "../src")
-        .output()
-        .expect("start Python to generate the child catalog");
-    assert!(
-        catalog.status.success(),
-        "generate child catalog: {}",
-        String::from_utf8_lossy(&catalog.stderr)
-    );
+    println!("cargo:rerun-if-changed=../assets/child_components.json");
+    println!("cargo:rerun-if-changed=../assets/console/console.css");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
-    fs::write(out.join("child_components.json"), catalog.stdout).expect("write child catalog");
+    fs::copy(
+        "../assets/child_components.json",
+        out.join("child_components.json"),
+    )
+    .expect("copy child catalog");
 }

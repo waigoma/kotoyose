@@ -30,6 +30,17 @@ use windows_sys::Win32::{
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
+// Windows の readonly はファイル属性であり、Unix のアクセス権は変更しない。
+#[expect(
+    clippy::permissions_set_readonly_false,
+    reason = "Windows-only file attribute change; the owner-only ACL is preserved"
+)]
+pub(super) fn writable_permissions(metadata: &fs::Metadata) -> fs::Permissions {
+    let mut permissions = metadata.permissions();
+    permissions.set_readonly(false);
+    permissions
+}
+
 struct UserToken {
     // TOKEN_USER contains a pointer to the SID bytes inside this allocation.
     buffer: Vec<usize>,
@@ -320,6 +331,46 @@ fn propagate_dacl(directory: &Path, acl: *const ACL) -> io::Result<()> {
     Ok(())
 }
 
+/// 現ユーザー所有の通常ディレクトリに継承可能な非公開 ACL を設定する。
+/// reparse point と他ユーザー所有のパスは拒否し、ロック中の子ファイルは修復を省略する。
+pub fn ensure_private_dir_acl(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(denied("provider path must be a non-reparse directory"));
+    }
+    let user = UserToken::current()?;
+    let (_acl, info, owner) = security_info(path)?;
+    if owner.is_null() || unsafe { EqualSid(owner, user.sid()) } == 0 {
+        return Err(denied("provider path must be owned by the current user"));
+    }
+    drop(info);
+    let mut system = well_known(WinLocalSystemSid)?;
+    let mut administrators = well_known(WinBuiltinAdministratorsSid)?;
+    let storage = protected_dacl(
+        user.sid(),
+        system.as_mut_ptr().cast(),
+        administrators.as_mut_ptr().cast(),
+    )?;
+    let acl = storage.as_ptr().cast();
+    apply_dacl(path, acl)?;
+    for entry in fs::read_dir(path)? {
+        let Ok(entry) = entry else { continue };
+        let child = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&child) else {
+            continue;
+        };
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            continue;
+        }
+        if metadata.is_dir() {
+            let _ = ensure_private_dir_acl(&child);
+        } else if metadata.is_file() {
+            let _ = apply_dacl(&child, acl);
+        }
+    }
+    Ok(())
+}
+
 /// Replace a child-home DACL that grants anyone besides the user, SYSTEM, and Administrators.
 ///
 /// LocalAppData may contain sandbox ACEs. This does not follow reparse points and does not
@@ -394,6 +445,50 @@ mod tests {
             SE_DACL_PROTECTED,
         },
     };
+
+    #[test]
+    fn private_directory_heals_noninheritable_and_read_only_dacls() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("provider-declarations");
+        fs::create_dir(&root).unwrap();
+        let child = root.join("offered.json");
+        fs::write(&child, b"old").unwrap();
+        restrict_to_user(&root).unwrap();
+        let user = UserToken::current().unwrap();
+        let mut storage = [0u32; 128];
+        let acl = storage.as_mut_ptr().cast();
+        unsafe {
+            assert_ne!(
+                InitializeAcl(acl, size_of_val(&storage) as u32, ACL_REVISION),
+                0
+            );
+            assert_ne!(
+                AddAccessAllowedAce(
+                    acl,
+                    ACL_REVISION,
+                    windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_READ,
+                    user.sid()
+                ),
+                0
+            );
+        }
+        apply_dacl(&child, acl).unwrap();
+        ensure_private_dir_acl(&root).unwrap();
+        let (acl, _info, _) = security_info(&root).unwrap();
+        for index in 0..unsafe { (*acl).AceCount } {
+            let mut entry = null_mut();
+            assert_ne!(unsafe { GetAce(acl, u32::from(index), &mut entry) }, 0);
+            let ace = unsafe { &*entry.cast::<ACCESS_ALLOWED_ACE>() };
+            assert_eq!(ace.Mask, FILE_ALL_ACCESS);
+            assert_eq!(
+                u32::from(ace.Header.AceFlags) & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE),
+                OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+            );
+        }
+        fs::write(&child, b"new").unwrap();
+        fs::write(root.join("new.json"), b"{}").unwrap();
+        assert!(ensure_private_dir_acl(&child).is_err());
+    }
 
     #[test]
     fn secret_replacement_keeps_only_the_current_users_ace() {

@@ -1,0 +1,18 @@
+# Kotoyose のデプロイを独立した cgroup で走らせるためのユニット。
+# 手動起動のみ。[Install] は持たない。
+#   systemctl start --no-block deploy-harness.service
+
+[Unit]
+Description=Deploy Kotoyose (git pull + restart)
+
+[Service]
+Type=oneshot
+User=__DEPLOY_USER__
+WorkingDirectory=__REPO_ROOT__
+# install.sh が組み立てた PATH を harness.service と同じ値で埋める。
+# 片方だけ違うと、同じ工程が起動元によって成否を変える罠になる。
+Environment=PATH=__SERVICE_PATH__
+ExecStart=__REPO_ROOT__/scripts/deploy.sh
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=deploy-kotoyose

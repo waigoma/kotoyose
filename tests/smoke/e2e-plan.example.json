@@ -1,0 +1,61 @@
+[
+  {
+    "name": "claude (host, local)",
+    "alias": "claude-local",
+    "kind": "ping"
+  },
+  {
+    "name": "codex (host, local)",
+    "alias": "codex-local",
+    "kind": "ping"
+  },
+  {
+    "name": "cursor (host, acp)",
+    "alias": "cursor-local",
+    "kind": "ping"
+  },
+  {
+    "name": "grok (host, acp)",
+    "alias": "grok-local",
+    "kind": "ping"
+  },
+  {
+    "name": "antigravity (host, acp)",
+    "alias": "agy-local",
+    "kind": "ping"
+  },
+  {
+    "name": "claude streaming",
+    "alias": "claude-local",
+    "kind": "stream"
+  },
+  {
+    "name": "conversation continue",
+    "alias": "claude-local",
+    "kind": "continue"
+  },
+  {
+    "name": "skills (isolated codex)",
+    "alias": "codex-isolated-coding",
+    "kind": "skill"
+  },
+  {
+    "name": "MCP tools in turn",
+    "alias": "assistant-with-mcp",
+    "kind": "mcp",
+    "servers": [
+      "notes",
+      "search"
+    ]
+  },
+  {
+    "name": "child (claude)",
+    "alias": "child-claude",
+    "kind": "ping"
+  },
+  {
+    "name": "skills on child",
+    "alias": "child-claude",
+    "kind": "skill"
+  }
+]

@@ -1,0 +1,710 @@
+// Library pages (Prompts, Skills, MCPs): API paths, the managed / linked detail panel, the skill file list, and the
+// MCP editor (masked values and secret references round trip, Check results, moving plain values to Secrets).
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { installFakeDom } from "./support/fake-dom.mjs";
+
+installFakeDom();
+globalThis.window = { confirm: () => { throw new Error("window.confirm must not be used"); } };
+globalThis.requestAnimationFrame = (callback) => callback();
+globalThis.location = { hash: "" };
+
+const root = process.argv[2] || join(process.cwd(), "assets/console");
+const load = (module) => import(pathToFileURL(join(root, "js", module)));
+const { api } = await load("core/api.js");
+const { el } = await load("core/dom.js");
+const { destroyPeek } = await load("components/peek.js");
+const { renderPrompts } = await load("pages/prompts/index.js");
+const { renderSkills, validateSkillPath, sortSkillFiles } = await load("pages/skills/index.js");
+const { renderMcps, checkResult, directKeys, movableKeys } = await load("pages/mcps/index.js");
+const { resetMcpStatusStore, relativeTime } = await load("pages/mcps/status.js");
+
+const original = { ...api };
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+const panel = () => document.body.querySelectorAll("aside")[0];
+const buttons = (rootNode) => rootNode.querySelectorAll("button");
+const button = (label, rootNode = panel()) => {
+  const found = buttons(rootNode).find((node) => node.textContent === label);
+  assert.ok(found, `Missing button: ${label}`);
+  return found;
+};
+const input = (label, rootNode = panel()) => {
+  const found = [...rootNode.querySelectorAll("input"), ...rootNode.querySelectorAll("textarea")]
+    .find((node) => node.attributes["aria-label"] === label);
+  assert.ok(found, `Missing input: ${label}`);
+  return found;
+};
+const type = async (node, value) => {
+  node.value = value;
+  await node.fire("input", { bubbles: true });
+};
+const submit = () => panel().querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+// A bubbling event whose listeners may stop it, like the DOM's.
+const bubbling = () => ({ bubbles: true, stopPropagation() { this.stopped = true; } });
+
+async function mount(render, config, rest, { refresh = async () => {}, notice = null } = {}) {
+  destroyPeek();
+  const main = el("main");
+  document.body.replaceChildren(main);
+  await render(main, { config, rest, refresh, notice });
+  return main;
+}
+
+function reset() {
+  Object.assign(api, original);
+  resetMcpStatusStore();
+  api.libraryList = async () => ({ storage: "postgres", items: {} });
+  location.hash = "";
+}
+
+test("library and MCP endpoints keep path separators and send JSON bodies", async () => {
+  const calls = [];
+  const fetchBefore = globalThis.fetch;
+  globalThis.fetch = async (path, init) => {
+    calls.push([init.method, path, init.body && JSON.parse(init.body)]);
+    return { ok: true, status: 200, text: async () => "{}" };
+  };
+  try {
+    await api.libraryEntry("skills", "a b");
+    await api.putLibraryContent("prompts", "p", "text");
+    await api.importLibraryEntry("skills", "s");
+    await api.renameLibraryEntry("prompts", "old", "new");
+    await api.skillFile("s", "references/a b.md");
+    await api.putSkillFile("s", "references/x.md", "body");
+    await api.deleteSkillFile("s", "scripts/run.sh");
+    await api.libraryList("skills");
+    await api.checkMcpDraft(null, { type: "stdio", command: "x" });
+    await api.checkMcpDraft("m/1", { type: "http", url: "https://x" });
+    await api.renameMcp("m/1", "m2");
+    await api.moveMcpSecrets("m", [{ section: "env", key: "API_KEY" }]);
+  } finally {
+    globalThis.fetch = fetchBefore;
+  }
+  assert.deepEqual(calls, [
+    ["GET", "/admin/library/skills/a%20b", undefined],
+    ["PUT", "/admin/library/prompts/p/content", { content: "text" }],
+    ["POST", "/admin/library/skills/s/import", {}],
+    ["POST", "/admin/library/prompts/old/rename", { name: "new" }],
+    ["GET", "/admin/library/skills/s/files/references/a%20b.md", undefined],
+    ["PUT", "/admin/library/skills/s/files/references/x.md", { content: "body" }],
+    ["DELETE", "/admin/library/skills/s/files/scripts/run.sh", undefined],
+    ["GET", "/admin/library/skills", undefined],
+    ["POST", "/admin/mcps/check", { name: null, server: { type: "stdio", command: "x" } }],
+    ["POST", "/admin/mcps/check", { name: "m/1", server: { type: "http", url: "https://x" } }],
+    ["POST", "/admin/mcps/m%2F1/rename", { name: "m2" }],
+    ["POST", "/admin/mcps/m/move-secrets", { keys: [{ section: "env", key: "API_KEY" }] }],
+  ]);
+});
+
+const promptConfig = {
+  aliases: { writer: { prompts: ["notes"] }, reviewer: { prompts: ["notes", "linked"] } },
+  prompts: { notes: { description: "House notes" }, linked: { path: "/srv/linked.md", description: "From disk" } },
+};
+
+test("prompt list shows the mode of each entry", async () => {
+  reset();
+  const main = await mount(renderPrompts, promptConfig, []);
+  const text = main.textContent;
+  assert.match(text, /linked.*From disk.*Linked/);
+  assert.match(text, /notes.*House notes.*Managed/);
+});
+
+test("library list: managed / linked, missing file, no content, file counts, and the memory notice", async () => {
+  reset();
+  api.libraryList = async (kind) => (kind === "prompts"
+    ? { storage: "memory", items: {
+      notes: { mode: "managed", exists: null, file_count: null, missing_content: true },
+      linked: { mode: "linked", exists: false, file_count: null, missing_content: false },
+    } }
+    : { storage: "postgres", items: { kit: { mode: "managed", exists: null, file_count: 3, missing_content: false }, one: { mode: "linked", exists: true, file_count: 1, missing_content: false } } });
+  let main = await mount(renderPrompts, promptConfig, []);
+  let text = main.textContent;
+  assert.match(text, /Managed content is kept in memory only and is lost when the server restarts/);
+  assert.match(text, /linked.*From disk.*Missing file.*Linked/);
+  assert.match(text, /notes.*House notes.*No content.*Managed/);
+  assert.doesNotMatch(text, /\d+ files?/, "prompts have no file count");
+
+  await mount(renderPrompts, promptConfig, ["new"]);
+  assert.match(panel().textContent, /Managed content is kept in memory only/, "the new form warns too");
+
+  main = await mount(renderSkills, { aliases: {}, skills: { kit: { description: "Kit" }, one: { path: "/srv/one/SKILL.md" } } }, []);
+  text = main.textContent;
+  assert.doesNotMatch(text, /memory only/);
+  assert.match(text, /kit.*Kit.*3 files.*Managed/);
+  assert.match(text, /one.*1 file.*Linked/);
+  assert.doesNotMatch(text, /Missing file|No content/);
+});
+
+test("library list falls back to the configuration when the server has no list endpoint", async () => {
+  reset();
+  const { ApiError } = await load("core/api.js");
+  api.libraryList = async () => { throw new ApiError(404, "Not Found"); };
+  const main = await mount(renderPrompts, promptConfig, []);
+  assert.match(main.textContent, /linked.*From disk.*Linked/);
+  assert.match(main.textContent, /notes.*House notes.*Managed/);
+  assert.doesNotMatch(main.textContent, /Missing file|No content|memory only/);
+});
+
+test("managed prompt: memory warning, content save with dirty tracking, used-by links", async () => {
+  reset();
+  const saved = [];
+  const puts = [];
+  api.libraryEntry = async (kind, name) => ({
+    kind, name, mode: "managed", description: "House notes", storage: "memory", exists: true, content: "Be brief.",
+  });
+  api.putLibraryContent = async (...args) => { saved.push(args); return { status: "ok" }; };
+  api.putPrompt = async (...args) => puts.push(args);
+  await mount(renderPrompts, promptConfig, ["notes"]);
+  const view = panel();
+  assert.match(view.textContent, /Content is kept in memory only — configure PostgreSQL to persist it\./);
+  assert.deepEqual(view.querySelectorAll("a").map((link) => link.attributes.href), ["#/aliases/reviewer", "#/aliases/writer"]);
+  const save = button("Save changes");
+  assert.equal(save.disabled, true, "nothing to save yet");
+  const content = input("Content");
+  assert.equal(content.value, "Be brief.");
+  await type(content, "Be very brief.");
+  assert.equal(save.disabled, false);
+  await submit();
+  assert.deepEqual(saved, [["prompts", "notes", "Be very brief."]]);
+  assert.deepEqual(puts, [], "the definition is untouched when only the content changed");
+  assert.match(view.textContent, /Saved\./);
+  assert.equal(save.disabled, true);
+});
+
+test("prompt description and rename go through the CRUD and rename APIs", async () => {
+  reset();
+  const puts = [];
+  const renames = [];
+  const refreshes = [];
+  api.libraryEntry = async (kind, name) => (name === "linked"
+    ? { kind, name, mode: "linked", path: "/srv/linked.md", target: "file", exists: true, description: "From disk", storage: "memory", content: "x" }
+    : { kind, name, mode: "managed", description: "House notes", storage: "postgres", exists: true, content: "x" });
+  api.putPrompt = async (...args) => puts.push(args);
+  api.renameLibraryEntry = async (...args) => renames.push(args);
+  await mount(renderPrompts, promptConfig, ["linked"], { refresh: async (options) => refreshes.push(options) });
+  assert.doesNotMatch(panel().textContent, /memory only/, "linked content lives in the file");
+  await type(input("Description"), "Edited");
+  await submit();
+  assert.deepEqual(puts, [["linked", { path: "/srv/linked.md", description: "Edited" }]], "a linked prompt keeps its path");
+  assert.deepEqual(refreshes, [{ notice: "Saved." }]);
+
+  await mount(renderPrompts, promptConfig, ["notes"]);
+  await type(input("Name"), "house-notes");
+  await type(input("Description"), "");
+  await submit();
+  assert.deepEqual(puts.at(-1), ["notes", { description: null }], "a managed prompt is written without a path");
+  assert.deepEqual(renames, [["prompts", "notes", "house-notes"]]);
+  assert.equal(location.hash, "#/prompts/house-notes");
+});
+
+test("linked prompt: missing file warning disables import; import asks first", async () => {
+  reset();
+  const imports = [];
+  const refreshes = [];
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "linked", path: "/srv/linked.md", target: "missing", exists: false, storage: "memory", content: null });
+  await mount(renderPrompts, promptConfig, ["linked"]);
+  assert.match(panel().textContent, /The linked file does not exist: \/srv\/linked\.md/);
+  assert.equal(button("Import into Kotoyose").disabled, true);
+
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "linked", path: "/srv/linked.md", target: "file", exists: true, storage: "memory", content: "on disk" });
+  api.importLibraryEntry = async (...args) => { imports.push(args); return { status: "ok", mode: "managed", files: 1 }; };
+  await mount(renderPrompts, promptConfig, ["linked"], { refresh: async (options) => refreshes.push(options) });
+  const importButton = button("Import into Kotoyose");
+  assert.equal(importButton.disabled, false);
+  await importButton.fire("click");
+  assert.deepEqual(imports, [], "the first click only arms the button");
+  await button("Confirm import").fire("click");
+  assert.deepEqual(imports, [["prompts", "linked"]]);
+  assert.deepEqual(refreshes, [{ notice: "Imported into Kotoyose." }]);
+});
+
+test("unreadable linked content is reported instead of offering an empty editor", async () => {
+  reset();
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "linked", path: "/srv/linked.md", target: "file", exists: true, storage: "memory", content: null, error: "file is not UTF-8 text" });
+  await mount(renderPrompts, promptConfig, ["linked"]);
+  assert.match(panel().textContent, /Cannot edit the content here: file is not UTF-8 text/);
+  assert.equal(input("Content").hidden, true);
+});
+
+test("an unreadable skill file is read-only on its own; the other files stay editable", async () => {
+  reset();
+  const files = [{ path: "SKILL.md", size: 9 }, { path: "references/a.md", size: 5 }, { path: "bin/blob.dat", size: 4 }];
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "linked", path: "/srv/kit", target: "directory", exists: true,
+    storage: "memory", content: null, error: "file is not UTF-8 text", files });
+  api.skillFile = async (_name, path) => {
+    if (path === "bin/blob.dat") throw new Error("file is not UTF-8 text");
+    return { path, content: `body of ${path}` };
+  };
+  await mount(renderSkills, { aliases: {}, skills: { kit: { path: "/srv/kit" } } }, ["kit"]);
+  const view = panel();
+  assert.match(view.textContent, /Cannot edit the content here: file is not UTF-8 text/);
+  assert.equal(input("Content").hidden, true, "SKILL.md cannot be edited");
+  const rows = view.querySelectorAll("div").filter((node) => node.attributes.role === "button");
+  await rows.find((row) => row.textContent.startsWith("references/a.md")).fire("click");
+  assert.equal(input("Content").hidden, false, "another file of the same skill opens for editing");
+  assert.equal(input("Content").value, "body of references/a.md");
+  assert.doesNotMatch(view.textContent, /Cannot edit/);
+  await rows.find((row) => row.textContent.startsWith("bin/blob.dat")).fire("click");
+  assert.equal(input("Content").hidden, true);
+  assert.match(view.textContent, /Cannot edit bin\/blob\.dat here: file is not UTF-8 text/);
+  assert.equal(button("Save changes").disabled, true, "an unreadable file is never dirty");
+});
+
+test("a dirty prompt panel asks before closing; Keep editing keeps the edits", async () => {
+  reset();
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "managed", description: "House notes", storage: "postgres", exists: true, content: "Be brief." });
+  await mount(renderPrompts, promptConfig, ["notes"]);
+  await type(input("Content"), "Edited");
+  const close = document.body.querySelectorAll("button").find((node) => node.attributes["aria-label"] === "Close panel");
+  await close.fire("click");
+  const dialog = () => document.body.querySelectorAll("div").find((node) => node.attributes.role === "alertdialog");
+  assert.match(dialog().textContent, /Discard unsaved changes\?.*Keep editing.*Discard changes/);
+  await dialog().querySelectorAll("button").find((node) => node.textContent === "Keep editing").fire("click");
+  await flush();
+  assert.equal(input("Content").value, "Edited");
+  assert.equal(location.hash, "", "the panel stayed");
+  await close.fire("click");
+  await dialog().querySelectorAll("button").find((node) => node.textContent === "Discard changes").fire("click");
+  await flush();
+  assert.equal(location.hash, "#/prompts");
+  destroyPeek();
+});
+
+test("new prompt is managed by default, or linked when a path is given", async () => {
+  reset();
+  const puts = [];
+  api.putPrompt = async (...args) => puts.push(args);
+  await mount(renderPrompts, promptConfig, ["new"]);
+  await type(input("Name"), "fresh");
+  await type(input("Content"), "# Fresh");
+  await submit();
+  assert.deepEqual(puts.at(-1), ["fresh", { description: null, content: "# Fresh" }]);
+  assert.equal(location.hash, "#/prompts/fresh");
+
+  await mount(renderPrompts, promptConfig, ["new"]);
+  await type(input("Name"), "on-disk");
+  await type(input("Linked file"), "/srv/on-disk.md");
+  await submit();
+  assert.deepEqual(puts.at(-1), ["on-disk", { path: "/srv/on-disk.md", description: null }]);
+
+  await mount(renderPrompts, promptConfig, ["new"]);
+  await type(input("Name"), "new");
+  await submit();
+  assert.equal(puts.length, 2, "the reserved name is rejected");
+});
+
+test("skill paths are checked like the server does", () => {
+  for (const bad of ["", "/abs.md", "a/../b.md", "a//b.md", "./a.md", "a\\b.md", "c:x.md", " a.md", "a/b/c/d/e/f/g/h/i.md", "x".repeat(513), "SKILL.md", "notes.md"]) {
+    assert.ok(validateSkillPath(bad, ["notes.md"]).error, `${JSON.stringify(bad)} must be rejected`);
+  }
+  assert.deepEqual(validateSkillPath("references/deep/notes.md"), { path: "references/deep/notes.md" });
+  assert.deepEqual(sortSkillFiles([{ path: "b.md" }, { path: "SKILL.md" }, { path: "a.md" }]).map((file) => file.path), ["SKILL.md", "a.md", "b.md"]);
+});
+
+test("skill files: select, add (validated) and delete (not SKILL.md)", async () => {
+  reset();
+  const skillConfig = { aliases: {}, skills: { kit: { description: "Kit" } } };
+  let files = [{ path: "references/a.md", size: 5 }, { path: "SKILL.md", size: 9 }];
+  const requests = [];
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "managed", storage: "postgres", exists: true, content: "# Kit", files, files_truncated: true });
+  api.skillFile = async (name, path) => { requests.push(["get", name, path]); return { path, content: `body of ${path}` }; };
+  api.putSkillFile = async (name, path, content) => {
+    requests.push(["put", name, path, content]);
+    files = [...files, { path, size: content.length }];
+    return { status: "ok" };
+  };
+  api.deleteSkillFile = async (name, path) => {
+    requests.push(["delete", name, path]);
+    files = files.filter((file) => file.path !== path);
+    return { status: "ok" };
+  };
+  await mount(renderSkills, skillConfig, ["kit"]);
+  let view = panel();
+  assert.match(view.textContent, /Only the first 256 files are listed/);
+  assert.match(view.textContent, /Aliases offer skills by index by default/);
+  const rows = view.querySelectorAll("div").filter((node) => node.attributes.role === "button");
+  assert.deepEqual(rows.map((row) => row.textContent.split(/\d/)[0]), ["SKILL.md", "references/a.md"], "SKILL.md is listed first");
+  assert.equal(button("Delete file").disabled, true, "SKILL.md cannot be deleted");
+
+  await rows[1].fire("click");
+  assert.deepEqual(requests, [["get", "kit", "references/a.md"]]);
+  assert.equal(input("Content").value, "body of references/a.md");
+  assert.equal(button("Delete file").disabled, false);
+
+  await type(input("Content"), "edited");
+  await rows[0].fire("click");
+  assert.match(view.textContent, /Save or revert your changes first\./, "switching files keeps unsaved edits");
+  await button("Revert").fire("click");
+
+  const newPath = input("New file path");
+  await type(newPath, "../escape.md");
+  await button("Add file").fire("click");
+  assert.match(view.textContent, /Each part of the path must be a name/);
+  assert.equal(requests.length, 1, "an invalid path is not sent");
+  await type(newPath, "references/b.md");
+  await button("Add file").fire("click");
+  await flush();
+  assert.deepEqual(requests.slice(1), [["put", "kit", "references/b.md", ""], ["get", "kit", "references/b.md"]]);
+  view = panel();
+  assert.equal(input("Content").value, "body of references/b.md", "the new file opens after it is created");
+
+  const remove = button("Delete file");
+  await remove.fire("click");
+  await button("Confirm delete").fire("click");
+  await flush();
+  assert.deepEqual(requests.at(-1), ["delete", "kit", "references/b.md"]);
+  assert.equal(input("Content").value, "# Kit", "SKILL.md opens after a delete");
+});
+
+test("a linked single-file skill has no file operations", async () => {
+  reset();
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "linked", path: "/srv/kit/SKILL.md", target: "file", exists: true, storage: "memory", content: "# Kit", files: [], files_truncated: false });
+  await mount(renderSkills, { aliases: {}, skills: { kit: { path: "/srv/kit/SKILL.md" } } }, ["kit"]);
+  assert.match(panel().textContent, /links a single SKILL\.md/);
+  assert.ok(!buttons(panel()).some((node) => node.textContent === "Add file"));
+  assert.ok(!buttons(panel()).some((node) => node.textContent === "Delete file"));
+});
+
+const mcpConfig = {
+  aliases: { agent: { mcps: ["remote"] } },
+  mcps: {
+    remote: { type: "http", url: "https://mcp.example/mcp", headers: { Authorization: "***", "X-Team": "secret:team-token" } },
+    local: { type: "stdio", command: "npx", args: ["-y", "server"], env: { API_TOKEN: "secret:api", MODE: "fast" } },
+  },
+  mcp_values: {
+    remote: { headers: { Authorization: { kind: "direct", set: true, masked: true }, "X-Team": { kind: "secret", secret: "team-token", set: true, masked: false } } },
+    local: { env: { API_TOKEN: { kind: "secret", secret: "api", set: true, masked: false }, MODE: { kind: "direct", set: true, masked: false } } },
+  },
+};
+
+test("MCP list shows transport, target and whether credentials are plain or in Secrets", async () => {
+  reset();
+  assert.deepEqual(directKeys(mcpConfig.mcp_values.remote.headers), { direct: ["Authorization"], sensitive: ["Authorization"], allSecret: false });
+  const main = await mount(renderMcps, { ...mcpConfig, mcp_values: { ...mcpConfig.mcp_values, local: { env: { API_TOKEN: { kind: "secret", secret: "api", set: true } } } } }, []);
+  assert.match(main.textContent, /localnpx -y server.*stdio.*Secrets/);
+  assert.match(main.textContent, /remotehttps:\/\/mcp\.example\/mcp.*http.*Plain values/);
+});
+
+test("MCP editor round-trips masked values and secret references", async () => {
+  reset();
+  const puts = [];
+  const refreshes = [];
+  api.secrets = async () => ({ secrets: [{ name: "team-token" }, { name: "api" }] });
+  api.putMcp = async (...args) => puts.push(args);
+  await mount(renderMcps, mcpConfig, ["remote"], { refresh: async (options) => refreshes.push(options) });
+  const save = button("Save changes");
+  assert.equal(save.disabled, true);
+  await type(input("URL"), "https://mcp.example/v2");
+  assert.equal(save.disabled, false);
+  await submit();
+  assert.deepEqual(puts, [["remote", { type: "http", url: "https://mcp.example/v2", headers: { Authorization: "***", "X-Team": "secret:team-token" } }]]);
+  assert.deepEqual(refreshes, [{ notice: "Saved." }]);
+
+  await mount(renderMcps, mcpConfig, ["local"]);
+  await type(input("Command"), "uvx");
+  await button("Add argument").fire("click");
+  await type(input("Argument 3"), "--verbose");
+  await submit();
+  assert.deepEqual(puts.at(-1), ["local", { type: "stdio", command: "uvx", args: ["-y", "server", "--verbose"], env: { API_TOKEN: "secret:api", MODE: "fast" } }]);
+});
+
+test("MCP check result: tools when connected, the error otherwise", async () => {
+  reset();
+  api.secrets = async () => ({ secrets: [] });
+  const tools = Array.from({ length: 50 }, (_, index) => `tool_${index}`);
+  const checks = [];
+  api.checkMcpDraft = async (...args) => {
+    checks.push(args);
+    return { ok: true, transport: "http", tool_count: 57, tools, server_info: { name: "demo", version: "1.0" }, protocol_version: "2025-06-18" };
+  };
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  assert.doesNotMatch(panel().textContent, /save first|save your changes/i, "the check uses the form, so it does not ask to save");
+  await type(input("URL"), "https://mcp.example/unsaved");
+  await button("Check").fire("click");
+  assert.deepEqual(checks, [["remote", { type: "http", url: "https://mcp.example/unsaved", headers: { Authorization: "***", "X-Team": "secret:team-token" } }]],
+    "the unsaved form values are checked under the saved name, masked values included");
+  let text = panel().textContent;
+  assert.match(text, /Connected57 tools/);
+  assert.match(text, /demo 1\.0 · protocol 2025-06-18/);
+  assert.match(text, /Show the first 50 tools/);
+  assert.match(text, /tool_49/);
+
+  api.checkMcpDraft = async () => ({ ok: false, transport: "http", tool_count: 0, tools: [], error: "connection refused" });
+  await button("Check").fire("click");
+  text = panel().textContent;
+  assert.match(text, /Check failed/);
+  assert.match(text, /connection refused/);
+  assert.doesNotMatch(text, /Connected/);
+
+  assert.match(checkResult({ ok: true, tool_count: 1, tools: ["only"] }).textContent, /1 tool.*Show the tool/);
+});
+
+test("moving values to Secrets: pick keys (credentials pre-ticked), confirm, report moved keys; 503 explained", async () => {
+  reset();
+  const moves = [];
+  const config = {
+    ...mcpConfig,
+    mcps: { ...mcpConfig.mcps, local: { ...mcpConfig.mcps.local, env: { API_TOKEN: "***", LOG_LEVEL: "debug", MODE: "secret:mode" } } },
+    mcp_values: {
+      ...mcpConfig.mcp_values,
+      local: { env: {
+        API_TOKEN: { kind: "direct", set: true, masked: true },
+        LOG_LEVEL: { kind: "direct", set: true, masked: false },
+        MODE: { kind: "secret", secret: "mode", set: true, masked: false },
+      } },
+    },
+  };
+  assert.deepEqual(movableKeys(config, "local"), [
+    { section: "env", key: "API_TOKEN", suggested: true },
+    { section: "env", key: "LOG_LEVEL", suggested: false },
+  ]);
+  const refresh = async () => { await mount(renderMcps, config, ["local"], { refresh }); };
+  api.secrets = async () => ({ secrets: [{ name: "mode" }] });
+  api.moveMcpSecrets = async (name, keys) => {
+    moves.push([name, keys]);
+    return { status: "ok", moved: keys.map(({ section, key }) => ({ section, key, secret: `mcp-${name}-${key.toLowerCase()}` })) };
+  };
+  await mount(renderMcps, config, ["local"], { refresh });
+  const box = (key) => panel().querySelectorAll("input").find((node) => node.attributes.type === "checkbox" && node.attributes.value === JSON.stringify(["env", key]));
+  assert.equal(box("API_TOKEN").checked, true, "a credential-looking key starts ticked");
+  assert.ok(!box("LOG_LEVEL").checked, "other direct values start unticked");
+  assert.equal(box("MODE"), undefined, "references are not offered");
+  const save = button("Save changes");
+  box("LOG_LEVEL").checked = true;
+  await box("LOG_LEVEL").fire("change", bubbling());
+  assert.equal(save.disabled, true, "ticking a value is not an edit of the definition");
+  await button("Move selected to Secrets").fire("click");
+  assert.deepEqual(moves, [], "the first click only arms the button");
+  await button("Confirm move").fire("click");
+  assert.deepEqual(moves, [["local", [{ section: "env", key: "API_TOKEN" }, { section: "env", key: "LOG_LEVEL" }]]]);
+  assert.match(panel().textContent, /Moved to Secrets: env API_TOKEN → mcp-local-api_token, env LOG_LEVEL → mcp-local-log_level\./);
+
+  await mount(renderMcps, config, ["local"], { refresh });
+  box("API_TOKEN").checked = false;
+  await box("API_TOKEN").fire("change", bubbling());
+  assert.equal(button("Move selected to Secrets").disabled, true, "nothing ticked, nothing to move");
+
+  const { ApiError } = await load("core/api.js");
+  api.secrets = async () => { throw new ApiError(503, "secret store not configured"); };
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  const move = button("Move selected to Secrets");
+  assert.equal(move.disabled, true);
+  assert.match(panel().textContent, /Secrets are not available on this server \(secret store not configured\)/);
+  const secretSelect = panel().querySelectorAll("select").find((node) => node.attributes["aria-label"] === "Secret" && node.value === "team-token");
+  assert.ok(secretSelect, "the reference is kept");
+  assert.doesNotMatch(panel().textContent, /\(missing\)/, "references are not marked missing when Secrets cannot be listed");
+});
+
+test("a refused hidden value is shown next to the headers / environment editor (Save and Check)", async () => {
+  reset();
+  const { ApiError } = await load("core/api.js");
+  const refusal = "masked values can only be reused with the same destination; re-enter them";
+  api.secrets = async () => ({ secrets: [{ name: "team-token" }] });
+  api.putMcp = async () => { throw new ApiError(422, refusal); };
+  api.checkMcpDraft = async () => { throw new ApiError(422, refusal); };
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  const alerts = () => panel().querySelectorAll("div").filter((node) => node.className === "value-alert");
+  const [headersAlert, envAlert] = alerts();
+  await type(input("URL"), "https://elsewhere.example/mcp");
+  await submit();
+  assert.match(headersAlert.textContent, /masked values can only be reused with the same destination; re-enter them\. Type the hidden values again/);
+  assert.equal(envAlert.textContent, "");
+  assert.match(panel().querySelectorAll("p").find((node) => node.attributes.role === "alert" && node.textContent).textContent, /re-enter them/);
+  await button("Check").fire("click");
+  assert.match(headersAlert.textContent, /re-enter them/, "the draft check reports it in the same place");
+
+  api.putMcp = async () => { throw new ApiError(500, "disk full"); };
+  await submit();
+  assert.equal(headersAlert.textContent, "", "other failures stay in the status line only");
+
+  await mount(renderMcps, mcpConfig, ["local"]);
+  api.checkMcpDraft = async () => { throw new ApiError(422, "masked value has no saved original"); };
+  await type(input("Command"), "uvx");
+  await button("Check").fire("click");
+  const [, localEnv] = alerts();
+  assert.match(localEnv.textContent, /masked value has no saved original/);
+});
+
+test("renaming an MCP server renames first, saves the rest under the new name, and lists updated aliases", async () => {
+  reset();
+  const calls = [];
+  api.secrets = async () => ({ secrets: [{ name: "team-token" }] });
+  api.renameMcp = async (name, next) => { calls.push(["rename", name, next]); return { status: "ok", name: next, updated_aliases: ["agent"] }; };
+  api.putMcp = async (...args) => { calls.push(["put", ...args]); };
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  await type(input("Name"), "remote-v2");
+  await submit();
+  assert.deepEqual(calls, [["rename", "remote", "remote-v2"]], "an unchanged definition is not written again");
+  assert.equal(location.hash, "#/mcps/remote-v2");
+  const renamed = { ...mcpConfig, mcps: { "remote-v2": mcpConfig.mcps.remote }, mcp_values: { "remote-v2": mcpConfig.mcp_values.remote } };
+  await mount(renderMcps, renamed, ["remote-v2"]);
+  assert.match(panel().textContent, /Renamed to remote-v2\. Updated alias: agent\./);
+
+  calls.length = 0;
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  await type(input("Name"), "edge");
+  await type(input("URL"), "https://edge.example/mcp");
+  await submit();
+  assert.deepEqual(calls, [
+    ["rename", "remote", "edge"],
+    ["put", "edge", { type: "http", url: "https://edge.example/mcp", headers: { Authorization: "***", "X-Team": "secret:team-token" } }],
+  ]);
+
+  calls.length = 0;
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  await type(input("Name"), "new");
+  await submit();
+  assert.deepEqual(calls, [], "the reserved route name is rejected");
+  assert.match(panel().textContent, /"new" is reserved/);
+});
+
+test("new MCP server requires a command or URL", async () => {
+  reset();
+  const puts = [];
+  api.secrets = async () => ({ secrets: [] });
+  api.putMcp = async (...args) => puts.push(args);
+  await mount(renderMcps, mcpConfig, ["new"]);
+  await type(input("Name"), "fresh");
+  await submit();
+  assert.match(panel().textContent, /Command is required\./);
+  assert.deepEqual(puts, []);
+  await type(input("Command"), "fresh-mcp");
+  const checks = [];
+  api.checkMcpDraft = async (...args) => { checks.push(args); return { ok: true, tool_count: 0, tools: [] }; };
+  await button("Check").fire("click");
+  assert.deepEqual(checks, [[null, { type: "stdio", command: "fresh-mcp", args: [], env: {} }]], "a new server is checked without a saved name");
+  await submit();
+  assert.deepEqual(puts, [["fresh", { type: "stdio", command: "fresh-mcp", args: [], env: {} }]]);
+  assert.equal(location.hash, "#/mcps/fresh");
+  destroyPeek();
+});
+
+const statusPayload = (items, checkedAt = new Date().toISOString()) => ({ checked_at: checkedAt, items });
+const rowOf = (main, name) => main.querySelectorAll("a").find((node) => node.attributes.href === `#/mcps/${name}`);
+const click = (node) => node.fire("click", { preventDefault() {}, stopPropagation() { this.stopped = true; } });
+
+test("MCP list shows a state chip per row from the cached status, with errors in the row and tooltip", async () => {
+  reset();
+  api.mcpStatus = async () => statusPayload({
+    remote: { state: "auth_error", tool_count: null, checked_at: new Date().toISOString(), error: "401 Unauthorized", transport: "http" },
+    local: { state: "connected", tool_count: 3, checked_at: new Date().toISOString(), error: null, transport: "stdio" },
+  });
+  const main = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  const local = rowOf(main, "local");
+  assert.match(local.textContent, /Connected· 3 tools/);
+  const remote = rowOf(main, "remote");
+  assert.match(remote.textContent, /Auth error/);
+  assert.match(remote.textContent, /401 Unauthorized/, "the error is in the row sub-line");
+  const chip = remote.querySelectorAll("span").find((node) => node.className.includes("state-chip") && /Auth error/.test(node.textContent));
+  assert.equal(chip.attributes.title, "401 Unauthorized");
+  assert.match(main.textContent, /Last checked just now/);
+
+  api.mcpStatus = async () => statusPayload({ remote: { state: "error", error: "boom" }, local: { state: "unreachable", error: "refused" } });
+  const again = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  assert.match(rowOf(again, "remote").textContent, /Error/);
+  assert.match(rowOf(again, "local").textContent, /Unreachable/);
+  api.mcpStatus = async () => statusPayload({}, null);
+  const none = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  assert.match(rowOf(none, "local").textContent, /Not checked/);
+  assert.match(none.textContent, /Not checked yet/);
+  assert.equal(relativeTime("2026-01-01T00:00:00Z", Date.parse("2026-01-01T00:05:00Z")), "5 min ago");
+});
+
+test("Check all and the per-row refresh call the API, show Checking while running, and update the chips", async () => {
+  reset();
+  api.mcpStatus = async () => statusPayload({});
+  const calls = [];
+  let release;
+  api.refreshMcpStatus = (names) => {
+    calls.push(names);
+    return new Promise((resolve) => {
+      release = () => resolve(statusPayload(Object.fromEntries((names || ["remote", "local"]).map((name) => [name, { state: "connected", tool_count: 2, error: null, checked_at: new Date().toISOString() }]))));
+    });
+  };
+  const main = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  const checkAll = () => buttons(main).find((node) => node.textContent === "Check all" || node.textContent === "Checking…");
+  checkAll().fire("click");
+  await flush();
+  assert.deepEqual(calls, [null]);
+  assert.match(rowOf(main, "remote").textContent, /Checking…/);
+  assert.equal(checkAll().disabled, true);
+  release();
+  await flush();
+  assert.match(rowOf(main, "remote").textContent, /Connected· 2 tools/);
+  assert.equal(checkAll().textContent, "Check all");
+
+  const refresh = buttons(rowOf(main, "local"))[0];
+  assert.equal(refresh.attributes["aria-label"], "Check local again");
+  const event = { preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  const hash = location.hash;
+  refresh.fire("click", event);
+  await flush();
+  assert.deepEqual(calls.at(-1), ["local"]);
+  assert.equal(event.stopped, true, "the row link is not followed");
+  assert.equal(event.prevented, true);
+  assert.equal(location.hash, hash);
+  assert.match(rowOf(main, "local").textContent, /Checking…/);
+  assert.doesNotMatch(rowOf(main, "remote").textContent, /Checking…/);
+  release();
+  await flush();
+  assert.match(rowOf(main, "local").textContent, /Connected/);
+
+  api.refreshMcpStatus = async () => { throw new Error("check timed out"); };
+  checkAll().fire("click");
+  await flush();
+  assert.match(main.textContent, /check timed out/);
+  assert.match(rowOf(main, "local").textContent, /Connected/, "a failed refresh keeps the cached chips");
+});
+
+test("a 404 from the status endpoint hides the status controls", async () => {
+  reset();
+  const { ApiError } = await load("core/api.js");
+  api.mcpStatus = async () => { throw new ApiError(404, "Not found"); };
+  const main = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  assert.ok(!buttons(main).some((node) => node.textContent === "Check all"));
+  assert.ok(!buttons(main).some((node) => node.attributes["aria-label"]?.startsWith("Check ")));
+  assert.doesNotMatch(main.textContent, /Not checked|Last checked/);
+  assert.match(rowOf(main, "remote").textContent, /remote/);
+});
+
+test("the MCP panel shows the state chip and re-checks the saved server after Check and Save", async () => {
+  reset();
+  api.secrets = async () => ({ secrets: [] });
+  api.mcpStatus = async () => statusPayload({ remote: { state: "unreachable", error: "refused" } });
+  const refreshes = [];
+  api.refreshMcpStatus = async (names) => { refreshes.push(names); return statusPayload({ remote: { state: "connected", tool_count: 4, checked_at: new Date().toISOString() } }); };
+  api.checkMcpDraft = async () => ({ ok: true, tool_count: 4, tools: [] });
+  api.putMcp = async () => {};
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  await flush();
+  assert.match(panel().querySelectorAll("span").find((node) => node.className.includes("peek-badge")).textContent, /http.*Unreachable/);
+  await button("Check").fire("click");
+  await flush();
+  assert.deepEqual(refreshes, [["remote"]]);
+  assert.match(panel().querySelectorAll("span").find((node) => node.className.includes("peek-badge")).textContent, /Connected/);
+  await type(input("URL"), "https://mcp.example/v3");
+  await submit();
+  await flush();
+  assert.deepEqual(refreshes, [["remote"], ["remote"]]);
+});
+
+test("MCP header editor offers the prefix hint and saves Bearer references", async () => {
+  reset();
+  api.secrets = async () => ({ secrets: [{ name: "team-token" }] });
+  api.mcpStatus = async () => { throw new Error("offline"); };
+  const puts = [];
+  api.putMcp = async (...args) => puts.push(args);
+  const config = { ...mcpConfig, mcps: { ...mcpConfig.mcps, remote: { type: "http", url: "https://mcp.example/mcp", headers: { Authorization: "Bearer secret:team-token" } } }, mcp_values: { remote: { headers: { Authorization: { kind: "secret", secret: "team-token", prefix: "Bearer", set: true } } } } };
+  await mount(renderMcps, config, ["remote"]);
+  assert.match(panel().textContent, /Store just the token in Secrets and pick Bearer as the prefix/);
+  await type(input("URL"), "https://mcp.example/v2");
+  await submit();
+  assert.deepEqual(puts, [["remote", { type: "http", url: "https://mcp.example/v2", headers: { Authorization: "Bearer secret:team-token" } }]]);
+});

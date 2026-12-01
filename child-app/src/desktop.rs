@@ -8,7 +8,6 @@ use anyhow::Result;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
-    components,
     control::{Connection, Control},
     enrollment, link, local_log, state, until_stopped, update, web,
 };
@@ -55,7 +54,6 @@ impl Mode {
 pub enum Action {
     Enroll { name: String, code: String },
     Exit { restart: bool },
-    Components(Box<components::Job>),
 }
 
 #[derive(Debug)]
@@ -186,8 +184,6 @@ pub async fn run(
     crate::update_linux::finish_running();
     state.update.restore_error(&home);
     let mut server = None::<web::Server>;
-    let login = web::LoginJobs::default();
-    let mut repairs = components::RepairTask::start(&home, &state);
     let exit = 'desktop: loop {
         let (stop, mut stopping) = watch::channel(false);
         let link_task = async {
@@ -218,9 +214,6 @@ pub async fn run(
                 },
                 result = &mut link_task, if !link_done => {
                     if let Ok(Some(installer)) = result {
-                        if let Some(task) = repairs.take() {
-                            task.stop().await;
-                        }
                         #[cfg(not(target_os = "linux"))]
                         {
                             if server.as_ref().is_some_and(|server| !server.finished()) {
@@ -236,9 +229,6 @@ pub async fn run(
                         }
                     }
                     if matches!(mode, Mode::Terminal) {
-                        if result.is_err() && let Some(task) = repairs.take() {
-                            task.stop().await;
-                        }
                         result?;
                     }
                     link_done = true;
@@ -250,13 +240,8 @@ pub async fn run(
                 Some(Request::Open(reason)) => {
                     local_log::record(&home, local_log::Event::SettingsOpened(reason));
                     if server.as_ref().is_none_or(web::Server::finished) {
-                        match web::Server::start(
-                            home.clone(),
-                            state.clone(),
-                            commands.clone(),
-                            login.clone(),
-                        )
-                        .await
+                        match web::Server::start(home.clone(), state.clone(), commands.clone())
+                            .await
                         {
                             Ok(live) => server = Some(live),
                             Err(error) => {
@@ -293,13 +278,6 @@ pub async fn run(
                     {
                         report(reply, Ok(messages::APP_RESTART.into()), &notify);
                     } else {
-                        let reply = if matches!(action, Action::Components(_)) {
-                            // Acknowledge before reaping the runner so the progress stream can open.
-                            report(reply, Ok(String::new()), &notify);
-                            None
-                        } else {
-                            reply
-                        };
                         break (action, reply);
                     }
                 }
@@ -312,11 +290,7 @@ pub async fn run(
         }
         let (action, reply) = request;
         match action {
-            Action::Components(job) => job.run(&home).await,
             Action::Exit { restart } => {
-                if let Some(task) = repairs.take() {
-                    task.stop().await;
-                }
                 report(
                     reply,
                     Ok(if restart {
@@ -356,9 +330,6 @@ pub async fn run(
             }
         }
     };
-    if let Some(task) = repairs {
-        task.stop().await;
-    }
     if let Some(live) = server.take() {
         live.finish().await;
     }

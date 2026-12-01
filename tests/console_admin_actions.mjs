@@ -1,79 +1,12 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
+import { installFakeDom } from "./support/fake-dom.mjs";
 
-class Element {
-  constructor(tag) {
-    this.tag = tag;
-    this.attributes = {};
-    this.children = [];
-    this.listeners = {};
-    this.text = "";
-    this.value = "";
-    this.hidden = false;
-    this.disabled = false;
-    this.classList = { add() {} };
-  }
-
-  get parentNode() { return this.parent; }
-  get isConnected() { return this === document.body || Boolean(this.parent?.isConnected); }
-  get textContent() { return this.text + this.children.map((child) => child.textContent).join(""); }
-  set textContent(text) { this.text = text; this.replaceChildren(); }
-
-  append(...children) {
-    for (const child of children) child.parent = this;
-    this.children.push(...children);
-  }
-
-  replaceChildren(...children) {
-    for (const child of this.children) child.parent = null;
-    this.children = [];
-    this.append(...children);
-  }
-
-  remove() {
-    if (!this.parent) return;
-    this.parent.children = this.parent.children.filter((child) => child !== this);
-    this.parent = null;
-  }
-
-  setAttribute(name, value) {
-    this.attributes[name] = value;
-    if (name === "value") this.value = value;
-    if (name === "hidden" || name === "disabled") this[name] = true;
-  }
-
-  getAttribute(name) { return this.attributes[name] ?? null; }
-  focus() { document.activeElement = this; }
-  addEventListener(name, callback) { (this.listeners[name] ??= []).push(callback); }
-  dispatchEvent(event) { return this.fire(event.type, event); }
-
-  async fire(name, event = {}) {
-    await Promise.all((this.listeners[name] || []).map((callback) => callback(event)));
-    if (event.bubbles) await this.parent?.fire(name, event);
-  }
-
-  querySelectorAll(tag) {
-    return this.children.flatMap((child) => [
-      ...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag),
-    ]);
-  }
-}
-
-globalThis.Node = Element;
-globalThis.document = {
-  body: new Element("body"),
-  createElement: (tag) => new Element(tag),
-  createElementNS: (_ns, tag) => new Element(tag),
-  createTextNode: (text) => Object.assign(new Element("#text"), { text }),
-  addEventListener() {},
-  removeEventListener() {},
-  querySelector: () => null,
-};
-globalThis.window = {};
-const load = (module) => import(pathToFileURL(join(process.argv[2], "js", module)));
-const { api } = await load("api.js");
-const { el } = await load("dom.js");
+installFakeDom();
+const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", module)));
+const { api } = await load("core/api.js");
+const { el } = await load("core/dom.js");
 const main = el("main");
 document.body.append(main);
 const button = (label, root = main) => {
@@ -85,13 +18,12 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 const cases = {
   async childConnections() {
-    const { renderProviders } = await load("pages/providers.js");
-    const { renderChildren } = await load("pages/children.js");
-    const { renderDashboard } = await load("pages/dashboard.js");
-    const { renderRoutes } = await load("pages/routes.js");
-    const { renderAliases } = await load("pages/aliases.js");
-    const { renderCombos } = await load("pages/combos.js");
-    const { destroyPeek } = await load("peek.js");
+    const { renderProviders } = await load("pages/providers/index.js");
+    const { renderChildren } = await load("pages/children/index.js");
+    const { renderDashboard } = await load("pages/dashboard/index.js");
+    const { renderAliases } = await load("pages/aliases/index.js");
+    const { renderCombos } = await load("pages/combos/index.js");
+    const { destroyPeek } = await load("components/peek.js");
     const lastSeen = new Date(Date.now() - 7 * 60_000).toISOString();
     const roots = [String.raw`C:\programming\tmp\work`, "/path/<example>"];
     const workspace = { workspace_roots: roots, codex_sandbox_max: "read-only" };
@@ -113,8 +45,7 @@ const cases = {
     }));
     const config = {
       connections: Object.fromEntries(connections.map((conn) => [conn.id, conn])),
-      routes: { "route-a": { driver: "claude.agent-sdk", model: "fixture", connection: "disconnected" } },
-      models: { "alias-a": { route: "route-a", on: "child:disconnected" } },
+      aliases: { "alias-a": { model: "fixture", connection: "disconnected", place: "child:disconnected" } },
       pools: { "pool-a": { candidates: ["alias-a"] } },
     };
     api.connections = async () => ({ connections });
@@ -152,7 +83,7 @@ const cases = {
     assert.ok(document.body.querySelectorAll("aside")[0].textContent.includes(oldVersion));
     destroyPeek();
 
-    for (const render of [renderChildren, renderDashboard, renderRoutes, renderAliases, renderCombos]) {
+    for (const render of [renderChildren, renderDashboard]) {
       main.replaceChildren();
       await render(main, context);
       assert.match(main.textContent, /Disconnected/);
@@ -160,71 +91,58 @@ const cases = {
       assert.doesNotMatch(main.textContent, /Quota unknown/);
       if (render === renderChildren) {
         for (const label of ["Waiting for child", "Revoked", "Online"]) assert.ok(main.textContent.includes(label));
-        for (const text of ["Workspace folders", ...roots, "Codex sandbox limit", "read-only", oldVersion,
-          "No workspace folders configured", folderWarning, sandboxWarning]) assert.ok(main.textContent.includes(text));
-      }
-      if (render === renderAliases) {
-        for (const text of [folderWarning, sandboxWarning]) assert.ok(main.textContent.includes(text));
+        // Workspace policy and warnings are part of the child's detail panel.
+        main.replaceChildren();
+        await render(main, { ...context, rest: ["disconnected"] });
+        const childPanel = document.body.querySelectorAll("aside")[0];
+        for (const text of ["Workspace folders", ...roots, "Codex sandbox limit", "read-only", folderWarning, sandboxWarning]) {
+          assert.ok(childPanel.textContent.includes(text), text);
+        }
+        destroyPeek();
+        main.replaceChildren();
+        await render(main, { ...context, rest: ["child-a"] });
+        for (const text of [oldVersion]) assert.ok(document.body.querySelectorAll("aside")[0].textContent.includes(text));
+        destroyPeek();
+        main.replaceChildren();
+        await render(main, { ...context, rest: ["child-d"] });
+        assert.ok(document.body.querySelectorAll("aside")[0].textContent.includes("No workspace folders configured"));
+        destroyPeek();
       }
       if (render === renderDashboard) assert.match(main.textContent, /Quota not shared/);
     }
-    main.replaceChildren();
-    await renderAliases(main, { ...context, rest: ["alias-a"] });
-    const aliasDetail = document.body.querySelectorAll("aside")[0];
-    for (const text of [folderWarning, sandboxWarning]) assert.ok(aliasDetail.textContent.includes(text));
+
   },
 
   async reload() {
-    const { renderMachine } = await load("pages/machine.js");
-    api.machine = async () => ({});
-    let complete;
+    const { renderMachine } = await load("pages/machine/index.js");
+    api.machine = async () => ({ platform: "linux", arch: "x86_64", isolation: { bwrap: true, landlock: false, enabled: true }, drivers: {} });
     let requests = 0;
-    api.reloadConfig = () => {
-      requests++;
-      return new Promise((resolve) => { complete = resolve; });
-    };
-    const refreshes = [];
-    const refresh = async (result) => {
-      refreshes.push(result);
-      main.replaceChildren();
-      await renderMachine(main, { refresh, ...result });
-    };
-    await renderMachine(main, { refresh });
-    const reload = button("Reload config.yml");
-    window.confirm = () => false;
-    await reload.fire("click");
-    assert.equal(requests, 0);
-    window.confirm = () => true;
-    const pending = reload.fire("click");
-    assert.equal(reload.disabled, true);
-    assert.equal(reload.textContent, "Reloading…");
-    await reload.fire("click");
+    api.reloadConfig = async () => { requests++; };
+    await renderMachine(main, {});
+    await button("Reload config").fire("click");
     assert.equal(requests, 1);
-    complete();
-    await pending;
-    assert.equal(refreshes.length, 1);
     assert.match(main.textContent, /Configuration reloaded/);
-
+    assert.match(main.textContent, /Bubblewrap \(bwrap\).*Available/);
+    assert.match(main.textContent, /Landlock.*Not available/);
+    assert.match(main.textContent, /x86_64/);
     api.reloadConfig = async () => { throw new Error("invalid YAML"); };
-    const retry = button("Reload config.yml");
-    await retry.fire("click");
-    assert.equal(retry.disabled, false);
-    assert.equal(refreshes.length, 1);
-    assert.match(main.textContent, /Could not reload config.yml: invalid YAML/);
+    await button("Reload config").fire("click");
+    assert.match(main.textContent, /invalid YAML/);
+    assert.equal(button("Reload config").disabled, false);
   },
 
   async picker() {
-    const { pathPicker } = await load("path-picker.js");
+    const { pathPicker } = await load("components/path-picker.js");
     const calls = [];
     api.browse = async (path) => {
       calls.push(path);
       if (path === "/fixture/sub") {
-        return { current: path, parent: "/fixture", entries: [
+        return { current: path, path, parent: "/fixture", directories: [], files: [{ name: "prompt.md", path: "/fixture/sub/prompt.md", is_dir: false }], entries: [
           { name: "prompt.md", path: "/fixture/sub/prompt.md", is_dir: false },
         ] };
       }
       assert.equal(path, "/fixture");
-      return { current: path, entries: [{ name: "sub", path: "/fixture/sub", is_dir: true }] };
+      return { path, parent: null, directories: [{ name: "sub", path: "/fixture/sub", is_dir: true }], files: [] };
     };
     const input = el("input", { type: "text" });
     const picker = pathPicker(input, { start: "/fixture" });
@@ -272,7 +190,7 @@ const cases = {
   },
 
   async settings() {
-    const { renderSecrets } = await load("pages/secrets.js");
+    const { renderSecrets } = await load("pages/secrets/index.js");
     const current = "fixture-token-should-never-render";
     const writes = [];
     globalThis.fetch = async (path, request) => {
@@ -312,4 +230,9 @@ const cases = {
   },
 };
 
-await cases[process.argv[3]]();
+for (const name of process.argv[3] ? [process.argv[3]] : Object.keys(cases)) {
+  main.replaceChildren();
+  const { destroyPeek } = await load("components/peek.js");
+  destroyPeek();
+  await cases[name]();
+}

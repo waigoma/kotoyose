@@ -1,0 +1,561 @@
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { installFakeDom } from "./support/fake-dom.mjs";
+
+installFakeDom();
+const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", module)));
+const { api } = await load("core/api.js");
+const originalFetch = globalThis.fetch;
+const conflictSession = { session_id: "existing-session", status: "awaiting_code" };
+globalThis.fetch = async () => ({ ok: false, status: 409, text: async () => JSON.stringify({ detail: "login already in progress", session: conflictSession }) });
+try {
+  await assert.rejects(api.startConnectionLogin("host"), (error) => {
+    assert.equal(error.status, 409);
+    assert.deepEqual(error.data.session, conflictSession);
+    return true;
+  });
+} finally {
+  globalThis.fetch = originalFetch;
+}
+
+const { el } = await load("core/dom.js");
+const main = el("main");
+document.body.append(main);
+const button = (label, root = main) => {
+  const result = root.querySelectorAll("button").find((item) => item.textContent === label);
+  assert.ok(result, `Missing button: ${label}`);
+  return result;
+};
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+globalThis.location = { hash: "#/aliases" };
+globalThis.requestAnimationFrame = (callback) => callback();
+const { destroyPeek } = await load("components/peek.js");
+const config = {
+  connections: { host: { driver: "claude", provider: "claude" } },
+  aliases: { sample: { connection: "host", model: "model", description: "example", place: "child:win", surface: "write", approval: "client", cwd: "/workspace", allow_cwd_override: true, cwd_allowed_roots: ["/workspace"], reasoning_effort: "high", timeout_seconds: 60, fixed_conversation_key: "fixed", mcps: ["mcp"], prompts: ["prompt"], skills: ["skill"], delegates: ["other"], skills_mode: "inline", bare: true } },
+  pools: { sample: { candidates: ["sample"], description: "pool" } },
+  prompts: { sample: { path: "/prompt.md", description: "prompt" } },
+  skills: { sample: { path: "/SKILL.md", description: "skill" } },
+  mcps: { sample: { type: "stdio", command: "mcp-command", args: ["arg"], env: { TOKEN: "secret:token" } } },
+};
+api.children = async () => ({ children: [{ name: "win", connected: true, state: "online", mcp: [{ name: "child-mcp" }] }] });
+api.poolState = async () => ({ pools: { sample: { cooldown_until: "2030-01-01T00:00:00Z", last_error: "rate limit" } } });
+// Prompts, Skills and MCPs have their own editors; tests/console_library_pages.mjs covers them.
+for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"], ["combos", "Pool", "renderCombos"]]) {
+  const key = page === "combos" ? "pools" : page;
+  const writes = [];
+  const deletes = [];
+  api[`put${singular}`] = async (...args) => writes.push(args);
+  api[`delete${singular}`] = async (name) => deletes.push(name);
+  const render = (await load(`pages/${page}/index.js`))[exported];
+  const context = { config, rest: ["sample"], refresh: async () => {} };
+  main.replaceChildren();
+  destroyPeek();
+  await render(main, context);
+  const panel = document.body.querySelectorAll("aside")[0];
+  const form = panel.querySelectorAll("form")[0];
+  await form.fire("submit", { preventDefault() {} });
+  assert.deepEqual(writes, [["sample", config[key].sample]], `${key} must round trip its native definition`);
+  const deletion = button("Delete", panel);
+  await deletion.fire("click");
+  assert.deepEqual(deletes, []);
+  await deletion.fire("click");
+  assert.deepEqual(deletes, ["sample"]);
+  destroyPeek();
+  main.replaceChildren();
+  await render(main, { ...context, rest: ["new"] });
+  const newPanel = document.body.querySelectorAll("aside")[0];
+  const inputs = newPanel.querySelectorAll("input");
+  inputs[0].value = "created";
+  await newPanel.querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+  assert.equal(writes.at(-1)[0], "created");
+}
+destroyPeek();
+main.replaceChildren();
+const { renderChildren } = await load("pages/children/index.js");
+const activeChild = (await api.children()).children[0];
+api.children = async () => ({ children: [activeChild, { name: "retired", state: "revoked", revoked: true }] });
+let childRefreshes = 0;
+await renderChildren(main, { refresh: async () => { childRefreshes += 1; } });
+assert.match(main.textContent, /child-mcp/);
+assert.doesNotMatch(main.textContent, /\[object Object\]/);
+const enrolled = [];
+api.enrollChild = async (...args) => { enrolled.push(args); return { code: "one-time" }; };
+await button("Issue enrollment code").fire("click");
+assert.equal(enrolled.length, 0, "A name is required");
+main.querySelectorAll("input")[0].value = "new-child";
+await button("Issue enrollment code").fire("click");
+assert.deepEqual(enrolled, [["new-child", ""]]);
+assert.match(main.textContent, /one-time/);
+api.pushChildDeclarations = async (name) => assert.equal(name, "win");
+main.replaceChildren();
+globalThis.location = { hash: "#/children/win" };
+await renderChildren(main, { refresh: async () => {}, rest: ["win"] });
+const winPanel = document.body.querySelectorAll("aside")[0];
+await button("Push declarations", winPanel).fire("click", { currentTarget: button("Push declarations", winPanel) });
+assert.match(winPanel.textContent, /Declarations sent/);
+assert.equal(winPanel.querySelectorAll("button").filter((node) => node.textContent === "Push declarations").length, 1);
+destroyPeek();
+// Details, revoke and delete live in the side peek; actions use a two-step button, not window.confirm.
+const childRequests = [];
+globalThis.fetch = async (path, init) => {
+  childRequests.push([init.method, path]);
+  return { ok: true, text: async () => "{}" };
+};
+globalThis.window.confirm = () => { throw new Error("window.confirm must not be used"); };
+try {
+  for (const [name, label, confirmLabel, request] of [
+    ["retired", "Delete", "Confirm delete", ["DELETE", "/admin/children/retired?purge=1"]],
+    ["win", "Revoke", "Confirm revoke", ["DELETE", "/admin/children/win"]],
+  ]) {
+    destroyPeek();
+    main.replaceChildren();
+    globalThis.location = { hash: `#/children/${name}` };
+    await renderChildren(main, { refresh: async () => { childRefreshes += 1; }, rest: [name] });
+    const panel = document.body.querySelectorAll("aside")[0];
+    const action = button(label, panel);
+    const before = childRequests.length;
+    await action.fire("click");
+    assert.equal(childRequests.length, before, "first click only arms the button");
+    assert.equal(action.textContent, confirmLabel);
+    await action.fire("click");
+    assert.deepEqual(childRequests.at(-1), request);
+    assert.equal(location.hash, "#/children");
+  }
+} finally {
+  globalThis.fetch = originalFetch;
+  destroyPeek();
+}
+// Alias editor: library inputs, skills_mode and list editors round trip through the form controls.
+{
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const { renderAliases } = await load("pages/aliases/index.js");
+  main.replaceChildren();
+  globalThis.location = { hash: "#/aliases/sample" };
+  await renderAliases(main, { config, rest: ["sample"], refresh: async () => {} });
+  const panel = document.body.querySelectorAll("aside")[0];
+  const text = panel.textContent;
+  for (const heading of ["Model & connection", "Execution", "Library", "Advanced"]) assert.ok(text.includes(heading), heading);
+  assert.ok(text.includes("Index (name, description, path; agent reads on demand)"));
+  assert.ok(text.includes("Inline (inject SKILL.md body)"));
+  const selects = panel.querySelectorAll("select");
+  const mode = selects.find((select) => select.getAttribute("aria-label") === "Skills mode");
+  assert.equal(mode.value, "inline");
+  mode.value = "index";
+  const effort = selects.find((select) => select.getAttribute("aria-label") === "Reasoning effort");
+  effort.value = "";
+  const rootInputs = () => panel.querySelectorAll("input").filter((input) => /^Allowed root \d+$/.test(input.getAttribute("aria-label") || ""));
+  assert.deepEqual(rootInputs().map((input) => input.value), ["/workspace"]);
+  await button("Add root", panel).fire("click");
+  rootInputs()[1].value = "  /other  ";
+  await button("Add root", panel).fire("click");
+  assert.equal(rootInputs().length, 3, "an empty row is dropped when saving");
+  const roleGroups = panel.querySelectorAll("div").filter((node) => node.getAttribute("role") === "group").map((node) => node.getAttribute("aria-label"));
+  for (const label of ["Prompts", "Skills", "MCP servers", "Delegates", "Allowed roots"]) assert.ok(roleGroups.includes(label), label);
+  await panel.querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+  assert.deepEqual(writes.at(-1), ["sample", { ...config.aliases.sample, skills_mode: "index", reasoning_effort: null, cwd_allowed_roots: ["/workspace", "/other"] }]);
+  destroyPeek();
+  main.replaceChildren();
+  await renderAliases(main, { config, rest: ["sample"], refresh: async () => {} });
+  assert.match(main.textContent, /New alias/);
+  assert.match(main.textContent, /model · example/);
+  assert.doesNotMatch(main.textContent, /New Aliases|Native v2/);
+  destroyPeek();
+}
+// Alias references keep their saved order (prompts are concatenated in it) and can be reordered.
+{
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const { renderAliases } = await load("pages/aliases/index.js");
+  const ordered = {
+    ...config,
+    prompts: { "a-override": {}, "m-mid": {}, "z-base": {} },
+    aliases: { ordered: { connection: "host", model: "m", prompts: ["z-base", "a-override"], skills: [], mcps: [], delegates: [] } },
+  };
+  destroyPeek();
+  main.replaceChildren();
+  await renderAliases(main, { config: ordered, rest: ["ordered"], refresh: async () => {} });
+  const panel = document.body.querySelectorAll("aside")[0];
+  const form = panel.querySelectorAll("form")[0];
+  await form.fire("submit", { preventDefault() {} });
+  assert.deepEqual(writes.at(-1)[1].prompts, ["z-base", "a-override"], "saving without touching keeps the order");
+  const box = (value) => panel.querySelectorAll("input").find((node) => node.attributes.type === "checkbox" && node.value === value);
+  box("m-mid").checked = true;
+  await box("m-mid").fire("change", { bubbles: true });
+  await panel.querySelectorAll("button").find((node) => node.attributes["aria-label"] === "Move a-override up").fire("click");
+  await form.fire("submit", { preventDefault() {} });
+  assert.deepEqual(writes.at(-1)[1].prompts, ["a-override", "z-base", "m-mid"], "ticked last, then moved");
+  destroyPeek();
+}
+console.log("Console v2 native CRUD tests passed");
+// Native connection auth must preserve env/base_url, with no legacy top-level form keys.
+destroyPeek();
+main.replaceChildren();
+const { connectionForm } = await load("pages/providers/connection-form.js");
+const { createDirtyTracker } = await load("components/peek.js");
+const connection = { id: "key", driver: "openai", profile: "openai", on: "child:win", data_policy: "trains", show_quota: true, auth: { kind: "api_key", secret: null, env: "OPENAI_API_KEY", base_url: "https://endpoint.invalid/v1" } };
+const connectionWrites = [];
+api.putConnection = async (...args) => connectionWrites.push(args);
+const connectionNode = connectionForm(connection, false, [], [], async () => {}, createDirtyTracker());
+main.append(connectionNode);
+await connectionNode.fire("submit", { preventDefault() {} });
+assert.deepEqual(connectionWrites, [["key", { driver: "openai", provider: "openai", on: "child:win", data_policy: "training_allowed", show_quota: true, auth: connection.auth }]]);
+
+for (const provider of ["custom-provider", ""]) {
+  main.replaceChildren();
+  // A raw connection has provider and no Console profile projection.
+  const raw = { ...connection, provider };
+  delete raw.profile;
+  const rawNode = connectionForm(raw, false, [], [], async () => {}, createDirtyTracker());
+  main.append(rawNode);
+  await rawNode.fire("submit", { preventDefault() {} });
+  assert.equal(connectionWrites.at(-1)[1].provider, provider || null);
+}
+
+// Running execution polling must advance the sequence and stop on teardown.
+main.replaceChildren();
+const { renderExecutions } = await load("pages/executions/index.js");
+const running = { id: 1, model: "sample", status: "in_progress", prompt: "hello", response: "", received_at: new Date().toISOString() };
+api.sessions = async () => ({ items: [], total: 0 });
+api.sessionDetail = async () => ({ turns: [running] });
+api.interaction = async () => running;
+api.handoffPreview = async () => ({});
+const eventQueries = [];
+api.interactionEvents = async (id, after = -1) => { eventQueries.push(after); return { events: [{ seq: 2, kind: "thinking", text: "working" }] }; };
+const timers = new Map();
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+let timerId = 0;
+globalThis.setTimeout = (callback) => { const id = ++timerId; timers.set(id, callback); return id; };
+globalThis.clearTimeout = (id) => timers.delete(id);
+try {
+  const teardown = await renderExecutions(main, { config, rest: ["session", "conversation"], query: new URLSearchParams() });
+  await flush();
+  assert.deepEqual(eventQueries, [-1, 2]);
+  assert.ok(timers.size > 0, "Polling should be scheduled while running");
+  teardown();
+  assert.equal(timers.size, 0, "Teardown must clear all scheduled polling");
+  await flush();
+  assert.deepEqual(eventQueries, [-1, 2]);
+  destroyPeek();
+  main.replaceChildren();
+  api.interaction = async () => ({ ...running, status: "completed", response: "final output" });
+  const completedTeardown = await renderExecutions(main, { config, rest: ["session", "conversation"], query: new URLSearchParams() });
+  await flush();
+  assert.equal(timers.size, 0, "Completed executions must not schedule another poll");
+  assert.match(document.body.textContent, /final output/);
+  completedTeardown();
+} finally {
+  globalThis.setTimeout = realSetTimeout;
+  globalThis.clearTimeout = realClearTimeout;
+  destroyPeek();
+}
+console.log("Console v2 connection and polling tests passed");
+
+const { connectionLogin } = await load("pages/providers/login-ui.js");
+globalThis.setTimeout = (callback, delay) => { assert.equal(delay, 1500); const id = ++timerId; timers.set(id, callback); return id; };
+globalThis.clearTimeout = (id) => timers.delete(id);
+try {
+  const calls = [];
+  let successes = 0;
+  const conn = { id: "child/login", kind: "subscription", provider: "codex", on: "child:win", state: { child_state: "online" } };
+  const device = { session_id: "session/name", flow: "device_code", status: "awaiting_user", url: "https://login.invalid", user_code: "ABCD-1234" };
+  api.startConnectionLogin = async (id) => { calls.push(["start", id]); return device; };
+  api.pollConnectionLogin = async (...args) => { calls.push(["poll", ...args]); return { ...device, status: "succeeded" }; };
+  let widget = connectionLogin(conn, () => { successes++; });
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  assert.match(main.textContent, /ABCD-1234/);
+  const link = main.querySelectorAll("a")[0];
+  assert.equal(link.getAttribute("href"), device.url);
+  assert.equal(link.getAttribute("target"), "_blank");
+  assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+  const tick = async () => { const [id, callback] = timers.entries().next().value; timers.delete(id); await callback(); };
+  await tick();
+  assert.match(main.textContent, /Signed in/);
+  assert.equal(successes, 1);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(calls, [["start", conn.id], ["poll", conn.id, device.session_id]]);
+  widget.teardown();
+
+  api.startConnectionLogin = async () => ({ ...device, flow: "paste_code", status: "awaiting_code", url: "javascript:alert(1)", user_code: null });
+  api.pollConnectionLogin = async () => ({ ...device, flow: "paste_code", status: "awaiting_code" });
+  const submitted = [];
+  api.submitConnectionLoginCode = async (...args) => {
+    submitted.push(args);
+    if (submitted.length === 1) throw Object.assign(new Error("bad code"), { status: 422 });
+    return { ...device, status: "succeeded" };
+  };
+  widget = connectionLogin({ ...conn, on: "local" });
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  assert.equal(main.querySelectorAll("a").length, 0);
+  const persistentInput = main.querySelectorAll("input")[0];
+  persistentInput.focus();
+  persistentInput.value = " invalid ";
+  await tick();
+  assert.equal(main.querySelectorAll("input")[0], persistentInput);
+  assert.equal(document.activeElement, persistentInput);
+  assert.equal(persistentInput.value, " invalid ");
+  await main.querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+  assert.match(main.textContent, /Invalid code.*bad code/);
+  assert.equal(main.querySelectorAll("input")[0].value, "");
+  main.querySelectorAll("input")[0].value = " valid ";
+  await main.querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+  assert.deepEqual(submitted, [[conn.id, device.session_id, "invalid"], [conn.id, device.session_id, "valid"]]);
+  assert.equal(timers.size, 0);
+  widget.teardown();
+
+  api.cancelConnectionLogin = async (...args) => { calls.push(["DELETE", ...args]); return { status: "cancelled" }; };
+  widget = connectionLogin(conn);
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  await button("Cancel").fire("click");
+  assert.deepEqual(calls.at(-1), ["DELETE", conn.id, device.session_id]);
+  assert.match(main.textContent, /Cancelled/);
+  assert.equal(timers.size, 0);
+  widget.teardown();
+
+  for (const blocked of [{ ...conn, state: { child_state: "disconnected" } }, { ...conn, on: "isolated" }]) {
+    widget = connectionLogin(blocked);
+    main.replaceChildren(widget.node);
+    assert.equal(button("Log in").disabled, true);
+    assert.match(main.textContent, /offline|isolated/);
+    widget.teardown();
+  }
+  widget = connectionLogin(conn);
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  widget.teardown();
+  assert.equal(timers.size, 0);
+  widget = connectionLogin(conn);
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  main.replaceChildren();
+  await tick();
+  assert.equal(timers.size, 0);
+  widget.teardown();
+
+  api.startConnectionLogin = async () => { throw Object.assign(new Error("login already in progress"), { status: 409, data: { session: { ...device, flow: "paste_code" } } }); };
+  api.pollConnectionLogin = async () => ({ ...device, status: "succeeded" });
+  widget = connectionLogin(conn);
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  assert.equal(main.querySelectorAll("input").length, 0);
+  assert.match(main.textContent, /ABCD-1234/);
+  await tick();
+  assert.match(main.textContent, /Signed in/);
+  widget.teardown();
+
+  api.startConnectionLogin = async () => { throw new Error("start failed"); };
+  widget = connectionLogin(conn);
+  main.replaceChildren(widget.node);
+  await button("Log in").fire("click");
+  assert.match(main.textContent, /Failed.*start failed/);
+  assert.equal(button("Log in").disabled, false);
+  assert.equal(timers.size, 0);
+  widget.teardown();
+
+  let resolveStart;
+  api.startConnectionLogin = () => new Promise((resolve) => { resolveStart = resolve; });
+  widget = connectionLogin(conn, () => { successes++; });
+  main.replaceChildren(widget.node);
+  const pending = button("Log in").fire("click");
+  widget.teardown();
+  resolveStart({ ...device, status: "succeeded" });
+  await pending;
+  assert.equal(successes, 1, "Unmounted widgets must ignore in-flight responses");
+  assert.equal(timers.size, 0);
+} finally {
+  globalThis.setTimeout = realSetTimeout;
+  globalThis.clearTimeout = realClearTimeout;
+}
+console.log("Console v2 interactive login tests passed");
+
+// Cached connection reads render at once and poll until the background checks finish.
+const requested = [];
+globalThis.fetch = async (path, init) => {
+  requested.push(`${init.method} ${path}`);
+  return { ok: true, status: 200, text: async () => "{}" };
+};
+const { api: network } = await import(`${pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", "core", "api.js"))}?urls`);
+try {
+  await network.connections();
+  await network.connections({ cached: true });
+  await network.refreshAllConnections();
+  await network.refreshAllConnections({ async: true });
+} finally {
+  globalThis.fetch = originalFetch;
+}
+assert.deepEqual(requested, [
+  "GET /admin/connections", "GET /admin/connections?cached=1",
+  "POST /admin/connections/refresh", "POST /admin/connections/refresh?async=1",
+]);
+
+const { connectionAuthBadge, connectionAttention } = await load("components/provider-connections.js");
+const { renderProviders } = await load("pages/providers/index.js");
+const checking = { auth: "unknown", checking: true, quota: [] };
+for (const conn of [
+  { kind: "subscription", provider: "codex", state: checking },
+  { kind: "subscription", provider: "claude", state: checking },
+  { kind: "api_key", provider: "openai", state: checking },
+  { kind: "subscription", provider: "codex", on: "child:win", state: { ...checking, child_state: "online" } },
+]) {
+  assert.deepEqual(connectionAuthBadge(conn, new Set()), { tone: "ring-positive", label: "Checking…" });
+  assert.equal(connectionAttention(conn).needsAttention, false);
+}
+const rechecking = { kind: "subscription", provider: "codex", state: { auth: "ok", checking: true, quota: [] } };
+assert.deepEqual(connectionAuthBadge(rechecking, new Set()), { tone: "positive", label: "ok", detail: "Checking…" });
+assert.equal(connectionAttention(rechecking).needsAttention, false);
+assert.equal(connectionAuthBadge({ ...rechecking, on: "child:win", state: { child_state: "disconnected", checking: false } }, new Set()).label, "Disconnected");
+
+const { renderDashboard } = await load("pages/dashboard/index.js");
+const { CHECK_INTERVAL_MS } = await load("core/connection-poll.js");
+const row = (state) => ({ id: "sub", kind: "subscription", provider: "codex", on: "local", auth: { kind: "subscription" }, state });
+const pending = row(checking);
+const done = row({ auth: "logged_out", checking: false, quota: [] });
+const pollConfig = { connections: { sub: { driver: "codex" } }, aliases: {} };
+api.machine = api.tools = api.secrets = api.providerDeclarations = api.children = async () => ({});
+api.poolState = async () => ({ pools: {} });
+api.interactions = async () => ({ items: [] });
+let responses = [];
+const reads = [];
+api.connections = async (options) => {
+  reads.push(options);
+  const next = responses.length > 1 ? responses.shift() : responses[0];
+  if (next instanceof Error) throw next;
+  return { connections: [next] };
+};
+timers.clear();
+globalThis.setTimeout = (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id; };
+globalThis.clearTimeout = (id) => timers.delete(id);
+const poll = async () => {
+  assert.equal(timers.size, 1, "Exactly one poll must be scheduled");
+  const [id, { callback, delay }] = timers.entries().next().value;
+  assert.equal(delay, CHECK_INTERVAL_MS);
+  assert.equal(CHECK_INTERVAL_MS, 1000);
+  timers.delete(id);
+  await callback();
+};
+const context = { config: pollConfig, rest: [], query: new URLSearchParams(), refresh: async () => assert.fail("polling must not re-render the page"), counts: {} };
+const chip = () => main.querySelectorAll("a").find((item) => item.className === "connection-row")
+  .querySelectorAll("span").find((item) => item.className?.includes("state-chip")).textContent;
+try {
+  // Providers: the open peek and its unsaved input survive while rows update in place.
+  destroyPeek();
+  main.replaceChildren();
+  responses = [pending, pending, done];
+  globalThis.location = { hash: "#/providers/connection/sub" };
+  let teardown = await renderProviders(main, { ...context, rest: ["connection", "sub"] });
+  assert.deepEqual(reads, [{ cached: true }]);
+  assert.equal(chip(), "Checking…");
+  const panel = document.body.querySelectorAll("aside")[0];
+  assert.match(panel.textContent, /Checking…/);
+  const input = panel.querySelectorAll("input")[1];
+  input.value = "unsaved";
+  const rowLink = main.querySelectorAll("a").find((item) => item.className === "connection-row");
+  rowLink.focus();
+  await poll();
+  assert.equal(main.querySelectorAll("a").find((item) => item.className === "connection-row"), rowLink, "Unchanged responses must not redraw");
+  await poll();
+  assert.equal(timers.size, 0, "Polling must stop when every check is done");
+  assert.equal(chip(), "logged out");
+  assert.equal(document.activeElement, main.querySelectorAll("a").find((item) => item.className === "connection-row"), "Redrawing must keep focus");
+  assert.notEqual(document.activeElement, rowLink);
+  assert.equal(document.body.querySelectorAll("aside")[0], panel);
+  assert.equal(panel.querySelectorAll("input")[1], input);
+  assert.equal(input.value, "unsaved");
+  assert.match(panel.textContent, /logged out/);
+  assert.doesNotMatch(panel.textContent, /Checking…/);
+  teardown();
+  destroyPeek();
+
+  // Refresh All asks for a background refresh and shows progress until it finishes.
+  main.replaceChildren();
+  reads.length = 0;
+  responses = [done];
+  globalThis.location = { hash: "#/providers" };
+  teardown = await renderProviders(main, context);
+  assert.equal(timers.size, 0, "Settled connections must not be polled");
+  const refreshes = [];
+  let finishRefresh;
+  api.refreshAllConnections = (options) => { refreshes.push(options); return new Promise((resolve) => { finishRefresh = resolve; }); };
+  const refreshButton = button("Refresh All");
+  const clicked = refreshButton.fire("click");
+  assert.equal(refreshButton.textContent, "Checking…");
+  assert.equal(refreshButton.disabled, true);
+  finishRefresh({ connections: [row({ auth: "logged_out", checking: true, quota: [] })] });
+  await clicked;
+  assert.deepEqual(refreshes, [{ async: true }]);
+  assert.match(chip(), /logged out.*Checking…/);
+  responses = [new Error("offline"), row({ auth: "ok", checking: false, quota: [] })];
+  await poll();
+  assert.equal(refreshButton.textContent, "Checking…", "A failed read is retried");
+  await poll();
+  assert.equal(chip(), "ok");
+  assert.equal(refreshButton.textContent, "Refresh All");
+  assert.equal(refreshButton.disabled, false);
+  assert.equal(timers.size, 0);
+  teardown();
+
+  // Teardown and removal from the page both stop polling.
+  for (const leave of [(stop) => stop(), () => main.remove()]) {
+    main.replaceChildren();
+    responses = [pending];
+    teardown = await renderProviders(main, context);
+    reads.length = 0;
+    const [[id, { callback }]] = timers;
+    leave(teardown);
+    timers.delete(id); // The callback may already be queued when the page goes away.
+    await callback();
+    assert.equal(reads.length, 0);
+    teardown();
+    assert.equal(timers.size, 0);
+    if (!main.isConnected) document.body.append(main);
+  }
+
+  // A response that arrives after teardown is ignored.
+  main.replaceChildren();
+  responses = [pending];
+  teardown = await renderProviders(main, context);
+  let answer;
+  const settled = api.connections;
+  api.connections = () => new Promise((resolve) => { answer = resolve; });
+  const inFlight = poll();
+  teardown();
+  answer({ connections: [done] });
+  await inFlight;
+  assert.equal(chip(), "Checking…");
+  assert.equal(timers.size, 0);
+  api.connections = settled;
+
+  // Dashboard: quota and attention update when the background check completes.
+  main.replaceChildren();
+  reads.length = 0;
+  responses = [pending, row({ auth: "logged_out", checking: false, quota: [] })];
+  teardown = await renderDashboard(main, context);
+  assert.deepEqual(reads, [{ cached: true }]);
+  assert.match(main.textContent, /Checking quota…/);
+  assert.match(main.textContent, /Checking connections…/);
+  assert.doesNotMatch(main.textContent, /No quota telemetry yet|Nothing needs attention|Connection sub:/);
+  await poll();
+  assert.match(main.textContent, /Connection sub: logged out/);
+  assert.match(main.textContent, /No quota telemetry yet/);
+  assert.doesNotMatch(main.textContent, /Checking/);
+  assert.equal(timers.size, 0);
+  teardown();
+
+  main.replaceChildren();
+  responses = [pending];
+  teardown = await renderDashboard(main, context);
+  teardown();
+  assert.equal(timers.size, 0);
+} finally {
+  globalThis.setTimeout = realSetTimeout;
+  globalThis.clearTimeout = realClearTimeout;
+  destroyPeek();
+}
+console.log("Console v2 background status polling tests passed");

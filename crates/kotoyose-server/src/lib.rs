@@ -1,0 +1,25 @@
+//! Kotoyose v2 の HTTP サーバ。
+//!
+//! 管理コンソール、管理 API、API キーで絞った読み取りを提供する。
+//! Runtime と ChildHub を通じたチャット、承認、セッション継続を提供する。
+
+mod auth;
+pub mod child_hub;
+pub mod child_mtls;
+pub mod child_registry;
+mod child_update;
+mod console;
+pub mod error;
+mod library;
+mod linked_paths;
+mod mcp;
+mod router;
+mod routes;
+mod state;
+
+pub use auth::AdminAuthConfig;
+pub use child_hub::ChildHub;
+pub use console::console_version;
+pub use router::build_router;
+pub use routes::admin_providers::warm_provider_cache;
+pub use state::{AppState, PoolRuntimeState};
