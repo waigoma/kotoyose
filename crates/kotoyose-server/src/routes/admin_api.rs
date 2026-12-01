@@ -390,7 +390,8 @@ pub async fn list_declarations(
     _admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
 ) -> Json<Value> {
-    Json(catalog(&state.declarations.read().await))
+    let warnings = state.config.read().await.warnings();
+    Json(catalog(&state.declarations.read().await, &warnings))
 }
 
 pub async fn offer_bundled(
@@ -407,6 +408,7 @@ pub async fn offer_bundled(
                 "bundled provider declaration was not found",
             )
         })?;
+    let warnings = state.config.read().await.warnings();
     let mut rows = state.declarations.write().await;
     crate::state::persist_declaration(
         &state.declarations_dir,
@@ -414,7 +416,7 @@ pub async fn offer_bundled(
         Some(&declaration),
     )?;
     upsert(&mut rows, declaration);
-    let result = catalog(&rows);
+    let result = catalog(&rows, &warnings);
     drop(rows);
     push_declarations(state.clone());
     Ok(Json(result))
@@ -441,6 +443,7 @@ pub async fn upload_declaration(
     }
     let declaration = parse_declaration(&body)
         .map_err(|err| AppError::new(StatusCode::UNPROCESSABLE_ENTITY, err.to_string()))?;
+    let warnings = state.config.read().await.warnings();
     let mut rows = state.declarations.write().await;
     crate::state::persist_declaration(
         &state.declarations_dir,
@@ -448,7 +451,7 @@ pub async fn upload_declaration(
         Some(&declaration),
     )?;
     upsert(&mut rows, declaration);
-    let result = catalog(&rows);
+    let result = catalog(&rows, &warnings);
     drop(rows);
     push_declarations(state.clone());
     Ok(Json(result))
@@ -459,6 +462,7 @@ pub async fn delete_declaration(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
+    let warnings = state.config.read().await.warnings();
     let mut rows = state.declarations.write().await;
     if !rows.iter().any(|row| row.id == id) {
         return Err(AppError::new(
@@ -468,7 +472,7 @@ pub async fn delete_declaration(
     }
     crate::state::persist_declaration(&state.declarations_dir, &id, None)?;
     rows.retain(|row| row.id != id);
-    let result = catalog(&rows);
+    let result = catalog(&rows, &warnings);
     drop(rows);
     push_declarations(state.clone());
     Ok(Json(result))
@@ -721,13 +725,13 @@ fn valid_secret_name(name: &str) -> bool {
         && name.len() <= 128
 }
 
-pub(super) fn catalog(rows: &[ProviderDeclaration]) -> Value {
+pub(super) fn catalog(rows: &[ProviderDeclaration], warnings: &[String]) -> Value {
     let mut offered = rows.to_vec();
     offered.sort_by(|left, right| left.id.cmp(&right.id));
     let bundled = bundled_declarations();
     json!({
         "error": Value::Null,
-        "startup_warnings": [],
+        "startup_warnings": warnings,
         "bundled": bundled.iter().map(|row| bundled_row(row, &offered)).collect::<Vec<_>>(),
         "declarations": offered.iter().map(offered_row).collect::<Vec<_>>(),
     })

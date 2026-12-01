@@ -8,6 +8,7 @@ pub mod isolation;
 pub mod login;
 pub mod quota;
 pub mod redact;
+pub mod sandbox_prompt;
 pub mod secure_files;
 pub mod skills;
 pub mod types;

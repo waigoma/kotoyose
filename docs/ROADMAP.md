@@ -44,14 +44,18 @@ Python ランタイムと同梱 Python を除去し、TLS は OpenSSL に依存�
 - [x] 既定の設定ファイルを `config.yml`、secret の既定の保存先を `secrets.json` にする。旧名 (`config.v2.yml` / `secrets.v2.json`) は読まない。
 - [x] v1 からの移行 (`kotoyose-cli migrate-config`) と v1 の設定見本を削除する。
 
-## v2.1: 隔離実行の仕様 (ADR 予定)
+## v2.1: 隔離実行の仕様
 
-技術的な境界 (bwrap が公開するもの) とプロンプトで伝える境界が食い違わないよう、隔離実行の仕様を ADR にまとめる。
+- [x] Linux Host の隔離 turn に、マウントに基づく実行環境節を注入する。
+- [x] `skills_mode` の既定を `index` とし、alias ごとに `inline` を選べるようにする。
+- [x] 隔離実行のサブスク認証では、provider ごとの Kotoyose 専用 `config_dir` で公式 CLI がログインする形を標準とし、既定値と警告で案内する。
+- [x] v2.1 のネットワークは Host と共有し、宛先を制限しない。
 
-- 隔離実行の turn に、書き込める場所・読み取り専用のリソース (skill の展開先など)・ネットワークの説明を Kotoyose が注入するか。プロンプト側の境界の書き方もそれに揃える。
-- 隔離実行と、作業ディレクトリ外の読み取りを禁じるプロンプトの組み合わせで、`skills_mode` の既定をどうするか。
-- 隔離実行の認証は、各 provider の Kotoyose 専用 `config_dir` で公式 CLI がログインする形を標準にする (ADR 0001 の形 (1))。
-- ネットワークの宛先制限 (v1 の egress relay 相当) を戻すか。
+決定の詳細は [ADR 0014](adr/0014-isolated-execution.md) を参照。
+
+### v2.2 以降
+
+- [ ] 隔離実行のネットワークに、provider 宣言の許可リストによる宛先制限を導入する。
 
 ## v2.1: Child UI の改修
 

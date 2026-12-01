@@ -72,7 +72,8 @@ alias の `skills_mode` で skill の渡し方を選びます。
 - `index` (既定): skill ツリーを Kotoyose のデータ領域 (`skill-cache/`) に読み取り専用で展開し、名前・説明・`SKILL.md` のパスを system prompt に入れます。エージェントは必要なときに本文と付属ファイルを読みます。隔離実行では `/run/kotoyose/skills/<名前>` に読み取り専用で見せます。
 - `inline`: `SKILL.md` の本文を system prompt に入れます。`openai` driver はこちらです。
 
-プロンプトで作業ディレクトリ外の読み取りを禁じている alias は、エージェントが展開先を読まないため `inline` にします。
+隔離実行では、system prompt の実行環境節が skill の配置先を読み取り可能な場所として伝えます。
+local 実行で作業ディレクトリ外の読み取りを禁じる alias は、`inline` を選びます。
 
 MCP の `headers` / `env` の値には `secret:NAME` を書けます。
 実行時に Secrets から解決し、解決した値は出力から除去します。

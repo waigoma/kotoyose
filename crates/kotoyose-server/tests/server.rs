@@ -547,6 +547,43 @@ async fn secrets_round_trip_hides_plaintext() {
     assert_eq!(after["secrets"].as_array().map(Vec::len), Some(0));
 }
 
+async fn provider_declaration_startup_warnings(config_dir: Option<String>) -> Value {
+    let mut config = fixture();
+    let connection = config.connections.get_mut("demo").unwrap();
+    connection.driver = Driver::Codex;
+    connection.on = Placement::Isolated;
+    connection.auth = AuthConfig::Subscription {
+        config_dir,
+        home: None,
+    };
+    let app = router(app_state(config, None));
+    let response = send(
+        &app,
+        admin("GET", "/admin/provider-declarations", None, false),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    body_json(response).await["startup_warnings"].clone()
+}
+
+#[tokio::test]
+async fn provider_declarations_warn_about_isolated_subscription_without_config_dir() {
+    assert_eq!(
+        provider_declaration_startup_warnings(None).await,
+        json!([
+            "connection 'demo' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (ADR 0001 form 1)"
+        ])
+    );
+}
+
+#[tokio::test]
+async fn provider_declarations_have_no_warning_when_isolated_subscription_has_config_dir() {
+    assert_eq!(
+        provider_declaration_startup_warnings(Some("~/.local/share/kotoyose/demo".into())).await,
+        json!([])
+    );
+}
+
 #[tokio::test]
 async fn provider_declarations_offer_upload_and_delete() {
     let dir = tempfile::tempdir().unwrap();

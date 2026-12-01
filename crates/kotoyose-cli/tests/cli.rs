@@ -42,3 +42,29 @@ fn version_and_invalid_config_are_reported() {
             .success()
     );
 }
+
+#[test]
+fn isolated_subscription_warns_on_stderr_in_both_spellings() {
+    let temp = std::env::temp_dir().join(format!("kotoyose-cli-warnings-{}", std::process::id()));
+    fs::create_dir_all(&temp).unwrap();
+    let path = temp.join("config.yml");
+    fs::write(
+        &path,
+        "version: 2\nconnections:\n  cli:\n    driver: codex\n    on: isolated\n    auth: {kind: subscription}\n",
+    )
+    .unwrap();
+    let outputs = [
+        cli().arg("validate-config").arg(&path).output(),
+        cli().args(["validate", "--config"]).arg(&path).output(),
+    ];
+    fs::remove_dir_all(&temp).unwrap();
+    for output in outputs {
+        let output = output.unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(output.stdout, b"Configuration valid\n");
+        assert_eq!(
+            output.stderr,
+            b"warning: connection 'cli' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (ADR 0001 form 1)\n"
+        );
+    }
+}

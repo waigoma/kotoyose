@@ -7,6 +7,11 @@
 - **設定ファイル名**: 既定の設定ファイルを `config.v2.yml` から `config.yml` に、暗号化 secret の既定の保存先を `secrets.v2.json` から `secrets.json` に変えました。旧名は読みません。更新時は `config.v2.yml` を `config.yml` に、`secrets.v2.json` を `secrets.json` にリネームし、`KOTOYOSE_CONFIG` や `KOTOYOSE_SECRETS_PATH` で旧名を指定している場合は書き換えてください。設定見本も `config.example.yml` になりました。
 - **v1 からの移行の廃止**: `kotoyose-cli migrate-config` を削除しました。v1 の設定を移行する場合は、2.0.x の `kotoyose-cli` で変換してから更新してください。
 
+### 隔離実行
+
+- **実行環境節**: Linux Host の隔離 turn の system prompt に、作業ディレクトリの権限、skill などの読み取り専用マウント、一時領域、ネットワークの扱いを記載します。
+- **認証ディレクトリの警告**: 隔離実行のサブスク接続に `config_dir` がない場合、`kotoyose-cli validate` と Console の provider 宣言ページに警告を表示します。
+
 ## 2.0.1 (2026-12-02)
 
 Windows の Child インストーラーを修正しました。2.0.0 の Release にはインストーラーが添付されていないため、Windows の Child は 2.0.1 を使ってください。

@@ -23,9 +23,12 @@ enum Command {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::ValidateConfig { path } | Command::Validate { config: path } => {
-            ConfigV2::from_yaml_str(
+            let config = ConfigV2::from_yaml_str(
                 &fs::read_to_string(path).context("cannot read configuration")?,
             )?;
+            for warning in config.warnings() {
+                eprintln!("warning: {warning}");
+            }
             println!("Configuration valid");
         }
         Command::Version => println!("kotoyose {}", env!("CARGO_PKG_VERSION")),
