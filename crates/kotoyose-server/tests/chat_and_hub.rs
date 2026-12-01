@@ -1874,7 +1874,7 @@ async fn fixed_conversation_key_applies_only_without_request_key() {
 }
 
 const EXECUTION_ENVIRONMENT_HEADER: &str = "\n\n# Execution environment\n";
-const EXECUTION_ENVIRONMENT_INTRO: &str = "You are running inside an isolated sandbox. Only the paths listed here are visible from the host.";
+const EXECUTION_ENVIRONMENT_INTRO: &str = "You are running inside an isolated sandbox. Apart from system and tool directories, only the paths listed here are visible from the host.";
 const EXECUTION_ENVIRONMENT_FOOTER: &str = "- Scratch space: /tmp is writable and is discarded when the turn ends.\n- Everything else on the host filesystem is not visible, and files written outside the paths above are discarded when the turn ends.\n- Network: outbound access is not restricted.";
 
 #[tokio::test]

@@ -22,7 +22,7 @@ pub fn execution_environment(
     };
     let mut lines = vec![
         "# Execution environment".to_owned(),
-        "You are running inside an isolated sandbox. Only the paths listed here are visible from the host.".to_owned(),
+        "You are running inside an isolated sandbox. Apart from system and tool directories, only the paths listed here are visible from the host.".to_owned(),
         working_directory,
     ];
     let skills_root = Path::new(SANDBOX_SKILLS_DIR);
@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn renders_execution_environment_from_effective_mounts() {
-        let header = "# Execution environment\nYou are running inside an isolated sandbox. Only the paths listed here are visible from the host.";
+        let header = "# Execution environment\nYou are running inside an isolated sandbox. Apart from system and tool directories, only the paths listed here are visible from the host.";
         let footer = "- Scratch space: /tmp is writable and is discarded when the turn ends.\n- Everything else on the host filesystem is not visible, and files written outside the paths above are discarded when the turn ends.\n- Network: outbound access is not restricted.";
         let mounts = [
             ReadOnlyMount {

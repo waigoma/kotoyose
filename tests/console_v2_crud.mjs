@@ -215,6 +215,33 @@ for (const provider of ["custom-provider", ""]) {
   assert.equal(connectionWrites.at(-1)[1].provider, provider || null);
 }
 
+for (const driver of ["claude", "codex", "acp"]) {
+  const form = connectionForm({ id: "isolated-cli", driver, on: "isolated" }, false, [], [], async () => {}, createDirtyTracker());
+  main.replaceChildren(form);
+  const configDir = form.querySelectorAll("input").find((node) => node.value === "~/.local/share/kotoyose/isolated-cli");
+  assert.ok(configDir, driver);
+  await form.fire("submit", { preventDefault() {} });
+  assert.equal(connectionWrites.at(-1)[1].auth.config_dir, "~/.local/share/kotoyose/isolated-cli");
+  configDir.value = "";
+  await configDir.fire("input", { bubbles: true });
+  await form.fire("submit", { preventDefault() {} });
+  assert.equal(connectionWrites.at(-1)[1].auth.config_dir, null);
+}
+
+{
+  const form = connectionForm(null, true, [], [], async () => {}, createDirtyTracker());
+  main.replaceChildren(form);
+  const input = (label) => form.querySelectorAll("input").find((node) => node.attributes["aria-label"] === label);
+  const place = input("Place");
+  place.value = "isolated";
+  await place.fire("input", { bubbles: true });
+  const id = input("Connection ID");
+  id.value = "my-cli";
+  await id.fire("input", { bubbles: true });
+  await form.fire("submit", { preventDefault() {} });
+  assert.equal(connectionWrites.at(-1)[1].auth.config_dir, "~/.local/share/kotoyose/my-cli");
+}
+
 // Running execution polling must advance the sequence and stop on teardown.
 main.replaceChildren();
 const { renderExecutions } = await load("pages/executions/index.js");
