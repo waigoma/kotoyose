@@ -31,6 +31,7 @@ OpenSSL への依存はなく、TLS には `rustls` を使います。
 ### Linux x64 向けの配布バイナリを使う
 
 実行先に、利用する provider CLI を導入してください。
+musl で静的リンクした配布版は NSS による mDNS の `.local` 名や LDAP / SSSD のユーザーを解決できません。接続先には IP アドレスまたは DNS 名を使ってください。
 Linux で隔離実行 (`place: isolated`) を使う場合は `bwrap` が必要です。
 PostgreSQL は任意です。未設定の場合、Host はインメモリで動作します。
 

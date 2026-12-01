@@ -571,7 +571,7 @@ async fn provider_declarations_warn_about_isolated_subscription_without_config_d
     assert_eq!(
         provider_declaration_startup_warnings(None).await,
         json!([
-            "connection 'demo' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (ADR 0001 form 1)"
+            "connection 'demo' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (see the usage guide)"
         ])
     );
 }
@@ -579,7 +579,8 @@ async fn provider_declarations_warn_about_isolated_subscription_without_config_d
 #[tokio::test]
 async fn provider_declarations_have_no_warning_when_isolated_subscription_has_config_dir() {
     assert_eq!(
-        provider_declaration_startup_warnings(Some("~/.local/share/kotoyose/demo".into())).await,
+        provider_declaration_startup_warnings(Some("~/.local/share/kotoyose/auth/demo".into()))
+            .await,
         json!([])
     );
 }

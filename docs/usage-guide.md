@@ -5,6 +5,7 @@
 ### Linux x64 向けの配布バイナリを使う
 
 実行先に、利用する provider CLI を導入してください。
+Linux の配布バイナリ (Host / Child) は musl で静的リンクしており、NSS モジュールによる mDNS の `.local` 名や LDAP / SSSD のユーザーを解決できません。Child の接続先や Local LLM の `base_url` には IP アドレスまたは DNS で解決できる名前を指定してください。
 Linux で隔離実行 (`place: isolated`) を使う場合は `bwrap` が必要です。
 PostgreSQL は任意です。未設定の場合、Host はインメモリで動作します。
 
@@ -90,10 +91,30 @@ Host (`local` / `isolated`) の実行で `no_training` 以外の接続には、w
 この接続へのリクエストで `cwd` を指定すると拒否します。
 `claude` / `codex` / `acp` driver は隔離実行になるため、Linux の `bwrap` が必要です。認証の保存先は `config_dir` または `home` で指定します。
 隔離実行の CLI には、利用者の普段のホーム (例: `~/.codex`) を公開しません。
-隔離実行に使う接続には Kotoyose 専用の `config_dir` (例: `~/.local/share/kotoyose/codex-home`) を指定し、Console の Providers から公式 CLI でログインします。
 子機の実行にはこの制限を適用しません。
-Host の実行では、`cwd` と各 root の先頭の `~/` をサーバーの `HOME` に展開します。
+Host の実行では、`cwd`、各 root、認証の `config_dir` / `home` の単独の `~` と先頭の `~/` をサーバーの `HOME` に展開します。
 API key の値は YAML に直接書かず、`auth.secret` の secret 名または `auth.env` の環境変数名を使います。
+
+### 隔離実行のサブスク認証
+
+Console の Providers で隔離実行の接続に Kotoyose 専用の `config_dir` を設定します。
+新規接続で `home` が空なら、`~/.local/share/kotoyose/auth/<name>` が初期値になります。
+隔離接続のログインは Host の端末で公式 CLI を使って行います。
+以下では `my-connection` を接続名に置き換え、利用する CLI のコマンドを 1 つ実行してください。
+
+```sh
+dir="$HOME/.local/share/kotoyose/auth/my-connection"
+mkdir -p "$dir"
+
+CLAUDE_CONFIG_DIR="$dir" claude auth login
+CODEX_HOME="$dir" codex login
+
+# ACP の CLI。Kotoyose は隔離実行で次の環境変数をそろえて渡すので、ログイン時も同じにする。
+acp_env=(HOME="$dir" XDG_CONFIG_HOME="$dir/.config" XDG_DATA_HOME="$dir/.local/share" GROK_HOME="$dir" CURSOR_CONFIG_DIR="$dir")
+env "${acp_env[@]}" agent login                         # Cursor
+env "${acp_env[@]}" grok login --device-auth            # Grok Build
+env "${acp_env[@]}" agy -p /usage --output-format json  # Antigravity (表示されるコードを貼り付けてログイン)
+```
 
 ## Library (prompt・skill・MCP)
 

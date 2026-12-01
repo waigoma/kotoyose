@@ -48,14 +48,15 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
   let suggestedDir = "";
   let configDirEdited = Boolean(configDir.value);
   const syncConfigDir = () => {
-    if (configDirEdited || configDir.value !== suggestedDir) return;
+    if (!isNew || configDirEdited || configDir.value !== suggestedDir) return;
     const name = id.value.trim();
-    const eligible = ["claude", "codex", "acp"].includes(driver.value)
+    const eligible = !home.value.trim() && ["claude", "codex", "acp"].includes(driver.value)
       && kind.value === "subscription" && placement.value.trim() === "isolated";
-    suggestedDir = eligible && name ? `~/.local/share/kotoyose/${name}` : "";
+    suggestedDir = eligible && name ? `~/.local/share/kotoyose/auth/${name}` : "";
     configDir.value = suggestedDir;
   };
   configDir.addEventListener("input", () => { configDirEdited = true; });
+  home.addEventListener("input", syncConfigDir);
   id.addEventListener("input", syncConfigDir);
   driver.addEventListener("change", syncConfigDir);
   placement.addEventListener("input", syncConfigDir);

@@ -51,7 +51,7 @@ Python ランタイムと同梱 Python を除去し、TLS は OpenSSL に依存�
 - [x] 隔離実行のサブスク認証では、provider ごとの Kotoyose 専用 `config_dir` で公式 CLI がログインする形を標準とし、既定値と警告で案内する。
 - [x] v2.1 のネットワークは Host と共有し、宛先を制限しない。
 
-決定の詳細は [ADR 0014](adr/0014-isolated-execution.md) を参照。
+隔離接続のログイン手順は [利用ガイド](usage-guide.md#隔離実行のサブスク認証) を参照。
 
 ### v2.2 以降
 
@@ -61,13 +61,14 @@ Python ランタイムと同梱 Python を除去し、TLS は OpenSSL に依存�
 
 Console と同じ表示部品と作法に Child のローカル UI を揃える。Child は変更のたびに Windows での更新と実機確認が必要なため、v2.0 では v1 の名残の削除だけを行う。
 
-- Console の表示部品 (DOM ヘルパー、カード、一覧の行、状態チップ、空・エラー表示、フォーム、削除確認) を Child から配信して使う。API とセッションは Child 独自のまま。
-- Workspace / Settings の静的 HTML フォームを部品で組み立てる形に揃え、Providers の状態チップを Host と同じ見た目にする。
-- `window.confirm` (切断・終了・未保存ポリシーの破棄) をアプリ内の確認に置き換え、未保存の変更の確認を Console と共通化する。Host MCP と Local LLM の入力をキーと値・リストの編集欄にする。
-- `selectPage`、`renderDeclarationCard`、`renderProviderPage` などの大きい関数をページ・カード単位のモジュールに分ける。
-- `tests/child_web_ui.mjs` の偽 DOM を `tests/support/fake-dom.mjs` に寄せ、Child 画面のモックサーバーで実ブラウザの smoke テストを追加する。
-- (任意) Host から配られた MCP の接続状態、skill の展開状況、承認待ちの宣言数を表示する。
-- Linux 版 Child は画面からのログインに対応せず、ログイン済みでも「ターミナルでログイン」の固定案内が出る。ログイン状態に応じた文言にする。
+- [x] Console の表示部品 (DOM ヘルパー、カード、一覧の行、状態チップ、空・エラー表示、フォーム、削除確認) を Child から配信して使う。API とセッションは Child 独自のまま。
+- [x] Workspace / Settings の静的 HTML フォームを部品で組み立てる形に揃え、Providers の状態チップを Host と同じ見た目にする。
+- [x] `window.confirm` (切断・終了・未保存ポリシーの破棄) をアプリ内の確認に置き換え、未保存の変更の確認を Console と共通化する。Host MCP と Local LLM の入力をキーと値・リストの編集欄にする。
+- [x] `selectPage`、`renderDeclarationCard`、`renderProviderPage` などの大きい関数をページ・カード単位のモジュールに分ける。
+- [x] `tests/child_web_ui.mjs` の偽 DOM を `tests/support/fake-dom.mjs` に寄せ、Child 画面のモックサーバーで実ブラウザの smoke テストを追加する。
+- [x] Linux 版 Child のログイン案内を、公式 CLI の実際のログイン状態に応じて表示する。
+
+2.2 以降の候補は、Host から配られた MCP の接続状態、skill の展開状況、承認待ちの宣言数の表示。
 
 ## v2.1: Host のビルド済みバイナリの配布
 
