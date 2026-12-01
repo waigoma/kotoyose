@@ -67,7 +67,7 @@ fn file_hash(path: &Path) -> Result<String, RuntimeError> {
     }
     Ok(hex::encode(h.finalize()))
 }
-fn platform(declaration: &ProviderDeclaration) -> Result<&PlatformPin, RuntimeError> {
+pub(crate) fn platform(declaration: &ProviderDeclaration) -> Result<&PlatformPin, RuntimeError> {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
         v => v,

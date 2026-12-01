@@ -261,7 +261,25 @@ pub fn isolated_command_with_mounts(
             cmd.arg("--bind").arg(source).arg(destination);
         }
         // ~/.local/bin のランチャーは自身の位置を基準に import する場合がある。
-        let keep_original = original.components().any(|c| c.as_os_str() == ".local")
+        // ただし途中に symlink のディレクトリを挟むと (例: Codex の
+        // `~/.codex/packages/standalone/current/bin/codex`)、sandbox 内では
+        // 実体の親しか bind されないため解決できない。その場合は実体を直接実行する。
+        let single_hop = match std::fs::read_link(&original) {
+            Err(_) => true,
+            Ok(target) => {
+                let target = if target.is_absolute() {
+                    target
+                } else {
+                    original
+                        .parent()
+                        .map(|parent| parent.join(&target))
+                        .unwrap_or(target)
+                };
+                std::path::absolute(&target).is_ok_and(|target| target == canonical)
+            }
+        };
+        let keep_original = single_hop
+            && original.components().any(|c| c.as_os_str() == ".local")
             && original.parent().is_some_and(|p| p.ends_with(".local/bin"));
         cmd.arg("--")
             .arg(if keep_original { &original } else { &canonical })

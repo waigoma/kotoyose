@@ -122,6 +122,39 @@ fn sandbox_binds_launcher_and_target_parents() {
     assert_eq!(args.last().unwrap(), &link.as_os_str());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn sandbox_execs_target_when_launcher_resolves_through_symlinked_directory() {
+    // Codex 公式インストーラーの形: ~/.local/bin/codex -> .../standalone/current/bin/codex、
+    // current -> releases/<ver>。sandbox には実体の bin しか bind されないため実体を実行する。
+    if !isolation::bwrap_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join(".local/bin");
+    let release = dir.path().join("pkg/releases/1.0/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&release).unwrap();
+    let executable = release.join("cli");
+    std::fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(
+        dir.path().join("pkg/releases/1.0"),
+        dir.path().join("pkg/current"),
+    )
+    .unwrap();
+    let link = bin.join("cli");
+    std::os::unix::fs::symlink(dir.path().join("pkg/current/bin/cli"), &link).unwrap();
+    let cmd = isolation::isolated_command(link.to_str().unwrap(), &[], None, Surface::Read, None)
+        .unwrap();
+    let args: Vec<_> = cmd.as_std().get_args().collect();
+    let canonical = executable.canonicalize().unwrap();
+    assert_eq!(args.last().unwrap(), &canonical.as_os_str());
+    assert!(args.windows(3).any(|a| a[0] == "--ro-bind"
+        && a[1] == canonical.parent().unwrap().as_os_str()
+        && a[2] == canonical.parent().unwrap().as_os_str()));
+}
+
 #[tokio::test]
 async fn acp_subscription_environment_and_path() {
     for use_home in [false, true] {
@@ -174,31 +207,17 @@ v=read();reply(v,{'stopReason':'end_turn'})
 }
 
 #[test]
-fn discovery_registers_grok_aliases_and_preserves_configuration() {
+fn discovery_sets_host_root_and_preserves_configuration() {
     let dir = tempfile::tempdir().unwrap();
-    let tool = dir.path().join("tools/grok/1.0/grok");
-    std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
-    std::fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut dispatcher = RuntimeDispatcher::default();
     dispatcher
         .acp_commands
         .insert("grok-build".into(), vec!["configured".into()]);
     dispatcher.discover_host_acp_commands(Some(dir.path()));
-    for alias in ["grok", "grok-cli"] {
-        let command = &dispatcher.acp_commands[alias];
-        assert_eq!(command[1], "acp");
-        // PATH のホストインストールは tools より優先される。
-        if !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| {
-            ["grok", "grok-cli", "grok-build"]
-                .iter()
-                .any(|name| dir.join(name).is_file())
-        }) {
-            assert_eq!(command[0], tool.to_string_lossy());
-        }
-    }
+    assert_eq!(dispatcher.host_acp_data_dir.as_deref(), Some(dir.path()));
     assert_eq!(dispatcher.acp_commands["grok-build"], ["configured"]);
-    dispatcher.discover_host_acp_commands(Some(dir.path()));
+    dispatcher.discover_host_acp_commands(None);
+    assert!(dispatcher.host_acp_data_dir.is_none());
     assert_eq!(dispatcher.acp_commands["grok-build"], ["configured"]);
 }
 

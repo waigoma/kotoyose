@@ -490,7 +490,11 @@ pub(crate) async fn execute(
                 if let Some(driver) = state.drivers.get(&alias.connection) {
                     state.runtime.run_with_driver(driver.as_ref(), req).await
                 } else {
-                    state.runtime.run_turn(connection, req).await
+                    let declarations = state.declarations.read().await.clone();
+                    state
+                        .runtime
+                        .run_turn_with_declarations(connection, req, &declarations)
+                        .await
                 }
             }
         };

@@ -5,7 +5,7 @@ use crate::{
 use async_trait::async_trait;
 use futures_util::{Stream, StreamExt};
 use kotoyose_domain::{ApprovalMode, Connection, Driver, McpServer, Surface, TurnEvent};
-use kotoyose_protocol::ChatMessage;
+use kotoyose_protocol::{ChatMessage, ProviderDeclaration};
 use std::{
     collections::{BTreeMap, HashMap},
     pin::Pin,
@@ -62,63 +62,40 @@ impl SessionStateCache {
 #[derive(Default)]
 pub struct RuntimeDispatcher {
     pub sessions: Arc<SessionStateCache>,
-    /// provider ID ごとの検証済み managed command。
+    /// provider ID ごとの明示的なコマンド上書き。宣言による解決より優先する。
     pub acp_commands: BTreeMap<String, Vec<String>>,
+    /// Host ACP の tools を含むデータディレクトリ。None は HOME 配下の既定値。
+    pub host_acp_data_dir: Option<std::path::PathBuf>,
 }
 impl RuntimeDispatcher {
-    /// PATH と既定データディレクトリから ACP コマンドを探索して構築する。
+    /// 既定の Host ACP 探索先を使い、コマンドは turn ごとに解決する。
     pub fn with_host_acp_discovery() -> Self {
         let mut dispatcher = Self::default();
         dispatcher.discover_host_acp_commands(None);
         dispatcher
     }
 
-    /// PATH と tools/grok/*/grok を探索する。既存の provider 設定は保持する。
+    /// Host ACP の探索先を設定する。実際の解決は model / surface が確定した turn ごとに行う。
     pub fn discover_host_acp_commands(&mut self, kotoyose_data_dir: Option<&std::path::Path>) {
-        for names in [
-            &["cursor", "cursor-cli"][..],
-            &["agy", "agy-cli", "antigravity", "antigravity-cli"][..],
-            &["grok", "grok-cli", "grok-build"][..],
-        ] {
-            let found = names
-                .iter()
-                .find_map(|name| crate::isolation::find_executable(name));
-            let found = found.or_else(|| {
-                if names[0] != "grok" {
-                    return None;
-                }
-                let dir = kotoyose_data_dir
-                    .map(std::path::Path::to_path_buf)
-                    .or_else(|| {
-                        std::env::var_os("HOME").map(|home| {
-                            std::path::PathBuf::from(home).join(".local/share/kotoyose")
-                        })
-                    })?;
-                let mut entries: Vec<_> = std::fs::read_dir(dir.join("tools/grok"))
-                    .ok()?
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.path().join("grok"))
-                    .collect();
-                entries.sort();
-                entries
-                    .into_iter()
-                    .find_map(|path| path.to_str().and_then(crate::isolation::find_executable))
-            });
-            if let Some(path) = found {
-                for alias in names {
-                    self.acp_commands
-                        .entry((*alias).into())
-                        .or_insert_with(|| vec![path.to_string_lossy().into_owned(), "acp".into()]);
-                }
-            }
-        }
+        self.host_acp_data_dir = kotoyose_data_dir.map(std::path::Path::to_path_buf);
     }
 
     /// ローカル / 隔離接続を開始する。child は専用 executor へ委ねる。
     pub async fn run_turn(
         &self,
         connection: &Connection,
+        req: TurnRequest,
+    ) -> Result<TurnStream, RuntimeError> {
+        self.run_turn_with_declarations(connection, req, &[]).await
+    }
+
+    /// Host 宣言を bundled 宣言より優先し、turn の model / surface で ACP コマンドを構築する。
+    /// 宣言または実行ファイルを解決できない場合は ProviderError を返す。
+    pub async fn run_turn_with_declarations(
+        &self,
+        connection: &Connection,
         mut req: TurnRequest,
+        declarations: &[ProviderDeclaration],
     ) -> Result<TurnStream, RuntimeError> {
         if !matches!(
             connection.on,
@@ -133,15 +110,20 @@ impl RuntimeDispatcher {
             Driver::Openai => Box::new(OpenAiDriver::new(connection.auth.clone())),
             Driver::Claude => Box::new(ClaudeDriver::new(connection.auth.clone())),
             Driver::Codex => Box::new(CodexDriver::new(connection.auth.clone())),
-            Driver::Acp => Box::new(AcpDriver::with_auth(
-                self.acp_commands
-                    .get(connection.provider.as_deref().unwrap_or_default())
-                    .cloned()
-                    .ok_or_else(|| {
-                        RuntimeError::ProviderError("ACP managed command is not configured".into())
-                    })?,
-                connection.auth.clone(),
-            )),
+            Driver::Acp => {
+                let provider = connection.provider.as_deref().unwrap_or_default();
+                let command = match self.acp_commands.get(provider) {
+                    Some(command) => command.clone(),
+                    None => crate::host_acp::resolve_command(
+                        provider,
+                        declarations,
+                        &req.model,
+                        req.surface,
+                        self.host_acp_data_dir.as_deref(),
+                    )?,
+                };
+                Box::new(AcpDriver::with_auth(command, connection.auth.clone()))
+            }
         };
         self.run_with_driver(driver.as_ref(), req).await
     }
