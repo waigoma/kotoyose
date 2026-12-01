@@ -1402,6 +1402,7 @@ dependencies = [
  "kotoyose-runtime",
  "kotoyose-storage",
  "libc",
+ "mimalloc",
  "rcgen",
  "regex",
  "reqwest",
