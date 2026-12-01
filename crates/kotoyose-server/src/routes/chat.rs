@@ -207,7 +207,9 @@ pub(crate) async fn execute(
                 })
                 .transpose()?
             };
-            if let (Some(policy), Some(cwd)) = (&policy, &cwd) {
+            // client の workspace_roots はリクエストで指定された cwd だけを制限する (v1 と同じ)。
+            // alias 設定の cwd は管理者が決めた値で、client が使える alias は aliases で絞られている。
+            if let (Some(policy), Some(cwd), Some(_)) = (&policy, &cwd, &body.cwd) {
                 let mut allowed = false;
                 for root in &policy.workspace_roots {
                     allowed |= if on_child {

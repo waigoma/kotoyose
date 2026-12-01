@@ -126,9 +126,9 @@ fn client_alias_place_surface_scope_and_workspace_boundaries() {
     c.aliases.get_mut("agent").unwrap().surface = Surface::Write;
     assert!(authorize_alias(&client, "agent", &c).is_err());
     client.max_surface = Surface::Write;
+    // alias 設定の cwd は client workspace_roots で制限しない (空の roots でも利用できる)。
     c.aliases.get_mut("agent").unwrap().cwd = Some("/work/app".into());
-    assert!(authorize_alias(&client, "agent", &c).is_err());
-    client.workspace_roots.push("/work".into());
+    assert!(client.workspace_roots.is_empty());
     assert!(authorize_alias(&client, "agent", &c).is_ok());
     assert!(authorize_scope(&client, "sessions:export").is_err());
     client.scopes.push("sessions:export".into());

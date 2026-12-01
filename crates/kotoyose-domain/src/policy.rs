@@ -96,8 +96,9 @@ pub fn validate_cwd(
         "cwd outside allowed roots".into(),
     ))
 }
-/// 具体的な alias を認可する。pool 経由の許可・place・surface・設定 cwd を照合する。
-/// リクエスト cwd は別途 validate_cwd と client workspace_roots の両方で検証する。
+/// 具体的な alias を認可する。pool 経由の許可・place・surface を照合する。
+/// alias 設定の cwd は管理者の決定として信頼し、client workspace_roots では制限しない (v1 と同じ)。
+/// リクエストで指定された cwd は別途 validate_cwd と client workspace_roots の両方で検証する。
 pub fn authorize_alias<'a>(
     client: &ClientPolicy,
     alias_name: &str,
@@ -115,17 +116,6 @@ pub fn authorize_alias<'a>(
         return Err(DomainError::PermissionDenied(
             "alias exceeds client policy".into(),
         ));
-    }
-    if let Some(cwd) = &alias.cwd {
-        let mut allowed = false;
-        for root in &client.workspace_roots {
-            allowed |= path_within(cwd, root)?;
-        }
-        if !allowed {
-            return Err(DomainError::PermissionDenied(
-                "cwd outside client workspace roots".into(),
-            ));
-        }
     }
     Ok(alias)
 }

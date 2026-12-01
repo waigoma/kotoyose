@@ -1772,6 +1772,59 @@ async fn host_cwd_expands_tilde_before_containment() {
 }
 
 #[tokio::test]
+async fn client_roots_limit_only_request_cwd_not_alias_cwd() {
+    // v1 と同じく、client の workspace_roots は alias 設定の cwd を制限しない。
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("ws/sub")).unwrap();
+    let workspace = root.path().canonicalize().unwrap().join("ws");
+    let mut config = config();
+    let alias = config.aliases.get_mut("fast").unwrap();
+    alias.cwd = Some(workspace.to_string_lossy().into_owned());
+    alias.allow_cwd_override = true;
+    config
+        .clients
+        .get_mut("caller")
+        .unwrap()
+        .workspace_roots
+        .clear();
+    let (state, capture) = capture_state(config);
+    let (_, key) = state
+        .api_keys
+        .create("empty-roots", Some("caller"))
+        .await
+        .unwrap();
+    let app = build_router(state);
+
+    let models =
+        json_body(send(&app, request("GET", "/v1/models", json!({}), Some(&key))).await).await;
+    assert!(
+        models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == "fast"),
+        "{models}"
+    );
+    let response = send(
+        &app,
+        chat("/v1/chat/completions", "fast", false, Some(&key)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(capture.take().cwd.as_deref(), workspace.to_str());
+
+    // リクエストで cwd を指定した場合は、従来どおり client の workspace_roots で拒否する。
+    let requested = workspace.join("sub").to_string_lossy().into_owned();
+    let response = send(
+        &app,
+        chat_with_cwd("/v1/chat/completions", &requested, Some(&key)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(capture.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn fixed_conversation_key_applies_only_without_request_key() {
     let mut config = config();
     for name in ["fast", "primary"] {
