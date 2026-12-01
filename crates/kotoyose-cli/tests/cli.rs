@@ -19,7 +19,7 @@ fn check_example_version_and_validation_errors() {
     assert!(!String::from_utf8_lossy(&output.stdout).contains("YOUR_MCP_TOKEN"));
     let output = cli().arg("version").output().unwrap();
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("2.0.0"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains(env!("CARGO_PKG_VERSION")));
     assert!(
         !cli()
             .args(["validate-config", input])
