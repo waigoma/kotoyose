@@ -60,6 +60,15 @@ Console と同じ表示部品と作法に Child のローカル UI を揃える�
 - (任意) Host から配られた MCP の接続状態、skill の展開状況、承認待ちの宣言数を表示する。
 - Linux 版 Child は画面からのログインに対応せず、ログイン済みでも「ターミナルでログイン」の固定案内が出る。ログイン状態に応じた文言にする。
 
+## v2.1: Host のビルド済みバイナリの配布
+
+Host は利用者が `cargo build --release` する必要がある。Child と同じく、ビルド済みのバイナリを Release に添付する。
+
+- `kotoyose-<版>-linux-x64.tar.gz` と SHA-256 を添付する。中身は `kotoyose-server`、`kotoyose-cli`、`config.v2.example.yml`、`.env.example`、ライセンス。Console はバイナリに埋め込み済み。PostgreSQL と provider の CLI は利用者が用意する。
+- 対象は Linux x64 (隔離実行が bwrap 前提のため)。ビルド方法は musl の静的リンクを第一候補とし、ネイティブ依存 (ring・SQLite・zstd) のビルドと性能を確認する。難しければ、古い glibc の環境でビルドする。
+- 公開 workflow の安定化と合わせて行う。2.0.1 では apt のミラーが遅く、30 分の制限で打ち切られた。制限時間の延長と、apt のインストールを 1 回にまとめる。
+- README のクイックスタートに、ダウンロードして使う手順を追加する (ソースからのビルド手順は残す)。
+
 ## リリース後の確認対象
 
 旧 ACP エージェントコマンドと実行 API v1 の契約文書は、現行 Rust バイナリの提供範囲と区別します。
