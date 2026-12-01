@@ -45,6 +45,9 @@ pem = "4"
 x509-parser = "0.18"
 http-body-util = "0.1"
 
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc.workspace = true
+
 [dev-dependencies]
 axum.workspace = true
 base64.workspace = true
