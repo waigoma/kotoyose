@@ -109,10 +109,11 @@ mkdir -p "$dir"
 CLAUDE_CONFIG_DIR="$dir" claude auth login
 CODEX_HOME="$dir" codex login
 
-# ACP の例。Cursor の実行名は導入した CLI に合わせます。
-HOME="$dir" cursor-agent login
-HOME="$dir" grok login
-HOME="$dir" agy login
+# ACP の CLI。Kotoyose は隔離実行で次の環境変数をそろえて渡すので、ログイン時も同じにする。
+acp_env=(HOME="$dir" XDG_CONFIG_HOME="$dir/.config" XDG_DATA_HOME="$dir/.local/share" GROK_HOME="$dir" CURSOR_CONFIG_DIR="$dir")
+env "${acp_env[@]}" agent login                         # Cursor
+env "${acp_env[@]}" grok login --device-auth            # Grok Build
+env "${acp_env[@]}" agy -p /usage --output-format json  # Antigravity (表示されるコードを貼り付けてログイン)
 ```
 
 ## Library (prompt・skill・MCP)
