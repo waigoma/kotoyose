@@ -274,7 +274,19 @@ pub(crate) async fn execute(
                 )
                 .await?
             };
-            let system_prompt: Vec<_> = system.iter().chain(&host_skills.blocks).cloned().collect();
+            let mut system_prompt: Vec<_> =
+                system.iter().chain(&host_skills.blocks).cloned().collect();
+            if cfg!(target_os = "linux")
+                && isolated
+                && !on_child
+                && connection.driver != Driver::Openai
+            {
+                system_prompt.push(kotoyose_runtime::sandbox_prompt::execution_environment(
+                    cwd.as_deref(),
+                    surface,
+                    &host_skills.mounts,
+                ));
+            }
             let (resolved_secret, mut output_secrets) =
                 super::admin_provider_auth::execution_secrets(
                     &state,

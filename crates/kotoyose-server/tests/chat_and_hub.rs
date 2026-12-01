@@ -1873,6 +1873,10 @@ async fn fixed_conversation_key_applies_only_without_request_key() {
     }
 }
 
+const EXECUTION_ENVIRONMENT_HEADER: &str = "\n\n# Execution environment\n";
+const EXECUTION_ENVIRONMENT_INTRO: &str = "You are running inside an isolated sandbox. Only the paths listed here are visible from the host.";
+const EXECUTION_ENVIRONMENT_FOOTER: &str = "- Scratch space: /tmp is writable and is discarded when the turn ends.\n- Everything else on the host filesystem is not visible, and files written outside the paths above are discarded when the turn ends.\n- Network: outbound access is not restricted.";
+
 #[tokio::test]
 async fn restricted_data_policy_strips_capabilities_on_host_turns() {
     let files = tempfile::tempdir().unwrap();
@@ -1939,6 +1943,23 @@ async fn restricted_data_policy_strips_capabilities_on_host_turns() {
                     place == Placement::Isolated || (!allowed && driver != Driver::Openai)
                 );
                 let system = req.system_prompt.as_deref().unwrap();
+                let (system, environment) = system
+                    .split_once(EXECUTION_ENVIRONMENT_HEADER)
+                    .map_or((system, None), |(base, environment)| {
+                        (base, Some(environment))
+                    });
+                let expected_environment = (cfg!(target_os = "linux")
+                    && req.isolated
+                    && driver != Driver::Openai)
+                    .then(|| {
+                        let mounts = if allowed {
+                            format!("- Working directory (writable): {}\n- Skills (read-only): /run/kotoyose/skills. You may read any file under this directory.", req.cwd.as_deref().unwrap())
+                        } else {
+                            "- Working directory: none is mounted.".to_owned()
+                        };
+                        format!("{EXECUTION_ENVIRONMENT_INTRO}\n{mounts}\n{EXECUTION_ENVIRONMENT_FOOTER}")
+                    });
+                assert_eq!(environment, expected_environment.as_deref());
                 if !allowed {
                     assert_eq!(system, "base prompt");
                 } else if driver == Driver::Openai {
@@ -1989,11 +2010,13 @@ async fn host_skills_extend_the_system_prompt() {
         let response = send(&app, chat("/admin/chat/completions", "fast", false, None)).await;
         assert_eq!(response.status(), StatusCode::OK);
         let req = capture.take();
-        // 付属ファイルのない skill の inline は従来と同じ本文。
-        assert_eq!(
-            req.system_prompt.as_deref(),
-            Some("base prompt\n\n# Skill: review\n\nskill instructions")
-        );
+        let mut expected = "base prompt\n\n# Skill: review\n\nskill instructions".to_owned();
+        if cfg!(target_os = "linux") && place == Placement::Isolated {
+            expected.push_str(&format!(
+                "{EXECUTION_ENVIRONMENT_HEADER}{EXECUTION_ENVIRONMENT_INTRO}\n- Working directory: none is mounted.\n- Skills (read-only): /run/kotoyose/skills. You may read any file under this directory.\n{EXECUTION_ENVIRONMENT_FOOTER}"
+            ));
+        }
+        assert_eq!(req.system_prompt.as_deref(), Some(expected.as_str()));
         assert_eq!(
             req.read_only_mounts.len(),
             usize::from(place == Placement::Isolated)
@@ -2053,8 +2076,18 @@ async fn host_index_mode_lists_materialized_skills() {
             source.clone()
         };
         for req in requests {
+            let system = req.system_prompt.as_deref().unwrap();
+            let (system, environment) = system
+                .split_once(EXECUTION_ENVIRONMENT_HEADER)
+                .map_or((system, None), |(base, environment)| {
+                    (base, Some(environment))
+                });
             assert_eq!(
-                req.system_prompt.as_deref(),
+                environment.is_some(),
+                cfg!(target_os = "linux") && place == Placement::Isolated
+            );
+            assert_eq!(
+                Some(system),
                 Some(
                     format!(
                         "base prompt\n\n# Skills\nThe following skills are available. Read a skill's SKILL.md before using it; read files under its directory only when needed.\n- review: Review a change — {}",
