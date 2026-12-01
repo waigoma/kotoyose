@@ -370,7 +370,13 @@ FunctionEnd
 
 Function CheckDirectory
 directory_start:
+    ; GetFullPathName returns an empty string for a path that does not exist yet,
+    ; which is the normal case for a fresh install. Keep the chosen path then.
+    StrCpy $0 $INSTDIR
     GetFullPathName $INSTDIR "$INSTDIR"
+    ${If} $INSTDIR == ""
+        StrCpy $INSTDIR $0
+    ${EndIf}
     ${GetRoot} "$INSTDIR" $0
     ${If} $0 == ""
     ${OrIf} $INSTDIR == "$0"
@@ -386,7 +392,11 @@ directory_start:
         ReadRegStr $PreviousVersion HKCU "${ARP}" "DisplayVersion"
     ${EndIf}
     ${If} $1 != ""
+        StrCpy $2 $1
         GetFullPathName $1 "$1"
+        ${If} $1 == ""
+            StrCpy $1 $2
+        ${EndIf}
         ${If} $INSTDIR != $1
             ${If} ${FileExists} "$1\Uninstall.exe"
             ${OrIf} ${FileExists} "$1\$PreviousVersion\bin\kotoyose-child-app.exe"
