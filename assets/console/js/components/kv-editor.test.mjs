@@ -1,36 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { installFakeDom } from "../../../../tests/support/fake-dom.mjs";
 
-// Just enough DOM for el(): elements with children, attributes, listeners, and a text value.
-class FakeNode {
-  constructor(tag) {
-    this.tag = tag;
-    this.children = [];
-    this.attributes = {};
-    this.listeners = {};
-    this.value = "";
-    this.hidden = false;
-    this.text = "";
-  }
-  get textContent() { return this.text + this.children.map((child) => child.textContent).join(""); }
-  set textContent(text) { this.text = text; this.children = []; }
-  append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
-  remove() { if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this); }
-  setAttribute(name, value) {
-    this.attributes[name] = value;
-    if (name === "value") this.value = value;
-    if (name === "hidden") this.hidden = true;
-  }
-  addEventListener(name, callback) { (this.listeners[name] ??= []).push(callback); }
-  dispatchEvent(event) { for (const callback of this.listeners[event.type] || []) callback(event); return true; }
-  fire(name) { this.dispatchEvent({ type: name }); }
-  all(tag) { return this.children.flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.all(tag)]); }
-}
-globalThis.Node = FakeNode;
-globalThis.document = {
-  createElement: (tag) => new FakeNode(tag),
-  createTextNode: (text) => Object.assign(new FakeNode("#text"), { text: String(text) }),
-};
+installFakeDom();
 
 const { kvEditor, MASKED_VALUE } = await import("./kv-editor.js");
 
@@ -94,4 +66,27 @@ test("credential-looking keys with a direct value show the Secrets hint", () => 
   const [auth, accept] = rowsOf(editor).map(controls);
   assert.equal(auth.hint.hidden, false);
   assert.equal(accept.hint.hidden, true);
+});
+
+test("renaming the key of a hidden value asks for the value again instead of sending the mask", () => {
+  const editor = kvEditor({ value: { API_KEY: MASKED_VALUE } });
+  const row = rowsOf(editor)[0];
+  const { key, value } = controls(row);
+  const rekey = row.all("p")[1];
+  assert.equal(rekey.hidden, true);
+  key.value = "NEW_KEY";
+  key.fire("input");
+  assert.equal(rekey.hidden, false);
+  assert.equal(rekey.textContent, "Re-enter the value for the renamed key.");
+  assert.equal(value.attributes.placeholder, "Value", "the field no longer claims a stored value");
+  assert.throws(() => editor.read(), /Re-enter the value for NEW_KEY/, "the mask is never sent under another key");
+  value.value = "typed again";
+  value.fire("input");
+  assert.equal(rekey.hidden, true);
+  assert.deepEqual(editor.read(), { NEW_KEY: "typed again" });
+  key.value = "API_KEY";
+  value.value = "";
+  key.fire("input");
+  assert.deepEqual(editor.read(), { API_KEY: MASKED_VALUE }, "back under its own key, the stored value is kept");
+  assert.equal(value.attributes.placeholder, "set (hidden)");
 });

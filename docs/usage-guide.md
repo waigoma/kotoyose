@@ -147,6 +147,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
 ```
 
+管理コンソールの単体テストは `tests/support/fake-dom.mjs` の共通 fake DOM 上で動きます。
+実ブラウザでの smoke test (`tests/smoke/console-smoke.mjs`) は上の `node --test` には含めず、起動中のサーバーに対して手で実行します。
+Playwright と Chrome が必要です。
+コンソールが送る書き込み (GET 以外の `/admin/` 要求) はすべてブラウザ内で横取りして 200 を返すため、サーバーの設定は変わりません。
+
+```sh
+KOTOYOSE_SMOKE_PASSWORD=<管理パスワード> node tests/smoke/console-smoke.mjs http://127.0.0.1:8099
+```
+
+`KOTOYOSE_SMOKE_USER` (既定 `kotoyose-service`)、`PLAYWRIGHT_NODE_MODULES` (`playwright` を含むディレクトリ、既定 `npm root -g`)、`CHROME_PATH` (既定 `/usr/bin/google-chrome`) で環境に合わせます。
+対象サーバーには、alias が使う prompt、prompt を 2 つ以上持つ alias、MCP サーバーが 1 つ以上必要です。
+
 公開エクスポートのスクリプトには Python 3 が必要です。
 これは Host / Child のランタイム依存ではありません。
 

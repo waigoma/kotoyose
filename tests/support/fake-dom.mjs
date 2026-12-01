@@ -1,0 +1,178 @@
+// The fake DOM every console unit test runs on: just enough of Element / document for js/core/dom.js `el()`, the
+// components and the pages. Call installFakeDom() before importing console modules (they read the globals lazily,
+// but the tests import them dynamically after this anyway).
+//
+// Events: `fire(name, event)` runs the element's listeners (synchronously started, awaited together), then bubbles to
+// the parent when `event.bubbles` is set and no listener stopped it (`stopped`, or a real Event's `cancelBubble`).
+// It returns a promise, so tests can `await node.fire("click")` and see async handlers finish.
+// Queries match tag names only: `querySelectorAll("button")`, `closest("a, button")`.
+
+/** A text node: an element with tag "#text" whose `text` is its content. */
+function textNode(text) {
+  return Object.assign(new FakeElement("#text"), { text: String(text) });
+}
+
+function classList() {
+  const names = new Set();
+  return {
+    add: (...items) => { for (const item of items) names.add(item); },
+    remove: (...items) => { for (const item of items) names.delete(item); },
+    contains: (item) => names.has(item),
+    toggle: (item, force) => {
+      const on = force === undefined ? !names.has(item) : Boolean(force);
+      if (on) names.add(item); else names.delete(item);
+      return on;
+    },
+  };
+}
+
+export class FakeElement {
+  constructor(tag) {
+    this.tag = tag;
+    this.attributes = {};
+    this.children = [];
+    this.listeners = {};
+    this.parent = null;
+    this.text = "";
+    this.value = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this.open = false;
+    this.className = "";
+    this.scrollTop = 0;
+    this.scrollHeight = 100;
+    this.clientHeight = 100;
+    this.style = {
+      setProperty(name, value) { this[name] = value; },
+      removeProperty(name) { delete this[name]; },
+    };
+    this.classList = classList();
+  }
+
+  set innerHTML(_value) { throw new Error("innerHTML is forbidden in the console"); }
+
+  get parentNode() { return this.parent; }
+  get parentElement() { return this.parent; }
+  get isConnected() { return this === globalThis.document?.body || Boolean(this.parent?.isConnected); }
+  get textContent() { return this.text + this.children.map((child) => child.textContent).join(""); }
+  set textContent(text) {
+    this.text = text === null || text === undefined ? "" : String(text);
+    this.replaceChildren();
+  }
+
+  append(...children) {
+    for (const item of children) {
+      const child = item instanceof FakeElement ? item : textNode(item);
+      if (child.parent) child.parent.children = child.parent.children.filter((node) => node !== child);
+      child.parent = this;
+      this.children.push(child);
+    }
+  }
+
+  replaceChildren(...children) {
+    for (const child of this.children) child.parent = null;
+    this.children = [];
+    this.scrollTop = 0;
+    this.append(...children);
+  }
+
+  remove() {
+    if (!this.parent) return;
+    this.parent.children = this.parent.children.filter((child) => child !== this);
+    this.parent = null;
+  }
+
+  contains(node) {
+    for (let current = node; current; current = current.parent) if (current === this) return true;
+    return false;
+  }
+
+  setAttribute(name, value) {
+    this.attributes[name] = value;
+    if (name === "value") this.value = value;
+    if (name === "checked" || name === "hidden" || name === "disabled") this[name] = true;
+  }
+
+  getAttribute(name) { return this.attributes[name] ?? null; }
+
+  removeAttribute(name) {
+    delete this.attributes[name];
+    if (name === "checked" || name === "hidden" || name === "disabled") this[name] = false;
+  }
+
+  focus() { globalThis.document.activeElement = this; }
+  click() { return this.fire("click"); }
+  addEventListener(name, callback) { (this.listeners[name] ??= []).push(callback); }
+
+  removeEventListener(name, callback) {
+    if (this.listeners[name]) this.listeners[name] = this.listeners[name].filter((item) => item !== callback);
+  }
+
+  dispatchEvent(event) { return this.fire(event.type, event); }
+
+  async fire(name, event = {}) {
+    await Promise.all((this.listeners[name] || []).slice().map((callback) => callback(event)));
+    if (event.bubbles && !event.stopped && !event.cancelBubble) await this.parent?.fire(name, event);
+  }
+
+  querySelectorAll(tag) {
+    return this.children.flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag)]);
+  }
+
+  querySelector(tag) { return this.querySelectorAll(tag)[0] ?? null; }
+
+  /** Same as querySelectorAll (a shorter name some tests use). */
+  all(tag) { return this.querySelectorAll(tag); }
+
+  closest(selector) {
+    const tags = selector.split(",").map((part) => part.trim());
+    for (let node = this; node; node = node.parent) if (tags.includes(node.tag)) return node;
+    return null;
+  }
+}
+
+/**
+ * Install the fake `Node`, `document` and `window` globals.
+ * @param {object} [options]
+ * @param {object} [options.window] the `window` object (default `{}`); tests add what they need
+ * @returns {{ document: object, body: FakeElement }}
+ */
+export function installFakeDom({ window = {} } = {}) {
+  const listeners = {};
+  const body = new FakeElement("body");
+  const document = {
+    body,
+    activeElement: null,
+    createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
+    createTextNode: (text) => textNode(text),
+    addEventListener: (name, callback) => { (listeners[name] ??= []).push(callback); },
+    removeEventListener: (name, callback) => {
+      if (listeners[name]) listeners[name] = listeners[name].filter((item) => item !== callback);
+    },
+    /** Run the document-level listeners (Esc on the side peek, …). */
+    fire: async (name, event = {}) => {
+      await Promise.all((listeners[name] || []).slice().map((callback) => callback(event)));
+    },
+    querySelector: () => null,
+    getElementById: (id) => {
+      const search = (node) => {
+        if (node.attributes?.id === id) return node;
+        for (const child of node.children) {
+          const found = search(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      return search(body);
+    },
+  };
+  globalThis.Node = FakeElement;
+  globalThis.document = document;
+  globalThis.window = window;
+  return { document, body };
+}
+
+/** Let pending promise callbacks and timers of zero delay run. */
+export const flush = () => new Promise((resolve) => setImmediate(resolve));

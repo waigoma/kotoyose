@@ -31,6 +31,9 @@ export function parseHash(hash, pageKeys, fallback = "dashboard") {
  * @param {(args: { page: string, data: object }) => { main: HTMLElement, context: object } | null} options.frame
  *   draws the shell and returns the page container plus context for the page, or null when nothing more can render
  * @param {object} [options.hooks] lifecycle callbacks:
+ *   `beforeNavigate({ from, to })` before a hash change is followed (a click on an in-app link, Back / Forward, a
+ *   typed address): return true to go on, false to stay, or a promise of either (the address shows `from` while it
+ *   is pending, and `to` is followed once it resolves true; the latest target wins when asked again meanwhile),
  *   `navigate({ page, pageChanged })` before loading, `beforePage()` right before rendering,
  *   `afterPage(main)` once the page rendered, `missingPage()` when there is no renderer
  */
@@ -39,6 +42,10 @@ export function createRouter({ pages, fallback = "dashboard", load, frame, hooks
   let generation = 0;
   let cleanupPage = null;
   let currentPage = null;
+  let shownHash = null; // the hash of the latest render; a blocked navigation puts it back
+  let allowedHash = null; // a hash the guard already agreed to (followed after the question)
+  let asking = null;
+  let askedTarget = null;
 
   function runCleanup() {
     if (!cleanupPage) return;
@@ -53,6 +60,7 @@ export function createRouter({ pages, fallback = "dashboard", load, frame, hooks
 
   async function render({ notice } = {}) {
     const run = ++generation;
+    shownHash = location.hash;
     runCleanup();
     const { page, rest, query } = parseHash(location.hash, pageKeys, fallback);
     hooks.navigate?.({ page, pageChanged: Boolean(currentPage && currentPage !== page) });
@@ -79,11 +87,67 @@ export function createRouter({ pages, fallback = "dashboard", load, frame, hooks
     hooks.afterPage?.(main);
   }
 
+  /**
+   * Ask `beforeNavigate` about going to `to`: true to go on now, false to stay, or a promise while the question is
+   * open. A yes then follows the latest target itself (allowedHash + location.hash); the promise resolves afterwards.
+   */
+  function ask(to) {
+    if (asking) {
+      askedTarget = to;
+      return false;
+    }
+    const verdict = hooks.beforeNavigate ? hooks.beforeNavigate({ from: shownHash, to }) : true;
+    if (verdict === true || verdict === undefined) return true;
+    if (!verdict || typeof verdict.then !== "function") return false;
+    askedTarget = to;
+    asking = Promise.resolve(verdict).then((proceed) => {
+      asking = null;
+      if (proceed && askedTarget !== location.hash) {
+        allowedHash = askedTarget;
+        location.hash = askedTarget;
+      }
+    }, () => { asking = null; });
+    return asking;
+  }
+
+  /** A hash change (Back, Forward, a typed address, code): a held one shows the last rendered hash meanwhile. */
+  function onHashChange() {
+    const to = location.hash;
+    if (to === allowedHash) {
+      allowedHash = null;
+      return render();
+    }
+    const answer = ask(to);
+    if (answer === true) return render();
+    restore();
+    return answer || Promise.resolve();
+  }
+
+  /**
+   * A click on an in-app link (`<a href="#/…">`), asked before the hash changes: a held link adds no history entry,
+   * so Back still goes where it did.
+   */
+  function onClick(event) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target?.closest?.("a[href]");
+    const href = link?.getAttribute("href");
+    if (!href || !href.startsWith("#") || link.getAttribute("target") || href === location.hash) return;
+    if (ask(href) !== true) event.preventDefault();
+  }
+
+  /** Show the last rendered hash again without a new history entry (replaceState fires no hashchange). */
+  function restore() {
+    if (shownHash !== null && location.hash !== shownHash) history.replaceState(history.state, "", shownHash || "#");
+  }
+
   return {
     render,
+    onHashChange,
+    onClick,
     /** Listen for hash changes, default to the fallback page, and draw the first page. */
     start() {
-      window.addEventListener("hashchange", () => { render(); });
+      window.addEventListener("hashchange", () => { onHashChange(); });
+      document.addEventListener("click", onClick, true);
       if (!location.hash) history.replaceState(null, "", `#/${fallback}`);
       return render();
     },

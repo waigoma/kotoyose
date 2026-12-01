@@ -1,77 +1,9 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
+import { installFakeDom } from "./support/fake-dom.mjs";
 
-class Element {
-  constructor(tag) {
-    this.tag = tag;
-    this.attributes = {};
-    this.children = [];
-    this.listeners = {};
-    this.text = "";
-    this.value = "";
-    this.hidden = false;
-    this.disabled = false;
-    this.classList = { add() {} };
-  }
-
-  get parentNode() { return this.parent; }
-  get isConnected() { return this === document.body || Boolean(this.parent?.isConnected); }
-  get textContent() { return this.text + this.children.map((child) => child.textContent).join(""); }
-  set textContent(text) { this.text = text; this.replaceChildren(); }
-
-  append(...children) {
-    const nodes = children.map((child) => child instanceof Element ? child : Object.assign(new Element("#text"), { text: String(child) }));
-    for (const child of nodes) child.parent = this;
-    this.children.push(...nodes);
-  }
-
-  replaceChildren(...children) {
-    for (const child of this.children) child.parent = null;
-    this.children = [];
-    this.append(...children);
-  }
-
-  remove() {
-    if (!this.parent) return;
-    this.parent.children = this.parent.children.filter((child) => child !== this);
-    this.parent = null;
-  }
-
-  setAttribute(name, value) {
-    this.attributes[name] = value;
-    if (name === "value") this.value = value;
-    if (name === "checked" || name === "hidden" || name === "disabled") this[name] = true;
-  }
-
-  getAttribute(name) { return this.attributes[name] ?? null; }
-  focus() { document.activeElement = this; }
-  addEventListener(name, callback) { (this.listeners[name] ??= []).push(callback); }
-  dispatchEvent(event) { return this.fire(event.type, event); }
-
-  async fire(name, event = {}) {
-    await Promise.all((this.listeners[name] || []).map((callback) => callback(event)));
-    if (event.bubbles) await this.parent?.fire(name, event);
-  }
-
-  querySelectorAll(tag) {
-    return this.children.flatMap((child) => [
-      ...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag),
-    ]);
-  }
-}
-
-globalThis.Node = Element;
-globalThis.document = {
-  body: new Element("body"),
-  createElement: (tag) => new Element(tag),
-  createElementNS: (_ns, tag) => new Element(tag),
-  createTextNode: (text) => Object.assign(new Element("#text"), { text }),
-  addEventListener() {},
-  removeEventListener() {},
-  querySelector: () => null,
-};
-globalThis.window = {};
+installFakeDom();
 const load = (module) => import(pathToFileURL(join(process.argv[2] || join(process.cwd(), "assets/console"), "js", module)));
 const { api } = await load("core/api.js");
 const originalFetch = globalThis.fetch;
@@ -231,6 +163,31 @@ try {
   assert.match(main.textContent, /New alias/);
   assert.match(main.textContent, /model · example/);
   assert.doesNotMatch(main.textContent, /New Aliases|Native v2/);
+  destroyPeek();
+}
+// Alias references keep their saved order (prompts are concatenated in it) and can be reordered.
+{
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const { renderAliases } = await load("pages/aliases/index.js");
+  const ordered = {
+    ...config,
+    prompts: { "a-override": {}, "m-mid": {}, "z-base": {} },
+    aliases: { ordered: { connection: "host", model: "m", prompts: ["z-base", "a-override"], skills: [], mcps: [], delegates: [] } },
+  };
+  destroyPeek();
+  main.replaceChildren();
+  await renderAliases(main, { config: ordered, rest: ["ordered"], refresh: async () => {} });
+  const panel = document.body.querySelectorAll("aside")[0];
+  const form = panel.querySelectorAll("form")[0];
+  await form.fire("submit", { preventDefault() {} });
+  assert.deepEqual(writes.at(-1)[1].prompts, ["z-base", "a-override"], "saving without touching keeps the order");
+  const box = (value) => panel.querySelectorAll("input").find((node) => node.attributes.type === "checkbox" && node.value === value);
+  box("m-mid").checked = true;
+  await box("m-mid").fire("change", { bubbles: true });
+  await panel.querySelectorAll("button").find((node) => node.attributes["aria-label"] === "Move a-override up").fire("click");
+  await form.fire("submit", { preventDefault() {} });
+  assert.deepEqual(writes.at(-1)[1].prompts, ["a-override", "z-base", "m-mid"], "ticked last, then moved");
   destroyPeek();
 }
 console.log("Console v2 native CRUD tests passed");

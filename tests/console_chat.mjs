@@ -1,75 +1,9 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
+import { installFakeDom } from "./support/fake-dom.mjs";
 
-class Element {
-  constructor(tag) {
-    this.tag = tag;
-    this.attributes = {};
-    this.children = [];
-    this.listeners = {};
-    this.text = "";
-    this.value = "";
-    this.hidden = false;
-    this.disabled = false;
-    this.open = false;
-    this.className = "";
-    this.style = {};
-    this.scrollTop = 0;
-    this.scrollHeight = 100;
-    this.clientHeight = 100;
-    this.classList = {
-      _set: new Set(),
-      add(...cls) { cls.forEach((c) => this._set.add(c)); },
-      remove(...cls) { cls.forEach((c) => this._set.delete(c)); },
-      contains(c) { return this._set.has(c); },
-    };
-  }
-  get parentNode() { return this.parent; }
-  get isConnected() { return this === document.body || Boolean(this.parent?.isConnected); }
-  get textContent() { return this.text + this.children.map((c) => c.textContent).join(""); }
-  set textContent(v) { this.text = String(v); this.replaceChildren(); }
-  append(...children) {
-    for (const c of children) {
-      c.parent = this;
-      this.children.push(c);
-    }
-  }
-  replaceChildren(...children) {
-    for (const c of this.children) c.parent = null;
-    this.children = [];
-    this.scrollTop = 0;
-    this.append(...children);
-  }
-  setAttribute(k, v) {
-    this.attributes[k] = v;
-    if (k === "value") this.value = v;
-    if (k === "hidden" || k === "disabled") this[k] = true;
-  }
-  getAttribute(k) { return this.attributes[k] ?? null; }
-  focus() { document.activeElement = this; }
-  click() { return this.fire("click"); }
-  addEventListener(k, fn) { (this.listeners[k] ??= []).push(fn); }
-  dispatchEvent(ev) { return this.fire(ev.type, ev); }
-  async fire(name, ev = {}) {
-    await Promise.all((this.listeners[name] || []).map((fn) => fn(ev)));
-  }
-  querySelectorAll(tag) {
-    return this.children.flatMap((c) => [...(c.tag === tag ? [c] : []), ...c.querySelectorAll(tag)]);
-  }
-}
-
-globalThis.Node = Element;
-globalThis.document = {
-  body: new Element("body"),
-  createElement: (tag) => new Element(tag),
-  createElementNS: (_ns, tag) => new Element(tag),
-  createTextNode: (text) => Object.assign(new Element("#text"), { text }),
-  addEventListener() {},
-  removeEventListener() {},
-  querySelector: () => null,
-};
-globalThis.window = {};
+installFakeDom();
 globalThis.location = { hash: "#/chat", pathname: "/admin/ui", search: "", assign() {} };
 const historyUrls = [];
 globalThis.history = { replaceState(_s, _t, url) { historyUrls.push(url); } };

@@ -6,7 +6,7 @@ import { el } from "../../core/dom.js";
 import { bytesLabel } from "../../core/format.js";
 import { confirmButton } from "../../components/confirm.js";
 import { formSection, textInput } from "../../components/form.js";
-import { libraryHash, libraryPage } from "../../components/library-page.js";
+import { libraryHash, libraryPage } from "../library-shared/index.js";
 import { listRow } from "../../components/list.js";
 import { errorLine, notice } from "../../components/states.js";
 

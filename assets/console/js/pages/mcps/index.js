@@ -1,21 +1,19 @@
 // MCPs: servers whose tools aliases attach to a run. Header and environment values are typed directly or reference
 // Secrets (`secret:NAME`); the API masks stored credentials as "***", which the editor sends back untouched.
 
-import { api, encodeSegment } from "../../core/api.js";
+import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { statusChip, dot } from "../../components/badge.js";
-import { card } from "../../components/card.js";
-import { confirmButton, deleteControl } from "../../components/confirm.js";
-import { NEW, checkGroup, field, fieldGroup, formSection, selectInput, textInput, validateName } from "../../components/form.js";
+import { confirmButton } from "../../components/confirm.js";
+import { SAVED, entityForm, entityHash, entityPage } from "../../components/entity-page.js";
+import { checkGroup, field, fieldGroup, formSection, selectInput, textInput } from "../../components/form.js";
 import { CREDENTIAL_KEYS, kvEditor, looksSecret } from "../../components/kv-editor.js";
-import { usageSection } from "../../components/library-page.js";
 import { listEditor } from "../../components/list-editor.js";
-import { listRow, pathText } from "../../components/list.js";
-import { pageHeader } from "../../components/page.js";
-import { openPeek } from "../../components/peek.js";
-import { emptyState, errorLine, errorState, notice } from "../../components/states.js";
+import { pathText } from "../../components/list.js";
+import { errorLine, notice } from "../../components/states.js";
+import { usageSection } from "../../components/used-by.js";
 
-export const mcpHash = (name) => `#/mcps/${encodeSegment(name)}`;
+export const mcpHash = (name) => entityHash("mcps", name);
 
 const TRANSPORTS = ["stdio", "http", "sse"];
 const SECTIONS = ["headers", "env"];
@@ -102,6 +100,7 @@ function checkSection(controls, savedName) {
   run.addEventListener("click", async () => {
     if (run.disabled) return;
     let server;
+    controls.clearValueAlert();
     try {
       server = controls.read();
     } catch (error) {
@@ -114,6 +113,7 @@ function checkSection(controls, savedName) {
     try {
       slot.replaceChildren(checkResult(await api.checkMcpDraft(savedName(), server) || {}));
     } catch (error) {
+      controls.showValueAlert(error);
       slot.replaceChildren(errorLine(error.message));
     } finally {
       run.disabled = false;
@@ -184,7 +184,21 @@ function secretsSection({ name, config, secrets, isDirty, refresh }) {
   });
 }
 
-/** Editable controls for one server definition; `read()` returns the body for `PUT /admin/mcps/{name}` or throws. */
+/**
+ * Whether a failed save or check was the server refusing a hidden ("***") value: it has no saved original under that
+ * key, or the destination (URL, command) changed so the stored value may not be reused.
+ */
+export function isMaskedValueError(error) {
+  return Boolean(error && error.status === 422 && /masked value/i.test(error.message || ""));
+}
+
+const MASKED_ADVICE = "Type the hidden values again (or pick a Secrets reference) and retry.";
+
+/**
+ * Editable controls for one server definition; `read()` returns the body for `PUT /admin/mcps/{name}` or throws.
+ * `showValueAlert(error)` puts a refused hidden value (isMaskedValueError) next to the headers or environment editor
+ * and reports whether it did; `clearValueAlert()` removes it.
+ */
 export function mcpFields(server, secretNames) {
   const type = selectInput(server.type || "stdio", TRANSPORTS, { "aria-label": "Transport" });
   const url = textInput(server.url || "", { "aria-label": "URL", placeholder: "https://example.com/mcp" });
@@ -192,13 +206,15 @@ export function mcpFields(server, secretNames) {
   const command = textInput(server.command || "", { "aria-label": "Command", placeholder: "npx" });
   const args = listEditor({ value: server.args || [], itemLabel: "Argument", placeholder: "--flag", addLabel: "Add argument", emptyText: "No arguments." });
   const env = kvEditor({ value: server.env || {}, secretNames, secretKeyHint: CREDENTIAL_KEYS.env, keyLabel: "Variable", addLabel: "Add variable" });
+  const headersAlert = el("div", { class: "value-alert" });
+  const envAlert = el("div", { class: "value-alert" });
   const remote = el("div", { class: "form" },
     field("URL", url),
-    fieldGroup("Headers", headers.node, { hint: el("span", { class: "hint" }, "Stored header values are hidden. Leave a hidden value empty to keep it.") }));
+    fieldGroup("Headers", [headers.node, headersAlert], { hint: el("span", { class: "hint" }, "Stored header values are hidden. Leave a hidden value empty to keep it (only while the URL stays the same).") }));
   const local = el("div", { class: "form" },
     field("Command", command),
     fieldGroup("Arguments", args.node),
-    fieldGroup("Environment", env.node, { hint: el("span", { class: "hint" }, "Values whose names look like credentials are hidden. Leave a hidden value empty to keep it.") }));
+    fieldGroup("Environment", [env.node, envAlert], { hint: el("span", { class: "hint" }, "Values whose names look like credentials are hidden. Leave a hidden value empty to keep it (only while the command stays the same).") }));
   const sync = () => {
     const stdio = type.value === "stdio";
     local.hidden = !stdio;
@@ -206,6 +222,10 @@ export function mcpFields(server, secretNames) {
   };
   type.addEventListener("change", sync);
   sync();
+  const clearValueAlert = () => {
+    headersAlert.replaceChildren();
+    envAlert.replaceChildren();
+  };
   return {
     type,
     groups: [remote, local],
@@ -219,6 +239,14 @@ export function mcpFields(server, secretNames) {
       if (!urlText) throw new Error("URL is required.");
       return { type: type.value, url: urlText, headers: headers.read() };
     },
+    showValueAlert(error) {
+      clearValueAlert();
+      if (!isMaskedValueError(error)) return false;
+      const slot = type.value === "stdio" ? envAlert : headersAlert;
+      slot.replaceChildren(notice(`${String(error.message).replace(/\.?$/, ".")} ${MASKED_ADVICE}`, { tone: "negative" }));
+      return true;
+    },
+    clearValueAlert,
   };
 }
 
@@ -238,9 +266,9 @@ function renameMessage(result, name) {
     : `Renamed to ${name}. No alias referred to it.`;
 }
 
-function detail({ context, name, isNew, server, secrets }) {
+/** The editor panel of one server (or a new one). */
+function editor({ context, name, isNew, server, secrets }) {
   const { config, refresh } = context;
-  const back = "#/mcps";
   const flash = flashes.get(name) || null;
   flashes.delete(name);
   // The saved name; it changes when a rename succeeded but saving the rest did not.
@@ -248,137 +276,89 @@ function detail({ context, name, isNew, server, secrets }) {
   const controls = mcpFields(server, secrets.names);
   const readBody = () => { try { return JSON.stringify(controls.read()); } catch { return null; } };
   let savedBody = isNew ? null : readBody();
-  const nameInput = textInput(isNew ? "" : name, { required: true, "aria-label": "Name", placeholder: "e.g. github" });
-  const status = errorLine();
-  const save = el("button", { class: "btn btn-primary", type: "submit", disabled: !isNew }, isNew ? "Create" : "Save changes");
-  const done = el("p", { class: "hint form-status", role: "status" }, context.notice || null);
-  let dirty = false;
-  let deleted = false;
-  const isDirty = () => dirty && !deleted;
-  const deletion = isNew ? null : deleteControl({
-    label: "Delete",
-    onDelete: () => api.deleteMcp(current),
-    status,
-    backHash: back,
-    onDeleted: () => { deleted = true; },
-    setBusy: (busy) => { save.disabled = busy; },
-  });
-  const form = el("form", { class: "form", onsubmit: async (event) => {
-    event.preventDefault();
-    if (save.disabled) return;
-    const typed = nameInput.value.trim();
-    const target = validateName(nameInput.value, isNew || typed !== current);
-    if (target.error) { status.textContent = target.error; return; }
-    let body;
+  let isDirty = () => false;
+  const save = async (target) => {
+    controls.clearValueAlert();
+    const body = controls.read();
     try {
-      body = controls.read();
-    } catch (error) {
-      status.textContent = error.message;
-      return;
-    }
-    save.disabled = true;
-    status.textContent = "";
-    if (isNew) {
-      try {
-        await api.putMcp(target.name, body);
-        dirty = false;
-        location.hash = mcpHash(target.name);
-      } catch (error) {
-        status.textContent = error.message;
-        save.disabled = false;
+      if (isNew) {
+        await api.putMcp(target, body);
+        return { hash: mcpHash(target) };
       }
-      return;
-    }
-    const renaming = target.name !== current;
-    let renamed = null;
-    try {
       // Rename first (it also rewrites the aliases that use the server), then save the rest under the new name.
-      if (renaming) {
-        renamed = await api.renameMcp(current, target.name);
-        current = renamed?.name || target.name;
+      let renamed = null;
+      try {
+        if (target !== current) {
+          renamed = await api.renameMcp(current, target);
+          current = renamed?.name || target;
+        }
+        if (JSON.stringify(body) !== savedBody) {
+          await api.putMcp(current, body);
+          savedBody = JSON.stringify(body);
+        }
+      } catch (error) {
+        if (!renamed) throw error;
+        const failure = new Error(`${renameMessage(renamed, current)} Saving the other changes failed: ${error.message}`);
+        failure.status = error.status;
+        failure.cause = error;
+        throw failure;
       }
-      if (JSON.stringify(body) !== savedBody) {
-        await api.putMcp(current, body);
-        savedBody = JSON.stringify(body);
-      }
-      dirty = false;
-      if (renaming) {
+      if (renamed) {
         flashes.set(current, renameMessage(renamed, current));
-        location.hash = mcpHash(current);
-      } else {
-        await refresh({ notice: "Saved." });
+        return { hash: mcpHash(current) };
       }
+      return { refresh: SAVED };
     } catch (error) {
-      status.textContent = renamed
-        ? `${renameMessage(renamed, current)} Saving the other changes failed: ${error.message}`
-        : error.message;
-      save.disabled = false;
+      controls.showValueAlert(error.cause || error);
+      throw error;
     }
-  } },
-  flash ? notice(flash, { tone: "info" }) : null,
-  el("div", { class: "form-grid" },
-    field("Name", nameInput, { hint: isNew ? null : el("span", { class: "hint" }, "Renaming also updates the aliases that use this server.") }),
-    field("Transport", controls.type)),
-  controls.groups,
-  checkSection(controls, () => current),
-  isNew ? null : secretsSection({ name, config, secrets, isDirty, refresh }),
-  isNew ? null : usageSection(config, "mcps", name, { singular: "server" }),
-  status,
-  el("div", { class: "form-actions" }, deletion, el("div", { class: "form-actions-end" }, done, save)));
-  const changed = () => {
-    dirty = true;
-    done.textContent = "";
-    save.disabled = false;
   };
-  form.addEventListener("input", changed);
-  form.addEventListener("change", changed);
-  return { form, isDirty };
+  const editorForm = entityForm({
+    name: isNew ? null : name,
+    renamable: true,
+    namePlaceholder: "e.g. github",
+    nameHint: isNew ? null : "Renaming also updates the aliases that use this server.",
+    beside: [field("Transport", controls.type)],
+    lead: [flash ? notice(flash, { tone: "info" }) : null],
+    notice: context.notice,
+    requireChanges: true,
+    sections: [
+      controls.groups,
+      checkSection(controls, () => current),
+      isNew ? null : secretsSection({ name, config, secrets, isDirty: () => isDirty(), refresh }),
+      isNew ? null : usageSection(config, "mcps", name, { singular: "server" }),
+    ],
+    back: "#/mcps",
+    refresh,
+    remove: () => api.deleteMcp(current),
+    save,
+  });
+  isDirty = editorForm.isDirty;
+  return { body: editorForm.form, isDirty: editorForm.isDirty };
 }
 
 export async function renderMcps(main, context) {
-  const { config, rest } = context;
-  const servers = config.mcps || {};
-  const names = Object.keys(servers).sort();
-  const selected = rest[0] || null;
-  main.append(
-    pageHeader({
-      title: "MCPs",
-      subtitle: "MCP servers whose tools aliases can attach to a run.",
-      actions: el("a", { class: "btn btn-primary", href: mcpHash(NEW) }, "New MCP server"),
+  const { config } = context;
+  await entityPage(main, context, {
+    route: "mcps",
+    title: "MCPs",
+    subtitle: "MCP servers whose tools aliases can attach to a run.",
+    newLabel: "New MCP server",
+    singular: "MCP server",
+    items: config.mcps || {},
+    listTitle: "All MCP servers",
+    listLabel: "MCP servers list",
+    emptyText: "No MCP servers yet.",
+    emptyAction: true,
+    defaults: { type: "stdio" },
+    row: (name, server) => ({
+      sub: pathText(target(server)),
+      meta: [transportChip(server), secretsChip(valueViews(config, name))],
     }),
-    card({
-      title: "All MCP servers",
-      count: names.length,
-      ariaLabel: "MCP servers list",
-      flush: true,
-      body: names.length === 0
-        ? emptyState("No MCP servers yet.", el("a", { class: "btn btn-sm", href: mcpHash(NEW) }, "New MCP server"))
-        : el("div", { class: "rows" }, names.map((name) => listRow({
-          title: name,
-          sub: pathText(target(servers[name])),
-          meta: [transportChip(servers[name]), secretsChip(valueViews(config, name))],
-          href: mcpHash(name),
-          selected: name === selected,
-        }))),
-    }),
-  );
-  if (!selected) return;
-  const onClose = () => { location.hash = "#/mcps"; };
-  const isNew = selected === NEW;
-  const server = isNew ? { type: "stdio" } : servers[selected];
-  if (!server) {
-    openPeek({ title: selected, titleMono: true, body: errorState(`No MCP server named "${selected}".`), onClose });
-    return;
-  }
-  const secrets = await loadSecrets();
-  if (!main.isConnected) return;
-  const { form, isDirty } = detail({ context, name: selected, isNew, server, secrets });
-  openPeek({
-    title: isNew ? "New MCP server" : selected,
-    titleMono: !isNew,
-    badge: isNew ? null : transportChip(server),
-    body: form,
-    onClose,
-    isDirty,
+    badge: (_name, server) => transportChip(server),
+    editor: async ({ name, isNew, value }) => {
+      const secrets = await loadSecrets();
+      return editor({ context, name, isNew, server: value, secrets });
+    },
   });
 }

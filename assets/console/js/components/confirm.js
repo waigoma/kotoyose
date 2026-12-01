@@ -1,5 +1,6 @@
-// Two-step confirmation for destructive actions: the first click arms the button, the second runs it.
-// Used instead of window.confirm so the question stays next to the control that asked it.
+// Confirmation without window.confirm: confirmButton arms on the first click and runs on the second, so the question
+// stays next to the control that asked it; confirmDialog asks a modal question when there is no such control (leaving
+// a panel with unsaved edits).
 
 import { el } from "../core/dom.js";
 
@@ -69,4 +70,69 @@ export function deleteControl({ label, onDelete, setBusy, status, backHash, onDe
     },
     after: backHash,
   });
+}
+
+let openDialog = null;
+
+/**
+ * In-app question for actions that throw work away (`.confirm-dialog`, role alertdialog), shown above everything,
+ * the side peek included. Resolves true for the confirm button, false for cancel, Esc or a click outside. Only one is
+ * shown at a time: asking again while it is open returns the pending answer.
+ * @param {object} options
+ * @param {string} options.title
+ * @param {string|null} [options.message]
+ * @param {string} [options.confirmLabel] the destructive choice, styled like an armed confirmButton
+ * @param {string} [options.cancelLabel] the safe choice; it has the focus when the dialog opens
+ * @returns {Promise<boolean>}
+ */
+export function confirmDialog({ title, message = null, confirmLabel = "Confirm", cancelLabel = "Cancel" }) {
+  if (openDialog) return openDialog.answer;
+  const previous = document.activeElement || null;
+  let resolveAnswer;
+  const answer = new Promise((resolve) => { resolveAnswer = resolve; });
+  const confirm = el("button", { class: "btn btn-danger", type: "button" }, confirmLabel);
+  const cancel = el("button", { class: "btn", type: "button" }, cancelLabel);
+  const backdrop = el("div", { class: "confirm-dialog-backdrop", "aria-hidden": "true" });
+  const panel = el("div", {
+    class: "confirm-dialog",
+    role: "alertdialog",
+    "aria-modal": "true",
+    "aria-labelledby": "confirm-dialog-title",
+    "aria-describedby": message ? "confirm-dialog-text" : null,
+  },
+  el("h2", { class: "confirm-dialog-title", id: "confirm-dialog-title" }, title),
+  message ? el("p", { class: "confirm-dialog-text", id: "confirm-dialog-text" }, message) : null,
+  el("div", { class: "confirm-dialog-actions" }, cancel, confirm));
+  const root = el("div", { class: "confirm-dialog-root" }, backdrop, panel);
+  const finish = (result) => {
+    if (openDialog?.root !== root) return;
+    openDialog = null;
+    root.remove();
+    if (!result && previous?.isConnected && typeof previous.focus === "function") previous.focus({ preventScroll: true });
+    resolveAnswer(result);
+  };
+  confirm.addEventListener("click", () => finish(true));
+  cancel.addEventListener("click", () => finish(false));
+  backdrop.addEventListener("click", () => finish(false));
+  root.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      // Answer here so the peek's own Esc handler (on document) does not see it.
+      event.preventDefault();
+      event.stopPropagation();
+      finish(false);
+    } else if (event.key === "Tab") {
+      // Keep focus on the two choices.
+      event.preventDefault();
+      (document.activeElement === cancel ? confirm : cancel).focus({ preventScroll: true });
+    }
+  });
+  openDialog = { root, answer };
+  document.body.append(root);
+  cancel.focus({ preventScroll: true });
+  return answer;
+}
+
+/** Whether a confirmDialog is waiting for an answer. */
+export function isConfirmDialogOpen() {
+  return Boolean(openDialog);
 }

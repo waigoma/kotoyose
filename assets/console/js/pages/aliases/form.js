@@ -1,7 +1,8 @@
-// Aliases: the editor controls, grouped in sections. Each control is `{ key, node, read, omit? }` (see resource-page.js).
+// Aliases: the editor controls, grouped in sections. Each control is `{ key, node, read, omit? }`; `read()` gives the
+// value saved under `key`.
 
 import { el } from "../../core/dom.js";
-import { checkGroup, checkbox, field, formSection, pathField, selectInput, textInput } from "../../components/form.js";
+import { checkbox, field, formSection, orderedCheckGroup, pathField, selectInput, textInput } from "../../components/form.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
 
 export const REASONING_EFFORTS = ["", "none", "minimal", "low", "medium", "high", "xhigh"];
@@ -59,8 +60,9 @@ function pathListControl(key, title, value, helpText) {
     el("span", { class: "field-label" }, title), input.node, hint(helpText)), read: input.read };
 }
 
+/** Names from another collection, kept in the saved order (prompts are concatenated in it) and reorderable. */
 function referenceControl(key, title, value, names, helpText) {
-  const input = checkGroup({ options: names, value, names: true });
+  const input = orderedCheckGroup({ options: names, value, names: true });
   const body = names.length || (value || []).length ? input.node : hint("Nothing defined yet.");
   return { key, node: el("div", { class: "field", role: "group", "aria-label": title },
     el("span", { class: "field-label" }, title), body, hint(helpText)), read: input.read };
@@ -99,7 +101,7 @@ export function aliasControls(value, config, children = []) {
       pathListControl("cwd_allowed_roots", "Allowed roots", value.cwd_allowed_roots, "Callers may only pick a working directory under these folders."),
     ]],
     ["Library", "Prompts, skills, tools and helpers attached to this alias.", [
-      referenceControl("prompts", "Prompts", value.prompts, names("prompts"), "Appended to the system prompt in this order."),
+      referenceControl("prompts", "Prompts", value.prompts, names("prompts"), "Appended to the system prompt in this order. Use ↑ ↓ to change it."),
       referenceControl("skills", "Skills", value.skills, names("skills"), "Skills the agent can use."),
       selectControl("skills_mode", "Skills mode", value.skills_mode || "index", SKILLS_MODES,
         "How skills reach the agent. Index lists them and lets the agent read what it needs; Inline puts every SKILL.md in the prompt. Drivers that cannot read files always use Inline."),

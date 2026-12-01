@@ -4,81 +4,9 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { installFakeDom } from "./support/fake-dom.mjs";
 
-class Element {
-  constructor(tag) {
-    this.tag = tag;
-    this.attributes = {};
-    this.children = [];
-    this.listeners = {};
-    this.text = "";
-    this.value = "";
-    this.hidden = false;
-    this.disabled = false;
-    this.className = "";
-    this.classList = { add() {}, remove() {}, contains: () => false };
-  }
-
-  get parentNode() { return this.parent; }
-  get isConnected() { return this === document.body || Boolean(this.parent?.isConnected); }
-  get textContent() { return this.text + this.children.map((child) => child.textContent).join(""); }
-  set textContent(text) { this.text = text ?? ""; this.replaceChildren(); }
-
-  append(...children) {
-    const nodes = children.map((child) => child instanceof Element ? child : Object.assign(new Element("#text"), { text: String(child) }));
-    for (const child of nodes) {
-      child.parent?.children && (child.parent.children = child.parent.children.filter((node) => node !== child));
-      child.parent = this;
-    }
-    this.children.push(...nodes);
-  }
-
-  replaceChildren(...children) {
-    for (const child of this.children) child.parent = null;
-    this.children = [];
-    this.append(...children);
-  }
-
-  remove() {
-    if (!this.parent) return;
-    this.parent.children = this.parent.children.filter((child) => child !== this);
-    this.parent = null;
-  }
-
-  setAttribute(name, value) {
-    this.attributes[name] = value;
-    if (name === "value") this.value = value;
-    if (name === "checked" || name === "hidden" || name === "disabled") this[name] = true;
-  }
-
-  getAttribute(name) { return this.attributes[name] ?? null; }
-  focus() { document.activeElement = this; }
-  addEventListener(name, callback) { (this.listeners[name] ??= []).push(callback); }
-  removeEventListener() {}
-  dispatchEvent(event) { return this.fire(event.type, event); }
-
-  async fire(name, event = {}) {
-    await Promise.all((this.listeners[name] || []).map((callback) => callback(event)));
-    if (event.bubbles && !event.stopped) await this.parent?.fire(name, event);
-  }
-
-  querySelectorAll(tag) {
-    return this.children.flatMap((child) => [
-      ...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag),
-    ]);
-  }
-}
-
-globalThis.Node = Element;
-globalThis.document = {
-  body: new Element("body"),
-  createElement: (tag) => new Element(tag),
-  createElementNS: (_ns, tag) => new Element(tag),
-  createTextNode: (text) => Object.assign(new Element("#text"), { text: String(text) }),
-  addEventListener() {},
-  removeEventListener() {},
-  querySelector: () => null,
-};
+installFakeDom();
 globalThis.window = { confirm: () => { throw new Error("window.confirm must not be used"); } };
 globalThis.requestAnimationFrame = (callback) => callback();
 globalThis.location = { hash: "" };
@@ -296,6 +224,50 @@ test("unreadable linked content is reported instead of offering an empty editor"
   await mount(renderPrompts, promptConfig, ["linked"]);
   assert.match(panel().textContent, /Cannot edit the content here: file is not UTF-8 text/);
   assert.equal(input("Content").hidden, true);
+});
+
+test("an unreadable skill file is read-only on its own; the other files stay editable", async () => {
+  reset();
+  const files = [{ path: "SKILL.md", size: 9 }, { path: "references/a.md", size: 5 }, { path: "bin/blob.dat", size: 4 }];
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "linked", path: "/srv/kit", target: "directory", exists: true,
+    storage: "memory", content: null, error: "file is not UTF-8 text", files });
+  api.skillFile = async (_name, path) => {
+    if (path === "bin/blob.dat") throw new Error("file is not UTF-8 text");
+    return { path, content: `body of ${path}` };
+  };
+  await mount(renderSkills, { aliases: {}, skills: { kit: { path: "/srv/kit" } } }, ["kit"]);
+  const view = panel();
+  assert.match(view.textContent, /Cannot edit the content here: file is not UTF-8 text/);
+  assert.equal(input("Content").hidden, true, "SKILL.md cannot be edited");
+  const rows = view.querySelectorAll("div").filter((node) => node.attributes.role === "button");
+  await rows.find((row) => row.textContent.startsWith("references/a.md")).fire("click");
+  assert.equal(input("Content").hidden, false, "another file of the same skill opens for editing");
+  assert.equal(input("Content").value, "body of references/a.md");
+  assert.doesNotMatch(view.textContent, /Cannot edit/);
+  await rows.find((row) => row.textContent.startsWith("bin/blob.dat")).fire("click");
+  assert.equal(input("Content").hidden, true);
+  assert.match(view.textContent, /Cannot edit bin\/blob\.dat here: file is not UTF-8 text/);
+  assert.equal(button("Save changes").disabled, true, "an unreadable file is never dirty");
+});
+
+test("a dirty prompt panel asks before closing; Keep editing keeps the edits", async () => {
+  reset();
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "managed", description: "House notes", storage: "postgres", exists: true, content: "Be brief." });
+  await mount(renderPrompts, promptConfig, ["notes"]);
+  await type(input("Content"), "Edited");
+  const close = document.body.querySelectorAll("button").find((node) => node.attributes["aria-label"] === "Close panel");
+  await close.fire("click");
+  const dialog = () => document.body.querySelectorAll("div").find((node) => node.attributes.role === "alertdialog");
+  assert.match(dialog().textContent, /Discard unsaved changes\?.*Keep editing.*Discard changes/);
+  await dialog().querySelectorAll("button").find((node) => node.textContent === "Keep editing").fire("click");
+  await flush();
+  assert.equal(input("Content").value, "Edited");
+  assert.equal(location.hash, "", "the panel stayed");
+  await close.fire("click");
+  await dialog().querySelectorAll("button").find((node) => node.textContent === "Discard changes").fire("click");
+  await flush();
+  assert.equal(location.hash, "#/prompts");
+  destroyPeek();
 });
 
 test("new prompt is managed by default, or linked when a path is given", async () => {
@@ -521,6 +493,36 @@ test("moving values to Secrets: pick keys (credentials pre-ticked), confirm, rep
   const secretSelect = panel().querySelectorAll("select").find((node) => node.attributes["aria-label"] === "Secret" && node.value === "team-token");
   assert.ok(secretSelect, "the reference is kept");
   assert.doesNotMatch(panel().textContent, /\(missing\)/, "references are not marked missing when Secrets cannot be listed");
+});
+
+test("a refused hidden value is shown next to the headers / environment editor (Save and Check)", async () => {
+  reset();
+  const { ApiError } = await load("core/api.js");
+  const refusal = "masked values can only be reused with the same destination; re-enter them";
+  api.secrets = async () => ({ secrets: [{ name: "team-token" }] });
+  api.putMcp = async () => { throw new ApiError(422, refusal); };
+  api.checkMcpDraft = async () => { throw new ApiError(422, refusal); };
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  const alerts = () => panel().querySelectorAll("div").filter((node) => node.className === "value-alert");
+  const [headersAlert, envAlert] = alerts();
+  await type(input("URL"), "https://elsewhere.example/mcp");
+  await submit();
+  assert.match(headersAlert.textContent, /masked values can only be reused with the same destination; re-enter them\. Type the hidden values again/);
+  assert.equal(envAlert.textContent, "");
+  assert.match(panel().querySelectorAll("p").find((node) => node.attributes.role === "alert" && node.textContent).textContent, /re-enter them/);
+  await button("Check").fire("click");
+  assert.match(headersAlert.textContent, /re-enter them/, "the draft check reports it in the same place");
+
+  api.putMcp = async () => { throw new ApiError(500, "disk full"); };
+  await submit();
+  assert.equal(headersAlert.textContent, "", "other failures stay in the status line only");
+
+  await mount(renderMcps, mcpConfig, ["local"]);
+  api.checkMcpDraft = async () => { throw new ApiError(422, "masked value has no saved original"); };
+  await type(input("Command"), "uvx");
+  await button("Check").fire("click");
+  const [, localEnv] = alerts();
+  assert.match(localEnv.textContent, /masked value has no saved original/);
 });
 
 test("renaming an MCP server renames first, saves the rest under the new name, and lists updated aliases", async () => {

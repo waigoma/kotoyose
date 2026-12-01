@@ -9,7 +9,9 @@ import {
   beginPeekRender,
   captureTriggerFocus,
   closePeek,
+  confirmDiscardChanges,
   destroyPeek,
+  isPeekDirty,
   isPeekOpen,
   restoreTriggerFocus,
   wasPeekReused,
@@ -89,6 +91,8 @@ const router = createRouter({
   load,
   frame,
   hooks: {
+    // Unsaved edits in the side peek: ask before a link, Back or a typed address leaves them.
+    beforeNavigate: () => (isPeekDirty() ? confirmDiscardChanges() : true),
     navigate({ pageChanged }) {
       captureTriggerFocus();
       if (pageChanged) destroyPeek();
@@ -102,6 +106,13 @@ const router = createRouter({
       else restoreTriggerFocus(main);
     },
   },
+});
+
+// Reloading or closing the tab with unsaved edits gets the browser's own warning.
+window.addEventListener("beforeunload", (event) => {
+  if (!isPeekDirty()) return;
+  event.preventDefault();
+  event.returnValue = "";
 });
 
 router.start();

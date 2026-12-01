@@ -30,7 +30,8 @@ export function looksSecret(hint, key) {
  *   a direct value under such a key gets a nudge
  * @param {string} [options.keyLabel]
  * @param {string} [options.addLabel]
- * @returns {{ node: HTMLElement, read: () => Record<string, string> }} `read()` throws on a duplicate key
+ * @returns {{ node: HTMLElement, read: () => Record<string, string> }} `read()` throws on a duplicate key, and on a
+ *   hidden (masked) value whose key was renamed but whose value was not typed again
  */
 export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, keyLabel = "Key", addLabel = "Add" } = {}) {
   const rows = [];
@@ -57,13 +58,19 @@ export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, k
         !secretNames || listed.includes(name) ? name : `${name} (missing)`)));
     secret.value = current;
     const nudge = el("p", { class: "hint kv-hint" }, "Looks like a credential. Prefer a Secrets reference.");
+    // The server keeps a hidden value only under its own key: a renamed key needs the value typed again.
+    const rekeyHint = el("p", { class: "hint kv-hint" }, "Re-enter the value for the renamed key.");
     const remove = el("button", { class: "btn btn-sm btn-quiet-danger", type: "button", "aria-label": "Remove row" }, "Remove");
-    const node = el("div", { class: "kv-row kv-row--secret" }, keyInput, mode, direct, secret, remove, nudge);
+    const node = el("div", { class: "kv-row kv-row--secret" }, keyInput, mode, direct, secret, remove, nudge, rekeyHint);
+    const rekeyed = () => masked && keyInput.value.trim() !== key;
     const sync = () => {
       const useSecret = mode.value === "secret";
       direct.hidden = useSecret;
       secret.hidden = !useSecret;
-      nudge.hidden = useSecret || !(direct.value || masked) || !looksSecret(secretKeyHint, keyInput.value.trim());
+      direct.setAttribute("placeholder", masked && !rekeyed() ? "set (hidden)" : "Value");
+      rekeyHint.hidden = useSecret || !rekeyed() || direct.value !== "";
+      nudge.hidden = useSecret || !rekeyHint.hidden || !(direct.value || (masked && !rekeyed()))
+        || !looksSecret(secretKeyHint, keyInput.value.trim());
     };
     const row = {
       node,
@@ -71,8 +78,12 @@ export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, k
         const name = keyInput.value.trim();
         if (!name) return null;
         if (mode.value === "secret") return [name, secret.value ? `${SECRET_PREFIX}${secret.value}` : ""];
-        // An untouched masked value is sent back as the mask so the server keeps what it stored.
-        return [name, direct.value === "" && masked ? MASKED_VALUE : direct.value];
+        if (direct.value === "" && masked) {
+          // An untouched masked value is sent back as the mask so the server keeps what it stored.
+          if (!rekeyed()) return [name, MASKED_VALUE];
+          throw new Error(`Re-enter the value for ${name}: the hidden value stays with ${key}.`);
+        }
+        return [name, direct.value];
       },
     };
     mode.addEventListener("change", sync);

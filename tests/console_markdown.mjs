@@ -1,32 +1,9 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
+import { installFakeDom } from "./support/fake-dom.mjs";
 
-class Element {
-  constructor(tag) {
-    this.tag = tag;
-    this.attributes = {};
-    this.children = [];
-    this.listeners = {};
-    this.text = "";
-    this.className = "";
-  }
-  get textContent() { return this.text + this.children.map((c) => c.textContent).join(""); }
-  set textContent(v) { this.text = String(v); this.children = []; }
-  append(...children) { this.children.push(...children); }
-  setAttribute(k, v) { this.attributes[k] = v; }
-  getAttribute(k) { return this.attributes[k] ?? null; }
-  addEventListener(k, fn) { (this.listeners[k] ??= []).push(fn); }
-  querySelectorAll(tag) {
-    return this.children.flatMap((c) => [...(c.tag === tag ? [c] : []), ...c.querySelectorAll(tag)]);
-  }
-}
-
-globalThis.Node = Element;
-globalThis.document = {
-  createElement: (tag) => new Element(tag),
-  createTextNode: (text) => Object.assign(new Element("#text"), { text }),
-};
+installFakeDom();
 
 const consoleDir = process.argv[2] || join(process.cwd(), "assets/console");
 const { renderMarkdown } = await import(pathToFileURL(join(consoleDir, "js/components/markdown.js")));

@@ -1,65 +1,20 @@
 // Shared components: card count / id, stat cards, form helpers (select labels, secret input, check groups, sections,
-// segmented control), the path list editor, the list filter, clickable table rows, and confirmButton callbacks.
+// segmented control, ordered check group), the path list editor, the list filter, clickable table rows, confirmButton
+// callbacks, the confirm dialog, the dirty tracker, and the peek's discard question.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { flush, installFakeDom } from "../../../../tests/support/fake-dom.mjs";
 
-class FakeNode {
-  constructor(tag) {
-    this.tag = tag;
-    this.children = [];
-    this.attributes = {};
-    this.listeners = {};
-    this.value = "";
-    this.hidden = false;
-    this.disabled = false;
-    this.text = "";
-    const classes = new Set();
-    this.classList = { add: (name) => classes.add(name), contains: (name) => classes.has(name) };
-  }
-  get textContent() { return this.text + this.children.map((child) => child.textContent).join(""); }
-  set textContent(text) { this.text = text ?? ""; this.children = []; }
-  append(...nodes) {
-    for (const node of nodes) {
-      const child = node instanceof FakeNode ? node : Object.assign(new FakeNode("#text"), { text: String(node) });
-      child.parent = this;
-      this.children.push(child);
-    }
-  }
-  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
-  remove() { if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this); this.parent = null; }
-  setAttribute(name, value) {
-    this.attributes[name] = value;
-    if (name === "value") this.value = value;
-    if (name === "checked" || name === "hidden" || name === "disabled") this[name] = true;
-  }
-  getAttribute(name) { return this.attributes[name] ?? null; }
-  addEventListener(name, callback) { (this.listeners[name] ??= []).push(callback); }
-  dispatchEvent(event) { return this.fire(event.type, event); }
-  async fire(name, event = {}) {
-    await Promise.all((this.listeners[name] || []).map((callback) => callback(event)));
-    if (event.bubbles) await this.parent?.fire(name, event);
-  }
-  closest(selector) {
-    const tags = selector.split(",").map((part) => part.trim());
-    for (let node = this; node; node = node.parent) if (tags.includes(node.tag)) return node;
-    return null;
-  }
-  focus() {}
-  all(tag) { return this.children.flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.all(tag)]); }
-}
-globalThis.Node = FakeNode;
-globalThis.document = {
-  createElement: (tag) => new FakeNode(tag),
-  createTextNode: (text) => Object.assign(new FakeNode("#text"), { text: String(text) }),
-};
+installFakeDom();
 globalThis.location = { hash: "" };
 let selectedText = "";
 globalThis.window = { getSelection: () => selectedText };
 
 const { encodeSegment, encodePath } = await import("../core/api.js");
 const { card, statCard, statGrid } = await import("./card.js");
-const { confirmButton } = await import("./confirm.js");
-const { checkGroup, checkRow, checkbox, formSection, secretInput, segmentedControl, selectInput } = await import("./form.js");
+const { confirmButton, confirmDialog, isConfirmDialogOpen } = await import("./confirm.js");
+const { checkGroup, checkRow, checkbox, formSection, orderedCheckGroup, secretInput, segmentedControl, selectInput } = await import("./form.js");
+const { closePeek, createDirtyTracker, destroyPeek, isPeekDirty, isPeekOpen, openPeek } = await import("./peek.js");
 const { dataTable, listFilter } = await import("./list.js");
 const { pathListEditor } = await import("./path-list-editor.js");
 
@@ -233,4 +188,113 @@ test("confirmButton: onStatus receives failures and clears, after navigates or c
   await other.fire("click");
   await other.fire("click");
   assert.equal(called, 1);
+});
+
+test("orderedCheckGroup keeps the saved order, appends newly ticked values, and moves ticked ones", async () => {
+  const group = orderedCheckGroup({ options: ["a-override", "m-mid", "z-base"], value: ["z-base", "a-override"], names: true });
+  const events = [];
+  group.node.addEventListener("input", () => events.push("input"));
+  assert.deepEqual(group.read(), ["z-base", "a-override"], "untouched, the saved order is read back");
+  const labels = () => group.node.all("input").map((box) => `${box.value}:${box.checked ? "on" : "off"}`);
+  assert.deepEqual(labels(), ["z-base:on", "a-override:on", "m-mid:off"], "ticked values first, in order");
+  const box = (value) => group.node.all("input").find((node) => node.value === value);
+  const move = (label) => group.node.all("button").find((node) => node.attributes["aria-label"] === label);
+  assert.equal(move("Move z-base up").disabled, true);
+  box("m-mid").checked = true;
+  await box("m-mid").fire("change");
+  assert.deepEqual(group.read(), ["z-base", "a-override", "m-mid"], "a newly ticked value goes last");
+  await move("Move m-mid up").fire("click");
+  assert.deepEqual(group.read(), ["z-base", "m-mid", "a-override"]);
+  box("z-base").checked = false;
+  await box("z-base").fire("change");
+  assert.deepEqual(group.read(), ["m-mid", "a-override"]);
+  assert.deepEqual(labels(), ["m-mid:on", "a-override:on", "z-base:off"], "an unticked value returns to the rest");
+  assert.deepEqual(events, ["input", "input", "input"], "every change notifies the form");
+
+  const kept = orderedCheckGroup({ options: ["a"], value: ["gone", "a"], ranks: true, unusedText: "unused" });
+  assert.deepEqual(kept.read(), ["gone", "a"], "a ticked value that is no longer an option stays");
+  assert.match(kept.node.textContent, /gone.*#1.*a.*#2/);
+});
+
+test("createDirtyTracker: event flag by default, values with isChanged, release ends tracking", async () => {
+  const form = document.createElement("form");
+  const flagged = createDirtyTracker(form);
+  const calls = [];
+  flagged.onChange(() => calls.push(flagged.isDirty()));
+  assert.equal(flagged.isDirty(), false);
+  await form.fire("input");
+  assert.equal(flagged.isDirty(), true);
+  flagged.markClean();
+  assert.equal(flagged.isDirty(), false);
+  assert.deepEqual(calls, [true, false]);
+
+  let text = "saved";
+  const compared = createDirtyTracker(form, { isChanged: () => text !== "saved" });
+  await form.fire("input");
+  assert.equal(compared.isDirty(), false, "an event alone does not make a value-compared form dirty");
+  text = "edited";
+  assert.equal(compared.isDirty(), true);
+  compared.release();
+  assert.equal(compared.isDirty(), false, "released after a delete or a navigating save");
+});
+
+test("confirmDialog answers once: confirm, cancel, or Esc; a second ask shares the answer", async () => {
+  const before = document.createElement("button");
+  document.body.append(before);
+  before.focus();
+  let answer = confirmDialog({ title: "Discard?", confirmLabel: "Discard changes", cancelLabel: "Keep editing" });
+  assert.equal(confirmDialog({ title: "Again?" }), answer, "only one dialog at a time");
+  const dialog = () => document.body.all("div").find((node) => node.attributes.role === "alertdialog");
+  assert.ok(dialog());
+  assert.equal(document.activeElement.textContent, "Keep editing", "the safe choice has the focus");
+  await dialog().all("button").find((node) => node.textContent === "Discard changes").fire("click");
+  assert.equal(await answer, true);
+  assert.equal(dialog(), undefined);
+  assert.equal(isConfirmDialogOpen(), false);
+
+  before.focus();
+  answer = confirmDialog({ title: "Discard?" });
+  await dialog().fire("keydown", { key: "Escape", bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(await answer, false);
+  assert.equal(document.activeElement, before, "focus returns to where it was");
+  before.remove();
+});
+
+test("closing a dirty peek asks in the app (never window.confirm) and keeps it open unless discarded", async () => {
+  window.confirm = () => { throw new Error("window.confirm must not be used"); };
+  globalThis.requestAnimationFrame = (callback) => callback();
+  let dirty = true;
+  const closed = [];
+  openPeek({ title: "Edit", body: "x", isDirty: () => dirty, onClose: () => closed.push("closed") });
+  assert.equal(isPeekDirty(), true);
+  const dialog = () => document.body.all("div").find((node) => node.attributes.role === "alertdialog");
+  const choose = async (label) => dialog().all("button").find((node) => node.textContent === label).fire("click");
+  const closeButton = document.body.all("button").find((node) => node.attributes["aria-label"] === "Close panel");
+
+  assert.equal(closePeek(), false, "a dirty peek does not close at once");
+  await choose("Keep editing");
+  await flush();
+  assert.equal(isPeekOpen(), true);
+  assert.deepEqual(closed, []);
+
+  await closeButton.fire("click");
+  await choose("Discard changes");
+  await flush();
+  assert.equal(isPeekOpen(), false);
+  assert.deepEqual(closed, ["closed"]);
+  destroyPeek();
+
+  openPeek({ title: "Edit", body: "x", isDirty: () => dirty, onClose: () => closed.push("esc") });
+  await document.fire("keydown", { key: "Escape", preventDefault() {}, stopPropagation() {} });
+  assert.ok(dialog(), "Esc asks too");
+  await choose("Discard changes");
+  await flush();
+  assert.deepEqual(closed, ["closed", "esc"]);
+  destroyPeek();
+
+  dirty = false;
+  openPeek({ title: "Clean", body: "x", isDirty: () => dirty, onClose: () => closed.push("clean") });
+  assert.equal(closePeek(), true, "nothing to lose: it closes without asking");
+  assert.equal(dialog(), undefined);
+  destroyPeek();
 });

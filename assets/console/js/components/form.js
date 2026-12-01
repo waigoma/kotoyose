@@ -110,6 +110,74 @@ export function checkGroup({ options = [], value = [], names = false } = {}) {
 }
 
 /**
+ * A check list whose ticked values have an order the user sets (prompts concatenated in order, fallback candidates).
+ * Ticked values come first, in `value` order, each with ↑ / ↓; ticking another value appends it at the end, and
+ * unticking returns it to the unticked rest (in option order). Ticked values that are not among `options` stay
+ * listed so they can be unticked. Every change fires a bubbling `input` event on `node`.
+ * @param {object} options
+ * @param {Array<string|{value: string, label?: string|Node, detail?: string|Node}>} options.options
+ * @param {string[]} [options.value] the ticked values, in order
+ * @param {boolean} [options.names] the labels are resource names (shown with the `item-name` weight)
+ * @param {boolean} [options.ranks] show the position ("#1") next to each ticked value
+ * @param {string|null} [options.unusedText] shown next to each unticked value, e.g. "unused"
+ * @returns {{ node: HTMLElement, read: () => string[] }} `read()` returns the ticked values in their order
+ */
+export function orderedCheckGroup({ options = [], value = [], names = false, ranks = false, unusedText = null } = {}) {
+  const items = new Map();
+  for (const choice of [...options, ...(value || [])]) {
+    const item = choice !== null && typeof choice === "object" ? choice : { value: choice };
+    if (!items.has(item.value)) items.set(item.value, item);
+  }
+  const optionOrder = [...items.keys()];
+  const ticked = [...new Set(value || [])];
+  const box = el("div", { class: "check-box ordered-check" });
+  const changed = () => box.dispatchEvent(new Event("input", { bubbles: true }));
+  const labelOf = (item) => {
+    const text = item.label ?? item.value;
+    return names ? el("span", { class: "item-name" }, text) : text;
+  };
+  const move = (index, offset) => {
+    [ticked[index], ticked[index + offset]] = [ticked[index + offset], ticked[index]];
+    render();
+    changed();
+  };
+  const toggle = (key, on) => {
+    const at = ticked.indexOf(key);
+    if (on && at < 0) ticked.push(key);
+    if (!on && at >= 0) ticked.splice(at, 1);
+    render();
+    changed();
+  };
+  function render() {
+    const rows = ticked.map((key, index) => {
+      const item = items.get(key);
+      const input = checkbox(true, { value: key });
+      input.addEventListener("change", () => toggle(key, input.checked));
+      const name = String(item.value);
+      return el("div", { class: "ordered-row" },
+        checkRow(input, labelOf(item), item.detail ? el("span", { class: "muted small" }, item.detail) : null),
+        el("span", { class: "ordered-moves" },
+          ranks ? el("span", { class: "chip" }, `#${index + 1}`) : null,
+          el("button", { class: "btn btn-sm", type: "button", disabled: index === 0, "aria-label": `Move ${name} up`,
+            onclick: () => move(index, -1) }, "↑"),
+          el("button", { class: "btn btn-sm", type: "button", disabled: index === ticked.length - 1,
+            "aria-label": `Move ${name} down`, onclick: () => move(index, 1) }, "↓")));
+    });
+    const rest = optionOrder.filter((key) => !ticked.includes(key)).map((key) => {
+      const item = items.get(key);
+      const input = checkbox(false, { value: key });
+      input.addEventListener("change", () => toggle(key, input.checked));
+      return el("div", { class: "ordered-row" },
+        checkRow(input, labelOf(item), item.detail ? el("span", { class: "muted small" }, item.detail) : null),
+        unusedText ? el("span", { class: "ordered-moves hint" }, unusedText) : null);
+    });
+    box.replaceChildren(...rows, ...rest);
+  }
+  render();
+  return { node: box, read: () => [...ticked] };
+}
+
+/**
  * A titled group of fields inside a form or peek (`.sub-section`): heading, optional one-line description, and
  * optional controls (a count, a button) on the right of the heading.
  * @param {object} options

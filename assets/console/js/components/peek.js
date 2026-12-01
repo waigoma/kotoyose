@@ -1,6 +1,7 @@
 // Notion-style right-anchored side peek dialog, focus restoration, and form dirty-state tracking.
 
 import { dot } from "./badge.js";
+import { confirmDialog } from "./confirm.js";
 import { el } from "../core/dom.js";
 
 const CLOSE_TRANSITION_MS = 220;
@@ -188,21 +189,50 @@ export function restoreTriggerFocus(container = document.getElementById("main"))
   }
 }
 
-/** Track whether a form/panel inside the peek has unsaved edits. */
-export function createDirtyTracker(root = null) {
+/**
+ * Track whether a form or panel inside the peek has unsaved edits: the one dirty-state mechanism of the console.
+ * By default any `input` / `change` event inside an attached node marks it dirty until `markClean()`. With
+ * `isChanged`, the values decide instead (typing the saved text back makes it clean again); events then only notify.
+ * @param {Node|null} [root] attached at once
+ * @param {object} [options]
+ * @param {(() => boolean)|null} [options.isChanged] compares the current values with the saved ones
+ * @returns {{ attach: (node: Node) => void, isDirty: () => boolean, markDirty: () => void, markClean: () => void,
+ *   release: () => void, notify: () => void, onChange: (callback: () => void) => void }}
+ *   `release()` ends tracking for good (after a delete, or a save that navigates away), so `isDirty()` stays false;
+ *   `notify()` re-runs the `onChange` callbacks after a change made without an event (a Revert button).
+ */
+export function createDirtyTracker(root = null, { isChanged = null } = {}) {
   let dirty = false;
-  const markDirty = () => { dirty = true; };
+  let released = false;
+  const listeners = [];
+  const notify = () => { for (const callback of listeners) callback(); };
+  const changed = () => {
+    if (!isChanged) dirty = true;
+    notify();
+  };
   const attach = (node) => {
     if (!node || typeof node.addEventListener !== "function") return;
-    node.addEventListener("input", markDirty);
-    node.addEventListener("change", markDirty);
+    node.addEventListener("input", changed);
+    node.addEventListener("change", changed);
   };
   if (root) attach(root);
   return {
     attach,
-    isDirty: () => dirty,
-    markDirty,
-    markClean: () => { dirty = false; },
+    isDirty: () => !released && (dirty || Boolean(isChanged?.())),
+    markDirty: () => {
+      dirty = true;
+      notify();
+    },
+    markClean: () => {
+      dirty = false;
+      notify();
+    },
+    release: () => {
+      released = true;
+      notify();
+    },
+    notify,
+    onChange: (callback) => { listeners.push(callback); },
   };
 }
 
@@ -243,13 +273,39 @@ export function isPeekOpen() {
   return Boolean(active && !active.closing);
 }
 
-/** Close the active peek. Prompts for confirmation when isDirty() returns true unless force=true. */
+/** Whether the open peek reports unsaved edits (its `isDirty`). */
+export function isPeekDirty() {
+  return Boolean(active && !active.closing && typeof active.isDirty === "function" && active.isDirty());
+}
+
+/**
+ * Ask whether the open peek's unsaved edits may be thrown away ("Discard changes" / "Keep editing").
+ * Resolves true at once when there is nothing to lose.
+ * @returns {Promise<boolean>}
+ */
+export function confirmDiscardChanges() {
+  if (!isPeekDirty()) return Promise.resolve(true);
+  return confirmDialog({
+    title: "Discard unsaved changes?",
+    message: "This panel has edits that are not saved yet. Leaving it throws them away.",
+    confirmLabel: "Discard changes",
+    cancelLabel: "Keep editing",
+  });
+}
+
+/**
+ * Close the active peek. With unsaved edits (isDirty) and without `force`, it asks first (confirmDiscardChanges),
+ * returns false, and closes once the user chose to discard.
+ * @returns {boolean} whether the peek started closing now
+ */
 export function closePeek({ force = false, skipOnClose = false } = {}) {
   if (!active || active.closing) return true;
-  if (!force && typeof active.isDirty === "function" && active.isDirty()) {
-    if (!window.confirm("Discard unsaved changes?")) {
-      return false;
-    }
+  if (!force && isPeekDirty()) {
+    const state = active;
+    confirmDiscardChanges().then((discard) => {
+      if (discard && active === state && !state.closing) closePeek({ force: true, skipOnClose });
+    });
+    return false;
   }
 
   const state = active;
