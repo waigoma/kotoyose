@@ -63,6 +63,13 @@ Pure Rust quota probes cover Claude, Codex, Grok Build and Antigravity on both H
 Cursor supports status probing; do not treat status as a measured quota balance.
 Provider availability and supported operations depend on the installed CLI, declaration and Child policy.
 
+## Library
+
+Prompts and skills can be managed (the body is stored by Kotoyose; the default) or linked to an external file that stays the source of truth.
+The Console edits bodies and skill files such as `references/`.
+By default a skill is delivered as an index of its name, description and `SKILL.md` location, and the agent reads it on demand (`skills_mode: index`); `inline` injects the body instead.
+MCP headers and env values can reference Secrets with `secret:NAME`, and the Console can check a server and move plain values to Secrets.
+
 ## Windows and Linux Child
 
 `kotoyose-child-app` v2.0.0 is Pure Rust, with a 14 MB Windows installer and zero bundled Python.
@@ -76,6 +83,7 @@ Session collection requires explicit Child policy permission; sensitive content 
 The CLI runs with the privileges of the server user, and `surface` and approval settings do not replace OS-level isolation.
 For untrusted input or code, or any work that needs a sandbox, use `place: isolated`, which runs under `bwrap` on Linux.
 `isolated` mainly restricts the filesystem. It shares the Host network, so restrict network access separately.
+Isolated CLIs never see the user's own CLI home; give isolated connections a Kotoyose-only `config_dir` and sign in with the official CLI.
 
 Linux isolated execution uses `bwrap` with `--unshare-all --share-net --cap-drop ALL` and strict read-only binary/tool binds that exclude host secrets.
 Full access requires explicit `Surface::Full` authorization; Child unrestricted execution also requires Child approval.
@@ -89,6 +97,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
 ```
+
+The end-to-end smoke test against a running Host is `tests/smoke/e2e-v2.mjs`; see [the guide](docs/usage-guide.md).
 
 ## Documentation
 

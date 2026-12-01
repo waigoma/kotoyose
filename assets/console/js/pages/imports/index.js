@@ -30,7 +30,7 @@ function failure(message) {
 
 function hostImportCard() {
   const source = selectInput("claude", Object.entries(SOURCES).map(([value, label]) => ({ value, label })), { "aria-label": "Source" });
-  const path = textInput("", { required: true, "aria-label": "Path", placeholder: "/home/me/.claude/projects/…" });
+  const path = textInput("", { required: true, "aria-label": "Path", placeholder: "~/.claude/projects/…" });
   const result = el("div", { class: "result-slot" });
   const submit = el("button", { class: "btn btn-primary", type: "submit" }, "Run import");
   const form = el("form", { class: "form", onsubmit: async (event) => {

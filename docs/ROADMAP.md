@@ -18,6 +18,26 @@ Python ランタイムと同梱 Python を除去し、TLS は OpenSSL に依存�
 - [x] 明示的な `Surface::Full` 認可、Child unrestricted 承認の検査。
 - [x] `/admin/browse` と `/admin/imports/run` の allowed-roots 強制。
 - [x] `/admin/settings` と `/admin/config` のマスク、`output_guard` の出力 secret 除去。
+- [x] Console UI の共通部品化と Library (管理型 / リンク型の prompt・skill、skill ファイル、MCP の Secrets 参照・接続確認・名前変更)。
+- [x] skill の配信 (`skills_mode: index | inline`) と隔離実行・Child への展開。
+- [x] Host の ACP 実行コマンドを provider 宣言から組み立てる。
+- [x] Host 側の E2E スモーク (`tests/smoke/e2e-v2.mjs`): claude / codex / cursor / grok / agy、ストリーミング、会話の継続、隔離 codex への skill 配信、MCP 付き turn。
+
+## v2.0 リリース前の残作業
+
+- [ ] Child (win) の E2E: turn、skill の展開、pinned CLI の削除 (`node tests/smoke/e2e-v2.mjs --only win-claude,win-grok`)。
+- [ ] 本番の MCP で `secret:` 参照が turn 内で解決されることの確認 (Secrets へ移行後に `--only secretary-chat`)。
+- [ ] PostgreSQL に保存した管理型の本文が再起動後も残ることの確認。
+- [ ] タグ付けと公開エクスポートの検査。
+
+## v2.1: 隔離実行の仕様 (ADR 予定)
+
+技術的な境界 (bwrap が公開するもの) とプロンプトで伝える境界が食い違わないよう、隔離実行の仕様を ADR にまとめる。
+
+- 隔離実行の turn に、書き込める場所・読み取り専用のリソース (skill の展開先など)・ネットワークの説明を Kotoyose が注入するか。プロンプト側の境界の書き方もそれに揃える。
+- 隔離実行と、作業ディレクトリ外の読み取りを禁じるプロンプトの組み合わせで、`skills_mode` の既定をどうするか。
+- 隔離実行の認証は、各 provider の Kotoyose 専用 `config_dir` で公式 CLI がログインする形を標準にする (ADR 0001 の形 (1))。
+- ネットワークの宛先制限 (v1 の egress relay 相当) を戻すか。
 
 ## リリース後の確認対象
 

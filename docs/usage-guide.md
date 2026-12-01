@@ -52,14 +52,42 @@ target/release/kotoyose-cli validate --config config.v2.yml
 権限は `read`、`write`、`full` の順に広がります。
 `approval` は `auto` または `client` です。
 cwd の上書きには `allow_cwd_override` と `cwd_allowed_roots` の両方が必要で、client の許可範囲も適用されます。
+client の `workspace_roots` が制限するのは、リクエストで指定された `cwd` だけです。
+alias に設定した `cwd` は管理者の決定として扱い、`workspace_roots` では制限しません。
 `full` には client の `allow_full: true` と対応する権限上限が必要です。
 `data_policy` は契約に合わせて `no_training`、`trains`、`unknown` を設定します。
 Host (`local` / `isolated`) の実行で `no_training` 以外の接続には、workspace、MCP、skill、個別承認を付けず、権限を `read` に固定します。
 この接続へのリクエストで `cwd` を指定すると拒否します。
 `claude` / `codex` / `acp` driver は隔離実行になるため、Linux の `bwrap` が必要です。認証の保存先は `config_dir` または `home` で指定します。
+隔離実行の CLI には、利用者の普段のホーム (例: `~/.codex`) を公開しません。
+隔離実行に使う接続には Kotoyose 専用の `config_dir` (例: `~/.local/share/kotoyose/codex-home`) を指定し、Console の Providers から公式 CLI でログインします。
 子機の実行にはこの制限を適用しません。
 Host の実行では、`cwd` と各 root の先頭の `~/` をサーバーの `HOME` に展開します。
 API key の値は YAML に直接書かず、`auth.secret` の secret 名または `auth.env` の環境変数名を使います。
+
+## Library (prompt・skill・MCP)
+
+prompt と skill は 2 種類の持ち方があります。
+
+| 種類 | 設定 | 本文の保存先 |
+| --- | --- | --- |
+| 管理型 | `path` を書かない | Kotoyose (PostgreSQL の `kotoyose.library_documents`) |
+| リンク型 | `path` を書く | 指定したファイル (skill はディレクトリまたは `SKILL.md`) |
+
+Console の Prompts / Skills から本文と skill のファイル (`references/` 等) を編集でき、リンク型は「Import into Kotoyose」で管理型に取り込めます。
+PostgreSQL を設定していない場合、管理型の本文はメモリにだけ保持され、再起動で失われます。
+リンク型の `path` に Kotoyose 自身のデータ領域、`/proc`、資格情報のディレクトリは指定できません。
+
+alias の `skills_mode` で skill の渡し方を選びます。
+
+- `index` (既定): skill ツリーを Kotoyose のデータ領域 (`skill-cache/`) に読み取り専用で展開し、名前・説明・`SKILL.md` のパスを system prompt に入れます。エージェントは必要なときに本文と付属ファイルを読みます。隔離実行では `/run/kotoyose/skills/<名前>` に読み取り専用で見せます。
+- `inline`: `SKILL.md` の本文を system prompt に入れます。v1 から移行した alias と `openai` driver はこちらです。
+
+プロンプトで作業ディレクトリ外の読み取りを禁じている alias は、エージェントが展開先を読まないため `inline` にします。
+
+MCP の `headers` / `env` の値には `secret:NAME` を書けます。
+実行時に Secrets から解決し、解決した値は出力から除去します。
+Console の MCPs では、接続確認 (保存前の定義も可)、名前変更 (参照している alias も更新)、選択したキーの Secrets への移行ができます。
 
 ## Console UI とクライアント接続
 
@@ -158,6 +186,17 @@ KOTOYOSE_SMOKE_PASSWORD=<管理パスワード> node tests/smoke/console-smoke.m
 
 `KOTOYOSE_SMOKE_USER` (既定 `kotoyose-service`)、`PLAYWRIGHT_NODE_MODULES` (`playwright` を含むディレクトリ、既定 `npm root -g`)、`CHROME_PATH` (既定 `/usr/bin/google-chrome`) で環境に合わせます。
 対象サーバーには、alias が使う prompt、prompt を 2 つ以上持つ alias、MCP サーバーが 1 つ以上必要です。
+
+リリース前の E2E スモーク (`tests/smoke/e2e-v2.mjs`) は、稼働中の Host に API キーで接続し、各 driver の実 turn、ストリーミング、会話の継続、skill の配信、MCP 付き turn、Child turn を確認します。
+対象 alias を参照できる client の API キーを使い、キーはファイルで渡すと出力や履歴に残りません。
+
+```sh
+KOTOYOSE_E2E_API_KEY_FILE=<キーのファイル> node tests/smoke/e2e-v2.mjs
+KOTOYOSE_E2E_API_KEY_FILE=<キーのファイル> node tests/smoke/e2e-v2.mjs --only harness-oneshot,win-claude
+```
+
+`KOTOYOSE_E2E_URL` (既定 `http://127.0.0.1:8000`) で接続先を変えられます。
+検証用のキーは終了後に Console の Endpoint から失効させます。
 
 公開エクスポートのスクリプトには Python 3 が必要です。
 これは Host / Child のランタイム依存ではありません。

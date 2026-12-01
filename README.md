@@ -67,6 +67,14 @@ Claude、Codex、Grok Build、Antigravity の quota probe は Host と Child の
 Cursor は status probe に対応しますが、status を利用枠の実測値として扱いません。
 使える操作は CLI、provider 宣言、Child のポリシーによって決まります。
 
+## Library
+
+prompt と skill は、本文を Kotoyose が保存する管理型 (既定) と、外部ファイルを正本にするリンク型を選べます。
+Console から本文と skill の付属ファイル (`references/` 等) を編集できます。
+skill は既定で、名前・説明・`SKILL.md` の場所だけを渡し、エージェントが必要なときに読みます (`skills_mode: index`)。
+本文をそのまま渡す `inline` も選べます。
+MCP の headers / env には `secret:NAME` で Secrets を参照でき、Console から接続確認と Secrets への移行ができます。
+
 ## Windows と Linux の Child
 
 `kotoyose-child-app` v2.0.0 は Pure Rust の子機エージェントです。
@@ -81,6 +89,7 @@ Host に `KOTOYOSE_CHILD_PORT=8443` を設定して mTLS WebSocket を有効に�
 CLI はサーバーを動かす利用者の権限で起動し、`surface` と承認設定は OS レベルの隔離の代わりになりません。
 信頼できない入力やコードを扱う実行、サンドボックスが必要な実行には、Linux の `bwrap` を使う `place: isolated` を指定してください。
 `isolated` が制限するのは主にファイルシステムです。ネットワークは Host と共有するため、通信の制限は別途用意してください。
+隔離実行の CLI には利用者の普段のホームを見せないため、隔離用の接続には Kotoyose 専用の `config_dir` を指定し、公式 CLI でログインします。
 
 Linux の隔離実行は `bwrap` の `--unshare-all --share-net --cap-drop ALL` を使います。
 バイナリとツールを厳密な読み取り専用 bind で公開し、Host の secret を除外します。
@@ -96,6 +105,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
 ```
+
+稼働中の Host に対する E2E スモークは `tests/smoke/e2e-v2.mjs` です。手順は [利用ガイド](docs/usage-guide.md) を参照してください。
 
 ## 文書
 
