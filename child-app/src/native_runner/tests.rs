@@ -471,10 +471,16 @@ fn skill_folders_turn_uses_child_local_skill_paths() {
     let result = resolve_turn(home.path(), "host", &policy, &payload);
     let cache = instructions::skill_cache_dir(home.path());
     let system = result.as_ref().map(|(_, r)| r.system_prompt.clone());
+    // read_dir の順序は FS 依存で、GC 用の `.gc` 等の管理エントリも並ぶ。内容ハッシュの
+    // ディレクトリだけを選ぶ。
     let dir = std::fs::read_dir(&cache)
         .ok()
-        .and_then(|mut entries| entries.next())
-        .map(|e| e.unwrap().path().join("demo"));
+        .and_then(|entries| {
+            entries
+                .map(|e| e.unwrap())
+                .find(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        })
+        .map(|e| e.path().join("demo"));
     let _ = kotoyose_runtime::skills::remove_cache(&cache);
     let dir = dir.unwrap();
     assert!(dir.starts_with(home.path()));

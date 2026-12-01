@@ -2030,10 +2030,16 @@ async fn host_index_mode_lists_materialized_skills() {
         }
         let requests: Vec<_> = std::mem::take(&mut *capture.0.lock().unwrap());
         // 同じ内容の turn は同じ展開を再利用する。
+        // GC 用の `.gc` 等の管理エントリは数えない。
         let buckets: Vec<_> = std::fs::read_dir(&cache)
             .unwrap()
             .map(|e| e.unwrap().path())
-            .filter(|p| p.is_dir())
+            .filter(|p| {
+                p.is_dir()
+                    && !p
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+            })
             .collect();
         assert_eq!(buckets.len(), 1);
         let source = buckets[0].join("review");

@@ -190,9 +190,11 @@ KOTOYOSE_SMOKE_PASSWORD=<管理パスワード> node tests/smoke/console-smoke.m
 リリース前の E2E スモーク (`tests/smoke/e2e-v2.mjs`) は、稼働中の Host に API キーで接続し、各 driver の実 turn、ストリーミング、会話の継続、skill の配信、MCP 付き turn、Child turn を確認します。
 対象 alias を参照できる client の API キーを使い、キーはファイルで渡すと出力や履歴に残りません。
 
+確認する alias と内容は、環境ごとの計画ファイル (JSON) に書きます。形式は [見本](../tests/smoke/e2e-plan.example.json) を参照し、実際の alias 名を書いたファイルはリポジトリの外に置きます。
+
 ```sh
-KOTOYOSE_E2E_API_KEY_FILE=<キーのファイル> node tests/smoke/e2e-v2.mjs
-KOTOYOSE_E2E_API_KEY_FILE=<キーのファイル> node tests/smoke/e2e-v2.mjs --only harness-oneshot,win-claude
+KOTOYOSE_E2E_PLAN=<計画ファイル> KOTOYOSE_E2E_API_KEY_FILE=<キーのファイル> node tests/smoke/e2e-v2.mjs
+KOTOYOSE_E2E_PLAN=<計画ファイル> KOTOYOSE_E2E_API_KEY_FILE=<キーのファイル> node tests/smoke/e2e-v2.mjs --only <alias>,<alias>
 ```
 
 `KOTOYOSE_E2E_URL` (既定 `http://127.0.0.1:8000`) で接続先を変えられます。

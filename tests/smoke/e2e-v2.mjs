@@ -3,11 +3,11 @@
 // 会話の継続、skill の index 配信、MCP 付き turn、Child turn を順に通す。
 // 既定の `node --test` 対象外。API キーは出力しない。
 //
-//   KOTOYOSE_E2E_API_KEY=... node tests/smoke/e2e-v2.mjs
-//   KOTOYOSE_E2E_API_KEY_FILE=/path/to/key node tests/smoke/e2e-v2.mjs --only harness-oneshot,win-claude
+//   KOTOYOSE_E2E_PLAN=plan.json KOTOYOSE_E2E_API_KEY=... node tests/smoke/e2e-v2.mjs
+//   KOTOYOSE_E2E_PLAN=plan.json KOTOYOSE_E2E_API_KEY_FILE=/path/to/key node tests/smoke/e2e-v2.mjs --only <alias>,<alias>
 //
-// 環境変数: KOTOYOSE_E2E_URL (既定 http://127.0.0.1:8000)、KOTOYOSE_E2E_TIMEOUT_MS (既定 240000)、
-// KOTOYOSE_E2E_MCP_SERVERS (MCP 確認で期待するサーバー名のカンマ区切り。既定は secretary-chat の構成)。
+// 環境変数: KOTOYOSE_E2E_PLAN (必須。確認する alias の計画 JSON)、KOTOYOSE_E2E_URL (既定 http://127.0.0.1:8000)、
+// KOTOYOSE_E2E_TIMEOUT_MS (既定 240000)、KOTOYOSE_E2E_MCP_SERVERS (MCP 確認で期待するサーバー名のカンマ区切り。計画の servers より優先)。
 
 import { readFileSync } from "node:fs";
 
@@ -25,22 +25,14 @@ const only = onlyArg ? (onlyArg.split("=")[1] ?? process.argv[process.argv.index
 const TOKEN = "KOTOYOSE-E2E-OK";
 const ping = `Reply with exactly this text and nothing else: ${TOKEN}`;
 
-// 1 driver / 1 配置につき 1 alias。存在しない alias は skip として報告する。
-const PLAN = [
-  { name: "claude (host, local)", alias: "harness-oneshot", kind: "ping" },
-  { name: "codex (host, local)", alias: "taskhub-sidecar-consult", kind: "ping" },
-  { name: "cursor (host, acp)", alias: "cursor-auto", kind: "ping" },
-  { name: "grok (host, acp)", alias: "grok-auto", kind: "ping" },
-  { name: "antigravity (host, acp)", alias: "agy-hydrogen", kind: "ping" },
-  { name: "claude streaming", alias: "harness-oneshot", kind: "stream" },
-  { name: "conversation continue", alias: "harness-oneshot", kind: "continue" },
-  { name: "skills index (isolated codex)", alias: "taskhub-coding", kind: "skill" },
-  { name: "MCP tools in turn", alias: "secretary-chat", kind: "mcp", servers: ["secretary-core", "task-hub-butler", "memory-retrieve", "websearch-mcp"] },
-  { name: "child win (claude)", alias: "win-claude", kind: "ping" },
-  { name: "child win (grok)", alias: "win-grok", kind: "ping" },
-  { name: "child ubuntu (claude)", alias: "ubuntu-claude", kind: "ping" },
-  { name: "skills index on child (ubuntu)", alias: "ubuntu-claude", kind: "skill" },
-];
+// 確認する alias と内容は環境ごとに違うため、計画は JSON ファイル (KOTOYOSE_E2E_PLAN) から読む。
+// 形式は tests/smoke/e2e-plan.example.json を参照。存在しない alias は skip として報告する。
+const planFile = process.env.KOTOYOSE_E2E_PLAN;
+if (!planFile) {
+  console.error("Set KOTOYOSE_E2E_PLAN to a plan JSON file (see tests/smoke/e2e-plan.example.json).");
+  process.exit(2);
+}
+const PLAN = JSON.parse(readFileSync(planFile, "utf8"));
 
 function headers(extra = {}) {
   return { Authorization: `Bearer ${key}`, "Content-Type": "application/json", ...extra };

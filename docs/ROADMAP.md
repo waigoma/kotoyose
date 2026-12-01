@@ -25,8 +25,8 @@ Python ランタイムと同梱 Python を除去し、TLS は OpenSSL に依存�
 
 ## v2.0 リリース前の残作業
 
-- [x] Child の E2E: win (claude / grok の turn) と Linux (`ubuntu-e2e`: claude の turn、Child への skill の index 配信)。
-- [x] 本番の MCP で `secret:` 参照が turn 内で解決されることの確認 (Secrets へ移行後に `--only secretary-chat`)。
+- [x] Child の E2E: win (claude / grok の turn) と Linux (Host と同居させた検証用 Child: claude の turn、Child への skill の index 配信)。
+- [x] 本番の MCP で `secret:` 参照が turn 内で解決されることの確認 (Secrets へ移行後に MCP 付き alias で E2E)。
 - [x] PostgreSQL に保存した管理型の本文が再起動後も残ることの確認。
 - [x] Child の v1 の名残 (SDK パッケージ管理・自動修復の UI と API) の削除 (Linux 版 Child の画面で確認)。
 - [ ] タグ付けと公開エクスポートの検査。
