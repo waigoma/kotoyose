@@ -38,6 +38,8 @@ const PLAN = [
   { name: "MCP tools in turn", alias: "secretary-chat", kind: "mcp", servers: ["secretary-core", "task-hub-butler", "memory-retrieve", "websearch-mcp"] },
   { name: "child win (claude)", alias: "win-claude", kind: "ping" },
   { name: "child win (grok)", alias: "win-grok", kind: "ping" },
+  { name: "child ubuntu (claude)", alias: "ubuntu-claude", kind: "ping" },
+  { name: "skills index on child (ubuntu)", alias: "ubuntu-claude", kind: "skill" },
 ];
 
 function headers(extra = {}) {
