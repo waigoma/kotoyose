@@ -3,7 +3,7 @@ import { byId, checkBox, element, message } from '../view.js';
 import { api, closed, operate } from '../session.js';
 import { activePage } from '../nav.js';
 import {
-  availableAdapters, editPolicy, loadPolicy, policyBusy, policyDirty, policyError,
+  availableAdapters, editPolicy, loadPolicy, policyBusy, isPolicyDirty, policyError,
   revision, savedPolicy, savePolicy, setAvailableAdapters,
 } from './workspace.js';
 
@@ -266,7 +266,7 @@ async function loadHostDeclarations(view) {
 
 export async function enterProviders() {
   const visit = ++providerVisit;
-  if (!policyDirty) operate('provider-policy-message', null, loadPolicy);
+  if (!isPolicyDirty()) operate('provider-policy-message', null, loadPolicy);
   await refreshComponents();
   await loadHostDeclarations();
   if (closed || activePage !== 'providers' || visit !== providerVisit) return;

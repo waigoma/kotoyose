@@ -1,5 +1,5 @@
 import { text } from '../text.js';
-import { byId, message } from '../view.js';
+import { confirmAction, byId, message } from '../view.js';
 import { api, operate } from '../session.js';
 import { activePage, selectPage } from '../nav.js';
 import { enrollmentNeeded, refreshStatus, statusRequest } from '../status.js';
@@ -7,7 +7,7 @@ import { enrollmentNeeded, refreshStatus, statusRequest } from '../status.js';
 export async function confirmInterruption() {
   const link = await refreshStatus();
   if (!link.work) return false;
-  return window.confirm(text.confirmInterrupt(link.work)) ? true : null;
+  return await confirmAction(text.confirmInterrupt(link.work)) ? true : null;
 }
 
 byId('refresh-status').onclick = (event) => operate('status-message', event.currentTarget, refreshStatus);

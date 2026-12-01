@@ -2,7 +2,7 @@
 // reference picked from the Secrets store, so credentials do not have to live in the configuration file.
 
 import { el } from "../core/dom.js";
-import { secretInput, selectInput, textInput } from "./form.js";
+import { field, secretInput, selectInput, textInput } from "./form.js";
 
 const SECRET_PREFIX = "secret:";
 /** Header values may read `<Scheme> secret:NAME` (`Bearer secret:token`); the scheme is the "prefix". */
@@ -36,10 +36,12 @@ export function looksSecret(hint, key) {
  * @param {boolean} [options.prefixes] header mode: a secret reference may carry a scheme prefix (none / Bearer / Basic /
  *   Token) and is read as `"<Prefix> secret:NAME"`; an existing `Bearer secret:x` is split back into prefix and
  *   secret. A new reference under an `Authorization` key defaults to Bearer. Leave false for environment variables.
+ * @param {{valueLabel: string, showLabel: string, hideLabel: string, removeLabel: string, duplicateError: string}} [options.raw] Child のリテラル値を編集する設定
  * @returns {{ node: HTMLElement, read: () => Record<string, string> }} `read()` throws on a duplicate key, and on a
  *   hidden (masked) value whose key was renamed but whose value was not typed again
  */
-export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, keyLabel = "Key", addLabel = "Add", prefixes = false } = {}) {
+export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, keyLabel = "Key", addLabel = "Add", prefixes = false, raw = null } = {}) {
+  if (raw) return rawEditor(value, keyLabel, addLabel, raw);
   const rows = [];
   const list = el("div", { class: "kv-editor" });
 
@@ -140,6 +142,50 @@ export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, k
         const [key, text] = entry;
         if (Object.hasOwn(result, key)) throw new Error(`Duplicate key: ${key}`);
         result[key] = text;
+      }
+      return result;
+    },
+  };
+}
+
+function rawEditor(value, keyLabel, addLabel, { valueLabel, showLabel, hideLabel, removeLabel, duplicateError }) {
+  const list = el("div", { class: "kv-editor" });
+  const rows = new Map();
+  const changed = () => list.dispatchEvent(new Event("input", { bubbles: true }));
+  const addRow = (key = "", value = "") => {
+    const name = textInput(key, { required: true, spellcheck: "false" });
+    const secret = secretInput({ class: "input", spellcheck: "false" });
+    secret.value = value;
+    const reveal = el("button", { class: "btn btn-sm", type: "button" }, showLabel);
+    reveal.addEventListener("click", () => {
+      const hidden = secret.getAttribute("type") === "password";
+      secret.setAttribute("type", hidden ? "text" : "password");
+      reveal.textContent = hidden ? hideLabel : showLabel;
+    });
+    const remove = el("button", { class: "btn btn-sm", type: "button" }, removeLabel);
+    const row = el("div", { class: "input-row" }, field(keyLabel, name), field(valueLabel, secret), reveal, remove);
+    remove.addEventListener("click", () => {
+      rows.delete(row);
+      row.remove();
+      changed();
+    });
+    rows.set(row, [name, secret]);
+    list.append(row);
+    return name;
+  };
+  for (const [key, initial] of Object.entries(value ?? {})) addRow(key, initial);
+  const add = el("button", { class: "btn btn-sm", type: "button" }, addLabel);
+  add.addEventListener("click", () => {
+    addRow().focus();
+    changed();
+  });
+  return {
+    node: el("div", { class: "kv-editor-wrap" }, list, el("div", {}, add)),
+    read() {
+      const result = Object.create(null);
+      for (const [key, value] of rows.values()) {
+        if (Object.hasOwn(result, key.value)) throw new Error(duplicateError);
+        result[key.value] = value.value;
       }
       return result;
     },

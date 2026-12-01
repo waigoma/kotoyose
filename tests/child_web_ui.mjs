@@ -22,8 +22,8 @@ const status = {
 };
 const emptyComponents = { providers: [], installed: [], };
 
-async function browser(reply, confirm = () => false, clipboard = []) {
-  const { document } = installFakeDom({ window: { confirm } });
+async function browser(reply, clipboard = []) {
+  const { document } = installFakeDom();
   const create = document.createElement;
   document.createElement = (tag) => {
     const element = create(tag);
@@ -46,6 +46,7 @@ async function browser(reply, confirm = () => false, clipboard = []) {
   };
   const elements = new Map(Array.from(html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bid="([^"]+)"/g),
     ([, tag, id]) => [id, document.createElement(tag)]));
+  elements.get('policy-form').append(...['roots', 'mcp', 'local-llm'].map((id) => elements.get(id)));
   const progress = elements.get('update-progress');
   Object.defineProperty(progress, 'value', {
     get: () => Number(progress.getAttribute('value') ?? 0),
@@ -63,6 +64,7 @@ async function browser(reply, confirm = () => false, clipboard = []) {
   const select = (page) => tabs.find((tab) => tab.dataset.page === page).fire('click');
   const intervals = new Map();
   const requests = [];
+  const policyBodies = [];
   const timeouts = [];
   const location = { hash: '#open-code', pathname: '/' };
   document.visibilityState = 'visible';
@@ -106,6 +108,7 @@ async function browser(reply, confirm = () => false, clipboard = []) {
         body: options.body && JSON.parse(options.body),
       };
       requests.push(request);
+      if (path === '/api/policy' && request.method === 'POST') policyBodies.push(options.body);
       let statusCode;
       let data;
       try {
@@ -125,7 +128,12 @@ async function browser(reply, confirm = () => false, clipboard = []) {
 
   const { declarationCards } = await loadChild();
   return {
-    elements, intervals, location, requests, timeouts,
+    elements, intervals, location, requests, timeouts, policyBodies,
+    answerDialog: (accepted) => {
+      const dialog = document.body.children.find((node) => node.className === 'confirm-dialog-root');
+      assert.ok(dialog, 'confirmation dialog is open');
+      return dialog.querySelectorAll('button')[Number(accepted)].fire('click');
+    },
     declarations: declarationCards,
     showWorkspace: () => select('workspace'),
     showProviders: () => select('providers'),
@@ -157,7 +165,7 @@ test('a visible Workspace tab heartbeats every minute and stops when hidden or c
   });
   ui.showWorkspace();
   await flush();
-  ui.elements.get('policy-form').oninput();
+  ui.elements.get('policy-form').fire('input');
   const policyReads = ui.requests.filter(({ path }) => path === '/api/policy').length;
   const [interval] = ui.intervals.values();
   assert.equal(interval.milliseconds, 60_000);
@@ -209,6 +217,72 @@ test('a broken policy shows its error and allows a fresh save using its revision
   });
   assert.equal(ui.elements.get('policy-load-error').textContent, '');
   assert.equal(ui.elements.get('policy-warnings').textContent, 'Drive root warning');
+});
+
+test('Workspace editors send the exact legacy policy request body', async () => {
+  const mcp = { command: 'old', description: null, args: ['old', 'old'], env: { A: '', B: '', C: '', D: '' },
+    headers: { Accept: 'application/json' } };
+  const policy = { ...emptyPolicy, workspace_roots: ['/old'], mcp: { tool: mcp },
+    local_llm: { ollama: { url: 'http://localhost:8000/v1', models: ['old'] } } };
+  const ui = await browser(({ path, method }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/status') return [200, status];
+    assert.equal(path, '/api/policy');
+    return method === 'GET' ? [200, policyRead(policy)] : [200, { revision: 'saved', warnings: [] }];
+  });
+  await flush();
+  ui.showWorkspace();
+  await flush();
+  const fill = (id, values) => {
+    const inputs = ui.elements.get(id).querySelectorAll('input');
+    assert.equal(inputs.length, values.length);
+    values.forEach((value, index) => { inputs[index].value = value; });
+  };
+  fill('roots', ['/work dir']);
+  fill('mcp', ['tool', '', 'node', '', '--flag', ' KEY ', 'secret:literal', '__proto__', '***', 'EMPTY', '', '', 'blank']);
+  fill('local-llm', ['ollama', 'http://localhost:11434/v1', 'qwen3:4b']);
+  ui.elements.get('policy-form').onsubmit({ preventDefault() {} });
+  await flush();
+  const legacyPolicy = {
+    ...policy,
+    workspace_roots: ['/work dir'],
+    mcp: { tool: { ...mcp, command: 'node', args: ['', '--flag'],
+      env: { ' KEY ': 'secret:literal', ['__proto__']: '***', EMPTY: '', '': 'blank' } } },
+    local_llm: { ollama: { url: 'http://localhost:11434/v1', models: ['qwen3:4b'] } },
+  };
+  assert.deepEqual(ui.policyBodies, [JSON.stringify({ revision: 'original', policy: legacyPolicy })]);
+});
+
+test('cancelling reload and navigation preserves the Workspace draft and makes no requests', async () => {
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/status') return [200, status];
+    assert.equal(path, '/api/policy');
+    return [200, policyRead()];
+  });
+  await flush();
+  ui.showWorkspace();
+  await flush();
+  const roots = ui.elements.get('roots');
+  await roots.querySelectorAll('button')[0].fire('click');
+  const [draft] = roots.querySelectorAll('input');
+  draft.value = '/draft';
+  const before = ui.requests.length;
+  for (const action of [ui.elements.get('reload-policy').onclick, ui.showConnection]) {
+    const pending = action();
+    await ui.answerDialog(false);
+    await pending;
+    assert.equal(ui.requests.length, before);
+    assert.equal(ui.elements.get('workspace').hidden, false);
+    assert.equal(roots.querySelectorAll('input')[0].value, '/draft');
+  }
+  const leaving = ui.showConnection();
+  await ui.answerDialog(true);
+  await leaving;
+  assert.equal(ui.elements.get('workspace').hidden, true);
+  assert.equal(roots.querySelectorAll('input').length, 0);
 });
 
 test('Workspace edits and clears the Local LLM allowlist', async () => {
@@ -717,7 +791,7 @@ test('native provider cards keep CLI status and policy without package Install, 
   }
 });
 
-test('provider toggles save driver and quota names independently of a Workspace draft', async () => {
+test('provider toggles save driver and quota names after discarding a Workspace draft', async () => {
   let policy = { ...emptyPolicy, adapters: ['custom.driver'], logins: ['Anthropic', 'grok'] };
   let revision = 'original';
   let conflict = false;
@@ -738,8 +812,10 @@ test('provider toggles save driver and quota names independently of a Workspace 
   ui.showWorkspace();
   await flush();
   ui.elements.get('codex-sandbox').value = 'read-only';
-  ui.elements.get('policy-form').oninput();
-  ui.showProviders();
+  ui.elements.get('policy-form').fire('input');
+  const leaving = ui.showProviders();
+  await ui.answerDialog(true);
+  await leaving;
   await flush();
   const [adapter, quota] = ui.elements.get('component-rows').querySelectorAll('input');
   assert.equal(adapter.checked, false);
@@ -766,7 +842,9 @@ test('provider toggles save driver and quota names independently of a Workspace 
 
   conflict = false;
   ui.showWorkspace();
-  assert.equal(ui.elements.get('codex-sandbox').value, 'read-only');
+  await flush();
+  assert.equal(ui.elements.get('codex-sandbox').value, 'workspace-write');
+  ui.elements.get('codex-sandbox').value = 'read-only';
   ui.elements.get('policy-form').onsubmit({ preventDefault() {} });
   await flush();
   assert.equal(policy.codex_sandbox_max, 'read-only');
@@ -1387,7 +1465,7 @@ for (const [provider, driver, capability] of [
     policy = body.policy;
     revision += '-saved';
     return [200, { revision, warnings: [] }];
-  }, undefined, clipboard);
+  }, clipboard);
   await flush();
   const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
   const notice = ui.elements.get('host-declarations');
@@ -1431,7 +1509,6 @@ for (const [provider, driver, capability] of [
 test('Settings handles app updates, progress, and a deferred restart', async () => {
   const offer = { version: '1.2.1', build_id: 'abcd', sha256: 'digest', size: 100 };
   let current = { ...status, can_update: true, update: { offer, phase: 'idle' } };
-  let confirmed = 0;
   let output;
   const ui = await browser(({ path, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
@@ -1449,7 +1526,7 @@ test('Settings handles app updates, progress, and a deferred restart', async () 
     } })];
     if (path === '/api/action') return [200, { message: 'Restarting Kotoyose Child.' }];
     throw new Error(path);
-  }, () => ++confirmed > 1);
+  });
   await flush();
   ui.showSettings();
   await flush();
@@ -1502,9 +1579,15 @@ test('Settings handles app updates, progress, and a deferred restart', async () 
       `Waiting for active and queued work to finish (${work} ${work === 1 ? 'job' : 'jobs'})…`);
   }
   const interrupt = () => get('update-interrupt').onclick({ currentTarget: get('update-interrupt') });
-  await interrupt();
+  const answerInterrupt = async (accepted) => {
+    const operation = interrupt();
+    await flush();
+    await ui.answerDialog(accepted);
+    await operation;
+  };
+  await answerInterrupt(false);
   assert.equal(ui.requests.filter(({ body }) => body?.action === 'interrupt').length, 0);
-  await interrupt();
+  await answerInterrupt(true);
   assert.equal(ui.requests.filter(({ body }) => body?.action === 'interrupt').length, 1);
 
   await sendUpdate({ phase: 'deferred' });
@@ -1512,7 +1595,16 @@ test('Settings handles app updates, progress, and a deferred restart', async () 
   await download;
   assert.equal(get('restart').hidden, false);
   assert.match(get('update-state').textContent, /Select Restart/);
-  await get('restart').onclick({ currentTarget: get('restart') });
+  const restart = () => get('restart').onclick({ currentTarget: get('restart') });
+  const cancelledRestart = restart();
+  await flush();
+  await ui.answerDialog(false);
+  await cancelledRestart;
+  assert.equal(ui.requests.some(({ path }) => path === '/api/action'), false);
+  const confirmedRestart = restart();
+  await flush();
+  await ui.answerDialog(true);
+  await confirmedRestart;
   assert.deepEqual(ui.requests.find(({ path }) => path === '/api/action').body, { restart: true, interrupt: true });
 });
 
@@ -1627,7 +1719,7 @@ test('Workspace edits and saves session history collection sources and origin la
   boxes.find((box) => box.value === 'codex').checked = true;
   boxes.find((box) => box.value === 'cursor').checked = true;
   ui.elements.get('session-import-origin-hint').value = 'work';
-  ui.elements.get('policy-form').onchange();
+  ui.elements.get('policy-form').fire('change');
   ui.elements.get('policy-form').onsubmit({ preventDefault() {} });
   await flush();
 

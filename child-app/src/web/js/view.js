@@ -1,3 +1,4 @@
+import { confirmDialog, isConfirmDialogOpen } from './console/components/confirm.js';
 import { el } from './console/core/dom.js';
 import { field as formField, textInput } from './console/components/form.js';
 
@@ -39,4 +40,9 @@ export function checkBox(label, onChange) {
   const wrapper = element('label', 'check');
   wrapper.append(input, label);
   return { input, wrapper };
+}
+
+export async function confirmAction(title) {
+  if (isConfirmDialogOpen()) return false;
+  return confirmDialog({ title });
 }

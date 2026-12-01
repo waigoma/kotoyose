@@ -1,5 +1,5 @@
 import { text } from '../text.js';
-import { byId, message, show } from '../view.js';
+import { confirmAction, byId, message, show } from '../view.js';
 import { api, closeSession, closed, operate, request } from '../session.js';
 import { activePage } from '../nav.js';
 import { refreshStatus } from '../status.js';
@@ -177,7 +177,7 @@ byId('update-start').onclick = async (event) => {
 
 byId('update-interrupt').onclick = (event) => operate('update-message', event.currentTarget, async () => {
   const link = await refreshStatus();
-  if (!link.work || !window.confirm(text.exitInterrupt(link.work))) return;
+  if (!link.work || !(await confirmAction(text.exitInterrupt(link.work)))) return;
   await api('update', { action: 'interrupt' });
 });
 

@@ -9,9 +9,12 @@ function showMenu(open) {
 
 let tabs;
 let onSelect;
-export function selectPage(page) {
+let beforeLeave;
+export async function selectPage(page) {
   if (closed) return;
   const changed = page !== activePage;
+  const pending = changed && beforeLeave(activePage);
+  if (pending && (!(await pending) || closed)) return;
   activePage = page;
   document.querySelectorAll('.page').forEach((section) => { section.hidden = section.id !== page; });
   for (const item of tabs) {
@@ -22,8 +25,9 @@ export function selectPage(page) {
   onSelect(page, changed);
 }
 
-export function bindNavigation(handler) {
+export function bindNavigation(handler, guard) {
   onSelect = handler;
+  beforeLeave = guard;
   tabs = [...document.querySelectorAll('button[data-page]')];
   for (const tab of tabs) tab.addEventListener('click', () => selectPage(tab.dataset.page));
   byId('menu').onclick = () => showMenu(byId('menu').getAttribute('aria-expanded') !== 'true');
