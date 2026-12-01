@@ -28,6 +28,7 @@ Python ランタイムと同梱 Python を除去し、TLS は OpenSSL に依存�
 - [ ] Child (win) の E2E: turn、skill の展開、pinned CLI の削除 (`node tests/smoke/e2e-v2.mjs --only win-claude,win-grok`)。
 - [ ] 本番の MCP で `secret:` 参照が turn 内で解決されることの確認 (Secrets へ移行後に `--only secretary-chat`)。
 - [ ] PostgreSQL に保存した管理型の本文が再起動後も残ることの確認。
+- [ ] Child の v1 の名残 (SDK パッケージ管理・自動修復の UI と API) の削除と、win での確認。
 - [ ] タグ付けと公開エクスポートの検査。
 
 ## v2.1: 隔離実行の仕様 (ADR 予定)
@@ -38,6 +39,17 @@ Python ランタイムと同梱 Python を除去し、TLS は OpenSSL に依存�
 - 隔離実行と、作業ディレクトリ外の読み取りを禁じるプロンプトの組み合わせで、`skills_mode` の既定をどうするか。
 - 隔離実行の認証は、各 provider の Kotoyose 専用 `config_dir` で公式 CLI がログインする形を標準にする (ADR 0001 の形 (1))。
 - ネットワークの宛先制限 (v1 の egress relay 相当) を戻すか。
+
+## v2.1: Child UI の改修
+
+Console と同じ表示部品と作法に Child のローカル UI を揃える。Child は変更のたびに Windows での更新と実機確認が必要なため、v2.0 では v1 の名残の削除だけを行う。
+
+- Console の表示部品 (DOM ヘルパー、カード、一覧の行、状態チップ、空・エラー表示、フォーム、削除確認) を Child から配信して使う。API とセッションは Child 独自のまま。
+- Workspace / Settings の静的 HTML フォームを部品で組み立てる形に揃え、Providers の状態チップを Host と同じ見た目にする。
+- `window.confirm` (切断・終了・未保存ポリシーの破棄) をアプリ内の確認に置き換え、未保存の変更の確認を Console と共通化する。Host MCP と Local LLM の入力をキーと値・リストの編集欄にする。
+- `selectPage`、`renderDeclarationCard`、`renderProviderPage` などの大きい関数をページ・カード単位のモジュールに分ける。
+- `tests/child_web_ui.mjs` の偽 DOM を `tests/support/fake-dom.mjs` に寄せ、Child 画面のモックサーバーで実ブラウザの smoke テストを追加する。
+- (任意) Host から配られた MCP の接続状態、skill の展開状況、承認待ちの宣言数を表示する。
 
 ## リリース後の確認対象
 
