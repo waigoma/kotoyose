@@ -1,9 +1,16 @@
-'use strict';
+import { text } from './js/text.js';
+import { byId, button, field, message } from './js/view.js';
+import { api, closed, operate } from './js/session.js';
+import { activePage } from './js/main.js';
+import {
+  availableAdapters, editPolicy, loadPolicy, policyBusy, policyDirty, policyError,
+  revision, savedPolicy, savePolicy, setAvailableAdapters,
+} from './js/pages/workspace.js';
 
 let componentsLoading = false;
 let providerVisit = 0;
 const providerCards = new Map();
-const declarationCards = new Map();
+export const declarationCards = new Map();
 let componentView = { providers: [], installed: [] };
 let declarationView = { offers: [] };
 const loginStates = new Map();
@@ -42,7 +49,7 @@ function matchesLogin(provider, name) {
   return key === (provider.provider ?? provider.id) || (provider.aliases ?? []).includes(key);
 }
 
-function updateProviderPolicyControls() {
+export function updateProviderPolicyControls() {
   const readonly = closed || !revision || policyBusy || Boolean(policyError);
   for (const { provider, adapter, quota, unavailable } of providerCards.values()) {
     adapter.checked = savedPolicy?.adapters.includes(provider.driver) ?? false;
@@ -880,13 +887,13 @@ async function loadHostDeclarations(view) {
   message('declaration-message');
   if ([...declarationCards.values()].some((card) => card.adapter) && revision) {
     await operate('provider-policy-message', null, async () => {
-      availableAdapters = (await api('policy')).available_adapters;
+      setAvailableAdapters((await api('policy')).available_adapters);
       updateProviderPolicyControls();
     });
   }
 }
 
-async function enterProviders() {
+export async function enterProviders() {
   const visit = ++providerVisit;
   if (!policyDirty) operate('provider-policy-message', null, loadPolicy);
   await refreshComponents();

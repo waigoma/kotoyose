@@ -275,9 +275,29 @@ const CONSOLE_MODULES: &[(&str, &str)] = &[
     ),
 ];
 
+const CHILD_MODULES: &[(&str, &str)] = &[
+    ("/js/main.js", include_str!("web/js/main.js")),
+    (
+        "/js/pages/connection.js",
+        include_str!("web/js/pages/connection.js"),
+    ),
+    (
+        "/js/pages/settings.js",
+        include_str!("web/js/pages/settings.js"),
+    ),
+    (
+        "/js/pages/workspace.js",
+        include_str!("web/js/pages/workspace.js"),
+    ),
+    ("/js/session.js", include_str!("web/js/session.js")),
+    ("/js/status.js", include_str!("web/js/status.js")),
+    ("/js/text.js", include_str!("web/js/text.js")),
+    ("/js/view.js", include_str!("web/js/view.js")),
+];
+
 fn router(web: Web) -> Router {
     let mut app = Router::new();
-    for &(path, source) in CONSOLE_MODULES {
+    for &(path, source) in CHILD_MODULES.iter().chain(CONSOLE_MODULES) {
         app = app.route(
             path,
             get(async move || {
@@ -317,15 +337,6 @@ fn router(web: Web) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
                     include_str!("web/style.css"),
-                )
-            }),
-        )
-        .route(
-            "/app.js",
-            get(async || {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("web/app.js"),
                 )
             }),
         )
