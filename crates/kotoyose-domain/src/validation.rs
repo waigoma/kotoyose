@@ -23,7 +23,7 @@ pub(crate) fn warnings(config: &ConfigV2) -> Vec<String> {
                 && matches!(connection.auth, AuthConfig::Subscription { config_dir: None, home: None })
                 && (connection.on == Placement::Isolated || isolated_connections.contains(name.as_str()))
         })
-        .map(|(name, _)| format!("connection '{name}' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (ADR 0001 form 1)"))
+        .map(|(name, _)| format!("connection '{name}' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (see the usage guide)"))
         .collect()
 }
 
@@ -220,7 +220,7 @@ aliases:
         assert_eq!(
             config.warnings(),
             ["direct", "via-alias"].map(|name| format!(
-                "connection '{name}' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (ADR 0001 form 1)"
+                "connection '{name}' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (see the usage guide)"
             ))
         );
     }

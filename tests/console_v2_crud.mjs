@@ -216,12 +216,12 @@ for (const provider of ["custom-provider", ""]) {
 }
 
 for (const driver of ["claude", "codex", "acp"]) {
-  const form = connectionForm({ id: "isolated-cli", driver, on: "isolated" }, false, [], [], async () => {}, createDirtyTracker());
+  const form = connectionForm({ driver, on: "isolated" }, true, [], [], async () => {}, createDirtyTracker());
   main.replaceChildren(form);
-  const configDir = form.querySelectorAll("input").find((node) => node.value === "~/.local/share/kotoyose/isolated-cli");
+  const configDir = form.querySelectorAll("input").find((node) => node.value === "~/.local/share/kotoyose/auth/claude-cli");
   assert.ok(configDir, driver);
   await form.fire("submit", { preventDefault() {} });
-  assert.equal(connectionWrites.at(-1)[1].auth.config_dir, "~/.local/share/kotoyose/isolated-cli");
+  assert.equal(connectionWrites.at(-1)[1].auth.config_dir, "~/.local/share/kotoyose/auth/claude-cli");
   configDir.value = "";
   await configDir.fire("input", { bubbles: true });
   await form.fire("submit", { preventDefault() {} });
@@ -239,7 +239,15 @@ for (const driver of ["claude", "codex", "acp"]) {
   id.value = "my-cli";
   await id.fire("input", { bubbles: true });
   await form.fire("submit", { preventDefault() {} });
-  assert.equal(connectionWrites.at(-1)[1].auth.config_dir, "~/.local/share/kotoyose/my-cli");
+  assert.equal(connectionWrites.at(-1)[1].auth.config_dir, "~/.local/share/kotoyose/auth/my-cli");
+}
+
+for (const [isNew, home] of [[false, null], [false, "~/existing"], [true, "~/existing"]]) {
+  const form = connectionForm({ id: "isolated-cli", driver: "claude", on: "isolated",
+    auth: { kind: "subscription", home } }, isNew, [], [], async () => {}, createDirtyTracker());
+  main.replaceChildren(form);
+  await form.fire("submit", { preventDefault() {} });
+  assert.deepEqual(connectionWrites.at(-1)[1].auth, { kind: "subscription", config_dir: null, home });
 }
 
 // Running execution polling must advance the sequence and stop on teardown.

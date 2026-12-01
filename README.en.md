@@ -30,6 +30,7 @@ Provider CLIs may have their own installation requirements.
 ### Use the Linux x64 binaries
 
 Install the provider CLIs you use on the machines that will run them.
+The static musl binaries cannot resolve mDNS `.local` names or LDAP/SSSD users through NSS. Use an IP address or a DNS name for endpoints.
 Install `bwrap` for isolated execution (`place: isolated`) on Linux.
 PostgreSQL is optional. The Host uses in-memory storage when PostgreSQL is unconfigured.
 

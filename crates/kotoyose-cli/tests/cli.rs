@@ -64,7 +64,7 @@ fn isolated_subscription_warns_on_stderr_in_both_spellings() {
         assert_eq!(output.stdout, b"Configuration valid\n");
         assert_eq!(
             output.stderr,
-            b"warning: connection 'cli' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (ADR 0001 form 1)\n"
+            b"warning: connection 'cli' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (see the usage guide)\n"
         );
     }
 }

@@ -23,9 +23,9 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
   const list = el("div", { class: "candidate-list" });
   if (catalog?.error) list.append(errorState(catalog.error));
   if (catalog?.startup_warnings?.length) list.append(el("div", { class: "error", role: "status" },
-    el("h3", {}, "Configuration entries skipped at startup"),
+    el("h3", {}, "Configuration warnings"),
     el("ul", {}, catalog.startup_warnings.map((warning) => el("li", {}, warning))),
-    el("p", {}, "Fix the declarations, then use ", el("a", { href: "#/machine" }, "Reload config.yml on the Machine page"), ".")));
+    el("p", {}, "Review skipped entries and configuration advisories listed above. After editing config.yml, use ", el("a", { href: "#/machine" }, "Reload config.yml on the Machine page"), ".")));
   const action = (label, callback, extra = "") => el("button", {
     type: "button", class: `btn btn-sm ${extra}`.trim(), onclick: async (event) => {
       const target = event?.currentTarget;
