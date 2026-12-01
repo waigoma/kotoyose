@@ -64,12 +64,7 @@ pub async fn check_draft(
     })?;
     let config = state.config.read().await;
     let saved = body.name.as_ref().and_then(|name| config.mcps.get(name));
-    super::admin_crud::restore_masked_values(&mut body.server, saved).map_err(|_| {
-        AppError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "masked value has no saved original",
-        )
-    })?;
+    super::admin_crud::restore_masked_values(&mut body.server, saved)?;
     let mut validation = ConfigV2::default();
     validation.mcps.insert("draft".into(), body.server.clone());
     validation.validate()?;

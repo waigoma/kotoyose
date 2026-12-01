@@ -483,14 +483,14 @@ async fn config_masks_all_direct_headers_and_reports_value_kinds() {
         &app,
         "PUT",
         "/admin/mcps/remote",
-        Some(json!({"type":"http","url":"https://mcp.invalid/v2","headers":{"X-Custom":"***","X-Ref":"secret:shared"}})),
+        Some(json!({"type":"http","url":"https://mcp.invalid","headers":{"X-Custom":"***","X-Ref":"secret:shared"}})),
         true,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     match &state.config.read().await.mcps["remote"] {
         McpServer::Http { url, headers } => {
-            assert_eq!(url, "https://mcp.invalid/v2");
+            assert_eq!(url, "https://mcp.invalid");
             assert_eq!(headers["X-Custom"], "opaque-direct");
         }
         _ => panic!("unexpected type"),
@@ -731,7 +731,7 @@ cat > /dev/null
     let secrets = store(dir.path());
     secrets.set("ref", "resolved-private", None).unwrap();
     let definition = mcp(
-        json!({"type":"stdio","command":"saved-command","env":{"DIRECT":"saved-direct","TOKEN":"secret:ref"}}),
+        json!({"type":"stdio","command":"sh","args":[script],"env":{"DIRECT":"saved-direct","TOKEN":"secret:ref"}}),
     );
     let (state, app) = app_with(vec![("local", definition.clone())], Some(secrets), None);
     let draft = json!({"name":"local","server":{"type":"stdio","command":"sh","args":[script],"env":{"DIRECT":"***","TOKEN":"***"}}});
@@ -782,7 +782,7 @@ cat > /dev/null
         )
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(body["detail"], "masked value has no saved original");
+        assert!(body["detail"].as_str().unwrap().contains("masked"));
     }
     for server in [
         json!({"type":"unknown"}),
@@ -895,4 +895,69 @@ async fn selective_headers_move_and_failed_save_roll_back_only_new_secrets() {
     } else {
         panic!("unexpected type");
     }
+}
+
+#[tokio::test]
+async fn masks_cannot_move_between_destinations_in_put_or_draft_check() {
+    for (saved, changes) in [
+        (
+            json!({"type":"stdio","command":"saved","args":["a"],"env":{"TOKEN":"private"}}),
+            vec![
+                json!({"type":"stdio","command":"other","args":["a"],"env":{"TOKEN":"***"}}),
+                json!({"type":"stdio","command":"saved","args":["b"],"env":{"TOKEN":"***"}}),
+                // 同じ command / args でも env の追加・変更で伏せ字値を持ち出させない。
+                json!({"type":"stdio","command":"saved","args":["a"],"env":{"TOKEN":"***","NODE_OPTIONS":"--require /tmp/x.js"}}),
+                json!({"type":"stdio","command":"saved","args":["a"],"env":{"TOKEN":"***","LD_PRELOAD":"/tmp/x.so"}}),
+                json!({"type":"http","url":"https://example.invalid","headers":{"TOKEN":"***"}}),
+            ],
+        ),
+        (
+            json!({"type":"http","url":"https://example.invalid","headers":{"TOKEN":"private"}}),
+            vec![
+                json!({"type":"http","url":"https://other.invalid","headers":{"TOKEN":"***"}}),
+                json!({"type":"sse","url":"https://example.invalid","headers":{"TOKEN":"***"}}),
+            ],
+        ),
+        (
+            json!({"type":"sse","url":"https://example.invalid","headers":{"TOKEN":"private"}}),
+            vec![json!({"type":"sse","url":"https://other.invalid","headers":{"TOKEN":"***"}})],
+        ),
+    ] {
+        let definition = mcp(saved);
+        let (state, app) = app_with(vec![("local", definition.clone())], None, None);
+        for changed in changes {
+            for (method, path, body) in [
+                ("PUT", "/admin/mcps/local", changed.clone()),
+                (
+                    "POST",
+                    "/admin/mcps/check",
+                    json!({"name":"local","server":changed}),
+                ),
+            ] {
+                let (status, result) = call(&app, method, path, Some(body), true).await;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{result}");
+                assert_eq!(
+                    result["detail"],
+                    "masked values can only be reused with the same destination; re-enter them"
+                );
+            }
+        }
+        assert_eq!(state.config.read().await.mcps["local"], definition);
+    }
+}
+
+#[tokio::test]
+async fn masked_stdio_value_is_restored_when_execution_context_is_unchanged() {
+    let saved = json!({"type":"stdio","command":"saved","args":["a"],"env":{"TOKEN":"private","LEVEL":"info"}});
+    let definition = mcp(saved);
+    let (state, app) = app_with(vec![("local", definition.clone())], None, None);
+    let unchanged =
+        json!({"type":"stdio","command":"saved","args":["a"],"env":{"TOKEN":"***","LEVEL":"info"}});
+    let (status, result) = call(&app, "PUT", "/admin/mcps/local", Some(unchanged), true).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(state.config.read().await.mcps["local"], definition);
+    // 伏せ字以外の env を変える場合は、伏せた値の再入力が必要。
+    let changed = json!({"type":"stdio","command":"saved","args":["a"],"env":{"TOKEN":"***","LEVEL":"debug"}});
+    let (status, _) = call(&app, "PUT", "/admin/mcps/local", Some(changed), true).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }

@@ -89,6 +89,40 @@ pub(super) fn restore_masked_values(
     next: &mut McpServer,
     current: Option<&McpServer>,
 ) -> Result<(), AppError> {
+    // stdio は command / args だけでなく env 全体が実行文脈になる。NODE_OPTIONS や
+    // LD_PRELOAD 等の追加・変更で伏せ字値を持ち出せないよう、伏せ字以外の env も不変を要求する。
+    let same_destination = match (&*next, current) {
+        (
+            McpServer::Stdio { command, args, env },
+            Some(McpServer::Stdio {
+                command: old_command,
+                args: old_args,
+                env: old_env,
+            }),
+        ) => {
+            command == old_command
+                && args == old_args
+                && env.keys().eq(old_env.keys())
+                && env
+                    .iter()
+                    .all(|(key, value)| value == "***" || old_env.get(key) == Some(value))
+        }
+        (McpServer::Http { url, .. }, Some(McpServer::Http { url: old_url, .. }))
+        | (McpServer::Sse { url, .. }, Some(McpServer::Sse { url: old_url, .. })) => url == old_url,
+        _ => false,
+    };
+    let has_mask = match &*next {
+        McpServer::Stdio { env, .. } => env.values().any(|v| v == "***"),
+        McpServer::Http { headers, .. } | McpServer::Sse { headers, .. } => {
+            headers.values().any(|v| v == "***")
+        }
+    };
+    if has_mask && current.is_some() && !same_destination {
+        return Err(AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "masked values can only be reused with the same destination; re-enter them",
+        ));
+    }
     let (values, saved) = match next {
         McpServer::Stdio { env, .. } => (
             env,

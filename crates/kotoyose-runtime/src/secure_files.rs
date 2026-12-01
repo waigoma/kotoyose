@@ -1,7 +1,7 @@
-//! リンクを辿らず親ディレクトリを固定したファイル操作。
+//! 設定ルートを解決し、その配下ではリンクを辿らず親ディレクトリを固定するファイル操作。
 use std::{fs::File, io, path::Path};
 
-/// 検証済みの親を保持するファイル参照。Unix では全ディレクトリを no-follow で開く。
+/// 検証済みの親を保持するファイル参照。設定ルートを解決後、その配下だけを no-follow で開く。
 /// Windows では使用直前にも各成分の reparse point を拒否する。
 pub struct SecureFile {
     #[cfg(unix)]
@@ -53,43 +53,21 @@ impl SecureFile {
                 "invalid relative path",
             ));
         }
-        let absolute = std::path::absolute(root)?;
-        if absolute
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
-            return Err(io::Error::other("parent path component refused"));
-        }
-        #[cfg(unix)]
-        let mut components: Vec<_> = absolute
-            .components()
-            .filter_map(|c| match c {
-                std::path::Component::Normal(s) => Some(s.to_owned()),
-                _ => None,
-            })
-            .collect();
+        let absolute = root.canonicalize()?;
         let mut parts = relative.split('/').collect::<Vec<_>>();
         let _leaf = parts.pop().unwrap();
         #[cfg(unix)]
         let name = std::ffi::CString::new(_leaf).unwrap();
         #[cfg(unix)]
-        components.extend(parts.into_iter().map(std::ffi::OsString::from));
+        let components: Vec<_> = parts.into_iter().map(std::ffi::OsString::from).collect();
         #[cfg(unix)]
         {
             use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
-            let root_depth = absolute
-                .components()
-                .filter(|c| matches!(c, std::path::Component::Normal(_)))
-                .count();
-            let mut parent = File::open("/")?;
-            for (index, part) in components.iter().enumerate() {
+            let mut parent = File::open(&absolute)?;
+            for part in &components {
                 let part = std::ffi::CString::new(part.as_bytes())?;
                 parent = match open_at(&parent, &part, libc::O_RDONLY | libc::O_DIRECTORY) {
-                    Err(e)
-                        if e.kind() == io::ErrorKind::NotFound
-                            && create_parents
-                            && index >= root_depth =>
-                    {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound && create_parents => {
                         let result =
                             unsafe { libc::mkdirat(parent.as_raw_fd(), part.as_ptr(), 0o755) };
                         if result != 0
@@ -245,6 +223,20 @@ fn check_components(path: &Path) -> io::Result<()> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    #[test]
+    fn configured_root_may_have_a_symlinked_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(real.join("skill")).unwrap();
+        let link = dir.path().join("home");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let file = SecureFile::new(&link.join("skill"), "refs/a", true).unwrap();
+        file.write(b"inside").unwrap();
+        assert_eq!(std::fs::read(real.join("skill/refs/a")).unwrap(), b"inside");
+        assert!(file.open().is_ok());
+        assert!(file.delete().unwrap());
+    }
+
     #[test]
     fn parent_swap_cannot_redirect_operations() {
         let dir = tempfile::tempdir().unwrap();

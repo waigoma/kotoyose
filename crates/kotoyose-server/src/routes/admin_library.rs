@@ -40,10 +40,12 @@ async fn blocking<T: Send + 'static>(
 
 /// リンク型の本文ファイル。prompt はそのファイル、skill はディレクトリ内の `SKILL.md` かファイル自体。
 fn linked_main_file(kind: LibraryKind, path: &str) -> Result<PathBuf, AppError> {
-    let path = PathBuf::from(path);
-    if kind == LibraryKind::Skills {
-        library::refuse_symlink(&path)?;
-    }
+    let resolved = crate::linked_paths::validate(std::path::Path::new(path))?;
+    let path = if kind == LibraryKind::Skills {
+        resolved
+    } else {
+        PathBuf::from(path)
+    };
     if kind == LibraryKind::Skills && library::linked_target(&path) == LinkedTarget::Directory {
         library::skill_dir_file(&path, SKILL_MAIN, false)?;
         Ok(path.join(SKILL_MAIN))
@@ -83,20 +85,22 @@ pub async fn list(
             .map(|(name, entry)| (name.clone(), entry.path.clone()))
             .collect(),
     };
+    let summaries = state.library.summaries(kind).await?;
     let mut items = serde_json::Map::new();
     for (name, path) in entries {
         let (exists, file_count, missing_content) = match &path {
             None => {
-                let files = state.library.list_files(kind, &name).await?;
+                let (has_main, count) = summaries.get(&name).copied().unwrap_or_default();
                 (
                     None,
-                    (kind == LibraryKind::Skills).then_some(files.len()),
-                    !files.iter().any(|file| file.path == kind.main_path()),
+                    (kind == LibraryKind::Skills).then_some(count),
+                    !has_main,
                 )
             }
             Some(path) => {
                 let path = PathBuf::from(path);
                 let (exists, count) = blocking(move || {
+                    crate::linked_paths::validate(&path)?;
                     let target = library::linked_target(&path);
                     let count = match (kind, target) {
                         (LibraryKind::Prompts, _) => None,
@@ -153,6 +157,7 @@ pub async fn get_entry(
             view["path"] = json!(path);
             let root = PathBuf::from(path);
             let main = linked_main_file(kind, path)?;
+            crate::linked_paths::validate(&main)?;
             let (target, read, listing) = blocking(move || {
                 let target = library::linked_target(&root);
                 let read = if kind == LibraryKind::Skills && target == LinkedTarget::Directory {
@@ -397,7 +402,7 @@ pub async fn import(
         ));
     };
     let files = blocking(move || {
-        let root = PathBuf::from(&path);
+        let root = crate::linked_paths::validate(std::path::Path::new(&path))?;
         match (kind, library::linked_target(&root)) {
             (_, LinkedTarget::Missing) => Err(AppError::new(
                 StatusCode::NOT_FOUND,
@@ -521,7 +526,8 @@ async fn put_entry(
         }
     };
     next.validate()?;
-    if path.is_some() {
+    if let Some(path) = &path {
+        linked_main_file(kind, path)?;
         if content.is_some() {
             return Err(AppError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -536,6 +542,23 @@ async fn put_entry(
         library::check_content_size(content)?;
     }
     let main = kind.main_path();
+    if library::entry(&guard, kind, &name).is_none() {
+        let previous = snapshot(state, kind, &name).await?;
+        state
+            .library
+            .replace_all(
+                kind,
+                &name,
+                &[(main.to_owned(), content.unwrap_or_default())],
+            )
+            .await?;
+        if let Err(error) = state.write_config(&next).await {
+            restore(state, kind, &name, &previous).await;
+            return Err(error);
+        }
+        *guard = next;
+        return Ok(Json(json!({"status":"ok","name":name,"mode":"managed"})));
+    }
     let previous = state.library.get(kind, &name, main).await?;
     let written = match (&content, &previous) {
         (Some(content), _) => Some(content.as_str()),

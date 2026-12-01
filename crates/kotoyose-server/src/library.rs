@@ -1,7 +1,7 @@
 //! Library (Prompt / Skill) の本文解決と、リンク型ファイルの安全な読み書き。
 //!
 //! 管理型 (設定に `path` がない) の本文は [`LibraryStore`] から、リンク型はファイルから読む。
-//! リンク型への書き込みは設定が参照するパスだけを対象にし、symlink を拒否して原子的に置き換える。
+//! リンク型は拒否ポリシーを適用し、解決済みルート内の許可された対象だけを原子的に置き換える。
 use crate::error::AppError;
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
@@ -114,9 +114,12 @@ pub(crate) async fn prompt_text(
     definition: &PromptFile,
 ) -> Result<String, AppError> {
     match &definition.path {
-        Some(path) => tokio::fs::read_to_string(path)
-            .await
-            .map_err(|_| server_error("prompt read failed")),
+        Some(path) => {
+            let path = crate::linked_paths::validate(Path::new(path))?;
+            tokio::fs::read_to_string(path)
+                .await
+                .map_err(|_| server_error("prompt read failed"))
+        }
         None => library
             .get(LibraryKind::Prompts, name, "")
             .await?
@@ -191,17 +194,14 @@ pub(crate) async fn resolve_skill_trees(
 /// リンク型 skill の実行時のファイル。`SKILL.md` は必須で、付属ファイルは symlink・`.git`・
 /// 非 UTF-8・上限超過・深すぎる階層を読み飛ばし、件数の上限で打ち切る。
 fn linked_skill_files(path: &Path) -> Result<BTreeMap<String, String>, AppError> {
-    refuse_symlink(path)?;
+    let resolved = crate::linked_paths::validate(path)?;
+    let path = resolved.as_path();
     let read_failed = || server_error("skill read failed");
     if !path.is_dir() {
         let (text, _) = read_text_file(path)
             .map_err(|_| read_failed())?
             .ok_or_else(read_failed)?;
         return Ok(BTreeMap::from([(SKILL_MAIN.to_owned(), text)]));
-    }
-    let main = path.join(SKILL_MAIN);
-    if std::fs::symlink_metadata(&main).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(read_failed());
     }
     let (text, _) = read_skill_file(path, SKILL_MAIN)
         .map_err(|_| read_failed())?
@@ -279,6 +279,8 @@ fn modified(metadata: &std::fs::Metadata) -> Option<DateTime<Utc>> {
 
 /// UTF-8 のテキストファイルを上限付きで読む。存在しなければ None。
 pub(crate) fn read_text_file(path: &Path) -> Result<Option<(String, FileInfo)>, AppError> {
+    let resolved = crate::linked_paths::validate(path)?;
+    let path = resolved.as_path();
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -308,6 +310,12 @@ pub(crate) fn read_text_file(path: &Path) -> Result<Option<(String, FileInfo)>, 
 }
 
 pub(crate) fn check_content_size(content: &str) -> Result<(), AppError> {
+    if content.contains('\0') {
+        return Err(AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "content must not contain NUL characters",
+        ));
+    }
     if content.len() > MAX_FILE_BYTES {
         return Err(AppError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -332,6 +340,7 @@ pub(crate) fn refuse_symlink(path: &Path) -> Result<Option<std::fs::Metadata>, A
 /// 同じディレクトリの一時ファイルへ書いてから rename で置き換える。対象の symlink は拒否する。
 pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<FileInfo, AppError> {
     check_content_size(content)?;
+    crate::linked_paths::validate(path)?;
     let existing = refuse_symlink(path)?;
     if existing.as_ref().is_some_and(|m| !m.is_file()) {
         return Err(AppError::new(
@@ -386,6 +395,39 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<FileInfo, AppEr
     })
 }
 
+// 設定ルートのリンクと、ルート内へ解決される主文書のリンクだけを許可する。
+fn resolved_skill_file(root: &Path, relative: &str) -> Result<(PathBuf, String), AppError> {
+    let root = crate::linked_paths::validate(root)?;
+    if root.is_file() {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            "skill root is not a directory",
+        ));
+    }
+    let file = root.join(relative);
+    let resolved = crate::linked_paths::validate(&file)?;
+    if !resolved.starts_with(&root) {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            "skill file resolves outside the skill root",
+        ));
+    }
+    if relative == SKILL_MAIN
+        && std::fs::symlink_metadata(&file)
+            .is_ok_and(|m| kotoyose_runtime::secure_files::is_link(&m))
+    {
+        let relative = resolved
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        validate_relative_path(&relative)
+            .map_err(|_| AppError::new(StatusCode::CONFLICT, "invalid skill main target"))?;
+        return Ok((root, relative));
+    }
+    Ok((root, relative.to_owned()))
+}
+
 /// リンク型 skill の親ディレクトリを固定して操作する。
 pub(crate) fn skill_dir_file(
     root: &Path,
@@ -394,8 +436,8 @@ pub(crate) fn skill_dir_file(
 ) -> Result<kotoyose_runtime::secure_files::SecureFile, AppError> {
     validate_relative_path(relative)
         .map_err(|_| AppError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid relative path"))?;
-    refuse_symlink(root)?;
-    kotoyose_runtime::secure_files::SecureFile::new(root, relative, create_parents).map_err(|e| {
+    let (root, relative) = resolved_skill_file(root, relative)?;
+    kotoyose_runtime::secure_files::SecureFile::new(&root, &relative, create_parents).map_err(|e| {
         AppError::new(
             if e.kind() == std::io::ErrorKind::NotFound {
                 StatusCode::NOT_FOUND
@@ -465,7 +507,7 @@ pub(crate) fn write_skill_file(
 
 /// リンク型 skill ディレクトリのファイル一覧。symlink と `.git` は含めず、上限で打ち切る。
 pub(crate) fn list_skill_dir(root: &Path) -> Result<(Vec<FileInfo>, bool), AppError> {
-    refuse_symlink(root)?;
+    crate::linked_paths::validate(root)?;
     let mut files = Vec::new();
     let mut truncated = false;
     walk(
@@ -494,7 +536,7 @@ pub(crate) fn list_skill_dir(root: &Path) -> Result<(Vec<FileInfo>, bool), AppEr
 const MAX_COUNT_ENTRIES: usize = MAX_FILES_PER_ENTRY * MAX_PATH_DEPTH;
 
 pub(crate) fn count_skill_dir(root: &Path) -> Result<usize, AppError> {
-    refuse_symlink(root)?;
+    crate::linked_paths::validate(root)?;
     let mut remaining = MAX_COUNT_ENTRIES;
     let mut count = 0;
     count_directory(root, 0, &mut remaining, &mut count)?;
@@ -518,10 +560,18 @@ fn count_directory(
         if entry.file_name() == ".git" {
             continue;
         }
-        let metadata = entry
+        let mut metadata = entry
             .path()
             .symlink_metadata()
             .map_err(|_| server_error("directory read failed"))?;
+        if depth == 0
+            && entry.file_name() == SKILL_MAIN
+            && kotoyose_runtime::secure_files::is_link(&metadata)
+        {
+            let (root, relative) = resolved_skill_file(directory, SKILL_MAIN)?;
+            metadata = std::fs::metadata(root.join(relative))
+                .map_err(|_| server_error("skill main read failed"))?;
+        }
         if metadata.is_dir() && depth + 2 <= MAX_PATH_DEPTH {
             count_directory(&entry.path(), depth + 1, remaining, count)?;
         } else if metadata.is_file() {
@@ -533,7 +583,7 @@ fn count_directory(
 
 /// 取り込み用に skill ディレクトリの全ファイルを読む。上限超過・symlink・非 UTF-8 は全体を失敗にする。
 pub(crate) fn collect_skill_tree(root: &Path) -> Result<Vec<(String, String)>, AppError> {
-    refuse_symlink(root)?;
+    crate::linked_paths::validate(root)?;
     let mut files = Vec::new();
     walk(
         root,
@@ -620,11 +670,16 @@ fn walk(
         } else {
             format!("{prefix}/{name}")
         };
-        let metadata = entry
+        let mut metadata = entry
             .path()
             .symlink_metadata()
             .map_err(|_| server_error("directory read failed"))?;
-        if metadata.file_type().is_symlink() {
+        if relative == SKILL_MAIN && kotoyose_runtime::secure_files::is_link(&metadata) {
+            let (resolved_root, resolved_relative) = resolved_skill_file(root, &relative)?;
+            metadata = std::fs::metadata(resolved_root.join(resolved_relative))
+                .map_err(|_| server_error("skill main read failed"))?;
+        }
+        if kotoyose_runtime::secure_files::is_link(&metadata) {
             if strict {
                 return Err(AppError::new(
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -657,6 +712,42 @@ fn walk(
 mod tests {
     use super::*;
     use kotoyose_storage::StoragePool;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtime_accepts_linked_roots_and_contained_main_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("refs")).unwrap();
+        std::fs::write(root.join("refs/main.md"), "main").unwrap();
+        std::os::unix::fs::symlink("refs/main.md", root.join(SKILL_MAIN)).unwrap();
+        let linked = dir.path().join("linked");
+        std::os::unix::fs::symlink(&root, &linked).unwrap();
+        let mut config = ConfigV2::default();
+        config.skills.insert(
+            "demo".into(),
+            kotoyose_domain::SkillDef {
+                path: Some(linked.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        );
+        let alias = kotoyose_domain::Alias {
+            skills: vec!["demo".into()],
+            ..Default::default()
+        };
+        let trees = resolve_skill_trees(&LibraryStore::default(), &config, &alias)
+            .await
+            .unwrap();
+        assert_eq!(trees[0].main_text(), "main");
+        std::fs::remove_file(root.join(SKILL_MAIN)).unwrap();
+        std::fs::write(dir.path().join("outside.md"), "outside").unwrap();
+        std::os::unix::fs::symlink("../outside.md", root.join(SKILL_MAIN)).unwrap();
+        assert!(
+            resolve_skill_trees(&LibraryStore::default(), &config, &alias)
+                .await
+                .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn skill_trees_resolve_from_files_directories_and_the_store() {

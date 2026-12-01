@@ -229,7 +229,8 @@ fn one_line(text: &str) -> String {
 ///
 /// 既に同じ内容が展開済みならそれを再利用する。新規の展開は一時ディレクトリへ書いてから
 /// rename で置き換え、ファイルは 0444、ディレクトリは 0555 (Windows はファイルの読み取り専用属性) にする。
-/// キャッシュ内の symlink は辿らず拒否する。
+/// ルート、hash ディレクトリ、利用時刻マーカーの symlink は拒否する。
+/// 展開済みツリーの不整合 (symlink を含む) は辿らず隔離し、再生成する。
 pub fn materialize(root: &Path, tree: &SkillTree) -> Result<PathBuf, SkillError> {
     tree.validate()?;
     if std::fs::symlink_metadata(root).is_ok_and(|m| crate::secure_files::is_link(&m)) {
@@ -253,10 +254,25 @@ pub fn materialize(root: &Path, tree: &SkillTree) -> Result<PathBuf, SkillError>
         }
         Err(error) => return Err(error.into()),
     }
-    touch(&bucket.join(LAST_USED))?;
     let target = bucket.join(&tree.name);
-    if existing_entry(&target, tree)? {
-        return Ok(target);
+    match existing_entry(&target, tree) {
+        Ok(true) => {
+            touch(&bucket.join(LAST_USED))?;
+            return Ok(target);
+        }
+        Ok(false) => {}
+        Err(SkillError::Invalid(_)) => {
+            let quarantine = root.join(format!(".quarantine-{}", uuid::Uuid::new_v4()));
+            // 親を変えるディレクトリ rename は source の `..` 更新にも書き込み権限が要る。
+            if std::fs::symlink_metadata(&target)
+                .is_ok_and(|m| m.is_dir() && !crate::secure_files::is_link(&m))
+            {
+                set_writable(&target, true)?;
+            }
+            std::fs::rename(&target, &quarantine)?;
+            let _ = remove_tree(&quarantine);
+        }
+        Err(error) => return Err(error),
     }
     let staging = bucket.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4()));
     let written = write_tree(&staging, tree);
@@ -274,6 +290,10 @@ pub fn materialize(root: &Path, tree: &SkillTree) -> Result<PathBuf, SkillError>
         let _ = remove_tree(&staging);
     }
     result?;
+    if !existing_entry(&target, tree)? {
+        return Err(SkillError::Invalid("skill cache entry disappeared".into()));
+    }
+    touch(&bucket.join(LAST_USED))?;
     Ok(target)
 }
 
@@ -738,7 +758,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn materialize_refuses_symlinks_in_the_cache() {
+    fn materialize_refuses_linked_buckets_and_markers_and_recovers_linked_entries() {
         let root = tempfile::tempdir().unwrap();
         let _cleanup = Cleanup(root.path().to_owned());
         let elsewhere = tempfile::tempdir().unwrap();
@@ -749,8 +769,8 @@ mod tests {
         std::fs::remove_file(&bucket).unwrap();
         std::fs::create_dir(&bucket).unwrap();
         std::os::unix::fs::symlink(elsewhere.path(), bucket.join("demo")).unwrap();
-        assert!(materialize(root.path(), &t).is_err());
-        std::fs::remove_file(bucket.join("demo")).unwrap();
+        assert!(materialize(root.path(), &t).is_ok());
+        remove_tree(&bucket.join("demo")).unwrap();
         std::fs::remove_file(bucket.join(LAST_USED)).unwrap();
         std::os::unix::fs::symlink(elsewhere.path().join("m"), bucket.join(LAST_USED)).unwrap();
         assert!(materialize(root.path(), &t).is_err());
@@ -762,8 +782,25 @@ mod tests {
         assert!(elsewhere.path().join("keep").exists());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn reuse_rejects_modified_missing_and_extra_files() {
+    fn failed_recovery_does_not_refresh_last_used() {
+        let root = tempfile::tempdir().unwrap();
+        let _cleanup = Cleanup(root.path().to_owned());
+        let t = tree("demo", &[("SKILL.md", "main")]);
+        let target = materialize(root.path(), &t).unwrap();
+        set_writable(&target.join("SKILL.md"), false).unwrap();
+        std::fs::write(target.join("SKILL.md"), "bad").unwrap();
+        let bucket = target.parent().unwrap();
+        let marker = bucket.join(LAST_USED);
+        std::fs::write(&marker, "previous").unwrap();
+        set_read_only(bucket, true).unwrap();
+        assert!(materialize(root.path(), &t).is_err());
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "previous");
+    }
+
+    #[test]
+    fn reuse_recovers_modified_missing_and_extra_files() {
         for mutation in 0..4 {
             let root = tempfile::tempdir().unwrap();
             let _cleanup = Cleanup(root.path().to_owned());
@@ -783,7 +820,9 @@ mod tests {
                         .unwrap();
                 }
             }
-            assert!(materialize(root.path(), &t).is_err(), "mutation {mutation}");
+            assert_eq!(materialize(root.path(), &t).unwrap(), target);
+            assert!(existing_entry(&target, &t).unwrap(), "mutation {mutation}");
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
         }
     }
 

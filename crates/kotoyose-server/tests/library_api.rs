@@ -584,7 +584,7 @@ async fn import_rolls_back_documents_when_config_write_fails() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn content_refuses_a_symlinked_skill_root() {
+async fn content_accepts_a_symlinked_skill_root() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("root");
     let linked = dir.path().join("linked");
@@ -596,7 +596,7 @@ async fn content_refuses_a_symlinked_skill_root() {
     let (_, app) = app_with(config, None);
     assert_eq!(
         get(&app, "/admin/library/skills/linked").await.0,
-        StatusCode::CONFLICT
+        StatusCode::OK
     );
     assert_eq!(
         put(
@@ -606,11 +606,11 @@ async fn content_refuses_a_symlinked_skill_root() {
         )
         .await
         .0,
-        StatusCode::CONFLICT
+        StatusCode::OK
     );
     assert_eq!(
         std::fs::read_to_string(root.join("SKILL.md")).unwrap(),
-        "outside"
+        "bad"
     );
 }
 
@@ -737,4 +737,251 @@ async fn list_requires_admin_and_empty_library_has_no_items() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn contained_main_link_reads_writes_and_imports_but_escape_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("skill");
+    std::fs::create_dir_all(root.join("references")).unwrap();
+    std::fs::write(root.join("references/main.md"), "main").unwrap();
+    std::os::unix::fs::symlink("references/main.md", root.join("SKILL.md")).unwrap();
+    let mut config = ConfigV2::default();
+    config.skills.insert("s".into(), linked_skill(&root));
+    let (_, app) = app_with(config, None);
+    let (status, body) = get(&app, "/admin/library/skills/s").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["content"], "main");
+    assert_eq!(
+        put(
+            &app,
+            "/admin/library/skills/s/content",
+            json!({"content":"updated"})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("references/main.md")).unwrap(),
+        "updated"
+    );
+    assert_eq!(
+        post(&app, "/admin/library/skills/s/import").await.0,
+        StatusCode::OK
+    );
+    std::fs::remove_file(root.join("SKILL.md")).unwrap();
+    std::fs::write(dir.path().join("outside.md"), "private").unwrap();
+    std::os::unix::fs::symlink("../outside.md", root.join("SKILL.md")).unwrap();
+    let mut config = ConfigV2::default();
+    config.skills.insert("s".into(), linked_skill(&root));
+    let (_, app) = app_with(config, None);
+    assert_eq!(
+        get(&app, "/admin/library/skills/s").await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        put(
+            &app,
+            "/admin/library/skills/s/content",
+            json!({"content":"bad"})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("outside.md")).unwrap(),
+        "private"
+    );
+}
+
+#[tokio::test]
+async fn new_managed_items_replace_orphan_documents_and_reject_nul() {
+    for content in [None, Some("new")] {
+        let (state, app) = app_with(ConfigV2::default(), None);
+        state
+            .library
+            .put(LibraryKind::Skills, "s", "SKILL.md", "stale")
+            .await
+            .unwrap();
+        state
+            .library
+            .put(LibraryKind::Skills, "s", "refs/stale", "stale")
+            .await
+            .unwrap();
+        let body = content.map_or(json!({}), |text| json!({"content":text}));
+        assert_eq!(put(&app, "/admin/skills/s", body).await.0, StatusCode::OK);
+        let files = state
+            .library
+            .get_all(LibraryKind::Skills, "s")
+            .await
+            .unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].content, content.unwrap_or_default());
+        assert_eq!(
+            put(
+                &app,
+                "/admin/library/skills/s/content",
+                json!({"content":"bad\0text"})
+            )
+            .await
+            .0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            put(&app, "/admin/skills/new", json!({"content":"bad\0text"}))
+                .await
+                .0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+}
+
+#[tokio::test]
+async fn linked_denied_paths_are_rejected_on_registration_and_access() {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    for path in [
+        std::path::PathBuf::from("/proc/self/environ"),
+        std::path::PathBuf::from("/sys/kernel"),
+        std::path::PathBuf::from("/dev/null"),
+        home.join(".local/share/kotoyose/master.key"),
+        home.join(".ssh/id_ed25519"),
+        home.join(".aws/credentials"),
+        home.join(".gnupg/key"),
+        home.join(".config/gcloud/key"),
+        home.join(".kube/config"),
+        home.join(".docker/config.json"),
+        home.join(".netrc"),
+        home.join(".azure/key"),
+        home.join(".codex/auth.json"),
+        home.join(".claude/.credentials.json"),
+        home.join(".gemini/oauth_creds.json"),
+    ] {
+        for kind in ["prompts", "skills"] {
+            let mut config = ConfigV2::default();
+            config.prompts.insert("p".into(), linked_prompt(&path));
+            config.skills.insert("p".into(), linked_skill(&path));
+            let (_, app) = app_with(config, None);
+            assert_eq!(
+                put(&app, &format!("/admin/{kind}/new"), json!({"path":path}))
+                    .await
+                    .0,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{}",
+                path.display()
+            );
+            for (method, suffix, body) in [
+                ("GET", "", None),
+                ("PUT", "/content", Some(json!({"content":"bad"}))),
+                ("POST", "/import", Some(json!({}))),
+            ] {
+                let (status, body) = call(
+                    &app,
+                    method,
+                    &format!("/admin/library/{kind}/p{suffix}"),
+                    body,
+                    true,
+                )
+                .await;
+                assert_eq!(
+                    status,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "{}: {body}",
+                    path.display()
+                );
+            }
+        }
+    }
+    let (_, app) = app_with(ConfigV2::default(), None);
+    for path in [
+        home.join("programming/project/skill"),
+        home.join(".claude/skills/foo"),
+    ] {
+        assert_eq!(
+            put(&app, "/admin/skills/normal", json!({"path":path}))
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linked_path_policy_is_rechecked_after_a_link_is_retargeted() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("prompt.md");
+    let link = dir.path().join("linked.md");
+    std::fs::write(&source, "ordinary prompt").unwrap();
+    std::os::unix::fs::symlink(&source, &link).unwrap();
+    let (_, app) = app_with(ConfigV2::default(), None);
+    assert_eq!(
+        put(&app, "/admin/prompts/p", json!({"path":link})).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        get(&app, "/admin/library/prompts/p").await.0,
+        StatusCode::OK
+    );
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("/proc/self/environ", &link).unwrap();
+    for (method, path, body) in [
+        ("GET", "/admin/library/prompts/p", None),
+        (
+            "PUT",
+            "/admin/library/prompts/p/content",
+            Some(json!({"content":"bad"})),
+        ),
+        ("POST", "/admin/library/prompts/p/import", Some(json!({}))),
+        ("PUT", "/admin/prompts/p", Some(json!({"path":link}))),
+    ] {
+        assert_eq!(
+            call(&app, method, path, body, true).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    assert_eq!(std::fs::read_to_string(source).unwrap(), "ordinary prompt");
+}
+
+#[tokio::test]
+async fn new_managed_item_restores_all_orphans_when_config_save_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let invalid_config = dir.path().join("missing/config.yml");
+    let (state, app) = app_with(ConfigV2::default(), Some(&invalid_config));
+    for (path, content) in [("SKILL.md", "old"), ("refs/old", "reference")] {
+        state
+            .library
+            .put(LibraryKind::Skills, "s", path, content)
+            .await
+            .unwrap();
+    }
+    let before = state
+        .library
+        .get_all(LibraryKind::Skills, "s")
+        .await
+        .unwrap();
+    assert_eq!(
+        put(&app, "/admin/skills/s", json!({"content":"new"}))
+            .await
+            .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let after = state
+        .library
+        .get_all(LibraryKind::Skills, "s")
+        .await
+        .unwrap();
+    assert_eq!(
+        after
+            .iter()
+            .map(|d| (&d.path, &d.content))
+            .collect::<Vec<_>>(),
+        before
+            .iter()
+            .map(|d| (&d.path, &d.content))
+            .collect::<Vec<_>>()
+    );
+    assert!(!state.config.read().await.skills.contains_key("s"));
 }

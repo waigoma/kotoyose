@@ -123,6 +123,11 @@ pub fn validate_relative_path(path: &str) -> Result<()> {
 }
 
 fn validate_content(content: &str) -> Result<()> {
+    if content.contains('\0') {
+        return Err(StorageError::Invalid(
+            "content must not contain NUL characters",
+        ));
+    }
     if content.len() > MAX_FILE_BYTES {
         return Err(StorageError::Invalid("file too large"));
     }
@@ -222,6 +227,42 @@ impl LibraryStore {
                 updated_at: *updated_at,
             })
             .collect())
+    }
+
+    /// 種別内の名前ごとに (主文書の有無, ファイル数) を本文なしで一括取得する。
+    /// 文書のない名前は結果に含まれない。
+    pub async fn summaries(&self, kind: LibraryKind) -> Result<BTreeMap<String, (bool, usize)>> {
+        if let Some(pool) = self.pool.postgres() {
+            let rows = sqlx::query(
+                "SELECT name, bool_or(path=$2) AS has_main, count(*) AS file_count FROM kotoyose.library_documents WHERE kind=$1 GROUP BY name",
+            )
+            .bind(kind.as_str())
+            .bind(kind.main_path())
+            .fetch_all(pool)
+            .await?;
+            return rows
+                .iter()
+                .map(|row| {
+                    Ok((
+                        row.try_get("name")?,
+                        (
+                            row.try_get("has_main")?,
+                            usize::try_from(row.try_get::<i64, _>("file_count")?).unwrap_or(0),
+                        ),
+                    ))
+                })
+                .collect();
+        }
+        let rows = self.rows.lock().map_err(|_| StorageError::Lock)?;
+        let mut summaries = BTreeMap::<String, (bool, usize)>::new();
+        for (k, name, path) in rows.keys() {
+            if *k == kind {
+                let summary = summaries.entry(name.clone()).or_default();
+                summary.0 |= path == kind.main_path();
+                summary.1 += 1;
+            }
+        }
+        Ok(summaries)
     }
 
     /// 文書一覧をパス順に返す。本文は含めない。
@@ -508,6 +549,57 @@ async fn lock_entry(
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+    #[tokio::test]
+    async fn nul_content_is_rejected_without_modification() {
+        let store = LibraryStore::default();
+        store
+            .put(LibraryKind::Prompts, "p", "", "original")
+            .await
+            .unwrap();
+        assert!(
+            store
+                .put(LibraryKind::Prompts, "p", "", "a\0b")
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .replace_all(LibraryKind::Prompts, "p", &[("".into(), "\0".into())])
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .get(LibraryKind::Prompts, "p", "")
+                .await
+                .unwrap()
+                .unwrap()
+                .content,
+            "original"
+        );
+    }
+
+    #[tokio::test]
+    async fn summaries_group_names_and_kinds_without_requiring_main_documents() {
+        let store = LibraryStore::default();
+        for (kind, name, path) in [
+            (LibraryKind::Prompts, "a", ""),
+            (LibraryKind::Skills, "a", "SKILL.md"),
+            (LibraryKind::Skills, "a", "refs/a"),
+            (LibraryKind::Skills, "missing", "refs/a"),
+        ] {
+            store.put(kind, name, path, "").await.unwrap();
+        }
+        assert_eq!(
+            store.summaries(LibraryKind::Skills).await.unwrap(),
+            BTreeMap::from([("a".into(), (true, 2)), ("missing".into(), (false, 1)),])
+        );
+        assert_eq!(
+            store.summaries(LibraryKind::Prompts).await.unwrap(),
+            BTreeMap::from([("a".into(), (true, 1))])
+        );
+    }
+
     #[tokio::test]
     async fn file_directory_conflicts_are_rejected_in_both_orders() {
         let store = LibraryStore::new(StoragePool::memory());

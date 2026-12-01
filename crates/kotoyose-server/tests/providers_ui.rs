@@ -735,7 +735,7 @@ async fn put_mcp_preserves_masked_secrets_and_rejects_unknown_placeholders() {
     );
     let app = build_router(state.clone());
 
-    let edited = json!({"type":"stdio","command":"mcp","args":["--new"],"env":{"API_KEY":"***"}});
+    let edited = json!({"type":"stdio","command":"mcp","args":["--old"],"env":{"API_KEY":"***"}});
     assert_eq!(
         request(&app, "PUT", "/admin/mcps/local", edited.clone(), false)
             .await
@@ -748,15 +748,15 @@ async fn put_mcp_preserves_masked_secrets_and_rejects_unknown_placeholders() {
             .0,
         StatusCode::OK
     );
-    let expected = json!({"type":"stdio","command":"mcp","args":["--new"],"env":{"API_KEY":"original-secret"}});
+    let expected = json!({"type":"stdio","command":"mcp","args":["--old"],"env":{"API_KEY":"original-secret"}});
     assert_eq!(
         serde_json::to_value(&state.config.read().await.mcps["local"]).unwrap(),
         expected
     );
 
-    // Http と Sse は同じ headers を引き継ぐ。
+    // 同じ transport と URL の headers を引き継ぐ。
     let remote =
-        json!({"type":"sse","url":"https://example.invalid/sse","headers":{"Authorization":"***"}});
+        json!({"type":"http","url":"https://example.invalid","headers":{"Authorization":"***"}});
     assert_eq!(
         request(&app, "PUT", "/admin/mcps/remote", remote, true)
             .await
@@ -774,7 +774,7 @@ async fn put_mcp_preserves_masked_secrets_and_rejects_unknown_placeholders() {
         ("brand-new", edited),
         (
             "local",
-            json!({"type":"stdio","command":"mcp","env":{"API_KEY":"***","NEW_KEY":"***"}}),
+            json!({"type":"stdio","command":"mcp","args":["--old"],"env":{"API_KEY":"***","NEW_KEY":"***"}}),
         ),
         (
             "local",
@@ -784,11 +784,7 @@ async fn put_mcp_preserves_masked_secrets_and_rejects_unknown_placeholders() {
         let (status, error) =
             request(&app, "PUT", &format!("/admin/mcps/{name}"), body, true).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(
-            error
-                .to_string()
-                .contains("masked placeholder '***' has no existing value to preserve")
-        );
+        assert!(error.to_string().contains("masked"));
     }
     assert_eq!(
         request(

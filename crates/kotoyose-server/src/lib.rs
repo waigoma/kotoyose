@@ -11,6 +11,7 @@ mod child_update;
 mod console;
 pub mod error;
 mod library;
+mod linked_paths;
 mod mcp;
 mod router;
 mod routes;

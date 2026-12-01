@@ -7,6 +7,17 @@ use std::{
 };
 use tokio::process::{Child, Command};
 
+/// ホーム内の資格情報ディレクトリ。Library のリンク拒否にも共用する。
+pub const CREDENTIAL_DIRECTORIES: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".azure",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".config/gcloud",
+];
+
 /// 必要な OS 環境だけを継承する。認証値は各 driver が明示的に追加する。
 pub fn safe_env() -> BTreeMap<OsString, OsString> {
     const KEEP: &[&str] = &[
@@ -321,21 +332,19 @@ fn safe_tool_directory(path: &Path) -> bool {
                 return false;
             }
         }
-        if [
-            ".ssh",
-            ".config",
-            ".aws",
-            ".azure",
-            ".gnupg",
-            ".kube",
-            ".docker",
-            ".claude",
-            ".codex",
-            ".gemini",
-            ".local/share/kotoyose/child",
-        ]
-        .iter()
-        .any(|name| within_directory(&path, &home.join(name)))
+        if CREDENTIAL_DIRECTORIES
+            .iter()
+            .chain(
+                [
+                    ".config",
+                    ".claude",
+                    ".codex",
+                    ".gemini",
+                    ".local/share/kotoyose/child",
+                ]
+                .iter(),
+            )
+            .any(|name| within_directory(&path, &home.join(name)))
         {
             return false;
         }

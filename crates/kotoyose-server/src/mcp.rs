@@ -329,6 +329,18 @@ impl StdioRpc {
         std::fs::create_dir(&workdir)
             .map_err(|_| "cannot create a working directory".to_owned())?;
         let mut cmd = tokio::process::Command::new(command);
+        cmd.env_clear();
+        for name in ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+        #[cfg(windows)]
+        for name in ["SystemRoot", "ComSpec", "PATHEXT"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
         #[cfg(unix)]
         cmd.process_group(0);
         let spawned = cmd
@@ -753,6 +765,38 @@ mod tests {
 #[cfg(test)]
 mod check_regression_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_check_inherits_only_allowed_environment_and_explicit_values() {
+        use tokio::io::AsyncReadExt;
+        for env in [
+            BTreeMap::new(),
+            BTreeMap::from([("CARGO_HOME".into(), "explicit".into())]),
+        ] {
+            let mut rpc = StdioRpc::spawn("env", &[], &env).await.unwrap();
+            let mut output = String::new();
+            rpc.output.read_to_string(&mut output).await.unwrap();
+            let actual: BTreeMap<_, _> = output
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .collect();
+            for name in actual.keys() {
+                assert!(
+                    ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP"].contains(name)
+                        || env.contains_key(*name)
+                );
+            }
+            assert_eq!(
+                actual.get("CARGO_HOME").copied(),
+                env.get("CARGO_HOME").map(String::as_str)
+            );
+            if let Ok(home) = std::env::var("HOME") {
+                assert_eq!(actual.get("HOME").copied(), Some(home.as_str()));
+            }
+            rpc.shutdown().await;
+        }
+    }
 
     #[cfg(unix)]
     #[tokio::test]

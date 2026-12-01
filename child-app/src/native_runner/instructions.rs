@@ -152,7 +152,8 @@ mod tests {
             let file = dir.join("references/list.md");
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
             std::fs::write(&file, "tampered").unwrap();
-            assert!(system_prompt(home, &payload, true).is_err());
+            system_prompt(home, &payload, true).unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "checklist");
         }
         inline["skills_mode"] = json!("eager");
         assert!(system_prompt(home, &inline, true).is_err());
