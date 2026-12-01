@@ -1,0 +1,30 @@
+[Unit]
+Description=Kotoyose
+After=network.target
+
+[Service]
+Type=simple
+# /opt/kotoyose を実際の展開先に置き換え、.env を用意する。
+# __DEPLOY_USER__ と __DEPLOY_UID__ に実行ユーザーの名前と UID を指定する。
+User=__DEPLOY_USER__
+WorkingDirectory=/opt/kotoyose
+EnvironmentFile=/opt/kotoyose/.env
+# spawn される agent 子 process は本サービスの環境変数をそのまま継承する。
+# systemd 既定の PATH には user-global bin が含まれず、agent が pnpm や cargo 等の
+# 開発ツールを見つけられるよう、__SERVICE_PATH__ に利用環境の PATH を指定する。
+Environment=PATH=__SERVICE_PATH__
+# system service は login session の user bus 環境を継承しない。
+# User= と同じ UID の既存 user manager に接続する。bus 自体は作成しない。
+Environment=XDG_RUNTIME_DIR=/run/user/__DEPLOY_UID__
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/__DEPLOY_UID__/bus
+ExecStart=/opt/kotoyose/bin/kotoyose-server
+Restart=on-failure
+RestartSec=5
+
+# ログは journald が拾う
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=kotoyose
+
+[Install]
+WantedBy=multi-user.target

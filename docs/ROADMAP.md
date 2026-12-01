@@ -71,12 +71,10 @@ Console と同じ表示部品と作法に Child のローカル UI を揃える�
 
 ## v2.1: Host のビルド済みバイナリの配布
 
-Host は利用者が `cargo build --release` する必要がある。Child と同じく、ビルド済みのバイナリを Release に添付する。
-
-- `kotoyose-<版>-linux-x64.tar.gz` と SHA-256 を添付する。中身は `kotoyose-server`、`kotoyose-cli`、`config.example.yml`、`.env.example`、ライセンス。Console はバイナリに埋め込み済み。PostgreSQL と provider の CLI は利用者が用意する。
-- 対象は Linux x64 (隔離実行が bwrap 前提のため)。ビルド方法は musl の静的リンクを第一候補とし、ネイティブ依存 (ring・SQLite・zstd) のビルドと性能を確認する。難しければ、古い glibc の環境でビルドする。
-- 公開 workflow の安定化と合わせて行う。2.0.1 では apt のミラーが遅く、30 分の制限で打ち切られた。制限時間の延長と、apt のインストールを 1 回にまとめる。
-- README のクイックスタートに、ダウンロードして使う手順を追加する (ソースからのビルド手順は残す)。
+- [x] Linux x64 向け Host の `kotoyose-<版>-linux-x64.tar.gz` と `.sha256` を Release に添付する。アーカイブにはサーバー、CLI、設定見本、systemd unit の見本、本体と第三者のライセンスを収録する。
+- [x] Linux 版の Host と Child を musl で静的リンクする。
+- [x] 公開 workflow を分割し、apt によるインストールをジョブごとにまとめ、制限時間を延長する。
+- [x] README のクイックスタートに配布バイナリの導入手順を追加し、ソースからのビルド手順を残す。
 
 ## リリース後の確認対象
 

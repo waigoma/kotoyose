@@ -28,6 +28,46 @@ OpenSSL への依存はなく、TLS には `rustls` を使います。
 
 ## クイックスタート
 
+### Linux x64 向けの配布バイナリを使う
+
+実行先に、利用する provider CLI を導入してください。
+Linux で隔離実行 (`place: isolated`) を使う場合は `bwrap` が必要です。
+PostgreSQL は任意です。未設定の場合、Host はインメモリで動作します。
+
+公開リポジトリの GitHub Releases から `kotoyose-<版>-linux-x64.tar.gz` と対応する `.sha256` を同じディレクトリにダウンロードします。
+以下の `2.1.0` は、ダウンロードした版に置き換えてください。
+SHA-256 の照合に成功すると展開に進みます。
+
+```sh
+version=2.1.0
+archive="kotoyose-${version}-linux-x64.tar.gz"
+sha256sum -c "${archive}.sha256" && tar -xzf "$archive" && cd "kotoyose-${version}"
+```
+
+展開先で設定見本をコピーします。
+
+```sh
+cp config.example.yml config.yml
+cp .env.example .env
+```
+
+`config.yml` の接続、モデル、作業ルートを利用環境に合わせて編集し、`.env` に必要な環境変数を設定します。
+管理機能をローカル開発環境の外で公開する場合は、起動前に `KOTOYOSE_TOKEN` を設定してください。
+Host は `.env` を自動で読み込まないため、端末から起動する場合は `.env` をシェルで読める形式で記述し、変数をエクスポートします。
+
+```sh
+set -a
+. ./.env
+set +a
+bin/kotoyose-cli validate --config config.yml && bin/kotoyose-server
+```
+
+systemd で常駐させる場合は、同梱の `kotoyose.service.example` を使います。
+`/opt/kotoyose` を実際の展開先に変更し、`__DEPLOY_USER__` を実行ユーザー名、`__DEPLOY_UID__` をその UID、`__SERVICE_PATH__` を provider CLI などを含む実行環境の PATH に置き換えてください。
+unit は展開先の `.env` を `EnvironmentFile` として読み込みます。
+
+### ソースからビルドする
+
 [Cargo.toml](Cargo.toml) が要求する Rust と、ネイティブ依存のビルド用 C/C++ ツールチェーンを用意します。
 リポジトリのルートで実行します。
 

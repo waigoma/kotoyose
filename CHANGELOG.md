@@ -12,6 +12,12 @@
 - **実行環境節**: Linux Host の隔離 turn の system prompt に、作業ディレクトリの権限、skill などの読み取り専用マウント、一時領域、ネットワークの扱いを記載します。
 - **認証ディレクトリの警告**: 隔離実行のサブスク接続に `config_dir` がない場合、`kotoyose-cli validate` と Console の provider 宣言ページに警告を表示します。
 
+### 配布
+
+- **Host のビルド済みバイナリ**: Linux x64 向けの `kotoyose-<版>-linux-x64.tar.gz` と `.sha256` を Release に添付します。サーバー、CLI、設定見本、systemd unit の見本、ライセンスを同梱します。
+- **Linux の静的リンク**: Linux 版の Host と Child を musl で静的リンクし、glibc の版に依存せず起動できるようにしました。
+- **公開 workflow の分割**: Release の作成、Windows インストーラーのビルド、Linux パッケージのビルドと添付を別ジョブに分けました。apt によるインストールをジョブごとにまとめ、制限時間を延長しました。
+
 ## 2.0.1 (2026-12-02)
 
 Windows の Child インストーラーを修正しました。2.0.0 の Release にはインストーラーが添付されていないため、Windows の Child は 2.0.1 を使ってください。

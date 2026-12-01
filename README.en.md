@@ -27,6 +27,45 @@ Provider CLIs may have their own installation requirements.
 
 ## Quickstart
 
+### Use the Linux x64 binaries
+
+Install the provider CLIs you use on the machines that will run them.
+Install `bwrap` for isolated execution (`place: isolated`) on Linux.
+PostgreSQL is optional. The Host uses in-memory storage when PostgreSQL is unconfigured.
+
+Download `kotoyose-<version>-linux-x64.tar.gz` and its matching `.sha256` file from the public repository’s GitHub Releases page into the same directory.
+Replace `2.1.0` with the downloaded version. Extract the archive only after the checksum passes.
+
+```sh
+version=2.1.0
+archive="kotoyose-${version}-linux-x64.tar.gz"
+sha256sum -c "${archive}.sha256" && tar -xzf "$archive" && cd "kotoyose-${version}"
+```
+
+Copy the sample files in the extracted directory.
+
+```sh
+cp config.example.yml config.yml
+cp .env.example .env
+```
+
+Edit the connections, models and workspace roots in `config.yml` and set the required environment variables in `.env`.
+Set `KOTOYOSE_TOKEN` before exposing administration outside local development.
+The Host does not automatically load `.env`. For a terminal launch, use shell-compatible assignments in `.env` and export them before starting the server.
+
+```sh
+set -a
+. ./.env
+set +a
+bin/kotoyose-cli validate --config config.yml && bin/kotoyose-server
+```
+
+For a persistent systemd service, adapt the bundled `kotoyose.service.example`.
+Replace `/opt/kotoyose` with the extraction directory, `__DEPLOY_USER__` with the service account name, `__DEPLOY_UID__` with its UID and `__SERVICE_PATH__` with the PATH that includes the provider CLIs and other required tools.
+The unit loads `.env` from the extraction directory as an `EnvironmentFile`.
+
+### Build from source
+
 Use the Rust toolchain required by [Cargo.toml](Cargo.toml) and a C/C++ build toolchain for native dependencies.
 Run these commands from the repository root:
 

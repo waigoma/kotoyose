@@ -18,7 +18,12 @@ build_id=$(git rev-parse HEAD)
 dirty=$(git -c core.fsmonitor=false -c core.excludesFile=/dev/null status --porcelain)
 if [[ -n "$dirty" ]]; then build_id+=-dirty-000000000000; fi
 export KOTOYOSE_CHILD_BUILD_ID="$build_id"
-target=x86_64-unknown-linux-gnu
+if ! command -v musl-gcc >/dev/null; then
+    echo "musl-gcc is required (Debian/Ubuntu: install musl-tools)." >&2
+    exit 1
+fi
+target=x86_64-unknown-linux-musl
+export CC_x86_64_unknown_linux_musl=musl-gcc
 cargo=${CARGO:-$HOME/.cargo/bin/cargo}
 if [[ ! -x "$cargo" ]]; then
     cargo=${CARGO:-cargo}
