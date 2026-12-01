@@ -78,7 +78,7 @@ pub(crate) fn validate(path: &Path) -> Result<PathBuf, AppError> {
             denied.push(PathBuf::from(path));
         }
     }
-    denied.push(PathBuf::from("secrets.v2.json"));
+    denied.push(PathBuf::from("secrets.json"));
     let resolved = validate_against(path, &denied)?;
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         for cli in [".claude", ".codex"] {

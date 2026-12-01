@@ -9,36 +9,25 @@ provider CLI は実行先ごとに導入します。
 
 ```sh
 cargo build --release -p kotoyose-server -p kotoyose-cli
-cp config.v2.example.yml config.v2.yml
+cp config.example.yml config.yml
 cp .env.example .env
-target/release/kotoyose-cli validate --config config.v2.yml
+target/release/kotoyose-cli validate --config config.yml
 # 起動前に .env で設定した変数をプロセス環境へ読み込む。
 target/release/kotoyose-server
 ```
 
-サーバーは `config.v2.yml` を読みます。
+サーバーは `config.yml` を読みます。
 別の設定ファイルには `KOTOYOSE_CONFIG` を使います。
 バイナリと `./dev.sh` は `.env` を自動で読み込まないため、必要な変数をプロセス環境へ設定します。
 `./dev.sh` は Cargo 経由で起動します。
 常駐運用では [systemd テンプレート](../infra/systemd/harness.service.in) を展開します。
 この unit は `.env` を EnvironmentFile として読み、release バイナリを起動します。
 
-### v1 からの移行
-
-見本コピーの代わりに次を実行します。
-出力は未作成のファイルを指定し、移行警告と生成された権限を確認してください。
-
-```sh
-target/release/kotoyose-cli migrate-config config.yml --out config.v2.yml
-target/release/kotoyose-cli validate --config config.v2.yml
-```
-
-実装されている構文は位置引数の入力と `--out` です。
 設定検証は CLI の導入、認証、接続成功を保証しません。
 
 ## Config v2
 
-[設定見本](../config.v2.example.yml) のモデル名、接続、workspace root を利用環境に合わせて編集します。
+[設定見本](../config.example.yml) のモデル名、接続、workspace root を利用環境に合わせて編集します。
 
 | 項目 | 役割 |
 | --- | --- |
@@ -81,7 +70,7 @@ PostgreSQL を設定していない場合、管理型の本文はメモリにだ
 alias の `skills_mode` で skill の渡し方を選びます。
 
 - `index` (既定): skill ツリーを Kotoyose のデータ領域 (`skill-cache/`) に読み取り専用で展開し、名前・説明・`SKILL.md` のパスを system prompt に入れます。エージェントは必要なときに本文と付属ファイルを読みます。隔離実行では `/run/kotoyose/skills/<名前>` に読み取り専用で見せます。
-- `inline`: `SKILL.md` の本文を system prompt に入れます。v1 から移行した alias と `openai` driver はこちらです。
+- `inline`: `SKILL.md` の本文を system prompt に入れます。`openai` driver はこちらです。
 
 プロンプトで作業ディレクトリ外の読み取りを禁じている alias は、エージェントが展開先を読まないため `inline` にします。
 

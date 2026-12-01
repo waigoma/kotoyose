@@ -39,6 +39,11 @@ Python ランタイムと同梱 Python を除去し、TLS は OpenSSL に依存�
 - [ ] 2.0.1 として公開し、インストーラーと Linux 版パッケージが Release に添付されることを確認する。
 - [ ] 新規の Windows 環境 (Child 未導入) で、既定のフォルダへのインストールを実機で確認する。
 
+## v2.1: 設定ファイル名の整理
+
+- [x] 既定の設定ファイルを `config.yml`、secret の既定の保存先を `secrets.json` にする。旧名 (`config.v2.yml` / `secrets.v2.json`) は読まない。
+- [x] v1 からの移行 (`kotoyose-cli migrate-config`) と v1 の設定見本を削除する。
+
 ## v2.1: 隔離実行の仕様 (ADR 予定)
 
 技術的な境界 (bwrap が公開するもの) とプロンプトで伝える境界が食い違わないよう、隔離実行の仕様を ADR にまとめる。
@@ -64,7 +69,7 @@ Console と同じ表示部品と作法に Child のローカル UI を揃える�
 
 Host は利用者が `cargo build --release` する必要がある。Child と同じく、ビルド済みのバイナリを Release に添付する。
 
-- `kotoyose-<版>-linux-x64.tar.gz` と SHA-256 を添付する。中身は `kotoyose-server`、`kotoyose-cli`、`config.v2.example.yml`、`.env.example`、ライセンス。Console はバイナリに埋め込み済み。PostgreSQL と provider の CLI は利用者が用意する。
+- `kotoyose-<版>-linux-x64.tar.gz` と SHA-256 を添付する。中身は `kotoyose-server`、`kotoyose-cli`、`config.example.yml`、`.env.example`、ライセンス。Console はバイナリに埋め込み済み。PostgreSQL と provider の CLI は利用者が用意する。
 - 対象は Linux x64 (隔離実行が bwrap 前提のため)。ビルド方法は musl の静的リンクを第一候補とし、ネイティブ依存 (ring・SQLite・zstd) のビルドと性能を確認する。難しければ、古い glibc の環境でビルドする。
 - 公開 workflow の安定化と合わせて行う。2.0.1 では apt のミラーが遅く、30 分の制限で打ち切られた。制限時間の延長と、apt のインストールを 1 回にまとめる。
 - README のクイックスタートに、ダウンロードして使う手順を追加する (ソースからのビルド手順は残す)。

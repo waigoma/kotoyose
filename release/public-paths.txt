@@ -8,7 +8,6 @@ LICENSE
 SECURITY.md
 config.example.yml
 # v2 Rust workspace. crates/ includes all workspace crates and tests.
-config.v2.example.yml
 Cargo.toml
 Cargo.lock
 crates/

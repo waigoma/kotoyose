@@ -1,5 +1,12 @@
 # Kotoyose の変更履歴
 
+## 2.1.0 (未リリース)
+
+### 破壊的変更
+
+- **設定ファイル名**: 既定の設定ファイルを `config.v2.yml` から `config.yml` に、暗号化 secret の既定の保存先を `secrets.v2.json` から `secrets.json` に変えました。旧名は読みません。更新時は `config.v2.yml` を `config.yml` に、`secrets.v2.json` を `secrets.json` にリネームし、`KOTOYOSE_CONFIG` や `KOTOYOSE_SECRETS_PATH` で旧名を指定している場合は書き換えてください。設定見本も `config.example.yml` になりました。
+- **v1 からの移行の廃止**: `kotoyose-cli migrate-config` を削除しました。v1 の設定を移行する場合は、2.0.x の `kotoyose-cli` で変換してから更新してください。
+
 ## 2.0.1 (2026-12-02)
 
 Windows の Child インストーラーを修正しました。2.0.0 の Release にはインストーラーが添付されていないため、Windows の Child は 2.0.1 を使ってください。

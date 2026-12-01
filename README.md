@@ -19,7 +19,7 @@ OpenSSL への依存はなく、TLS には `rustls` を使います。
 | Crate | 責務 |
 | --- | --- |
 | `kotoyose-server` | axum HTTP API、管理機能、埋め込み Console UI、Child mTLS |
-| `kotoyose-cli` | Config v2 の検証と v1 からの移行 |
+| `kotoyose-cli` | 設定ファイルの検証 |
 | `kotoyose-child-app` | Windows / Linux のネイティブ子機 (`child-app/`) |
 | `kotoyose-runtime` | Claude / Codex / ACP / OpenAI 互換 driver、quota、隔離 |
 | `kotoyose-storage` | PostgreSQL、会話取り込み、暗号化 secret、API key |
@@ -33,9 +33,9 @@ OpenSSL への依存はなく、TLS には `rustls` を使います。
 
 ```sh
 cargo build --release -p kotoyose-server -p kotoyose-cli
-cp config.v2.example.yml config.v2.yml
+cp config.example.yml config.yml
 cp .env.example .env
-target/release/kotoyose-cli validate --config config.v2.yml
+target/release/kotoyose-cli validate --config config.yml
 # 起動前に .env で設定した変数をプロセス環境へ読み込む。
 target/release/kotoyose-server
 ```
@@ -47,16 +47,6 @@ HTTP 接続先 (既定ポート `8000`) の `/admin/ui` を開き、接続、ali
 v2 ネイティブ Console UI は `assets/console/` からバイナリへ埋め込まれ、別のフロントエンドビルドは不要です。
 `/v1/*` には管理認証とは別の Client Bearer key を使います。
 
-v1 から移行する場合は、見本のコピーの代わりに次を実行します。
-出力ファイルが既にある場合は上書きしません。
-
-```sh
-target/release/kotoyose-cli migrate-config config.yml --out config.v2.yml
-target/release/kotoyose-cli validate --config config.v2.yml
-```
-
-移行時の警告と生成された権限を確認してください。
-実装上の移行構文は、位置引数の入力と `--out` です。
 開発時は `./dev.sh` でも起動できます。
 systemd では [.env を読み込むサービスのテンプレート](infra/systemd/harness.service.in) を環境に合わせて展開し、release バイナリを起動します。
 

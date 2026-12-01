@@ -18,7 +18,7 @@ Provider CLIs may have their own installation requirements.
 | Crate | Responsibility |
 | --- | --- |
 | `kotoyose-server` | axum HTTP API, administration, embedded Console UI, Child mTLS |
-| `kotoyose-cli` | Config v2 validation and v1 migration |
+| `kotoyose-cli` | Configuration file validation |
 | `kotoyose-child-app` | Native Windows and Linux Child agent (`child-app/`) |
 | `kotoyose-runtime` | Claude, Codex, ACP and OpenAI-compatible drivers, quota, isolation |
 | `kotoyose-storage` | PostgreSQL persistence, session imports, encrypted secrets and API keys |
@@ -32,9 +32,9 @@ Run these commands from the repository root:
 
 ```sh
 cargo build --release -p kotoyose-server -p kotoyose-cli
-cp config.v2.example.yml config.v2.yml
+cp config.example.yml config.yml
 cp .env.example .env
-target/release/kotoyose-cli validate --config config.v2.yml
+target/release/kotoyose-cli validate --config config.yml
 # Export the variables configured in .env before starting the binary.
 target/release/kotoyose-server
 ```
@@ -45,15 +45,6 @@ Set `KOTOYOSE_TOKEN` before exposing administration outside local development. O
 The v2-native Console UI is embedded from `assets/console/`; no separate frontend build or Python service is needed.
 Use Console to configure connections, aliases, clients and Client API keys. `/v1/*` uses Client Bearer keys, separate from admin authentication.
 
-For a v1 configuration, migrate **instead of copying the v2 sample** (the output must not already exist):
-
-```sh
-target/release/kotoyose-cli migrate-config config.yml --out config.v2.yml
-target/release/kotoyose-cli validate --config config.v2.yml
-```
-
-Review migration warnings and the generated policy before starting the server.
-The implemented migration syntax uses a positional input and `--out`.
 Alternatively, `./dev.sh` starts the server through Cargo. For systemd, adapt [the service template](infra/systemd/harness.service.in), which loads `.env` and runs the release binary.
 
 ## Providers and quota

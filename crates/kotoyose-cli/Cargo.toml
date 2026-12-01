@@ -10,5 +10,3 @@ publish.workspace = true
 kotoyose-domain = { path = "../kotoyose-domain" }
 anyhow.workspace = true
 clap.workspace = true
-serde_yaml_ng.workspace = true
-serde.workspace = true

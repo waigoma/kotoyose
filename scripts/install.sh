@@ -157,8 +157,6 @@ main() {
 
   echo "==> Rust サーバーのビルド"
   cargo build --release -p kotoyose-server
-  # 既存設定は上書きしない。移行は明示的に実行する:
-  # cargo run -p kotoyose-cli -- migrate-config config.yml --out config.v2.yml
 
   echo "==> unit と polkit ルールのレンダリングと検査"
   local rendered_rules rendered_harness_service rendered_deploy_harness_service
