@@ -85,7 +85,7 @@ pub async fn put_mcp(
     Ok(Json(json!({"status":"ok","name":name})))
 }
 
-fn restore_masked_values(
+pub(super) fn restore_masked_values(
     next: &mut McpServer,
     current: Option<&McpServer>,
 ) -> Result<(), AppError> {

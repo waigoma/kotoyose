@@ -490,6 +490,47 @@ pub(crate) fn list_skill_dir(root: &Path) -> Result<(Vec<FileInfo>, bool), AppEr
     Ok((files, truncated))
 }
 
+// 一覧の件数計算では空ディレクトリや除外ファイルも予算を消費させ、巨大な木を走査し続けない。
+const MAX_COUNT_ENTRIES: usize = MAX_FILES_PER_ENTRY * MAX_PATH_DEPTH;
+
+pub(crate) fn count_skill_dir(root: &Path) -> Result<usize, AppError> {
+    refuse_symlink(root)?;
+    let mut remaining = MAX_COUNT_ENTRIES;
+    let mut count = 0;
+    count_directory(root, 0, &mut remaining, &mut count)?;
+    Ok(count)
+}
+
+fn count_directory(
+    directory: &Path,
+    depth: usize,
+    remaining: &mut usize,
+    count: &mut usize,
+) -> Result<(), AppError> {
+    let entries =
+        std::fs::read_dir(directory).map_err(|_| server_error("directory read failed"))?;
+    for entry in entries {
+        if *remaining == 0 || *count >= MAX_FILES_PER_ENTRY {
+            break;
+        }
+        *remaining -= 1;
+        let entry = entry.map_err(|_| server_error("directory read failed"))?;
+        if entry.file_name() == ".git" {
+            continue;
+        }
+        let metadata = entry
+            .path()
+            .symlink_metadata()
+            .map_err(|_| server_error("directory read failed"))?;
+        if metadata.is_dir() && depth + 2 <= MAX_PATH_DEPTH {
+            count_directory(&entry.path(), depth + 1, remaining, count)?;
+        } else if metadata.is_file() {
+            *count += 1;
+        }
+    }
+    Ok(())
+}
+
 /// 取り込み用に skill ディレクトリの全ファイルを読む。上限超過・symlink・非 UTF-8 は全体を失敗にする。
 pub(crate) fn collect_skill_tree(root: &Path) -> Result<Vec<(String, String)>, AppError> {
     refuse_symlink(root)?;
@@ -705,6 +746,32 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn directory_count_is_bounded_by_entries_files_and_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        for index in 0..5 {
+            std::fs::write(dir.path().join(format!("f{index}")), [0xff]).unwrap();
+        }
+        let mut remaining = 2;
+        let mut count = 0;
+        count_directory(dir.path(), 0, &mut remaining, &mut count).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(remaining, 0);
+        assert_eq!(count_skill_dir(dir.path()).unwrap(), 5);
+        let deep = dir.path().join("deep");
+        let mut nested = deep.clone();
+        for _ in 0..MAX_PATH_DEPTH {
+            nested.push("nested");
+        }
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("excluded"), "x").unwrap();
+        assert_eq!(count_skill_dir(&deep).unwrap(), 0);
+        for index in 5..MAX_FILES_PER_ENTRY + 2 {
+            std::fs::write(dir.path().join(format!("f{index}")), "x").unwrap();
+        }
+        assert_eq!(count_skill_dir(dir.path()).unwrap(), MAX_FILES_PER_ENTRY);
     }
 
     #[test]

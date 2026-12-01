@@ -264,7 +264,8 @@ pub struct SkillDef {
     pub description: Option<String>,
 }
 
-pub(crate) fn valid_slug(name: &str) -> bool {
+/// 設定の項目名に使える slug かを判定する。空文字・パス区切り・traversal は許可しない。
+pub fn valid_slug(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && !name.contains("..")

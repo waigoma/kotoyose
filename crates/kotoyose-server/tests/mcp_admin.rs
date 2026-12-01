@@ -371,7 +371,7 @@ async fn move_secrets_stores_direct_values_and_rewrites_references() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body["moved"],
-        json!([{"key":"Authorization","secret":"mcp-remote-authorization-2"}])
+        json!([{"section":"headers","key":"Authorization","secret":"mcp-remote-authorization-2"}])
     );
     assert!(!body.to_string().contains("header-direct-value"));
     let (status, body) = call(&app, "POST", "/admin/mcps/local/move-secrets", None, true).await;
@@ -379,8 +379,8 @@ async fn move_secrets_stores_direct_values_and_rewrites_references() {
     assert_eq!(
         body["moved"],
         json!([
-            {"key":"API_KEY","secret":"mcp-local-api-key"},
-            {"key":"MODE","secret":"mcp-local-mode"}
+            {"section":"env","key":"API_KEY","secret":"mcp-local-api-key"},
+            {"section":"env","key":"MODE","secret":"mcp-local-mode"}
         ])
     );
     let config = state.config.read().await.clone();
@@ -494,5 +494,405 @@ async fn config_masks_all_direct_headers_and_reports_value_kinds() {
             assert_eq!(headers["X-Custom"], "opaque-direct");
         }
         _ => panic!("unexpected type"),
+    }
+}
+
+#[tokio::test]
+async fn rename_updates_all_aliases_and_preserves_definition_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    let definition = mcp(
+        json!({"type":"http","url":"https://mcp.invalid","headers":{"Authorization":"secret:unchanged","Direct":"private-value"}}),
+    );
+    let (state, app) = app_with(
+        vec![("old", definition.clone()), ("taken", definition.clone())],
+        None,
+        Some(path.clone()),
+    );
+    {
+        let mut config = state.config.write().await;
+        config.connections = ConfigV2::from_yaml_str("version: 2\nconnections:\n  local: {driver: openai, auth: {kind: local_llm, base_url: 'http://localhost:9'}}\n").unwrap().connections;
+        for name in ["a", "b", "unrelated"] {
+            config.aliases.insert(
+                name.into(),
+                kotoyose_domain::Alias {
+                    connection: "local".into(),
+                    model: "m".into(),
+                    mcps: if name == "unrelated" {
+                        vec!["taken".into()]
+                    } else {
+                        vec!["old".into(), "taken".into(), "old".into()]
+                    },
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    state.persist_config().await.unwrap();
+    let original = std::fs::read(&path).unwrap();
+    for (source, target, csrf, expected) in [
+        ("old", "new", false, StatusCode::FORBIDDEN),
+        ("missing", "new", true, StatusCode::NOT_FOUND),
+        ("old", "taken", true, StatusCode::CONFLICT),
+        ("old", "old", true, StatusCode::CONFLICT),
+        ("old", "bad..name", true, StatusCode::UNPROCESSABLE_ENTITY),
+        ("old", "", true, StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let (status, body) = call(
+            &app,
+            "POST",
+            &format!("/admin/mcps/{source}/rename"),
+            Some(json!({"name":target})),
+            csrf,
+        )
+        .await;
+        assert_eq!(status, expected, "{body}");
+        assert!(!body.to_string().contains("private-value"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/admin/mcps/old/rename",
+        Some(json!({"name":"new"})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"status":"ok","name":"new","updated_aliases":["a","b"]})
+    );
+    let config = state.config.read().await;
+    assert!(!config.mcps.contains_key("old"));
+    assert_eq!(config.mcps["new"], definition);
+    for alias in ["a", "b"] {
+        assert_eq!(config.aliases[alias].mcps, ["new", "taken", "new"]);
+    }
+    assert_eq!(config.aliases["unrelated"].mcps, ["taken"]);
+    let saved = ConfigV2::from_yaml_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(saved == *config);
+}
+
+#[tokio::test]
+async fn rename_config_failure_keeps_old_definition() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, app) = app_with(
+        vec![("old", mcp(json!({"type":"stdio","command":"sh"})))],
+        None,
+        Some(dir.path().join("missing/config.yml")),
+    );
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/admin/mcps/old/rename",
+        Some(json!({"name":"new"})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let config = state.config.read().await;
+    assert!(config.mcps.contains_key("old"));
+    assert!(!config.mcps.contains_key("new"));
+}
+
+#[tokio::test]
+async fn move_secrets_selection_is_validated_before_any_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let definition = mcp(
+        json!({"type":"stdio","command":"sh","env":{"A":"direct-a","B":"direct-b","REF":"secret:existing","EMPTY":""}}),
+    );
+    let (state, app) = app_with(
+        vec![("local", definition.clone())],
+        Some(store(dir.path())),
+        None,
+    );
+    for selection in [
+        json!([{"section":"env","key":"A"},{"section":"env","key":"missing"}]),
+        json!([{"section":"env","key":"REF"}]),
+        json!([{"section":"headers","key":"A"}]),
+        json!([{"section":"invalid","key":"A"}]),
+    ] {
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/admin/mcps/local/move-secrets",
+            Some(json!({"keys":selection})),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(state.config.read().await.mcps["local"], definition);
+        assert!(
+            state
+                .secrets
+                .read()
+                .await
+                .as_ref()
+                .unwrap()
+                .get_async("mcp-local-a")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!body.to_string().contains("direct-a"));
+    }
+    let selected = json!({"keys":[{"section":"env","key":"B"},{"section":"env","key":"B"}]});
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/admin/mcps/local/move-secrets",
+            Some(selected.clone()),
+            false
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/admin/mcps/missing/move-secrets",
+            Some(selected.clone()),
+            true
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/admin/mcps/local/move-secrets",
+            Some(json!({"keys":[]})),
+            true
+        )
+        .await
+        .1["moved"],
+        json!([])
+    );
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/admin/mcps/local/move-secrets",
+        Some(selected),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"status":"ok","moved":[{"section":"env","key":"B","secret":"mcp-local-b"}]})
+    );
+    let config = state.config.read().await;
+    if let McpServer::Stdio { env, .. } = &config.mcps["local"] {
+        assert_eq!(env["A"], "direct-a");
+        assert_eq!(env["B"], "secret:mcp-local-b");
+        assert_eq!(env["REF"], "secret:existing");
+    } else {
+        panic!("unexpected type");
+    }
+    drop(config);
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/admin/mcps/local/move-secrets",
+        Some(json!({})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["moved"],
+        json!([{"section":"env","key":"A","secret":"mcp-local-a"}])
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn draft_check_restores_masks_resolves_secrets_and_does_not_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("server.sh");
+    std::fs::write(&script, r#"#!/bin/sh
+read -r init
+printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"%s","version":"%s"}}}\n' "$DIRECT" "$TOKEN"
+read -r initialized
+read -r list
+if [ "$DIRECT" = "saved-direct" ] && [ "$TOKEN" = "resolved-private" ]; then
+  printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"restored"}]}}\n'
+else
+  printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}\n'
+fi
+cat > /dev/null
+"#).unwrap();
+    let secrets = store(dir.path());
+    secrets.set("ref", "resolved-private", None).unwrap();
+    let definition = mcp(
+        json!({"type":"stdio","command":"saved-command","env":{"DIRECT":"saved-direct","TOKEN":"secret:ref"}}),
+    );
+    let (state, app) = app_with(vec![("local", definition.clone())], Some(secrets), None);
+    let draft = json!({"name":"local","server":{"type":"stdio","command":"sh","args":[script],"env":{"DIRECT":"***","TOKEN":"***"}}});
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/admin/mcps/check",
+            Some(draft.clone()),
+            false
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, body) = call(&app, "POST", "/admin/mcps/check", Some(draft), true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(body["tools"], json!(["restored"]));
+    for private in ["saved-direct", "resolved-private"] {
+        assert!(!body.to_string().contains(private), "{body}");
+    }
+    assert_eq!(state.config.read().await.mcps["local"], definition);
+    for (name, server) in [
+        (
+            Value::Null,
+            json!({"type":"stdio","command":"sh","env":{"DIRECT":"***"}}),
+        ),
+        (
+            json!("missing"),
+            json!({"type":"stdio","command":"sh","env":{"DIRECT":"***"}}),
+        ),
+        (
+            json!("local"),
+            json!({"type":"stdio","command":"sh","env":{"UNKNOWN":"***"}}),
+        ),
+        (
+            json!("local"),
+            json!({"type":"http","url":"https://invalid","headers":{"DIRECT":"***"}}),
+        ),
+    ] {
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/admin/mcps/check",
+            Some(json!({"name":name,"server":server})),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["detail"], "masked value has no saved original");
+    }
+    for server in [
+        json!({"type":"unknown"}),
+        json!({"type":"stdio","command":""}),
+        json!({"type":"http","url":4}),
+        json!({"type":"stdio","command":"sh","unknown":"private"}),
+    ] {
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/admin/mcps/check",
+            Some(json!({"name":null,"server":server})),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(!body.to_string().contains("private"));
+    }
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/admin/mcps/check",
+        Some(json!({"name":null,"server":{"type":"stdio","command":"/nonexistent/draft"}})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ok"], false);
+}
+
+#[tokio::test]
+async fn new_mcp_routes_require_admin_authentication() {
+    let (_, app) = app_with(vec![], None, None);
+    for path in [
+        "/admin/mcps/check",
+        "/admin/mcps/old/rename",
+        "/admin/mcps/old/move-secrets",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("x-kotoyose-admin", "1")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[tokio::test]
+async fn selective_headers_move_and_failed_save_roll_back_only_new_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = store(dir.path());
+    secrets.set("mcp-remote-a", "private-a", None).unwrap();
+    let definition = mcp(
+        json!({"type":"http","url":"https://mcp.invalid","headers":{"A":"private-a","B":"private-b","Keep":"private-keep"}}),
+    );
+    let (state, app) = app_with(
+        vec![("remote", definition.clone())],
+        Some(secrets),
+        Some(dir.path().join("missing/config.yml")),
+    );
+    let selection =
+        json!({"keys":[{"section":"headers","key":"A"},{"section":"headers","key":"B"}]});
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/admin/mcps/remote/move-secrets",
+        Some(selection.clone()),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(state.config.read().await.mcps["remote"], definition);
+    let guard = state.secrets.read().await;
+    let store = guard.as_ref().unwrap();
+    assert_eq!(
+        store.get_async("mcp-remote-a").await.unwrap().as_deref(),
+        Some("private-a")
+    );
+    assert!(store.get_async("mcp-remote-b").await.unwrap().is_none());
+    assert!(!body.to_string().contains("private"));
+    drop(guard);
+    std::fs::create_dir(dir.path().join("missing")).unwrap();
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/admin/mcps/remote/move-secrets",
+        Some(selection),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["moved"],
+        json!([
+            {"section":"headers","key":"A","secret":"mcp-remote-a"},
+            {"section":"headers","key":"B","secret":"mcp-remote-b"}
+        ])
+    );
+    assert!(!body.to_string().contains("private"));
+    if let McpServer::Http { headers, .. } = &state.config.read().await.mcps["remote"] {
+        assert_eq!(headers["Keep"], "private-keep");
+    } else {
+        panic!("unexpected type");
     }
 }

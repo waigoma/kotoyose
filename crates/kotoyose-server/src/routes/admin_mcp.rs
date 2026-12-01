@@ -3,9 +3,12 @@ use super::chat::require_admin_csrf;
 use crate::{auth::RequireAdmin, error::AppError, mcp, state::AppState};
 use axum::{
     Json,
+    body::Bytes,
     extract::{Path, State},
     http::{StatusCode, request::Parts},
 };
+use kotoyose_domain::{ConfigV2, McpServer, valid_slug};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -27,7 +30,7 @@ pub async fn check(
     parts: Parts,
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
-    let mut server = state
+    let server = state
         .config
         .read()
         .await
@@ -35,12 +38,56 @@ pub async fn check(
         .get(&name)
         .cloned()
         .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "entry not found"))?;
+    check_server(&state, &name, server).await
+}
+
+#[derive(Deserialize)]
+struct DraftBody {
+    name: Option<String>,
+    server: McpServer,
+}
+
+/// `POST /admin/mcps/check` — ドメイン型で検証した未保存の定義を確認する。
+/// 伏せ字は同名・同じ section/key の保存値に戻す。設定は保存しない。
+pub async fn check_draft(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    parts: Parts,
+    body: Bytes,
+) -> Result<Json<Value>, AppError> {
+    require_admin_csrf(&parts)?;
+    let mut body: DraftBody = serde_json::from_slice(&body).map_err(|_| {
+        AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid configuration entry",
+        )
+    })?;
+    let config = state.config.read().await;
+    let saved = body.name.as_ref().and_then(|name| config.mcps.get(name));
+    super::admin_crud::restore_masked_values(&mut body.server, saved).map_err(|_| {
+        AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "masked value has no saved original",
+        )
+    })?;
+    let mut validation = ConfigV2::default();
+    validation.mcps.insert("draft".into(), body.server.clone());
+    validation.validate()?;
+    drop(config);
+    check_server(&state, body.name.as_deref().unwrap_or("draft"), body.server).await
+}
+
+async fn check_server(
+    state: &AppState,
+    name: &str,
+    mut server: McpServer,
+) -> Result<Json<Value>, AppError> {
     let transport = match &server {
         kotoyose_domain::McpServer::Stdio { .. } => "stdio",
         kotoyose_domain::McpServer::Http { .. } => "http",
         kotoyose_domain::McpServer::Sse { .. } => "sse",
     };
-    let mut secrets = match mcp::resolve_secrets(&state, &name, &mut server).await {
+    let mut secrets = match mcp::resolve_secrets(state, name, &mut server).await {
         Ok(secrets) => secrets,
         Err(error) => {
             return Ok(Json(json!({
@@ -53,15 +100,100 @@ pub async fn check(
     Ok(Json(mcp::check(&server, &secrets).await))
 }
 
+#[derive(Deserialize)]
+pub struct RenameBody {
+    name: String,
+}
+
+/// `POST /admin/mcps/{name}/rename` — alias 参照も含めて 1 回の設定保存で改名する。
+/// 未登録は 404、既存の移動先は 409、不正な slug は 422。Secrets の参照名は変えない。
+pub async fn rename(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    parts: Parts,
+    Json(body): Json<RenameBody>,
+) -> Result<Json<Value>, AppError> {
+    require_admin_csrf(&parts)?;
+    if !valid_slug(&body.name) {
+        return Err(AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid slug",
+        ));
+    }
+    let mut guard = state.config.write().await;
+    let mut next = guard.clone();
+    let server = next
+        .mcps
+        .remove(&name)
+        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "entry not found"))?;
+    if next.mcps.contains_key(&body.name) || name == body.name {
+        return Err(AppError::new(StatusCode::CONFLICT, "target already exists"));
+    }
+    next.mcps.insert(body.name.clone(), server);
+    let mut updated_aliases = Vec::new();
+    for (alias_name, alias) in &mut next.aliases {
+        if alias.mcps.iter().any(|reference| reference == &name) {
+            for reference in &mut alias.mcps {
+                if reference == &name {
+                    *reference = body.name.clone();
+                }
+            }
+            updated_aliases.push(alias_name.clone());
+        }
+    }
+    state.write_config(&next).await?;
+    *guard = next;
+    state.provider_cache.write().await.clear();
+    Ok(Json(
+        json!({"status":"ok", "name":body.name, "updated_aliases":updated_aliases}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Section {
+    Headers,
+    Env,
+}
+
+impl Section {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Headers => "headers",
+            Self::Env => "env",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SelectedKey {
+    section: Section,
+    key: String,
+}
+
+#[derive(Default, Deserialize)]
+struct MoveBody {
+    keys: Option<Vec<SelectedKey>>,
+}
+
 /// `POST /admin/mcps/{name}/move-secrets` — headers / env の直接値を Secrets に保存し、
-/// 設定を `secret:<name>` 参照に置き換える。応答はキー名と Secrets 名だけ。
+/// 設定を `secret:<name>` 参照に置き換える。`keys` 指定時は選択値だけを移す。
+/// 応答は section・キー名・Secrets 名のみで、値は含めない。
 pub async fn move_secrets(
     _admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
     parts: Parts,
+    body: Bytes,
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
+    let body: MoveBody = if body.is_empty() {
+        MoveBody::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| AppError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid key selection"))?
+    };
     let store_guard = super::admin_api::secret_guard(&state).await?;
     let store = store_guard.as_ref().expect("configured store");
     let mut guard = state.config.write().await;
@@ -70,11 +202,33 @@ pub async fn move_secrets(
         .mcps
         .get_mut(&name)
         .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "entry not found"))?;
+    let section = mcp::values(server).0;
+    if let Some(keys) = &body.keys {
+        for selected in keys {
+            if selected.section.as_str() != section
+                || !mcp::values(server)
+                    .1
+                    .get(&selected.key)
+                    .is_some_and(|value| mcp::secret_reference(value).is_none())
+            {
+                return Err(AppError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "key is missing or already a secret reference",
+                ));
+            }
+        }
+    }
     let mut moved = Vec::new();
     let mut created = Vec::new();
     let result = async {
         for (key, value) in mcp::values_mut(server).iter_mut() {
-            if value.is_empty() || mcp::secret_reference(value).is_some() {
+            if body
+                .keys
+                .as_ref()
+                .is_some_and(|keys| !keys.iter().any(|selected| selected.key == *key))
+                || (body.keys.is_none() && value.is_empty())
+                || mcp::secret_reference(value).is_some()
+            {
                 continue;
             }
             let base = mcp::secret_name_base(&name, key);
@@ -102,7 +256,7 @@ pub async fn move_secrets(
                 AppError::new(StatusCode::CONFLICT, "no free secret name for MCP value")
             })?;
             *value = format!("secret:{secret}");
-            moved.push(json!({"key": key, "secret": secret}));
+            moved.push(json!({"section": section, "key": key, "secret": secret}));
         }
         Ok::<_, AppError>(())
     }

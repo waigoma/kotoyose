@@ -154,6 +154,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             put(admin_crud::put_pool).delete(admin_crud::delete_pool),
         )
         .route("/admin/mcps", get(admin_mcp::list))
+        .route("/admin/mcps/check", post(admin_mcp::check_draft))
+        .route("/admin/mcps/{name}/rename", post(admin_mcp::rename))
         .route(
             "/admin/mcps/{name}",
             put(admin_crud::put_mcp).delete(admin_crud::delete_mcp),
@@ -173,6 +175,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/admin/skills/{name}",
             put(admin_library::put_skill).delete(admin_library::delete_skill),
         )
+        .route("/admin/library/{kind}", get(admin_library::list))
         .route(
             "/admin/library/{kind}/{name}",
             get(admin_library::get_entry),

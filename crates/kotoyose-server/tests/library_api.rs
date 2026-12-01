@@ -613,3 +613,128 @@ async fn content_refuses_a_symlinked_skill_root() {
         "outside"
     );
 }
+
+#[tokio::test]
+async fn list_reports_metadata_for_managed_linked_and_missing_entries_without_reading_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let single = dir.path().join("single.md");
+    // 本文として読めないファイルでも一覧の stat / count は成功する。
+    std::fs::write(&single, [0xff, 0xfe]).unwrap();
+    let tree = dir.path().join("tree");
+    std::fs::create_dir_all(tree.join("references")).unwrap();
+    std::fs::create_dir_all(tree.join(".git")).unwrap();
+    std::fs::write(tree.join("SKILL.md"), [0xff]).unwrap();
+    std::fs::write(tree.join("references/a.md"), "private-content").unwrap();
+    std::fs::write(tree.join(".git/HEAD"), "skip").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&single, tree.join("symlink.md")).unwrap();
+    let mut config = ConfigV2::default();
+    config
+        .prompts
+        .insert("managed".into(), PromptFile::default());
+    config.prompts.insert("lost".into(), PromptFile::default());
+    config
+        .prompts
+        .insert("linked".into(), linked_prompt(&single));
+    config
+        .prompts
+        .insert("missing".into(), linked_prompt(&dir.path().join("absent")));
+    config.skills.insert("managed".into(), SkillDef::default());
+    config.skills.insert("lost".into(), SkillDef::default());
+    config.skills.insert("single".into(), linked_skill(&single));
+    config.skills.insert("tree".into(), linked_skill(&tree));
+    config
+        .skills
+        .insert("missing".into(), linked_skill(&dir.path().join("absent")));
+    let (state, app) = app_with(config, None);
+    state
+        .library
+        .put(LibraryKind::Prompts, "managed", "", "private-prompt")
+        .await
+        .unwrap();
+    state
+        .library
+        .put(LibraryKind::Skills, "managed", "SKILL.md", "private-skill")
+        .await
+        .unwrap();
+    state
+        .library
+        .put(LibraryKind::Skills, "managed", "a.md", "private-file")
+        .await
+        .unwrap();
+    state
+        .library
+        .put(LibraryKind::Skills, "lost", "a.md", "orphan")
+        .await
+        .unwrap();
+    let (status, prompts) = get(&app, "/admin/library/prompts").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        prompts,
+        json!({"storage":"memory","items":{
+            "managed":{"mode":"managed","exists":null,"file_count":null,"missing_content":false},
+            "lost":{"mode":"managed","exists":null,"file_count":null,"missing_content":true},
+            "linked":{"mode":"linked","exists":true,"file_count":null,"missing_content":false},
+            "missing":{"mode":"linked","exists":false,"file_count":null,"missing_content":false}
+        }})
+    );
+    let (status, skills) = get(&app, "/admin/library/skills").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        skills,
+        json!({"storage":"memory","items":{
+            "managed":{"mode":"managed","exists":null,"file_count":2,"missing_content":false},
+            "lost":{"mode":"managed","exists":null,"file_count":1,"missing_content":true},
+            "single":{"mode":"linked","exists":true,"file_count":1,"missing_content":false},
+            "tree":{"mode":"linked","exists":true,"file_count":2,"missing_content":false},
+            "missing":{"mode":"linked","exists":false,"file_count":0,"missing_content":false}
+        }})
+    );
+    assert!(!skills.to_string().contains("private"));
+    assert_eq!(
+        get(&app, "/admin/library/unknown").await.0,
+        StatusCode::NOT_FOUND
+    );
+    for index in 0..300 {
+        std::fs::write(tree.join(format!("f{index}")), "x").unwrap();
+    }
+    assert_eq!(
+        get(&app, "/admin/library/skills").await.1["items"]["tree"]["file_count"],
+        256
+    );
+}
+
+#[tokio::test]
+async fn list_requires_admin_and_empty_library_has_no_items() {
+    let (_, app) = app_with(ConfigV2::default(), None);
+    assert_eq!(
+        get(&app, "/admin/library/prompts").await.1,
+        json!({"storage":"memory","items":{}})
+    );
+    let state = AppState::new(
+        ConfigV2::default(),
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", Some("test-token".into())),
+        None,
+    );
+    let app = build_router(state);
+    for kind in ["prompts", "skills"] {
+        assert_eq!(
+            get(&app, &format!("/admin/library/{kind}")).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/admin/library/{kind}"))
+                    .header("authorization", "Basic YWRtaW46dGVzdC10b2tlbg==")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+}

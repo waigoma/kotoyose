@@ -62,6 +62,67 @@ pub struct RenameBody {
     name: String,
 }
 
+/// `GET /admin/library/{kind}` — 本文を読まずに設定と保存メタデータを一覧する。
+/// `exists` はリンク型のみ、`file_count` は skill のみ。管理型は主文書の欠如を示す。
+pub async fn list(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(kind): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let kind = parse_kind(&kind)?;
+    let config = state.config.read().await;
+    let entries: Vec<_> = match kind {
+        LibraryKind::Prompts => config
+            .prompts
+            .iter()
+            .map(|(name, entry)| (name.clone(), entry.path.clone()))
+            .collect(),
+        LibraryKind::Skills => config
+            .skills
+            .iter()
+            .map(|(name, entry)| (name.clone(), entry.path.clone()))
+            .collect(),
+    };
+    let mut items = serde_json::Map::new();
+    for (name, path) in entries {
+        let (exists, file_count, missing_content) = match &path {
+            None => {
+                let files = state.library.list_files(kind, &name).await?;
+                (
+                    None,
+                    (kind == LibraryKind::Skills).then_some(files.len()),
+                    !files.iter().any(|file| file.path == kind.main_path()),
+                )
+            }
+            Some(path) => {
+                let path = PathBuf::from(path);
+                let (exists, count) = blocking(move || {
+                    let target = library::linked_target(&path);
+                    let count = match (kind, target) {
+                        (LibraryKind::Prompts, _) => None,
+                        (LibraryKind::Skills, LinkedTarget::File) => Some(1),
+                        (LibraryKind::Skills, LinkedTarget::Missing) => Some(0),
+                        (LibraryKind::Skills, LinkedTarget::Directory) => {
+                            Some(library::count_skill_dir(&path)?)
+                        }
+                    };
+                    Ok((target != LinkedTarget::Missing, count))
+                })
+                .await?;
+                (Some(exists), count, false)
+            }
+        };
+        items.insert(
+            name,
+            json!({"mode":mode(&path), "exists":exists,
+            "file_count":file_count, "missing_content":missing_content}),
+        );
+    }
+    Ok(Json(
+        json!({"storage":state.library.backend(), "items":items}),
+    ))
+}
+
 /// `GET /admin/library/{kind}/{name}`
 pub async fn get_entry(
     _admin: RequireAdmin,
