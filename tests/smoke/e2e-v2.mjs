@@ -120,12 +120,14 @@ const checks = {
     return `recalled across turns (session=${response.headers.get("x-session-event") || "n/a"})`;
   },
   async skill(alias) {
+    // inline は SKILL.md 本文がシステムプロンプトにあり、index はエージェントが展開先を読む。
+    // どちらでも、git-conventions の最初の見出しを返せれば skill が届いている。
     const { content } = await chat(alias, [{
       role: "user",
-      content: "Your system prompt lists available skills with a path to each SKILL.md. Read the SKILL.md file of the skill named git-conventions (read only; do not modify anything) and reply with only the first line that starts with '# ' in that file.",
+      content: "Look at the skill named git-conventions that was provided to you (its SKILL.md content is either already in your instructions, or listed with a path you may read without modifying anything). Reply with only the first line of that SKILL.md that starts with '# '.",
     }]);
     if (!/^#\s*Git Conventions/im.test(content)) throw new Error(`did not return the SKILL.md heading: ${JSON.stringify(content.slice(0, 200))}`);
-    return "read SKILL.md from the skill cache";
+    return "skill content reached the agent";
   },
   async mcp(alias) {
     const { content } = await chat(alias, [{
