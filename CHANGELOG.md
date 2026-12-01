@@ -1,6 +1,6 @@
 # Kotoyose の変更履歴
 
-## 2.0.0 (リリース準備中)
+## 2.0.0 (2026-12-01)
 
 - 単一 Cargo workspace に `kotoyose-server`、`kotoyose-cli`、`kotoyose-child-app`、`kotoyose-runtime`、`kotoyose-storage`、`kotoyose-protocol`、`kotoyose-domain` を統合。Pure Rust 化し、Python ランタイムと同梱 Python を除去。TLS は `rustls` で OpenSSL 依存なし。
 - Claude / Codex / ACP / OpenAI 互換 driver、PostgreSQL、会話取り込みを Rust に移行。
