@@ -137,3 +137,24 @@ test("env editors never show the prefix and keep `Bearer secret:x` as a literal 
   assert.equal(b.mode.value, "secret");
   assert.deepEqual(editor.read(), { A: "Bearer secret:x", B: "secret:y" });
 });
+
+test("raw keys and password values preserve every character and reject exact duplicates", async () => {
+  const value = { " KEY ": "secret:literal", KEY: "***", ["__proto__"]: "", "": "blank" };
+  const editor = kvEditor({
+    value,
+    raw: { valueLabel: "Value", showLabel: "Show", hideLabel: "Hide", removeLabel: "Remove", duplicateError: "Duplicate" },
+  });
+  assert.deepEqual({ ...editor.read() }, value);
+  const [key, secret] = editor.node.all("input");
+  const [reveal] = editor.node.all("button");
+  assert.equal(key.getAttribute("required"), "");
+  assert.equal(secret.getAttribute("type"), "password");
+  await reveal.fire("click");
+  assert.equal(secret.getAttribute("type"), "text");
+  assert.equal(reveal.textContent, "Hide");
+  await reveal.fire("click");
+  assert.equal(secret.getAttribute("type"), "password");
+  assert.equal(secret.value, "secret:literal");
+  key.value = "KEY";
+  assert.throws(() => editor.read(), { message: "Duplicate" });
+});

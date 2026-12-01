@@ -70,6 +70,8 @@ fn main() {
     );
     println!("cargo:rerun-if-changed=../assets/child_components.json");
     println!("cargo:rerun-if-changed=../assets/console/console.css");
+    println!("cargo:rerun-if-changed=../assets/console/js/core");
+    println!("cargo:rerun-if-changed=../assets/console/js/components");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     fs::copy(
         "../assets/child_components.json",

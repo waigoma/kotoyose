@@ -298,3 +298,16 @@ test("closing a dirty peek asks in the app (never window.confirm) and keeps it o
   assert.equal(dialog(), undefined);
   destroyPeek();
 });
+
+test("list editor can keep empty entries and configure required fields and the remove label", async () => {
+  const { listEditor } = await import("./list-editor.js");
+  const value = ["", "--flag"];
+  assert.deepEqual(listEditor({ value }).read(), ["--flag"]);
+  const editor = listEditor({ value, keepEmpty: true, required: true, mono: false, removeLabel: "Delete" });
+  const [input] = editor.node.all("input");
+  assert.equal(input.getAttribute("required"), "");
+  assert.equal(input.className, "input");
+  assert.deepEqual(editor.read(), value);
+  await editor.node.all("button").find((button) => button.textContent === "Delete").fire("click");
+  assert.deepEqual(editor.read(), ["--flag"]);
+});

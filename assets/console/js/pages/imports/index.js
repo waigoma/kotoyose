@@ -3,7 +3,8 @@
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { card } from "../../components/card.js";
-import { field, pathField, selectInput, textInput } from "../../components/form.js";
+import { field, selectInput, textInput } from "../../components/form.js";
+import { pathField } from "../../components/path-picker.js";
 import { listRow } from "../../components/list.js";
 import { pageHeader } from "../../components/page.js";
 import { emptyState, errorState, loadingState } from "../../components/states.js";

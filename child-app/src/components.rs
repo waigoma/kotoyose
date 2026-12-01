@@ -31,6 +31,8 @@ struct Login {
     #[serde(skip_serializing)]
     transports: BTreeMap<String, String>,
     status: Vec<String>,
+    #[serde(skip_deserializing)]
+    status_check: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -57,6 +59,11 @@ fn catalog() -> &'static Catalog {
             std::env::consts::OS
         };
         for provider in &mut catalog.providers {
+            if let Some(spec) = provider.login_status_spec()
+                && let Some(login) = &mut provider.login
+            {
+                login.status_check = crate::native_runner::supports_login_status(&spec);
+            }
             provider.local_login = provider
                 .login
                 .as_ref()
@@ -72,6 +79,24 @@ pub fn providers() -> Vec<Provider> {
 
 pub fn provider(id: &str) -> Option<Provider> {
     catalog().providers.iter().find(|row| row.id == id).cloned()
+}
+
+impl Provider {
+    fn login_status_spec(&self) -> Option<kotoyose_protocol::StatusOperation> {
+        let login = self.login.as_ref()?;
+        crate::native_runner::builtin_status(&self.id).filter(|spec| spec.argv == login.status)
+    }
+
+    pub(crate) fn login_status(
+        &self,
+        home: &Path,
+    ) -> Option<(Vec<String>, kotoyose_protocol::StatusOperation)> {
+        let spec = self.login_status_spec()?;
+        let binary = crate::native_runner::official::resolve_native_cli(home, &self.id, &self.cli);
+        let mut argv = vec![binary.to_str()?.to_owned()];
+        argv.extend(spec.argv.iter().cloned());
+        Some((argv, spec))
+    }
 }
 
 pub fn command(program: &Path) -> Command {

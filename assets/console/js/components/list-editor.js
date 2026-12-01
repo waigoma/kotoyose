@@ -10,10 +10,15 @@ import { textInput } from "./form.js";
  * @param {string} [options.placeholder]
  * @param {string} [options.addLabel]
  * @param {string} [options.emptyText] shown while the list is empty
- * @returns {{ node: HTMLElement, read: () => string[] }} `read()` keeps empty items out
+ * @param {boolean} [options.keepEmpty] 空文字も保存する
+ * @param {boolean} [options.required]
+ * @param {boolean} [options.mono]
+ * @param {string} [options.removeLabel]
+ * @returns {{ node: HTMLElement, read: () => string[] }} `read()` keeps empty items only with keepEmpty
  */
 export function listEditor({
   value = [], itemLabel = "Item", placeholder = "", addLabel = "Add", emptyText = "None.",
+  keepEmpty = false, required = false, mono = true, removeLabel = "Remove",
 } = {}) {
   const items = [];
   const list = el("div", { class: "list-editor" });
@@ -40,10 +45,10 @@ export function listEditor({
   };
 
   const addItem = (text = "") => {
-    const input = textInput(text, { placeholder });
+    const input = textInput(text, { placeholder, required }, { mono });
     const up = el("button", { class: "btn btn-sm", type: "button", "aria-label": "Move up" }, "↑");
     const down = el("button", { class: "btn btn-sm", type: "button", "aria-label": "Move down" }, "↓");
-    const remove = el("button", { class: "btn btn-sm btn-quiet-danger", type: "button" }, "Remove");
+    const remove = el("button", { class: "btn btn-sm btn-quiet-danger", type: "button" }, removeLabel);
     const item = { input, up, down, node: el("div", { class: "list-editor-row" }, input, up, down, remove) };
     up.addEventListener("click", () => move(item, -1));
     down.addEventListener("click", () => move(item, 1));
@@ -68,6 +73,6 @@ export function listEditor({
 
   return {
     node: el("div", { class: "list-editor-wrap" }, list, empty, el("div", {}, add)),
-    read: () => items.map((item) => item.input.value).filter((text) => text !== ""),
+    read: () => items.map((item) => item.input.value).filter((text) => keepEmpty || text !== ""),
   };
 }

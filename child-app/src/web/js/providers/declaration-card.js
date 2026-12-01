@@ -1,93 +1,7 @@
-'use strict';
-
-let componentsLoading = false;
-let providerVisit = 0;
-const providerCards = new Map();
-const declarationCards = new Map();
-let componentView = { providers: [], installed: [] };
-let declarationView = { offers: [] };
-const loginStates = new Map();
-const startingLogins = new Set();
-const cancellingLogins = new Set();
-const pollingLogins = new Set();
-const loginStatusText = {
-  checking: text.loading,
-  logged_in: text.loggedIn,
-  logged_out: text.loggedOut,
-  running: text.loginStarting,
-  cancelled: text.loginCancelled,
-  unavailable: text.loginUnavailable,
-  failed: text.loginFailed,
-  unknown: text.loginUnknown,
-};
-
-function element(tag, className, label) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (label) node.textContent = label;
-  return node;
-}
-
-function checkBox(label, onChange) {
-  const input = element('input');
-  input.type = 'checkbox';
-  input.onchange = () => onChange(input.checked);
-  const wrapper = element('label', 'check');
-  wrapper.append(input, label);
-  return { input, wrapper };
-}
-
-function matchesLogin(provider, name) {
-  const key = name.toLowerCase();
-  return key === (provider.provider ?? provider.id) || (provider.aliases ?? []).includes(key);
-}
-
-function updateProviderPolicyControls() {
-  const readonly = closed || !revision || policyBusy || Boolean(policyError);
-  for (const { provider, adapter, quota, unavailable } of providerCards.values()) {
-    adapter.checked = savedPolicy?.adapters.includes(provider.driver) ?? false;
-    quota.checked = savedPolicy?.logins.some((name) => matchesLogin(provider, name)) ?? false;
-    const canUse = availableAdapters.includes(provider.driver);
-    adapter.disabled = readonly || (!adapter.checked && !canUse);
-    quota.disabled = readonly;
-    unavailable.hidden = provider.packages.length > 0 && (!revision || canUse);
-  }
-  for (const { provider, offer, adapter, quota, refreshPrimary } of declarationCards.values()) {
-    refreshPrimary();
-    adapter.checked = savedPolicy?.adapters.includes(provider.driver) ?? false;
-    const nativeReady = offer.is_native === true && offer.installed === true;
-    const declarationReady = offer.status === 'approved' && offer.installed;
-    adapter.disabled = readonly || (!adapter.checked && !nativeReady
-      && !(declarationReady && availableAdapters.includes(provider.driver)));
-    if (quota) {
-      quota.checked = savedPolicy?.logins.some((name) => matchesLogin(provider, name)) ?? false;
-      quota.disabled = readonly || (!quota.checked && !nativeReady && !declarationReady);
-    }
-  }
-}
-
-function changeProviderPolicy(provider, key, enable) {
-  if (closed || !savedPolicy || policyError || policyBusy) return;
-  const adapter = key === 'adapters';
-  const matches = (name) => adapter ? name === provider.driver : matchesLogin(provider, name);
-  const entries = savedPolicy[key].filter((name) => !matches(name));
-  if (enable) entries.push(adapter ? provider.driver : (provider.provider ?? provider.id));
-  operate('provider-policy-message', null, () => editPolicy(async () => {
-    await savePolicy({ ...savedPolicy, [key]: entries });
-    message('provider-policy-message', text.policySaved);
-  }));
-}
-
-function renderManagedCli(provider, installed) {
-  const details = element('details');
-  details.append(element('summary', '', text.managedCli));
-  if (!installed?.managed_available) {
-    details.append(element('p', 'hint', text.cliPlatformUnavailable));
-    return details;
-  }
-  details.append(element('p', 'hint', provider.managed.version));
-  return details;
-}
+import { text } from '../text.js';
+import { button, checkBox, element, field } from '../view.js';
+import { api, closed } from '../session.js';
+import { savedPolicy } from '../pages/workspace.js';
 
 function operationPanel() {
   const panel = element('div', 'form component-operation');
@@ -127,28 +41,13 @@ async function applyCardChange(operation, task) {
   }
 }
 
-function namesOf(provider) {
-  return [provider.id, provider.provider, provider.profile, ...(provider.aliases || [])].filter(Boolean);
-}
-
-function offerMatches(offer, provider) {
-  const names = namesOf(provider);
-  return names.includes(offer.profile_id) || names.includes(offer.id);
-}
-
-function unavailableOnThisChild(provider, probe) {
-  if (!probe) return false;
-  if (provider.packages.length > 0) return !probe.turns_supported;
-  return !probe.managed_available;
-}
-
 function primaryButton(label, action) {
   const control = button(label, action);
   control.className += ' btn-primary';
   return control;
 }
 
-function declarationStep(offer, provider, source) {
+function declarationStep(offer, provider, source, loginStates) {
   if (!offer.is_native && offer.status !== 'approved') return declarationApprovalStep(offer);
   if (!offer.installed) return source || (offer.can_install ? 'pinned' : null);
   if (provider.local_login) {
@@ -165,14 +64,14 @@ function declarationApprovalStep(offer) {
   return null;
 }
 
-function renderDeclarationPrimary(entry, offer) {
+function renderDeclarationPrimary(entry, offer, { loginStates, startLogin }) {
   if (entry.confirming) return;
   const primary = entry.primary;
   primary.replaceChildren();
   entry.primaryLoginButton = null;
   const endpoint = `provider-declarations/${offer.id}`;
   const { provider, source } = entry;
-  const step = declarationStep(offer, provider, source);
+  const step = declarationStep(offer, provider, source, loginStates);
   const needsInstallerApproval = offer.is_native && offer.status !== 'approved'
     && ['official', 'pinned'].includes(source);
   const approvalStep = needsInstallerApproval ? declarationApprovalStep(offer) : step;
@@ -364,7 +263,7 @@ function renderDeclarationSource(entry, endpoint) {
       if (offer.can_install_official) {
         const install = () => runDeclarationInstaller(entry, endpoint, 'official');
         if (offer.installed) installPanel.append(button(text.declarationReinstallOfficial, install));
-        
+
       }
     } else if (entry.source === 'pinned') {
       const version = offer.artifacts?.[0]?.version || offer.version;
@@ -407,7 +306,7 @@ function declarationSource(offer, draft) {
   return offer.install_source ? 'custom' : null;
 }
 
-function renderDeclarationCard(offer, payload, previous, catalogProvider) {
+export function renderDeclarationCard(offer, payload, previous, catalogProvider, { login, changeProviderPolicy, reloadDeclaration }) {
   const operation = previous?.operation ?? operationPanel();
   const card = element('article', 'card provider-card');
   const mark = element('span', 'provider-mark is-cli', (offer.display_name || offer.id || '?').slice(0, 1).toUpperCase());
@@ -472,6 +371,7 @@ function renderDeclarationCard(offer, payload, previous, catalogProvider) {
     provider, offer, operation, actions, primary, cli, details, confirming, source, declaration: true,
   });
   const endpoint = `provider-declarations/${offer.id}`;
+  const getCurrent = () => reloadDeclaration.current(offer.id);
   entry.run = async (request, reason, { reload = true, reloadOnFailure = false } = {}) => {
     if (operation.busy || closed) return;
     operation.busy = true;
@@ -486,13 +386,11 @@ function renderDeclarationCard(offer, payload, previous, catalogProvider) {
         return { ok: result?.ok !== false, message: result?.message ?? reason };
       });
       if (reload && (ok || reloadOnFailure) && !closed) {
-        await loadHostDeclarations(view);
-        const current = declarationCards.get(offer.id)?.provider;
-        if (current?.local_login) checkLogin(current.id, providerVisit);
+        await reloadDeclaration.load(offer.id, view);
       }
     } finally {
       operation.busy = false;
-      const current = declarationCards.get(offer.id);
+      const current = getCurrent();
       if (current?.operation === operation) {
         current.actions.disabled = closed;
         current.primary.disabled = closed;
@@ -505,7 +403,7 @@ function renderDeclarationCard(offer, payload, previous, catalogProvider) {
   if (offer.status === 'approved') {
     actions.append(button(text.revoke, () => entry.run(async () => {
       const view = await api(endpoint, undefined, 'DELETE');
-      loginStates.delete(provider.id);
+      login.loginStates.delete(provider.id);
       return view;
     }, text.declarationRevoked)));
     if (offersWrite && offer.approved_capability === 'read') actions.append(approve(text.approveWrite, 'write'));
@@ -538,12 +436,12 @@ function renderDeclarationCard(offer, payload, previous, catalogProvider) {
   content.append(cli);
   if (offer.installed && !pending) content.append(checks);
   if (provider.local_login) {
-    const login = element('div', 'form');
-    Object.assign(entry, { login, cliAvailable: true });
-    renderLogin(entry);
-    content.append(login);
+    const panel = element('div', 'form');
+    Object.assign(entry, { login: panel, cliAvailable: true });
+    login.renderLogin(entry);
+    content.append(panel);
   }
-  entry.refreshPrimary = () => renderDeclarationPrimary(entry, offer);
+  entry.refreshPrimary = () => renderDeclarationPrimary(entry, offer, login);
   entry.refreshPrimary();
   content.append(details, operation.panel);
   card.append(header, content);
@@ -552,354 +450,9 @@ function renderDeclarationCard(offer, payload, previous, catalogProvider) {
   return { card, entry };
 }
 
-function unavailableGroup(providers) {
-  const group = element('details', 'unavailable-providers');
-  group.open = false;
-  group.append(element('summary', '', text.notAvailableOnChild));
-  const list = element('ul', 'component-details');
-  for (const provider of providers) {
-    const reason = provider.reason || (provider.packages?.length ? text.childTurnsUnavailable : text.cliPlatformUnavailable);
-    list.append(element('li', '', `${provider.name} — ${reason}`));
-  }
-  group.append(list);
-  return group;
-}
-
-function renderProviders(payload) {
-  componentView = payload || componentView;
-  renderProviderPage();
-}
-
-function renderProviderPage() {
-  const { providers = [], installed = [], error } = componentView;
-  const container = byId('component-rows');
-  const previousDeclarations = new Map(declarationCards);
-  const active = document.activeElement;
-  const editingPath = active && [...previousDeclarations].find(([, entry]) => entry.pathInput === active);
-  const selection = editingPath && [active.selectionStart, active.selectionEnd, active.selectionDirection];
-  container.replaceChildren();
-  providerCards.clear();
-  declarationCards.clear();
-  message('components-warning', error);
-  const offers = Array.isArray(declarationView.offers) ? declarationView.offers : [];
-  const usedOffers = new Set();
-  const unavailable = [];
-  const appendDeclaration = (offer, catalogProvider) => {
-    const previous = previousDeclarations.get(offer.id);
-    const matching = previous?.offer.sha256 === offer.sha256 ? previous : undefined;
-    const { card, entry } = renderDeclarationCard(offer, declarationView, matching, catalogProvider);
-    container.append(card);
-    declarationCards.set(offer.id, entry);
-  };
-
-  for (const provider of providers) {
-    const offer = offers.find((item) => !usedOffers.has(item) && offerMatches(item, provider));
-    if (offer) {
-      usedOffers.add(offer);
-      if (!offer.capability && offer.status !== 'approved') {
-        unavailable.push({ name: offer.display_name || offer.id, reason: text.declarationPlatformUnavailable(offer.platform || '') });
-        continue;
-      }
-      appendDeclaration(offer, provider);
-      continue;
-    }
-    const probe = installed.find((row) => row.id === provider.id);
-    if (unavailableOnThisChild(provider, probe)) {
-      if (!offers.some((offer) => offer.display_name?.trim().toLowerCase() === provider.name.trim().toLowerCase())) {
-        unavailable.push(provider);
-      }
-      continue;
-    }
-    const row = element('article', 'card provider-card');
-    const mark = element('span', `provider-mark is-${provider.tone}`, provider.initial);
-    mark.setAttribute('aria-hidden', 'true');
-    const title = element('div', 'provider-title');
-    title.append(element('h2', 'card-title', provider.name), element('span', 'row-sub mono', provider.driver));
-    const heading = element('div', 'provider-heading');
-    heading.append(mark, title);
-    const header = element('div', 'card-head');
-    header.append(heading);
-
-    const login = element('div', 'form');
-    const sdk = provider.packages.length > 0;
-    const checks = element('div', 'checks');
-    const adapter = checkBox(text.useOnChild, (enabled) => changeProviderPolicy(provider, 'adapters', enabled));
-    adapter.wrapper.title = text.adapterHint;
-    const quota = checkBox(text.showQuota, (enabled) => changeProviderPolicy(provider, 'logins', enabled));
-    quota.wrapper.title = text.quotaHint;
-    if (sdk) checks.append(adapter.wrapper);
-    if (provider.quota) checks.append(quota.wrapper);
-    const cliAvailable = probe?.system_cli || probe?.managed_available;
-    const availability = element('p', 'hint', text.childTurnsUnavailable);
-    const runtime = element('fieldset', 'form');
-    const status = element('div', 'status-row');
-    status.append(element('span', 'row-status', cliAvailable
-      ? [text.cliFound, probe.system_version].filter(Boolean).join(' · ')
-      : text.cliNotInstalled));
-    runtime.append(status);
-    if (!cliAvailable && sdk) runtime.append(element('p', 'hint', text.nativeCliMissing));
-    if (!sdk) runtime.append(renderManagedCli(provider, probe));
-
-    const body = element('div', 'card-body form');
-    body.append(login, checks, availability, runtime);
-    row.append(header, body);
-    container.append(row);
-    const card = {
-      provider, login, runtime, cliAvailable,
-      adapter: adapter.input, quota: quota.input, unavailable: availability,
-    };
-    providerCards.set(provider.id, card);
-    renderLogin(card);
-  }
-  for (const offer of offers) {
-    if (usedOffers.has(offer)) continue;
-    if (!offer.capability && offer.status !== 'approved') {
-      unavailable.push({ name: offer.display_name || offer.id, reason: text.declarationPlatformUnavailable(offer.platform || '') });
-      continue;
-    }
-    appendDeclaration(offer);
-  }
-  if (unavailable.length) container.append(unavailableGroup(unavailable));
-  updateProviderPolicyControls();
-  updateProviderRuntimeControls();
-  const path = editingPath && declarationCards.get(editingPath[0])?.pathInput;
-  if (path && selection) {
-    path.focus({ preventScroll: true });
-    path.setSelectionRange(...selection);
-  }
-}
-
-function updateProviderRuntimeControls() {
-  const loginBusy = startingLogins.size > 0 || [...loginStates.values()].some((view) => view.state === 'running');
-  const changing = closed || componentsLoading;
-  for (const { provider, runtime, loginButton, primaryLoginButton, cancelButton } of [...providerCards.values(), ...declarationCards.values()]) {
-    if (runtime) runtime.disabled = changing || loginBusy;
-    if (loginButton) loginButton.disabled = changing || startingLogins.has(provider.id);
-    if (primaryLoginButton) primaryLoginButton.disabled = changing || startingLogins.has(provider.id);
-    if (cancelButton) cancelButton.disabled = closed || cancellingLogins.has(provider.id);
-  }
-  byId('refresh-components').disabled = changing;
-}
-
-function renderLogin(card) {
-  const { provider, login } = card;
-  const view = loginStates.get(provider.id) ?? { state: 'checking' };
-  card.loginButton = null;
-  card.cancelButton = null;
-  if (!provider.local_login || view.state === 'unsupported') {
-    login.replaceChildren();
-    if (view.message) {
-      login.append(element('p', 'hint', [view.message, view.command].filter(Boolean).join(' ')));
-    } else if (provider.login) {
-      const { cli_name: name, command } = provider.login;
-      login.append(element('p', 'hint', text.loginInstructions(name, command.join(' '))));
-    }
-    return;
-  }
-  const dot = element('span', view.state === 'logged_in' ? 'dot positive' : 'dot');
-  dot.setAttribute('aria-hidden', 'true');
-  const status = element('div', 'row-status');
-  const statusLabel = view.state === 'unknown' && !card.cliAvailable ? text.loginUnavailable : loginStatusText[view.state];
-  status.append(dot, element('span', '', statusLabel));
-  const line = element('div', 'status-row');
-  line.append(status);
-  const signedInState = ['logged_in', 'logged_out'].includes(view.state);
-  if ((signedInState || (['unknown', 'failed', 'cancelled'].includes(view.state) && card.cliAvailable))) {
-    card.loginButton = button(view.state === 'logged_in' ? 'Re-login' : text.logIn, () => startLogin(provider.id));
-    if (view.state === 'logged_out') card.loginButton.className += ' btn-primary';
-    line.append(card.loginButton);
-  }
-  if (view.state === 'running') {
-    card.cancelButton = button(text.cancelLogin, () => cancelLogin(provider.id));
-    line.append(card.cancelButton);
-  }
-  login.replaceChildren(line);
-  if (view.state !== 'running' || !view.url) return;
-
-  if (/^https?:\/\//i.test(view.url)) {
-    const link = element('a', 'login-link', text.loginLink);
-    link.href = view.url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    login.append(link);
-  }
-  if (view.device_code) login.append(element('p', 'hint', text.loginDeviceCode(view.device_code)));
-  if (view.needs_code) login.append(authorizationForm(provider.id));
-}
-
-function authorizationForm(provider) {
-  const form = element('form', 'input-row login-form');
-  form.autocomplete = 'off';
-  const code = field(text.authorizationCode, '', { password: true, required: true });
-  code.input.maxLength = 512;
-  const submit = element('button', 'btn btn-sm', text.submitCode);
-  form.append(code.label, submit);
-  form.onsubmit = (event) => {
-    event.preventDefault();
-    operate('components-message', submit, async () => {
-      try {
-        await api(`login/${provider}/code`, { code: code.input.value.trim() });
-      } finally {
-        code.input.value = '';
-      }
-    });
-  };
-  return form;
-}
-
-function setLogin(provider, view) {
-  if (JSON.stringify(loginStates.get(provider)) === JSON.stringify(view)) return;
-  loginStates.set(provider, view);
-  const catalogCard = providerCards.get(provider);
-  if (catalogCard) renderLogin(catalogCard);
-  for (const card of declarationCards.values()) {
-    if (card.provider.id !== provider || !card.login) continue;
-    renderLogin(card);
-    card.refreshPrimary();
-  }
-  updateProviderRuntimeControls();
-}
-
-async function watchLogin(provider) {
-  if (pollingLogins.has(provider)) return;
-  pollingLogins.add(provider);
-  try {
-    while (!closed && loginStates.get(provider)?.state === 'running') {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      const previous = loginStates.get(provider);
-      if (closed || previous?.state !== 'running' || cancellingLogins.has(provider)) continue;
-      const view = await api(`login/${provider}`);
-      if (loginStates.get(provider) === previous && !cancellingLogins.has(provider)) setLogin(provider, view);
-    }
-  } catch (error) {
-    setLogin(provider, { state: 'failed' });
-    message('components-message', error.message, true);
-  } finally {
-    pollingLogins.delete(provider);
-  }
-}
-
-function startLogin(provider) {
-  if (componentsLoading || closed || startingLogins.has(provider)) return;
-  startingLogins.add(provider);
-  updateProviderRuntimeControls();
-  operate('components-message', null, async () => {
-    try {
-      setLogin(provider, await api(`login/${provider}`, {}));
-      watchLogin(provider);
-    } catch (error) {
-      setLogin(provider, { state: 'failed' });
-      throw error;
-    } finally {
-      startingLogins.delete(provider);
-      updateProviderRuntimeControls();
-    }
-  });
-}
-
-function cancelLogin(provider) {
-  if (closed || cancellingLogins.has(provider)) return;
-  cancellingLogins.add(provider);
-  updateProviderRuntimeControls();
-  operate('components-message', null, async () => {
-    try {
-      setLogin(provider, await api(`login/${provider}`, undefined, 'DELETE'));
-    } finally {
-      cancellingLogins.delete(provider);
-      updateProviderRuntimeControls();
-    }
-  });
-}
-
-async function checkLogin(provider, visit) {
-  if (pollingLogins.has(provider) || startingLogins.has(provider)) return;
-  setLogin(provider, { state: 'checking' });
-  try {
-    const view = await api(`login/status/${provider}`, {});
-    if (visit !== providerVisit) return;
-    setLogin(provider, view);
-    if (view.state === 'running') watchLogin(provider);
-  } catch (error) {
-    if (visit !== providerVisit) return;
-    setLogin(provider, { state: 'failed' });
-    message('components-message', error.message, true);
-  }
-}
-
-async function loadComponents(endpoint = 'components') {
-  renderProviders(await api(endpoint));
-}
-
-function refreshComponents(endpoint) {
-  if (componentsLoading) return;
-  componentsLoading = true;
-  updateProviderRuntimeControls();
-  return operate('components-message', null, async () => {
-    try {
-      message('components-message', text.checkingComponents);
-      await loadComponents(endpoint);
-      message('components-message');
-    } finally {
-      componentsLoading = false;
-      updateProviderRuntimeControls();
-    }
-  });
-}
-
 function textLine(tag, className, value) {
   const node = element(tag, className);
   node.textContent = value || '';
   return node;
 }
 
-function renderHostDeclarations(payload) {
-  declarationView = payload && typeof payload === 'object' ? payload : { offers: [] };
-  const host = document.getElementById('host-declarations');
-  if (host) {
-    host.replaceChildren();
-    const offers = Array.isArray(declarationView.offers) ? declarationView.offers : [];
-    if (declarationView.error) {
-      const note = textLine('p', 'hint', declarationView.error);
-      note.setAttribute('role', 'status');
-      note.setAttribute('data-error', '');
-      host.append(note);
-    } else if (!offers.length) {
-      host.append(textLine('p', 'hint', text.noDeclarations));
-    }
-  }
-  renderProviderPage();
-}
-
-async function loadHostDeclarations(view) {
-  try {
-    renderHostDeclarations(view ? { ...declarationView, error: undefined, ...view } : await api('provider-declarations'));
-  } catch (error) {
-    message('declaration-message', error.message || text.declarationLoadFailed, true);
-    return;
-  }
-  message('declaration-message');
-  if ([...declarationCards.values()].some((card) => card.adapter) && revision) {
-    await operate('provider-policy-message', null, async () => {
-      availableAdapters = (await api('policy')).available_adapters;
-      updateProviderPolicyControls();
-    });
-  }
-}
-
-async function enterProviders() {
-  const visit = ++providerVisit;
-  if (!policyDirty) operate('provider-policy-message', null, loadPolicy);
-  await refreshComponents();
-  await loadHostDeclarations();
-  if (closed || activePage !== 'providers' || visit !== providerVisit) return;
-  loadProviderLogins(visit);
-}
-
-function loadProviderLogins(visit) {
-  for (const { provider, declaration } of [...providerCards.values(), ...declarationCards.values()]) {
-    if (provider.local_login && (declaration || provider.login?.status?.length)) checkLogin(provider.id, visit);
-    else if (provider.local_login) setLogin(provider.id, { state: 'unknown' });
-  }
-}
-
-byId('refresh-components').onclick = () => refreshComponents('components/check');
