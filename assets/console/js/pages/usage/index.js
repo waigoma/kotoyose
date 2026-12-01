@@ -1,7 +1,7 @@
 // Usage: overview stat cards, 24h hourly SVG chart, and auto-refreshing recent requests feed.
 
 import { api } from "../../core/api.js";
-import { card } from "../../components/card.js";
+import { card, statGrid } from "../../components/card.js";
 import { pageHeader } from "../../components/page.js";
 import { errorState, loadingState } from "../../components/states.js";
 import { el } from "../../core/dom.js";
@@ -16,7 +16,7 @@ const RECENT_LIMIT = 25;
 export async function renderUsage(main) {
   main.classList.add("main--wide");
   const statusStamp = el("span", { class: "mono small muted" }, "Loading…");
-  const statsGrid = el("div", { class: "stat-grid" }, statCards({}));
+  const statsGrid = statGrid(statCards({}));
   const hourly = hourlyCard();
   const recentBody = el("div", {}, loadingState());
   const recentCard = card({

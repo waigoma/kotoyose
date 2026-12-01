@@ -1,6 +1,6 @@
 // Combos: ordered fallbacks over aliases. The first usable candidate wins; limited ones sit out a cooldown.
 
-import { api } from "../../core/api.js";
+import { api, encodeSegment } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { statusChip } from "../../components/badge.js";
 import { card } from "../../components/card.js";
@@ -52,7 +52,7 @@ function cooldownCard(state) {
             cooling ? el("span", { class: "small muted" }, `until ${timeLabel(value.cooldown_until)}`) : null,
             statusChip(cooling ? { tone: "warning", label: "Cooling down" } : { tone: "positive", label: "Ready" }),
           ],
-          href: `#/aliases/${encodeURIComponent(name.split("/").at(-1))}`,
+          href: `#/aliases/${encodeSegment(name.split("/").at(-1))}`,
         });
       }))
       : emptyState("No cooldowns recorded. Limited candidates show up here until they recover.");

@@ -2,6 +2,7 @@
 
 import { el } from "../../core/dom.js";
 import { confirmButton } from "../../components/confirm.js";
+import { formSection } from "../../components/form.js";
 import { workspacePolicyFields, workspaceWarnings } from "../../components/child-workspace.js";
 
 export const childState = (child) => child.state || child.child_state;
@@ -20,7 +21,7 @@ function providerNames(child) {
 }
 
 function section(title, ...content) {
-  return el("section", { class: "sub-section" }, el("h3", { class: "sub-title" }, title), ...content);
+  return formSection({ title, fields: content });
 }
 
 function kv(rows) {
@@ -59,10 +60,8 @@ function actions(child, { api, back }) {
     label: revoked ? "Delete" : "Revoke",
     confirmLabel: revoked ? "Confirm delete" : "Confirm revoke",
     status,
-    onConfirm: async () => {
-      await api.deleteChild(child.name, revoked ? { purge: true } : {});
-      location.hash = back;
-    },
+    onConfirm: () => api.deleteChild(child.name, revoked ? { purge: true } : {}),
+    after: back,
   }));
   return section("Actions",
     el("p", { class: "hint" }, revoked

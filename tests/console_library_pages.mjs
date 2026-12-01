@@ -59,7 +59,7 @@ class Element {
 
   async fire(name, event = {}) {
     await Promise.all((this.listeners[name] || []).map((callback) => callback(event)));
-    if (event.bubbles) await this.parent?.fire(name, event);
+    if (event.bubbles && !event.stopped) await this.parent?.fire(name, event);
   }
 
   querySelectorAll(tag) {
@@ -90,7 +90,7 @@ const { el } = await load("core/dom.js");
 const { destroyPeek } = await load("components/peek.js");
 const { renderPrompts } = await load("pages/prompts/index.js");
 const { renderSkills, validateSkillPath, sortSkillFiles } = await load("pages/skills/index.js");
-const { renderMcps, checkResult, directKeys } = await load("pages/mcps/index.js");
+const { renderMcps, checkResult, directKeys, movableKeys } = await load("pages/mcps/index.js");
 
 const original = { ...api };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -112,6 +112,8 @@ const type = async (node, value) => {
   await node.fire("input", { bubbles: true });
 };
 const submit = () => panel().querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+// A bubbling event whose listeners may stop it, like the DOM's.
+const bubbling = () => ({ bubbles: true, stopPropagation() { this.stopped = true; } });
 
 async function mount(render, config, rest, { refresh = async () => {}, notice = null } = {}) {
   destroyPeek();
@@ -123,6 +125,7 @@ async function mount(render, config, rest, { refresh = async () => {}, notice = 
 
 function reset() {
   Object.assign(api, original);
+  api.libraryList = async () => ({ storage: "postgres", items: {} });
   location.hash = "";
 }
 
@@ -141,8 +144,11 @@ test("library and MCP endpoints keep path separators and send JSON bodies", asyn
     await api.skillFile("s", "references/a b.md");
     await api.putSkillFile("s", "references/x.md", "body");
     await api.deleteSkillFile("s", "scripts/run.sh");
-    await api.checkMcp("m/1");
-    await api.moveMcpSecrets("m");
+    await api.libraryList("skills");
+    await api.checkMcpDraft(null, { type: "stdio", command: "x" });
+    await api.checkMcpDraft("m/1", { type: "http", url: "https://x" });
+    await api.renameMcp("m/1", "m2");
+    await api.moveMcpSecrets("m", [{ section: "env", key: "API_KEY" }]);
   } finally {
     globalThis.fetch = fetchBefore;
   }
@@ -154,8 +160,11 @@ test("library and MCP endpoints keep path separators and send JSON bodies", asyn
     ["GET", "/admin/library/skills/s/files/references/a%20b.md", undefined],
     ["PUT", "/admin/library/skills/s/files/references/x.md", { content: "body" }],
     ["DELETE", "/admin/library/skills/s/files/scripts/run.sh", undefined],
-    ["POST", "/admin/mcps/m%2F1/check", {}],
-    ["POST", "/admin/mcps/m/move-secrets", {}],
+    ["GET", "/admin/library/skills", undefined],
+    ["POST", "/admin/mcps/check", { name: null, server: { type: "stdio", command: "x" } }],
+    ["POST", "/admin/mcps/check", { name: "m/1", server: { type: "http", url: "https://x" } }],
+    ["POST", "/admin/mcps/m%2F1/rename", { name: "m2" }],
+    ["POST", "/admin/mcps/m/move-secrets", { keys: [{ section: "env", key: "API_KEY" }] }],
   ]);
 });
 
@@ -170,6 +179,42 @@ test("prompt list shows the mode of each entry", async () => {
   const text = main.textContent;
   assert.match(text, /linked.*From disk.*Linked/);
   assert.match(text, /notes.*House notes.*Managed/);
+});
+
+test("library list: managed / linked, missing file, no content, file counts, and the memory notice", async () => {
+  reset();
+  api.libraryList = async (kind) => (kind === "prompts"
+    ? { storage: "memory", items: {
+      notes: { mode: "managed", exists: null, file_count: null, missing_content: true },
+      linked: { mode: "linked", exists: false, file_count: null, missing_content: false },
+    } }
+    : { storage: "postgres", items: { kit: { mode: "managed", exists: null, file_count: 3, missing_content: false }, one: { mode: "linked", exists: true, file_count: 1, missing_content: false } } });
+  let main = await mount(renderPrompts, promptConfig, []);
+  let text = main.textContent;
+  assert.match(text, /Managed content is kept in memory only and is lost when the server restarts/);
+  assert.match(text, /linked.*From disk.*Missing file.*Linked/);
+  assert.match(text, /notes.*House notes.*No content.*Managed/);
+  assert.doesNotMatch(text, /\d+ files?/, "prompts have no file count");
+
+  await mount(renderPrompts, promptConfig, ["new"]);
+  assert.match(panel().textContent, /Managed content is kept in memory only/, "the new form warns too");
+
+  main = await mount(renderSkills, { aliases: {}, skills: { kit: { description: "Kit" }, one: { path: "/srv/one/SKILL.md" } } }, []);
+  text = main.textContent;
+  assert.doesNotMatch(text, /memory only/);
+  assert.match(text, /kit.*Kit.*3 files.*Managed/);
+  assert.match(text, /one.*1 file.*Linked/);
+  assert.doesNotMatch(text, /Missing file|No content/);
+});
+
+test("library list falls back to the configuration when the server has no list endpoint", async () => {
+  reset();
+  const { ApiError } = await load("core/api.js");
+  api.libraryList = async () => { throw new ApiError(404, "Not Found"); };
+  const main = await mount(renderPrompts, promptConfig, []);
+  assert.match(main.textContent, /linked.*From disk.*Linked/);
+  assert.match(main.textContent, /notes.*House notes.*Managed/);
+  assert.doesNotMatch(main.textContent, /Missing file|No content|memory only/);
 });
 
 test("managed prompt: memory warning, content save with dirty tracking, used-by links", async () => {
@@ -395,16 +440,24 @@ test("MCP check result: tools when connected, the error otherwise", async () => 
   reset();
   api.secrets = async () => ({ secrets: [] });
   const tools = Array.from({ length: 50 }, (_, index) => `tool_${index}`);
-  api.checkMcp = async () => ({ ok: true, transport: "http", tool_count: 57, tools, server_info: { name: "demo", version: "1.0" }, protocol_version: "2025-06-18" });
+  const checks = [];
+  api.checkMcpDraft = async (...args) => {
+    checks.push(args);
+    return { ok: true, transport: "http", tool_count: 57, tools, server_info: { name: "demo", version: "1.0" }, protocol_version: "2025-06-18" };
+  };
   await mount(renderMcps, mcpConfig, ["remote"]);
+  assert.doesNotMatch(panel().textContent, /save first|save your changes/i, "the check uses the form, so it does not ask to save");
+  await type(input("URL"), "https://mcp.example/unsaved");
   await button("Check").fire("click");
+  assert.deepEqual(checks, [["remote", { type: "http", url: "https://mcp.example/unsaved", headers: { Authorization: "***", "X-Team": "secret:team-token" } }]],
+    "the unsaved form values are checked under the saved name, masked values included");
   let text = panel().textContent;
   assert.match(text, /Connected57 tools/);
   assert.match(text, /demo 1\.0 · protocol 2025-06-18/);
   assert.match(text, /Show the first 50 tools/);
   assert.match(text, /tool_49/);
 
-  api.checkMcp = async () => ({ ok: false, transport: "http", tool_count: 0, tools: [], error: "connection refused" });
+  api.checkMcpDraft = async () => ({ ok: false, transport: "http", tool_count: 0, tools: [], error: "connection refused" });
   await button("Check").fire("click");
   text = panel().textContent;
   assert.match(text, /Check failed/);
@@ -414,33 +467,93 @@ test("MCP check result: tools when connected, the error otherwise", async () => 
   assert.match(checkResult({ ok: true, tool_count: 1, tools: ["only"] }).textContent, /1 tool.*Show the tool/);
 });
 
-test("moving plain values to Secrets asks first, reports moved keys, and explains 503", async () => {
+test("moving values to Secrets: pick keys (credentials pre-ticked), confirm, report moved keys; 503 explained", async () => {
   reset();
   const moves = [];
-  let config = mcpConfig;
-  const refresh = async () => {
-    config = { ...mcpConfig, mcps: { ...mcpConfig.mcps, remote: { ...mcpConfig.mcps.remote, headers: { Authorization: "secret:mcp-remote-authorization", "X-Team": "secret:team-token" } } } };
-    await mount(renderMcps, config, ["remote"], { refresh });
+  const config = {
+    ...mcpConfig,
+    mcps: { ...mcpConfig.mcps, local: { ...mcpConfig.mcps.local, env: { API_TOKEN: "***", LOG_LEVEL: "debug", MODE: "secret:mode" } } },
+    mcp_values: {
+      ...mcpConfig.mcp_values,
+      local: { env: {
+        API_TOKEN: { kind: "direct", set: true, masked: true },
+        LOG_LEVEL: { kind: "direct", set: true, masked: false },
+        MODE: { kind: "secret", secret: "mode", set: true, masked: false },
+      } },
+    },
   };
-  api.secrets = async () => ({ secrets: [{ name: "team-token" }] });
-  api.moveMcpSecrets = async (name) => { moves.push(name); return { status: "ok", moved: [{ key: "Authorization", secret: "mcp-remote-authorization" }] }; };
-  await mount(renderMcps, config, ["remote"], { refresh });
-  assert.match(panel().textContent, /Stores Authorization in Secrets/);
-  await button("Move plain values to Secrets").fire("click");
-  assert.deepEqual(moves, []);
+  assert.deepEqual(movableKeys(config, "local"), [
+    { section: "env", key: "API_TOKEN", suggested: true },
+    { section: "env", key: "LOG_LEVEL", suggested: false },
+  ]);
+  const refresh = async () => { await mount(renderMcps, config, ["local"], { refresh }); };
+  api.secrets = async () => ({ secrets: [{ name: "mode" }] });
+  api.moveMcpSecrets = async (name, keys) => {
+    moves.push([name, keys]);
+    return { status: "ok", moved: keys.map(({ section, key }) => ({ section, key, secret: `mcp-${name}-${key.toLowerCase()}` })) };
+  };
+  await mount(renderMcps, config, ["local"], { refresh });
+  const box = (key) => panel().querySelectorAll("input").find((node) => node.attributes.type === "checkbox" && node.attributes.value === JSON.stringify(["env", key]));
+  assert.equal(box("API_TOKEN").checked, true, "a credential-looking key starts ticked");
+  assert.ok(!box("LOG_LEVEL").checked, "other direct values start unticked");
+  assert.equal(box("MODE"), undefined, "references are not offered");
+  const save = button("Save changes");
+  box("LOG_LEVEL").checked = true;
+  await box("LOG_LEVEL").fire("change", bubbling());
+  assert.equal(save.disabled, true, "ticking a value is not an edit of the definition");
+  await button("Move selected to Secrets").fire("click");
+  assert.deepEqual(moves, [], "the first click only arms the button");
   await button("Confirm move").fire("click");
-  assert.deepEqual(moves, ["remote"]);
-  assert.match(panel().textContent, /Moved to Secrets: Authorization → mcp-remote-authorization\./);
+  assert.deepEqual(moves, [["local", [{ section: "env", key: "API_TOKEN" }, { section: "env", key: "LOG_LEVEL" }]]]);
+  assert.match(panel().textContent, /Moved to Secrets: env API_TOKEN → mcp-local-api_token, env LOG_LEVEL → mcp-local-log_level\./);
+
+  await mount(renderMcps, config, ["local"], { refresh });
+  box("API_TOKEN").checked = false;
+  await box("API_TOKEN").fire("change", bubbling());
+  assert.equal(button("Move selected to Secrets").disabled, true, "nothing ticked, nothing to move");
 
   const { ApiError } = await load("core/api.js");
   api.secrets = async () => { throw new ApiError(503, "secret store not configured"); };
   await mount(renderMcps, mcpConfig, ["remote"]);
-  const move = button("Move plain values to Secrets");
+  const move = button("Move selected to Secrets");
   assert.equal(move.disabled, true);
   assert.match(panel().textContent, /Secrets are not available on this server \(secret store not configured\)/);
   const secretSelect = panel().querySelectorAll("select").find((node) => node.attributes["aria-label"] === "Secret" && node.value === "team-token");
   assert.ok(secretSelect, "the reference is kept");
   assert.doesNotMatch(panel().textContent, /\(missing\)/, "references are not marked missing when Secrets cannot be listed");
+});
+
+test("renaming an MCP server renames first, saves the rest under the new name, and lists updated aliases", async () => {
+  reset();
+  const calls = [];
+  api.secrets = async () => ({ secrets: [{ name: "team-token" }] });
+  api.renameMcp = async (name, next) => { calls.push(["rename", name, next]); return { status: "ok", name: next, updated_aliases: ["agent"] }; };
+  api.putMcp = async (...args) => { calls.push(["put", ...args]); };
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  await type(input("Name"), "remote-v2");
+  await submit();
+  assert.deepEqual(calls, [["rename", "remote", "remote-v2"]], "an unchanged definition is not written again");
+  assert.equal(location.hash, "#/mcps/remote-v2");
+  const renamed = { ...mcpConfig, mcps: { "remote-v2": mcpConfig.mcps.remote }, mcp_values: { "remote-v2": mcpConfig.mcp_values.remote } };
+  await mount(renderMcps, renamed, ["remote-v2"]);
+  assert.match(panel().textContent, /Renamed to remote-v2\. Updated alias: agent\./);
+
+  calls.length = 0;
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  await type(input("Name"), "edge");
+  await type(input("URL"), "https://edge.example/mcp");
+  await submit();
+  assert.deepEqual(calls, [
+    ["rename", "remote", "edge"],
+    ["put", "edge", { type: "http", url: "https://edge.example/mcp", headers: { Authorization: "***", "X-Team": "secret:team-token" } }],
+  ]);
+
+  calls.length = 0;
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  await type(input("Name"), "new");
+  await submit();
+  assert.deepEqual(calls, [], "the reserved route name is rejected");
+  assert.match(panel().textContent, /"new" is reserved/);
 });
 
 test("new MCP server requires a command or URL", async () => {
@@ -454,6 +567,10 @@ test("new MCP server requires a command or URL", async () => {
   assert.match(panel().textContent, /Command is required\./);
   assert.deepEqual(puts, []);
   await type(input("Command"), "fresh-mcp");
+  const checks = [];
+  api.checkMcpDraft = async (...args) => { checks.push(args); return { ok: true, tool_count: 0, tools: [] }; };
+  await button("Check").fire("click");
+  assert.deepEqual(checks, [[null, { type: "stdio", command: "fresh-mcp", args: [], env: {} }]], "a new server is checked without a saved name");
   await submit();
   assert.deepEqual(puts, [["fresh", { type: "stdio", command: "fresh-mcp", args: [], env: {} }]]);
   assert.equal(location.hash, "#/mcps/fresh");

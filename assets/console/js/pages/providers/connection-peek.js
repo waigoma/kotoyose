@@ -1,4 +1,4 @@
-import { api } from "../../core/api.js";
+import { api, encodeSegment } from "../../core/api.js";
 import { workspacePolicyFields } from "../../components/child-workspace.js";
 import { dot } from "../../components/badge.js";
 import { el } from "../../core/dom.js";
@@ -131,7 +131,7 @@ export function openConnectionPeek(connections, selectedConnId, secretNames, set
         el("h3", { class: "sub-title" }, "Aliases using this connection"),
         el("span", { class: "mono small muted" }, String(routes.length))),
       routes.length
-        ? el("div", { class: "chips" }, routes.map((r) => el("a", { class: "chip", href: `#/aliases/${encodeURIComponent(r)}` }, r)))
+        ? el("div", { class: "chips" }, routes.map((r) => el("a", { class: "chip", href: `#/aliases/${encodeSegment(r)}` }, r)))
         : el("span", { class: "hint" }, "No alias references this connection.")));
   }
   sections.push(settingsDisclosure.details);

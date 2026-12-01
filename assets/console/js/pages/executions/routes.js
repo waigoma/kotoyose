@@ -1,6 +1,6 @@
 // Executions: route parsing and the links between its views.
 
-const enc = encodeURIComponent;
+import { encodeSegment as enc } from "../../core/api.js";
 
 export const EXECUTIONS_HASH = "#/executions";
 

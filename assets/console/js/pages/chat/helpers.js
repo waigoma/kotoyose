@@ -1,8 +1,7 @@
+import { encodeSegment } from "../../core/api.js";
 const IMAGE_UNSUPPORTED_DRIVERS = new Set(["acp", "cli.acp", "cli.print", "openai.chat"]);
 const STORAGE_MODEL_KEY = "kotoyose.chat.model";
-export function enc(value) {
-  return encodeURIComponent(value);
-}
+export const enc = encodeSegment;
 
 export function newConversationKey() {
   const raw = globalThis.crypto?.randomUUID

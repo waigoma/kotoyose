@@ -1,7 +1,7 @@
 // Dashboard: what needs attention, and the latest requests. Uses only the existing admin reads.
 
 import { cliVersionLabel, providerOf, providerPanels } from "../../components/provider-badges.js";
-import { api } from "../../core/api.js";
+import { api, encodeSegment } from "../../core/api.js";
 import { anyChecking, connectionPoller } from "../../core/connection-poll.js";
 import { setNavCount } from "../../components/nav.js";
 import { dot, statusTone } from "../../components/badge.js";
@@ -37,7 +37,7 @@ export function attentionItems(config, pools, connections = []) {
   }
   for (const [name, runtime] of Object.entries(pools.pools || {})) {
     if (runtime.cooldown_until && Date.parse(runtime.cooldown_until) > Date.now()) {
-      items.push({ tone: "warning", title: `Alias ${name} cooling down`, detail: [runtime.last_error, `Until ${timeLabel(runtime.cooldown_until)}`], action: { label: "Open alias", href: `#/aliases/${encodeURIComponent(name.split("/").at(-1))}` } });
+      items.push({ tone: "warning", title: `Alias ${name} cooling down`, detail: [runtime.last_error, `Until ${timeLabel(runtime.cooldown_until)}`], action: { label: "Open alias", href: `#/aliases/${encodeSegment(name.split("/").at(-1))}` } });
     }
   }
   return items;

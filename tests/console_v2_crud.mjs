@@ -215,8 +215,14 @@ try {
   mode.value = "index";
   const effort = selects.find((select) => select.getAttribute("aria-label") === "Reasoning effort");
   effort.value = "";
-  const roots = panel.querySelectorAll("textarea").find((area) => area.getAttribute("aria-label") === "Allowed roots");
-  roots.value = "/workspace\n\n  /other  \n";
+  const rootInputs = () => panel.querySelectorAll("input").filter((input) => /^Allowed root \d+$/.test(input.getAttribute("aria-label") || ""));
+  assert.deepEqual(rootInputs().map((input) => input.value), ["/workspace"]);
+  await button("Add root", panel).fire("click");
+  rootInputs()[1].value = "  /other  ";
+  await button("Add root", panel).fire("click");
+  assert.equal(rootInputs().length, 3, "an empty row is dropped when saving");
+  const roleGroups = panel.querySelectorAll("div").filter((node) => node.getAttribute("role") === "group").map((node) => node.getAttribute("aria-label"));
+  for (const label of ["Prompts", "Skills", "MCP servers", "Delegates", "Allowed roots"]) assert.ok(roleGroups.includes(label), label);
   await panel.querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
   assert.deepEqual(writes.at(-1), ["sample", { ...config.aliases.sample, skills_mode: "index", reasoning_effort: null, cwd_allowed_roots: ["/workspace", "/other"] }]);
   destroyPeek();

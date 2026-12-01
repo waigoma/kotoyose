@@ -1,6 +1,6 @@
 // Children: machines enrolled to this host. List with state, detail in a side peek, and the enrollment-code flow.
 
-import { api } from "../../core/api.js";
+import { api, encodeSegment } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { statusChip } from "../../components/badge.js";
 import { card } from "../../components/card.js";
@@ -15,7 +15,7 @@ import { childPeekBody, childPlatform, childState, mcpNames } from "./detail.js"
 const BACK = "#/children";
 const NAME_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.-]{0,63}";
 
-export const childHash = (name) => `${BACK}/${encodeURIComponent(name)}`;
+export const childHash = (name) => `${BACK}/${encodeSegment(name)}`;
 
 /** The presence chip of a child; falls back to the connection flags when the state is not one we know. */
 export function childChip(child) {

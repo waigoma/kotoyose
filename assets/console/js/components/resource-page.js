@@ -1,17 +1,18 @@
 // A config-backed list page with a side-peek editor: Prompts, Skills, MCPs, Aliases, Combos.
 // The page supplies the copy and the fields; this module supplies the header, list card, and the save / delete flow.
 
+import { encodeSegment } from "../core/api.js";
 import { el } from "../core/dom.js";
 import { card } from "./card.js";
 import { deleteControl } from "./confirm.js";
-import { NEW, checkbox, field, pathField, referenceInput, selectInput, textInput, validateName } from "./form.js";
+import { NEW, field, pathField, textInput, validateName } from "./form.js";
 import { listRow } from "./list.js";
 import { pageHeader } from "./page.js";
 import { createDirtyTracker, openPeek } from "./peek.js";
 import { emptyState, errorLine } from "./states.js";
 
 export function itemHash(page, name) {
-  return `#/${page}/${encodeURIComponent(name)}`;
+  return `#/${page}/${encodeSegment(name)}`;
 }
 
 /**
@@ -101,21 +102,4 @@ export function textField(key, value, { path = false, required = false, nullable
     if (!raw && nullable) return null;
     return number ? Number(raw) : raw;
   } };
-}
-export function choiceField(key, value, choices) {
-  const input = selectInput(value, choices);
-  return { key, node: field(key, input), read: () => input.value };
-}
-export function boolField(key, value) {
-  const input = checkbox(value);
-  return { key, node: field(key, input), read: () => input.checked };
-}
-export function refsField(key, value, names) {
-  const input = referenceInput(value, names);
-  return { key, node: field(key, input.node), read: input.read };
-}
-export function jsonField(key, value) {
-  const input = el("textarea", { class: "input input-mono", "aria-label": key }, JSON.stringify(value, null, 2));
-  input.value = JSON.stringify(value, null, 2);
-  return { key, node: field(key, input), read: () => JSON.parse(input.value) };
 }

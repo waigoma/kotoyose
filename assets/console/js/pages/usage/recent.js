@@ -3,11 +3,12 @@
 import { dot, statusTone } from "../../components/badge.js";
 import { dataTable } from "../../components/list.js";
 import { emptyState } from "../../components/states.js";
+import { encodeSegment } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { durationLabel, throughputLabel, timeLabel, tokenPair } from "../../core/format.js";
 
 function executionHref(id) {
-  return `#/executions/${encodeURIComponent(id)}`;
+  return `#/executions/${encodeSegment(id)}`;
 }
 
 function rowDuration(row) {
@@ -18,24 +19,10 @@ function rowDuration(row) {
   return durationLabel(row.duration_ms);
 }
 
-/** Rows open the execution on click, unless the click was on a link or finished a text selection. */
-function makeClickable(table, hrefs) {
-  const rows = table.querySelectorAll("tbody tr");
-  rows.forEach((tr, index) => {
-    tr.classList.add("clickable-row");
-    tr.addEventListener("click", (event) => {
-      if (event.target instanceof Element && event.target.closest("a")) return;
-      const selection = window.getSelection && window.getSelection();
-      if (selection && String(selection)) return;
-      location.hash = hrefs[index];
-    });
-  });
-}
-
 export function recentTable(items) {
   if (!items || items.length === 0) return emptyState("No requests yet.");
   const hrefs = items.map((row) => executionHref(row.id));
-  const table = dataTable(
+  return dataTable(
     [{ label: "Time" }, { label: "Source" }, { label: "Alias" }, { label: "Status" },
       { label: "Tokens", num: true }, { label: "Duration", num: true }, { label: "tok/s", num: true }],
     items.map((row, index) => [
@@ -47,7 +34,6 @@ export function recentTable(items) {
       el("span", { class: "mono small" }, tokenPair(row.tokens_in, row.tokens_out, row.tokens_source)),
       el("span", { class: "mono small" }, rowDuration(row)),
       el("span", { class: "mono small" }, throughputLabel(row)),
-    ]));
-  makeClickable(table, hrefs);
-  return table;
+    ]),
+    { rowHref: (index) => hrefs[index] });
 }

@@ -3,7 +3,7 @@
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { errorLine } from "../../components/states.js";
-import { field, textInput } from "../../components/form.js";
+import { field, secretInput, textInput } from "../../components/form.js";
 import { closePeek, createDirtyTracker, openPeek } from "../../components/peek.js";
 
 /**
@@ -23,10 +23,7 @@ export function openSecretPeek({ title, subtitle = null, name = "", purpose = ""
   const purposeInput = textInput(purpose, {
     placeholder: "Optional note (e.g. OpenAI production route)", "aria-label": "Purpose",
   }, { mono: false });
-  const valueInput = el("input", {
-    class: "input input-mono", type: "password", placeholder: "Paste secret value", autocomplete: "new-password",
-    required: true, "aria-label": "Secret value",
-  });
+  const valueInput = secretInput({ placeholder: "Paste secret value", required: true, "aria-label": "Secret value" });
   const status = errorLine("");
   const save = el("button", { class: "btn btn-primary", type: "submit" }, "Save secret");
 

@@ -1,5 +1,6 @@
 // Connection status and Providers-page links shared by the Providers page and the Dashboard.
 
+import { encodeSegment } from "../core/api.js";
 import { authLabel, authTone, checkingBadge, isCheckingUnknown, withCheckingDetail } from "../core/format.js";
 import { childConnectionBadge } from "./provider-badges.js";
 
@@ -56,13 +57,13 @@ export function providersHash(filter = {}) {
 
 export function providerHash(driver, filter = {}) {
   const qs = filterQueryString({ family: filter.family, attention: filter.attention });
-  const base = `#/providers/${encodeURIComponent(driver)}`;
+  const base = `#/providers/${encodeSegment(driver)}`;
   return qs ? `${base}?${qs}` : base;
 }
 
 export function connectionHash(id, filter = {}) {
   const qs = filterQueryString(filter);
-  const base = `#/providers/connection/${encodeURIComponent(id)}`;
+  const base = `#/providers/connection/${encodeSegment(id)}`;
   return qs ? `${base}?${qs}` : base;
 }
 

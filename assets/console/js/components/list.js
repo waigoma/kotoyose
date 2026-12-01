@@ -104,11 +104,73 @@ export function responsiveTable(table) {
  * A responsive table from column definitions and row cells.
  * @param {{ label: string, num?: boolean, className?: string }[]} columns
  * @param {Array<Array<string|Node|null>>} rows
+ * @param {object} [options]
+ * @param {((index: number) => string|null)|null} [options.rowHref] makes row `index` open this hash on click; clicks on
+ *   links, buttons and form controls, and clicks that end a text selection, are left alone (keyboard users follow the
+ *   link inside the row)
  */
-export function dataTable(columns, rows) {
+export function dataTable(columns, rows, { rowHref = null } = {}) {
   const cellClass = (column) => [column.num ? "num" : "", column.className || ""].filter(Boolean).join(" ") || null;
+  const bodyRows = rows.map((cells, index) => {
+    const tr = el("tr", {}, cells.map((cell, column) => el("td", { class: cellClass(columns[column] || {}) }, cell)));
+    const href = rowHref?.(index);
+    if (href) clickableRow(tr, href);
+    return tr;
+  });
   return responsiveTable(el("table", {},
     el("thead", {}, el("tr", {}, columns.map((column) => el("th", { class: cellClass(column) }, column.label)))),
-    el("tbody", {}, rows.map((cells) => el("tr", {},
-      cells.map((cell, index) => el("td", { class: cellClass(columns[index] || {}) }, cell)))))));
+    el("tbody", {}, bodyRows)));
+}
+
+function clickableRow(tr, href) {
+  tr.classList.add("clickable-row");
+  tr.addEventListener("click", (event) => {
+    if (event.target?.closest?.("a, button, input, select, textarea, label, summary")) return;
+    const selection = typeof window !== "undefined" && window.getSelection ? window.getSelection() : null;
+    if (selection && String(selection)) return;
+    location.hash = href;
+  });
+}
+
+/**
+ * The search bar above a list: a search input and an optional checkbox toggle (`.list-filter`).
+ * @param {object} options
+ * @param {string} [options.query] initial search text
+ * @param {string} options.label accessible name of the search input
+ * @param {string} [options.placeholder]
+ * @param {(query: string) => unknown} options.onSearch called `debounceMs` after typing stops, or at once on Enter
+ * @param {number} [options.debounceMs]
+ * @param {{ label: string, checked?: boolean, onChange: (checked: boolean) => unknown }|null} [options.toggle] the box
+ *   is disabled until a returned promise settles
+ * @returns {HTMLElement}
+ */
+export function listFilter({ query = "", label, placeholder = "", onSearch, debounceMs = 200, toggle = null }) {
+  const search = el("input", { class: "input", type: "search", value: query, placeholder, "aria-label": label });
+  let timer = null;
+  const run = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    onSearch(search.value);
+  };
+  search.addEventListener("input", () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(run, debounceMs);
+  });
+  search.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") run();
+  });
+  let toggleNode = null;
+  if (toggle) {
+    const box = el("input", { type: "checkbox", checked: Boolean(toggle.checked) });
+    box.addEventListener("change", async () => {
+      box.disabled = true;
+      try {
+        await toggle.onChange(box.checked);
+      } finally {
+        box.disabled = false;
+      }
+    });
+    toggleNode = el("label", { class: "list-filter-toggle small" }, box, toggle.label);
+  }
+  return el("div", { class: "list-filter" }, search, toggleNode);
 }

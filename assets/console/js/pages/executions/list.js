@@ -3,7 +3,7 @@
 import { api } from "../../core/api.js";
 import { dot } from "../../components/badge.js";
 import { card } from "../../components/card.js";
-import { rowMeta } from "../../components/list.js";
+import { listFilter, rowMeta } from "../../components/list.js";
 import { emptyState, errorState } from "../../components/states.js";
 import { el } from "../../core/dom.js";
 import { count, timeLabel } from "../../core/format.js";
@@ -45,51 +45,33 @@ function sessionRow(session, selected) {
     `${count(session.turn_count)} ${session.turn_count === 1 ? "turn" : "turns"}`));
 }
 
-/** Search box, subagent toggle, and the "Load more" footer; each part is wired to `fetchSessions`. */
-function listControls({ fetchSessions, registerTimer, isAlive }) {
-  const searchInput = el("input", {
-    class: "input",
-    type: "search",
-    value: searchQuery,
+/** Search box and subagent toggle; both reload the first page. */
+function listControls({ fetchSessions, isAlive }) {
+  return listFilter({
+    query: searchQuery,
+    label: "Search conversations",
     placeholder: "Search all conversations by title, key, model, machine, session…",
-    "aria-label": "Search conversations",
+    debounceMs: SEARCH_DEBOUNCE_MS,
+    onSearch: (query) => {
+      searchQuery = query;
+      if (isAlive()) fetchSessions({ append: false });
+    },
+    toggle: {
+      label: "Show subagent / delegated",
+      checked: showSubagents,
+      onChange: async (checked) => {
+        showSubagents = checked;
+        await fetchSessions({ append: false });
+      },
+    },
   });
-  let searchTimer = null;
-  searchInput.addEventListener("input", () => {
-    searchQuery = searchInput.value;
-    if (searchTimer !== null) clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      searchTimer = null;
-      fetchSessions({ append: false });
-    }, SEARCH_DEBOUNCE_MS);
-    registerTimer(searchTimer);
-  });
-  searchInput.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter") return;
-    if (searchTimer !== null) {
-      clearTimeout(searchTimer);
-      searchTimer = null;
-    }
-    fetchSessions({ append: false });
-  });
-  const subagentToggle = el("input", { type: "checkbox", checked: showSubagents });
-  subagentToggle.addEventListener("change", async () => {
-    showSubagents = subagentToggle.checked;
-    subagentToggle.disabled = true;
-    await fetchSessions({ append: false });
-    if (isAlive()) subagentToggle.disabled = false;
-  });
-  return el("div", { class: "list-filter" },
-    searchInput,
-    el("label", { class: "small" }, subagentToggle, " Show subagent / delegated"));
 }
 
 /**
  * The "Conversations" card. `updateTitle` refreshes a row in place after a rename.
  * @returns {HTMLElement & { updateTitle: (key: string, title: string|null, customTitle: string|null) => void }}
  */
-export function sessionsCard({ sessions, total: initialTotal, error, target, isAlive, registerTimer }) {
-  const countNode = el("span", { class: "mono small muted" });
+export function sessionsCard({ sessions, total: initialTotal, error, target, isAlive }) {
   const rowsWrap = el("div", { class: "rows" });
   const footerWrap = el("div", { class: "card-body" });
   let total = typeof initialTotal === "number" ? initialTotal : sessions.length;
@@ -99,7 +81,7 @@ export function sessionsCard({ sessions, total: initialTotal, error, target, isA
 
   function renderList() {
     const needle = searchQuery.trim();
-    countNode.textContent = sessions.length < total ? `${count(sessions.length)} / ${count(total)}` : count(total);
+    node.setCount(sessions.length < total ? `${count(sessions.length)} / ${count(total)}` : count(total));
     footerWrap.replaceChildren();
     footerWrap.hidden = true;
     if (sessionsError) {
@@ -149,15 +131,13 @@ export function sessionsCard({ sessions, total: initialTotal, error, target, isA
     }
   }
 
-  renderList();
   const node = card({
     title: "Conversations",
-    count: null,
-    actions: countNode,
     flush: true,
-    body: [listControls({ fetchSessions, registerTimer, isAlive }), rowsWrap, footerWrap],
+    body: [listControls({ fetchSessions, isAlive }), rowsWrap, footerWrap],
     ariaLabel: "Conversations",
   });
+  renderList();
   node.updateTitle = (conversationKey, title, customTitle) => {
     sessions.forEach((session, index) => {
       if (session.conversation_key !== conversationKey) return;

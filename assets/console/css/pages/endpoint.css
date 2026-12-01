@@ -1,31 +1,5 @@
 /* Endpoint page. */
 
-.inline-add {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.inline-add > select { flex: 1; min-width: 0; }
-.check-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border-radius: 8px;
-  background: var(--page);
-  border: 1px solid var(--hairline);
-  max-height: 180px;
-  overflow-y: auto;
-}
-.check-row {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  color: var(--text-2);
-  cursor: pointer;
-}
-.check-row input { flex: none; align-self: center; }
-
 .copy-row {
   display: flex;
   align-items: center;

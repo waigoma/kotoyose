@@ -1,6 +1,6 @@
 // Aliases: named model + connection + execution settings. List with connection / place chips, editor in a side peek.
 
-import { api } from "../../core/api.js";
+import { api, encodeSegment } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { card } from "../../components/card.js";
 import { deleteControl } from "../../components/confirm.js";
@@ -11,7 +11,7 @@ import { createDirtyTracker, openPeek } from "../../components/peek.js";
 import { emptyState, errorLine } from "../../components/states.js";
 import { aliasControls } from "./form.js";
 
-export const aliasHash = (name) => `#/aliases/${encodeURIComponent(name)}`;
+export const aliasHash = (name) => `#/aliases/${encodeSegment(name)}`;
 const BACK = "#/aliases";
 const DEFAULTS = { place: "local", surface: "read", approval: "auto", skills_mode: "index" };
 

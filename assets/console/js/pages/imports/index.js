@@ -29,8 +29,7 @@ function failure(message) {
 }
 
 function hostImportCard() {
-  const source = selectInput("claude", Object.keys(SOURCES), { "aria-label": "Source" });
-  for (const option of source.children) option.textContent = SOURCES[option.value] || option.value;
+  const source = selectInput("claude", Object.entries(SOURCES).map(([value, label]) => ({ value, label })), { "aria-label": "Source" });
   const path = textInput("", { required: true, "aria-label": "Path", placeholder: "/home/me/.claude/projects/…" });
   const result = el("div", { class: "result-slot" });
   const submit = el("button", { class: "btn btn-primary", type: "submit" }, "Run import");

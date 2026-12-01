@@ -3,13 +3,14 @@
 // description and content, imports a linked entry into Kotoyose, and lists the aliases that use it.
 // Skills add their file list through `filesSection`.
 
-import { api } from "../core/api.js";
-import { el } from "../core/dom.js";
+import { api, encodeSegment } from "../core/api.js";
+import { append, el } from "../core/dom.js";
 import { usageByRef } from "../core/references.js";
 import { card } from "./card.js";
 import { codeEditor } from "./code-editor.js";
 import { confirmButton, deleteControl } from "./confirm.js";
-import { NEW, field, pathField, textInput, validateName } from "./form.js";
+import { NEW, field, formSection, pathField, textInput, validateName } from "./form.js";
+import { statusChip } from "./badge.js";
 import { attachmentTags, listRow, pathText } from "./list.js";
 import { pageHeader } from "./page.js";
 import { createSettingsDisclosure, openPeek } from "./peek.js";
@@ -17,7 +18,7 @@ import { emptyState, errorLine, errorState, loadingState, notice } from "./state
 
 /** `#/<kind>/<name>` */
 export function libraryHash(kind, name) {
-  return `#/${kind}/${encodeURIComponent(name)}`;
+  return `#/${kind}/${encodeSegment(name)}`;
 }
 
 /** "Managed" or "Linked" for a configuration entry (`path` set means linked). */
@@ -30,6 +31,51 @@ function modeChip(entry) {
 }
 
 const MEMORY_WARNING = "Content is kept in memory only — configure PostgreSQL to persist it.";
+const MEMORY_PAGE_WARNING = "Managed content is kept in memory only and is lost when the server restarts — configure PostgreSQL to persist it.";
+
+/**
+ * `GET /admin/library/{kind}`: storage and per-entry state without the content, or null when the server does not
+ * offer it (an older backend answers 404) or it failed; the page then shows what the configuration alone says.
+ * @returns {Promise<{ storage: "postgres"|"memory", items: Record<string, { mode: "managed"|"linked",
+ *   exists: boolean|null, file_count: number|null, missing_content: boolean }> }|null>}
+ */
+export async function loadLibraryStatus(kind) {
+  try {
+    const status = await api.libraryList(kind);
+    return status && typeof status === "object" ? { storage: status.storage || null, items: status.items || {} } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Right-hand marks of a list row: file count (skills), problems, then Managed / Linked. */
+export function libraryRowMeta(entry, item) {
+  const mode = item?.mode ? (item.mode === "linked" ? "Linked" : "Managed") : modeLabel(entry);
+  const files = typeof item?.file_count === "number"
+    ? el("span", { class: "mono small muted" }, `${item.file_count} ${item.file_count === 1 ? "file" : "files"}`)
+    : null;
+  return [
+    files,
+    item?.mode === "linked" && item.exists === false ? statusChip({ tone: "negative", label: "Missing file" }) : null,
+    item?.missing_content ? statusChip({ tone: "warning", label: "No content" }) : null,
+    el("span", { class: "chip" }, mode),
+  ];
+}
+
+/** "Used by": the aliases that list `name` under `kind` (prompts, skills, mcps), linked to their editors. */
+export function usageSection(config, kind, name, { singular, usageHint = null }) {
+  const aliases = usageByRef(config, kind).get(name)?.models || [];
+  return formSection({
+    title: "Used by",
+    actions: el("span", { class: "mono small muted" }, String(aliases.length)),
+    fields: [
+      aliases.length
+        ? attachmentTags(aliases, (alias) => `#/aliases/${encodeSegment(alias)}`)
+        : el("p", { class: "hint" }, `No alias uses this ${singular} yet.`),
+      usageHint ? el("p", { class: "hint" }, usageHint) : null,
+    ],
+  });
+}
 const BUSY_WITH_EDITS = "Save or revert your changes first.";
 const SAVED = "Saved.";
 
@@ -95,18 +141,6 @@ function contentPane({ kind, name, entry, mainPath, readOnlyReason }) {
       changed();
     },
   };
-}
-
-function usageSection(config, kind, name, { singular, usageHint }) {
-  const aliases = usageByRef(config, kind).get(name)?.models || [];
-  return el("section", { class: "sub-section", "aria-label": "Used by" },
-    el("div", { class: "sub-head" },
-      el("h3", { class: "sub-title" }, "Used by"),
-      el("span", { class: "mono small muted" }, String(aliases.length))),
-    aliases.length
-      ? attachmentTags(aliases, (alias) => `#/aliases/${encodeURIComponent(alias)}`)
-      : el("p", { class: "hint" }, `No alias uses this ${singular} yet.`),
-    usageHint ? el("p", { class: "hint" }, usageHint) : null);
 }
 
 function linkedBlock({ kind, name, entry, options, isDirty, refresh }) {
@@ -270,7 +304,7 @@ async function showDetail({ main, context, options, name, entry, back }) {
   });
 }
 
-function newEntryForm({ options, back }) {
+function newEntryForm({ options, storage }) {
   const { kind } = options;
   const name = textInput("", { required: true, "aria-label": "Name", placeholder: options.namePlaceholder });
   const description = textInput("", { "aria-label": "Description" }, { mono: false });
@@ -314,6 +348,7 @@ function newEntryForm({ options, back }) {
       create.disabled = false;
     }
   } },
+  storage === "memory" ? notice(MEMORY_PAGE_WARNING) : null,
   el("div", { class: "form-grid" },
     field("Name", name),
     field("Description", description, { wide: true })),
@@ -354,12 +389,16 @@ export async function libraryPage(main, context, options) {
   const selected = rest[0] || null;
   const back = `#/${kind}`;
   const names = Object.keys(entries).sort();
-  main.append(
+  const status = await loadLibraryStatus(kind);
+  if (!main.isConnected) return;
+  const storage = status?.storage || null;
+  append(main, [
     pageHeader({
       title: options.title,
       subtitle: options.subtitle,
       actions: el("a", { class: "btn btn-primary", href: libraryHash(kind, NEW) }, options.newLabel),
     }),
+    storage === "memory" ? notice(MEMORY_PAGE_WARNING) : null,
     card({
       title: `All ${kind}`,
       count: names.length,
@@ -372,17 +411,17 @@ export async function libraryPage(main, context, options) {
           return listRow({
             title: name,
             sub: entry.description || (entry.path ? pathText(entry.path) : null),
-            meta: modeChip(entry),
+            meta: libraryRowMeta(entry, status?.items?.[name]),
             href: libraryHash(kind, name),
             selected: name === selected,
           });
         })),
     }),
-  );
+  ]);
   if (!selected) return;
   const onClose = () => { location.hash = back; };
   if (selected === NEW) {
-    const { form, isDirty } = newEntryForm({ options, back });
+    const { form, isDirty } = newEntryForm({ options, storage });
     openPeek({ title: options.newLabel, body: form, onClose, isDirty });
     return;
   }

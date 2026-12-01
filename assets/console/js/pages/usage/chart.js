@@ -1,6 +1,7 @@
 // Hourly activity chart: axis maths and the SVG bar chart (no dependencies).
 
 import { card } from "../../components/card.js";
+import { segmentedControl } from "../../components/form.js";
 import { errorState, loadingState } from "../../components/states.js";
 import { el, svgEl } from "../../core/dom.js";
 import { count, hourLabel } from "../../core/format.js";
@@ -139,21 +140,18 @@ export function buildHourlySvg(items, metric) {
 export function hourlyCard() {
   const total = el("span", { class: "mono small muted" });
   const body = el("div", { class: "chart-wrap" }, loadingState());
-  const choices = [["requests", "Requests"], ["tokens_out", "Output tokens"]];
-  const buttons = choices.map(([metric, label]) => {
-    const button = el("button", { type: "button", class: "seg-btn", "aria-pressed": "false" }, label);
-    button.addEventListener("click", () => {
+  const series = segmentedControl({
+    label: "Chart series",
+    options: [{ value: "requests", label: "Requests" }, { value: "tokens_out", label: "Output tokens" }],
+    value: selectedMetric,
+    onChange: (metric) => {
       selectedMetric = metric;
       draw();
-    });
-    return [metric, button];
+    },
   });
   let items = [];
 
   function draw() {
-    for (const [metric, button] of buttons) {
-      button.setAttribute("aria-pressed", selectedMetric === metric ? "true" : "false");
-    }
     const field = selectedMetric === "tokens_out" ? "tokens_out" : "requests";
     const sum = items.reduce((acc, item) => acc + Number(item[field] || 0), 0);
     total.textContent = `${count(sum)} ${selectedMetric === "tokens_out" ? "output tokens" : "requests"}`;
@@ -164,7 +162,7 @@ export function hourlyCard() {
     title: "Hourly activity (24h)",
     actions: [
       total,
-      el("div", { class: "seg-group", role: "group", "aria-label": "Chart series" }, buttons.map(([, b]) => b)),
+      series,
     ],
     body,
     flush: true,

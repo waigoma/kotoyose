@@ -2,7 +2,7 @@
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { checkbox, field, selectInput, textInput } from "../../components/form.js";
+import { checkRow, checkbox, field, selectInput, textInput } from "../../components/form.js";
 import { confirmButton } from "../../components/confirm.js";
 import { errorLine } from "../../components/states.js";
 import { modelsField, placesField, workspaceDirsField } from "./client-fields.js";
@@ -66,13 +66,11 @@ export function clientForm(config, existing, enrolled, refresh, tracker) {
   const controls = {
     models: modelsField(config, start.aliases, () => tracker.markDirty()),
     places: placesField(start, enrolled),
-    surface: selectInput(start.max_surface || "read", SURFACE_OPTIONS.map(([value]) => value), { "aria-label": "Max permission" }),
+    surface: selectInput(start.max_surface || "read", SURFACE_OPTIONS.map(([value, label]) => ({ value, label })),
+      { "aria-label": "Max permission" }),
     allowFull: checkbox(start.allow_full, { "aria-label": "Allow full" }),
-    workspaces: workspaceDirsField(start.workspace_roots, () => tracker.markDirty()),
+    workspaces: workspaceDirsField(start.workspace_roots),
   };
-  for (const option of controls.surface.children) {
-    option.textContent = SURFACE_OPTIONS.find(([value]) => value === option.value)?.[1] || option.value;
-  }
 
   const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create client" : "Save changes");
   const remove = isNew ? null : deleteClientControl(start, { status, tracker, setBusy: (busy) => { save.disabled = busy; } });
@@ -112,7 +110,7 @@ export function clientForm(config, existing, enrolled, refresh, tracker) {
       field("Max permission", controls.surface),
       el("div", { class: "field" },
         el("span", { class: "field-label" }, "Full permission"),
-        el("label", { class: "check-row" }, controls.allowFull, el("span", {}, "Allow full"))),
+        checkRow(controls.allowFull, "Allow full")),
       controls.workspaces.node),
     status,
     remove?.hint,

@@ -3,15 +3,12 @@
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { card } from "../../components/card.js";
-import { field, textInput } from "../../components/form.js";
+import { field, secretInput, textInput } from "../../components/form.js";
 import { errorState, loadingState } from "../../components/states.js";
 
 function settingsForm(settings, refresh) {
   const tokenSet = Boolean(settings.anthropic_auth_token?.set);
-  // No `value` attribute: the write-only token must never be reflected into the DOM.
-  const token = el("input", {
-    class: "input input-mono", type: "password", autocomplete: "new-password", "aria-label": "Anthropic auth token",
-  });
+  const token = secretInput({ "aria-label": "Anthropic auth token" });
   const baseUrl = textInput(settings.anthropic_base_url || "", { "aria-label": "Anthropic base URL" });
   const clear = el("button", { class: "btn btn-quiet-danger", type: "button", disabled: !tokenSet }, "Clear token");
   const save = el("button", { class: "btn btn-primary", type: "submit" }, "Save settings");

@@ -1,7 +1,8 @@
 // Aliases: the editor controls, grouped in sections. Each control is `{ key, node, read, omit? }` (see resource-page.js).
 
 import { el } from "../../core/dom.js";
-import { checkbox, field, pathField, referenceInput, selectInput, textArea, textInput } from "../../components/form.js";
+import { checkGroup, checkbox, field, formSection, pathField, selectInput, textInput } from "../../components/form.js";
+import { pathListEditor } from "../../components/path-list-editor.js";
 
 export const REASONING_EFFORTS = ["", "none", "minimal", "low", "medium", "high", "xhigh"];
 export const SURFACES = ["read", "write", "full"];
@@ -25,15 +26,9 @@ function hint(text) {
   return el("span", { class: "hint" }, text);
 }
 
-/** `<select>` whose options carry a readable label; the stored value is unchanged. */
-function labelledSelect(value, choices, label, props = {}) {
-  const input = selectInput(value, choices, props);
-  for (const option of input.children) option.textContent = label(option.value);
-  return input;
-}
-
 function selectControl(key, title, value, choices, helpText, { nullable = false } = {}) {
-  const input = labelledSelect(value, choices, (item) => LABELS[item] ?? item, { "aria-label": title });
+  const options = choices.map((item) => ({ value: item, label: LABELS[item] ?? item }));
+  const input = selectInput(value, options, { "aria-label": title });
   return { key, node: field(title, input, { hint: helpText ? hint(helpText) : null }), read: () => (nullable && !input.value ? null : input.value) };
 }
 
@@ -56,25 +51,24 @@ function pathControl(key, title, value, helpText) {
   return { key, node: pathField(title, input, { directories: true, hint: hint(helpText) }), read: () => input.value.trim() || null };
 }
 
-/** One path per line; blank lines are dropped. */
 function pathListControl(key, title, value, helpText) {
-  const input = textArea((value || []).join("\n"), { rows: 3, "aria-label": title, placeholder: "/path/to/workspace" });
-  return { key, node: field(title, input, { hint: hint(helpText) }), read: () =>
-    input.value.split("\n").map((line) => line.trim()).filter(Boolean) };
+  const input = pathListEditor({
+    value, itemLabel: "Allowed root", placeholder: "/path/to/workspace", addLabel: "Add root", emptyText: "No roots.",
+  });
+  return { key, node: el("div", { class: "field", role: "group", "aria-label": title },
+    el("span", { class: "field-label" }, title), input.node, hint(helpText)), read: input.read };
 }
 
 function referenceControl(key, title, value, names, helpText) {
-  const input = referenceInput(value, names);
+  const input = checkGroup({ options: names, value, names: true });
   const body = names.length || (value || []).length ? input.node : hint("Nothing defined yet.");
-  return { key, node: el("div", { class: "field" }, el("span", { class: "field-label" }, title), body, hint(helpText)), read: input.read };
+  return { key, node: el("div", { class: "field", role: "group", "aria-label": title },
+    el("span", { class: "field-label" }, title), body, hint(helpText)), read: input.read };
 }
 
 function section(title, description, controls) {
-  const heading = el("div", { class: "title-stack" },
-    el("h3", { class: "sub-title" }, title),
-    el("p", { class: "hint" }, description));
   return [
-    { key: `_${title}`, omit: () => true, read: () => null, node: el("div", { class: "sub-section" }, heading, controls.map((control) => control.node)) },
+    { key: `_${title}`, omit: () => true, read: () => null, node: formSection({ title, description, fields: controls.map((control) => control.node) }) },
     ...controls,
   ];
 }
@@ -102,7 +96,7 @@ export function aliasControls(value, config, children = []) {
       selectControl("approval", "Approval", value.approval || "auto", APPROVALS, "client asks the caller before each action."),
       pathControl("cwd", "Working directory", value.cwd, "Default folder for the agent. Empty uses the place's default."),
       toggleControl("allow_cwd_override", "Allow callers to choose the working directory", value.allow_cwd_override, "When on, a request may set its own folder within the allowed roots."),
-      pathListControl("cwd_allowed_roots", "Allowed roots", value.cwd_allowed_roots, "One folder per line. Callers may only pick a working directory under these."),
+      pathListControl("cwd_allowed_roots", "Allowed roots", value.cwd_allowed_roots, "Callers may only pick a working directory under these folders."),
     ]],
     ["Library", "Prompts, skills, tools and helpers attached to this alias.", [
       referenceControl("prompts", "Prompts", value.prompts, names("prompts"), "Appended to the system prompt in this order."),

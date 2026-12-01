@@ -175,7 +175,8 @@ a:hover { color: #6fd3c3; }
 }
 
 @media (max-width: 900px) {
-  .shell { grid-template-columns: minmax(0, 1fr); }
+  /* One column: the sidebar band keeps its own height and main takes the rest of a short page. */
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .sidebar {
     position: sticky;
     top: 0;

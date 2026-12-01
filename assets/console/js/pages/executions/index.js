@@ -10,16 +10,12 @@ export async function renderExecutions(main, { rest, config }) {
   main.classList.add("main--wide");
   const route = parseRoute(rest);
   const activeStreams = new Set();
-  const activeTimers = new Set();
   let disposed = false;
 
   const isAlive = () => !disposed && main.isConnected;
   const registerStream = (source) => { activeStreams.add(source); };
-  const registerTimer = (timer) => { activeTimers.add(timer); };
   const cleanup = () => {
     disposed = true;
-    for (const timer of activeTimers) clearTimeout(timer);
-    activeTimers.clear();
     for (const source of activeStreams) {
       try {
         source.close();
@@ -47,7 +43,7 @@ export async function renderExecutions(main, { rest, config }) {
   }
 
   const list = sessionsCard({
-    sessions, total: sessionsTotal, error: sessionsError, target: detail.target, isAlive, registerTimer,
+    sessions, total: sessionsTotal, error: sessionsError, target: detail.target, isAlive,
   });
   main.append(
     pageHeader({

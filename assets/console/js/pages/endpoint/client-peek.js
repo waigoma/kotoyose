@@ -1,7 +1,8 @@
 // Endpoint: the side peek that creates or edits a client.
 
 import { el } from "../../core/dom.js";
-import { placeGateMessage, timeLabel } from "../../core/format.js";
+import { placeGateMessage } from "../../core/format.js";
+import { formSection } from "../../components/form.js";
 import { dataTable, rowMeta } from "../../components/list.js";
 import { createDirtyTracker, openPeek } from "../../components/peek.js";
 import { emptyState, errorState } from "../../components/states.js";
@@ -11,15 +12,16 @@ import { NEW_CLIENT, clientSummaryParts } from "./model.js";
 
 function boundKeysSection(client) {
   const keys = client.keys || [];
-  return el("div", { class: "sub-section" },
-    el("h3", { class: "sub-title" }, "Bound API keys"),
-    keys.length === 0
+  return formSection({
+    title: "Bound API keys",
+    fields: keys.length === 0
       ? emptyState("No API keys belong to this client.")
       : dataTable([{ label: "Name" }, { label: "Key" }, { label: "Status" }], keys.map((key) => [
         el("span", { class: "item-name" }, key.name),
         el("span", { class: "mono small" }, `${key.prefix || "kys_"}…${key.last4 || ""}`),
         el("span", { class: "small" }, keyStatus(key)),
-      ])));
+      ])),
+  });
 }
 
 function blockedModelsSection(client) {

@@ -8,14 +8,19 @@ export class ApiError extends Error {
   }
 }
 
-function enc(value) {
+/** Encode one URL path (or hash route) segment: a name that may contain "/", spaces or "#". */
+export function encodeSegment(value) {
   return encodeURIComponent(value);
 }
 
+const enc = encodeSegment;
+
 /** Encode each segment of a relative path, keeping the "/" between them. */
-function encPath(path) {
+export function encodePath(path) {
   return String(path).split("/").map(enc).join("/");
 }
+
+const encPath = encodePath;
 
 function describeDetail(status, data) {
   const detail = data && data.detail;
@@ -116,9 +121,14 @@ export const api = {
   skills: () => request("GET", "/admin/skills"),
   putSkill: (name, body) => request("PUT", `/admin/skills/${enc(name)}`, body),
   deleteSkill: (name) => request("DELETE", `/admin/skills/${enc(name)}`),
-  checkMcp: (name) => request("POST", `/admin/mcps/${enc(name)}/check`, {}),
-  moveMcpSecrets: (name) => request("POST", `/admin/mcps/${enc(name)}/move-secrets`, {}),
+  renameMcp: (name, next) => request("POST", `/admin/mcps/${enc(name)}/rename`, { name: next }),
+  // Check a definition from the form without saving it; `name` (the saved name, null for a new server) lets the
+  // server fill in masked values it already stores.
+  checkMcpDraft: (name, server) => request("POST", "/admin/mcps/check", { name: name ?? null, server }),
+  // `keys`: [{ section: "headers"|"env", key }] — only these direct values move.
+  moveMcpSecrets: (name, keys) => request("POST", `/admin/mcps/${enc(name)}/move-secrets`, { keys }),
   // Library documents. `kind` is "prompts" or "skills"; a skill file path keeps its "/" separators.
+  libraryList: (kind) => request("GET", `/admin/library/${enc(kind)}`),
   libraryEntry: (kind, name) => request("GET", `/admin/library/${enc(kind)}/${enc(name)}`),
   putLibraryContent: (kind, name, content) => request("PUT", `/admin/library/${enc(kind)}/${enc(name)}/content`, { content }),
   importLibraryEntry: (kind, name) => request("POST", `/admin/library/${enc(kind)}/${enc(name)}/import`, {}),

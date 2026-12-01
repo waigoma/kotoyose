@@ -1,3 +1,4 @@
+import { encodeSegment } from "../../core/api.js";
 import { dot, statusChip } from "../../components/badge.js";
 import { el } from "../../core/dom.js";
 import { checkingBadge, isCheckingUnknown } from "../../core/format.js";
@@ -204,7 +205,7 @@ function renderAliasesSection(routes, filterState = {}) {
 
         return el("div", { class: "sub-card" },
           el("div", { class: "sub-card-head" },
-            el("a", { class: "mono", href: `#/aliases/${encodeURIComponent(name)}` }, name),
+            el("a", { class: "mono", href: `#/aliases/${encodeSegment(name)}` }, name),
             el("span", { class: "small" }, route.place || "local")),
           el("dl", { class: "kv" },
             el("dt", {}, "Model"),

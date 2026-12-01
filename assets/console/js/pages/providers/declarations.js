@@ -111,7 +111,7 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
       label: "Remove",
       className: "btn btn-sm btn-quiet-danger",
       onConfirm: () => onRemove(active?.filename || item.id),
-      status: { set textContent(text) { if (text) list.append(errorLine(text)); } },
+      onStatus: (text) => { if (text) list.append(errorLine(text)); },
     }));
     article.append(main, actions);
     list.append(article);
@@ -434,7 +434,8 @@ export function mountDeclarationCatalog(parent, catalog) {
   populate();
   show("form");
   refresh(catalog);
-  const section = card({
+  return card({
+    id: "data-declarations",
     title: "Optional CLI providers for children",
     actions: custom,
     flush: true,
@@ -442,6 +443,4 @@ export function mountDeclarationCatalog(parent, catalog) {
       el("p", { class: "hint" }, "Host can offer extra CLI providers like Grok Build to connected children. Each child owner approves and installs them locally."),
       createSlot, offered, message),
   });
-  section.id = "data-declarations";
-  return section;
 }

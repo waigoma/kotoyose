@@ -5,7 +5,7 @@ import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { bytesLabel } from "../../core/format.js";
 import { confirmButton } from "../../components/confirm.js";
-import { textInput } from "../../components/form.js";
+import { formSection, textInput } from "../../components/form.js";
 import { libraryHash, libraryPage } from "../../components/library-page.js";
 import { listRow } from "../../components/list.js";
 import { errorLine, notice } from "../../components/states.js";
@@ -112,21 +112,23 @@ function filesSection({ entry, name, pane, reload, select, guard }) {
     addFile();
   });
 
-  return el("section", { class: "sub-section", "aria-label": "Files" },
-    el("div", { class: "sub-head" },
-      el("h3", { class: "sub-title" }, "Files"),
-      el("span", { class: "mono small muted" }, String(files.length))),
-    entry.files_truncated ? notice("Only the first 256 files are listed; the directory has more.", { tone: "info" }) : null,
-    el("div", { class: "file-box" }, rows,
-      el("div", { class: "file-toolbar" },
-        el("span", { class: "small muted" }, "Editing ", current),
-        editable ? remove : null)),
-    editable
-      ? el("div", { class: "inline-form file-add" }, newPath, add)
-      : el("p", { class: "hint" }, entry.target === "missing"
-        ? "The linked path does not exist."
-        : "This skill links a single SKILL.md. Link its directory, or import it, to add files."),
-    status);
+  return formSection({
+    title: "Files",
+    actions: el("span", { class: "mono small muted" }, String(files.length)),
+    fields: [
+      entry.files_truncated ? notice("Only the first 256 files are listed; the directory has more.", { tone: "info" }) : null,
+      el("div", { class: "file-box" }, rows,
+        el("div", { class: "file-toolbar" },
+          el("span", { class: "small muted" }, "Editing ", current),
+          editable ? remove : null)),
+      editable
+        ? el("div", { class: "inline-form file-add" }, newPath, add)
+        : el("p", { class: "hint" }, entry.target === "missing"
+          ? "The linked path does not exist."
+          : "This skill links a single SKILL.md. Link its directory, or import it, to add files."),
+      status,
+    ],
+  });
 }
 
 export async function renderSkills(main, context) {

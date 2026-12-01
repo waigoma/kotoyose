@@ -2,13 +2,20 @@
 // reference picked from the Secrets store, so credentials do not have to live in the configuration file.
 
 import { el } from "../core/dom.js";
-import { selectInput, textInput } from "./form.js";
+import { secretInput, selectInput, textInput } from "./form.js";
 
 const SECRET_PREFIX = "secret:";
 /** What the admin API sends in place of a stored credential; sending it back keeps the stored value. */
 export const MASKED_VALUE = "***";
 
-function looksSecret(hint, key) {
+/** Key names that usually hold credentials, per kind of map (`secretKeyHint` values for headers and env). */
+export const CREDENTIAL_KEYS = {
+  headers: /^(proxy-)?authorization$|cookie|key|token|secret|password|auth/i,
+  env: /key|token|secret|password|auth|credential/i,
+};
+
+/** Whether `key` matches `hint` (a RegExp or a predicate); false without either. */
+export function looksSecret(hint, key) {
   if (!hint || !key) return false;
   if (hint instanceof RegExp) return hint.test(key);
   return typeof hint === "function" ? Boolean(hint(key)) : false;
@@ -34,12 +41,12 @@ export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, k
     const isSecret = text.startsWith(SECRET_PREFIX);
     const masked = text === MASKED_VALUE;
     const keyInput = textInput(key, { "aria-label": keyLabel, placeholder: keyLabel });
-    const mode = selectInput(isSecret ? "secret" : "value", ["value", "secret"], { "aria-label": "Value source" });
-    for (const option of mode.children) option.textContent = option.value === "secret" ? "Secret" : "Value";
-    const direct = textInput(isSecret || masked ? "" : text, {
-      "aria-label": "Value",
-      placeholder: masked ? "set (hidden)" : "Value",
-    });
+    const mode = selectInput(isSecret ? "secret" : "value",
+      [{ value: "value", label: "Value" }, { value: "secret", label: "Secret" }], { "aria-label": "Value source" });
+    // A stored value the server hides is replaced, never shown: type a new one into a write-only input.
+    const direct = masked
+      ? secretInput({ "aria-label": "Value", placeholder: "set (hidden)" })
+      : textInput(isSecret ? "" : text, { "aria-label": "Value", placeholder: "Value" });
     const current = isSecret ? text.slice(SECRET_PREFIX.length) : "";
     const listed = secretNames || [];
     const known = [...new Set([...listed, ...(current ? [current] : [])])].sort();
