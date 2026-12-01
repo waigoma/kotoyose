@@ -232,9 +232,63 @@ async fn guard(State(web): State<Web>, request: Request, next: Next) -> Response
     response
 }
 
+const CONSOLE_MODULES: &[(&str, &str)] = &[
+    (
+        "/js/console/core/dom.js",
+        include_str!("../../assets/console/js/core/dom.js"),
+    ),
+    (
+        "/js/console/core/format.js",
+        include_str!("../../assets/console/js/core/format.js"),
+    ),
+    (
+        "/js/console/components/badge.js",
+        include_str!("../../assets/console/js/components/badge.js"),
+    ),
+    (
+        "/js/console/components/card.js",
+        include_str!("../../assets/console/js/components/card.js"),
+    ),
+    (
+        "/js/console/components/states.js",
+        include_str!("../../assets/console/js/components/states.js"),
+    ),
+    (
+        "/js/console/components/confirm.js",
+        include_str!("../../assets/console/js/components/confirm.js"),
+    ),
+    (
+        "/js/console/components/form.js",
+        include_str!("../../assets/console/js/components/form.js"),
+    ),
+    (
+        "/js/console/components/kv-editor.js",
+        include_str!("../../assets/console/js/components/kv-editor.js"),
+    ),
+    (
+        "/js/console/components/list-editor.js",
+        include_str!("../../assets/console/js/components/list-editor.js"),
+    ),
+    (
+        "/js/console/components/page.js",
+        include_str!("../../assets/console/js/components/page.js"),
+    ),
+];
+
 fn router(web: Web) -> Router {
-    Router::new()
-        .route("/", get(async || Html(include_str!("web/index.html"))))
+    let mut app = Router::new();
+    for &(path, source) in CONSOLE_MODULES {
+        app = app.route(
+            path,
+            get(async move || {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    source,
+                )
+            }),
+        );
+    }
+    app.route("/", get(async || Html(include_str!("web/index.html"))))
         .route(
             "/console.css",
             get(async || {

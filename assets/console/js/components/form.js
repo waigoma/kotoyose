@@ -2,8 +2,6 @@
 
 import { el } from "../core/dom.js";
 
-export { pathField } from "./path-picker.js";
-
 /** Route segment that opens the "create" form (`#/<page>/new`), so it cannot be used as a name. */
 export const NEW = "new";
 

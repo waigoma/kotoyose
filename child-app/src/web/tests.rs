@@ -121,6 +121,31 @@ async fn call_api(
 }
 
 #[tokio::test]
+async fn serves_console_module_without_authorization() {
+    let (access, _, app) = test_router(PathBuf::new());
+    let response = app
+        .oneshot(
+            Request::get("/js/console/components/card.js")
+                .header(header::HOST, &access.host)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/javascript; charset=utf-8"
+    );
+    assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], CSP);
+    assert_eq!(
+        to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        include_str!("../../../assets/console/js/components/card.js")
+    );
+}
+
+#[tokio::test]
 async fn unrestricted_api_rejects_approval_without_a_confirmation_and_unknown_offers() {
     let home = tempfile::tempdir().unwrap();
     let (access, _, app) = test_router(home.path().into());

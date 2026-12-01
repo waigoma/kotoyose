@@ -2,7 +2,8 @@
 // value saved under `key`.
 
 import { el } from "../../core/dom.js";
-import { checkbox, field, formSection, orderedCheckGroup, pathField, selectInput, textInput } from "../../components/form.js";
+import { checkbox, field, formSection, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
+import { pathField } from "../../components/path-picker.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
 
 export const REASONING_EFFORTS = ["", "none", "minimal", "low", "medium", "high", "xhigh"];
