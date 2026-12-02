@@ -29,6 +29,7 @@ function classList() {
 export class FakeElement {
   constructor(tag) {
     this.tag = tag;
+    this.tagName = String(tag).toUpperCase();
     this.attributes = {};
     this.children = [];
     this.listeners = {};

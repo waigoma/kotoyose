@@ -44,16 +44,16 @@ function redirectToLogin() {
   location.assign(`/admin/login?next=${encodeURIComponent(next)}`);
 }
 
-async function request(method, path, body, options = {}) {
+async function sendFetch(method, path, { accept = "application/json", headers = {}, body = undefined, raw = undefined, signal = null } = {}) {
   const init = {
     method,
     credentials: "same-origin",
-    headers: { Accept: "application/json", "X-Kotoyose-Admin": "1" },
+    headers: { Accept: accept, "X-Kotoyose-Admin": "1", ...headers },
   };
-  if (options.signal) init.signal = options.signal;
-  if (options.raw !== undefined) {
+  if (signal && typeof signal === "object") init.signal = signal;
+  if (raw !== undefined) {
     init.headers["Content-Type"] = "application/json";
-    init.body = options.raw;
+    init.body = raw;
   } else if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
@@ -69,17 +69,42 @@ async function request(method, path, body, options = {}) {
     redirectToLogin();
     throw new ApiError(401, "Authentication required");
   }
+  return response;
+}
+
+async function parseJsonSafe(response) {
   const text = await response.text();
-  let data = null;
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch (cause) {
-      data = null;
-    }
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
   }
+}
+
+async function request(method, path, body, options = {}) {
+  const response = await sendFetch(method, path, {
+    body,
+    raw: options.raw,
+    signal: options.signal,
+  });
+  const data = await parseJsonSafe(response);
   if (!response.ok) throw new ApiError(response.status, describeDetail(response.status, data), data);
   return data;
+}
+
+async function streamRequest(method, path, { headers = {}, body = undefined, signal = null } = {}) {
+  const response = await sendFetch(method, path, {
+    accept: "text/event-stream",
+    headers,
+    body,
+    signal,
+  });
+  if (!response.ok) {
+    const data = await parseJsonSafe(response);
+    throw new ApiError(response.status, describeDetail(response.status, data), data);
+  }
+  return response;
 }
 
 export const api = {
@@ -166,6 +191,8 @@ export const api = {
     return request("GET", `/admin/sessions?${params.toString()}`);
   },
   setSessionTitle: (conversationKey, title) => request("PUT", "/admin/sessions/title", { conversation_key: conversationKey, title }),
+  putSessionSettings: (body) => request("PUT", "/admin/sessions/settings", body),
+  deleteSession: (conversationKey) => request("DELETE", `/admin/sessions/${enc(conversationKey)}`),
   sessionDetail(conversationKey, { runtimeSessionId = null, provider = null } = {}) {
     const params = new URLSearchParams();
     if (runtimeSessionId) params.set("runtime_session_id", runtimeSessionId);
@@ -183,40 +210,17 @@ export const api = {
   bumpProviderDeclarationVersion: (id, payload) => request("POST", `/admin/provider-declarations/${enc(id)}/bump-version`, payload),
   deleteProviderDeclaration: (id) => request("DELETE", `/admin/provider-declarations/${enc(id)}`),
   decideChatApproval: (requestId, decision) => request("POST", `/admin/chat/approvals/${enc(requestId)}`, { decision }),
-  async chatStream(body, { conversationKey = null, events = true, approvals = true, signal = null } = {}) {
-    const headers = {
-      Accept: "text/event-stream",
-      "Content-Type": "application/json",
-      "X-Kotoyose-Admin": "1",
-    };
+  chatTurns: () => request("GET", "/admin/chat/turns"),
+  attachTurn: (turnId, afterSeq = -1, signal = null) => {
+    const seq = Number.isFinite(Number(afterSeq)) ? Number(afterSeq) : -1;
+    return streamRequest("GET", `/admin/chat/turns/${enc(turnId)}/events?after_seq=${seq}`, { signal });
+  },
+  cancelTurn: (turnId) => request("POST", `/admin/chat/turns/${enc(turnId)}/cancel`),
+  chatStream(body, { conversationKey = null, events = true, approvals = true, signal = null } = {}) {
+    const headers = { "X-Kotoyose-Detach": "1" };
     if (conversationKey) headers["X-Conversation-Key"] = conversationKey;
     if (events) headers["X-Kotoyose-Events"] = "1";
     if (approvals) headers["X-Kotoyose-Approvals"] = "1";
-    let response;
-    try {
-      response = await fetch("/admin/chat/completions", {
-        method: "POST",
-        credentials: "same-origin",
-        headers,
-        body: JSON.stringify(body),
-        signal,
-      });
-    } catch (cause) {
-      if (cause && cause.name === "AbortError") throw cause;
-      throw new ApiError(0, "Could not reach the server.");
-    }
-    if (response.status === 401) {
-      redirectToLogin();
-      throw new ApiError(401, "Authentication required");
-    }
-    if (!response.ok) {
-      const text = await response.text();
-      let data = null;
-      if (text) {
-        try { data = JSON.parse(text); } catch { data = null; }
-      }
-      throw new ApiError(response.status, describeDetail(response.status, data), data);
-    }
-    return response;
+    return streamRequest("POST", "/admin/chat/completions", { headers, body, signal });
   },
 };

@@ -1,15 +1,21 @@
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
+import { confirmButton } from "../../components/confirm.js";
 import { errorLine } from "../../components/states.js";
-import { executionsHref } from "./helpers.js";
+import { executionsHref, replaceChatHash } from "./helpers.js";
 import { formatBytes } from "./attachments.js";
 import { renderHistoricalTurn } from "./timeline.js";
+import { turnStore } from "./turn-store.js";
 
 export function mountConversation(chat) {
   const titleNode = el("h1", { class: "chat-title" }, "New chat");
   chat.titleWrap = el("div", { class: "chat-title-wrap" }, titleNode);
+  chat.settingsMeta = el("div", { class: "chips chat-header-settings", hidden: true });
   chat.renameBtn = el("button", { type: "button", class: "btn btn-sm", hidden: true }, "Rename");
   chat.execLink = el("a", { class: "btn btn-sm", hidden: true, href: "#/executions" }, "Executions");
+  chat.deleteSlot = el("span", { class: "chat-delete-slot", hidden: true });
+  chat.deleting = false;
+  let deleteBtnKey = null;
 
   // Fork / Handoff banner
   chat.handoffBanner = el("div", { class: "chat-handoff-banner", hidden: true, "aria-live": "polite" });
@@ -59,6 +65,47 @@ export function mountConversation(chat) {
     }
   };
 
+  function syncDeleteButton() {
+    if (!chat.conversationKey) {
+      deleteBtnKey = null;
+      chat.deleteSlot.hidden = true;
+      chat.deleteSlot.replaceChildren();
+      return;
+    }
+    if (deleteBtnKey === chat.conversationKey) return;
+    deleteBtnKey = chat.conversationKey;
+    const keyToDelete = chat.conversationKey;
+    chat.deleteSlot.replaceChildren(confirmButton({
+      label: "Delete",
+      confirmLabel: "Confirm delete",
+      className: "btn btn-sm btn-quiet-danger",
+      setBusy: (busy) => {
+        if (!chat.isAlive()) return;
+        chat.deleting = busy;
+        chat.renameBtn.disabled = busy;
+        chat.syncSendButton?.();
+      },
+      onConfirm: async () => {
+        await api.deleteSession(keyToDelete);
+        turnStore.forget(keyToDelete);
+      },
+      onStatus: (message) => {
+        if (!chat.isAlive()) return;
+        if (message) chat.errorArea.replaceChildren(errorLine(message));
+        else chat.errorArea.replaceChildren();
+      },
+      after: () => {
+        if (!chat.isAlive()) return;
+        chat.deleting = false;
+        chat.renameBtn.disabled = false;
+        replaceChatHash();
+        chat.resetToNewChat();
+        void chat.loadSessions();
+      },
+    }));
+    chat.deleteSlot.hidden = false;
+  }
+
   chat.updateHeader = function() {
     titleNode.textContent = chat.sessionTitle || (chat.conversationKey ? chat.conversationKey : "New chat");
     titleNode.className = chat.sessionTitle || !chat.conversationKey ? "chat-title" : "chat-title mono";
@@ -67,6 +114,17 @@ export function mountConversation(chat) {
     if (chat.conversationKey) {
       chat.execLink.setAttribute("href", executionsHref(chat.conversationKey, chat.sourceProvider, chat.sourceRuntimeSessionId));
     }
+    const settingChips = [];
+    const cwd = chat.cwdValue.trim();
+    if (chat.conversationKey && cwd) {
+      settingChips.push(el("span", { class: "chip chat-cwd-chip", title: cwd }, `cwd: ${cwd}`));
+    }
+    if (chat.conversationKey && chat.effortValue) {
+      settingChips.push(el("span", { class: "chip" }, `effort: ${chat.effortValue}`));
+    }
+    chat.settingsMeta.replaceChildren(...settingChips);
+    chat.settingsMeta.hidden = settingChips.length === 0;
+    syncDeleteButton();
   };
 
   chat.renameBtn.addEventListener("click", () => {
@@ -120,6 +178,7 @@ export function mountConversation(chat) {
     chat.messagesEl.replaceChildren(el("div", { class: "chat-empty" },
       el("h2", { class: "chat-empty-title" }, "Start a conversation"),
       el("p", { class: "muted" }, "Choose an alias or combo below, set an optional working directory in Options, and send a message.")));
+    chat.refreshInsights?.();
   };
 
   chat.renderTurns = function() {
@@ -129,6 +188,7 @@ export function mountConversation(chat) {
     }
     chat.messagesEl.replaceChildren(...chat.turns.flatMap((turn) => renderHistoricalTurn(turn)));
     chat.scrollToBottom(true);
+    chat.refreshInsights?.();
   };
 
   chat.resetToNewChat = function() {
@@ -140,8 +200,15 @@ export function mountConversation(chat) {
     chat.sessionLastModel = null;
     chat.turns = [];
     chat.attachments = [];
+    chat.cwdValue = "";
+    chat.effortValue = "";
+    turnStore.setOpenConversation(null);
+    chat.bindLiveTurn?.(null);
+    chat.resetPanels?.();
     chat.errorArea.replaceChildren();
     chat.renderAttachments();
+    chat.syncCwdControls?.();
+    chat.syncEffortControl?.();
     chat.updateHeader();
     chat.renderWelcome();
     void chat.syncHandoffBanner();

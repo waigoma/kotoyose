@@ -1,0 +1,351 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { installFakeDom, flush } from "../../../../../tests/support/fake-dom.mjs";
+import { api } from "../../core/api.js";
+import { computeLineDiff } from "../../components/diff-view.js";
+import { buildToolTimeline, renderHistoricalTurn } from "./timeline.js";
+import { mountStream } from "./stream.js";
+import { turnStore } from "./turn-store.js";
+
+test("buildToolTimeline patches only changed row, preserves focus/scrollTop, and avoids re-running computeLineDiff", () => {
+  const { document, body } = installFakeDom();
+  let diffCalls = 0;
+  const timeline = buildToolTimeline({
+    computeDiff: (oldText, newText) => {
+      diffCalls += 1;
+      return computeLineDiff(oldText, newText);
+    },
+  });
+  body.append(timeline.node);
+
+  timeline.addEvent({
+    kind: "tool_call",
+    id: "edit-1",
+    name: "Edit",
+    tool_kind: "edit",
+    title: "Edit a.js",
+    status: "in_progress",
+    input: { path: "a.js", old_text: "old1", new_text: "new1" },
+  });
+  assert.equal(diffCalls, 1);
+
+  const list = timeline.node.querySelector("ul");
+  const editLi = list.children[0];
+  const editSummary = editLi.querySelector("summary");
+  editSummary.focus();
+  list.scrollTop = 140;
+
+  // Send 5 unrelated events -> editLi node identity, focus, scrollTop, and diffCalls must be preserved.
+  for (let i = 1; i <= 5; i += 1) {
+    timeline.addEvent({
+      kind: "tool_call",
+      id: `bash-${i}`,
+      name: "Bash",
+      tool_kind: "execute",
+      title: `Cmd ${i}`,
+      status: "running",
+      input: { command: `echo ${i}` },
+    });
+    timeline.addEvent({
+      kind: "tool_call_update",
+      id: `bash-${i}`,
+      ok: true,
+      output: { text: `out ${i}`, exit_code: 0 },
+    });
+  }
+
+  assert.equal(list.children[0], editLi, "Unchanged row must keep the same DOM node");
+  assert.equal(diffCalls, 1, "computeLineDiff call count must not grow with unrelated events");
+  assert.equal(list.scrollTop, 140, "list scrollTop must not reset on incremental updates");
+  assert.equal(document.activeElement, editSummary, "Focus on unchanged row must remain intact");
+
+  // Status-only update on edit-1 must also preserve focus and avoid recomputing diff
+  timeline.addEvent({
+    kind: "tool_call_update",
+    id: "edit-1",
+    status: "completed",
+  });
+  assert.equal(list.children[0], editLi);
+  assert.equal(diffCalls, 1, "Status-only update must not re-run computeLineDiff");
+  assert.equal(document.activeElement, editSummary, "Focus on updated row summary must be preserved");
+  assert.ok(!editSummary.textContent.includes("null"), "Patched summary must not render literal null");
+});
+
+test("patchToolRow via timeline never renders literal 'null' in updated headers when optional summary parts are absent", () => {
+  const { body } = installFakeDom();
+  const timeline = buildToolTimeline();
+  body.append(timeline.node);
+
+  // tool_call without summary -> body-changed and body-unchanged updates must not inject "null" text nodes.
+  timeline.addEvent({
+    kind: "tool_call",
+    id: "cmd-1",
+    name: "Bash",
+    tool_kind: "execute",
+    title: "Run ls",
+    status: "in_progress",
+    input: { command: "ls" },
+  });
+  const li = timeline.node.querySelector("ul").children[0];
+  const summaryEl = li.querySelector("summary");
+  assert.ok(!summaryEl.textContent.includes("null"));
+
+  // Status-only update (hits !bodyChanged branch in patchToolRow)
+  timeline.addEvent({
+    kind: "tool_call_update",
+    id: "cmd-1",
+    status: "running",
+  });
+  assert.ok(!summaryEl.textContent.includes("null"), "Status-only patch must not render 'null' for omitted summary");
+
+  // Output update with summary equal to output.text (hits bodyChanged / isDetails branch in patchToolRow)
+  timeline.addEvent({
+    kind: "tool_call_update",
+    id: "cmd-1",
+    ok: true,
+    summary: "file1.txt",
+    output: { text: "file1.txt", exit_code: 0 },
+  });
+  assert.ok(!summaryEl.textContent.includes("null"), "Body-changed patch must not render 'null' when summary matches output.text");
+  assert.ok(summaryEl.textContent.includes("Run ls"));
+  assert.ok(summaryEl.textContent.includes("completed"));
+  assert.ok(summaryEl.textContent.includes("exit 0"));
+});
+
+test("buildToolTimeline respects user toggle on Activity across live events and completion", async () => {
+  installFakeDom();
+  const main = document.createElement("main");
+  document.body.append(main);
+  turnStore._resetForTest();
+
+  let ssePush;
+  let sseClose;
+  api.chatStream = async () => {
+    const encoder = new TextEncoder();
+    return new Response(new ReadableStream({
+      start(controller) {
+        ssePush = (text) => controller.enqueue(encoder.encode(text));
+        sseClose = () => controller.close();
+      },
+    }), { status: 200, headers: { "x-kotoyose-turn-id": "t-toggle" } });
+  };
+  api.sessions = async () => ({ items: [], total: 0 });
+
+  const chat = {
+    conversationKey: "chat:toggle-test",
+    sessionTitle: "Toggle",
+    turns: [],
+    attachments: [],
+    cwdValue: "",
+    effortValue: "",
+    textarea: Object.assign(document.createElement("textarea"), { value: "Go", style: {} }),
+    modelSelect: Object.assign(document.createElement("select"), { value: "local-claude" }),
+    errorArea: document.createElement("div"),
+    messagesEl: main,
+    isAlive: () => true,
+    syncSendButton() {},
+    updateHeader() {},
+    renderAttachments() {},
+    shouldForkOnSend: () => false,
+    scrollToBottom() {},
+    loadSessions: async () => {},
+  };
+  mountStream(chat);
+  await chat.submitMessage();
+  await flush();
+
+  // First tool event auto-opens Activity
+  ssePush(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "tool_call", id: "t1", name: "Bash", title: "Step 1", input: { command: "ls" } })}\n\n`);
+  await flush();
+  const activity = main.querySelectorAll("details").find((d) => d.className.includes("chat-activity"));
+  assert.equal(activity.open, true, "First tool event should auto-open Activity");
+
+  // User collapses Activity
+  activity.open = false;
+  await activity.querySelector("summary").fire("click");
+  await activity.fire("toggle");
+
+  // Subsequent tool event must NOT snap Activity back open
+  ssePush(`id: 1\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "tool_call", id: "t2", name: "Bash", title: "Step 2", input: { command: "pwd" } })}\n\n`);
+  await flush();
+  assert.equal(activity.open, false, "User-collapsed Activity must stay closed when more events arrive");
+
+  // User re-opens Activity before completion
+  activity.open = true;
+  await activity.querySelector("summary").fire("click");
+  await activity.fire("toggle");
+
+  ssePush(`id: 2\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Done" } }] })}\n\n`);
+  ssePush("id: 3\ndata: [DONE]\n\n");
+  sseClose();
+  await flush();
+  assert.equal(activity.open, true, "User-toggled Activity must not auto-collapse on completion");
+  chat.streamCleanup();
+  turnStore._resetForTest();
+});
+
+test("buildToolTimeline keeps Activity open on completion when a row is expanded and auto-collapses when none are", async () => {
+  installFakeDom();
+  const main = document.createElement("main");
+  document.body.append(main);
+  turnStore._resetForTest();
+
+  let ssePush;
+  let sseClose;
+  api.chatStream = async () => {
+    const encoder = new TextEncoder();
+    return new Response(new ReadableStream({
+      start(controller) {
+        ssePush = (text) => controller.enqueue(encoder.encode(text));
+        sseClose = () => controller.close();
+      },
+    }), { status: 200, headers: { "x-kotoyose-turn-id": "t-row-open" } });
+  };
+  api.sessions = async () => ({ items: [], total: 0 });
+
+  const chat = {
+    conversationKey: "chat:row-open",
+    sessionTitle: "Row Open",
+    turns: [],
+    attachments: [],
+    cwdValue: "",
+    effortValue: "",
+    textarea: Object.assign(document.createElement("textarea"), { value: "Go", style: {} }),
+    modelSelect: Object.assign(document.createElement("select"), { value: "local-claude" }),
+    errorArea: document.createElement("div"),
+    messagesEl: main,
+    isAlive: () => true,
+    syncSendButton() {},
+    updateHeader() {},
+    renderAttachments() {},
+    shouldForkOnSend: () => false,
+    scrollToBottom() {},
+    loadSessions: async () => {},
+  };
+  mountStream(chat);
+  await chat.submitMessage();
+  await flush();
+
+  ssePush(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "tool_call", id: "t1", name: "Bash", title: "Step 1", input: { command: "ls" } })}\n\n`);
+  await flush();
+
+  const activity = main.querySelectorAll("details").find((d) => d.className.includes("chat-activity"));
+  const rowDetails = activity.querySelector("ul").querySelector("details");
+  rowDetails.open = true;
+  await rowDetails.fire("toggle");
+
+  ssePush(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Done" } }] })}\n\n`);
+  ssePush("id: 2\ndata: [DONE]\n\n");
+  sseClose();
+  await flush();
+  assert.equal(activity.open, true, "Activity with expanded row must stay open on completion");
+  chat.streamCleanup();
+  turnStore._resetForTest();
+});
+
+test("thinking streams in non-mono div without duplicated placeholder in empty bubble", async () => {
+  installFakeDom();
+  const main = document.createElement("main");
+  document.body.append(main);
+  turnStore._resetForTest();
+
+  let ssePush;
+  let sseClose;
+  api.chatStream = async () => {
+    const encoder = new TextEncoder();
+    return new Response(new ReadableStream({
+      start(controller) {
+        ssePush = (text) => controller.enqueue(encoder.encode(text));
+        sseClose = () => controller.close();
+      },
+    }), { status: 200, headers: { "x-kotoyose-turn-id": "t-think-ui" } });
+  };
+  api.sessions = async () => ({ items: [], total: 0 });
+
+  const chat = {
+    conversationKey: "chat:think-ui",
+    sessionTitle: "Think UI",
+    turns: [],
+    attachments: [],
+    cwdValue: "",
+    effortValue: "",
+    textarea: Object.assign(document.createElement("textarea"), { value: "Think", style: {} }),
+    modelSelect: Object.assign(document.createElement("select"), { value: "local-claude" }),
+    errorArea: document.createElement("div"),
+    messagesEl: main,
+    isAlive: () => true,
+    syncSendButton() {},
+    updateHeader() {},
+    renderAttachments() {},
+    shouldForkOnSend: () => false,
+    scrollToBottom() {},
+    loadSessions: async () => {},
+  };
+  mountStream(chat);
+  await chat.submitMessage();
+  await flush();
+
+  ssePush(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "thinking_delta", text: "Reasoning..." })}\n\n`);
+  await flush();
+
+  const thinking = main.querySelectorAll("details").find((d) => d.className.includes("chat-thinking"));
+  const thinkingBody = thinking.querySelectorAll("div").find((d) => d.className.includes("chat-thinking-body"));
+  assert.ok(thinkingBody, "Thinking body must render as a non-mono <div>, not <pre>");
+  assert.ok(!thinkingBody.className.includes("mono"));
+  assert.equal(thinking.querySelector("summary").textContent, "Thinking…");
+
+  const bubble = main.querySelectorAll("div").find((d) => d.className.includes("chat-msg-bubble") && d.parent?.className.includes("chat-msg--assistant"));
+  assert.equal(bubble.textContent, "", "Empty bubble must not duplicate Thinking… while Thinking block is shown");
+
+  ssePush(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Answer" } }] })}\n\n`);
+  ssePush("id: 2\ndata: [DONE]\n\n");
+  sseClose();
+  await flush();
+  assert.equal(thinking.querySelector("summary").textContent, "Thinking");
+  chat.streamCleanup();
+  turnStore._resetForTest();
+});
+
+test("renderHistoricalTurn uses merged counts, aria attributes, skips error/permission_request, and opens thinking-only history", async () => {
+  installFakeDom();
+  const prevInteractionEvents = api.interactionEvents;
+  try {
+    api.interactionEvents = async () => ({
+      items: [
+        { seq: 0, kind: "text_delta", payload: { type: "text_delta", text: "hi" } },
+        { seq: 1, kind: "tool_call", payload: { type: "tool_call", id: "tc-1", name: "Bash", input: { command: "ls" } } },
+        { seq: 2, kind: "permission_request", payload: { type: "permission_request", request_id: "r1", tool_call_id: "tc-1", title: "Approve" } },
+        { seq: 3, kind: "tool_result", payload: { type: "tool_result", id: "tc-1", ok: true, output: { text: "ok", exit_code: 0 } } },
+        { seq: 4, kind: "error", payload: { type: "error", message: "boom" } },
+      ],
+    });
+    const nodes = renderHistoricalTurn({ id: 42, prompt: "Hi", response: "Done", model: "local" });
+    const assistant = nodes[1];
+    const btn = assistant.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle"));
+    assert.equal(btn.getAttribute("aria-expanded"), "false");
+    assert.ok(btn.getAttribute("aria-controls"));
+
+    await btn.fire("click");
+    await flush();
+    assert.equal(btn.textContent, "Activity (1)", "Activity button must show merged row count, not raw DB row count");
+    assert.equal(btn.getAttribute("aria-expanded"), "true");
+    assert.equal(assistant.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item")).length, 1);
+
+    // Thinking-only history opens Thinking directly and labels button Thinking
+    api.interactionEvents = async () => ({
+      items: [
+        { seq: 0, kind: "thinking_delta", payload: { type: "thinking_delta", text: "Only thought" } },
+      ],
+    });
+    const thinkNodes = renderHistoricalTurn({ id: 43, prompt: "Think", response: "Ok", model: "local" });
+    const thinkAssistant = thinkNodes[1];
+    const thinkBtn = thinkAssistant.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle"));
+    await thinkBtn.fire("click");
+    await flush();
+    assert.equal(thinkBtn.textContent, "Thinking");
+    const thinkingDetails = thinkAssistant.querySelectorAll("details").find((d) => d.className.includes("chat-thinking"));
+    assert.equal(thinkingDetails.open, true, "Thinking-only history must open Thinking block on click");
+  } finally {
+    api.interactionEvents = prevInteractionEvents;
+  }
+});
