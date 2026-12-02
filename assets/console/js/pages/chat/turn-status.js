@@ -54,6 +54,58 @@ export const TURN_STATUS_META = Object.freeze({
   }),
 });
 
+const CANCELLED_STATUSES = new Set([TURN_STATUS.STOPPED, "cancelled", "canceled"]);
+const CANCELLED_ERROR_CODES = new Set(["cancelled", "canceled"]);
+const CANCELLED_ERROR_MESSAGES = new Set([
+  "turn cancelled",
+  "turn canceled",
+  "turn cancelled or incomplete",
+]);
+
 export function isLiveTurnStatus(status) {
   return Boolean(TURN_STATUS_META[status]?.active);
+}
+
+/** Determine whether a turn/summary record represents a user-cancelled (stopped) turn. */
+export function isCancelledTurn(turn, events = null) {
+  if (!turn || typeof turn !== "object") return false;
+  const rawStatus = typeof turn.status === "string" ? turn.status.toLowerCase() : "";
+  if (CANCELLED_STATUSES.has(rawStatus)) return true;
+
+  const code = typeof turn.error_code === "string" ? turn.error_code.toLowerCase() : "";
+  if (CANCELLED_ERROR_CODES.has(code)) return true;
+
+  const msg = typeof turn.error_message === "string" ? turn.error_message.trim().toLowerCase() : "";
+  if (CANCELLED_ERROR_MESSAGES.has(msg)) return true;
+
+  const err = typeof turn.error === "string" ? turn.error.trim().toLowerCase() : "";
+  if (CANCELLED_ERROR_MESSAGES.has(err)) return true;
+
+  if (Array.isArray(events)) {
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const raw = events[i];
+      const payload = raw?.payload && typeof raw.payload === "object" ? raw.payload : raw;
+      const kind = payload?.type || raw?.kind || "";
+      if (kind === "error") {
+        const evCode = typeof payload?.code === "string" ? payload.code.toLowerCase() : "";
+        if (CANCELLED_ERROR_CODES.has(evCode)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Resolve canonical historical turn status, normalizing cancelled turns to `stopped`. */
+export function resolveHistoricalTurnStatus(turn, events = null) {
+  if (isCancelledTurn(turn, events)) return TURN_STATUS.STOPPED;
+  return turn?.status || null;
+}
+
+/** Normalize a sidebar/session live status, treating `cancelled` consistently as `stopped`. */
+export function normalizeSessionLiveStatus(status, item = null) {
+  if (item && isCancelledTurn(item)) return TURN_STATUS.STOPPED;
+  if (typeof status === "string" && CANCELLED_STATUSES.has(status.toLowerCase())) {
+    return TURN_STATUS.STOPPED;
+  }
+  return status || null;
 }

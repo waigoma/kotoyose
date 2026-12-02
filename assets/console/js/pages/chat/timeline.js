@@ -1,13 +1,15 @@
-import { api } from "../../core/api.js";
+// Tool timeline, approval card, and historical turn view components (pure view — never calls fetch directly).
+
 import { dot } from "../../components/badge.js";
 import { el } from "../../core/dom.js";
 import { errorLine } from "../../components/states.js";
 import { rowMeta } from "../../components/list.js";
 import { durationLabel, timeLabel, tokenPair } from "../../core/format.js";
 import { renderMarkdown } from "../../components/markdown.js";
+import { formatActivitySummary, reconstructTextFromEvents } from "./tool-event.js";
+import { TURN_STATUS, resolveHistoricalTurnStatus } from "./turn-status.js";
 import {
   buildToolRow,
-  isEntryActive,
   isEntryFailed,
   isIgnoredTimelineEvent,
   isThinkingEvent,
@@ -21,13 +23,15 @@ const THINKING_SUMMARY_LABEL = Object.freeze({
   idle: "Thinking",
 });
 
-export function buildToolTimeline({ computeDiff = null } = {}) {
+export function buildToolTimeline({ computeDiff = null, onActivityToggle = null } = {}) {
   const items = new Map();
   const openIds = new Set();
+  let pendingLazyEntries = null;
   let thinkingText = "";
   let thinkingState = "idle";
   let userToggledActivity = false;
   let expectedActivityOpen = false;
+  let hasFailedEntry = false;
 
   const thinkingBody = el("div", { class: "chat-thinking-body" });
   const thinkingSummary = el("summary", { class: "chat-thinking-summary" }, THINKING_SUMMARY_LABEL.idle);
@@ -39,6 +43,21 @@ export function buildToolTimeline({ computeDiff = null } = {}) {
 
   const wrapper = el("div", { class: "chat-timeline", hidden: true }, thinkingDetails, activityDetails);
 
+  function materializeLazyRows() {
+    if (!pendingLazyEntries) return;
+    const entries = pendingLazyEntries;
+    pendingLazyEntries = null;
+    for (const [key, entry] of entries) {
+      const node = buildToolRow(entry, {
+        isOpen: false,
+        onToggle: handleRowToggle,
+        computeDiff,
+      });
+      items.set(key, { entry, node });
+      list.append(node);
+    }
+  }
+
   summary.addEventListener("click", () => {
     userToggledActivity = true;
   });
@@ -47,11 +66,14 @@ export function buildToolTimeline({ computeDiff = null } = {}) {
       userToggledActivity = true;
     }
     expectedActivityOpen = activityDetails.open;
+    if (activityDetails.open) materializeLazyRows();
+    if (typeof onActivityToggle === "function") onActivityToggle(activityDetails.open);
   });
 
   function setActivityOpen(nextOpen) {
     const open = Boolean(nextOpen);
     expectedActivityOpen = open;
+    if (open) materializeLazyRows();
     activityDetails.open = open;
   }
 
@@ -72,23 +94,28 @@ export function buildToolTimeline({ computeDiff = null } = {}) {
     else openIds.delete(id);
   }
 
+  function allEntries() {
+    if (pendingLazyEntries) return [...pendingLazyEntries.values()];
+    return [...items.values()].map((item) => item.entry);
+  }
+
   function updateActivitySummary() {
-    const all = [...items.values()].map((item) => item.entry);
+    const all = allEntries();
     activityDetails.hidden = all.length === 0;
     syncVisibility();
-    if (!all.length) return;
+    if (!all.length) {
+      hasFailedEntry = false;
+      activityDetails.className = "chat-activity";
+      return;
+    }
 
-    const active = all.filter(isEntryActive).length;
-    const failed = all.filter(isEntryFailed).length;
-    const label = active > 0
-      ? `Activity · ${active} running (${all.length} total)`
-      : failed > 0
-        ? `Activity · ${all.length} ${all.length === 1 ? "event" : "events"} (${failed} failed)`
-        : `Activity · ${all.length} ${all.length === 1 ? "event" : "events"}`;
-    summary.textContent = label;
+    hasFailedEntry = all.some(isEntryFailed);
+    activityDetails.className = hasFailedEntry ? "chat-activity is-error" : "chat-activity";
+    summary.textContent = formatActivitySummary(all);
   }
 
   function upsertRow(key, ev) {
+    materializeLazyRows();
     const existing = items.get(key);
     const prevEntry = existing?.entry;
     const nextEntry = mergeToolEntry(prevEntry || {}, { ...ev, id: key });
@@ -130,7 +157,15 @@ export function buildToolTimeline({ computeDiff = null } = {}) {
     node: wrapper,
     open(isOpen = true) { setActivityOpen(isOpen); },
     autoOpen() { if (!userToggledActivity) setActivityOpen(true); },
-    autoCollapse() { if (!userToggledActivity && openIds.size === 0) setActivityOpen(false); },
+    autoCollapse() {
+      if (userToggledActivity || openIds.size > 0) return;
+      // Keep Activity open when any tool failed so failures are never hidden silently.
+      if (hasFailedEntry) {
+        setActivityOpen(true);
+        return;
+      }
+      setActivityOpen(false);
+    },
     openThinking() { thinkingDetails.open = true; },
     setThinking(text) {
       const next = typeof text === "string" ? text : "";
@@ -149,9 +184,10 @@ export function buildToolTimeline({ computeDiff = null } = {}) {
       updateActivitySummary();
       return true;
     },
-    setHistorical(events) {
+    setHistorical(events, { lazy = false } = {}) {
       items.clear();
       openIds.clear();
+      pendingLazyEntries = null;
       list.replaceChildren();
       thinkingText = "";
       thinkingState = "idle";
@@ -172,21 +208,29 @@ export function buildToolTimeline({ computeDiff = null } = {}) {
       }
 
       renderThinking();
-      for (const [key, entry] of mergedEntries) {
-        const node = buildToolRow(entry, {
-          isOpen: false,
-          onToggle: handleRowToggle,
-          computeDiff,
-        });
-        items.set(key, { entry, node });
-        list.append(node);
+      const anyFailed = [...mergedEntries.values()].some(isEntryFailed);
+      if (lazy && !anyFailed) {
+        pendingLazyEntries = mergedEntries;
+      } else {
+        for (const [key, entry] of mergedEntries) {
+          const node = buildToolRow(entry, {
+            isOpen: false,
+            onToggle: handleRowToggle,
+            computeDiff,
+          });
+          items.set(key, { entry, node });
+          list.append(node);
+        }
       }
       updateActivitySummary();
+      if (anyFailed) setActivityOpen(true);
     },
-    count: () => items.size,
-    hasContent: () => items.size > 0 || Boolean(thinkingText),
+    count: () => (pendingLazyEntries ? pendingLazyEntries.size : items.size),
+    hasFailed: () => hasFailedEntry,
+    hasContent: () => (pendingLazyEntries ? pendingLazyEntries.size : items.size) > 0 || Boolean(thinkingText),
     hasOpenRows: () => openIds.size > 0,
     isUserToggled: () => userToggledActivity,
+    isActivityOpen: () => Boolean(activityDetails.open),
   };
 }
 
@@ -244,20 +288,77 @@ export function buildApprovalCard(ev, onDecide) {
   return card;
 }
 
-export function renderHistoricalTurn(turn) {
+function renderBubbleContent(turn, events) {
+  const status = resolveHistoricalTurnStatus(turn, events);
+  const reconstructed = Array.isArray(events) ? reconstructTextFromEvents(events) : null;
+  const responseText = reconstructed !== null ? reconstructed : (turn.response || "");
+
+  if (status === TURN_STATUS.FAILED) {
+    const err = errorLine(turn.error_message || "Turn failed");
+    return responseText ? [renderMarkdown(responseText), err] : [err];
+  }
+  if (status === TURN_STATUS.STOPPED) {
+    const note = responseText
+      ? el("p", { class: "muted small chat-stopped-note" }, "Stopped")
+      : el("span", { class: "muted small" }, "Stopped");
+    return responseText ? [renderMarkdown(responseText), note] : [note];
+  }
+  if (!responseText) {
+    return [el("span", { class: "muted small" }, "(empty response)")];
+  }
+  return [renderMarkdown(responseText)];
+}
+
+export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = null } = {}) {
   const nodes = [];
   if (turn.prompt) {
     nodes.push(el("article", { class: "chat-msg chat-msg--user" },
       el("div", { class: "chat-msg-bubble" },
         el("div", { class: "chat-msg-text" }, turn.prompt))));
   }
-  const timeline = buildToolTimeline();
-  const timelineId = turn.id != null ? `chat-timeline-${turn.id}` : null;
-  if (timelineId) timeline.node.setAttribute("id", timelineId);
 
   let loadedEvents = false;
   let eventsBtn = null;
-  if (turn.id && typeof api.interactionEvents === "function") {
+  const bubble = el("div", { class: "chat-msg-bubble" });
+
+  const timeline = buildToolTimeline({
+    onActivityToggle(isOpen) {
+      if (eventsBtn) eventsBtn.setAttribute("aria-expanded", String(Boolean(isOpen)));
+    },
+  });
+  const timelineId = turn.id != null ? `chat-timeline-${turn.id}` : null;
+  if (timelineId) timeline.node.setAttribute("id", timelineId);
+
+  function syncToggleLabel() {
+    if (!eventsBtn) return;
+    if (!timeline.hasContent()) {
+      eventsBtn.textContent = "No activity";
+      eventsBtn.setAttribute("aria-expanded", "false");
+      return;
+    }
+    if (timeline.count() > 0) {
+      eventsBtn.textContent = `Activity (${timeline.count()})`;
+      eventsBtn.setAttribute("aria-expanded", String(timeline.isActivityOpen()));
+    } else {
+      eventsBtn.textContent = "Thinking";
+      eventsBtn.setAttribute("aria-expanded", String(!timeline.node.hidden));
+    }
+  }
+
+  function applyLoadedEvents(list, { expand = false } = {}) {
+    loadedEvents = true;
+    bubble.replaceChildren(...renderBubbleContent(turn, list));
+    if (list.length) {
+      timeline.setHistorical(list, { lazy: !expand });
+      if (expand && timeline.hasContent()) {
+        if (timeline.count() > 0) timeline.open(true);
+        else timeline.openThinking();
+      }
+    }
+    syncToggleLabel();
+  }
+
+  if (turn.id != null && typeof loadEvents === "function") {
     eventsBtn = el("button", {
       type: "button",
       class: "btn btn-sm chat-events-toggle",
@@ -267,49 +368,44 @@ export function renderHistoricalTurn(turn) {
     eventsBtn.addEventListener("click", async () => {
       if (loadedEvents) {
         if (!timeline.hasContent()) return;
-        timeline.node.hidden = !timeline.node.hidden;
-        const expanded = !timeline.node.hidden;
-        eventsBtn.setAttribute("aria-expanded", String(expanded));
-        if (expanded) {
-          if (timeline.count() > 0) timeline.open(true);
-          else timeline.openThinking();
+        if (timeline.count() > 0) {
+          const nextOpen = !timeline.isActivityOpen();
+          timeline.node.hidden = false;
+          timeline.open(nextOpen);
+          eventsBtn.setAttribute("aria-expanded", String(nextOpen));
+        } else {
+          timeline.node.hidden = !timeline.node.hidden;
+          const expanded = !timeline.node.hidden;
+          eventsBtn.setAttribute("aria-expanded", String(expanded));
+          if (expanded) timeline.openThinking();
         }
         return;
       }
       eventsBtn.disabled = true;
       eventsBtn.textContent = "Loading…";
       try {
-        const res = await api.interactionEvents(turn.id);
-        loadedEvents = true;
-        const list = (res && (res.items || res.events)) || [];
-        if (list.length) {
-          timeline.setHistorical(list);
-          if (!timeline.hasContent()) {
-            eventsBtn.textContent = "No activity";
-            eventsBtn.setAttribute("aria-expanded", "false");
-            return;
-          }
-          if (timeline.count() > 0) {
-            timeline.open(true);
-            eventsBtn.textContent = `Activity (${timeline.count()})`;
-          } else {
-            timeline.openThinking();
-            eventsBtn.textContent = "Thinking";
-          }
-          eventsBtn.setAttribute("aria-expanded", "true");
-        } else {
-          eventsBtn.textContent = "No activity";
+        const result = await loadEvents(turn.id);
+        if (result?.status === "failed") {
+          eventsBtn.textContent = "Activity unavailable";
           eventsBtn.setAttribute("aria-expanded", "false");
           return;
         }
+        const list = Array.isArray(result) ? result : (result?.items || result?.events || []);
+        applyLoadedEvents(list, { expand: true });
       } catch {
         eventsBtn.textContent = "Activity unavailable";
         eventsBtn.setAttribute("aria-expanded", "false");
-        return;
       } finally {
         eventsBtn.disabled = false;
       }
     });
+  }
+
+  bubble.replaceChildren(...renderBubbleContent(turn, initialEvents));
+  if (Array.isArray(initialEvents)) {
+    applyLoadedEvents(initialEvents, { expand: false });
+  } else if (Array.isArray(turn._turnRecord?.events) && turn._turnRecord.events.length > 0) {
+    applyLoadedEvents(turn._turnRecord.events, { expand: false });
   }
 
   const metaParts = [
@@ -318,18 +414,17 @@ export function renderHistoricalTurn(turn) {
     turn.latency_ms != null ? el("span", { class: "mono" }, durationLabel(turn.latency_ms)) : null,
     turn.received_at ? el("span", { class: "mono" }, timeLabel(turn.received_at)) : null,
   ];
-  const body = turn.status === "failed" && !turn.response
-    ? errorLine(turn.error_message || "Turn failed")
-    : turn.status === "stopped" && !turn.response
-      ? el("span", { class: "muted small" }, "Stopped")
-      : renderMarkdown(turn.response || "");
 
-  nodes.push(el("article", { class: "chat-msg chat-msg--assistant" },
+  const assistantNode = el("article", { class: "chat-msg chat-msg--assistant" },
     timeline.node,
-    el("div", { class: "chat-msg-bubble" },
-      body,
-      turn.status === "failed" && turn.response ? errorLine(turn.error_message || "Turn failed") : null,
-      turn.status === "stopped" && turn.response ? el("p", { class: "muted small chat-stopped-note" }, "Stopped") : null),
-    el("div", { class: "chat-msg-meta" }, rowMeta(metaParts), eventsBtn)));
+    bubble,
+    el("div", { class: "chat-msg-meta" }, rowMeta(metaParts), eventsBtn));
+
+  assistantNode.hydrateEvents = (items) => {
+    if (!Array.isArray(items) || loadedEvents) return;
+    applyLoadedEvents(items, { expand: false });
+  };
+
+  nodes.push(assistantNode);
   return nodes;
 }

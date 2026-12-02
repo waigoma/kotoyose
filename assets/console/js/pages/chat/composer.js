@@ -114,6 +114,11 @@ function buildOptions(chat, settingsSaver) {
     toggle.setAttribute("aria-expanded", String(!bar.hidden));
   });
 
+  chat.closeOptions = () => {
+    bar.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+  };
+
   chat.syncCwdControls = function() {
     const info = aliasInfo(config, chat.modelSelect.value);
     const preset = info.preset;

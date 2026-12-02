@@ -35,9 +35,9 @@ test("classifyUnifiedLines categorizes diff headers, hunks, additions, deletions
     { type: "meta", text: "--- a/f.js" },
     { type: "meta", text: "+++ b/f.js" },
     { type: "hunk", text: "@@ -1,2 +1,2 @@" },
-    { type: "context", text: " same" },
-    { type: "remove", text: "-old" },
-    { type: "add", text: "+new" },
+    { type: "context", text: " same", oldLine: 1, newLine: 1 },
+    { type: "remove", text: "-old", oldLine: 2, newLine: null },
+    { type: "add", text: "+new", oldLine: null, newLine: 2 },
   ]);
 });
 
@@ -66,7 +66,11 @@ test("renders_added_and_removed_lines", () => {
   assert.ok(added.some((el) => el.textContent.includes("+") && el.textContent.includes("const c = 4;")));
   assert.ok(removed.every((el) => el.querySelectorAll("span").some((s) => s.className.includes("sr-only") && s.textContent.includes("Removed"))));
   assert.ok(added.every((el) => el.querySelectorAll("span").some((s) => s.className.includes("sr-only") && s.textContent.includes("Added"))));
-  assert.ok(lines[0].querySelectorAll("span").some((s) => s.className.includes("diff-ln") && s.textContent === "1"));
+  assert.equal(
+    lines[0].querySelectorAll("span").filter((s) => s.className.includes("diff-ln")).length,
+    0,
+    "Snippet old_text/new_text without file offsets must omit misleading hunk-relative line numbers",
+  );
   assert.equal(node.querySelectorAll("script").length, 0, "Untrusted text must stay textContent");
 });
 
@@ -110,10 +114,10 @@ test("classifyUnifiedLines treats ---/+++ inside hunks as remove/add, not meta",
     { type: "meta", text: "--- a/a.sql" },
     { type: "meta", text: "+++ b/a.sql" },
     { type: "hunk", text: "@@ -1,3 +1,3 @@" },
-    { type: "context", text: " select 1;" },
-    { type: "remove", text: "--- old sql comment" },
-    { type: "remove", text: "----" },
-    { type: "add", text: "+++i" },
+    { type: "context", text: " select 1;", oldLine: 1, newLine: 1 },
+    { type: "remove", text: "--- old sql comment", oldLine: 2, newLine: null },
+    { type: "remove", text: "----", oldLine: 3, newLine: null },
+    { type: "add", text: "+++i", oldLine: null, newLine: 2 },
   ]);
 });
 
@@ -146,6 +150,33 @@ test("renderDiff renders unified diff as-is with colouring and omits absent path
   assert.ok(lines[0].className.includes("diff-line--hunk"));
   assert.ok(lines[1].className.includes("diff-line--remove"));
   assert.ok(lines[2].className.includes("diff-line--add"));
-  assert.equal(lines[1].textContent, "-before");
-  assert.equal(lines[2].textContent, "+after");
+  assert.equal(lines[1].querySelectorAll("span").find((s) => s.className.includes("diff-code"))?.textContent, "-before");
+  assert.equal(lines[2].querySelectorAll("span").find((s) => s.className.includes("diff-code"))?.textContent, "+after");
+});
+
+test("diff-view drops trailing empty line from trailing newline and uses real file line numbers from unified hunks", () => {
+  const computed = computeLineDiff("line three\n", "line three (edited)\n");
+  assert.equal(computed.mode, "lines");
+  assert.equal(computed.lines.length, 2, "Trailing newline must not create a bogus trailing empty context line");
+  assert.equal(computed.lines[0].type, "remove");
+  assert.equal(computed.lines[1].type, "add");
+
+  const parsed = classifyUnifiedLines("@@ -3,2 +3,2 @@\n-line three\n+line three (edited)\n reviewed\n");
+  assert.equal(parsed.length, 4, "Unified diff trailing newline must not emit trailing empty context line");
+  assert.equal(parsed[1].oldLine, 3);
+  assert.equal(parsed[2].newLine, 3);
+  assert.equal(parsed[3].oldLine, 4);
+  assert.equal(parsed[3].newLine, 4);
+
+  installFakeDom();
+  const node = renderDiff({
+    path: "notes.txt",
+    unified: "@@ -3,2 +3,2 @@\n-line three\n+line three (edited)\n reviewed\n",
+  });
+  const diffLines = node.querySelectorAll("div").filter(isDiffLine);
+  assert.equal(diffLines.length, 4);
+  const removeOldLn = diffLines[1].querySelectorAll("span").find((s) => s.className.includes("diff-ln--old"));
+  const addNewLn = diffLines[2].querySelectorAll("span").find((s) => s.className.includes("diff-ln--new"));
+  assert.equal(removeOldLn?.textContent, "3");
+  assert.equal(addNewLn?.textContent, "3");
 });

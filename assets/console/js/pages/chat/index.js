@@ -1,12 +1,15 @@
+// Thin composition root for the Console Chat page.
+// Session turn assembly, bounded event caching, and metric aggregation live in ./session-events.js.
+
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { errorLine, loadingState } from "../../components/states.js";
-import { computeSessionMetrics } from "./chat-metrics.js";
 import { mountContextPanel } from "./context-panel.js";
 import { parseRoute, pickInitialModel } from "./helpers.js";
 import { mountSidebar } from "./sidebar.js";
 import { mountComposer } from "./composer.js";
 import { mountConversation } from "./conversation.js";
+import { createSessionEventsStore } from "./session-events.js";
 import { mountStatusBar } from "./status-bar.js";
 import { mountStream } from "./stream.js";
 import { mountTabs } from "./tabs.js";
@@ -19,6 +22,7 @@ export async function renderChat(main, { config, rest }) {
   const initialRoute = parseRoute(rest);
 
   let disposed = false;
+  let lastEventsError = null;
 
   chat.conversationKey = initialRoute.conversationKey;
   chat.sourceProvider = initialRoute.provider;
@@ -26,14 +30,12 @@ export async function renderChat(main, { config, rest }) {
   chat.sessionTitle = null;
   chat.sessionCustomTitle = null;
   chat.turns = [];
-  chat.turnEvents = new Map();
-  chat.turnEventsInflight = new Set();
   chat.sessionLastModel = null;
   chat.attachments = [];
   chat.cwdValue = "";
   chat.effortValue = "";
-
   chat.isAlive = () => !disposed && main.isConnected;
+  chat.sessionEvents = createSessionEventsStore();
 
   const sidebar = mountSidebar(chat);
   mountComposer(chat);
@@ -44,57 +46,28 @@ export async function renderChat(main, { config, rest }) {
   const contextPanel = mountContextPanel();
   const statusBar = mountStatusBar();
 
-  chat.getSessionTurns = () => {
-    const list = chat.turns.slice();
-    const live = chat.conversationKey ? turnStore.get(chat.conversationKey) : null;
-    if (live) {
-      const alreadyListed = list.some((t) => (
-        t._turnRecord === live
-        || (live.interactionId != null && t.id === live.interactionId)
-      ));
-      if (!alreadyListed) {
-        list.push({
-          _turnRecord: live,
-          id: live.interactionId ?? null,
-          model: live.model || null,
-        });
-      }
-    }
-    return list;
-  };
-
   let tabs;
   chat.refreshInsights = () => {
     if (!chat.isAlive() && main.children.length === 0) return;
-    const metrics = computeSessionMetrics(chat.getSessionTurns(), chat.turnEvents);
+    const metrics = chat.sessionEvents.getMetrics(chat.conversationKey);
     statusBar.update(metrics);
     if (tabs?.activeTab() === "trajectory") trajectory.update(metrics.turnSummaries);
     if (tabs?.activeTab() === "context") contextPanel.update(metrics);
+    if (metrics.eventsError !== lastEventsError) {
+      lastEventsError = metrics.eventsError;
+      if (lastEventsError) {
+        chat.errorArea.replaceChildren(errorLine(`Could not load turn events: ${lastEventsError}`));
+      } else {
+        chat.errorArea.replaceChildren();
+      }
+    }
   };
 
-  chat.ensureTurnEvents = async () => {
-    if (typeof api.interactionEvents !== "function") return;
-    const pending = [];
-    for (const turn of chat.turns) {
-      if (turn.id == null || turn._turnRecord || Array.isArray(turn.events)) continue;
-      if (chat.turnEvents.has(turn.id) || chat.turnEventsInflight.has(turn.id)) continue;
-      chat.turnEventsInflight.add(turn.id);
-      pending.push(
-        api.interactionEvents(turn.id)
-          .then((res) => {
-            const items = (res && (res.items || res.events)) || [];
-            chat.turnEvents.set(turn.id, items);
-          })
-          .catch(() => {})
-          .finally(() => {
-            chat.turnEventsInflight.delete(turn.id);
-          }),
-      );
-    }
-    if (!pending.length) return;
-    await Promise.allSettled(pending);
-    if (chat.isAlive()) chat.refreshInsights();
-  };
+  const unsubscribeSessionEvents = chat.sessionEvents.subscribe(() => {
+    if (!chat.isAlive()) return;
+    chat.hydrateHistoricalTurns?.();
+    chat.refreshInsights();
+  });
 
   tabs = mountTabs(chat, {
     panels: {
@@ -105,20 +78,19 @@ export async function renderChat(main, { config, rest }) {
     onChange(tabId) {
       chat.refreshInsights();
       if (tabId === "trajectory" || tabId === "context") {
-        void chat.ensureTurnEvents();
+        void chat.sessionEvents.ensureAllEvents();
       }
     },
   });
 
   chat.resetPanels = () => {
-    chat.turnEvents.clear();
-    chat.turnEventsInflight.clear();
+    lastEventsError = null;
+    chat.sessionEvents.reset();
     trajectory.reset();
     tabs.reset();
     chat.refreshInsights();
   };
 
-  // Assemble workspace
   const stage = el("section", { class: "card chat-stage", "aria-label": "Active conversation" },
     el("header", { class: "card-head chat-header" },
       el("div", { class: "chat-header-left" }, chat.titleWrap, chat.settingsMeta, chat.renameBtn),
@@ -140,7 +112,6 @@ export async function renderChat(main, { config, rest }) {
   chat.refreshInsights();
 
   sidebar.restore();
-  // Initial load: sessions list + live turns + current conversation if specified in URL
   const tasks = [chat.loadSessions(), turnStore.syncActiveTurns()];
   if (chat.conversationKey) {
     chat.messagesEl.replaceChildren(loadingState("Loading conversation…"));
@@ -152,6 +123,7 @@ export async function renderChat(main, { config, rest }) {
         });
         if (!chat.isAlive()) return;
         chat.turns = (detail && detail.turns) || [];
+        chat.sessionEvents.setTurns(chat.turns);
         chat.sessionTitle = detail?.title || null;
         chat.sessionCustomTitle = detail?.custom_title || null;
         chat.cwdValue = detail?.settings?.cwd || "";
@@ -165,7 +137,7 @@ export async function renderChat(main, { config, rest }) {
         chat.renderTurns();
         chat.bindLiveTurn(chat.conversationKey);
         chat.refreshInsights();
-        void chat.ensureTurnEvents();
+        void chat.sessionEvents.ensureAllEvents();
         await chat.syncHandoffBanner();
         chat.renderSessionList();
         chat.syncSendButton();
@@ -183,6 +155,7 @@ export async function renderChat(main, { config, rest }) {
   await Promise.allSettled(tasks);
 
   return function cleanup() {
+    unsubscribeSessionEvents();
     sidebar.cleanup();
     chat.composerCleanup?.();
     chat.streamCleanup?.();

@@ -4,6 +4,8 @@ import { el, preservingFocus } from "../../core/dom.js";
 import { emptyState } from "../../components/states.js";
 import { count, timeLabel } from "../../core/format.js";
 import { chatHash, enc } from "./helpers.js";
+import { mergeProvisionalSessions } from "./session-events.js";
+import { normalizeSessionLiveStatus } from "./turn-status.js";
 import { turnStore, TURN_STATUS, TURN_STATUS_META } from "./turn-store.js";
 
 const SESSION_LIMIT = 50;
@@ -43,20 +45,22 @@ export function mountSidebar(chat) {
     const scrollTop = listWrap.scrollTop;
     listFooter.replaceChildren();
     listFooter.hidden = true;
-    if (!sessions.length) {
+    const displaySessions = mergeProvisionalSessions(sessions, turnStore.provisionalSessions(), sidebarQuery);
+    if (!displaySessions.length) {
       listWrap.replaceChildren(emptyState(
         sidebarQuery.trim() ? `No matches for "${sidebarQuery.trim()}".` : "No conversations yet."));
       return;
     }
     const statuses = turnStore.statuses();
     preservingFocus(listWrap, () => {
-      listWrap.replaceChildren(...sessions.map((item) => {
+      listWrap.replaceChildren(...displaySessions.map((item) => {
         const selected = Boolean(chat.conversationKey && item.conversation_key === chat.conversationKey
           && (!chat.sourceRuntimeSessionId || item.runtime_session_id === chat.sourceRuntimeSessionId));
         const hasStoreRecord = Boolean(item.conversation_key && turnStore.get(item.conversation_key));
-        const liveStatus = hasStoreRecord
+        const rawStatus = hasStoreRecord
           ? (statuses.get(item.conversation_key) || null)
           : (statuses.get(item.conversation_key) || item.live_status || (item.is_active ? TURN_STATUS.RUNNING : null));
+        const liveStatus = normalizeSessionLiveStatus(rawStatus, item);
         const statusMeta = liveStatus ? TURN_STATUS_META[liveStatus] : null;
         const showStatus = Boolean(statusMeta?.badge);
         const statusDot = showStatus ? dot(statusMeta.tone) : null;

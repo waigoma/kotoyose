@@ -4,7 +4,9 @@ import { confirmButton } from "../../components/confirm.js";
 import { errorLine } from "../../components/states.js";
 import { executionsHref, replaceChatHash } from "./helpers.js";
 import { formatBytes } from "./attachments.js";
+import { TURN_EVENTS_STATE } from "./session-events.js";
 import { renderHistoricalTurn } from "./timeline.js";
+import { isCancelledTurn } from "./turn-status.js";
 import { turnStore } from "./turn-store.js";
 
 export function mountConversation(chat) {
@@ -181,12 +183,47 @@ export function mountConversation(chat) {
     chat.refreshInsights?.();
   };
 
+  const historicalViewsById = new Map();
+
+  chat.hydrateHistoricalTurns = function() {
+    if (!chat.sessionEvents) return;
+    for (const [turnId, node] of historicalViewsById) {
+      const state = chat.sessionEvents.getTurnEventsState(turnId);
+      if (state.status === TURN_EVENTS_STATE.LOADED && Array.isArray(state.items)) {
+        node.hydrateEvents?.(state.items);
+        const turn = chat.turns.find((t) => t.id === turnId);
+        if (turn && isCancelledTurn(turn, state.items) && chat.conversationKey) {
+          turnStore.reconcileStopped(chat.conversationKey, turnId);
+        }
+      }
+    }
+  };
+
   chat.renderTurns = function() {
+    historicalViewsById.clear();
     if (!chat.turns.length) {
       chat.renderWelcome();
       return;
     }
-    chat.messagesEl.replaceChildren(...chat.turns.flatMap((turn) => renderHistoricalTurn(turn)));
+    const loadEvents = chat.sessionEvents
+      ? (turnId) => chat.sessionEvents.loadTurnEvents(turnId)
+      : null;
+    const nodes = chat.turns.flatMap((turn) => {
+      const cachedState = turn.id != null && chat.sessionEvents
+        ? chat.sessionEvents.getTurnEventsState(turn.id)
+        : null;
+      const initialEvents = cachedState?.status === TURN_EVENTS_STATE.LOADED ? cachedState.items : null;
+      if (isCancelledTurn(turn, initialEvents) && chat.conversationKey) {
+        turnStore.reconcileStopped(chat.conversationKey, turn.id);
+      }
+      const rendered = renderHistoricalTurn(turn, { initialEvents, loadEvents });
+      const assistantNode = rendered[rendered.length - 1];
+      if (turn.id != null && assistantNode?.hydrateEvents) {
+        historicalViewsById.set(turn.id, assistantNode);
+      }
+      return rendered;
+    });
+    chat.messagesEl.replaceChildren(...nodes);
     chat.scrollToBottom(true);
     chat.refreshInsights?.();
   };

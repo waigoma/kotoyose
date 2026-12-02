@@ -2,6 +2,7 @@
 
 import { TURN_STATUS } from "./turn-status.js";
 import { mergeUsage } from "./chat-metrics.js";
+import { TEXT_BREAK_EVENT_KINDS, appendTextWithBreak } from "./tool-event.js";
 
 export function createTurnRecord({
   conversationKey,
@@ -40,6 +41,8 @@ export function createTurnRecord({
     title,
     prompt,
     attachments,
+    insightsVersion: 0,
+    needsParagraphBreak: false,
   };
 }
 
@@ -145,14 +148,21 @@ function recordEventLog(record, ev, frameSeq) {
 
 function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
   const record = entry.record;
-  switch (parsed.kind) {
+  const kind = parsed.kind || parsed.type || "";
+  if (TEXT_BREAK_EVENT_KINDS.has(kind) && record.text.length > 0) {
+    record.needsParagraphBreak = true;
+  }
+  switch (kind) {
     case "turn_started":
       if (parsed.turn_id && !record.turnId) record.turnId = parsed.turn_id;
       if (parsed.interaction_id !== undefined && parsed.interaction_id !== null) {
         record.interactionId = parsed.interaction_id;
       }
-      if (parsed.context_breakdown) record.contextBreakdown = parsed.context_breakdown;
-      recordEventLog(record, parsed, frameSeq);
+      if (parsed.context_breakdown && typeof parsed.context_breakdown === "object") {
+        record.contextBreakdown = parsed.context_breakdown;
+      }
+      recordEventLog(record, { ...parsed, kind: "turn_started" }, frameSeq);
+      record.insightsVersion += 1;
       if (entry.cancelRequested && record.turnId) {
         effects.push({ type: "trigger_cancel" });
       }
@@ -161,6 +171,7 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
       if (typeof parsed.text === "string" && parsed.text) {
         record.thinking += parsed.text;
         recordEventLog(record, parsed, frameSeq);
+        record.insightsVersion += 1;
         if (record.status === TURN_STATUS.AWAITING_APPROVAL && !isReplayedFrame(entry, frameSeq)) {
           record.status = TURN_STATUS.RUNNING;
         }
@@ -169,14 +180,17 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
     case "usage":
       record.usage = mergeUsage(record.usage, parsed);
       recordEventLog(record, parsed, frameSeq);
+      record.insightsVersion += 1;
       return;
     case "permission_request":
       recordEventLog(record, parsed, frameSeq);
+      record.insightsVersion += 1;
       applyPermissionRequest(entry, parsed, frameSeq, effects);
       return;
     default:
       record.events.push(parsed);
       recordEventLog(record, parsed, frameSeq);
+      record.insightsVersion += 1;
       return;
   }
 }
@@ -206,6 +220,7 @@ export function applyTurnFrame(entry, frame) {
   if (parsed.error) {
     record.cancelling = false;
     record.finishedAt = Date.now();
+    record.insightsVersion += 1;
     if (parsed.error.code === "cancelled") {
       record.status = TURN_STATUS.STOPPED;
       record.error = null;
@@ -229,13 +244,19 @@ export function applyTurnFrame(entry, frame) {
 
   const delta = parsed.choices?.[0]?.delta?.content;
   if (typeof delta === "string" && delta) {
-    if (record.firstTokenAt === null) record.firstTokenAt = Date.now();
-    record.text += delta;
+    if (record.firstTokenAt === null) {
+      record.firstTokenAt = Date.now();
+    }
+    record.text = appendTextWithBreak(record.text, delta, record.needsParagraphBreak);
+    record.needsParagraphBreak = false;
     if (record.status === TURN_STATUS.AWAITING_APPROVAL && !isReplayedFrame(entry, frame.id)) {
       record.status = TURN_STATUS.RUNNING;
     }
   }
-  if (parsed.usage) record.usage = mergeUsage(record.usage, parsed.usage);
+  if (parsed.usage) {
+    record.usage = mergeUsage(record.usage, parsed.usage);
+    record.insightsVersion += 1;
+  }
   return { control: "ok", effects };
 }
 
@@ -244,6 +265,7 @@ export function applyRecordCompleted(entry, targetStatus) {
   record.finishedAt = Date.now();
   record.cancelling = false;
   record.status = targetStatus;
+  record.insightsVersion += 1;
   entry.unread = targetStatus === TURN_STATUS.DONE_UNREAD;
 }
 
@@ -253,5 +275,6 @@ export function applyRecordFailed(entry, message, { markUnread }) {
   record.status = TURN_STATUS.FAILED;
   record.cancelling = false;
   record.finishedAt = Date.now();
+  record.insightsVersion += 1;
   entry.unread = markUnread;
 }

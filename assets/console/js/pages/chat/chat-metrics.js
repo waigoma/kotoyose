@@ -1,10 +1,16 @@
 // Pure, DOM-free session metric and context-breakdown calculations for Console Chat.
-// All formulas (steps, tok/s with 0.5 s floor, tokens, cache %, context %, remainder) live here.
+// All formulas (steps, tok/s with 0.5 s floor, tokens, cache %, context %, remainder, tone thresholds) live here.
 
 import { normalizeToolEvent } from "./tool-event.js";
 
 /** Minimum elapsed time (ms) between first token and completion required to report tok/s. */
 export const MIN_TOK_PER_SEC_ELAPSED_MS = 500;
+
+/** Shared context occupancy tone thresholds (ordered highest-first, policy as data). */
+export const CONTEXT_TONE_THRESHOLDS = Object.freeze([
+  Object.freeze({ minPercent: 90, tone: "is-critical" }),
+  Object.freeze({ minPercent: 75, tone: "is-warning" }),
+]);
 
 const USAGE_NUMERIC_FIELDS = Object.freeze([
   "prompt_tokens",
@@ -25,6 +31,25 @@ export const CONTEXT_BREAKDOWN_ROWS = Object.freeze([
 
 function finiteNumber(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Return the shared CSS tone class (`"is-critical"`, `"is-warning"`, or `""`) for occupancy %. */
+export function contextOccupancyTone(percent) {
+  if (typeof percent !== "number" || !Number.isFinite(percent)) return "";
+  for (const entry of CONTEXT_TONE_THRESHOLDS) {
+    if (percent >= entry.minPercent) return entry.tone;
+  }
+  return "";
+}
+
+/** Format token counts compactly for the status bar (exact below 1,000; 1.5k / 512k / 1.2M above). */
+export function formatCompactTokens(value) {
+  const num = finiteNumber(value);
+  if (num === null) return "—";
+  if (num < 1000) return String(Math.round(num));
+  if (num < 10_000) return `${(num / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  if (num < 1_000_000) return `${Math.round(num / 1000)}k`;
+  return `${(num / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
 }
 
 /** Convert an epoch-ms number or ISO date string to epoch ms, or null if unknown. */
@@ -84,24 +109,43 @@ function extractEventPayload(raw) {
   return raw.payload && typeof raw.payload === "object" ? raw.payload : raw;
 }
 
-/** Resolve the single canonical event array for a turn without double-counting. */
-export function resolveTurnEvents(turn, eventsByTurnId = null) {
-  if (!turn || typeof turn !== "object") return [];
+/**
+ * Resolve the single canonical event array for a turn without double-counting,
+ * along with whether the events for this turn are known (`known: boolean`).
+ */
+export function resolveTurnEventsEntry(turn, eventsByTurnId = null) {
+  if (!turn || typeof turn !== "object") return { events: [], known: true };
   if (turn.id != null && eventsByTurnId?.has?.(turn.id)) {
     const cached = eventsByTurnId.get(turn.id);
-    if (Array.isArray(cached)) return cached;
+    if (Array.isArray(cached)) return { events: cached, known: true };
+    if (cached && typeof cached === "object") {
+      if (cached.status === "loaded" && Array.isArray(cached.items)) {
+        return { events: cached.items, known: true };
+      }
+      return { events: [], known: false };
+    }
   }
-  if (Array.isArray(turn.events) && turn.events.length > 0) return turn.events;
+  if (Array.isArray(turn.events) && turn.events.length > 0) return { events: turn.events, known: true };
   const rec = turn._turnRecord || null;
-  if (Array.isArray(rec?.eventLog) && rec.eventLog.length > 0) return rec.eventLog;
-  if (Array.isArray(rec?.events) && rec.events.length > 0) return rec.events;
-  if (Array.isArray(turn.eventLog) && turn.eventLog.length > 0) return turn.eventLog;
-  if (Array.isArray(turn.events)) return turn.events;
-  return [];
+  if (Array.isArray(rec?.eventLog) && rec.eventLog.length > 0) return { events: rec.eventLog, known: true };
+  if (Array.isArray(rec?.events) && rec.events.length > 0) return { events: rec.events, known: true };
+  if (rec) return { events: [], known: true };
+  if (Array.isArray(turn.eventLog) && turn.eventLog.length > 0) return { events: turn.eventLog, known: true };
+  if (Array.isArray(turn.events)) return { events: turn.events, known: true };
+  // Historical turn with a DB id whose events have not been provided in eventsByTurnId
+  if (turn.id != null && eventsByTurnId != null) {
+    return { events: [], known: false };
+  }
+  return { events: [], known: true };
+}
+
+/** Resolve the single canonical event array for a turn without double-counting. */
+export function resolveTurnEvents(turn, eventsByTurnId = null) {
+  return resolveTurnEventsEntry(turn, eventsByTurnId).events;
 }
 
 /** Extract normalized metrics, usage, context breakdown, and step count for a single turn. */
-export function extractTurnSummary(turn, rawEvents = null) {
+export function extractTurnSummary(turn, rawEvents = null, { eventsKnown = true } = {}) {
   const rec = turn?._turnRecord || null;
   const events = Array.isArray(rawEvents) ? rawEvents : resolveTurnEvents(turn);
 
@@ -146,6 +190,7 @@ export function extractTurnSummary(turn, rawEvents = null) {
     usage,
     contextBreakdown,
     stepCount,
+    eventsKnown: Boolean(eventsKnown),
     events,
   };
 }
@@ -204,7 +249,8 @@ export function computeContextOccupancy(contextTokens, contextWindow) {
 
 /**
  * Compute Context tab breakdown rows from `turn_started.context_breakdown` plus the
- * "Conversation and CLI internals" remainder (`context_tokens − Σ known`) when `context_tokens` is known.
+ * "Conversation and CLI internals" remainder (`context_tokens − Σ known`) ONLY when both
+ * `context_tokens` and the static breakdown are known.
  */
 export function computeContextBreakdown(contextTokens, rawBreakdown) {
   const hasBreakdown = Boolean(rawBreakdown && typeof rawBreakdown === "object");
@@ -218,7 +264,7 @@ export function computeContextBreakdown(contextTokens, rawBreakdown) {
     ? rawBreakdown.mcp_servers.filter((name) => typeof name === "string" && name.trim().length > 0)
     : [];
   const ctxTokens = finiteNumber(contextTokens);
-  const remainder = ctxTokens !== null ? Math.max(0, ctxTokens - knownSum) : null;
+  const remainder = hasBreakdown && ctxTokens !== null ? Math.max(0, ctxTokens - knownSum) : null;
 
   return {
     available: hasBreakdown,
@@ -229,14 +275,53 @@ export function computeContextBreakdown(contextTokens, rawBreakdown) {
   };
 }
 
+function getMemoizedTurnSummary(turn, eventsByTurnId, memo) {
+  const { events, known } = resolveTurnEventsEntry(turn, eventsByTurnId);
+  const rec = turn?._turnRecord || null;
+  const version = rec?.insightsVersion ?? null;
+  const eventCount = events.length;
+
+  if (memo && turn && typeof turn === "object") {
+    const cached = memo.get(turn);
+    if (
+      cached
+      && cached.eventsRef === events
+      && cached.eventCount === eventCount
+      && cached.known === known
+      && cached.recRef === rec
+      && cached.version === version
+      && cached.usageRef === turn.usage
+      && cached.breakdownRef === turn.context_breakdown
+    ) {
+      return cached.summary;
+    }
+  }
+
+  const summary = extractTurnSummary(turn, events, { eventsKnown: known });
+  if (memo && turn && typeof turn === "object") {
+    memo.set(turn, {
+      eventsRef: events,
+      eventCount,
+      known,
+      recRef: rec,
+      version,
+      usageRef: turn.usage,
+      breakdownRef: turn.context_breakdown,
+      summary,
+    });
+  }
+  return summary;
+}
+
 /**
  * Compute all session-level metrics (for the Status bar, Context tab, and Trajectory headers).
  */
-export function computeSessionMetrics(turns = [], eventsByTurnId = null) {
+export function computeSessionMetrics(turns = [], eventsByTurnId = null, { memo = null } = {}) {
   const list = Array.isArray(turns) ? turns : [];
-  const turnSummaries = list.map((turn) => extractTurnSummary(turn, resolveTurnEvents(turn, eventsByTurnId)));
+  const turnSummaries = list.map((turn) => getMemoizedTurnSummary(turn, eventsByTurnId, memo));
 
-  let stepCount = 0;
+  let stepCountSum = 0;
+  let allStepsKnown = true;
   let totalTokensSum = 0;
   let hasAnyTokens = false;
   let promptSum = 0;
@@ -246,7 +331,8 @@ export function computeSessionMetrics(turns = [], eventsByTurnId = null) {
   let latestBreakdown = null;
 
   for (const summary of turnSummaries) {
-    stepCount += summary.stepCount;
+    if (!summary.eventsKnown) allStepsKnown = false;
+    stepCountSum += summary.stepCount;
     if (summary.contextBreakdown) latestBreakdown = summary.contextBreakdown;
 
     const u = summary.usage;
@@ -286,8 +372,10 @@ export function computeSessionMetrics(turns = [], eventsByTurnId = null) {
 
   return {
     turnCount: turnSummaries.length,
-    stepCount,
+    stepsKnown: allStepsKnown,
+    stepCount: allStepsKnown ? stepCountSum : null,
     totalTokens: hasAnyTokens ? totalTokensSum : null,
+    cachedTokens: cacheReadSum,
     tokensPerSecond,
     cacheHitRatio: cacheHit ? cacheHit.ratio : null,
     cacheHitPercent: cacheHit ? cacheHit.percent : null,

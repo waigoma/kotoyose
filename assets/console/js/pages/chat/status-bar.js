@@ -1,8 +1,9 @@
 // Session status bar under the Chat composer.
-// Pure formatting only — all metric formulas live in ./chat-metrics.js.
+// Pure formatting only — all metric formulas and thresholds live in ./chat-metrics.js.
 
 import { el } from "../../core/dom.js";
 import { count } from "../../core/format.js";
+import { contextOccupancyTone, formatCompactTokens } from "./chat-metrics.js";
 
 function pluralize(n, singular, plural) {
   return `${n} ${n === 1 ? singular : plural}`;
@@ -13,7 +14,14 @@ function formatContextSegment(context) {
     return {
       text: `◔ ${context.percent}%`,
       title: `Context: ${count(context.tokens)} / ${count(context.window)} (${context.percent}%)`,
-      tone: context.percent >= 90 ? "is-critical" : (context.percent >= 75 ? "is-warning" : ""),
+      tone: contextOccupancyTone(context.percent),
+    };
+  }
+  if (context && context.tokens !== null && context.tokens !== undefined) {
+    return {
+      text: "◔ —",
+      title: `Context: ${count(context.tokens)} tokens used (window unknown)`,
+      tone: "",
     };
   }
   return {
@@ -23,11 +31,37 @@ function formatContextSegment(context) {
   };
 }
 
+function formatTokensSegment(metrics) {
+  if (metrics.totalTokens === null || metrics.totalTokens === undefined) {
+    return {
+      text: "— tokens",
+      title: "Total session tokens (prompt + completion + cache)",
+    };
+  }
+  const totalText = formatCompactTokens(metrics.totalTokens);
+  const cached = typeof metrics.cachedTokens === "number" && metrics.cachedTokens > 0
+    ? metrics.cachedTokens
+    : null;
+  const text = cached !== null
+    ? `${totalText} tokens (${formatCompactTokens(cached)} cached)`
+    : `${totalText} tokens`;
+  const title = cached !== null
+    ? `Total session tokens: ${count(metrics.totalTokens)} (${count(cached)} cache read)`
+    : `Total session tokens: ${count(metrics.totalTokens)}`;
+  return { text, title };
+}
+
 /** Build ordered status bar items from pre-computed session metrics. */
 export function buildStatusItems(metrics) {
+  const stepsKnown = metrics.stepsKnown !== false && metrics.stepCount !== null && metrics.stepCount !== undefined;
   const items = [
     { id: "turns", text: pluralize(metrics.turnCount, "turn", "turns"), priority: "primary" },
-    { id: "steps", text: pluralize(metrics.stepCount, "step", "steps"), priority: "primary" },
+    {
+      id: "steps",
+      text: stepsKnown ? pluralize(metrics.stepCount, "step", "steps") : "— steps",
+      title: stepsKnown ? "Total tool calls in session" : "Tool step count unavailable until turn events load",
+      priority: "primary",
+    },
   ];
 
   if (metrics.tokensPerSecond !== null) {
@@ -39,10 +73,11 @@ export function buildStatusItems(metrics) {
     });
   }
 
+  const tokens = formatTokensSegment(metrics);
   items.push({
     id: "tokens",
-    text: metrics.totalTokens !== null ? `${count(metrics.totalTokens)} tokens` : "— tokens",
-    title: "Total session tokens (prompt + completion + cache)",
+    text: tokens.text,
+    title: tokens.title,
     priority: "primary",
   });
 
