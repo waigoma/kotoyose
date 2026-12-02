@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { installFakeDom, FakeElement, flush } from './support/fake-dom.mjs';
+import { loadChild } from './support/child-modules.mjs';
+const { text: strings } = await import('/js/text.js');
 
 const asset = (name) => readFileSync(new URL(`../child-app/src/web/${name}`, import.meta.url), 'utf8');
 const html = asset('index.html');
-const script = asset('app.js');
-const providersScript = asset('providers.js');
+const scripts = readdirSync(new URL('../child-app/src/web/js', import.meta.url), { recursive: true })
+  .filter((name) => name.endsWith('.js')).map((name) => asset(`js/${name}`));
+const declarationCardScript = asset('js/providers/declaration-card.js');
 const emptyPolicy = {
   workspace_roots: [], adapters: [], mcp: {}, logins: [], codex_sandbox_max: 'workspace-write', local_llm: {},
   session_import_sources: [], session_import_origin_hint: null,
@@ -19,76 +22,54 @@ const status = {
 };
 const emptyComponents = { providers: [], installed: [], };
 
-class Element {
-  children = [];
-  listeners = new Map();
-  attributes = new Map();
-  classList = { toggle() {} };
-  hidden = false;
-  disabled = false;
-  textContent = '';
-
-  append(...children) {
-    for (const child of children) {
-      if (child instanceof Element) {
-        child.remove();
-        child.parentElement = this;
-      }
-      this.children.push(child);
-    }
-  }
-  remove() {
-    if (this.parentElement) {
-      this.parentElement.children = this.parentElement.children.filter((child) => child !== this);
-      this.parentElement = undefined;
-    }
-  }
-  replaceChildren(...children) {
-    for (const child of [...this.children]) if (child instanceof Element) child.remove();
-    this.children = [];
-    this.append(...children);
-  }
-  setAttribute(name, value) { this.attributes.set(name, value); }
-  removeAttribute(name) { this.attributes.delete(name); }
-  toggleAttribute(name, enabled) {
-    if (enabled) this.setAttribute(name, '');
-    else this.removeAttribute(name);
-  }
-  addEventListener(name, callback) { this.listeners.set(name, callback); }
-  focus() {}
-  querySelectorAll(tag) {
-    return this.children.flatMap((child) => child instanceof Element
-      ? [...(child.tagName === tag ? [child] : []), ...child.querySelectorAll(tag)]
-      : []);
-  }
-}
-
-function browser(reply, confirm = () => false, clipboard = []) {
-  const elements = new Map(Array.from(html.matchAll(/\bid="([^"]+)"/g),
-    ([, id]) => [id, new Element()]));
+async function browser(reply, clipboard = []) {
+  const { document } = installFakeDom();
+  const create = document.createElement;
+  document.createElement = (tag) => {
+    const element = create(tag);
+    element.tagName = tag.toUpperCase();
+    Object.defineProperty(element, 'lastElementChild', { get: () => element.children.filter((node) => node.tag !== '#text').at(-1) });
+    element.insertBefore = (child, before) => {
+      element.append(child);
+      element.children.pop();
+      element.children.splice(element.children.indexOf(before), 0, child);
+    };
+    element.toggleAttribute = (name, enabled) => {
+      if (enabled) element.setAttribute(name, '');
+      else element.removeAttribute(name);
+    };
+    const query = element.querySelectorAll.bind(element);
+    element.querySelectorAll = (selector) => selector === '.mcp-entry'
+      ? query('fieldset').filter((node) => node.className.split(' ').includes('mcp-entry'))
+      : query(selector);
+    return element;
+  };
+  const elements = new Map(Array.from(html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bid="([^"]+)"/g),
+    ([, tag, id]) => [id, document.createElement(tag)]));
+  elements.get('policy-form').append(...['roots', 'mcp', 'local-llm'].map((id) => elements.get(id)));
   const progress = elements.get('update-progress');
   Object.defineProperty(progress, 'value', {
-    get: () => Number(progress.attributes.get('value') ?? 0),
-    set: (value) => progress.setAttribute('value', String(value)),
+    get: () => Number(progress.getAttribute('value') ?? 0),
+    set: (value) => { progress.attributes.value = String(value); },
   });
   elements.get('closed').hidden = true;
   elements.get('policy-inputs').disabled = true;
   elements.get('connection-enrollment').append(elements.get('enroll-form'));
   const tabs = Array.from(html.matchAll(/<button\b[^>]*data-page="([^"]+)"[^>]*>/g), ([markup, page]) => {
     const id = markup.match(/\bid="([^"]+)"/)?.[1];
-    return Object.assign(elements.get(id) ?? new Element(), { dataset: { page } });
+    return Object.assign(elements.get(id) ?? new FakeElement('button'), { dataset: { page } });
   });
   const pages = tabs.map(({ dataset: { page: id } }) =>
     Object.assign(elements.get(id), { id, hidden: id !== 'connection' }));
-  const select = (page) => tabs.find((tab) => tab.dataset.page === page).listeners.get('click')();
+  const select = (page) => tabs.find((tab) => tab.dataset.page === page).fire('click');
   const intervals = new Map();
   const requests = [];
+  const policyBodies = [];
   const timeouts = [];
   const location = { hash: '#open-code', pathname: '/' };
-  const document = new Element();
   document.visibilityState = 'visible';
   document.getElementById = (id) => elements.get(id);
-  document.createElement = (tagName) => Object.assign(new Element(), { tagName });
+  document.dispatchEvent = (event) => document.fire(event.type, event);
   document.querySelectorAll = (selector) => {
     if (selector === 'button[data-page]') return tabs;
     if (selector === '.page') return pages;
@@ -96,11 +77,11 @@ function browser(reply, confirm = () => false, clipboard = []) {
   };
   let timerId = 0;
 
-  const testViews = {};
-  runInNewContext(script + providersScript + "\ntestViews.declarations = declarationCards;", {
-    testViews,
-    document,
-    window: { confirm },
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { writeText: async (value) => { clipboard.push(value); } } },
+  });
+  Object.assign(globalThis, {
     location,
     TextDecoderStream,
     history: { replaceState: () => { location.hash = ''; } },
@@ -118,7 +99,6 @@ function browser(reply, confirm = () => false, clipboard = []) {
       const index = timeouts.indexOf(id);
       if (index !== -1) timeouts.splice(index, 1);
     },
-    navigator: { clipboard: { writeText: async (value) => { clipboard.push(value); } } },
     fetch: async (path, options) => {
       const request = {
         path,
@@ -128,6 +108,7 @@ function browser(reply, confirm = () => false, clipboard = []) {
         body: options.body && JSON.parse(options.body),
       };
       requests.push(request);
+      if (path === '/api/policy' && request.method === 'POST') policyBodies.push(options.body);
       let statusCode;
       let data;
       try {
@@ -145,25 +126,29 @@ function browser(reply, confirm = () => false, clipboard = []) {
     },
   });
 
+  const { declarationCards } = await loadChild();
   return {
-    elements, intervals, location, requests, timeouts,
-    declarations: testViews.declarations,
+    elements, intervals, location, requests, timeouts, policyBodies,
+    answerDialog: (accepted) => {
+      const dialog = document.body.children.find((node) => node.className === 'confirm-dialog-root');
+      assert.ok(dialog, 'confirmation dialog is open');
+      return dialog.querySelectorAll('button')[Number(accepted)].fire('click');
+    },
+    declarations: declarationCards,
     showWorkspace: () => select('workspace'),
     showProviders: () => select('providers'),
     showConnection: () => select('connection'),
     showSettings: () => select('settings'),
     visibility: (value) => {
       document.visibilityState = value;
-      document.listeners.get('visibilitychange')();
+      document.fire('visibilitychange');
     },
   };
 }
 
-const flush = () => new Promise((resolve) => setImmediate(resolve));
-
 test('a visible Workspace tab heartbeats every minute and stops when hidden or closed', async () => {
   let sessionOpen = true;
-  const ui = browser(({ path }) => {
+  const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/components') return [200, emptyComponents];
     if (path === '/api/policy') {
@@ -180,7 +165,7 @@ test('a visible Workspace tab heartbeats every minute and stops when hidden or c
   });
   ui.showWorkspace();
   await flush();
-  ui.elements.get('policy-form').oninput();
+  ui.elements.get('policy-form').fire('input');
   const policyReads = ui.requests.filter(({ path }) => path === '/api/policy').length;
   const [interval] = ui.intervals.values();
   assert.equal(interval.milliseconds, 60_000);
@@ -205,7 +190,7 @@ test('a visible Workspace tab heartbeats every minute and stops when hidden or c
 });
 
 test('a broken policy shows its error and allows a fresh save using its revision', async () => {
-  const ui = browser(({ path, method }) => {
+  const ui = await browser(({ path, method }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/components') return [200, emptyComponents];
     if (path === '/api/status') return [200, status];
@@ -234,9 +219,75 @@ test('a broken policy shows its error and allows a fresh save using its revision
   assert.equal(ui.elements.get('policy-warnings').textContent, 'Drive root warning');
 });
 
+test('Workspace editors send the exact legacy policy request body', async () => {
+  const mcp = { command: 'old', description: null, args: ['old', 'old'], env: { A: '', B: '', C: '', D: '' },
+    headers: { Accept: 'application/json' } };
+  const policy = { ...emptyPolicy, workspace_roots: ['/old'], mcp: { tool: mcp },
+    local_llm: { ollama: { url: 'http://localhost:8000/v1', models: ['old'] } } };
+  const ui = await browser(({ path, method }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/status') return [200, status];
+    assert.equal(path, '/api/policy');
+    return method === 'GET' ? [200, policyRead(policy)] : [200, { revision: 'saved', warnings: [] }];
+  });
+  await flush();
+  ui.showWorkspace();
+  await flush();
+  const fill = (id, values) => {
+    const inputs = ui.elements.get(id).querySelectorAll('input');
+    assert.equal(inputs.length, values.length);
+    values.forEach((value, index) => { inputs[index].value = value; });
+  };
+  fill('roots', ['/work dir']);
+  fill('mcp', ['tool', '', 'node', '', '--flag', ' KEY ', 'secret:literal', '__proto__', '***', 'EMPTY', '', '', 'blank']);
+  fill('local-llm', ['ollama', 'http://localhost:11434/v1', 'qwen3:4b']);
+  ui.elements.get('policy-form').onsubmit({ preventDefault() {} });
+  await flush();
+  const legacyPolicy = {
+    ...policy,
+    workspace_roots: ['/work dir'],
+    mcp: { tool: { ...mcp, command: 'node', args: ['', '--flag'],
+      env: { ' KEY ': 'secret:literal', ['__proto__']: '***', EMPTY: '', '': 'blank' } } },
+    local_llm: { ollama: { url: 'http://localhost:11434/v1', models: ['qwen3:4b'] } },
+  };
+  assert.deepEqual(ui.policyBodies, [JSON.stringify({ revision: 'original', policy: legacyPolicy })]);
+});
+
+test('cancelling reload and navigation preserves the Workspace draft and makes no requests', async () => {
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/status') return [200, status];
+    assert.equal(path, '/api/policy');
+    return [200, policyRead()];
+  });
+  await flush();
+  ui.showWorkspace();
+  await flush();
+  const roots = ui.elements.get('roots');
+  await roots.querySelectorAll('button')[0].fire('click');
+  const [draft] = roots.querySelectorAll('input');
+  draft.value = '/draft';
+  const before = ui.requests.length;
+  for (const action of [ui.elements.get('reload-policy').onclick, ui.showConnection]) {
+    const pending = action();
+    await ui.answerDialog(false);
+    await pending;
+    assert.equal(ui.requests.length, before);
+    assert.equal(ui.elements.get('workspace').hidden, false);
+    assert.equal(roots.querySelectorAll('input')[0].value, '/draft');
+  }
+  const leaving = ui.showConnection();
+  await ui.answerDialog(true);
+  await leaving;
+  assert.equal(ui.elements.get('workspace').hidden, true);
+  assert.equal(roots.querySelectorAll('input').length, 0);
+});
+
 test('Workspace edits and clears the Local LLM allowlist', async () => {
   const local = { url: 'http://127.0.0.1:11434/v1', models: ['qwen3:4b'] };
-  const ui = browser(({ path, method }) => {
+  const ui = await browser(({ path, method }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/components') return [200, emptyComponents];
     if (path === '/api/status') return [200, status];
@@ -252,7 +303,7 @@ test('Workspace edits and clears the Local LLM allowlist', async () => {
   const [existing] = list.children;
   assert.deepEqual(existing.querySelectorAll('input').map((input) => input.value),
     ['ollama', local.url, 'qwen3:4b']);
-  existing.children[1].listeners.get('click')();
+  existing.children[1].fire('click');
   ui.elements.get('add-local-llm').onclick();
   const [id, url, model] = list.querySelectorAll('input');
   id.value = 'studio';
@@ -263,7 +314,7 @@ test('Workspace edits and clears the Local LLM allowlist', async () => {
   await flush();
   assert.deepEqual(ui.requests.at(-1).body.policy.local_llm,
     { studio: { url: url.value, models: [model.value] } });
-  list.children[0].children[1].listeners.get('click')();
+  list.children[0].children[1].fire('click');
   save();
   await flush();
   assert.deepEqual(ui.requests.at(-1).body.policy.local_llm, {});
@@ -272,7 +323,7 @@ test('Workspace edits and clears the Local LLM allowlist', async () => {
 
 test('the sidebar opens connection details and tracks enrollment, connection, retries and stop', async () => {
   let current = { ...status, enrolled: false, link: { connection: 'unregistered' } };
-  const ui = browser(({ path }) => {
+  const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/components') return [200, emptyComponents];
     if (path === '/api/policy') return [200, policyRead()];
@@ -301,7 +352,7 @@ test('the sidebar opens connection details and tracks enrollment, connection, re
   assert.equal(get('connection-dot').className, 'dot positive');
   assert.equal(get('connection-address').textContent, 'desktop.example:9443');
   assert.equal(get('connection-address').hidden, false);
-  assert.equal(get('connection-link').attributes.get('aria-current'), 'page');
+  assert.equal(get('connection-link').getAttribute('aria-current'), 'page');
   assert.equal(get('connection-enrollment').hidden, true);
   assert.equal(get('connection-card').hidden, false);
   assert.equal(get('connection-summary').textContent, 'Connected · desktop.example:9443');
@@ -328,16 +379,17 @@ test('the sidebar opens connection details and tracks enrollment, connection, re
   assert.equal(get('re-enroll').hidden, true);
   assert.equal(get('enrollment-reason').hidden, false);
   assert.equal(get('enrollment-reason').textContent, 'child revoked');
+  assert.equal(get('enrollment-reason').querySelector('p').getAttribute('role'), 'alert');
   assert.equal(get('enroll-submit').textContent, 'Enroll again');
   assert.equal(get('enroll-form').parentElement, get('connection-enrollment'));
   assert.match(html, /data-page="settings"[\s\S]*?<div class="sidebar-foot">\s*<button[^>]*id="connection-link"/);
   assert.doesNotMatch(html, /data-page="home"/);
-  assert.match(html, /id="enrollment-reason"[^>]*role="alert"[^>]*>[\s\S]*?<form id="enroll-form"/);
+  assert.match(html, /id="enrollment-reason"[^>]*>[\s\S]*?<form id="enroll-form"/);
 });
 
 test('initial landing uses Providers for enrolled links and enrollment details for stopped links', async () => {
   for (const connection of ['connected', 'trying', 'waiting', 'stopped']) {
-    const ui = browser(({ path }) => {
+    const ui = await browser(({ path }) => {
       if (path === '/api/session') return [200, { token: 'session-token' }];
       if (path === '/api/status') return [200, { ...status, link: { ...status.link, connection } }];
       if (path === '/api/policy') return [200, policyRead()];
@@ -355,7 +407,7 @@ test('initial landing uses Providers for enrolled links and enrollment details f
 test('status recovery keeps the selected page and new enrollment needs open Connection', async () => {
   const stopped = { ...status, link: { connection: 'stopped' } };
   let current = status;
-  const ui = browser(({ path }) => {
+  const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, current];
     if (path === '/api/policy') return [200, policyRead()];
@@ -392,7 +444,7 @@ test('status recovery keeps the selected page and new enrollment needs open Conn
 
 test('enrollment leaves Connection only after the API succeeds', async () => {
   let enrolled = false;
-  const ui = browser(({ path, body }) => {
+  const ui = await browser(({ path, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') {
       return [200, enrolled ? status : { ...status, enrolled: false, link: { connection: 'unregistered' } }];
@@ -424,7 +476,7 @@ test('enrollment leaves Connection only after the API succeeds', async () => {
 
 test('Settings fetches logs on demand and exposes the Windows repair log folder', async () => {
   const line = '2026-11-23 0:00:00 +00:00:00 connection stopped: child revoked';
-  const ui = browser(({ path, method }) => {
+  const ui = await browser(({ path, method }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -443,7 +495,7 @@ test('Settings fetches logs on demand and exposes the Windows repair log folder'
   assert.equal(ui.requests.some(({ path }) => path === '/api/logs'), false);
   const logPanel = ui.elements.get('log-panel');
   logPanel.open = true;
-  logPanel.listeners.get('toggle')({ currentTarget: logPanel });
+  logPanel.fire('toggle', { currentTarget: logPanel });
   await flush();
   assert.equal(ui.elements.get('logs').textContent, line);
   assert.equal(ui.elements.get('repair-log-hint').hidden, false);
@@ -457,7 +509,7 @@ test('Workspace approves and revokes the reviewed host MCP version', async () =>
   const fingerprint = 'a'.repeat(64);
   const version = 'b'.repeat(64);
   let approved = {};
-  const ui = browser(({ path, method, body }) => {
+  const ui = await browser(({ path, method, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -478,10 +530,10 @@ test('Workspace approves and revokes the reviewed host MCP version', async () =>
   assert.equal(ui.elements.get('host-mcp-card').hidden, false);
   const button = () => ui.elements.get('host-mcp-offers').querySelectorAll('button')[0];
   assert.equal(button().textContent, 'Approve this version');
-  button().listeners.get('click')();
+  button().fire('click');
   await flush();
   assert.equal(button().textContent, 'Revoke approval');
-  button().listeners.get('click')();
+  button().fire('click');
   await flush();
   assert.equal(button().textContent, 'Approve this version');
 });
@@ -489,7 +541,7 @@ test('Workspace approves and revokes the reviewed host MCP version', async () =>
 test('Workspace shows a published stdio command as information only', async () => {
   const fingerprint = 'a'.repeat(64);
   const version = 'b'.repeat(64);
-  const ui = browser(({ path, method }) => {
+  const ui = await browser(({ path, method }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -517,7 +569,7 @@ test('Workspace shows a published stdio command as information only', async () =
 test('Workspace shows stdio args, cwd, and env names without secret values', async () => {
   const fingerprint = 'a'.repeat(64);
   const version = 'b'.repeat(64);
-  const ui = browser(({ path, method }) => {
+  const ui = await browser(({ path, method }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -553,7 +605,7 @@ test('Workspace shows all tools and a version-changed marker', async () => {
   const fingerprint = 'a'.repeat(64);
   const version = 'b'.repeat(64);
   const previous = 'c'.repeat(64);
-  const ui = browser(({ path, method }) => {
+  const ui = await browser(({ path, method }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -579,7 +631,7 @@ test('Workspace shows Kotoyose delegation and the delegate names', async () => {
   const fingerprint = 'a'.repeat(64);
   const version = 'b'.repeat(64);
   const delegates = [...Array.from({ length: 65 }, (_, index) => `reader-${index}`), 'long-delegate-'.repeat(50)];
-  const ui = browser(({ path, method }) => {
+  const ui = await browser(({ path, method }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -607,10 +659,9 @@ test('all settings copy resolves from the English string table', () => {
   const html = asset('index.html');
   const withoutMarkup = html.replace(/<!--[^]*?-->/g, '').replace(/<[^>]+>/g, '');
   assert.equal(withoutMarkup.trim(), '');
-  const strings = runInNewContext(script.slice(0, script.indexOf('for (const element')) + '\ntext;');
   const keys = [
     ...Array.from(html.matchAll(/data-(?:text|aria)="([^"]+)"/g), ([, key]) => key),
-    ...Array.from((script + providersScript).matchAll(/\btext\.([a-zA-Z]+)\b/g), ([, key]) => key),
+    ...Array.from((scripts.join('\n')).matchAll(/\btext\.(?!js\b)([a-zA-Z]+)\b/g), ([, key]) => key),
   ];
   for (const key of new Set(keys)) {
     assert.ok((typeof strings[key] === 'string' && strings[key]) || typeof strings[key] === 'function', key);
@@ -619,8 +670,9 @@ test('all settings copy resolves from the English string table', () => {
   const installer = readFileSync(new URL('../child-app/installer/setup.nsi', import.meta.url), 'utf8');
   const rust = ['messages', 'web', 'components', 'tray', 'autostart', 'parts', 'policy', 'state'].map((name) =>
     readFileSync(new URL(`../child-app/src/${name}.rs`, import.meta.url), 'utf8').split('#[cfg(test)]')[0]);
-  for (const source of [html, script, providersScript, asset('style.css'), installer, ...rust]) {
-    assert.doesNotMatch(source.replace(/^\s*(?:;|\/\/).*$/gm, '').replace(/\/\*[^]*?\*\//g, ''), japanese);
+  const terminalCopy = 'ターミナルで ${command} を実行してログインしてください';
+  for (const source of [html, ...scripts, asset('style.css'), installer, ...rust]) {
+    assert.doesNotMatch(source.replace(terminalCopy, '').replace(/^\s*(?:;|\/\/).*$/gm, '').replace(/\/\*[^]*?\*\//g, ''), japanese);
   }
 });
 
@@ -642,7 +694,7 @@ const policyRead = (policy = emptyPolicy, revision = 'original') =>
 
 function insideDetails(node) {
   for (let ancestor = node.parentElement; ancestor; ancestor = ancestor.parentElement) {
-    if (ancestor.tagName === 'details') return true;
+    if (ancestor.tag === 'details') return true;
   }
   return false;
 }
@@ -657,7 +709,7 @@ test('a CLI-only catalog row shows its pin and manual login without package cont
     packages: [], aliases: [], local_login: false, quota: false,
     managed: { version: '1.2.3' }, login: { cli_name: 'Example', command: ['example', 'sign-in'] },
   };
-  const ui = browser(({ path }) => {
+  const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components' || path === '/api/components/check') return [200, {
@@ -690,7 +742,7 @@ test('native provider cards keep CLI status and policy without package Install, 
     login: { cli_name: id, command: [id, 'login'], status: ['status'] },
   }));
   let installed = false;
-  const ui = browser(({ path }) => {
+  const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/policy') {
@@ -739,11 +791,11 @@ test('native provider cards keep CLI status and policy without package Install, 
   }
 });
 
-test('provider toggles save driver and quota names independently of a Workspace draft', async () => {
+test('provider toggles save driver and quota names after discarding a Workspace draft', async () => {
   let policy = { ...emptyPolicy, adapters: ['custom.driver'], logins: ['Anthropic', 'grok'] };
   let revision = 'original';
   let conflict = false;
-  const ui = browser(({ path, method, body }) => {
+  const ui = await browser(({ path, method, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, component];
@@ -760,8 +812,10 @@ test('provider toggles save driver and quota names independently of a Workspace 
   ui.showWorkspace();
   await flush();
   ui.elements.get('codex-sandbox').value = 'read-only';
-  ui.elements.get('policy-form').oninput();
-  ui.showProviders();
+  ui.elements.get('policy-form').fire('input');
+  const leaving = ui.showProviders();
+  await ui.answerDialog(true);
+  await leaving;
   await flush();
   const [adapter, quota] = ui.elements.get('component-rows').querySelectorAll('input');
   assert.equal(adapter.checked, false);
@@ -788,7 +842,9 @@ test('provider toggles save driver and quota names independently of a Workspace 
 
   conflict = false;
   ui.showWorkspace();
-  assert.equal(ui.elements.get('codex-sandbox').value, 'read-only');
+  await flush();
+  assert.equal(ui.elements.get('codex-sandbox').value, 'workspace-write');
+  ui.elements.get('codex-sandbox').value = 'read-only';
   ui.elements.get('policy-form').onsubmit({ preventDefault() {} });
   await flush();
   assert.equal(policy.codex_sandbox_max, 'read-only');
@@ -801,7 +857,7 @@ test('provider toggles save driver and quota names independently of a Workspace 
 
 test('login checks once on entering Providers and polls only the active login', async () => {
   let progresses = 0;
-  const ui = browser(({ path, method, body }) => {
+  const ui = await browser(({ path, method, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/policy') return [200, policyRead()];
@@ -827,7 +883,7 @@ test('login checks once on entering Providers and polls only the active login', 
   await ui.intervals.values().next().value.callback();
   assert.equal(checkCount(), 1);
   const cards = ui.elements.get('component-rows');
-  cards.querySelectorAll('button').find((button) => button.textContent === 'Log in').listeners.get('click')();
+  cards.querySelectorAll('button').find((button) => button.textContent === 'Log in').fire('click');
   await flush();
   ui.timeouts.shift()();
   await flush();
@@ -848,7 +904,7 @@ test('login checks once on entering Providers and polls only the active login', 
 test('authorization code can be retried and login can be cancelled', async () => {
   const prompt = { state: 'running', url: 'https://claude.ai/authorize', needs_code: true };
   let view = prompt;
-  const ui = browser(({ path, method, body, authorization }) => {
+  const ui = await browser(({ path, method, body, authorization }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/policy') return [200, policyRead()];
@@ -873,7 +929,7 @@ test('authorization code can be retried and login can be cancelled', async () =>
   await flush();
   const cards = ui.elements.get('component-rows');
   const click = (text) => cards.querySelectorAll('button')
-    .find((button) => button.textContent === text).listeners.get('click')();
+    .find((button) => button.textContent === text).fire('click');
   const poll = async () => {
     ui.timeouts.shift()();
     await flush();
@@ -922,7 +978,7 @@ test('the installer defaults to the base runtime and sign-in, with an optional f
 });
 
 test('a stored catalog error is shown and a matching declaration replaces its built-in card', async () => {
-  const ui = browser(({ path }) => {
+  const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/policy') return [200, policyRead()];
@@ -960,7 +1016,7 @@ test('a stored catalog error is shown and a matching declaration replaces its bu
   assert.match(unavailable.querySelectorAll('li')[0].textContent, /Cursor/);
   const notice = ui.elements.get('host-declarations');
   assert.equal(notice.querySelectorAll('p')[0].textContent, 'provider storage ACL grants access outside the current user');
-  assert.equal(notice.querySelectorAll('p')[0].attributes.get('data-error'), '');
+  assert.equal(notice.querySelectorAll('p')[0].getAttribute('data-error'), '');
   assert.equal(notice.querySelectorAll('h2').length, 0);
 });
 
@@ -974,7 +1030,7 @@ for (const displayName of ['Grok Build', '  gRoK bUiLd  ']) {
       ...provider, initial: 'G', tone: 'cli', driver: 'cli.acp',
       packages: [], aliases: [], quota: false,
     }));
-    const ui = browser(({ path }) => {
+    const ui = await browser(({ path }) => {
       if (path === '/api/session') return [200, { token: 'session-token' }];
       if (path === '/api/status') return [200, status];
       if (path === '/api/policy') return [200, policyRead()];
@@ -1021,7 +1077,7 @@ test('host declarations render only the validated preview for this machine', asy
     operations: { login: { argv: ['--evil'] }, status: { argv: ['--evil'] } },
     acp: { argv: ['--not-the-preview'] },
   });
-  const ui = browser(({ path }) => {
+  const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/policy') return [200, policyRead()];
@@ -1079,14 +1135,10 @@ test('host declarations render only the validated preview for this machine', asy
   assert.doesNotMatch(shown, /spoof\.exe/);
   assert.doesNotMatch(shown, /--evil/);
   assert.doesNotMatch(shown, /--not-the-preview/);
-  assert.equal(providersScript.includes('innerHTML'), false);
-  assert.equal(providersScript.includes('offer.document'), false);
-  assert.equal(providersScript.includes('declarationCommands'), false);
-  const renderer = providersScript.slice(
-    providersScript.indexOf('function renderDeclarationCard'),
-    providersScript.indexOf('async function loadHostDeclarations'),
-  );
-  assert.equal(renderer.includes('JSON.parse'), false);
+  assert.equal(declarationCardScript.includes('innerHTML'), false);
+  assert.equal(declarationCardScript.includes('offer.document'), false);
+  assert.equal(declarationCardScript.includes('declarationCommands'), false);
+  assert.equal(declarationCardScript.includes('JSON.parse'), false);
 });
 
 test('an approved declaration can retry installation and open its device login', async () => {
@@ -1094,7 +1146,7 @@ test('an approved declaration can retry installation and open its device login',
   let approved = false;
   let installed = false;
   let installAttempts = 0;
-  const ui = browser(({ path, method, body }) => {
+  const ui = await browser(({ path, method, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -1123,7 +1175,7 @@ test('an approved declaration can retry installation and open its device login',
       installed = true;
       return [200, { installed }];
     }
-    if (path === '/api/login/status/grok-build') return [200, { state: 'logged_out' }];
+    if (path === '/api/login/status/grok-build') return [200, { state: 'logged_out', command: 'grok login' }];
     if (path === '/api/login/grok-build' && method === 'POST') return [200, { state: 'running' }];
     assert.equal(path, '/api/login/grok-build');
     return [200, { state: 'running', url: 'https://auth.x.ai/device', device_code: 'ABCD-1234' }];
@@ -1131,7 +1183,7 @@ test('an approved declaration can retry installation and open its device login',
   await flush();
   const cards = () => ui.elements.get('component-rows').querySelectorAll('article');
   const card = () => cards()[0];
-  const click = (label) => findButton(card(), label).listeners.get('click')();
+  const click = (label) => findButton(card(), label).fire('click');
   assert.equal(findButton(card(), 'Install'), undefined);
   assert.equal(insideDetails(findButton(card(), 'Review approval')), false);
   await click('Review approval');
@@ -1148,6 +1200,9 @@ test('an approved declaration can retry installation and open its device login',
   assert.equal(ui.elements.get('components-message').textContent, '');
   assert.equal(findButton(card(), 'Install'), undefined);
   assert.equal(card().querySelectorAll('input')[0].disabled, false);
+  const cardLoginButtons = card().querySelectorAll('button').filter((item) => item.textContent === 'Log in');
+  assert.equal(cardLoginButtons.length, 2);
+  assert.match(card().textContent, /ターミナルで grok login を実行してログインしてください/);
   click('Log in');
   await flush();
   ui.timeouts.shift()();
@@ -1161,7 +1216,7 @@ for (const maximum of ['write', 'mcp']) test(`a ${maximum} declaration offers ex
   const sha256 = 'ab'.repeat(32);
   let approvedCapability = null;
   const approvals = [];
-  const ui = browser(({ path, method, body }) => {
+  const ui = await browser(({ path, method, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -1180,7 +1235,7 @@ for (const maximum of ['write', 'mcp']) test(`a ${maximum} declaration offers ex
   });
   await flush();
   const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
-  const click = (label) => findButton(card(), label).listeners.get('click')();
+  const click = (label) => findButton(card(), label).fire('click');
   const review = findButton(card(), 'Review approval');
   assert.equal(insideDetails(review), false);
   assert.match(review.className, /\bbtn-primary\b/);
@@ -1208,7 +1263,7 @@ test(`Windows unrestricted approval for ${name} needs a server warning and a fre
   const warning = `${name} runs with your rights on this PC. Tool limits and the work folder are not enforced.`;
   const reviews = [];
   const approvals = [];
-  const ui = browser(({ path, method, body }) => {
+  const ui = await browser(({ path, method, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -1232,7 +1287,7 @@ test(`Windows unrestricted approval for ${name} needs a server warning and a fre
   });
   await flush();
   const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
-  assert.ok(card().querySelectorAll('label').some((node) => node.children.includes(`I understand ${name} will run with my rights on this PC.`)));
+  assert.ok(card().querySelectorAll('label').some((node) => node.textContent.includes(`I understand ${name} will run with my rights on this PC.`)));
   const confirm = card().querySelectorAll('input')[0];
   const approve = findButton(card(), 'Approve unrestricted');
   const review = findButton(card(), 'Review unrestricted approval');
@@ -1243,9 +1298,9 @@ test(`Windows unrestricted approval for ${name} needs a server warning and a fre
   assert.equal(Boolean(confirm.checked), false);
   assert.equal(approve.disabled, true);
   assert.equal(approve.hidden, true);
-  await approve.listeners.get('click')();
+  await approve.fire('click');
   assert.deepEqual(approvals, []);
-  await review.listeners.get('click')();
+  await review.fire('click');
   assert.deepEqual(reviews, [{ sha256 }]);
   assert.ok(card().querySelectorAll('p').some((p) => !p.hidden && p.textContent.endsWith('Review 1.')));
   assert.equal(approve.hidden, false);
@@ -1258,15 +1313,15 @@ test(`Windows unrestricted approval for ${name} needs a server warning and a fre
   assert.equal(approve.disabled, true);
   confirm.checked = true;
   confirm.onchange();
-  await approve.listeners.get('click')();
+  await approve.fire('click');
   assert.equal(approve.hidden, true);
-  await approve.listeners.get('click')();
+  await approve.fire('click');
   assert.equal(approvals.length, 1);
-  await review.listeners.get('click')();
+  await review.fire('click');
   assert.equal(confirm.checked, false);
   confirm.checked = true;
   confirm.onchange();
-  await approve.listeners.get('click')();
+  await approve.fire('click');
   await flush();
   assert.deepEqual(approvals, ['nonce-1', 'nonce-2'].map(nonce => ({ sha256, capability: 'unrestricted', nonce })));
   assert.ok(findButton(card(), 'Install'));
@@ -1277,7 +1332,7 @@ test('use on this child saves the declaration id, not its driver', async () => {
   const sha256 = 'ab'.repeat(32);
   let policy = { ...emptyPolicy };
   let revision = 'original';
-  const ui = browser(({ path, method, body }) => {
+  const ui = await browser(({ path, method, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -1307,7 +1362,7 @@ test('an enabled declaration shows that it is in use and can be stopped', async 
   const sha256 = 'ab'.repeat(32);
   let policy = { ...emptyPolicy, adapters: ['grok-build'] };
   let revision = 'original';
-  const ui = browser(({ path, method, body }) => {
+  const ui = await browser(({ path, method, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -1344,7 +1399,7 @@ for (const installed of [false, true]) test(`official install controls when CLI 
     status: 'approved', capability: 'read', install_source: 'official', installed,
     can_install_official: true, can_update: installed, official_installer: { command },
   };
-  const ui = browser(({ path }) => {
+  const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -1357,20 +1412,20 @@ for (const installed of [false, true]) test(`official install controls when CLI 
   const preview = card.querySelectorAll('pre').find((node) => node.textContent === command);
   assert.ok(preview);
   const panel = preview.parentElement.parentElement;
-  assert.ok(panel.children.some((node) => node.tagName === 'p' && node.textContent.includes('without a pinned SHA-256')));
+  assert.ok(panel.children.some((node) => node.tag === 'p' && node.textContent.includes('without a pinned SHA-256')));
   const install = findButton(card, 'Install (Official)');
   const reinstall = findButton(card, 'Reinstall (Official)');
   const update = findButton(card, 'Update');
   if (installed) {
-    assert.equal(panel.tagName, 'details');
-    assert.ok(!panel.open && !panel.attributes.has('open'));
+    assert.equal(panel.tag, 'details');
+    assert.ok(!panel.open && panel.getAttribute('open') === null);
     assert.equal(panel.children[0].textContent, 'Install / reinstall command');
     assert.equal(reinstall.parentElement, panel);
     assert.equal(update.parentElement.className, 'status-row');
     assert.ok(card.querySelectorAll('fieldset').includes(update.parentElement.parentElement));
     assert.equal(install, undefined);
   } else {
-    assert.equal(panel.tagName, 'div');
+    assert.equal(panel.tag, 'div');
     assert.equal(install.parentElement.parentElement.className, 'card-head');
     assert.match(install.className, /btn-primary/);
     assert.equal(reinstall, undefined);
@@ -1394,7 +1449,7 @@ for (const [provider, driver, capability] of [
   };
   let login = 'unknown';
   const clipboard = [];
-  const ui = browser(({ path, method, body }) => {
+  const ui = await browser(({ path, method, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -1410,7 +1465,7 @@ for (const [provider, driver, capability] of [
     policy = body.policy;
     revision += '-saved';
     return [200, { revision, warnings: [] }];
-  }, undefined, clipboard);
+  }, clipboard);
   await flush();
   const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
   const notice = ui.elements.get('host-declarations');
@@ -1419,10 +1474,10 @@ for (const [provider, driver, capability] of [
   assert.equal(findButton(card(), 'Install (Official)'), undefined);
   assert.ok(card().querySelectorAll('p').some((item) => item.textContent.includes('without a pinned SHA-256')));
   const copy = findButton(card(), 'Copy');
-  await copy.listeners.get('click')();
+  await copy.fire('click');
   assert.equal(copy.textContent, 'Copied');
   const firstReset = ui.timeouts.find((timer) => timer.milliseconds === 2000);
-  await copy.listeners.get('click')();
+  await copy.fire('click');
   assert.deepEqual(clipboard, [command, command]);
   const resets = ui.timeouts.filter((timer) => timer.milliseconds === 2000);
   assert.equal(resets.length, 1);
@@ -1430,10 +1485,10 @@ for (const [provider, driver, capability] of [
   resets[0]();
   assert.equal(copy.textContent, 'Copy');
 
-  await findButton(card(), 'Check').listeners.get('click')();
+  await findButton(card(), 'Check').fire('click');
   await flush();
   assert.equal(notice.querySelectorAll('p').length, 0);
-  await findButton(card(), 'Log in').listeners.get('click')();
+  await findButton(card(), 'Log in').fire('click');
   await flush();
   assert.equal(login, 'logged_in');
   assert.ok(findButton(card(), 'Re-login'));
@@ -1454,9 +1509,8 @@ for (const [provider, driver, capability] of [
 test('Settings handles app updates, progress, and a deferred restart', async () => {
   const offer = { version: '1.2.1', build_id: 'abcd', sha256: 'digest', size: 100 };
   let current = { ...status, can_update: true, update: { offer, phase: 'idle' } };
-  let confirmed = 0;
   let output;
-  const ui = browser(({ path, body }) => {
+  const ui = await browser(({ path, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, current];
     if (path === '/api/components') return [200, emptyComponents];
@@ -1472,7 +1526,7 @@ test('Settings handles app updates, progress, and a deferred restart', async () 
     } })];
     if (path === '/api/action') return [200, { message: 'Restarting Kotoyose Child.' }];
     throw new Error(path);
-  }, () => ++confirmed > 1);
+  });
   await flush();
   ui.showSettings();
   await flush();
@@ -1509,11 +1563,12 @@ test('Settings handles app updates, progress, and a deferred restart', async () 
     assert.equal(get('update-progress').hidden, false);
     assert.equal(get('update-progress').max, offer.size);
     assert.equal(get('update-progress').value, received);
+    assert.equal(get('update-message').textContent, '');
     assert.equal(get('update-state').textContent, `Downloading… ${received}%`);
   }
   await sendUpdate({ phase: 'verifying' });
   assert.equal(get('update-state').textContent, 'Verifying update…');
-  assert.equal(get('update-progress').attributes.has('value'), false);
+  assert.equal(get('update-progress').getAttribute('value'), null);
 
   await sendUpdate({ phase: 'waiting' });
   assert.equal(get('update-state').textContent, 'Waiting for active and queued work to finish…');
@@ -1524,9 +1579,15 @@ test('Settings handles app updates, progress, and a deferred restart', async () 
       `Waiting for active and queued work to finish (${work} ${work === 1 ? 'job' : 'jobs'})…`);
   }
   const interrupt = () => get('update-interrupt').onclick({ currentTarget: get('update-interrupt') });
-  await interrupt();
+  const answerInterrupt = async (accepted) => {
+    const operation = interrupt();
+    await flush();
+    await ui.answerDialog(accepted);
+    await operation;
+  };
+  await answerInterrupt(false);
   assert.equal(ui.requests.filter(({ body }) => body?.action === 'interrupt').length, 0);
-  await interrupt();
+  await answerInterrupt(true);
   assert.equal(ui.requests.filter(({ body }) => body?.action === 'interrupt').length, 1);
 
   await sendUpdate({ phase: 'deferred' });
@@ -1534,7 +1595,16 @@ test('Settings handles app updates, progress, and a deferred restart', async () 
   await download;
   assert.equal(get('restart').hidden, false);
   assert.match(get('update-state').textContent, /Select Restart/);
-  await get('restart').onclick({ currentTarget: get('restart') });
+  const restart = () => get('restart').onclick({ currentTarget: get('restart') });
+  const cancelledRestart = restart();
+  await flush();
+  await ui.answerDialog(false);
+  await cancelledRestart;
+  assert.equal(ui.requests.some(({ path }) => path === '/api/action'), false);
+  const confirmedRestart = restart();
+  await flush();
+  await ui.answerDialog(true);
+  await confirmedRestart;
   assert.deepEqual(ui.requests.find(({ path }) => path === '/api/action').body, { restart: true, interrupt: true });
 });
 
@@ -1544,7 +1614,7 @@ for (const loss of ['network', 'unauthorized']) {
     let update = { offer, phase: 'idle' };
     let output;
     let stopped = false;
-    const ui = browser(({ path, body }) => {
+    const ui = await browser(({ path, body }) => {
       if (path === '/api/session') return [200, { token: 'session-token' }];
       if (path === '/api/status') {
         if (stopped && loss === 'network') throw new Error('server closed');
@@ -1582,14 +1652,14 @@ for (const loss of ['network', 'unauthorized']) {
     assert.equal(ui.requests.filter(({ body }) => body?.action === 'acknowledge').length, 1);
     assert.match(get('update-state').textContent, /Installing 1\.3\.3.*open Settings in a new window.*This tab cannot reconnect/);
     assert.equal(get('update-progress').hidden, false);
-    assert.equal(get('update-progress').attributes.has('value'), false);
+    assert.equal(get('update-progress').getAttribute('value'), null);
 
     const [interval] = ui.intervals.values();
     assert.equal(interval.milliseconds, 1_000);
     await interval.callback();
     assert.equal(ui.intervals.size, 0);
     assert.equal(get('closed').hidden, true);
-    assert.equal(get('status-message').attributes.has('data-error'), false);
+    assert.equal(get('status-message').getAttribute('data-error'), null);
     assert.match(get('update-state').textContent, /You can close it/);
     assert.equal(get('update-progress').hidden, false);
   });
@@ -1597,7 +1667,7 @@ for (const loss of ['network', 'unauthorized']) {
 
 test('Linux source shows manual instructions without an offer or install button', async () => {
   const update = { offer: null, phase: 'idle' };
-  const ui = browser(({ path }) => {
+  const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, { ...status, can_update: false, update }];
     if (path === '/api/components') return [200, emptyComponents];
@@ -1620,7 +1690,7 @@ test('Workspace edits and saves session history collection sources and origin la
     session_import_origin_hint: null,
   };
   let revision = 'rev-1';
-  const ui = browser(({ path, method, body }) => {
+  const ui = await browser(({ path, method, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -1649,7 +1719,7 @@ test('Workspace edits and saves session history collection sources and origin la
   boxes.find((box) => box.value === 'codex').checked = true;
   boxes.find((box) => box.value === 'cursor').checked = true;
   ui.elements.get('session-import-origin-hint').value = 'work';
-  ui.elements.get('policy-form').onchange();
+  ui.elements.get('policy-form').fire('change');
   ui.elements.get('policy-form').onsubmit({ preventDefault() {} });
   await flush();
 
@@ -1669,7 +1739,7 @@ test('Workspace edits and saves session history collection sources and origin la
 
 test('unrestricted review groups controls, cancels and recovers from confirmation errors', async () => {
   let attempts = 0;
-  const ui = browser(({ path }) => {
+  const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/components') return [200, emptyComponents];
@@ -1685,10 +1755,10 @@ test('unrestricted review groups controls, cancels and recovers from confirmatio
   const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
   const panel = () => card().querySelectorAll('div').find((node) => node.className === 'unrestricted-review');
   assert.equal(panel().hidden, true);
-  await findButton(card(), 'Review unrestricted approval').listeners.get('click')();
+  await findButton(card(), 'Review unrestricted approval').fire('click');
   assert.match(cardResult(card()).textContent, /Confirmation unavailable/);
   assert.equal(Boolean(ui.declarations.get('grok-build').confirming), false);
-  await findButton(card(), 'Review unrestricted approval').listeners.get('click')();
+  await findButton(card(), 'Review unrestricted approval').fire('click');
   const review = panel();
   assert.equal(review.hidden, false);
   assert.equal(review.querySelectorAll('p')[0].className, 'unrestricted-warning');
@@ -1699,17 +1769,17 @@ test('unrestricted review groups controls, cancels and recovers from confirmatio
   checkbox.checked = true;
   checkbox.onchange();
   assert.equal(approve.disabled, false);
-  await findButton(review, 'Cancel').listeners.get('click')();
+  await findButton(review, 'Cancel').fire('click');
   assert.equal(review.hidden, true);
   assert.equal(checkbox.checked, false);
   assert.equal(approve.disabled, true);
-  await findButton(card(), 'Review unrestricted approval').listeners.get('click')();
+  await findButton(card(), 'Review unrestricted approval').fire('click');
   assert.equal(panel().hidden, false);
   assert.equal(attempts, 3);
 });
 
 for (const matched of [true, false]) test(`unsupported declaration is unavailable (matched built-in: ${matched})`, async () => {
-  const ui = browser(({ path }) => {
+  const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/policy') return [200, policyRead()];
@@ -1737,7 +1807,7 @@ test('bundled host declarations merge with the matching available built-in card'
     .map(([id, name], index) => ({
       id, profile_id: id, display_name: name, capability: 'read', status: 'pending', sha256: String(index).repeat(64),
     }));
-  const ui = browser(({ path }) => {
+  const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/policy') return [200, policyRead()];
@@ -1773,7 +1843,7 @@ test('pinned removal visibility and POST follow declaration source and presence'
         official_installer: { command: 'official install command' },
       };
       const posts = [];
-      const ui = browser(({ path, method, body }) => {
+      const ui = await browser(({ path, method, body }) => {
         if (path === '/api/session') return [200, { token: 'session-token' }];
         if (path === '/api/status') return [200, status];
         if (path === '/api/components') return [200, emptyComponents];
@@ -1792,7 +1862,7 @@ test('pinned removal visibility and POST follow declaration source and presence'
       assert.equal(Boolean(remove), present && source !== 'pinned', source + '/' + present);
       if (remove) {
         assert.equal(insideDetails(remove), true);
-        await remove.listeners.get('click')();
+        await remove.fire('click');
         await flush();
         assert.equal(posts.length, 1);
         assert.equal(posts[0].method, 'POST');
@@ -1801,4 +1871,71 @@ test('pinned removal visibility and POST follow declaration source and presence'
       }
     }
   }
+});
+
+test('a manual CLI shows verified login state without login buttons', async () => {
+  const provider = {
+    id: 'example', name: 'Example', initial: 'E', tone: 'cli', driver: 'cli.acp',
+    packages: [], local_login: false, quota: false,
+    login: { cli_name: 'Example', command: ['example', 'sign-in'], status: ['status', '--format', 'json'], status_check: true },
+    managed: { version: '1.2.3' },
+  };
+  const unchecked = {
+    ...provider, id: 'unchecked', name: 'Unchecked',
+    login: { ...provider.login, status: ['models'], status_check: false },
+  };
+  let state = 'logged_out';
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/components') return [200, {
+      providers: [provider, unchecked], installed: [provider, unchecked].map(({ id }) => ({ id, managed_available: true })),
+    }];
+    if (path === '/api/login/status/example') return [200, { state, command: 'example sign-in' }];
+    assert.fail(path);
+  });
+  await flush();
+  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
+  ui.showProviders();
+  await flush();
+  assert.match(card().textContent, /ターミナルで example sign-in を実行してログインしてください/);
+
+  assert.equal(findButton(card(), 'Log in'), undefined);
+
+  state = 'logged_in';
+  ui.showConnection();
+  ui.showProviders();
+  await flush();
+  assert.match(card().textContent, /Logged in/);
+  assert.doesNotMatch(card().textContent, /example sign-in/);
+  assert.equal(findButton(card(), 'Re-login'), undefined);
+  assert.equal(ui.requests.some(({ path }) => path === '/api/login/status/unchecked'), false);
+});
+
+test('an installed non-native declaration without local login has no login panel', async () => {
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/provider-declarations') return [200, { offers: [{
+      id: 'cursor-cli', display_name: 'Cursor', sha256: 'ab'.repeat(32), capability: 'read',
+      status: 'approved', installed: true, is_native: false, local_login: false, status_check: true,
+    }] }];
+    if (path === '/api/login/status/cursor-cli') return [200, { state: 'logged_in' }];
+    if (path === '/api/provider-declarations/cursor-cli/check') return [200, {}];
+    assert.fail(path);
+  });
+  await flush();
+  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
+  const checks = () => ui.requests.filter(({ path }) => path === '/api/login/status/cursor-cli');
+  assert.equal(checks().length, 1);
+  assert.doesNotMatch(card().textContent, /Logged in/);
+  assert.equal(findButton(card(), 'Log in'), undefined);
+  assert.equal(findButton(card(), 'Re-login'), undefined);
+  await findButton(card(), 'Check').fire('click');
+  await flush();
+  assert.equal(checks().length, 1);
+  assert.doesNotMatch(card().textContent, /Logged in/);
 });

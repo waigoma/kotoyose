@@ -288,6 +288,10 @@ impl ConfigV2 {
         serde_yaml_ng::to_string(self)
             .map_err(|_| DomainError::Validation("cannot serialize v2 configuration".into()))
     }
+    /// 検証結果に影響しない隔離実行の認証警告を、接続名順に返す。
+    pub fn warnings(&self) -> Vec<String> {
+        crate::validation::warnings(self)
+    }
     /// バージョン・参照・循環・実行場所・権限・字句パスを I/O なしで検証する。
     pub fn validate(&self) -> Result<(), DomainError> {
         crate::validation::validate(self)

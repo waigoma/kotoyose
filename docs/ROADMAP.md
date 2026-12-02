@@ -36,29 +36,46 @@ Python ランタイムと同梱 Python を除去し、TLS は OpenSSL に依存�
 `v2.0.0` の公開 Release には Windows インストーラーが添付されていない。公開側の wine テストで、新規インストール先 (まだ存在しないフォルダ) を「ドライブ直下」と誤判定して中断したため。
 
 - [x] インストーラーの修正と wine テストでの確認 (ローカル)。
-- [ ] 2.0.1 として公開し、インストーラーと Linux 版パッケージが Release に添付されることを確認する。
+- [x] 2.0.1 として公開し、インストーラーと Linux 版パッケージが Release に添付されることを確認する。
 - [ ] 新規の Windows 環境 (Child 未導入) で、既定のフォルダへのインストールを実機で確認する。
 
-## v2.1: 隔離実行の仕様 (ADR 予定)
+## v2.1: 設定ファイル名の整理
 
-技術的な境界 (bwrap が公開するもの) とプロンプトで伝える境界が食い違わないよう、隔離実行の仕様を ADR にまとめる。
+- [x] 既定の設定ファイルを `config.yml`、secret の既定の保存先を `secrets.json` にする。旧名 (`config.v2.yml` / `secrets.v2.json`) は読まない。
+- [x] v1 からの移行 (`kotoyose-cli migrate-config`) と v1 の設定見本を削除する。
 
-- 隔離実行の turn に、書き込める場所・読み取り専用のリソース (skill の展開先など)・ネットワークの説明を Kotoyose が注入するか。プロンプト側の境界の書き方もそれに揃える。
-- 隔離実行と、作業ディレクトリ外の読み取りを禁じるプロンプトの組み合わせで、`skills_mode` の既定をどうするか。
-- 隔離実行の認証は、各 provider の Kotoyose 専用 `config_dir` で公式 CLI がログインする形を標準にする (ADR 0001 の形 (1))。
-- ネットワークの宛先制限 (v1 の egress relay 相当) を戻すか。
+## v2.1: 隔離実行の仕様
+
+- [x] Linux Host の隔離 turn に、マウントに基づく実行環境節を注入する。
+- [x] `skills_mode` の既定を `index` とし、alias ごとに `inline` を選べるようにする。
+- [x] 隔離実行のサブスク認証では、provider ごとの Kotoyose 専用 `config_dir` で公式 CLI がログインする形を標準とし、既定値と警告で案内する。
+- [x] v2.1 のネットワークは Host と共有し、宛先を制限しない。
+
+隔離接続のログイン手順は [利用ガイド](usage-guide.md#隔離実行のサブスク認証) を参照。
+
+### v2.2 以降
+
+- [ ] 隔離実行のネットワークに、provider 宣言の許可リストによる宛先制限を導入する。
 
 ## v2.1: Child UI の改修
 
 Console と同じ表示部品と作法に Child のローカル UI を揃える。Child は変更のたびに Windows での更新と実機確認が必要なため、v2.0 では v1 の名残の削除だけを行う。
 
-- Console の表示部品 (DOM ヘルパー、カード、一覧の行、状態チップ、空・エラー表示、フォーム、削除確認) を Child から配信して使う。API とセッションは Child 独自のまま。
-- Workspace / Settings の静的 HTML フォームを部品で組み立てる形に揃え、Providers の状態チップを Host と同じ見た目にする。
-- `window.confirm` (切断・終了・未保存ポリシーの破棄) をアプリ内の確認に置き換え、未保存の変更の確認を Console と共通化する。Host MCP と Local LLM の入力をキーと値・リストの編集欄にする。
-- `selectPage`、`renderDeclarationCard`、`renderProviderPage` などの大きい関数をページ・カード単位のモジュールに分ける。
-- `tests/child_web_ui.mjs` の偽 DOM を `tests/support/fake-dom.mjs` に寄せ、Child 画面のモックサーバーで実ブラウザの smoke テストを追加する。
-- (任意) Host から配られた MCP の接続状態、skill の展開状況、承認待ちの宣言数を表示する。
-- Linux 版 Child は画面からのログインに対応せず、ログイン済みでも「ターミナルでログイン」の固定案内が出る。ログイン状態に応じた文言にする。
+- [x] Console の表示部品 (DOM ヘルパー、カード、一覧の行、状態チップ、空・エラー表示、フォーム、削除確認) を Child から配信して使う。API とセッションは Child 独自のまま。
+- [x] Workspace / Settings の静的 HTML フォームを部品で組み立てる形に揃え、Providers の状態チップを Host と同じ見た目にする。
+- [x] `window.confirm` (切断・終了・未保存ポリシーの破棄) をアプリ内の確認に置き換え、未保存の変更の確認を Console と共通化する。Host MCP と Local LLM の入力をキーと値・リストの編集欄にする。
+- [x] `selectPage`、`renderDeclarationCard`、`renderProviderPage` などの大きい関数をページ・カード単位のモジュールに分ける。
+- [x] `tests/child_web_ui.mjs` の偽 DOM を `tests/support/fake-dom.mjs` に寄せ、Child 画面のモックサーバーで実ブラウザの smoke テストを追加する。
+- [x] Linux 版 Child のログイン案内を、公式 CLI の実際のログイン状態に応じて表示する。
+
+2.2 以降の候補は、Host から配られた MCP の接続状態、skill の展開状況、承認待ちの宣言数の表示。
+
+## v2.1: Host のビルド済みバイナリの配布
+
+- [x] Linux x64 向け Host の `kotoyose-<版>-linux-x64.tar.gz` と `.sha256` を Release に添付する。アーカイブにはサーバー、CLI、設定見本、systemd unit の見本、本体と第三者のライセンスを収録する。
+- [x] Linux 版の Host と Child を musl で静的リンクする。
+- [x] 公開 workflow を分割し、apt によるインストールをジョブごとにまとめ、制限時間を延長する。
+- [x] README のクイックスタートに配布バイナリの導入手順を追加し、ソースからのビルド手順を残す。
 
 ## リリース後の確認対象
 

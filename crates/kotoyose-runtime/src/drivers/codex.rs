@@ -81,14 +81,15 @@ impl AgentDriver for CodexDriver {
             let mut thread_id = String::new();
             let mut turn_id = String::new();
             let work = async {
-                process.request("initialize",json!({"clientInfo":{"name":"kotoyose","version":"2.0.0"},"capabilities":{"experimentalApi":true}})).await?;
+                process.request("initialize",json!({"clientInfo":{"name":"kotoyose","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}})).await?;
                 process
                     .send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))
                     .await?;
-                let sandbox = match req.surface {
-                    Surface::Read => "read-only",
-                    Surface::Write => "workspace-write",
-                    Surface::Full => "danger-full-access",
+                // 隔離時は作業ディレクトリの権限とネットワークを bwrap に委ねる。
+                let sandbox = match (req.isolated, req.surface) {
+                    (true, _) | (false, Surface::Full) => "danger-full-access",
+                    (false, Surface::Read) => "read-only",
+                    (false, Surface::Write) => "workspace-write",
                 };
                 let mut params = json!({"model":req.model,"cwd":req.cwd,"sandbox":sandbox,"approvalPolicy":if req.approval==ApprovalMode::Client {"on-request"}else{"never"},"developerInstructions":req.system_prompt});
                 if !mcps.is_empty() {

@@ -1,44 +1,75 @@
-# Kotoyose v2.0.0 利用ガイド
+# Kotoyose v2.1.0 利用ガイド
 
 ## 導入と起動
+
+### Linux x64 向けの配布バイナリを使う
+
+実行先に、利用する provider CLI を導入してください。
+Linux の配布バイナリ (Host / Child) は musl で静的リンクしており、NSS モジュールによる mDNS の `.local` 名や LDAP / SSSD のユーザーを解決できません。Child の接続先や Local LLM の `base_url` には IP アドレスまたは DNS で解決できる名前を指定してください。
+Linux で隔離実行 (`place: isolated`) を使う場合は `bwrap` が必要です。
+PostgreSQL は任意です。未設定の場合、Host はインメモリで動作します。
+
+公開リポジトリの GitHub Releases から `kotoyose-<版>-linux-x64.tar.gz` と対応する `.sha256` を同じディレクトリにダウンロードします。
+以下の `2.1.0` は、ダウンロードした版に置き換えてください。
+SHA-256 の照合に成功すると展開に進みます。
+
+```sh
+version=2.1.0
+archive="kotoyose-${version}-linux-x64.tar.gz"
+sha256sum -c "${archive}.sha256" && tar -xzf "$archive" && cd "kotoyose-${version}"
+```
+
+展開先で設定見本をコピーします。
+
+```sh
+cp config.example.yml config.yml
+cp .env.example .env
+```
+
+`config.yml` の接続、モデル、作業ルートを利用環境に合わせて編集し、`.env` に必要な環境変数を設定します。
+管理機能をローカル開発環境の外で公開する場合は、起動前に `KOTOYOSE_TOKEN` を設定してください。
+Host は `.env` を自動で読み込まないため、端末から起動する場合は `.env` をシェルで読める形式で記述し、変数をエクスポートします。
+
+```sh
+set -a
+. ./.env
+set +a
+bin/kotoyose-cli validate --config config.yml && bin/kotoyose-server
+```
+
+systemd で常駐させる場合は、同梱の `kotoyose.service.example` を使います。
+`/opt/kotoyose` を実際の展開先に変更し、`__DEPLOY_USER__` を実行ユーザー名、`__DEPLOY_UID__` をその UID、`__SERVICE_PATH__` を provider CLI などを含む実行環境の PATH に置き換えてください。
+unit は展開先の `.env` を `EnvironmentFile` として読み込みます。
+
+### ソースからビルドする
 
 Host と Child は Pure Rust です。
 単一 Cargo workspace の構成と必要な Rust toolchain は [README](../README.md) と [Cargo.toml](../Cargo.toml) を参照してください。
 TLS は `rustls` を使い、Python ランタイムと OpenSSL は不要です。
 provider CLI は実行先ごとに導入します。
+リポジトリのルートで実行します。
 
 ```sh
 cargo build --release -p kotoyose-server -p kotoyose-cli
-cp config.v2.example.yml config.v2.yml
+cp config.example.yml config.yml
 cp .env.example .env
-target/release/kotoyose-cli validate --config config.v2.yml
+target/release/kotoyose-cli validate --config config.yml
 # 起動前に .env で設定した変数をプロセス環境へ読み込む。
 target/release/kotoyose-server
 ```
 
-サーバーは `config.v2.yml` を読みます。
+サーバーは `config.yml` を読みます。
 別の設定ファイルには `KOTOYOSE_CONFIG` を使います。
 バイナリと `./dev.sh` は `.env` を自動で読み込まないため、必要な変数をプロセス環境へ設定します。
 `./dev.sh` は Cargo 経由で起動します。
 常駐運用では [systemd テンプレート](../infra/systemd/harness.service.in) を展開します。
 この unit は `.env` を EnvironmentFile として読み、release バイナリを起動します。
 
-### v1 からの移行
-
-見本コピーの代わりに次を実行します。
-出力は未作成のファイルを指定し、移行警告と生成された権限を確認してください。
-
-```sh
-target/release/kotoyose-cli migrate-config config.yml --out config.v2.yml
-target/release/kotoyose-cli validate --config config.v2.yml
-```
-
-実装されている構文は位置引数の入力と `--out` です。
 設定検証は CLI の導入、認証、接続成功を保証しません。
 
 ## Config v2
 
-[設定見本](../config.v2.example.yml) のモデル名、接続、workspace root を利用環境に合わせて編集します。
+[設定見本](../config.example.yml) のモデル名、接続、workspace root を利用環境に合わせて編集します。
 
 | 項目 | 役割 |
 | --- | --- |
@@ -60,10 +91,30 @@ Host (`local` / `isolated`) の実行で `no_training` 以外の接続には、w
 この接続へのリクエストで `cwd` を指定すると拒否します。
 `claude` / `codex` / `acp` driver は隔離実行になるため、Linux の `bwrap` が必要です。認証の保存先は `config_dir` または `home` で指定します。
 隔離実行の CLI には、利用者の普段のホーム (例: `~/.codex`) を公開しません。
-隔離実行に使う接続には Kotoyose 専用の `config_dir` (例: `~/.local/share/kotoyose/codex-home`) を指定し、Console の Providers から公式 CLI でログインします。
 子機の実行にはこの制限を適用しません。
-Host の実行では、`cwd` と各 root の先頭の `~/` をサーバーの `HOME` に展開します。
+Host の実行では、`cwd`、各 root、認証の `config_dir` / `home` の単独の `~` と先頭の `~/` をサーバーの `HOME` に展開します。
 API key の値は YAML に直接書かず、`auth.secret` の secret 名または `auth.env` の環境変数名を使います。
+
+### 隔離実行のサブスク認証
+
+Console の Providers で隔離実行の接続に Kotoyose 専用の `config_dir` を設定します。
+新規接続で `home` が空なら、`~/.local/share/kotoyose/auth/<name>` が初期値になります。
+隔離接続のログインは Host の端末で公式 CLI を使って行います。
+以下では `my-connection` を接続名に置き換え、利用する CLI のコマンドを 1 つ実行してください。
+
+```sh
+dir="$HOME/.local/share/kotoyose/auth/my-connection"
+mkdir -p "$dir"
+
+CLAUDE_CONFIG_DIR="$dir" claude auth login
+CODEX_HOME="$dir" codex login
+
+# ACP の CLI。Kotoyose は隔離実行で次の環境変数をそろえて渡すので、ログイン時も同じにする。
+acp_env=(HOME="$dir" XDG_CONFIG_HOME="$dir/.config" XDG_DATA_HOME="$dir/.local/share" GROK_HOME="$dir" CURSOR_CONFIG_DIR="$dir")
+env "${acp_env[@]}" agent login                         # Cursor
+env "${acp_env[@]}" grok login --device-auth            # Grok Build
+env "${acp_env[@]}" agy -p /usage --output-format json  # Antigravity (表示されるコードを貼り付けてログイン)
+```
 
 ## Library (prompt・skill・MCP)
 
@@ -81,9 +132,10 @@ PostgreSQL を設定していない場合、管理型の本文はメモリにだ
 alias の `skills_mode` で skill の渡し方を選びます。
 
 - `index` (既定): skill ツリーを Kotoyose のデータ領域 (`skill-cache/`) に読み取り専用で展開し、名前・説明・`SKILL.md` のパスを system prompt に入れます。エージェントは必要なときに本文と付属ファイルを読みます。隔離実行では `/run/kotoyose/skills/<名前>` に読み取り専用で見せます。
-- `inline`: `SKILL.md` の本文を system prompt に入れます。v1 から移行した alias と `openai` driver はこちらです。
+- `inline`: `SKILL.md` の本文を system prompt に入れます。`openai` driver はこちらです。
 
-プロンプトで作業ディレクトリ外の読み取りを禁じている alias は、エージェントが展開先を読まないため `inline` にします。
+隔離実行では、system prompt の実行環境節が skill の配置先を読み取り可能な場所として伝えます。
+local 実行で作業ディレクトリ外の読み取りを禁じる alias は、`inline` を選びます。
 
 MCP の `headers` / `env` の値には `secret:NAME` を書けます。
 実行時に Secrets から解決し、解決した値は出力から除去します。
@@ -186,6 +238,13 @@ KOTOYOSE_SMOKE_PASSWORD=<管理パスワード> node tests/smoke/console-smoke.m
 
 `KOTOYOSE_SMOKE_USER` (既定 `kotoyose-service`)、`PLAYWRIGHT_NODE_MODULES` (`playwright` を含むディレクトリ、既定 `npm root -g`)、`CHROME_PATH` (既定 `/usr/bin/google-chrome`) で環境に合わせます。
 対象サーバーには、alias が使う prompt、prompt を 2 つ以上持つ alias、MCP サーバーが 1 つ以上必要です。
+
+Child UI の smoke test は、ローカルのモックサーバーを自動で起動し、Chrome のヘッドレスモードで 4 画面の描画と、未保存の Workspace から移動する際の確認ダイアログを検証します。
+リポジトリのルートから手で実行します。Playwright と Chrome の指定には上と同じ環境変数を使います。
+
+```sh
+node tests/smoke/child-smoke.mjs
+```
 
 リリース前の E2E スモーク (`tests/smoke/e2e-v2.mjs`) は、稼働中の Host に API キーで接続し、各 driver の実 turn、ストリーミング、会話の継続、skill の配信、MCP 付き turn、Child turn を確認します。
 対象 alias を参照できる client の API キーを使い、キーはファイルで渡すと出力や履歴に残りません。

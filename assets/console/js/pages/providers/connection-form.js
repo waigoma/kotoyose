@@ -44,8 +44,28 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
     endpointField.hidden = kind.value === "subscription";
     baseUrl.required = kind.value === "local_llm";
   };
-  kind.addEventListener("change", sync);
+  // 自動入力は名前に追従させ、利用者が消去・編集した値は尊重する。
+  let suggestedDir = "";
+  let configDirEdited = Boolean(configDir.value);
+  const syncConfigDir = () => {
+    if (!isNew || configDirEdited || configDir.value !== suggestedDir) return;
+    const name = id.value.trim();
+    const eligible = !home.value.trim() && ["claude", "codex", "acp"].includes(driver.value)
+      && kind.value === "subscription" && placement.value.trim() === "isolated";
+    suggestedDir = eligible && name ? `~/.local/share/kotoyose/auth/${name}` : "";
+    configDir.value = suggestedDir;
+  };
+  configDir.addEventListener("input", () => { configDirEdited = true; });
+  home.addEventListener("input", syncConfigDir);
+  id.addEventListener("input", syncConfigDir);
+  driver.addEventListener("change", syncConfigDir);
+  placement.addEventListener("input", syncConfigDir);
+  kind.addEventListener("change", () => {
+    sync();
+    syncConfigDir();
+  });
   sync();
+  syncConfigDir();
   const status = el("p", { class: "error", role: "alert" });
   const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create connection" : "Save changes");
   const remove = isNew ? null : deleteControl({ label: "Delete connection", onDelete: () => api.deleteConnection(start.id), status, backHash: providersHash(filterState), onDeleted: () => tracker.markClean(), setBusy: (busy) => { save.disabled = busy; } });

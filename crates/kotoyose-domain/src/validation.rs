@@ -8,6 +8,25 @@ use std::collections::BTreeSet;
 fn invalid(message: &str) -> DomainError {
     DomainError::Validation(message.into())
 }
+pub(crate) fn warnings(config: &ConfigV2) -> Vec<String> {
+    let isolated_connections: BTreeSet<_> = config
+        .aliases
+        .values()
+        .filter(|alias| alias.place == Placement::Isolated)
+        .map(|alias| alias.connection.as_str())
+        .collect();
+    config
+        .connections
+        .iter()
+        .filter(|(name, connection)| {
+            matches!(connection.driver, Driver::Claude | Driver::Codex | Driver::Acp)
+                && matches!(connection.auth, AuthConfig::Subscription { config_dir: None, home: None })
+                && (connection.on == Placement::Isolated || isolated_connections.contains(name.as_str()))
+        })
+        .map(|(name, _)| format!("connection '{name}' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (see the usage guide)"))
+        .collect()
+}
+
 pub(crate) fn validate(config: &ConfigV2) -> Result<(), DomainError> {
     if config.version != 2 {
         return Err(invalid("version must be 2"));
@@ -172,4 +191,37 @@ fn visit<'a>(
     visiting.remove(name);
     visited.insert(name);
     Ok(())
+}
+
+#[cfg(test)]
+mod warning_tests {
+    use super::*;
+
+    #[test]
+    fn warns_once_per_isolated_cli_subscription_without_a_directory() {
+        let config: ConfigV2 = serde_yaml_ng::from_str(
+            r#"
+version: 2
+connections:
+  via-alias: {driver: acp, auth: {kind: subscription}}
+  direct: {driver: codex, on: isolated, auth: {kind: subscription}}
+  with-home: {driver: codex, on: isolated, auth: {kind: subscription, home: ~/codex}}
+  with-dir: {driver: claude, on: isolated, auth: {kind: subscription, config_dir: ~/claude}}
+  local: {driver: claude, auth: {kind: subscription}}
+  child: {driver: acp, on: "child:win", auth: {kind: subscription}}
+  key: {driver: claude, on: isolated, auth: {kind: api_key, env: API_KEY}}
+  openai: {driver: openai, on: isolated, auth: {kind: subscription}}
+aliases:
+  first: {connection: via-alias, model: example, place: isolated}
+  second: {connection: via-alias, model: example, place: isolated}
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.warnings(),
+            ["direct", "via-alias"].map(|name| format!(
+                "connection '{name}' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (see the usage guide)"
+            ))
+        );
+    }
 }

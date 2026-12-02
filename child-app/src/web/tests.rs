@@ -121,6 +121,31 @@ async fn call_api(
 }
 
 #[tokio::test]
+async fn serves_console_module_without_authorization() {
+    let (access, _, app) = test_router(PathBuf::new());
+    let response = app
+        .oneshot(
+            Request::get("/js/console/components/card.js")
+                .header(header::HOST, &access.host)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/javascript; charset=utf-8"
+    );
+    assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], CSP);
+    assert_eq!(
+        to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        include_str!("../../../assets/console/js/components/card.js")
+    );
+}
+
+#[tokio::test]
 async fn unrestricted_api_rejects_approval_without_a_confirmation_and_unknown_offers() {
     let home = tempfile::tempdir().unwrap();
     let (access, _, app) = test_router(home.path().into());
@@ -675,17 +700,150 @@ async fn pure_rust_login_returns_cli_instructions_and_rejects_unknown_providers(
         ("grok", "grok login"),
         ("cursor", "agent login"),
     ] {
-        for path in [
-            format!("/api/login/{provider}"),
-            format!("/api/login/status/{provider}"),
-        ] {
-            let response = call_api(&app, &access, &token, &path, Some(json!({}))).await;
-            assert_eq!(response.status(), StatusCode::OK);
-            let body = body_json(response).await;
-            assert_eq!(body["state"], "unsupported");
-            assert_eq!(body["command"], command);
-        }
+        let path = format!("/api/login/{provider}");
+        let response = call_api(&app, &access, &token, &path, Some(json!({}))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["state"], "unsupported");
+        assert_eq!(body["command"], command);
     }
     let response = call_api(&app, &access, &token, "/api/login/unknown", Some(json!({}))).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn login_check_classifies_real_cli_exit_codes_and_missing_commands() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let cli = home.path().join("fake-codex");
+    let mut settings = crate::state::Settings::default();
+    settings.provider_installs.insert(
+        "codex-cli".into(),
+        crate::state::ProviderInstallConfig {
+            source: crate::state::InstallSource::Custom,
+            custom_path: Some(cli.to_string_lossy().into_owned()),
+        },
+    );
+    settings
+        .save(home.path(), &crate::state::settings_revision(home.path()).0)
+        .unwrap();
+    let (access, _, app) = test_router(home.path().into());
+    let now = Instant::now();
+    let code = access.issue(now).unwrap();
+    let token = access.exchange(&code, now).unwrap().unwrap();
+
+    for (exit, expected) in [
+        (None, "unsupported"),
+        (Some(0), "logged_in"),
+        (Some(1), "logged_out"),
+    ] {
+        if let Some(exit) = exit {
+            std::fs::write(
+                &cli,
+                format!("#!/bin/sh\n[ \"$*\" = 'login status' ] || exit 99\nexit {exit}\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let response = call_api(
+            &app,
+            &access,
+            &token,
+            "/api/login/status/codex",
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["state"], expected);
+        assert_eq!(body["command"], "codex login");
+    }
+
+    let response = call_api(
+        &app,
+        &access,
+        &token,
+        "/api/login/status/agy",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(body_json(response).await["state"], "unsupported");
+
+    let response = call_api(
+        &app,
+        &access,
+        &token,
+        "/api/login/status/unknown",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn login_check_uses_cursor_authentication_json_and_rejects_inconclusive_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut settings = crate::state::Settings::default();
+    for (id, args) in [("cursor", "status --format json"), ("grok", "models")] {
+        let cli = home.path().join(id);
+        std::fs::write(
+            &cli,
+            format!("#!/bin/sh\n[ \"$*\" = '{args}' ] || exit 99\ncat \"$0.output\"\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        settings.provider_installs.insert(
+            id.into(),
+            crate::state::ProviderInstallConfig {
+                source: crate::state::InstallSource::Custom,
+                custom_path: Some(cli.to_string_lossy().into_owned()),
+            },
+        );
+    }
+    settings
+        .save(home.path(), &crate::state::settings_revision(home.path()).0)
+        .unwrap();
+    let (access, _, app) = test_router(home.path().into());
+    let now = Instant::now();
+    let code = access.issue(now).unwrap();
+    let token = access.exchange(&code, now).unwrap().unwrap();
+
+    for (id, output, expected, command) in [
+        (
+            "cursor",
+            r#"{"isAuthenticated":false}"#,
+            "logged_out",
+            "agent login",
+        ),
+        (
+            "cursor",
+            r#"{"isAuthenticated":true}"#,
+            "logged_in",
+            "agent login",
+        ),
+        ("cursor", "{}", "unsupported", "agent login"),
+        ("grok", "models available", "unsupported", "grok login"),
+    ] {
+        std::fs::write(home.path().join(format!("{id}.output")), output).unwrap();
+        let response = call_api(
+            &app,
+            &access,
+            &token,
+            &format!("/api/login/status/{id}"),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["state"], expected, "{id}: {output}");
+        assert_eq!(body["command"], command);
+        if expected == "unsupported" {
+            assert!(body["message"].is_string());
+        }
+    }
 }

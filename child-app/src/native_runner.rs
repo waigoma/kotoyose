@@ -823,6 +823,72 @@ fn resolve_quota(
     })
 }
 
+pub(crate) fn declaration_login_status(
+    home: &Path,
+    id: &str,
+) -> Result<(Vec<String>, StatusOperation, String)> {
+    let fingerprint = state::Host::load(home)?.fingerprint;
+    let row = approved_declaration(home, &fingerprint, id, None)?;
+    ensure!(!row.status.argv.is_empty(), "empty status command");
+    let mut argv = official::resolve_declaration_command(
+        home,
+        &row,
+        &Settings::load(home).unwrap_or_default(),
+    )?
+    .argv;
+    let login = argv
+        .iter()
+        .chain(&row.login.argv)
+        .map(|arg| terminal_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let login = if cfg!(windows) && login.starts_with('\'') {
+        format!("& {login}")
+    } else {
+        login
+    };
+    argv.extend(row.status.argv.iter().cloned());
+    Ok((argv, row.status, login))
+}
+
+fn terminal_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/_-.=:".contains(&byte))
+    {
+        return arg.to_owned();
+    }
+    let escaped = if cfg!(windows) {
+        arg.replace('\'', "''")
+    } else {
+        arg.replace('\'', "'\\''")
+    };
+    format!("'{escaped}'")
+}
+
+pub(crate) fn builtin_status(provider: &str) -> Option<StatusOperation> {
+    let (argv, field): (&[&str], Option<&str>) = match provider {
+        "claude" => (&["auth", "status", "--json"], Some("loggedIn")),
+        "codex" => (&["login", "status"], None),
+        "cursor" => (&["status", "--format", "json"], Some("isAuthenticated")),
+        "grok" => (&["models"], None),
+        "antigravity" => (&["auth", "status"], None),
+        _ => return None,
+    };
+    Some(StatusOperation {
+        argv: argv.iter().map(|s| (*s).into()).collect(),
+        timeout_seconds: 15,
+        signed_out_pattern: Some("(?i)not logged in|not authenticated".into()),
+        success_json_field: field.map(str::to_owned),
+        success_json_value: field.map(|_| json!(true)),
+    })
+}
+
+pub(crate) fn supports_login_status(spec: &StatusOperation) -> bool {
+    spec.success_json_field.is_some() || spec.argv == ["login", "status"]
+}
+
 fn resolve_status(
     home: &Path,
     fingerprint: &str,
@@ -831,34 +897,8 @@ fn resolve_status(
 ) -> Result<(Vec<String>, StatusOperation)> {
     let normalized = kotoyose_runtime::quota::normalize_provider(string(payload, "provider")?);
     let provider = normalized.as_str();
-    let args: &[&str] = match provider {
-        "claude" => &["auth", "status", "--json"],
-        "codex" => &["login", "status"],
-        "cursor" => &["status", "--format", "json"],
-        "grok" => &["models"],
-        "antigravity" => &["auth", "status"],
-        _ => &[],
-    };
-    let (mut command, spec) = if matches!(
-        provider,
-        "claude" | "codex" | "cursor" | "grok" | "antigravity"
-    ) {
+    let (mut command, spec) = if let Some(spec) = builtin_status(provider) {
         let command = provider_command(home, fingerprint, policy, payload, provider)?;
-        let spec = StatusOperation {
-            argv: args.iter().map(|s| (*s).into()).collect(),
-            timeout_seconds: 15,
-            signed_out_pattern: Some("(?i)not logged in|not authenticated".into()),
-            success_json_field: match provider {
-                "claude" => Some("loggedIn".into()),
-                "cursor" => Some("isAuthenticated".into()),
-                _ => None,
-            },
-            success_json_value: if matches!(provider, "claude" | "cursor") {
-                Some(json!(true))
-            } else {
-                None
-            },
-        };
         (command, spec)
     } else {
         let id = payload["profile"].as_str().unwrap_or(provider);
@@ -891,7 +931,32 @@ fn resolve_status(
     Ok((command, spec))
 }
 
+#[derive(Clone, Copy)]
+enum StatusMode {
+    Runner,
+    LoginCheck,
+}
+
+pub(crate) async fn login_status(
+    command: &[String],
+    spec: &StatusOperation,
+) -> Result<&'static str> {
+    ensure!(
+        supports_login_status(spec),
+        "status does not establish login state"
+    );
+    probe_status(command, spec, StatusMode::LoginCheck).await
+}
+
 async fn status(command: &[String], spec: &StatusOperation) -> Result<&'static str> {
+    probe_status(command, spec, StatusMode::Runner).await
+}
+
+async fn probe_status(
+    command: &[String],
+    spec: &StatusOperation,
+    mode: StatusMode,
+) -> Result<&'static str> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
     let mut cmd = tokio::process::Command::new(command.first().context("empty status command")?);
@@ -920,11 +985,17 @@ async fn status(command: &[String], spec: &StatusOperation) -> Result<&'static s
         a?;
         b?;
         let exit = c?;
+        if matches!(mode, StatusMode::LoginCheck) {
+            ensure!(
+                exit.code().is_some(),
+                "status command terminated without an exit code"
+            );
+        }
         ensure!(
             out.len() <= 65536 && err.len() <= 65536,
             "status output too large"
         );
-        classify_status(exit.success(), &out, &err, spec)
+        classify_status(exit.success(), &out, &err, spec, mode)
     };
     tokio::time::timeout(Duration::from_secs(u64::from(spec.timeout_seconds)), work)
         .await
@@ -936,6 +1007,7 @@ fn classify_status(
     stdout: &[u8],
     stderr: &[u8],
     spec: &StatusOperation,
+    mode: StatusMode,
 ) -> Result<&'static str> {
     if let Some(pattern) = &spec.signed_out_pattern {
         let pattern = regex::Regex::new(pattern)?;
@@ -947,17 +1019,18 @@ fn classify_status(
     }
     if let Some(field) = &spec.success_json_field {
         let value: Value = serde_json::from_slice(stdout).context("invalid status JSON")?;
-        return Ok(
-            if success
-                && value
-                    .get(field)
-                    .is_some_and(|v| Some(v) == spec.success_json_value.as_ref())
-            {
-                "logged_in"
-            } else {
-                "logged_out"
-            },
-        );
+        let actual = value.get(field);
+        let expected = spec.success_json_value.as_ref();
+        if success && actual.is_some() && actual == expected {
+            return Ok("logged_in");
+        }
+        if matches!(mode, StatusMode::LoginCheck) {
+            ensure!(
+                expected == Some(&Value::Bool(true)) && actual == Some(&Value::Bool(false)),
+                "status JSON does not establish login state"
+            );
+        }
+        return Ok("logged_out");
     }
     Ok(if success { "logged_in" } else { "logged_out" })
 }

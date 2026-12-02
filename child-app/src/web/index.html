@@ -6,8 +6,7 @@
   <title data-text="appName"></title>
   <link rel="stylesheet" href="/console.css">
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
-  <script src="/providers.js" defer></script>
+  <script type="module" src="/js/main.js"></script>
 </head>
 <body class="child">
   <div class="shell">
@@ -55,15 +54,14 @@
             </div>
           </div>
           <div class="row-status">
-            <span id="runner-dot" class="dot" aria-hidden="true"></span>
             <span id="runner"></span>
             <span id="memory" class="mono" hidden></span>
           </div>
           <p id="last-error" class="exception" hidden></p>
-          <p id="applying-policy" class="hint" hidden data-text="applyingPolicy"></p>
+          <div id="applying-policy" hidden></div>
         </article>
         <section id="connection-enrollment" hidden>
-          <p id="enrollment-reason" class="exception" role="alert" hidden></p>
+          <div id="enrollment-reason" class="exception" hidden></div>
           <form id="enroll-form" class="card card-body form enroll-card" autocomplete="off">
             <p class="hint" data-text="enrollmentHint"></p>
             <label class="field">
@@ -108,8 +106,6 @@
               <div class="card-head"><h2 class="card-title" id="roots-title" data-text="workspaceFolders"></h2></div>
               <div class="card-body form">
                 <div id="roots" class="form"></div>
-                <p class="hint empty-state" data-text="noWorkspaceFolders"></p>
-                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-root" data-text="addWorkspaceFolder"></button></div>
               </div>
             </section>
 

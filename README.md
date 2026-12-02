@@ -1,4 +1,4 @@
-# Kotoyose v2.0.0 (Pure Rust)
+# Kotoyose v2.1.0 (Pure Rust)
 
 **ことばひとつで、いつもの AI を呼び寄せる。**
 
@@ -10,7 +10,7 @@ alias に接続、モデル、prompt、skill、MCP、実行場所、権限を定
 
 ## Pure Rust の構成
 
-v2.0.0 は単一の Cargo workspace です。
+v2 は単一の Cargo workspace です。
 ランタイムは 100% Pure Rust で、`kotoyose-server` と `kotoyose-child-app` の実行に Python は一切不要です。
 任意で使うビルドとリリースのパッケージ用スクリプト (`scripts/*.py`、`child-app/installer/`) は、Python 3.11 以降の標準ライブラリだけを使います。
 OpenSSL への依存はなく、TLS には `rustls` を使います。
@@ -19,7 +19,7 @@ OpenSSL への依存はなく、TLS には `rustls` を使います。
 | Crate | 責務 |
 | --- | --- |
 | `kotoyose-server` | axum HTTP API、管理機能、埋め込み Console UI、Child mTLS |
-| `kotoyose-cli` | Config v2 の検証と v1 からの移行 |
+| `kotoyose-cli` | 設定ファイルの検証 |
 | `kotoyose-child-app` | Windows / Linux のネイティブ子機 (`child-app/`) |
 | `kotoyose-runtime` | Claude / Codex / ACP / OpenAI 互換 driver、quota、隔離 |
 | `kotoyose-storage` | PostgreSQL、会話取り込み、暗号化 secret、API key |
@@ -28,14 +28,55 @@ OpenSSL への依存はなく、TLS には `rustls` を使います。
 
 ## クイックスタート
 
+### Linux x64 向けの配布バイナリを使う
+
+実行先に、利用する provider CLI を導入してください。
+musl で静的リンクした配布版は NSS による mDNS の `.local` 名や LDAP / SSSD のユーザーを解決できません。接続先には IP アドレスまたは DNS 名を使ってください。
+Linux で隔離実行 (`place: isolated`) を使う場合は `bwrap` が必要です。
+PostgreSQL は任意です。未設定の場合、Host はインメモリで動作します。
+
+公開リポジトリの GitHub Releases から `kotoyose-<版>-linux-x64.tar.gz` と対応する `.sha256` を同じディレクトリにダウンロードします。
+以下の `2.1.0` は、ダウンロードした版に置き換えてください。
+SHA-256 の照合に成功すると展開に進みます。
+
+```sh
+version=2.1.0
+archive="kotoyose-${version}-linux-x64.tar.gz"
+sha256sum -c "${archive}.sha256" && tar -xzf "$archive" && cd "kotoyose-${version}"
+```
+
+展開先で設定見本をコピーします。
+
+```sh
+cp config.example.yml config.yml
+cp .env.example .env
+```
+
+`config.yml` の接続、モデル、作業ルートを利用環境に合わせて編集し、`.env` に必要な環境変数を設定します。
+管理機能をローカル開発環境の外で公開する場合は、起動前に `KOTOYOSE_TOKEN` を設定してください。
+Host は `.env` を自動で読み込まないため、端末から起動する場合は `.env` をシェルで読める形式で記述し、変数をエクスポートします。
+
+```sh
+set -a
+. ./.env
+set +a
+bin/kotoyose-cli validate --config config.yml && bin/kotoyose-server
+```
+
+systemd で常駐させる場合は、同梱の `kotoyose.service.example` を使います。
+`/opt/kotoyose` を実際の展開先に変更し、`__DEPLOY_USER__` を実行ユーザー名、`__DEPLOY_UID__` をその UID、`__SERVICE_PATH__` を provider CLI などを含む実行環境の PATH に置き換えてください。
+unit は展開先の `.env` を `EnvironmentFile` として読み込みます。
+
+### ソースからビルドする
+
 [Cargo.toml](Cargo.toml) が要求する Rust と、ネイティブ依存のビルド用 C/C++ ツールチェーンを用意します。
 リポジトリのルートで実行します。
 
 ```sh
 cargo build --release -p kotoyose-server -p kotoyose-cli
-cp config.v2.example.yml config.v2.yml
+cp config.example.yml config.yml
 cp .env.example .env
-target/release/kotoyose-cli validate --config config.v2.yml
+target/release/kotoyose-cli validate --config config.yml
 # 起動前に .env で設定した変数をプロセス環境へ読み込む。
 target/release/kotoyose-server
 ```
@@ -47,16 +88,6 @@ HTTP 接続先 (既定ポート `8000`) の `/admin/ui` を開き、接続、ali
 v2 ネイティブ Console UI は `assets/console/` からバイナリへ埋め込まれ、別のフロントエンドビルドは不要です。
 `/v1/*` には管理認証とは別の Client Bearer key を使います。
 
-v1 から移行する場合は、見本のコピーの代わりに次を実行します。
-出力ファイルが既にある場合は上書きしません。
-
-```sh
-target/release/kotoyose-cli migrate-config config.yml --out config.v2.yml
-target/release/kotoyose-cli validate --config config.v2.yml
-```
-
-移行時の警告と生成された権限を確認してください。
-実装上の移行構文は、位置引数の入力と `--out` です。
 開発時は `./dev.sh` でも起動できます。
 systemd では [.env を読み込むサービスのテンプレート](infra/systemd/harness.service.in) を環境に合わせて展開し、release バイナリを起動します。
 
@@ -77,7 +108,7 @@ MCP の headers / env には `secret:NAME` で Secrets を参照でき、Console
 
 ## Windows と Linux の Child
 
-`kotoyose-child-app` v2.0.0 は Pure Rust の子機エージェントです。
+`kotoyose-child-app` v2.1.0 は Pure Rust の子機エージェントです。
 Windows インストーラーは 14 MB で、Python の同梱はありません。
 Host に `KOTOYOSE_CHILD_PORT=8443` を設定して mTLS WebSocket を有効にし、Child の登録後、子機側で provider と workspace を許可します。
 `Operation::Turn` / `Status` / `Quota` / `SessionCollect` と、`app-update/1` による自動更新に対応します。

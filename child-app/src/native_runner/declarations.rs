@@ -295,6 +295,7 @@ fn preview_with_refresh(home: &Path, refresh_id: Option<&str>) -> Result<Value> 
             "version":row.version,
             "platform":crate::declarations::platform_key(), "host_fingerprint":stored["host_fingerprint"],
             "local_login":false, "artifacts":artifacts, "commands":commands,
+            "status_check":super::supports_login_status(&row.status),
             "network":{"download_hosts":row.download_hosts,"login_hosts":row.login_hosts,"runtime_hosts":row.runtime_hosts},
             "output_guard_env":row.output_guard_env,
             "rights":if unrestricted {

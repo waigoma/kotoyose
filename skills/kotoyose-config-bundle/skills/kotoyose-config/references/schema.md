@@ -1,4 +1,4 @@
-# config.v2.yml 仕様表
+# config.yml 仕様表
 
 正本は `crates/kotoyose-domain/src/` です。本書と食い違う場合はソースを信じ、本書を直してください。
 「実行時の扱い」は `crates/kotoyose-server/` と `crates/kotoyose-runtime/` の実装に基づきます。
@@ -196,7 +196,7 @@ frontmatter を含むファイル全体を渡します。
 ## 9. 検証と反映
 
 ```sh
-kotoyose-cli validate --config config.v2.yml
+kotoyose-cli validate --config config.yml
 ```
 
 | 手段 | 動作 |

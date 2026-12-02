@@ -459,4 +459,9 @@ assert.deepEqual(pinnedResult.network.download_hosts, ["downloads.example.com"])
 await button("Form builder").fire("click");
 assert.equal(input("official_shell").value, "");
 assert.equal(byClass(main, "decl-pinned")[0].getAttribute("open"), "");
+const warnings = renderDeclarationCatalog({ startup_warnings: ["Entry skipped", "Auth directory advisory"] });
+assert.equal(warnings.querySelectorAll("h3")[0].textContent, "Configuration warnings");
+assert.deepEqual(warnings.querySelectorAll("li").map((node) => node.textContent), ["Entry skipped", "Auth directory advisory"]);
+assert.match(warnings.textContent, /Review skipped entries and configuration advisories/);
+
 console.log("Console provider declarations tests passed");

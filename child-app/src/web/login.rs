@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::{ApiError, Input, Web};
-use crate::{components, messages};
+use crate::{components, messages, native_runner};
 use axum::{
     Json,
     extract::{Path as RoutePath, State},
@@ -48,7 +48,29 @@ pub(super) async fn check(
     RoutePath(provider): RoutePath<String>,
     Input(_): Input<Start>,
 ) -> Result<Json<Value>, ApiError> {
-    instructions(&web.home, &provider)
+    let mut view = instructions(&web.home, &provider)?;
+    let status = if let Some(entry) = components::provider(&provider) {
+        entry
+            .login_status(&web.home)
+            .map(|(argv, spec)| (argv, spec, None))
+    } else {
+        native_runner::declaration_login_status(&web.home, &provider)
+            .ok()
+            .map(|(argv, spec, login)| (argv, spec, Some(login)))
+    };
+    if let Some((argv, spec, login)) = status {
+        if let Some(login) = login {
+            view["command"] = json!(login);
+        }
+        if let Ok(state) = native_runner::login_status(&argv, &spec).await {
+            view["state"] = json!(state);
+            view.0
+                .as_object_mut()
+                .expect("login instructions object")
+                .remove("message");
+        }
+    }
+    Ok(view)
 }
 
 pub(super) async fn start(

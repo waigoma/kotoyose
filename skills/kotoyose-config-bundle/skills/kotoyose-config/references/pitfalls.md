@@ -1,4 +1,4 @@
-# config.v2.yml の落とし穴
+# config.yml の落とし穴
 
 検証を通っても期待通りに動かない場合がある箇所です。
 キーの定義は [schema.md](schema.md) を参照してください。

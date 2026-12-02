@@ -7,6 +7,10 @@ use kotoyose_server::{AdminAuthConfig, AppState, build_router};
 use kotoyose_storage::{SecretStore, StoragePool};
 use tracing_subscriber::EnvFilter;
 
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -57,7 +61,7 @@ async fn bootstrap() -> anyhow::Result<std::sync::Arc<AppState>> {
     let config_path = std::env::var("KOTOYOSE_CONFIG")
         .ok()
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("config.v2.yml"));
+        .unwrap_or_else(|| PathBuf::from("config.yml"));
     let (config, stored_path) = if config_path.exists() {
         let text = tokio::fs::read_to_string(&config_path)
             .await
@@ -67,7 +71,7 @@ async fn bootstrap() -> anyhow::Result<std::sync::Arc<AppState>> {
     } else if explicit {
         anyhow::bail!("{} does not exist", config_path.display());
     } else {
-        tracing::warn!("config.v2.yml not found; starting with an empty v2 config");
+        tracing::warn!("config.yml not found; starting with an empty config");
         (ConfigV2::default(), None)
     };
     let pool = StoragePool::from_env().await?;
@@ -112,7 +116,7 @@ async fn load_secrets(pool: &StoragePool) -> anyhow::Result<Option<SecretStore>>
         .filter(|v| !v.trim().is_empty());
     let file = key_file.unwrap_or_default();
     let store = SecretStore::from_env_or_file(
-        path.as_deref().unwrap_or("secrets.v2.json"),
+        path.as_deref().unwrap_or("secrets.json"),
         "KOTOYOSE_SECRETS_KEY",
         &file,
     )

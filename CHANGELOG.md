@@ -1,5 +1,34 @@
 # Kotoyose の変更履歴
 
+## 2.1.0 (2026-12-02)
+
+隔離実行の境界をプロンプトにも正しく伝えるようにし、隔離実行の認証は Kotoyose 専用の `config_dir` を標準にしました。Child のローカル画面は Console と同じ部品で作り直しています。Linux 向けには Host のビルド済みバイナリを配布し、Host と Child を musl の静的リンクにしました。設定ファイル名が変わるため、更新前に「破壊的変更」を確認してください。
+
+### 破壊的変更
+
+- **設定ファイル名**: 既定の設定ファイルを `config.v2.yml` から `config.yml` に、暗号化 secret の既定の保存先を `secrets.v2.json` から `secrets.json` に変えました。旧名は読みません。更新時は `config.v2.yml` を `config.yml` に、`secrets.v2.json` を `secrets.json` にリネームし、`KOTOYOSE_CONFIG` や `KOTOYOSE_SECRETS_PATH` で旧名を指定している場合は書き換えてください。設定見本も `config.example.yml` になりました。
+- **v1 からの移行の廃止**: `kotoyose-cli migrate-config` を削除しました。v1 の設定を移行する場合は、2.0.x の `kotoyose-cli` で変換してから更新してください。
+
+### 隔離実行
+
+- **Codex のネットワーク**: Linux Host の隔離 turn では Codex 内蔵 sandbox を無効にし、作業ディレクトリの権限とネットワークを `bwrap` に委ねます。
+- **実行環境節**: Linux Host の隔離 turn の system prompt に、作業ディレクトリの権限、skill などの読み取り専用マウント、一時領域、ネットワークの扱いを記載します。
+- **認証ディレクトリの警告**: 隔離実行のサブスク接続に `config_dir` がない場合、`kotoyose-cli validate` と Console の provider 宣言ページに警告を表示します。
+
+### Child UI
+
+- **Console と部品を共有**: Child UI を ES モジュールに分け、Console と同じ表示部品を使うようにしました。
+- **アプリ内の確認**: 切断、終了、未保存ポリシーの破棄を画面内で確認し、未保存の変更があるときは画面移動の前に確認します。
+- **設定エディター**: MCP、Local LLM、環境変数、作業ルートを画面から編集できます。
+- **Linux のログイン状態**: 公式 CLI の実際のログイン状態を表示します。
+- **ブラウザーでの検証**: モックサーバーを使い、Child の 4 画面と未保存時の画面移動を確認する smoke test を追加しました。
+
+### 配布
+
+- **Host のビルド済みバイナリ**: Linux x64 向けの `kotoyose-<版>-linux-x64.tar.gz` と `.sha256` を Release に添付します。サーバー、CLI、設定見本、systemd unit の見本、ライセンスを同梱します。
+- **Linux の静的リンク**: Linux 版の Host と Child を musl で静的リンクし、glibc の版に依存せず起動できるようにしました。NSS モジュールによる mDNS の `.local` 名や LDAP / SSSD のユーザー解決には対応しません。接続先には IP アドレスまたは DNS 名を使用してください。
+- **公開 workflow の分割**: Release の作成、Windows インストーラーのビルド、Linux パッケージのビルドと添付を別ジョブに分けました。apt によるインストールをジョブごとにまとめ、制限時間を延長しました。
+
 ## 2.0.1 (2026-12-02)
 
 Windows の Child インストーラーを修正しました。2.0.0 の Release にはインストーラーが添付されていないため、Windows の Child は 2.0.1 を使ってください。

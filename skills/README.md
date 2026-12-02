@@ -1,6 +1,6 @@
 # skills/ — 同梱 skill
 
-各サブディレクトリが 1 つの束です。束の中の `SKILL.md` を `config.v2.yml` の `skills` に登録し、
+各サブディレクトリが 1 つの束です。束の中の `SKILL.md` を `config.yml` の `skills` に登録し、
 alias の `skills` から名前で参照します。
 
 ## 束の構造
@@ -17,7 +17,7 @@ skills/<bundle-name>/
 `plugin.json` は Claude Code の plugin として束を直接使う場合の定義です。
 Kotoyose の設定は `SKILL.md` を指定するため、このファイルを読みません。
 
-## config.v2.yml での使い方
+## config.yml での使い方
 
 ```yaml
 skills:
@@ -46,7 +46,7 @@ aliases:
 編集後は検証します。
 
 ```sh
-kotoyose-cli validate --config config.v2.yml
+kotoyose-cli validate --config config.yml
 ```
 
 ## 注意

@@ -16,13 +16,12 @@ concurrency:
 # Reconcile GitHub Releases for tags named v*. Every job is skipped when the
 # repository is private, so this file can live in the private tree without
 # publishing there. The runner's gh CLI uses the built-in GITHUB_TOKEN.
-# Checkout is the only action, pinned to the same commit as release-public.yml.
 
 jobs:
   release:
     if: "github.event.repository.private == false"
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -126,30 +125,76 @@ jobs:
             fi
             echo "Created release ${tag}."
           done
-      - name: Build installer from the release tag
-        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+
+  windows-installer:
+    needs: release
+    if: github.event.repository.private == false && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Native toolchain
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q nsis gcc-mingw-w64-x86-64 wine wine64 xvfb
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+      - name: Build artifacts from the release tag
         env:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           test "$TAG" = "v$version"
-          sudo apt-get update -q
-          sudo apt-get install -y -q nsis gcc-mingw-w64-x86-64 wine wine64 xvfb
-          rustup update stable --no-self-update
-          rustup default stable
-          rustup target add x86_64-pc-windows-gnu
           scripts/build-child-installer.sh
           xvfb-run -a scripts/test-child-installer-wine.sh "dist/KotoyoseChild-Setup-$version.exe"
-          scripts/build-child-linux.sh
-      - name: Attach installer, Linux package and checksums
-        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+      - name: Attach artifacts and checksums
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           installer="dist/KotoyoseChild-Setup-${TAG#v}.exe"
-          linux="dist/kotoyose-child-${TAG#v}-linux-x64.tar.gz"
-          (cd dist && sha256sum --check "${installer##*/}.sha256" && sha256sum --check "${linux##*/}.sha256")
-          gh release upload "$TAG" "$installer" "$installer.sha256" "$linux" "$linux.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          (cd dist && sha256sum --check "${installer##*/}.sha256")
+          gh release upload "$TAG" "$installer" "$installer.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+
+  linux-packages:
+    needs: release
+    if: github.event.repository.private == false && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Native toolchain
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q musl-tools
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add x86_64-unknown-linux-musl
+      - name: Build artifacts from the release tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          test "$TAG" = "v$version"
+          scripts/build-host-linux.sh
+          scripts/build-child-linux.sh
+      - name: Attach artifacts and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          host="dist/kotoyose-${TAG#v}-linux-x64.tar.gz"
+          child="dist/kotoyose-child-${TAG#v}-linux-x64.tar.gz"
+          (cd dist && sha256sum --check "${host##*/}.sha256" "${child##*/}.sha256")
+          gh release upload "$TAG" "$host" "$host.sha256" "$child" "$child.sha256" --repo "$GITHUB_REPOSITORY" --clobber

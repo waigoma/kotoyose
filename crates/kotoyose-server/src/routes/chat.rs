@@ -274,7 +274,19 @@ pub(crate) async fn execute(
                 )
                 .await?
             };
-            let system_prompt: Vec<_> = system.iter().chain(&host_skills.blocks).cloned().collect();
+            let mut system_prompt: Vec<_> =
+                system.iter().chain(&host_skills.blocks).cloned().collect();
+            if cfg!(target_os = "linux")
+                && isolated
+                && !on_child
+                && connection.driver != Driver::Openai
+            {
+                system_prompt.push(kotoyose_runtime::sandbox_prompt::execution_environment(
+                    cwd.as_deref(),
+                    surface,
+                    &host_skills.mounts,
+                ));
+            }
             let (resolved_secret, mut output_secrets) =
                 super::admin_provider_auth::execution_secrets(
                     &state,
@@ -490,10 +502,12 @@ pub(crate) async fn execute(
                 if let Some(driver) = state.drivers.get(&alias.connection) {
                     state.runtime.run_with_driver(driver.as_ref(), req).await
                 } else {
+                    let mut connection = connection.clone();
+                    expand_host_auth_paths(&mut connection.auth);
                     let declarations = state.declarations.read().await.clone();
                     state
                         .runtime
-                        .run_turn_with_declarations(connection, req, &declarations)
+                        .run_turn_with_declarations(&connection, req, &declarations)
                         .await
                 }
             }
@@ -931,6 +945,12 @@ pub(crate) fn expand_host_alias_paths(config: &mut kotoyose_domain::ConfigV2) {
     }
 }
 
+fn expand_host_auth_paths(auth: &mut kotoyose_domain::AuthConfig) {
+    if let kotoyose_domain::AuthConfig::Subscription { config_dir, home } = auth {
+        config_dir.iter_mut().chain(home).for_each(expand_home);
+    }
+}
+
 /// 実行場所に合わせた client policy。Host では workspace root の `~` も展開する。
 pub(crate) fn policy_for_place(policy: &ClientPolicy, place: &Placement) -> ClientPolicy {
     let mut policy = policy.clone();
@@ -1160,6 +1180,129 @@ mod tests {
         assert_eq!(skills, Some(json!([])));
         assert!(folders.is_none());
     }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn host_auth_tilde_reaches_cli_environment_and_isolation_bind() {
+        use kotoyose_domain::AuthConfig;
+        use kotoyose_runtime::{AgentDriver, ClaudeDriver, isolation};
+        use std::os::unix::fs::PermissionsExt;
+
+        const FIXTURE: &str = "KOTOYOSE_TEST_TILDE_AUTH";
+        if std::env::var_os(FIXTURE).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "routes::chat::tests::host_auth_tilde_reaches_cli_environment_and_isolation_bind",
+                ])
+                .env("HOME", home.path())
+                .env(FIXTURE, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let home = std::env::var("HOME").unwrap();
+        let dir = format!("{home}/x");
+        std::fs::create_dir(&dir).unwrap();
+        let mut auth = AuthConfig::Subscription {
+            config_dir: Some("~/x".into()),
+            home: Some("~".into()),
+        };
+        expand_host_auth_paths(&mut auth);
+        let AuthConfig::Subscription {
+            config_dir,
+            home: auth_home,
+        } = &auth
+        else {
+            unreachable!();
+        };
+        assert_eq!(config_dir.as_deref(), Some(dir.as_str()));
+        assert_eq!(auth_home.as_deref(), Some(home.as_str()));
+
+        let bin_dir = format!("{home}/.local/bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let binary = format!("{bin_dir}/claude-test");
+        std::fs::write(
+            &binary,
+            r#"#!/bin/sh
+printf '%s' "$CLAUDE_CONFIG_DIR" > "$CLAUDE_CONFIG_DIR/observed"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let req = TurnRequest {
+            conversation_key: "test".into(),
+            alias_name: "test".into(),
+            model: "test".into(),
+            messages: vec![message("user", "hello")],
+            cwd: None,
+            reasoning_effort: None,
+            surface: Surface::Read,
+            approval: Default::default(),
+            timeout_seconds: 5,
+            resume_session_id: None,
+            system_prompt: None,
+            mcps: Default::default(),
+            resolved_secret: None,
+            approvals: None,
+            isolated: false,
+            read_only_mounts: Vec::new(),
+        };
+        let driver = ClaudeDriver {
+            binary,
+            auth: auth.clone(),
+        };
+        let verify_env = |req, observed: String| {
+            let driver = &driver;
+            let dir = &dir;
+            async move {
+                let mut stream = driver.run_turn(req).await.unwrap();
+                while stream.next().await.is_some() {}
+                assert_eq!(std::fs::read_to_string(&observed).unwrap(), *dir);
+                std::fs::remove_file(observed).unwrap();
+            }
+        };
+        let observed = format!("{dir}/observed");
+        verify_env(req.clone(), observed.clone()).await;
+
+        // 名前空間を作れない環境でも bwrap に渡す引数は検証できる。
+        if std::path::Path::new("/usr/bin/bwrap").is_file() || isolation::bwrap_available() {
+            let mut cmd = isolation::isolated_command(
+                "/bin/true",
+                &[],
+                None,
+                Surface::Read,
+                config_dir.as_deref(),
+            )
+            .unwrap();
+            let source = std::fs::canonicalize(&dir).unwrap();
+            let args: Vec<_> = cmd.as_std().get_args().collect();
+            assert!(args.windows(3).any(|args| args
+                == [
+                    std::ffi::OsStr::new("--bind"),
+                    source.as_os_str(),
+                    std::ffi::OsStr::new(&dir),
+                ]));
+            if cmd.output().await.unwrap().status.success() {
+                verify_env(
+                    TurnRequest {
+                        isolated: true,
+                        ..req
+                    },
+                    observed,
+                )
+                .await;
+            }
+        }
+    }
+
     #[test]
     fn tilde_expansion_leaves_child_paths_untouched() {
         let mut config = kotoyose_domain::ConfigV2::default();

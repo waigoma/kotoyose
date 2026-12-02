@@ -1,7 +1,7 @@
 # v2 で provider を追加する
 
 Kotoyose v2.0.0 は Pure Rust です。
-まず [Config v2](../config.v2.example.yml) の既存 driver (`claude` / `codex` / `acp` / `openai`) で扱えるか確認します。
+まず [Config v2](../config.example.yml) の既存 driver (`claude` / `codex` / `acp` / `openai`) で扱えるか確認します。
 OpenAI 互換接続先は `openai` 接続として定義できます。
 
 | 対象 | 実装 |

@@ -221,3 +221,16 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 .provider-card .chip-state { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .provider-card .declaration-step:empty { display: none; }
 .provider-card .unrestricted-review { flex-basis: 100%; }
+
+#runner .state-chip {
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+#host-mcp-offers .empty-line { padding: 0; color: inherit; font: inherit; }
+#enrollment-reason .error-state { color: inherit; padding: 0; }
+#applying-policy .notice { display: contents; }
+#applying-policy .notice-text { font-size: 12px; color: var(--text-3); }

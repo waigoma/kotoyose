@@ -255,6 +255,7 @@ where
     let updated = kotoyose_protocol::parse_declaration(text.as_bytes())
         .map_err(|_| invalid("updated declaration failed validation"))?;
     let digest = updated.sha256.clone();
+    let warnings = state.config.read().await.warnings();
     let mut rows = state.declarations.write().await;
     if body.apply {
         if let Some(current) = rows.iter().find(|d| d.id == id)
@@ -269,7 +270,7 @@ where
         rows.retain(|d| d.id != id && d.profile_id != updated.profile_id);
         rows.push(updated);
     }
-    let result = json!({"version":body.version,"document":text,"sha256":digest,"applied":body.apply,"platforms":results,"catalog":super::admin_api::catalog(&rows)});
+    let result = json!({"version":body.version,"document":text,"sha256":digest,"applied":body.apply,"platforms":results,"catalog":super::admin_api::catalog(&rows, &warnings)});
     drop(rows);
     if body.apply {
         super::admin_api::push_declarations(state.clone());

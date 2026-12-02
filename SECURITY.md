@@ -8,11 +8,11 @@ On the GitHub repository, open **Security → Advisories → Report a vulnerabil
 
 Reports in scope include authentication or authorization bypass, jail escape, credential exposure, egress allow-list bypass, and connection data-policy or alias acknowledgement bypass.
 
-## v2.0.0 runtime protections
+## Runtime protections
 
 Host and Child use Pure Rust and `rustls`, without Python runtime or OpenSSL dependencies.
 Linux isolated execution uses `bwrap` with `--unshare-all --share-net --cap-drop ALL` and strict read-only binary/tool binds excluding host secrets.
-It isolates the filesystem, credentials, PID and IPC namespaces, but shares the Host network so that CLIs can reach provider APIs over HTTPS. It does not restrict egress.
+It isolates the filesystem, credentials, PID and IPC namespaces, but shares the Host network so that CLIs can reach provider APIs over HTTPS. Egress remains unrestricted in v2.1. See the [usage guide](docs/usage-guide.md#隔離実行のサブスク認証) for isolated CLI login.
 On Host (`local` / `isolated`) turns, a connection whose `data_policy` is not `no_training` gets no workspace, MCP servers, skills or interactive approvals, and its surface is forced to `read`. A request that sets `cwd` is refused, and CLI drivers run isolated. This restriction does not apply to `child:<slug>` turns; configure the Child policy accordingly.
 Full access requires explicit `Surface::Full` authorization; Child unrestricted execution also checks Child approval.
 `/admin/browse` and `/admin/imports/run` enforce allowed roots. `/admin/settings` and `/admin/config` mask secrets; `output_guard` redacts output secrets.

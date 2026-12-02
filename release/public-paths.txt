@@ -8,7 +8,6 @@ LICENSE
 SECURITY.md
 config.example.yml
 # v2 Rust workspace. crates/ includes all workspace crates and tests.
-config.v2.example.yml
 Cargo.toml
 Cargo.lock
 crates/
@@ -36,6 +35,7 @@ skills/example-bundle/
 skills/kotoyose-config-bundle/
 scripts/build-child-installer.sh
 scripts/build-child-linux.sh
+scripts/build-host-linux.sh
 scripts/publish-child-update.sh
 scripts/test-child-installer-wine.sh
 scripts/export-public.py
@@ -48,6 +48,7 @@ scripts/deploy.sh
 scripts/install.sh
 scripts/tests/
 infra/systemd/harness.service.in
+infra/systemd/kotoyose.service.example
 infra/systemd/deploy-harness.service.in
 infra/polkit/49-harness-manage.rules.in
 release/gitleaks-reviewed.txt

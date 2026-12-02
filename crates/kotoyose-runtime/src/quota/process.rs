@@ -238,7 +238,7 @@ async fn codex(req: &QuotaProbeRequest, cwd: &Path, r: &mut QuotaResult) -> io::
             .is_ok_and(|expiry| expiry <= Utc::now() + chrono::Duration::days(3))
     });
     let mut rpc = Rpc::spawn(req, pinned_quota_command("codex").unwrap(), cwd)?;
-    rpc.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"kotoyose-quota-probe","version":"2.0.0"}}})).await?;
+    rpc.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"kotoyose-quota-probe","version":env!("CARGO_PKG_VERSION")}}})).await?;
     let init = rpc.response(1).await?;
     if init.get("error").is_some() {
         return Err(io::Error::other("RPC initialize failed"));
