@@ -171,3 +171,35 @@ async fn postgres_schema_preserves_v1_data_and_repository_lifecycle() {
     assert!(keys.delete(&name).await.unwrap());
     pool.close().await;
 }
+
+#[tokio::test]
+async fn stale_in_progress_marked_failed_on_startup() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = StoragePool::connect(Some(&url)).await.unwrap();
+    let repo = SessionRepository::new(pool.pg_pool().unwrap());
+    let stale = repo
+        .record_received(InteractionRecord::default())
+        .await
+        .unwrap();
+    let completed = repo
+        .record_received(InteractionRecord::default())
+        .await
+        .unwrap();
+    repo.record_completed(completed, "complete", None, None)
+        .await
+        .unwrap();
+
+    let reason = "server restarted during turn";
+    assert!(repo.fail_stale_in_progress(reason).await.unwrap() >= 1);
+    let row = repo.find_by_id(stale).await.unwrap().unwrap();
+    assert_eq!(row.status, "failed");
+    assert_eq!(row.error_message.as_deref(), Some(reason));
+    assert!(row.completed_at.is_some());
+    assert_eq!(
+        repo.find_by_id(completed).await.unwrap().unwrap().status,
+        "completed"
+    );
+    assert_eq!(repo.fail_stale_in_progress(reason).await.unwrap(), 0);
+}

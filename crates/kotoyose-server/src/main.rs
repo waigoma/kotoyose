@@ -4,7 +4,7 @@ use anyhow::Context;
 use futures_util::FutureExt;
 use kotoyose_domain::ConfigV2;
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
-use kotoyose_storage::{SecretStore, StoragePool};
+use kotoyose_storage::{SecretStore, SessionRepository, StoragePool};
 use tracing_subscriber::EnvFilter;
 
 #[cfg(target_env = "musl")]
@@ -75,7 +75,12 @@ async fn bootstrap() -> anyhow::Result<std::sync::Arc<AppState>> {
         (ConfigV2::default(), None)
     };
     let pool = StoragePool::from_env().await?;
-    let storage_mode = if pool.postgres().is_some() {
+    let storage_mode = if let Some(pg) = pool.pg_pool() {
+        const RESTART_REASON: &str = "server restarted during turn";
+        SessionRepository::new(pg)
+            .fail_stale_in_progress(RESTART_REASON)
+            .await
+            .context("failed to reconcile interrupted turns")?;
         "postgres"
     } else {
         "memory"

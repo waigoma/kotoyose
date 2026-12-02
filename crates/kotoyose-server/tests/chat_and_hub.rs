@@ -81,6 +81,12 @@ impl AgentDriver for Mock {
                 assert_eq!(pending.wait().await.unwrap(),kotoyose_domain::ApprovalDecision::AllowOnce);
             }
             yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into()};
+            if req.model=="batch-hang" {
+                for _ in 0..29 {
+                    yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None};
+                }
+                std::future::pending::<()>().await;
+            }
             yield TurnEvent::TextDelta {text:"hello".into()};
             if req.model=="hang" { std::future::pending::<()>().await; }
             yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None};
@@ -2516,3 +2522,6 @@ async fn offline_child_returns_503_and_preserves_pool_capacity_failover_policy()
         assert!(state.pool_state.read().await.get("pool/fast").is_none());
     }
 }
+
+#[path = "chat_and_hub/incremental_events.rs"]
+mod incremental_events;
