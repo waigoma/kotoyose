@@ -1,11 +1,12 @@
 //! デタッチされたターンの実行と再購読を管理する。
 use std::{
     collections::{HashMap, HashSet},
+    panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use futures_util::{Stream, StreamExt};
+use futures_util::{FutureExt, Stream, StreamExt};
 use kotoyose_domain::TurnEvent;
 use kotoyose_runtime::{ApprovalRegistry, TurnStream};
 use serde::Serialize;
@@ -267,21 +268,33 @@ impl TurnRegistry {
         let registry = Arc::downgrade(&self.turns);
         tokio::spawn(async move {
             let mut lease = Some(lease);
-            let mut stream = build(cancelled);
-            let terminal = loop {
-                match stream.next().await {
-                    Some(event) if is_terminal(&event) => break event,
-                    Some(event) => live.publish(event, &mut lease),
-                    None => {
-                        break TurnEvent::Error {
-                            code: "incomplete_stream".into(),
-                            message: "runtime stream ended without completion".into(),
-                            retryable: false,
-                        };
+            // パニックでストリームが破棄されても、レジストリの終端通知と期限切れ処理を続ける。
+            let terminal = AssertUnwindSafe(async {
+                let mut stream = build(cancelled);
+                loop {
+                    match stream.next().await {
+                        Some(event) if is_terminal(&event) => break event,
+                        Some(event) => live.publish(event, &mut lease),
+                        None => {
+                            break TurnEvent::Error {
+                                code: "incomplete_stream".into(),
+                                message: "runtime stream ended without completion".into(),
+                                retryable: false,
+                            };
+                        }
                     }
                 }
-            };
-            drop(stream);
+            })
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| {
+                tracing::error!(turn_id = %live.turn_id, "detached turn stream panicked");
+                TurnEvent::Error {
+                    code: "internal".into(),
+                    message: "turn execution failed".into(),
+                    retryable: false,
+                }
+            });
             live.publish(terminal, &mut lease);
             let id = live.turn_id.clone();
             drop(live);
@@ -361,6 +374,28 @@ mod tests {
             request_id: "request".into(),
             context_breakdown: ContextBreakdown::default(),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn panic_building_stream_publishes_terminal_event_and_expires() {
+        let registry = TurnRegistry::default();
+        let lease = registry.reserve("admin", "conversation").unwrap();
+        let turn = registry.start_reserved(meta("admin"), lease, |_| panic!("fake builder panic"));
+        let frames = tokio::time::timeout(
+            Duration::from_secs(2),
+            turn.subscribe(-1).collect::<Vec<_>>(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(&frames[..], [(FIRST_EVENT_SEQ, TurnEvent::Error { code, .. })] if code == "internal")
+        );
+        assert!(matches!(registry.list("admin")[0].status, Status::Failed));
+        assert!(registry.reserve("admin", "conversation").is_ok());
+        tokio::time::sleep(RETENTION - Duration::from_secs(1)).await;
+        assert_eq!(registry.list("admin").len(), 1);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(registry.list("admin").is_empty());
     }
 
     #[tokio::test]

@@ -563,17 +563,12 @@ pub(super) async fn execute(
                 ));
             }
         };
-        let (buffered, first) = match delivery {
-            Delivery::Attached => {
-                preflight(
-                    &mut stream,
-                    std::time::Duration::from_secs(alias.timeout_seconds.unwrap_or(300)),
-                    Selection::for_model(&config, &body.model),
-                )
-                .await?
-            }
-            Delivery::Detached => (Vec::new(), None),
-        };
+        let (buffered, first) = preflight(
+            &mut stream,
+            std::time::Duration::from_secs(alias.timeout_seconds.unwrap_or(300)),
+            Selection::for_model(&config, &body.model),
+        )
+        .await?;
         if let Some(TurnEvent::Error {
             message,
             retryable: true,

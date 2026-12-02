@@ -7,7 +7,7 @@ use axum::{
 use http_body_util::BodyExt;
 use kotoyose_domain::{
     Alias, ApprovalMode, AuthConfig, ClientPolicy, ConfigV2, Connection, DataPolicy, Driver,
-    Placement, Surface, TurnEvent,
+    Placement, Pool, Surface, TurnEvent,
 };
 use kotoyose_runtime::{AgentDriver, RuntimeError, TurnRequest, TurnStream};
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
@@ -40,12 +40,18 @@ impl AgentDriver for Mock {
         let dropped = self.dropped.clone();
         Ok(Box::pin(async_stream::stream! {
             let _guard=Dropped(dropped);
+            if req.model == "limited" {
+                yield TurnEvent::Error {code:"rate_limited".into(),message:"busy".into(),retryable:true};
+                return;
+            }
+            if req.model == "first-hang" { std::future::pending::<()>().await; }
             if approval {
                 let (event,pending)=req.approvals.as_ref().expect("approvals enabled").request("tool","Permission","read").unwrap();
                 yield event;
                 assert_eq!(pending.wait().await.unwrap(),kotoyose_domain::ApprovalDecision::AllowOnce);
             }
             yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into(),input:Some(json!({"token":"sk-ant-private-token"}))};
+            assert_ne!(req.model, "panic", "fake driver panicked after first event");
             yield TurnEvent::TextDelta {text:"hello".into()};
             if req.model=="ok" { tokio::time::sleep(Duration::from_millis(100)).await; }
             if req.model=="hang" { std::future::pending::<()>().await; }
@@ -69,7 +75,13 @@ fn config() -> ConfigV2 {
             show_quota: false,
         },
     );
-    for (name, model) in [("fast", "ok"), ("hang", "hang")] {
+    for (name, model) in [
+        ("fast", "ok"),
+        ("hang", "hang"),
+        ("panic", "panic"),
+        ("limited", "limited"),
+        ("first-hang", "first-hang"),
+    ] {
         c.aliases.insert(
             name.into(),
             Alias {
@@ -411,4 +423,71 @@ async fn cancel_requires_csrf_and_releases_conversation() {
         .status(),
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn panicking_detached_driver_finishes_subscriptions_and_releases_lock() {
+    let (state, _) = state(config(), false);
+    let app = build_router(state);
+    let response = send(&app, detached("panic")).await;
+    let id = turn_id(&response);
+    let original = tokio::time::timeout(Duration::from_secs(2), response.into_body().collect())
+        .await
+        .unwrap()
+        .unwrap()
+        .to_bytes();
+    let original = std::str::from_utf8(&original).unwrap();
+    assert!(original.contains("\"code\":\"internal\""));
+    assert!(original.contains("data: [DONE]"));
+    assert_eq!(attach(&app, &id, -1).await, original);
+    let listing =
+        json_body(send(&app, request("GET", "/admin/chat/turns", json!({}), None)).await).await;
+    assert_eq!(listing["turns"][0]["status"], "failed");
+    let replacement = send(&app, detached("fast")).await;
+    assert_ne!(turn_id(&replacement), id);
+}
+
+#[tokio::test]
+async fn detached_pool_retries_first_event_error_and_records_cooldown() {
+    let mut config = config();
+    config.pools.insert(
+        "pool".into(),
+        Pool {
+            candidates: vec!["limited".into(), "fast".into()],
+            cooldown_seconds: Some(90),
+            ..Default::default()
+        },
+    );
+    let (state, _) = state(config, false);
+    let app = build_router(state.clone());
+    let response = send(&app, detached("pool")).await;
+    assert_eq!(response.headers()["x-resolved-model"], "fast");
+    let replay = attach(&app, &turn_id(&response), 1).await;
+    assert!(replay.contains("id: 2\nevent: kotoyose"));
+    assert!(replay.contains("tool_call"));
+    assert!(replay.contains("data: [DONE]"));
+    assert_eq!(interaction_status(&state).await, "completed");
+    assert!(
+        state.pool_state.read().await["pool/limited"]
+            .cooldown_until
+            .unwrap()
+            > chrono::Utc::now()
+    );
+}
+
+#[tokio::test]
+async fn detached_alias_times_out_before_first_event() {
+    let mut config = config();
+    config
+        .aliases
+        .get_mut("first-hang")
+        .unwrap()
+        .timeout_seconds = Some(1);
+    let (state, _) = state(config, false);
+    let app = build_router(state);
+    let response = tokio::time::timeout(Duration::from_secs(3), send(&app, detached("first-hang")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert!(!response.headers().contains_key("x-kotoyose-turn-id"));
 }

@@ -57,5 +57,5 @@ kotoyose-domain = { path = "../kotoyose-domain" }
 kotoyose-storage = { path = "../kotoyose-storage" }
 serde_json.workspace = true
 tempfile.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
