@@ -13,6 +13,7 @@ const NON_ROW_EVENT_KINDS = new Set([
 const THINKING_EVENT_KINDS = new Set(["thinking_delta", "thinking"]);
 const ACTIVE_STATUSES = new Set(["in_progress", "pending", "running"]);
 const FAILED_STATUSES = new Set(["failed", "error"]);
+const GENERIC_EVENT_TITLES = new Set(["tool_call", "tool_call_update", "tool_result"]);
 
 const NAME_TO_TOOL_KIND = Object.freeze({
   bash: "execute",
@@ -110,24 +111,27 @@ export function normalizeToolEvent(raw) {
 }
 
 function resolveStatus(prevStatus, ev) {
-  if (ev.status) return ev.status;
-  if (ev.ok === true) return "completed";
-  if (ev.ok === false) return "failed";
-  if (prevStatus) return prevStatus;
-  if (ev.eventKind === "tool_call") return "in_progress";
-  return null;
+  const incoming = ev.status
+    || (ev.ok === true ? "completed" : (ev.ok === false ? "failed" : (ev.eventKind === "tool_call" ? "in_progress" : null)));
+  // Out-of-order late tool_call must not revert a completed/failed status back to active.
+  if (prevStatus && !ACTIVE_STATUSES.has(prevStatus) && ACTIVE_STATUSES.has(incoming)) {
+    return prevStatus;
+  }
+  return incoming || prevStatus || null;
 }
 
 /** Merge a normalized `tool_call` / `tool_call_update` / `tool_result` event into the row entry. */
 export function mergeToolEntry(prev = {}, ev) {
+  const nextKind = ev.eventKind === "tool_call" ? ev.eventKind : (prev.kind || ev.eventKind || null);
+  const prevTitle = prev.title && !GENERIC_EVENT_TITLES.has(prev.title) ? prev.title : null;
   const title = ev.title
-    || prev.title
+    || prevTitle
     || ev.toolName
     || prev.toolName
     || (ev.eventKind === "tool_call" ? ev.summary : null)
     || prev.summary
     || ev.summary
-    || ev.eventKind
+    || nextKind
     || null;
   const status = resolveStatus(prev.status || null, ev);
   const nextSummary = ev.summary && ev.summary !== status && ev.summary !== title
@@ -139,7 +143,7 @@ export function mergeToolEntry(prev = {}, ev) {
 
   return {
     id: ev.id || prev.id || null,
-    kind: ev.eventKind === "tool_call" ? ev.eventKind : (prev.kind || ev.eventKind || null),
+    kind: nextKind,
     toolKind: ev.toolKind || prev.toolKind || null,
     toolName: ev.toolName || prev.toolName || null,
     title,

@@ -68,6 +68,48 @@ test("buildToolTimeline patches only changed row, preserves focus/scrollTop, and
   assert.equal(list.children[0], editLi);
   assert.equal(diffCalls, 1, "Status-only update must not re-run computeLineDiff");
   assert.equal(document.activeElement, editSummary, "Focus on updated row summary must be preserved");
+  assert.ok(!editSummary.textContent.includes("null"), "Patched summary must not render literal null");
+});
+
+test("patchToolRow via timeline never renders literal 'null' in updated headers when optional summary parts are absent", () => {
+  const { body } = installFakeDom();
+  const timeline = buildToolTimeline();
+  body.append(timeline.node);
+
+  // tool_call without summary -> body-changed and body-unchanged updates must not inject "null" text nodes.
+  timeline.addEvent({
+    kind: "tool_call",
+    id: "cmd-1",
+    name: "Bash",
+    tool_kind: "execute",
+    title: "Run ls",
+    status: "in_progress",
+    input: { command: "ls" },
+  });
+  const li = timeline.node.querySelector("ul").children[0];
+  const summaryEl = li.querySelector("summary");
+  assert.ok(!summaryEl.textContent.includes("null"));
+
+  // Status-only update (hits !bodyChanged branch in patchToolRow)
+  timeline.addEvent({
+    kind: "tool_call_update",
+    id: "cmd-1",
+    status: "running",
+  });
+  assert.ok(!summaryEl.textContent.includes("null"), "Status-only patch must not render 'null' for omitted summary");
+
+  // Output update with summary equal to output.text (hits bodyChanged / isDetails branch in patchToolRow)
+  timeline.addEvent({
+    kind: "tool_call_update",
+    id: "cmd-1",
+    ok: true,
+    summary: "file1.txt",
+    output: { text: "file1.txt", exit_code: 0 },
+  });
+  assert.ok(!summaryEl.textContent.includes("null"), "Body-changed patch must not render 'null' when summary matches output.text");
+  assert.ok(summaryEl.textContent.includes("Run ls"));
+  assert.ok(summaryEl.textContent.includes("completed"));
+  assert.ok(summaryEl.textContent.includes("exit 0"));
 });
 
 test("buildToolTimeline respects user toggle on Activity across live events and completion", async () => {

@@ -570,7 +570,7 @@ details.chat-tool-row > .chat-tool-summary:hover {
 }
 
 .diff-line--remove {
-  background: rgba(229, 72, 77, 0.14);
+  background: rgba(229, 72, 77, 0.11);
   border-left-color: var(--negative);
   color: var(--text);
 }
@@ -595,6 +595,11 @@ details.chat-tool-row > .chat-tool-summary:hover {
   color: var(--text-3);
   user-select: none;
   font-size: 11px;
+}
+
+.diff-line--add .diff-ln,
+.diff-line--remove .diff-ln {
+  color: var(--text-2);
 }
 
 .diff-gutter {

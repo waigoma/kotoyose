@@ -101,3 +101,27 @@ test("formatHeaderSummary drops summary matching output.text and clamps to SUMMA
   assert.equal(clamped.length, SUMMARY_MAX_CHARS);
   assert.ok(clamped.endsWith("…"));
 });
+
+test("mergeToolEntry handles tool_result arriving before tool_call without keeping 'tool_result' title or reverting status", () => {
+  const resultFirst = mergeToolEntry({}, normalizeToolEvent({
+    kind: "tool_result",
+    id: "tc-order",
+    ok: true,
+    output: { text: "ok", exit_code: 0 },
+  }));
+  assert.equal(resultFirst.status, "completed");
+
+  const afterCall = mergeToolEntry(resultFirst, normalizeToolEvent({
+    kind: "tool_call",
+    id: "tc-order",
+    name: "Bash",
+    tool_kind: "execute",
+    status: "in_progress",
+    input: { command: "ls" },
+  }));
+  assert.equal(afterCall.title, "Bash", "Late tool_call name must replace generic 'tool_result' title");
+  assert.equal(afterCall.status, "completed", "Late tool_call must not overwrite completed status with in_progress");
+  assert.equal(afterCall.kind, "tool_call");
+  assert.deepEqual(afterCall.input, { command: "ls" });
+  assert.deepEqual(afterCall.output, { text: "ok", exit_code: 0 });
+});

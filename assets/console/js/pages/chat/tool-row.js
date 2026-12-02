@@ -129,7 +129,7 @@ function buildSummaryChildren(entry) {
     el("span", { class: "chat-activity-title" }, titleText),
     summaryText ? el("span", { class: "small muted chat-tool-summary-text" }, summaryText) : null,
     badges.length ? el("span", { class: "chat-tool-badges" }, badges) : null,
-  ];
+  ].filter(Boolean);
 }
 
 function buildBodyNode(entry, renderDiffFn) {
@@ -190,12 +190,13 @@ export function patchToolRow(li, prevEntry, nextEntry, { isOpen = false, onToggl
 
   const isError = isEntryFailed(nextEntry);
   const summaryChildren = buildSummaryChildren(nextEntry);
+  const isDetails = rowEl?.tagName === "DETAILS";
 
   if (!bodyChanged && rowEl) {
     const summaryEl = rowEl.children[0];
-    rowEl.className = `chat-tool-row${rowEl.tag === "details" || rowEl.tagName === "DETAILS" ? "" : " is-empty"}${isError ? " is-error" : ""}`;
+    rowEl.className = `chat-tool-row${isDetails ? "" : " is-empty"}${isError ? " is-error" : ""}`;
     if (summaryEl) summaryEl.replaceChildren(...summaryChildren);
-    if (rowEl.tag === "details" || rowEl.tagName === "DETAILS") {
+    if (isDetails) {
       rowEl.open = Boolean(isOpen);
     }
     return;
@@ -203,7 +204,6 @@ export function patchToolRow(li, prevEntry, nextEntry, { isOpen = false, onToggl
 
   const renderDiffFn = makeRenderDiff({ computeDiff });
   const nextBodyNode = buildBodyNode(nextEntry, renderDiffFn);
-  const isDetails = Boolean(rowEl && (rowEl.tag === "details" || rowEl.tagName === "DETAILS"));
 
   if (isDetails && nextBodyNode) {
     rowEl.className = `chat-tool-row${isError ? " is-error" : ""}`;
