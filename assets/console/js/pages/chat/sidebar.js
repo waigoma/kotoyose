@@ -3,7 +3,7 @@ import { dot } from "../../components/badge.js";
 import { el, preservingFocus } from "../../core/dom.js";
 import { emptyState } from "../../components/states.js";
 import { count, timeLabel } from "../../core/format.js";
-import { enc } from "./helpers.js";
+import { chatHash, enc } from "./helpers.js";
 import { turnStore, TURN_STATUS, TURN_STATUS_META } from "./turn-store.js";
 
 const SESSION_LIMIT = 50;
@@ -14,9 +14,9 @@ let cachedSessionsTotal = 0;
 let cachedSidebarQuery = "";
 let cachedSidebarScrollTop = 0;
 function chatHref(session) {
-  const key = enc(session.conversation_key || "");
-  if (!session.provider && !session.runtime_session_id) return `#/chat/${key}`;
-  return `#/chat/${key}/${enc(session.provider || "~")}/${enc(session.runtime_session_id || "~")}`;
+  const key = session.conversation_key || "";
+  if (!session.provider && !session.runtime_session_id) return chatHash(key);
+  return `${chatHash(key)}/${enc(session.provider || "~")}/${enc(session.runtime_session_id || "~")}`;
 }
 
 export function mountSidebar(chat) {
@@ -127,10 +127,11 @@ export function mountSidebar(chat) {
   });
 
   newChatBtn.addEventListener("click", () => {
-    if (location.hash === "#/chat") {
+    const baseHash = chatHash();
+    if (location.hash === baseHash) {
       chat.resetToNewChat();
     } else {
-      location.hash = "#/chat";
+      location.hash = baseHash;
     }
   });
 

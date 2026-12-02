@@ -14,6 +14,7 @@ const load = (mod) => import(pathToFileURL(join(consoleDir, "js", mod)));
 const { api } = await load("core/api.js");
 const { el } = await load("core/dom.js");
 const { renderChat } = await load("pages/chat/index.js");
+const { turnStore } = await load("pages/chat/turn-store.js");
 
 const flush = () => new Promise((r) => setImmediate(r));
 const main = el("main");
@@ -725,6 +726,153 @@ test("sidebar_clears_stale_active_dot_preserves_focus_and_exposes_sr_status", as
   const focusedRow2 = main.querySelectorAll("a").find((a) => a.getAttribute("href")?.includes("chat%3Asb-2"));
   assert.equal(document.activeElement, focusedRow2, "Sidebar re-render must preserve keyboard focus");
   cleanup();
+});
+
+test("subsequent_live_approval_after_chat_switch_renders_live_card", async () => {
+  resetChatMocks();
+  turnStore._resetForTest();
+  const sse = createControlledSse(new Map([["x-kotoyose-turn-id", "t-sw-app"]]));
+  let capturedKey = null;
+  api.chatStream = async (_body, opts) => {
+    capturedKey = opts.conversationKey;
+    return sse.response;
+  };
+  api.decideChatApproval = async () => {};
+
+  const cleanup1 = await renderChat(main, { config, rest: [] });
+  await flush();
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = "Approval flow";
+  await ta.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+
+  sse.push(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-1", tool_call_id: "tc-1", title: "Step 1 tool", tool_kind: "execute" })}\n\n`);
+  await flush();
+  assert.equal(turnStore.get(capturedKey).status, "awaiting_approval");
+
+  // Navigate away and back (syncActiveTurns runs again with req-1 pending at last_seq: 0)
+  cleanup1();
+  api.sessionDetail = async () => ({ title: "Approval flow", turns: [] });
+  api.chatTurns = async () => ({
+    turns: [{
+      turn_id: "t-sw-app",
+      conversation_key: capturedKey,
+      status: "awaiting_approval",
+      last_seq: 0,
+      pending_approvals: [{ request_id: "req-1", tool_call_id: "tc-1", title: "Step 1 tool", tool_kind: "execute" }],
+    }],
+  });
+
+  const cleanup2 = await renderChat(main, { config, rest: [capturedKey] });
+  await flush();
+
+  // Decide req-1 via UI button
+  const allow1 = main.querySelectorAll("button").find((b) => b.textContent === "Allow once");
+  assert.ok(allow1, "Expected Allow once button for req-1");
+  await allow1.fire("click");
+  await flush();
+  assert.equal(turnStore.get(capturedKey).status, "running");
+
+  // New permission_request req-2 arrives at higher seq -> must render live card with Allow/Reject
+  sse.push(`id: 1\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-2", tool_call_id: "tc-2", title: "Step 2 tool", tool_kind: "execute" })}\n\n`);
+  await flush();
+
+  assert.equal(turnStore.get(capturedKey).status, "awaiting_approval");
+  const allowBtns = main.querySelectorAll("button").filter((b) => b.textContent === "Allow once");
+  const rejectBtns = main.querySelectorAll("button").filter((b) => b.textContent === "Reject once");
+  assert.equal(allowBtns.length, 1, "New req-2 must render live Allow once button");
+  assert.equal(rejectBtns.length, 1, "New req-2 must render live Reject once button");
+  assert.ok(main.textContent.includes("Step 2 tool"));
+
+  sse.push("id: 2\ndata: [DONE]\n\n");
+  sse.close();
+  await flush();
+  cleanup2();
+  turnStore._resetForTest();
+});
+
+test("reopen_awaiting_approval_replay_no_notifications_preserves_status_and_card", async () => {
+  resetChatMocks();
+  turnStore._resetForTest();
+  const prevNotification = globalThis.Notification;
+  const shown = [];
+  class FakeNotification {
+    constructor(title, opts) { shown.push({ title, opts }); }
+    static permission = "granted";
+  }
+  globalThis.Notification = FakeNotification;
+  document.hidden = true;
+
+  api.sessionDetail = async () => ({ title: "Reopen Awaiting", turns: [] });
+  api.chatTurns = async () => ({
+    turns: [{
+      turn_id: "t-reopen-aw",
+      conversation_key: "chat:reopen-aw",
+      status: "awaiting_approval",
+      last_seq: 3,
+      pending_approvals: [{ request_id: "req-live", tool_call_id: "tc-2", title: "Live deploy", tool_kind: "execute" }],
+    }],
+  });
+  api.attachTurn = async () => {
+    const sse = createControlledSse();
+    sse.push(`id: 0\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Part A " } }] })}\n\n`);
+    sse.push(`id: 1\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-old", tool_call_id: "tc-1", title: "Old read", tool_kind: "read" })}\n\n`);
+    sse.push(`id: 2\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Part B" } }] })}\n\n`);
+    sse.push(`id: 3\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-live", tool_call_id: "tc-2", title: "Live deploy", tool_kind: "execute" })}\n\n`);
+    return sse.response;
+  };
+
+  try {
+    const cleanup = await renderChat(main, { config, rest: ["chat:reopen-aw"] });
+    await flush();
+
+    assert.equal(shown.length, 0, "Replaying [delta, req-old, delta, req-live] must emit zero notifications");
+    assert.equal(turnStore.get("chat:reopen-aw").status, "awaiting_approval");
+    assert.equal(main.querySelectorAll("button").filter((b) => b.textContent === "Allow once").length, 1);
+    assert.equal(main.querySelectorAll("button").filter((b) => b.textContent === "Reject once").length, 1);
+    assert.ok(main.textContent.includes("Part A Part B"));
+    cleanup();
+  } finally {
+    document.hidden = false;
+    globalThis.Notification = prevNotification;
+    turnStore._resetForTest();
+  }
+});
+
+test("historical_stopped_turn_renders_stopped_note_and_attachment_only_passes_title", async () => {
+  resetChatMocks();
+  turnStore._resetForTest();
+  api.sessionDetail = async () => ({
+    title: "Saved Attachment Chat",
+    turns: [{ id: 1, prompt: "Look", response: "Partial output", model: "local-claude", status: "stopped" }],
+  });
+
+  const cleanup1 = await renderChat(main, { config, rest: ["chat:hist-stop"] });
+  await flush();
+
+  const stoppedNotes = main.querySelectorAll("p").filter((p) => p.className.includes("chat-stopped-note"));
+  assert.equal(stoppedNotes.length, 1, "Historical stopped turn with partial text must render .chat-stopped-note");
+  assert.equal(stoppedNotes[0].textContent, "Stopped");
+
+  const sse = createControlledSse(new Map([["x-kotoyose-turn-id", "t-att-title"]]));
+  api.chatStream = async () => sse.response;
+  // Simulate attachment-only send on existing session with title
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = "";
+  const fileInput = main.querySelectorAll("input").find((i) => i.getAttribute("type") === "file");
+  fileInput.files = [{ name: "notes.txt", type: "text/plain", size: 5, text: async () => "hello" }];
+  await fileInput.fire("change");
+  await flush();
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+
+  assert.equal(turnStore.get("chat:hist-stop").title, "Saved Attachment Chat", "Attachment-only send must pass chat.sessionTitle to turnStore.start");
+  sse.push("id: 0\ndata: [DONE]\n\n");
+  sse.close();
+  await flush();
+  cleanup1();
+  turnStore._resetForTest();
 });
 
 console.log("Console chat tests passed");

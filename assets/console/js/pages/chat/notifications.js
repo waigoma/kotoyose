@@ -1,10 +1,18 @@
 // Thin adapter over browser Notification and document visibility so turn-store stays DOM-free and testable.
 
+import { chatHash } from "./helpers.js";
+
 let permissionRequested = false;
 
 export const notifications = {
   isHidden() {
     return Boolean(globalThis.document?.hidden);
+  },
+
+  navigateToChat(conversationKey) {
+    if (globalThis.location && conversationKey) {
+      globalThis.location.hash = chatHash(conversationKey);
+    }
   },
 
   requestPermissionOnce() {

@@ -45,9 +45,9 @@ export function mergeApprovals(entry, pendingApprovals = [], snapshotSeq = null)
   const record = entry.record;
   const list = Array.isArray(pendingApprovals) ? pendingApprovals : [];
   const pendingSet = new Set(list.map((item) => item?.request_id).filter(Boolean));
+  const existingIds = new Set(record.approvals.map((item) => item?.request_id).filter(Boolean));
   entry.authoritativePendingIds = pendingSet;
   entry.snapshotSeq = typeof snapshotSeq === "number" && Number.isFinite(snapshotSeq) ? snapshotSeq : null;
-  entry.unseenPendingIds = new Set(pendingSet);
 
   for (const existing of record.approvals) {
     if (!existing.decision && !pendingSet.has(existing.request_id)) {
@@ -56,11 +56,18 @@ export function mergeApprovals(entry, pendingApprovals = [], snapshotSeq = null)
   }
   for (const item of list) {
     if (!item?.request_id) continue;
-    const match = record.approvals.find((existing) => existing.request_id === item.request_id);
-    if (!match) {
+    if (!existingIds.has(item.request_id)) {
       record.approvals.push({ ...item, decision: item.decision ?? null });
     }
   }
+  return { pendingSet, existingIds };
+}
+
+export function trackReplayApprovals(entry, pendingApprovals = [], snapshotSeq = null) {
+  const { pendingSet, existingIds } = mergeApprovals(entry, pendingApprovals, snapshotSeq);
+  entry.unseenPendingIds = entry.record.lastSeq < 0
+    ? new Set(pendingSet)
+    : new Set([...pendingSet].filter((id) => !existingIds.has(id)));
 }
 
 export function applyResponseHeaders(entry, response) {
@@ -77,14 +84,18 @@ export function applyResponseHeaders(entry, response) {
   return [];
 }
 
+function isReplayedFrame(entry, frameSeq) {
+  if (entry.snapshotSeq !== null && frameSeq !== null && frameSeq !== undefined) {
+    return frameSeq <= entry.snapshotSeq;
+  }
+  return Boolean(entry.unseenPendingIds && entry.unseenPendingIds.size > 0);
+}
+
 function isHistoricalApprovalReplay(entry, requestId, frameSeq) {
   if (!entry.authoritativePendingIds || entry.authoritativePendingIds.has(requestId)) {
     return false;
   }
-  if (entry.snapshotSeq !== null && frameSeq !== null && frameSeq !== undefined && frameSeq <= entry.snapshotSeq) {
-    return true;
-  }
-  return Boolean(entry.unseenPendingIds && entry.unseenPendingIds.size > 0);
+  return isReplayedFrame(entry, frameSeq);
 }
 
 function applyPermissionRequest(entry, parsed, frameSeq, effects) {
@@ -93,15 +104,16 @@ function applyPermissionRequest(entry, parsed, frameSeq, effects) {
   entry.unseenPendingIds?.delete(parsed.request_id);
 
   const existing = record.approvals.find((item) => item.request_id === parsed.request_id);
+  let newlyAddedPending = false;
   if (!existing) {
     const decision = isHistoricalApprovalReplay(entry, parsed.request_id, frameSeq) ? "decided" : null;
     record.approvals.push({ ...parsed, decision });
+    newlyAddedPending = decision === null;
   }
 
   if (record.approvals.some((item) => !item.decision)) {
-    const wasAwaiting = record.status === TURN_STATUS.AWAITING_APPROVAL;
     record.status = TURN_STATUS.AWAITING_APPROVAL;
-    if (!wasAwaiting) {
+    if (newlyAddedPending && !isReplayedFrame(entry, frameSeq)) {
       effects.push({
         type: "notify_approval",
         requestId: parsed.request_id,
@@ -127,7 +139,7 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
     case "thinking_delta":
       if (typeof parsed.text === "string" && parsed.text) {
         record.thinking += parsed.text;
-        if (record.status === TURN_STATUS.AWAITING_APPROVAL) {
+        if (record.status === TURN_STATUS.AWAITING_APPROVAL && !isReplayedFrame(entry, frameSeq)) {
           record.status = TURN_STATUS.RUNNING;
         }
       }
@@ -193,7 +205,7 @@ export function applyTurnFrame(entry, frame) {
   if (typeof delta === "string" && delta) {
     if (record.firstTokenAt === null) record.firstTokenAt = Date.now();
     record.text += delta;
-    if (record.status === TURN_STATUS.AWAITING_APPROVAL) {
+    if (record.status === TURN_STATUS.AWAITING_APPROVAL && !isReplayedFrame(entry, frame.id)) {
       record.status = TURN_STATUS.RUNNING;
     }
   }

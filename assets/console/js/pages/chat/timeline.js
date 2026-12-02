@@ -185,7 +185,7 @@ export function renderHistoricalTurn(turn) {
     el("div", { class: "chat-msg-bubble" },
       body,
       turn.status === "failed" && turn.response ? errorLine(turn.error_message || "Turn failed") : null,
-      turn.status === "stopped" && turn.response ? el("p", { class: "muted small" }, "Stopped") : null),
+      turn.status === "stopped" && turn.response ? el("p", { class: "muted small chat-stopped-note" }, "Stopped") : null),
     el("div", { class: "chat-msg-meta" }, rowMeta(metaParts), eventsBtn)));
   return nodes;
 }

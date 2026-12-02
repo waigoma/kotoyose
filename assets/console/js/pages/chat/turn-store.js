@@ -1,12 +1,13 @@
 // Console turn store: public registry/facade for parallel detached turns, status badges, and notifications.
 // Pure DOM-free module: delegates frame reduction to ./turn-reducer.js and SSE transport to ./turn-transport.js.
 
-import { api, encodeSegment } from "../../core/api.js";
+import { api } from "../../core/api.js";
 import { notifications } from "./notifications.js";
 import { TURN_STATUS, TURN_STATUS_META, isLiveTurnStatus } from "./turn-status.js";
 import {
   createTurnRecord,
   mergeApprovals,
+  trackReplayApprovals,
   applyResponseHeaders,
   applyTurnFrame,
   applyRecordCompleted,
@@ -45,7 +46,8 @@ function isOpenAndVisible(conversationKey) {
 
 function notificationSubject(record, fallback) {
   const prompt = (record.prompt || "").trim().slice(0, 80);
-  return record.title || prompt || fallback;
+  const title = record.title && record.title !== record.conversationKey ? record.title : null;
+  return title || prompt || fallback;
 }
 
 function maybeNotifyBackground(record, title, body, tag) {
@@ -53,11 +55,7 @@ function maybeNotifyBackground(record, title, body, tag) {
   notifications.show(title, {
     body,
     tag,
-    onClick: () => {
-      if (globalThis.location) {
-        globalThis.location.hash = `#/chat/${encodeSegment(record.conversationKey)}`;
-      }
-    },
+    onClick: () => notifications.navigateToChat(record.conversationKey),
   });
 }
 
@@ -213,17 +211,22 @@ function seedEntryFromTurn(item) {
         model: item.model ?? null,
         title: item.title ?? null,
         startedAt: item.started_at ?? Date.now(),
-        approvals: item.pending_approvals || [],
+        approvals: [],
       });
       const entry = createEntry(record);
-      mergeApprovals(entry, item.pending_approvals || [], item.last_seq);
+      trackReplayApprovals(entry, item.pending_approvals || [], item.last_seq);
       entries.set(key, entry);
     } else {
       existing.record.status = item.status;
       if (item.interaction_id !== undefined && item.interaction_id !== null) {
         existing.record.interactionId = item.interaction_id;
       }
-      mergeApprovals(existing, item.pending_approvals || [], item.last_seq);
+      if (existing.streaming) {
+        mergeApprovals(existing, item.pending_approvals || [], item.last_seq);
+        existing.unseenPendingIds = null;
+      } else {
+        trackReplayApprovals(existing, item.pending_approvals || [], item.last_seq);
+      }
     }
     emitAll(key);
     turnStore.attach({ conversationKey: key, turnId: item.turn_id });
@@ -387,6 +390,7 @@ export const turnStore = {
     await api.decideChatApproval(requestId, decision);
     const entry = entries.get(conversationKey);
     if (!entry) return;
+    entry.unseenPendingIds?.delete(requestId);
     const item = entry.record.approvals.find((a) => a.request_id === requestId);
     if (item) item.decision = decision;
     if (

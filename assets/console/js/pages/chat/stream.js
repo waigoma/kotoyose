@@ -157,9 +157,8 @@ function createTurnView(chat, conversationKey, record) {
           if (nextRecord.text) bodyWrap.append(line);
           else bodyWrap.replaceChildren(line);
         } else if (nextRecord.status === TURN_STATUS.STOPPED) {
-          const stoppedNote = el("span", { class: "muted small" }, "Stopped");
           if (nextRecord.text) bodyWrap.append(el("p", { class: "muted small chat-stopped-note" }, "Stopped"));
-          else bodyWrap.replaceChildren(stoppedNote);
+          else bodyWrap.replaceChildren(el("span", { class: "muted small" }, "Stopped"));
         } else if (!nextRecord.text) {
           bodyWrap.replaceChildren(el("span", { class: "muted small" }, "(empty response)"));
         }
@@ -291,6 +290,7 @@ export function mountStream(chat) {
       body: payload,
       prompt: rawText,
       attachments: currentAttachments,
+      title: chat.sessionTitle,
     });
     chat.bindLiveTurn(chat.conversationKey);
     chat.scrollToBottom(true);

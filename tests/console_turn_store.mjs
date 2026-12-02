@@ -10,7 +10,7 @@ const { api } = await load("core/api.js");
 const { parseSseBlock, createSseParser, readSseStream } = await load("pages/chat/sse.js");
 const { notifications } = await load("pages/chat/notifications.js");
 const { turnStore, TURN_STATUS } = await load("pages/chat/turn-store.js");
-const { createTurnRecord, applyTurnFrame } = await load("pages/chat/turn-reducer.js");
+const { createTurnRecord, applyTurnFrame, mergeApprovals } = await load("pages/chat/turn-reducer.js");
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -628,4 +628,172 @@ test("turnReducer: applyTurnFrame is pure and returns expected effects", () => {
   });
   assert.equal(approval.control, "ok");
   assert.deepEqual(approval.effects, [{ type: "notify_approval", requestId: "r-p1", title: "Write file" }]);
+});
+
+test("turnStore: live req-2 stays pending after syncActiveTurns and decideApproval on streaming turn", async () => {
+  turnStore._resetForTest();
+  const prevStream = api.chatStream;
+  const prevTurns = api.chatTurns;
+  const prevApprove = api.decideChatApproval;
+  const encoder = new TextEncoder();
+  let pushLive;
+  const waitSecond = new Promise((r) => { pushLive = r; });
+
+  api.chatStream = async () => ({
+    headers: new Map([["x-kotoyose-turn-id", "t-switch"]]),
+    body: {
+      getReader() {
+        let step = 0;
+        return {
+          async read() {
+            if (step === 0) {
+              step++;
+              return {
+                done: false,
+                value: encoder.encode(
+                  `id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-1", tool_call_id: "tc-1", title: "First tool", tool_kind: "execute" })}\n\n`,
+                ),
+              };
+            }
+            if (step === 1) {
+              step++;
+              await waitSecond;
+              return {
+                done: false,
+                value: encoder.encode(
+                  `id: 1\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-2", tool_call_id: "tc-2", title: "Second tool", tool_kind: "execute" })}\n\n`,
+                ),
+              };
+            }
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    },
+  });
+  api.chatTurns = async () => ({
+    turns: [{
+      turn_id: "t-switch",
+      conversation_key: "chat:switch-app",
+      status: "awaiting_approval",
+      last_seq: 0,
+      pending_approvals: [{ request_id: "req-1", tool_call_id: "tc-1", title: "First tool", tool_kind: "execute" }],
+    }],
+  });
+  api.decideChatApproval = async () => {};
+
+  try {
+    const rec = turnStore.start({ conversationKey: "chat:switch-app", body: { model: "m", stream: true, messages: [] } });
+    await flush();
+    assert.equal(rec.status, TURN_STATUS.AWAITING_APPROVAL);
+
+    // Navigate away and back -> syncActiveTurns runs while stream is still active
+    await turnStore.syncActiveTurns();
+    await flush();
+
+    await turnStore.decideApproval("chat:switch-app", "req-1", "allow_once");
+    assert.equal(rec.status, TURN_STATUS.RUNNING);
+
+    // New permission_request req-2 arrives at higher seq -> must remain pending (not "decided")
+    pushLive();
+    await flush();
+
+    const req2 = rec.approvals.find((a) => a.request_id === "req-2");
+    assert.ok(req2, "Expected req-2 in approvals");
+    assert.equal(req2.decision, null, "Subsequent live req-2 must stay pending with decision === null");
+    assert.equal(rec.status, TURN_STATUS.AWAITING_APPROVAL);
+  } finally {
+    api.chatStream = prevStream;
+    api.chatTurns = prevTurns;
+    api.decideChatApproval = prevApprove;
+    turnStore._resetForTest();
+  }
+});
+
+test("turnStore: reopen awaiting_approval replay [delta, decided req-old, delta, req-live] emits zero notifications and keeps status", async () => {
+  turnStore._resetForTest();
+  const prevTurns = api.chatTurns;
+  const prevAttach = api.attachTurn;
+  const prevNotification = globalThis.Notification;
+  const prevDoc = globalThis.document;
+
+  const shown = [];
+  class FakeNotification {
+    constructor(title, opts) { shown.push({ title, opts }); }
+    static permission = "granted";
+  }
+  globalThis.Notification = FakeNotification;
+  globalThis.document = { hidden: true };
+
+  api.chatTurns = async () => ({
+    turns: [{
+      turn_id: "t-reopen-mix",
+      conversation_key: "chat:reopen-mix",
+      status: "awaiting_approval",
+      last_seq: 4,
+      pending_approvals: [{ request_id: "req-live", tool_call_id: "tc-2", title: "Live tool", tool_kind: "execute" }],
+    }],
+  });
+  api.attachTurn = async () => makeSseResponse([
+    `id: 0\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Before " } }] })}\n\n`,
+    `id: 1\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-old", tool_call_id: "tc-1", title: "Old tool", tool_kind: "read" })}\n\n`,
+    `id: 2\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "thinking_delta", text: "Thinking..." })}\n\n`,
+    `id: 3\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Middle" } }] })}\n\n`,
+    `id: 4\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-live", tool_call_id: "tc-2", title: "Live tool", tool_kind: "execute" })}\n\n`,
+  ]);
+
+  try {
+    await turnStore.syncActiveTurns();
+    await flush();
+
+    const rec = turnStore.get("chat:reopen-mix");
+    assert.equal(rec.text, "Before Middle");
+    assert.equal(rec.thinking, "Thinking...");
+    assert.equal(rec.status, TURN_STATUS.AWAITING_APPROVAL);
+    assert.equal(shown.length, 0, "Replay must emit zero Approval required notifications");
+    assert.equal(rec.approvals.length, 2);
+    assert.ok(rec.approvals.find((a) => a.request_id === "req-old")?.decision);
+    assert.equal(rec.approvals.find((a) => a.request_id === "req-live")?.decision, null);
+  } finally {
+    api.chatTurns = prevTurns;
+    api.attachTurn = prevAttach;
+    globalThis.Notification = prevNotification;
+    globalThis.document = prevDoc;
+    turnStore._resetForTest();
+  }
+});
+
+test("turnReducer: replay seq <= snapshotSeq does not downgrade AWAITING_APPROVAL or emit notify_approval", () => {
+  const entry = {
+    record: createTurnRecord({ conversationKey: "chat:rep", status: TURN_STATUS.AWAITING_APPROVAL }),
+    unread: false,
+    cancelRequested: false,
+    authoritativePendingIds: null,
+    unseenPendingIds: null,
+    snapshotSeq: null,
+  };
+  mergeApprovals(entry, [{ request_id: "req-live", title: "Live" }], 2);
+
+  const deltaReplay = applyTurnFrame(entry, {
+    id: 0,
+    event: "",
+    data: JSON.stringify({ choices: [{ delta: { content: "Replayed" } }] }),
+  });
+  assert.equal(deltaReplay.control, "ok");
+  assert.equal(entry.record.status, TURN_STATUS.AWAITING_APPROVAL);
+
+  const oldApproval = applyTurnFrame(entry, {
+    id: 1,
+    event: "kotoyose",
+    data: JSON.stringify({ kind: "permission_request", request_id: "req-old", title: "Old" }),
+  });
+  assert.deepEqual(oldApproval.effects, []);
+
+  const liveDelta = applyTurnFrame(entry, {
+    id: 3,
+    event: "",
+    data: JSON.stringify({ choices: [{ delta: { content: " Live" } }] }),
+  });
+  assert.equal(liveDelta.control, "ok");
+  assert.equal(entry.record.status, TURN_STATUS.RUNNING);
 });
