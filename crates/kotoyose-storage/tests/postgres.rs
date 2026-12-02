@@ -322,3 +322,42 @@ async fn postgres_record_route_resolves_null_provider_once() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn postgres_cancelled_interactions_join_the_runtime_group() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let repo = SessionRepository::new(pool.clone());
+    let key = uuid::Uuid::new_v4().to_string();
+    let start = chrono::Utc::now();
+    for (offset, runtime) in [(0, None), (1, None), (2, Some("main"))] {
+        let id = repo
+            .record_received(InteractionRecord {
+                conversation_key: Some(key.clone()),
+                api_key_name: Some(key.clone()),
+                runtime_session_id: runtime.map(str::to_owned),
+                received_at: start + chrono::Duration::seconds(offset),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        if runtime.is_none() {
+            repo.record_failed(id, "cancelled").await.unwrap();
+        }
+    }
+    let rows = repo
+        .list_sessions(10, 0, Some(&key), false, None)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM kotoyose.interactions WHERE conversation_key=$1")
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].runtime_session_id.as_deref(), Some("main"));
+    assert_eq!(rows[0].turn_count, 3);
+}

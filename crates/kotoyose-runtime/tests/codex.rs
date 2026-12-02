@@ -51,7 +51,8 @@ emit({'jsonrpc':'2.0','method':'turn/completed','params':{'turn':{'id':'turn-id'
         .await;
         success(&events, Some("thread-id"));
         assert!(events.contains(&TurnEvent::TextDelta {
-            text: "codex text".into()
+            text: "codex text".into(),
+            block: None
         }));
         assert!(events.iter().any(|e| matches!(
             e,
@@ -123,7 +124,7 @@ emit({'jsonrpc':'2.0','method':'turn/completed','params':{'turn':{'status':'comp
     let texts: Vec<_> = events
         .iter()
         .filter_map(|e| {
-            if let TurnEvent::TextDelta { text } = e {
+            if let TurnEvent::TextDelta { text, .. } = e {
                 Some(text.as_str())
             } else {
                 None
@@ -405,4 +406,29 @@ async fn mcp_item_carries_arguments_and_result() {
             TurnEvent::ToolResult { output: Some(output), .. } if output.text.as_deref() == Some(expected)
         )));
     }
+}
+
+#[tokio::test]
+async fn agent_message_blocks_survive_interleaved_tools() {
+    let events = notification_events(&[
+        ("item/agentMessage/delta", serde_json::json!({"itemId":"m1","delta":"No such f"})),
+        ("item/started", serde_json::json!({"item":{"type":"commandExecution","id":"a","command":"ls"}})),
+        ("item/started", serde_json::json!({"item":{"type":"commandExecution","id":"b","command":"pwd"}})),
+        ("item/completed", serde_json::json!({"item":{"type":"commandExecution","id":"a","status":"completed","exitCode":0}})),
+        ("item/agentMessage/delta", serde_json::json!({"itemId":"m1","delta":"ile"})),
+        ("item/completed", serde_json::json!({"item":{"type":"agentMessage","id":"m2","text":"Checking again."}})),
+    ]).await;
+    let ids: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            TurnEvent::TextDelta { block, .. } => Some(block.as_deref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, [Some("m1"), Some("m1"), Some("m2")]);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::ToolCall { .. }))
+    );
 }

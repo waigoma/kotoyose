@@ -585,7 +585,7 @@ impl SessionRepository {
         include_subagents: bool,
         api_key_name: Option<&str>,
     ) -> Result<Vec<SessionSummary>> {
-        let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        let mut conversations: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for r in self.records().await? {
             if r.deleted_at.is_some()
                 || api_key_name.is_some_and(|k| r.api_key_name.as_deref() != Some(k))
@@ -596,30 +596,43 @@ impl SessionRepository {
                 continue;
             }
             if let Some(key) = &r.conversation_key {
-                groups
-                    .entry((
-                        key.clone(),
-                        r.provider.clone(),
-                        r.runtime().map(str::to_owned),
-                    ))
+                conversations
+                    .entry((key.clone(), r.provider.clone()))
                     .or_default()
                     .push(r);
             }
         }
         let needle = q.unwrap_or("").trim().to_lowercase();
         let mut summaries = vec![];
-        for rows in groups.values_mut() {
-            rows.sort_by_key(|r| (r.received_at, r.id));
-            let summary = self.summarize(rows).await?;
-            if needle.is_empty()
-                || serde_json::to_string(&summary)?
-                    .to_lowercase()
-                    .contains(&needle)
-                || rows
-                    .iter()
-                    .any(|r| r.prompt.to_lowercase().contains(&needle))
-            {
-                summaries.push(summary);
+        for mut conversation in conversations.into_values() {
+            conversation.sort_by_key(|row| (row.received_at, row.id));
+            let latest_runtime = conversation
+                .iter()
+                .rev()
+                .find_map(InteractionRecord::runtime)
+                .map(str::to_owned);
+            // 実行 ID を持たない行だけを最新の fork に寄せ、既知の fork は個別に残す。
+            let mut forks: BTreeMap<_, Vec<_>> = BTreeMap::new();
+            for row in conversation {
+                let runtime = row
+                    .runtime()
+                    .map(str::to_owned)
+                    .or_else(|| latest_runtime.clone());
+                forks.entry(runtime).or_default().push(row);
+            }
+            for (runtime, rows) in forks {
+                let mut summary = self.summarize(&rows).await?;
+                summary.runtime_session_id = runtime;
+                if needle.is_empty()
+                    || serde_json::to_string(&summary)?
+                        .to_lowercase()
+                        .contains(&needle)
+                    || rows
+                        .iter()
+                        .any(|r| r.prompt.to_lowercase().contains(&needle))
+                {
+                    summaries.push(summary);
+                }
             }
         }
         summaries.sort_by(|a, b| {

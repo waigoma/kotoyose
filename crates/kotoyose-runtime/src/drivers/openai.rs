@@ -110,7 +110,7 @@ impl AgentDriver for OpenAiDriver {
                     if let Some(choices) = value["choices"].as_array() {
                         for choice in choices {
                             if let Some(text) = choice["delta"]["content"].as_str() {
-                                yield TurnEvent::TextDelta { text: text.into() };
+                                yield TurnEvent::TextDelta { text: text.into(), block: None };
                             }
                             if let Some(reason) = choice["finish_reason"].as_str() {
                                 finish = reason.into();

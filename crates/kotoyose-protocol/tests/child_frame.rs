@@ -101,7 +101,10 @@ fn typed_child_payloads_round_trip() {
         start
     );
 
-    let event = TurnEventPayload(TurnEvent::TextDelta { text: "a".into() });
+    let event = TurnEventPayload(TurnEvent::TextDelta {
+        text: "a".into(),
+        block: None,
+    });
     let encoded = serde_json::to_value(&event).unwrap();
     assert_eq!(encoded["type"], "text_delta");
     assert_eq!(
@@ -212,4 +215,29 @@ fn legacy_turn_event_without_new_fields_decodes() {
             serde_json::from_value(decode_frame(&frame).unwrap().payload).unwrap();
         assert_eq!(serde_json::to_value(event).unwrap(), payload);
     }
+}
+
+#[test]
+fn text_block_is_backward_and_forward_compatible() {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Legacy {
+        TextDelta { text: String },
+    }
+    let legacy = Legacy::TextDelta { text: "old".into() };
+    let decoded: TurnEventPayload =
+        serde_json::from_value(serde_json::to_value(legacy).unwrap()).unwrap();
+    assert!(matches!(
+        decoded.0,
+        TurnEvent::TextDelta { block: None, .. }
+    ));
+    let current = TurnEvent::TextDelta {
+        text: "new".into(),
+        block: Some("message:0".into()),
+    };
+    let wire = serde_json::to_value(TurnEventPayload(current)).unwrap();
+    assert_eq!(wire["block"], "message:0");
+    assert!(
+        matches!(serde_json::from_value::<Legacy>(wire).unwrap(), Legacy::TextDelta { text } if text == "new")
+    );
 }

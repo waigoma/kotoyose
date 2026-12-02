@@ -1,6 +1,6 @@
 //! 外部へ返す診断・出力の秘密値を除去する。
 use regex::Regex;
-use std::sync::LazyLock;
+use std::{collections::VecDeque, ops::Range, sync::LazyLock};
 
 static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?-u:\b)(?:sk-(?:ant-|proj-)?[a-z0-9_-]+|xai-[a-z0-9_-]+|kys_[a-z0-9_-]{8,}|gh[pos]_[a-z0-9_]+|github_pat_[a-z0-9_]+|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|Bearer\s+[a-z0-9._~+/=-]{8,})")
@@ -16,15 +16,32 @@ static BEARER_FRAGMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?-u:\b)Bearer\s+[a-z0-9._~+/=-]*").expect("static bearer fragment")
 });
 
+const REDACTED: &str = "[REDACTED]";
+
+fn ordered_secrets(secrets: &[String]) -> Vec<&str> {
+    let mut values: Vec<_> = secrets
+        .iter()
+        .map(String::as_str)
+        .filter(|value| value.chars().count() >= 8)
+        .collect();
+    values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    values
+}
+
+fn token_patterns() -> [&'static Regex; 2] {
+    [&PRIVATE_KEYS, &TOKENS]
+}
+
 /// 8 文字以上の明示秘密値と既知形式の token を伏せる。短い一般語は置換しない。
 pub fn redact(text: &str, secrets: &[String]) -> String {
-    let mut secrets: Vec<_> = secrets.iter().filter(|s| s.chars().count() >= 8).collect();
-    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    let text = secrets.into_iter().fold(text.to_owned(), |text, secret| {
-        text.replace(secret.as_str(), "[REDACTED]")
-    });
-    let text = PRIVATE_KEYS.replace_all(&text, "[REDACTED]");
-    TOKENS.replace_all(&text, "[REDACTED]").into_owned()
+    let text = ordered_secrets(secrets)
+        .into_iter()
+        .fold(text.to_owned(), |text, secret| {
+            text.replace(secret, REDACTED)
+        });
+    let [private_keys, tokens] = token_patterns();
+    let text = private_keys.replace_all(&text, REDACTED);
+    tokens.replace_all(&text, REDACTED).into_owned()
 }
 
 /// Check の文字列フィールドを秘匿化する。1–2 文字の秘密値はフィールド全体の一致時だけ伏せる。
@@ -122,6 +139,11 @@ impl OutputGuard {
     }
     /// 完結した安全な接頭部分を返す。未完の token と明示秘密値の最大長は保留する。
     pub fn push(&mut self, delta: &str) -> String {
+        let ready = self.take_ready(delta);
+        redact(&ready, &self.secrets)
+    }
+
+    fn take_ready(&mut self, delta: &str) -> String {
         self.pending.push_str(delta);
         let reserve = self
             .secrets
@@ -174,12 +196,113 @@ impl OutputGuard {
             }
         }
         let tail = self.pending.split_off(cut);
-        let ready = std::mem::replace(&mut self.pending, tail);
-        redact(&ready, &self.secrets)
+        std::mem::replace(&mut self.pending, tail)
     }
     /// 終端で保留部分を秘匿化して返す。
     pub fn finish(&mut self) -> String {
         redact(&std::mem::take(&mut self.pending), &self.secrets)
+    }
+}
+
+/// テキストの境界を保持しながら、境界をまたぐ秘密値も同じストリームとして伏せる。
+pub struct BlockOutputGuard {
+    guard: OutputGuard,
+    spans: VecDeque<(Option<String>, usize)>,
+}
+
+impl BlockOutputGuard {
+    pub fn new(secrets: Vec<String>) -> Self {
+        Self {
+            guard: OutputGuard::new(secrets),
+            spans: VecDeque::new(),
+        }
+    }
+
+    /// 末尾を保留し、確定したブロック別のテキストを返す。
+    pub fn push(&mut self, delta: &str, block: Option<&str>) -> Vec<(Option<String>, String)> {
+        if !delta.is_empty() {
+            if let Some((last, len)) = self.spans.back_mut()
+                && last.as_deref() == block
+            {
+                *len += delta.len();
+            } else {
+                self.spans
+                    .push_back((block.map(str::to_owned), delta.len()));
+            }
+        }
+        let ready = self.guard.take_ready(delta);
+        self.redact_ready(&ready)
+    }
+
+    /// 終端で保留部分を秘匿化し、ブロック別に返す。
+    pub fn finish(&mut self) -> Vec<(Option<String>, String)> {
+        let ready = std::mem::take(&mut self.guard.pending);
+        self.redact_ready(&ready)
+    }
+
+    fn redact_ready(&mut self, mut ready: &str) -> Vec<(Option<String>, String)> {
+        let mut parts = Vec::new();
+        while !ready.is_empty() {
+            let (block, len) = self.spans.front_mut().expect("pending text span");
+            let size = ready.len().min(*len);
+            let (part, rest) = ready.split_at(size);
+            parts.push((block.clone(), part.to_owned()));
+            ready = rest;
+            *len -= size;
+            if *len == 0 {
+                self.spans.pop_front();
+            }
+        }
+        let secrets = &self.guard.secrets;
+        let mut text: Vec<_> = parts.iter_mut().map(|(_, text)| text).collect();
+        if let [single] = &mut text[..] {
+            **single = redact(single, secrets);
+        } else if !text.is_empty() {
+            redact_blocks(&mut text, secrets);
+        }
+        parts.retain(|(_, text)| !text.is_empty());
+        parts
+    }
+}
+
+fn redact_blocks(parts: &mut [&mut String], secrets: &[String]) {
+    for secret in ordered_secrets(secrets) {
+        replace_block_matches(parts, |text| {
+            text.match_indices(secret)
+                .map(|(start, found)| start..start + found.len())
+                .collect()
+        });
+    }
+    for pattern in token_patterns() {
+        replace_block_matches(parts, |text| {
+            pattern.find_iter(text).map(|m| m.range()).collect()
+        });
+    }
+}
+
+// 一致部分の先頭のブロックに伏せ字を置く。末尾から置換して元のオフセットを保つ。
+fn replace_block_matches(
+    parts: &mut [&mut String],
+    ranges: impl FnOnce(&str) -> Vec<Range<usize>>,
+) {
+    let mut joined = String::new();
+    let ends: Vec<_> = parts
+        .iter()
+        .map(|part| {
+            joined.push_str(part);
+            joined.len()
+        })
+        .collect();
+    for range in ranges(&joined).into_iter().rev() {
+        let first = ends.partition_point(|&end| end <= range.start);
+        let last = ends.partition_point(|&end| end < range.end);
+        for index in first..=last {
+            let start = if index == 0 { 0 } else { ends[index - 1] };
+            let begin = range.start.saturating_sub(start);
+            let end = range.end.min(ends[index]) - start;
+            let replacement = if index == first { REDACTED } else { "" };
+            parts[index].replace_range(begin..end, replacement);
+        }
     }
 }
 

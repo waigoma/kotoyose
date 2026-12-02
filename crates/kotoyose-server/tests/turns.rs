@@ -64,7 +64,11 @@ impl AgentDriver for Mock {
             }
             yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into(),input:Some(json!({"token":"sk-ant-private-token"}))};
             assert_ne!(req.model, "panic", "fake driver panicked after first event");
-            yield TurnEvent::TextDelta {text:"hello".into()};
+            yield TurnEvent::TextDelta {text:"hello".into(), block: Some("first".into()) };
+            if req.model == "blocks" {
+                yield TurnEvent::TextDelta {text:" world".into(), block: Some("first".into()) };
+                yield TurnEvent::TextDelta {text:"Next message.".into(), block: Some("second".into()) };
+            }
             if req.model=="ok" { tokio::time::sleep(Duration::from_millis(100)).await; }
             if req.model=="hang" { std::future::pending::<()>().await; }
             yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
@@ -89,6 +93,7 @@ fn config() -> ConfigV2 {
     );
     for (name, model) in [
         ("fast", "ok"),
+        ("blocks", "blocks"),
         ("hang", "hang"),
         ("panic", "panic"),
         ("limited", "limited"),
@@ -778,4 +783,66 @@ async fn settings_saved_from_console_turn() {
         json_body(detail).await["settings"],
         json!({"cwd":"/tmp","reasoning_effort":"high"})
     );
+}
+
+#[tokio::test]
+async fn detached_text_block_marker_replays_after_previous_block_cursor() {
+    for (model, count) in [("fast", 0), ("blocks", 1)] {
+        let (state, _) = state(config(), false);
+        let app = build_router(state.clone());
+        let response = send(&app, detached(model)).await;
+        let id = turn_id(&response);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let sse = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(sse.matches("text_block_start").count(), count);
+        assert_eq!(attach(&app, &id, -1).await, sse);
+        if count == 1 {
+            let (before, after) = sse.split_once("text_block_start").unwrap();
+            let content = |frames: &str| -> String {
+                frames
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("data: "))
+                    .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+                    .filter_map(|frame| {
+                        frame["choices"][0]["delta"]["content"]
+                            .as_str()
+                            .map(str::to_owned)
+                    })
+                    .collect()
+            };
+            assert_eq!(content(before), "hello world");
+            assert_eq!(content(after), "Next message.");
+            let detail = state
+                .sessions
+                .get_session_detail("conversation", None, None, Some("admin"))
+                .await
+                .unwrap()
+                .unwrap();
+            let blocks: Vec<_> = state
+                .sessions
+                .list_events(detail.interactions[0].id)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|row| row.kind == "text_delta")
+                .map(|row| row.payload.unwrap()["block"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(blocks.first().map(String::as_str), Some("first"));
+            assert_eq!(blocks.last().map(String::as_str), Some("second"));
+            let cursor: i64 = before
+                .lines()
+                .filter_map(|line| line.strip_prefix("id: "))
+                .next_back()
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert_eq!(
+                attach(&app, &id, cursor)
+                    .await
+                    .matches("text_block_start")
+                    .count(),
+                1
+            );
+        }
+    }
 }
