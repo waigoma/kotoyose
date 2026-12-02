@@ -1074,6 +1074,10 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
         ),
     ] {
         let mut c = config();
+        if effort.is_some() {
+            c.settings
+                .insert("approval_timeout_seconds".into(), 321.into());
+        }
         let mut connection = c.connections["local"].clone();
         connection.driver = driver;
         connection.auth = AuthConfig::Subscription {
@@ -1125,6 +1129,7 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
             assert_eq!(p["route"]["model"], "remote-model");
             let mut expected_preset = json!({
                 "route":"child", "on":"child:child", "bare":true,
+                "approval_timeout_seconds":if effort.is_some() { 321 } else { 1800 },
                 "allow_cwd_override":true,"cwd_allowed_roots":["C:\\work"],"mcp_refs":[],
             });
             if driver != Driver::Claude {

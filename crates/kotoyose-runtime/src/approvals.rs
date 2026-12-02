@@ -67,6 +67,11 @@ impl ApprovalRegistry {
             timeout,
         }
     }
+    /// 個別の指定がないターンの承認待機上限を返す。
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
     /// 所有 principal と一致する未回答の要求に一度だけ回答する。
     pub fn decide(&self, principal: &str, request_id: &str, decision: ApprovalDecision) -> bool {
         let mut map = self.pending.lock().expect("approval mutex");
@@ -80,6 +85,7 @@ impl ApprovalRegistry {
         self: &Arc<Self>,
         principal: &str,
         clock: Arc<WaitClock>,
+        timeout: Duration,
     ) -> Result<PendingApproval, RuntimeError> {
         let mut map = self.pending.lock().expect("approval mutex");
         let requests = map.entry(principal.into()).or_default();
@@ -92,6 +98,7 @@ impl ApprovalRegistry {
         Ok(PendingApproval {
             registry: self.clone(),
             clock,
+            timeout,
             principal: principal.into(),
             id,
             rx: Some(rx),
@@ -100,6 +107,7 @@ impl ApprovalRegistry {
 }
 /// 登録済みの承認要求。破棄すると未回答の登録も解除する。
 pub struct PendingApproval {
+    timeout: Duration,
     clock: Arc<WaitClock>,
     registry: Arc<ApprovalRegistry>,
     principal: String,
@@ -110,7 +118,7 @@ impl PendingApproval {
     /// 回答を待つ。期限切れは当該要求だけを RejectOnce とし、登録を解除する。
     pub async fn wait(mut self) -> Result<ApprovalDecision, RuntimeError> {
         let _waiting = self.clock.enter();
-        match tokio::time::timeout(self.registry.timeout, self.rx.take().expect("receiver")).await {
+        match tokio::time::timeout(self.timeout, self.rx.take().expect("receiver")).await {
             Ok(result) => result.map_err(|_| RuntimeError::Cancelled),
             Err(_) => Ok(ApprovalDecision::RejectOnce),
         }
@@ -124,6 +132,7 @@ impl Drop for PendingApproval {
 }
 /// turn に束縛された principal。クライアントへ通知する前に登録することで回答競合を防ぐ。
 pub struct TurnApprovals {
+    timeout: Duration,
     clock: Arc<WaitClock>,
     registry: Arc<ApprovalRegistry>,
     principal: String,
@@ -131,13 +140,26 @@ pub struct TurnApprovals {
 impl TurnApprovals {
     /// 認証済み principal を束縛する。
     pub fn new(registry: Arc<ApprovalRegistry>, principal: impl Into<String>) -> Self {
+        let timeout = registry.timeout();
+        Self::with_timeout(registry, principal, timeout)
+    }
+
+    /// 共有レジストリに principal を束縛し、このターンの各承認に指定の待機上限を適用する。
+    pub fn with_timeout(
+        registry: Arc<ApprovalRegistry>,
+        principal: impl Into<String>,
+        timeout: Duration,
+    ) -> Self {
         Self {
             registry,
             principal: principal.into(),
             clock: Arc::default(),
+            timeout,
         }
     }
+
     /// 進行中の待機を含め、承認待機に費やした時間を返す。重複する待機は一度だけ数える。
+    /// 計測は `wait()` が最初にポーリングされた時点で始まる。
     pub fn waiting_total(&self) -> Duration {
         self.wait_timing().0
     }
@@ -166,7 +188,7 @@ impl TurnApprovals {
     ) -> Result<(TurnEvent, PendingApproval), RuntimeError> {
         let pending = self
             .registry
-            .register(&self.principal, self.clock.clone())?;
+            .register(&self.principal, self.clock.clone(), self.timeout)?;
         Ok((
             TurnEvent::PermissionRequest {
                 request_id: pending.id.clone(),

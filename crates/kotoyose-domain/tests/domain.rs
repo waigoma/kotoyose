@@ -391,3 +391,27 @@ fn tool_result_output_roundtrip() {
     );
     assert_eq!(serde_json::from_value::<TurnEvent>(encoded).unwrap(), event);
 }
+
+#[test]
+fn approval_timeout_must_be_a_positive_integer() {
+    for invalid in ["0", "-1", "1.5", "\"42\"", "null", "true"] {
+        let config: ConfigV2 = serde_yaml_ng::from_str(&format!(
+            "version: 2\nsettings:\n  approval_timeout_seconds: {invalid}\n"
+        ))
+        .unwrap();
+        assert!(config.validate().is_err(), "{invalid}");
+        assert!(config.to_yaml_string().is_err(), "{invalid}");
+    }
+    assert!(
+        ConfigV2::from_yaml_str(
+            "version: 2\nsettings:\n  approval_timeout_seconds: 18446744073709551616"
+        )
+        .is_err()
+    );
+    for valid in [
+        "version: 2",
+        "version: 2\nsettings:\n  approval_timeout_seconds: 42",
+    ] {
+        assert!(ConfigV2::from_yaml_str(valid).is_ok(), "{valid}");
+    }
+}

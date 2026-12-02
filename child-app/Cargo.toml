@@ -38,6 +38,7 @@ tracing-subscriber = "0.3"
 x509-parser = "0.18"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5.3", features = ["util"] }
 
 [target.'cfg(unix)'.dependencies]

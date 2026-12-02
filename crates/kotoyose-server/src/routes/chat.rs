@@ -424,7 +424,7 @@ pub(crate) async fn execute(
             Placement::Child(child) => {
                 use kotoyose_domain::{AuthConfig, DataPolicy};
                 let mut preset = json!({
-                    "route": alias.connection, "on": format!("child:{child}"),
+                    "route": alias.connection, "on": format!("child:{child}"), "approval_timeout_seconds": state.approvals.timeout().as_secs(),
                     "bare": alias.bare, "allow_cwd_override": alias.allow_cwd_override,
                     "cwd_allowed_roots": alias.cwd_allowed_roots, "mcp_refs": alias.mcps,
                 });

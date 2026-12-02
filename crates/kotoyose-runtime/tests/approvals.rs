@@ -129,3 +129,39 @@ async fn cancelled_wait_preserves_elapsed_time() {
     tokio::time::advance(elapsed).await;
     assert_eq!(approvals.waiting_total(), elapsed);
 }
+
+#[tokio::test]
+async fn overlapping_approval_waits_count_once_and_exclude_gaps() {
+    tokio::time::pause();
+    let registry = Arc::new(ApprovalRegistry::new(Duration::from_secs(5)));
+    let approvals = TurnApprovals::new(registry.clone(), "alice");
+    let (_, a) = approvals.request("a", "title", "read").unwrap();
+    let a_id = a.id.clone();
+    let mut a = std::pin::pin!(a.wait());
+    let half_second = Duration::from_millis(500);
+
+    assert!(futures_util::poll!(&mut a).is_pending());
+    tokio::time::advance(half_second).await;
+    let (_, b) = approvals.request("b", "title", "read").unwrap();
+    let b_id = b.id.clone();
+    let mut b = std::pin::pin!(b.wait());
+    assert!(futures_util::poll!(&mut b).is_pending());
+    tokio::time::advance(half_second).await;
+    assert!(registry.decide("alice", &a_id, ApprovalDecision::AllowOnce));
+    assert_eq!(a.await.unwrap(), ApprovalDecision::AllowOnce);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(registry.decide("alice", &b_id, ApprovalDecision::AllowOnce));
+    assert_eq!(b.await.unwrap(), ApprovalDecision::AllowOnce);
+    assert_eq!(approvals.waiting_total(), Duration::from_secs(2));
+
+    let (_, c) = approvals.request("c", "title", "read").unwrap();
+    let c_id = c.id.clone();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(approvals.waiting_total(), Duration::from_secs(2));
+    let mut c = std::pin::pin!(c.wait());
+    assert!(futures_util::poll!(&mut c).is_pending());
+    tokio::time::advance(half_second).await;
+    assert!(registry.decide("alice", &c_id, ApprovalDecision::AllowOnce));
+    assert_eq!(c.await.unwrap(), ApprovalDecision::AllowOnce);
+    assert_eq!(approvals.waiting_total(), Duration::from_millis(2500));
+}
