@@ -10,8 +10,9 @@
 // 環境変数: KOTOYOSE_E2E_PLAN (通常実行時は必須。--detach のみなら省略可)、KOTOYOSE_E2E_API_KEY / KOTOYOSE_E2E_API_KEY_FILE
 // (KOTOYOSE_E2E_PLAN を使う場合に必須)、KOTOYOSE_E2E_URL (既定 http://127.0.0.1:8000)、KOTOYOSE_E2E_TIMEOUT_MS (既定 240000)、
 // KOTOYOSE_E2E_MCP_SERVERS (MCP 確認で期待するサーバー名のカンマ区切り。計画の servers より優先)、
-// KOTOYOSE_E2E_DETACH_ALIASES (--aliases 省略時の既定)、KOTOYOSE_E2E_ADMIN_USER (既定 kotoyose-service)、
-// KOTOYOSE_E2E_ADMIN_PASSWORD / KOTOYOSE_E2E_ADMIN_PASSWORD_FILE (管理認証が有効な Host 用)、
+// KOTOYOSE_E2E_DETACH_ALIASES (--aliases 省略時の既定)、KOTOYOSE_E2E_ADMIN_USER (既定 KOTOYOSE_SMOKE_USER または kotoyose-service)、
+// KOTOYOSE_E2E_ADMIN_PASSWORD / KOTOYOSE_E2E_ADMIN_PASSWORD_FILE (管理認証が有効な Host 用。未設定時は
+// KOTOYOSE_SMOKE_PASSWORD → KOTOYOSE_TOKEN の順にフォールバック。admin Basic 認証パスワードはサーバーのトークンと同一)、
 // KOTOYOSE_E2E_READ_FILE (--detach の tool_call.input 確認で読むファイル名の目安。既定 README.md)。
 
 import { readFileSync } from "node:fs";
@@ -416,6 +417,30 @@ async function detachCancelCheck(alias, createdConversations) {
   return `turn=${turnId.slice(0, 8)} cancelled=true -> error(cancelled) + [DONE]`;
 }
 
+const CLEANUP_DELETE_MAX_ATTEMPTS = 5;
+const CLEANUP_DELETE_RETRY_DELAY_MS = 500;
+
+async function deleteConversationWithRetry(key) {
+  let lastStatus = "request-error";
+  for (let attempt = 1; attempt <= CLEANUP_DELETE_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const res = await adminRequest(`/admin/sessions/${encodeURIComponent(key)}`, {
+        method: "DELETE",
+        signal: AbortSignal.timeout(10_000),
+      });
+      lastStatus = res.status;
+      if (res.ok || res.status === 404) return true;
+      if (res.status !== 409 || attempt === CLEANUP_DELETE_MAX_ATTEMPTS) break;
+    } catch {
+      lastStatus = "request-error";
+      if (attempt === CLEANUP_DELETE_MAX_ATTEMPTS) break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, CLEANUP_DELETE_RETRY_DELAY_MS));
+  }
+  console.warn(`WARN  cleanup DELETE failed for conversation ${key} (status=${lastStatus})`);
+  return false;
+}
+
 async function cleanupDetachConversations(conversationKeys) {
   if (!conversationKeys.length) return;
   try {
@@ -433,10 +458,7 @@ async function cleanupDetachConversations(conversationKeys) {
     }
   } catch { /* best-effort */ }
   for (const key of conversationKeys) {
-    await adminRequest(`/admin/sessions/${encodeURIComponent(key)}`, {
-      method: "DELETE",
-      signal: AbortSignal.timeout(10_000),
-    }).catch(() => {});
+    await deleteConversationWithRetry(key);
   }
 }
 

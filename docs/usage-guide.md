@@ -199,7 +199,7 @@ Console Chat は `POST /admin/chat/completions` に `X-Kotoyose-Detach: 1` を�
 
 ### 会話の削除
 
-Chat ヘッダーの `Delete` → `Confirm delete`（`DELETE /admin/sessions/{conversation_key}`）を実行すると、**所有者をまたいでその会話全体**を論理削除し、関連するランタイムセッションのキャッシュも削除します。同じ会話でターンが実行中の間は削除できず `409` (`turn_in_progress`) を返すため、先に `Stop` してから削除してください。
+Chat ヘッダーの `Delete` → `Confirm delete`（`DELETE /admin/sessions/{conversation_key}`）を実行すると、**所有者をまたいでその会話全体と関連するランタイムセッションのキャッシュを完全に削除します（物理削除のため元に戻せません）**。同じ会話でターンが実行中の間は削除できず `409` (`turn_in_progress`) を返すため、先に `Stop` してから削除してください。
 
 ### ステータスバーとコンテキスト数値
 

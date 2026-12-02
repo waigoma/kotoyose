@@ -32,6 +32,8 @@ const base = (baseArg || process.env.KOTOYOSE_SMOKE_URL || "http://127.0.0.1:809
 const user = process.env.KOTOYOSE_SMOKE_USER || "kotoyose-service";
 const password = process.env.KOTOYOSE_SMOKE_PASSWORD;
 const chatTimeoutMs = Number(process.env.KOTOYOSE_SMOKE_CHAT_TIMEOUT_MS || 120_000);
+const CLEANUP_DELETE_MAX_ATTEMPTS = 5;
+const CLEANUP_DELETE_RETRY_DELAY_MS = 500;
 if (!password) {
   console.error("Set KOTOYOSE_SMOKE_PASSWORD to the admin password of the server under test.");
   process.exit(2);
@@ -194,11 +196,11 @@ await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete
   let createdKey = null;
   try {
     await go("#/chat");
-    const modelSelect = page.getByLabel("Model");
+    const modelSelect = page.getByLabel("Model", { exact: true });
     await modelSelect.waitFor();
     await modelSelect.selectOption(chatAlias);
 
-    const messageBox = page.getByLabel("Message");
+    const messageBox = page.getByLabel("Message", { exact: true });
     const sendBtn = page.locator("button.chat-send-btn");
 
     // 1. Start a streaming turn, navigate to another Console page and back while it streams, and verify it completes.
@@ -208,13 +210,17 @@ await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete
       { timeout: chatTimeoutMs },
     );
     await sendBtn.click();
-    const firstTurnRes = await firstTurnResPromise;
+    let chatRoute = "";
+    const [firstTurnRes] = await Promise.all([
+      firstTurnResPromise,
+      page.waitForFunction(() => /^#\/chat\/.+/.test(location.hash), undefined, { timeout: chatTimeoutMs }).then(async () => {
+        chatRoute = await hash();
+        assert.match(chatRoute, /^#\/chat\/.+/, "hash switched to the new conversation");
+        createdKey = decodeURIComponent(chatRoute.slice("#/chat/".length).split("/")[0]);
+      }),
+    ]);
     assert.equal(firstTurnRes.status(), 200, "first detached turn returned HTTP 200");
     assert.ok(firstTurnRes.headers()["x-kotoyose-turn-id"], "detached turn returned x-kotoyose-turn-id");
-
-    const chatRoute = await hash();
-    assert.match(chatRoute, /^#\/chat\/.+/, "hash switched to the new conversation");
-    createdKey = decodeURIComponent(chatRoute.slice("#/chat/".length).split("/")[0]);
 
     await go("#/usage");
     await page.getByRole("heading", { name: "Usage" }).waitFor();
@@ -284,26 +290,42 @@ await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete
     createdKey = null;
   } finally {
     if (createdKey) {
-      await page.evaluate(async (key) => {
-        try {
-          const turnsRes = await fetch("/admin/chat/turns", { headers: { "X-Kotoyose-Admin": "1" } });
-          if (turnsRes.ok) {
-            const { turns = [] } = await turnsRes.json();
-            for (const turn of turns) {
-              if (turn.conversation_key === key && (turn.status === "running" || turn.status === "awaiting_approval")) {
-                await fetch(`/admin/chat/turns/${encodeURIComponent(turn.turn_id)}/cancel`, {
-                  method: "POST",
-                  headers: { "X-Kotoyose-Admin": "1" },
-                });
+      const cleanup = await page.evaluate(
+        async ({ key, maxAttempts, retryDelayMs }) => {
+          try {
+            const turnsRes = await fetch("/admin/chat/turns", { headers: { "X-Kotoyose-Admin": "1" } });
+            if (turnsRes.ok) {
+              const { turns = [] } = await turnsRes.json();
+              for (const turn of turns) {
+                if (turn.conversation_key === key && (turn.status === "running" || turn.status === "awaiting_approval")) {
+                  await fetch(`/admin/chat/turns/${encodeURIComponent(turn.turn_id)}/cancel`, {
+                    method: "POST",
+                    headers: { "X-Kotoyose-Admin": "1" },
+                  });
+                }
               }
             }
+            let lastStatus = null;
+            for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+              const delRes = await fetch(`/admin/sessions/${encodeURIComponent(key)}`, {
+                method: "DELETE",
+                headers: { "X-Kotoyose-Admin": "1" },
+              });
+              lastStatus = delRes.status;
+              if (delRes.ok || delRes.status === 404) return { ok: true, status: delRes.status };
+              if (delRes.status !== 409 || attempt === maxAttempts) break;
+              await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+            }
+            return { ok: false, status: lastStatus };
+          } catch {
+            return { ok: false, status: "request-error" };
           }
-          await fetch(`/admin/sessions/${encodeURIComponent(key)}`, {
-            method: "DELETE",
-            headers: { "X-Kotoyose-Admin": "1" },
-          });
-        } catch { /* best-effort cleanup */ }
-      }, createdKey).catch(() => {});
+        },
+        { key: createdKey, maxAttempts: CLEANUP_DELETE_MAX_ATTEMPTS, retryDelayMs: CLEANUP_DELETE_RETRY_DELAY_MS },
+      ).catch(() => ({ ok: false, status: "evaluate-error" }));
+      if (!cleanup?.ok) {
+        console.warn(`WARN  cleanup DELETE failed for conversation ${createdKey} (status=${cleanup?.status ?? "unknown"})`);
+      }
     }
   }
 });

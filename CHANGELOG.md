@@ -24,7 +24,7 @@ UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 - **接続から切り離したターン実行**: Console の Chat は `X-Kotoyose-Detach: 1` でターンを起動し、別の会話や他の Console 画面へ移動してもサーバー側で実行を継続します。画面へ戻ると `GET /admin/chat/turns/{turn_id}/events?after_seq=...` で記録済みイベントを再生してライブ配信に再接続します。完了・失敗後のイベント履歴は **60 秒間** 保持されます。
 - **Stop と二重実行の防止**: 最初のイベントが届く前に `Stop` を押した場合でも、ターン ID 受領後に `POST /admin/chat/turns/{turn_id}/cancel` を送信して停止できます。同一会話でターン実行中に別のターンを開始しようとすると `409` (`turn_in_progress`) を返します。サイドバーには実行中・承認待ち・未読完了・失敗の状態バッジを表示し、別画面や非表示タブではブラウザ通知を出します。
 - **Chat / Trajectory / Context タブとステータスバー**: 上部に `Chat` / `Trajectory` / `Context` の 3 タブを追加しました（選択状態は会話ごとに保持）。`Trajectory` ではターン単位の時系列イベントと詳細を確認でき、`Context` ではコンテキスト占有率と内訳（System prompt / Skills / Sandbox note / MCP servers / Conversation and CLI internals）を表示します。下部のステータスバーにはターン数、ツールステップ数、`tok/s`、合計・キャッシュ済みトークン数、キャッシュヒット率、コンテキスト占有率を表示します。
-- **セッション設定と会話削除**: `PUT /admin/sessions/settings` で会話ごとの `cwd` と `reasoning_effort` を保存し、ヘッダーのチップ表示と再読込後の復元に対応しました。`DELETE /admin/sessions/{key}` は所有者をまたいで会話全体とランタイムセッションキャッシュを削除します（同じ会話でターンが実行中の間は `409 turn_in_progress` を返します）。
+- **セッション設定と会話削除**: `PUT /admin/sessions/settings` で会話ごとの `cwd` と `reasoning_effort` を保存し、ヘッダーのチップ表示と再読込後の復元に対応しました。`DELETE /admin/sessions/{key}` は所有者をまたいで会話全体とランタイムセッションキャッシュを完全に削除します（物理削除のため元に戻せません。同じ会話でターンが実行中の間は `409 turn_in_progress` を返します）。
 
 ### イベント・ツール可視化・プロバイダー拡張
 
