@@ -348,14 +348,14 @@ test("renderHistoricalTurn uses merged counts, aria attributes, skips error/perm
 test("renderHistoricalTurn shows upfront one-line summary, lazy rows on expand, auto-opens failed tools, treats cancelled as Stopped, reconstructs paragraph breaks, and labels empty response", async () => {
   installFakeDom();
 
-  // 1. Upfront one-line summary with lazy rows on expand
+  // 1. Upfront one-line summary with lazy rows on expand (F1: block boundaries split paragraphs)
   const items = [
-    { seq: 0, kind: "text_delta", payload: { type: "text_delta", text: "First part." } },
+    { seq: 0, kind: "text_delta", payload: { type: "text_delta", text: "First part.", block: "b1" } },
     { seq: 1, kind: "tool_call", payload: { type: "tool_call", id: "h1", name: "Read", kind: "read", input: { file_path: "a.txt" } } },
     { seq: 2, kind: "tool_result", payload: { type: "tool_result", id: "h1", ok: true, output: { text: "contents" } } },
     { seq: 3, kind: "tool_call", payload: { type: "tool_call", id: "h2", name: "Bash", kind: "execute", input: { command: "ls" } } },
     { seq: 4, kind: "tool_result", payload: { type: "tool_result", id: "h2", ok: true, output: { text: "ok", exit_code: 0 } } },
-    { seq: 5, kind: "text_delta", payload: { type: "text_delta", text: "Second part." } },
+    { seq: 5, kind: "text_delta", payload: { type: "text_delta", text: "Second part.", block: "b2" } },
   ];
   const nodes = renderHistoricalTurn(
     { id: 101, prompt: "Go", response: "First part.Second part.", model: "local", status: "completed" },
@@ -368,9 +368,23 @@ test("renderHistoricalTurn shows upfront one-line summary, lazy rows on expand, 
   assert.ok(activity.querySelector("summary").textContent.includes("2 steps · Read, Bash"));
   assert.equal(activity.querySelectorAll("li").length, 0, "Row bodies must be materialized lazily on expand");
 
-  // Reconstructed text splits First part. and Second part. into two paragraphs
+  // Reconstructed text splits First part. and Second part. into two paragraphs when block changes
   const paragraphs = assistant.querySelectorAll("p");
-  assert.equal(paragraphs.length, 2, "Historical text separated by tools must render as two paragraphs");
+  assert.equal(paragraphs.length, 2, "Historical text with block boundary must render as two paragraphs");
+
+  // Absent block in legacy history must NOT guess a paragraph break across tool events
+  const legacyNodes = renderHistoricalTurn(
+    { id: 100, prompt: "Legacy", response: "Part one.Part two.", model: "local", status: "completed" },
+    {
+      initialEvents: [
+        { seq: 0, kind: "text_delta", payload: { type: "text_delta", text: "Part one." } },
+        { seq: 1, kind: "tool_call", payload: { type: "tool_call", id: "leg-1", name: "Bash" } },
+        { seq: 2, kind: "tool_result", payload: { type: "tool_result", id: "leg-1", ok: true } },
+        { seq: 3, kind: "text_delta", payload: { type: "text_delta", text: "Part two." } },
+      ],
+    },
+  );
+  assert.equal(legacyNodes[1].querySelectorAll("p").length, 1, "Legacy history without block must stay one paragraph");
 
   // Expanding materializes rows
   activity.open = true;
@@ -413,4 +427,83 @@ test("renderHistoricalTurn shows upfront one-line summary, lazy rows on expand, 
     status: "completed",
   });
   assert.ok(emptyNodes[1].textContent.includes("(empty response)"), "Empty historical response must show '(empty response)'");
+
+  // 5. F2: Historical stopped/failed turn with unclosed tool_call renders stopped, never "1 running"
+  const stoppedOpenNodes = renderHistoricalTurn(
+    { id: 105, prompt: "Sleep", response: "", model: "local", status: "failed", error_message: "turn cancelled" },
+    {
+      initialEvents: [
+        { seq: 0, kind: "tool_call", payload: { type: "tool_call", id: "open-1", name: "Bash", kind: "execute", status: "in_progress", input: { command: "sleep 20" } } },
+      ],
+    },
+  );
+  const stoppedActivity = stoppedOpenNodes[1].querySelectorAll("details").find((d) => d.className.includes("chat-activity"));
+  assert.ok(!stoppedActivity.querySelector("summary").textContent.includes("running"), "Stopped historical turn must not show '1 running'");
+  assert.ok(stoppedActivity.querySelector("summary").textContent.includes("1 stopped"));
+  stoppedActivity.open = true;
+  await stoppedActivity.fire("toggle");
+  const openRowSummary = stoppedActivity.querySelector("ul").querySelector("summary");
+  assert.ok(openRowSummary.textContent.includes("stopped"), "Open tool row on stopped turn must display 'stopped'");
+  assert.ok(!openRowSummary.textContent.includes("running"), "Open tool row on stopped turn must not display 'running'");
+});
+
+test("F2 live: stopping or failing a turn with an open tool call transitions row and summary from running to stopped", async () => {
+  installFakeDom();
+  const main = document.createElement("main");
+  document.body.append(main);
+  turnStore._resetForTest();
+
+  let ssePush;
+  let sseClose;
+  api.chatStream = async () => {
+    const encoder = new TextEncoder();
+    return new Response(new ReadableStream({
+      start(controller) {
+        ssePush = (text) => controller.enqueue(encoder.encode(text));
+        sseClose = () => controller.close();
+      },
+    }), { status: 200, headers: { "x-kotoyose-turn-id": "t-open-stop" } });
+  };
+  api.sessions = async () => ({ items: [], total: 0 });
+
+  const chat = {
+    conversationKey: "chat:open-stop",
+    sessionTitle: "Open Stop",
+    turns: [],
+    attachments: [],
+    cwdValue: "",
+    effortValue: "",
+    textarea: Object.assign(document.createElement("textarea"), { value: "Run sleep", style: {} }),
+    modelSelect: Object.assign(document.createElement("select"), { value: "local-claude" }),
+    errorArea: document.createElement("div"),
+    messagesEl: main,
+    isAlive: () => true,
+    syncSendButton() {},
+    updateHeader() {},
+    renderAttachments() {},
+    shouldForkOnSend: () => false,
+    scrollToBottom() {},
+    loadSessions: async () => {},
+  };
+  mountStream(chat);
+  await chat.submitMessage();
+  await flush();
+
+  ssePush(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "tool_call", id: "t-open", name: "Bash", tool_kind: "execute", status: "in_progress", input: { command: "sleep 20" } })}\n\n`);
+  await flush();
+
+  const activity = main.querySelectorAll("details").find((d) => d.className.includes("chat-activity"));
+  assert.ok(activity.querySelector("summary").textContent.includes("1 running"));
+
+  ssePush(`id: 1\ndata: ${JSON.stringify({ error: { code: "cancelled", message: "turn cancelled" } })}\n\n`);
+  sseClose();
+  await flush();
+
+  assert.ok(!activity.querySelector("summary").textContent.includes("running"), "Live stopped turn must clear '1 running'");
+  assert.ok(activity.querySelector("summary").textContent.includes("1 stopped"));
+  const rowSummary = activity.querySelector("ul").querySelector("summary");
+  assert.ok(rowSummary.textContent.includes("stopped"));
+  assert.ok(!rowSummary.textContent.includes("running"));
+  chat.streamCleanup();
+  turnStore._resetForTest();
 });

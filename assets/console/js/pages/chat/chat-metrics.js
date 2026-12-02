@@ -2,6 +2,7 @@
 // All formulas (steps, tok/s with 0.5 s floor, tokens, cache %, context %, remainder, tone thresholds) live here.
 
 import { normalizeToolEvent } from "./tool-event.js";
+import { resolveHistoricalTurnStatus } from "./turn-status.js";
 
 /** Minimum elapsed time (ms) between first token and completion required to report tok/s. */
 export const MIN_TOK_PER_SEC_ELAPSED_MS = 500;
@@ -183,6 +184,7 @@ export function extractTurnSummary(turn, rawEvents = null, { eventsKnown = true 
   return {
     id: turn?.id ?? rec?.interactionId ?? null,
     model: rec?.resolvedModel || rec?.model || turn?.model || null,
+    status: rec?.status || resolveHistoricalTurnStatus(turn, events) || null,
     startedAt,
     firstTokenAt,
     finishedAt,

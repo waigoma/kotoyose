@@ -8,6 +8,7 @@ import { clockLabel, count, durationLabel, timeLabel, tokenPair } from "../../co
 import { toEpochMs } from "./chat-metrics.js";
 import {
   extractToolHeaderDetail,
+  finalizeToolEntryForTurnStatus,
   formatToolStatus,
   formatToolTitle,
   isEntryActive,
@@ -18,12 +19,38 @@ import {
 } from "./tool-event.js";
 import { renderToolDetail } from "./tool-row.js";
 
+/** Minimum elapsed gap (ms) between distinct call/result timestamps to treat as real execution time. */
+export const MIN_TOOL_DURATION_MS = 10;
+
 const TOOL_EVENT_KINDS = new Set([
   "tool_call",
   "tool_call_update",
   "tool_result",
   "subagent_progress",
 ]);
+
+function extractExplicitDurationMs(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  if (typeof payload.duration_ms === "number" && Number.isFinite(payload.duration_ms) && payload.duration_ms >= 0) {
+    return payload.duration_ms;
+  }
+  const start = toEpochMs(payload.started_at);
+  const end = toEpochMs(payload.ended_at ?? payload.finished_at);
+  if (start !== null && end !== null && end >= start) {
+    return end - start;
+  }
+  return null;
+}
+
+function extractOwnEventTimestamp(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return toEpochMs(
+    raw.created_at
+    ?? raw.ts
+    ?? raw.timestamp
+    ?? (raw.replayed ? null : raw.receivedAt),
+  );
+}
 
 function extractRawPayload(raw) {
   return raw?.payload && typeof raw.payload === "object" ? raw.payload : raw;
@@ -84,9 +111,10 @@ export function buildTurnTrajectoryRows(summary, turnIndex) {
     const ev = normalizeToolEvent(raw);
     const payload = extractRawPayload(raw);
     const kind = ev.eventKind;
-    if (!kind || kind === "text_delta") continue;
+    if (!kind || kind === "text_delta" || kind === "text_block_start") continue;
 
-    const timestamp = toEpochMs(raw?.created_at ?? raw?.ts ?? raw?.receivedAt ?? raw?.timestamp) ?? summary.startedAt;
+    const ownTimestamp = extractOwnEventTimestamp(raw);
+    const timestamp = ownTimestamp ?? toEpochMs(raw?.receivedAt) ?? summary.startedAt;
 
     if (isThinkingEvent(kind)) {
       const text = typeof ev.text === "string" ? ev.text : "";
@@ -119,12 +147,15 @@ export function buildTurnTrajectoryRows(summary, turnIndex) {
       const callKey = ev.id || null;
       const existing = callKey ? toolRowsById.get(callKey) : null;
       const merged = mergeToolEntry(existing?.toolEntry || {}, { ...ev, id: callKey });
-      const startedAt = existing?.startedAt ?? timestamp;
+      const explicitDurationMs = extractExplicitDurationMs(payload);
       const isFinished = kind === "tool_result" || !isEntryActive(merged);
-      const finishedAt = isFinished && timestamp !== null ? timestamp : (existing?.finishedAt ?? null);
-      const durationMs = startedAt !== null && finishedAt !== null && finishedAt >= startedAt
-        ? finishedAt - startedAt
-        : null;
+
+      let durationMs = explicitDurationMs ?? existing?.durationMs ?? null;
+      if (durationMs === null && existing && isFinished && existing.ownStartedAt !== null && ownTimestamp !== null) {
+        const gap = ownTimestamp - existing.ownStartedAt;
+        if (gap >= MIN_TOOL_DURATION_MS) durationMs = gap;
+      }
+
       const displayKind = merged.toolKind || merged.kind || kind;
       const title = summarizeToolRowTitle(merged, kind);
       const rowStatus = merged.status || ev.status || null;
@@ -136,7 +167,9 @@ export function buildTurnTrajectoryRows(summary, turnIndex) {
         existing.title = title;
         existing.status = rowStatus;
         existing.isError = isError;
-        existing.finishedAt = finishedAt;
+        if (existing.ownStartedAt === null && ownTimestamp !== null) {
+          existing.ownStartedAt = ownTimestamp;
+        }
         existing.durationMs = durationMs;
         existing.raw = payload;
         continue;
@@ -148,8 +181,7 @@ export function buildTurnTrajectoryRows(summary, turnIndex) {
         displayKind,
         title,
         status: rowStatus,
-        startedAt,
-        finishedAt,
+        ownStartedAt: ownTimestamp,
         durationMs,
         isError,
         timestamp,
@@ -182,6 +214,18 @@ export function buildTurnTrajectoryRows(summary, turnIndex) {
       turnModel: summary.model,
       turnUsage: summary.usage,
     });
+  }
+
+  if (summary.status) {
+    for (const row of rows) {
+      if (!row.toolEntry) continue;
+      const finalized = finalizeToolEntryForTurnStatus(row.toolEntry, summary.status);
+      if (finalized !== row.toolEntry) {
+        row.toolEntry = finalized;
+        row.status = finalized.status;
+        row.isError = isEntryFailed(finalized);
+      }
+    }
   }
 
   return rows;

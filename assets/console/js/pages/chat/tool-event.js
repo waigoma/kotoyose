@@ -1,5 +1,7 @@
-// Pure tool-event normalization, merging, status classification, text-break normalization,
+// Pure tool-event normalization, merging, status classification, text-block assembly,
 // and header/activity summary formatting (no DOM).
+
+import { TURN_STATUS } from "./turn-status.js";
 
 export const SUMMARY_MAX_CHARS = 120;
 export const OUTPUT_PREVIEW_LINES = 20;
@@ -7,6 +9,7 @@ const ACTIVITY_SUMMARY_MAX_TOOLS = 6;
 
 const NON_ROW_EVENT_KINDS = new Set([
   "text_delta",
+  "text_block_start",
   "usage",
   "done",
   "turn_started",
@@ -16,15 +19,14 @@ const NON_ROW_EVENT_KINDS = new Set([
 const THINKING_EVENT_KINDS = new Set(["thinking_delta", "thinking"]);
 const ACTIVE_STATUSES = new Set(["in_progress", "pending", "running"]);
 const FAILED_STATUSES = new Set(["failed", "error"]);
+const STOPPED_STATUSES = new Set(["stopped", "cancelled", "canceled"]);
 const GENERIC_EVENT_TITLES = new Set(["tool_call", "tool_call_update", "tool_result"]);
 
-/** Non-text tool event kinds that start a new assistant paragraph when followed by text_delta. */
-export const TEXT_BREAK_EVENT_KINDS = new Set([
-  "tool_call",
-  "tool_call_update",
-  "tool_result",
-  "subagent_progress",
-]);
+/** Terminal turn statuses that close still-active tool calls as `stopped` (policy as data). */
+export const TERMINAL_OPEN_TOOL_STATUS = Object.freeze({
+  [TURN_STATUS.STOPPED]: "stopped",
+  [TURN_STATUS.FAILED]: "stopped",
+});
 
 const NAME_TO_TOOL_KIND = Object.freeze({
   bash: "execute",
@@ -37,9 +39,28 @@ const NAME_TO_TOOL_KIND = Object.freeze({
   filechange: "edit",
 });
 
+/** Human-readable labels for raw driver item types and fallback tool kinds (policy as data). */
+export const TOOL_NAME_LABELS = Object.freeze({
+  commandexecution: "Command",
+  filechange: "Edit",
+  mcptoolcall: "MCP tool",
+  websearch: "Web search",
+  dynamictoolcall: "Tool",
+  apply_patch: "Edit",
+  execute: "Command",
+  read: "Read",
+  edit: "Edit",
+  write: "Write",
+  search: "Search",
+  fetch: "Fetch",
+  think: "Think",
+  subagent_progress: "Subagent",
+});
+
 const STATUS_LABELS = Object.freeze({
   in_progress: "running",
   succeeded: "completed",
+  stopped: "stopped",
 });
 
 /** Ordered data table mapping input fields to structured collapsed header descriptors. */
@@ -125,6 +146,7 @@ export function normalizeToolEvent(raw) {
       input: undefined,
       output: undefined,
       text: null,
+      block: null,
     };
   }
 
@@ -153,6 +175,7 @@ export function normalizeToolEvent(raw) {
       input: payload.input !== undefined ? payload.input : raw.input,
       output: payload.output !== undefined ? payload.output : raw.output,
       text: payload.text ?? raw.text ?? null,
+      block: payload.block ?? raw.block ?? null,
     };
   }
 
@@ -173,6 +196,7 @@ export function normalizeToolEvent(raw) {
     input: raw.input,
     output: raw.output,
     text: raw.text ?? null,
+    block: raw.block ?? null,
   };
 }
 
@@ -233,6 +257,21 @@ export function isEntryActive(entry) {
   return ACTIVE_STATUSES.has(entry?.status);
 }
 
+/** Determine whether a merged entry ended in a stopped/cancelled state. */
+export function isEntryStopped(entry) {
+  return STOPPED_STATUSES.has(entry?.status);
+}
+
+/**
+ * Finalize a merged tool entry when its owning turn reaches a terminal status.
+ * Reuses `mergeToolEntry` so open tool calls become `stopped` on stopped/failed turns.
+ */
+export function finalizeToolEntryForTurnStatus(entry, turnStatus) {
+  const closedStatus = TERMINAL_OPEN_TOOL_STATUS[turnStatus];
+  if (!closedStatus || !isEntryActive(entry)) return entry;
+  return mergeToolEntry(entry, { eventKind: "tool_call_update", status: closedStatus });
+}
+
 /** Determine whether a merged entry has failed (status or non-zero exit_code). */
 export function isEntryFailed(entry) {
   const exitCode = typeof entry?.output?.exit_code === "number" ? entry.output.exit_code : null;
@@ -275,6 +314,20 @@ export function formatHeaderSummary(entry) {
   return clampSingleLine(trimmed, SUMMARY_MAX_CHARS);
 }
 
+function normalizeForCompare(text) {
+  return String(text || "").trim().replace(/\s+/g, " ");
+}
+
+function isSameAsTitle(rawCandidate, displayTitle, toolKind) {
+  const normTitle = normalizeForCompare(displayTitle);
+  if (!normTitle) return false;
+  const unwrapped = toolKind === "execute" ? stripShellWrapper(rawCandidate) : String(rawCandidate || "");
+  const normCandidate = normalizeForCompare(unwrapped);
+  if (!normCandidate) return true;
+  if (normCandidate === normTitle) return true;
+  return clampSingleLine(normCandidate, SUMMARY_MAX_CHARS) === clampSingleLine(normTitle, SUMMARY_MAX_CHARS);
+}
+
 /**
  * Build a structured collapsed header detail from tool input via `INPUT_SUMMARY_RULES`:
  * - `{ type: "command", text }` (shell wrapper stripped)
@@ -283,13 +336,14 @@ export function formatHeaderSummary(entry) {
  */
 export function extractToolHeaderDetail(entry) {
   const input = entry?.input;
+  const toolKind = resolveToolKind(entry);
   const displayTitle = formatToolTitle(entry);
 
   if (typeof input === "string" && input.trim()) {
-    const text = resolveToolKind(entry) === "execute" ? stripShellWrapper(input) : input.trim();
+    const text = toolKind === "execute" ? stripShellWrapper(input) : input.trim();
     const clamped = clampSingleLine(text);
-    if (clamped && clamped !== displayTitle) {
-      return { type: resolveToolKind(entry) === "execute" ? "command" : "text", text: clamped };
+    if (clamped && !isSameAsTitle(text, displayTitle, toolKind)) {
+      return { type: toolKind === "execute" ? "command" : "text", text: clamped };
     }
   }
 
@@ -299,14 +353,21 @@ export function extractToolHeaderDetail(entry) {
         const val = input[key];
         if (typeof val !== "string" || !val.trim()) continue;
         if (rule.type === "command") {
-          const cleaned = clampSingleLine(stripShellWrapper(val));
-          if (cleaned && cleaned !== displayTitle) return { type: "command", text: cleaned };
+          const unwrapped = stripShellWrapper(val);
+          const cleaned = clampSingleLine(unwrapped);
+          if (cleaned && !isSameAsTitle(unwrapped, displayTitle, "execute")) {
+            return { type: "command", text: cleaned };
+          }
         } else if (rule.type === "path") {
           const parts = splitDisplayPath(val);
-          if (parts.name && parts.full !== displayTitle) return { type: "path", ...parts };
+          if (parts.name && !isSameAsTitle(parts.full, displayTitle, toolKind)) {
+            return { type: "path", ...parts };
+          }
         } else {
           const clamped = clampSingleLine(val);
-          if (clamped && clamped !== displayTitle) return { type: "text", text: clamped };
+          if (clamped && !isSameAsTitle(val, displayTitle, toolKind)) {
+            return { type: "text", text: clamped };
+          }
         }
       }
     }
@@ -314,11 +375,13 @@ export function extractToolHeaderDetail(entry) {
 
   if (hasOutputDiffs(entry) && typeof entry.output.diffs[0]?.path === "string" && entry.output.diffs[0].path.trim()) {
     const parts = splitDisplayPath(entry.output.diffs[0].path);
-    if (parts.name && parts.full !== displayTitle) return { type: "path", ...parts };
+    if (parts.name && !isSameAsTitle(parts.full, displayTitle, toolKind)) {
+      return { type: "path", ...parts };
+    }
   }
 
   const fallback = formatHeaderSummary(entry);
-  if (fallback && fallback !== displayTitle) {
+  if (fallback && !isSameAsTitle(entry.summary, displayTitle, toolKind)) {
     return { type: "text", text: fallback };
   }
   return null;
@@ -340,43 +403,78 @@ export function splitPreviewLines(text, maxLines = OUTPUT_PREVIEW_LINES) {
   };
 }
 
-/**
- * Append an assistant text delta, inserting a paragraph break (`\n\n`) when a non-text event
- * occurred since the previous text chunk unless the text already ends with a newline.
- */
-export function appendTextWithBreak(currentText, delta, needsParagraphBreak) {
+/** Create initial state for incremental assistant text assembly across block boundaries. */
+export function createTextBlockState() {
+  return { text: "", pendingBlockBreak: false, lastBlockId: null };
+}
+
+/** Join a new text block onto existing text (blank line unless already newline-delimited). */
+export function appendNewTextBlock(currentText, delta) {
   if (typeof delta !== "string" || !delta) return currentText;
-  if (!needsParagraphBreak || !currentText) return `${currentText}${delta}`;
+  if (!currentText) return delta;
   if (currentText.endsWith("\n") || delta.startsWith("\n")) return `${currentText}${delta}`;
   return `${currentText}\n\n${delta}`;
 }
 
+/** Mark that the next incoming text delta begins a new block (live `text_block_start`). */
+export function markTextBlockStart(state) {
+  if (!state?.text) return state;
+  return { ...state, pendingBlockBreak: true };
+}
+
 /**
- * Reconstruct assistant text from historical `interaction_events`, applying the same paragraph
- * breaks after tool/non-text events as the live turn reducer. Returns null if no text_delta exists.
+ * Append a text delta, inserting a paragraph break only on an explicit block boundary:
+ * - live: a pending `text_block_start` frame
+ * - history: `block` changing from one non-null string to a different non-null string
+ * Absent `block` never guesses a break.
+ */
+export function appendTextDelta(state, delta, block = null) {
+  if (typeof delta !== "string" || !delta) return state;
+  const blockId = typeof block === "string" && block.length > 0 ? block : null;
+  const blockChanged = blockId !== null && state.lastBlockId !== null && blockId !== state.lastBlockId;
+  const shouldBreak = Boolean(state.text) && (state.pendingBlockBreak || blockChanged);
+  return {
+    text: shouldBreak ? appendNewTextBlock(state.text, delta) : `${state.text}${delta}`,
+    pendingBlockBreak: false,
+    lastBlockId: blockId !== null ? blockId : state.lastBlockId,
+  };
+}
+
+/**
+ * Reconstruct assistant text from historical `interaction_events`, sharing the exact same
+ * block-boundary rules as the live turn reducer. Returns null if no text_delta exists.
  */
 export function reconstructTextFromEvents(events) {
   if (!Array.isArray(events) || !events.length) return null;
-  let text = "";
+  let state = createTextBlockState();
   let hasText = false;
-  let needsBreak = false;
   for (const raw of events) {
     const ev = normalizeToolEvent(raw);
-    if (ev.eventKind === "text_delta" && typeof ev.text === "string" && ev.text) {
+    if (ev.eventKind === "text_block_start") {
+      state = markTextBlockStart(state);
+    } else if (ev.eventKind === "text_delta" && typeof ev.text === "string" && ev.text) {
       hasText = true;
-      text = appendTextWithBreak(text, ev.text, needsBreak);
-      needsBreak = false;
-    } else if (TEXT_BREAK_EVENT_KINDS.has(ev.eventKind) && text.length > 0) {
-      needsBreak = true;
+      state = appendTextDelta(state, ev.text, ev.block);
     }
   }
-  return hasText ? text : null;
+  return hasText ? state.text : null;
 }
 
-function conciseToolLabel(entry) {
-  if (entry?.toolName) return entry.toolName;
-  if (entry?.toolKind) return entry.toolKind;
-  if (entry?.title) return clampSingleLine(stripShellWrapper(entry.title), 24) || "tool";
+/** Map a tool entry's name/kind to a human-readable summary label via `TOOL_NAME_LABELS`. */
+export function formatToolLabel(entry) {
+  const rawName = typeof entry?.toolName === "string" ? entry.toolName.trim() : "";
+  if (rawName) {
+    const mapped = TOOL_NAME_LABELS[rawName.toLowerCase()];
+    if (mapped) return mapped;
+    return rawName;
+  }
+  const rawKind = typeof entry?.toolKind === "string" ? entry.toolKind.trim() : "";
+  if (rawKind) {
+    const mapped = TOOL_NAME_LABELS[rawKind.toLowerCase()];
+    if (mapped) return mapped;
+    return rawKind;
+  }
+  if (entry?.title) return clampSingleLine(stripShellWrapper(entry.title), 24) || "Tool";
   return "step";
 }
 
@@ -387,18 +485,20 @@ export function formatActivitySummary(entries) {
 
   const active = list.filter(isEntryActive).length;
   const failed = list.filter(isEntryFailed).length;
+  const stopped = list.filter(isEntryStopped).length;
   const stepLabel = `${list.length} ${list.length === 1 ? "step" : "steps"}`;
 
   if (active > 0) {
     return `Activity · ${active} running (${list.length} total)`;
   }
 
-  const names = list.map(conciseToolLabel);
+  const names = list.map(formatToolLabel);
   const shown = names.length > ACTIVITY_SUMMARY_MAX_TOOLS
     ? `${names.slice(0, ACTIVITY_SUMMARY_MAX_TOOLS).join(", ")}, +${names.length - ACTIVITY_SUMMARY_MAX_TOOLS} more`
     : names.join(", ");
 
   const parts = [stepLabel, shown];
   if (failed > 0) parts.push(`${failed} failed`);
+  if (stopped > 0) parts.push(`${stopped} stopped`);
   return parts.join(" · ");
 }

@@ -16,6 +16,7 @@ import {
   trackReplayApprovals,
   applyResponseHeaders,
   applyTurnFrame,
+  applyTurnListItem,
   applyRecordCompleted,
   applyRecordFailed,
 } from "./turn-reducer.js";
@@ -34,6 +35,7 @@ function createEntry(record, overrides = {}) {
   return {
     record,
     unread: false,
+    provisional: false,
     controller: new AbortController(),
     streaming: false,
     cancelRequested: false,
@@ -219,6 +221,7 @@ function seedEntryFromTurn(item) {
         startedAt: item.started_at ?? Date.now(),
         approvals: [],
       });
+      applyTurnListItem(record, item);
       const entry = createEntry(record);
       trackReplayApprovals(entry, item.pending_approvals || [], item.last_seq);
       entries.set(key, entry);
@@ -227,6 +230,7 @@ function seedEntryFromTurn(item) {
       if (item.interaction_id !== undefined && item.interaction_id !== null) {
         existing.record.interactionId = item.interaction_id;
       }
+      applyTurnListItem(existing.record, item);
       if (existing.streaming) {
         mergeApprovals(existing, item.pending_approvals || [], item.last_seq);
         existing.unseenPendingIds = null;
@@ -239,7 +243,10 @@ function seedEntryFromTurn(item) {
     return;
   }
 
-  if (existing && existing.record.turnId === item.turn_id) return;
+  if (existing && existing.record.turnId === item.turn_id) {
+    if (applyTurnListItem(existing.record, item)) emitAll(key);
+    return;
+  }
   const normalizedStatus = normalizeSessionLiveStatus(item.status, item);
   if (
     normalizedStatus !== TURN_STATUS.COMPLETED
@@ -263,6 +270,7 @@ function seedEntryFromTurn(item) {
     title: item.title ?? null,
     startedAt: item.started_at ?? Date.now(),
   });
+  applyTurnListItem(record, item);
   record.finishedAt = Date.now();
   const unread = normalizedStatus !== TURN_STATUS.STOPPED && !visible;
   entries.set(key, createEntry(record, { unread }));
@@ -311,7 +319,7 @@ export const turnStore = {
       prompt,
       attachments,
     });
-    const entry = createEntry(record);
+    const entry = createEntry(record, { provisional: true });
     entries.set(conversationKey, entry);
     emitAll(conversationKey);
 
@@ -389,18 +397,28 @@ export const turnStore = {
     const list = [];
     for (const [key, entry] of entries) {
       const rec = entry.record;
-      if (!isLiveTurnStatus(rec.status)) continue;
+      const live = isLiveTurnStatus(rec.status);
+      if (!live && !entry.provisional) continue;
       const fallbackTitle = (rec.prompt || "").split("\n")[0].trim().slice(0, 80) || key;
       list.push({
         conversation_key: key,
         title: rec.title || fallbackTitle,
-        model: rec.model || null,
+        model: rec.resolvedModel || rec.model || null,
         last_seen_at: typeof rec.startedAt === "number" ? new Date(rec.startedAt).toISOString() : null,
-        live_status: rec.status,
-        is_active: true,
+        live_status: live ? rec.status : null,
+        is_active: live,
       });
     }
     return list;
+  },
+
+  /** Clear provisional flags for non-live turns once a fresh server session list has been loaded. */
+  clearCompletedProvisionals() {
+    for (const entry of entries.values()) {
+      if (entry.provisional && !isLiveTurnStatus(entry.record.status)) {
+        entry.provisional = false;
+      }
+    }
   },
 
   reconcileStopped(conversationKey, interactionId = null) {

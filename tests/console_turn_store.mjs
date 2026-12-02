@@ -797,3 +797,41 @@ test("turnReducer: replay seq <= snapshotSeq does not downgrade AWAITING_APPROVA
   assert.equal(liveDelta.control, "ok");
   assert.equal(entry.record.status, TURN_STATUS.RUNNING);
 });
+
+test("turnStore: syncActiveTurns populates resolvedModel from list and preserves pool -> alias on replay", async () => {
+  turnStore._resetForTest();
+  const prevTurns = api.chatTurns;
+  const prevAttach = api.attachTurn;
+
+  api.chatTurns = async () => ({
+    turns: [{
+      turn_id: "t-pool-sync",
+      conversation_key: "chat:pool-sync",
+      status: "running",
+      model: "alias-member",
+      resolved_model: "alias-member",
+      last_seq: 2,
+      pending_approvals: [],
+    }],
+  });
+  api.attachTurn = async () => makeSseResponse([
+    `id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-pool-sync", requested: "my-pool" })}\n\n`,
+    `id: 1\ndata: ${JSON.stringify({ model: "my-pool", choices: [{ delta: { role: "assistant" } }] })}\n\n`,
+    `id: 2\ndata: ${JSON.stringify({ model: "alias-member", choices: [{ delta: { content: "Hi" } }] })}\n\n`,
+  ]);
+
+  try {
+    await turnStore.syncActiveTurns();
+    await flush();
+
+    const rec = turnStore.get("chat:pool-sync");
+    assert.ok(rec);
+    assert.equal(rec.isPool, true);
+    assert.equal(rec.model, "my-pool");
+    assert.equal(rec.resolvedModel, "alias-member");
+  } finally {
+    api.chatTurns = prevTurns;
+    api.attachTurn = prevAttach;
+    turnStore._resetForTest();
+  }
+});

@@ -453,8 +453,9 @@ test("three_sends_in_one_conversation_no_duplicate_bubbles_and_options_closes_on
     currentStream.push({ choices: [{ delta: { content: `Before tool ${i}.` } }] }, 1);
     currentStream.push({ object: "kotoyose.event", kind: "tool_call", id: `tc-${i}`, name: "Bash", tool_kind: "execute", input: { command: `echo ${i}` } }, 2);
     currentStream.push({ object: "kotoyose.event", kind: "tool_result", id: `tc-${i}`, ok: true, output: { text: `${i}`, exit_code: 0 } }, 3);
-    currentStream.push({ choices: [{ delta: { content: `After tool ${i}.` } }] }, 4);
-    currentStream.push("[DONE]", 5);
+    currentStream.push({ object: "kotoyose.event", kind: "text_block_start" }, 4);
+    currentStream.push({ choices: [{ delta: { content: `After tool ${i}.` } }] }, 5);
+    currentStream.push("[DONE]", 6);
     currentStream.close();
     await flush();
   }
@@ -469,8 +470,8 @@ test("three_sends_in_one_conversation_no_duplicate_bubbles_and_options_closes_on
     "No assistant bubble may remain stuck in Thinking…",
   );
 
-  // C6: Live text separated by tool event renders two paragraphs
-  assert.equal(assistantMsgs[0].querySelectorAll("p").length, 2, "Text after tool event must start a new paragraph");
+  // F1: Live text separated by explicit text_block_start renders two paragraphs
+  assert.equal(assistantMsgs[0].querySelectorAll("p").length, 2, "Text after text_block_start must start a new paragraph");
   cleanup();
 });
 
@@ -514,11 +515,12 @@ test("historical_events_fetched_once_shows_dash_steps_until_loaded_and_surfaces_
   const errorEl = main.querySelectorAll("p").find((p) => p.className.includes("error"));
   assert.ok(errorEl && errorEl.textContent.includes("Events endpoint failed"), "Event fetch error must be surfaced");
 
-  // C7: Historical turn with absent context_breakdown shows "not recorded for earlier turns" and "—" for remainder
+  // C7 / E2: Historical turn with absent context_breakdown shows "not available" wording and "—" for remainder
   await findTabs(main)[2].fire("click");
   await flush();
   const ctxPanel = findPanels(main)[2];
-  assert.match(ctxPanel.textContent, /not recorded for earlier turns/i);
+  assert.match(ctxPanel.textContent, /not available/i);
+  assert.ok(!ctxPanel.textContent.includes("appears once a turn starts"));
   const remainderRow = ctxPanel.querySelectorAll("div").find((d) => d.className.includes("chat-context-row--remainder"));
   assert.ok(remainderRow?.textContent.includes("—"), "Remainder must be '—' when breakdown is absent");
   cleanup();
@@ -603,5 +605,180 @@ test("stopped_turn_after_reload_shows_calm_stopped_and_no_failed_sidebar_badge",
   const assistant = main.querySelectorAll("article").find((a) => a.className.includes("chat-msg--assistant"));
   assert.ok(assistant.textContent.includes("Stopped"), "Stopped turn history must show calm Stopped");
   assert.equal(assistant.querySelectorAll("p").filter((p) => p.className.includes("error")).length, 0);
+  cleanup();
+});
+
+test("E1_E2_pool_turn_resolved_from_chunk_and_context_panel_not_available_wording", async () => {
+  resetMocks();
+  const poolConfig = {
+    ...config,
+    pools: { "my-pool": { members: ["local-claude"] } },
+  };
+  const stream = createControlledStream("t-pool-live");
+  api.chatStream = async () => stream.response;
+
+  const cleanup = await renderChat(main, { config: poolConfig, rest: [] });
+  await flush();
+
+  const modelSelect = main.querySelectorAll("select").find((s) => s.className.includes("chat-model-select"));
+  modelSelect.value = "my-pool";
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = "Use pool";
+  await ta.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+
+  // Frame 0: turn_started with requested = pool name, no context_breakdown
+  stream.push({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-pool-live", requested: "my-pool" }, 0);
+  // Frame 1: role chunk with requested name
+  stream.push({ model: "my-pool", choices: [{ delta: { role: "assistant" } }] }, 1);
+  // Frame 2: content chunk with resolved alias
+  stream.push({ model: "local-claude", choices: [{ delta: { content: "Pool reply." } }] }, 2);
+  await flush();
+
+  // E2: Context tab for pool turn shows "not available" wording, NOT "appears once a turn starts"
+  await findTabs(main)[2].fire("click");
+  await flush();
+  const ctxPanel = findPanels(main)[2];
+  assert.match(ctxPanel.textContent, /not available/i);
+  assert.ok(!ctxPanel.textContent.includes("appears once a turn starts"));
+
+  // Complete turn and verify pool -> alias meta row + Trajectory model
+  stream.push("[DONE]", 3);
+  stream.close();
+  await flush();
+
+  await findTabs(main)[0].fire("click");
+  await flush();
+  const metaEl = main.querySelectorAll("div").find((d) => d.className.includes("chat-msg-meta"));
+  assert.ok(metaEl?.textContent.includes("my-pool → local-claude"), `Expected 'my-pool → local-claude' in '${metaEl?.textContent}'`);
+
+  await findTabs(main)[1].fire("click");
+  await flush();
+  const trajPanel = findPanels(main)[1];
+  assert.ok(trajPanel.textContent.includes("local-claude"), "Trajectory header must reflect resolved pool alias");
+  cleanup();
+});
+
+test("F4_sidebar_keeps_provisional_entry_until_reloaded_list_arrives", async () => {
+  resetMocks();
+  let sessionsCalls = 0;
+  let resolveReload = null;
+  let capturedConversationKey = null;
+
+  api.sessions = async () => {
+    sessionsCalls += 1;
+    if (sessionsCalls === 1) return { items: [], total: 0 };
+    return new Promise((resolve) => {
+      resolveReload = () => resolve({
+        items: [{
+          conversation_key: capturedConversationKey,
+          title: "Only conversation",
+          model: "local-claude",
+          last_seen_at: "2026-12-02T12:00:00Z",
+        }],
+        total: 1,
+      });
+    });
+  };
+
+  const stream = createControlledStream("t-only-1");
+  api.chatStream = async (_body, opts) => {
+    capturedConversationKey = opts?.conversationKey || null;
+    return stream.response;
+  };
+
+  const cleanup = await renderChat(main, { config, rest: [] });
+  await flush();
+
+  const sidebarList = main.querySelectorAll("div").find((d) => d.className.includes("chat-sidebar-list"));
+  assert.ok(sidebarList.textContent.includes("No conversations yet."));
+
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = "Only conversation";
+  await ta.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+
+  assert.equal(sidebarList.querySelectorAll("a").length, 1);
+  assert.ok(!sidebarList.textContent.includes("No conversations yet."));
+
+  // Complete the turn BEFORE the reloaded api.sessions() resolves
+  stream.push({ choices: [{ delta: { content: "Hi" } }] }, 0);
+  stream.push("[DONE]", 1);
+  stream.close();
+  await flush();
+
+  // F4: Provisional entry must remain rendered while reload is in flight (no flash of "No conversations yet.")
+  assert.equal(sidebarList.querySelectorAll("a").length, 1, "Provisional entry must stay visible until reloaded list arrives");
+  assert.ok(!sidebarList.textContent.includes("No conversations yet."), "Sidebar must not flash empty state on turn end");
+
+  // Once reloaded list arrives, it replaces the provisional entry cleanly with no duplicates
+  resolveReload();
+  await flush();
+  assert.equal(sidebarList.querySelectorAll("a").length, 1);
+  assert.ok(sidebarList.textContent.includes("Only conversation"));
+  cleanup();
+});
+
+test("F5_trajectory_omits_fake_sub_threshold_and_single_event_durations_and_marks_open_stopped", async () => {
+  resetMocks();
+  api.sessionDetail = async () => ({
+    title: "Trajectory durations",
+    turns: [{
+      id: 501,
+      prompt: "Run codex cmds",
+      response: "Done",
+      model: "codex-auth-test",
+      received_at: "2026-12-02T10:00:00.000Z",
+      duration_ms: 5000,
+      status: "failed",
+      error_message: "turn cancelled",
+    }],
+  });
+  api.interactionEvents = async () => ({
+    items: [
+      // 1 ms burst gap (Codex arrival artifact) -> must omit duration
+      { seq: 0, kind: "tool_call", ts: "2026-12-02T10:00:01.000Z", payload: { type: "tool_call", id: "burst-1", name: "commandExecution", kind: "execute", title: "ls /tmp" } },
+      { seq: 1, kind: "tool_result", ts: "2026-12-02T10:00:01.001Z", payload: { type: "tool_result", id: "burst-1", ok: false } },
+      // Real gap (150 ms) -> must show 150ms
+      { seq: 2, kind: "tool_call", ts: "2026-12-02T10:00:02.000Z", payload: { type: "tool_call", id: "real-1", name: "Bash", kind: "execute", title: "wc -l a.txt" } },
+      { seq: 3, kind: "tool_result", ts: "2026-12-02T10:00:02.150Z", payload: { type: "tool_result", id: "real-1", ok: true } },
+      // Single event without matching call -> must omit duration
+      { seq: 4, kind: "tool_result", ts: "2026-12-02T10:00:03.000Z", payload: { type: "tool_result", id: "solo-1", ok: true, title: "Solo result" } },
+      // Open tool call on stopped turn -> must render as stopped (F2) with no duration
+      { seq: 5, kind: "tool_call", ts: "2026-12-02T10:00:04.000Z", payload: { type: "tool_call", id: "open-1", name: "Bash", kind: "execute", status: "in_progress", title: "sleep 20" } },
+      // Explicit driver duration_ms (even < 10 ms) -> trusted and shown
+      { seq: 6, kind: "tool_call", ts: "2026-12-02T10:00:05.000Z", payload: { type: "tool_call", id: "exp-1", name: "Bash", kind: "execute", title: "true" } },
+      { seq: 7, kind: "tool_result", ts: "2026-12-02T10:00:05.001Z", payload: { type: "tool_result", id: "exp-1", ok: true, duration_ms: 42 } },
+      // Replayed live events without server ts -> client receivedAt must be ignored (no fake duration)
+      { seq: 8, kind: "tool_call", receivedAt: 1000, replayed: true, payload: { type: "tool_call", id: "rep-1", name: "Bash", kind: "execute", title: "echo rep" } },
+      { seq: 9, kind: "tool_result", receivedAt: 1050, replayed: true, payload: { type: "tool_result", id: "rep-1", ok: true } },
+    ],
+  });
+
+  const cleanup = await renderChat(main, { config, rest: ["chat:traj-f5"] });
+  await flush();
+
+  await findTabs(main)[1].fire("click");
+  await flush();
+
+  const trajPanel = findPanels(main)[1];
+  const rows = trajPanel.querySelectorAll("button").filter((b) => b.className.includes("chat-traj-row"));
+  assert.equal(rows.length, 6);
+
+  // Row 0: 1ms burst -> must NOT show "1ms"
+  assert.ok(!rows[0].textContent.includes("1ms"), `Burst duration must be omitted; got '${rows[0].textContent}'`);
+  // Row 1: 150ms real gap -> must show "150ms"
+  assert.ok(rows[1].textContent.includes("150ms"), `Real duration must be shown; got '${rows[1].textContent}'`);
+  // Row 2: single event -> must NOT show "0ms"
+  assert.ok(!rows[2].textContent.includes("0ms"), `Single-event duration must be omitted; got '${rows[2].textContent}'`);
+  // Row 3: open tool on stopped turn -> must show "stopped", not "running"
+  assert.ok(rows[3].textContent.includes("stopped"), `Open tool on stopped turn must show stopped; got '${rows[3].textContent}'`);
+  assert.ok(!rows[3].textContent.includes("running"));
+  // Row 4: explicit payload.duration_ms -> shown
+  assert.ok(rows[4].textContent.includes("42ms"), `Explicit duration_ms must be shown; got '${rows[4].textContent}'`);
+  // Row 5: replayed client timestamps -> omitted
+  assert.ok(!rows[5].textContent.includes("50ms"), `Replayed client receivedAt duration must be omitted; got '${rows[5].textContent}'`);
   cleanup();
 });

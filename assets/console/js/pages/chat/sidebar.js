@@ -114,6 +114,9 @@ export function mountSidebar(chat) {
       cachedSessions = sessions;
       cachedSessionsTotal = sessionsTotal;
       cachedSidebarQuery = sidebarQuery;
+      if (!append && !sidebarQuery.trim()) {
+        turnStore.clearCompletedProvisionals();
+      }
     } catch {
       // Keep existing list on transient error.
     } finally {

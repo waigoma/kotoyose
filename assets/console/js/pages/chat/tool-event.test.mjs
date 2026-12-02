@@ -3,15 +3,22 @@ import { test } from "node:test";
 import {
   OUTPUT_PREVIEW_LINES,
   SUMMARY_MAX_CHARS,
-  appendTextWithBreak,
+  TERMINAL_OPEN_TOOL_STATUS,
+  TOOL_NAME_LABELS,
+  appendTextDelta,
+  createTextBlockState,
   extractToolHeaderDetail,
+  finalizeToolEntryForTurnStatus,
   formatActivitySummary,
   formatHeaderSummary,
+  formatToolLabel,
   formatToolStatus,
   isEntryActive,
   isEntryFailed,
+  isEntryStopped,
   isIgnoredTimelineEvent,
   isThinkingEvent,
+  markTextBlockStart,
   mergeToolEntry,
   normalizeToolEvent,
   reconstructTextFromEvents,
@@ -20,6 +27,8 @@ import {
   splitPreviewLines,
   stripShellWrapper,
 } from "./tool-event.js";
+import * as toolEventExports from "./tool-event.js";
+import { TURN_STATUS } from "./turn-status.js";
 
 test("normalizeToolEvent handles live, historical, and subagent_progress alias shapes without DOM", () => {
   const live = normalizeToolEvent({
@@ -178,18 +187,110 @@ test("splitPreviewLines caps output at OUTPUT_PREVIEW_LINES", () => {
   assert.equal(split.preview.split("\n").length, 20);
 });
 
-test("appendTextWithBreak and reconstructTextFromEvents insert blank line after tool events unless text ends with newline", () => {
-  assert.equal(appendTextWithBreak("in order.", "Both failed.", true), "in order.\n\nBoth failed.");
-  assert.equal(appendTextWithBreak("in order.\n", "Both failed.", true), "in order.\nBoth failed.");
-  assert.equal(appendTextWithBreak("in order.", "Both failed.", false), "in order.Both failed.");
+test("F1: text block helpers and reconstructTextFromEvents agree across live text_block_start and history block changes", () => {
+  assert.equal("TEXT_BREAK_EVENT_KINDS" in toolEventExports, false, "TEXT_BREAK_EVENT_KINDS must be removed");
 
-  const reconstructed = reconstructTextFromEvents([
-    { kind: "text_delta", payload: { type: "text_delta", text: "I'll run both commands in order." } },
+  // Live path via markTextBlockStart + appendTextDelta
+  let live = createTextBlockState();
+  live = appendTextDelta(live, "Checking files.");
+  live = markTextBlockStart(live);
+  live = appendTextDelta(live, "Both failed.");
+  assert.equal(live.text, "Checking files.\n\nBoth failed.");
+
+  // Already ending with newline -> no extra blank line
+  let nlState = createTextBlockState();
+  nlState = appendTextDelta(nlState, "in order.\n");
+  nlState = markTextBlockStart(nlState);
+  nlState = appendTextDelta(nlState, "Both failed.");
+  assert.equal(nlState.text, "in order.\nBoth failed.");
+
+  // History path: block change from one non-null value to another starts a new paragraph
+  const withBlocks = reconstructTextFromEvents([
+    { kind: "text_delta", payload: { type: "text_delta", text: "Checking ", block: "b1" } },
+    { kind: "text_delta", payload: { type: "text_delta", text: "files.", block: "b1" } },
     { kind: "tool_call", payload: { type: "tool_call", id: "c1", name: "Bash" } },
     { kind: "tool_result", payload: { type: "tool_result", id: "c1", ok: false } },
-    { kind: "text_delta", payload: { type: "text_delta", text: "Both commands failed." } },
+    { kind: "text_delta", payload: { type: "text_delta", text: "Both failed.", block: "b2" } },
   ]);
-  assert.equal(reconstructed, "I'll run both commands in order.\n\nBoth commands failed.");
+  assert.equal(withBlocks, live.text, "History block boundary must match live text_block_start output");
+
+  // History path: same block across a tool event does NOT split mid-sentence
+  const sameBlock = reconstructTextFromEvents([
+    { kind: "text_delta", payload: { type: "text_delta", text: "No such file ", block: "b1" } },
+    { kind: "tool_call", payload: { type: "tool_call", id: "c1", name: "commandExecution" } },
+    { kind: "text_delta", payload: { type: "text_delta", text: "or directory.", block: "b1" } },
+  ]);
+  assert.equal(sameBlock, "No such file or directory.");
+
+  // History path: absent block -> no break (old data stays as it was; never guess on tool events)
+  const legacyNoBlock = reconstructTextFromEvents([
+    { kind: "text_delta", payload: { type: "text_delta", text: "First." } },
+    { kind: "tool_call", payload: { type: "tool_call", id: "c1", name: "Bash" } },
+    { kind: "tool_result", payload: { type: "tool_result", id: "c1", ok: true } },
+    { kind: "text_delta", payload: { type: "text_delta", text: "Second." } },
+  ]);
+  assert.equal(legacyNoBlock, "First.Second.");
+});
+
+test("F2: finalizeToolEntryForTurnStatus marks still-open tools as stopped on stopped/failed turns", () => {
+  assert.equal(TERMINAL_OPEN_TOOL_STATUS[TURN_STATUS.STOPPED], "stopped");
+  assert.equal(TERMINAL_OPEN_TOOL_STATUS[TURN_STATUS.FAILED], "stopped");
+
+  const openTool = mergeToolEntry({}, normalizeToolEvent({
+    kind: "tool_call",
+    id: "tc-open",
+    name: "Bash",
+    tool_kind: "execute",
+    input: { command: "sleep 20" },
+  }));
+  assert.equal(isEntryActive(openTool), true);
+
+  const stopped = finalizeToolEntryForTurnStatus(openTool, TURN_STATUS.STOPPED);
+  assert.equal(stopped.status, "stopped");
+  assert.equal(isEntryActive(stopped), false);
+  assert.equal(isEntryStopped(stopped), true);
+  assert.equal(formatActivitySummary([stopped]), "1 step · Bash · 1 stopped");
+
+  const onFailed = finalizeToolEntryForTurnStatus(openTool, TURN_STATUS.FAILED);
+  assert.equal(onFailed.status, "stopped");
+
+  // Already-completed tool must stay completed
+  const doneTool = mergeToolEntry(openTool, normalizeToolEvent({
+    kind: "tool_result",
+    id: "tc-open",
+    ok: true,
+    output: { text: "ok", exit_code: 0 },
+  }));
+  assert.equal(finalizeToolEntryForTurnStatus(doneTool, TURN_STATUS.STOPPED).status, "completed");
+});
+
+test("F3: Codex item types map to human labels and duplicate long commands are dropped from header detail", () => {
+  assert.equal(TOOL_NAME_LABELS.commandexecution, "Command");
+  assert.equal(formatToolLabel({ toolName: "commandExecution", toolKind: "execute" }), "Command");
+  assert.equal(formatToolLabel({ toolName: "fileChange", toolKind: "edit" }), "Edit");
+  assert.equal(formatToolLabel({ toolName: "mcpToolCall" }), "MCP tool");
+  assert.equal(formatToolLabel({ toolName: "webSearch" }), "Web search");
+  assert.equal(
+    formatActivitySummary([
+      { toolName: "commandExecution", toolKind: "execute", status: "failed" },
+      { toolName: "commandExecution", toolKind: "execute", status: "failed" },
+      { toolName: "commandExecution", toolKind: "execute", status: "failed" },
+      { toolName: "commandExecution", toolKind: "execute", status: "completed" },
+    ]),
+    "4 steps · Command, Command, Command, Command · 3 failed",
+  );
+
+  // Long command (> SUMMARY_MAX_CHARS) matching title (even with shell wrapper or clamped summary) must return null
+  const longCmd = "ls /tmp/claude-1000/-home-user-programming-agent-harness-server/2ce0a969-0549-48ba-8cc5-ef6cd93c6202/scratchpad/t1-visual/round2/work";
+  assert.ok(longCmd.length > SUMMARY_MAX_CHARS);
+  const codexRow = {
+    toolKind: "execute",
+    toolName: "commandExecution",
+    title: `/usr/bin/zsh -lc '${longCmd}'`,
+    input: { command: `/usr/bin/zsh -lc '${longCmd}'` },
+    summary: `${longCmd.slice(0, SUMMARY_MAX_CHARS - 1)}…`,
+  };
+  assert.equal(extractToolHeaderDetail(codexRow), null, "Must drop detail when command equals title even past SUMMARY_MAX_CHARS");
 });
 
 test("formatActivitySummary formats step counts, tool names, and failures", () => {
