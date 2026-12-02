@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 
 use anyhow::Context;
+use chrono::{DateTime, Utc};
 use futures_util::FutureExt;
 use kotoyose_domain::ConfigV2;
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
-use kotoyose_storage::{SecretStore, StoragePool};
+use kotoyose_storage::{SecretStore, SessionRepository, StoragePool};
 use tracing_subscriber::EnvFilter;
 
 #[cfg(target_env = "musl")]
@@ -13,6 +14,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let started_at = Utc::now();
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
@@ -20,7 +22,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let instance = uuid::Uuid::new_v4();
-    let state = bootstrap().await?;
+    let state = bootstrap(started_at).await?;
     tokio::spawn(kotoyose_server::warm_provider_cache(state.clone()));
     let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
     validate_bind(&host, &state.auth)?;
@@ -56,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn bootstrap() -> anyhow::Result<std::sync::Arc<AppState>> {
+async fn bootstrap(started_at: DateTime<Utc>) -> anyhow::Result<std::sync::Arc<AppState>> {
     let explicit = std::env::var_os("KOTOYOSE_CONFIG").is_some();
     let config_path = std::env::var("KOTOYOSE_CONFIG")
         .ok()
@@ -75,7 +77,13 @@ async fn bootstrap() -> anyhow::Result<std::sync::Arc<AppState>> {
         (ConfigV2::default(), None)
     };
     let pool = StoragePool::from_env().await?;
-    let storage_mode = if pool.postgres().is_some() {
+    let storage_mode = if let Some(pg) = pool.pg_pool() {
+        const RESTART_REASON: &str = "server restarted during turn";
+        // DB は Host 1 台で使う前提。起動前から残っている処理中の行を回収する。
+        SessionRepository::new(pg)
+            .fail_stale_in_progress(started_at, RESTART_REASON)
+            .await
+            .context("failed to reconcile interrupted turns")?;
         "postgres"
     } else {
         "memory"

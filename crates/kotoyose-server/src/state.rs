@@ -4,7 +4,10 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
+
+pub(crate) const DEFAULT_APPROVAL_TIMEOUT_SECONDS: u64 = 1800;
 
 /// Pool 候補の直近の失敗・利用時刻。cooldown 中の候補は新規実行から除外する。
 #[derive(Default, Clone, serde::Serialize)]
@@ -42,6 +45,8 @@ pub struct AppState {
     pub child_registry: std::sync::RwLock<Option<Arc<crate::child_registry::ChildRegistry>>>,
     pub pool_state: Arc<RwLock<HashMap<String, PoolRuntimeState>>>,
     pub drivers: HashMap<String, Arc<dyn AgentDriver>>,
+    /// ブラウザー接続から独立したターンを保持する。
+    pub turns: Arc<crate::turns::TurnRegistry>,
     pub config: Arc<RwLock<ConfigV2>>,
     pub config_path: Option<PathBuf>,
     pub sessions: Arc<SessionRepository>,
@@ -116,6 +121,17 @@ impl AppState {
         drivers: HashMap<String, Arc<dyn AgentDriver>>,
     ) -> Arc<Self> {
         let declarations_dir = host_declarations_dir();
+        let approval_timeout_seconds = match config.approval_timeout_seconds() {
+            Ok(seconds) => seconds.unwrap_or(DEFAULT_APPROVAL_TIMEOUT_SECONDS),
+            Err(_) => {
+                // 不正な値を受け取ったら、承認待ちを延長せず期限切れにする。
+                tracing::warn!("invalid approval_timeout_seconds; using zero seconds");
+                0
+            }
+        };
+        let approvals = Arc::new(ApprovalRegistry::new(Duration::from_secs(
+            approval_timeout_seconds,
+        )));
         Arc::new(Self {
             login_sessions: Default::default(),
             mcp_status: Default::default(),
@@ -123,13 +139,14 @@ impl AppState {
             provider_cache: Default::default(),
             probe_inflight: Default::default(),
             runtime: Arc::new(RuntimeDispatcher::with_host_acp_discovery()),
-            approvals: Arc::new(ApprovalRegistry::default()),
+            approvals: approvals.clone(),
             approval_owners: std::sync::Mutex::new(HashMap::new()),
             update_dir: crate::child_update::directory(),
             child_hub: Arc::new(ChildHub::default()),
             child_registry: std::sync::RwLock::new(None),
             pool_state: Arc::new(RwLock::new(HashMap::new())),
             drivers,
+            turns: Arc::new(crate::turns::TurnRegistry::with_approvals(approvals)),
             config: Arc::new(RwLock::new(config)),
             config_path,
             sessions: Arc::new(SessionRepository::new(pool.clone())),

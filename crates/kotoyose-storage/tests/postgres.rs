@@ -171,3 +171,270 @@ async fn postgres_schema_preserves_v1_data_and_repository_lifecycle() {
     assert!(keys.delete(&name).await.unwrap());
     pool.close().await;
 }
+
+#[tokio::test]
+async fn stale_in_progress_marked_failed_on_startup() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = StoragePool::connect(Some(&url)).await.unwrap();
+    let repo = SessionRepository::new(pool.pg_pool().unwrap());
+    let started_at = chrono::DateTime::from_timestamp_secs(chrono::Utc::now().timestamp()).unwrap();
+    let before_start = started_at - chrono::TimeDelta::seconds(1);
+    let after_start = started_at + chrono::TimeDelta::seconds(1);
+    let record = |received_at| InteractionRecord {
+        received_at,
+        ..InteractionRecord::default()
+    };
+    let stale = repo.record_received(record(before_start)).await.unwrap();
+    let completed = repo.record_received(record(before_start)).await.unwrap();
+    let at_start = repo.record_received(record(started_at)).await.unwrap();
+    let after_start = repo.record_received(record(after_start)).await.unwrap();
+    repo.record_completed(completed, "complete", None, None)
+        .await
+        .unwrap();
+
+    let reason = "server restarted during turn";
+    repo.fail_stale_in_progress(started_at, reason)
+        .await
+        .unwrap();
+    let row = repo.find_by_id(stale).await.unwrap().unwrap();
+    assert_eq!(row.status, "failed");
+    assert_eq!(row.error_message.as_deref(), Some(reason));
+    assert!(row.completed_at.is_some());
+    assert_eq!(
+        repo.find_by_id(completed).await.unwrap().unwrap().status,
+        "completed"
+    );
+    for id in [at_start, after_start] {
+        let row = repo.find_by_id(id).await.unwrap().unwrap();
+        assert_eq!(row.status, "in_progress");
+        assert!(row.error_message.is_none());
+        assert!(row.completed_at.is_none());
+    }
+}
+
+#[tokio::test]
+async fn delete_session_removes_rows() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let key = format!("test-{}", uuid::Uuid::new_v4());
+    let repo = SessionRepository::new(pool.clone());
+    let id = repo
+        .record_received(InteractionRecord {
+            conversation_key: Some(key.clone()),
+            api_key_name: Some("admin".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    repo.append_event(InteractionEventRow {
+        id: 0,
+        interaction_id: id,
+        seq: 1,
+        ts: chrono::Utc::now(),
+        kind: "text".into(),
+        tool_name: None,
+        summary: None,
+        payload: None,
+    })
+    .await
+    .unwrap();
+    let cached = format!("5:admin:{key}:4:fast");
+    let other_conversation = format!("{key}:other");
+    let other = ResumeKey::encode("admin", &other_conversation, "fast");
+    for session_key in [&key, &cached, &other] {
+        repo.upsert_session(SessionRecord {
+            conversation_key: session_key.clone(),
+            claude_session_id: "native".into(),
+            runtime_session_id: None,
+            provider: "claude".into(),
+            model: "fast".into(),
+            metadata: json!({}),
+        })
+        .await
+        .unwrap();
+    }
+    repo.set_session_title(&key, Some("title")).await.unwrap();
+    for effort in ["low", "high"] {
+        repo.set_session_settings(
+            &key,
+            &SessionSettings {
+                cwd: Some("/tmp".into()),
+                reasoning_effort: Some(effort.into()),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let settings = repo.get_session_settings(&key).await.unwrap();
+    assert_eq!(settings.cwd.as_deref(), Some("/tmp"));
+    assert_eq!(settings.reasoning_effort.as_deref(), Some("high"));
+    repo.delete_session(&key).await.unwrap();
+    assert!(
+        repo.lookup_session(&other, None, None, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(repo.find_by_id(id).await.unwrap().is_none());
+    assert!(repo.list_events(id).await.unwrap().is_empty());
+    assert!(repo.get_session_title(&key).await.unwrap().is_none());
+    assert!(repo.get_session_settings(&key).await.unwrap().cwd.is_none());
+    for session_key in [&key, &cached] {
+        assert!(
+            repo.lookup_session(session_key, None, None, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    repo.delete_session(&other_conversation).await.unwrap();
+}
+
+#[tokio::test]
+async fn postgres_record_route_resolves_null_provider_once() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let repo = SessionRepository::new(pool.clone());
+    let id = repo
+        .record_received(InteractionRecord {
+            model: "pool".into(),
+            provider: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let read = || {
+        sqlx::query_as::<_, (Option<String>, String)>(
+            "SELECT provider, model FROM kotoyose.interactions WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+    };
+    assert_eq!(read().await.unwrap(), (None, "pool".into()));
+    assert!(repo.record_route(id, "codex", "member").await.unwrap());
+    assert!(!repo.record_route(id, "codex", "member").await.unwrap());
+    assert_eq!(
+        read().await.unwrap(),
+        (Some("codex".into()), "member".into())
+    );
+    sqlx::query("DELETE FROM kotoyose.interactions WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn postgres_cancelled_interactions_join_the_runtime_group() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let repo = SessionRepository::new(pool.clone());
+    let key = uuid::Uuid::new_v4().to_string();
+    let start = chrono::Utc::now();
+    for (offset, runtime) in [(0, None), (1, None), (2, Some("main"))] {
+        let id = repo
+            .record_received(InteractionRecord {
+                conversation_key: Some(key.clone()),
+                api_key_name: Some(key.clone()),
+                runtime_session_id: runtime.map(str::to_owned),
+                provider: runtime.map(|_| "claude".into()),
+                received_at: start + chrono::Duration::seconds(offset),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        if offset == 1 {
+            repo.append_event(InteractionEventRow {
+                id: 0,
+                interaction_id: id,
+                seq: 0,
+                ts: start,
+                kind: "text_delta".into(),
+                tool_name: None,
+                summary: None,
+                payload: Some(serde_json::json!({"text":"partial"})),
+            })
+            .await
+            .unwrap();
+        }
+        if runtime.is_none() {
+            repo.record_failed(id, "cancelled").await.unwrap();
+        }
+    }
+    let rows = repo
+        .list_sessions(10, 0, Some(&key), false, None)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].runtime_session_id.as_deref(), Some("main"));
+    assert_eq!(rows[0].turn_count, 3);
+    let detail = repo
+        .get_session_detail(&key, Some("main"), Some("claude"), Some(key.as_str()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.summary.runtime_session_id.as_deref(), Some("main"));
+    assert_eq!(detail.interactions.len(), rows[0].turn_count);
+    let runtimes: Vec<_> = detail
+        .interactions
+        .iter()
+        .map(|row| row.runtime_session_id.as_deref())
+        .collect();
+    assert_eq!(runtimes, [None, None, Some("main")]);
+    let partial = repo.list_events(detail.interactions[1].id).await.unwrap();
+    assert_eq!(partial[0].payload.as_ref().unwrap()["text"], "partial");
+    repo.record_received(InteractionRecord {
+        conversation_key: Some(key.clone()),
+        api_key_name: Some(key.clone()),
+        runtime_session_id: Some("older-fork".into()),
+        received_at: start - chrono::Duration::seconds(1),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        repo.soft_delete_session(&key, Some("main"), Some("claude"), Some(key.as_str()))
+            .await
+            .unwrap(),
+        3
+    );
+    let remaining = repo
+        .list_sessions(10, 0, Some(&key), false, None)
+        .await
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(
+        remaining[0].runtime_session_id.as_deref(),
+        Some("older-fork")
+    );
+    assert_eq!(remaining[0].turn_count, 1);
+    assert_eq!(
+        repo.soft_delete_session(&key, Some("older-fork"), Some("claude"), Some(key.as_str()))
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        repo.list_sessions(10, 0, Some(&key), false, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sqlx::query("DELETE FROM kotoyose.interactions WHERE conversation_key=$1")
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
+}

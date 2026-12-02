@@ -559,11 +559,13 @@ impl ChildHub {
                             kind: text("tool_kind"),
                             title: text("summary"),
                             status: "running".into(),
+                            input: None,
                         },
                         Some("tool_result") => TurnEvent::ToolResult {
                             id: tool_id(),
                             is_error: p["payload"]["is_error"].as_bool().unwrap_or(false),
                             summary: text("summary"),
+                            output: None,
                         },
                         _ => return Ok(None),
                     }
@@ -572,6 +574,7 @@ impl ChildHub {
                     serde_json::from_value(frame.payload)?
                 }
                 "delta" => TurnEvent::TextDelta {
+                    block: frame.payload["block"].as_str().map(str::to_owned),
                     text: frame.payload["text"]
                         .as_str()
                         .ok_or_else(|| RuntimeError::ProtocolError("missing delta text".into()))?
@@ -580,17 +583,28 @@ impl ChildHub {
                 "result" => {
                     let result: TurnDonePayload = serde_json::from_value(frame.payload)?;
                     if !has_text && !result.text.is_empty() {
-                        tx.send(TurnEvent::TextDelta { text: result.text })
-                            .await
-                            .map_err(|_| RuntimeError::Cancelled)?;
+                        tx.send(TurnEvent::TextDelta {
+                            text: result.text,
+                            block: None,
+                        })
+                        .await
+                        .map_err(|_| RuntimeError::Cancelled)?;
                     }
                     if let Some(usage) = result.usage {
                         tx.send(TurnEvent::Usage {
                             prompt_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
                             completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
+                            cache_read_unknown: usage["cache_read_unknown"]
+                                .as_bool()
+                                .unwrap_or_else(|| usage["cache_read_tokens"].as_u64().is_none()),
+                            input_includes_cache: usage["input_includes_cache"]
+                                .as_bool()
+                                .unwrap_or(false),
                             cache_read_tokens: usage["cache_read_tokens"].as_u64().unwrap_or(0),
                             cache_write_tokens: usage["cache_write_tokens"].as_u64().unwrap_or(0),
                             cost_usd: usage["cost_usd"].as_f64(),
+                            context_tokens: None,
+                            context_window: None,
                         })
                         .await
                         .map_err(|_| RuntimeError::Cancelled)?;
@@ -614,7 +628,7 @@ impl ChildHub {
             Ok(Some(event))
         }
         .await;
-        let event = match parsed {
+        let mut event = match parsed {
             Ok(Some(event)) => event,
             Ok(None) => return Ok(()),
             Err(error) => TurnEvent::Error {
@@ -624,6 +638,7 @@ impl ChildHub {
             },
         };
         // 終了済み stream の送信失敗も接続全体へ伝播させない。
+        kotoyose_runtime::drivers::cap_tool_event(&mut event);
         let _ = tx.send(event).await;
 
         Ok(())

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{MethodRouter, delete, get, post, put};
 use tower_http::trace::TraceLayer;
 
 use crate::console;
@@ -34,12 +34,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/admin/ui/console/{version}/{*path}",
             get(console::console_asset),
         )
-        .route("/admin/sessions/title", put(sessions::put_session_title))
-        .route("/admin/sessions", get(sessions::list_admin_sessions))
         .route(
-            "/admin/sessions/{*conversation_key}",
-            get(sessions::admin_session_detail),
+            "/admin/sessions/settings",
+            admin_session().put(sessions::put_session_settings),
         )
+        .route(
+            "/admin/sessions/title",
+            admin_session().put(sessions::put_session_title),
+        )
+        .route("/admin/sessions", get(sessions::list_admin_sessions))
+        .route("/admin/sessions/{*conversation_key}", admin_session())
         .route("/admin/interactions", get(sessions::list_interactions))
         .route(
             "/admin/interactions/{id}",
@@ -83,13 +87,25 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/admin/machine", get(admin_api::machine))
         .route("/v1/chat/completions", post(chat::client))
         .route("/admin/chat/completions", post(chat::admin))
+        .route("/admin/chat/turns", get(crate::routes::turns::list))
+        .route(
+            "/admin/chat/turns/{turn_id}/events",
+            get(crate::routes::turns::events),
+        )
+        .route(
+            "/admin/chat/turns/{turn_id}/cancel",
+            post(crate::routes::turns::cancel),
+        )
         .route("/v1/chat/approvals/{id}", post(chat::client_approval))
         .route("/admin/chat/approvals/{id}", post(chat::admin_approval))
         .route("/v1/sessions/continue", post(sessions_continue::client))
-        .route("/admin/sessions/continue", post(sessions_continue::admin))
+        .route(
+            "/admin/sessions/continue",
+            admin_session().post(sessions_continue::admin),
+        )
         .route(
             "/admin/sessions/handoff-preview",
-            post(sessions_continue::preview),
+            admin_session().post(sessions_continue::preview),
         )
         .route("/child/ws", get(children::websocket))
         .route("/admin/children", get(children::list))
@@ -208,4 +224,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+fn admin_session() -> MethodRouter<Arc<AppState>> {
+    get(sessions::admin_session_detail).delete(sessions::delete_admin_session)
 }

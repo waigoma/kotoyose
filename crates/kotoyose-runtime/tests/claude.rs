@@ -147,7 +147,8 @@ emit({'type':'result','is_error':False,'session_id':'s'})
     let events = collect(driver.run_turn(req).await.unwrap(), None).await;
     success(&events, Some("s"));
     assert!(events.contains(&TurnEvent::TextDelta {
-        text: "continuing after denial".into()
+        text: "continuing after denial".into(),
+        block: None
     }));
 }
 
@@ -204,4 +205,211 @@ emit({'type':'result','is_error':False,'session_id':'s'})
     )
     .await;
     success(&events, Some("s"));
+}
+
+async fn structured_events() -> Vec<TurnEvent> {
+    structured_events_with_result(
+        "{'type':'result','is_error':False,'session_id':'s','usage':{'input_tokens':2,'output_tokens':3,'cache_read_input_tokens':1},'total_cost_usd':0.01}",
+    )
+    .await
+}
+
+async fn structured_events_with_result(result: &str) -> Vec<TurnEvent> {
+    let dir = tempfile::tempdir().unwrap();
+    let body = [
+        r#"
+v=read();emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id']}})
+read()
+emit({'type':'stream_event','event':{'type':'content_block_start','content_block':{'type':'tool_use','id':'edit','name':'Edit','input':{}}}})
+emit({'type':'assistant','message':{'usage':{'input_tokens':10,'cache_read_input_tokens':90,'cache_creation_input_tokens':0},'content':[{'type':'tool_use','id':'edit','name':'Edit','input':{'file_path':'x','old_string':'a','new_string':'b'}}]}})
+emit({'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':'edit','content':[{'type':'text','text':'up'},{'type':'text','text':'dated'}]}]}})
+emit({'type':'assistant','parent_tool_use_id':'agent','message':{'usage':{'input_tokens':200,'cache_read_input_tokens':0,'cache_creation_input_tokens':0},'content':[]}})
+"#,
+        "emit(", result, ")\n",
+    ].concat();
+    let binary = script(dir.path(), &body);
+    let driver = ClaudeDriver {
+        binary,
+        auth: AuthConfig::Subscription {
+            config_dir: None,
+            home: None,
+        },
+    };
+    let events = collect(driver.run_turn(request()).await.unwrap(), None).await;
+    success(&events, Some("s"));
+    events
+}
+
+#[tokio::test]
+async fn tool_use_input_is_forwarded() {
+    let events = structured_events().await;
+    let inputs: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::ToolCall { id, input, .. } if id == "edit" => Some(input.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        inputs,
+        vec![Some(
+            serde_json::json!({"file_path":"x","old_string":"a","new_string":"b"})
+        )]
+    );
+}
+
+#[tokio::test]
+async fn edit_result_carries_diff_from_input() {
+    let events = structured_events().await;
+    let output = events
+        .iter()
+        .find_map(|event| match event {
+            TurnEvent::ToolResult { id, output, .. } if id == "edit" => output.as_ref(),
+            _ => None,
+        })
+        .expect("structured edit output");
+    assert_eq!(output.text.as_deref(), Some("updated"));
+    assert_eq!(output.diffs.len(), 1);
+    assert_eq!(output.diffs[0].path, "x");
+    assert_eq!(output.diffs[0].old_text.as_deref(), Some("a"));
+    assert_eq!(output.diffs[0].new_text.as_deref(), Some("b"));
+}
+
+#[tokio::test]
+async fn assistant_message_usage_sets_context_tokens() {
+    let events = structured_events().await;
+    let usages: Vec<_> = events
+        .into_iter()
+        .filter(|event| matches!(event, TurnEvent::Usage { .. }))
+        .collect();
+    assert_eq!(
+        usages,
+        vec![TurnEvent::Usage {
+            prompt_tokens: 2,
+            completion_tokens: 3,
+            cache_read_tokens: 1,
+            input_includes_cache: false,
+            cache_read_unknown: false,
+            cache_write_tokens: 0,
+            cost_usd: Some(0.01),
+            context_tokens: Some(100),
+            context_window: None,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn assistant_usage_without_result_usage_emits_no_usage_event() {
+    let events =
+        structured_events_with_result("{'type':'result','is_error':False,'session_id':'s'}").await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::Usage { .. }))
+    );
+}
+
+#[tokio::test]
+async fn content_block_index_is_scoped_to_message_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id']}})
+read()
+def event(e): emit({'type':'stream_event','event':e})
+def delta(i,s): event({'type':'content_block_delta','index':i,'delta':{'type':'text_delta','text':s}})
+event({'type':'message_start','message':{'id':'m1'}})
+delta(0,'First')
+delta(0,' sentence.')
+emit({'type':'assistant','message':{'id':'m1','content':[{'type':'text','text':'First sentence.'},{'type':'tool_use','id':'tool','name':'Read','input':{}}]}})
+event({'type':'message_stop'})
+event({'type':'message_start','message':{'id':'m2'}})
+delta(0,'Second.')
+event({'type':'message_stop'})
+emit({'type':'result','is_error':False,'session_id':'s'})
+"#,
+    );
+    let driver = ClaudeDriver {
+        binary,
+        auth: AuthConfig::Subscription {
+            config_dir: None,
+            home: None,
+        },
+    };
+    let events = collect(driver.run_turn(request()).await.unwrap(), None).await;
+    let ids: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            TurnEvent::TextDelta { block, .. } => Some(block.as_deref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, [Some("m1:0"), Some("m1:0"), Some("m2:0")]);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::ToolCall { .. }))
+    );
+}
+
+#[tokio::test]
+async fn split_assistant_frames_keep_text_block_ids_through_thinking_and_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id']}})
+read()
+def ev(e): emit({'type':'stream_event','event':e})
+def start(id): ev({'type':'message_start','message':{'id':id}})
+def assistant(id,block): emit({'type':'assistant','message':{'id':id,'content':[block]}})
+def delta(i,kind,key,text): ev({'type':'content_block_delta','index':i,'delta':{'type':kind,key:text}})
+start('first')
+delta(0,'thinking_delta','thinking','checking')
+assistant('first',{'type':'thinking','thinking':'checking'})
+delta(1,'text_delta','text','First sentence.')
+assistant('first',{'type':'text','text':'First sentence.'})
+assistant('first',{'type':'tool_use','id':'read','name':'Read','input':{}})
+ev({'type':'message_stop'})
+start('second')
+delta(0,'text_delta','text','Second sentence.')
+assistant('second',{'type':'text','text':'Second sentence.'})
+ev({'type':'message_stop'})
+emit({'type':'result','session_id':'s','is_error':False})
+"#,
+    );
+    let driver = ClaudeDriver {
+        binary,
+        auth: AuthConfig::Subscription {
+            config_dir: None,
+            home: None,
+        },
+    };
+    let events = collect(driver.run_turn(request()).await.unwrap(), None).await;
+    let text: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::TextDelta { text, block } => Some((text.as_str(), block.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        text,
+        [
+            ("First sentence.", Some("first:1")),
+            ("Second sentence.", Some("second:0"))
+        ]
+    );
+    assert_eq!(
+        text.windows(2)
+            .filter(|pair| pair[0].1 != pair[1].1)
+            .count(),
+        1
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::ToolCall { .. }))
+    );
 }

@@ -168,6 +168,45 @@ Console で client に対応する Client API key を発行し、外部 API に 
 v1 の実行 API (`/v1/executions` と `/v1/capabilities`) は v2.0.0 では公開していません。
 クライアント向け ACP エージェントは [提供状況](acp-agent.md) を確認してください。
 
+## Console Chat
+
+Console の **Chat** (`#/chat`) は、alias や combo を選んで対話・ツール実行・承認を行える開発者向け画面です。
+
+> 注意: 現在の Console Chat は PC ブラウザ向けレイアウトです。スマートフォン向けのレイアウト対応は **v2.2 T2** で追加予定です。
+
+### タブ (`Chat` / `Trajectory` / `Context`)
+
+上部タブで表示を切り替えられます。選択したタブは会話ごとに `sessionStorage` に保存されます。
+
+| タブ | 内容 |
+| --- | --- |
+| `Chat` | 会話ログ、ツールの引数・出力・ファイル差分 (`Changes`)、思考内容 (`Thinking`)、インライン承認 (`Allow once` / `Reject once`) |
+| `Trajectory` | ターンごとの時系列イベント一覧。行を選ぶとツール入出力・差分・所要時間・usage の詳細を確認可能 |
+| `Context` | コンテキスト占有率 (`context_tokens / context_window`) と内訳 (`System prompt`、`Skills`、`Sandbox note`、`MCP servers`、`Conversation and CLI internals`) |
+
+### デタッチ実行と Stop の動作
+
+Console Chat は `POST /admin/chat/completions` に `X-Kotoyose-Detach: 1` を付けてターンを起動し、HTTP 接続から切り離してサーバー側で実行を続けます。
+
+- **画面移動と再接続**: 実行中に別の会話や他の Console ページへ移動してもターンは中断しません。元の会話を開き直すと `GET /admin/chat/turns/{turn_id}/events?after_seq=...` で記録済みイベントを再生し、ライブ配信へ再接続します。完了または失敗したターンも、再接続のため **60 秒間** 保持されます。
+- **状態表示と通知**: サイドバーには実行中 (`Running`)・承認待ち (`Approval`)・未読完了 (`Unread`)・失敗 (`Failed`) の状態が表示されます。別の画面や非表示タブにいるときはブラウザ通知も届きます。
+- **Stop の動作**: 実行中は送信ボタンが `Stop` に変わります。`Stop` を押すと `POST /admin/chat/turns/{turn_id}/cancel` を送り、サーバー側のターンをキャンセルします（最初のイベント到着前に押した場合も、ターン ID を受け取り次第キャンセルを送ります）。停止したターンは `Failed` ではなく `Stopped` と表示されます。
+- **同時実行の制限**: 同じ会話でターンが実行中の間に次のターンを開始しようとすると `409` (`turn_in_progress`) になります。
+
+### 承認待機タイムアウト (`approval_timeout_seconds`)
+
+`config.yml` の `settings.approval_timeout_seconds` に正の整数（秒）を設定すると、承認待ちの上限時間を変更できます（未指定時は `1800` 秒。2.1 の既定値は `120` 秒）。全 principal に適用され、`/v1/chat/completions` の `x-kotoyose-approvals` 利用者も対象です。承認待機時間は alias の `timeout_seconds` に算入しません。設定値はターン開始時に読み取り、Child へのターン開始プリセット (`preset.approval_timeout_seconds`) にも渡します。`null` や `0` 以下の値は設定検証で拒否されます。
+
+### 会話の削除
+
+Chat ヘッダーの `Delete` → `Confirm delete`（`DELETE /admin/sessions/{conversation_key}`）を実行すると、**所有者をまたいでその会話全体と関連するランタイムセッションのキャッシュを完全に削除します（物理削除のため元に戻せません）**。同じ会話でターンが実行中の間は削除できず `409` (`turn_in_progress`) を返すため、先に `Stop` してから削除してください。
+
+### ステータスバーとコンテキスト数値
+
+入力欄の下にあるステータスバーには、ターン数 (`turns`)、ツール呼び出し回数 (`steps`)、直近ターンの生成速度 (`tok/s`、最初のトークンから完了まで 0.5 秒以上の場合)、セッション合計トークン数 (`tokens` / `cached`)、キャッシュヒット率 (`cache %` = `cache_read / (input + cache_read + cache_write)`)、コンテキスト占有率 (`◔ %`) を表示します。
+
+`Context` タブに **Context window unknown**（ステータスバーのツールチップに `(window unknown)`）と表示される場合、provider から現在の `context_tokens` は取得できたものの、`context_window`（上限値）が不明であることを意味します。Kotoyose は不明な上限値を推測や `0` で補完しないため、使用率と円グラフは `—` のまま表示されます。
+
 ## Provider と quota
 
 Rust driver は `claude`、`codex`、`acp`、`openai` の 4 種です。
@@ -230,14 +269,14 @@ node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
 管理コンソールの単体テストは `tests/support/fake-dom.mjs` の共通 fake DOM 上で動きます。
 実ブラウザでの smoke test (`tests/smoke/console-smoke.mjs`) は上の `node --test` には含めず、起動中のサーバーに対して手で実行します。
 Playwright と Chrome が必要です。
-コンソールが送る書き込み (GET 以外の `/admin/` 要求) はすべてブラウザ内で横取りして 200 を返すため、サーバーの設定は変わりません。
+設定画面の確認は GET 以外の `/admin/` 要求をブラウザ内で横取りして 200 を返すためサーバー設定を変更しません。最後の Chat シナリオは実際の `/admin/chat/*` と `/admin/sessions/*` を使って一時会話を作成・停止・削除します。
 
 ```sh
-KOTOYOSE_SMOKE_PASSWORD=<管理パスワード> node tests/smoke/console-smoke.mjs http://127.0.0.1:8099
+KOTOYOSE_SMOKE_PASSWORD=<管理パスワード> node tests/smoke/console-smoke.mjs http://127.0.0.1:8099 --chat-alias <alias>
 ```
 
-`KOTOYOSE_SMOKE_USER` (既定 `kotoyose-service`)、`PLAYWRIGHT_NODE_MODULES` (`playwright` を含むディレクトリ、既定 `npm root -g`)、`CHROME_PATH` (既定 `/usr/bin/google-chrome`) で環境に合わせます。
-対象サーバーには、alias が使う prompt、prompt を 2 つ以上持つ alias、MCP サーバーが 1 つ以上必要です。
+`KOTOYOSE_SMOKE_USER` (既定 `kotoyose-service`)、`KOTOYOSE_SMOKE_CHAT_ALIAS` (`--chat-alias` 省略時の alias、未指定時は先頭の alias)、`KOTOYOSE_SMOKE_CHAT_TIMEOUT_MS` (既定 `120000`)、`PLAYWRIGHT_NODE_MODULES` (`playwright` を含むディレクトリ、既定 `npm root -g`)、`CHROME_PATH` (既定 `/usr/bin/google-chrome`) で環境に合わせます。
+対象サーバーには、alias が使う prompt、prompt を 2 つ以上持つ alias、MCP サーバーが 1 つ以上、および Chat 用の alias が必要です。
 
 Child UI の smoke test は、ローカルのモックサーバーを自動で起動し、Chrome のヘッドレスモードで 4 画面の描画と、未保存の Workspace から移動する際の確認ダイアログを検証します。
 リポジトリのルートから手で実行します。Playwright と Chrome の指定には上と同じ環境変数を使います。
@@ -249,11 +288,12 @@ node tests/smoke/child-smoke.mjs
 リリース前の E2E スモーク (`tests/smoke/e2e-v2.mjs`) は、稼働中の Host に API キーで接続し、各 driver の実 turn、ストリーミング、会話の継続、skill の配信、MCP 付き turn、Child turn を確認します。
 対象 alias を参照できる client の API キーを使い、キーはファイルで渡すと出力や履歴に残りません。
 
-確認する alias と内容は、環境ごとの計画ファイル (JSON) に書きます。形式は [見本](../tests/smoke/e2e-plan.example.json) を参照し、実際の alias 名を書いたファイルはリポジトリの外に置きます。
+確認する alias と内容は、環境ごとの計画ファイル (JSON) に書きます。形式は [見本](../tests/smoke/e2e-plan.example.json) を参照し、実際の alias 名を書いたファイルはリポジトリの外に置きます。デタッチ実行・再接続・キャンセル・`tool_call.input` を確認する場合は `--detach` と `--aliases` を指定します（管理認証が有効な Host では `KOTOYOSE_E2E_ADMIN_PASSWORD` または `KOTOYOSE_E2E_ADMIN_PASSWORD_FILE` を設定します）。
 
 ```sh
 KOTOYOSE_E2E_PLAN=<計画ファイル> KOTOYOSE_E2E_API_KEY_FILE=<キーのファイル> node tests/smoke/e2e-v2.mjs
 KOTOYOSE_E2E_PLAN=<計画ファイル> KOTOYOSE_E2E_API_KEY_FILE=<キーのファイル> node tests/smoke/e2e-v2.mjs --only <alias>,<alias>
+KOTOYOSE_E2E_ADMIN_PASSWORD_FILE=<管理パスワードファイル> node tests/smoke/e2e-v2.mjs --detach --aliases claude-local,codex-local,agy-local
 ```
 
 `KOTOYOSE_E2E_URL` (既定 `http://127.0.0.1:8000`) で接続先を変えられます。

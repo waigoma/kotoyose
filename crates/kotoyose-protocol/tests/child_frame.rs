@@ -101,7 +101,10 @@ fn typed_child_payloads_round_trip() {
         start
     );
 
-    let event = TurnEventPayload(TurnEvent::TextDelta { text: "a".into() });
+    let event = TurnEventPayload(TurnEvent::TextDelta {
+        text: "a".into(),
+        block: None,
+    });
     let encoded = serde_json::to_value(&event).unwrap();
     assert_eq!(encoded["type"], "text_delta");
     assert_eq!(
@@ -184,5 +187,57 @@ fn typed_child_payloads_round_trip() {
         serde_json::from_value::<SessionCollectDone>(serde_json::to_value(&stats).unwrap())
             .unwrap(),
         stats
+    );
+}
+
+#[test]
+fn tagged_turn_event_with_new_fields_roundtrips() {
+    for payload in [
+        json!({"type":"tool_call","id":"a","name":"Bash","kind":"execute","title":"ls","status":"pending","input":{"command":"ls"}}),
+        json!({"type":"tool_result","id":"a","is_error":true,"summary":"failed","output":{"exit_code":2,"truncated":true}}),
+        json!({"type":"usage","prompt_tokens":1,"completion_tokens":2,"cache_read_tokens":0,"cache_write_tokens":0,"cost_usd":null,"context_tokens":123,"context_window":200000}),
+    ] {
+        let event: TurnEventPayload = serde_json::from_value(payload.clone()).unwrap();
+        let frame = encode_frame(7, "turn_event", &serde_json::to_value(&event).unwrap()).unwrap();
+        assert_eq!(decode_frame(&frame).unwrap().payload, payload);
+    }
+}
+
+#[test]
+fn legacy_turn_event_without_new_fields_decodes() {
+    for payload in [
+        json!({"type":"tool_call","id":"a","name":"Bash","kind":"execute","title":"ls","status":"pending"}),
+        json!({"type":"tool_result","id":"a","is_error":false,"summary":"done"}),
+        json!({"type":"usage","prompt_tokens":1,"completion_tokens":2,"cache_read_tokens":0,"cache_write_tokens":0,"cost_usd":null}),
+    ] {
+        let frame = encode_frame(7, "turn_event", &payload).unwrap();
+        let event: TurnEventPayload =
+            serde_json::from_value(decode_frame(&frame).unwrap().payload).unwrap();
+        assert_eq!(serde_json::to_value(event).unwrap(), payload);
+    }
+}
+
+#[test]
+fn text_block_is_backward_and_forward_compatible() {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Legacy {
+        TextDelta { text: String },
+    }
+    let legacy = Legacy::TextDelta { text: "old".into() };
+    let decoded: TurnEventPayload =
+        serde_json::from_value(serde_json::to_value(legacy).unwrap()).unwrap();
+    assert!(matches!(
+        decoded.0,
+        TurnEvent::TextDelta { block: None, .. }
+    ));
+    let current = TurnEvent::TextDelta {
+        text: "new".into(),
+        block: Some("message:0".into()),
+    };
+    let wire = serde_json::to_value(TurnEventPayload(current)).unwrap();
+    assert_eq!(wire["block"], "message:0");
+    assert!(
+        matches!(serde_json::from_value::<Legacy>(wire).unwrap(), Legacy::TextDelta { text } if text == "new")
     );
 }

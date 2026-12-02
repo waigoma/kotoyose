@@ -1,9 +1,12 @@
-use super::{mounts, permission, prompt, text, tool_kind, transport::JsonProcess, usage};
+use super::{
+    cap_tool_input, cap_tool_output, mounts, permission, prompt, text, tool_kind,
+    transport::JsonProcess, usage,
+};
 use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
-use kotoyose_domain::{AuthConfig, TurnEvent};
+use kotoyose_domain::{AuthConfig, FileDiff, ToolOutput, TurnEvent};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// Claude stream-json CLI。テスト時は binary を差し替えられる。
 pub struct ClaudeDriver {
@@ -122,9 +125,10 @@ impl AgentDriver for ClaudeDriver {
                 }
                 process.send(json!({"type":"user","message":{"role":"user","content":input},"parent_tool_use_id":null,"session_id":req.resume_session_id.clone().unwrap_or_default()})).await?;
                 let mut session = req.resume_session_id.clone();
-                let mut streamed = false;
+                let mut text_streams = ClaudeTextStreams::default();
                 let mut thinking_streamed = false;
-                let mut tools = HashSet::new();
+                let mut tools = HashMap::new();
+                let mut latest_context_tokens = None;
                 loop {
                     let v = process.read().await?;
                     if let Some(id) = v["session_id"].as_str() {
@@ -159,15 +163,24 @@ impl AgentDriver for ClaudeDriver {
                         }
                         Some("stream_event") => {
                             let e = &v["event"];
-                            if e["type"] == "content_block_delta" {
+                            let parent = v["parent_tool_use_id"].as_str();
+                            if e["type"] == "message_start" {
+                                text_streams.start(parent, e["message"]["id"].as_str());
+                            } else if e["type"] == "message_stop" {
+                                text_streams.stop(parent);
+                            } else if e["type"] == "content_block_start" {
+                                text_streams.block_start(
+                                    parent,
+                                    e["index"].as_u64(),
+                                    &e["content_block"],
+                                );
+                            } else if e["type"] == "content_block_delta" {
                                 let delta = &e["delta"];
                                 let event = match delta["type"].as_str() {
-                                    Some("text_delta") => {
-                                        streamed = true;
-                                        Some(TurnEvent::TextDelta {
-                                            text: text(delta, "text"),
-                                        })
-                                    }
+                                    Some("text_delta") => Some(TurnEvent::TextDelta {
+                                        text: text(delta, "text"),
+                                        block: text_streams.delta(parent, e["index"].as_u64()),
+                                    }),
                                     Some("thinking_delta") => {
                                         thinking_streamed = true;
                                         Some(TurnEvent::ThinkingDelta {
@@ -180,23 +193,33 @@ impl AgentDriver for ClaudeDriver {
                                     tx.send(e).await.map_err(|_| RuntimeError::Cancelled)?;
                                 }
                             }
-                            if e["type"] == "content_block_start"
-                                && e["content_block"]["type"] == "tool_use"
-                            {
-                                emit_block(
-                                    &tx,
-                                    &e["content_block"],
-                                    streamed,
-                                    thinking_streamed,
-                                    &mut tools,
-                                )
-                                .await?;
-                            }
                         }
                         Some("assistant" | "user") => {
+                            if let Some(tokens) = assistant_context_tokens(&v) {
+                                latest_context_tokens = Some(tokens);
+                            }
                             if let Some(blocks) = v["message"]["content"].as_array() {
-                                for block in blocks {
-                                    emit_block(&tx, block, streamed, thinking_streamed, &mut tools)
+                                let is_assistant = v["type"] == "assistant";
+                                let message =
+                                    is_assistant.then(|| v["message"]["id"].as_str()).flatten();
+                                let parent = v["parent_tool_use_id"].as_str();
+                                for (index, block) in blocks.iter().enumerate() {
+                                    let block_id = if block["type"] == "text" {
+                                        if !is_assistant {
+                                            continue;
+                                        }
+                                        match text_streams.summary(
+                                            parent,
+                                            message,
+                                            (blocks.len() > 1).then_some(index as u64),
+                                        ) {
+                                            TextSummary::Streamed => continue,
+                                            TextSummary::Fallback(id) => id,
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    emit_block(&tx, block, block_id, thinking_streamed, &mut tools)
                                         .await?;
                                 }
                             }
@@ -208,8 +231,14 @@ impl AgentDriver for ClaudeDriver {
                             }
                             if v["usage"].is_object() {
                                 let mut e = usage(&v["usage"]);
-                                if let TurnEvent::Usage { cost_usd, .. } = &mut e {
+                                if let TurnEvent::Usage {
+                                    cost_usd,
+                                    context_tokens,
+                                    ..
+                                } = &mut e
+                                {
                                     *cost_usd = v["total_cost_usd"].as_f64();
+                                    *context_tokens = latest_context_tokens;
                                 }
                                 let _ = tx.send(e).await;
                             }
@@ -225,7 +254,7 @@ impl AgentDriver for ClaudeDriver {
                     }
                 }
             };
-            let result = tokio::select! {_=tx.closed()=>Err(RuntimeError::Cancelled),r=tokio::time::timeout(std::time::Duration::from_secs(req.timeout_seconds),work)=>r.unwrap_or(Err(RuntimeError::Timeout))};
+            let result = tokio::select! {_=tx.closed()=>Err(RuntimeError::Cancelled),r=super::run_with_turn_deadline(work,std::time::Duration::from_secs(req.timeout_seconds),req.approvals.as_deref())=>r.flatten()};
             if let Err(e) = result {
                 let _=process.send(json!({"type":"control_request","request_id":"cancel","request":{"subtype":"interrupt"}})).await;
                 let _ = tokio::time::timeout(
@@ -240,43 +269,403 @@ impl AgentDriver for ClaudeDriver {
         Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)))
     }
 }
+#[derive(Default)]
+struct ClaudeTextStreams(HashMap<Option<String>, MessageText>);
+
+#[derive(Default)]
+struct MessageText {
+    id: Option<String>,
+    stopped: bool,
+    last_block: Option<u64>,
+    blocks: HashMap<u64, TextBlock>,
+    streamed_without_index: bool,
+}
+
+#[derive(Clone, Copy)]
+enum TextBlock {
+    Started,
+    Streamed,
+}
+
+enum TextSummary {
+    Streamed,
+    Fallback(Option<String>),
+}
+
+impl ClaudeTextStreams {
+    fn start(&mut self, parent: Option<&str>, message: Option<&str>) {
+        self.0.insert(
+            parent.map(str::to_owned),
+            MessageText {
+                id: message.filter(|id| !id.is_empty()).map(str::to_owned),
+                ..Default::default()
+            },
+        );
+    }
+
+    fn stop(&mut self, parent: Option<&str>) {
+        if let Some(message) = self.0.get_mut(&parent.map(str::to_owned)) {
+            // message_stop の後に届く要約も重複するため、次の message_start まで履歴を保持する。
+            message.stopped = true;
+        }
+    }
+
+    fn block_start(&mut self, parent: Option<&str>, index: Option<u64>, block: &Value) {
+        let message = self.0.entry(parent.map(str::to_owned)).or_default();
+        message.last_block = index;
+        if let Some(index) = index
+            && block["type"] == "text"
+        {
+            message.blocks.entry(index).or_insert(TextBlock::Started);
+        }
+    }
+
+    fn delta(&mut self, parent: Option<&str>, index: Option<u64>) -> Option<String> {
+        let message = self.0.entry(parent.map(str::to_owned)).or_default();
+        if message.stopped {
+            *message = MessageText::default();
+        }
+        message.last_block = index;
+        if let Some(index) = index {
+            message.blocks.insert(index, TextBlock::Streamed);
+        } else {
+            message.streamed_without_index = true;
+        }
+        text_block_id(message.id.as_deref(), index)
+    }
+
+    fn summary(
+        &mut self,
+        parent: Option<&str>,
+        id: Option<&str>,
+        aggregate_index: Option<u64>,
+    ) -> TextSummary {
+        let Some(message) = self
+            .0
+            .get_mut(&parent.map(str::to_owned))
+            .filter(|message| message.id.is_none() || message.id.as_deref() == id)
+        else {
+            return TextSummary::Fallback(None);
+        };
+        // 分割 assistant フレームの配列位置は実 index ではない。
+        let index = aggregate_index.or(message.last_block);
+        match index.and_then(|index| message.blocks.get(&index)) {
+            Some(TextBlock::Streamed) => {
+                if message.id.is_none() {
+                    message.blocks.clear();
+                }
+                TextSummary::Streamed
+            }
+            Some(TextBlock::Started) => {
+                TextSummary::Fallback(text_block_id(message.id.as_deref(), index))
+            }
+            None if std::mem::take(&mut message.streamed_without_index) => TextSummary::Streamed,
+            None => TextSummary::Fallback(None),
+        }
+    }
+}
+
+fn text_block_id(message: Option<&str>, index: Option<u64>) -> Option<String> {
+    Some(format!(
+        "{}:{}",
+        message.filter(|id| !id.is_empty())?,
+        index?
+    ))
+}
+
 async fn emit_block(
     tx: &tokio::sync::mpsc::Sender<TurnEvent>,
     b: &Value,
-    streamed: bool,
+    block: Option<String>,
     thinking_streamed: bool,
-    tools: &mut HashSet<String>,
+    tools: &mut HashMap<String, (String, Value)>,
 ) -> Result<(), RuntimeError> {
     let e = match b["type"].as_str() {
-        Some("text") if !streamed => Some(TurnEvent::TextDelta {
+        Some("text") => Some(TurnEvent::TextDelta {
             text: text(b, "text"),
+            block,
         }),
         Some("thinking") if !thinking_streamed => Some(TurnEvent::ThinkingDelta {
             text: text(b, "thinking"),
         }),
-        Some("tool_use") if tools.insert(text(b, "id")) => {
-            let name = text(b, "name");
-            Some(TurnEvent::ToolCall {
-                id: text(b, "id"),
-                kind: tool_kind(&name).into(),
-                title: name.clone(),
-                name,
-                status: "in_progress".into(),
-            })
-        }
-        Some("tool_result") => Some(TurnEvent::ToolResult {
-            id: text(b, "tool_use_id"),
-            is_error: b["is_error"] == true,
-            summary: if let Some(s) = b["content"].as_str() {
-                s.into()
-            } else {
-                b["content"].to_string()
-            },
-        }),
+        Some("tool_use") => tool_call(b, tools),
+        Some("tool_result") => Some(tool_result(b, tools)),
         _ => None,
     };
     if let Some(e) = e {
         tx.send(e).await.map_err(|_| RuntimeError::Cancelled)?;
     }
     Ok(())
+}
+
+fn assistant_context_tokens(message: &Value) -> Option<u64> {
+    if message["type"] != "assistant" || !message["parent_tool_use_id"].is_null() {
+        return None;
+    }
+    let usage_fields = &message["message"]["usage"];
+    usage_fields["input_tokens"]
+        .as_u64()?
+        .checked_add(usage_fields["cache_read_input_tokens"].as_u64()?)?
+        .checked_add(usage_fields["cache_creation_input_tokens"].as_u64()?)
+}
+
+fn tool_call(block: &Value, tools: &mut HashMap<String, (String, Value)>) -> Option<TurnEvent> {
+    let id = block["id"].as_str()?.to_owned();
+    let name = block["name"].as_str()?.to_owned();
+    let std::collections::hash_map::Entry::Vacant(entry) = tools.entry(id.clone()) else {
+        return None;
+    };
+    entry.insert((name.clone(), block["input"].clone()));
+    Some(TurnEvent::ToolCall {
+        id,
+        kind: tool_kind(&name).into(),
+        title: name.clone(),
+        name,
+        status: "in_progress".into(),
+        input: block.get("input").cloned().map(cap_tool_input),
+    })
+}
+
+fn tool_result(block: &Value, tools: &mut HashMap<String, (String, Value)>) -> TurnEvent {
+    let id = text(block, "tool_use_id");
+    let content = &block["content"];
+    let is_error = block["is_error"] == true;
+    let mut output = ToolOutput {
+        text: tool_result_text(content),
+        ..Default::default()
+    };
+    if let Some((name, input)) = tools.remove(&id) {
+        match name.as_str() {
+            "Bash" => output.exit_code = block["exit_code"].as_i64(),
+            _ if !is_error => output.diffs = tool_diffs(&name, &input),
+            _ => {}
+        }
+    }
+    TurnEvent::ToolResult {
+        id,
+        is_error,
+        summary: content
+            .as_str()
+            .map_or_else(|| content.to_string(), str::to_owned),
+        output: Some(cap_tool_output(output)),
+    }
+}
+
+fn tool_result_text(content: &Value) -> Option<String> {
+    match content {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => {
+            let mut texts = blocks
+                .iter()
+                .filter(|block| block["type"] == "text")
+                .filter_map(|block| block["text"].as_str());
+            let mut text = texts.next()?.to_owned();
+            for part in texts {
+                text.push_str(part);
+            }
+            Some(text)
+        }
+        _ => None,
+    }
+}
+
+fn tool_diffs(name: &str, input: &Value) -> Vec<FileDiff> {
+    let Some(path) = input["file_path"].as_str() else {
+        return Vec::new();
+    };
+    match name {
+        "Edit" => edit_diff(path, input).into_iter().collect(),
+        "MultiEdit" => input["edits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|edit| edit_diff(path, edit))
+            .collect(),
+        "Write" => input["content"]
+            .as_str()
+            .map(|content| FileDiff {
+                path: path.into(),
+                new_text: Some(content.into()),
+                ..Default::default()
+            })
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn edit_diff(path: &str, input: &Value) -> Option<FileDiff> {
+    Some(FileDiff {
+        path: path.into(),
+        old_text: Some(input["old_string"].as_str()?.into()),
+        new_text: Some(input["new_string"].as_str()?.into()),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interleaved_subagent_messages_keep_their_own_content_indices() {
+        let mut streams = ClaudeTextStreams::default();
+        streams.start(None, Some("main"));
+        streams.start(Some("tool"), Some("nested"));
+        assert_eq!(streams.delta(None, Some(0)).as_deref(), Some("main:0"));
+        assert_eq!(
+            streams.delta(Some("tool"), Some(0)).as_deref(),
+            Some("nested:0")
+        );
+        assert!(matches!(
+            streams.summary(Some("tool"), Some("nested"), None),
+            TextSummary::Streamed
+        ));
+        assert_eq!(streams.delta(None, Some(2)).as_deref(), Some("main:2"));
+        assert!(matches!(
+            streams.summary(None, Some("main"), None),
+            TextSummary::Streamed
+        ));
+        assert_eq!(streams.delta(None, Some(3)).as_deref(), Some("main:3"));
+        streams.stop(None);
+        assert!(matches!(
+            streams.summary(None, Some("main"), None),
+            TextSummary::Streamed
+        ));
+        assert_eq!(streams.delta(None, Some(0)), None);
+    }
+
+    #[test]
+    fn paired_results_map_multiedit_write_and_bash() {
+        let mut tools = HashMap::new();
+        for (id, name, input) in [
+            (
+                "multi",
+                "MultiEdit",
+                json!({"file_path":"x","edits":[
+                    {"old_string":"a","new_string":"b"},
+                    {"old_string":"c","new_string":"d"}
+                ]}),
+            ),
+            (
+                "write",
+                "Write",
+                json!({"file_path":"y","content":"z".repeat(65537)}),
+            ),
+            ("bash", "Bash", json!({"command":"false"})),
+            ("unknown", "Bash", json!({"command":"true"})),
+        ] {
+            let block = json!({"id":id,"name":name,"input":input});
+            let Some(TurnEvent::ToolCall {
+                input: Some(forwarded),
+                ..
+            }) = tool_call(&block, &mut tools)
+            else {
+                panic!("missing tool input");
+            };
+            if id == "write" {
+                assert!(
+                    forwarded["content"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with("…[truncated]")
+                );
+            }
+            assert!(tool_call(&block, &mut tools).is_none());
+        }
+
+        let mut result = |id, extra: Value| {
+            let mut block = extra;
+            block["tool_use_id"] = json!(id);
+            let TurnEvent::ToolResult {
+                output: Some(output),
+                ..
+            } = tool_result(&block, &mut tools)
+            else {
+                panic!("missing tool output");
+            };
+            output
+        };
+        let bash = result("bash", json!({"content":"error","exit_code":1}));
+        assert_eq!(bash.exit_code, Some(1));
+        assert_eq!(bash.text.as_deref(), Some("error"));
+        assert_eq!(result("unknown", json!({"content":"ok"})).exit_code, None);
+
+        let write = result("write", json!({}));
+        assert!(write.truncated);
+        assert_eq!(write.diffs[0].path, "y");
+        assert_eq!(write.diffs[0].old_text, None);
+        assert_eq!(write.diffs[0].new_text.as_ref().unwrap().len(), 65536);
+
+        let multi = result("multi", json!({}));
+        assert_eq!(multi.diffs.len(), 2);
+        for (diff, (old, new)) in multi.diffs.iter().zip([("a", "b"), ("c", "d")]) {
+            assert_eq!(diff.path, "x");
+            assert_eq!(diff.old_text.as_deref(), Some(old));
+            assert_eq!(diff.new_text.as_deref(), Some(new));
+        }
+        assert!(tools.is_empty());
+    }
+
+    #[test]
+    fn failed_edits_do_not_carry_diffs() {
+        for (name, input) in [
+            (
+                "Edit",
+                json!({"file_path":"x","old_string":"a","new_string":"b"}),
+            ),
+            (
+                "MultiEdit",
+                json!({"file_path":"x","edits":[{"old_string":"a","new_string":"b"}]}),
+            ),
+            ("Write", json!({"file_path":"x","content":"b"})),
+        ] {
+            let mut tools = HashMap::new();
+            assert!(
+                tool_call(
+                    &json!({"id":"failed","name":name,"input":input}),
+                    &mut tools
+                )
+                .is_some()
+            );
+            let event = tool_result(
+                &json!({"tool_use_id":"failed","is_error":true,"content":"failed"}),
+                &mut tools,
+            );
+            let TurnEvent::ToolResult {
+                is_error: true,
+                output: Some(output),
+                ..
+            } = event
+            else {
+                panic!("missing failed tool output");
+            };
+            assert!(output.diffs.is_empty(), "{name}");
+            assert_eq!(output.text.as_deref(), Some("failed"));
+            assert!(tools.is_empty());
+        }
+    }
+
+    #[test]
+    fn subagent_request_usage_stays_absent() {
+        assert_eq!(
+            assistant_context_tokens(&json!({
+                "type":"assistant", "parent_tool_use_id":"agent",
+                "message":{"usage":{
+                    "input_tokens":10, "cache_read_input_tokens":90, "cache_creation_input_tokens":0
+                }}
+            })),
+            None
+        );
+    }
+
+    #[test]
+    fn incomplete_request_usage_stays_absent() {
+        assert!(
+            assistant_context_tokens(&json!({
+                "type":"assistant", "message":{"usage":{"input_tokens":10}}
+            }))
+            .is_none()
+        );
+    }
 }

@@ -72,6 +72,11 @@ impl RuntimeError {
         }
     }
     pub(crate) fn event(&self) -> TurnEvent {
+        self.event_with_message(self.to_string())
+    }
+
+    /// 呼び出し側で秘匿処理したメッセージを使い、実行エラーの分類と再試行可否を保持する。
+    pub fn event_with_message(&self, message: String) -> TurnEvent {
         TurnEvent::Error {
             code: match self {
                 Self::AuthenticationFailed => "authentication_failed",
@@ -87,7 +92,7 @@ impl RuntimeError {
                 Self::ProviderError(_) => "provider_error",
             }
             .into(),
-            message: self.to_string(),
+            message,
             retryable: matches!(
                 self,
                 Self::RateLimited { .. }
@@ -102,6 +107,17 @@ impl RuntimeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn event_with_message_preserves_code_and_uses_supplied_message() {
+        let error = RuntimeError::RateLimited {
+            message: "private".into(),
+            retry_after_secs: None,
+        };
+        assert!(matches!(error.event_with_message("redacted".into()),
+            TurnEvent::Error { code, message, retryable: true }
+                if code == "rate_limited" && message == "redacted"));
+    }
+
     #[test]
     fn unavailable_child_remains_retryable_like_capacity_exhaustion() {
         for error in [

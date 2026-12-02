@@ -1,0 +1,98 @@
+// Reconnectable SSE transport loop for Console chat turns (no DOM, no store state).
+
+import { readSseStream } from "./sse.js";
+
+export const RECONNECT_DELAYS_MS = Object.freeze([0, 50, 200, 500, 1000]);
+
+const NON_RETRYABLE_STATUSES = new Set([400, 404, 409]);
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isNonRetryableError(err) {
+  return NON_RETRYABLE_STATUSES.has(err?.status);
+}
+
+export async function runTurnStream({
+  openInitial = null,
+  attach,
+  getTurnId,
+  getLastSeq,
+  signal,
+  delays = RECONNECT_DELAYS_MS,
+  onHeaders,
+  onFrame,
+  onComplete,
+  onCancelled,
+  onFail,
+}) {
+  let nextSource = openInitial ? "start" : "attach";
+  let retries = 0;
+  let seqAtAttempt = getLastSeq();
+
+  async function waitRetryOrFail(err) {
+    // 再接続で進捗 (cursor 前進) があれば、その断線は解消済みとして予算を戻す。
+    const seq = getLastSeq();
+    if (seq !== seqAtAttempt) retries = 0;
+    seqAtAttempt = seq;
+    if (!getTurnId() || isNonRetryableError(err) || retries >= delays.length) {
+      onFail(err);
+      return false;
+    }
+    await delay(delays[retries++]);
+    nextSource = "attach";
+    return true;
+  }
+
+  while (!signal.aborted) {
+    let response;
+    try {
+      response = nextSource === "attach"
+        ? await attach(getTurnId(), getLastSeq(), signal)
+        : await openInitial(signal);
+    } catch (err) {
+      if (err?.name === "AbortError" || signal.aborted) return;
+      if (!(await waitRetryOrFail(err))) return;
+      continue;
+    }
+
+    onHeaders(response);
+
+    let outcome = "eof";
+    try {
+      await readSseStream(response, (frame) => {
+        const result = onFrame(frame);
+        if (result.control === "duplicate") return true;
+        if (
+          result.control === "done"
+          || result.control === "error"
+          || result.control === "cancelled"
+        ) {
+          outcome = result.control;
+          return false;
+        }
+        return true;
+      });
+    } catch (err) {
+      if (err?.name === "AbortError" || signal.aborted) return;
+      if (!(await waitRetryOrFail(err))) return;
+      continue;
+    }
+
+    if (outcome === "done") {
+      onComplete();
+      return;
+    }
+    if (outcome === "error") {
+      return;
+    }
+    if (outcome === "cancelled") {
+      onCancelled();
+      return;
+    }
+    // EOF before [DONE]: only legacy non-detached mocks without a turnId treat EOF as completed.
+    if (!getTurnId()) {
+      onComplete();
+      return;
+    }
+    if (!(await waitRetryOrFail(new Error("Connection lost")))) return;
+  }
+}

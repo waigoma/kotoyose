@@ -182,7 +182,13 @@ async fn enrolled_child_dispatches_turn_over_mtls_and_preserves_registry() {
         .unwrap();
     let turn = recv(&mut ws).await;
     assert_eq!(turn.kind, "turn");
-    send(&mut ws, turn.stream, "delta", json!({"text":"hello"})).await;
+    send(
+        &mut ws,
+        turn.stream,
+        "delta",
+        json!({"text":"hello","block":"m:0"}),
+    )
+    .await;
     send(
         &mut ws,
         turn.stream,
@@ -191,7 +197,7 @@ async fn enrolled_child_dispatches_turn_over_mtls_and_preserves_registry() {
     )
     .await;
     assert!(
-        matches!(timeout(WAIT, events.next()).await.unwrap(), Some(TurnEvent::TextDelta {text}) if text == "hello")
+        matches!(timeout(WAIT, events.next()).await.unwrap(), Some(TurnEvent::TextDelta {text, block: Some(block)}) if text == "hello" && block == "m:0")
     );
     assert!(
         matches!(timeout(WAIT, events.next()).await.unwrap(), Some(TurnEvent::Done {runtime_session_id:Some(id),..}) if id == "native")

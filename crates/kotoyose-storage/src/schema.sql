@@ -13,6 +13,12 @@ SELECT pg_advisory_xact_lock(hashtextextended('kotoyose-schema', 0));
                 title TEXT NOT NULL,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
+            CREATE TABLE IF NOT EXISTS kotoyose.session_settings (
+                conversation_key TEXT PRIMARY KEY,
+                cwd TEXT,
+                reasoning_effort TEXT,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
             CREATE TABLE IF NOT EXISTS kotoyose.sessions (
                 conversation_key  TEXT PRIMARY KEY,
                 claude_session_id TEXT NOT NULL,
@@ -180,3 +186,6 @@ CREATE TABLE IF NOT EXISTS kotoyose.library_documents (
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (kind, name, path)
 );
+
+-- pool の実行経路は候補の確定まで未解決。
+ALTER TABLE kotoyose.interactions ALTER COLUMN provider DROP NOT NULL;

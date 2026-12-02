@@ -319,7 +319,7 @@ pub fn turn_event_to_sse(
     event: &TurnEvent,
 ) -> Option<String> {
     let payload = match event {
-        TurnEvent::TextDelta { text } => {
+        TurnEvent::TextDelta { text, .. } => {
             return Some(sse_data_line(&chunk(
                 chunk_id,
                 created,
@@ -339,26 +339,40 @@ pub fn turn_event_to_sse(
             kind,
             title,
             status,
-        } => json!({
-            "object": "kotoyose.event",
-            "kind": "tool_call",
-            "id": id,
-            "name": name,
-            "tool_kind": kind,
-            "title": title,
-            "status": status,
-        }),
+            input,
+        } => {
+            let mut frame = json!({
+                "object": "kotoyose.event",
+                "kind": "tool_call",
+                "id": id,
+                "name": name,
+                "tool_kind": kind,
+                "title": title,
+                "status": status,
+            });
+            if let Some(input) = input {
+                frame["input"] = json!(input);
+            }
+            frame
+        }
         TurnEvent::ToolResult {
             id,
             is_error,
             summary,
-        } => json!({
-            "object": "kotoyose.event",
-            "kind": "tool_call_update",
-            "id": id,
-            "is_error": is_error,
-            "summary": summary,
-        }),
+            output,
+        } => {
+            let mut frame = json!({
+                "object": "kotoyose.event",
+                "kind": "tool_call_update",
+                "id": id,
+                "is_error": is_error,
+                "summary": summary,
+            });
+            if let Some(output) = output {
+                frame["output"] = json!(output);
+            }
+            frame
+        }
         TurnEvent::PermissionRequest {
             request_id,
             tool_call_id,
@@ -390,17 +404,36 @@ pub fn turn_event_to_sse(
             prompt_tokens,
             completion_tokens,
             cache_read_tokens,
+            input_includes_cache,
+            cache_read_unknown,
             cache_write_tokens,
             cost_usd,
-        } => json!({
-            "object": "kotoyose.event",
-            "kind": "usage",
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "cache_read_tokens": cache_read_tokens,
-            "cache_write_tokens": cache_write_tokens,
-            "cost_usd": cost_usd,
-        }),
+            context_tokens,
+            context_window,
+        } => {
+            let mut frame = json!({
+                "object": "kotoyose.event",
+                "kind": "usage",
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "cache_read_tokens": cache_read_tokens,
+                "cache_write_tokens": cache_write_tokens,
+                "cost_usd": cost_usd,
+            });
+            if *cache_read_unknown {
+                frame["cache_read_unknown"] = json!(true);
+            }
+            if *input_includes_cache {
+                frame["input_includes_cache"] = json!(true);
+            }
+            if let Some(context_tokens) = context_tokens {
+                frame["context_tokens"] = json!(context_tokens);
+            }
+            if let Some(context_window) = context_window {
+                frame["context_window"] = json!(context_window);
+            }
+            frame
+        }
         TurnEvent::Done { finish_reason, .. } => {
             let finish = sse_data_line(&chunk(chunk_id, created, model, None, Some(finish_reason)));
             return Some(format!("{finish}data: [DONE]\n\n"));

@@ -40,9 +40,11 @@ impl AgentDriver for Mock {
             return Ok(Box::pin(futures_util::stream::iter([
                 TurnEvent::TextDelta {
                     text: "sk-ant-".into(),
+                    block: None,
                 },
                 TurnEvent::TextDelta {
                     text: "private-token".into(),
+                    block: None,
                 },
                 TurnEvent::Done {
                     runtime_session_id: None,
@@ -80,10 +82,16 @@ impl AgentDriver for Mock {
                 yield event;
                 assert_eq!(pending.wait().await.unwrap(),kotoyose_domain::ApprovalDecision::AllowOnce);
             }
-            yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into()};
-            yield TurnEvent::TextDelta {text:"hello".into()};
+            yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into(),input:None};
+            if req.model=="batch-hang" {
+                for _ in 0..29 {
+                    yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,input_includes_cache: false,cache_read_unknown: false,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
+                }
+                std::future::pending::<()>().await;
+            }
+            yield TurnEvent::TextDelta {text:"hello".into(), block: None };
             if req.model=="hang" { std::future::pending::<()>().await; }
-            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None};
+            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,input_includes_cache: false,cache_read_unknown: false,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
             yield TurnEvent::Done {runtime_session_id:Some("native-id".into()),finish_reason:"stop".into()};
         }))
     }
@@ -1092,6 +1100,14 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
             },
         );
         let (state, _) = state(c, false);
+        if effort.is_some() {
+            state
+                .config
+                .write()
+                .await
+                .settings
+                .insert("approval_timeout_seconds".into(), 321.into());
+        }
         let decl = kotoyose_protocol::bundled_declarations()
             .into_iter()
             .find(|d| d.id == provider.unwrap_or("grok-build"))
@@ -1119,6 +1135,7 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
             assert_eq!(p["route"]["model"], "remote-model");
             let mut expected_preset = json!({
                 "route":"child", "on":"child:child", "bare":true,
+                "approval_timeout_seconds":if effort.is_some() { 321 } else { 1800 },
                 "allow_cwd_override":true,"cwd_allowed_roots":["C:\\work"],"mcp_refs":[],
             });
             if driver != Driver::Claude {
@@ -2267,6 +2284,7 @@ async fn resolved_mcp_secrets_are_masked_in_output() {
             Ok(Box::pin(futures_util::stream::iter([
                 TurnEvent::TextDelta {
                     text: format!("value={leaked}; header={header_token}"),
+                    block: None,
                 },
                 TurnEvent::Done {
                     runtime_session_id: None,
@@ -2516,3 +2534,6 @@ async fn offline_child_returns_503_and_preserves_pool_capacity_failover_policy()
         assert!(state.pool_state.read().await.get("pool/fast").is_none());
     }
 }
+
+#[path = "chat_and_hub/incremental_events.rs"]
+mod incremental_events;

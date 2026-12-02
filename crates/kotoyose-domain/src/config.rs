@@ -275,6 +275,23 @@ pub fn valid_slug(name: &str) -> bool {
 }
 
 impl ConfigV2 {
+    /// 正の整数で指定された承認待機上限を秒で返す。省略時は None を返す。
+    pub fn approval_timeout_seconds(&self) -> Result<Option<u64>, DomainError> {
+        self.settings
+            .get("approval_timeout_seconds")
+            .map(|value| {
+                value
+                    .as_u64()
+                    .filter(|&seconds| seconds > 0)
+                    .ok_or_else(|| {
+                        DomainError::Validation(
+                            "approval_timeout_seconds must be a positive integer".into(),
+                        )
+                    })
+            })
+            .transpose()
+    }
+
     /// YAML を解析して不変条件も検証する。エラーには入力値を含めない。
     pub fn from_yaml_str(input: &str) -> Result<Self, DomainError> {
         let config: Self = serde_yaml_ng::from_str(input)
@@ -294,6 +311,7 @@ impl ConfigV2 {
     }
     /// バージョン・参照・循環・実行場所・権限・字句パスを I/O なしで検証する。
     pub fn validate(&self) -> Result<(), DomainError> {
+        self.approval_timeout_seconds()?;
         crate::validation::validate(self)
     }
 }

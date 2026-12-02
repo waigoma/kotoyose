@@ -9,6 +9,18 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+#[path = "session_groups.rs"]
+mod session_groups;
+pub use session_groups::{SessionScope, SessionSelection, SessionSubagents};
+#[path = "resume_key.rs"]
+mod resume_key;
+pub use resume_key::ResumeKey;
+#[path = "session_delete.rs"]
+mod session_delete;
+#[path = "session_settings.rs"]
+mod session_settings;
+pub use session_settings::SessionSettings;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 /// v1 の interactions 列に対応するレコード。既存の NULL と追加メタデータを保持する。
@@ -18,7 +30,7 @@ pub struct InteractionRecord {
     pub conversation_key: Option<String>,
     pub claude_session_id: Option<String>,
     pub runtime_session_id: Option<String>,
-    pub provider: String,
+    pub provider: Option<String>,
     pub model: String,
     pub source: Option<String>,
     pub api_key_name: Option<String>,
@@ -47,7 +59,7 @@ impl Default for InteractionRecord {
             conversation_key: None,
             claude_session_id: None,
             runtime_session_id: None,
-            provider: "claude".into(),
+            provider: Some("claude".into()),
             model: String::new(),
             source: None,
             api_key_name: None,
@@ -81,7 +93,7 @@ impl InteractionRecord {
 pub struct SessionSummary {
     pub conversation_key: String,
     pub runtime_session_id: Option<String>,
-    pub provider: String,
+    pub provider: Option<String>,
     pub model: String,
     pub title: Option<String>,
     pub custom_title: Option<String>,
@@ -131,6 +143,7 @@ pub struct SessionRecord {
 }
 #[derive(Default)]
 struct Memory {
+    settings: BTreeMap<String, SessionSettings>,
     interactions: Vec<InteractionRecord>,
     titles: BTreeMap<String, String>,
     sessions: BTreeMap<String, SessionRecord>,
@@ -325,6 +338,29 @@ impl SessionRepository {
             Ok(id)
         }
     }
+    /// 実行候補が確定した時点で interaction の経路を更新し、変更した場合だけ true を返す。
+    pub async fn record_route(&self, id: i64, provider: &str, model: &str) -> Result<bool> {
+        if let Some(pool) = self.pool.postgres() {
+            Ok(sqlx::query("UPDATE kotoyose.interactions SET provider=$2,model=$3 WHERE id=$1 AND (provider, model) IS DISTINCT FROM ($2, $3)")
+                .bind(id)
+                .bind(provider)
+                .bind(model)
+                .execute(pool)
+                .await?.rows_affected() > 0)
+        } else {
+            let mut memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
+            let Some(record) = memory.interactions.iter_mut().find(|row| row.id == id) else {
+                return Ok(false);
+            };
+            if record.provider.as_deref() == Some(provider) && record.model == model {
+                return Ok(false);
+            }
+            record.provider = Some(provider.into());
+            record.model = model.into();
+            Ok(true)
+        }
+    }
+
     pub async fn record_completed(
         &self,
         id: i64,
@@ -332,13 +368,26 @@ impl SessionRepository {
         tokens_in: Option<i32>,
         tokens_out: Option<i32>,
     ) -> Result<bool> {
+        self.record_completed_with_runtime(id, response, tokens_in, tokens_out, None)
+            .await
+    }
+
+    /// 完了と同時に、実行時に判明したセッション ID を保存する。None なら既存の ID を保持する。
+    pub async fn record_completed_with_runtime(
+        &self,
+        id: i64,
+        response: &str,
+        tokens_in: Option<i32>,
+        tokens_out: Option<i32>,
+        runtime_session_id: Option<&str>,
+    ) -> Result<bool> {
         let chars: i32 = response
             .chars()
             .count()
             .try_into()
             .map_err(|_| StorageError::Invalid("response too long"))?;
         if let Some(pool) = self.pool.postgres() {
-            Ok(sqlx::query("UPDATE kotoyose.interactions SET status='completed',response=$2,response_chars=$3,tokens_in=$4,tokens_out=$5,completed_at=now(),duration_ms=LEAST(2147483647,EXTRACT(EPOCH FROM (now()-received_at))*1000)::integer WHERE id=$1").bind(id).bind(response).bind(chars).bind(tokens_in).bind(tokens_out).execute(pool).await?.rows_affected()>0)
+            Ok(sqlx::query("UPDATE kotoyose.interactions SET status='completed',response=$2,response_chars=$3,tokens_in=$4,tokens_out=$5,runtime_session_id=COALESCE($6,runtime_session_id),completed_at=now(),duration_ms=LEAST(2147483647,EXTRACT(EPOCH FROM (now()-received_at))*1000)::integer WHERE id=$1").bind(id).bind(response).bind(chars).bind(tokens_in).bind(tokens_out).bind(runtime_session_id).execute(pool).await?.rows_affected()>0)
         } else {
             let mut m = self.memory.lock().map_err(|_| StorageError::Lock)?;
             Ok(m.interactions
@@ -350,6 +399,9 @@ impl SessionRepository {
                     r.response_chars = Some(chars);
                     r.tokens_in = tokens_in;
                     r.tokens_out = tokens_out;
+                    if let Some(runtime_session_id) = runtime_session_id {
+                        r.runtime_session_id = Some(runtime_session_id.into());
+                    }
                     r.completed_at = Some(Utc::now());
                     r.duration_ms = Some(
                         (Utc::now() - r.received_at)
@@ -361,8 +413,18 @@ impl SessionRepository {
         }
     }
     pub async fn record_failed(&self, id: i64, message: &str) -> Result<bool> {
+        self.record_failed_at(id, message, Utc::now()).await
+    }
+
+    /// 呼び出し側が取得した終端時刻で記録する。対象の ID が存在しなければ false を返す。
+    pub async fn record_failed_at(
+        &self,
+        id: i64,
+        message: &str,
+        finished_at: DateTime<Utc>,
+    ) -> Result<bool> {
         if let Some(pool) = self.pool.postgres() {
-            Ok(sqlx::query("UPDATE kotoyose.interactions SET status='failed',error_message=$2,completed_at=now() WHERE id=$1").bind(id).bind(message).execute(pool).await?.rows_affected()>0)
+            Ok(sqlx::query("UPDATE kotoyose.interactions SET status='failed',error_message=$2,completed_at=$3 WHERE id=$1").bind(id).bind(message).bind(finished_at).execute(pool).await?.rows_affected()>0)
         } else {
             let mut m = self.memory.lock().map_err(|_| StorageError::Lock)?;
             Ok(m.interactions
@@ -371,11 +433,41 @@ impl SessionRepository {
                 .map(|r| {
                     r.status = "failed".into();
                     r.error_message = Some(message.into());
-                    r.completed_at = Some(Utc::now());
+                    r.completed_at = Some(finished_at);
                 })
                 .is_some())
         }
     }
+    /// `started_before` より前に受け付けた処理中の履歴を失敗にし、更新件数を返す。
+    pub async fn fail_stale_in_progress(
+        &self,
+        started_before: DateTime<Utc>,
+        reason: &str,
+    ) -> Result<u64> {
+        if let Some(pool) = self.pool.postgres() {
+            return Ok(sqlx::query(
+                "UPDATE kotoyose.interactions SET status='failed',error_message=$1,completed_at=now() WHERE status='in_progress' AND received_at < $2",
+            )
+            .bind(reason)
+            .bind(started_before)
+            .execute(pool)
+            .await?
+            .rows_affected());
+        }
+        let mut memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
+        let now = Utc::now();
+        let mut count = 0;
+        for row in &mut memory.interactions {
+            if row.status == "in_progress" && row.received_at < started_before {
+                row.status = "failed".into();
+                row.error_message = Some(reason.into());
+                row.completed_at = Some(now);
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     pub async fn append_event(&self, event: InteractionEventRow) -> Result<i64> {
         if let Some(pool) = self.pool.postgres() {
             Ok(sqlx::query_scalar("INSERT INTO kotoyose.interaction_events(interaction_id,seq,ts,kind,tool_name,summary,payload) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id").bind(event.interaction_id).bind(event.seq).bind(event.ts).bind(event.kind).bind(event.tool_name).bind(event.summary).bind(event.payload).fetch_one(pool).await?)
@@ -485,7 +577,7 @@ impl SessionRepository {
         Ok(SessionSummary {
             conversation_key: key,
             runtime_session_id: first.runtime().map(str::to_owned),
-            provider: first.provider.clone(),
+            provider: rows.iter().rev().find_map(|row| row.provider.clone()),
             model: last.model.clone(),
             title: custom.clone().or(native).or(prompt),
             custom_title: custom,
@@ -511,32 +603,22 @@ impl SessionRepository {
         include_subagents: bool,
         api_key_name: Option<&str>,
     ) -> Result<Vec<SessionSummary>> {
-        let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for r in self.records().await? {
-            if r.deleted_at.is_some()
-                || api_key_name.is_some_and(|k| r.api_key_name.as_deref() != Some(k))
-                || (!include_subagents
-                    && (r.metadata["is_subagent"] == true
-                        || r.metadata["agent_origin"] == "subagent"))
-            {
-                continue;
-            }
-            if let Some(key) = &r.conversation_key {
-                groups
-                    .entry((
-                        key.clone(),
-                        r.provider.clone(),
-                        r.runtime().map(str::to_owned),
-                    ))
-                    .or_default()
-                    .push(r);
-            }
-        }
+        let subagents = if include_subagents {
+            SessionSubagents::Include
+        } else {
+            SessionSubagents::Exclude
+        };
+        let rows = self.records().await?.into_iter().filter(|row| {
+            row.deleted_at.is_none()
+                && api_key_name.is_none_or(|owner| row.api_key_name.as_deref() == Some(owner))
+                && subagents.includes(row)
+        });
         let needle = q.unwrap_or("").trim().to_lowercase();
         let mut summaries = vec![];
-        for rows in groups.values_mut() {
-            rows.sort_by_key(|r| (r.received_at, r.id));
-            let summary = self.summarize(rows).await?;
+        for ((_, provider, runtime), rows) in session_groups::group_sessions(rows) {
+            let mut summary = self.summarize(&rows).await?;
+            summary.runtime_session_id = runtime;
+            summary.provider = provider;
             if needle.is_empty()
                 || serde_json::to_string(&summary)?
                     .to_lowercase()
@@ -563,33 +645,16 @@ impl SessionRepository {
         provider: Option<&str>,
         scope: Option<&str>,
     ) -> Result<Option<SessionDetail>> {
-        let records = if let Some(pool) = self.pool.postgres() {
-            let rows: Vec<(Value,)> = sqlx::query_as("SELECT to_jsonb(i) FROM kotoyose.interactions i WHERE conversation_key=$1 AND api_key_name IS NOT DISTINCT FROM $2 AND deleted_at IS NULL AND ($3::text IS NULL OR COALESCE(runtime_session_id,claude_session_id)=$3) AND ($4::text IS NULL OR provider=$4) ORDER BY received_at,id")
-                .bind(key).bind(scope).bind(runtime).bind(provider).fetch_all(pool).await?;
-            rows.into_iter()
-                .map(|(v,)| serde_json::from_value(v).map_err(StorageError::from))
-                .collect::<Result<Vec<InteractionRecord>>>()?
-        } else {
-            self.records().await?
-        };
-        let mut rows: Vec<_> = records
-            .into_iter()
-            .filter(|r| {
-                r.deleted_at.is_none()
-                    && r.conversation_key.as_deref() == Some(key)
-                    && r.api_key_name.as_deref() == scope
-                    && runtime.is_none_or(|id| r.runtime() == Some(id))
-                    && provider.is_none_or(|p| r.provider == p)
-            })
-            .collect();
-        rows.sort_by_key(|r| (r.received_at, r.id));
-        if rows.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(SessionDetail {
-            summary: self.summarize(&rows).await?,
-            interactions: rows,
-        }))
+        self.session_detail(
+            key,
+            SessionSelection {
+                runtime,
+                provider,
+                scope: SessionScope::Owner(scope),
+                subagents: SessionSubagents::Include,
+            },
+        )
+        .await
     }
     pub async fn upsert_session(&self, session: SessionRecord) -> Result<()> {
         if let Some(pool) = self.pool.postgres() {
@@ -648,24 +713,16 @@ impl SessionRepository {
         provider: Option<&str>,
         scope: Option<&str>,
     ) -> Result<u64> {
-        if let Some(pool) = self.pool.postgres() {
-            Ok(sqlx::query("UPDATE kotoyose.interactions SET deleted_at=now() WHERE conversation_key=$1 AND ($2::text IS NULL OR COALESCE(runtime_session_id,claude_session_id)=$2) AND ($3::text IS NULL OR provider=$3) AND api_key_name IS NOT DISTINCT FROM $4 AND deleted_at IS NULL").bind(key).bind(runtime).bind(provider).bind(scope).execute(pool).await?.rows_affected())
-        } else {
-            let mut m = self.memory.lock().map_err(|_| StorageError::Lock)?;
-            let mut count = 0;
-            for r in &mut m.interactions {
-                if r.conversation_key.as_deref() == Some(key)
-                    && runtime.is_none_or(|id| r.runtime() == Some(id))
-                    && provider.is_none_or(|p| r.provider == p)
-                    && r.api_key_name.as_deref() == scope
-                    && r.deleted_at.is_none()
-                {
-                    r.deleted_at = Some(Utc::now());
-                    count += 1;
-                }
-            }
-            Ok(count)
-        }
+        self.delete_session_selection(
+            key,
+            SessionSelection {
+                runtime,
+                provider,
+                scope: SessionScope::Owner(scope),
+                subagents: SessionSubagents::Include,
+            },
+        )
+        .await
     }
     /// 完了時刻と id の昇順で cursor を排他的に適用する。最大 100 行、scope=None は匿名行。
     pub async fn export_interactions(
@@ -742,4 +799,32 @@ fn stats<'a>(rows: impl Iterator<Item = &'a InteractionRecord>) -> StatsSummary 
         s.tokens_out += i64::from(r.tokens_out.unwrap_or(0));
     }
     s
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn record_route_updates_unresolved_interaction_once() {
+        let repo = SessionRepository::new(StoragePool::memory());
+        let id = repo
+            .record_received(InteractionRecord {
+                conversation_key: Some("pool-turn".into()),
+                model: "pool".into(),
+                provider: None,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(repo.record_route(id, "codex", "member").await.unwrap());
+        assert!(!repo.record_route(id, "codex", "member").await.unwrap());
+        let detail = repo
+            .get_session_detail("pool-turn", None, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.interactions[0].provider.as_deref(), Some("codex"));
+        assert_eq!(detail.interactions[0].model, "member");
+    }
 }

@@ -126,3 +126,18 @@ v=read();reply(v,{{'stopReason':'end_turn'}})
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn turn_without_approval_still_times_out() {
+    use kotoyose_runtime::{RuntimeError, drivers::run_with_turn_deadline};
+    use std::time::Duration;
+
+    tokio::time::pause();
+    let timeout = Duration::from_secs(1);
+    let start = tokio::time::Instant::now();
+    assert!(matches!(
+        run_with_turn_deadline(std::future::pending::<()>(), timeout, None).await,
+        Err(RuntimeError::Timeout)
+    ));
+    assert!((timeout..=timeout + Duration::from_millis(1)).contains(&start.elapsed()));
+}

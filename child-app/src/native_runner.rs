@@ -1,6 +1,7 @@
 //! mTLS の既存 mux に接続する、プロセスを持たない Rust runner。
 mod collect;
 pub(crate) mod declarations;
+mod events;
 mod instructions;
 mod login;
 pub(crate) mod official;
@@ -15,8 +16,9 @@ use crate::{
     state::{self, InstallSource, Policy, Settings},
 };
 use anyhow::{Context, Result, bail, ensure};
+use events::event_frame;
 use futures_util::StreamExt;
-use kotoyose_domain::{ApprovalMode, AuthConfig, Surface, TurnEvent};
+use kotoyose_domain::{ApprovalMode, AuthConfig, Surface};
 use kotoyose_protocol::{ProviderDeclaration, StatusOperation, parse_declaration};
 use kotoyose_runtime::{
     AcpDriver, AgentDriver, ApprovalRegistry, ClaudeDriver, CodexDriver, OpenAiDriver,
@@ -166,6 +168,23 @@ fn policy(home: &Path) -> Result<Policy> {
     Ok(policy)
 }
 
+fn turn_approvals(
+    registry: Arc<ApprovalRegistry>,
+    principal: String,
+    preset: &Value,
+) -> Result<TurnApprovals> {
+    let timeout = match preset.get("approval_timeout_seconds") {
+        Some(value) => Duration::from_secs(
+            value
+                .as_u64()
+                .filter(|&seconds| seconds > 0)
+                .context("approval_timeout_seconds must be a positive integer")?,
+        ),
+        None => registry.timeout(),
+    };
+    Ok(TurnApprovals::with_timeout(registry, principal, timeout))
+}
+
 async fn execute(
     home: &Path,
     fingerprint: &str,
@@ -191,10 +210,11 @@ async fn execute(
                 request.conversation_key = format!("{fingerprint}:stream:{id}");
                 runtime.sessions.remove(&request.conversation_key);
             }
-            request.approvals = Some(Arc::new(TurnApprovals::new(
+            request.approvals = Some(Arc::new(turn_approvals(
                 registry,
                 format!("{fingerprint}:{id}"),
-            )));
+                &payload["preset"],
+            )?));
             let mut stream = runtime.run_with_driver(driver.as_ref(), request).await?;
             let mut terminal = false;
             let mut text = String::new();
@@ -206,7 +226,7 @@ async fn execute(
                     kind
                 };
                 terminal = matches!(kind, "result" | "error" | "done");
-                emit(sender, Frame::try_new(id, kind, body)?).await?;
+                emit(sender, events::bounded_frame(id, kind, body)?).await?;
                 if terminal {
                     break;
                 }
@@ -641,31 +661,6 @@ fn resolve_turn(
             read_only_mounts: Vec::new(),
         },
     ))
-}
-
-fn event_frame(event: TurnEvent, text: &mut String) -> Result<(&'static str, Value)> {
-    let body = serde_json::to_value(&event)?;
-    Ok(match event {
-        TurnEvent::TextDelta { text: delta } => {
-            ensure!(
-                text.len() + delta.len() <= crate::frame::MAX_RECORD / 2,
-                "turn text exceeds result capacity"
-            );
-            text.push_str(&delta);
-            ("delta", json!({"text":delta}))
-        }
-        TurnEvent::ToolCall { .. } => ("tool_call", body),
-        TurnEvent::PermissionRequest { .. } => ("permission_request", body),
-        TurnEvent::Done {
-            runtime_session_id,
-            finish_reason,
-        } => (
-            "result",
-            json!({"text":text,"runtime_session_id":runtime_session_id,"finish_reason":finish_reason}),
-        ),
-        TurnEvent::Error { .. } => ("error", body),
-        _ => ("turn_event", body),
-    })
 }
 
 /// PATH と Windows の既定保存先を探す。未検出時は元のコマンド名を返す。

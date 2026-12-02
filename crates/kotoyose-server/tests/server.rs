@@ -775,3 +775,174 @@ async fn provider_declarations_offer_upload_and_delete() {
         cursor["platforms"]
     );
 }
+
+async fn live_session(state: &AppState, key: &str) -> Arc<kotoyose_server::turns::LiveTurn> {
+    seed(state, "admin", key, "prompt").await;
+    let lease = state.turns.reserve("admin", key).unwrap();
+    state.turns.start_reserved(
+        kotoyose_server::turns::TurnMeta {
+            owner: "admin".into(),
+            conversation_key: key.into(),
+            interaction_id: 1,
+            model: "fast".into(),
+            request_id: "request".into(),
+            context_breakdown: Default::default(),
+            requested_pool: None,
+        },
+        lease,
+        |_, _| Box::pin(futures_util::stream::pending()),
+    )
+}
+
+#[tokio::test]
+async fn turn_with_invalid_console_effort_is_unprocessable() {
+    let app = router(app_state(fixture(), None));
+    let response = send(
+        &app,
+        admin(
+            "POST",
+            "/admin/chat/completions",
+            Some(json!({
+                "model": "fast",
+                "reasoning_effort": "invalid",
+                "messages": [{"role": "user", "content": "hi"}],
+            })),
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn delete_live_session_conflicts() {
+    let state = app_state(fixture(), None);
+    live_session(&state, "nested/key").await;
+    let app = router(state);
+    let response = send(
+        &app,
+        admin("DELETE", "/admin/sessions/nested%2Fkey", None, true),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        body_json(response).await["error"]["code"],
+        "turn_in_progress"
+    );
+}
+
+#[tokio::test]
+async fn session_list_reports_live_status() {
+    let state = app_state(fixture(), None);
+    live_session(&state, "live").await;
+    seed(&state, "admin", "idle", "prompt").await;
+    let app = router(state);
+    let response = send(&app, admin("GET", "/admin/sessions", None, false)).await;
+    let body = body_json(response).await;
+    for (key, active, status) in [
+        ("live", true, json!("running")),
+        ("idle", false, Value::Null),
+    ] {
+        let row = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["conversation_key"] == key)
+            .unwrap();
+        assert_eq!(row["is_active"], active);
+        assert_eq!(row["live_status"], status);
+        assert!(row.get("live_status").is_some());
+    }
+}
+
+#[tokio::test]
+async fn session_settings_put_validates_and_delete_clears_settings() {
+    let state = app_state(fixture(), None);
+    let app = router(state.clone());
+    for (key, path) in [("nested/key", "nested%2Fkey"), ("settings", "settings")] {
+        seed(&state, "admin", key, "prompt").await;
+        let put = |effort| {
+            admin(
+                "PUT",
+                "/admin/sessions/settings",
+                Some(json!({
+                    "conversation_key": key, "cwd": "/unchecked/../cwd", "reasoning_effort": effort
+                })),
+                true,
+            )
+        };
+        assert_eq!(
+            send(&app, put("max")).await.status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            send(&app, put("invalid")).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let path = format!("/admin/sessions/{path}");
+        let before = body_json(send(&app, admin("GET", &path, None, false)).await).await;
+        assert_eq!(
+            before["settings"],
+            json!({"cwd":"/unchecked/../cwd","reasoning_effort":"max"})
+        );
+        assert_eq!(
+            send(&app, admin("DELETE", &path, None, true))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        let after = body_json(send(&app, admin("GET", &path, None, false)).await).await;
+        assert_eq!(
+            after["settings"],
+            json!({"cwd":null,"reasoning_effort":null})
+        );
+        assert_eq!(after["turns"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn runtime_filtered_session_detail_and_delete_match_the_admin_list() {
+    let state = app_state(fixture(), None);
+    let start = chrono::Utc::now();
+    for (offset, owner, runtime) in [
+        (0, None, None),
+        (1, Some("admin"), None),
+        (2, Some("admin"), Some("older")),
+        (3, Some("admin"), Some("latest")),
+    ] {
+        state
+            .sessions
+            .record_received(InteractionRecord {
+                conversation_key: Some("folded".into()),
+                api_key_name: owner.map(str::to_owned),
+                runtime_session_id: runtime.map(str::to_owned),
+                received_at: start + chrono::Duration::seconds(offset),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+    let app = router(state);
+    let list = body_json(send(&app, admin("GET", "/admin/sessions", None, false)).await).await;
+    let latest = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["runtime_session_id"] == "latest")
+        .unwrap();
+    assert_eq!(latest["turn_count"], 3);
+    let path = "/admin/sessions/folded?runtime_session_id=latest&provider=claude";
+    let detail = body_json(send(&app, admin("GET", path, None, false)).await).await;
+    assert_eq!(detail["turns"].as_array().unwrap().len(), 3);
+    assert_eq!(detail["turns"][0]["runtime_session_id"], Value::Null);
+    assert_eq!(detail["turns"][2]["runtime_session_id"], "latest");
+    assert_eq!(
+        send(&app, admin("DELETE", path, None, true)).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let list = body_json(send(&app, admin("GET", "/admin/sessions", None, false)).await).await;
+    let rows = list["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["runtime_session_id"], "older");
+    assert_eq!(rows[0]["turn_count"], 1);
+}

@@ -1,10 +1,60 @@
+import { api } from "../../core/api.js";
 import { el, svgEl } from "../../core/dom.js";
 import { errorLine } from "../../components/states.js";
 import { pathPicker } from "../../components/path-picker.js";
 import { aliasInfo, pickInitialModel, savePreferredModel, availableModels } from "./helpers.js";
 import { formatBytes, readAttachments } from "./attachments.js";
 
-const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+import { REASONING_EFFORTS } from "../../core/reasoning-effort.js";
+const CWD_INPUT_DEBOUNCE_MS = 250;
+
+function createSettingsSaver(chat) {
+  let saveSeq = 0;
+  let debounceTimer = null;
+  let hasSettingsError = false;
+
+  async function saveNow() {
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (!chat.conversationKey || typeof api.putSessionSettings !== "function") return;
+    const seq = ++saveSeq;
+    try {
+      await api.putSessionSettings({
+        conversation_key: chat.conversationKey,
+        cwd: chat.cwdValue.trim() || null,
+        reasoning_effort: chat.effortValue || null,
+      });
+      if (!chat.isAlive?.() || seq !== saveSeq) return;
+      if (hasSettingsError) {
+        hasSettingsError = false;
+        chat.errorArea?.replaceChildren();
+      }
+    } catch (err) {
+      if (!chat.isAlive?.() || seq !== saveSeq) return;
+      hasSettingsError = true;
+      chat.errorArea?.replaceChildren(errorLine(err?.message || "Could not save session settings"));
+    }
+  }
+
+  function scheduleSave() {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      void saveNow();
+    }, CWD_INPUT_DEBOUNCE_MS);
+  }
+
+  function cancelPending() {
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+  }
+
+  return { saveNow, scheduleSave, cancelPending };
+}
 
 function buildModelSelect(chat) {
   const { config } = chat;
@@ -36,7 +86,7 @@ function buildModelSelect(chat) {
 }
 
 /** The Options toggle and the bar it reveals (cwd, reasoning effort); installs `chat.syncCwdControls`. */
-function buildOptions(chat) {
+function buildOptions(chat, settingsSaver) {
   const { config } = chat;
   const toggle = el("button", {
     type: "button", class: "btn btn-sm", "aria-expanded": "false", "aria-controls": "chat-options-bar",
@@ -44,8 +94,16 @@ function buildOptions(chat) {
   const cwdSlot = el("div", { class: "chat-cwd-slot" });
   const effortSelect = el("select", { class: "input", "aria-label": "Reasoning effort" },
     el("option", { value: "" }, "Default effort"),
-    ...EFFORT_LEVELS.map((lvl) => el("option", { value: lvl }, lvl)));
-  effortSelect.addEventListener("change", () => { chat.effortValue = effortSelect.value; });
+    ...REASONING_EFFORTS.map((lvl) => el("option", { value: lvl }, lvl)));
+  effortSelect.value = chat.effortValue || "";
+  effortSelect.addEventListener("change", () => {
+    chat.effortValue = effortSelect.value;
+    chat.updateHeader?.();
+    void settingsSaver.saveNow();
+  });
+  chat.syncEffortControl = () => {
+    effortSelect.value = chat.effortValue || "";
+  };
 
   const bar = el("div", { class: "chat-options", id: "chat-options-bar", hidden: true },
     el("label", { class: "field chat-opt-cwd" }, el("span", { class: "field-label" }, "Working directory (cwd)"), cwdSlot),
@@ -55,6 +113,11 @@ function buildOptions(chat) {
     bar.hidden = !bar.hidden;
     toggle.setAttribute("aria-expanded", String(!bar.hidden));
   });
+
+  chat.closeOptions = () => {
+    bar.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+  };
 
   chat.syncCwdControls = function() {
     const info = aliasInfo(config, chat.modelSelect.value);
@@ -68,13 +131,24 @@ function buildOptions(chat) {
       placeholder: isChild ? (roots[0] || "Child workspace path…") : (preset?.cwd || "Default working directory"),
       "aria-label": "Working directory",
     });
-    input.addEventListener("input", () => { chat.cwdValue = input.value; });
+    input.addEventListener("input", () => {
+      chat.cwdValue = input.value;
+      chat.updateHeader?.();
+      settingsSaver.scheduleSave();
+    });
+    input.addEventListener("change", () => {
+      chat.cwdValue = input.value;
+      chat.updateHeader?.();
+      void settingsSaver.saveNow();
+    });
     const chips = roots.length
       ? el("div", { class: "chips chat-root-chips" }, roots.map((root) => {
         const chip = el("button", { type: "button", class: "btn btn-sm" }, root);
         chip.addEventListener("click", () => {
           chat.cwdValue = root;
           input.value = root;
+          chat.updateHeader?.();
+          void settingsSaver.saveNow();
         });
         return chip;
       }))
@@ -158,10 +232,17 @@ function buildMessageInput(chat, addFiles) {
   const sendBtn = el("button", { type: "submit", class: "btn btn-primary chat-send-btn" }, "Send");
 
   chat.syncSendButton = function() {
-    if (chat.streaming) {
-      sendBtn.textContent = "Stop";
-      sendBtn.className = "btn btn-quiet-danger chat-send-btn";
-      sendBtn.disabled = false;
+    if (chat.forking) {
+      sendBtn.textContent = "Forking…";
+      sendBtn.className = "btn btn-primary chat-send-btn";
+      sendBtn.disabled = true;
+      return;
+    }
+    if (chat.isStreaming?.()) {
+      const stopping = Boolean(chat.isStopping?.());
+      sendBtn.textContent = stopping ? "Stopping…" : "Stop";
+      sendBtn.className = "btn btn-danger chat-send-btn";
+      sendBtn.disabled = stopping;
       return;
     }
     const info = aliasInfo(config, chat.modelSelect.value);
@@ -169,7 +250,7 @@ function buildMessageInput(chat, addFiles) {
     const hasContent = Boolean(chat.textarea.value.trim() || chat.attachments.length);
     sendBtn.textContent = chat.shouldForkOnSend() ? "Fork & Send" : "Send";
     sendBtn.className = "btn btn-primary chat-send-btn";
-    sendBtn.disabled = !chat.modelSelect.value || !hasContent || blockedByImage || Boolean(chat.forkBlockedReason);
+    sendBtn.disabled = Boolean(chat.deleting) || !chat.modelSelect.value || !hasContent || blockedByImage || Boolean(chat.forkBlockedReason);
   };
 
   chat.textarea.addEventListener("input", () => {
@@ -191,7 +272,7 @@ function buildMessageInput(chat, addFiles) {
   chat.textarea.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      if (!chat.streaming && !sendBtn.disabled) void chat.submitMessage();
+      if (!chat.isStreaming?.() && !sendBtn.disabled) void chat.submitMessage();
     }
   });
   return sendBtn;
@@ -205,11 +286,11 @@ function wireComposerForm(chat, addFiles) {
   });
   chat.composerForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (chat.streaming) {
-      chat.activeAbort?.abort();
+    if (chat.isStreaming?.()) {
+      if (!chat.isStopping?.() && !chat.forking) void chat.stopStream?.();
       return;
     }
-    void chat.submitMessage();
+    if (!chat.deleting) void chat.submitMessage();
   });
   chat.modelSelect.addEventListener("change", () => {
     savePreferredModel(chat.modelSelect.value);
@@ -221,8 +302,10 @@ function wireComposerForm(chat, addFiles) {
 }
 
 export function mountComposer(chat) {
+  const settingsSaver = createSettingsSaver(chat);
+  chat.composerCleanup = () => settingsSaver.cancelPending();
   chat.modelSelect = buildModelSelect(chat);
-  const options = buildOptions(chat);
+  const options = buildOptions(chat, settingsSaver);
   const attachments = buildAttachments(chat);
   const sendBtn = buildMessageInput(chat, attachments.addFiles);
 
