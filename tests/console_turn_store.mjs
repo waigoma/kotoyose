@@ -835,3 +835,34 @@ test("turnStore: syncActiveTurns populates resolvedModel from list and preserves
     turnStore._resetForTest();
   }
 });
+
+test("turnStore: clearCompletedProvisionals only clears entries in reloaded list or ended before reload snapshot", async () => {
+  turnStore._resetForTest();
+  const prevStream = api.chatStream;
+  api.chatStream = async () => makeSseResponse([
+    `id: 0\ndata: ${JSON.stringify({ choices: [{ delta: { content: "ok" } }] })}\n\n`,
+    "id: 1\ndata: [DONE]\n\n",
+  ]);
+
+  try {
+    // 1. Entry A completes BEFORE reload snapshot is captured
+    turnStore.start({ conversationKey: "chat:before", body: { model: "m", stream: true, messages: [] }, title: "Before" });
+    await flush();
+
+    const snapshot = turnStore.captureReloadSnapshot();
+
+    // 2. Entry B and Entry C complete AFTER reload snapshot is captured
+    turnStore.start({ conversationKey: "chat:after-missing", body: { model: "m", stream: true, messages: [] }, title: "AfterMissing" });
+    turnStore.start({ conversationKey: "chat:after-present", body: { model: "m", stream: true, messages: [] }, title: "AfterPresent" });
+    await flush();
+
+    // Reload returns only chat:after-present
+    turnStore.clearCompletedProvisionals([{ conversation_key: "chat:after-present" }], snapshot);
+
+    const remainingKeys = turnStore.provisionalSessions().map((s) => s.conversation_key);
+    assert.deepEqual(remainingKeys, ["chat:after-missing"]);
+  } finally {
+    api.chatStream = prevStream;
+    turnStore._resetForTest();
+  }
+});

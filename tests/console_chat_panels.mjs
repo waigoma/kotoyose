@@ -298,7 +298,7 @@ test("trajectory_inspector_shows_diff", async () => {
   const rows = trajPanel.querySelectorAll("button").filter((b) => b.className.includes("chat-traj-row"));
   assert.equal(rows.length, 1, "Trajectory must merge tool_call and tool_result with the same id into one row");
   assert.ok(rows[0].textContent.includes("completed"), "Merged trajectory row must show status");
-  assert.ok(rows[0].textContent.includes("1.0s"), "Merged trajectory row must show duration");
+  assert.ok(!rows[0].textContent.includes("1.0s"), "Gap-derived duration from arrival timestamps must be omitted");
 
   // Select the merged tool row and verify inspector opens with Task 10 diff renderer
   await rows[0].fire("click");
@@ -741,7 +741,7 @@ test("F5_trajectory_omits_fake_sub_threshold_and_single_event_durations_and_mark
       // 1 ms burst gap (Codex arrival artifact) -> must omit duration
       { seq: 0, kind: "tool_call", ts: "2026-12-02T10:00:01.000Z", payload: { type: "tool_call", id: "burst-1", name: "commandExecution", kind: "execute", title: "ls /tmp" } },
       { seq: 1, kind: "tool_result", ts: "2026-12-02T10:00:01.001Z", payload: { type: "tool_result", id: "burst-1", ok: false } },
-      // Real gap (150 ms) -> must show 150ms
+      // Arrival gap (150 ms) without driver timing -> must omit duration
       { seq: 2, kind: "tool_call", ts: "2026-12-02T10:00:02.000Z", payload: { type: "tool_call", id: "real-1", name: "Bash", kind: "execute", title: "wc -l a.txt" } },
       { seq: 3, kind: "tool_result", ts: "2026-12-02T10:00:02.150Z", payload: { type: "tool_result", id: "real-1", ok: true } },
       // Single event without matching call -> must omit duration
@@ -769,8 +769,8 @@ test("F5_trajectory_omits_fake_sub_threshold_and_single_event_durations_and_mark
 
   // Row 0: 1ms burst -> must NOT show "1ms"
   assert.ok(!rows[0].textContent.includes("1ms"), `Burst duration must be omitted; got '${rows[0].textContent}'`);
-  // Row 1: 150ms real gap -> must show "150ms"
-  assert.ok(rows[1].textContent.includes("150ms"), `Real duration must be shown; got '${rows[1].textContent}'`);
+  // Row 1: 150ms arrival gap -> must omit "150ms" (not driver execution time)
+  assert.ok(!rows[1].textContent.includes("150ms"), `Arrival-gap duration must be omitted; got '${rows[1].textContent}'`);
   // Row 2: single event -> must NOT show "0ms"
   assert.ok(!rows[2].textContent.includes("0ms"), `Single-event duration must be omitted; got '${rows[2].textContent}'`);
   // Row 3: open tool on stopped turn -> must show "stopped", not "running"
@@ -781,4 +781,121 @@ test("F5_trajectory_omits_fake_sub_threshold_and_single_event_durations_and_mark
   // Row 5: replayed client timestamps -> omitted
   assert.ok(!rows[5].textContent.includes("50ms"), `Replayed client receivedAt duration must be omitted; got '${rows[5].textContent}'`);
   cleanup();
+});
+
+test("F5_trajectory_renders_explicit_driver_duration_ms_and_omits_gap_derived_durations", async () => {
+  resetMocks();
+  api.sessionDetail = async () => ({
+    title: "Explicit driver durations",
+    turns: [{
+      id: 502,
+      prompt: "Check explicit durations",
+      response: "Done",
+      model: "local-claude",
+      received_at: "2026-12-02T10:00:00.000Z",
+      duration_ms: 6000,
+    }],
+  });
+  api.interactionEvents = async () => ({
+    items: [
+      // Gap-derived 61 ms and 4.2 s arrival timestamps without driver timing -> must omit duration
+      { seq: 0, kind: "tool_call", ts: "2026-12-02T10:00:01.000Z", payload: { type: "tool_call", id: "gap-61", name: "Read", kind: "read", title: "read a.rs" } },
+      { seq: 1, kind: "tool_result", ts: "2026-12-02T10:00:01.061Z", payload: { type: "tool_result", id: "gap-61", ok: true } },
+      { seq: 2, kind: "tool_call", ts: "2026-12-02T10:00:02.000Z", payload: { type: "tool_call", id: "gap-4200", name: "Bash", kind: "execute", title: "cargo check" } },
+      { seq: 3, kind: "tool_result", ts: "2026-12-02T10:00:06.200Z", payload: { type: "tool_result", id: "gap-4200", ok: true } },
+      // Explicit duration_ms < 10 ms -> rendered (not filtered by any min threshold)
+      { seq: 4, kind: "tool_call", ts: "2026-12-02T10:00:07.000Z", payload: { type: "tool_call", id: "exp-fast", name: "Bash", kind: "execute", title: "true" } },
+      { seq: 5, kind: "tool_result", ts: "2026-12-02T10:00:07.001Z", payload: { type: "tool_result", id: "exp-fast", ok: true, duration_ms: 6 } },
+      // Explicit duration_ms multi-second -> rendered
+      { seq: 6, kind: "tool_call", ts: "2026-12-02T10:00:08.000Z", payload: { type: "tool_call", id: "exp-sec", name: "Bash", kind: "execute", title: "sleep 1.5" } },
+      { seq: 7, kind: "tool_result", ts: "2026-12-02T10:00:08.005Z", payload: { type: "tool_result", id: "exp-sec", ok: true, duration_ms: 1500 } },
+      // Explicit driver started_at + ended_at -> rendered
+      { seq: 8, kind: "tool_call", ts: "2026-12-02T10:00:10.000Z", payload: { type: "tool_call", id: "exp-span", name: "Read", kind: "read", title: "read b.rs", started_at: "2026-12-02T10:00:10.000Z" } },
+      { seq: 9, kind: "tool_result", ts: "2026-12-02T10:00:10.010Z", payload: { type: "tool_result", id: "exp-span", ok: true, ended_at: "2026-12-02T10:00:10.250Z" } },
+    ],
+  });
+
+  const cleanup = await renderChat(main, { config, rest: ["chat:traj-explicit"] });
+  await flush();
+  await findTabs(main)[1].fire("click");
+  await flush();
+
+  const trajPanel = findPanels(main)[1];
+  const rows = trajPanel.querySelectorAll("button").filter((b) => b.className.includes("chat-traj-row"));
+  assert.equal(rows.length, 5);
+  assert.ok(!rows[0].textContent.includes("61ms"), `61ms gap-derived duration must be omitted; got '${rows[0].textContent}'`);
+  assert.ok(!rows[1].textContent.includes("4.2s"), `4.2s gap-derived duration must be omitted; got '${rows[1].textContent}'`);
+  assert.ok(rows[2].textContent.includes("6ms"), `Explicit 6ms duration_ms must render; got '${rows[2].textContent}'`);
+  assert.ok(rows[3].textContent.includes("1.5s"), `Explicit 1500ms duration_ms must render; got '${rows[3].textContent}'`);
+  assert.ok(rows[4].textContent.includes("250ms"), `Explicit started_at+ended_at must render 250ms; got '${rows[4].textContent}'`);
+  cleanup();
+});
+
+test("F4_sidebar_reload_race_preserves_provisional_unless_in_list_or_ended_before_reload", async () => {
+  resetMocks();
+  let resolveReload2 = null;
+  let reloadCalls = 0;
+
+  api.sessions = async () => {
+    reloadCalls += 1;
+    if (reloadCalls === 1) return { items: [], total: 0 };
+    if (reloadCalls === 2) {
+      return new Promise((resolve) => { resolveReload2 = resolve; });
+    }
+    return { items: [{ conversation_key: "chat:first-conv", title: "First conv", model: "local-claude" }], total: 1 };
+  };
+
+  let streamSeq = 0;
+  const streams = [];
+  api.chatStream = async () => {
+    const s = createControlledStream(`t-race-${++streamSeq}`);
+    streams.push(s);
+    return s.response;
+  };
+
+  const cleanup = await renderChat(main, { config, rest: [] });
+  await flush();
+  assert.equal(reloadCalls, 1);
+
+  // Finish an initial turn so stream.js triggers reload2 (sessionsCalls === 2, stays pending)
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = "First conv";
+  await ta.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+  streams[0].push({ choices: [{ delta: { content: "Ok" } }] }, 0);
+  streams[0].push("[DONE]", 1);
+  streams[0].close();
+  await flush();
+  assert.equal(reloadCalls, 2);
+
+  // Start and complete a background provisional turn while reload2 is still in flight
+  turnStore.start({
+    conversationKey: "chat:race-bg",
+    body: { model: "local-claude", stream: true, messages: [{ role: "user", content: "Bg race" }] },
+    prompt: "Bg race",
+    title: "Bg race",
+  });
+  await flush();
+  streams[1].push({ choices: [{ delta: { content: "Done" } }] }, 0);
+  streams[1].push("[DONE]", 1);
+  streams[1].close();
+  await flush();
+
+  const sidebarList = main.querySelectorAll("div").find((d) => d.className.includes("chat-sidebar-list"));
+  assert.ok(sidebarList.textContent.includes("Bg race"));
+
+  // reload2 resolves WITHOUT chat:race-bg -> must NOT clear chat:race-bg because it ended AFTER reload2 started
+  resolveReload2({ items: [{ conversation_key: "chat:first-conv", title: "First conv", model: "local-claude" }], total: 1 });
+  await flush();
+  assert.ok(sidebarList.textContent.includes("Bg race"), "Provisional entry that ended after reload started must survive stale reload");
+  cleanup();
+
+  // reload3 starts AFTER chat:race-bg already ended and omits it -> now it clears
+  const cleanup2 = await renderChat(main, { config, rest: [] });
+  await flush();
+  assert.equal(reloadCalls, 3);
+  const sidebarList2 = main.querySelectorAll("div").find((d) => d.className.includes("chat-sidebar-list"));
+  assert.ok(!sidebarList2.textContent.includes("Bg race"), "Provisional entry that ended before reload started must clear when omitted from newer reload");
+  cleanup2();
 });

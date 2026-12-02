@@ -30,12 +30,14 @@ const statusListeners = new Set();
 let openConversationKey = null;
 let lastStatusSnapshot = new Map();
 let unwatchVisibility = null;
+let completionSeq = 0;
 
 function createEntry(record, overrides = {}) {
   return {
     record,
     unread: false,
     provisional: false,
+    completedSeq: null,
     controller: new AbortController(),
     streaming: false,
     cancelRequested: false,
@@ -106,7 +108,15 @@ function emitStatusIfChanged() {
   }
 }
 
+function syncCompletionSeq(entry) {
+  if (!entry) return;
+  if (!isLiveTurnStatus(entry.record.status) && entry.completedSeq === null) {
+    entry.completedSeq = ++completionSeq;
+  }
+}
+
 function emitAll(conversationKey) {
+  syncCompletionSeq(entries.get(conversationKey));
   notifyConversation(conversationKey);
   emitStatusIfChanged();
 }
@@ -412,10 +422,35 @@ export const turnStore = {
     return list;
   },
 
-  /** Clear provisional flags for non-live turns once a fresh server session list has been loaded. */
-  clearCompletedProvisionals() {
-    for (const entry of entries.values()) {
-      if (entry.provisional && !isLiveTurnStatus(entry.record.status)) {
+  /** Capture a monotonic snapshot before starting an unfiltered sidebar session reload. */
+  captureReloadSnapshot() {
+    return { seq: completionSeq, startedAt: Date.now() };
+  },
+
+  /**
+   * Clear provisional flags for non-live turns only when the reloaded session list
+   * includes their conversation key or the turn ended before the reload started.
+   */
+  clearCompletedProvisionals(items = [], reloadSnapshot = null) {
+    const presentKeys = new Set(
+      (Array.isArray(items) ? items : [])
+        .map((item) => (typeof item === "string" ? item : item?.conversation_key))
+        .filter(Boolean),
+    );
+    const sinceSeq = typeof reloadSnapshot?.seq === "number" ? reloadSnapshot.seq : null;
+    const reloadStartedAt = typeof reloadSnapshot?.startedAt === "number"
+      ? reloadSnapshot.startedAt
+      : (typeof reloadSnapshot === "number" ? reloadSnapshot : null);
+
+    for (const [key, entry] of entries) {
+      if (!entry.provisional || isLiveTurnStatus(entry.record.status)) continue;
+      const inList = presentKeys.has(key);
+      const endedBeforeReload = sinceSeq !== null && entry.completedSeq !== null
+        ? entry.completedSeq <= sinceSeq
+        : (reloadStartedAt !== null
+          && typeof entry.record.finishedAt === "number"
+          && entry.record.finishedAt < reloadStartedAt);
+      if (inList || endedBeforeReload) {
         entry.provisional = false;
       }
     }
@@ -521,6 +556,7 @@ export const turnStore = {
     statusListeners.clear();
     openConversationKey = null;
     lastStatusSnapshot = new Map();
+    completionSeq = 0;
     if (unwatchVisibility) {
       unwatchVisibility();
       unwatchVisibility = null;
