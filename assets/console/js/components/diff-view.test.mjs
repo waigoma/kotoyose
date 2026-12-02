@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { installFakeDom } from "../../../../tests/support/fake-dom.mjs";
+import {
+  DIFF_LINE_LIMIT,
+  classifyUnifiedLines,
+  computeLineDiff,
+  renderDiff,
+} from "./diff-view.js";
+
+test("computeLineDiff computes context, removed, and added lines without DOM", () => {
+  const result = computeLineDiff("one\ntwo\nthree", "one\ntwo-updated\nfour\nthree");
+  assert.equal(result.mode, "lines");
+  assert.deepEqual(result.lines, [
+    { type: "context", text: "one", oldLine: 1, newLine: 1 },
+    { type: "remove", text: "two", oldLine: 2, newLine: null },
+    { type: "add", text: "two-updated", oldLine: null, newLine: 2 },
+    { type: "add", text: "four", oldLine: null, newLine: 3 },
+    { type: "context", text: "three", oldLine: 3, newLine: 4 },
+  ]);
+});
+
+test("computeLineDiff falls back above DIFF_LINE_LIMIT without DOM", () => {
+  assert.equal(DIFF_LINE_LIMIT, 2000);
+  const big = Array.from({ length: DIFF_LINE_LIMIT + 1 }, (_, i) => `line ${i}`).join("\n");
+  const result = computeLineDiff(big, "changed");
+  assert.equal(result.mode, "fallback");
+  assert.equal(result.oldLineCount, DIFF_LINE_LIMIT + 1);
+  assert.equal(result.newLineCount, 1);
+});
+
+test("classifyUnifiedLines categorizes diff headers, hunks, additions, deletions, and context", () => {
+  const parsed = classifyUnifiedLines("--- a/f.js\n+++ b/f.js\n@@ -1,2 +1,2 @@\n same\n-old\n+new");
+  assert.deepEqual(parsed, [
+    { type: "meta", text: "--- a/f.js" },
+    { type: "meta", text: "+++ b/f.js" },
+    { type: "hunk", text: "@@ -1,2 +1,2 @@" },
+    { type: "context", text: " same" },
+    { type: "remove", text: "-old" },
+    { type: "add", text: "+new" },
+  ]);
+});
+
+const isDiffLine = (el) => el.className.split(/\s+/).includes("diff-line");
+
+test("renders_added_and_removed_lines", () => {
+  installFakeDom();
+  const node = renderDiff({
+    path: "src/<app>.js",
+    old_text: "const a = 1;\nconst b = 2;\n<script>alert(1)</script>",
+    new_text: "const a = 1;\nconst b = 3;\nconst c = 4;",
+  });
+
+  assert.ok(node.textContent.includes("src/<app>.js"));
+  const lines = node.querySelectorAll("div").filter(isDiffLine);
+  const removed = lines.filter((el) => el.className.includes("diff-line--remove"));
+  const added = lines.filter((el) => el.className.includes("diff-line--add"));
+  const context = lines.filter((el) => el.className.includes("diff-line--context"));
+
+  assert.equal(context.length, 1);
+  assert.equal(removed.length, 2);
+  assert.equal(added.length, 2);
+  assert.ok(removed.some((el) => el.textContent.includes("-") && el.textContent.includes("const b = 2;")));
+  assert.ok(removed.some((el) => el.textContent.includes("<script>alert(1)</script>")));
+  assert.ok(added.some((el) => el.textContent.includes("+") && el.textContent.includes("const b = 3;")));
+  assert.ok(added.some((el) => el.textContent.includes("+") && el.textContent.includes("const c = 4;")));
+  assert.equal(node.querySelectorAll("script").length, 0, "Untrusted text must stay textContent");
+});
+
+test("falls_back_for_huge_input", () => {
+  installFakeDom();
+  const hugeOld = Array.from({ length: 2005 }, (_, i) => `old line ${i}`).join("\n");
+  const hugeNew = Array.from({ length: 2005 }, (_, i) => `new line ${i}`).join("\n");
+  const node = renderDiff({ path: "big.txt", old_text: hugeOld, new_text: hugeNew });
+
+  const lineRows = node.querySelectorAll("div").filter(isDiffLine);
+  assert.equal(lineRows.length, 0, "Huge diff must not compute line-by-line LCS rows");
+  const pres = node.querySelectorAll("pre");
+  assert.equal(pres.length, 2, "Fallback must render separate old and new blocks");
+  assert.ok(node.textContent.includes("Old"));
+  assert.ok(node.textContent.includes("New"));
+  assert.ok(pres[0].textContent.includes("old line 0"));
+  assert.ok(pres[1].textContent.includes("new line 2004"));
+});
+
+test("renderDiff renders unified diff as-is with colouring and omits absent path", () => {
+  installFakeDom();
+  const node = renderDiff({
+    unified: "@@ -1 +1 @@\n-before\n+after",
+  });
+
+  const pathHeaders = node.querySelectorAll("div").filter((el) => el.className.includes("diff-head"));
+  assert.equal(pathHeaders.length, 0, "Absent path must not invent a placeholder header");
+  const lines = node.querySelectorAll("div").filter(isDiffLine);
+  assert.equal(lines.length, 3);
+  assert.ok(lines[0].className.includes("diff-line--hunk"));
+  assert.ok(lines[1].className.includes("diff-line--remove"));
+  assert.ok(lines[2].className.includes("diff-line--add"));
+  assert.equal(lines[1].textContent, "-before");
+  assert.equal(lines[2].textContent, "+after");
+});

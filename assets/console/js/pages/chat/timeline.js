@@ -5,17 +5,53 @@ import { errorLine } from "../../components/states.js";
 import { rowMeta } from "../../components/list.js";
 import { durationLabel, timeLabel, tokenPair } from "../../core/format.js";
 import { renderMarkdown } from "../../components/markdown.js";
+import {
+  buildToolRow,
+  isIgnoredTimelineEvent,
+  isThinkingEvent,
+  mergeToolEntry,
+  normalizeToolEvent,
+} from "./tool-row.js";
 
 export function buildToolTimeline() {
   const items = new Map();
+  const openIds = new Set();
+  let thinkingText = "";
+
+  const thinkingBody = el("pre", { class: "chat-thinking-body mono" });
+  const thinkingSummary = el("summary", { class: "chat-thinking-summary" }, "Thinking");
+  const thinkingDetails = el("details", { class: "chat-thinking", hidden: true }, thinkingSummary, thinkingBody);
+
   const list = el("ul", { class: "chat-activity-list" });
   const summary = el("summary", { class: "chat-activity-summary" }, "Activity");
-  const details = el("details", { class: "chat-activity", hidden: true }, summary, list);
+  const activityDetails = el("details", { class: "chat-activity", hidden: true }, summary, list);
 
-  function render() {
+  const wrapper = el("div", { class: "chat-timeline", hidden: true }, thinkingDetails, activityDetails);
+
+  function syncVisibility() {
+    wrapper.hidden = thinkingDetails.hidden && activityDetails.hidden;
+  }
+
+  function renderThinking() {
+    thinkingDetails.hidden = !thinkingText;
+    thinkingBody.textContent = thinkingText || "";
+    syncVisibility();
+  }
+
+  function handleRowToggle(id, isOpen) {
+    if (!id) return;
+    if (isOpen) openIds.add(id);
+    else openIds.delete(id);
+  }
+
+  function renderActivity() {
     const all = [...items.values()];
-    details.hidden = all.length === 0;
-    if (!all.length) return;
+    activityDetails.hidden = all.length === 0;
+    syncVisibility();
+    if (!all.length) {
+      list.replaceChildren();
+      return;
+    }
     const active = all.filter((entry) => entry.status === "in_progress" || entry.status === "pending").length;
     const failed = all.filter((entry) => entry.status === "failed").length;
     const label = active > 0
@@ -24,52 +60,53 @@ export function buildToolTimeline() {
         ? `Activity · ${all.length} events (${failed} failed)`
         : `Activity · ${all.length} ${all.length === 1 ? "event" : "events"}`;
     summary.textContent = label;
-    list.replaceChildren(...all.map((entry) => {
-      const tone = entry.status === "failed"
-        ? "negative"
-        : entry.status === "completed"
-          ? "positive"
-          : "warning";
-      return el("li", { class: "chat-activity-item" },
-        dot(tone),
-        entry.toolKind ? el("span", { class: "place-tag" }, entry.toolKind) : null,
-        el("span", { class: "chat-activity-title" }, entry.title || entry.kind || "event"),
-        entry.status ? el("span", { class: "mono small muted" }, entry.status) : null,
-        entry.detail ? el("span", { class: "small muted" }, entry.detail) : null);
-    }));
+    list.replaceChildren(...all.map((entry) => buildToolRow(entry, {
+      isOpen: openIds.has(entry.id),
+      onToggle: handleRowToggle,
+    })));
+  }
+
+  function ingestEvent(raw, fallbackPrefix) {
+    const ev = normalizeToolEvent(raw);
+    if (isThinkingEvent(ev.eventKind)) {
+      if (typeof ev.text === "string" && ev.text) {
+        thinkingText += ev.text;
+        renderThinking();
+      }
+      return false;
+    }
+    if (isIgnoredTimelineEvent(ev.eventKind)) return false;
+
+    const key = ev.id || `${fallbackPrefix}-${items.size + 1}`;
+    const prev = items.get(key) || {};
+    items.set(key, mergeToolEntry(prev, { ...ev, id: key }));
+    return true;
   }
 
   return {
-    node: details,
-    open(isOpen = true) { details.open = isOpen; },
+    node: wrapper,
+    open(isOpen = true) { activityDetails.open = isOpen; },
+    setThinking(text) {
+      const next = typeof text === "string" ? text : "";
+      if (next === thinkingText) return;
+      thinkingText = next;
+      renderThinking();
+    },
     addEvent(ev) {
-      const id = ev.tool_call_id || ev.call_id || ev.request_id || `ev-${items.size + 1}`;
-      const prev = items.get(id) || {};
-      items.set(id, {
-        kind: ev.kind || prev.kind,
-        toolKind: ev.tool_kind || ev.tool_name || prev.toolKind,
-        title: ev.title || ev.summary || prev.title || ev.kind,
-        status: ev.status || prev.status || (ev.kind === "tool_call" ? "in_progress" : null),
-        detail: ev.kind === "tool_call_update" && ev.summary && ev.summary !== ev.status ? ev.summary : prev.detail,
-      });
-      render();
+      if (ingestEvent(ev, "ev")) renderActivity();
     },
     setHistorical(events) {
       items.clear();
+      openIds.clear();
+      thinkingText = "";
+      renderThinking();
       for (const ev of events || []) {
-        const key = ev.payload?.tool_call_id || ev.payload?.tool_use_id || `hist-${ev.seq ?? items.size}`;
-        const prev = items.get(key) || {};
-        items.set(key, {
-          kind: ev.kind || prev.kind,
-          toolKind: ev.tool_name || prev.toolKind,
-          title: ev.summary || ev.tool_name || ev.kind || prev.title,
-          status: ev.kind === "tool_result" ? (ev.payload?.is_error ? "failed" : "completed") : (prev.status || null),
-          detail: null,
-        });
+        ingestEvent(ev, `hist-${ev?.seq ?? items.size}`);
       }
-      render();
+      renderActivity();
     },
     count: () => items.size,
+    hasContent: () => items.size > 0 || Boolean(thinkingText),
   };
 }
 
@@ -141,8 +178,9 @@ export function renderHistoricalTurn(turn) {
     eventsBtn = el("button", { type: "button", class: "btn btn-sm chat-events-toggle" }, "Activity");
     eventsBtn.addEventListener("click", async () => {
       if (loadedEvents) {
+        if (!timeline.hasContent()) return;
         timeline.node.hidden = !timeline.node.hidden;
-        if (!timeline.node.hidden) timeline.open(true);
+        if (!timeline.node.hidden && timeline.count() > 0) timeline.open(true);
         return;
       }
       eventsBtn.disabled = true;
@@ -150,10 +188,14 @@ export function renderHistoricalTurn(turn) {
       try {
         const res = await api.interactionEvents(turn.id);
         loadedEvents = true;
-        const list = (res && res.items) || [];
+        const list = (res && (res.items || res.events)) || [];
         if (list.length) {
           timeline.setHistorical(list);
-          timeline.open(true);
+          if (!timeline.hasContent()) {
+            eventsBtn.textContent = "No activity";
+            return;
+          }
+          if (timeline.count() > 0) timeline.open(true);
           eventsBtn.textContent = `Activity (${list.length})`;
         } else {
           eventsBtn.textContent = "No activity";

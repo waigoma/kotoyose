@@ -875,4 +875,113 @@ test("historical_stopped_turn_renders_stopped_note_and_attachment_only_passes_ti
   turnStore._resetForTest();
 });
 
+async function runStreamFrames(frames, promptText = "Run") {
+  resetChatMocks();
+  turnStore._resetForTest();
+  const sse = createControlledSse(new Map([["x-kotoyose-turn-id", `t-${Date.now()}`]]));
+  api.chatStream = async () => sse.response;
+  const cleanup = await renderChat(main, { config, rest: [] });
+  await flush();
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = promptText;
+  await ta.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+  frames.forEach((f, idx) => sse.push(`id: ${idx}\ndata: ${typeof f === "string" ? f : JSON.stringify(f)}\n\n`));
+  sse.push(`id: ${frames.length}\ndata: [DONE]\n\n`);
+  sse.close();
+  await flush();
+  return cleanup;
+}
+
+test("tool_update_merges_into_call_row", async () => {
+  const cleanup = await runStreamFrames([
+    { object: "kotoyose.event", kind: "tool_call", id: "tc-exec-1", name: "Bash", tool_kind: "execute", title: "Run tests", status: "in_progress", input: { command: "cargo test --workspace" } },
+    { object: "kotoyose.event", kind: "tool_call_update", id: "tc-exec-1", ok: true, summary: "Tests passed", output: { text: "test result: ok", exit_code: 0 } },
+    { object: "kotoyose.event", kind: "tool_call", id: "tc-edit-1", name: "Edit", tool_kind: "edit", title: "Edit main.rs", input: { path: "src/main.rs", old_text: "old_line()", new_text: "new_line()" } },
+    { object: "kotoyose.event", kind: "tool_call_update", id: "tc-edit-1", ok: true, summary: "Updated src/main.rs", output: { diffs: [{ path: "src/main.rs", old_text: "old_line()", new_text: "new_line()" }] } },
+    { choices: [{ delta: { content: "All done." } }] },
+  ], "Run checks and edit");
+
+  const rows = main.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item"));
+  assert.equal(rows.length, 2, "tool_call_update must merge into its tool_call row keyed by id");
+  assert.equal(rows.flatMap((li) => li.querySelectorAll("details")).length, 2, "Each tool row must be collapsible");
+  assert.ok(rows[0].textContent.includes("$ cargo test --workspace"), "Execute input must render as shell line");
+  assert.ok(rows[0].querySelectorAll("pre").some((p) => p.textContent.includes("test result: ok")), "Output text must render in <pre>");
+  assert.ok(rows[0].textContent.includes("exit 0"), "Exit code must render when present");
+  assert.ok(rows[1].querySelectorAll("div").some((d) => d.className.includes("diff-line--remove") && d.textContent.includes("old_line()")));
+  assert.ok(rows[1].querySelectorAll("div").some((d) => d.className.includes("diff-line--add") && d.textContent.includes("new_line()")));
+  cleanup();
+
+  // Also verify historical path via GET /admin/interactions/{id}/events uses the same row builder
+  resetChatMocks();
+  api.sessionDetail = async () => ({ title: "History tools", turns: [{ id: 88, prompt: "Inspect", response: "Done", model: "local-claude" }] });
+  api.interactionEvents = async () => ({
+    items: [
+      { seq: 0, kind: "tool_call", tool_name: "Read", payload: { type: "tool_call", id: "h-1", name: "Read", kind: "read", title: "Read Cargo.toml", status: "in_progress", input: { path: "Cargo.toml", limit: 20 } } },
+      { seq: 1, kind: "tool_result", tool_name: "Read", summary: "Read 20 lines", payload: { type: "tool_result", id: "h-1", ok: true, summary: "Read 20 lines", output: { text: "[package]\nname = \"kotoyose\"" } } },
+    ],
+  });
+  const cleanupHist = await renderChat(main, { config, rest: ["chat:hist-tools"] });
+  await flush();
+  await main.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle")).fire("click");
+  await flush();
+  const histRows = main.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item"));
+  assert.equal(histRows.length, 1, "Historical tool_result must merge into tool_call by payload.id");
+  assert.ok(histRows[0].textContent.includes('"path": "Cargo.toml"'), "Non-execute/edit input must render pretty JSON");
+  assert.ok(histRows[0].querySelectorAll("pre").some((p) => p.textContent.includes("[package]")));
+  cleanupHist();
+  turnStore._resetForTest();
+});
+
+test("thinking_is_single_block", async () => {
+  const cleanup = await runStreamFrames([
+    { object: "kotoyose.event", kind: "thinking_delta", text: "First thought. " },
+    { object: "kotoyose.event", kind: "thinking_delta", text: "Second thought." },
+    { choices: [{ delta: { content: "Final answer" } }] },
+  ], "Think first");
+
+  const thinkingBlocks = main.querySelectorAll("details").filter((d) => d.className.includes("chat-thinking"));
+  assert.equal(thinkingBlocks.length, 1, "Thinking must render as one collapsible block per turn");
+  assert.equal(thinkingBlocks[0].querySelector("summary")?.textContent, "Thinking");
+  assert.ok(thinkingBlocks[0].textContent.includes("First thought. Second thought."));
+  assert.equal(main.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item")).length, 0);
+  cleanup();
+
+  // Also verify historical thinking_delta events collapse into a single Thinking block
+  resetChatMocks();
+  api.sessionDetail = async () => ({ title: "History thinking", turns: [{ id: 89, prompt: "Think", response: "Answer", model: "local-claude" }] });
+  api.interactionEvents = async () => ({
+    items: [
+      { seq: 0, kind: "thinking_delta", payload: { type: "thinking_delta", text: "Hist A " } },
+      { seq: 1, kind: "thinking_delta", payload: { type: "thinking_delta", text: "Hist B" } },
+    ],
+  });
+  const cleanupHist = await renderChat(main, { config, rest: ["chat:hist-think"] });
+  await flush();
+  await main.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle")).fire("click");
+  await flush();
+  const histThinking = main.querySelectorAll("details").filter((d) => d.className.includes("chat-thinking") && !d.hidden);
+  assert.equal(histThinking.length, 1, "Historical thinking_delta events must render as one collapsible block");
+  assert.equal(histThinking[0].querySelector("summary")?.textContent, "Thinking");
+  assert.ok(histThinking[0].textContent.includes("Hist A Hist B"));
+  assert.equal(main.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item")).length, 0);
+  cleanupHist();
+  turnStore._resetForTest();
+});
+
+test("truncated_output_notice", async () => {
+  const cleanup = await runStreamFrames([
+    { object: "kotoyose.event", kind: "tool_call", id: "tc-trunc", name: "Bash", tool_kind: "execute", title: "Dump huge log", input: { command: "cat huge.log" } },
+    { object: "kotoyose.event", kind: "tool_call_update", id: "tc-trunc", ok: true, summary: "Completed", output: { text: "partial output...", exit_code: 0, truncated: true } },
+  ], "Truncate output");
+
+  const rows = main.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item"));
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].textContent, /truncated/i, "Truncated output must display a truncated notice");
+  assert.ok(rows[0].querySelectorAll("div").some((d) => d.className.includes("notice")), "Truncated notice must use notice helper");
+  cleanup();
+  turnStore._resetForTest();
+});
+
 console.log("Console chat tests passed");

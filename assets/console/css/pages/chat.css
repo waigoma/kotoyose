@@ -302,6 +302,15 @@
   font-size: 11px;
 }
 
+.chat-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat-timeline[hidden] { display: none; }
+
+.chat-thinking,
 .chat-activity {
   border: 1px solid var(--hairline-soft);
   border-radius: 8px;
@@ -310,12 +319,29 @@
   font-size: 12px;
 }
 
+.chat-thinking[hidden],
 .chat-activity[hidden] { display: none; }
 
+.chat-thinking-summary,
 .chat-activity-summary {
   cursor: pointer;
   color: var(--text-2);
   font-weight: 500;
+}
+
+.chat-thinking-body {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--hairline-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 260px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
 }
 
 .chat-activity-list {
@@ -324,19 +350,193 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .chat-activity-item {
+  display: block;
+}
+
+.chat-tool-row {
+  border: 1px solid var(--hairline-soft);
+  border-radius: 6px;
+  background: var(--card);
+  padding: 5px 8px;
+}
+
+.chat-tool-summary {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  cursor: pointer;
+  list-style: none;
+}
+
+.chat-tool-row.is-empty > .chat-tool-summary {
+  cursor: default;
 }
 
 .chat-activity-title {
   color: var(--text);
   overflow-wrap: anywhere;
+}
+
+.chat-tool-exit {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--page);
+  color: var(--text-2);
+}
+
+.chat-tool-exit.is-error {
+  border-color: rgba(229, 72, 77, 0.45);
+  color: var(--negative);
+}
+
+.chat-tool-summary-text {
+  overflow-wrap: anywhere;
+}
+
+.chat-tool-body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-tool-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.chat-tool-label {
+  font-weight: 500;
+}
+
+.chat-tool-shell,
+.chat-tool-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--page);
+  border: 1px solid var(--hairline-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 280px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.chat-tool-diffs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ── Diff viewer (used in tool rows) ──────────────── */
+
+.diff-view {
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--page);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.diff-head {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--hairline-soft);
+  background: var(--card);
+}
+
+.diff-path {
+  font-size: 12px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.diff-lines {
+  overflow-x: auto;
+  padding: 6px 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.diff-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-line--add {
+  background: rgba(76, 195, 138, 0.12);
+  color: var(--positive);
+}
+
+.diff-line--remove {
+  background: rgba(229, 72, 77, 0.12);
+  color: var(--negative);
+}
+
+.diff-line--hunk {
+  background: rgba(96, 165, 250, 0.1);
+  color: var(--text-2);
+}
+
+.diff-line--meta { color: var(--text-3); }
+
+.diff-gutter {
+  flex: none;
+  width: 1ch;
+  user-select: none;
+  opacity: 0.85;
+}
+
+.diff-code { flex: 1 1 auto; min-width: 0; }
+
+.diff-fallback {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.diff-fallback-blocks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.diff-block {
+  border: 1px solid var(--hairline-soft);
+  border-radius: 6px;
+  background: var(--card);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.diff-block-label {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.diff-block-pre {
+  margin: 0;
+  padding: 8px;
+  max-height: 280px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .chat-approvals-wrap:empty { display: none; }

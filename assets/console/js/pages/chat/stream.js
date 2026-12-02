@@ -116,10 +116,16 @@ function createTurnView(chat, conversationKey, record) {
     renderedEventCount: 0,
     renderedApprovals: new Map(),
     renderedText: null,
+    renderedThinking: "",
     showingThinkingPlaceholder: false,
     wasLive: isLiveTurnStatus(record.status),
     finalized: false,
     sync(nextRecord) {
+      if ((nextRecord.thinking || "") !== this.renderedThinking) {
+        this.renderedThinking = nextRecord.thinking || "";
+        timeline.setThinking(this.renderedThinking);
+      }
+
       while (this.renderedEventCount < nextRecord.events.length) {
         timeline.addEvent(nextRecord.events[this.renderedEventCount++]);
         timeline.open(true);
