@@ -77,7 +77,9 @@ export async function renderChat(main, { config, rest }) {
     },
     onChange(tabId) {
       chat.refreshInsights();
-      if (tabId === "trajectory" || tabId === "context") {
+      if (tabId === "chat") {
+        chat.scrollToBottomIfPinned?.();
+      } else if (tabId === "trajectory" || tabId === "context") {
         void chat.sessionEvents.ensureAllEvents();
       }
     },
@@ -112,7 +114,11 @@ export async function renderChat(main, { config, rest }) {
   chat.refreshInsights();
 
   sidebar.restore();
-  const tasks = [chat.loadSessions(), turnStore.syncActiveTurns()];
+  const sessionsPromise = chat.loadSessions();
+  const tasks = [
+    sessionsPromise,
+    turnStore.syncActiveTurns({ knownSessionKeys: sessionsPromise }),
+  ];
   if (chat.conversationKey) {
     chat.messagesEl.replaceChildren(loadingState("Loading conversation…"));
     tasks.push((async () => {
@@ -157,6 +163,7 @@ export async function renderChat(main, { config, rest }) {
   return function cleanup() {
     unsubscribeSessionEvents();
     sidebar.cleanup();
+    chat.conversationCleanup?.();
     chat.composerCleanup?.();
     chat.streamCleanup?.();
     turnStore.setOpenConversation(null);

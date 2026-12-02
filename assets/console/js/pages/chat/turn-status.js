@@ -66,6 +66,19 @@ export function isLiveTurnStatus(status) {
   return Boolean(TURN_STATUS_META[status]?.active);
 }
 
+/** エラーイベントのペイロードがユーザーによるキャンセル（停止）を表すかを判定する。 */
+export function isCancelledError(payload) {
+  if (!payload || typeof payload !== "object") return false;
+  const code = typeof payload.code === "string" ? payload.code.toLowerCase() : "";
+  if (CANCELLED_ERROR_CODES.has(code)) return true;
+
+  const rawMessage = typeof payload.message === "string"
+    ? payload.message
+    : (typeof payload.error === "string" ? payload.error : "");
+  const msg = rawMessage.trim().toLowerCase();
+  return CANCELLED_ERROR_MESSAGES.has(msg);
+}
+
 /** Determine whether a turn/summary record represents a user-cancelled (stopped) turn. */
 export function isCancelledTurn(turn, events = null) {
   if (!turn || typeof turn !== "object") return false;
@@ -86,9 +99,8 @@ export function isCancelledTurn(turn, events = null) {
       const raw = events[i];
       const payload = raw?.payload && typeof raw.payload === "object" ? raw.payload : raw;
       const kind = payload?.type || raw?.kind || "";
-      if (kind === "error") {
-        const evCode = typeof payload?.code === "string" ? payload.code.toLowerCase() : "";
-        if (CANCELLED_ERROR_CODES.has(evCode)) return true;
+      if (kind === "error" && isCancelledError(payload)) {
+        return true;
       }
     }
   }

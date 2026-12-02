@@ -2,6 +2,7 @@
 // Pure DOM-free module: delegates frame reduction to ./turn-reducer.js and SSE transport to ./turn-transport.js.
 
 import { api } from "../../core/api.js";
+import { derivePromptTitle } from "./helpers.js";
 import { notifications } from "./notifications.js";
 import {
   TURN_STATUS,
@@ -153,7 +154,9 @@ function executeEffects(entry, effects) {
         `approval:${effect.requestId}`,
       );
     } else if (effect.type === "notify_failed") {
-      entry.unread = !isOpenAndVisible(record.conversationKey);
+      const visible = isOpenAndVisible(record.conversationKey);
+      entry.unread = !visible;
+      if (visible && record.turnId) notifications.markTurnRead(record.turnId);
       maybeNotifyBackground(
         record,
         "Turn failed",
@@ -189,7 +192,9 @@ function startStream(entry, openInitial) {
     onComplete: () => {
       const visible = isOpenAndVisible(key);
       applyRecordCompleted(entry, visible ? TURN_STATUS.COMPLETED : TURN_STATUS.DONE_UNREAD);
-      if (!visible) {
+      if (visible) {
+        if (entry.record.turnId) notifications.markTurnRead(entry.record.turnId);
+      } else {
         const preview = (entry.record.text || "").trim().slice(0, 140) || notificationSubject(entry.record, "Response ready");
         maybeNotifyBackground(entry.record, "Reply ready", preview, `done:${entry.record.turnId || key}`);
       }
@@ -200,8 +205,9 @@ function startStream(entry, openInitial) {
     },
     onFail: (err) => {
       const message = err?.message || String(err);
-      const unread = !isOpenAndVisible(key);
-      applyRecordFailed(entry, message, { markUnread: unread });
+      const visible = isOpenAndVisible(key);
+      applyRecordFailed(entry, message, { markUnread: !visible });
+      if (visible && entry.record.turnId) notifications.markTurnRead(entry.record.turnId);
       maybeNotifyBackground(entry.record, "Turn failed", message, `failed:${entry.record.turnId || key}`);
       emitAll(key);
     },
@@ -212,7 +218,14 @@ function startStream(entry, openInitial) {
   return promise;
 }
 
-function seedEntryFromTurn(item) {
+function toKeySet(source) {
+  if (!source) return null;
+  if (source instanceof Set) return source;
+  if (Array.isArray(source)) return new Set(source.filter(Boolean));
+  return null;
+}
+
+function seedEntryFromTurn(item, knownSessionKeys = null) {
   const key = item.conversation_key;
   if (!key) return;
   const existing = entries.get(key);
@@ -267,7 +280,11 @@ function seedEntryFromTurn(item) {
   }
 
   const visible = isOpenAndVisible(key);
-  const resolvedStatus = normalizedStatus === TURN_STATUS.COMPLETED && !visible
+  if (visible && item.turn_id) {
+    notifications.markTurnRead(item.turn_id);
+  }
+  const seen = visible || (item.turn_id ? notifications.isTurnRead(item.turn_id) : false);
+  const resolvedStatus = normalizedStatus === TURN_STATUS.COMPLETED && !seen
     ? TURN_STATUS.DONE_UNREAD
     : normalizedStatus;
   const record = createTurnRecord({
@@ -282,22 +299,28 @@ function seedEntryFromTurn(item) {
   });
   applyTurnListItem(record, item);
   record.finishedAt = Date.now();
-  const unread = normalizedStatus !== TURN_STATUS.STOPPED && !visible;
+  const unread = normalizedStatus !== TURN_STATUS.STOPPED && !seen;
   entries.set(key, createEntry(record, { unread }));
   emitAll(key);
 
-  // Backend TurnSummary reports cancelled turns as status="failed" without error_code;
-  // reconcile via interaction metadata when available so sidebar never shows a red Failed dot.
+  // 一覧項目に error_code が無い旧応答だけ interaction 詳細で補完する。
+  // 削除済み会話の 404 を避けるため、セッション一覧に含まれるキーのみ照会する。
+  const hasErrorCode = typeof item.error_code === "string" && item.error_code.trim().length > 0;
   if (
     normalizedStatus === TURN_STATUS.FAILED
-    && item.error_code == null
+    && !hasErrorCode
     && item.error_message == null
     && item.interaction_id != null
+    && knownSessionKeys != null
     && typeof api.interaction === "function"
   ) {
     const turnId = item.turn_id;
-    void Promise.resolve()
-      .then(() => api.interaction(item.interaction_id))
+    void Promise.resolve(knownSessionKeys)
+      .then((resolvedKeys) => {
+        const keySet = toKeySet(resolvedKeys);
+        if (!keySet || !keySet.has(key)) return null;
+        return api.interaction(item.interaction_id);
+      })
       .then((detail) => {
         if (detail && isCancelledTurn(detail)) {
           const current = entries.get(key);
@@ -409,7 +432,7 @@ export const turnStore = {
       const rec = entry.record;
       const live = isLiveTurnStatus(rec.status);
       if (!live && !entry.provisional) continue;
-      const fallbackTitle = (rec.prompt || "").split("\n")[0].trim().slice(0, 80) || key;
+      const fallbackTitle = derivePromptTitle(rec.prompt) || key;
       list.push({
         conversation_key: key,
         title: rec.title || fallbackTitle,
@@ -482,6 +505,9 @@ export const turnStore = {
       entry.record.status = TURN_STATUS.COMPLETED;
       changed = true;
     }
+    if (!isLiveTurnStatus(entry.record.status) && entry.record.turnId) {
+      notifications.markTurnRead(entry.record.turnId);
+    }
     if (changed) emitAll(conversationKey);
   },
 
@@ -524,7 +550,7 @@ export const turnStore = {
     emitAll(conversationKey);
   },
 
-  async syncActiveTurns() {
+  async syncActiveTurns({ knownSessionKeys = null } = {}) {
     if (typeof api.chatTurns !== "function") return [];
     let res;
     try {
@@ -534,7 +560,7 @@ export const turnStore = {
     }
     const turns = Array.isArray(res?.turns) ? res.turns : [];
     for (const item of turns) {
-      seedEntryFromTurn(item);
+      seedEntryFromTurn(item, knownSessionKeys);
     }
     return turns;
   },

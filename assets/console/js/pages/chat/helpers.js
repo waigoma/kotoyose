@@ -1,7 +1,18 @@
 import { encodeSegment } from "../../core/api.js";
 const IMAGE_UNSUPPORTED_DRIVERS = new Set(["acp", "cli.acp", "cli.print", "openai.chat"]);
 const STORAGE_MODEL_KEY = "kotoyose.chat.model";
+const PROMPT_TITLE_MAX_CHARS = 120;
 export const enc = encodeSegment;
+
+/** サーバー側 prompt_title と同じ規則（最初の非空行をトリムし 120 文字以内）で会話タイトルを導出する。 */
+export function derivePromptTitle(text) {
+  const line = String(text || "")
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .find((part) => part.length > 0);
+  if (!line) return "";
+  return Array.from(line).slice(0, PROMPT_TITLE_MAX_CHARS).join("");
+}
 
 export function chatHash(conversationKey = null) {
   return conversationKey ? `#/chat/${enc(conversationKey)}` : "#/chat";
