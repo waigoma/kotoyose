@@ -1,8 +1,13 @@
 // Pure turn state reducer (no DOM, no fetch/api, no timers, no notifications).
 
-import { TURN_STATUS } from "./turn-status.js";
+import { TURN_STATUS, isCancelledError } from "./turn-status.js";
 import { mergeUsage } from "./chat-metrics.js";
-import { appendTextDelta, createTextBlockState, markTextBlockStart } from "./tool-event.js";
+import {
+  appendTextDelta,
+  createTextBlockState,
+  markTextBlockStart,
+  trajectoryRowCategory,
+} from "./tool-event.js";
 
 /** Precedence for deriving `resolvedModel`: header > first differing chunk > turns list. */
 const RESOLVED_MODEL_PRIORITY = Object.freeze({
@@ -175,11 +180,13 @@ function applyPermissionRequest(entry, parsed, frameSeq, effects) {
 }
 
 function recordEventLog(entry, ev, frameSeq) {
+  const category = trajectoryRowCategory(ev?.kind);
+  if (!category) return;
   const record = entry.record;
   const receivedAt = Date.now();
   const replayed = isReplayedFrame(entry, frameSeq);
   const seq = frameSeq ?? null;
-  if (ev.kind === "thinking_delta") {
+  if (category === "thinking") {
     if (typeof ev.text !== "string" || !ev.text) return;
     const prev = record.eventLog[record.eventLog.length - 1];
     if (prev && prev.kind === "thinking") {
@@ -190,7 +197,6 @@ function recordEventLog(entry, ev, frameSeq) {
     record.eventLog.push({ kind: "thinking", text: ev.text, seq, receivedAt, replayed });
     return;
   }
-  if (ev.kind === "text_delta" || ev.kind === "text_block_start") return;
   record.eventLog.push({ ...ev, seq, receivedAt, replayed });
 }
 
@@ -212,7 +218,6 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
       if (parsed.context_breakdown && typeof parsed.context_breakdown === "object") {
         record.contextBreakdown = parsed.context_breakdown;
       }
-      recordEventLog(entry, { ...parsed, kind: "turn_started" }, frameSeq);
       record.insightsVersion += 1;
       if (entry.cancelRequested && record.turnId) {
         effects.push({ type: "trigger_cancel" });
@@ -275,10 +280,15 @@ export function applyTurnFrame(entry, frame) {
     record.cancelling = false;
     record.finishedAt = Date.now();
     record.insightsVersion += 1;
-    if (parsed.error.code === "cancelled") {
+    if (isCancelledError(parsed.error)) {
       record.status = TURN_STATUS.STOPPED;
       record.error = null;
       entry.unread = false;
+      recordEventLog(
+        entry,
+        { kind: "error", message: parsed.error.message || "turn cancelled", code: parsed.error.code || "cancelled" },
+        frame.id,
+      );
       return { control: "cancelled", effects: [] };
     }
     record.error = parsed.error.message || "Chat stream failed";

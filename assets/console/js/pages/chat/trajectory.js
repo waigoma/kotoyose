@@ -12,18 +12,12 @@ import {
   formatToolStatus,
   formatToolTitle,
   isEntryFailed,
-  isThinkingEvent,
   mergeToolEntry,
   normalizeToolEvent,
+  trajectoryRowCategory,
 } from "./tool-event.js";
 import { renderToolDetail } from "./tool-row.js";
-
-const TOOL_EVENT_KINDS = new Set([
-  "tool_call",
-  "tool_call_update",
-  "tool_result",
-  "subagent_progress",
-]);
+import { TURN_STATUS, TURN_STATUS_META, isCancelledError } from "./turn-status.js";
 
 function extractExplicitDurationMs(payload, fallbackStartedAt = null) {
   if (!payload || typeof payload !== "object") return null;
@@ -72,13 +66,13 @@ function summarizeToolRowTitle(toolEntry, fallbackKind) {
 }
 
 function summarizeEventTitle(kind, payload, toolEntry) {
-  if (TOOL_EVENT_KINDS.has(kind)) {
+  if (trajectoryRowCategory(kind) === "tool") {
     return summarizeToolRowTitle(toolEntry, kind);
   }
   if (kind === "thinking") return summarizeThinking(payload?.text);
-  if (kind === "turn_started") return "Turn started";
   if (kind === "permission_request") return payload?.title || payload?.tool_kind || "Approval requested";
   if (kind === "usage") return summarizeUsage(payload);
+  if (kind === TURN_STATUS.STOPPED) return TURN_STATUS_META[TURN_STATUS.STOPPED].label;
   if (kind === "error") return payload?.message || payload?.error || "Error";
   return payload?.title || payload?.summary || kind || "event";
 }
@@ -97,11 +91,12 @@ export function buildTurnTrajectoryRows(summary, turnIndex) {
     const ev = normalizeToolEvent(raw);
     const payload = extractRawPayload(raw);
     const kind = ev.eventKind;
-    if (!kind || kind === "text_delta" || kind === "text_block_start") continue;
+    const category = trajectoryRowCategory(kind);
+    if (!category) continue;
 
     const timestamp = toEpochMs(raw?.created_at ?? raw?.ts ?? raw?.timestamp ?? raw?.receivedAt) ?? summary.startedAt;
 
-    if (isThinkingEvent(kind)) {
+    if (category === "thinking") {
       const text = typeof ev.text === "string" ? ev.text : "";
       if (!text) continue;
       const prev = rows[rows.length - 1];
@@ -128,7 +123,7 @@ export function buildTurnTrajectoryRows(summary, turnIndex) {
       continue;
     }
 
-    if (TOOL_EVENT_KINDS.has(kind)) {
+    if (category === "tool") {
       const callKey = ev.id || null;
       const existing = callKey ? toolRowsById.get(callKey) : null;
       const merged = mergeToolEntry(existing?.toolEntry || {}, { ...ev, id: callKey });
@@ -174,14 +169,17 @@ export function buildTurnTrajectoryRows(summary, turnIndex) {
       continue;
     }
 
-    const rowStatus = ev.status || null;
-    const isError = kind === "error";
+    // キャンセル起因の error は共有の stopped ステータスへ写像し、赤いエラー表示にしない。
+    const isStopped = category === "error" && isCancelledError(payload);
+    const rowKind = isStopped ? TURN_STATUS.STOPPED : kind;
+    const rowStatus = isStopped ? null : (ev.status || null);
+    const isError = category === "error" && !isStopped;
 
     rows.push({
-      key: `t${turnIndex}-${kind}-${rows.length}`,
-      kind,
-      displayKind: kind,
-      title: summarizeEventTitle(kind, payload, null),
+      key: `t${turnIndex}-${rowKind}-${rows.length}`,
+      kind: rowKind,
+      displayKind: rowKind,
+      title: summarizeEventTitle(rowKind, payload, null),
       status: rowStatus,
       durationMs: null,
       isError,
@@ -236,11 +234,7 @@ const INSPECTOR_BODY_RENDERERS = Object.freeze({
   permission_request: (row) => el("div", { class: "chat-tool-section" },
     el("div", { class: "chat-tool-label small muted" }, "Approval request"),
     el("pre", { class: "chat-tool-pre mono" }, JSON.stringify(row.raw || {}, null, 2))),
-  turn_started: (row) => (row.raw?.context_breakdown
-    ? el("div", { class: "chat-tool-section" },
-      el("div", { class: "chat-tool-label small muted" }, "Context breakdown"),
-      el("pre", { class: "chat-tool-pre mono" }, JSON.stringify(row.raw.context_breakdown, null, 2)))
-    : null),
+  [TURN_STATUS.STOPPED]: () => el("p", { class: "muted small" }, TURN_STATUS_META[TURN_STATUS.STOPPED].label),
   error: (row) => errorLine(row.raw?.message || row.title || "Turn error"),
 });
 

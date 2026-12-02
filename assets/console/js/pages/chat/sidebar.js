@@ -101,7 +101,8 @@ export function mountSidebar(chat) {
 
   chat.loadSessions = async function({ append = false } = {}) {
     const seq = ++sidebarFetchSeq;
-    const reloadSnapshot = !append && !sidebarQuery.trim()
+    const isUnfilteredReload = !append && !sidebarQuery.trim();
+    const reloadSnapshot = isUnfilteredReload
       ? turnStore.captureReloadSnapshot()
       : null;
     if (append) {
@@ -110,7 +111,7 @@ export function mountSidebar(chat) {
     }
     try {
       const res = await api.sessions(append ? SESSION_LIMIT : Math.max(SESSION_LIMIT, cachedSessions.length), append ? sessions.length : 0, { q: sidebarQuery });
-      if (!chat.isAlive() || seq !== sidebarFetchSeq) return;
+      if (!chat.isAlive() || seq !== sidebarFetchSeq) return null;
       const items = (res && res.items) || [];
       sessions = append ? [...sessions, ...items] : items;
       sessionsTotal = typeof res?.total === "number" ? res.total : sessions.length;
@@ -120,8 +121,12 @@ export function mountSidebar(chat) {
       if (reloadSnapshot) {
         turnStore.clearCompletedProvisionals(items, reloadSnapshot);
       }
+      return isUnfilteredReload
+        ? new Set(items.map((item) => item?.conversation_key).filter(Boolean))
+        : null;
     } catch {
       // Keep existing list on transient error.
+      return null;
     } finally {
       if (chat.isAlive() && seq === sidebarFetchSeq) {
         loadingMore = false;

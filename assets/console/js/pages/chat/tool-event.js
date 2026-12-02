@@ -17,6 +17,22 @@ const NON_ROW_EVENT_KINDS = new Set([
   "permission_request",
 ]);
 const THINKING_EVENT_KINDS = new Set(["thinking_delta", "thinking"]);
+
+/**
+ * ライブ (eventLog) と履歴 (interaction_events) で共有する Trajectory 行種別テーブル。
+ * ここに記載のない制御イベント (turn_started / done / text_delta / text_block_start 等) は行にしない。
+ */
+export const TRAJECTORY_ROW_KINDS = Object.freeze({
+  thinking_delta: "thinking",
+  thinking: "thinking",
+  tool_call: "tool",
+  tool_call_update: "tool",
+  tool_result: "tool",
+  subagent_progress: "tool",
+  permission_request: "event",
+  usage: "event",
+  error: "error",
+});
 const ACTIVE_STATUSES = new Set(["in_progress", "pending", "running"]);
 const FAILED_STATUSES = new Set(["failed", "error"]);
 const STOPPED_STATUSES = new Set(["stopped", "cancelled", "canceled"]);
@@ -126,6 +142,12 @@ export function isThinkingEvent(eventKind) {
 /** Determine if a normalized event kind should be skipped from the tool timeline list. */
 export function isIgnoredTimelineEvent(eventKind) {
   return NON_ROW_EVENT_KINDS.has(eventKind);
+}
+
+/** イベント種別に対応する Trajectory 行カテゴリを返す（行対象外は null）。 */
+export function trajectoryRowCategory(eventKind) {
+  if (typeof eventKind !== "string" || !eventKind) return null;
+  return Object.hasOwn(TRAJECTORY_ROW_KINDS, eventKind) ? TRAJECTORY_ROW_KINDS[eventKind] : null;
 }
 
 /**

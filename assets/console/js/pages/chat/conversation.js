@@ -6,7 +6,7 @@ import { executionsHref, replaceChatHash } from "./helpers.js";
 import { formatBytes } from "./attachments.js";
 import { TURN_EVENTS_STATE } from "./session-events.js";
 import { renderHistoricalTurn } from "./timeline.js";
-import { isCancelledTurn } from "./turn-status.js";
+import { isCancelledTurn, partitionHistoryTurns } from "./turn-status.js";
 import { turnStore } from "./turn-store.js";
 
 export function mountConversation(chat) {
@@ -46,6 +46,7 @@ export function mountConversation(chat) {
     const detail = el("span", { class: "small muted mono" }, "Checking handoff…");
     chat.handoffBanner.replaceChildren(summary, detail);
     chat.handoffBanner.hidden = false;
+    chat.scrollToBottomIfPinned?.();
     if (typeof api.handoffPreview !== "function") return;
     try {
       const preview = await api.handoffPreview({
@@ -165,15 +166,80 @@ export function mountConversation(chat) {
   chat.errorArea = el("div", { class: "chat-error-area" });
   chat.messagesEl = el("div", { class: "chat-messages", role: "log", "aria-live": "off" });
 
-  function isNearBottom() {
-    if (typeof chat.messagesEl.scrollHeight !== "number") return true;
-    return chat.messagesEl.scrollHeight - chat.messagesEl.scrollTop - chat.messagesEl.clientHeight < 96;
+  let pinnedToBottom = true;
+  let pendingScrollRaf = null;
+  let resizeObserver = null;
+
+  function maxScrollTop() {
+    if (typeof chat.messagesEl.scrollHeight !== "number") return 0;
+    const clientHeight = typeof chat.messagesEl.clientHeight === "number" ? chat.messagesEl.clientHeight : 0;
+    return Math.max(0, chat.messagesEl.scrollHeight - clientHeight);
   }
 
-  chat.scrollToBottom = function(force = false) {
-    if (force || isNearBottom()) {
-      chat.messagesEl.scrollTop = chat.messagesEl.scrollHeight || 0;
+  function isNearBottom() {
+    if (typeof chat.messagesEl.scrollHeight !== "number") return true;
+    return maxScrollTop() - (chat.messagesEl.scrollTop || 0) < 96;
+  }
+
+  function applyScrollToBottom() {
+    chat.messagesEl.scrollTop = maxScrollTop();
+  }
+
+  function cancelPendingScroll() {
+    if (pendingScrollRaf !== null && typeof globalThis.cancelAnimationFrame === "function") {
+      globalThis.cancelAnimationFrame(pendingScrollRaf);
     }
+    pendingScrollRaf = null;
+  }
+
+  // レイアウト確定やコンポーザ高さ変化の後にも最新メッセージが隠れないよう rAF で追従する。
+  function scheduleScrollToBottom() {
+    applyScrollToBottom();
+    cancelPendingScroll();
+    if (typeof globalThis.requestAnimationFrame === "function") {
+      pendingScrollRaf = globalThis.requestAnimationFrame(() => {
+        pendingScrollRaf = null;
+        if (chat.isAlive() && pinnedToBottom) applyScrollToBottom();
+      });
+    }
+  }
+
+  chat.messagesEl.addEventListener("wheel", cancelPendingScroll);
+  chat.messagesEl.addEventListener("touchstart", cancelPendingScroll);
+  chat.messagesEl.addEventListener("pointerdown", cancelPendingScroll);
+  chat.messagesEl.addEventListener("scroll", () => {
+    if (pendingScrollRaf !== null) return;
+    pinnedToBottom = isNearBottom();
+  });
+
+  if (typeof globalThis.ResizeObserver === "function") {
+    resizeObserver = new globalThis.ResizeObserver(() => {
+      if (chat.isAlive() && pinnedToBottom) applyScrollToBottom();
+    });
+    resizeObserver.observe(chat.messagesEl);
+    if (chat.composerForm) resizeObserver.observe(chat.composerForm);
+  }
+
+  chat.scrollToBottomIfPinned = function() {
+    if (pinnedToBottom) scheduleScrollToBottom();
+  };
+
+  chat.scrollToBottom = function(force = false) {
+    if (force) {
+      pinnedToBottom = true;
+      scheduleScrollToBottom();
+      return;
+    }
+    if (pinnedToBottom || isNearBottom()) {
+      pinnedToBottom = true;
+      applyScrollToBottom();
+    }
+  };
+
+  chat.conversationCleanup = function() {
+    cancelPendingScroll();
+    resizeObserver?.disconnect();
+    resizeObserver = null;
   };
 
   chat.renderWelcome = function() {
@@ -184,24 +250,64 @@ export function mountConversation(chat) {
   };
 
   const historicalViewsById = new Map();
+  const historicalEntries = [];
+
+  // 遅延同期や turn_started 到着でライブレコードが既存の履歴ターンを引き継いだ場合、
+  // 重複する履歴バブルとターンエントリを除去する。
+  chat.reconcileLiveTurn = function(record) {
+    if (!record || !chat.turns.length) return false;
+    const { historicalTurns, ownedTurns } = partitionHistoryTurns(chat.turns, record);
+    if (!ownedTurns.length) return false;
+    const ownedSet = new Set(ownedTurns);
+    const ownedPrompt = ownedTurns.find((t) => typeof t.prompt === "string" && t.prompt)?.prompt;
+    if (ownedPrompt && chat.conversationKey) {
+      turnStore.hydratePrompt(chat.conversationKey, ownedPrompt);
+    }
+    chat.turns = historicalTurns;
+    for (let i = historicalEntries.length - 1; i >= 0; i -= 1) {
+      const entry = historicalEntries[i];
+      if (!ownedSet.has(entry.turn)) continue;
+      for (const node of entry.nodes) node.remove();
+      if (entry.turn.id != null) historicalViewsById.delete(entry.turn.id);
+      historicalEntries.splice(i, 1);
+    }
+    chat.sessionEvents?.setTurns(chat.turns);
+    return true;
+  };
 
   chat.hydrateHistoricalTurns = function() {
     if (!chat.sessionEvents) return;
+    // DOM 高さが伸びる前に末尾追従状態を確認する。
+    const shouldKeepBottom = pinnedToBottom || isNearBottom();
+    let hydratedAny = false;
     for (const [turnId, node] of historicalViewsById) {
       const state = chat.sessionEvents.getTurnEventsState(turnId);
       if (state.status === TURN_EVENTS_STATE.LOADED && Array.isArray(state.items)) {
-        node.hydrateEvents?.(state.items);
+        if (node.hydrateEvents?.(state.items)) {
+          hydratedAny = true;
+        }
         const turn = chat.turns.find((t) => t.id === turnId);
         if (turn && isCancelledTurn(turn, state.items) && chat.conversationKey) {
           turnStore.reconcileStopped(chat.conversationKey, turnId);
         }
       }
     }
+    if (hydratedAny && shouldKeepBottom) {
+      pinnedToBottom = true;
+      scheduleScrollToBottom();
+    }
   };
 
   chat.renderTurns = function() {
     historicalViewsById.clear();
+    historicalEntries.length = 0;
     if (!chat.turns.length) {
+      const active = chat.conversationKey ? turnStore.get(chat.conversationKey) : null;
+      if (active) {
+        chat.messagesEl.replaceChildren();
+        chat.refreshInsights?.();
+        return;
+      }
       chat.renderWelcome();
       return;
     }
@@ -218,13 +324,15 @@ export function mountConversation(chat) {
       }
       const rendered = renderHistoricalTurn(turn, { initialEvents, loadEvents });
       const assistantNode = rendered[rendered.length - 1];
+      historicalEntries.push({ turn, nodes: rendered, assistantNode });
       if (turn.id != null && assistantNode?.hydrateEvents) {
         historicalViewsById.set(turn.id, assistantNode);
       }
       return rendered;
     });
+    pinnedToBottom = true;
     chat.messagesEl.replaceChildren(...nodes);
-    chat.scrollToBottom(true);
+    scheduleScrollToBottom();
     chat.refreshInsights?.();
   };
 

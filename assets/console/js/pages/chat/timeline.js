@@ -458,8 +458,9 @@ export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = 
     el("div", { class: "chat-msg-meta" }, rowMeta(metaParts), eventsBtn));
 
   assistantNode.hydrateEvents = (items) => {
-    if (!Array.isArray(items) || loadedEvents) return;
+    if (!Array.isArray(items) || loadedEvents) return false;
     applyLoadedEvents(items, { expand: false });
+    return true;
   };
 
   nodes.push(assistantNode);

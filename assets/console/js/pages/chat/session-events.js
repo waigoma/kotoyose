@@ -6,7 +6,7 @@
 
 import { api } from "../../core/api.js";
 import { computeSessionMetrics, mergeUsage } from "./chat-metrics.js";
-import { isLiveTurnStatus } from "./turn-status.js";
+import { isLiveTurnStatus, isTurnOwnedByLiveRecord } from "./turn-status.js";
 import { turnStore } from "./turn-store.js";
 
 /** Maximum concurrent GET /admin/interactions/{id}/events requests per session. */
@@ -181,6 +181,14 @@ export function createSessionEventsStore({
     const live = conversationKey ? getLiveTurn(conversationKey) : null;
     let matchedLive = false;
     const list = turns.map((turn) => {
+      if (live && isTurnOwnedByLiveRecord(turn, live)) {
+        matchedLive = true;
+        return {
+          _turnRecord: live,
+          id: live.interactionId ?? turn.id ?? null,
+          model: live.model || turn.model || null,
+        };
+      }
       if (
         live
         && (turn._turnRecord === live || (live.interactionId != null && turn.id === live.interactionId))

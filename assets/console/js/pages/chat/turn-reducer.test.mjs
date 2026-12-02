@@ -208,3 +208,79 @@ test("F1 live text_block_start: breaks only on text_block_start, never on tool e
   });
   assert.equal(entry.record.text, "No such file or directory.\n\nDone.\nNext.");
 });
+
+test("G1 & G2: live eventLog and historical interaction_events share row-kind policy and produce identical trajectory rows", async () => {
+  const { buildTurnTrajectoryRows } = await import("./trajectory.js");
+  const { extractTurnSummary } = await import("./chat-metrics.js");
+
+  // 同一のイベント列をライブ (SSE フレーム) と履歴 (interaction_events) の両経路に通す。
+  const liveEntry = makeEntry({ model: "harness-oneshot" });
+  const liveFrames = [
+    { id: 0, event: "kotoyose", data: JSON.stringify({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-eq", context_breakdown: { system_prompt_tokens: 100 } }) },
+    { id: 1, event: "kotoyose", data: JSON.stringify({ object: "kotoyose.event", kind: "thinking_delta", text: "Plan " }) },
+    { id: 2, event: "kotoyose", data: JSON.stringify({ object: "kotoyose.event", kind: "thinking_delta", text: "step." }) },
+    { id: 3, event: "kotoyose", data: JSON.stringify({ object: "kotoyose.event", kind: "tool_call", id: "tc-1", name: "Read", tool_kind: "read", title: "Read", input: { file_path: "/tmp/notes.txt" }, status: "in_progress" }) },
+    { id: 4, event: "kotoyose", data: JSON.stringify({ object: "kotoyose.event", kind: "tool_result", id: "tc-1", ok: true, summary: "ok" }) },
+    { id: 5, event: "kotoyose", data: JSON.stringify({ object: "kotoyose.event", kind: "text_block_start" }) },
+    { id: 6, event: "", data: JSON.stringify({ choices: [{ delta: { content: "Answer." } }] }) },
+    { id: 7, event: "kotoyose", data: JSON.stringify({ object: "kotoyose.event", kind: "usage", prompt_tokens: 6, completion_tokens: 767, context_tokens: 102689 }) },
+    { id: 8, event: "", data: "[DONE]" },
+  ];
+  for (const frame of liveFrames) applyTurnFrame(liveEntry, frame);
+
+  const histEvents = [
+    { seq: 0, kind: "thinking_delta", payload: { type: "thinking_delta", text: "Plan " } },
+    { seq: 1, kind: "thinking_delta", payload: { type: "thinking_delta", text: "step." } },
+    { seq: 2, kind: "tool_call", payload: { type: "tool_call", id: "tc-1", name: "Read", kind: "read", title: "Read", input: { file_path: "/tmp/notes.txt" }, status: "in_progress" } },
+    { seq: 3, kind: "tool_result", payload: { type: "tool_result", id: "tc-1", is_error: false, summary: "ok" } },
+    { seq: 4, kind: "text_delta", payload: { type: "text_delta", text: "Answer." } },
+    { seq: 5, kind: "usage", payload: { type: "usage", prompt_tokens: 6, completion_tokens: 767, context_tokens: 102689 } },
+    { seq: 6, kind: "done", payload: { type: "done", finish_reason: "stop" } },
+  ];
+
+  const liveSummary = extractTurnSummary({ _turnRecord: liveEntry.record, model: "harness-oneshot" });
+  const histSummary = extractTurnSummary({ id: 1, model: "harness-oneshot", status: "completed" }, histEvents);
+
+  const project = (rows) => rows.map((r) => ({
+    kind: r.kind,
+    displayKind: r.displayKind,
+    title: r.title,
+    status: r.status,
+    isError: r.isError,
+  }));
+
+  const liveRows = project(buildTurnTrajectoryRows(liveSummary, 0));
+  const histRows = project(buildTurnTrajectoryRows(histSummary, 0));
+
+  assert.deepEqual(liveRows, histRows, "Live and history trajectory rows must match for the same event sequence");
+  assert.deepEqual(liveRows.map((r) => r.displayKind), ["thinking", "read", "usage"]);
+  assert.equal(liveEntry.record.eventLog.some((e) => e.kind === "turn_started"), false, "turn_started must not become a trajectory row");
+  assert.deepEqual(liveEntry.record.contextBreakdown, { system_prompt_tokens: 100 }, "contextBreakdown must still be preserved");
+
+  // G1: cancelled error maps through shared stopped status in both live and history
+  const cancelledLive = makeEntry({ model: "harness-oneshot" });
+  applyTurnFrame(cancelledLive, {
+    id: 0,
+    event: "",
+    data: JSON.stringify({ error: { code: "cancelled", message: "turn cancelled" } }),
+  });
+  const cancelledHistEvents = [
+    { seq: 0, kind: "error", payload: { type: "error", code: "cancelled", message: "turn cancelled", retryable: false } },
+  ];
+  const cancelledLiveRows = project(buildTurnTrajectoryRows(
+    extractTurnSummary({ _turnRecord: cancelledLive.record, model: "harness-oneshot" }),
+    0,
+  ));
+  const cancelledHistRows = project(buildTurnTrajectoryRows(
+    extractTurnSummary({ id: 2, model: "harness-oneshot", status: "failed", error_message: "turn cancelled" }, cancelledHistEvents),
+    0,
+  ));
+  assert.deepEqual(cancelledLiveRows, cancelledHistRows);
+  assert.deepEqual(cancelledHistRows, [{
+    kind: TURN_STATUS.STOPPED,
+    displayKind: TURN_STATUS.STOPPED,
+    title: "Stopped",
+    status: null,
+    isError: false,
+  }]);
+});

@@ -4,7 +4,7 @@ import { errorLine } from "../../components/states.js";
 import { rowMeta } from "../../components/list.js";
 import { durationLabel, tokenPair } from "../../core/format.js";
 import { renderMarkdown } from "../../components/markdown.js";
-import { newConversationKey, replaceChatHash } from "./helpers.js";
+import { derivePromptTitle, newConversationKey, replaceChatHash } from "./helpers.js";
 import { composeOutgoingContent } from "./attachments.js";
 import { buildToolTimeline, buildApprovalCard } from "./timeline.js";
 import { turnStore, TURN_STATUS, isLiveTurnStatus } from "./turn-store.js";
@@ -273,6 +273,7 @@ export function mountStream(chat) {
 
   function renderRecord(conversationKey, record) {
     if (!chat.isAlive() || chat.conversationKey !== conversationKey || !record) return;
+    chat.reconcileLiveTurn?.(record);
     if (isAlreadyInHistory(chat, record)) {
       maybeRefreshInsights(record);
       chat.syncSendButton();
@@ -347,7 +348,7 @@ export function mountStream(chat) {
     const model = chat.modelSelect.value;
     if (!chat.conversationKey) {
       chat.conversationKey = newConversationKey();
-      chat.sessionTitle = rawText.split("\n")[0].slice(0, 80) || chat.conversationKey;
+      chat.sessionTitle = derivePromptTitle(rawText) || chat.conversationKey;
       replaceChatHash(chat.conversationKey);
     }
     turnStore.setOpenConversation(chat.conversationKey);
