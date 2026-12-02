@@ -5,9 +5,7 @@ use crate::{
     auth::RequireAdmin,
     error::AppError,
     state::AppState,
-    turns::{
-        ContextBreakdown, ConversationLease, FIRST_EVENT_SEQ, LiveTurn, TurnMeta, cancellable,
-    },
+    turns::{ContextBreakdown, ConversationLease, FIRST_EVENT_SEQ, LiveTurn, TurnMeta},
 };
 use axum::{
     Json,
@@ -28,6 +26,7 @@ use std::{
     panic::AssertUnwindSafe,
     sync::{Arc, OnceLock},
 };
+use tokio::sync::watch;
 
 pub(super) const ADMIN_OWNER: &str = "admin";
 const INITIAL_CURSOR: i64 = -1;
@@ -147,7 +146,7 @@ pub(super) struct Selected {
 pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Send>(
     state: Arc<AppState>,
     admission: Admission,
-    execute: impl FnOnce(i64) -> F + Send + 'static,
+    execute: impl FnOnce(i64, watch::Receiver<bool>) -> F + Send + 'static,
     events: EventFrames,
 ) -> Result<Response, AppError> {
     let Admission {
@@ -181,9 +180,18 @@ pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Sen
         let interaction_id = record.id;
         let resolved = Arc::new(OnceLock::new());
         let selected_route = resolved.clone();
+        let mut cancel = cancel;
+        let guard_cancel = cancel.clone();
         let stream = async_stream::stream! {
-            match execute(interaction_id).await {
-                Ok(selected) => {
+            // 選択後のキャンセルはガードが保留テキストを流してから通知する。
+            let started = tokio::select! {
+                biased;
+                _ = cancel.changed() => None,
+                started = execute(interaction_id, guard_cancel) => Some(started),
+            };
+            match started {
+                None => yield crate::turns::cancelled_event(),
+                Some(Ok(selected)) => {
                     let Selected {record, cache_key, mut stream, ..} = selected;
                     live.set_resolved_model(record.model.clone());
                     let _ = selected_route.set(RecordedRoute {cache_key, provider: record.provider, model: record.model});
@@ -191,7 +199,7 @@ pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Sen
                         yield event;
                     }
                 }
-                Err(event) => yield event,
+                Some(Err(event)) => yield event,
             }
         };
         let stream: TurnStream = Box::pin(stream);
@@ -208,7 +216,7 @@ pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Sen
                 }
             }
         });
-        super::transcript::record_stream(state, cancellable(stream, cancel), record, String::new(), Some(resolved))
+        super::transcript::record_stream(state, stream, record, String::new(), Some(resolved))
     });
     let id = turn.turn_id.parse().expect("UUID header");
     let mut response = subscription(turn, INITIAL_CURSOR, events);

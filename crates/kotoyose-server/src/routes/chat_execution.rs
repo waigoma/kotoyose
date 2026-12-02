@@ -1,6 +1,6 @@
 use super::{
     chat_candidates::{Selection, preflight},
-    chat_guard::guarded_stream,
+    chat_guard::guarded_cancellable_stream,
     chat_prepare::{PreparedCandidate, policy_for_place, prepare_candidate},
     chat_start::start_candidate,
     transcript::recorded_stream,
@@ -35,6 +35,8 @@ struct Candidates {
     selection: Selection,
     fixed_conversation: Option<String>,
     admitted_interaction: Option<i64>,
+    /// デタッチ実行時のキャンセル通知。ガードが保留テキストを流してから終了するために渡す。
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 struct Candidate {
@@ -77,6 +79,7 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
         selection: Selection::for_model(&execution.config, &execution.body.model),
         fixed_conversation: None,
         admitted_interaction: None,
+        cancel: None,
     };
     match execution.delivery {
         Delivery::Attached => {
@@ -188,8 +191,9 @@ async fn admit(
     super::turns::launch(
         execution.state.clone(),
         admission,
-        move |interaction_id| async move {
+        move |interaction_id, cancel| async move {
             candidates.admitted_interaction = Some(interaction_id);
+            candidates.cancel = Some(cancel);
             candidates
                 .select(&execution, pending)
                 .await
@@ -289,7 +293,7 @@ impl Candidates {
                 Err(error) => return Err(error.into()),
             };
             match candidate
-                .try_start(execution, prepared, self.selection)
+                .try_start(execution, prepared, self.selection, self.cancel.clone())
                 .await?
             {
                 Attempt::Retry(error) => last_error = Some(error),
@@ -342,6 +346,7 @@ impl Candidate {
         execution: &ExecutionContext,
         mut prepared: PreparedCandidate,
         selection: Selection,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<Attempt, CandidateFailure> {
         let state = &execution.state;
         let timeout = std::time::Duration::from_secs(prepared.request.timeout_seconds);
@@ -353,7 +358,7 @@ impl Candidate {
             .and_then(|pool| pool.cooldown_seconds)
             .unwrap_or(30);
         let mut stream = match start_candidate(execution, &self.name, prepared).await {
-            Ok(stream) => guarded_stream(stream, secrets),
+            Ok(stream) => guarded_cancellable_stream(stream, secrets, cancel),
             Err(error) => {
                 let message = kotoyose_runtime::redact::redact(&error.to_string(), &secrets);
                 let status = if matches!(error, RuntimeError::ChildUnavailable(_)) {
