@@ -436,6 +436,50 @@ test("G5_reopened_conversation_scrolls_to_bottom_after_lazy_summaries_settle", a
   }
 });
 
+test("R1_page_scroll_layout_only_follows_when_the_page_is_at_the_bottom", async () => {
+  resetMocks();
+  const prev = {
+    ro: globalThis.ResizeObserver,
+    doc: globalThis.document,
+    add: globalThis.addEventListener,
+    remove: globalThis.removeEventListener,
+  };
+  let triggerResize = null;
+  const pageListeners = [];
+  globalThis.ResizeObserver = class { constructor(cb) { triggerResize = cb; } observe() {} disconnect() {} };
+  globalThis.addEventListener = (type, fn) => { if (type === "scroll") pageListeners.push(fn); };
+  globalThis.removeEventListener = () => {};
+  const page = { scrollHeight: 2000, clientHeight: 800, scrollTop: 1200 };
+  globalThis.document = { ...(prev.doc || {}), scrollingElement: page };
+  try {
+    api.sessionDetail = async () => ({ title: "Phone", turns: [{ id: 801, prompt: "Hi", response: "Yo", model: "local-claude" }] });
+    const cleanup = await renderChat(main, { config, rest: ["chat:r1-page"] });
+    await flush();
+    const messagesEl = main.querySelectorAll("div").find((d) => d.className.includes("chat-messages"));
+    const last = messagesEl.children.at(-1);
+    let scrolls = 0;
+    last.scrollIntoView = () => { scrolls++; };
+    Object.defineProperty(messagesEl, "lastElementChild", { value: last });
+    messagesEl.scrollHeight = 2000;
+    messagesEl.clientHeight = 2000;
+
+    triggerResize?.();
+    assert.equal(scrolls, 1, "page at the bottom follows growth");
+
+    page.scrollTop = 300; // user scrolls up on the page
+    pageListeners.forEach((fn) => fn());
+    triggerResize?.();
+    triggerResize?.();
+    assert.equal(scrolls, 1, "resize must not move the page while the user is reading above");
+    cleanup();
+  } finally {
+    globalThis.ResizeObserver = prev.ro;
+    globalThis.document = prev.doc;
+    globalThis.addEventListener = prev.add;
+    globalThis.removeEventListener = prev.remove;
+  }
+});
+
 test("G6_header_renders_identically_live_and_after_reload", async () => {
   resetMocks();
   const longPrompt = "Before acting, think it through carefully. Then do exactly this, each sentence as its own separate message: first write the sentence Starting now.";

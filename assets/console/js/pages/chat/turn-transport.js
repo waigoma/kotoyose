@@ -26,8 +26,13 @@ export async function runTurnStream({
 }) {
   let nextSource = openInitial ? "start" : "attach";
   let retries = 0;
+  let seqAtAttempt = getLastSeq();
 
   async function waitRetryOrFail(err) {
+    // 再接続で進捗 (cursor 前進) があれば、その断線は解消済みとして予算を戻す。
+    const seq = getLastSeq();
+    if (seq !== seqAtAttempt) retries = 0;
+    seqAtAttempt = seq;
     if (!getTurnId() || isNonRetryableError(err) || retries >= delays.length) {
       onFail(err);
       return false;

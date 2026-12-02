@@ -44,6 +44,42 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
     tokens.replace_all(&text, REDACTED).into_owned()
 }
 
+/// 切断位置の直前に秘密値が収まりうる範囲 (既知形式の token 長の上限)。
+const TOKEN_TAIL_WINDOW: usize = 2048;
+
+const TOKEN_PREFIXES: [&str; 5] = ["AKIA", "AIza", "eyJ", "glpat-", "kys_"];
+
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "._~+/=-".contains(c)
+}
+
+// 末尾が token の途中で切れている場合だけ、その先頭位置を返す。
+fn truncated_token_start(text: &str) -> Option<usize> {
+    let window_start = text.len().saturating_sub(TOKEN_TAIL_WINDOW);
+    let mut starts = Vec::new();
+    for prefix in TOKEN_PREFIXES {
+        if let Some(start) = text.rfind(prefix)
+            && start >= window_start
+            && text[start + prefix.len()..].chars().all(is_token_char)
+        {
+            starts.push(start);
+        }
+    }
+    if let Some(m) = BEARER_FRAGMENT.find_iter(text).last()
+        && m.end() == text.len()
+        && m.start() >= window_start
+    {
+        starts.push(m.start());
+    }
+    // 秘密鍵は本文が長いので窓を使わず、END に達していない場合だけ対象にする。
+    if let Some(start) = text.rfind("-----BEGIN ")
+        && !text[start..].contains("-----END ")
+    {
+        starts.push(start);
+    }
+    starts.into_iter().min()
+}
+
 /// 途中で切られた文字列の末尾に残った秘密値の接頭部を伏せる。
 pub fn redact_truncated_suffix(text: &str, secrets: &[String]) -> String {
     let mut cut = text.len();
@@ -55,11 +91,7 @@ pub fn redact_truncated_suffix(text: &str, secrets: &[String]) -> String {
             }
         }
     }
-    for prefix in ["-----BEGIN ", "Bearer ", "AKIA", "AIza", "eyJ", "glpat-"] {
-        if let Some(start) = text.rfind(prefix) {
-            cut = cut.min(start);
-        }
-    }
+    cut = cut.min(truncated_token_start(text).unwrap_or(text.len()));
     if cut == text.len() {
         text.to_owned()
     } else {
@@ -398,6 +430,32 @@ mod stream_tests {
 #[cfg(test)]
 mod audit_tests {
     use super::*;
+
+    #[test]
+    fn truncated_suffix_keeps_early_harmless_prefixes() {
+        let text = format!("see eyJ and Bearer ${{token}} then {}", "x".repeat(5000));
+        assert_eq!(redact_truncated_suffix(&text, &[]), text);
+    }
+
+    #[test]
+    fn truncated_suffix_trims_token_cut_at_the_boundary() {
+        for tail in [
+            "eyJabcdefgh",
+            "kys_abc",
+            "BEARER   abcdef",
+            "bearer\tabc",
+            "AKIAAB",
+            "glpat-ab",
+        ] {
+            let text = format!("{} {tail}", "x".repeat(100));
+            assert_eq!(
+                redact_truncated_suffix(&text, &[]),
+                format!("{} [REDACTED]", "x".repeat(100)),
+                "{tail}"
+            );
+        }
+    }
+
     #[test]
     fn additional_secret_formats_and_split_output() {
         for token in [

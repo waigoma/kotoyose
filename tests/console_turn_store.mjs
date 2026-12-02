@@ -9,7 +9,7 @@ const load = (mod) => import(pathToFileURL(join(consoleDir, "js", mod)));
 const { api } = await load("core/api.js");
 const { parseSseBlock, createSseParser, readSseStream } = await load("pages/chat/sse.js");
 const { notifications } = await load("pages/chat/notifications.js");
-const { turnStore, TURN_STATUS } = await load("pages/chat/turn-store.js");
+const { turnStore, TURN_STATUS, isLiveTurnStatus } = await load("pages/chat/turn-store.js");
 const { createTurnRecord, applyTurnFrame, mergeApprovals } = await load("pages/chat/turn-reducer.js");
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -393,12 +393,17 @@ test("turnStore: pending_approvals is authoritative on replay; decided request s
   }
 });
 
-test("turnStore: bounds reconnects even when every connection advances the cursor", async () => {
+async function runReconnectScenario(key, advancing, total) {
   turnStore._resetForTest();
   const previous = api.attachTurn;
   let attempts = 0;
   api.attachTurn = async (_turnId, afterSeq) => {
     const index = attempts++;
+    if (index >= advancing) {
+      assert.equal(afterSeq, advancing - 1);
+      if (index >= total) return makeSseResponse([`id: ${advancing}\ndata: [DONE]\n\n`]);
+      return makeSseResponse([]);
+    }
     assert.equal(afterSeq, index - 1);
     return makeSseResponse([
       `id: ${index}\ndata: ${JSON.stringify({ choices: [{ delta: { content: String(index) } }] })}\n\n`,
@@ -406,22 +411,33 @@ test("turnStore: bounds reconnects even when every connection advances the curso
   };
   try {
     const finished = new Promise((resolve) => {
-      const unsubscribe = turnStore.subscribe("chat:budget", (record) => {
-        if (record.status === TURN_STATUS.FAILED) {
+      const unsubscribe = turnStore.subscribe(key, (record) => {
+        if (!isLiveTurnStatus(record.status)) {
           unsubscribe();
           resolve(record);
         }
       });
     });
-    const record = turnStore.attach({ conversationKey: "chat:budget", turnId: "t-budget", afterSeq: -1 });
+    const record = turnStore.attach({ conversationKey: key, turnId: `t-${key}`, afterSeq: -1 });
     await finished;
-    assert.equal(attempts, 6);
-    assert.equal(record.text, "012345");
-    assert.equal(record.error, "Connection lost");
+    return { attempts, record };
   } finally {
     api.attachTurn = previous;
     turnStore._resetForTest();
   }
+}
+
+test("turnStore: many drops each followed by progress keep the turn going", async () => {
+  const { record } = await runReconnectScenario("chat:budget-progress", 12, 12);
+  assert.ok(!isLiveTurnStatus(record.status) && record.status !== TURN_STATUS.FAILED);
+  assert.equal(record.text, "01234567891011");
+});
+
+test("turnStore: consecutive drops without progress fail as Connection lost", async () => {
+  const { attempts, record } = await runReconnectScenario("chat:budget-stall", 2, 1000);
+  assert.equal(record.status, TURN_STATUS.FAILED);
+  assert.equal(record.error, "Connection lost");
+  assert.equal(attempts, 2 + 5);
 });
 
 test("turnStore: stop ignores repeat clicks, handles rejection, and marks cancelled turn as STOPPED", async () => {
@@ -499,6 +515,7 @@ test("turnStore: stop ignores repeat clicks, handles rejection, and marks cancel
     assert.equal(rec.status, "stopped");
     assert.equal(rec.error, null);
     assert.equal(rec.cancelling, false);
+    assert.equal(rec.cancelError, null);
     assert.equal(shown.length, 0, "Cancelled turn must not fire Turn failed notification");
     assert.equal(turnStore.statuses().has("chat:stop-test"), false);
   } finally {
@@ -858,7 +875,9 @@ test("turnStore: a rejected Stop can be retried", async () => {
     await turnStore.syncActiveTurns();
     await assert.rejects(turnStore.stop("chat:stop-retry"), /Could not stop/);
     assert.equal(turnStore.get("chat:stop-retry").cancelling, false);
+    assert.match(turnStore.get("chat:stop-retry").cancelError, /Could not stop/);
     assert.deepEqual(await turnStore.stop("chat:stop-retry"), { cancelled: true });
+    assert.equal(turnStore.get("chat:stop-retry").cancelError, null);
   } finally {
     api.cancelTurn = previous;
     turnStore._resetForTest();

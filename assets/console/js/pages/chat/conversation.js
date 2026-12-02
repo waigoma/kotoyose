@@ -176,8 +176,17 @@ export function mountConversation(chat) {
     return Math.max(0, chat.messagesEl.scrollHeight - clientHeight);
   }
 
+  // 一覧自体がスクロールしない (スマホ等でページがスクローラ) 場合はページ側の位置で判定する。
+  function isPageNearBottom() {
+    const page = globalThis.document?.scrollingElement;
+    if (!page || typeof page.scrollHeight !== "number") return true;
+    const viewport = typeof page.clientHeight === "number" ? page.clientHeight : 0;
+    return page.scrollHeight - viewport - (page.scrollTop || 0) < 96;
+  }
+
   function isNearBottom() {
     if (typeof chat.messagesEl.scrollHeight !== "number") return true;
+    if (maxScrollTop() === 0) return isPageNearBottom();
     return maxScrollTop() - (chat.messagesEl.scrollTop || 0) < 96;
   }
 
@@ -215,10 +224,16 @@ export function mountConversation(chat) {
   chat.messagesEl.addEventListener("wheel", cancelPendingScroll);
   chat.messagesEl.addEventListener("touchstart", cancelPendingScroll);
   chat.messagesEl.addEventListener("pointerdown", cancelPendingScroll);
-  chat.messagesEl.addEventListener("scroll", () => {
+  function syncPinnedFromScroll() {
     if (pendingScrollRaf !== null) return;
     pinnedToBottom = isNearBottom();
-  });
+  }
+  chat.messagesEl.addEventListener("scroll", syncPinnedFromScroll);
+  // ページがスクローラのときは window の scroll が唯一の手がかり。
+  const onPageScroll = () => {
+    if (maxScrollTop() === 0) syncPinnedFromScroll();
+  };
+  globalThis.addEventListener?.("scroll", onPageScroll, { passive: true });
 
   if (typeof globalThis.ResizeObserver === "function") {
     resizeObserver = new globalThis.ResizeObserver(() => {
@@ -246,6 +261,7 @@ export function mountConversation(chat) {
 
   chat.conversationCleanup = function() {
     cancelPendingScroll();
+    globalThis.removeEventListener?.("scroll", onPageScroll);
     resizeObserver?.disconnect();
     resizeObserver = null;
   };

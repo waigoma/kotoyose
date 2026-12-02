@@ -271,9 +271,17 @@ export function mountStream(chat) {
     }
   }
 
+  let cancelErrorShown = false;
+
   function renderRecord(conversationKey, record) {
     if (!chat.isAlive() || chat.conversationKey !== conversationKey || !record) return;
-    if (record.cancelError) chat.errorArea.replaceChildren(errorLine(record.cancelError));
+    if (record.cancelError) {
+      chat.errorArea.replaceChildren(errorLine(record.cancelError));
+      cancelErrorShown = true;
+    } else if (cancelErrorShown) {
+      chat.errorArea.replaceChildren();
+      cancelErrorShown = false;
+    }
     chat.reconcileLiveTurn?.(record);
     if (isAlreadyInHistory(chat, record)) {
       maybeRefreshInsights(record);

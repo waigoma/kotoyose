@@ -110,6 +110,7 @@ function emitStatusIfChanged() {
 
 function syncCompletionSeq(entry) {
   if (!entry) return;
+  if (!isLiveTurnStatus(entry.record.status)) entry.record.cancelError = null;
   if (!isLiveTurnStatus(entry.record.status) && entry.completedSeq === null) {
     entry.completedSeq = ++completionSeq;
   }
