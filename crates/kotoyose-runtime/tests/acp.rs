@@ -160,3 +160,123 @@ v=read();emit({'jsonrpc':'2.0','id':v['id'],'error':{'code':-32001,'message':'RE
         matches!(events.last(), Some(TurnEvent::Error { code, retryable: true, .. }) if code == "rate_limited")
     );
 }
+
+async fn acp_updates(updates: serde_json::Value, result: serde_json::Value) -> Vec<TurnEvent> {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        &format!(
+            r#"
+v=read();reply(v,{{'protocolVersion':1}})
+v=read();reply(v,{{'sessionId':'s','models':{{'currentModelId':'test-model','availableModels':[{{'modelId':'test-model'}}]}}}})
+v=read();assert v['method']=='session/prompt'
+for update in json.loads({updates:?}):
+ emit({{'jsonrpc':'2.0','method':'session/update','params':{{'sessionId':'s','update':update}}}})
+reply(v,json.loads({result:?}))
+"#,
+            updates = updates.to_string(),
+            result = result.to_string(),
+        ),
+    );
+    let events = collect(
+        AcpDriver::new(vec![binary])
+            .run_turn(request())
+            .await
+            .unwrap(),
+        None,
+    )
+    .await;
+    success(&events, Some("s"));
+    events
+}
+
+use serde_json::json;
+
+#[tokio::test]
+async fn acp_tool_call_raw_input_forwarded() {
+    let input = json!({"path":"file.txt"});
+    let events = acp_updates(
+        json!([
+            {"sessionUpdate":"tool_call","toolCallId":"t","rawInput":input}
+        ]),
+        json!({"stopReason":"end_turn"}),
+    )
+    .await;
+    assert!(
+        events.iter().any(
+            |e| matches!(e, TurnEvent::ToolCall { input: Some(value), .. } if value == &input)
+        )
+    );
+}
+
+#[tokio::test]
+async fn acp_diff_content_becomes_file_diff() {
+    let content = json!([
+        {"type":"content","content":{"type":"text","text":"first"}},
+        {"type":"diff","path":"file.txt","oldText":"old","newText":"new"},
+        {"type":"content","content":{"type":"text","text":"second"}}
+    ]);
+    let events = acp_updates(json!([
+        {"sessionUpdate":"tool_call_update","toolCallId":"ok","status":"completed","content":content,"rawOutput":"ignored"},
+        {"sessionUpdate":"tool_call_update","toolCallId":"err","status":"failed","content":[content[1]],"rawOutput":{"reason":"failure"}}
+    ]), json!({"stopReason":"end_turn"})).await;
+    assert!(events.iter().any(|e| matches!(e, TurnEvent::ToolResult { id, is_error: false, output: Some(output), .. }
+        if id == "ok" && output.text.as_deref() == Some("first\nsecond")
+            && matches!(output.diffs.as_slice(), [diff] if diff.path == "file.txt"
+                && diff.old_text.as_deref() == Some("old") && diff.new_text.as_deref() == Some("new")))));
+    assert!(events.iter().any(|e| matches!(e, TurnEvent::ToolResult { id, is_error: true, output: Some(output), .. }
+        if id == "err" && output.diffs.is_empty() && output.text.as_deref() == Some(r#"{"reason":"failure"}"#))));
+}
+
+#[tokio::test]
+async fn acp_nonterminal_update_emits_no_result() {
+    let events = acp_updates(
+        json!([
+            {"sessionUpdate":"tool_call_update","toolCallId":"t","status":"pending"},
+            {"sessionUpdate":"tool_call_update","toolCallId":"t","status":"in_progress"},
+            {"sessionUpdate":"tool_call_update","toolCallId":"t"}
+        ]),
+        json!({"stopReason":"end_turn"}),
+    )
+    .await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::ToolResult { .. }))
+    );
+}
+
+#[tokio::test]
+async fn acp_usage_update_sets_context_fields() {
+    let updates = json!([
+        {"sessionUpdate":"usage_update","used":3,"size":100},
+        {"sessionUpdate":"usage_update","used":19,"size":200}
+    ]);
+    let events = acp_updates(
+        updates.clone(),
+        json!({"stopReason":"end_turn","usage":{"inputTokens":12,"outputTokens":7}}),
+    )
+    .await;
+    assert!(matches!(
+        events.as_slice(),
+        [
+            TurnEvent::Usage {
+                prompt_tokens: 12,
+                completion_tokens: 7,
+                context_tokens: Some(19),
+                context_window: Some(200),
+                ..
+            },
+            TurnEvent::Done { .. }
+        ]
+    ));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, TurnEvent::Usage { .. }))
+            .count(),
+        1
+    );
+    let events = acp_updates(updates, json!({"stopReason":"end_turn"})).await;
+    assert!(!events.iter().any(|e| matches!(e, TurnEvent::Usage { .. })));
+}

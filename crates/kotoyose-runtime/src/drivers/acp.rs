@@ -1,7 +1,10 @@
-use super::{mounts, permission, prompt, text, transport::JsonProcess};
+use super::{
+    cap_tool_input, cap_tool_output, mounts, permission, prompt, text, transport::JsonProcess,
+    usage,
+};
 use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
-use kotoyose_domain::{AuthConfig, TurnEvent};
+use kotoyose_domain::{AuthConfig, FileDiff, ToolOutput, TurnEvent};
 use serde_json::{Value, json};
 
 /// ACP v1 CLI。command は managed_command の結果も受理する。
@@ -175,10 +178,14 @@ impl AgentDriver for AcpDriver {
                         json!({"sessionId":session,"prompt":[{"type":"text","text":input}]}),
                     )
                     .await?;
+                let mut context_usage = ContextUsage::default();
                 loop {
                     let v = process.read_rpc().await?;
                     if v["id"] == prompt_id && v.get("method").is_none() {
                         let r = super::transport::response(&v)?;
+                        if let Some(event) = token_usage(&r["usage"], context_usage) {
+                            tx.send(event).await.map_err(|_| RuntimeError::Cancelled)?;
+                        }
                         tx.send(TurnEvent::Done {
                             runtime_session_id: Some(session.clone()),
                             finish_reason: text(&r, "stopReason"),
@@ -215,11 +222,13 @@ impl AgentDriver for AcpDriver {
                         } else {
                             process.send(json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"Method not found"}})).await?;
                         }
-                    } else if v["method"] == "session/update"
-                        && matches
-                        && let Some(e) = update(&p["update"])
-                    {
-                        tx.send(e).await.map_err(|_| RuntimeError::Cancelled)?;
+                    } else if v["method"] == "session/update" && matches {
+                        let payload = &p["update"];
+                        if payload["sessionUpdate"] == "usage_update" {
+                            context_usage = ContextUsage::from(payload);
+                        } else if let Some(event) = update(payload) {
+                            tx.send(event).await.map_err(|_| RuntimeError::Cancelled)?;
+                        }
                     }
                 }
             };
@@ -246,23 +255,132 @@ fn update(u: &Value) -> Option<TurnEvent> {
         "agent_thought_chunk" => Some(TurnEvent::ThinkingDelta {
             text: text(&u["content"], "text"),
         }),
-        "tool_call" => Some(TurnEvent::ToolCall {
-            id: text(u, "toolCallId"),
-            name: text(u, "title"),
-            kind: text(u, "kind"),
-            title: text(u, "title"),
-            status: text(u, "status"),
-            input: None,
-        }),
-        "tool_call_update" => Some(TurnEvent::ToolResult {
-            id: text(u, "toolCallId"),
-            is_error: u["status"] == "failed",
-            summary: u["content"].to_string(),
-            output: None,
-        }),
+        "tool_call" => Some(tool_call(u)),
+        "tool_call_update" => tool_result(u),
         _ => None,
     }
 }
+
+fn tool_call(update: &Value) -> TurnEvent {
+    TurnEvent::ToolCall {
+        id: text(update, "toolCallId"),
+        name: text(update, "title"),
+        kind: text(update, "kind"),
+        title: text(update, "title"),
+        status: text(update, "status"),
+        input: update
+            .get("rawInput")
+            .filter(|input| !input.is_null())
+            .cloned()
+            .map(cap_tool_input),
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum ToolStatus {
+    Completed,
+    Failed,
+}
+
+fn tool_result(update: &Value) -> Option<TurnEvent> {
+    let status = match update["status"].as_str()? {
+        "completed" => ToolStatus::Completed,
+        "failed" => ToolStatus::Failed,
+        _ => return None,
+    };
+    let content = update["content"].as_array().map_or(&[][..], Vec::as_slice);
+    let output = ToolOutput {
+        text: output_text(content, &update["rawOutput"]),
+        diffs: match status {
+            ToolStatus::Completed => content.iter().filter_map(file_diff).collect(),
+            ToolStatus::Failed => Vec::new(),
+        },
+        ..Default::default()
+    };
+    let output = (output != ToolOutput::default()).then(|| cap_tool_output(output));
+    Some(TurnEvent::ToolResult {
+        id: text(update, "toolCallId"),
+        is_error: status == ToolStatus::Failed,
+        summary: output
+            .as_ref()
+            .and_then(|output| output.text.clone())
+            .unwrap_or_default(),
+        output,
+    })
+}
+
+fn output_text(content: &[Value], raw_output: &Value) -> Option<String> {
+    let chunks: Vec<_> = content
+        .iter()
+        .filter_map(|item| {
+            let block = &item["content"];
+            if item["type"] == "content" && block["type"] == "text" {
+                block["text"].as_str()
+            } else {
+                None
+            }
+        })
+        .collect();
+    if !chunks.is_empty() {
+        return Some(chunks.join("\n"));
+    }
+    match raw_output {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        value => Some(value.to_string()),
+    }
+}
+
+fn file_diff(item: &Value) -> Option<FileDiff> {
+    if item["type"] != "diff" {
+        return None;
+    }
+    Some(FileDiff {
+        path: item["path"].as_str()?.to_owned(),
+        old_text: item["oldText"].as_str().map(str::to_owned),
+        new_text: item["newText"].as_str().map(str::to_owned),
+        ..Default::default()
+    })
+}
+
+#[derive(Default)]
+struct ContextUsage {
+    used: Option<u64>,
+    size: Option<u64>,
+}
+
+impl From<&Value> for ContextUsage {
+    fn from(update: &Value) -> Self {
+        Self {
+            used: update["used"].as_u64(),
+            size: update["size"].as_u64(),
+        }
+    }
+}
+
+fn token_usage(totals: &Value, context: ContextUsage) -> Option<TurnEvent> {
+    // 必須のターン合計が揃う場合だけ、コンテキスト使用量も送る。
+    totals["inputTokens"]
+        .as_u64()
+        .or_else(|| totals["input_tokens"].as_u64())
+        .or_else(|| totals["prompt_tokens"].as_u64())?;
+    totals["outputTokens"]
+        .as_u64()
+        .or_else(|| totals["output_tokens"].as_u64())
+        .or_else(|| totals["completion_tokens"].as_u64())?;
+    let mut event = usage(totals);
+    if let TurnEvent::Usage {
+        context_tokens,
+        context_window,
+        ..
+    } = &mut event
+    {
+        *context_tokens = context.used;
+        *context_window = context.size;
+    }
+    Some(event)
+}
+
 fn choices<'a>(options: &'a Value, out: &mut Vec<(&'a str, &'a str)>, key: &str) {
     if let Some(a) = options.as_array() {
         for v in a {
@@ -403,5 +521,56 @@ async fn set_config(
         Ok(result["configOptions"].clone())
     } else {
         Err(RuntimeError::UnsupportedModel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_raw_tool_data() {
+        let oversized = "x".repeat(64 * 1024 + 1);
+        let TurnEvent::ToolCall {
+            input: Some(input), ..
+        } = tool_call(&json!({"rawInput":{"value":oversized}}))
+        else {
+            panic!("expected raw tool input");
+        };
+        assert_eq!(
+            input["value"],
+            format!("{}…[truncated]", "x".repeat(64 * 1024))
+        );
+        let Some(TurnEvent::ToolResult {
+            output: Some(output),
+            ..
+        }) = tool_result(&json!({"status":"completed","rawOutput":oversized}))
+        else {
+            panic!("expected raw tool output");
+        };
+        assert!(output.truncated);
+        assert_eq!(output.text.unwrap().len(), 64 * 1024);
+    }
+
+    #[test]
+    fn usage_requires_both_totals_and_tolerates_missing_context() {
+        let context = ContextUsage::from(&json!({"size":"invalid"}));
+        assert!(matches!(
+            token_usage(&json!({"inputTokens":0,"outputTokens":2}), context),
+            Some(TurnEvent::Usage {
+                prompt_tokens: 0,
+                completion_tokens: 2,
+                context_tokens: None,
+                context_window: None,
+                ..
+            })
+        ));
+        assert!(
+            token_usage(
+                &json!({"inputTokens":12}),
+                ContextUsage::from(&json!({"used":42,"size":100})),
+            )
+            .is_none()
+        );
     }
 }
