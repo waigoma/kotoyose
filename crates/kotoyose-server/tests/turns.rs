@@ -62,6 +62,12 @@ impl AgentDriver for Mock {
                 yield event;
                 assert_eq!(pending.wait().await.unwrap(),kotoyose_domain::ApprovalDecision::AllowOnce);
             }
+            if req.model == "tool-text" {
+                yield TurnEvent::TextDelta {text:"Here is the then report the result to you.".into(), block: Some("m:0".into())};
+                yield TurnEvent::ToolCall {id:"t".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"in_progress".into(),input:None};
+                yield TurnEvent::TextDelta {text:"and after the tool.".into(), block: Some("m:1".into())};
+                std::future::pending::<()>().await;
+            }
             yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into(),input:Some(json!({"token":"sk-ant-private-token"}))};
             assert_ne!(req.model, "panic", "fake driver panicked after first event");
             yield TurnEvent::TextDelta {text:"hello".into(), block: Some("first".into()) };
@@ -95,6 +101,7 @@ fn config() -> ConfigV2 {
         ("fast", "ok"),
         ("blocks", "blocks"),
         ("hang", "hang"),
+        ("tool-text", "tool-text"),
         ("panic", "panic"),
         ("limited", "limited"),
         ("first-hang", "first-hang"),
@@ -873,4 +880,78 @@ async fn stopped_turn_lists_error_code_and_deleting_conversation_drops_its_turns
     assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
     let listed = json_body(send(&app, turns()).await).await;
     assert_eq!(listed["turns"], json!([]));
+}
+
+#[tokio::test]
+async fn cancel_after_tool_keeps_text_before_it_in_replay_and_storage() {
+    let (state, _) = state(config(), false);
+    let app = build_router(state.clone());
+    let response = send(&app, detached("tool-text")).await;
+    let id = turn_id(&response);
+    let mut body = response.into_body();
+    let mut seen = String::new();
+    while !seen.contains("tool_call") || !seen.contains("\"and") {
+        let frame = body.frame().await.unwrap().unwrap();
+        seen.push_str(&String::from_utf8_lossy(frame.data_ref().unwrap()));
+    }
+    let cancel = request(
+        "POST",
+        &format!("/admin/chat/turns/{id}/cancel"),
+        json!({}),
+        None,
+    );
+    assert_eq!(send(&app, cancel).await.status(), StatusCode::ACCEPTED);
+    let replay = attach(&app, &id, -1).await;
+    let text = "Here is the then report the result to you.";
+    let tool = replay.find("tool_call").unwrap();
+    let mut joined = String::new();
+    for line in replay[..tool]
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+    {
+        if let Ok(v) = serde_json::from_str::<Value>(line)
+            && let Some(t) = v["choices"][0]["delta"]["content"].as_str()
+        {
+            joined.push_str(t);
+        }
+    }
+    assert_eq!(joined, text);
+    assert!(replay.contains("cancelled"));
+    let listed =
+        json_body(send(&app, request("GET", "/admin/chat/turns", json!({}), None)).await).await;
+    let interaction = listed["turns"][0]["interaction_id"].as_i64().unwrap();
+    let events = json_body(
+        send(
+            &app,
+            request(
+                "GET",
+                &format!("/admin/interactions/{interaction}/events"),
+                json!({}),
+                None,
+            ),
+        )
+        .await,
+    )
+    .await;
+    let stored: Vec<_> = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["kind"].as_str().unwrap(),
+                e["payload"]["text"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    let tool = stored
+        .iter()
+        .position(|(kind, _)| *kind == "tool_call")
+        .unwrap();
+    let before: String = stored[..tool].iter().map(|(_, t)| *t).collect();
+    let after: String = stored[tool..].iter().map(|(_, t)| *t).collect();
+    assert_eq!(before, text);
+    // キャンセル時にガードが保留していた末尾も保存される。
+    assert_eq!(after, "and after the tool.");
+    assert_eq!(stored.last().unwrap().0, "error");
 }

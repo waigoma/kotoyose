@@ -405,6 +405,14 @@ pub(crate) fn internal_error() -> TurnEvent {
     }
 }
 
+pub(crate) fn cancelled_event() -> TurnEvent {
+    TurnEvent::Error {
+        code: "cancelled".into(),
+        message: "turn cancelled".into(),
+        retryable: false,
+    }
+}
+
 pub(crate) fn cancellable(mut stream: TurnStream, mut cancel: watch::Receiver<bool>) -> TurnStream {
     Box::pin(async_stream::stream! {
         loop {
@@ -412,11 +420,7 @@ pub(crate) fn cancellable(mut stream: TurnStream, mut cancel: watch::Receiver<bo
                 biased;
                 _ = cancel.changed() => {
                     drop(stream);
-                    yield TurnEvent::Error {
-                        code: "cancelled".into(),
-                        message: "turn cancelled".into(),
-                        retryable: false,
-                    };
+                    yield cancelled_event();
                     return;
                 }
                 event = stream.next() => match event {
