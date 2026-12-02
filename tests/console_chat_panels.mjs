@@ -228,7 +228,8 @@ test("context_unknown_shows_dash", async () => {
   await flush();
   const contextPanel = findPanels(main)[2];
   const primary = contextPanel.querySelectorAll("div").find((d) => d.className.includes("chat-context-numbers"));
-  assert.equal(primary?.textContent, "—", "Context numbers must show '—' when window is unknown");
+  assert.equal(primary?.textContent, "200 / —", "Context numbers must show known context_tokens / — when window is unknown");
+  assert.match(contextPanel.textContent, /window unknown/i, "Must explain context window is unknown");
   // Conversation and CLI internals is still computed when context_tokens is known: 200 - (80+0+10) = 110
   assert.ok(contextPanel.textContent.includes("Conversation and CLI internals"));
   assert.ok(contextPanel.textContent.includes("110"));
@@ -295,12 +296,14 @@ test("trajectory_inspector_shows_diff", async () => {
   assert.ok(trajPanel.textContent.includes("2.1s"), "Turn header must show duration");
 
   const rows = trajPanel.querySelectorAll("button").filter((b) => b.className.includes("chat-traj-row"));
-  assert.equal(rows.length, 2, "Trajectory must render one row per event");
+  assert.equal(rows.length, 1, "Trajectory must merge tool_call and tool_result with the same id into one row");
+  assert.ok(rows[0].textContent.includes("completed"), "Merged trajectory row must show status");
+  assert.ok(rows[0].textContent.includes("1.0s"), "Merged trajectory row must show duration");
 
-  // Select the tool_result row and verify inspector opens with Task 10 diff renderer
-  await rows[1].fire("click");
+  // Select the merged tool row and verify inspector opens with Task 10 diff renderer
+  await rows[0].fire("click");
   await flush();
-  assert.equal(rows[1].getAttribute("aria-pressed"), "true");
+  assert.equal(rows[0].getAttribute("aria-pressed"), "true");
 
   const inspector = trajPanel.querySelectorAll("aside")[0];
   assert.ok(inspector && !inspector.hidden, "Selecting a row must open the inspector");
@@ -315,7 +318,7 @@ test("trajectory_inspector_shows_diff", async () => {
   await closeBtn.fire("click");
   await flush();
   assert.equal(inspector.hidden, true);
-  assert.equal(rows[1].getAttribute("aria-pressed"), "false");
+  assert.equal(rows[0].getAttribute("aria-pressed"), "false");
   cleanup();
 });
 
@@ -388,5 +391,217 @@ test("live_turn_merges_usage_context_and_updates_status_and_trajectory", async (
   await flush();
   const inspector = trajPanel.querySelectorAll("aside")[0];
   assert.ok(inspector.textContent.includes("$ ls -la"), "Inspector must reuse Task 10 execute renderer");
+  cleanup();
+});
+
+function createControlledStream(turnId) {
+  const encoder = new TextEncoder();
+  let controller;
+  const response = new Response(new ReadableStream({
+    start(c) { controller = c; },
+  }), { status: 200, headers: { "x-kotoyose-turn-id": turnId } });
+  return {
+    response,
+    push(frame, id) {
+      const payload = typeof frame === "string" ? frame : JSON.stringify(frame);
+      controller.enqueue(encoder.encode(`id: ${id}\ndata: ${payload}\n\n`));
+    },
+    close() { controller.close(); },
+  };
+}
+
+test("three_sends_in_one_conversation_no_duplicate_bubbles_and_options_closes_on_send_and_provisional_sidebar", async () => {
+  resetMocks();
+  let turnSeq = 0;
+  let currentStream = null;
+  api.chatStream = async () => {
+    turnSeq += 1;
+    currentStream = createControlledStream(`t-multi-${turnSeq}`);
+    return currentStream.response;
+  };
+
+  const cleanup = await renderChat(main, { config, rest: [] });
+  await flush();
+
+  // Open Options panel (D3) before first send
+  const optionsBtn = main.querySelectorAll("button").find((b) => b.textContent === "Options");
+  const optionsBar = main.querySelectorAll("div").find((d) => d.className.includes("chat-options"));
+  await optionsBtn.fire("click");
+  assert.equal(optionsBar.hidden, false);
+
+  const ta = main.querySelectorAll("textarea")[0];
+  const form = main.querySelectorAll("form").at(-1);
+
+  for (let i = 1; i <= 3; i += 1) {
+    ta.value = `Message ${i}`;
+    await ta.fire("input");
+    await form.fire("submit", { preventDefault() {} });
+    await flush();
+
+    // D3: Options panel must close on send
+    assert.equal(optionsBar.hidden, true, "Options panel must close on send");
+    assert.equal(optionsBtn.getAttribute("aria-expanded"), "false");
+
+    // C5: Provisional entry appears in sidebar while first turn runs
+    if (i === 1) {
+      const sidebarLinks = main.querySelectorAll("a").filter((a) => a.className.includes("chat-session-item"));
+      assert.equal(sidebarLinks.length, 1, "New conversation must appear provisionally in sidebar while running");
+      assert.ok(sidebarLinks[0].textContent.includes("Message 1"));
+    }
+
+    currentStream.push({ object: "kotoyose.event", kind: "turn_started", turn_id: `t-multi-${i}`, interaction_id: 100 + i, context_breakdown: { system_prompt_tokens: 50, skills_tokens: 0, sandbox_tokens: 0, mcp_servers: [] } }, 0);
+    currentStream.push({ choices: [{ delta: { content: `Before tool ${i}.` } }] }, 1);
+    currentStream.push({ object: "kotoyose.event", kind: "tool_call", id: `tc-${i}`, name: "Bash", tool_kind: "execute", input: { command: `echo ${i}` } }, 2);
+    currentStream.push({ object: "kotoyose.event", kind: "tool_result", id: `tc-${i}`, ok: true, output: { text: `${i}`, exit_code: 0 } }, 3);
+    currentStream.push({ choices: [{ delta: { content: `After tool ${i}.` } }] }, 4);
+    currentStream.push("[DONE]", 5);
+    currentStream.close();
+    await flush();
+  }
+
+  // A1: Exactly 3 user bubbles and 3 assistant bubbles, none stuck in "Thinking…"
+  const userMsgs = main.querySelectorAll("article").filter((a) => a.className.includes("chat-msg--user"));
+  const assistantMsgs = main.querySelectorAll("article").filter((a) => a.className.includes("chat-msg--assistant"));
+  assert.equal(userMsgs.length, 3, "Three sends must produce exactly 3 user bubbles");
+  assert.equal(assistantMsgs.length, 3, "Three sends must produce exactly 3 assistant bubbles");
+  assert.ok(
+    assistantMsgs.every((a) => !a.textContent.includes("Thinking…")),
+    "No assistant bubble may remain stuck in Thinking…",
+  );
+
+  // C6: Live text separated by tool event renders two paragraphs
+  assert.equal(assistantMsgs[0].querySelectorAll("p").length, 2, "Text after tool event must start a new paragraph");
+  cleanup();
+});
+
+test("historical_events_fetched_once_shows_dash_steps_until_loaded_and_surfaces_fetch_error", async () => {
+  resetMocks();
+  const calls = [];
+  api.sessionDetail = async () => ({
+    title: "Error session",
+    turns: [
+      { id: 201, prompt: "One", response: "Ok", model: "local-claude", tokens_in: 10, tokens_out: 20 },
+      { id: 202, prompt: "Two", response: "Ok", model: "local-claude", tokens_in: 10, tokens_out: 20 },
+    ],
+  });
+  api.interactionEvents = async (id) => {
+    calls.push(id);
+    if (id === 202) throw new Error("Events endpoint failed");
+    return {
+      items: [
+        { seq: 0, kind: "tool_call", payload: { type: "tool_call", id: "e1", name: "Read", input: { file_path: "a.js" } } },
+        { seq: 1, kind: "tool_result", payload: { type: "tool_result", id: "e1", ok: true, output: { text: "ok" } } },
+        { seq: 2, kind: "usage", payload: { type: "usage", prompt_tokens: 10, completion_tokens: 20, cache_read_tokens: 488000, cache_write_tokens: 23600, context_tokens: 102751 } },
+      ],
+    };
+  };
+
+  const cleanup = await renderChat(main, { config, rest: ["chat:err-ev"] });
+  await flush();
+
+  // B1: Each turn fetched at most once (even after opening Activity on turn 201)
+  const toggleBtn = main.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle"));
+  if (toggleBtn) {
+    await toggleBtn.fire("click");
+    await flush();
+  }
+  assert.equal(calls.filter((id) => id === 201).length, 1, "Turn 201 events must be fetched only once");
+
+  // B3: Failed fetch keeps steps as "— steps" (not "0 steps") and surfaces error
+  const bar = findStatusBar(main);
+  assert.ok(bar.textContent.includes("— steps"), `Expected '— steps' when events failed; got '${bar.textContent}'`);
+  assert.ok(bar.textContent.includes("488k cached"), `Expected cached token summary; got '${bar.textContent}'`);
+  const errorEl = main.querySelectorAll("p").find((p) => p.className.includes("error"));
+  assert.ok(errorEl && errorEl.textContent.includes("Events endpoint failed"), "Event fetch error must be surfaced");
+
+  // C7: Historical turn with absent context_breakdown shows "not recorded for earlier turns" and "—" for remainder
+  await findTabs(main)[2].fire("click");
+  await flush();
+  const ctxPanel = findPanels(main)[2];
+  assert.match(ctxPanel.textContent, /not recorded for earlier turns/i);
+  const remainderRow = ctxPanel.querySelectorAll("div").find((d) => d.className.includes("chat-context-row--remainder"));
+  assert.ok(remainderRow?.textContent.includes("—"), "Remainder must be '—' when breakdown is absent");
+  cleanup();
+});
+
+test("trajectory_incremental_update_preserves_row_nodes_focus_and_scroll_during_text_streaming", async () => {
+  resetMocks();
+  const stream = createControlledStream("t-inc-1");
+  api.chatStream = async () => stream.response;
+
+  const cleanup = await renderChat(main, { config, rest: [] });
+  await flush();
+
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = "Stream test";
+  await ta.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+
+  await findTabs(main)[1].fire("click");
+  await flush();
+
+  stream.push({ object: "kotoyose.event", kind: "tool_call", id: "inc-1", name: "Bash", tool_kind: "execute", input: { command: "ls" } }, 0);
+  await flush();
+
+  const trajPanel = findPanels(main)[1];
+  const listPane = trajPanel.querySelectorAll("div").find((d) => d.className.includes("chat-traj-list"));
+  const firstRowBtn = trajPanel.querySelectorAll("button").find((b) => b.className.includes("chat-traj-row"));
+  assert.ok(firstRowBtn);
+  firstRowBtn.focus();
+  listPane.scrollTop = 120;
+
+  // Stream many text deltas — Trajectory row node, focus, and scrollTop must stay untouched
+  for (let i = 1; i <= 10; i += 1) {
+    stream.push({ choices: [{ delta: { content: `word${i} ` } }] }, i);
+  }
+  await flush();
+
+  const afterRowBtn = trajPanel.querySelectorAll("button").find((b) => b.className.includes("chat-traj-row"));
+  assert.equal(afterRowBtn, firstRowBtn, "Trajectory row DOM node must be preserved incrementally");
+  assert.equal(document.activeElement, firstRowBtn, "Focus on Trajectory row must survive streaming");
+  assert.equal(listPane.scrollTop, 120, "Trajectory scrollTop must not reset during streaming");
+
+  // Completing tool_result patches existing row in place
+  stream.push({ object: "kotoyose.event", kind: "tool_result", id: "inc-1", ok: true, output: { text: "ok", exit_code: 0 } }, 11);
+  stream.push("[DONE]", 12);
+  stream.close();
+  await flush();
+  assert.equal(trajPanel.querySelectorAll("button").find((b) => b.className.includes("chat-traj-row")), firstRowBtn);
+  cleanup();
+});
+
+test("stopped_turn_after_reload_shows_calm_stopped_and_no_failed_sidebar_badge", async () => {
+  resetMocks();
+  api.sessions = async () => ({
+    items: [{ conversation_key: "chat:stopped-1", title: "Stopped chat", model: "local-claude", live_status: "cancelled" }],
+    total: 1,
+  });
+  api.chatTurns = async () => ({
+    turns: [{
+      turn_id: "t-stop-reload",
+      conversation_key: "chat:stopped-1",
+      interaction_id: 301,
+      model: "local-claude",
+      status: "failed",
+      error_code: "cancelled",
+      last_seq: 1,
+      pending_approvals: [],
+    }],
+  });
+  api.sessionDetail = async () => ({
+    title: "Stopped chat",
+    turns: [{ id: 301, prompt: "Write a story", response: "", model: "local-claude", status: "failed", error_message: "turn cancelled" }],
+  });
+
+  const cleanup = await renderChat(main, { config, rest: ["chat:stopped-1"] });
+  await flush();
+
+  const sidebarLink = main.querySelectorAll("a").find((a) => a.className.includes("chat-session-item"));
+  assert.ok(sidebarLink);
+  assert.ok(!sidebarLink.textContent.includes("Failed"), "Stopped turn must not show Failed badge in sidebar");
+  const assistant = main.querySelectorAll("article").find((a) => a.className.includes("chat-msg--assistant"));
+  assert.ok(assistant.textContent.includes("Stopped"), "Stopped turn history must show calm Stopped");
+  assert.equal(assistant.querySelectorAll("p").filter((p) => p.className.includes("error")).length, 0);
   cleanup();
 });

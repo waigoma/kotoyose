@@ -1,24 +1,18 @@
 // Context tab panel: occupancy ring, context_tokens / context_window, and breakdown rows.
-// Consumes pre-computed metrics from ./chat-metrics.js (no formulas duplicated here).
+// Consumes pre-computed metrics and shared tone thresholds from ./chat-metrics.js.
 
 import { el, svgEl } from "../../core/dom.js";
 import { count } from "../../core/format.js";
+import { contextOccupancyTone } from "./chat-metrics.js";
 
 const RING_SIZE = 88;
 const RING_RADIUS = 36;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-function occupancyTone(percent) {
-  if (percent === null || percent === undefined) return "";
-  if (percent >= 90) return "is-critical";
-  if (percent >= 75) return "is-warning";
-  return "";
-}
-
 function buildOccupancyRing(context) {
   const known = context.percent !== null && context.clampedRatio !== null;
   const dashOffset = known ? RING_CIRCUMFERENCE * (1 - context.clampedRatio) : RING_CIRCUMFERENCE;
-  const tone = occupancyTone(context.percent);
+  const tone = contextOccupancyTone(context.percent);
   const svg = svgEl("svg", {
     class: `chat-context-ring ${tone}`.trim(),
     width: RING_SIZE,
@@ -55,6 +49,33 @@ function formatTokenValue(tokens) {
   return tokens !== null && tokens !== undefined ? `${count(tokens)} tokens` : "—";
 }
 
+function formatOccupancyHeader(context) {
+  const hasTokens = context.tokens !== null && context.tokens !== undefined;
+  const hasWindow = context.window !== null && context.window !== undefined;
+  if (hasTokens && hasWindow) {
+    return {
+      numbers: `${count(context.tokens)} / ${count(context.window)}`,
+      subtitle: `${context.percent}% of context window used`,
+    };
+  }
+  if (hasTokens && !hasWindow) {
+    return {
+      numbers: `${count(context.tokens)} / —`,
+      subtitle: "Context window unknown",
+    };
+  }
+  if (!hasTokens && hasWindow) {
+    return {
+      numbers: `— / ${count(context.window)}`,
+      subtitle: "Current context usage unknown",
+    };
+  }
+  return {
+    numbers: "—",
+    subtitle: "Context occupancy unavailable for this session",
+  };
+}
+
 function buildBreakdownList(breakdown) {
   const rows = breakdown.rows.map((row) =>
     el("div", { class: "chat-context-row" },
@@ -84,35 +105,25 @@ export function mountContextPanel() {
 
   function update(metrics) {
     const { context, breakdown } = metrics;
-    const bothKnown = context.tokens !== null && context.window !== null;
-    const primaryNumbers = bothKnown
-      ? `${count(context.tokens)} / ${count(context.window)}`
-      : "—";
-
-    let subtitle = "Latest session context usage";
-    if (bothKnown) {
-      subtitle = `${context.percent}% of context window used`;
-    } else if (context.tokens !== null && context.window === null) {
-      subtitle = `${count(context.tokens)} tokens used · context window unknown`;
-    } else if (context.tokens === null && context.window !== null) {
-      subtitle = `Window ${count(context.window)} tokens · current usage unknown`;
-    } else {
-      subtitle = "Context occupancy unavailable for this session";
-    }
+    const header = formatOccupancyHeader(context);
 
     const summaryCard = el("section", { class: "chat-context-summary" },
       buildOccupancyRing(context),
       el("div", { class: "chat-context-meta" },
         el("div", { class: "small muted" }, "Context occupancy"),
-        el("div", { class: "chat-context-numbers mono" }, primaryNumbers),
-        el("div", { class: "small muted" }, subtitle)));
+        el("div", { class: "chat-context-numbers mono" }, header.numbers),
+        el("div", { class: "small muted" }, header.subtitle)));
+
+    const missingHint = !breakdown.available
+      ? el("p", { class: "hint" }, metrics.turnCount > 0
+        ? "Context breakdown was not recorded for earlier turns."
+        : "Static prompt, skill, sandbox, and MCP breakdown appears once a turn starts.")
+      : null;
 
     const breakdownCard = el("section", { class: "chat-context-section" },
       el("h2", { class: "chat-context-heading" }, "Breakdown"),
       buildBreakdownList(breakdown),
-      !breakdown.available
-        ? el("p", { class: "hint" }, "Static prompt, skill, sandbox, and MCP breakdown appears once a turn starts.")
-        : null);
+      missingHint);
 
     node.replaceChildren(summaryCard, breakdownCard);
   }

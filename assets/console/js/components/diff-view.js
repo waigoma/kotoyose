@@ -10,7 +10,9 @@ export const DIFF_COLLAPSE_THRESHOLD = 7;
 
 function splitLines(text) {
   if (text === undefined || text === null || text === "") return [];
-  return String(text).replace(/\r\n?/g, "\n").split("\n");
+  const normalized = String(text).replace(/\r\n?/g, "\n");
+  const trimmed = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+  return trimmed === "" ? [] : trimmed.split("\n");
 }
 
 function makeSeparator(hiddenCount) {
@@ -165,29 +167,56 @@ export function computeLineDiff(oldText, newText) {
   return { mode: "lines", lines: collapseContextRuns(lines) };
 }
 
-/** Pure classification of unified diff lines without DOM. */
+const UNIFIED_HUNK_RE = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/;
+
+/** Pure classification of unified diff lines without DOM, parsing real file line numbers from @@ hunks. */
 export function classifyUnifiedLines(unified) {
   if (typeof unified !== "string" || !unified.length) return [];
+  const normalized = unified.replace(/\r\n?/g, "\n");
+  const trimmed = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+  if (!trimmed.length) return [];
+
   let inHunk = false;
-  return unified.replace(/\r\n?/g, "\n").split("\n").map((line) => {
+  let oldLine = null;
+  let newLine = null;
+
+  return trimmed.split("\n").map((line) => {
     if (line.startsWith("diff ")) {
       inHunk = false;
+      oldLine = null;
+      newLine = null;
       return { type: "meta", text: line };
     }
     if (line.startsWith("@@")) {
       inHunk = true;
+      const match = UNIFIED_HUNK_RE.exec(line);
+      oldLine = match ? Number(match[1]) : null;
+      newLine = match ? Number(match[2]) : null;
       return { type: "hunk", text: line };
     }
     if (!inHunk && (line.startsWith("+++ ") || line.startsWith("--- ") || line.startsWith("index "))) {
       return { type: "meta", text: line };
     }
     if (line.startsWith("+")) {
-      return { type: "add", text: line };
+      const entry = newLine !== null
+        ? { type: "add", text: line, oldLine: null, newLine }
+        : { type: "add", text: line };
+      if (newLine !== null) newLine += 1;
+      return entry;
     }
     if (line.startsWith("-")) {
-      return { type: "remove", text: line };
+      const entry = oldLine !== null
+        ? { type: "remove", text: line, oldLine, newLine: null }
+        : { type: "remove", text: line };
+      if (oldLine !== null) oldLine += 1;
+      return entry;
     }
-    return { type: "context", text: line };
+    const entry = oldLine !== null && newLine !== null
+      ? { type: "context", text: line, oldLine, newLine }
+      : { type: "context", text: line };
+    if (oldLine !== null) oldLine += 1;
+    if (newLine !== null) newLine += 1;
+    return entry;
   });
 }
 
@@ -225,11 +254,11 @@ function renderFallbackBlocks(oldText, newText, hasOld, hasNew) {
     el("div", { class: "diff-fallback-blocks" }, blocks));
 }
 
-function renderComputedLines(lines) {
+function renderComputedLines(lines, { showLineNumbers = false } = {}) {
   return el("div", { class: "diff-lines" },
     lines.map((entry) => el("div", { class: `diff-line diff-line--${entry.type}` },
-      el("span", { class: "diff-ln diff-ln--old mono", "aria-hidden": "true" }, entry.oldLine ?? ""),
-      el("span", { class: "diff-ln diff-ln--new mono", "aria-hidden": "true" }, entry.newLine ?? ""),
+      showLineNumbers ? el("span", { class: "diff-ln diff-ln--old mono", "aria-hidden": "true" }, entry.oldLine ?? "") : null,
+      showLineNumbers ? el("span", { class: "diff-ln diff-ln--new mono", "aria-hidden": "true" }, entry.newLine ?? "") : null,
       SR_LABEL[entry.type] ? el("span", { class: "sr-only" }, SR_LABEL[entry.type]) : null,
       el("span", { class: "diff-gutter mono", "aria-hidden": "true" }, GUTTER_CHAR[entry.type] || " "),
       el("span", { class: "diff-code mono" }, entry.text))));
@@ -237,8 +266,11 @@ function renderComputedLines(lines) {
 
 function renderUnified(unified) {
   const entries = classifyUnifiedLines(unified);
+  const hasRealNumbers = entries.some((entry) => entry.oldLine !== undefined || entry.newLine !== undefined);
   return el("div", { class: "diff-lines diff-lines--unified" },
     entries.map((entry) => el("div", { class: `diff-line diff-line--${entry.type}` },
+      hasRealNumbers ? el("span", { class: "diff-ln diff-ln--old mono", "aria-hidden": "true" }, entry.oldLine ?? "") : null,
+      hasRealNumbers ? el("span", { class: "diff-ln diff-ln--new mono", "aria-hidden": "true" }, entry.newLine ?? "") : null,
       el("span", { class: "diff-code mono" }, entry.text))));
 }
 
@@ -252,15 +284,27 @@ export function renderDiff(spec, { computeDiff = computeLineDiff } = {}) {
   const hasUnified = typeof diff.unified === "string" && diff.unified.length > 0;
   const hasOld = diff.old_text !== undefined && diff.old_text !== null;
   const hasNew = diff.new_text !== undefined && diff.new_text !== null;
+  const hasFileOffset = Number.isInteger(diff.old_start) || Number.isInteger(diff.new_start);
 
   let body = null;
   if (hasUnified) {
     body = renderUnified(diff.unified);
   } else if (hasOld || hasNew) {
     const computed = computeDiff(diff.old_text, diff.new_text);
-    body = computed.mode === "fallback"
-      ? renderFallbackBlocks(diff.old_text, diff.new_text, hasOld, hasNew)
-      : renderComputedLines(computed.lines);
+    if (computed.mode === "fallback") {
+      body = renderFallbackBlocks(diff.old_text, diff.new_text, hasOld, hasNew);
+    } else {
+      const oldOffset = Number.isInteger(diff.old_start) ? diff.old_start - 1 : 0;
+      const newOffset = Number.isInteger(diff.new_start) ? diff.new_start - 1 : 0;
+      const adjusted = hasFileOffset
+        ? computed.lines.map((line) => ({
+          ...line,
+          oldLine: line.oldLine != null ? line.oldLine + oldOffset : null,
+          newLine: line.newLine != null ? line.newLine + newOffset : null,
+        }))
+        : computed.lines;
+      body = renderComputedLines(adjusted, { showLineNumbers: hasFileOffset });
+    }
   }
 
   return el("div", { class: "diff-view" },

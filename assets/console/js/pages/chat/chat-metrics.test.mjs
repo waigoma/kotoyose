@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  CONTEXT_TONE_THRESHOLDS,
   MIN_TOK_PER_SEC_ELAPSED_MS,
   mergeUsage,
   computeTokensPerSecond,
@@ -8,6 +9,8 @@ import {
   computeContextOccupancy,
   computeContextBreakdown,
   computeSessionMetrics,
+  contextOccupancyTone,
+  formatCompactTokens,
 } from "./chat-metrics.js";
 
 test("mergeUsage preserves latest non-null context_tokens and context_window across events", () => {
@@ -198,4 +201,23 @@ test("computeSessionMetrics returns null for unknown metrics on empty session", 
   assert.equal(metrics.context.percent, null);
   assert.equal(metrics.breakdown.available, false);
   assert.equal(metrics.breakdown.remainder, null);
+});
+
+test("computeContextBreakdown returns null remainder when breakdown is absent even if context_tokens is known", () => {
+  const absent = computeContextBreakdown(102751, null);
+  assert.equal(absent.available, false);
+  assert.equal(absent.remainder, null, "Must not claim all context_tokens as Conversation when breakdown is absent");
+});
+
+test("contextOccupancyTone uses shared 75/90 threshold table and formatCompactTokens formats readable counts", () => {
+  assert.ok(Array.isArray(CONTEXT_TONE_THRESHOLDS));
+  assert.equal(contextOccupancyTone(null), "");
+  assert.equal(contextOccupancyTone(74), "");
+  assert.equal(contextOccupancyTone(75), "is-warning");
+  assert.equal(contextOccupancyTone(89), "is-warning");
+  assert.equal(contextOccupancyTone(90), "is-critical");
+  assert.equal(formatCompactTokens(500), "500");
+  assert.equal(formatCompactTokens(1500), "1.5k");
+  assert.equal(formatCompactTokens(511644), "512k");
+  assert.equal(formatCompactTokens(488000), "488k");
 });

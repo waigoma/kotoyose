@@ -3,7 +3,13 @@
 
 import { api } from "../../core/api.js";
 import { notifications } from "./notifications.js";
-import { TURN_STATUS, TURN_STATUS_META, isLiveTurnStatus } from "./turn-status.js";
+import {
+  TURN_STATUS,
+  TURN_STATUS_META,
+  isCancelledTurn,
+  isLiveTurnStatus,
+  normalizeSessionLiveStatus,
+} from "./turn-status.js";
 import {
   createTurnRecord,
   mergeApprovals,
@@ -234,14 +240,19 @@ function seedEntryFromTurn(item) {
   }
 
   if (existing && existing.record.turnId === item.turn_id) return;
-  if (item.status !== TURN_STATUS.COMPLETED && item.status !== TURN_STATUS.FAILED && item.status !== TURN_STATUS.STOPPED) {
+  const normalizedStatus = normalizeSessionLiveStatus(item.status, item);
+  if (
+    normalizedStatus !== TURN_STATUS.COMPLETED
+    && normalizedStatus !== TURN_STATUS.FAILED
+    && normalizedStatus !== TURN_STATUS.STOPPED
+  ) {
     return;
   }
 
   const visible = isOpenAndVisible(key);
-  const resolvedStatus = item.status === TURN_STATUS.COMPLETED && !visible
+  const resolvedStatus = normalizedStatus === TURN_STATUS.COMPLETED && !visible
     ? TURN_STATUS.DONE_UNREAD
-    : item.status;
+    : normalizedStatus;
   const record = createTurnRecord({
     conversationKey: key,
     turnId: item.turn_id,
@@ -253,9 +264,35 @@ function seedEntryFromTurn(item) {
     startedAt: item.started_at ?? Date.now(),
   });
   record.finishedAt = Date.now();
-  const unread = item.status !== TURN_STATUS.STOPPED && !visible;
+  const unread = normalizedStatus !== TURN_STATUS.STOPPED && !visible;
   entries.set(key, createEntry(record, { unread }));
   emitAll(key);
+
+  // Backend TurnSummary reports cancelled turns as status="failed" without error_code;
+  // reconcile via interaction metadata when available so sidebar never shows a red Failed dot.
+  if (
+    normalizedStatus === TURN_STATUS.FAILED
+    && item.error_code == null
+    && item.error_message == null
+    && item.interaction_id != null
+    && typeof api.interaction === "function"
+  ) {
+    const turnId = item.turn_id;
+    void Promise.resolve()
+      .then(() => api.interaction(item.interaction_id))
+      .then((detail) => {
+        if (detail && isCancelledTurn(detail)) {
+          const current = entries.get(key);
+          if (current && current.record.turnId === turnId && current.record.status === TURN_STATUS.FAILED) {
+            current.record.status = TURN_STATUS.STOPPED;
+            current.record.error = null;
+            current.unread = false;
+            emitAll(key);
+          }
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 export const turnStore = {
@@ -346,6 +383,38 @@ export const turnStore = {
 
   statuses() {
     return computeStatuses();
+  },
+
+  provisionalSessions() {
+    const list = [];
+    for (const [key, entry] of entries) {
+      const rec = entry.record;
+      if (!isLiveTurnStatus(rec.status)) continue;
+      const fallbackTitle = (rec.prompt || "").split("\n")[0].trim().slice(0, 80) || key;
+      list.push({
+        conversation_key: key,
+        title: rec.title || fallbackTitle,
+        model: rec.model || null,
+        last_seen_at: typeof rec.startedAt === "number" ? new Date(rec.startedAt).toISOString() : null,
+        live_status: rec.status,
+        is_active: true,
+      });
+    }
+    return list;
+  },
+
+  reconcileStopped(conversationKey, interactionId = null) {
+    const entry = entries.get(conversationKey);
+    if (!entry) return;
+    if (interactionId != null && entry.record.interactionId != null && entry.record.interactionId !== interactionId) {
+      return;
+    }
+    if (entry.record.status === TURN_STATUS.FAILED) {
+      entry.record.status = TURN_STATUS.STOPPED;
+      entry.record.error = null;
+      entry.unread = false;
+      emitAll(conversationKey);
+    }
   },
 
   markRead(conversationKey) {

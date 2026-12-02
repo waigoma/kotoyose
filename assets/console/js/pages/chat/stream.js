@@ -49,6 +49,7 @@ async function runForkTurn(chat, rawText) {
   const model = chat.modelSelect.value;
 
   clearComposer(chat);
+  chat.closeOptions?.();
   chat.forking = true;
   chat.syncSendButton();
   chat.errorArea.replaceChildren();
@@ -76,6 +77,7 @@ async function runForkTurn(chat, rawText) {
     chat.sessionTitle = null;
     chat.sessionCustomTitle = null;
     chat.turns = [{ id: data.interaction_id ?? null, prompt: rawText, response: data.response || "", model }];
+    chat.sessionEvents?.setTurns(chat.turns);
     turnStore.setOpenConversation(chat.conversationKey);
     replaceChatHash(chat.conversationKey);
     pendingBody.className = "chat-msg-bubble";
@@ -198,7 +200,7 @@ function createTurnView(chat, conversationKey, record) {
         });
         metaWrap.replaceChildren(...[meta].filter(Boolean));
         if (!isAlreadyInHistory(chat, nextRecord)) {
-          chat.turns.push({
+          const completedTurn = {
             id: nextRecord.interactionId ?? null,
             _turnRecord: nextRecord,
             prompt: nextRecord.prompt || "",
@@ -214,7 +216,9 @@ function createTurnView(chat, conversationKey, record) {
             latency_ms: elapsed,
             status: nextRecord.status,
             error_message: nextRecord.error || null,
-          });
+          };
+          chat.turns.push(completedTurn);
+          chat.sessionEvents?.pushTurn(completedTurn);
         }
         if (this.wasLive) void chat.loadSessions();
       }
@@ -233,7 +237,10 @@ function isAlreadyInHistory(chat, record) {
 
 export function mountStream(chat) {
   let unsubscribe = null;
+  let boundConversationKey = null;
   let activeView = null;
+  let lastInsightsRecord = null;
+  let lastInsightsVersion = null;
 
   chat.forking = false;
   chat.isStreaming = () => chat.forking || Boolean(chat.conversationKey && isLiveTurnStatus(turnStore.get(chat.conversationKey)?.status));
@@ -249,44 +256,80 @@ export function mountStream(chat) {
     }
   };
 
+  function maybeRefreshInsights(record, force = false) {
+    const version = typeof record?.insightsVersion === "number" ? record.insightsVersion : null;
+    if (
+      force
+      || record !== lastInsightsRecord
+      || version === null
+      || version !== lastInsightsVersion
+    ) {
+      lastInsightsRecord = record;
+      lastInsightsVersion = version;
+      chat.refreshInsights?.();
+    }
+  }
+
   function renderRecord(conversationKey, record) {
     if (!chat.isAlive() || chat.conversationKey !== conversationKey || !record) return;
     if (isAlreadyInHistory(chat, record)) {
-      chat.refreshInsights?.();
+      maybeRefreshInsights(record);
       chat.syncSendButton();
       return;
     }
-    if (!activeView || activeView.record !== record) {
+    let created = false;
+    if (!activeView || activeView.record !== record || !chat.messagesEl.contains(activeView.assistantNode)) {
       if (!chat.turns.length && !activeView) chat.messagesEl.replaceChildren();
       activeView = createTurnView(chat, conversationKey, record);
       chat.messagesEl.append(...[activeView.userNode, activeView.assistantNode].filter(Boolean));
+      created = true;
     }
+    const wasFinalized = activeView.finalized;
     activeView.sync(record);
-    chat.refreshInsights?.();
+    const justFinalized = !wasFinalized && activeView.finalized;
+    maybeRefreshInsights(record, created || justFinalized);
     chat.syncSendButton();
   }
 
   chat.bindLiveTurn = function(conversationKey) {
-    if (unsubscribe) {
+    const existing = conversationKey ? turnStore.get(conversationKey) : null;
+    const sameSubscription = Boolean(unsubscribe && boundConversationKey === conversationKey);
+    const keepView = Boolean(
+      activeView
+      && existing
+      && activeView.record === existing
+      && chat.messagesEl.contains(activeView.assistantNode),
+    );
+    if (!sameSubscription && unsubscribe) {
       unsubscribe();
       unsubscribe = null;
+      boundConversationKey = null;
     }
-    activeView = null;
+    if (!keepView) {
+      activeView = null;
+    }
     if (!conversationKey) {
+      lastInsightsRecord = null;
+      lastInsightsVersion = null;
       chat.syncSendButton();
       return;
     }
-    const existing = turnStore.get(conversationKey);
     if (existing) renderRecord(conversationKey, existing);
-    unsubscribe = turnStore.subscribe(conversationKey, (record) => renderRecord(conversationKey, record));
+    if (!sameSubscription) {
+      boundConversationKey = conversationKey;
+      unsubscribe = turnStore.subscribe(conversationKey, (record) => renderRecord(conversationKey, record));
+    }
   };
 
   chat.streamCleanup = function() {
     if (unsubscribe) {
       unsubscribe();
       unsubscribe = null;
+      boundConversationKey = null;
     }
     activeView = null;
+    lastInsightsRecord = null;
+    lastInsightsVersion = null;
   };
 
   chat.submitMessage = async function() {
@@ -311,7 +354,11 @@ export function mountStream(chat) {
     if (!chat.turns.length) chat.messagesEl.replaceChildren();
 
     clearComposer(chat, { resetHeight: true });
+    chat.closeOptions?.();
     chat.errorArea.replaceChildren();
+
+    // Bind subscription BEFORE turnStore.start() so start() emits directly into one TurnView (no duplicate view).
+    chat.bindLiveTurn(chat.conversationKey);
 
     const payload = applyRunOptions(chat, { model, stream: true, messages: [{ role: "user", content }] });
     turnStore.start({
@@ -321,7 +368,7 @@ export function mountStream(chat) {
       attachments: currentAttachments,
       title: chat.sessionTitle,
     });
-    chat.bindLiveTurn(chat.conversationKey);
+    chat.renderSessionList?.();
     chat.scrollToBottom(true);
     chat.syncSendButton();
   };

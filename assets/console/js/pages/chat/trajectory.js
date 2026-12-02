@@ -1,5 +1,5 @@
 // Trajectory tab panel: chronological event list grouped by turn + detail inspector.
-// Reuses Task 10's tool-event.js and tool-row.js (renderToolDetail -> diff-view.js) with no second renderer.
+// Reuses Task 10's tool-event.js and tool-row.js (renderToolDetail -> diff-view.js) with incremental DOM updates.
 
 import { dot, statusTone } from "../../components/badge.js";
 import { errorLine } from "../../components/states.js";
@@ -7,8 +7,10 @@ import { el } from "../../core/dom.js";
 import { clockLabel, count, durationLabel, timeLabel, tokenPair } from "../../core/format.js";
 import { toEpochMs } from "./chat-metrics.js";
 import {
-  formatHeaderSummary,
+  extractToolHeaderDetail,
   formatToolStatus,
+  formatToolTitle,
+  isEntryActive,
   isEntryFailed,
   isThinkingEvent,
   mergeToolEntry,
@@ -47,11 +49,18 @@ function summarizeUsage(u) {
   return parts.join(" · ") || "Usage";
 }
 
+function summarizeToolRowTitle(toolEntry, fallbackKind) {
+  const title = formatToolTitle(toolEntry) || fallbackKind;
+  const detail = extractToolHeaderDetail(toolEntry);
+  if (!detail) return title;
+  const detailText = detail.type === "path" ? detail.name : detail.text;
+  if (!detailText || detailText === title) return title;
+  return `${title} — ${detailText}`;
+}
+
 function summarizeEventTitle(kind, payload, toolEntry) {
   if (TOOL_EVENT_KINDS.has(kind)) {
-    const title = toolEntry?.title || toolEntry?.toolName || kind;
-    const summary = formatHeaderSummary(toolEntry);
-    return summary && summary !== title ? `${title} — ${summary}` : title;
+    return summarizeToolRowTitle(toolEntry, kind);
   }
   if (kind === "thinking") return summarizeThinking(payload?.text);
   if (kind === "turn_started") return "Turn started";
@@ -62,12 +71,14 @@ function summarizeEventTitle(kind, payload, toolEntry) {
 }
 
 /**
- * Build chronological Trajectory rows for one turn, coalescing adjacent thinking_delta events
- * and pairing tool updates/results with their originating tool_call metadata by id.
+ * Build chronological Trajectory rows for one turn:
+ * - Coalesces adjacent thinking_delta events into one thinking row
+ * - Merges tool_call / tool_call_update / tool_result sharing the same id into ONE row
+ *   carrying merged metadata, status, and elapsed duration.
  */
 export function buildTurnTrajectoryRows(summary, turnIndex) {
   const rows = [];
-  const toolCallsById = new Map();
+  const toolRowsById = new Map();
 
   for (const raw of summary.events || []) {
     const ev = normalizeToolEvent(raw);
@@ -75,7 +86,7 @@ export function buildTurnTrajectoryRows(summary, turnIndex) {
     const kind = ev.eventKind;
     if (!kind || kind === "text_delta") continue;
 
-    const timestamp = toEpochMs(raw?.created_at ?? raw?.receivedAt ?? raw?.timestamp) ?? summary.startedAt;
+    const timestamp = toEpochMs(raw?.created_at ?? raw?.ts ?? raw?.receivedAt ?? raw?.timestamp) ?? summary.startedAt;
 
     if (isThinkingEvent(kind)) {
       const text = typeof ev.text === "string" ? ev.text : "";
@@ -87,10 +98,12 @@ export function buildTurnTrajectoryRows(summary, turnIndex) {
         continue;
       }
       rows.push({
-        key: `t${turnIndex}-e${rows.length}`,
+        key: `t${turnIndex}-think-${rows.length}`,
         kind: "thinking",
+        displayKind: "thinking",
         title: summarizeThinking(text),
         status: null,
+        durationMs: null,
         isError: false,
         timestamp,
         toolEntry: null,
@@ -102,31 +115,68 @@ export function buildTurnTrajectoryRows(summary, turnIndex) {
       continue;
     }
 
-    let toolEntry = null;
     if (TOOL_EVENT_KINDS.has(kind)) {
       const callKey = ev.id || null;
-      const base = callKey ? toolCallsById.get(callKey) : null;
-      const merged = mergeToolEntry(base || {}, { ...ev, id: callKey });
-      if (callKey) toolCallsById.set(callKey, merged);
-      // Keep the paired tool metadata and this event's own input/output (falling back to merged).
-      toolEntry = {
-        ...merged,
-        input: ev.input !== undefined ? ev.input : (kind === "tool_call" ? merged.input : base?.input),
-        output: ev.output !== undefined ? ev.output : (kind === "tool_call" ? undefined : merged.output),
+      const existing = callKey ? toolRowsById.get(callKey) : null;
+      const merged = mergeToolEntry(existing?.toolEntry || {}, { ...ev, id: callKey });
+      const startedAt = existing?.startedAt ?? timestamp;
+      const isFinished = kind === "tool_result" || !isEntryActive(merged);
+      const finishedAt = isFinished && timestamp !== null ? timestamp : (existing?.finishedAt ?? null);
+      const durationMs = startedAt !== null && finishedAt !== null && finishedAt >= startedAt
+        ? finishedAt - startedAt
+        : null;
+      const displayKind = merged.toolKind || merged.kind || kind;
+      const title = summarizeToolRowTitle(merged, kind);
+      const rowStatus = merged.status || ev.status || null;
+      const isError = isEntryFailed(merged);
+
+      if (existing) {
+        existing.toolEntry = merged;
+        existing.displayKind = displayKind;
+        existing.title = title;
+        existing.status = rowStatus;
+        existing.isError = isError;
+        existing.finishedAt = finishedAt;
+        existing.durationMs = durationMs;
+        existing.raw = payload;
+        continue;
+      }
+
+      const row = {
+        key: callKey ? `t${turnIndex}-tool-${callKey}` : `t${turnIndex}-e${rows.length}`,
+        kind: merged.kind || kind,
+        displayKind,
+        title,
+        status: rowStatus,
+        startedAt,
+        finishedAt,
+        durationMs,
+        isError,
+        timestamp,
+        toolEntry: merged,
+        raw: payload,
+        turnNumber: turnIndex + 1,
+        turnModel: summary.model,
+        turnUsage: summary.usage,
       };
+      if (callKey) toolRowsById.set(callKey, row);
+      rows.push(row);
+      continue;
     }
 
-    const rowStatus = toolEntry?.status || ev.status || null;
-    const isError = kind === "error" || (toolEntry ? isEntryFailed(toolEntry) : false);
+    const rowStatus = ev.status || null;
+    const isError = kind === "error";
 
     rows.push({
-      key: `t${turnIndex}-e${rows.length}`,
+      key: `t${turnIndex}-${kind}-${rows.length}`,
       kind,
-      title: summarizeEventTitle(kind, payload, toolEntry),
+      displayKind: kind,
+      title: summarizeEventTitle(kind, payload, null),
       status: rowStatus,
+      durationMs: null,
       isError,
       timestamp,
-      toolEntry,
+      toolEntry: null,
       raw: payload,
       turnNumber: turnIndex + 1,
       turnModel: summary.model,
@@ -183,6 +233,8 @@ function formatTurnUsageSummary(usage) {
   }
   if (usage.context_tokens != null && usage.context_window != null) {
     parts.push(`ctx ${count(usage.context_tokens)}/${count(usage.context_window)}`);
+  } else if (usage.context_tokens != null) {
+    parts.push(`ctx ${count(usage.context_tokens)}`);
   }
   return parts.join(" · ") || "—";
 }
@@ -203,6 +255,7 @@ function buildInspectorContent(row, onClose) {
   const metaPairs = [
     ["Turn", `Turn ${row.turnNumber}${row.turnModel ? ` · ${row.turnModel}` : ""}`],
     ["Timestamp", row.timestamp ? `${timeLabel(row.timestamp)} (${clockLabel(row.timestamp)})` : "—"],
+    row.durationMs !== null ? ["Duration", durationLabel(row.durationMs)] : null,
     statusText ? ["Status", statusText] : null,
     exitCode !== null ? ["Exit code", String(exitCode)] : null,
     row.kind !== "usage" ? ["Turn usage", formatTurnUsageSummary(row.turnUsage)] : null,
@@ -215,7 +268,7 @@ function buildInspectorContent(row, onClose) {
   return [
     el("div", { class: "chat-traj-inspector-head" },
       el("div", { class: "chat-traj-inspector-title-wrap" },
-        el("span", { class: "place-tag mono" }, row.kind),
+        el("span", { class: "place-tag mono" }, row.displayKind || row.kind),
         el("span", { class: "chat-traj-inspector-title" }, row.title)),
       closeBtn),
     el("dl", { class: "kv chat-traj-kv" },
@@ -224,11 +277,52 @@ function buildInspectorContent(row, onClose) {
   ];
 }
 
+function rowSignature(row) {
+  const statusText = formatToolStatus(row.status) || "";
+  const dur = row.durationMs !== null ? durationLabel(row.durationMs) : "";
+  const outLen = typeof row.toolEntry?.output?.text === "string" ? row.toolEntry.output.text.length : 0;
+  const diffLen = Array.isArray(row.toolEntry?.output?.diffs) ? row.toolEntry.output.diffs.length : 0;
+  const textLen = typeof row.raw?.text === "string" ? row.raw.text.length : 0;
+  return `${row.displayKind}|${row.title}|${statusText}|${dur}|${row.isError}|${outLen}|${diffLen}|${textLen}`;
+}
+
+function buildRowChildren(row) {
+  const tone = row.isError ? "negative" : (statusTone(row.status) || "");
+  const statusText = formatToolStatus(row.status);
+  const metaParts = [
+    statusText ? el("span", { class: "mono small muted" }, statusText) : null,
+    row.durationMs !== null ? el("span", { class: "mono small muted" }, durationLabel(row.durationMs)) : null,
+  ].filter(Boolean);
+
+  return [
+    el("span", { class: "chat-traj-col-kind mono" },
+      tone ? dot(tone) : null,
+      row.displayKind || row.kind),
+    el("span", { class: "chat-traj-col-title" }, row.title),
+    metaParts.length ? el("span", { class: "chat-traj-col-meta" }, metaParts) : null,
+  ].filter(Boolean);
+}
+
+function formatTurnHeaderMeta(summary) {
+  return [
+    summary.model || "—",
+    summary.startedAt ? timeLabel(summary.startedAt) : "—",
+    summary.durationMs !== null ? durationLabel(summary.durationMs) : "—",
+    summary.usage ? tokenPair(summary.usage.prompt_tokens, summary.usage.completion_tokens) : "—",
+  ].join(" · ");
+}
+
 export function mountTrajectory() {
   let selectedKey = null;
-  let lastSummaries = [];
+  let lastInspectorSignature = null;
+  let showingEmpty = false;
   let rowsByKey = new Map();
   let buttonsByKey = new Map();
+  const groupCache = [];
+
+  const columnsHead = el("div", { class: "chat-traj-cols small muted", "aria-hidden": "true" },
+    el("span", { class: "chat-traj-col-kind" }, "Kind"),
+    el("span", { class: "chat-traj-col-title" }, "Title / Summary"));
   const listPane = el("div", { class: "chat-traj-list" });
   const inspector = el("aside", {
     class: "chat-traj-inspector",
@@ -237,7 +331,7 @@ export function mountTrajectory() {
   });
   const node = el("div", { class: "chat-traj" }, listPane, inspector);
 
-  function syncSelection() {
+  function syncSelection(forceInspector = false) {
     for (const [key, { btn, isError }] of buttonsByKey) {
       const selected = key === selectedKey;
       btn.setAttribute("aria-pressed", String(selected));
@@ -245,11 +339,16 @@ export function mountTrajectory() {
     }
     const selectedRow = selectedKey ? rowsByKey.get(selectedKey) : null;
     if (selectedRow) {
+      const sig = `${selectedRow.key}:${rowSignature(selectedRow)}`;
       inspector.hidden = false;
-      inspector.replaceChildren(...buildInspectorContent(selectedRow, closeInspector));
       node.className = "chat-traj has-inspector";
+      if (forceInspector || sig !== lastInspectorSignature) {
+        lastInspectorSignature = sig;
+        inspector.replaceChildren(...buildInspectorContent(selectedRow, closeInspector));
+      }
     } else {
       selectedKey = null;
+      lastInspectorSignature = null;
       inspector.hidden = true;
       inspector.replaceChildren();
       node.className = "chat-traj";
@@ -258,70 +357,122 @@ export function mountTrajectory() {
 
   function closeInspector() {
     selectedKey = null;
-    syncSelection();
+    syncSelection(true);
+  }
+
+  function ensureGroup(idx) {
+    if (groupCache[idx]) return groupCache[idx];
+    const headerMetaEl = el("span", { class: "chat-traj-turn-meta mono small muted" });
+    const header = el("div", { class: "chat-traj-turn-head" },
+      el("span", { class: "chat-traj-turn-num" }, `Turn ${idx + 1}`),
+      headerMetaEl);
+    const rowsWrap = el("div", { class: "chat-traj-rows" });
+    const emptyEl = el("p", { class: "hint chat-traj-empty-turn", hidden: true }, "No recorded events for this turn.");
+    const section = el("section", { class: "chat-traj-group" }, header, rowsWrap, emptyEl);
+    const group = {
+      section,
+      headerMetaEl,
+      lastHeaderMeta: null,
+      rowsWrap,
+      emptyEl,
+      rowEntries: new Map(),
+    };
+    groupCache[idx] = group;
+    listPane.append(section);
+    return group;
   }
 
   function render(turnSummaries) {
-    lastSummaries = Array.isArray(turnSummaries) ? turnSummaries : [];
-    rowsByKey = new Map();
-    buttonsByKey = new Map();
+    const summaries = Array.isArray(turnSummaries) ? turnSummaries : [];
+    const scrollTop = listPane.scrollTop;
 
-    if (!lastSummaries.length) {
+    if (!summaries.length) {
+      rowsByKey.clear();
+      buttonsByKey.clear();
+      groupCache.length = 0;
+      selectedKey = null;
+      lastInspectorSignature = null;
       inspector.hidden = true;
       inspector.replaceChildren();
       node.className = "chat-traj";
-      listPane.replaceChildren(el("div", { class: "chat-empty" },
-        el("h2", { class: "chat-empty-title" }, "No trajectory yet"),
-        el("p", { class: "muted" }, "Events from each turn appear here as the agent works.")));
+      if (!showingEmpty) {
+        showingEmpty = true;
+        listPane.replaceChildren(el("div", { class: "chat-empty" },
+          el("h2", { class: "chat-empty-title" }, "No trajectory yet"),
+          el("p", { class: "muted" }, "Events from each turn appear here as the agent works.")));
+      }
       return;
     }
 
-    const groups = lastSummaries.map((summary, idx) => {
+    if (showingEmpty || !listPane.children.length || listPane.children[0] !== columnsHead) {
+      showingEmpty = false;
+      groupCache.length = 0;
+      listPane.replaceChildren(columnsHead);
+    }
+
+    // Remove trailing groups if turn list shrunk
+    while (groupCache.length > summaries.length) {
+      const removed = groupCache.pop();
+      removed.section.remove();
+    }
+
+    rowsByKey = new Map();
+    buttonsByKey = new Map();
+
+    summaries.forEach((summary, idx) => {
+      const group = ensureGroup(idx);
+      const headerText = formatTurnHeaderMeta(summary);
+      if (headerText !== group.lastHeaderMeta) {
+        group.lastHeaderMeta = headerText;
+        group.headerMetaEl.textContent = headerText;
+      }
+
       const rows = buildTurnTrajectoryRows(summary, idx);
-      for (const row of rows) rowsByKey.set(row.key, row);
+      const activeKeys = new Set();
 
-      const headerMeta = [
-        summary.model || "—",
-        summary.startedAt ? timeLabel(summary.startedAt) : "—",
-        summary.durationMs !== null ? durationLabel(summary.durationMs) : "—",
-        summary.usage ? tokenPair(summary.usage.prompt_tokens, summary.usage.completion_tokens) : "—",
-      ];
+      group.emptyEl.hidden = rows.length > 0;
+      group.rowsWrap.hidden = rows.length === 0;
 
-      const header = el("div", { class: "chat-traj-turn-head" },
-        el("span", { class: "chat-traj-turn-num" }, `Turn ${idx + 1}`),
-        el("span", { class: "chat-traj-turn-meta mono small muted" }, headerMeta.join(" · ")));
-
-      const rowsContainer = rows.length
-        ? el("div", { class: "chat-traj-rows" }, rows.map((row) => {
+      for (const row of rows) {
+        rowsByKey.set(row.key, row);
+        activeKeys.add(row.key);
+        const sig = rowSignature(row);
+        const existing = group.rowEntries.get(row.key);
+        if (existing) {
+          if (existing.signature !== sig) {
+            existing.signature = sig;
+            existing.btn.replaceChildren(...buildRowChildren(row));
+          }
+          existing.isError = row.isError;
+          buttonsByKey.set(row.key, { btn: existing.btn, isError: row.isError });
+        } else {
           const isSelected = row.key === selectedKey;
-          const tone = row.isError ? "negative" : (statusTone(row.status) || "");
           const btn = el("button", {
             type: "button",
             class: `chat-traj-row${isSelected ? " is-selected" : ""}${row.isError ? " is-error" : ""}`,
             "aria-pressed": String(isSelected),
-          },
-            el("span", { class: "chat-traj-col-kind mono" },
-              tone ? dot(tone) : null,
-              row.kind),
-            el("span", { class: "chat-traj-col-title" }, row.title));
+          }, ...buildRowChildren(row));
+          const key = row.key;
           btn.addEventListener("click", () => {
-            selectedKey = row.key;
-            syncSelection();
+            selectedKey = key;
+            syncSelection(true);
           });
-          buttonsByKey.set(row.key, { btn, isError: row.isError });
-          return btn;
-        }))
-        : el("p", { class: "hint chat-traj-empty-turn" }, "No recorded events for this turn.");
+          group.rowsWrap.append(btn);
+          group.rowEntries.set(key, { btn, signature: sig, isError: row.isError });
+          buttonsByKey.set(key, { btn, isError: row.isError });
+        }
+      }
 
-      return el("section", { class: "chat-traj-group" }, header, rowsContainer);
+      for (const [oldKey, entry] of [...group.rowEntries.entries()]) {
+        if (!activeKeys.has(oldKey)) {
+          entry.btn.remove();
+          group.rowEntries.delete(oldKey);
+        }
+      }
     });
 
-    const columnsHead = el("div", { class: "chat-traj-cols small muted", "aria-hidden": "true" },
-      el("span", { class: "chat-traj-col-kind" }, "Kind"),
-      el("span", { class: "chat-traj-col-title" }, "Title / Summary"));
-
-    listPane.replaceChildren(columnsHead, ...groups);
-    syncSelection();
+    listPane.scrollTop = scrollTop;
+    syncSelection(false);
   }
 
   return {
@@ -329,6 +480,9 @@ export function mountTrajectory() {
     update: render,
     reset() {
       selectedKey = null;
+      lastInspectorSignature = null;
+      showingEmpty = false;
+      groupCache.length = 0;
       render([]);
     },
   };

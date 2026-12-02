@@ -308,44 +308,109 @@ test("thinking streams in non-mono div without duplicated placeholder in empty b
 
 test("renderHistoricalTurn uses merged counts, aria attributes, skips error/permission_request, and opens thinking-only history", async () => {
   installFakeDom();
-  const prevInteractionEvents = api.interactionEvents;
-  try {
-    api.interactionEvents = async () => ({
-      items: [
-        { seq: 0, kind: "text_delta", payload: { type: "text_delta", text: "hi" } },
-        { seq: 1, kind: "tool_call", payload: { type: "tool_call", id: "tc-1", name: "Bash", input: { command: "ls" } } },
-        { seq: 2, kind: "permission_request", payload: { type: "permission_request", request_id: "r1", tool_call_id: "tc-1", title: "Approve" } },
-        { seq: 3, kind: "tool_result", payload: { type: "tool_result", id: "tc-1", ok: true, output: { text: "ok", exit_code: 0 } } },
-        { seq: 4, kind: "error", payload: { type: "error", message: "boom" } },
-      ],
-    });
-    const nodes = renderHistoricalTurn({ id: 42, prompt: "Hi", response: "Done", model: "local" });
-    const assistant = nodes[1];
-    const btn = assistant.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle"));
-    assert.equal(btn.getAttribute("aria-expanded"), "false");
-    assert.ok(btn.getAttribute("aria-controls"));
+  const loadToolEvents = async () => ({
+    items: [
+      { seq: 0, kind: "text_delta", payload: { type: "text_delta", text: "hi" } },
+      { seq: 1, kind: "tool_call", payload: { type: "tool_call", id: "tc-1", name: "Bash", input: { command: "ls" } } },
+      { seq: 2, kind: "permission_request", payload: { type: "permission_request", request_id: "r1", tool_call_id: "tc-1", title: "Approve" } },
+      { seq: 3, kind: "tool_result", payload: { type: "tool_result", id: "tc-1", ok: true, output: { text: "ok", exit_code: 0 } } },
+      { seq: 4, kind: "error", payload: { type: "error", message: "boom" } },
+    ],
+  });
+  const nodes = renderHistoricalTurn({ id: 42, prompt: "Hi", response: "Done", model: "local" }, { loadEvents: loadToolEvents });
+  const assistant = nodes[1];
+  const btn = assistant.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle"));
+  assert.equal(btn.getAttribute("aria-expanded"), "false");
+  assert.ok(btn.getAttribute("aria-controls"));
 
-    await btn.fire("click");
-    await flush();
-    assert.equal(btn.textContent, "Activity (1)", "Activity button must show merged row count, not raw DB row count");
-    assert.equal(btn.getAttribute("aria-expanded"), "true");
-    assert.equal(assistant.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item")).length, 1);
+  await btn.fire("click");
+  await flush();
+  assert.equal(btn.textContent, "Activity (1)", "Activity button must show merged row count, not raw DB row count");
+  assert.equal(btn.getAttribute("aria-expanded"), "true");
+  assert.equal(assistant.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item")).length, 1);
 
-    // Thinking-only history opens Thinking directly and labels button Thinking
-    api.interactionEvents = async () => ({
-      items: [
-        { seq: 0, kind: "thinking_delta", payload: { type: "thinking_delta", text: "Only thought" } },
+  // Thinking-only history opens Thinking directly and labels button Thinking
+  const loadThinkingEvents = async () => ({
+    items: [
+      { seq: 0, kind: "thinking_delta", payload: { type: "thinking_delta", text: "Only thought" } },
+    ],
+  });
+  const thinkNodes = renderHistoricalTurn({ id: 43, prompt: "Think", response: "Ok", model: "local" }, { loadEvents: loadThinkingEvents });
+  const thinkAssistant = thinkNodes[1];
+  const thinkBtn = thinkAssistant.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle"));
+  await thinkBtn.fire("click");
+  await flush();
+  assert.equal(thinkBtn.textContent, "Thinking");
+  const thinkingDetails = thinkAssistant.querySelectorAll("details").find((d) => d.className.includes("chat-thinking"));
+  assert.equal(thinkingDetails.open, true, "Thinking-only history must open Thinking block on click");
+});
+
+test("renderHistoricalTurn shows upfront one-line summary, lazy rows on expand, auto-opens failed tools, treats cancelled as Stopped, reconstructs paragraph breaks, and labels empty response", async () => {
+  installFakeDom();
+
+  // 1. Upfront one-line summary with lazy rows on expand
+  const items = [
+    { seq: 0, kind: "text_delta", payload: { type: "text_delta", text: "First part." } },
+    { seq: 1, kind: "tool_call", payload: { type: "tool_call", id: "h1", name: "Read", kind: "read", input: { file_path: "a.txt" } } },
+    { seq: 2, kind: "tool_result", payload: { type: "tool_result", id: "h1", ok: true, output: { text: "contents" } } },
+    { seq: 3, kind: "tool_call", payload: { type: "tool_call", id: "h2", name: "Bash", kind: "execute", input: { command: "ls" } } },
+    { seq: 4, kind: "tool_result", payload: { type: "tool_result", id: "h2", ok: true, output: { text: "ok", exit_code: 0 } } },
+    { seq: 5, kind: "text_delta", payload: { type: "text_delta", text: "Second part." } },
+  ];
+  const nodes = renderHistoricalTurn(
+    { id: 101, prompt: "Go", response: "First part.Second part.", model: "local", status: "completed" },
+    { initialEvents: items },
+  );
+  const assistant = nodes[1];
+  const activity = assistant.querySelectorAll("details").find((d) => d.className.includes("chat-activity"));
+  assert.equal(activity.hidden, false, "Historical activity summary must be visible up front once events are cached");
+  assert.equal(activity.open, false, "Successful historical activity starts collapsed");
+  assert.ok(activity.querySelector("summary").textContent.includes("2 steps · Read, Bash"));
+  assert.equal(activity.querySelectorAll("li").length, 0, "Row bodies must be materialized lazily on expand");
+
+  // Reconstructed text splits First part. and Second part. into two paragraphs
+  const paragraphs = assistant.querySelectorAll("p");
+  assert.equal(paragraphs.length, 2, "Historical text separated by tools must render as two paragraphs");
+
+  // Expanding materializes rows
+  activity.open = true;
+  await activity.fire("toggle");
+  assert.equal(activity.querySelectorAll("li").length, 2, "Expanding must materialize lazy tool rows");
+
+  // 2. Failed tools auto-open and apply error accent
+  const failNodes = renderHistoricalTurn(
+    { id: 102, prompt: "Fail", response: "Oops", model: "local", status: "completed" },
+    {
+      initialEvents: [
+        { seq: 0, kind: "tool_call", payload: { type: "tool_call", id: "f1", name: "Bash", input: { command: "false" } } },
+        { seq: 1, kind: "tool_result", payload: { type: "tool_result", id: "f1", ok: false, output: { text: "err", exit_code: 1 } } },
       ],
-    });
-    const thinkNodes = renderHistoricalTurn({ id: 43, prompt: "Think", response: "Ok", model: "local" });
-    const thinkAssistant = thinkNodes[1];
-    const thinkBtn = thinkAssistant.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle"));
-    await thinkBtn.fire("click");
-    await flush();
-    assert.equal(thinkBtn.textContent, "Thinking");
-    const thinkingDetails = thinkAssistant.querySelectorAll("details").find((d) => d.className.includes("chat-thinking"));
-    assert.equal(thinkingDetails.open, true, "Thinking-only history must open Thinking block on click");
-  } finally {
-    api.interactionEvents = prevInteractionEvents;
-  }
+    },
+  );
+  const failActivity = failNodes[1].querySelectorAll("details").find((d) => d.className.includes("chat-activity"));
+  assert.equal(failActivity.open, true, "Activity with failed tools must auto-open");
+  assert.ok(failActivity.className.includes("is-error"), "Activity with failed tools must carry error accent");
+
+  // 3. Cancelled turn renders calm Stopped instead of red error
+  const stoppedNodes = renderHistoricalTurn({
+    id: 103,
+    prompt: "Stop me",
+    response: "",
+    model: "local",
+    status: "failed",
+    error_message: "turn cancelled",
+  });
+  const stoppedAssistant = stoppedNodes[1];
+  assert.ok(stoppedAssistant.textContent.includes("Stopped"), "Cancelled turn must render calm Stopped");
+  assert.equal(stoppedAssistant.querySelectorAll("p").filter((p) => p.className.includes("error")).length, 0, "Cancelled turn must not render red error line");
+
+  // 4. Empty completed response renders "(empty response)"
+  const emptyNodes = renderHistoricalTurn({
+    id: 104,
+    prompt: "Nothing",
+    response: "",
+    model: "local",
+    status: "completed",
+  });
+  assert.ok(emptyNodes[1].textContent.includes("(empty response)"), "Empty historical response must show '(empty response)'");
 });

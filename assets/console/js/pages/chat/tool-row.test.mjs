@@ -184,10 +184,14 @@ test("buildToolRow clamps summary, drops summary matching output.text, and style
     input: { command: "echo hi" },
     output: { text: "full tool output" },
   });
-  assert.equal(
-    matchingSummaryRow.querySelectorAll("span").filter((s) => s.className.includes("chat-tool-summary-text")).length,
-    0,
+  const matchingSummary = matchingSummaryRow.querySelector("summary");
+  assert.ok(
+    !matchingSummary.textContent.includes("full tool output"),
     "Summary matching output.text must be dropped from header",
+  );
+  assert.ok(
+    matchingSummary.textContent.includes("echo hi"),
+    "Header must show input command summary",
   );
   assert.equal(
     matchingSummaryRow.querySelectorAll("span").filter((s) => s.className.includes("place-tag")).length,
@@ -217,4 +221,60 @@ test("buildToolRow clamps summary, drops summary matching output.text, and style
     longRow.querySelectorAll("details").some((d) => d.className.includes("is-error")),
     "Non-zero exit_code must mark row with is-error",
   );
+});
+
+test("buildToolRow shows path once on edit with output.diffs, strips shell wrapper, emphasises filename, drops case-equal badge, and caps long output with Show more", async () => {
+  installFakeDom();
+  const readRow = buildToolRow({
+    id: "r-1",
+    kind: "tool_call",
+    toolKind: "read",
+    toolName: "Read",
+    title: "Read",
+    status: "completed",
+    input: { file_path: "/tmp/work/notes.txt" },
+    output: { text: "hello" },
+  });
+  const readSummary = readRow.querySelector("summary");
+  assert.equal(readSummary.querySelectorAll("span").filter((s) => s.className.includes("place-tag")).length, 0, "Case-equal kind badge 'read' for 'Read' must be dropped");
+  assert.ok(readSummary.querySelectorAll("span").some((s) => s.className.includes("chat-tool-path-name") && s.textContent === "notes.txt"));
+  assert.ok(readSummary.querySelectorAll("span").some((s) => s.className.includes("chat-tool-path-dir") && s.textContent === "/tmp/work/"));
+
+  const editRow = buildToolRow({
+    id: "e-1",
+    kind: "tool_call",
+    toolKind: "edit",
+    toolName: "Edit",
+    title: "Edit",
+    status: "completed",
+    input: { file_path: "/tmp/work/notes.txt", old_string: "a\n", new_string: "b\n" },
+    output: { text: "Updated.", diffs: [{ path: "/tmp/work/notes.txt", old_text: "a\n", new_text: "b\n" }] },
+  });
+  const body = editRow.querySelectorAll("div").find((d) => d.className.includes("chat-tool-body"));
+  assert.equal(body.querySelectorAll("div").filter((d) => d.className.includes("chat-tool-path")).length, 0, "Must not repeat path in Input when Changes diff-head shows it");
+  assert.equal(body.querySelectorAll("span").filter((s) => s.className.includes("diff-path")).length, 1);
+
+  const codexRow = buildToolRow({
+    id: "c-1",
+    kind: "tool_call",
+    toolKind: "execute",
+    toolName: "Bash",
+    title: "/usr/bin/zsh -lc 'cat /tmp/work/missing.txt'",
+    status: "failed",
+    input: { command: "/usr/bin/zsh -lc 'cat /tmp/work/missing.txt'" },
+    output: { text: Array.from({ length: 30 }, (_, i) => `out line ${i + 1}`).join("\n"), exit_code: 1 },
+  });
+  const codexSummary = codexRow.querySelector("summary");
+  assert.ok(!codexSummary.textContent.includes("/usr/bin/zsh -lc"), "Header must strip shell wrapper");
+  assert.ok(codexSummary.textContent.includes("cat /tmp/work/missing.txt"));
+
+  const moreBtn = codexRow.querySelectorAll("button").find((b) => b.className.includes("chat-tool-more"));
+  assert.ok(moreBtn, "Long output (>20 lines) must render Show more toggle");
+  const outPre = codexRow.querySelectorAll("pre").find((p) => p.className.includes("chat-tool-pre"));
+  assert.ok(!outPre.textContent.includes("out line 25"), "Initial preview must cap at 20 lines");
+  await moreBtn.fire("click");
+  assert.ok(outPre.textContent.includes("out line 25"), "Clicking Show more must reveal full output");
+  assert.equal(moreBtn.getAttribute("aria-expanded"), "true");
+  await moreBtn.fire("click");
+  assert.ok(!outPre.textContent.includes("out line 25"), "Clicking Show less must collapse back to 20 lines");
 });

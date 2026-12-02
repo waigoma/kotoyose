@@ -5,8 +5,9 @@ import { renderDiff } from "../../components/diff-view.js";
 import { notice } from "../../components/states.js";
 import { el, preservingFocus } from "../../core/dom.js";
 import {
-  formatHeaderSummary,
+  extractToolHeaderDetail,
   formatToolStatus,
+  formatToolTitle,
   hasOutputDiffs,
   isEntryActive,
   isEntryFailed,
@@ -15,6 +16,8 @@ import {
   mergeToolEntry,
   normalizeToolEvent,
   resolveToolKind,
+  shouldShowKindBadge,
+  splitPreviewLines,
 } from "./tool-event.js";
 
 export {
@@ -50,9 +53,11 @@ function renderEditInput(input, entry, renderDiffFn) {
     ? input.path
     : (typeof input.file_path === "string" ? input.file_path : undefined);
 
-  // When output.diffs has arrived, avoid rendering a duplicate diff from the edit input.
+  // When output.diffs has arrived, avoid duplicating either the diff or a path already shown in Changes.
   if (hasOutputDiffs(entry)) {
-    return path ? el("div", { class: "chat-tool-path mono" }, path) : null;
+    const diffsHavePath = entry.output.diffs.some((d) => typeof d?.path === "string" && d.path.length > 0);
+    if (diffsHavePath || !path) return null;
+    return el("div", { class: "chat-tool-path mono" }, path);
   }
 
   const oldText = input.old_text ?? input.old_string;
@@ -82,6 +87,30 @@ function renderInputSection(entry, renderDiffFn) {
     content);
 }
 
+function renderCollapsiblePre(text) {
+  const split = splitPreviewLines(text);
+  if (!split.truncated) {
+    return [el("pre", { class: "chat-tool-pre mono" }, text)];
+  }
+  let expanded = false;
+  const pre = el("pre", { class: "chat-tool-pre mono" }, split.preview);
+  const toggleLabel = () => (expanded
+    ? "Show less"
+    : `Show more (${split.hiddenLines} more ${split.hiddenLines === 1 ? "line" : "lines"})`);
+  const btn = el("button", {
+    type: "button",
+    class: "btn btn-sm chat-tool-more",
+    "aria-expanded": "false",
+  }, toggleLabel());
+  btn.addEventListener("click", () => {
+    expanded = !expanded;
+    pre.textContent = expanded ? split.full : split.preview;
+    btn.textContent = toggleLabel();
+    btn.setAttribute("aria-expanded", String(expanded));
+  });
+  return [pre, btn];
+}
+
 function renderOutputSection(output, renderDiffFn) {
   if (!output || typeof output !== "object") return null;
   const parts = [];
@@ -91,7 +120,7 @@ function renderOutputSection(output, renderDiffFn) {
   if (typeof output.text === "string" && output.text.length > 0) {
     parts.push(
       el("div", { class: "chat-tool-label small muted" }, "Output"),
-      el("pre", { class: "chat-tool-pre mono" }, output.text),
+      ...renderCollapsiblePre(output.text),
     );
   }
   if (Array.isArray(output.diffs) && output.diffs.length > 0) {
@@ -104,16 +133,29 @@ function renderOutputSection(output, renderDiffFn) {
   return el("div", { class: "chat-tool-section" }, parts);
 }
 
+function renderHeaderDetail(detail) {
+  if (!detail) return null;
+  if (detail.type === "path") {
+    return el("span", { class: "small chat-tool-summary-text chat-tool-summary-path mono", title: detail.full },
+      detail.dir ? el("span", { class: "chat-tool-path-dir muted" }, detail.dir) : null,
+      el("span", { class: "chat-tool-path-name" }, detail.name));
+  }
+  if (detail.type === "command") {
+    return el("span", { class: "small muted mono chat-tool-summary-text", title: detail.text }, detail.text);
+  }
+  return el("span", { class: "small muted chat-tool-summary-text" }, detail.text);
+}
+
 function buildSummaryChildren(entry) {
   const isError = isEntryFailed(entry);
   const tone = statusTone(entry.status) || (entry.status === "pending" ? "ring-warning" : "");
   const exitCode = typeof entry.output?.exit_code === "number" ? entry.output.exit_code : null;
   const truncated = entry.output?.truncated === true;
-  const titleText = entry.title || entry.kind || "event";
+  const titleText = formatToolTitle(entry);
   const rawBadge = entry.toolKind || entry.toolName || (entry.kind === "subagent_progress" ? "subagent" : null);
-  const kindBadge = rawBadge && rawBadge !== titleText ? rawBadge : null;
+  const kindBadge = shouldShowKindBadge(rawBadge, titleText) ? rawBadge : null;
   const statusLabel = formatToolStatus(entry.status);
-  const summaryText = formatHeaderSummary(entry);
+  const detailNode = renderHeaderDetail(extractToolHeaderDetail(entry));
 
   const badges = [
     statusLabel ? el("span", { class: "mono small muted" }, statusLabel) : null,
@@ -127,7 +169,7 @@ function buildSummaryChildren(entry) {
     dot(tone),
     kindBadge ? el("span", { class: "place-tag" }, kindBadge) : null,
     el("span", { class: "chat-activity-title" }, titleText),
-    summaryText ? el("span", { class: "small muted chat-tool-summary-text" }, summaryText) : null,
+    detailNode,
     badges.length ? el("span", { class: "chat-tool-badges" }, badges) : null,
   ].filter(Boolean);
 }
