@@ -81,7 +81,7 @@ impl AgentDriver for CodexDriver {
             let mut thread_id = String::new();
             let mut turn_id = String::new();
             let work = async {
-                process.request("initialize",json!({"clientInfo":{"name":"kotoyose","version":"2.0.0"},"capabilities":{"experimentalApi":true}})).await?;
+                process.request("initialize",json!({"clientInfo":{"name":"kotoyose","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}})).await?;
                 process
                     .send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))
                     .await?;

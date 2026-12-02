@@ -1,4 +1,4 @@
-# Kotoyose v2.0.0 (Pure Rust)
+# Kotoyose v2.1.0 (Pure Rust)
 
 **Bring your AI tools together with a single alias.**
 
@@ -10,7 +10,7 @@ Clients use the OpenAI-compatible chat API while operators manage connections an
 
 ## Architecture
 
-v2.0.0 is a single Cargo workspace. The runtime is 100% Pure Rust: running `kotoyose-server` or `kotoyose-child-app` requires no Python at all.
+v2 is a single Cargo workspace. The runtime is 100% Pure Rust: running `kotoyose-server` or `kotoyose-child-app` requires no Python at all.
 The optional build and release packaging scripts (`scripts/*.py`, `child-app/installer/`) use only the Python 3.11+ standard library.
 There are zero OpenSSL dependencies; TLS uses `rustls`.
 Provider CLIs may have their own installation requirements.
@@ -103,7 +103,7 @@ MCP headers and env values can reference Secrets with `secret:NAME`, and the Con
 
 ## Windows and Linux Child
 
-`kotoyose-child-app` v2.0.0 is Pure Rust, with a 14 MB Windows installer and zero bundled Python.
+`kotoyose-child-app` v2.1.0 is Pure Rust, with a 14 MB Windows installer and zero bundled Python.
 Enable the Host mTLS WebSocket listener with `KOTOYOSE_CHILD_PORT=8443`, enroll the Child and approve its providers and workspaces locally.
 The link supports `Operation::Turn`, `Operation::Status`, `Operation::Quota` and `Operation::SessionCollect`, plus auto-update via `app-update/1`.
 Session collection requires explicit Child policy permission; sensitive content is sanitized before transmission.

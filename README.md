@@ -1,4 +1,4 @@
-# Kotoyose v2.0.0 (Pure Rust)
+# Kotoyose v2.1.0 (Pure Rust)
 
 **ことばひとつで、いつもの AI を呼び寄せる。**
 
@@ -10,7 +10,7 @@ alias に接続、モデル、prompt、skill、MCP、実行場所、権限を定
 
 ## Pure Rust の構成
 
-v2.0.0 は単一の Cargo workspace です。
+v2 は単一の Cargo workspace です。
 ランタイムは 100% Pure Rust で、`kotoyose-server` と `kotoyose-child-app` の実行に Python は一切不要です。
 任意で使うビルドとリリースのパッケージ用スクリプト (`scripts/*.py`、`child-app/installer/`) は、Python 3.11 以降の標準ライブラリだけを使います。
 OpenSSL への依存はなく、TLS には `rustls` を使います。
@@ -108,7 +108,7 @@ MCP の headers / env には `secret:NAME` で Secrets を参照でき、Console
 
 ## Windows と Linux の Child
 
-`kotoyose-child-app` v2.0.0 は Pure Rust の子機エージェントです。
+`kotoyose-child-app` v2.1.0 は Pure Rust の子機エージェントです。
 Windows インストーラーは 14 MB で、Python の同梱はありません。
 Host に `KOTOYOSE_CHILD_PORT=8443` を設定して mTLS WebSocket を有効にし、Child の登録後、子機側で provider と workspace を許可します。
 `Operation::Turn` / `Status` / `Quota` / `SessionCollect` と、`app-update/1` による自動更新に対応します。
