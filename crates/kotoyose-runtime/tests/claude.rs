@@ -205,3 +205,95 @@ emit({'type':'result','is_error':False,'session_id':'s'})
     .await;
     success(&events, Some("s"));
 }
+
+async fn structured_events() -> Vec<TurnEvent> {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id']}})
+read()
+emit({'type':'stream_event','event':{'type':'content_block_start','content_block':{'type':'tool_use','id':'edit','name':'Edit','input':{}}}})
+emit({'type':'assistant','message':{'usage':{'input_tokens':10,'cache_read_input_tokens':90,'cache_creation_input_tokens':0},'content':[{'type':'tool_use','id':'edit','name':'Edit','input':{'file_path':'x','old_string':'a','new_string':'b'}}]}})
+emit({'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':'edit','content':[{'type':'text','text':'up'},{'type':'text','text':'dated'}]}]}})
+emit({'type':'result','is_error':False,'session_id':'s','usage':{'input_tokens':2,'output_tokens':3,'cache_read_input_tokens':1},'total_cost_usd':0.01})
+"#,
+    );
+    let driver = ClaudeDriver {
+        binary,
+        auth: AuthConfig::Subscription {
+            config_dir: None,
+            home: None,
+        },
+    };
+    let events = collect(driver.run_turn(request()).await.unwrap(), None).await;
+    success(&events, Some("s"));
+    events
+}
+
+#[tokio::test]
+async fn tool_use_input_is_forwarded() {
+    let events = structured_events().await;
+    let inputs: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::ToolCall { id, input, .. } if id == "edit" => Some(input.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        inputs,
+        vec![Some(
+            serde_json::json!({"file_path":"x","old_string":"a","new_string":"b"})
+        )]
+    );
+}
+
+#[tokio::test]
+async fn edit_result_carries_diff_from_input() {
+    let events = structured_events().await;
+    let output = events
+        .iter()
+        .find_map(|event| match event {
+            TurnEvent::ToolResult { id, output, .. } if id == "edit" => output.as_ref(),
+            _ => None,
+        })
+        .expect("structured edit output");
+    assert_eq!(output.text.as_deref(), Some("updated"));
+    assert_eq!(output.diffs.len(), 1);
+    assert_eq!(output.diffs[0].path, "x");
+    assert_eq!(output.diffs[0].old_text.as_deref(), Some("a"));
+    assert_eq!(output.diffs[0].new_text.as_deref(), Some("b"));
+}
+
+#[tokio::test]
+async fn assistant_message_usage_sets_context_tokens() {
+    let events = structured_events().await;
+    let usages: Vec<_> = events
+        .into_iter()
+        .filter(|event| matches!(event, TurnEvent::Usage { .. }))
+        .collect();
+    assert_eq!(
+        usages,
+        vec![
+            TurnEvent::Usage {
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_usd: None,
+                context_tokens: Some(100),
+                context_window: None,
+            },
+            TurnEvent::Usage {
+                prompt_tokens: 2,
+                completion_tokens: 3,
+                cache_read_tokens: 1,
+                cache_write_tokens: 0,
+                cost_usd: Some(0.01),
+                context_tokens: None,
+                context_window: None,
+            },
+        ]
+    );
+}
