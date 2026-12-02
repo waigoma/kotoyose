@@ -179,20 +179,25 @@ async fn stale_in_progress_marked_failed_on_startup() {
     };
     let pool = StoragePool::connect(Some(&url)).await.unwrap();
     let repo = SessionRepository::new(pool.pg_pool().unwrap());
-    let stale = repo
-        .record_received(InteractionRecord::default())
-        .await
-        .unwrap();
-    let completed = repo
-        .record_received(InteractionRecord::default())
-        .await
-        .unwrap();
+    let started_at = chrono::DateTime::from_timestamp_secs(chrono::Utc::now().timestamp()).unwrap();
+    let before_start = started_at - chrono::TimeDelta::seconds(1);
+    let after_start = started_at + chrono::TimeDelta::seconds(1);
+    let record = |received_at| InteractionRecord {
+        received_at,
+        ..InteractionRecord::default()
+    };
+    let stale = repo.record_received(record(before_start)).await.unwrap();
+    let completed = repo.record_received(record(before_start)).await.unwrap();
+    let at_start = repo.record_received(record(started_at)).await.unwrap();
+    let after_start = repo.record_received(record(after_start)).await.unwrap();
     repo.record_completed(completed, "complete", None, None)
         .await
         .unwrap();
 
     let reason = "server restarted during turn";
-    assert!(repo.fail_stale_in_progress(reason).await.unwrap() >= 1);
+    repo.fail_stale_in_progress(started_at, reason)
+        .await
+        .unwrap();
     let row = repo.find_by_id(stale).await.unwrap().unwrap();
     assert_eq!(row.status, "failed");
     assert_eq!(row.error_message.as_deref(), Some(reason));
@@ -201,5 +206,10 @@ async fn stale_in_progress_marked_failed_on_startup() {
         repo.find_by_id(completed).await.unwrap().unwrap().status,
         "completed"
     );
-    assert_eq!(repo.fail_stale_in_progress(reason).await.unwrap(), 0);
+    for id in [at_start, after_start] {
+        let row = repo.find_by_id(id).await.unwrap().unwrap();
+        assert_eq!(row.status, "in_progress");
+        assert!(row.error_message.is_none());
+        assert!(row.completed_at.is_none());
+    }
 }

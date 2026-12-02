@@ -392,13 +392,18 @@ impl SessionRepository {
                 .is_some())
         }
     }
-    /// 起動時に前回の実行で残った処理中の履歴を失敗にし、更新件数を返す。
-    pub async fn fail_stale_in_progress(&self, reason: &str) -> Result<u64> {
+    /// `started_before` より前に受け付けた処理中の履歴を失敗にし、更新件数を返す。
+    pub async fn fail_stale_in_progress(
+        &self,
+        started_before: DateTime<Utc>,
+        reason: &str,
+    ) -> Result<u64> {
         if let Some(pool) = self.pool.postgres() {
             return Ok(sqlx::query(
-                "UPDATE kotoyose.interactions SET status='failed',error_message=$1,completed_at=now() WHERE status='in_progress'",
+                "UPDATE kotoyose.interactions SET status='failed',error_message=$1,completed_at=now() WHERE status='in_progress' AND received_at < $2",
             )
             .bind(reason)
+            .bind(started_before)
             .execute(pool)
             .await?
             .rows_affected());
@@ -407,7 +412,7 @@ impl SessionRepository {
         let now = Utc::now();
         let mut count = 0;
         for row in &mut memory.interactions {
-            if row.status == "in_progress" {
+            if row.status == "in_progress" && row.received_at < started_before {
                 row.status = "failed".into();
                 row.error_message = Some(reason.into());
                 row.completed_at = Some(now);
