@@ -128,6 +128,7 @@ impl AgentDriver for ClaudeDriver {
                 let mut streamed = false;
                 let mut thinking_streamed = false;
                 let mut tools = HashMap::new();
+                let mut latest_context_tokens = None;
                 loop {
                     let v = process.read().await?;
                     if let Some(id) = v["session_id"].as_str() {
@@ -185,8 +186,8 @@ impl AgentDriver for ClaudeDriver {
                             }
                         }
                         Some("assistant" | "user") => {
-                            if let Some(event) = assistant_usage(&v) {
-                                tx.send(event).await.map_err(|_| RuntimeError::Cancelled)?;
+                            if let Some(tokens) = assistant_context_tokens(&v) {
+                                latest_context_tokens = Some(tokens);
                             }
                             if let Some(blocks) = v["message"]["content"].as_array() {
                                 for block in blocks {
@@ -202,8 +203,14 @@ impl AgentDriver for ClaudeDriver {
                             }
                             if v["usage"].is_object() {
                                 let mut e = usage(&v["usage"]);
-                                if let TurnEvent::Usage { cost_usd, .. } = &mut e {
+                                if let TurnEvent::Usage {
+                                    cost_usd,
+                                    context_tokens,
+                                    ..
+                                } = &mut e
+                                {
                                     *cost_usd = v["total_cost_usd"].as_f64();
+                                    *context_tokens = latest_context_tokens;
                                 }
                                 let _ = tx.send(e).await;
                             }
@@ -258,25 +265,15 @@ async fn emit_block(
     Ok(())
 }
 
-fn assistant_usage(message: &Value) -> Option<TurnEvent> {
-    if message["type"] != "assistant" {
+fn assistant_context_tokens(message: &Value) -> Option<u64> {
+    if message["type"] != "assistant" || !message["parent_tool_use_id"].is_null() {
         return None;
     }
     let usage_fields = &message["message"]["usage"];
-    let context = usage_fields["input_tokens"]
+    usage_fields["input_tokens"]
         .as_u64()?
         .checked_add(usage_fields["cache_read_input_tokens"].as_u64()?)?
-        .checked_add(usage_fields["cache_creation_input_tokens"].as_u64()?)?;
-    // ターン合計は終端の result で届く。
-    Some(TurnEvent::Usage {
-        prompt_tokens: 0,
-        completion_tokens: 0,
-        cache_read_tokens: 0,
-        cache_write_tokens: 0,
-        cost_usd: None,
-        context_tokens: Some(context),
-        context_window: None,
-    })
+        .checked_add(usage_fields["cache_creation_input_tokens"].as_u64()?)
 }
 
 fn tool_call(block: &Value, tools: &mut HashMap<String, (String, Value)>) -> Option<TurnEvent> {
@@ -299,6 +296,7 @@ fn tool_call(block: &Value, tools: &mut HashMap<String, (String, Value)>) -> Opt
 fn tool_result(block: &Value, tools: &mut HashMap<String, (String, Value)>) -> TurnEvent {
     let id = text(block, "tool_use_id");
     let content = &block["content"];
+    let is_error = block["is_error"] == true;
     let mut output = ToolOutput {
         text: tool_result_text(content),
         ..Default::default()
@@ -306,12 +304,13 @@ fn tool_result(block: &Value, tools: &mut HashMap<String, (String, Value)>) -> T
     if let Some((name, input)) = tools.remove(&id) {
         match name.as_str() {
             "Bash" => output.exit_code = block["exit_code"].as_i64(),
-            _ => output.diffs = tool_diffs(&name, &input),
+            _ if !is_error => output.diffs = tool_diffs(&name, &input),
+            _ => {}
         }
     }
     TurnEvent::ToolResult {
         id,
-        is_error: block["is_error"] == true,
+        is_error,
         summary: content
             .as_str()
             .map_or_else(|| content.to_string(), str::to_owned),
@@ -448,9 +447,61 @@ mod tests {
     }
 
     #[test]
+    fn failed_edits_do_not_carry_diffs() {
+        for (name, input) in [
+            (
+                "Edit",
+                json!({"file_path":"x","old_string":"a","new_string":"b"}),
+            ),
+            (
+                "MultiEdit",
+                json!({"file_path":"x","edits":[{"old_string":"a","new_string":"b"}]}),
+            ),
+            ("Write", json!({"file_path":"x","content":"b"})),
+        ] {
+            let mut tools = HashMap::new();
+            assert!(
+                tool_call(
+                    &json!({"id":"failed","name":name,"input":input}),
+                    &mut tools
+                )
+                .is_some()
+            );
+            let event = tool_result(
+                &json!({"tool_use_id":"failed","is_error":true,"content":"failed"}),
+                &mut tools,
+            );
+            let TurnEvent::ToolResult {
+                is_error: true,
+                output: Some(output),
+                ..
+            } = event
+            else {
+                panic!("missing failed tool output");
+            };
+            assert!(output.diffs.is_empty(), "{name}");
+            assert_eq!(output.text.as_deref(), Some("failed"));
+            assert!(tools.is_empty());
+        }
+    }
+
+    #[test]
+    fn subagent_request_usage_stays_absent() {
+        assert_eq!(
+            assistant_context_tokens(&json!({
+                "type":"assistant", "parent_tool_use_id":"agent",
+                "message":{"usage":{
+                    "input_tokens":10, "cache_read_input_tokens":90, "cache_creation_input_tokens":0
+                }}
+            })),
+            None
+        );
+    }
+
+    #[test]
     fn incomplete_request_usage_stays_absent() {
         assert!(
-            assistant_usage(&json!({
+            assistant_context_tokens(&json!({
                 "type":"assistant", "message":{"usage":{"input_tokens":10}}
             }))
             .is_none()

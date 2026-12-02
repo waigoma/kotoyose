@@ -207,18 +207,26 @@ emit({'type':'result','is_error':False,'session_id':'s'})
 }
 
 async fn structured_events() -> Vec<TurnEvent> {
+    structured_events_with_result(
+        "{'type':'result','is_error':False,'session_id':'s','usage':{'input_tokens':2,'output_tokens':3,'cache_read_input_tokens':1},'total_cost_usd':0.01}",
+    )
+    .await
+}
+
+async fn structured_events_with_result(result: &str) -> Vec<TurnEvent> {
     let dir = tempfile::tempdir().unwrap();
-    let binary = script(
-        dir.path(),
+    let body = [
         r#"
 v=read();emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id']}})
 read()
 emit({'type':'stream_event','event':{'type':'content_block_start','content_block':{'type':'tool_use','id':'edit','name':'Edit','input':{}}}})
 emit({'type':'assistant','message':{'usage':{'input_tokens':10,'cache_read_input_tokens':90,'cache_creation_input_tokens':0},'content':[{'type':'tool_use','id':'edit','name':'Edit','input':{'file_path':'x','old_string':'a','new_string':'b'}}]}})
 emit({'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':'edit','content':[{'type':'text','text':'up'},{'type':'text','text':'dated'}]}]}})
-emit({'type':'result','is_error':False,'session_id':'s','usage':{'input_tokens':2,'output_tokens':3,'cache_read_input_tokens':1},'total_cost_usd':0.01})
+emit({'type':'assistant','parent_tool_use_id':'agent','message':{'usage':{'input_tokens':200,'cache_read_input_tokens':0,'cache_creation_input_tokens':0},'content':[]}})
 "#,
-    );
+        "emit(", result, ")\n",
+    ].concat();
+    let binary = script(dir.path(), &body);
     let driver = ClaudeDriver {
         binary,
         auth: AuthConfig::Subscription {
@@ -275,25 +283,25 @@ async fn assistant_message_usage_sets_context_tokens() {
         .collect();
     assert_eq!(
         usages,
-        vec![
-            TurnEvent::Usage {
-                prompt_tokens: 0,
-                completion_tokens: 0,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                cost_usd: None,
-                context_tokens: Some(100),
-                context_window: None,
-            },
-            TurnEvent::Usage {
-                prompt_tokens: 2,
-                completion_tokens: 3,
-                cache_read_tokens: 1,
-                cache_write_tokens: 0,
-                cost_usd: Some(0.01),
-                context_tokens: None,
-                context_window: None,
-            },
-        ]
+        vec![TurnEvent::Usage {
+            prompt_tokens: 2,
+            completion_tokens: 3,
+            cache_read_tokens: 1,
+            cache_write_tokens: 0,
+            cost_usd: Some(0.01),
+            context_tokens: Some(100),
+            context_window: None,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn assistant_usage_without_result_usage_emits_no_usage_event() {
+    let events =
+        structured_events_with_result("{'type':'result','is_error':False,'session_id':'s'}").await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::Usage { .. }))
     );
 }
