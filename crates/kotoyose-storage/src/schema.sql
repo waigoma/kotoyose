@@ -186,3 +186,6 @@ CREATE TABLE IF NOT EXISTS kotoyose.library_documents (
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (kind, name, path)
 );
+
+-- pool の実行経路は候補の確定まで未解決。
+ALTER TABLE kotoyose.interactions ALTER COLUMN provider DROP NOT NULL;

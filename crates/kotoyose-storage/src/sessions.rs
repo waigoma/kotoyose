@@ -22,7 +22,7 @@ pub struct InteractionRecord {
     pub conversation_key: Option<String>,
     pub claude_session_id: Option<String>,
     pub runtime_session_id: Option<String>,
-    pub provider: String,
+    pub provider: Option<String>,
     pub model: String,
     pub source: Option<String>,
     pub api_key_name: Option<String>,
@@ -51,7 +51,7 @@ impl Default for InteractionRecord {
             conversation_key: None,
             claude_session_id: None,
             runtime_session_id: None,
-            provider: "claude".into(),
+            provider: Some("claude".into()),
             model: String::new(),
             source: None,
             api_key_name: None,
@@ -85,7 +85,7 @@ impl InteractionRecord {
 pub struct SessionSummary {
     pub conversation_key: String,
     pub runtime_session_id: Option<String>,
-    pub provider: String,
+    pub provider: Option<String>,
     pub model: String,
     pub title: Option<String>,
     pub custom_title: Option<String>,
@@ -330,6 +330,29 @@ impl SessionRepository {
             Ok(id)
         }
     }
+    /// 実行候補が確定した時点で interaction の経路を更新し、変更した場合だけ true を返す。
+    pub async fn record_route(&self, id: i64, provider: &str, model: &str) -> Result<bool> {
+        if let Some(pool) = self.pool.postgres() {
+            Ok(sqlx::query("UPDATE kotoyose.interactions SET provider=$2,model=$3 WHERE id=$1 AND (provider, model) IS DISTINCT FROM ($2, $3)")
+                .bind(id)
+                .bind(provider)
+                .bind(model)
+                .execute(pool)
+                .await?.rows_affected() > 0)
+        } else {
+            let mut memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
+            let Some(record) = memory.interactions.iter_mut().find(|row| row.id == id) else {
+                return Ok(false);
+            };
+            if record.provider.as_deref() == Some(provider) && record.model == model {
+                return Ok(false);
+            }
+            record.provider = Some(provider.into());
+            record.model = model.into();
+            Ok(true)
+        }
+    }
+
     pub async fn record_completed(
         &self,
         id: i64,
@@ -630,7 +653,7 @@ impl SessionRepository {
                     && r.conversation_key.as_deref() == Some(key)
                     && r.api_key_name.as_deref() == scope
                     && runtime.is_none_or(|id| r.runtime() == Some(id))
-                    && provider.is_none_or(|p| r.provider == p)
+                    && provider.is_none_or(|p| r.provider.as_deref() == Some(p))
             })
             .collect();
         rows.sort_by_key(|r| (r.received_at, r.id));
@@ -707,7 +730,7 @@ impl SessionRepository {
             for r in &mut m.interactions {
                 if r.conversation_key.as_deref() == Some(key)
                     && runtime.is_none_or(|id| r.runtime() == Some(id))
-                    && provider.is_none_or(|p| r.provider == p)
+                    && provider.is_none_or(|p| r.provider.as_deref() == Some(p))
                     && r.api_key_name.as_deref() == scope
                     && r.deleted_at.is_none()
                 {
@@ -793,4 +816,32 @@ fn stats<'a>(rows: impl Iterator<Item = &'a InteractionRecord>) -> StatsSummary 
         s.tokens_out += i64::from(r.tokens_out.unwrap_or(0));
     }
     s
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn record_route_updates_unresolved_interaction_once() {
+        let repo = SessionRepository::new(StoragePool::memory());
+        let id = repo
+            .record_received(InteractionRecord {
+                conversation_key: Some("pool-turn".into()),
+                model: "pool".into(),
+                provider: None,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(repo.record_route(id, "codex", "member").await.unwrap());
+        assert!(!repo.record_route(id, "codex", "member").await.unwrap());
+        let detail = repo
+            .get_session_detail("pool-turn", None, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.interactions[0].provider.as_deref(), Some("codex"));
+        assert_eq!(detail.interactions[0].model, "member");
+    }
 }

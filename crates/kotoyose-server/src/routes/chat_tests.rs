@@ -1,5 +1,13 @@
 use super::*;
+use crate::routes::{
+    chat_execution::fallback_conversation,
+    chat_guard::guarded_stream,
+    chat_start::{child_skills, expand_host_auth_paths},
+};
+use futures_util::StreamExt;
+use kotoyose_domain::TurnEvent;
 use kotoyose_protocol::{ChatMessage, MessageContent};
+use serde_json::json;
 fn message(role: &str, text: &str) -> ChatMessage {
     ChatMessage {
         role: role.into(),
@@ -106,7 +114,7 @@ async fn host_auth_tilde_reaches_cli_environment_and_isolation_bind() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "routes::chat::tests::host_auth_tilde_reaches_cli_environment_and_isolation_bind",
+                "routes::chat_prepare::tests::host_auth_tilde_reaches_cli_environment_and_isolation_bind",
             ])
             .env("HOME", home.path())
             .env(FIXTURE, "1")

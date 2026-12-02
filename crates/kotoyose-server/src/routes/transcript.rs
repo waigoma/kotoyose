@@ -7,7 +7,10 @@ use kotoyose_storage::{
     InteractionEventRow, InteractionRecord, SessionRecord, SessionRepository, StorageError,
 };
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use tokio::{sync::mpsc, time::Instant};
 
 const FLUSH_EVENT_COUNT: usize = 25;
@@ -85,10 +88,17 @@ async fn write_events(
     }
 }
 
+pub(super) struct RecordedRoute {
+    pub cache_key: String,
+    pub provider: Option<String>,
+    pub model: String,
+}
+
 async fn persist(
     state: &AppState,
     record: InteractionRecord,
     cache_key: String,
+    resolved: Option<Arc<OnceLock<RecordedRoute>>>,
     mut queue: mpsc::UnboundedReceiver<Write>,
 ) -> Result<(), StorageError> {
     let first = queue.recv().await;
@@ -97,21 +107,40 @@ async fn persist(
         id => id,
     };
     let result = async {
+        let route = resolved.as_deref().and_then(OnceLock::get);
+        let (cache_key, provider, model) = match route {
+            Some(route) => {
+                if let Some(provider) = &route.provider
+                    && (record.provider.as_ref() != Some(provider) || record.model != route.model)
+                {
+                    state
+                        .sessions
+                        .record_route(id, provider, &route.model)
+                        .await?;
+                }
+                (
+                    route.cache_key.clone(),
+                    route.provider.clone(),
+                    route.model.clone(),
+                )
+            }
+            None => (cache_key, record.provider, record.model),
+        };
         match write_events(&state.sessions, id, queue, first).await? {
             Outcome::Completed {
                 text,
                 tokens,
                 runtime_session_id,
             } => {
-                if let Some(runtime) = &runtime_session_id {
+                if let (Some(runtime), Some(provider)) = (&runtime_session_id, provider) {
                     state
                         .sessions
                         .upsert_session(SessionRecord {
                             conversation_key: cache_key.clone(),
                             claude_session_id: runtime.clone(),
                             runtime_session_id: Some(runtime.clone()),
-                            provider: record.provider,
-                            model: record.model,
+                            provider,
+                            model,
                             metadata: json!({}),
                         })
                         .await?;
@@ -162,16 +191,26 @@ impl Drop for ApprovalOwners {
 
 pub(super) fn recorded_stream(
     state: Arc<AppState>,
+    stream: TurnStream,
+    record: InteractionRecord,
+    cache_key: String,
+) -> TurnStream {
+    record_stream(state, stream, record, cache_key, None)
+}
+
+pub(super) fn record_stream(
+    state: Arc<AppState>,
     mut stream: TurnStream,
     record: InteractionRecord,
     cache_key: String,
+    resolved: Option<Arc<OnceLock<RecordedRoute>>>,
 ) -> TurnStream {
     let owner = record.api_key_name.clone();
     let (send, queue) = mpsc::unbounded_channel();
     let writer_state = state.clone();
     // 受信側が順序と最終状態を管理する。body の破棄時は送信側が閉じ、残りを保存する。
     let writer = tokio::spawn(async move {
-        let result = persist(&writer_state, record, cache_key, queue).await;
+        let result = persist(&writer_state, record, cache_key, resolved, queue).await;
         if let Err(error) = &result {
             tracing::error!(%error, "turn persistence failed");
         }

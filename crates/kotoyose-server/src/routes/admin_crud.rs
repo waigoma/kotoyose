@@ -280,7 +280,7 @@ pub async fn imports(
     let count = turns.len();
     for turn in turns {
         let id=state.sessions.record_received(kotoyose_storage::InteractionRecord {
-            conversation_key:Some(turn.session_id.clone()), runtime_session_id:Some(turn.session_id), provider:turn.source_kind, model:turn.model,
+            conversation_key:Some(turn.session_id.clone()), runtime_session_id:Some(turn.session_id), provider:Some(turn.source_kind), model:turn.model,
             source:Some("import".into()), prompt:turn.prompt, received_at:turn.received_at, metadata:json!({"session_title":turn.session_title,"is_subagent":turn.is_subagent}), ..Default::default()
         }).await?;
         state

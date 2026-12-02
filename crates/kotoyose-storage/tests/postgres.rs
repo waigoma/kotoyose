@@ -285,3 +285,40 @@ async fn delete_session_removes_rows() {
         );
     }
 }
+
+#[tokio::test]
+async fn postgres_record_route_resolves_null_provider_once() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let repo = SessionRepository::new(pool.clone());
+    let id = repo
+        .record_received(InteractionRecord {
+            model: "pool".into(),
+            provider: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let read = || {
+        sqlx::query_as::<_, (Option<String>, String)>(
+            "SELECT provider, model FROM kotoyose.interactions WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+    };
+    assert_eq!(read().await.unwrap(), (None, "pool".into()));
+    assert!(repo.record_route(id, "codex", "member").await.unwrap());
+    assert!(!repo.record_route(id, "codex", "member").await.unwrap());
+    assert_eq!(
+        read().await.unwrap(),
+        (Some("codex".into()), "member".into())
+    );
+    sqlx::query("DELETE FROM kotoyose.interactions WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}

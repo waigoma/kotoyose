@@ -1,5 +1,6 @@
 //! Console のターン管理と再購読を HTTP に公開する。
 use super::chat_response::{assistant_role, standard_event};
+use super::transcript::RecordedRoute;
 use crate::{
     auth::RequireAdmin,
     error::AppError,
@@ -22,7 +23,11 @@ use kotoyose_runtime::TurnStream;
 use kotoyose_storage::InteractionRecord;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{convert::Infallible, sync::Arc};
+use std::{
+    convert::Infallible,
+    panic::AssertUnwindSafe,
+    sync::{Arc, OnceLock},
+};
 
 pub(super) const ADMIN_OWNER: &str = "admin";
 const INITIAL_CURSOR: i64 = -1;
@@ -124,15 +129,39 @@ pub(super) async fn save_console_settings(
     Ok(())
 }
 
-pub(super) async fn launch(
+pub(super) struct Admission {
+    pub record: InteractionRecord,
+    pub context: Option<ContextBreakdown>,
+    pub lease: ConversationLease,
+    pub session_event: &'static str,
+    pub resolved_alias: Option<String>,
+}
+
+pub(super) struct Selected {
+    pub record: InteractionRecord,
+    pub cache_key: String,
+    pub session_event: &'static str,
+    pub stream: TurnStream,
+}
+
+pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Send>(
     state: Arc<AppState>,
-    mut record: InteractionRecord,
-    cache_key: String,
-    context_breakdown: ContextBreakdown,
-    lease: ConversationLease,
-    stream: TurnStream,
+    admission: Admission,
+    execute: impl FnOnce(i64) -> F + Send + 'static,
     events: EventFrames,
 ) -> Result<Response, AppError> {
+    let Admission {
+        mut record,
+        context,
+        lease,
+        session_event,
+        resolved_alias,
+    } = admission;
+    let resolved_header = resolved_alias
+        .as_deref()
+        .map(|alias| alias.parse())
+        .transpose()
+        .map_err(|_| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "invalid model name"))?;
     // 最初のフレームで実際の interactions.id を返すため、デタッチ時だけ先に行を確保する。
     record.id = state.sessions.record_received(record.clone()).await?;
     let meta = TurnMeta {
@@ -144,16 +173,75 @@ pub(super) async fn launch(
             .expect("detached conversation key"),
         model: record.model.clone(),
         request_id: record.request_id.clone(),
-        context_breakdown,
+        context_breakdown: context,
+        requested_pool: resolved_alias.is_none().then(|| record.model.clone()),
     };
     let registry = state.turns.clone();
-    let turn = registry.start_reserved(meta, lease, move |cancel| {
-        super::transcript::recorded_stream(state, cancellable(stream, cancel), record, cache_key)
+    let turn = registry.start_reserved(meta, lease, move |cancel, live| {
+        let interaction_id = record.id;
+        let resolved = Arc::new(OnceLock::new());
+        let selected_route = resolved.clone();
+        let stream = async_stream::stream! {
+            match execute(interaction_id).await {
+                Ok(selected) => {
+                    let Selected {record, cache_key, mut stream, ..} = selected;
+                    live.set_resolved_model(record.model.clone());
+                    let _ = selected_route.set(RecordedRoute {cache_key, provider: record.provider, model: record.model});
+                    while let Some(event) = stream.next().await {
+                        yield event;
+                    }
+                }
+                Err(event) => yield event,
+            }
+        };
+        let stream: TurnStream = Box::pin(stream);
+        let stream: TurnStream = Box::pin(async_stream::stream! {
+            let mut stream = AssertUnwindSafe(stream).catch_unwind();
+            while let Some(event) = stream.next().await {
+                match event {
+                    Ok(event) => yield event,
+                    Err(_) => {
+                        tracing::error!(interaction_id, "detached turn execution panicked");
+                        yield crate::turns::internal_error();
+                        return;
+                    }
+                }
+            }
+        });
+        super::transcript::record_stream(state, cancellable(stream, cancel), record, String::new(), Some(resolved))
     });
     let id = turn.turn_id.parse().expect("UUID header");
     let mut response = subscription(turn, INITIAL_CURSOR, events);
     response.headers_mut().insert("x-kotoyose-turn-id", id);
+    response
+        .headers_mut()
+        .insert("x-session-event", session_event.parse().unwrap());
+    if let Some(resolved) = resolved_header {
+        response.headers_mut().insert("x-resolved-model", resolved);
+    }
     Ok(response)
+}
+
+pub(super) fn preflight_error(error: AppError) -> TurnEvent {
+    const ERROR_CODES: &[(StatusCode, &str)] = &[
+        (StatusCode::BAD_REQUEST, "bad_request"),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        (StatusCode::NOT_FOUND, "not_found"),
+        (StatusCode::CONFLICT, "conflict"),
+        (StatusCode::UNPROCESSABLE_ENTITY, "unprocessable_entity"),
+        (StatusCode::BAD_GATEWAY, "bad_gateway"),
+        (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable"),
+        (StatusCode::GATEWAY_TIMEOUT, "timeout"),
+    ];
+    let code = ERROR_CODES
+        .iter()
+        .find(|(status, _)| *status == error.status)
+        .map_or("internal", |(_, code)| *code);
+    TurnEvent::Error {
+        code: code.into(),
+        message: error.detail,
+        retryable: false,
+    }
 }
 
 pub(crate) async fn list(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
@@ -211,11 +299,17 @@ fn subscription(turn: Arc<LiveTurn>, after: i64, events: EventFrames) -> Respons
         let source = turn.subscribe(after.saturating_sub(1));
         pin_mut!(source);
         if events == EventFrames::Extended && after < STARTED_SEQ {
-            yield frame(STARTED_SEQ, "event: kotoyose\n", &sse_data_line(&json!({
+            let mut started = json!({
                 "object":"kotoyose.event", "kind":"turn_started", "turn_id":turn.turn_id,
-                "interaction_id":meta.interaction_id, "conversation_key":meta.conversation_key,
-                "context_breakdown":meta.context_breakdown
-            })));
+                "interaction_id":meta.interaction_id, "conversation_key":meta.conversation_key
+            });
+            if let Some(pool) = &meta.requested_pool {
+                started["requested"] = json!(pool);
+            }
+            if let Some(context) = &meta.context_breakdown {
+                started["context_breakdown"] = json!(context);
+            }
+            yield frame(STARTED_SEQ, "event: kotoyose\n", &sse_data_line(&started));
         }
         if after < ROLE_SEQ {
             yield frame(ROLE_SEQ, "", &assistant_role(json!({
@@ -237,7 +331,7 @@ fn subscription(turn: Arc<LiveTurn>, after: i64, events: EventFrames) -> Respons
             let terminal = matches!(event, TurnEvent::Done { .. } | TurnEvent::Error { .. });
             let standard = standard_event(&event);
             if seq > after && (standard || events == EventFrames::Extended)
-                && let Some(data) = turn_event_to_sse(&chunk_id, created, model, &event)
+                && let Some(data) = turn_event_to_sse(&chunk_id, created, turn.model(), &event)
             {
                 let tag = if standard { "" } else { "event: kotoyose\n" };
                 last_sent = seq;
@@ -261,6 +355,23 @@ fn subscription(turn: Arc<LiveTurn>, after: i64, events: EventFrames) -> Respons
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preflight_error_keeps_http_error_classification() {
+        for (status, expected) in [
+            (StatusCode::BAD_REQUEST, "bad_request"),
+            (StatusCode::NOT_FOUND, "not_found"),
+            (StatusCode::CONFLICT, "conflict"),
+            (StatusCode::GATEWAY_TIMEOUT, "timeout"),
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+        ] {
+            assert!(matches!(
+                preflight_error(AppError::new(status, "test detail")),
+                TurnEvent::Error {code, message, retryable: false}
+                    if code == expected && message == "test detail"
+            ));
+        }
+    }
 
     #[test]
     fn estimate_rounds_ascii_bytes_and_counts_multibyte_characters_once() {

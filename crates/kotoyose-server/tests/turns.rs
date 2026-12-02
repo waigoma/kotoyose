@@ -21,11 +21,13 @@ use std::{
     },
     time::Duration,
 };
+use tokio::sync::Notify;
 use tower::ServiceExt;
 
 struct Mock {
     approval: bool,
     dropped: Arc<AtomicBool>,
+    first_poll: Arc<Notify>,
 }
 struct Dropped(Arc<AtomicBool>);
 impl Drop for Dropped {
@@ -36,15 +38,25 @@ impl Drop for Dropped {
 #[async_trait]
 impl AgentDriver for Mock {
     async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
+        assert_ne!(
+            req.model, "start-panic",
+            "fake driver panicked during startup"
+        );
+        if req.model == "start-error" {
+            return Err(RuntimeError::UnsupportedModel);
+        }
         let approval = self.approval;
         let dropped = self.dropped.clone();
+        let first_poll = self.first_poll.clone();
         Ok(Box::pin(async_stream::stream! {
             let _guard=Dropped(dropped);
+            first_poll.notify_one();
             if req.model == "limited" {
+                yield TurnEvent::ThinkingDelta {text:"failed candidate prefix".into()};
                 yield TurnEvent::Error {code:"rate_limited".into(),message:"busy".into(),retryable:true};
                 return;
             }
-            if req.model == "first-hang" { std::future::pending::<()>().await; }
+            if req.model == "first-hang" { tokio::time::sleep(Duration::from_secs(5)).await; }
             if approval {
                 let (event,pending)=req.approvals.as_ref().expect("approvals enabled").request("tool","Permission","read").unwrap();
                 yield event;
@@ -81,6 +93,8 @@ fn config() -> ConfigV2 {
         ("panic", "panic"),
         ("limited", "limited"),
         ("first-hang", "first-hang"),
+        ("start-error", "start-error"),
+        ("start-panic", "start-panic"),
     ] {
         c.aliases.insert(
             name.into(),
@@ -103,12 +117,21 @@ fn config() -> ConfigV2 {
     c
 }
 fn state(config: ConfigV2, approval: bool) -> (Arc<AppState>, Arc<AtomicBool>) {
+    state_with_signal(config, approval, Arc::new(Notify::new()))
+}
+
+fn state_with_signal(
+    config: ConfigV2,
+    approval: bool,
+    first_poll: Arc<Notify>,
+) -> (Arc<AppState>, Arc<AtomicBool>) {
     let dropped = Arc::new(AtomicBool::new(false));
     let drivers: HashMap<String, Arc<dyn AgentDriver>> = HashMap::from([(
         "local".into(),
         Arc::new(Mock {
             approval,
             dropped: dropped.clone(),
+            first_poll,
         }) as Arc<dyn AgentDriver>,
     )]);
     (
@@ -496,11 +519,42 @@ async fn detached_pool_retries_first_event_error_and_records_cooldown() {
     let (state, _) = state(config, false);
     let app = build_router(state.clone());
     let response = send(&app, detached("pool")).await;
-    assert_eq!(response.headers()["x-resolved-model"], "fast");
-    let replay = attach(&app, &turn_id(&response), 1).await;
+    assert!(!response.headers().contains_key("x-resolved-model"));
+    let id = turn_id(&response);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let body = std::str::from_utf8(&body).unwrap();
+    let frames: Vec<Value> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|data| *data != "[DONE]")
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect();
+    assert_eq!(frames[0]["requested"], "pool");
+    assert!(frames[0].get("context_breakdown").is_none());
+    assert_eq!(frames[1]["model"], "pool");
+    let chunks: Vec<_> = frames[2..]
+        .iter()
+        .filter(|frame| frame["object"] == "chat.completion.chunk")
+        .collect();
+    assert!(!chunks.is_empty());
+    assert!(chunks.iter().all(|chunk| chunk["model"] == "fast"));
+    let listing =
+        json_body(send(&app, request("GET", "/admin/chat/turns", json!({}), None)).await).await;
+    assert_eq!(listing["turns"][0]["resolved_model"], "fast");
+    let replay = attach(&app, &id, 1).await;
     assert!(replay.contains("id: 2\nevent: kotoyose"));
+    assert!(replay.contains(r#""model":"fast""#));
     assert!(replay.contains("tool_call"));
+    assert!(!replay.contains("failed candidate prefix"));
+    assert!(!replay.contains("rate_limited"));
     assert!(replay.contains("data: [DONE]"));
+    let detail = state
+        .sessions
+        .get_session_detail("conversation", None, None, Some("admin"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.interactions[0].model, "fast");
     assert_eq!(interaction_status(&state).await, "completed");
     assert!(
         state.pool_state.read().await["pool/limited"]
@@ -508,6 +562,172 @@ async fn detached_pool_retries_first_event_error_and_records_cooldown() {
             .unwrap()
             > chrono::Utc::now()
     );
+}
+
+#[tokio::test]
+async fn detached_start_and_pool_failures_are_terminal_events() {
+    for (model, code) in [
+        ("start-error", "unsupported_model"),
+        ("start-panic", "internal"),
+        ("exhausted", "rate_limited"),
+    ] {
+        let mut config = config();
+        config.pools.insert(
+            "exhausted".into(),
+            Pool {
+                candidates: vec!["limited".into()],
+                ..Default::default()
+            },
+        );
+        let (state, _) = state(config, false);
+        let app = build_router(state.clone());
+        let id = turn_id(&send(&app, detached(model)).await);
+        let replay = attach(&app, &id, -1).await;
+        assert_eq!(replay.matches(&format!(r#""code":"{code}""#)).count(), 1);
+        assert!(!replay.contains("failed candidate prefix"));
+        assert!(replay.ends_with("data: [DONE]\n\n"));
+        assert_eq!(interaction_status(&state).await, "failed");
+        if model == "exhausted" {
+            let detail = state
+                .sessions
+                .get_session_detail("conversation", None, None, Some("admin"))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(detail.interactions[0].provider, None);
+            assert_eq!(detail.interactions[0].model, "exhausted");
+        }
+
+        assert_ne!(turn_id(&send(&app, detached("fast")).await), id);
+    }
+}
+
+#[tokio::test]
+async fn detached_pool_skips_cooled_candidate_before_validation() {
+    for members in [vec!["limited", "fast"], vec!["limited"]] {
+        let all_cooled = members.len() == 1;
+        let mut config = config();
+        // 禁止された cwd を持つ候補は準備まで進むと 403 になる。
+        let mut restricted = config.connections["local"].clone();
+        restricted.data_policy = DataPolicy::TrainingAllowed;
+        config.connections.insert("restricted".into(), restricted);
+        config.aliases.get_mut("limited").unwrap().connection = "restricted".into();
+        let project = tempfile::tempdir().unwrap();
+        let fast = config.aliases.get_mut("fast").unwrap();
+        fast.cwd = Some(project.path().to_string_lossy().into());
+        fast.allow_cwd_override = true;
+        config.pools.insert(
+            "pool".into(),
+            Pool {
+                candidates: members.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            },
+        );
+        let (state, _) = state(config, false);
+        state
+            .pool_state
+            .write()
+            .await
+            .entry("pool/limited".into())
+            .or_default()
+            .cooldown_until = Some(chrono::Utc::now() + chrono::Duration::minutes(1));
+        let app = build_router(state.clone());
+        let mut request = detached("pool");
+        let mut body: Value = serde_json::from_slice(
+            &std::mem::take(request.body_mut())
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes(),
+        )
+        .unwrap();
+        body["cwd"] = json!(project.path());
+        *request.body_mut() = Body::from(body.to_string());
+        let id = turn_id(&send(&app, request).await);
+        let replay = attach(&app, &id, -1).await;
+        assert!(!replay.contains("context_breakdown"));
+        let detail = state
+            .sessions
+            .get_session_detail("conversation", None, None, Some("admin"))
+            .await
+            .unwrap()
+            .unwrap();
+        if all_cooled {
+            assert!(replay.contains("service_unavailable"));
+            assert_eq!(detail.interactions[0].provider, None);
+        } else {
+            assert!(replay.contains(r#""model":"fast""#));
+        }
+    }
+}
+
+#[tokio::test]
+async fn detached_preparation_failure_omits_context_breakdown() {
+    let mut config = config();
+    let root = tempfile::tempdir().unwrap();
+    config.aliases.get_mut("fast").unwrap().cwd =
+        Some(root.path().join("missing").to_string_lossy().into());
+    let (state, _) = state(config, false);
+    let app = build_router(state.clone());
+    let id = turn_id(&send(&app, detached("fast")).await);
+    let replay = attach(&app, &id, -1).await;
+    assert!(!replay.contains("context_breakdown"));
+    assert!(replay.contains(r#""code":"internal""#));
+    assert_eq!(interaction_status(&state).await, "failed");
+}
+
+#[tokio::test]
+async fn detached_turn_is_listed_and_cancellable_before_first_event() {
+    let first_poll = Arc::new(Notify::new());
+    let (state, dropped) = state_with_signal(config(), false, first_poll.clone());
+    let app = build_router(state.clone());
+    let (id, mut body) = tokio::time::timeout(Duration::from_secs(1), async {
+        let response = send(&app, detached("first-hang")).await;
+        let id = turn_id(&response);
+        let mut body = response.into_body();
+        let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert!(
+            String::from_utf8(frame.to_vec())
+                .unwrap()
+                .contains("turn_started")
+        );
+        let listing =
+            json_body(send(&app, request("GET", "/admin/chat/turns", json!({}), None)).await).await;
+        assert_eq!(listing["turns"][0]["turn_id"], id);
+        assert_eq!(listing["turns"][0]["status"], "running");
+        assert!(listing["turns"][0].get("resolved_model").is_none());
+        first_poll.notified().await;
+        (id, body)
+    })
+    .await
+    .expect("turn registered before the first driver event");
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let response = send(
+            &app,
+            request(
+                "POST",
+                &format!("/admin/chat/turns/{id}/cancel"),
+                json!({}),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(json_body(response).await["cancelled"], true);
+        let tail = std::mem::take(&mut body)
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let tail = std::str::from_utf8(&tail).unwrap();
+        assert!(tail.contains(r#""code":"cancelled""#));
+        assert!(tail.ends_with("data: [DONE]\n\n"));
+    })
+    .await
+    .expect("preflight cancelled promptly");
+    assert!(dropped.load(Ordering::SeqCst));
+    assert_eq!(interaction_status(&state).await, "failed");
+    assert_ne!(turn_id(&send(&app, detached("fast")).await), id);
 }
 
 #[tokio::test]
@@ -519,12 +739,15 @@ async fn detached_alias_times_out_before_first_event() {
         .unwrap()
         .timeout_seconds = Some(1);
     let (state, _) = state(config, false);
-    let app = build_router(state);
+    let app = build_router(state.clone());
     let response = tokio::time::timeout(Duration::from_secs(3), send(&app, detached("first-hang")))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
-    assert!(!response.headers().contains_key("x-kotoyose-turn-id"));
+    let replay = attach(&app, &turn_id(&response), -1).await;
+    assert!(replay.contains(r#""code":"timeout""#));
+    assert!(replay.ends_with("data: [DONE]\n\n"));
+    assert_eq!(interaction_status(&state).await, "failed");
+    turn_id(&send(&app, detached("fast")).await);
 }
 
 #[tokio::test]
