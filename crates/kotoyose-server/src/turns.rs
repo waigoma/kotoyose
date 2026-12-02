@@ -72,6 +72,9 @@ pub struct TurnSummary {
     pub(crate) status: Status,
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub last_seq: i64,
+    /// 失敗終了したターンの終端エラーコード。失敗以外では出力しない。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     pending_approvals: Vec<PendingApproval>,
 }
 
@@ -100,6 +103,7 @@ struct Progress {
     block_starts: Vec<i64>,
     approvals: Vec<PendingApproval>,
     terminal: Option<Status>,
+    error_code: Option<String>,
 }
 
 /// 実行中または保持期間内の、再購読可能なターン。
@@ -148,7 +152,10 @@ impl LiveTurn {
                 });
             }
             TurnEvent::Done { .. } => progress.terminal = Some(Status::Completed),
-            TurnEvent::Error { .. } => progress.terminal = Some(Status::Failed),
+            TurnEvent::Error { code, .. } => {
+                progress.terminal = Some(Status::Failed);
+                progress.error_code = Some(code.clone());
+            }
             _ => {}
         }
         if progress.terminal.is_some() {
@@ -235,6 +242,7 @@ impl LiveTurn {
                 }),
             started_at: self.started_at,
             last_seq: FIRST_EVENT_SEQ + progress.events.len() as i64 - 1,
+            error_code: progress.error_code.clone(),
             pending_approvals: progress.approvals.clone(),
         }
     }
@@ -370,6 +378,15 @@ impl TurnRegistry {
         turns
     }
 
+    /// 会話の終了済みターンを保持期間を待たずに破棄する。実行中のターンは残す。
+    pub(crate) fn forget_finished(&self, owner: &str, conversation_key: &str) {
+        self.turns.lock().unwrap().retain(|_, turn| {
+            turn.meta.owner != owner
+                || turn.meta.conversation_key != conversation_key
+                || turn.progress.lock().unwrap().terminal.is_none()
+        });
+    }
+
     pub(crate) fn get(&self, owner: &str, id: &str) -> Option<Arc<LiveTurn>> {
         self.turns
             .lock()
@@ -443,6 +460,82 @@ mod tests {
         assert!(!tracker.observe(&text(Some("first"))));
         assert!(tracker.observe(&text(Some("second"))));
         assert!(!tracker.observe(&text(Some("second"))));
+    }
+
+    #[tokio::test]
+    async fn failed_turn_lists_its_terminal_error_code_and_completed_turn_has_none() {
+        let registry = TurnRegistry::default();
+        let mut failed = meta("admin");
+        failed.conversation_key = "failed".into();
+        let failed = registry
+            .start(failed, Box::pin(futures_util::stream::pending()))
+            .unwrap();
+        let mut done = meta("admin");
+        done.conversation_key = "done".into();
+        let done = registry
+            .start(
+                done,
+                Box::pin(futures_util::stream::iter([TurnEvent::Done {
+                    runtime_session_id: None,
+                    finish_reason: "stop".into(),
+                }])),
+            )
+            .unwrap();
+        assert!(registry.cancel(&failed.turn_id));
+        for turn in [&failed, &done] {
+            turn.subscribe(-1).collect::<Vec<_>>().await;
+        }
+        let listed = serde_json::to_value(registry.list("admin")).unwrap();
+        for item in listed.as_array().unwrap() {
+            if item["turn_id"] == failed.turn_id.as_str() {
+                assert_eq!(item["status"], "failed");
+                assert_eq!(item["error_code"], "cancelled");
+            } else {
+                assert_eq!(item["status"], "completed");
+                assert!(item.get("error_code").is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn forget_finished_drops_only_finished_turns_of_that_conversation() {
+        let registry = TurnRegistry::default();
+        let finished = |key: &str, owner: &str| {
+            let mut m = meta(owner);
+            m.conversation_key = key.into();
+            m
+        };
+        let done_stream = || {
+            Box::pin(futures_util::stream::iter([TurnEvent::Done {
+                runtime_session_id: None,
+                finish_reason: "stop".into(),
+            }])) as TurnStream
+        };
+        let target = registry
+            .start(finished("a", "admin"), done_stream())
+            .unwrap();
+        let other = registry
+            .start(finished("b", "admin"), done_stream())
+            .unwrap();
+        let other_owner = registry
+            .start(finished("a", "other"), done_stream())
+            .unwrap();
+        let running = registry
+            .start(
+                finished("c", "admin"),
+                Box::pin(futures_util::stream::pending()),
+            )
+            .unwrap();
+        for turn in [&target, &other, &other_owner] {
+            turn.subscribe(-1).collect::<Vec<_>>().await;
+        }
+        registry.forget_finished("admin", "a");
+        assert!(registry.get("admin", &target.turn_id).is_none());
+        assert!(registry.get("admin", &other.turn_id).is_some());
+        assert!(registry.get("other", &other_owner.turn_id).is_some());
+        registry.forget_finished("admin", "c");
+        assert!(registry.get("admin", &running.turn_id).is_some());
+        assert!(registry.cancel(&running.turn_id));
     }
 
     #[tokio::test]

@@ -177,10 +177,13 @@ impl AgentDriver for ClaudeDriver {
                             } else if e["type"] == "content_block_delta" {
                                 let delta = &e["delta"];
                                 let event = match delta["type"].as_str() {
-                                    Some("text_delta") => Some(TurnEvent::TextDelta {
-                                        text: text(delta, "text"),
-                                        block: text_streams.delta(parent, e["index"].as_u64()),
-                                    }),
+                                    Some("text_delta") => {
+                                        let index = e["index"].as_u64();
+                                        let block = text_streams.delta(parent, index);
+                                        text_streams
+                                            .uncovered(parent, index, text(delta, "text"))
+                                            .map(|text| TurnEvent::TextDelta { text, block })
+                                    }
                                     Some("thinking_delta") => {
                                         thinking_streamed = true;
                                         Some(TurnEvent::ThinkingDelta {
@@ -212,8 +215,18 @@ impl AgentDriver for ClaudeDriver {
                                             parent,
                                             message,
                                             (blocks.len() > 1).then_some(index as u64),
+                                            block["text"].as_str().unwrap_or_default(),
                                         ) {
-                                            TextSummary::Streamed => continue,
+                                            TextSummary::Streamed { missing: None } => continue,
+                                            TextSummary::Streamed {
+                                                missing: Some((text, id)),
+                                            } => {
+                                                // 後続の遅延デルタは uncovered が捨てる。
+                                                tx.send(TurnEvent::TextDelta { text, block: id })
+                                                    .await
+                                                    .map_err(|_| RuntimeError::Cancelled)?;
+                                                continue;
+                                            }
                                             TextSummary::Fallback(id) => id,
                                         }
                                     } else {
@@ -278,6 +291,7 @@ struct MessageText {
     stopped: bool,
     last_block: Option<u64>,
     blocks: HashMap<u64, TextBlock>,
+    counts: HashMap<u64, TextCount>,
     streamed_without_index: bool,
 }
 
@@ -287,8 +301,18 @@ enum TextBlock {
     Streamed,
 }
 
+/// ブロックごとの文字量 (バイト)。received = stream で受信済み、emitted = 下流へ送出済み。
+#[derive(Default, Clone, Copy)]
+struct TextCount {
+    received: usize,
+    emitted: usize,
+}
+
 enum TextSummary {
-    Streamed,
+    /// missing = 要約フレームにだけ含まれる末尾 (text, block id)。
+    Streamed {
+        missing: Option<(String, Option<String>)>,
+    },
     Fallback(Option<String>),
 }
 
@@ -334,11 +358,34 @@ impl ClaudeTextStreams {
         text_block_id(message.id.as_deref(), index)
     }
 
+    /// 送出済みの範囲に含まれるデルタを捨て、未送出の部分だけを返す。
+    fn uncovered(
+        &mut self,
+        parent: Option<&str>,
+        index: Option<u64>,
+        text: String,
+    ) -> Option<String> {
+        let Some(index) = index else {
+            return Some(text);
+        };
+        let message = self.0.entry(parent.map(str::to_owned)).or_default();
+        let count = message.counts.entry(index).or_default();
+        let start = count.received;
+        count.received += text.len();
+        if count.received <= count.emitted {
+            return None;
+        }
+        let skip = count.emitted.saturating_sub(start);
+        count.emitted = count.received;
+        Some(text.get(skip..)?.to_owned())
+    }
+
     fn summary(
         &mut self,
         parent: Option<&str>,
         id: Option<&str>,
         aggregate_index: Option<u64>,
+        full: &str,
     ) -> TextSummary {
         let Some(message) = self
             .0
@@ -351,15 +398,26 @@ impl ClaudeTextStreams {
         let index = aggregate_index.or(message.last_block);
         match index.and_then(|index| message.blocks.get(&index)) {
             Some(TextBlock::Streamed) => {
+                let block_id = text_block_id(message.id.as_deref(), index);
+                let missing = index
+                    .and_then(|index| message.counts.get_mut(&index))
+                    .and_then(|count| {
+                        let tail = full.get(count.emitted..).filter(|t| !t.is_empty())?;
+                        count.emitted = full.len();
+                        Some((tail.to_owned(), block_id))
+                    });
                 if message.id.is_none() {
                     message.blocks.clear();
+                    message.counts.clear();
                 }
-                TextSummary::Streamed
+                TextSummary::Streamed { missing }
             }
             Some(TextBlock::Started) => {
                 TextSummary::Fallback(text_block_id(message.id.as_deref(), index))
             }
-            None if std::mem::take(&mut message.streamed_without_index) => TextSummary::Streamed,
+            None if std::mem::take(&mut message.streamed_without_index) => {
+                TextSummary::Streamed { missing: None }
+            }
             None => TextSummary::Fallback(None),
         }
     }
@@ -518,21 +576,51 @@ mod tests {
             Some("nested:0")
         );
         assert!(matches!(
-            streams.summary(Some("tool"), Some("nested"), None),
-            TextSummary::Streamed
+            streams.summary(Some("tool"), Some("nested"), None, ""),
+            TextSummary::Streamed { .. }
         ));
         assert_eq!(streams.delta(None, Some(2)).as_deref(), Some("main:2"));
         assert!(matches!(
-            streams.summary(None, Some("main"), None),
-            TextSummary::Streamed
+            streams.summary(None, Some("main"), None, ""),
+            TextSummary::Streamed { .. }
         ));
         assert_eq!(streams.delta(None, Some(3)).as_deref(), Some("main:3"));
         streams.stop(None);
         assert!(matches!(
-            streams.summary(None, Some("main"), None),
-            TextSummary::Streamed
+            streams.summary(None, Some("main"), None, ""),
+            TextSummary::Streamed { .. }
         ));
         assert_eq!(streams.delta(None, Some(0)), None);
+    }
+
+    #[test]
+    fn summary_emits_missing_tail_once_and_covers_late_deltas() {
+        let mut streams = ClaudeTextStreams::default();
+        streams.start(None, Some("m"));
+        streams.delta(None, Some(0));
+        assert_eq!(
+            streams.uncovered(None, Some(0), "abc d".into()).as_deref(),
+            Some("abc d")
+        );
+        let TextSummary::Streamed { missing } =
+            streams.summary(None, Some("m"), None, "abc def ghi")
+        else {
+            panic!("streamed block");
+        };
+        assert_eq!(missing, Some(("ef ghi".into(), Some("m:0".into()))));
+        // 遅延デルタ: 一部は送出済み範囲、残りは未送出。
+        assert_eq!(streams.uncovered(None, Some(0), "ef".into()), None);
+        assert_eq!(streams.uncovered(None, Some(0), " gh".into()), None);
+        assert_eq!(
+            streams.uncovered(None, Some(0), "i jk".into()).as_deref(),
+            Some(" jk")
+        );
+        let TextSummary::Streamed { missing } =
+            streams.summary(None, Some("m"), None, "abc def ghi")
+        else {
+            panic!("streamed block");
+        };
+        assert_eq!(missing, None);
     }
 
     #[test]

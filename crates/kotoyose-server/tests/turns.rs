@@ -846,3 +846,31 @@ async fn detached_text_block_marker_replays_after_previous_block_cursor() {
         }
     }
 }
+
+#[tokio::test]
+async fn stopped_turn_lists_error_code_and_deleting_conversation_drops_its_turns() {
+    let (state, _) = state(config(), false);
+    let app = build_router(state);
+    let response = send(&app, detached("hang")).await;
+    let id = turn_id(&response);
+    let turns = || request("GET", "/admin/chat/turns", json!({}), None);
+    let cancel = request(
+        "POST",
+        &format!("/admin/chat/turns/{id}/cancel"),
+        json!({}),
+        None,
+    );
+    assert_eq!(send(&app, cancel).await.status(), StatusCode::ACCEPTED);
+    assert!(attach(&app, &id, -1).await.contains("cancelled"));
+    let listed = json_body(send(&app, turns()).await).await;
+    assert_eq!(listed["turns"][0]["status"], "failed");
+    assert_eq!(listed["turns"][0]["error_code"], "cancelled");
+    let deleted = send(
+        &app,
+        request("DELETE", "/admin/sessions/conversation", json!({}), None),
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let listed = json_body(send(&app, turns()).await).await;
+    assert_eq!(listed["turns"], json!([]));
+}

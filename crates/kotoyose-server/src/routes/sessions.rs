@@ -339,6 +339,8 @@ pub(crate) async fn delete_admin_session(
     for key in state.sessions.delete_session(&conversation_key).await? {
         state.runtime.sessions.remove(&key);
     }
+    // 削除した会話の保持中ターンを残すと、Console が存在しない interaction を取得しに行く。
+    state.turns.forget_finished(ADMIN_OWNER, &conversation_key);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

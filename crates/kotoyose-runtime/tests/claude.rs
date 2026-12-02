@@ -411,3 +411,96 @@ emit({'type':'result','session_id':'s','is_error':False})
             .any(|event| matches!(event, TurnEvent::ToolCall { .. }))
     );
 }
+
+#[tokio::test]
+async fn late_text_deltas_after_tool_are_not_duplicated_and_suffix_precedes_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id']}})
+read()
+def ev(e): emit({'type':'stream_event','event':e})
+def delta(s): ev({'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':s}})
+ev({'type':'message_start','message':{'id':'m'}})
+delta('Here is the ')
+delta('then report t')
+emit({'type':'assistant','message':{'id':'m','content':[{'type':'text','text':'Here is the then report the result to you.'}]}})
+emit({'type':'assistant','message':{'id':'m','content':[{'type':'tool_use','id':'t','name':'Read','input':{}}]}})
+emit({'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':'t','content':'ok'}]}})
+delta('e re')
+delta('sult to you.')
+ev({'type':'message_stop'})
+emit({'type':'result','session_id':'s','is_error':False})
+"#,
+    );
+    let driver = ClaudeDriver {
+        binary,
+        auth: AuthConfig::Subscription {
+            config_dir: None,
+            home: None,
+        },
+    };
+    let events = collect(driver.run_turn(request()).await.unwrap(), None).await;
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            TurnEvent::TextDelta { text, block } => {
+                assert_eq!(block.as_deref(), Some("m:0"));
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "Here is the then report the result to you.");
+    let kinds: Vec<_> = events
+        .iter()
+        .map(|e| match e {
+            TurnEvent::TextDelta { .. } => "text",
+            TurnEvent::ToolCall { .. } => "call",
+            TurnEvent::ToolResult { .. } => "result",
+            _ => "other",
+        })
+        .collect();
+    let call = kinds.iter().position(|k| *k == "call").unwrap();
+    assert_eq!(kinds[..call].iter().filter(|k| **k == "text").count(), 3);
+    assert_eq!(kinds[call..].iter().filter(|k| **k == "text").count(), 0);
+}
+
+#[tokio::test]
+async fn stop_right_after_assistant_text_frame_keeps_full_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id']}})
+read()
+def ev(e): emit({'type':'stream_event','event':e})
+def delta(s): ev({'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':s}})
+ev({'type':'message_start','message':{'id':'m'}})
+delta('Here is the ')
+delta('then report t')
+emit({'type':'assistant','message':{'id':'m','content':[{'type':'text','text':'Here is the then report the result to you.'}]}})
+emit({'type':'result','session_id':'s','is_error':False})
+"#,
+    );
+    let driver = ClaudeDriver {
+        binary,
+        auth: AuthConfig::Subscription {
+            config_dir: None,
+            home: None,
+        },
+    };
+    let events = collect(driver.run_turn(request()).await.unwrap(), None).await;
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            TurnEvent::TextDelta { text, block } => {
+                assert_eq!(block.as_deref(), Some("m:0"));
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "Here is the then report the result to you.");
+}
