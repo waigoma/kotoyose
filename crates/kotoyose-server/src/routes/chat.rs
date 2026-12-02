@@ -632,6 +632,7 @@ pub(super) async fn execute(
         metadata: json!({"messages": &body.messages}),
         ..Default::default()
     };
+    super::turns::save_console_settings(&state, policy.as_ref(), &record, &body).await?;
     let id = record.request_id.clone();
     let events = EventFrames::from_headers(&headers);
     let mut response = if let Some(lease) = lease {

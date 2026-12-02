@@ -44,7 +44,7 @@ pub struct TurnBusy;
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Status {
+pub(crate) enum Status {
     Running,
     AwaitingApproval,
     Completed,
@@ -66,7 +66,7 @@ pub struct TurnSummary {
     pub conversation_key: String,
     pub interaction_id: i64,
     pub model: String,
-    status: Status,
+    pub(crate) status: Status,
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub last_seq: i64,
     pending_approvals: Vec<PendingApproval>,

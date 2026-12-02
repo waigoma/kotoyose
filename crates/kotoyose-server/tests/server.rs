@@ -775,3 +775,107 @@ async fn provider_declarations_offer_upload_and_delete() {
         cursor["platforms"]
     );
 }
+
+async fn live_session(state: &AppState, key: &str) -> Arc<kotoyose_server::turns::LiveTurn> {
+    seed(state, "admin", key, "prompt").await;
+    state
+        .turns
+        .start(
+            kotoyose_server::turns::TurnMeta {
+                owner: "admin".into(),
+                conversation_key: key.into(),
+                interaction_id: 1,
+                model: "fast".into(),
+                request_id: "request".into(),
+                context_breakdown: Default::default(),
+            },
+            Box::pin(futures_util::stream::pending()),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn delete_live_session_conflicts() {
+    let state = app_state(fixture(), None);
+    live_session(&state, "nested/key").await;
+    let app = router(state);
+    let response = send(
+        &app,
+        admin("DELETE", "/admin/sessions/nested%2Fkey", None, true),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        body_json(response).await["error"]["code"],
+        "turn_in_progress"
+    );
+}
+
+#[tokio::test]
+async fn session_list_reports_live_status() {
+    let state = app_state(fixture(), None);
+    live_session(&state, "live").await;
+    seed(&state, "admin", "idle", "prompt").await;
+    let app = router(state);
+    let response = send(&app, admin("GET", "/admin/sessions", None, false)).await;
+    let body = body_json(response).await;
+    for (key, active, status) in [
+        ("live", true, json!("running")),
+        ("idle", false, Value::Null),
+    ] {
+        let row = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["conversation_key"] == key)
+            .unwrap();
+        assert_eq!(row["is_active"], active);
+        assert_eq!(row["live_status"], status);
+        assert!(row.get("live_status").is_some());
+    }
+}
+
+#[tokio::test]
+async fn session_settings_put_validates_and_delete_clears_settings() {
+    let state = app_state(fixture(), None);
+    let app = router(state.clone());
+    for (key, path) in [("nested/key", "nested%2Fkey"), ("settings", "settings")] {
+        seed(&state, "admin", key, "prompt").await;
+        let put = |effort| {
+            admin(
+                "PUT",
+                "/admin/sessions/settings",
+                Some(json!({
+                    "conversation_key": key, "cwd": "/unchecked/../cwd", "reasoning_effort": effort
+                })),
+                true,
+            )
+        };
+        assert_eq!(
+            send(&app, put("max")).await.status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            send(&app, put("invalid")).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let path = format!("/admin/sessions/{path}");
+        let before = body_json(send(&app, admin("GET", &path, None, false)).await).await;
+        assert_eq!(
+            before["settings"],
+            json!({"cwd":"/unchecked/../cwd","reasoning_effort":"max"})
+        );
+        assert_eq!(
+            send(&app, admin("DELETE", &path, None, true))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        let after = body_json(send(&app, admin("GET", &path, None, false)).await).await;
+        assert_eq!(
+            after["settings"],
+            json!({"cwd":null,"reasoning_effort":null})
+        );
+        assert_eq!(after["turns"], json!([]));
+    }
+}

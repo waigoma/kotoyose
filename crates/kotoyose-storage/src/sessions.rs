@@ -9,6 +9,10 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+#[path = "session_settings.rs"]
+mod session_settings;
+pub use session_settings::SessionSettings;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 /// v1 の interactions 列に対応するレコード。既存の NULL と追加メタデータを保持する。
@@ -131,6 +135,7 @@ pub struct SessionRecord {
 }
 #[derive(Default)]
 struct Memory {
+    settings: BTreeMap<String, SessionSettings>,
     interactions: Vec<InteractionRecord>,
     titles: BTreeMap<String, String>,
     sessions: BTreeMap<String, SessionRecord>,

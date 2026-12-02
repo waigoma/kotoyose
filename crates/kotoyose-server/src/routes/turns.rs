@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{convert::Infallible, sync::Arc};
 
-const ADMIN_OWNER: &str = "admin";
+pub(super) const ADMIN_OWNER: &str = "admin";
 const INITIAL_CURSOR: i64 = -1;
 const STARTED_SEQ: i64 = 0;
 const ROLE_SEQ: i64 = FIRST_EVENT_SEQ - 1;
@@ -99,6 +99,29 @@ pub(super) fn busy() -> Response {
         StatusCode::CONFLICT,
         Json(json!({"error":{"code":"turn_in_progress","message":"A turn is already running in this conversation."}})),
     ).into_response()
+}
+
+pub(super) async fn save_console_settings(
+    state: &AppState,
+    policy: Option<&kotoyose_domain::ClientPolicy>,
+    record: &InteractionRecord,
+    body: &kotoyose_protocol::ChatCompletionRequest,
+) -> Result<(), AppError> {
+    if policy.is_none()
+        && let Some(key) = &record.conversation_key
+    {
+        state
+            .sessions
+            .set_session_settings(
+                key,
+                &kotoyose_storage::SessionSettings {
+                    cwd: body.cwd.clone(),
+                    reasoning_effort: body.reasoning_effort.clone(),
+                },
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn launch(

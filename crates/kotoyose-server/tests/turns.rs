@@ -327,11 +327,29 @@ async fn secret_in_tool_input_redacted_in_replay() {
 async fn non_detached_v1_behaviour_unchanged() {
     let (state, dropped) = state(config(), false);
     let (_, token) = state.api_keys.create("key", Some("caller")).await.unwrap();
-    let app = build_router(state);
+    let app = build_router(state.clone());
+    state
+        .sessions
+        .set_session_settings(
+            "conversation",
+            &kotoyose_storage::SessionSettings {
+                cwd: None,
+                reasoning_effort: Some("low".into()),
+            },
+        )
+        .await
+        .unwrap();
     let mut request = chat("/v1/chat/completions", "hang", true, Some(&token));
     request
         .headers_mut()
         .insert("x-kotoyose-detach", "1".parse().unwrap());
+    *request.body_mut() = Body::from(
+        json!({
+            "model":"hang", "stream":true, "reasoning_effort":"high",
+            "messages":[{"role":"user","content":"hi"}]
+        })
+        .to_string(),
+    );
     let response = send(&app, request).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(!response.headers().contains_key("x-kotoyose-turn-id"));
@@ -341,6 +359,16 @@ async fn non_detached_v1_behaviour_unchanged() {
     drop(body);
     tokio::task::yield_now().await;
     assert!(dropped.load(Ordering::SeqCst));
+    assert_eq!(
+        state
+            .sessions
+            .get_session_settings("conversation")
+            .await
+            .unwrap()
+            .reasoning_effort
+            .as_deref(),
+        Some("low")
+    );
 }
 
 #[tokio::test]
@@ -364,6 +392,10 @@ async fn list_tracks_approval_and_completed_turn() {
     let pending = &listing["turns"][0];
     assert_eq!(pending["turn_id"], id);
     assert_eq!(pending["status"], "awaiting_approval");
+    let sessions = || request("GET", "/admin/sessions", json!({}), None);
+    let rows = json_body(send(&app, sessions()).await).await;
+    assert_eq!(rows["items"][0]["is_active"], true);
+    assert_eq!(rows["items"][0]["live_status"], "awaiting_approval");
     assert_eq!(pending["last_seq"], 2);
     assert_eq!(pending["pending_approvals"][0]["tool_call_id"], "tool");
     let approval_id = pending["pending_approvals"][0]["request_id"]
@@ -384,6 +416,9 @@ async fn list_tracks_approval_and_completed_turn() {
     let listing = json_body(send(&app, list()).await).await;
     let completed = &listing["turns"][0];
     assert_eq!(completed["status"], "completed");
+    let rows = json_body(send(&app, sessions()).await).await;
+    assert_eq!(rows["items"][0]["is_active"], false);
+    assert_eq!(rows["items"][0]["live_status"], Value::Null);
     assert_eq!(completed["pending_approvals"], json!([]));
     let terminal = completed["last_seq"].as_i64().unwrap();
     assert!(replay.contains(&format!("id: {}\ndata: [DONE]", terminal + 1)));
@@ -490,4 +525,34 @@ async fn detached_alias_times_out_before_first_event() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
     assert!(!response.headers().contains_key("x-kotoyose-turn-id"));
+}
+
+#[tokio::test]
+async fn settings_saved_from_console_turn() {
+    let mut config = config();
+    let alias = config.aliases.get_mut("fast").unwrap();
+    alias.allow_cwd_override = true;
+    alias.cwd_allowed_roots = vec!["/tmp".into()];
+    let (state, _) = state(config, false);
+    let app = build_router(state);
+    let mut turn = chat("/admin/chat/completions", "fast", true, None);
+    *turn.body_mut() = Body::from(
+        json!({
+            "model":"fast", "stream":true, "reasoning_effort":"high", "cwd":"/tmp",
+            "messages":[{"role":"user","content":"hi"}]
+        })
+        .to_string(),
+    );
+    let response = send(&app, turn).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.into_body().collect().await.unwrap();
+    let detail = send(
+        &app,
+        request("GET", "/admin/sessions/conversation", Value::Null, None),
+    )
+    .await;
+    assert_eq!(
+        json_body(detail).await["settings"],
+        json!({"cwd":"/tmp","reasoning_effort":"high"})
+    );
 }

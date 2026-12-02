@@ -34,11 +34,22 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/admin/ui/console/{version}/{*path}",
             get(console::console_asset),
         )
-        .route("/admin/sessions/title", put(sessions::put_session_title))
+        .route(
+            "/admin/sessions/settings",
+            get(sessions::admin_session_detail)
+                .delete(sessions::delete_admin_session)
+                .put(sessions::put_session_settings),
+        )
+        .route(
+            "/admin/sessions/title",
+            get(sessions::admin_session_detail)
+                .delete(sessions::delete_admin_session)
+                .put(sessions::put_session_title),
+        )
         .route("/admin/sessions", get(sessions::list_admin_sessions))
         .route(
             "/admin/sessions/{*conversation_key}",
-            get(sessions::admin_session_detail),
+            get(sessions::admin_session_detail).delete(sessions::delete_admin_session),
         )
         .route("/admin/interactions", get(sessions::list_interactions))
         .route(
@@ -95,10 +106,17 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/v1/chat/approvals/{id}", post(chat::client_approval))
         .route("/admin/chat/approvals/{id}", post(chat::admin_approval))
         .route("/v1/sessions/continue", post(sessions_continue::client))
-        .route("/admin/sessions/continue", post(sessions_continue::admin))
+        .route(
+            "/admin/sessions/continue",
+            get(sessions::admin_session_detail)
+                .delete(sessions::delete_admin_session)
+                .post(sessions_continue::admin),
+        )
         .route(
             "/admin/sessions/handoff-preview",
-            post(sessions_continue::preview),
+            get(sessions::admin_session_detail)
+                .delete(sessions::delete_admin_session)
+                .post(sessions_continue::preview),
         )
         .route("/child/ws", get(children::websocket))
         .route("/admin/children", get(children::list))
