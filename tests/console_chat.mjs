@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { installFakeDom } from "./support/fake-dom.mjs";
@@ -201,5 +202,329 @@ assert.equal(sidebarList().scrollTop, 700, "Background refresh must preserve cur
 assert.equal(sidebarList().children.length, 75);
 cleanup4();
 delete globalThis.requestAnimationFrame;
+
+function createControlledSse(headers = new Map()) {
+  const encoder = new TextEncoder();
+  const queue = [];
+  let waiting = null;
+  let closed = false;
+  const push = (text) => {
+    if (closed) return;
+    const bytes = encoder.encode(text);
+    if (waiting) {
+      const resolve = waiting;
+      waiting = null;
+      resolve({ done: false, value: bytes });
+    } else {
+      queue.push(bytes);
+    }
+  };
+  const close = () => {
+    closed = true;
+    if (waiting) {
+      const resolve = waiting;
+      waiting = null;
+      resolve({ done: true, value: undefined });
+    }
+  };
+  const response = {
+    headers,
+    body: {
+      getReader() {
+        return {
+          async read() {
+            if (queue.length) return { done: false, value: queue.shift() };
+            if (closed) return { done: true, value: undefined };
+            return new Promise((resolve) => { waiting = resolve; });
+          },
+        };
+      },
+    },
+  };
+  return { response, push, close };
+}
+
+function resetChatMocks() {
+  api.sessions = async () => ({ items: [], total: 0 });
+  api.sessionDetail = async () => ({ title: "Chat", turns: [] });
+  api.chatTurns = async () => ({ turns: [] });
+  api.attachTurn = async () => createControlledSse().response;
+  api.cancelTurn = async () => ({ cancelled: true });
+  api.deleteSession = async () => null;
+  api.putSessionSettings = async () => ({});
+  api.handoffPreview = async () => ({ handoff_turns_included: 0, handoff_turns_total: 0, preview_bytes: 0, handoff_truncated: false });
+}
+
+test("navigation_does_not_abort_running_turn", async () => {
+  resetChatMocks();
+  const sse = createControlledSse(new Map([["x-kotoyose-turn-id", "turn-nav-1"]]));
+  let capturedSignal = null;
+  let capturedKey = null;
+  api.chatStream = async (_body, opts) => {
+    capturedSignal = opts?.signal || null;
+    capturedKey = opts?.conversationKey || null;
+    return sse.response;
+  };
+  const cleanup = await renderChat(main, { config, rest: [] });
+  await flush();
+
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = "Nav prompt";
+  await ta.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+
+  sse.push(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "turn_started", turn_id: "turn-nav-1", interaction_id: 901, conversation_key: capturedKey })}\n\n`);
+  sse.push(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Part 1" } }] })}\n\n`);
+  await flush();
+  assert.ok(main.textContent.includes("Part 1"));
+
+  // Navigate away while turn is running
+  cleanup();
+  assert.equal(capturedSignal?.aborted, false, "Navigation must not abort the running turn");
+
+  // Stream finishes in background
+  sse.push(`id: 2\ndata: ${JSON.stringify({ choices: [{ delta: { content: " Part 2" } }] })}\n\n`);
+  sse.push("id: 3\ndata: [DONE]\n\n");
+  sse.close();
+  await flush();
+
+  // Reopen the conversation (even if sessionDetail has not cached it yet)
+  api.sessionDetail = async () => ({ title: "Nav prompt", turns: [] });
+  const cleanupReopen = await renderChat(main, { config, rest: [capturedKey] });
+  await flush();
+  assert.ok(main.textContent.includes("Part 1 Part 2"), "Completed background turn text must remain visible");
+  cleanupReopen();
+});
+
+test("two_conversations_stream_in_parallel", async () => {
+  resetChatMocks();
+  const streams = new Map();
+  const signals = [];
+  api.chatStream = async (body, opts) => {
+    const sse = createControlledSse(new Map([["x-kotoyose-turn-id", `t-${streams.size + 1}`]]));
+    streams.set(opts.conversationKey, sse);
+    signals.push(opts.signal);
+    return sse.response;
+  };
+
+  const cleanup = await renderChat(main, { config, rest: [] });
+  await flush();
+
+  // Start stream A
+  const ta1 = main.querySelectorAll("textarea")[0];
+  ta1.value = "Prompt A";
+  await ta1.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+  const convA = [...streams.keys()][0];
+  streams.get(convA).push(`id: 0\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Alpha-1" } }] })}\n\n`);
+  await flush();
+  assert.ok(main.textContent.includes("Alpha-1"));
+
+  // Click "+ New chat" without aborting stream A, then start stream B
+  const newChatBtn = main.querySelectorAll("button").find((b) => b.textContent === "+ New chat");
+  assert.ok(newChatBtn, "Missing + New chat button");
+  globalThis.location.hash = "#/chat";
+  await newChatBtn.fire("click");
+  await flush();
+  assert.equal(signals[0]?.aborted, false, "+ New chat must not abort stream A");
+
+  const ta2 = main.querySelectorAll("textarea")[0];
+  ta2.value = "Prompt B";
+  await ta2.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+  const convB = [...streams.keys()].find((k) => k !== convA);
+  assert.ok(convB, "Expected a second conversation key for stream B");
+
+  // Interleave chunks on both parallel streams
+  streams.get(convB).push(`id: 0\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Beta-1" } }] })}\n\n`);
+  streams.get(convA).push(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: " Alpha-2" } }] })}\n\n`);
+  streams.get(convB).push(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: " Beta-2" } }] })}\n\n`);
+  await flush();
+
+  assert.ok(main.textContent.includes("Beta-1 Beta-2"));
+  assert.ok(!main.textContent.includes("Alpha-1"), "Active chat B must not render stream A");
+
+  streams.get(convA).push("id: 2\ndata: [DONE]\n\n");
+  streams.get(convA).close();
+  streams.get(convB).push("id: 2\ndata: [DONE]\n\n");
+  streams.get(convB).close();
+  await flush();
+  cleanup();
+
+  // Reopen A to confirm it accumulated both chunks independently
+  const cleanupA = await renderChat(main, { config, rest: [convA] });
+  await flush();
+  assert.ok(main.textContent.includes("Alpha-1 Alpha-2"));
+  assert.ok(!main.textContent.includes("Beta-1"));
+  cleanupA();
+});
+
+test("reopen_attaches_from_last_seq", async () => {
+  resetChatMocks();
+  api.sessionDetail = async () => ({
+    title: "Reopen Chat",
+    turns: [],
+    settings: { cwd: "/repo", reasoning_effort: "high" },
+  });
+  api.chatTurns = async () => ({
+    turns: [
+      { turn_id: "t-reopen", conversation_key: "chat:reopen", interaction_id: 55, model: "local-claude", status: "running", last_seq: 1, pending_approvals: [] },
+    ],
+  });
+  const attachCalls = [];
+  api.attachTurn = async (turnId, afterSeq, _signal) => {
+    attachCalls.push({ turnId, afterSeq });
+    const sse = createControlledSse();
+    if (attachCalls.length === 1) {
+      sse.push(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-reopen", interaction_id: 55, conversation_key: "chat:reopen" })}\n\n`);
+      sse.push(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: "First " } }] })}\n\n`);
+      sse.push(`id: 2\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Second " } }] })}\n\n`);
+      sse.push(`data: ${JSON.stringify({ error: { code: "lagged", message: "subscriber lagged" } })}\n\n`);
+      sse.close();
+    } else {
+      sse.push(`id: 2\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Second " } }] })}\n\n`);
+      sse.push(`id: 3\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Third" } }] })}\n\n`);
+      sse.push("id: 4\ndata: [DONE]\n\n");
+      sse.close();
+    }
+    return sse.response;
+  };
+
+  const cleanup = await renderChat(main, { config, rest: ["chat:reopen"] });
+  await flush();
+  await new Promise((r) => setTimeout(r, 20));
+  await flush();
+
+  assert.equal(attachCalls.length, 2, "Should reconnect after lagged frame");
+  assert.deepEqual(attachCalls, [
+    { turnId: "t-reopen", afterSeq: -1 },
+    { turnId: "t-reopen", afterSeq: 2 },
+  ]);
+  assert.ok(main.textContent.includes("First Second Third"), `Unexpected text: ${main.textContent}`);
+  assert.ok(!main.textContent.includes("Second Second"), "Duplicate seq must be ignored");
+  const header = main.querySelectorAll("header")[0];
+  assert.ok(header.textContent.includes("/repo"), "Header must show saved cwd");
+  assert.ok(header.textContent.includes("high"), "Header must show saved effort");
+  cleanup();
+});
+
+test("stop_calls_cancel_endpoint", async () => {
+  resetChatMocks();
+  const sse = createControlledSse(new Map([["x-kotoyose-turn-id", "t-stop"]]));
+  let signal = null;
+  api.chatStream = async (_body, opts) => {
+    signal = opts?.signal || null;
+    return sse.response;
+  };
+  const cancelled = [];
+  api.cancelTurn = async (turnId) => {
+    cancelled.push(turnId);
+    return { cancelled: true };
+  };
+
+  const cleanup = await renderChat(main, { config, rest: [] });
+  await flush();
+
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = "Stoppable";
+  await ta.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+
+  const stopBtn = main.querySelectorAll("button").find((b) => b.textContent === "Stop");
+  assert.ok(stopBtn, "Expected Stop button while streaming");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+
+  assert.deepEqual(cancelled, ["t-stop"]);
+  assert.equal(signal?.aborted, false, "Stop must cancel via endpoint, not abort fetch alone");
+
+  sse.push(`id: 1\ndata: ${JSON.stringify({ error: { code: "cancelled", message: "Turn cancelled" } })}\n\n`);
+  sse.push("id: 2\ndata: [DONE]\n\n");
+  sse.close();
+  await flush();
+  cleanup();
+});
+
+test("sidebar_shows_running_and_approval_status", async () => {
+  resetChatMocks();
+  api.sessions = async () => ({
+    items: [
+      { conversation_key: "chat:s-run", title: "Running chat", model: "local-claude" },
+      { conversation_key: "chat:s-app", title: "Approval chat", model: "local-claude" },
+    ],
+    total: 2,
+  });
+  const sseRun = createControlledSse();
+  const sseApp = createControlledSse();
+  api.chatTurns = async () => ({
+    turns: [
+      { turn_id: "t-run", conversation_key: "chat:s-run", status: "running", last_seq: 0, pending_approvals: [] },
+      { turn_id: "t-app", conversation_key: "chat:s-app", status: "awaiting_approval", last_seq: 0, pending_approvals: [{ request_id: "r-1", tool_call_id: "tc-1", title: "Run cmd", tool_kind: "execute" }] },
+    ],
+  });
+  api.attachTurn = async (turnId) => (turnId === "t-run" ? sseRun.response : sseApp.response);
+
+  const cleanup = await renderChat(main, { config, rest: [] });
+  await flush();
+
+  const findRowDotClass = (key) => {
+    const links = main.querySelectorAll("a").filter((a) => a.className === "chat-session-item");
+    const row = links.find((a) => a.getAttribute("href")?.includes(encodeURIComponent(key)));
+    const dotEl = row?.querySelectorAll("span").find((s) => s.className.startsWith("dot"));
+    return dotEl?.className || null;
+  };
+
+  assert.equal(findRowDotClass("chat:s-run"), "dot ring-positive");
+  assert.equal(findRowDotClass("chat:s-app"), "dot warning");
+
+  // Running chat finishes while another chat (new chat) is open -> becomes done_unread
+  sseRun.push(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: "All done" } }] })}\n\n`);
+  sseRun.push("id: 2\ndata: [DONE]\n\n");
+  sseRun.close();
+  await flush();
+
+  assert.equal(findRowDotClass("chat:s-run"), "dot positive");
+
+  sseApp.push("id: 1\ndata: [DONE]\n\n");
+  sseApp.close();
+  await flush();
+  cleanup();
+});
+
+test("delete_session_confirms_and_calls_api", async () => {
+  resetChatMocks();
+  api.sessionDetail = async () => ({
+    title: "Session to Delete",
+    turns: [{ id: 10, prompt: "Hello", response: "Hi", model: "local-claude" }],
+  });
+  const deleted = [];
+  api.deleteSession = async (key) => {
+    deleted.push(key);
+    return null;
+  };
+
+  const cleanup = await renderChat(main, { config, rest: ["chat:del-1"] });
+  await flush();
+
+  const header = main.querySelectorAll("header")[0];
+  const delBtn = header.querySelectorAll("button").find((b) => b.textContent === "Delete");
+  assert.ok(delBtn, "Missing Delete button in conversation header");
+
+  // First click arms confirmButton without calling API
+  await delBtn.fire("click");
+  assert.equal(delBtn.textContent, "Confirm delete");
+  assert.equal(deleted.length, 0);
+
+  // Second click executes deleteSession and resets to New chat
+  await delBtn.fire("click");
+  await flush();
+  assert.deepEqual(deleted, ["chat:del-1"]);
+  assert.ok(main.querySelectorAll("h1")[0].textContent.includes("New chat"));
+  cleanup();
+});
 
 console.log("Console chat tests passed");

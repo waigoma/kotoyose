@@ -113,6 +113,17 @@
   min-width: 0;
 }
 
+.chat-header-settings {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.chat-header-settings[hidden],
+.chat-delete-slot[hidden] {
+  display: none;
+}
+
 .chat-title {
   margin: 0;
   font-size: 15px;

@@ -1,3 +1,4 @@
+import { api } from "../../core/api.js";
 import { el, svgEl } from "../../core/dom.js";
 import { errorLine } from "../../components/states.js";
 import { pathPicker } from "../../components/path-picker.js";
@@ -5,6 +6,15 @@ import { aliasInfo, pickInitialModel, savePreferredModel, availableModels } from
 import { formatBytes, readAttachments } from "./attachments.js";
 
 const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+
+function saveCurrentSettings(chat) {
+  if (!chat.conversationKey || typeof api.putSessionSettings !== "function") return;
+  void api.putSessionSettings({
+    conversation_key: chat.conversationKey,
+    cwd: chat.cwdValue.trim() || null,
+    reasoning_effort: chat.effortValue || null,
+  }).catch(() => {});
+}
 
 function buildModelSelect(chat) {
   const { config } = chat;
@@ -45,7 +55,15 @@ function buildOptions(chat) {
   const effortSelect = el("select", { class: "input", "aria-label": "Reasoning effort" },
     el("option", { value: "" }, "Default effort"),
     ...EFFORT_LEVELS.map((lvl) => el("option", { value: lvl }, lvl)));
-  effortSelect.addEventListener("change", () => { chat.effortValue = effortSelect.value; });
+  effortSelect.value = chat.effortValue || "";
+  effortSelect.addEventListener("change", () => {
+    chat.effortValue = effortSelect.value;
+    chat.updateHeader?.();
+    saveCurrentSettings(chat);
+  });
+  chat.syncEffortControl = () => {
+    effortSelect.value = chat.effortValue || "";
+  };
 
   const bar = el("div", { class: "chat-options", id: "chat-options-bar", hidden: true },
     el("label", { class: "field chat-opt-cwd" }, el("span", { class: "field-label" }, "Working directory (cwd)"), cwdSlot),
@@ -69,12 +87,19 @@ function buildOptions(chat) {
       "aria-label": "Working directory",
     });
     input.addEventListener("input", () => { chat.cwdValue = input.value; });
+    input.addEventListener("change", () => {
+      chat.cwdValue = input.value;
+      chat.updateHeader?.();
+      saveCurrentSettings(chat);
+    });
     const chips = roots.length
       ? el("div", { class: "chips chat-root-chips" }, roots.map((root) => {
         const chip = el("button", { type: "button", class: "btn btn-sm" }, root);
         chip.addEventListener("click", () => {
           chat.cwdValue = root;
           input.value = root;
+          chat.updateHeader?.();
+          saveCurrentSettings(chat);
         });
         return chip;
       }))
@@ -158,7 +183,7 @@ function buildMessageInput(chat, addFiles) {
   const sendBtn = el("button", { type: "submit", class: "btn btn-primary chat-send-btn" }, "Send");
 
   chat.syncSendButton = function() {
-    if (chat.streaming) {
+    if (chat.isStreaming?.()) {
       sendBtn.textContent = "Stop";
       sendBtn.className = "btn btn-quiet-danger chat-send-btn";
       sendBtn.disabled = false;
@@ -191,7 +216,7 @@ function buildMessageInput(chat, addFiles) {
   chat.textarea.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      if (!chat.streaming && !sendBtn.disabled) void chat.submitMessage();
+      if (!chat.isStreaming?.() && !sendBtn.disabled) void chat.submitMessage();
     }
   });
   return sendBtn;
@@ -205,8 +230,8 @@ function wireComposerForm(chat, addFiles) {
   });
   chat.composerForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (chat.streaming) {
-      chat.activeAbort?.abort();
+    if (chat.isStreaming?.()) {
+      chat.stopStream?.();
       return;
     }
     void chat.submitMessage();

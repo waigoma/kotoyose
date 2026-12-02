@@ -82,6 +82,39 @@ async function request(method, path, body, options = {}) {
   return data;
 }
 
+async function streamRequest(method, path, { headers = {}, body = undefined, signal = null } = {}) {
+  const init = {
+    method,
+    credentials: "same-origin",
+    headers: { Accept: "text/event-stream", "X-Kotoyose-Admin": "1", ...headers },
+  };
+  if (signal && typeof signal === "object") init.signal = signal;
+  if (body !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  let response;
+  try {
+    response = await fetch(path, init);
+  } catch (cause) {
+    if (cause && cause.name === "AbortError") throw cause;
+    throw new ApiError(0, "Could not reach the server.");
+  }
+  if (response.status === 401) {
+    redirectToLogin();
+    throw new ApiError(401, "Authentication required");
+  }
+  if (!response.ok) {
+    const text = await response.text();
+    let data = null;
+    if (text) {
+      try { data = JSON.parse(text); } catch { data = null; }
+    }
+    throw new ApiError(response.status, describeDetail(response.status, data), data);
+  }
+  return response;
+}
+
 export const api = {
   session: () => request("GET", "/admin/session"),
   logout: () => request("POST", "/admin/logout"),
@@ -166,6 +199,8 @@ export const api = {
     return request("GET", `/admin/sessions?${params.toString()}`);
   },
   setSessionTitle: (conversationKey, title) => request("PUT", "/admin/sessions/title", { conversation_key: conversationKey, title }),
+  putSessionSettings: (body) => request("PUT", "/admin/sessions/settings", body),
+  deleteSession: (conversationKey) => request("DELETE", `/admin/sessions/${enc(conversationKey)}`),
   sessionDetail(conversationKey, { runtimeSessionId = null, provider = null } = {}) {
     const params = new URLSearchParams();
     if (runtimeSessionId) params.set("runtime_session_id", runtimeSessionId);
@@ -183,40 +218,17 @@ export const api = {
   bumpProviderDeclarationVersion: (id, payload) => request("POST", `/admin/provider-declarations/${enc(id)}/bump-version`, payload),
   deleteProviderDeclaration: (id) => request("DELETE", `/admin/provider-declarations/${enc(id)}`),
   decideChatApproval: (requestId, decision) => request("POST", `/admin/chat/approvals/${enc(requestId)}`, { decision }),
-  async chatStream(body, { conversationKey = null, events = true, approvals = true, signal = null } = {}) {
-    const headers = {
-      Accept: "text/event-stream",
-      "Content-Type": "application/json",
-      "X-Kotoyose-Admin": "1",
-    };
+  chatTurns: () => request("GET", "/admin/chat/turns"),
+  attachTurn: (turnId, afterSeq = -1, signal = null) => {
+    const seq = Number.isFinite(Number(afterSeq)) ? Number(afterSeq) : -1;
+    return streamRequest("GET", `/admin/chat/turns/${enc(turnId)}/events?after_seq=${seq}`, { signal });
+  },
+  cancelTurn: (turnId) => request("POST", `/admin/chat/turns/${enc(turnId)}/cancel`),
+  chatStream(body, { conversationKey = null, events = true, approvals = true, signal = null } = {}) {
+    const headers = { "X-Kotoyose-Detach": "1" };
     if (conversationKey) headers["X-Conversation-Key"] = conversationKey;
     if (events) headers["X-Kotoyose-Events"] = "1";
     if (approvals) headers["X-Kotoyose-Approvals"] = "1";
-    let response;
-    try {
-      response = await fetch("/admin/chat/completions", {
-        method: "POST",
-        credentials: "same-origin",
-        headers,
-        body: JSON.stringify(body),
-        signal,
-      });
-    } catch (cause) {
-      if (cause && cause.name === "AbortError") throw cause;
-      throw new ApiError(0, "Could not reach the server.");
-    }
-    if (response.status === 401) {
-      redirectToLogin();
-      throw new ApiError(401, "Authentication required");
-    }
-    if (!response.ok) {
-      const text = await response.text();
-      let data = null;
-      if (text) {
-        try { data = JSON.parse(text); } catch { data = null; }
-      }
-      throw new ApiError(response.status, describeDetail(response.status, data), data);
-    }
-    return response;
+    return streamRequest("POST", "/admin/chat/completions", { headers, body, signal });
   },
 };
