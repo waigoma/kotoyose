@@ -26,7 +26,8 @@ pub struct TurnMeta {
     pub model: String,
     /// 再購読でも同じ値を返すためのリクエスト ID。
     pub request_id: String,
-    pub context_breakdown: ContextBreakdown,
+    pub context_breakdown: Option<ContextBreakdown>,
+    pub requested_pool: Option<String>,
 }
 
 /// 入力テキストから見積もったトークン数と MCP サーバー名。
@@ -66,6 +67,8 @@ pub struct TurnSummary {
     pub conversation_key: String,
     pub interaction_id: i64,
     pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
     pub(crate) status: Status,
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub last_seq: i64,
@@ -190,6 +193,7 @@ impl LiveTurn {
             conversation_key: self.meta.conversation_key.clone(),
             interaction_id: self.meta.interaction_id,
             model: self.model().into(),
+            resolved_model: self.resolved_model.get().cloned(),
             status: progress
                 .terminal
                 .unwrap_or(if progress.approvals.is_empty() {
@@ -386,8 +390,27 @@ mod tests {
             interaction_id: 1,
             model: "model".into(),
             request_id: "request".into(),
-            context_breakdown: ContextBreakdown::default(),
+            context_breakdown: None,
+            requested_pool: None,
         }
+    }
+
+    #[tokio::test]
+    async fn model_uses_requested_name_until_selection() {
+        let registry = TurnRegistry::default();
+        let meta = meta("admin");
+        let requested = meta.model.clone();
+        let turn = registry
+            .start(meta, Box::pin(futures_util::stream::pending()))
+            .unwrap();
+        assert_eq!(turn.model(), requested);
+        assert_eq!(registry.list("admin")[0].resolved_model, None);
+        turn.set_resolved_model("member".into());
+        assert_eq!(turn.model(), "member");
+        assert_eq!(
+            registry.list("admin")[0].resolved_model.as_deref(),
+            Some("member")
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -1,0 +1,440 @@
+use super::{
+    chat_execution::ExecutionContext,
+    turns::{Delivery, context_breakdown, flag},
+};
+use crate::{error::AppError, state::AppState, turns::ContextBreakdown};
+use axum::http::StatusCode;
+use kotoyose_domain::{
+    ApprovalMode, ClientPolicy, Driver, Placement, SkillsMode, Surface,
+    policy::{path_within, validate_cwd},
+};
+use kotoyose_runtime::{TurnApprovals, TurnRequest, skills::SkillTree};
+use kotoyose_storage::SessionDetail;
+use std::sync::Arc;
+
+pub(super) struct PreparedCandidate {
+    pub request: TurnRequest,
+    pub context: ContextBreakdown,
+    pub system: Vec<String>,
+    pub skill_trees: Vec<SkillTree>,
+    pub capability: Option<String>,
+    pub declaration_sha256: Option<String>,
+    pub output_secrets: Vec<String>,
+}
+
+pub(super) async fn prepare_candidate(
+    execution: &ExecutionContext,
+    name: &str,
+    cache_key: &str,
+    existing: Option<&SessionDetail>,
+    policy: Option<&ClientPolicy>,
+) -> Result<PreparedCandidate, AppError> {
+    let ExecutionContext {
+        state,
+        config,
+        body,
+        headers,
+        delivery,
+        owner,
+        ..
+    } = execution;
+    let alias = &config.aliases[name];
+    let on_child = matches!(alias.place, Placement::Child(_));
+    let connection = &config.connections[&alias.connection];
+    // Host の実行では、学習利用の恐れがある接続へ workspace・MCP・skill・書込権限を渡さない。
+    let restricted = !on_child && !connection.data_policy.allows_capabilities();
+    if restricted && body.cwd.is_some() {
+        return Err(AppError::new(
+            StatusCode::FORBIDDEN,
+            "cwd is not allowed by the connection data policy",
+        ));
+    }
+    let (surface, approval) = if restricted {
+        // 個別承認は surface を超える操作を許可できるため、自動判定に固定する。
+        (Surface::Read, ApprovalMode::Auto)
+    } else {
+        (alias.surface, alias.approval)
+    };
+    let (declaration_sha256, capability) = if let Placement::Child(child) = &alias.place {
+        child_capability(state, child, alias, &config.connections[&alias.connection]).await?
+    } else {
+        (None, None)
+    };
+    let cwd = if on_child {
+        child_cwd(alias, body.cwd.as_deref(), capability.as_deref())?
+    } else if restricted {
+        None
+    } else {
+        let mut requested = body.cwd.clone();
+        requested.iter_mut().for_each(expand_home);
+        // alias 設定の cwd が無いのは管理側の設定不備なので、権限エラーと区別して返す。
+        // リクエスト指定の cwd は許可ルート判定の前に存在を明かさないよう、従来どおり 403 にする。
+        if requested.is_none()
+            && let Some(cwd) = alias.cwd.as_deref()
+            && std::fs::metadata(cwd)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            tracing::warn!(alias = %name, cwd, "alias working directory does not exist");
+            return Err(AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "alias working directory does not exist",
+            ));
+        }
+        let cwd = validate_cwd(alias, requested.as_deref())?;
+        cwd.map(|cwd| {
+            let roots: Vec<_> = if alias.cwd_allowed_roots.is_empty() {
+                alias.cwd.iter().map(std::path::PathBuf::from).collect()
+            } else {
+                alias
+                    .cwd_allowed_roots
+                    .iter()
+                    .map(std::path::PathBuf::from)
+                    .collect()
+            };
+            kotoyose_runtime::isolation::validate_cwd(std::path::Path::new(&cwd), &roots)
+                .map(|p| p.to_string_lossy().into_owned())
+                .map_err(|_| AppError::new(StatusCode::FORBIDDEN, "cwd outside allowed roots"))
+        })
+        .transpose()?
+    };
+    // client の workspace_roots はリクエストで指定された cwd だけを制限する (v1 と同じ)。
+    // alias 設定の cwd は管理者が決めた値で、client が使える alias は aliases で絞られている。
+    if let (Some(policy), Some(cwd), Some(_)) = (policy, &cwd, &body.cwd) {
+        let mut allowed = false;
+        for root in &policy.workspace_roots {
+            allowed |= if on_child {
+                path_within(cwd, root)?
+            } else {
+                kotoyose_runtime::isolation::validate_cwd(std::path::Path::new(cwd), &[root.into()])
+                    .is_ok()
+            };
+        }
+        if !allowed {
+            return Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                "cwd outside client roots",
+            ));
+        }
+    }
+    let approvals = (!restricted && flag(headers, "x-kotoyose-approvals")).then(|| {
+        Arc::new(TurnApprovals::new(
+            state.approvals.clone(),
+            owner.to_owned(),
+        ))
+    });
+    if matches!(delivery, Delivery::Attached) && !body.stream && approval == ApprovalMode::Client {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "interactive approvals require streaming",
+        ));
+    }
+    // 管理型は Library ストア、リンク型はファイルから読む。子機にも同じ解決結果を送る。
+    let system = crate::library::resolve_prompts(&state.library, config, alias).await?;
+    // CLI は組み込みの道具を持つため、制限時は server の作業場所が見えない隔離実行にする。
+    let isolated = alias.place == Placement::Isolated
+        || connection.on == Placement::Isolated
+        || (restricted && connection.driver != Driver::Openai);
+    let skill_trees = if restricted {
+        Vec::new()
+    } else {
+        crate::library::resolve_skill_trees(&state.library, config, alias).await?
+    };
+    // 子機へは prompts と skills を分けて送るため、ここで展開・結合するのは Host だけ。
+    let host_skills = if on_child || skill_trees.is_empty() {
+        kotoyose_runtime::skills::PreparedSkills::default()
+    } else {
+        prepare_host_skills(
+            state.skill_cache_dir.clone(),
+            skill_trees.clone(),
+            effective_skills_mode(connection.driver, alias.skills_mode),
+            connection.driver != Driver::Openai,
+            isolated,
+        )
+        .await?
+    };
+    let mut system_prompt: Vec<_> = system.iter().chain(&host_skills.blocks).cloned().collect();
+    let sandbox =
+        (cfg!(target_os = "linux") && isolated && !on_child && connection.driver != Driver::Openai)
+            .then(|| {
+                kotoyose_runtime::sandbox_prompt::execution_environment(
+                    cwd.as_deref(),
+                    surface,
+                    &host_skills.mounts,
+                )
+            });
+    system_prompt.extend(sandbox.iter().cloned());
+    let (resolved_secret, mut output_secrets) =
+        super::admin_provider_auth::execution_secrets(state, config, connection, &alias.connection)
+            .await?;
+    // Host で実行する MCP だけ `secret:NAME` を解決する。子機は自身の policy の MCP を使い、
+    // Host からは名前 (mcp_refs) しか送らない。
+    let mut mcps: std::collections::BTreeMap<_, _> = alias
+        .mcps
+        .iter()
+        .filter(|_| !restricted)
+        .map(|n| (n.clone(), config.mcps[n].clone()))
+        .collect();
+    if !on_child {
+        output_secrets.extend(crate::mcp::resolve_all(state, &mut mcps).await?);
+    }
+    let context = context_breakdown(
+        &system,
+        &host_skills.blocks,
+        sandbox.as_deref(),
+        mcps.keys(),
+    );
+    let req = TurnRequest {
+        conversation_key: cache_key.to_owned(),
+        alias_name: name.to_owned(),
+        model: alias.model.clone(),
+        messages: if connection.driver == Driver::Openai && body.messages.len() == 1 {
+            let mut messages = Vec::new();
+            if let Some(detail) = existing {
+                for row in &detail.interactions {
+                    if row.status != "completed" {
+                        continue;
+                    }
+                    if let Some(previous) = row
+                        .metadata
+                        .get("messages")
+                        .and_then(|v| {
+                            serde_json::from_value::<Vec<kotoyose_protocol::ChatMessage>>(v.clone())
+                                .ok()
+                        })
+                        .or_else(|| {
+                            serde_json::from_str::<Vec<kotoyose_protocol::ChatMessage>>(&row.prompt)
+                                .ok()
+                        })
+                    {
+                        messages.extend(previous);
+                    } else if !row.prompt.is_empty() {
+                        messages.push(kotoyose_protocol::ChatMessage {
+                            role: "user".into(),
+                            content: kotoyose_protocol::MessageContent::Text(row.prompt.clone()),
+                        });
+                    }
+                    if let Some(response) = &row.response {
+                        messages.push(kotoyose_protocol::ChatMessage {
+                            role: "assistant".into(),
+                            content: kotoyose_protocol::MessageContent::Text(response.clone()),
+                        });
+                    }
+                }
+            }
+            messages.extend(body.messages.clone());
+            messages
+        } else {
+            body.messages.clone()
+        },
+        cwd,
+        reasoning_effort: body
+            .reasoning_effort
+            .clone()
+            .or_else(|| alias.reasoning_effort.clone()),
+        surface,
+        approval,
+        timeout_seconds: alias.timeout_seconds.unwrap_or(300),
+        resume_session_id: state
+            .sessions
+            .lookup_session(cache_key, None, Some(name), None)
+            .await?
+            .or_else(|| {
+                existing
+                    .as_ref()
+                    .and_then(|detail| detail.interactions.last())
+                    .filter(|r| r.model == name)
+                    .and_then(|r| r.runtime_session_id.clone())
+            }),
+        system_prompt: (!system_prompt.is_empty()).then(|| system_prompt.join("\n\n")),
+        mcps,
+        resolved_secret,
+        approvals,
+        isolated,
+        read_only_mounts: host_skills.mounts,
+    };
+    Ok(PreparedCandidate {
+        request: req,
+        context,
+        system,
+        skill_trees,
+        capability,
+        declaration_sha256,
+        output_secrets,
+    })
+}
+/// ファイルを読めない driver (openai) は index の指定に関わらず inline にする。
+pub(super) fn effective_skills_mode(driver: Driver, mode: SkillsMode) -> SkillsMode {
+    if driver == Driver::Openai {
+        SkillsMode::Inline
+    } else {
+        mode
+    }
+}
+
+/// Host turn の skill をデータ領域へ展開し、プロンプトの段落と隔離実行の bind を作る。
+/// 古い展開の GC はここで (1 時間に 1 回まで) 裏で行う。
+async fn prepare_host_skills(
+    root: std::path::PathBuf,
+    trees: Vec<SkillTree>,
+    mode: SkillsMode,
+    file_access: bool,
+    isolated: bool,
+) -> Result<kotoyose_runtime::skills::PreparedSkills, AppError> {
+    let prepared = tokio::task::spawn_blocking(move || {
+        let prepared =
+            kotoyose_runtime::skills::prepare(&root, &trees, mode, file_access, isolated);
+        if file_access {
+            kotoyose_runtime::skills::gc_if_due(&root);
+        }
+        prepared
+    })
+    .await
+    .map_err(|_| {
+        AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "skill preparation failed",
+        )
+    })?;
+    prepared.map_err(|error| {
+        tracing::warn!(%error, "skill materialization failed");
+        AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("skill materialization failed: {error}"),
+        )
+    })
+}
+
+async fn child_capability(
+    state: &AppState,
+    child: &str,
+    alias: &kotoyose_domain::Alias,
+    connection: &kotoyose_domain::Connection,
+) -> Result<(Option<String>, Option<String>), AppError> {
+    use kotoyose_protocol::Capability;
+    if connection.driver != Driver::Acp {
+        return Ok((None, None));
+    }
+    let declarations = state.declarations.read().await;
+    let Some(decl) = declarations
+        .iter()
+        .find(|d| Some(&d.id) == connection.provider.as_ref())
+    else {
+        return if alias.surface == Surface::Full {
+            Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                "child has not approved unrestricted capability",
+            ))
+        } else {
+            Ok((None, None))
+        };
+    };
+    let unrestricted = state.child_hub.child_info(child).is_some_and(|info| {
+        info.providers.iter().any(|row| {
+            row["sha256"] == decl.sha256
+                && row["capability"] == "unrestricted"
+                && row["provider"] == decl.id
+        }) || info.platform.as_deref().is_some_and(|p| {
+            info.features
+                .iter()
+                .any(|f| f == "provider-data-unrestricted/1")
+                && decl.platforms.iter().any(|pin| {
+                    format!("{}-{}", pin.os, pin.arch) == p
+                        && pin.max_capability == Capability::Unrestricted
+                })
+        })
+    });
+    let capability = if alias.surface == Surface::Full {
+        if !unrestricted {
+            return Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                "child has not approved unrestricted capability",
+            ));
+        }
+        "unrestricted"
+    } else if alias.surface == Surface::Write {
+        if alias.mcps.is_empty() {
+            "write"
+        } else {
+            "mcp"
+        }
+    } else {
+        "read"
+    };
+    Ok((Some(decl.sha256.clone()), Some(capability.into())))
+}
+
+/// Host の alias の `~` は server の HOME を指す。子機の `~` は子機側の意味を保つため展開しない。
+pub(crate) fn expand_host_alias_paths(config: &mut kotoyose_domain::ConfigV2) {
+    for alias in config.aliases.values_mut() {
+        if !matches!(alias.place, Placement::Child(_)) {
+            alias
+                .cwd
+                .iter_mut()
+                .chain(&mut alias.cwd_allowed_roots)
+                .for_each(expand_home);
+        }
+    }
+}
+
+/// 実行場所に合わせた client policy。Host では workspace root の `~` も展開する。
+pub(crate) fn policy_for_place(policy: &ClientPolicy, place: &Placement) -> ClientPolicy {
+    let mut policy = policy.clone();
+    if !matches!(place, Placement::Child(_)) {
+        policy.workspace_roots.iter_mut().for_each(expand_home);
+    }
+    policy
+}
+
+/// 先頭の `~` を HOME に置き換える。HOME が無い場合は元の値を残す。
+pub(super) fn expand_home(path: &mut String) {
+    if let Some(rest) = path.strip_prefix('~')
+        && (rest.is_empty() || rest.starts_with('/'))
+        && let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        *path = format!("{}{rest}", home.trim_end_matches('/'));
+    }
+}
+
+fn child_cwd(
+    alias: &kotoyose_domain::Alias,
+    requested: Option<&str>,
+    capability: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    let within = |path: &str| -> Result<bool, AppError> {
+        for root in &alias.cwd_allowed_roots {
+            if path_within(path, root)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    if let Some(path) = requested {
+        if !alias.allow_cwd_override && alias.cwd.as_deref() != Some(path) {
+            return Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                "cwd override disabled",
+            ));
+        }
+        if !within(path)? {
+            return Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                "cwd outside allowed roots",
+            ));
+        }
+        return Ok(Some(path.into()));
+    }
+    if let Some(path) = &alias.cwd
+        && within(path)?
+    {
+        return Ok(Some(path.clone()));
+    }
+    if matches!(capability, Some("unrestricted" | "write" | "mcp")) {
+        return Ok(alias.cwd_allowed_roots.first().cloned());
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+#[path = "chat_tests.rs"]
+mod tests;

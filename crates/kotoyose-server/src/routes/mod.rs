@@ -22,6 +22,8 @@ pub(crate) mod admin_login;
 mod chat_candidates;
 mod chat_execution;
 mod chat_guard;
+mod chat_prepare;
 mod chat_response;
+mod chat_start;
 pub(crate) mod mcp_status;
 pub(crate) mod turns;

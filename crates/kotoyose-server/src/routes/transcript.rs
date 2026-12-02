@@ -90,7 +90,7 @@ async fn write_events(
 
 pub(super) struct RecordedRoute {
     pub cache_key: String,
-    pub provider: String,
+    pub provider: Option<String>,
     pub model: String,
 }
 
@@ -110,10 +110,14 @@ async fn persist(
         let route = resolved.as_deref().and_then(OnceLock::get);
         let (cache_key, provider, model) = match route {
             Some(route) => {
-                state
-                    .sessions
-                    .record_route(id, &route.provider, &route.model)
-                    .await?;
+                if let Some(provider) = &route.provider
+                    && (record.provider.as_ref() != Some(provider) || record.model != route.model)
+                {
+                    state
+                        .sessions
+                        .record_route(id, provider, &route.model)
+                        .await?;
+                }
                 (
                     route.cache_key.clone(),
                     route.provider.clone(),
@@ -128,7 +132,7 @@ async fn persist(
                 tokens,
                 runtime_session_id,
             } => {
-                if let Some(runtime) = &runtime_session_id {
+                if let (Some(runtime), Some(provider)) = (&runtime_session_id, provider) {
                     state
                         .sessions
                         .upsert_session(SessionRecord {

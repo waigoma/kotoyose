@@ -108,6 +108,17 @@ impl RuntimeError {
 mod tests {
     use super::*;
     #[test]
+    fn event_with_message_preserves_code_and_uses_supplied_message() {
+        let error = RuntimeError::RateLimited {
+            message: "private".into(),
+            retry_after_secs: None,
+        };
+        assert!(matches!(error.event_with_message("redacted".into()),
+            TurnEvent::Error { code, message, retryable: true }
+                if code == "rate_limited" && message == "redacted"));
+    }
+
+    #[test]
     fn unavailable_child_remains_retryable_like_capacity_exhaustion() {
         for error in [
             RuntimeError::CapacityExhausted,

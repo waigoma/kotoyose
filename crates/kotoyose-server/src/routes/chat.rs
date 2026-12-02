@@ -1,4 +1,4 @@
-pub(crate) use super::chat_execution::{expand_host_alias_paths, policy_for_place};
+pub(crate) use super::chat_prepare::{expand_host_alias_paths, policy_for_place};
 use super::{chat_candidates::candidates, turns::Delivery};
 use crate::{
     auth::{ApiKeyPrincipal, RequireAdmin},
@@ -85,7 +85,17 @@ pub(super) async fn execute(
         return Err(AppError::new(StatusCode::FORBIDDEN, "pool is not allowed"));
     }
     let names = candidates(&config, &body.model)?;
-    super::chat_execution::run(state, policy, owner, headers, body, delivery, config, names).await
+    super::chat_execution::run(super::chat_execution::ExecutionContext {
+        state,
+        policy,
+        owner,
+        headers,
+        body,
+        delivery,
+        config,
+        names,
+    })
+    .await
 }
 #[derive(Deserialize)]
 pub struct DecisionBody {
