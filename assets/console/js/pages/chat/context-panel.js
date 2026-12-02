@@ -9,6 +9,11 @@ const RING_SIZE = 88;
 const RING_RADIUS = 36;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
+const BREAKDOWN_MISSING_HINT = Object.freeze({
+  noTurns: "Static prompt, skill, sandbox, and MCP breakdown appears once a turn starts.",
+  unavailable: "Context breakdown is not available for this session.",
+});
+
 function buildOccupancyRing(context) {
   const known = context.percent !== null && context.clampedRatio !== null;
   const dashOffset = known ? RING_CIRCUMFERENCE * (1 - context.clampedRatio) : RING_CIRCUMFERENCE;
@@ -116,8 +121,8 @@ export function mountContextPanel() {
 
     const missingHint = !breakdown.available
       ? el("p", { class: "hint" }, metrics.turnCount > 0
-        ? "Context breakdown was not recorded for earlier turns."
-        : "Static prompt, skill, sandbox, and MCP breakdown appears once a turn starts.")
+        ? BREAKDOWN_MISSING_HINT.unavailable
+        : BREAKDOWN_MISSING_HINT.noTurns)
       : null;
 
     const breakdownCard = el("section", { class: "chat-context-section" },

@@ -797,3 +797,72 @@ test("turnReducer: replay seq <= snapshotSeq does not downgrade AWAITING_APPROVA
   assert.equal(liveDelta.control, "ok");
   assert.equal(entry.record.status, TURN_STATUS.RUNNING);
 });
+
+test("turnStore: syncActiveTurns populates resolvedModel from list and preserves pool -> alias on replay", async () => {
+  turnStore._resetForTest();
+  const prevTurns = api.chatTurns;
+  const prevAttach = api.attachTurn;
+
+  api.chatTurns = async () => ({
+    turns: [{
+      turn_id: "t-pool-sync",
+      conversation_key: "chat:pool-sync",
+      status: "running",
+      model: "alias-member",
+      resolved_model: "alias-member",
+      last_seq: 2,
+      pending_approvals: [],
+    }],
+  });
+  api.attachTurn = async () => makeSseResponse([
+    `id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-pool-sync", requested: "my-pool" })}\n\n`,
+    `id: 1\ndata: ${JSON.stringify({ model: "my-pool", choices: [{ delta: { role: "assistant" } }] })}\n\n`,
+    `id: 2\ndata: ${JSON.stringify({ model: "alias-member", choices: [{ delta: { content: "Hi" } }] })}\n\n`,
+  ]);
+
+  try {
+    await turnStore.syncActiveTurns();
+    await flush();
+
+    const rec = turnStore.get("chat:pool-sync");
+    assert.ok(rec);
+    assert.equal(rec.isPool, true);
+    assert.equal(rec.model, "my-pool");
+    assert.equal(rec.resolvedModel, "alias-member");
+  } finally {
+    api.chatTurns = prevTurns;
+    api.attachTurn = prevAttach;
+    turnStore._resetForTest();
+  }
+});
+
+test("turnStore: clearCompletedProvisionals only clears entries in reloaded list or ended before reload snapshot", async () => {
+  turnStore._resetForTest();
+  const prevStream = api.chatStream;
+  api.chatStream = async () => makeSseResponse([
+    `id: 0\ndata: ${JSON.stringify({ choices: [{ delta: { content: "ok" } }] })}\n\n`,
+    "id: 1\ndata: [DONE]\n\n",
+  ]);
+
+  try {
+    // 1. Entry A completes BEFORE reload snapshot is captured
+    turnStore.start({ conversationKey: "chat:before", body: { model: "m", stream: true, messages: [] }, title: "Before" });
+    await flush();
+
+    const snapshot = turnStore.captureReloadSnapshot();
+
+    // 2. Entry B and Entry C complete AFTER reload snapshot is captured
+    turnStore.start({ conversationKey: "chat:after-missing", body: { model: "m", stream: true, messages: [] }, title: "AfterMissing" });
+    turnStore.start({ conversationKey: "chat:after-present", body: { model: "m", stream: true, messages: [] }, title: "AfterPresent" });
+    await flush();
+
+    // Reload returns only chat:after-present
+    turnStore.clearCompletedProvisionals([{ conversation_key: "chat:after-present" }], snapshot);
+
+    const remainingKeys = turnStore.provisionalSessions().map((s) => s.conversation_key);
+    assert.deepEqual(remainingKeys, ["chat:after-missing"]);
+  } finally {
+    api.chatStream = prevStream;
+    turnStore._resetForTest();
+  }
+});

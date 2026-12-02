@@ -6,7 +6,11 @@ import { errorLine } from "../../components/states.js";
 import { rowMeta } from "../../components/list.js";
 import { durationLabel, timeLabel, tokenPair } from "../../core/format.js";
 import { renderMarkdown } from "../../components/markdown.js";
-import { formatActivitySummary, reconstructTextFromEvents } from "./tool-event.js";
+import {
+  finalizeToolEntryForTurnStatus,
+  formatActivitySummary,
+  reconstructTextFromEvents,
+} from "./tool-event.js";
 import { TURN_STATUS, resolveHistoricalTurnStatus } from "./turn-status.js";
 import {
   buildToolRow,
@@ -184,7 +188,33 @@ export function buildToolTimeline({ computeDiff = null, onActivityToggle = null 
       updateActivitySummary();
       return true;
     },
-    setHistorical(events, { lazy = false } = {}) {
+    finalizeTurn(turnStatus) {
+      let changed = false;
+      if (pendingLazyEntries) {
+        for (const [key, entry] of pendingLazyEntries) {
+          const next = finalizeToolEntryForTurnStatus(entry, turnStatus);
+          if (next !== entry) {
+            pendingLazyEntries.set(key, next);
+            changed = true;
+          }
+        }
+      } else {
+        for (const [key, item] of items) {
+          const next = finalizeToolEntryForTurnStatus(item.entry, turnStatus);
+          if (next !== item.entry) {
+            patchToolRow(item.node, item.entry, next, {
+              isOpen: openIds.has(key),
+              onToggle: handleRowToggle,
+              computeDiff,
+            });
+            item.entry = next;
+            changed = true;
+          }
+        }
+      }
+      if (changed) updateActivitySummary();
+    },
+    setHistorical(events, { lazy = false, turnStatus = null } = {}) {
       items.clear();
       openIds.clear();
       pendingLazyEntries = null;
@@ -205,6 +235,12 @@ export function buildToolTimeline({ computeDiff = null, onActivityToggle = null 
         if (isIgnoredTimelineEvent(ev.eventKind)) continue;
         const key = ev.id || `hist-${raw?.seq ?? mergedEntries.size + 1}`;
         mergedEntries.set(key, mergeToolEntry(mergedEntries.get(key) || {}, { ...ev, id: key }));
+      }
+      if (turnStatus) {
+        for (const [key, entry] of mergedEntries) {
+          const finalized = finalizeToolEntryForTurnStatus(entry, turnStatus);
+          if (finalized !== entry) mergedEntries.set(key, finalized);
+        }
       }
 
       renderThinking();
@@ -349,7 +385,8 @@ export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = 
     loadedEvents = true;
     bubble.replaceChildren(...renderBubbleContent(turn, list));
     if (list.length) {
-      timeline.setHistorical(list, { lazy: !expand });
+      const turnStatus = resolveHistoricalTurnStatus(turn, list);
+      timeline.setHistorical(list, { lazy: !expand, turnStatus });
       if (expand && timeline.hasContent()) {
         if (timeline.count() > 0) timeline.open(true);
         else timeline.openThinking();

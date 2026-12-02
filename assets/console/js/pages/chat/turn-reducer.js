@@ -2,7 +2,27 @@
 
 import { TURN_STATUS } from "./turn-status.js";
 import { mergeUsage } from "./chat-metrics.js";
-import { TEXT_BREAK_EVENT_KINDS, appendTextWithBreak } from "./tool-event.js";
+import { appendTextDelta, createTextBlockState, markTextBlockStart } from "./tool-event.js";
+
+/** Precedence for deriving `resolvedModel`: header > first differing chunk > turns list. */
+const RESOLVED_MODEL_PRIORITY = Object.freeze({
+  list: 1,
+  chunk: 2,
+  header: 3,
+});
+
+function setResolvedModel(record, model, source) {
+  const candidate = typeof model === "string" ? model.trim() : "";
+  if (!candidate) return false;
+  const nextPriority = RESOLVED_MODEL_PRIORITY[source] || 0;
+  const currentPriority = RESOLVED_MODEL_PRIORITY[record._resolvedModelSource] || 0;
+  if (record.resolvedModel && nextPriority <= currentPriority) return false;
+  const changed = record.resolvedModel !== candidate;
+  record.resolvedModel = candidate;
+  record._resolvedModelSource = source;
+  if (changed) record.insightsVersion += 1;
+  return changed;
+}
 
 export function createTurnRecord({
   conversationKey,
@@ -24,6 +44,7 @@ export function createTurnRecord({
     status,
     lastSeq,
     text: "",
+    textBlock: createTextBlockState(),
     thinking: "",
     events: [],
     eventLog: [],
@@ -36,14 +57,39 @@ export function createTurnRecord({
     error: null,
     cancelling: false,
     model,
+    requestedModel: null,
+    isPool: false,
     resolvedModel: null,
+    _resolvedModelSource: null,
     sessionEvent: null,
     title,
     prompt,
     attachments,
     insightsVersion: 0,
-    needsParagraphBreak: false,
   };
+}
+
+/** Apply model / resolved_model fields from a `GET /admin/chat/turns` list item. */
+export function applyTurnListItem(record, item) {
+  if (!record || !item || typeof item !== "object") return false;
+  let changed = false;
+  if (typeof item.requested === "string" && item.requested.trim()) {
+    const req = item.requested.trim();
+    record.isPool = true;
+    record.requestedModel = req;
+    if (!record.model || record.model === record.resolvedModel) {
+      if (record.model !== req) changed = true;
+      record.model = req;
+    }
+  }
+  if (typeof item.resolved_model === "string" && item.resolved_model.trim()) {
+    if (setResolvedModel(record, item.resolved_model, "list")) changed = true;
+  }
+  if (!record.model && typeof item.model === "string" && item.model.trim()) {
+    record.model = item.model.trim();
+    changed = true;
+  }
+  return changed;
 }
 
 export function mergeApprovals(entry, pendingApprovals = [], snapshotSeq = null) {
@@ -80,7 +126,7 @@ export function applyResponseHeaders(entry, response) {
   const turnId = response.headers?.get?.("x-kotoyose-turn-id");
   if (turnId && !record.turnId) record.turnId = turnId;
   const resolvedModel = response.headers?.get?.("x-resolved-model");
-  if (resolvedModel) record.resolvedModel = resolvedModel;
+  if (resolvedModel) setResolvedModel(record, resolvedModel, "header");
   const sessionEvent = response.headers?.get?.("x-session-event");
   if (sessionEvent) record.sessionEvent = sessionEvent;
   if (entry.cancelRequested && record.turnId) {
@@ -128,8 +174,10 @@ function applyPermissionRequest(entry, parsed, frameSeq, effects) {
   }
 }
 
-function recordEventLog(record, ev, frameSeq) {
+function recordEventLog(entry, ev, frameSeq) {
+  const record = entry.record;
   const receivedAt = Date.now();
+  const replayed = isReplayedFrame(entry, frameSeq);
   const seq = frameSeq ?? null;
   if (ev.kind === "thinking_delta") {
     if (typeof ev.text !== "string" || !ev.text) return;
@@ -139,38 +187,44 @@ function recordEventLog(record, ev, frameSeq) {
       if (seq !== null) prev.seq = seq;
       return;
     }
-    record.eventLog.push({ kind: "thinking", text: ev.text, seq, receivedAt });
+    record.eventLog.push({ kind: "thinking", text: ev.text, seq, receivedAt, replayed });
     return;
   }
-  if (ev.kind === "text_delta") return;
-  record.eventLog.push({ ...ev, seq, receivedAt });
+  if (ev.kind === "text_delta" || ev.kind === "text_block_start") return;
+  record.eventLog.push({ ...ev, seq, receivedAt, replayed });
 }
 
 function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
   const record = entry.record;
   const kind = parsed.kind || parsed.type || "";
-  if (TEXT_BREAK_EVENT_KINDS.has(kind) && record.text.length > 0) {
-    record.needsParagraphBreak = true;
-  }
   switch (kind) {
     case "turn_started":
       if (parsed.turn_id && !record.turnId) record.turnId = parsed.turn_id;
       if (parsed.interaction_id !== undefined && parsed.interaction_id !== null) {
         record.interactionId = parsed.interaction_id;
       }
+      if (typeof parsed.requested === "string" && parsed.requested.trim()) {
+        const requested = parsed.requested.trim();
+        record.isPool = true;
+        record.requestedModel = requested;
+        record.model = requested;
+      }
       if (parsed.context_breakdown && typeof parsed.context_breakdown === "object") {
         record.contextBreakdown = parsed.context_breakdown;
       }
-      recordEventLog(record, { ...parsed, kind: "turn_started" }, frameSeq);
+      recordEventLog(entry, { ...parsed, kind: "turn_started" }, frameSeq);
       record.insightsVersion += 1;
       if (entry.cancelRequested && record.turnId) {
         effects.push({ type: "trigger_cancel" });
       }
       return;
+    case "text_block_start":
+      record.textBlock = markTextBlockStart(record.textBlock);
+      return;
     case "thinking_delta":
       if (typeof parsed.text === "string" && parsed.text) {
         record.thinking += parsed.text;
-        recordEventLog(record, parsed, frameSeq);
+        recordEventLog(entry, parsed, frameSeq);
         record.insightsVersion += 1;
         if (record.status === TURN_STATUS.AWAITING_APPROVAL && !isReplayedFrame(entry, frameSeq)) {
           record.status = TURN_STATUS.RUNNING;
@@ -179,17 +233,17 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
       return;
     case "usage":
       record.usage = mergeUsage(record.usage, parsed);
-      recordEventLog(record, parsed, frameSeq);
+      recordEventLog(entry, parsed, frameSeq);
       record.insightsVersion += 1;
       return;
     case "permission_request":
-      recordEventLog(record, parsed, frameSeq);
+      recordEventLog(entry, parsed, frameSeq);
       record.insightsVersion += 1;
       applyPermissionRequest(entry, parsed, frameSeq, effects);
       return;
     default:
       record.events.push(parsed);
-      recordEventLog(record, parsed, frameSeq);
+      recordEventLog(entry, parsed, frameSeq);
       record.insightsVersion += 1;
       return;
   }
@@ -229,7 +283,7 @@ export function applyTurnFrame(entry, frame) {
     }
     record.error = parsed.error.message || "Chat stream failed";
     record.status = TURN_STATUS.FAILED;
-    recordEventLog(record, { kind: "error", message: record.error, code: parsed.error.code || null }, frame.id);
+    recordEventLog(entry, { kind: "error", message: record.error, code: parsed.error.code || null }, frame.id);
     return {
       control: "error",
       effects: [{ type: "notify_failed", message: record.error }],
@@ -242,13 +296,23 @@ export function applyTurnFrame(entry, frame) {
     return { control: "ok", effects };
   }
 
+  const chunkModel = typeof parsed.model === "string" && parsed.model.trim() ? parsed.model.trim() : null;
+  if (chunkModel) {
+    const requestedName = record.requestedModel || record.model || null;
+    if (requestedName && chunkModel !== requestedName) {
+      setResolvedModel(record, chunkModel, "chunk");
+    } else if (!record.model) {
+      record.model = chunkModel;
+    }
+  }
+
   const delta = parsed.choices?.[0]?.delta?.content;
   if (typeof delta === "string" && delta) {
     if (record.firstTokenAt === null) {
       record.firstTokenAt = Date.now();
     }
-    record.text = appendTextWithBreak(record.text, delta, record.needsParagraphBreak);
-    record.needsParagraphBreak = false;
+    record.textBlock = appendTextDelta(record.textBlock, delta);
+    record.text = record.textBlock.text;
     if (record.status === TURN_STATUS.AWAITING_APPROVAL && !isReplayedFrame(entry, frame.id)) {
       record.status = TURN_STATUS.RUNNING;
     }

@@ -186,6 +186,7 @@ function createTurnView(chat, conversationKey, record) {
         } else if (!nextRecord.text) {
           bodyWrap.replaceChildren(el("span", { class: "muted small" }, "(empty response)"));
         }
+        timeline.finalizeTurn(nextRecord.status);
         if (timeline.count() > 0) timeline.autoCollapse();
         if (nextRecord.model) chat.sessionLastModel = nextRecord.model;
         const startMs = typeof nextRecord.startedAt === "number" ? nextRecord.startedAt : Date.now();

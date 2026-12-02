@@ -101,6 +101,9 @@ export function mountSidebar(chat) {
 
   chat.loadSessions = async function({ append = false } = {}) {
     const seq = ++sidebarFetchSeq;
+    const reloadSnapshot = !append && !sidebarQuery.trim()
+      ? turnStore.captureReloadSnapshot()
+      : null;
     if (append) {
       loadingMore = true;
       chat.renderSessionList();
@@ -114,6 +117,9 @@ export function mountSidebar(chat) {
       cachedSessions = sessions;
       cachedSessionsTotal = sessionsTotal;
       cachedSidebarQuery = sidebarQuery;
+      if (reloadSnapshot) {
+        turnStore.clearCompletedProvisionals(items, reloadSnapshot);
+      }
     } catch {
       // Keep existing list on transient error.
     } finally {
