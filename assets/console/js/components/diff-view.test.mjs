@@ -64,7 +64,57 @@ test("renders_added_and_removed_lines", () => {
   assert.ok(removed.some((el) => el.textContent.includes("<script>alert(1)</script>")));
   assert.ok(added.some((el) => el.textContent.includes("+") && el.textContent.includes("const b = 3;")));
   assert.ok(added.some((el) => el.textContent.includes("+") && el.textContent.includes("const c = 4;")));
+  assert.ok(removed.every((el) => el.querySelectorAll("span").some((s) => s.className.includes("sr-only") && s.textContent.includes("Removed"))));
+  assert.ok(added.every((el) => el.querySelectorAll("span").some((s) => s.className.includes("sr-only") && s.textContent.includes("Added"))));
+  assert.ok(lines[0].querySelectorAll("span").some((s) => s.className.includes("diff-ln") && s.textContent === "1"));
   assert.equal(node.querySelectorAll("script").length, 0, "Untrusted text must stay textContent");
+});
+
+test("computeLineDiff collapses unchanged runs > 7 lines keeping 3 context lines", () => {
+  const oldLines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+  const newLines = [...oldLines];
+  newLines[14] = "line 15 changed";
+
+  const result = computeLineDiff(oldLines.join("\n"), newLines.join("\n"));
+  assert.equal(result.mode, "lines");
+  const separators = result.lines.filter((entry) => entry.type === "separator");
+  assert.equal(separators.length, 2);
+  assert.equal(separators[0].count, 11);
+  assert.equal(separators[0].text, "… 11 unchanged lines");
+  assert.equal(separators[1].count, 12);
+  assert.equal(separators[1].text, "… 12 unchanged lines");
+
+  const contexts = result.lines.filter((entry) => entry.type === "context");
+  assert.deepEqual(contexts.map((c) => c.oldLine), [12, 13, 14, 16, 17, 18]);
+
+  installFakeDom();
+  const node = renderDiff({ old_text: oldLines.join("\n"), new_text: newLines.join("\n") });
+  const sepNodes = node.querySelectorAll("div").filter((el) => el.className.includes("diff-line--separator"));
+  assert.equal(sepNodes.length, 2);
+  assert.ok(sepNodes[0].textContent.includes("… 11 unchanged lines"));
+});
+
+test("classifyUnifiedLines treats ---/+++ inside hunks as remove/add, not meta", () => {
+  const parsed = classifyUnifiedLines([
+    "diff --git a/a.sql b/a.sql",
+    "--- a/a.sql",
+    "+++ b/a.sql",
+    "@@ -1,3 +1,3 @@",
+    " select 1;",
+    "--- old sql comment",
+    "----",
+    "+++i",
+  ].join("\n"));
+  assert.deepEqual(parsed, [
+    { type: "meta", text: "diff --git a/a.sql b/a.sql" },
+    { type: "meta", text: "--- a/a.sql" },
+    { type: "meta", text: "+++ b/a.sql" },
+    { type: "hunk", text: "@@ -1,3 +1,3 @@" },
+    { type: "context", text: " select 1;" },
+    { type: "remove", text: "--- old sql comment" },
+    { type: "remove", text: "----" },
+    { type: "add", text: "+++i" },
+  ]);
 });
 
 test("falls_back_for_huge_input", () => {

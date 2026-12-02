@@ -118,6 +118,7 @@ function createTurnView(chat, conversationKey, record) {
     renderedText: null,
     renderedThinking: "",
     showingThinkingPlaceholder: false,
+    autoOpenedActivity: false,
     wasLive: isLiveTurnStatus(record.status),
     finalized: false,
     sync(nextRecord) {
@@ -127,8 +128,11 @@ function createTurnView(chat, conversationKey, record) {
       }
 
       while (this.renderedEventCount < nextRecord.events.length) {
-        timeline.addEvent(nextRecord.events[this.renderedEventCount++]);
-        timeline.open(true);
+        const addedRow = timeline.addEvent(nextRecord.events[this.renderedEventCount++]);
+        if (addedRow && !this.autoOpenedActivity) {
+          this.autoOpenedActivity = true;
+          timeline.autoOpen();
+        }
       }
 
       for (const approval of nextRecord.approvals) {
@@ -146,18 +150,29 @@ function createTurnView(chat, conversationKey, record) {
       const live = isLiveTurnStatus(nextRecord.status);
       if (live) this.wasLive = true;
 
+      const isThinkingStreaming = live && Boolean(this.renderedThinking) && !nextRecord.text && timeline.count() === 0;
+      timeline.setThinkingState(isThinkingStreaming ? "streaming" : "idle");
+
       if (nextRecord.text && nextRecord.text !== this.renderedText) {
         this.renderedText = nextRecord.text;
         this.showingThinkingPlaceholder = false;
         bodyWrap.replaceChildren(renderMarkdown(nextRecord.text));
-      } else if (live && !nextRecord.text && !this.showingThinkingPlaceholder) {
-        this.showingThinkingPlaceholder = true;
-        bodyWrap.replaceChildren(el("span", { class: "muted small" }, "Thinking…"));
+      } else if (live && !nextRecord.text) {
+        if (this.renderedThinking || timeline.count() > 0) {
+          if (this.showingThinkingPlaceholder) {
+            this.showingThinkingPlaceholder = false;
+            bodyWrap.replaceChildren();
+          }
+        } else if (!this.showingThinkingPlaceholder) {
+          this.showingThinkingPlaceholder = true;
+          bodyWrap.replaceChildren(el("span", { class: "muted small" }, "Thinking…"));
+        }
       }
 
       if (!live && !this.finalized) {
         this.finalized = true;
         this.showingThinkingPlaceholder = false;
+        timeline.setThinkingState("idle");
         if (nextRecord.status === TURN_STATUS.FAILED) {
           const line = errorLine(nextRecord.error || "Turn failed");
           if (nextRecord.text) bodyWrap.append(line);
@@ -168,7 +183,7 @@ function createTurnView(chat, conversationKey, record) {
         } else if (!nextRecord.text) {
           bodyWrap.replaceChildren(el("span", { class: "muted small" }, "(empty response)"));
         }
-        if (timeline.count() > 0) timeline.open(false);
+        if (timeline.count() > 0) timeline.autoCollapse();
         if (nextRecord.model) chat.sessionLastModel = nextRecord.model;
         const startMs = typeof nextRecord.startedAt === "number" ? nextRecord.startedAt : Date.now();
         const endMs = typeof nextRecord.finishedAt === "number" ? nextRecord.finishedAt : Date.now();

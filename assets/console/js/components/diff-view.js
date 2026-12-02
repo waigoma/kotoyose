@@ -1,13 +1,72 @@
 // Line-level diff component without innerHTML.
-// Diff computation (LCS over lines and unified classification) is pure and has no DOM dependency.
+// Diff computation (LCS over lines, context collapsing, and unified classification) is pure and has no DOM dependency.
 
 import { el } from "../core/dom.js";
+import { count } from "../core/format.js";
 
 export const DIFF_LINE_LIMIT = 2000;
+export const DIFF_CONTEXT_LINES = 3;
+export const DIFF_COLLAPSE_THRESHOLD = 7;
 
 function splitLines(text) {
   if (text === undefined || text === null || text === "") return [];
   return String(text).replace(/\r\n?/g, "\n").split("\n");
+}
+
+function makeSeparator(hiddenCount) {
+  return {
+    type: "separator",
+    count: hiddenCount,
+    text: `… ${hiddenCount} ${hiddenCount === 1 ? "unchanged line" : "unchanged lines"}`,
+  };
+}
+
+/**
+ * Collapse runs of > `threshold` unchanged `"context"` lines while preserving `context` lines around changes.
+ */
+export function collapseContextRuns(lines, { context = DIFF_CONTEXT_LINES, threshold = DIFF_COLLAPSE_THRESHOLD } = {}) {
+  if (!Array.isArray(lines) || !lines.length) return [];
+  const hasChanges = lines.some((entry) => entry.type !== "context");
+  if (!hasChanges) {
+    if (lines.length <= threshold) return lines;
+    return [
+      ...lines.slice(0, context),
+      makeSeparator(lines.length - context),
+    ];
+  }
+
+  const out = [];
+  let idx = 0;
+  while (idx < lines.length) {
+    if (lines[idx].type !== "context") {
+      out.push(lines[idx]);
+      idx += 1;
+      continue;
+    }
+    const start = idx;
+    while (idx < lines.length && lines[idx].type === "context") {
+      idx += 1;
+    }
+    const run = lines.slice(start, idx);
+    if (run.length <= threshold) {
+      out.push(...run);
+      continue;
+    }
+    const atStart = start === 0;
+    const atEnd = idx === lines.length;
+    if (atStart) {
+      out.push(makeSeparator(run.length - context), ...run.slice(run.length - context));
+    } else if (atEnd) {
+      out.push(...run.slice(0, context), makeSeparator(run.length - context));
+    } else {
+      out.push(
+        ...run.slice(0, context),
+        makeSeparator(run.length - context * 2),
+        ...run.slice(run.length - context),
+      );
+    }
+  }
+  return out;
 }
 
 /**
@@ -103,18 +162,24 @@ export function computeLineDiff(oldText, newText) {
     });
   }
 
-  return { mode: "lines", lines };
+  return { mode: "lines", lines: collapseContextRuns(lines) };
 }
 
 /** Pure classification of unified diff lines without DOM. */
 export function classifyUnifiedLines(unified) {
   if (typeof unified !== "string" || !unified.length) return [];
+  let inHunk = false;
   return unified.replace(/\r\n?/g, "\n").split("\n").map((line) => {
-    if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ")) {
+    if (line.startsWith("diff ")) {
+      inHunk = false;
       return { type: "meta", text: line };
     }
     if (line.startsWith("@@")) {
+      inHunk = true;
       return { type: "hunk", text: line };
+    }
+    if (!inHunk && (line.startsWith("+++ ") || line.startsWith("--- ") || line.startsWith("index "))) {
+      return { type: "meta", text: line };
     }
     if (line.startsWith("+")) {
       return { type: "add", text: line };
@@ -130,6 +195,12 @@ const GUTTER_CHAR = Object.freeze({
   add: "+",
   remove: "-",
   context: " ",
+  separator: "…",
+});
+
+const SR_LABEL = Object.freeze({
+  add: "Added ",
+  remove: "Removed ",
 });
 
 function renderFallbackBlocks(oldText, newText, hasOld, hasNew) {
@@ -150,13 +221,16 @@ function renderFallbackBlocks(oldText, newText, hasOld, hasNew) {
   }
   return el("div", { class: "diff-fallback" },
     el("div", { class: "diff-fallback-note small muted" },
-      `Diff exceeds ${DIFF_LINE_LIMIT.toLocaleString("en-US")} lines; showing old and new blocks.`),
+      `Diff exceeds ${count(DIFF_LINE_LIMIT)} lines; showing old and new blocks.`),
     el("div", { class: "diff-fallback-blocks" }, blocks));
 }
 
 function renderComputedLines(lines) {
   return el("div", { class: "diff-lines" },
     lines.map((entry) => el("div", { class: `diff-line diff-line--${entry.type}` },
+      el("span", { class: "diff-ln diff-ln--old mono", "aria-hidden": "true" }, entry.oldLine ?? ""),
+      el("span", { class: "diff-ln diff-ln--new mono", "aria-hidden": "true" }, entry.newLine ?? ""),
+      SR_LABEL[entry.type] ? el("span", { class: "sr-only" }, SR_LABEL[entry.type]) : null,
       el("span", { class: "diff-gutter mono", "aria-hidden": "true" }, GUTTER_CHAR[entry.type] || " "),
       el("span", { class: "diff-code mono" }, entry.text))));
 }
@@ -172,7 +246,7 @@ function renderUnified(unified) {
  * Render a file diff (`{ path, old_text, new_text, unified }`) into an HTMLElement without innerHTML.
  * Only renders fields that are present; never invents placeholders for omitted fields.
  */
-export function renderDiff(spec) {
+export function renderDiff(spec, { computeDiff = computeLineDiff } = {}) {
   const diff = spec && typeof spec === "object" ? spec : {};
   const hasPath = typeof diff.path === "string" && diff.path.length > 0;
   const hasUnified = typeof diff.unified === "string" && diff.unified.length > 0;
@@ -183,7 +257,7 @@ export function renderDiff(spec) {
   if (hasUnified) {
     body = renderUnified(diff.unified);
   } else if (hasOld || hasNew) {
-    const computed = computeLineDiff(diff.old_text, diff.new_text);
+    const computed = computeDiff(diff.old_text, diff.new_text);
     body = computed.mode === "fallback"
       ? renderFallbackBlocks(diff.old_text, diff.new_text, hasOld, hasNew)
       : renderComputedLines(computed.lines);

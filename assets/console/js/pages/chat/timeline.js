@@ -7,19 +7,30 @@ import { durationLabel, timeLabel, tokenPair } from "../../core/format.js";
 import { renderMarkdown } from "../../components/markdown.js";
 import {
   buildToolRow,
+  isEntryActive,
+  isEntryFailed,
   isIgnoredTimelineEvent,
   isThinkingEvent,
   mergeToolEntry,
   normalizeToolEvent,
+  patchToolRow,
 } from "./tool-row.js";
 
-export function buildToolTimeline() {
+const THINKING_SUMMARY_LABEL = Object.freeze({
+  streaming: "Thinking…",
+  idle: "Thinking",
+});
+
+export function buildToolTimeline({ computeDiff = null } = {}) {
   const items = new Map();
   const openIds = new Set();
   let thinkingText = "";
+  let thinkingState = "idle";
+  let userToggledActivity = false;
+  let expectedActivityOpen = false;
 
-  const thinkingBody = el("pre", { class: "chat-thinking-body mono" });
-  const thinkingSummary = el("summary", { class: "chat-thinking-summary" }, "Thinking");
+  const thinkingBody = el("div", { class: "chat-thinking-body" });
+  const thinkingSummary = el("summary", { class: "chat-thinking-summary" }, THINKING_SUMMARY_LABEL.idle);
   const thinkingDetails = el("details", { class: "chat-thinking", hidden: true }, thinkingSummary, thinkingBody);
 
   const list = el("ul", { class: "chat-activity-list" });
@@ -28,12 +39,29 @@ export function buildToolTimeline() {
 
   const wrapper = el("div", { class: "chat-timeline", hidden: true }, thinkingDetails, activityDetails);
 
+  summary.addEventListener("click", () => {
+    userToggledActivity = true;
+  });
+  activityDetails.addEventListener("toggle", () => {
+    if (activityDetails.open !== expectedActivityOpen) {
+      userToggledActivity = true;
+    }
+    expectedActivityOpen = activityDetails.open;
+  });
+
+  function setActivityOpen(nextOpen) {
+    const open = Boolean(nextOpen);
+    expectedActivityOpen = open;
+    activityDetails.open = open;
+  }
+
   function syncVisibility() {
     wrapper.hidden = thinkingDetails.hidden && activityDetails.hidden;
   }
 
   function renderThinking() {
     thinkingDetails.hidden = !thinkingText;
+    thinkingSummary.textContent = THINKING_SUMMARY_LABEL[thinkingState] || THINKING_SUMMARY_LABEL.idle;
     thinkingBody.textContent = thinkingText || "";
     syncVisibility();
   }
@@ -44,26 +72,42 @@ export function buildToolTimeline() {
     else openIds.delete(id);
   }
 
-  function renderActivity() {
-    const all = [...items.values()];
+  function updateActivitySummary() {
+    const all = [...items.values()].map((item) => item.entry);
     activityDetails.hidden = all.length === 0;
     syncVisibility();
-    if (!all.length) {
-      list.replaceChildren();
-      return;
-    }
-    const active = all.filter((entry) => entry.status === "in_progress" || entry.status === "pending").length;
-    const failed = all.filter((entry) => entry.status === "failed").length;
+    if (!all.length) return;
+
+    const active = all.filter(isEntryActive).length;
+    const failed = all.filter(isEntryFailed).length;
     const label = active > 0
       ? `Activity · ${active} running (${all.length} total)`
       : failed > 0
-        ? `Activity · ${all.length} events (${failed} failed)`
+        ? `Activity · ${all.length} ${all.length === 1 ? "event" : "events"} (${failed} failed)`
         : `Activity · ${all.length} ${all.length === 1 ? "event" : "events"}`;
     summary.textContent = label;
-    list.replaceChildren(...all.map((entry) => buildToolRow(entry, {
-      isOpen: openIds.has(entry.id),
-      onToggle: handleRowToggle,
-    })));
+  }
+
+  function upsertRow(key, ev) {
+    const existing = items.get(key);
+    const prevEntry = existing?.entry;
+    const nextEntry = mergeToolEntry(prevEntry || {}, { ...ev, id: key });
+    if (existing) {
+      patchToolRow(existing.node, prevEntry, nextEntry, {
+        isOpen: openIds.has(key),
+        onToggle: handleRowToggle,
+        computeDiff,
+      });
+      existing.entry = nextEntry;
+    } else {
+      const node = buildToolRow(nextEntry, {
+        isOpen: openIds.has(key),
+        onToggle: handleRowToggle,
+        computeDiff,
+      });
+      items.set(key, { entry: nextEntry, node });
+      list.append(node);
+    }
   }
 
   function ingestEvent(raw, fallbackPrefix) {
@@ -78,35 +122,71 @@ export function buildToolTimeline() {
     if (isIgnoredTimelineEvent(ev.eventKind)) return false;
 
     const key = ev.id || `${fallbackPrefix}-${items.size + 1}`;
-    const prev = items.get(key) || {};
-    items.set(key, mergeToolEntry(prev, { ...ev, id: key }));
+    upsertRow(key, ev);
     return true;
   }
 
   return {
     node: wrapper,
-    open(isOpen = true) { activityDetails.open = isOpen; },
+    open(isOpen = true) { setActivityOpen(isOpen); },
+    autoOpen() { if (!userToggledActivity) setActivityOpen(true); },
+    autoCollapse() { if (!userToggledActivity && openIds.size === 0) setActivityOpen(false); },
+    openThinking() { thinkingDetails.open = true; },
     setThinking(text) {
       const next = typeof text === "string" ? text : "";
       if (next === thinkingText) return;
       thinkingText = next;
       renderThinking();
     },
+    setThinkingState(state) {
+      const next = state === "streaming" ? "streaming" : "idle";
+      if (next === thinkingState) return;
+      thinkingState = next;
+      thinkingSummary.textContent = THINKING_SUMMARY_LABEL[thinkingState];
+    },
     addEvent(ev) {
-      if (ingestEvent(ev, "ev")) renderActivity();
+      if (!ingestEvent(ev, "ev")) return false;
+      updateActivitySummary();
+      return true;
     },
     setHistorical(events) {
       items.clear();
       openIds.clear();
+      list.replaceChildren();
       thinkingText = "";
-      renderThinking();
-      for (const ev of events || []) {
-        ingestEvent(ev, `hist-${ev?.seq ?? items.size}`);
+      thinkingState = "idle";
+      thinkingDetails.open = false;
+      userToggledActivity = false;
+      setActivityOpen(false);
+
+      const mergedEntries = new Map();
+      for (const raw of events || []) {
+        const ev = normalizeToolEvent(raw);
+        if (isThinkingEvent(ev.eventKind)) {
+          if (typeof ev.text === "string" && ev.text) thinkingText += ev.text;
+          continue;
+        }
+        if (isIgnoredTimelineEvent(ev.eventKind)) continue;
+        const key = ev.id || `hist-${raw?.seq ?? mergedEntries.size + 1}`;
+        mergedEntries.set(key, mergeToolEntry(mergedEntries.get(key) || {}, { ...ev, id: key }));
       }
-      renderActivity();
+
+      renderThinking();
+      for (const [key, entry] of mergedEntries) {
+        const node = buildToolRow(entry, {
+          isOpen: false,
+          onToggle: handleRowToggle,
+          computeDiff,
+        });
+        items.set(key, { entry, node });
+        list.append(node);
+      }
+      updateActivitySummary();
     },
     count: () => items.size,
     hasContent: () => items.size > 0 || Boolean(thinkingText),
+    hasOpenRows: () => openIds.size > 0,
+    isUserToggled: () => userToggledActivity,
   };
 }
 
@@ -172,15 +252,28 @@ export function renderHistoricalTurn(turn) {
         el("div", { class: "chat-msg-text" }, turn.prompt))));
   }
   const timeline = buildToolTimeline();
+  const timelineId = turn.id != null ? `chat-timeline-${turn.id}` : null;
+  if (timelineId) timeline.node.setAttribute("id", timelineId);
+
   let loadedEvents = false;
   let eventsBtn = null;
   if (turn.id && typeof api.interactionEvents === "function") {
-    eventsBtn = el("button", { type: "button", class: "btn btn-sm chat-events-toggle" }, "Activity");
+    eventsBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm chat-events-toggle",
+      "aria-expanded": "false",
+      "aria-controls": timelineId,
+    }, "Activity");
     eventsBtn.addEventListener("click", async () => {
       if (loadedEvents) {
         if (!timeline.hasContent()) return;
         timeline.node.hidden = !timeline.node.hidden;
-        if (!timeline.node.hidden && timeline.count() > 0) timeline.open(true);
+        const expanded = !timeline.node.hidden;
+        eventsBtn.setAttribute("aria-expanded", String(expanded));
+        if (expanded) {
+          if (timeline.count() > 0) timeline.open(true);
+          else timeline.openThinking();
+        }
         return;
       }
       eventsBtn.disabled = true;
@@ -193,16 +286,25 @@ export function renderHistoricalTurn(turn) {
           timeline.setHistorical(list);
           if (!timeline.hasContent()) {
             eventsBtn.textContent = "No activity";
+            eventsBtn.setAttribute("aria-expanded", "false");
             return;
           }
-          if (timeline.count() > 0) timeline.open(true);
-          eventsBtn.textContent = `Activity (${list.length})`;
+          if (timeline.count() > 0) {
+            timeline.open(true);
+            eventsBtn.textContent = `Activity (${timeline.count()})`;
+          } else {
+            timeline.openThinking();
+            eventsBtn.textContent = "Thinking";
+          }
+          eventsBtn.setAttribute("aria-expanded", "true");
         } else {
           eventsBtn.textContent = "No activity";
+          eventsBtn.setAttribute("aria-expanded", "false");
           return;
         }
       } catch {
         eventsBtn.textContent = "Activity unavailable";
+        eventsBtn.setAttribute("aria-expanded", "false");
         return;
       } finally {
         eventsBtn.disabled = false;
