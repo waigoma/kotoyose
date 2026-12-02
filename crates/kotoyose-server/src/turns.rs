@@ -2,7 +2,7 @@
 use std::{
     collections::{HashMap, HashSet},
     panic::AssertUnwindSafe,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -30,7 +30,7 @@ pub struct TurnMeta {
 }
 
 /// 入力テキストから見積もったトークン数と MCP サーバー名。
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct ContextBreakdown {
     pub system_prompt_tokens: usize,
     pub skills_tokens: usize,
@@ -87,9 +87,18 @@ pub struct LiveTurn {
     progress: Mutex<Progress>,
     updates: broadcast::Sender<i64>,
     cancel: watch::Sender<bool>,
+    resolved_model: OnceLock<String>,
 }
 
 impl LiveTurn {
+    pub(crate) fn set_resolved_model(&self, model: String) {
+        let _ = self.resolved_model.set(model);
+    }
+
+    pub(crate) fn model(&self) -> &str {
+        self.resolved_model.get().unwrap_or(&self.meta.model)
+    }
+
     fn publish(&self, event: TurnEvent, lease: &mut Option<ConversationLease>) {
         let mut progress = self.progress.lock().unwrap();
         match &event {
@@ -180,7 +189,7 @@ impl LiveTurn {
             turn_id: self.turn_id.clone(),
             conversation_key: self.meta.conversation_key.clone(),
             interaction_id: self.meta.interaction_id,
-            model: self.meta.model.clone(),
+            model: self.model().into(),
             status: progress
                 .terminal
                 .unwrap_or(if progress.approvals.is_empty() {
@@ -242,14 +251,14 @@ impl TurnRegistry {
     /// 会話を確保し、購読の有無に関わらずストリームを実行する。
     pub fn start(&self, meta: TurnMeta, stream: TurnStream) -> Result<Arc<LiveTurn>, TurnBusy> {
         let lease = self.reserve(&meta.owner, &meta.conversation_key)?;
-        Ok(self.start_reserved(meta, lease, move |cancel| cancellable(stream, cancel)))
+        Ok(self.start_reserved(meta, lease, move |cancel, _| cancellable(stream, cancel)))
     }
 
     pub(crate) fn start_reserved(
         &self,
         meta: TurnMeta,
         lease: ConversationLease,
-        build: impl FnOnce(watch::Receiver<bool>) -> TurnStream + Send + 'static,
+        build: impl FnOnce(watch::Receiver<bool>, Arc<LiveTurn>) -> TurnStream + Send + 'static,
     ) -> Arc<LiveTurn> {
         let (cancel, cancelled) = watch::channel(false);
         let turn = Arc::new(LiveTurn {
@@ -259,6 +268,7 @@ impl TurnRegistry {
             progress: Mutex::new(Progress::default()),
             updates: broadcast::channel(LIVE_CAPACITY).0,
             cancel,
+            resolved_model: OnceLock::new(),
         });
         self.turns
             .lock()
@@ -270,7 +280,7 @@ impl TurnRegistry {
             let mut lease = Some(lease);
             // パニックでストリームが破棄されても、レジストリの終端通知と期限切れ処理を続ける。
             let terminal = AssertUnwindSafe(async {
-                let mut stream = build(cancelled);
+                let mut stream = build(cancelled, live.clone());
                 loop {
                     match stream.next().await {
                         Some(event) if is_terminal(&event) => break event,
@@ -289,11 +299,7 @@ impl TurnRegistry {
             .await
             .unwrap_or_else(|_| {
                 tracing::error!(turn_id = %live.turn_id, "detached turn stream panicked");
-                TurnEvent::Error {
-                    code: "internal".into(),
-                    message: "turn execution failed".into(),
-                    retryable: false,
-                }
+                internal_error()
             });
             live.publish(terminal, &mut lease);
             let id = live.turn_id.clone();
@@ -335,6 +341,14 @@ impl TurnRegistry {
             .get(id)
             .filter(|turn| turn.meta.owner == owner)
             .cloned()
+    }
+}
+
+pub(crate) fn internal_error() -> TurnEvent {
+    TurnEvent::Error {
+        code: "internal".into(),
+        message: "turn execution failed".into(),
+        retryable: false,
     }
 }
 
@@ -380,7 +394,8 @@ mod tests {
     async fn panic_building_stream_publishes_terminal_event_and_expires() {
         let registry = TurnRegistry::default();
         let lease = registry.reserve("admin", "conversation").unwrap();
-        let turn = registry.start_reserved(meta("admin"), lease, |_| panic!("fake builder panic"));
+        let turn =
+            registry.start_reserved(meta("admin"), lease, |_, _| panic!("fake builder panic"));
         let frames = tokio::time::timeout(
             Duration::from_secs(2),
             turn.subscribe(-1).collect::<Vec<_>>(),

@@ -1,12 +1,12 @@
 //! Console のターン管理と再購読を HTTP に公開する。
+use super::chat_execution::{Admission, Selected};
 use super::chat_response::{assistant_role, standard_event};
+use super::transcript::RecordedRoute;
 use crate::{
     auth::RequireAdmin,
     error::AppError,
     state::AppState,
-    turns::{
-        ContextBreakdown, ConversationLease, FIRST_EVENT_SEQ, LiveTurn, TurnMeta, cancellable,
-    },
+    turns::{ContextBreakdown, FIRST_EVENT_SEQ, LiveTurn, TurnMeta, cancellable},
 };
 use axum::{
     Json,
@@ -22,7 +22,11 @@ use kotoyose_runtime::TurnStream;
 use kotoyose_storage::InteractionRecord;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{convert::Infallible, sync::Arc};
+use std::{
+    convert::Infallible,
+    panic::AssertUnwindSafe,
+    sync::{Arc, OnceLock},
+};
 
 pub(super) const ADMIN_OWNER: &str = "admin";
 const INITIAL_CURSOR: i64 = -1;
@@ -126,13 +130,22 @@ pub(super) async fn save_console_settings(
 
 pub(super) async fn launch(
     state: Arc<AppState>,
-    mut record: InteractionRecord,
-    cache_key: String,
-    context_breakdown: ContextBreakdown,
-    lease: ConversationLease,
-    stream: TurnStream,
+    admission: Admission,
+    execute: impl Future<Output = Result<Selected, TurnEvent>> + Send + 'static,
     events: EventFrames,
 ) -> Result<Response, AppError> {
+    let Admission {
+        mut record,
+        context,
+        lease,
+        cache_key,
+        session_event,
+        resolved_alias,
+    } = admission;
+    let resolved_header = resolved_alias
+        .map(|alias| alias.parse())
+        .transpose()
+        .map_err(|_| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "invalid model name"))?;
     // 最初のフレームで実際の interactions.id を返すため、デタッチ時だけ先に行を確保する。
     record.id = state.sessions.record_received(record.clone()).await?;
     let meta = TurnMeta {
@@ -144,16 +157,68 @@ pub(super) async fn launch(
             .expect("detached conversation key"),
         model: record.model.clone(),
         request_id: record.request_id.clone(),
-        context_breakdown,
+        context_breakdown: context,
     };
     let registry = state.turns.clone();
-    let turn = registry.start_reserved(meta, lease, move |cancel| {
-        super::transcript::recorded_stream(state, cancellable(stream, cancel), record, cache_key)
+    let turn = registry.start_reserved(meta, lease, move |cancel, live| {
+        let interaction_id = record.id;
+        let resolved = Arc::new(OnceLock::new());
+        let selected_route = resolved.clone();
+        let stream = async_stream::stream! {
+            match execute.await {
+                Ok(selected) => {
+                    let Selected {record, cache_key, mut stream, ..} = selected;
+                    live.set_resolved_model(record.model.clone());
+                    let _ = selected_route.set(RecordedRoute {cache_key, provider: record.provider, model: record.model});
+                    while let Some(event) = stream.next().await {
+                        yield event;
+                    }
+                }
+                Err(event) => yield event,
+            }
+        };
+        let stream: TurnStream = Box::pin(stream);
+        let stream: TurnStream = Box::pin(async_stream::stream! {
+            let mut stream = AssertUnwindSafe(stream).catch_unwind();
+            while let Some(event) = stream.next().await {
+                match event {
+                    Ok(event) => yield event,
+                    Err(_) => {
+                        tracing::error!(interaction_id, "detached turn execution panicked");
+                        yield crate::turns::internal_error();
+                        return;
+                    }
+                }
+            }
+        });
+        super::transcript::record_stream(state, cancellable(stream, cancel), record, cache_key, Some(resolved))
     });
     let id = turn.turn_id.parse().expect("UUID header");
     let mut response = subscription(turn, INITIAL_CURSOR, events);
     response.headers_mut().insert("x-kotoyose-turn-id", id);
+    response
+        .headers_mut()
+        .insert("x-session-event", session_event.parse().unwrap());
+    if let Some(resolved) = resolved_header {
+        response.headers_mut().insert("x-resolved-model", resolved);
+    }
     Ok(response)
+}
+
+pub(super) fn preflight_error(error: AppError) -> TurnEvent {
+    let code = match error.status {
+        StatusCode::GATEWAY_TIMEOUT => "timeout",
+        StatusCode::BAD_GATEWAY => "bad_gateway",
+        StatusCode::SERVICE_UNAVAILABLE => "service_unavailable",
+        StatusCode::FORBIDDEN => "forbidden",
+        StatusCode::UNPROCESSABLE_ENTITY => "unprocessable_entity",
+        _ => "internal",
+    };
+    TurnEvent::Error {
+        code: code.into(),
+        message: error.detail,
+        retryable: false,
+    }
 }
 
 pub(crate) async fn list(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
@@ -237,7 +302,7 @@ fn subscription(turn: Arc<LiveTurn>, after: i64, events: EventFrames) -> Respons
             let terminal = matches!(event, TurnEvent::Done { .. } | TurnEvent::Error { .. });
             let standard = standard_event(&event);
             if seq > after && (standard || events == EventFrames::Extended)
-                && let Some(data) = turn_event_to_sse(&chunk_id, created, model, &event)
+                && let Some(data) = turn_event_to_sse(&chunk_id, created, turn.model(), &event)
             {
                 let tag = if standard { "" } else { "event: kotoyose\n" };
                 last_sent = seq;

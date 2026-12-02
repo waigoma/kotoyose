@@ -36,15 +36,23 @@ impl Drop for Dropped {
 #[async_trait]
 impl AgentDriver for Mock {
     async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
+        assert_ne!(
+            req.model, "start-panic",
+            "fake driver panicked during startup"
+        );
+        if req.model == "start-error" {
+            return Err(RuntimeError::UnsupportedModel);
+        }
         let approval = self.approval;
         let dropped = self.dropped.clone();
         Ok(Box::pin(async_stream::stream! {
             let _guard=Dropped(dropped);
             if req.model == "limited" {
+                yield TurnEvent::ThinkingDelta {text:"failed candidate prefix".into()};
                 yield TurnEvent::Error {code:"rate_limited".into(),message:"busy".into(),retryable:true};
                 return;
             }
-            if req.model == "first-hang" { std::future::pending::<()>().await; }
+            if req.model == "first-hang" { tokio::time::sleep(Duration::from_secs(5)).await; }
             if approval {
                 let (event,pending)=req.approvals.as_ref().expect("approvals enabled").request("tool","Permission","read").unwrap();
                 yield event;
@@ -81,6 +89,8 @@ fn config() -> ConfigV2 {
         ("panic", "panic"),
         ("limited", "limited"),
         ("first-hang", "first-hang"),
+        ("start-error", "start-error"),
+        ("start-panic", "start-panic"),
     ] {
         c.aliases.insert(
             name.into(),
@@ -496,11 +506,21 @@ async fn detached_pool_retries_first_event_error_and_records_cooldown() {
     let (state, _) = state(config, false);
     let app = build_router(state.clone());
     let response = send(&app, detached("pool")).await;
-    assert_eq!(response.headers()["x-resolved-model"], "fast");
+
     let replay = attach(&app, &turn_id(&response), 1).await;
     assert!(replay.contains("id: 2\nevent: kotoyose"));
+    assert!(replay.contains(r#""model":"fast""#));
     assert!(replay.contains("tool_call"));
+    assert!(!replay.contains("failed candidate prefix"));
+    assert!(!replay.contains("rate_limited"));
     assert!(replay.contains("data: [DONE]"));
+    let detail = state
+        .sessions
+        .get_session_detail("conversation", None, None, Some("admin"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.interactions[0].model, "fast");
     assert_eq!(interaction_status(&state).await, "completed");
     assert!(
         state.pool_state.read().await["pool/limited"]
@@ -508,6 +528,86 @@ async fn detached_pool_retries_first_event_error_and_records_cooldown() {
             .unwrap()
             > chrono::Utc::now()
     );
+}
+
+#[tokio::test]
+async fn detached_start_and_pool_failures_are_terminal_events() {
+    for (model, code) in [
+        ("start-error", "unsupported_model"),
+        ("start-panic", "internal"),
+        ("exhausted", "rate_limited"),
+    ] {
+        let mut config = config();
+        config.pools.insert(
+            "exhausted".into(),
+            Pool {
+                candidates: vec!["limited".into()],
+                ..Default::default()
+            },
+        );
+        let (state, _) = state(config, false);
+        let app = build_router(state.clone());
+        let id = turn_id(&send(&app, detached(model)).await);
+        let replay = attach(&app, &id, -1).await;
+        assert_eq!(replay.matches(&format!(r#""code":"{code}""#)).count(), 1);
+        assert!(!replay.contains("failed candidate prefix"));
+        assert!(replay.ends_with("data: [DONE]\n\n"));
+        assert_eq!(interaction_status(&state).await, "failed");
+        assert_ne!(turn_id(&send(&app, detached("fast")).await), id);
+    }
+}
+
+#[tokio::test]
+async fn detached_turn_is_listed_and_cancellable_before_first_event() {
+    let (state, dropped) = state(config(), false);
+    let app = build_router(state.clone());
+    let (id, mut body) = tokio::time::timeout(Duration::from_secs(1), async {
+        let response = send(&app, detached("first-hang")).await;
+        let id = turn_id(&response);
+        let mut body = response.into_body();
+        let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert!(
+            String::from_utf8(frame.to_vec())
+                .unwrap()
+                .contains("turn_started")
+        );
+        let listing =
+            json_body(send(&app, request("GET", "/admin/chat/turns", json!({}), None)).await).await;
+        assert_eq!(listing["turns"][0]["turn_id"], id);
+        assert_eq!(listing["turns"][0]["status"], "running");
+        // preflight がドライバーをポーリングしてからキャンセルする。
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        (id, body)
+    })
+    .await
+    .expect("turn registered before the first driver event");
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let response = send(
+            &app,
+            request(
+                "POST",
+                &format!("/admin/chat/turns/{id}/cancel"),
+                json!({}),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(json_body(response).await["cancelled"], true);
+        let tail = std::mem::take(&mut body)
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let tail = std::str::from_utf8(&tail).unwrap();
+        assert!(tail.contains(r#""code":"cancelled""#));
+        assert!(tail.ends_with("data: [DONE]\n\n"));
+    })
+    .await
+    .expect("preflight cancelled promptly");
+    assert!(dropped.load(Ordering::SeqCst));
+    assert_eq!(interaction_status(&state).await, "failed");
+    assert_ne!(turn_id(&send(&app, detached("fast")).await), id);
 }
 
 #[tokio::test]
@@ -519,12 +619,15 @@ async fn detached_alias_times_out_before_first_event() {
         .unwrap()
         .timeout_seconds = Some(1);
     let (state, _) = state(config, false);
-    let app = build_router(state);
+    let app = build_router(state.clone());
     let response = tokio::time::timeout(Duration::from_secs(3), send(&app, detached("first-hang")))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
-    assert!(!response.headers().contains_key("x-kotoyose-turn-id"));
+    let replay = attach(&app, &turn_id(&response), -1).await;
+    assert!(replay.contains(r#""code":"timeout""#));
+    assert!(replay.ends_with("data: [DONE]\n\n"));
+    assert_eq!(interaction_status(&state).await, "failed");
+    turn_id(&send(&app, detached("fast")).await);
 }
 
 #[tokio::test]

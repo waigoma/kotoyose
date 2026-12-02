@@ -72,6 +72,11 @@ impl RuntimeError {
         }
     }
     pub(crate) fn event(&self) -> TurnEvent {
+        self.event_with_message(self.to_string())
+    }
+
+    /// 呼び出し側で秘匿処理したメッセージを使い、実行エラーの分類と再試行可否を保持する。
+    pub fn event_with_message(&self, message: String) -> TurnEvent {
         TurnEvent::Error {
             code: match self {
                 Self::AuthenticationFailed => "authentication_failed",
@@ -87,7 +92,7 @@ impl RuntimeError {
                 Self::ProviderError(_) => "provider_error",
             }
             .into(),
-            message: self.to_string(),
+            message,
             retryable: matches!(
                 self,
                 Self::RateLimited { .. }

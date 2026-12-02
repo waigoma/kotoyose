@@ -24,7 +24,7 @@ pub(super) fn candidates(
     Ok(aliases)
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Selection {
     Alias,
     Pool,
@@ -40,7 +40,7 @@ impl Selection {
     }
 }
 
-// 応答ヘッダーを確定する前に確認し、まだ出力がないときだけ再試行する。
+// 候補のイベントを公開する前に確認し、まだ出力がないときだけ再試行する。
 pub(super) async fn preflight(
     stream: &mut kotoyose_runtime::TurnStream,
     timeout: std::time::Duration,

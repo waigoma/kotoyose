@@ -330,6 +330,25 @@ impl SessionRepository {
             Ok(id)
         }
     }
+    /// 実行候補が確定した時点で、先に確保した interaction の経路を更新する。
+    pub async fn record_route(&self, id: i64, provider: &str, model: &str) -> Result<()> {
+        if let Some(pool) = self.pool.postgres() {
+            sqlx::query("UPDATE kotoyose.interactions SET provider=$2,model=$3 WHERE id=$1")
+                .bind(id)
+                .bind(provider)
+                .bind(model)
+                .execute(pool)
+                .await?;
+        } else {
+            let mut memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
+            if let Some(record) = memory.interactions.iter_mut().find(|row| row.id == id) {
+                record.provider = provider.into();
+                record.model = model.into();
+            }
+        }
+        Ok(())
+    }
+
     pub async fn record_completed(
         &self,
         id: i64,

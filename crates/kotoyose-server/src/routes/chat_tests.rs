@@ -106,7 +106,7 @@ async fn host_auth_tilde_reaches_cli_environment_and_isolation_bind() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "routes::chat::tests::host_auth_tilde_reaches_cli_environment_and_isolation_bind",
+                "routes::chat_execution::tests::host_auth_tilde_reaches_cli_environment_and_isolation_bind",
             ])
             .env("HOME", home.path())
             .env(FIXTURE, "1")
