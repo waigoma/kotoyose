@@ -559,11 +559,13 @@ impl ChildHub {
                             kind: text("tool_kind"),
                             title: text("summary"),
                             status: "running".into(),
+                            input: None,
                         },
                         Some("tool_result") => TurnEvent::ToolResult {
                             id: tool_id(),
                             is_error: p["payload"]["is_error"].as_bool().unwrap_or(false),
                             summary: text("summary"),
+                            output: None,
                         },
                         _ => return Ok(None),
                     }
@@ -591,6 +593,8 @@ impl ChildHub {
                             cache_read_tokens: usage["cache_read_tokens"].as_u64().unwrap_or(0),
                             cache_write_tokens: usage["cache_write_tokens"].as_u64().unwrap_or(0),
                             cost_usd: usage["cost_usd"].as_f64(),
+                            context_tokens: None,
+                            context_window: None,
                         })
                         .await
                         .map_err(|_| RuntimeError::Cancelled)?;

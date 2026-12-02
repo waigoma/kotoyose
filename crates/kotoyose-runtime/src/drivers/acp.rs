@@ -223,7 +223,7 @@ impl AgentDriver for AcpDriver {
                     }
                 }
             };
-            let result = tokio::select! {_=tx.closed()=>Err(RuntimeError::Cancelled),r=tokio::time::timeout(std::time::Duration::from_secs(req.timeout_seconds),work)=>r.unwrap_or(Err(RuntimeError::Timeout))};
+            let result = tokio::select! {_=tx.closed()=>Err(RuntimeError::Cancelled),r=super::run_with_turn_deadline(work,std::time::Duration::from_secs(req.timeout_seconds),req.approvals.as_deref())=>r.flatten()};
             if let Err(e) = result {
                 let _=process.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}})).await;
                 let _ = tokio::time::timeout(
@@ -252,11 +252,13 @@ fn update(u: &Value) -> Option<TurnEvent> {
             kind: text(u, "kind"),
             title: text(u, "title"),
             status: text(u, "status"),
+            input: None,
         }),
         "tool_call_update" => Some(TurnEvent::ToolResult {
             id: text(u, "toolCallId"),
             is_error: u["status"] == "failed",
             summary: u["content"].to_string(),
+            output: None,
         }),
         _ => None,
     }

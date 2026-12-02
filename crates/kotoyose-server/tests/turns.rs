@@ -1,0 +1,558 @@
+use async_trait::async_trait;
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use kotoyose_domain::{
+    Alias, ApprovalMode, AuthConfig, ClientPolicy, ConfigV2, Connection, DataPolicy, Driver,
+    Placement, Pool, Surface, TurnEvent,
+};
+use kotoyose_runtime::{AgentDriver, RuntimeError, TurnRequest, TurnStream};
+use kotoyose_server::{AdminAuthConfig, AppState, build_router};
+use kotoyose_storage::StoragePool;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tower::ServiceExt;
+
+struct Mock {
+    approval: bool,
+    dropped: Arc<AtomicBool>,
+}
+struct Dropped(Arc<AtomicBool>);
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+#[async_trait]
+impl AgentDriver for Mock {
+    async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
+        let approval = self.approval;
+        let dropped = self.dropped.clone();
+        Ok(Box::pin(async_stream::stream! {
+            let _guard=Dropped(dropped);
+            if req.model == "limited" {
+                yield TurnEvent::Error {code:"rate_limited".into(),message:"busy".into(),retryable:true};
+                return;
+            }
+            if req.model == "first-hang" { std::future::pending::<()>().await; }
+            if approval {
+                let (event,pending)=req.approvals.as_ref().expect("approvals enabled").request("tool","Permission","read").unwrap();
+                yield event;
+                assert_eq!(pending.wait().await.unwrap(),kotoyose_domain::ApprovalDecision::AllowOnce);
+            }
+            yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into(),input:Some(json!({"token":"sk-ant-private-token"}))};
+            assert_ne!(req.model, "panic", "fake driver panicked after first event");
+            yield TurnEvent::TextDelta {text:"hello".into()};
+            if req.model=="ok" { tokio::time::sleep(Duration::from_millis(100)).await; }
+            if req.model=="hang" { std::future::pending::<()>().await; }
+            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
+            yield TurnEvent::Done {runtime_session_id:Some("native-id".into()),finish_reason:"stop".into()};
+        }))
+    }
+}
+fn config() -> ConfigV2 {
+    let mut c = ConfigV2::default();
+    c.connections.insert(
+        "local".into(),
+        Connection {
+            driver: Driver::Openai,
+            auth: AuthConfig::LocalLlm {
+                base_url: "http://localhost:9".into(),
+            },
+            on: Placement::Local,
+            provider: None,
+            data_policy: DataPolicy::NoTraining,
+            show_quota: false,
+        },
+    );
+    for (name, model) in [
+        ("fast", "ok"),
+        ("hang", "hang"),
+        ("panic", "panic"),
+        ("limited", "limited"),
+        ("first-hang", "first-hang"),
+    ] {
+        c.aliases.insert(
+            name.into(),
+            Alias {
+                connection: "local".into(),
+                model: model.into(),
+                ..Default::default()
+            },
+        );
+    }
+    c.clients.insert(
+        "caller".into(),
+        ClientPolicy {
+            aliases: vec!["*".into()],
+            places: vec![Placement::Local, Placement::Child("child".into())],
+            max_surface: Surface::Read,
+            ..Default::default()
+        },
+    );
+    c
+}
+fn state(config: ConfigV2, approval: bool) -> (Arc<AppState>, Arc<AtomicBool>) {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let drivers: HashMap<String, Arc<dyn AgentDriver>> = HashMap::from([(
+        "local".into(),
+        Arc::new(Mock {
+            approval,
+            dropped: dropped.clone(),
+        }) as Arc<dyn AgentDriver>,
+    )]);
+    (
+        AppState::with_drivers(
+            config,
+            None,
+            StoragePool::memory(),
+            AdminAuthConfig::new("admin", None),
+            None,
+            drivers,
+        ),
+        dropped,
+    )
+}
+fn request(method: &str, path: &str, body: Value, token: Option<&str>) -> Request<Body> {
+    let mut r = Request::builder()
+        .method(method)
+        .uri(format!("http://localhost{path}"))
+        .header("origin", "http://localhost")
+        .header("x-kotoyose-admin", "1")
+        .header("content-type", "application/json");
+    if let Some(token) = token {
+        r = r.header("authorization", format!("Bearer {token}"));
+    }
+    r.body(Body::from(body.to_string())).unwrap()
+}
+fn chat(path: &str, model: &str, stream: bool, token: Option<&str>) -> Request<Body> {
+    let mut r = request(
+        "POST",
+        path,
+        json!({"model":model,"stream":stream,"messages":[{"role":"user","content":"hi"}]}),
+        token,
+    );
+    r.headers_mut()
+        .insert("x-conversation-key", "conversation".parse().unwrap());
+    r
+}
+async fn json_body(response: axum::response::Response) -> Value {
+    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+async fn send(app: &Router, r: Request<Body>) -> axum::response::Response {
+    app.clone().oneshot(r).await.unwrap()
+}
+
+fn detached(model: &str) -> Request<Body> {
+    let mut request = chat("/admin/chat/completions", model, true, None);
+    request
+        .headers_mut()
+        .insert("x-kotoyose-detach", "1".parse().unwrap());
+    request
+        .headers_mut()
+        .insert("x-kotoyose-events", "1".parse().unwrap());
+    request
+}
+
+fn turn_id(response: &axum::response::Response) -> String {
+    assert_eq!(response.status(), StatusCode::OK);
+    response.headers()["x-kotoyose-turn-id"]
+        .to_str()
+        .unwrap()
+        .into()
+}
+
+async fn attach(app: &Router, id: &str, after: i64) -> String {
+    let response = send(
+        app,
+        request(
+            "GET",
+            &format!("/admin/chat/turns/{id}/events?after_seq={after}"),
+            json!({}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    String::from_utf8(
+        tokio::time::timeout(Duration::from_secs(5), response.into_body().collect())
+            .await
+            .unwrap()
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap()
+}
+
+async fn interaction_status(state: &AppState) -> String {
+    state
+        .sessions
+        .get_session_detail("conversation", None, None, Some("admin"))
+        .await
+        .unwrap()
+        .unwrap()
+        .interactions[0]
+        .status
+        .clone()
+}
+
+#[tokio::test]
+async fn detached_turn_survives_client_drop() {
+    let (state, _) = state(config(), false);
+    let app = build_router(state.clone());
+    let response = send(&app, detached("fast")).await;
+    let id = turn_id(&response);
+    let mut body = response.into_body();
+    for _ in 0..2 {
+        body.frame().await.unwrap().unwrap();
+    }
+    drop(body);
+    assert!(attach(&app, &id, 1).await.contains("data: [DONE]"));
+    assert_eq!(interaction_status(&state).await, "completed");
+}
+
+#[tokio::test]
+async fn attach_replays_from_seq() {
+    let (state, _) = state(config(), false);
+    let app = build_router(state);
+    let response = send(&app, detached("fast")).await;
+    let replay = attach(&app, &turn_id(&response), 1).await;
+    let ids: Vec<i64> = replay
+        .trim_end()
+        .split("\n\n")
+        .map(|frame| {
+            frame
+                .lines()
+                .find_map(|line| line.strip_prefix("id: "))
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(ids.first(), Some(&2));
+    assert!(ids.windows(2).all(|pair| pair[1] == pair[0] + 1));
+    assert!(replay.contains("data: [DONE]"));
+}
+
+#[tokio::test]
+async fn second_turn_same_conversation_conflicts() {
+    let (state, _) = state(config(), false);
+    let app = build_router(state);
+    let first = send(&app, detached("hang")).await;
+    let _ = turn_id(&first);
+    let second = send(&app, detached("fast")).await;
+    assert_eq!(second.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(second).await["error"]["code"], "turn_in_progress");
+}
+
+#[tokio::test]
+async fn cancel_stops_detached_turn() {
+    let (state, dropped) = state(config(), false);
+    let app = build_router(state.clone());
+    let response = send(&app, detached("hang")).await;
+    let id = turn_id(&response);
+    let mut body = response.into_body();
+    for _ in 0..3 {
+        body.frame().await.unwrap().unwrap();
+    }
+    let response = send(
+        &app,
+        request(
+            "POST",
+            &format!("/admin/chat/turns/{id}/cancel"),
+            json!({}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(json_body(response).await["cancelled"], true);
+    assert!(attach(&app, &id, -1).await.contains("[DONE]"));
+    assert!(dropped.load(Ordering::SeqCst));
+    assert_eq!(interaction_status(&state).await, "failed");
+}
+
+#[tokio::test]
+async fn turn_started_frame_first() {
+    let (state, _) = state(config(), false);
+    let app = build_router(state);
+    let response = send(&app, detached("fast")).await;
+    let id = turn_id(&response);
+    let first = response
+        .into_body()
+        .frame()
+        .await
+        .unwrap()
+        .unwrap()
+        .into_data()
+        .unwrap();
+    let first = std::str::from_utf8(&first).unwrap();
+    assert!(first.starts_with("id: 0\n"));
+    let payload: Value = serde_json::from_str(
+        first
+            .lines()
+            .find_map(|l| l.strip_prefix("data: "))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(payload["kind"], "turn_started");
+    assert_eq!(payload["turn_id"], id);
+    assert_eq!(payload["conversation_key"], "conversation");
+    assert!(payload["interaction_id"].is_i64());
+    assert_eq!(payload["context_breakdown"]["mcp_servers"], json!([]));
+}
+
+#[tokio::test]
+async fn secret_in_tool_input_redacted_in_replay() {
+    let (state, _) = state(config(), false);
+    let app = build_router(state);
+    let response = send(&app, detached("fast")).await;
+    let replay = attach(&app, &turn_id(&response), -1).await;
+    assert!(replay.contains("[REDACTED]"));
+    assert!(!replay.contains("sk-ant-private-token"));
+}
+
+#[tokio::test]
+async fn non_detached_v1_behaviour_unchanged() {
+    let (state, dropped) = state(config(), false);
+    let (_, token) = state.api_keys.create("key", Some("caller")).await.unwrap();
+    let app = build_router(state.clone());
+    state
+        .sessions
+        .set_session_settings(
+            "conversation",
+            &kotoyose_storage::SessionSettings {
+                cwd: None,
+                reasoning_effort: Some("low".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let mut request = chat("/v1/chat/completions", "hang", true, Some(&token));
+    request
+        .headers_mut()
+        .insert("x-kotoyose-detach", "1".parse().unwrap());
+    *request.body_mut() = Body::from(
+        json!({
+            "model":"hang", "stream":true, "reasoning_effort":"high",
+            "messages":[{"role":"user","content":"hi"}]
+        })
+        .to_string(),
+    );
+    let response = send(&app, request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key("x-kotoyose-turn-id"));
+    let mut body = response.into_body();
+    let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert!(frame.starts_with(b"data: "));
+    drop(body);
+    tokio::task::yield_now().await;
+    assert!(dropped.load(Ordering::SeqCst));
+    assert_eq!(
+        state
+            .sessions
+            .get_session_settings("conversation")
+            .await
+            .unwrap()
+            .reasoning_effort
+            .as_deref(),
+        Some("low")
+    );
+}
+
+#[tokio::test]
+async fn list_tracks_approval_and_completed_turn() {
+    let mut config = config();
+    config.aliases.get_mut("fast").unwrap().approval = ApprovalMode::Client;
+    let (state, _) = state(config, true);
+    let app = build_router(state);
+    let mut start = detached("fast");
+    start
+        .headers_mut()
+        .insert("x-kotoyose-approvals", "1".parse().unwrap());
+    let response = send(&app, start).await;
+    let id = turn_id(&response);
+    let mut body = response.into_body();
+    for _ in 0..3 {
+        body.frame().await.unwrap().unwrap();
+    }
+    let list = || request("GET", "/admin/chat/turns", json!({}), None);
+    let listing = json_body(send(&app, list()).await).await;
+    let pending = &listing["turns"][0];
+    assert_eq!(pending["turn_id"], id);
+    assert_eq!(pending["status"], "awaiting_approval");
+    let sessions = || request("GET", "/admin/sessions", json!({}), None);
+    let rows = json_body(send(&app, sessions()).await).await;
+    assert_eq!(rows["items"][0]["is_active"], true);
+    assert_eq!(rows["items"][0]["live_status"], "awaiting_approval");
+    assert_eq!(pending["last_seq"], 2);
+    assert_eq!(pending["pending_approvals"][0]["tool_call_id"], "tool");
+    let approval_id = pending["pending_approvals"][0]["request_id"]
+        .as_str()
+        .unwrap();
+    let resolution = send(
+        &app,
+        request(
+            "POST",
+            &format!("/admin/chat/approvals/{approval_id}"),
+            json!({"decision":"allow_once"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(resolution.status(), StatusCode::OK);
+    let replay = attach(&app, &id, 2).await;
+    let listing = json_body(send(&app, list()).await).await;
+    let completed = &listing["turns"][0];
+    assert_eq!(completed["status"], "completed");
+    let rows = json_body(send(&app, sessions()).await).await;
+    assert_eq!(rows["items"][0]["is_active"], false);
+    assert_eq!(rows["items"][0]["live_status"], Value::Null);
+    assert_eq!(completed["pending_approvals"], json!([]));
+    let terminal = completed["last_seq"].as_i64().unwrap();
+    assert!(replay.contains(&format!("id: {}\ndata: [DONE]", terminal + 1)));
+    assert_eq!(
+        attach(&app, &id, terminal).await,
+        format!("id: {}\ndata: [DONE]\n\n", terminal + 1)
+    );
+}
+
+#[tokio::test]
+async fn cancel_requires_csrf_and_releases_conversation() {
+    let (state, _) = state(config(), false);
+    let app = build_router(state);
+    let first = send(&app, detached("hang")).await;
+    let id = turn_id(&first);
+    let path = format!("/admin/chat/turns/{id}/cancel");
+    let mut unauthorized = request("POST", &path, json!({}), None);
+    unauthorized.headers_mut().remove("x-kotoyose-admin");
+    assert_eq!(
+        send(&app, unauthorized).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(&app, request("POST", &path, json!({}), None))
+            .await
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    assert!(attach(&app, &id, -1).await.contains("cancelled"));
+    assert_ne!(turn_id(&send(&app, detached("fast")).await), id);
+    assert_eq!(
+        send(
+            &app,
+            request("GET", "/admin/chat/turns/unknown/events", json!({}), None)
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn panicking_detached_driver_finishes_subscriptions_and_releases_lock() {
+    let (state, _) = state(config(), false);
+    let app = build_router(state);
+    let response = send(&app, detached("panic")).await;
+    let id = turn_id(&response);
+    let original = tokio::time::timeout(Duration::from_secs(2), response.into_body().collect())
+        .await
+        .unwrap()
+        .unwrap()
+        .to_bytes();
+    let original = std::str::from_utf8(&original).unwrap();
+    assert!(original.contains("\"code\":\"internal\""));
+    assert!(original.contains("data: [DONE]"));
+    assert_eq!(attach(&app, &id, -1).await, original);
+    let listing =
+        json_body(send(&app, request("GET", "/admin/chat/turns", json!({}), None)).await).await;
+    assert_eq!(listing["turns"][0]["status"], "failed");
+    let replacement = send(&app, detached("fast")).await;
+    assert_ne!(turn_id(&replacement), id);
+}
+
+#[tokio::test]
+async fn detached_pool_retries_first_event_error_and_records_cooldown() {
+    let mut config = config();
+    config.pools.insert(
+        "pool".into(),
+        Pool {
+            candidates: vec!["limited".into(), "fast".into()],
+            cooldown_seconds: Some(90),
+            ..Default::default()
+        },
+    );
+    let (state, _) = state(config, false);
+    let app = build_router(state.clone());
+    let response = send(&app, detached("pool")).await;
+    assert_eq!(response.headers()["x-resolved-model"], "fast");
+    let replay = attach(&app, &turn_id(&response), 1).await;
+    assert!(replay.contains("id: 2\nevent: kotoyose"));
+    assert!(replay.contains("tool_call"));
+    assert!(replay.contains("data: [DONE]"));
+    assert_eq!(interaction_status(&state).await, "completed");
+    assert!(
+        state.pool_state.read().await["pool/limited"]
+            .cooldown_until
+            .unwrap()
+            > chrono::Utc::now()
+    );
+}
+
+#[tokio::test]
+async fn detached_alias_times_out_before_first_event() {
+    let mut config = config();
+    config
+        .aliases
+        .get_mut("first-hang")
+        .unwrap()
+        .timeout_seconds = Some(1);
+    let (state, _) = state(config, false);
+    let app = build_router(state);
+    let response = tokio::time::timeout(Duration::from_secs(3), send(&app, detached("first-hang")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert!(!response.headers().contains_key("x-kotoyose-turn-id"));
+}
+
+#[tokio::test]
+async fn settings_saved_from_console_turn() {
+    let mut config = config();
+    let alias = config.aliases.get_mut("fast").unwrap();
+    alias.allow_cwd_override = true;
+    alias.cwd_allowed_roots = vec!["/tmp".into()];
+    let (state, _) = state(config, false);
+    let app = build_router(state);
+    let mut turn = chat("/admin/chat/completions", "fast", true, None);
+    *turn.body_mut() = Body::from(
+        json!({
+            "model":"fast", "stream":true, "reasoning_effort":"high", "cwd":"/tmp",
+            "messages":[{"role":"user","content":"hi"}]
+        })
+        .to_string(),
+    );
+    let response = send(&app, turn).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.into_body().collect().await.unwrap();
+    let detail = send(
+        &app,
+        request("GET", "/admin/sessions/conversation", Value::Null, None),
+    )
+    .await;
+    assert_eq!(
+        json_body(detail).await["settings"],
+        json!({"cwd":"/tmp","reasoning_effort":"high"})
+    );
+}

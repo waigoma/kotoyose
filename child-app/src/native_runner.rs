@@ -166,6 +166,23 @@ fn policy(home: &Path) -> Result<Policy> {
     Ok(policy)
 }
 
+fn turn_approvals(
+    registry: Arc<ApprovalRegistry>,
+    principal: String,
+    preset: &Value,
+) -> Result<TurnApprovals> {
+    let timeout = match preset.get("approval_timeout_seconds") {
+        Some(value) => Duration::from_secs(
+            value
+                .as_u64()
+                .filter(|&seconds| seconds > 0)
+                .context("approval_timeout_seconds must be a positive integer")?,
+        ),
+        None => registry.timeout(),
+    };
+    Ok(TurnApprovals::with_timeout(registry, principal, timeout))
+}
+
 async fn execute(
     home: &Path,
     fingerprint: &str,
@@ -191,10 +208,11 @@ async fn execute(
                 request.conversation_key = format!("{fingerprint}:stream:{id}");
                 runtime.sessions.remove(&request.conversation_key);
             }
-            request.approvals = Some(Arc::new(TurnApprovals::new(
+            request.approvals = Some(Arc::new(turn_approvals(
                 registry,
                 format!("{fingerprint}:{id}"),
-            )));
+                &payload["preset"],
+            )?));
             let mut stream = runtime.run_with_driver(driver.as_ref(), request).await?;
             let mut terminal = false;
             let mut text = String::new();

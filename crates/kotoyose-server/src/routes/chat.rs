@@ -1,4 +1,12 @@
-use super::transcript::recorded_stream;
+use super::{
+    chat_candidates::{Selection, candidates, preflight},
+    chat_guard::guarded_stream,
+};
+use super::{
+    transcript::recorded_stream,
+    turns::{Delivery, EventFrames, context_breakdown, flag},
+};
+use crate::turns::ContextBreakdown;
 use crate::{
     auth::{ApiKeyPrincipal, RequireAdmin},
     error::AppError,
@@ -6,10 +14,9 @@ use crate::{
 };
 use axum::{
     Json,
-    body::Body,
     extract::{Path, State},
     http::{HeaderMap, StatusCode, request::Parts},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use futures_util::StreamExt;
 use kotoyose_domain::{
@@ -17,12 +24,12 @@ use kotoyose_domain::{
     TurnEvent,
     policy::{authorize_alias, path_within, validate_cwd},
 };
-use kotoyose_protocol::{ChatCompletionRequest, turn_event_to_sse};
+use kotoyose_protocol::ChatCompletionRequest;
 use kotoyose_runtime::{RuntimeError, TurnApprovals, TurnRequest, TurnStream, skills::SkillTree};
 use kotoyose_storage::InteractionRecord;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 pub(crate) fn require_admin_csrf(parts: &Parts) -> Result<(), AppError> {
     crate::auth::enforce_csrf(parts)
@@ -40,6 +47,7 @@ pub async fn client(
         principal.key.name,
         headers,
         body,
+        Delivery::Attached,
     )
     .await
 }
@@ -50,41 +58,24 @@ pub async fn admin(
     Json(body): Json<ChatCompletionRequest>,
 ) -> Result<Response, AppError> {
     require_admin_csrf(&parts)?;
-    execute(state, None, "admin".into(), parts.headers, body).await
-}
-fn flag(headers: &HeaderMap, name: &str) -> bool {
-    headers
-        .get(name)
-        .and_then(|h| h.to_str().ok())
-        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-}
-pub(crate) fn candidates(
-    config: &kotoyose_domain::ConfigV2,
-    model: &str,
-) -> Result<Vec<String>, AppError> {
-    let mut pending = vec![model.to_owned()];
-    let mut visited = BTreeSet::new();
-    let mut aliases = Vec::new();
-    while let Some(name) = pending.pop() {
-        if !visited.insert(name.clone()) {
-            continue;
-        }
-        if let Some(pool) = config.pools.get(&name) {
-            pending.extend(pool.candidates.iter().rev().cloned());
-        } else if config.aliases.contains_key(&name) {
-            aliases.push(name);
-        } else {
-            return Err(AppError::new(StatusCode::NOT_FOUND, "model not found"));
-        }
+    let delivery = Delivery::from_headers(&parts.headers);
+    let run = execute(state, None, "admin".into(), parts.headers, body, delivery);
+    match delivery {
+        Delivery::Attached => run.await,
+        // ドライバーの起動中に HTTP が切れても、会話の登録まで続ける。
+        Delivery::Detached => tokio::spawn(run).await.map_err(|error| {
+            tracing::error!(%error, "detached turn setup failed");
+            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "turn setup failed")
+        })?,
     }
-    Ok(aliases)
 }
-pub(crate) async fn execute(
+pub(super) async fn execute(
     state: Arc<AppState>,
     policy: Option<ClientPolicy>,
     owner: String,
     headers: HeaderMap,
     body: ChatCompletionRequest,
+    delivery: Delivery,
 ) -> Result<Response, AppError> {
     // 現行 TurnRequest に token 上限を渡す契約がないため、指定を黙って無視しない。
     if body.max_tokens.is_some() {
@@ -144,6 +135,13 @@ pub(crate) async fn execute(
                 .filter(|key| !key.is_empty()))
             .unwrap_or(&fallback)
             .to_owned();
+        let lease = match delivery {
+            Delivery::Attached => None,
+            Delivery::Detached => match state.turns.reserve(&owner, &conversation) {
+                Ok(lease) => Some(lease),
+                Err(_) => return Ok(super::turns::busy()),
+            },
+        };
         // 呼び出し元を含め、同じ会話キーでも所有者間で runtime の再開 ID を共有しない。
         let cache_key = format!(
             "{}:{owner}:{conversation}:{}:{name}",
@@ -244,7 +242,10 @@ pub(crate) async fn execute(
             }
             let approvals = (!restricted && flag(&headers, "x-kotoyose-approvals"))
                 .then(|| Arc::new(TurnApprovals::new(state.approvals.clone(), owner.clone())));
-            if !body.stream && approval == ApprovalMode::Client {
+            if matches!(delivery, Delivery::Attached)
+                && !body.stream
+                && approval == ApprovalMode::Client
+            {
                 return Err(AppError::new(
                     StatusCode::BAD_REQUEST,
                     "interactive approvals require streaming",
@@ -276,17 +277,18 @@ pub(crate) async fn execute(
             };
             let mut system_prompt: Vec<_> =
                 system.iter().chain(&host_skills.blocks).cloned().collect();
-            if cfg!(target_os = "linux")
+            let sandbox = (cfg!(target_os = "linux")
                 && isolated
                 && !on_child
-                && connection.driver != Driver::Openai
-            {
-                system_prompt.push(kotoyose_runtime::sandbox_prompt::execution_environment(
-                    cwd.as_deref(),
-                    surface,
-                    &host_skills.mounts,
-                ));
-            }
+                && connection.driver != Driver::Openai)
+                .then(|| {
+                    kotoyose_runtime::sandbox_prompt::execution_environment(
+                        cwd.as_deref(),
+                        surface,
+                        &host_skills.mounts,
+                    )
+                });
+            system_prompt.extend(sandbox.iter().cloned());
             let (resolved_secret, mut output_secrets) =
                 super::admin_provider_auth::execution_secrets(
                     &state,
@@ -311,6 +313,15 @@ pub(crate) async fn execute(
                 .get(&body.model)
                 .and_then(|p| p.cooldown_seconds)
                 .unwrap_or(30);
+            let context = match delivery {
+                Delivery::Attached => ContextBreakdown::default(),
+                Delivery::Detached => context_breakdown(
+                    &system,
+                    &host_skills.blocks,
+                    sandbox.as_deref(),
+                    mcps.keys(),
+                ),
+            };
             let req = TurnRequest {
                 conversation_key: cache_key.clone(),
                 alias_name: name.clone(),
@@ -390,6 +401,7 @@ pub(crate) async fn execute(
             };
             Ok::<_, AppError>((
                 req,
+                context,
                 system,
                 skill_trees,
                 capability,
@@ -402,6 +414,7 @@ pub(crate) async fn execute(
         .await;
         let (
             req,
+            context,
             system,
             skill_trees,
             capability,
@@ -424,7 +437,7 @@ pub(crate) async fn execute(
             Placement::Child(child) => {
                 use kotoyose_domain::{AuthConfig, DataPolicy};
                 let mut preset = json!({
-                    "route": alias.connection, "on": format!("child:{child}"),
+                    "route": alias.connection, "on": format!("child:{child}"), "approval_timeout_seconds": state.approvals.timeout().as_secs(),
                     "bare": alias.bare, "allow_cwd_override": alias.allow_cwd_override,
                     "cwd_allowed_roots": alias.cwd_allowed_roots, "mcp_refs": alias.mcps,
                 });
@@ -550,35 +563,12 @@ pub(crate) async fn execute(
                 ));
             }
         };
-        // 応答ヘッダーを確定する前に確認し、まだ出力がないときだけ再試行する。
-        let mut buffered = Vec::new();
-        let first = loop {
-            let event = tokio::time::timeout(
-                std::time::Duration::from_secs(alias.timeout_seconds.unwrap_or(300)),
-                stream.next(),
-            )
-            .await;
-            let event = match event {
-                Ok(event) => event,
-                Err(_) if config.pools.contains_key(&body.model) => {
-                    break Some(TurnEvent::Error {
-                        code: "timeout".into(),
-                        message: "turn timed out".into(),
-                        retryable: true,
-                    });
-                }
-                Err(_) => return Err(AppError::new(StatusCode::GATEWAY_TIMEOUT, "turn timed out")),
-            };
-            match event {
-                Some(event @ (TurnEvent::ThinkingDelta { .. } | TurnEvent::Usage { .. })) => {
-                    buffered.push(event)
-                }
-                other => break other,
-            }
-            if buffered.len() >= 128 {
-                break None;
-            }
-        };
+        let (buffered, first) = preflight(
+            &mut stream,
+            std::time::Duration::from_secs(alias.timeout_seconds.unwrap_or(300)),
+            Selection::for_model(&config, &body.model),
+        )
+        .await?;
         if let Some(TurnEvent::Error {
             message,
             retryable: true,
@@ -604,14 +594,23 @@ pub(crate) async fn execute(
             .last_used = Some(chrono::Utc::now());
         let combined: TurnStream =
             Box::pin(futures_util::stream::iter(buffered.into_iter().chain(first)).chain(stream));
-        selected = Some((name, cache_key, conversation, session_event, combined));
+        selected = Some((
+            name,
+            cache_key,
+            conversation,
+            session_event,
+            combined,
+            context,
+            lease,
+        ));
         break;
     }
-    let (model, cache_key, conversation, session_event, stream) = selected.ok_or_else(|| {
-        last_error.unwrap_or_else(|| {
-            AppError::new(StatusCode::SERVICE_UNAVAILABLE, "no available pool members")
-        })
-    })?;
+    let (model, cache_key, conversation, session_event, stream, context, lease) = selected
+        .ok_or_else(|| {
+            last_error.unwrap_or_else(|| {
+                AppError::new(StatusCode::SERVICE_UNAVAILABLE, "no available pool members")
+            })
+        })?;
     let prompt = extract_prompt_text(&body.messages);
     let record = InteractionRecord {
         conversation_key: Some(conversation),
@@ -628,77 +627,19 @@ pub(crate) async fn execute(
                 .to_lowercase()
             }),
         prompt,
-        streamed: body.stream,
+        streamed: body.stream || lease.is_some(),
         session_event: Some(session_event.into()),
         metadata: json!({"messages": &body.messages}),
         ..Default::default()
     };
+    super::turns::save_console_settings(&state, policy.as_ref(), &record, &body).await?;
     let id = record.request_id.clone();
-    let events = flag(&headers, "x-kotoyose-events") || flag(&headers, "x-kotoyose-approvals");
-    let mut stream = recorded_stream(state.clone(), stream, record, cache_key);
-    let mut response = if body.stream {
-        let chunk_id = format!("chatcmpl-{id}");
-        let created = chrono::Utc::now().timestamp() as u64;
-        let model = model.clone();
-        let include_usage = body
-            .stream_options
-            .as_ref()
-            .is_some_and(|o| o.include_usage);
-        let bytes = async_stream::stream! {
-            let base = json!({"id":chunk_id,"object":"chat.completion.chunk","created":created,"model":model});
-            let mut role = base.clone();
-            role["choices"] = json!([{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]);
-            yield Ok::<_, std::convert::Infallible>(bytes::Bytes::from(kotoyose_protocol::sse_data_line(&role)));
-            let mut usage = json!({"prompt_tokens":0,"completion_tokens":0,"total_tokens":0});
-            while let Some(event) = stream.next().await {
-                if let TurnEvent::Usage { prompt_tokens, completion_tokens, .. } = &event {
-                    usage = json!({"prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,"total_tokens":prompt_tokens+completion_tokens});
-                }
-                let standard = matches!(event, TurnEvent::TextDelta {..} | TurnEvent::Done {..} | TurnEvent::Error {..});
-                if (standard || events) && let Some(mut frame) = turn_event_to_sse(&chunk_id, created, &model, &event) {
-                    if matches!(event, TurnEvent::Done {..}) && include_usage {
-                        let mut final_usage = base.clone();
-                        final_usage["choices"] = json!([]);
-                        final_usage["usage"] = usage.clone();
-                        frame = frame.replace("data: [DONE]\n\n", &format!("{}data: [DONE]\n\n", kotoyose_protocol::sse_data_line(&final_usage)));
-                    }
-                    if !standard { frame = format!("event: kotoyose\n{frame}"); }
-                    if matches!(event, TurnEvent::Error {..}) { frame.push_str("data: [DONE]\n\n"); }
-                    yield Ok::<_, std::convert::Infallible>(bytes::Bytes::from(frame));
-                }
-            }
-        };
-        (
-            [
-                ("content-type", "text/event-stream"),
-                ("cache-control", "no-cache"),
-            ],
-            Body::from_stream(bytes),
-        )
-            .into_response()
+    let events = EventFrames::from_headers(&headers);
+    let mut response = if let Some(lease) = lease {
+        super::turns::launch(state, record, cache_key, context, lease, stream, events).await?
     } else {
-        let mut text = String::new();
-        let mut usage = json!({"prompt_tokens":0,"completion_tokens":0,"total_tokens":0});
-        let mut finish = "stop".to_owned();
-        while let Some(event) = stream.next().await {
-            match event {
-                TurnEvent::TextDelta { text: t } => text.push_str(&t),
-                TurnEvent::Usage {
-                    prompt_tokens,
-                    completion_tokens,
-                    ..
-                } => {
-                    usage = json!({"prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,"total_tokens":prompt_tokens+completion_tokens})
-                }
-                TurnEvent::Done { finish_reason, .. } => finish = finish_reason,
-                TurnEvent::Error { message, .. } => {
-                    return Err(AppError::new(StatusCode::BAD_GATEWAY, message));
-                }
-                _ => {}
-            }
-        }
-        let message = json!({"role":"assistant","content":text});
-        Json(json!({"id":format!("chatcmpl-{id}"),"object":"chat.completion","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"message":message,"finish_reason":finish}],"usage":usage})).into_response()
+        let stream = recorded_stream(state, stream, record, cache_key);
+        super::chat_response::attached(&body, &id, &model, events, stream).await?
     };
     response
         .headers_mut()
@@ -1047,287 +988,6 @@ fn fallback_conversation(
     uuid::Uuid::new_v4().to_string()
 }
 
-fn guarded_stream(stream: TurnStream, secrets: Vec<String>) -> TurnStream {
-    Box::pin(async_stream::stream! {
-        let mut stream = stream;
-        let mut text = kotoyose_runtime::redact::OutputGuard::new(secrets.clone());
-        let mut thinking = kotoyose_runtime::redact::OutputGuard::new(secrets.clone());
-        while let Some(event) = stream.next().await {
-            match &event {
-                TurnEvent::TextDelta { text: delta } => {
-                    let ready = text.push(delta);
-                    if !ready.is_empty() { yield TurnEvent::TextDelta { text: ready }; }
-                    continue;
-                }
-                TurnEvent::ThinkingDelta { text: delta } => {
-                    let ready = thinking.push(delta);
-                    if !ready.is_empty() { yield TurnEvent::ThinkingDelta { text: ready }; }
-                    continue;
-                }
-                _ => {}
-            }
-            if matches!(event, TurnEvent::Done { .. } | TurnEvent::Error { .. }) {
-                let ready = thinking.finish();
-                if !ready.is_empty() { yield TurnEvent::ThinkingDelta { text: ready }; }
-                let ready = text.finish();
-                if !ready.is_empty() { yield TurnEvent::TextDelta { text: ready }; }
-            }
-            let mut value = serde_json::to_value(&event).expect("turn event");
-            kotoyose_runtime::redact::redact_value(&mut value, &secrets);
-            yield serde_json::from_value(value).expect("redacted turn event");
-        }
-        let ready = thinking.finish();
-        if !ready.is_empty() { yield TurnEvent::ThinkingDelta { text: ready }; }
-        let ready = text.finish();
-        if !ready.is_empty() { yield TurnEvent::TextDelta { text: ready }; }
-    })
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use kotoyose_protocol::{ChatMessage, MessageContent};
-    fn message(role: &str, text: &str) -> ChatMessage {
-        ChatMessage {
-            role: role.into(),
-            content: MessageContent::Text(text.into()),
-        }
-    }
-    #[test]
-    fn history_keys_are_stable_and_scoped() {
-        let mut messages = vec![
-            message("user", "first"),
-            message("assistant", "answer"),
-            message("user", "next"),
-        ];
-        let key = fallback_conversation("client", "alias", &messages);
-        messages.push(message("assistant", "another"));
-        assert_eq!(key, fallback_conversation("client", "alias", &messages));
-        assert_ne!(key, fallback_conversation("other", "alias", &messages));
-        assert_ne!(key, fallback_conversation("client", "other", &messages));
-        messages[0] = message("user", "different");
-        assert_ne!(key, fallback_conversation("client", "alias", &messages));
-        assert_ne!(
-            fallback_conversation("client", "alias", &messages[..1]),
-            fallback_conversation("client", "alias", &messages[..1])
-        );
-    }
-    #[tokio::test]
-    async fn guards_split_output_and_error_before_persistence() {
-        let events = vec![
-            TurnEvent::TextDelta {
-                text: "a private-".into(),
-            },
-            TurnEvent::TextDelta {
-                text: "value sk-ant-token".into(),
-            },
-            TurnEvent::Error {
-                code: "failure".into(),
-                message: "private-value".into(),
-                retryable: false,
-            },
-        ];
-        let result: Vec<_> = guarded_stream(
-            Box::pin(futures_util::stream::iter(events)),
-            vec!["private-value".into()],
-        )
-        .collect()
-        .await;
-        let encoded = serde_json::to_string(&result).unwrap();
-        assert!(!encoded.contains("private-value"));
-        assert!(!encoded.contains("sk-ant-token"));
-        assert!(encoded.contains("[REDACTED]"));
-    }
-    #[test]
-    fn child_skill_payload_respects_feature_mode_and_transfer_limit() {
-        let tree = |content: &str| SkillTree {
-            name: "demo".into(),
-            description: Some("desc".into()),
-            files: [("SKILL.md".to_owned(), content.to_owned())].into(),
-        };
-        let trees = [tree("body")];
-        let (skills, folders, extra) = child_skills(&trees, false, SkillsMode::Index);
-        assert_eq!(skills, Some(json!([{"name":"demo","text":"body"}])));
-        assert!(folders.is_none() && extra.is_empty());
-        let (skills, folders, extra) = child_skills(
-            &trees,
-            true,
-            effective_skills_mode(Driver::Openai, SkillsMode::Index),
-        );
-        assert!(skills.is_none());
-        assert_eq!(
-            folders,
-            Some(vec![
-                json!({"name":"demo","description":"desc","files":{"SKILL.md":"body"}})
-            ])
-        );
-        assert_eq!(extra["skills_mode"], "inline");
-        assert_eq!(
-            effective_skills_mode(Driver::Claude, SkillsMode::Index),
-            SkillsMode::Index
-        );
-        // 転送上限を超えるツリーは本文だけの従来形式に戻す。
-        let big = "x".repeat(400 * 1024);
-        let mut large = tree("body");
-        for index in 0..3 {
-            large.files.insert(format!("f{index}.md"), big.clone());
-        }
-        let (skills, folders, _) = child_skills(&[large], true, SkillsMode::Index);
-        assert_eq!(skills, Some(json!([{"name":"demo","text":"body"}])));
-        assert!(folders.is_none());
-        // skill が無ければ従来どおり空の配列。
-        let (skills, folders, _) = child_skills(&[], true, SkillsMode::Index);
-        assert_eq!(skills, Some(json!([])));
-        assert!(folders.is_none());
-    }
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn host_auth_tilde_reaches_cli_environment_and_isolation_bind() {
-        use kotoyose_domain::AuthConfig;
-        use kotoyose_runtime::{AgentDriver, ClaudeDriver, isolation};
-        use std::os::unix::fs::PermissionsExt;
-
-        const FIXTURE: &str = "KOTOYOSE_TEST_TILDE_AUTH";
-        if std::env::var_os(FIXTURE).is_none() {
-            let home = tempfile::tempdir().unwrap();
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "routes::chat::tests::host_auth_tilde_reaches_cli_environment_and_isolation_bind",
-                ])
-                .env("HOME", home.path())
-                .env(FIXTURE, "1")
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("1 passed"),
-                "{stdout}\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
-
-        let home = std::env::var("HOME").unwrap();
-        let dir = format!("{home}/x");
-        std::fs::create_dir(&dir).unwrap();
-        let mut auth = AuthConfig::Subscription {
-            config_dir: Some("~/x".into()),
-            home: Some("~".into()),
-        };
-        expand_host_auth_paths(&mut auth);
-        let AuthConfig::Subscription {
-            config_dir,
-            home: auth_home,
-        } = &auth
-        else {
-            unreachable!();
-        };
-        assert_eq!(config_dir.as_deref(), Some(dir.as_str()));
-        assert_eq!(auth_home.as_deref(), Some(home.as_str()));
-
-        let bin_dir = format!("{home}/.local/bin");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        let binary = format!("{bin_dir}/claude-test");
-        std::fs::write(
-            &binary,
-            r#"#!/bin/sh
-printf '%s' "$CLAUDE_CONFIG_DIR" > "$CLAUDE_CONFIG_DIR/observed"
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let req = TurnRequest {
-            conversation_key: "test".into(),
-            alias_name: "test".into(),
-            model: "test".into(),
-            messages: vec![message("user", "hello")],
-            cwd: None,
-            reasoning_effort: None,
-            surface: Surface::Read,
-            approval: Default::default(),
-            timeout_seconds: 5,
-            resume_session_id: None,
-            system_prompt: None,
-            mcps: Default::default(),
-            resolved_secret: None,
-            approvals: None,
-            isolated: false,
-            read_only_mounts: Vec::new(),
-        };
-        let driver = ClaudeDriver {
-            binary,
-            auth: auth.clone(),
-        };
-        let verify_env = |req, observed: String| {
-            let driver = &driver;
-            let dir = &dir;
-            async move {
-                let mut stream = driver.run_turn(req).await.unwrap();
-                while stream.next().await.is_some() {}
-                assert_eq!(std::fs::read_to_string(&observed).unwrap(), *dir);
-                std::fs::remove_file(observed).unwrap();
-            }
-        };
-        let observed = format!("{dir}/observed");
-        verify_env(req.clone(), observed.clone()).await;
-
-        // 名前空間を作れない環境でも bwrap に渡す引数は検証できる。
-        if std::path::Path::new("/usr/bin/bwrap").is_file() || isolation::bwrap_available() {
-            let mut cmd = isolation::isolated_command(
-                "/bin/true",
-                &[],
-                None,
-                Surface::Read,
-                config_dir.as_deref(),
-            )
-            .unwrap();
-            let source = std::fs::canonicalize(&dir).unwrap();
-            let args: Vec<_> = cmd.as_std().get_args().collect();
-            assert!(args.windows(3).any(|args| args
-                == [
-                    std::ffi::OsStr::new("--bind"),
-                    source.as_os_str(),
-                    std::ffi::OsStr::new(&dir),
-                ]));
-            if cmd.output().await.unwrap().status.success() {
-                verify_env(
-                    TurnRequest {
-                        isolated: true,
-                        ..req
-                    },
-                    observed,
-                )
-                .await;
-            }
-        }
-    }
-
-    #[test]
-    fn tilde_expansion_leaves_child_paths_untouched() {
-        let mut config = kotoyose_domain::ConfigV2::default();
-        for (name, place) in [
-            ("host", Placement::Local),
-            ("remote", Placement::Child("win".into())),
-        ] {
-            config.aliases.insert(
-                name.into(),
-                kotoyose_domain::Alias {
-                    place,
-                    cwd: Some("~/ws".into()),
-                    cwd_allowed_roots: vec!["~".into(), "~other/ws".into()],
-                    ..Default::default()
-                },
-            );
-        }
-        expand_host_alias_paths(&mut config);
-        let home = std::env::var("HOME").unwrap();
-        let host = &config.aliases["host"];
-        assert_eq!(host.cwd, Some(format!("{}/ws", home.trim_end_matches('/'))));
-        assert_eq!(host.cwd_allowed_roots[1], "~other/ws");
-        assert_ne!(host.cwd_allowed_roots[0], "~");
-        let remote = &config.aliases["remote"];
-        assert_eq!(remote.cwd.as_deref(), Some("~/ws"));
-        assert_eq!(remote.cwd_allowed_roots[0], "~");
-    }
-}
+#[path = "chat_tests.rs"]
+mod tests;

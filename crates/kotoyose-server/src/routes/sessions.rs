@@ -1,11 +1,15 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
+
+use super::turns::{ADMIN_OWNER, busy};
+use crate::turns::Status;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use kotoyose_storage::{HourlyBucket, InteractionRecord};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::auth::{ApiKeyPrincipal, RequireAdmin};
@@ -210,7 +214,101 @@ pub async fn list_admin_sessions(
             None,
         )
         .await?;
+    let live: HashMap<_, _> = state
+        .turns
+        .list(ADMIN_OWNER)
+        .into_iter()
+        .filter_map(|turn| live_status(turn.status).map(|status| (turn.conversation_key, status)))
+        .collect();
+    let items = items
+        .into_iter()
+        .map(|summary| {
+            let live_status = live.get(&summary.conversation_key).copied();
+            AdminSessionItem {
+                summary,
+                is_active: live_status.is_some(),
+                live_status,
+            }
+        })
+        .collect();
     Ok(Json(page_value(items, limit, offset)))
+}
+
+#[derive(Serialize)]
+struct AdminSessionItem {
+    #[serde(flatten)]
+    summary: kotoyose_storage::SessionSummary,
+    is_active: bool,
+    live_status: Option<Status>,
+}
+
+fn live_status(status: Status) -> Option<Status> {
+    match status {
+        Status::Running | Status::AwaitingApproval => Some(status),
+        Status::Completed | Status::Failed => None,
+    }
+}
+
+const REASONING_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+#[derive(Deserialize)]
+pub(crate) struct SettingsBody {
+    conversation_key: String,
+    #[serde(flatten)]
+    settings: kotoyose_storage::SessionSettings,
+}
+
+pub(crate) async fn put_session_settings(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<SettingsBody>,
+) -> Result<StatusCode, AppError> {
+    if body.conversation_key.trim().is_empty() {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "conversation_key must not be empty",
+        ));
+    }
+    if body
+        .settings
+        .reasoning_effort
+        .as_deref()
+        .is_some_and(|effort| !REASONING_EFFORTS.contains(&effort))
+    {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid reasoning_effort",
+        ));
+    }
+    state
+        .sessions
+        .set_session_settings(&body.conversation_key, &body.settings)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn admin_conversation_key(key: Option<Path<String>>, uri: Uri) -> String {
+    // 静的ルートと同名の会話も GET / DELETE で扱う。
+    key.map_or_else(
+        || uri.path().rsplit('/').next().unwrap().to_owned(),
+        |Path(key)| key,
+    )
+}
+
+pub(crate) async fn delete_admin_session(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    key: Option<Path<String>>,
+    uri: Uri,
+) -> Result<Response, AppError> {
+    let conversation_key = admin_conversation_key(key, uri);
+    let Ok(_lease) = state.turns.reserve(ADMIN_OWNER, &conversation_key) else {
+        return Ok(busy());
+    };
+    for key in state.sessions.delete_session(&conversation_key).await? {
+        state.runtime.sessions.remove(&key);
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 pub async fn put_session_title(
@@ -237,9 +335,11 @@ pub async fn put_session_title(
 pub async fn admin_session_detail(
     _admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
-    Path(conversation_key): Path<String>,
+    key: Option<Path<String>>,
+    uri: Uri,
     Query(query): Query<DetailQuery>,
 ) -> Result<Json<Value>, AppError> {
+    let conversation_key = admin_conversation_key(key, uri);
     let runtime = query
         .runtime_session_id
         .clone()
@@ -251,6 +351,10 @@ pub async fn admin_session_detail(
         query.provider.as_deref(),
     )
     .await?;
+    let settings = state
+        .sessions
+        .get_session_settings(&conversation_key)
+        .await?;
     let custom_title = state.sessions.get_session_title(&conversation_key).await?;
     let title = custom_title
         .clone()
@@ -264,6 +368,7 @@ pub async fn admin_session_detail(
         "provider": query.provider,
         "claude_session_id": query.claude_session_id,
         "turns": turns,
+        "settings": settings,
     })))
 }
 

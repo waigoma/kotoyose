@@ -1437,3 +1437,33 @@ async fn remove_pinned_refuses_symlink_and_preserves_outside_target() {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn child_turn_honors_host_approval_timeout_and_legacy_default() {
+    use kotoyose_runtime::ApprovalDecision;
+
+    let registry = Arc::new(ApprovalRegistry::default());
+    for (preset, expires_after) in [
+        (json!({}), Duration::from_secs(120)),
+        (
+            json!({"approval_timeout_seconds": 1800}),
+            Duration::from_secs(1800),
+        ),
+    ] {
+        let approvals = turn_approvals(registry.clone(), "host:1".into(), &preset).unwrap();
+        let (_, pending) = approvals.request("tool", "title", "read").unwrap();
+        let start = tokio::time::Instant::now();
+        assert_eq!(pending.wait().await.unwrap(), ApprovalDecision::RejectOnce);
+        assert!(
+            (expires_after..=expires_after + Duration::from_millis(1)).contains(&start.elapsed())
+        );
+    }
+    assert!(
+        turn_approvals(
+            registry,
+            "host:1".into(),
+            &json!({"approval_timeout_seconds": 0})
+        )
+        .is_err()
+    );
+}

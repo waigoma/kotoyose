@@ -1440,6 +1440,7 @@ name = "kotoyose-domain"
 version = "2.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "serde_yaml_ng",
  "thiserror",
 ]

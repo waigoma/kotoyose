@@ -235,7 +235,7 @@ impl AgentDriver for CodexDriver {
                     }
                 }
             };
-            let result = tokio::select! {_=tx.closed()=>Err(RuntimeError::Cancelled),r=tokio::time::timeout(std::time::Duration::from_secs(req.timeout_seconds),work)=>r.unwrap_or(Err(RuntimeError::Timeout))};
+            let result = tokio::select! {_=tx.closed()=>Err(RuntimeError::Cancelled),r=super::run_with_turn_deadline(work,std::time::Duration::from_secs(req.timeout_seconds),req.approvals.as_deref())=>r.flatten()};
             if let Err(e) = result {
                 let _ = process
                     .start(
@@ -268,6 +268,7 @@ fn item_event(item: &Value, completed: bool) -> Option<TurnEvent> {
             id: text(item, "id"),
             is_error: item["status"] == "failed",
             summary: item["aggregatedOutput"].as_str().unwrap_or_default().into(),
+            output: None,
         })
     } else {
         Some(TurnEvent::ToolCall {
@@ -276,6 +277,7 @@ fn item_event(item: &Value, completed: bool) -> Option<TurnEvent> {
             title: item["command"].as_str().unwrap_or(&name).into(),
             name,
             status: "in_progress".into(),
+            input: None,
         })
     }
 }

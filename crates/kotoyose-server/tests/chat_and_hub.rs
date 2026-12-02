@@ -80,10 +80,16 @@ impl AgentDriver for Mock {
                 yield event;
                 assert_eq!(pending.wait().await.unwrap(),kotoyose_domain::ApprovalDecision::AllowOnce);
             }
-            yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into()};
+            yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into(),input:None};
+            if req.model=="batch-hang" {
+                for _ in 0..29 {
+                    yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
+                }
+                std::future::pending::<()>().await;
+            }
             yield TurnEvent::TextDelta {text:"hello".into()};
             if req.model=="hang" { std::future::pending::<()>().await; }
-            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None};
+            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
             yield TurnEvent::Done {runtime_session_id:Some("native-id".into()),finish_reason:"stop".into()};
         }))
     }
@@ -1068,6 +1074,10 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
         ),
     ] {
         let mut c = config();
+        if effort.is_some() {
+            c.settings
+                .insert("approval_timeout_seconds".into(), 321.into());
+        }
         let mut connection = c.connections["local"].clone();
         connection.driver = driver;
         connection.auth = AuthConfig::Subscription {
@@ -1119,6 +1129,7 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
             assert_eq!(p["route"]["model"], "remote-model");
             let mut expected_preset = json!({
                 "route":"child", "on":"child:child", "bare":true,
+                "approval_timeout_seconds":if effort.is_some() { 321 } else { 1800 },
                 "allow_cwd_override":true,"cwd_allowed_roots":["C:\\work"],"mcp_refs":[],
             });
             if driver != Driver::Claude {
@@ -2516,3 +2527,6 @@ async fn offline_child_returns_503_and_preserves_pool_capacity_failover_policy()
         assert!(state.pool_state.read().await.get("pool/fast").is_none());
     }
 }
+
+#[path = "chat_and_hub/incremental_events.rs"]
+mod incremental_events;

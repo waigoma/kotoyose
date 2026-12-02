@@ -225,7 +225,7 @@ impl AgentDriver for ClaudeDriver {
                     }
                 }
             };
-            let result = tokio::select! {_=tx.closed()=>Err(RuntimeError::Cancelled),r=tokio::time::timeout(std::time::Duration::from_secs(req.timeout_seconds),work)=>r.unwrap_or(Err(RuntimeError::Timeout))};
+            let result = tokio::select! {_=tx.closed()=>Err(RuntimeError::Cancelled),r=super::run_with_turn_deadline(work,std::time::Duration::from_secs(req.timeout_seconds),req.approvals.as_deref())=>r.flatten()};
             if let Err(e) = result {
                 let _=process.send(json!({"type":"control_request","request_id":"cancel","request":{"subtype":"interrupt"}})).await;
                 let _ = tokio::time::timeout(
@@ -262,6 +262,7 @@ async fn emit_block(
                 title: name.clone(),
                 name,
                 status: "in_progress".into(),
+                input: None,
             })
         }
         Some("tool_result") => Some(TurnEvent::ToolResult {
@@ -272,6 +273,7 @@ async fn emit_block(
             } else {
                 b["content"].to_string()
             },
+            output: None,
         }),
         _ => None,
     };
