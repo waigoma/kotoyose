@@ -493,6 +493,13 @@ export const turnStore = {
     }
   },
 
+  /** リロード等で prompt が空のまま復元されたライブレコードに履歴由来のプロンプトを補完する。 */
+  hydratePrompt(conversationKey, prompt) {
+    const entry = entries.get(conversationKey);
+    if (!entry || entry.record.prompt || typeof prompt !== "string" || !prompt) return;
+    entry.record.prompt = prompt;
+  },
+
   markRead(conversationKey) {
     const entry = entries.get(conversationKey);
     if (!entry) return;

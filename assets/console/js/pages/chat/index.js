@@ -14,6 +14,7 @@ import { mountStatusBar } from "./status-bar.js";
 import { mountStream } from "./stream.js";
 import { mountTabs } from "./tabs.js";
 import { mountTrajectory } from "./trajectory.js";
+import { isInProgressInteraction, partitionHistoryTurns } from "./turn-status.js";
 import { turnStore } from "./turn-store.js";
 
 export async function renderChat(main, { config, rest }) {
@@ -115,9 +116,10 @@ export async function renderChat(main, { config, rest }) {
 
   sidebar.restore();
   const sessionsPromise = chat.loadSessions();
+  const activeTurnsPromise = turnStore.syncActiveTurns({ knownSessionKeys: sessionsPromise });
   const tasks = [
     sessionsPromise,
-    turnStore.syncActiveTurns({ knownSessionKeys: sessionsPromise }),
+    activeTurnsPromise,
   ];
   if (chat.conversationKey) {
     chat.messagesEl.replaceChildren(loadingState("Loading conversation…"));
@@ -128,14 +130,28 @@ export async function renderChat(main, { config, rest }) {
           runtimeSessionId: chat.sourceRuntimeSessionId,
         });
         if (!chat.isAlive()) return;
-        chat.turns = (detail && detail.turns) || [];
+        const rawTurns = (detail && detail.turns) || [];
+        // リロード直後など turnStore がまだ空で進行中ターンを含む場合、syncActiveTurns 完了を待ってから照合する。
+        if (!turnStore.get(chat.conversationKey) && rawTurns.some(isInProgressInteraction)) {
+          await activeTurnsPromise;
+          if (!chat.isAlive()) return;
+        }
+        const liveRecord = turnStore.get(chat.conversationKey);
+        const { historicalTurns, ownedTurns } = partitionHistoryTurns(rawTurns, liveRecord);
+        const ownedPrompt = ownedTurns.find((t) => typeof t.prompt === "string" && t.prompt)?.prompt;
+        if (ownedPrompt) {
+          turnStore.hydratePrompt(chat.conversationKey, ownedPrompt);
+        }
+        chat.turns = historicalTurns;
         chat.sessionEvents.setTurns(chat.turns);
         chat.sessionTitle = detail?.title || null;
         chat.sessionCustomTitle = detail?.custom_title || null;
         chat.cwdValue = detail?.settings?.cwd || "";
         chat.effortValue = detail?.settings?.reasoning_effort || "";
-        chat.sessionLastModel = [...chat.turns].reverse().find((t) => t.model)?.model || null;
-        const picked = pickInitialModel(config, chat.turns);
+        chat.sessionLastModel = [...rawTurns].reverse().find((t) => t.model)?.model
+          || liveRecord?.model
+          || null;
+        const picked = pickInitialModel(config, rawTurns);
         if (picked) chat.modelSelect.value = picked;
         chat.syncCwdControls();
         chat.syncEffortControl();

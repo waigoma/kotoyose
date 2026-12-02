@@ -128,6 +128,35 @@ test("createSessionEventsStore enriches matching historical turn with live recor
   assert.equal(metrics2.turnSummaries[0], metrics1.turnSummaries[0], "Unchanged historical turn summary must be memoized");
 });
 
+test("createSessionEventsStore replaces stale in_progress turn with live record in getSessionTurns", () => {
+  const liveRecord = {
+    conversationKey: "chat:live-owned",
+    interactionId: 43,
+    model: "claude",
+    status: TURN_STATUS.RUNNING,
+    startedAt: 1000,
+    firstTokenAt: null,
+    finishedAt: null,
+    usage: { prompt_tokens: 12, completion_tokens: 34 },
+    events: [],
+    eventLog: [{ kind: "tool_call", id: "tc-live", name: "Read" }],
+    insightsVersion: 1,
+  };
+  const store = createSessionEventsStore({
+    fetchEvents: async () => ({ items: [] }),
+    getLiveTurn: (key) => (key === "chat:live-owned" ? liveRecord : null),
+  });
+  store.setTurns([
+    { id: 42, prompt: "old", response: "ok", model: "claude", status: "completed" },
+    { id: 43, prompt: "live", response: null, model: "claude", status: "in_progress" },
+  ]);
+
+  const assembled = store.getSessionTurns("chat:live-owned");
+  assert.equal(assembled.length, 2, "Live interaction must not be duplicated");
+  assert.equal(assembled[0].id, 42);
+  assert.equal(assembled[1]._turnRecord, liveRecord, "Stale in_progress row must yield to live _turnRecord");
+});
+
 test("mergeProvisionalSessions prepends active new conversations and deduplicates once persisted", () => {
   const serverSessions = [
     { conversation_key: "chat:old", title: "Old chat", model: "claude", last_seen_at: "2026-12-02T10:00:00Z" },
