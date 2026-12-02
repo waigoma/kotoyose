@@ -97,11 +97,13 @@ fn projects_every_turn_event_into_sse() {
             kind: "function".into(),
             title: "Read file".into(),
             status: "running".into(),
+            input: None,
         },
         TurnEvent::ToolResult {
             id: "call-1".into(),
             is_error: false,
             summary: "ok".into(),
+            output: None,
         },
         TurnEvent::PermissionRequest {
             request_id: "req-1".into(),
@@ -121,6 +123,8 @@ fn projects_every_turn_event_into_sse() {
             cache_read_tokens: 1,
             cache_write_tokens: 2,
             cost_usd: None,
+            context_tokens: None,
+            context_window: None,
         },
         TurnEvent::Done {
             runtime_session_id: Some("sess".into()),
@@ -223,5 +227,67 @@ fn stream_usage_option_defaults_and_roundtrips() {
         let roundtrip: ChatCompletionRequest =
             serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
         assert_eq!(roundtrip, request);
+    }
+}
+
+#[test]
+fn tool_frames_carry_input_and_output() {
+    for (input, output) in [
+        (None, None),
+        (
+            Some(json!({"command":"ls"})),
+            Some(kotoyose_domain::ToolOutput {
+                exit_code: Some(2),
+                ..Default::default()
+            }),
+        ),
+    ] {
+        let call = TurnEvent::ToolCall {
+            id: "a".into(),
+            name: "Bash".into(),
+            kind: "execute".into(),
+            title: "ls".into(),
+            status: "pending".into(),
+            input: input.clone(),
+        };
+        let result = TurnEvent::ToolResult {
+            id: "a".into(),
+            is_error: true,
+            summary: "failed".into(),
+            output: output.clone(),
+        };
+        let call = data_json(&turn_event_to_sse("id", 1, "model", &call).unwrap());
+        let result = data_json(&turn_event_to_sse("id", 1, "model", &result).unwrap());
+        assert_eq!(call.get("input"), input.as_ref());
+        assert_eq!(
+            result.get("output").cloned(),
+            output.map(|_| json!({"exit_code":2}))
+        );
+        assert!(call.get("output").is_none());
+        assert!(result.get("input").is_none());
+    }
+}
+
+#[test]
+fn usage_frame_context_fields_optional() {
+    for (context_tokens, context_window) in [(None, None), (Some(123), Some(200000))] {
+        let event = TurnEvent::Usage {
+            prompt_tokens: 1,
+            completion_tokens: 2,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost_usd: None,
+            context_tokens,
+            context_window,
+        };
+        let frame = data_json(&turn_event_to_sse("id", 1, "model", &event).unwrap());
+        assert_eq!(
+            frame.get("context_tokens").cloned(),
+            context_tokens.map(|n| json!(n))
+        );
+        assert_eq!(
+            frame.get("context_window").cloned(),
+            context_window.map(|n| json!(n))
+        );
     }
 }

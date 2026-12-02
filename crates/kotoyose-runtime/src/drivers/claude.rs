@@ -262,6 +262,7 @@ async fn emit_block(
                 title: name.clone(),
                 name,
                 status: "in_progress".into(),
+                input: None,
             })
         }
         Some("tool_result") => Some(TurnEvent::ToolResult {
@@ -272,6 +273,7 @@ async fn emit_block(
             } else {
                 b["content"].to_string()
             },
+            output: None,
         }),
         _ => None,
     };

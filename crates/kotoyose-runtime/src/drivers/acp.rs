@@ -252,11 +252,13 @@ fn update(u: &Value) -> Option<TurnEvent> {
             kind: text(u, "kind"),
             title: text(u, "title"),
             status: text(u, "status"),
+            input: None,
         }),
         "tool_call_update" => Some(TurnEvent::ToolResult {
             id: text(u, "toolCallId"),
             is_error: u["status"] == "failed",
             summary: u["content"].to_string(),
+            output: None,
         }),
         _ => None,
     }

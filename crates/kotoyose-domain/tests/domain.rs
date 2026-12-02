@@ -217,11 +217,13 @@ fn event_serialization_roundtrip() {
             kind: "read".into(),
             title: "Read".into(),
             status: "running".into(),
+            input: None,
         },
         TurnEvent::ToolResult {
             id: "1".into(),
             is_error: false,
             summary: "ok".into(),
+            output: None,
         },
         TurnEvent::PermissionRequest {
             request_id: "r".into(),
@@ -241,6 +243,8 @@ fn event_serialization_roundtrip() {
             cache_read_tokens: 3,
             cache_write_tokens: 4,
             cost_usd: Some(0.1),
+            context_tokens: None,
+            context_window: None,
         },
         TurnEvent::Done {
             runtime_session_id: Some("session".into()),
@@ -351,4 +355,39 @@ fn skills_mode_defaults_to_index_and_accepts_inline() {
     let written = c.to_yaml_string().unwrap();
     assert!(ConfigV2::from_yaml_str(&written).unwrap() == c);
     assert!(ConfigV2::from_yaml_str(&yaml.replace("inline", "eager")).is_err());
+}
+
+#[test]
+fn old_tool_call_json_deserializes_without_input() {
+    let event: TurnEvent = serde_json::from_str(
+        r#"{"type":"tool_call","id":"a","name":"Bash","kind":"execute","title":"ls","status":"pending"}"#,
+    ).unwrap();
+    assert!(matches!(event, TurnEvent::ToolCall { input: None, .. }));
+    assert!(serde_json::to_value(event).unwrap().get("input").is_none());
+}
+
+#[test]
+fn tool_result_output_roundtrip() {
+    let event = TurnEvent::ToolResult {
+        id: "a".into(),
+        is_error: false,
+        summary: "edited".into(),
+        output: Some(ToolOutput {
+            diffs: vec![FileDiff {
+                path: "a.rs".into(),
+                old_text: Some("x".into()),
+                new_text: Some("y".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    };
+    let encoded = serde_json::to_value(&event).unwrap();
+    assert_eq!(
+        encoded["output"],
+        serde_json::json!({
+            "diffs": [{"path": "a.rs", "old_text": "x", "new_text": "y"}]
+        })
+    );
+    assert_eq!(serde_json::from_value::<TurnEvent>(encoded).unwrap(), event);
 }

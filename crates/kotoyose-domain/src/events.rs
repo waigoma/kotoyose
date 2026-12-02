@@ -16,11 +16,15 @@ pub enum TurnEvent {
         kind: String,
         title: String,
         status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<serde_json::Value>,
     },
     ToolResult {
         id: String,
         is_error: bool,
         summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<ToolOutput>,
     },
     PermissionRequest {
         request_id: String,
@@ -40,6 +44,10 @@ pub enum TurnEvent {
         cache_read_tokens: u64,
         cache_write_tokens: u64,
         cost_usd: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_window: Option<u64>,
     },
     Done {
         runtime_session_id: Option<String>,
@@ -51,6 +59,36 @@ pub enum TurnEvent {
         retryable: bool,
     },
 }
+/// ツールの実行結果。取得できない詳細は省略する。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ToolOutput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diffs: Vec<FileDiff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
+    /// サイズ上限によって詳細の一部が省略されたかを示す。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+/// ファイル単位の変更。取得できた差分形式だけを格納する。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct FileDiff {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unified: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 /// 1 回の permission request にだけ適用する承認結果。
