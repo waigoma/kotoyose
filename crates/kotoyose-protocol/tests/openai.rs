@@ -89,6 +89,7 @@ fn projects_every_turn_event_into_sse() {
     let cases = [
         TurnEvent::TextDelta {
             text: "hello".into(),
+            block: None,
         },
         TurnEvent::ThinkingDelta { text: "hmm".into() },
         TurnEvent::ToolCall {
@@ -290,4 +291,22 @@ fn usage_frame_context_fields_optional() {
             context_window.map(|n| json!(n))
         );
     }
+}
+
+#[test]
+fn text_block_does_not_change_openai_chunk_bytes() {
+    let make = |block| TurnEvent::TextDelta {
+        text: "hello".into(),
+        block,
+    };
+    let render = |event: TurnEvent| turn_event_to_sse("id", 1, "model", &event).unwrap();
+    let plain = render(make(None));
+    assert_eq!(plain, render(make(Some("message:0".into()))));
+    assert_eq!(
+        plain,
+        concat!(
+            r#"data: {"id":"id","object":"chat.completion.chunk","created":1,"model":"model","choices":[{"index":0,"delta":{"content":"hello"}}]}"#,
+            "\n\n",
+        )
+    );
 }

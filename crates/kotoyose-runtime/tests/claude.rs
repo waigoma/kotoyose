@@ -147,7 +147,8 @@ emit({'type':'result','is_error':False,'session_id':'s'})
     let events = collect(driver.run_turn(req).await.unwrap(), None).await;
     success(&events, Some("s"));
     assert!(events.contains(&TurnEvent::TextDelta {
-        text: "continuing after denial".into()
+        text: "continuing after denial".into(),
+        block: None
     }));
 }
 
@@ -303,5 +304,110 @@ async fn assistant_usage_without_result_usage_emits_no_usage_event() {
         !events
             .iter()
             .any(|event| matches!(event, TurnEvent::Usage { .. }))
+    );
+}
+
+#[tokio::test]
+async fn content_block_index_is_scoped_to_message_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id']}})
+read()
+def event(e): emit({'type':'stream_event','event':e})
+def delta(i,s): event({'type':'content_block_delta','index':i,'delta':{'type':'text_delta','text':s}})
+event({'type':'message_start','message':{'id':'m1'}})
+delta(0,'First')
+delta(0,' sentence.')
+emit({'type':'assistant','message':{'id':'m1','content':[{'type':'text','text':'First sentence.'},{'type':'tool_use','id':'tool','name':'Read','input':{}}]}})
+event({'type':'message_stop'})
+event({'type':'message_start','message':{'id':'m2'}})
+delta(0,'Second.')
+event({'type':'message_stop'})
+emit({'type':'result','is_error':False,'session_id':'s'})
+"#,
+    );
+    let driver = ClaudeDriver {
+        binary,
+        auth: AuthConfig::Subscription {
+            config_dir: None,
+            home: None,
+        },
+    };
+    let events = collect(driver.run_turn(request()).await.unwrap(), None).await;
+    let ids: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            TurnEvent::TextDelta { block, .. } => Some(block.as_deref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, [Some("m1:0"), Some("m1:0"), Some("m2:0")]);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::ToolCall { .. }))
+    );
+}
+
+#[tokio::test]
+async fn split_assistant_frames_keep_text_block_ids_through_thinking_and_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id']}})
+read()
+def ev(e): emit({'type':'stream_event','event':e})
+def start(id): ev({'type':'message_start','message':{'id':id}})
+def assistant(id,block): emit({'type':'assistant','message':{'id':id,'content':[block]}})
+def delta(i,kind,key,text): ev({'type':'content_block_delta','index':i,'delta':{'type':kind,key:text}})
+start('first')
+delta(0,'thinking_delta','thinking','checking')
+assistant('first',{'type':'thinking','thinking':'checking'})
+delta(1,'text_delta','text','First sentence.')
+assistant('first',{'type':'text','text':'First sentence.'})
+assistant('first',{'type':'tool_use','id':'read','name':'Read','input':{}})
+ev({'type':'message_stop'})
+start('second')
+delta(0,'text_delta','text','Second sentence.')
+assistant('second',{'type':'text','text':'Second sentence.'})
+ev({'type':'message_stop'})
+emit({'type':'result','session_id':'s','is_error':False})
+"#,
+    );
+    let driver = ClaudeDriver {
+        binary,
+        auth: AuthConfig::Subscription {
+            config_dir: None,
+            home: None,
+        },
+    };
+    let events = collect(driver.run_turn(request()).await.unwrap(), None).await;
+    let text: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::TextDelta { text, block } => Some((text.as_str(), block.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        text,
+        [
+            ("First sentence.", Some("first:1")),
+            ("Second sentence.", Some("second:0"))
+        ]
+    );
+    assert_eq!(
+        text.windows(2)
+            .filter(|pair| pair[0].1 != pair[1].1)
+            .count(),
+        1
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::ToolCall { .. }))
     );
 }

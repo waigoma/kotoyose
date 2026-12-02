@@ -251,6 +251,7 @@ fn update(u: &Value) -> Option<TurnEvent> {
     match u["sessionUpdate"].as_str()? {
         "agent_message_chunk" => Some(TurnEvent::TextDelta {
             text: text(&u["content"], "text"),
+            block: None,
         }),
         "agent_thought_chunk" => Some(TurnEvent::ThinkingDelta {
             text: text(&u["content"], "text"),

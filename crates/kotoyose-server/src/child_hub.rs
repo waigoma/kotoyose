@@ -574,6 +574,7 @@ impl ChildHub {
                     serde_json::from_value(frame.payload)?
                 }
                 "delta" => TurnEvent::TextDelta {
+                    block: frame.payload["block"].as_str().map(str::to_owned),
                     text: frame.payload["text"]
                         .as_str()
                         .ok_or_else(|| RuntimeError::ProtocolError("missing delta text".into()))?
@@ -582,9 +583,12 @@ impl ChildHub {
                 "result" => {
                     let result: TurnDonePayload = serde_json::from_value(frame.payload)?;
                     if !has_text && !result.text.is_empty() {
-                        tx.send(TurnEvent::TextDelta { text: result.text })
-                            .await
-                            .map_err(|_| RuntimeError::Cancelled)?;
+                        tx.send(TurnEvent::TextDelta {
+                            text: result.text,
+                            block: None,
+                        })
+                        .await
+                        .map_err(|_| RuntimeError::Cancelled)?;
                     }
                     if let Some(usage) = result.usage {
                         tx.send(TurnEvent::Usage {

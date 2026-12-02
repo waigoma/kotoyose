@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 pub enum TurnEvent {
     TextDelta {
         text: String,
+        /// ドライバーが識別できるときのメッセージ内テキストブロック。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<String>,
     },
     ThinkingDelta {
         text: String,

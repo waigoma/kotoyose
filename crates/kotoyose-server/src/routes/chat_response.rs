@@ -1,5 +1,5 @@
 use super::turns::EventFrames;
-use crate::error::AppError;
+use crate::{error::AppError, turns::TextBlocks};
 use axum::{
     Json,
     body::Body,
@@ -11,6 +11,12 @@ use kotoyose_domain::TurnEvent;
 use kotoyose_protocol::{ChatCompletionRequest, turn_event_to_sse};
 use kotoyose_runtime::TurnStream;
 use serde_json::{Value, json};
+
+pub(super) const TEXT_BLOCK_START_FRAME: &str = concat!(
+    "event: kotoyose\n",
+    r#"data: {"object":"kotoyose.event","kind":"text_block_start"}"#,
+    "\n\n",
+);
 
 pub(super) fn assistant_role(mut chunk: Value) -> String {
     chunk["choices"] = json!([{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]);
@@ -43,6 +49,7 @@ pub(super) async fn attached(
             let base = json!({"id":chunk_id,"object":"chat.completion.chunk","created":created,"model":model});
             yield Ok::<_, std::convert::Infallible>(bytes::Bytes::from(assistant_role(base.clone())));
             let mut usage = json!({"prompt_tokens":0,"completion_tokens":0,"total_tokens":0});
+            let mut blocks = TextBlocks::default();
             while let Some(event) = stream.next().await {
                 if let TurnEvent::Usage { prompt_tokens, completion_tokens, .. } = &event {
                     usage = json!({"prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,"total_tokens":prompt_tokens+completion_tokens});
@@ -57,6 +64,9 @@ pub(super) async fn attached(
                     }
                     if !standard { frame = format!("event: kotoyose\n{frame}"); }
                     if matches!(event, TurnEvent::Error {..}) { frame.push_str("data: [DONE]\n\n"); }
+                    if events == EventFrames::Extended && blocks.observe(&event) {
+                        frame.insert_str(0, TEXT_BLOCK_START_FRAME);
+                    }
                     yield Ok::<_, std::convert::Infallible>(bytes::Bytes::from(frame));
                 }
             }
@@ -75,7 +85,7 @@ pub(super) async fn attached(
         let mut finish = "stop".to_owned();
         while let Some(event) = stream.next().await {
             match event {
-                TurnEvent::TextDelta { text: t } => text.push_str(&t),
+                TurnEvent::TextDelta { text: t, .. } => text.push_str(&t),
                 TurnEvent::Usage {
                     prompt_tokens,
                     completion_tokens,

@@ -40,9 +40,11 @@ impl AgentDriver for Mock {
             return Ok(Box::pin(futures_util::stream::iter([
                 TurnEvent::TextDelta {
                     text: "sk-ant-".into(),
+                    block: None,
                 },
                 TurnEvent::TextDelta {
                     text: "private-token".into(),
+                    block: None,
                 },
                 TurnEvent::Done {
                     runtime_session_id: None,
@@ -87,7 +89,7 @@ impl AgentDriver for Mock {
                 }
                 std::future::pending::<()>().await;
             }
-            yield TurnEvent::TextDelta {text:"hello".into()};
+            yield TurnEvent::TextDelta {text:"hello".into(), block: None };
             if req.model=="hang" { std::future::pending::<()>().await; }
             yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
             yield TurnEvent::Done {runtime_session_id:Some("native-id".into()),finish_reason:"stop".into()};
@@ -2278,6 +2280,7 @@ async fn resolved_mcp_secrets_are_masked_in_output() {
             Ok(Box::pin(futures_util::stream::iter([
                 TurnEvent::TextDelta {
                     text: format!("value={leaked}; header={header_token}"),
+                    block: None,
                 },
                 TurnEvent::Done {
                     runtime_session_id: None,

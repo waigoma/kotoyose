@@ -207,6 +207,7 @@ fn event_serialization_roundtrip() {
     let events = [
         TurnEvent::TextDelta {
             text: "hello".into(),
+            block: None,
         },
         TurnEvent::ThinkingDelta {
             text: "reason".into(),

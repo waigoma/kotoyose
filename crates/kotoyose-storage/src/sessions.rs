@@ -9,6 +9,9 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+#[path = "session_groups.rs"]
+mod session_groups;
+pub use session_groups::{SessionScope, SessionSelection, SessionSubagents};
 #[path = "session_settings.rs"]
 mod session_settings;
 pub use session_settings::SessionSettings;
@@ -585,32 +588,21 @@ impl SessionRepository {
         include_subagents: bool,
         api_key_name: Option<&str>,
     ) -> Result<Vec<SessionSummary>> {
-        let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for r in self.records().await? {
-            if r.deleted_at.is_some()
-                || api_key_name.is_some_and(|k| r.api_key_name.as_deref() != Some(k))
-                || (!include_subagents
-                    && (r.metadata["is_subagent"] == true
-                        || r.metadata["agent_origin"] == "subagent"))
-            {
-                continue;
-            }
-            if let Some(key) = &r.conversation_key {
-                groups
-                    .entry((
-                        key.clone(),
-                        r.provider.clone(),
-                        r.runtime().map(str::to_owned),
-                    ))
-                    .or_default()
-                    .push(r);
-            }
-        }
+        let subagents = if include_subagents {
+            SessionSubagents::Include
+        } else {
+            SessionSubagents::Exclude
+        };
+        let rows = self.records().await?.into_iter().filter(|row| {
+            row.deleted_at.is_none()
+                && api_key_name.is_none_or(|owner| row.api_key_name.as_deref() == Some(owner))
+                && subagents.includes(row)
+        });
         let needle = q.unwrap_or("").trim().to_lowercase();
         let mut summaries = vec![];
-        for rows in groups.values_mut() {
-            rows.sort_by_key(|r| (r.received_at, r.id));
-            let summary = self.summarize(rows).await?;
+        for ((_, _, runtime), rows) in session_groups::group_sessions(rows) {
+            let mut summary = self.summarize(&rows).await?;
+            summary.runtime_session_id = runtime;
             if needle.is_empty()
                 || serde_json::to_string(&summary)?
                     .to_lowercase()
@@ -637,33 +629,16 @@ impl SessionRepository {
         provider: Option<&str>,
         scope: Option<&str>,
     ) -> Result<Option<SessionDetail>> {
-        let records = if let Some(pool) = self.pool.postgres() {
-            let rows: Vec<(Value,)> = sqlx::query_as("SELECT to_jsonb(i) FROM kotoyose.interactions i WHERE conversation_key=$1 AND api_key_name IS NOT DISTINCT FROM $2 AND deleted_at IS NULL AND ($3::text IS NULL OR COALESCE(runtime_session_id,claude_session_id)=$3) AND ($4::text IS NULL OR provider=$4) ORDER BY received_at,id")
-                .bind(key).bind(scope).bind(runtime).bind(provider).fetch_all(pool).await?;
-            rows.into_iter()
-                .map(|(v,)| serde_json::from_value(v).map_err(StorageError::from))
-                .collect::<Result<Vec<InteractionRecord>>>()?
-        } else {
-            self.records().await?
-        };
-        let mut rows: Vec<_> = records
-            .into_iter()
-            .filter(|r| {
-                r.deleted_at.is_none()
-                    && r.conversation_key.as_deref() == Some(key)
-                    && r.api_key_name.as_deref() == scope
-                    && runtime.is_none_or(|id| r.runtime() == Some(id))
-                    && provider.is_none_or(|p| r.provider.as_deref() == Some(p))
-            })
-            .collect();
-        rows.sort_by_key(|r| (r.received_at, r.id));
-        if rows.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(SessionDetail {
-            summary: self.summarize(&rows).await?,
-            interactions: rows,
-        }))
+        self.session_detail(
+            key,
+            SessionSelection {
+                runtime,
+                provider,
+                scope: SessionScope::Owner(scope),
+                subagents: SessionSubagents::Include,
+            },
+        )
+        .await
     }
     pub async fn upsert_session(&self, session: SessionRecord) -> Result<()> {
         if let Some(pool) = self.pool.postgres() {
@@ -722,24 +697,16 @@ impl SessionRepository {
         provider: Option<&str>,
         scope: Option<&str>,
     ) -> Result<u64> {
-        if let Some(pool) = self.pool.postgres() {
-            Ok(sqlx::query("UPDATE kotoyose.interactions SET deleted_at=now() WHERE conversation_key=$1 AND ($2::text IS NULL OR COALESCE(runtime_session_id,claude_session_id)=$2) AND ($3::text IS NULL OR provider=$3) AND api_key_name IS NOT DISTINCT FROM $4 AND deleted_at IS NULL").bind(key).bind(runtime).bind(provider).bind(scope).execute(pool).await?.rows_affected())
-        } else {
-            let mut m = self.memory.lock().map_err(|_| StorageError::Lock)?;
-            let mut count = 0;
-            for r in &mut m.interactions {
-                if r.conversation_key.as_deref() == Some(key)
-                    && runtime.is_none_or(|id| r.runtime() == Some(id))
-                    && provider.is_none_or(|p| r.provider.as_deref() == Some(p))
-                    && r.api_key_name.as_deref() == scope
-                    && r.deleted_at.is_none()
-                {
-                    r.deleted_at = Some(Utc::now());
-                    count += 1;
-                }
-            }
-            Ok(count)
-        }
+        self.delete_session_selection(
+            key,
+            SessionSelection {
+                runtime,
+                provider,
+                scope: SessionScope::Owner(scope),
+                subagents: SessionSubagents::Include,
+            },
+        )
+        .await
     }
     /// 完了時刻と id の昇順で cursor を排他的に適用する。最大 100 行、scope=None は匿名行。
     pub async fn export_interactions(

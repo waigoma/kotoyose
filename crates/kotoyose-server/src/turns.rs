@@ -76,8 +76,28 @@ pub struct TurnSummary {
 }
 
 #[derive(Default)]
+pub(crate) struct TextBlocks {
+    previous: Option<String>,
+}
+
+impl TextBlocks {
+    pub(crate) fn observe(&mut self, event: &TurnEvent) -> bool {
+        if let TurnEvent::TextDelta {
+            block: Some(block), ..
+        } = event
+            && self.previous.as_ref() != Some(block)
+        {
+            return self.previous.replace(block.clone()).is_some();
+        }
+        false
+    }
+}
+
+#[derive(Default)]
 struct Progress {
     events: Vec<TurnEvent>,
+    text_blocks: TextBlocks,
+    block_starts: Vec<i64>,
     approvals: Vec<PendingApproval>,
     terminal: Option<Status>,
 }
@@ -100,6 +120,15 @@ impl LiveTurn {
 
     pub(crate) fn model(&self) -> &str {
         self.resolved_model.get().unwrap_or(&self.meta.model)
+    }
+
+    pub(crate) fn starts_text_block(&self, seq: i64) -> bool {
+        self.progress
+            .lock()
+            .unwrap()
+            .block_starts
+            .binary_search(&seq)
+            .is_ok()
     }
 
     fn publish(&self, event: TurnEvent, lease: &mut Option<ConversationLease>) {
@@ -128,6 +157,9 @@ impl LiveTurn {
             lease.take();
         }
         let seq = FIRST_EVENT_SEQ + progress.events.len() as i64;
+        if progress.text_blocks.observe(&event) {
+            progress.block_starts.push(seq);
+        }
         progress.events.push(event);
         let _ = self.updates.send(seq);
     }
@@ -395,6 +427,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn text_block_tracker_ignores_unknown_blocks_and_non_text_events() {
+        let mut tracker = TextBlocks::default();
+        let text = |block: Option<&str>| TurnEvent::TextDelta {
+            text: "content".into(),
+            block: block.map(str::to_owned),
+        };
+        assert!(!tracker.observe(&text(None)));
+        assert!(!tracker.observe(&text(Some("first"))));
+        assert!(!tracker.observe(&TurnEvent::ThinkingDelta {
+            text: "thinking".into()
+        }));
+        assert!(!tracker.observe(&text(None)));
+        assert!(!tracker.observe(&text(Some("first"))));
+        assert!(tracker.observe(&text(Some("second"))));
+        assert!(!tracker.observe(&text(Some("second"))));
+    }
+
     #[tokio::test]
     async fn model_uses_requested_name_until_selection() {
         let registry = TurnRegistry::default();
@@ -466,7 +516,7 @@ mod tests {
         let stream = Box::pin(async_stream::stream! {
             ready.await.unwrap();
             for index in 0..=LIVE_CAPACITY {
-                yield TurnEvent::TextDelta { text: index.to_string() };
+                yield TurnEvent::TextDelta { text: index.to_string(), block: None };
             }
             yield TurnEvent::Done { runtime_session_id: None, finish_reason: "stop".into() };
         });

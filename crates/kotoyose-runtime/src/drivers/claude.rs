@@ -125,7 +125,7 @@ impl AgentDriver for ClaudeDriver {
                 }
                 process.send(json!({"type":"user","message":{"role":"user","content":input},"parent_tool_use_id":null,"session_id":req.resume_session_id.clone().unwrap_or_default()})).await?;
                 let mut session = req.resume_session_id.clone();
-                let mut streamed = false;
+                let mut text_streams = ClaudeTextStreams::default();
                 let mut thinking_streamed = false;
                 let mut tools = HashMap::new();
                 let mut latest_context_tokens = None;
@@ -163,15 +163,24 @@ impl AgentDriver for ClaudeDriver {
                         }
                         Some("stream_event") => {
                             let e = &v["event"];
-                            if e["type"] == "content_block_delta" {
+                            let parent = v["parent_tool_use_id"].as_str();
+                            if e["type"] == "message_start" {
+                                text_streams.start(parent, e["message"]["id"].as_str());
+                            } else if e["type"] == "message_stop" {
+                                text_streams.stop(parent);
+                            } else if e["type"] == "content_block_start" {
+                                text_streams.block_start(
+                                    parent,
+                                    e["index"].as_u64(),
+                                    &e["content_block"],
+                                );
+                            } else if e["type"] == "content_block_delta" {
                                 let delta = &e["delta"];
                                 let event = match delta["type"].as_str() {
-                                    Some("text_delta") => {
-                                        streamed = true;
-                                        Some(TurnEvent::TextDelta {
-                                            text: text(delta, "text"),
-                                        })
-                                    }
+                                    Some("text_delta") => Some(TurnEvent::TextDelta {
+                                        text: text(delta, "text"),
+                                        block: text_streams.delta(parent, e["index"].as_u64()),
+                                    }),
                                     Some("thinking_delta") => {
                                         thinking_streamed = true;
                                         Some(TurnEvent::ThinkingDelta {
@@ -190,8 +199,27 @@ impl AgentDriver for ClaudeDriver {
                                 latest_context_tokens = Some(tokens);
                             }
                             if let Some(blocks) = v["message"]["content"].as_array() {
-                                for block in blocks {
-                                    emit_block(&tx, block, streamed, thinking_streamed, &mut tools)
+                                let is_assistant = v["type"] == "assistant";
+                                let message =
+                                    is_assistant.then(|| v["message"]["id"].as_str()).flatten();
+                                let parent = v["parent_tool_use_id"].as_str();
+                                for (index, block) in blocks.iter().enumerate() {
+                                    let block_id = if block["type"] == "text" {
+                                        if !is_assistant {
+                                            continue;
+                                        }
+                                        match text_streams.summary(
+                                            parent,
+                                            message,
+                                            (blocks.len() > 1).then_some(index as u64),
+                                        ) {
+                                            TextSummary::Streamed => continue,
+                                            TextSummary::Fallback(id) => id,
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    emit_block(&tx, block, block_id, thinking_streamed, &mut tools)
                                         .await?;
                                 }
                             }
@@ -241,16 +269,121 @@ impl AgentDriver for ClaudeDriver {
         Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)))
     }
 }
+#[derive(Default)]
+struct ClaudeTextStreams(HashMap<Option<String>, MessageText>);
+
+#[derive(Default)]
+struct MessageText {
+    id: Option<String>,
+    stopped: bool,
+    last_block: Option<u64>,
+    blocks: HashMap<u64, TextBlock>,
+    streamed_without_index: bool,
+}
+
+#[derive(Clone, Copy)]
+enum TextBlock {
+    Started,
+    Streamed,
+}
+
+enum TextSummary {
+    Streamed,
+    Fallback(Option<String>),
+}
+
+impl ClaudeTextStreams {
+    fn start(&mut self, parent: Option<&str>, message: Option<&str>) {
+        self.0.insert(
+            parent.map(str::to_owned),
+            MessageText {
+                id: message.filter(|id| !id.is_empty()).map(str::to_owned),
+                ..Default::default()
+            },
+        );
+    }
+
+    fn stop(&mut self, parent: Option<&str>) {
+        if let Some(message) = self.0.get_mut(&parent.map(str::to_owned)) {
+            // message_stop の後に届く要約も重複するため、次の message_start まで履歴を保持する。
+            message.stopped = true;
+        }
+    }
+
+    fn block_start(&mut self, parent: Option<&str>, index: Option<u64>, block: &Value) {
+        let message = self.0.entry(parent.map(str::to_owned)).or_default();
+        message.last_block = index;
+        if let Some(index) = index
+            && block["type"] == "text"
+        {
+            message.blocks.entry(index).or_insert(TextBlock::Started);
+        }
+    }
+
+    fn delta(&mut self, parent: Option<&str>, index: Option<u64>) -> Option<String> {
+        let message = self.0.entry(parent.map(str::to_owned)).or_default();
+        if message.stopped {
+            *message = MessageText::default();
+        }
+        message.last_block = index;
+        if let Some(index) = index {
+            message.blocks.insert(index, TextBlock::Streamed);
+        } else {
+            message.streamed_without_index = true;
+        }
+        text_block_id(message.id.as_deref(), index)
+    }
+
+    fn summary(
+        &mut self,
+        parent: Option<&str>,
+        id: Option<&str>,
+        aggregate_index: Option<u64>,
+    ) -> TextSummary {
+        let Some(message) = self
+            .0
+            .get_mut(&parent.map(str::to_owned))
+            .filter(|message| message.id.is_none() || message.id.as_deref() == id)
+        else {
+            return TextSummary::Fallback(None);
+        };
+        // 分割 assistant フレームの配列位置は実 index ではない。
+        let index = aggregate_index.or(message.last_block);
+        match index.and_then(|index| message.blocks.get(&index)) {
+            Some(TextBlock::Streamed) => {
+                if message.id.is_none() {
+                    message.blocks.clear();
+                }
+                TextSummary::Streamed
+            }
+            Some(TextBlock::Started) => {
+                TextSummary::Fallback(text_block_id(message.id.as_deref(), index))
+            }
+            None if std::mem::take(&mut message.streamed_without_index) => TextSummary::Streamed,
+            None => TextSummary::Fallback(None),
+        }
+    }
+}
+
+fn text_block_id(message: Option<&str>, index: Option<u64>) -> Option<String> {
+    Some(format!(
+        "{}:{}",
+        message.filter(|id| !id.is_empty())?,
+        index?
+    ))
+}
+
 async fn emit_block(
     tx: &tokio::sync::mpsc::Sender<TurnEvent>,
     b: &Value,
-    streamed: bool,
+    block: Option<String>,
     thinking_streamed: bool,
     tools: &mut HashMap<String, (String, Value)>,
 ) -> Result<(), RuntimeError> {
     let e = match b["type"].as_str() {
-        Some("text") if !streamed => Some(TurnEvent::TextDelta {
+        Some("text") => Some(TurnEvent::TextDelta {
             text: text(b, "text"),
+            block,
         }),
         Some("thinking") if !thinking_streamed => Some(TurnEvent::ThinkingDelta {
             text: text(b, "thinking"),
@@ -373,6 +506,34 @@ fn edit_diff(path: &str, input: &Value) -> Option<FileDiff> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interleaved_subagent_messages_keep_their_own_content_indices() {
+        let mut streams = ClaudeTextStreams::default();
+        streams.start(None, Some("main"));
+        streams.start(Some("tool"), Some("nested"));
+        assert_eq!(streams.delta(None, Some(0)).as_deref(), Some("main:0"));
+        assert_eq!(
+            streams.delta(Some("tool"), Some(0)).as_deref(),
+            Some("nested:0")
+        );
+        assert!(matches!(
+            streams.summary(Some("tool"), Some("nested"), None),
+            TextSummary::Streamed
+        ));
+        assert_eq!(streams.delta(None, Some(2)).as_deref(), Some("main:2"));
+        assert!(matches!(
+            streams.summary(None, Some("main"), None),
+            TextSummary::Streamed
+        ));
+        assert_eq!(streams.delta(None, Some(3)).as_deref(), Some("main:3"));
+        streams.stop(None);
+        assert!(matches!(
+            streams.summary(None, Some("main"), None),
+            TextSummary::Streamed
+        ));
+        assert_eq!(streams.delta(None, Some(0)), None);
+    }
 
     #[test]
     fn paired_results_map_multiedit_write_and_bash() {

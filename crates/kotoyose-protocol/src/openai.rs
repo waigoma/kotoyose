@@ -319,7 +319,7 @@ pub fn turn_event_to_sse(
     event: &TurnEvent,
 ) -> Option<String> {
     let payload = match event {
-        TurnEvent::TextDelta { text } => {
+        TurnEvent::TextDelta { text, .. } => {
             return Some(sse_data_line(&chunk(
                 chunk_id,
                 created,

@@ -184,6 +184,10 @@ impl AgentDriver for CodexDriver {
                             streamed_items.insert(text(p, "itemId"));
                             Some(TurnEvent::TextDelta {
                                 text: text(p, "delta"),
+                                block: p["itemId"]
+                                    .as_str()
+                                    .filter(|id| !id.is_empty())
+                                    .map(str::to_owned),
                             })
                         }
                         "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" => {
@@ -203,6 +207,10 @@ impl AgentDriver for CodexDriver {
                             } else {
                                 Some(TurnEvent::TextDelta {
                                     text: text(&p["item"], "text"),
+                                    block: p["item"]["id"]
+                                        .as_str()
+                                        .filter(|id| !id.is_empty())
+                                        .map(str::to_owned),
                                 })
                             }
                         }

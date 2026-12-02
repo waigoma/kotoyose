@@ -244,7 +244,7 @@ pub(super) fn record_stream(
                 break;
             }
             let outcome = match &event {
-                TurnEvent::TextDelta { text: delta } => {
+                TurnEvent::TextDelta { text: delta, .. } => {
                     text.push_str(delta);
                     None
                 }

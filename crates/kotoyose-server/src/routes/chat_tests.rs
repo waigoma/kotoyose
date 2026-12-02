@@ -38,9 +38,11 @@ async fn guards_split_output_and_error_before_persistence() {
     let events = vec![
         TurnEvent::TextDelta {
             text: "a private-".into(),
+            block: None,
         },
         TurnEvent::TextDelta {
             text: "value sk-ant-token".into(),
+            block: None,
         },
         TurnEvent::Error {
             code: "failure".into(),

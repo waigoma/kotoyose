@@ -880,3 +880,50 @@ async fn session_settings_put_validates_and_delete_clears_settings() {
         assert_eq!(after["turns"], json!([]));
     }
 }
+
+#[tokio::test]
+async fn runtime_filtered_session_detail_and_delete_match_the_admin_list() {
+    let state = app_state(fixture(), None);
+    let start = chrono::Utc::now();
+    for (offset, owner, runtime) in [
+        (0, None, None),
+        (1, Some("admin"), None),
+        (2, Some("admin"), Some("older")),
+        (3, Some("admin"), Some("latest")),
+    ] {
+        state
+            .sessions
+            .record_received(InteractionRecord {
+                conversation_key: Some("folded".into()),
+                api_key_name: owner.map(str::to_owned),
+                runtime_session_id: runtime.map(str::to_owned),
+                received_at: start + chrono::Duration::seconds(offset),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+    let app = router(state);
+    let list = body_json(send(&app, admin("GET", "/admin/sessions", None, false)).await).await;
+    let latest = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["runtime_session_id"] == "latest")
+        .unwrap();
+    assert_eq!(latest["turn_count"], 3);
+    let path = "/admin/sessions/folded?runtime_session_id=latest&provider=claude";
+    let detail = body_json(send(&app, admin("GET", path, None, false)).await).await;
+    assert_eq!(detail["turns"].as_array().unwrap().len(), 3);
+    assert_eq!(detail["turns"][0]["runtime_session_id"], Value::Null);
+    assert_eq!(detail["turns"][2]["runtime_session_id"], "latest");
+    assert_eq!(
+        send(&app, admin("DELETE", path, None, true)).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let list = body_json(send(&app, admin("GET", "/admin/sessions", None, false)).await).await;
+    let rows = list["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["runtime_session_id"], "older");
+    assert_eq!(rows[0]["turn_count"], 1);
+}

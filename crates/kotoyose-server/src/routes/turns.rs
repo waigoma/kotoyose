@@ -1,5 +1,5 @@
 //! Console のターン管理と再購読を HTTP に公開する。
-use super::chat_response::{assistant_role, standard_event};
+use super::chat_response::{TEXT_BLOCK_START_FRAME, assistant_role, standard_event};
 use super::transcript::RecordedRoute;
 use crate::{
     auth::RequireAdmin,
@@ -335,7 +335,19 @@ fn subscription(turn: Arc<LiveTurn>, after: i64, events: EventFrames) -> Respons
             {
                 let tag = if standard { "" } else { "event: kotoyose\n" };
                 last_sent = seq;
-                yield frame(seq, tag, data.strip_suffix(DONE_FRAME).unwrap_or(&data));
+                let data = data.strip_suffix(DONE_FRAME).unwrap_or(&data);
+                let content = frame(seq, tag, data);
+                if events == EventFrames::Extended && turn.starts_text_block(seq) {
+                    // 補助フレームに ID を付けず、直後の content だけが再開カーソルを進める。
+                    yield content.map(|content| {
+                        let mut combined = bytes::BytesMut::with_capacity(TEXT_BLOCK_START_FRAME.len() + content.len());
+                        combined.extend_from_slice(TEXT_BLOCK_START_FRAME.as_bytes());
+                        combined.extend_from_slice(&content);
+                        combined.freeze()
+                    });
+                } else {
+                    yield content;
+                }
             }
             if terminal && seq + 1 > after {
                 yield frame(seq + 1, "", DONE_FRAME);
