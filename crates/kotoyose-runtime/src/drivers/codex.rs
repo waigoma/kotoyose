@@ -1,7 +1,12 @@
-use super::{mounts, permission, prompt, text, tool_kind, transport::JsonProcess, usage};
+use super::{
+    cap_tool_input, cap_tool_output, mounts, permission, prompt, text, tool_kind,
+    transport::JsonProcess, usage,
+};
 use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
-use kotoyose_domain::{ApprovalMode, AuthConfig, McpServer, Surface, TurnEvent};
+use kotoyose_domain::{
+    ApprovalMode, AuthConfig, FileDiff, McpServer, Surface, ToolOutput, TurnEvent,
+};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -201,15 +206,9 @@ impl AgentDriver for CodexDriver {
                                 })
                             }
                         }
-                        "item/started" | "item/completed" => {
-                            item_event(&p["item"], method == "item/completed")
-                        }
-                        "thread/tokenUsage/updated" => Some(usage(
-                            p["tokenUsage"]
-                                .get("total")
-                                .filter(|v| v.is_object())
-                                .unwrap_or(&p["tokenUsage"]["last"]),
-                        )),
+                        "item/started" => tool_call(&p["item"]),
+                        "item/completed" => tool_result(&p["item"]),
+                        "thread/tokenUsage/updated" => token_usage(&p["tokenUsage"]),
                         "error" => {
                             return Err(RuntimeError::classify_provider(p));
                         }
@@ -255,29 +254,110 @@ impl AgentDriver for CodexDriver {
         Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)))
     }
 }
-fn item_event(item: &Value, completed: bool) -> Option<TurnEvent> {
-    let name = text(item, "type");
-    if !matches!(
-        name.as_str(),
-        "commandExecution" | "fileChange" | "mcpToolCall" | "webSearch" | "dynamicToolCall"
-    ) {
-        return None;
+fn tool_item_type(item: &Value) -> Option<&str> {
+    match item["type"].as_str()? {
+        name @ ("commandExecution" | "fileChange" | "mcpToolCall" | "webSearch"
+        | "dynamicToolCall") => Some(name),
+        _ => None,
     }
-    if completed {
-        Some(TurnEvent::ToolResult {
-            id: text(item, "id"),
-            is_error: item["status"] == "failed",
-            summary: item["aggregatedOutput"].as_str().unwrap_or_default().into(),
-            output: None,
+}
+
+fn tool_call(item: &Value) -> Option<TurnEvent> {
+    let name = tool_item_type(item)?;
+    let input = match name {
+        "commandExecution" => {
+            let fields: serde_json::Map<String, Value> = ["command", "cwd"]
+                .into_iter()
+                .filter_map(|key| {
+                    Some((
+                        key.to_owned(),
+                        Value::String(item[key].as_str()?.to_owned()),
+                    ))
+                })
+                .collect();
+            (!fields.is_empty()).then_some(Value::Object(fields))
+        }
+        "mcpToolCall" => item.get("arguments").cloned(),
+        _ => None,
+    };
+    Some(TurnEvent::ToolCall {
+        id: text(item, "id"),
+        kind: tool_kind(name).into(),
+        title: item["command"].as_str().unwrap_or(name).into(),
+        name: name.into(),
+        status: "in_progress".into(),
+        input: input.map(cap_tool_input),
+    })
+}
+
+fn tool_result(item: &Value) -> Option<TurnEvent> {
+    let name = tool_item_type(item)?;
+    let status = item["status"].as_str();
+    let aggregated_output = item["aggregatedOutput"].as_str();
+    let output = match name {
+        "commandExecution" | "fileChange" => ToolOutput {
+            text: aggregated_output.map(str::to_owned),
+            exit_code: item["exitCode"].as_i64(),
+            diffs: match (name, status) {
+                // 適用が確認できた変更だけを表示する。
+                ("fileChange", Some("completed")) => file_diffs(item),
+                _ => Vec::new(),
+            },
+            ..Default::default()
+        },
+        "mcpToolCall" => ToolOutput {
+            text: match &item["result"] {
+                Value::Null => None,
+                Value::String(result) => Some(result.clone()),
+                result => Some(result.to_string()),
+            },
+            ..Default::default()
+        },
+        _ => ToolOutput::default(),
+    };
+    let output = (output != ToolOutput::default()).then(|| cap_tool_output(output));
+    Some(TurnEvent::ToolResult {
+        id: text(item, "id"),
+        is_error: status == Some("failed"),
+        summary: aggregated_output.unwrap_or_default().into(),
+        output,
+    })
+}
+
+fn file_diffs(item: &Value) -> Vec<FileDiff> {
+    item["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|change| {
+            Some(FileDiff {
+                path: change["path"].as_str()?.to_owned(),
+                unified: Some(change["diff"].as_str()?.to_owned()),
+                ..Default::default()
+            })
         })
-    } else {
-        Some(TurnEvent::ToolCall {
-            id: text(item, "id"),
-            kind: tool_kind(&name).into(),
-            title: item["command"].as_str().unwrap_or(&name).into(),
-            name,
-            status: "in_progress".into(),
-            input: None,
-        })
+        .collect()
+}
+
+fn token_usage(token_usage: &Value) -> Option<TurnEvent> {
+    let last = &token_usage["last"];
+    let totals = token_usage
+        .get("total")
+        .filter(|total| total.is_object())
+        .unwrap_or(last);
+    totals["inputTokens"].as_u64()?;
+    totals["outputTokens"].as_u64()?;
+
+    let mut event = usage(totals);
+    if let TurnEvent::Usage {
+        context_tokens,
+        context_window,
+        ..
+    } = &mut event
+    {
+        // inputTokens はキャッシュ済みの入力トークンを含む。
+        *context_tokens = last["inputTokens"].as_u64();
+        *context_window = token_usage["modelContextWindow"].as_u64();
     }
+    Some(event)
 }
