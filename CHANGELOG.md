@@ -9,6 +9,7 @@
 
 ### 隔離実行
 
+- **Codex のネットワーク**: Linux Host の隔離 turn では Codex 内蔵 sandbox を無効にし、作業ディレクトリの権限とネットワークを `bwrap` に委ねます。
 - **実行環境節**: Linux Host の隔離 turn の system prompt に、作業ディレクトリの権限、skill などの読み取り専用マウント、一時領域、ネットワークの扱いを記載します。
 - **認証ディレクトリの警告**: 隔離実行のサブスク接続に `config_dir` がない場合、`kotoyose-cli validate` と Console の provider 宣言ページに警告を表示します。
 

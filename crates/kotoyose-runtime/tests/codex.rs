@@ -197,3 +197,75 @@ emit({'jsonrpc':'2.0','method':'error','params':{'error':{'codexErrorInfo':'usag
         matches!(events.last(), Some(TurnEvent::Error { code, retryable: true, .. }) if code == "rate_limited")
     );
 }
+
+async fn assert_thread_start_sandbox(isolated: bool, surface: Surface, expected: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        &format!(
+            r#"
+v=read();reply(v,{{}})
+read()
+v=read()
+assert v['method']=='thread/start'
+assert v['params']['sandbox']=={expected:?}, v['params']
+reply(v,{{'thread':{{'id':'t'}}}})
+v=read();reply(v,{{'turn':{{'id':'u'}}}})
+emit({{'jsonrpc':'2.0','method':'turn/completed','params':{{'turn':{{'status':'completed'}}}}}})
+"#,
+        ),
+    );
+    let driver = CodexDriver {
+        binary,
+        auth: AuthConfig::Subscription {
+            config_dir: None,
+            home: None,
+        },
+    };
+    let mut req = request();
+    req.isolated = isolated;
+    req.surface = surface;
+    let events = collect(driver.run_turn(req).await.unwrap(), None).await;
+    success(&events, Some("t"));
+}
+
+#[tokio::test]
+async fn non_isolated_thread_start_uses_surface_sandbox() {
+    for (surface, expected) in [
+        (Surface::Read, "read-only"),
+        (Surface::Write, "workspace-write"),
+        (Surface::Full, "danger-full-access"),
+    ] {
+        assert_thread_start_sandbox(false, surface, expected).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn isolated_thread_start_disables_codex_sandbox() {
+    use kotoyose_runtime::isolation;
+
+    if !isolation::bwrap_available() {
+        eprintln!("bwrap is not available");
+        return;
+    }
+    let output = isolation::isolated_command("/bin/true", &[], None, Surface::Read, None)
+        .unwrap()
+        .output()
+        .await
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success()
+        && (error.contains("Operation not permitted")
+            || error.contains("No permissions to create new namespace")
+            || error.contains("Creating new namespace failed"))
+    {
+        eprintln!("bwrap execution unavailable: {error}");
+        return;
+    }
+    assert!(output.status.success(), "{error}");
+
+    for surface in [Surface::Read, Surface::Write] {
+        assert_thread_start_sandbox(true, surface, "danger-full-access").await;
+    }
+}
