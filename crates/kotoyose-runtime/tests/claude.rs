@@ -288,6 +288,8 @@ async fn assistant_message_usage_sets_context_tokens() {
             prompt_tokens: 2,
             completion_tokens: 3,
             cache_read_tokens: 1,
+            input_includes_cache: false,
+            cache_read_unknown: false,
             cache_write_tokens: 0,
             cost_usd: Some(0.01),
             context_tokens: Some(100),

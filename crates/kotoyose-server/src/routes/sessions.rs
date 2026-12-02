@@ -1,6 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
-use super::turns::{ADMIN_OWNER, busy};
+use super::turns::busy;
+use crate::ADMIN_OWNER;
 use crate::turns::Status;
 
 use axum::Json;
@@ -268,8 +269,6 @@ fn live_status(status: Status) -> Option<Status> {
     }
 }
 
-const REASONING_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-
 #[derive(Deserialize)]
 pub(crate) struct SettingsBody {
     conversation_key: String,
@@ -288,12 +287,7 @@ pub(crate) async fn put_session_settings(
             "conversation_key must not be empty",
         ));
     }
-    if body
-        .settings
-        .reasoning_effort
-        .as_deref()
-        .is_some_and(|effort| !REASONING_EFFORTS.contains(&effort))
-    {
+    if super::chat_settings::invalid_effort(body.settings.reasoning_effort.as_deref()) {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
             "invalid reasoning_effort",
@@ -413,8 +407,8 @@ pub async fn list_interactions(
         .into_iter()
         .map(|key| key.name)
         .collect();
-    if !owners.iter().any(|name| name == "admin") {
-        owners.push("admin".into());
+    if !owners.iter().any(|name| name == ADMIN_OWNER) {
+        owners.push(ADMIN_OWNER.into());
     }
     let filter = kotoyose_storage::InteractionListFilter {
         owners,

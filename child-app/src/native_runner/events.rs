@@ -30,9 +30,46 @@ pub(super) fn event_frame(event: TurnEvent, text: &mut String) -> Result<(&'stat
     })
 }
 
+pub(super) fn bounded_frame(
+    id: u32,
+    kind: &str,
+    mut payload: Value,
+) -> Result<crate::frame::Frame> {
+    let frame = crate::frame::Frame::try_new(id, kind, payload.clone());
+    if frame.is_ok() {
+        return frame;
+    }
+    match payload["type"].as_str() {
+        Some("tool_call") => payload["input"] = json!({"truncated": true}),
+        Some("tool_result") => {
+            payload["output"] = json!({"truncated": true});
+            // 旧形式の summary にもツール出力の全文が入る場合がある。
+            payload["summary"] = json!("");
+        }
+        _ => return frame,
+    }
+    crate::frame::Frame::try_new(id, kind, payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversize_tool_event_omits_details_and_keeps_identity() {
+        for (kind, field) in [("tool_call", "input"), ("tool_result", "output")] {
+            let mut payload = json!({"type": kind, "id": "tool"});
+            payload[field] = json!("x".repeat(crate::frame::MAX_RECORD));
+            if kind == "tool_result" {
+                payload["summary"] = payload[field].clone();
+            }
+            let frame = bounded_frame(7, kind, payload).unwrap();
+            let body: Value = frame.payload().unwrap();
+            assert_eq!(body["type"], kind);
+            assert_eq!(body["id"], "tool");
+            assert_eq!(body[field], json!({"truncated": true}));
+        }
+    }
 
     #[test]
     fn child_delta_keeps_block_when_known() {

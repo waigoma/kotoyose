@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-const DEFAULT_APPROVAL_TIMEOUT_SECONDS: u64 = 1800;
+pub(crate) const DEFAULT_APPROVAL_TIMEOUT_SECONDS: u64 = 1800;
 
 /// Pool 候補の直近の失敗・利用時刻。cooldown 中の候補は新規実行から除外する。
 #[derive(Default, Clone, serde::Serialize)]

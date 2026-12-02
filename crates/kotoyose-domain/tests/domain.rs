@@ -242,6 +242,8 @@ fn event_serialization_roundtrip() {
             prompt_tokens: 1,
             completion_tokens: 2,
             cache_read_tokens: 3,
+            input_includes_cache: false,
+            cache_read_unknown: false,
             cache_write_tokens: 4,
             cost_usd: Some(0.1),
             context_tokens: None,

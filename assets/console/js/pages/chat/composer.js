@@ -5,7 +5,7 @@ import { pathPicker } from "../../components/path-picker.js";
 import { aliasInfo, pickInitialModel, savePreferredModel, availableModels } from "./helpers.js";
 import { formatBytes, readAttachments } from "./attachments.js";
 
-const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+import { REASONING_EFFORTS } from "../../core/reasoning-effort.js";
 const CWD_INPUT_DEBOUNCE_MS = 250;
 
 function createSettingsSaver(chat) {
@@ -94,7 +94,7 @@ function buildOptions(chat, settingsSaver) {
   const cwdSlot = el("div", { class: "chat-cwd-slot" });
   const effortSelect = el("select", { class: "input", "aria-label": "Reasoning effort" },
     el("option", { value: "" }, "Default effort"),
-    ...EFFORT_LEVELS.map((lvl) => el("option", { value: lvl }, lvl)));
+    ...REASONING_EFFORTS.map((lvl) => el("option", { value: lvl }, lvl)));
   effortSelect.value = chat.effortValue || "";
   effortSelect.addEventListener("change", () => {
     chat.effortValue = effortSelect.value;

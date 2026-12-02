@@ -77,7 +77,7 @@ impl AgentDriver for Mock {
             }
             if req.model=="ok" { tokio::time::sleep(Duration::from_millis(100)).await; }
             if req.model=="hang" { std::future::pending::<()>().await; }
-            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
+            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,input_includes_cache: false,cache_read_unknown: false,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
             yield TurnEvent::Done {runtime_session_id:Some("native-id".into()),finish_reason:"stop".into()};
         }))
     }
@@ -301,6 +301,7 @@ async fn cancel_stops_detached_turn() {
     for _ in 0..3 {
         body.frame().await.unwrap().unwrap();
     }
+    let before_stop = chrono::Utc::now();
     let response = send(
         &app,
         request(
@@ -313,15 +314,25 @@ async fn cancel_stops_detached_turn() {
     .await;
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     assert_eq!(json_body(response).await["cancelled"], true);
+    let after_stop = chrono::Utc::now();
     assert!(attach(&app, &id, -1).await.contains("[DONE]"));
     assert!(dropped.load(Ordering::SeqCst));
-    assert_eq!(interaction_status(&state).await, "failed");
+    let row = state
+        .sessions
+        .get_session_detail("conversation", None, None, Some("admin"))
+        .await
+        .unwrap()
+        .unwrap()
+        .interactions
+        .remove(0);
+    assert_eq!(row.status, "failed");
+    assert!((before_stop..=after_stop).contains(&row.completed_at.unwrap()));
 }
 
 #[tokio::test]
 async fn turn_started_frame_first() {
     let (state, _) = state(config(), false);
-    let app = build_router(state);
+    let app = build_router(state.clone());
     let response = send(&app, detached("fast")).await;
     let id = turn_id(&response);
     let first = response
@@ -346,16 +357,33 @@ async fn turn_started_frame_first() {
     assert_eq!(payload["conversation_key"], "conversation");
     assert!(payload["interaction_id"].is_i64());
     assert_eq!(payload["context_breakdown"]["mcp_servers"], json!([]));
+    let row = state
+        .sessions
+        .find_by_id(payload["interaction_id"].as_i64().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.metadata["context_breakdown"],
+        payload["context_breakdown"]
+    );
 }
 
 #[tokio::test]
-async fn secret_in_tool_input_redacted_in_replay() {
+async fn secret_in_tool_input_redacted_in_replay_and_storage() {
     let (state, _) = state(config(), false);
-    let app = build_router(state);
+    let app = build_router(state.clone());
     let response = send(&app, detached("fast")).await;
     let replay = attach(&app, &turn_id(&response), -1).await;
     assert!(replay.contains("[REDACTED]"));
     assert!(!replay.contains("sk-ant-private-token"));
+    let listing =
+        json_body(send(&app, request("GET", "/admin/chat/turns", json!({}), None)).await).await;
+    let id = listing["turns"][0]["interaction_id"].as_i64().unwrap();
+    let events = state.sessions.list_events(id).await.unwrap();
+    let stored = serde_json::to_string(&events).unwrap();
+    assert!(stored.contains("[REDACTED]"));
+    assert!(!stored.contains("sk-ant-private-token"));
 }
 
 #[tokio::test]
@@ -498,7 +526,7 @@ async fn cancel_requires_csrf_and_releases_conversation() {
 #[tokio::test]
 async fn panicking_detached_driver_finishes_subscriptions_and_releases_lock() {
     let (state, _) = state(config(), false);
-    let app = build_router(state);
+    let app = build_router(state.clone());
     let response = send(&app, detached("panic")).await;
     let id = turn_id(&response);
     let original = tokio::time::timeout(Duration::from_secs(2), response.into_body().collect())
@@ -513,6 +541,13 @@ async fn panicking_detached_driver_finishes_subscriptions_and_releases_lock() {
     let listing =
         json_body(send(&app, request("GET", "/admin/chat/turns", json!({}), None)).await).await;
     assert_eq!(listing["turns"][0]["status"], "failed");
+    let row = state
+        .sessions
+        .find_by_id(listing["turns"][0]["interaction_id"].as_i64().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.error_message.as_deref(), Some("turn execution failed"));
     let replacement = send(&app, detached("fast")).await;
     assert_ne!(turn_id(&replacement), id);
 }
@@ -542,6 +577,9 @@ async fn detached_pool_retries_first_event_error_and_records_cooldown() {
         .map(|data| serde_json::from_str(data).unwrap())
         .collect();
     assert_eq!(frames[0]["requested"], "pool");
+    let listing =
+        json_body(send(&app, request("GET", "/admin/chat/turns", json!({}), None)).await).await;
+    assert_eq!(listing["turns"][0]["requested_pool"], "pool");
     assert!(frames[0].get("context_breakdown").is_none());
     assert_eq!(frames[1]["model"], "pool");
     let chunks: Vec<_> = frames[2..]

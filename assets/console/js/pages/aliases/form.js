@@ -6,7 +6,7 @@ import { checkbox, field, formSection, orderedCheckGroup, selectInput, textInput
 import { pathField } from "../../components/path-picker.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
 
-export const REASONING_EFFORTS = ["", "none", "minimal", "low", "medium", "high", "xhigh"];
+import { REASONING_EFFORTS } from "../../core/reasoning-effort.js";
 export const SURFACES = ["read", "write", "full"];
 export const APPROVALS = ["auto", "client"];
 export const SKILLS_MODES = ["index", "inline"];
@@ -90,7 +90,7 @@ export function aliasControls(value, config, children = []) {
       selectControl("connection", "Connection", value.connection || connections[0] || "", connections, "Credentials and provider used for requests."),
       textControl("model", "Model", value.model, { required: true, helpText: "Model id as the provider names it." }),
       textControl("description", "Description", value.description, { nullable: true, helpText: "Shown in lists and model pickers." }),
-      selectControl("reasoning_effort", "Reasoning effort", value.reasoning_effort || "", REASONING_EFFORTS, "How much the model thinks before answering. Providers that do not support it ignore it.",
+      selectControl("reasoning_effort", "Reasoning effort", value.reasoning_effort || "", ["", ...REASONING_EFFORTS], "How much the model thinks before answering. Providers that do not support it ignore it.",
         { nullable: true }),
     ]],
     ["Execution", "Where the agent runs and what it may touch.", [

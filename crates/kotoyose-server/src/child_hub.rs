@@ -594,6 +594,12 @@ impl ChildHub {
                         tx.send(TurnEvent::Usage {
                             prompt_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
                             completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
+                            cache_read_unknown: usage["cache_read_unknown"]
+                                .as_bool()
+                                .unwrap_or_else(|| usage["cache_read_tokens"].as_u64().is_none()),
+                            input_includes_cache: usage["input_includes_cache"]
+                                .as_bool()
+                                .unwrap_or(false),
                             cache_read_tokens: usage["cache_read_tokens"].as_u64().unwrap_or(0),
                             cache_write_tokens: usage["cache_write_tokens"].as_u64().unwrap_or(0),
                             cost_usd: usage["cost_usd"].as_f64(),
@@ -622,7 +628,7 @@ impl ChildHub {
             Ok(Some(event))
         }
         .await;
-        let event = match parsed {
+        let mut event = match parsed {
             Ok(Some(event)) => event,
             Ok(None) => return Ok(()),
             Err(error) => TurnEvent::Error {
@@ -632,6 +638,7 @@ impl ChildHub {
             },
         };
         // 終了済み stream の送信失敗も接続全体へ伝播させない。
+        kotoyose_runtime::drivers::cap_tool_event(&mut event);
         let _ = tx.send(event).await;
 
         Ok(())

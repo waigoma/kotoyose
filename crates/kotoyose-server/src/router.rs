@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{MethodRouter, delete, get, post, put};
 use tower_http::trace::TraceLayer;
 
 use crate::console;
@@ -36,21 +36,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/admin/sessions/settings",
-            get(sessions::admin_session_detail)
-                .delete(sessions::delete_admin_session)
-                .put(sessions::put_session_settings),
+            admin_session().put(sessions::put_session_settings),
         )
         .route(
             "/admin/sessions/title",
-            get(sessions::admin_session_detail)
-                .delete(sessions::delete_admin_session)
-                .put(sessions::put_session_title),
+            admin_session().put(sessions::put_session_title),
         )
         .route("/admin/sessions", get(sessions::list_admin_sessions))
-        .route(
-            "/admin/sessions/{*conversation_key}",
-            get(sessions::admin_session_detail).delete(sessions::delete_admin_session),
-        )
+        .route("/admin/sessions/{*conversation_key}", admin_session())
         .route("/admin/interactions", get(sessions::list_interactions))
         .route(
             "/admin/interactions/{id}",
@@ -108,15 +101,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/v1/sessions/continue", post(sessions_continue::client))
         .route(
             "/admin/sessions/continue",
-            get(sessions::admin_session_detail)
-                .delete(sessions::delete_admin_session)
-                .post(sessions_continue::admin),
+            admin_session().post(sessions_continue::admin),
         )
         .route(
             "/admin/sessions/handoff-preview",
-            get(sessions::admin_session_detail)
-                .delete(sessions::delete_admin_session)
-                .post(sessions_continue::preview),
+            admin_session().post(sessions_continue::preview),
         )
         .route("/child/ws", get(children::websocket))
         .route("/admin/children", get(children::list))
@@ -235,4 +224,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+fn admin_session() -> MethodRouter<Arc<AppState>> {
+    get(sessions::admin_session_detail).delete(sessions::delete_admin_session)
 }

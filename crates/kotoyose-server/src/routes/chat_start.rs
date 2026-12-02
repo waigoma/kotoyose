@@ -1,5 +1,5 @@
 use super::{
-    chat_execution::{ExecutionContext, extract_prompt_text},
+    chat_context::{ExecutionContext, extract_prompt_text},
     chat_prepare::{PreparedCandidate, effective_skills_mode, expand_home},
 };
 use kotoyose_domain::{Driver, Placement, SkillsMode, Surface};
@@ -16,6 +16,7 @@ pub(super) async fn start_candidate(
     let connection = &config.connections[&alias.connection];
     let PreparedCandidate {
         request: req,
+        approval_timeout_seconds,
         system,
         skill_trees,
         capability,
@@ -28,7 +29,7 @@ pub(super) async fn start_candidate(
             let mut preset = json!({
                 "route": alias.connection,
                 "on": format!("child:{child}"),
-                "approval_timeout_seconds": state.approvals.timeout().as_secs(),
+                "approval_timeout_seconds": approval_timeout_seconds,
                 "bare": alias.bare, "allow_cwd_override": alias.allow_cwd_override,
                 "cwd_allowed_roots": alias.cwd_allowed_roots, "mcp_refs": alias.mcps,
             });

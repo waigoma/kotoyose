@@ -82,6 +82,8 @@ async fn bearer_stream_and_usage() {
         e,
         TurnEvent::Usage {
             prompt_tokens: 3,
+            input_includes_cache: true,
+            cache_read_unknown: true,
             completion_tokens: 4,
             context_tokens: None,
             context_window: None,

@@ -350,6 +350,8 @@ async fn token_usage_sets_context_fields() {
             prompt_tokens: 2500,
             completion_tokens: 200,
             cache_read_tokens: 500,
+            input_includes_cache: true,
+            cache_read_unknown: false,
             context_tokens: Some(1200),
             context_window: Some(272000),
             ..

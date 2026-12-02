@@ -7,13 +7,14 @@ Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から�
 ### 破壊的変更・挙動の変更
 
 - **デタッチ実行時の認可後エラー表現**: `POST /admin/chat/completions` に `X-Kotoyose-Detach: 1` を指定してターンを受理した後に発生したエラーは、HTTP ステータスではなくストリーム内の `error` イベントとして配信します。
-- **承認タイムアウト設定の厳格化**: `config.yml` の `settings.approval_timeout_seconds` で `null` や 0 以下を指定した場合は検証エラーとして拒否するようにしました。Child へのターン開始プリセット (`preset.approval_timeout_seconds`) にもこの設定値を渡します。
+- **承認待機時間**: 2.2 で `config.yml` に `settings.approval_timeout_seconds` を追加しました。既定値は全 principal で 120 秒から 1800 秒になり、`/v1` の `x-kotoyose-approvals` 利用者にも適用されます。ターン開始時の設定値を使い、Child にも渡します。承認待機時間は alias の `timeout_seconds` に算入しません。
+- **`/v1/chat/completions` のチャンク配信**: 伏せ字処理が保留しているテキストの末尾をツールや承認のイベントに先立って配信します。テキストの内容は同一で、標準チャンクの分割や配信タイミングが変わる場合があります。
 - **`/v1` セッション一覧と詳細の集計変更**: `GET /v1/sessions` では、`runtime_session_id` を持たない停止済み／失敗済みインタラクションを同じ会話の最新ランタイムグループへ折りたたみます。また、`runtime_session_id`（または `claude_session_id`）や `provider` を指定したセッション詳細取得では既定でサブエージェント行を除外し、`include_subagents=true` を付けた場合のみ含めます。
 - **デタッチされた pool ターンのヘッダー**: pool を指定したデタッチターンでは、応答開始時に候補が未確定であるため `x-resolved-model` レスポンスヘッダーを送信しません。解決後のモデル名は `GET /admin/chat/turns` の `resolved_model` と後続チャンクから取得できます。
 
 ### アップグレード / ロールバック時の注意
 
-- **ロールバック前の SQL 実行**: 本版のスキーマ変更により `kotoyose.interactions.provider` が NULL 許容になりました。`2.1.x` へダウングレードする前に、PostgreSQL 上で次の SQL を実行してください。
+- **ロールバック前の SQL 実行**: 本版のスキーマ変更により `kotoyose.interactions.provider` が NULL 許容になりました。`2.1.x` へダウングレードする前に、PostgreSQL 上で次の SQL を参考に、NULL の行に適切な provider を設定してください。例の `claude` は仮の値です。pool によっては `codex` や `agy` の行も含まれます。
 
 ```sql
 UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
@@ -24,11 +25,13 @@ UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 - **接続から切り離したターン実行**: Console の Chat は `X-Kotoyose-Detach: 1` でターンを起動し、別の会話や他の Console 画面へ移動してもサーバー側で実行を継続します。画面へ戻ると `GET /admin/chat/turns/{turn_id}/events?after_seq=...` で記録済みイベントを再生してライブ配信に再接続します。完了・失敗後のイベント履歴は **60 秒間** 保持されます。
 - **Stop と二重実行の防止**: 最初のイベントが届く前に `Stop` を押した場合でも、ターン ID 受領後に `POST /admin/chat/turns/{turn_id}/cancel` を送信して停止できます。同一会話でターン実行中に別のターンを開始しようとすると `409` (`turn_in_progress`) を返します。サイドバーには実行中・承認待ち・未読完了・失敗の状態バッジを表示し、別画面や非表示タブではブラウザ通知を出します。
 - **Chat / Trajectory / Context タブとステータスバー**: 上部に `Chat` / `Trajectory` / `Context` の 3 タブを追加しました（選択状態は会話ごとに保持）。`Trajectory` ではターン単位の時系列イベントと詳細を確認でき、`Context` ではコンテキスト占有率と内訳（System prompt / Skills / Sandbox note / MCP servers / Conversation and CLI internals）を表示します。下部のステータスバーにはターン数、ツールステップ数、`tok/s`、合計・キャッシュ済みトークン数、キャッシュヒット率、コンテキスト占有率を表示します。
-- **セッション設定と会話削除**: `PUT /admin/sessions/settings` で会話ごとの `cwd` と `reasoning_effort` を保存し、ヘッダーのチップ表示と再読込後の復元に対応しました。`DELETE /admin/sessions/{key}` は所有者をまたいで会話全体とランタイムセッションキャッシュを完全に削除します（物理削除のため元に戻せません。同じ会話でターンが実行中の間は `409 turn_in_progress` を返します）。
+- **セッション設定と会話削除**: `PUT /admin/sessions/settings` で会話ごとの `cwd` と `reasoning_effort` を保存し、ヘッダーのチップ表示と再読込後の復元に対応しました。`DELETE /admin/sessions/{key}` は所有者をまたいで会話全体とランタイムセッションキャッシュを完全に削除します（物理削除のため元に戻せません。同じ会話でターンが実行中の間は `409 turn_in_progress` を返します）。`?runtime_session_id=…` を指定すると対象グループだけを削除し、ランタイムの再開マッピングを保持します。Console はこのクエリを使用しません。
+- **履歴と再接続**: 遅い購読者もすべての保存済みイベントを順番に受信し、回線断の再試行には上限があります。実行失敗を停止と区別し、停止時刻とコンテキスト内訳を履歴に保存します。provider 未確定の行は同じ会話の最新 provider グループにまとめます。
+- **Console**: Codex / OpenAI のキャッシュ済みトークンの重複計上を修正しました。停止要求が拒否された場合は再試行でき、狭い画面で会話を再表示した際は最新メッセージまで移動します。チャットと alias の設定画面で同じ推論 effort を選べます。ターン開始時に無効な Console の effort を指定すると `422` を返します。
 
 ### イベント・ツール可視化・プロバイダー拡張
 
-- **ツールの入出力と差分**: `TurnEvent::ToolCall` に `input`、`TurnEvent::ToolResult` に `output`（テキスト・差分・`truncated` フラグ）、`TurnEvent::Usage` に `context_tokens` / `context_window` を追加しました。全文字列は既存の `output_guard` による伏せ字処理とサイズ上限（入力・出力の各文字列 64 KiB、差分合計 256 KiB）を適用し、ライブ表示と履歴表示の両方で差分・折りたたみ付き出力を描画します。`timeline.js` のイベント照合キー不整合と `thinking_delta` の分割表示も修正しました。
+- **ツールの入出力と差分**: `TurnEvent::ToolCall` に `input`、`TurnEvent::ToolResult` に `output`（テキスト・差分・`truncated` フラグ）、`TurnEvent::Usage` に `context_tokens` / `context_window` を追加しました。全文字列は既存の `output_guard` による伏せ字処理とサイズ上限（入力・出力の各文字列 64 KiB、シリアライズ済み入力・差分それぞれの合計 256 KiB）を適用し、ライブ表示と履歴表示の両方で差分・折りたたみ付き出力を描画します。Child の上限を超えるフレームはツールの詳細を省略して実行を続けます。`timeline.js` のイベント照合キー不整合と `thinking_delta` の分割表示も修正しました。
 - **テキストブロック境界**: `TurnEvent::TextDelta` に任意フィールド `block` を追加し、拡張ストリームではブロック切替時に `event: kotoyose` の `text_block_start` フレームを配信します。`/v1/chat/completions` の標準 OpenAI チャンク形式は従来どおり変わりません。
 
 ## 2.1.0 (2026-12-02)

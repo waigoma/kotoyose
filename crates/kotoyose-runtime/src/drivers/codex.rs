@@ -358,12 +358,14 @@ fn token_usage(token_usage: &Value) -> Option<TurnEvent> {
 
     let mut event = usage(totals);
     if let TurnEvent::Usage {
+        input_includes_cache,
         context_tokens,
         context_window,
         ..
     } = &mut event
     {
         // inputTokens はキャッシュ済みの入力トークンを含む。
+        *input_includes_cache = true;
         *context_tokens = last["inputTokens"].as_u64();
         *context_window = token_usage["modelContextWindow"].as_u64();
     }

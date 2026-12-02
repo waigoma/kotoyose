@@ -82,7 +82,16 @@ export function mergeUsage(prev, next) {
       hasField = true;
     }
   }
-  return hasField ? merged : null;
+  if ((next?.input_includes_cache ?? prev?.input_includes_cache) === true) {
+    merged.input_includes_cache = true;
+  }
+  const cacheReadUnknown = next?.cache_read_unknown === true
+    || (finiteNumber(next?.cache_read_tokens) === null && prev?.cache_read_unknown === true);
+  if (cacheReadUnknown) {
+    delete merged.cache_read_tokens;
+    merged.cache_read_unknown = true;
+  }
+  return hasField || cacheReadUnknown ? merged : null;
 }
 
 function usageFromTurnFields(turn) {
@@ -153,6 +162,7 @@ export function extractTurnSummary(turn, rawEvents = null, { eventsKnown = true 
   let usage = usageFromTurnFields(turn);
   let contextBreakdown = rec?.contextBreakdown
     || turn?.context_breakdown
+    || turn?.metadata?.context_breakdown
     || turn?.contextBreakdown
     || null;
   let stepCount = 0;
@@ -341,19 +351,20 @@ export function computeSessionMetrics(turns = [], eventsByTurnId = null, { memo 
     if (!u) continue;
     latestUsage = u;
 
-    const p = finiteNumber(u.prompt_tokens);
+    const prompt = finiteNumber(u.prompt_tokens);
     const c = finiteNumber(u.completion_tokens);
     const cr = finiteNumber(u.cache_read_tokens);
     const cw = finiteNumber(u.cache_write_tokens);
+    const p = prompt === null ? null : UNCACHED_INPUT[String(u.input_includes_cache === true)](prompt, cr);
     if (p !== null || c !== null || cr !== null || cw !== null) {
       hasAnyTokens = true;
       totalTokensSum += (p ?? 0) + (c ?? 0) + (cr ?? 0) + (cw ?? 0);
     }
-    if (p !== null) promptSum += p;
     if (cr !== null) {
+      promptSum += p ?? 0;
+      cacheWriteSum += cw ?? 0;
       cacheReadSum = (cacheReadSum ?? 0) + cr;
     }
-    if (cw !== null) cacheWriteSum += cw;
   }
 
   const lastTurn = turnSummaries.length > 0 ? turnSummaries[turnSummaries.length - 1] : null;
@@ -386,3 +397,8 @@ export function computeSessionMetrics(turns = [], eventsByTurnId = null, { memo 
     turnSummaries,
   };
 }
+
+const UNCACHED_INPUT = Object.freeze({
+  true: (prompt, read) => Math.max(0, prompt - (read ?? 0)),
+  false: (prompt) => prompt,
+});

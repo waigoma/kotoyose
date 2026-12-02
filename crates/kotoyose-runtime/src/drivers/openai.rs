@@ -117,7 +117,13 @@ impl AgentDriver for OpenAiDriver {
                             }
                         }
                     }
-                    if value["usage"].is_object() { yield super::usage(&value["usage"]); }
+                    if value["usage"].is_object() {
+                        let mut usage = super::usage(&value["usage"]);
+                        if let TurnEvent::Usage { input_includes_cache, .. } = &mut usage {
+                            *input_includes_cache = true;
+                        }
+                        yield usage;
+                    }
                 }
                 if done { break; }
             }

@@ -40,33 +40,38 @@ pub struct SessionSelection<'a> {
 type RouteGroups = BTreeMap<(String, Option<String>, Option<String>), Vec<InteractionRecord>>;
 
 pub(super) fn group_sessions(rows: impl IntoIterator<Item = InteractionRecord>) -> RouteGroups {
-    let mut conversations: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    let mut conversations: BTreeMap<_, Vec<InteractionRecord>> = BTreeMap::new();
     for row in rows {
         if let Some(key) = &row.conversation_key {
-            conversations
-                .entry((key.clone(), row.provider.clone()))
-                .or_default()
-                .push(row);
+            conversations.entry(key.clone()).or_default().push(row);
         }
     }
     let mut groups = BTreeMap::new();
-    for ((key, provider), mut rows) in conversations {
+    for (key, mut rows) in conversations {
         rows.sort_by_key(|row| (row.received_at, row.id));
-        let latest_runtime = rows
-            .iter()
-            .rev()
-            .find_map(InteractionRecord::runtime)
-            .map(str::to_owned);
-        // ID を持たない行だけを最新の fork に寄せる。
+        let latest_provider = rows.iter().rev().find_map(|row| row.provider.clone());
+        let mut by_provider: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for row in rows {
-            let runtime = row
-                .runtime()
-                .map(str::to_owned)
-                .or_else(|| latest_runtime.clone());
-            groups
-                .entry((key.clone(), provider.clone(), runtime))
-                .or_insert_with(Vec::new)
-                .push(row);
+            let provider = row.provider.clone().or_else(|| latest_provider.clone());
+            by_provider.entry(provider).or_default().push(row);
+        }
+        for (provider, rows) in by_provider {
+            let latest_runtime = rows
+                .iter()
+                .rev()
+                .find_map(InteractionRecord::runtime)
+                .map(str::to_owned);
+            // ID を持たない行だけを最新の fork に寄せる。
+            for row in rows {
+                let runtime = row
+                    .runtime()
+                    .map(str::to_owned)
+                    .or_else(|| latest_runtime.clone());
+                groups
+                    .entry((key.clone(), provider.clone(), runtime))
+                    .or_insert_with(Vec::new)
+                    .push(row);
+            }
         }
     }
     groups
@@ -81,19 +86,19 @@ fn select_rows(
         row.conversation_key.as_deref() == Some(key)
             && row.deleted_at.is_none()
             && selection.subagents.includes(row)
-            && selection
-                .provider
-                .is_none_or(|provider| row.provider.as_deref() == Some(provider))
             && match selection.scope {
                 SessionScope::All => true,
                 SessionScope::Owner(owner) => row.api_key_name.as_deref() == owner,
             }
     }))
     .into_iter()
-    .filter(|((_, _, runtime), _)| {
+    .filter(|((_, provider, runtime), _)| {
         selection
-            .runtime
-            .is_none_or(|id| runtime.as_deref() == Some(id))
+            .provider
+            .is_none_or(|id| provider.as_deref() == Some(id))
+            && selection
+                .runtime
+                .is_none_or(|id| runtime.as_deref() == Some(id))
     })
     .flat_map(|(_, rows)| rows)
     .collect();
@@ -135,6 +140,9 @@ impl SessionRepository {
             return Ok(None);
         }
         let mut summary = self.summarize(&rows).await?;
+        if let Some(provider) = selection.provider {
+            summary.provider = Some(provider.into());
+        }
         if let Some(runtime) = selection.runtime {
             summary.runtime_session_id = Some(runtime.into());
         }

@@ -221,3 +221,21 @@ test("contextOccupancyTone uses shared 75/90 threshold table and formatCompactTo
   assert.equal(formatCompactTokens(511644), "512k");
   assert.equal(formatCompactTokens(488000), "488k");
 });
+
+test("inclusive input counts cached tokens once and unknown reads do not dilute cache hits", () => {
+  const metrics = computeSessionMetrics([
+    { usage: { prompt_tokens: 100, completion_tokens: 5, cache_read_tokens: 90, input_includes_cache: true } },
+    { usage: { prompt_tokens: 200, cache_read_tokens: 0, cache_read_unknown: true } },
+  ]);
+  assert.equal(metrics.totalTokens, 305);
+  assert.equal(metrics.cacheHitPercent, 90);
+});
+
+test("history reads the context breakdown from interaction metadata", () => {
+  const result = computeSessionMetrics([{
+    usage: { context_tokens: 90, context_window: 200 },
+    metadata: { context_breakdown: { system_prompt_tokens: 12, mcp_servers: ["fs"] } },
+  }]);
+  assert.equal(result.breakdown.rows[0].tokens, 12);
+  assert.deepEqual(result.breakdown.mcpServers, ["fs"]);
+});

@@ -1,4 +1,4 @@
-use super::turns::EventFrames;
+use super::chat_headers::EventFrames;
 use crate::{error::AppError, turns::TextBlocks};
 use axum::{
     Json,

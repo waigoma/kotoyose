@@ -273,6 +273,7 @@ export function mountStream(chat) {
 
   function renderRecord(conversationKey, record) {
     if (!chat.isAlive() || chat.conversationKey !== conversationKey || !record) return;
+    if (record.cancelError) chat.errorArea.replaceChildren(errorLine(record.cancelError));
     chat.reconcileLiveTurn?.(record);
     if (isAlreadyInHistory(chat, record)) {
       maybeRefreshInsights(record);

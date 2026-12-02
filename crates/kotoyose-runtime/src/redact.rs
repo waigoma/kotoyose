@@ -44,6 +44,29 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
     tokens.replace_all(&text, REDACTED).into_owned()
 }
 
+/// 途中で切られた文字列の末尾に残った秘密値の接頭部を伏せる。
+pub fn redact_truncated_suffix(text: &str, secrets: &[String]) -> String {
+    let mut cut = text.len();
+    for secret in ordered_secrets(secrets) {
+        for (len, _) in secret.char_indices().rev() {
+            if len > 0 && text.ends_with(&secret[..len]) {
+                cut = cut.min(text.len() - len);
+                break;
+            }
+        }
+    }
+    for prefix in ["-----BEGIN ", "Bearer ", "AKIA", "AIza", "eyJ", "glpat-"] {
+        if let Some(start) = text.rfind(prefix) {
+            cut = cut.min(start);
+        }
+    }
+    if cut == text.len() {
+        text.to_owned()
+    } else {
+        format!("{}{REDACTED}", &text[..cut])
+    }
+}
+
 /// Check の文字列フィールドを秘匿化する。1–2 文字の秘密値はフィールド全体の一致時だけ伏せる。
 /// 通常の turn ストリームの閾値には影響しない。
 pub fn redact_check(text: &str, secrets: &[String]) -> String {

@@ -117,6 +117,10 @@ fn text(v: &serde_json::Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().into()
 }
 fn usage(v: &serde_json::Value) -> TurnEvent {
+    let cache_read = v["cache_read_input_tokens"]
+        .as_u64()
+        .or(v["cachedInputTokens"].as_u64())
+        .or(v["prompt_tokens_details"]["cached_tokens"].as_u64());
     TurnEvent::Usage {
         prompt_tokens: v["input_tokens"]
             .as_u64()
@@ -128,11 +132,9 @@ fn usage(v: &serde_json::Value) -> TurnEvent {
             .or(v["outputTokens"].as_u64())
             .or(v["completion_tokens"].as_u64())
             .unwrap_or(0),
-        cache_read_tokens: v["cache_read_input_tokens"]
-            .as_u64()
-            .or(v["cachedInputTokens"].as_u64())
-            .or(v["prompt_tokens_details"]["cached_tokens"].as_u64())
-            .unwrap_or(0),
+        cache_read_tokens: cache_read.unwrap_or(0),
+        cache_read_unknown: cache_read.is_none(),
+        input_includes_cache: false,
         cache_write_tokens: v["cache_creation_input_tokens"].as_u64().unwrap_or(0),
         cost_usd: None,
         context_tokens: None,
@@ -140,20 +142,29 @@ fn usage(v: &serde_json::Value) -> TurnEvent {
     }
 }
 
-const TOOL_STRING_MAX_BYTES: usize = 64 * 1024;
+pub const TOOL_STRING_MAX_BYTES: usize = 64 * 1024;
 const TOOL_DIFFS_MAX_BYTES: usize = 256 * 1024;
-const TOOL_INPUT_TRUNCATION_MARKER: &str = "…[truncated]";
+pub const TOOL_INPUT_TRUNCATION_MARKER: &str = "…[truncated]";
 
 /// 入力の構造を保ち、上限を超える文字列値に切り詰めマーカーを付ける。
 pub fn cap_tool_input(mut v: Value) -> Value {
     cap_input_strings(&mut v);
+    if serde_json::to_vec(&v).expect("tool input JSON").len() > TOOL_DIFFS_MAX_BYTES {
+        return serde_json::json!({"truncated": true});
+    }
     v
 }
 
 fn cap_input_strings(value: &mut Value) {
     match value {
         Value::String(text) => {
-            if cap_tool_string(text) {
+            if !text
+                .strip_suffix(TOOL_INPUT_TRUNCATION_MARKER)
+                .is_some_and(|text| {
+                    (TOOL_STRING_MAX_BYTES - 3..=TOOL_STRING_MAX_BYTES).contains(&text.len())
+                })
+                && cap_tool_string(text)
+            {
                 text.push_str(TOOL_INPUT_TRUNCATION_MARKER);
             }
         }
@@ -197,6 +208,15 @@ fn cap_tool_string(text: &mut String) -> bool {
     }
     text.truncate(text.floor_char_boundary(TOOL_STRING_MAX_BYTES));
     true
+}
+
+/// ツール詳細を配信上限に収める。
+pub fn cap_tool_event(event: &mut TurnEvent) {
+    match event {
+        TurnEvent::ToolCall { input, .. } => *input = input.take().map(cap_tool_input),
+        TurnEvent::ToolResult { output, .. } => *output = output.take().map(cap_tool_output),
+        _ => {}
+    }
 }
 
 #[cfg(test)]

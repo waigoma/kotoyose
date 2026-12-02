@@ -383,7 +383,6 @@ test("reopen_attaches_from_last_seq", async () => {
       sse.push(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-reopen", interaction_id: 55, conversation_key: "chat:reopen" })}\n\n`);
       sse.push(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: "First " } }] })}\n\n`);
       sse.push(`id: 2\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Second " } }] })}\n\n`);
-      sse.push(`data: ${JSON.stringify({ error: { code: "lagged", message: "subscriber lagged" } })}\n\n`);
       sse.close();
     } else {
       sse.push(`id: 2\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Second " } }] })}\n\n`);
@@ -399,7 +398,7 @@ test("reopen_attaches_from_last_seq", async () => {
   await new Promise((r) => setTimeout(r, 20));
   await flush();
 
-  assert.equal(attachCalls.length, 2, "Should reconnect after lagged frame");
+  assert.equal(attachCalls.length, 2, "Should reconnect after premature EOF");
   assert.deepEqual(attachCalls, [
     { turnId: "t-reopen", afterSeq: -1 },
     { turnId: "t-reopen", afterSeq: 2 },

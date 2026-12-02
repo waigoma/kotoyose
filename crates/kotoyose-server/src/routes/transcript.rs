@@ -8,6 +8,7 @@ use kotoyose_storage::{
 };
 use serde_json::json;
 use std::{
+    panic::AssertUnwindSafe,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -16,6 +17,7 @@ use tokio::{sync::mpsc, time::Instant};
 const FLUSH_EVENT_COUNT: usize = 25;
 const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 const CANCELLED: &str = "turn cancelled or incomplete";
+const INCOMPLETE: &str = "runtime stream ended without completion";
 
 enum Write {
     Event(InteractionEventRow),
@@ -28,7 +30,7 @@ enum Outcome {
         tokens: (Option<i32>, Option<i32>),
         runtime_session_id: Option<String>,
     },
-    Failed(String),
+    Failed(String, chrono::DateTime<chrono::Utc>),
 }
 
 async fn flush(
@@ -68,7 +70,7 @@ async fn write_events(
             }
             None => {
                 flush(sessions, id, &mut events).await?;
-                return Ok(Outcome::Failed(CANCELLED.into()));
+                return Ok(Outcome::Failed(CANCELLED.into(), chrono::Utc::now()));
             }
         }
 
@@ -157,8 +159,11 @@ async fn persist(
                     )
                     .await?;
             }
-            Outcome::Failed(message) => {
-                state.sessions.record_failed(id, &message).await?;
+            Outcome::Failed(message, finished_at) => {
+                state
+                    .sessions
+                    .record_failed_at(id, &message, finished_at)
+                    .await?;
             }
         }
         Ok(())
@@ -195,21 +200,22 @@ pub(super) fn recorded_stream(
     record: InteractionRecord,
     cache_key: String,
 ) -> TurnStream {
-    record_stream(state, stream, record, cache_key, None)
+    record_stream(state, stream, record, cache_key, None, None)
 }
 
 pub(super) fn record_stream(
     state: Arc<AppState>,
-    mut stream: TurnStream,
+    stream: TurnStream,
     record: InteractionRecord,
     cache_key: String,
     resolved: Option<Arc<OnceLock<RecordedRoute>>>,
+    live: Option<Arc<crate::turns::LiveTurn>>,
 ) -> TurnStream {
     let owner = record.api_key_name.clone();
     let (send, queue) = mpsc::unbounded_channel();
     let writer_state = state.clone();
     // 受信側が順序と最終状態を管理する。body の破棄時は送信側が閉じ、残りを保存する。
-    let writer = tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         let result = persist(&writer_state, record, cache_key, resolved, queue).await;
         if let Err(error) = &result {
             tracing::error!(%error, "turn persistence failed");
@@ -221,7 +227,12 @@ pub(super) fn record_stream(
         let mut seq = 0..;
         let mut text = String::new();
         let mut tokens = (None, None);
-        while let Some(event) = stream.next().await {
+        let mut stream = AssertUnwindSafe(stream).catch_unwind();
+        while let Some(next) = stream.next().await {
+            let event = next.unwrap_or_else(|_| {
+                tracing::error!("turn execution panicked");
+                crate::turns::internal_error()
+            });
             if let TurnEvent::PermissionRequest { request_id, .. } = &event
                 && let Some(owner) = &owner
             {
@@ -257,11 +268,19 @@ pub(super) fn record_stream(
                     tokens,
                     runtime_session_id: runtime_session_id.clone(),
                 }),
-                TurnEvent::Error { message, .. } => Some(Outcome::Failed(message.clone())),
+                TurnEvent::Error { code, message, .. } => {
+                    let stopped_at = live.as_ref().and_then(|turn| turn.stopped_at.get().copied());
+                    let finished_at = match code.as_str() {
+                        "cancelled" => stopped_at.unwrap_or_else(chrono::Utc::now),
+                        _ => chrono::Utc::now(),
+                    };
+                    Some(Outcome::Failed(message.clone(), finished_at))
+                }
+
                 _ => None,
             };
             if let Some(outcome) = outcome {
-                if send.send(Write::Finish(outcome)).is_ok() && matches!(writer.await, Ok(Ok(()))) {
+                if send.send(Write::Finish(outcome)).is_ok() && matches!((&mut writer).await, Ok(Ok(()))) {
                     yield event;
                     return;
                 }
@@ -269,10 +288,14 @@ pub(super) fn record_stream(
             }
             yield event;
         }
-        if send.is_closed() {
-            yield TurnEvent::Error {code:"storage_error".into(),message:"turn persistence failed".into(),retryable:false};
+        // ここでキューが閉じている場合、切断ではなく保存側で失敗している。
+        if !send.is_closed()
+            && send.send(Write::Finish(Outcome::Failed(INCOMPLETE.into(), chrono::Utc::now()))).is_ok()
+            && matches!(writer.await, Ok(Ok(())))
+        {
+            yield TurnEvent::Error {code:"incomplete_stream".into(),message:INCOMPLETE.into(),retryable:false};
         } else {
-            yield TurnEvent::Error {code:"incomplete_stream".into(),message:"runtime stream ended without completion".into(),retryable:false};
+            yield TurnEvent::Error {code:"storage_error".into(),message:"turn persistence failed".into(),retryable:false};
         }
     })
 }
@@ -281,6 +304,36 @@ pub(super) fn record_stream(
 mod tests {
     use super::*;
     use kotoyose_storage::StoragePool;
+
+    #[tokio::test]
+    async fn incomplete_stream_persists_a_failure_before_reporting_it() {
+        let state = AppState::new(
+            Default::default(),
+            None,
+            StoragePool::memory(),
+            crate::AdminAuthConfig::new("admin", None),
+            None,
+        );
+        let mut record = InteractionRecord::default();
+        record.id = state
+            .sessions
+            .record_received(record.clone())
+            .await
+            .unwrap();
+        let id = record.id;
+        let mut stream = recorded_stream(
+            state.clone(),
+            Box::pin(futures_util::stream::empty()),
+            record,
+            String::new(),
+        );
+        assert!(
+            matches!(stream.next().await, Some(TurnEvent::Error { code, .. }) if code == "incomplete_stream")
+        );
+        let row = state.sessions.find_by_id(id).await.unwrap().unwrap();
+        assert_eq!(row.status, "failed");
+        assert_eq!(row.error_message.as_deref(), Some(INCOMPLETE));
+    }
 
     #[tokio::test]
     async fn closed_queue_flushes_events_before_cancellation() {
@@ -306,7 +359,7 @@ mod tests {
         drop(send);
         let first = queue.recv().await;
         let outcome = write_events(&sessions, id, queue, first).await.unwrap();
-        assert!(matches!(outcome, Outcome::Failed(reason) if reason == CANCELLED));
+        assert!(matches!(outcome, Outcome::Failed(reason, _) if reason == CANCELLED));
         let rows = sessions.list_events(id).await.unwrap();
         assert_eq!(rows.iter().map(|row| row.seq).collect::<Vec<_>>(), [0, 1]);
         assert!(rows.iter().all(|row| row.interaction_id == id));

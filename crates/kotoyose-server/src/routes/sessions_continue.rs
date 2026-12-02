@@ -61,7 +61,7 @@ async fn history(
                     &body.source_conversation_key,
                     body.source_runtime_session_id.as_deref(),
                     body.source_provider.as_deref(),
-                    Some("admin"),
+                    Some(crate::ADMIN_OWNER),
                 )
                 .await?,
         );
@@ -172,7 +172,7 @@ async fn run(
         owner,
         headers,
         request,
-        super::turns::Delivery::Attached,
+        super::chat_headers::Delivery::Attached,
     )
     .await?;
     let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
@@ -206,5 +206,5 @@ pub async fn admin(
 ) -> Result<Response, AppError> {
     require_admin_csrf(&parts)?;
     let summary = history(&state, &body, None).await?;
-    run(state, body, "admin".into(), None, summary).await
+    run(state, body, crate::ADMIN_OWNER.into(), None, summary).await
 }

@@ -1,4 +1,4 @@
-// Round-4 regression tests for Console Chat findings G1-G6.
+// Console Chat history, navigation, and session state regression tests.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -251,8 +251,8 @@ test("G3_turnStore_uses_error_code_and_skips_interaction_fetch_for_deleted_keys"
     assert.equal(turnStore.statuses().has("chat:cancelled-list"), false);
     assert.equal(turnStore.get("chat:failed-code")?.status, TURN_STATUS.FAILED);
     assert.equal(fetchedIds.includes(403), false, "Deleted conversation key must not trigger api.interaction fetch");
-    assert.deepEqual(fetchedIds, [404]);
-    assert.equal(turnStore.get("chat:alive-conv")?.status, TURN_STATUS.STOPPED);
+    assert.deepEqual(fetchedIds, []);
+    assert.equal(turnStore.get("chat:alive-conv")?.status, TURN_STATUS.FAILED);
 
     // Full page load skips /admin/interactions/{id} when key is absent from sessions list
     resetMocks();
@@ -382,6 +382,18 @@ test("G5_reopened_conversation_scrolls_to_bottom_after_lazy_summaries_settle", a
     const composerForm = main.querySelectorAll("form").find((f) => f.className.includes("chat-composer"));
     assert.ok(messagesEl);
     assert.ok(observed.includes(messagesEl) && observed.includes(composerForm), "ResizeObserver must watch both messages list and composer");
+
+    // On a phone the list grows with its content and the page is the scroller.
+    const last = messagesEl.children.at(-1);
+    let scrollOptions;
+    last.scrollIntoView = (options) => { scrollOptions = options; };
+    Object.defineProperty(messagesEl, "lastElementChild", { value: last });
+    messagesEl.scrollHeight = 850;
+    messagesEl.clientHeight = 850;
+    composerForm.offsetHeight = 80;
+    triggerResize?.();
+    assert.deepEqual(scrollOptions, { block: "end" });
+    assert.equal(last.style.scrollMarginBottom, "80px");
 
     // Initial layout before lazy events settle: scrollHeight 850, clientHeight 459 -> max scrollTop = 391
     messagesEl.scrollHeight = 850;

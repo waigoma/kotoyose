@@ -56,11 +56,8 @@ export async function runTurnStream({
       await readSseStream(response, (frame) => {
         const result = onFrame(frame);
         if (result.control === "duplicate") return true;
-        // Any non-duplicate frame means this connection delivered live/replay data; reset retry budget.
-        retries = 0;
         if (
           result.control === "done"
-          || result.control === "lagged"
           || result.control === "error"
           || result.control === "cancelled"
         ) {
@@ -86,16 +83,6 @@ export async function runTurnStream({
       onCancelled();
       return;
     }
-    if (outcome === "lagged") {
-      if (!getTurnId()) {
-        onFail(new Error("Stream lagged"));
-        return;
-      }
-      retries = 0;
-      nextSource = "attach";
-      continue;
-    }
-
     // EOF before [DONE]: only legacy non-detached mocks without a turnId treat EOF as completed.
     if (!getTurnId()) {
       onComplete();

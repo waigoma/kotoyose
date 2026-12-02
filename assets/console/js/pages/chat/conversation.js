@@ -182,7 +182,15 @@ export function mountConversation(chat) {
   }
 
   function applyScrollToBottom() {
-    chat.messagesEl.scrollTop = maxScrollTop();
+    const max = maxScrollTop();
+    chat.messagesEl.scrollTop = max;
+    if (max === 0) {
+      const lastMessage = chat.messagesEl.lastElementChild;
+      if (lastMessage?.scrollIntoView) {
+        lastMessage.style.scrollMarginBottom = `${chat.composerForm?.offsetHeight || 0}px`;
+        lastMessage.scrollIntoView({ block: "end" });
+      }
+    }
   }
 
   function cancelPendingScroll() {

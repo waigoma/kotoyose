@@ -1,6 +1,6 @@
 use super::*;
 use crate::routes::{
-    chat_execution::fallback_conversation,
+    chat_context::fallback_conversation,
     chat_guard::guarded_stream,
     chat_start::{child_skills, expand_host_auth_paths},
 };

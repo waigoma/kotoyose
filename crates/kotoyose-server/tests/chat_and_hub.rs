@@ -85,13 +85,13 @@ impl AgentDriver for Mock {
             yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into(),input:None};
             if req.model=="batch-hang" {
                 for _ in 0..29 {
-                    yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
+                    yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,input_includes_cache: false,cache_read_unknown: false,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
                 }
                 std::future::pending::<()>().await;
             }
             yield TurnEvent::TextDelta {text:"hello".into(), block: None };
             if req.model=="hang" { std::future::pending::<()>().await; }
-            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
+            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,input_includes_cache: false,cache_read_unknown: false,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
             yield TurnEvent::Done {runtime_session_id:Some("native-id".into()),finish_reason:"stop".into()};
         }))
     }
@@ -1076,10 +1076,6 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
         ),
     ] {
         let mut c = config();
-        if effort.is_some() {
-            c.settings
-                .insert("approval_timeout_seconds".into(), 321.into());
-        }
         let mut connection = c.connections["local"].clone();
         connection.driver = driver;
         connection.auth = AuthConfig::Subscription {
@@ -1104,6 +1100,14 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
             },
         );
         let (state, _) = state(c, false);
+        if effort.is_some() {
+            state
+                .config
+                .write()
+                .await
+                .settings
+                .insert("approval_timeout_seconds".into(), 321.into());
+        }
         let decl = kotoyose_protocol::bundled_declarations()
             .into_iter()
             .find(|d| d.id == provider.unwrap_or("grok-build"))

@@ -1,7 +1,9 @@
 //! Console のターン管理と再購読を HTTP に公開する。
+use super::chat_headers::EventFrames;
 use super::chat_response::{TEXT_BLOCK_START_FRAME, assistant_role, standard_event};
 use super::transcript::RecordedRoute;
 use crate::{
+    ADMIN_OWNER,
     auth::RequireAdmin,
     error::AppError,
     state::AppState,
@@ -11,7 +13,7 @@ use axum::{
     Json,
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, request::Parts},
+    http::{StatusCode, request::Parts},
     response::{IntoResponse, Response},
 };
 use futures_util::{StreamExt, pin_mut};
@@ -23,109 +25,20 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     convert::Infallible,
-    panic::AssertUnwindSafe,
     sync::{Arc, OnceLock},
 };
 use tokio::sync::watch;
 
-pub(super) const ADMIN_OWNER: &str = "admin";
 const INITIAL_CURSOR: i64 = -1;
 const STARTED_SEQ: i64 = 0;
 const ROLE_SEQ: i64 = FIRST_EVENT_SEQ - 1;
 const DONE_FRAME: &str = "data: [DONE]\n\n";
-const ASCII_BYTES_PER_TOKEN: usize = 4;
-
-#[derive(Clone, Copy)]
-pub(super) enum Delivery {
-    Attached,
-    Detached,
-}
-
-impl Delivery {
-    pub(super) fn from_headers(headers: &HeaderMap) -> Self {
-        // 明示的な "1" だけを受理し、信頼できないヘッダーは既存の接続連動動作に倒す。
-        match headers.get("x-kotoyose-detach") {
-            Some(value) if value == "1" => Self::Detached,
-            _ => Self::Attached,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum EventFrames {
-    Standard,
-    Extended,
-}
-
-impl EventFrames {
-    pub(super) fn from_headers(headers: &HeaderMap) -> Self {
-        if flag(headers, "x-kotoyose-events") || flag(headers, "x-kotoyose-approvals") {
-            Self::Extended
-        } else {
-            Self::Standard
-        }
-    }
-}
-
-pub(super) fn flag(headers: &HeaderMap, name: &str) -> bool {
-    headers
-        .get(name)
-        .and_then(|h| h.to_str().ok())
-        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-}
-pub(super) fn context_breakdown<'a>(
-    system: &[String],
-    skills: &[String],
-    sandbox: Option<&str>,
-    mcp_servers: impl Iterator<Item = &'a String>,
-) -> ContextBreakdown {
-    ContextBreakdown {
-        system_prompt_tokens: estimate_tokens(&system.join("\n\n")),
-        skills_tokens: estimate_tokens(&skills.join("\n\n")),
-        sandbox_tokens: sandbox.map_or(0, estimate_tokens),
-        mcp_servers: mcp_servers.cloned().collect(),
-    }
-}
-
-fn estimate_tokens(text: &str) -> usize {
-    let (ascii, non_ascii) = text.chars().fold((0usize, 0), |(ascii, non_ascii), ch| {
-        if ch.is_ascii() {
-            (ascii + 1, non_ascii)
-        } else {
-            (ascii, non_ascii + 1)
-        }
-    });
-    ascii.div_ceil(ASCII_BYTES_PER_TOKEN) + non_ascii
-}
 
 pub(super) fn busy() -> Response {
     (
         StatusCode::CONFLICT,
         Json(json!({"error":{"code":"turn_in_progress","message":"A turn is already running in this conversation."}})),
     ).into_response()
-}
-
-pub(super) async fn save_console_settings(
-    state: &AppState,
-    policy: Option<&kotoyose_domain::ClientPolicy>,
-    record: &InteractionRecord,
-    body: &kotoyose_protocol::ChatCompletionRequest,
-) -> Result<(), AppError> {
-    if policy.is_none()
-        && let Some(key) = &record.conversation_key
-    {
-        state
-            .sessions
-            .set_session_settings(
-                key,
-                &kotoyose_storage::SessionSettings {
-                    cwd: body.cwd.clone(),
-                    reasoning_effort: body.reasoning_effort.clone(),
-                },
-            )
-            .await?;
-    }
-    Ok(())
 }
 
 pub(super) struct Admission {
@@ -162,6 +75,9 @@ pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Sen
         .transpose()
         .map_err(|_| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "invalid model name"))?;
     // 最初のフレームで実際の interactions.id を返すため、デタッチ時だけ先に行を確保する。
+    if let Some(context) = &context {
+        record.metadata["context_breakdown"] = json!(context);
+    }
     record.id = state.sessions.record_received(record.clone()).await?;
     let meta = TurnMeta {
         interaction_id: record.id,
@@ -180,20 +96,21 @@ pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Sen
         let interaction_id = record.id;
         let resolved = Arc::new(OnceLock::new());
         let selected_route = resolved.clone();
-        let mut cancel = cancel;
+        let executing = live.clone();
         let guard_cancel = cancel.clone();
+        let mut cancel = Some(cancel);
         let stream = async_stream::stream! {
             // 選択後のキャンセルはガードが保留テキストを流してから通知する。
             let started = tokio::select! {
                 biased;
-                _ = cancel.changed() => None,
+                _ = super::chat_guard::cancelled(&mut cancel) => None,
                 started = execute(interaction_id, guard_cancel) => Some(started),
             };
             match started {
                 None => yield crate::turns::cancelled_event(),
                 Some(Ok(selected)) => {
                     let Selected {record, cache_key, mut stream, ..} = selected;
-                    live.set_resolved_model(record.model.clone());
+                    executing.set_resolved_model(record.model.clone());
                     let _ = selected_route.set(RecordedRoute {cache_key, provider: record.provider, model: record.model});
                     while let Some(event) = stream.next().await {
                         yield event;
@@ -203,20 +120,7 @@ pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Sen
             }
         };
         let stream: TurnStream = Box::pin(stream);
-        let stream: TurnStream = Box::pin(async_stream::stream! {
-            let mut stream = AssertUnwindSafe(stream).catch_unwind();
-            while let Some(event) = stream.next().await {
-                match event {
-                    Ok(event) => yield event,
-                    Err(_) => {
-                        tracing::error!(interaction_id, "detached turn execution panicked");
-                        yield crate::turns::internal_error();
-                        return;
-                    }
-                }
-            }
-        });
-        super::transcript::record_stream(state, stream, record, String::new(), Some(resolved))
+        super::transcript::record_stream(state, stream, record, String::new(), Some(resolved), Some(live))
     });
     let id = turn.turn_id.parse().expect("UUID header");
     let mut response = subscription(turn, INITIAL_CURSOR, events);
@@ -324,25 +228,13 @@ fn subscription(turn: Arc<LiveTurn>, after: i64, events: EventFrames) -> Respons
                 "id":chunk_id,"object":"chat.completion.chunk","created":created,"model":model
             })));
         }
-        let mut previous = after.saturating_sub(1).max(ROLE_SEQ);
-        let mut last_sent = after.max(ROLE_SEQ);
         while let Some((seq, event)) = source.next().await {
-            if let TurnEvent::Error { code, message, .. } = &event
-                && code == "lagged" && seq <= previous
-            {
-                yield frame(last_sent, "event: kotoyose\n", &sse_data_line(&json!({
-                    "object":"kotoyose.event", "kind":"lagged", "message":message
-                })));
-                break;
-            }
-            previous = seq;
             let terminal = matches!(event, TurnEvent::Done { .. } | TurnEvent::Error { .. });
             let standard = standard_event(&event);
             if seq > after && (standard || events == EventFrames::Extended)
                 && let Some(data) = turn_event_to_sse(&chunk_id, created, turn.model(), &event)
             {
                 let tag = if standard { "" } else { "event: kotoyose\n" };
-                last_sent = seq;
                 let data = data.strip_suffix(DONE_FRAME).unwrap_or(&data);
                 let content = frame(seq, tag, data);
                 if events == EventFrames::Extended && turn.starts_text_block(seq) {
@@ -374,7 +266,10 @@ fn subscription(turn: Arc<LiveTurn>, after: i64, events: EventFrames) -> Respons
 
 #[cfg(test)]
 mod tests {
+    use super::super::chat_headers::Delivery;
     use super::*;
+    use crate::turns::estimate_tokens;
+    use axum::http::HeaderMap;
 
     #[test]
     fn preflight_error_keeps_http_error_classification() {
