@@ -47,7 +47,7 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
 /// 切断位置の直前に秘密値が収まりうる範囲 (既知形式の token 長の上限)。
 const TOKEN_TAIL_WINDOW: usize = 2048;
 
-const TOKEN_PREFIXES: [&str; 5] = ["AKIA", "AIza", "eyJ", "glpat-", "kys_"];
+const TOKEN_PREFIXES: [&str; 5] = ["akia", "aiza", "eyj", "glpat-", "kys_"];
 
 fn is_token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || "._~+/=-".contains(c)
@@ -57,8 +57,10 @@ fn is_token_char(c: char) -> bool {
 fn truncated_token_start(text: &str) -> Option<usize> {
     let window_start = text.len().saturating_sub(TOKEN_TAIL_WINDOW);
     let mut starts = Vec::new();
+    // TOKENS の (?i) に合わせ、ASCII 小文字化 (バイト位置は不変) で接頭部を探す。
+    let lowered = text.to_ascii_lowercase();
     for prefix in TOKEN_PREFIXES {
-        if let Some(start) = text.rfind(prefix)
+        if let Some(start) = lowered.rfind(prefix)
             && start >= window_start
             && text[start + prefix.len()..].chars().all(is_token_char)
         {
@@ -71,9 +73,9 @@ fn truncated_token_start(text: &str) -> Option<usize> {
     {
         starts.push(m.start());
     }
-    // 秘密鍵は本文が長いので窓を使わず、END に達していない場合だけ対象にする。
+    // 秘密鍵は本文が長いので窓を使わず、フッタまで完結していない場合だけ対象にする。
     if let Some(start) = text.rfind("-----BEGIN ")
-        && !text[start..].contains("-----END ")
+        && !PRIVATE_KEYS.is_match(&text[start..])
     {
         starts.push(start);
     }
@@ -435,6 +437,33 @@ mod audit_tests {
     fn truncated_suffix_keeps_early_harmless_prefixes() {
         let text = format!("see eyJ and Bearer ${{token}} then {}", "x".repeat(5000));
         assert_eq!(redact_truncated_suffix(&text, &[]), text);
+    }
+
+    #[test]
+    fn truncated_suffix_handles_private_key_blocks() {
+        let begin = "-----BEGIN RSA PRIVATE KEY-----\nMIIEsecretbody\n";
+        for cut in [
+            format!("ok {begin}-----END RSA PRIV"),
+            format!("ok {begin}MIIEmore"),
+        ] {
+            let out = redact_truncated_suffix(&cut, &[]);
+            assert_eq!(out, "ok [REDACTED]", "{cut}");
+        }
+        let full = format!("{begin}-----END RSA PRIVATE KEY-----\nharmless tail");
+        assert_eq!(redact_truncated_suffix(&full, &[]), full);
+        assert_eq!(redact(&full, &[]), "[REDACTED]\nharmless tail");
+    }
+
+    #[test]
+    fn truncated_suffix_prefixes_are_case_insensitive() {
+        for tail in ["akiaAB", "GLPAT-ab", "EYJabc", "KYS_ab"] {
+            let text = format!("{} {tail}", "x".repeat(50));
+            assert_eq!(
+                redact_truncated_suffix(&text, &[]),
+                format!("{} [REDACTED]", "x".repeat(50)),
+                "{tail}"
+            );
+        }
     }
 
     #[test]
