@@ -167,6 +167,15 @@ function makeRenderDiff({ computeDiff } = {}) {
 }
 
 /**
+ * Render the expanded detail body (input, output, diffs, truncated notice) for a tool entry.
+ * Reused by both collapsible timeline rows and the Trajectory inspector.
+ */
+export function renderToolDetail(entry, { computeDiff = null } = {}) {
+  const renderDiffFn = makeRenderDiff({ computeDiff });
+  return buildBodyNode(entry, renderDiffFn);
+}
+
+/**
  * Build one timeline row `<li class="chat-activity-item">` from a merged tool entry.
  * Shared between live streaming (`stream.js`) and historical turn rendering (`timeline.js`).
  */

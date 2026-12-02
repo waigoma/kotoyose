@@ -178,6 +178,7 @@ export function mountConversation(chat) {
     chat.messagesEl.replaceChildren(el("div", { class: "chat-empty" },
       el("h2", { class: "chat-empty-title" }, "Start a conversation"),
       el("p", { class: "muted" }, "Choose an alias or combo below, set an optional working directory in Options, and send a message.")));
+    chat.refreshInsights?.();
   };
 
   chat.renderTurns = function() {
@@ -187,6 +188,7 @@ export function mountConversation(chat) {
     }
     chat.messagesEl.replaceChildren(...chat.turns.flatMap((turn) => renderHistoricalTurn(turn)));
     chat.scrollToBottom(true);
+    chat.refreshInsights?.();
   };
 
   chat.resetToNewChat = function() {
@@ -202,6 +204,7 @@ export function mountConversation(chat) {
     chat.effortValue = "";
     turnStore.setOpenConversation(null);
     chat.bindLiveTurn?.(null);
+    chat.resetPanels?.();
     chat.errorArea.replaceChildren();
     chat.renderAttachments();
     chat.syncCwdControls?.();

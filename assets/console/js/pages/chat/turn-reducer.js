@@ -1,6 +1,7 @@
 // Pure turn state reducer (no DOM, no fetch/api, no timers, no notifications).
 
 import { TURN_STATUS } from "./turn-status.js";
+import { mergeUsage } from "./chat-metrics.js";
 
 export function createTurnRecord({
   conversationKey,
@@ -24,6 +25,7 @@ export function createTurnRecord({
     text: "",
     thinking: "",
     events: [],
+    eventLog: [],
     approvals: approvals.map((item) => ({ ...item, decision: item.decision ?? null })),
     usage: null,
     contextBreakdown: null,
@@ -123,6 +125,24 @@ function applyPermissionRequest(entry, parsed, frameSeq, effects) {
   }
 }
 
+function recordEventLog(record, ev, frameSeq) {
+  const receivedAt = Date.now();
+  const seq = frameSeq ?? null;
+  if (ev.kind === "thinking_delta") {
+    if (typeof ev.text !== "string" || !ev.text) return;
+    const prev = record.eventLog[record.eventLog.length - 1];
+    if (prev && prev.kind === "thinking") {
+      prev.text += ev.text;
+      if (seq !== null) prev.seq = seq;
+      return;
+    }
+    record.eventLog.push({ kind: "thinking", text: ev.text, seq, receivedAt });
+    return;
+  }
+  if (ev.kind === "text_delta") return;
+  record.eventLog.push({ ...ev, seq, receivedAt });
+}
+
 function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
   const record = entry.record;
   switch (parsed.kind) {
@@ -132,6 +152,7 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
         record.interactionId = parsed.interaction_id;
       }
       if (parsed.context_breakdown) record.contextBreakdown = parsed.context_breakdown;
+      recordEventLog(record, parsed, frameSeq);
       if (entry.cancelRequested && record.turnId) {
         effects.push({ type: "trigger_cancel" });
       }
@@ -139,19 +160,23 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
     case "thinking_delta":
       if (typeof parsed.text === "string" && parsed.text) {
         record.thinking += parsed.text;
+        recordEventLog(record, parsed, frameSeq);
         if (record.status === TURN_STATUS.AWAITING_APPROVAL && !isReplayedFrame(entry, frameSeq)) {
           record.status = TURN_STATUS.RUNNING;
         }
       }
       return;
     case "usage":
-      record.usage = { ...parsed };
+      record.usage = mergeUsage(record.usage, parsed);
+      recordEventLog(record, parsed, frameSeq);
       return;
     case "permission_request":
+      recordEventLog(record, parsed, frameSeq);
       applyPermissionRequest(entry, parsed, frameSeq, effects);
       return;
     default:
       record.events.push(parsed);
+      recordEventLog(record, parsed, frameSeq);
       return;
   }
 }
@@ -189,6 +214,7 @@ export function applyTurnFrame(entry, frame) {
     }
     record.error = parsed.error.message || "Chat stream failed";
     record.status = TURN_STATUS.FAILED;
+    recordEventLog(record, { kind: "error", message: record.error, code: parsed.error.code || null }, frame.id);
     return {
       control: "error",
       effects: [{ type: "notify_failed", message: record.error }],
@@ -209,7 +235,7 @@ export function applyTurnFrame(entry, frame) {
       record.status = TURN_STATUS.RUNNING;
     }
   }
-  if (parsed.usage) record.usage = parsed.usage;
+  if (parsed.usage) record.usage = mergeUsage(record.usage, parsed.usage);
   return { control: "ok", effects };
 }
 

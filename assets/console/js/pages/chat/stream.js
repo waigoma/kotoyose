@@ -81,6 +81,7 @@ async function runForkTurn(chat, rawText) {
     pendingBody.className = "chat-msg-bubble";
     pendingBody.replaceChildren(renderMarkdown(data.response || ""));
     chat.updateHeader();
+    chat.refreshInsights?.();
     void chat.syncHandoffBanner();
     await chat.loadSessions();
   } catch (err) {
@@ -205,6 +206,11 @@ function createTurnView(chat, conversationKey, record) {
             model: nextRecord.model || null,
             tokens_in: nextRecord.usage?.prompt_tokens ?? null,
             tokens_out: nextRecord.usage?.completion_tokens ?? null,
+            usage: nextRecord.usage ?? null,
+            context_breakdown: nextRecord.contextBreakdown ?? null,
+            started_at: nextRecord.startedAt ?? null,
+            first_token_at: nextRecord.firstTokenAt ?? null,
+            finished_at: nextRecord.finishedAt ?? null,
             latency_ms: elapsed,
             status: nextRecord.status,
             error_message: nextRecord.error || null,
@@ -246,6 +252,7 @@ export function mountStream(chat) {
   function renderRecord(conversationKey, record) {
     if (!chat.isAlive() || chat.conversationKey !== conversationKey || !record) return;
     if (isAlreadyInHistory(chat, record)) {
+      chat.refreshInsights?.();
       chat.syncSendButton();
       return;
     }
@@ -255,6 +262,7 @@ export function mountStream(chat) {
       chat.messagesEl.append(...[activeView.userNode, activeView.assistantNode].filter(Boolean));
     }
     activeView.sync(record);
+    chat.refreshInsights?.();
     chat.syncSendButton();
   }
 
