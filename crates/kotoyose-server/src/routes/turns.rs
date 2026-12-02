@@ -336,11 +336,17 @@ fn subscription(turn: Arc<LiveTurn>, after: i64, events: EventFrames) -> Respons
                 let tag = if standard { "" } else { "event: kotoyose\n" };
                 last_sent = seq;
                 let data = data.strip_suffix(DONE_FRAME).unwrap_or(&data);
+                let content = frame(seq, tag, data);
                 if events == EventFrames::Extended && turn.starts_text_block(seq) {
                     // 補助フレームに ID を付けず、直後の content だけが再開カーソルを進める。
-                    yield Ok(bytes::Bytes::from(format!("{TEXT_BLOCK_START_FRAME}id: {seq}\n{tag}{data}")));
+                    yield content.map(|content| {
+                        let mut combined = bytes::BytesMut::with_capacity(TEXT_BLOCK_START_FRAME.len() + content.len());
+                        combined.extend_from_slice(TEXT_BLOCK_START_FRAME.as_bytes());
+                        combined.extend_from_slice(&content);
+                        combined.freeze()
+                    });
                 } else {
-                    yield frame(seq, tag, data);
+                    yield content;
                 }
             }
             if terminal && seq + 1 > after {

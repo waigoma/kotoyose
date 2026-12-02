@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use kotoyose_domain::TurnEvent;
 use serde_json::{Value, json};
 
@@ -12,7 +12,7 @@ pub(super) fn event_frame(event: TurnEvent, text: &mut String) -> Result<(&'stat
             );
             text.push_str(&delta);
             body.as_object_mut()
-                .expect("turn event object")
+                .context("turn event must serialize as an object")?
                 .remove("type");
             ("delta", body)
         }

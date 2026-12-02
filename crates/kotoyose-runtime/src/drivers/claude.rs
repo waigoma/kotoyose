@@ -166,6 +166,14 @@ impl AgentDriver for ClaudeDriver {
                             let parent = v["parent_tool_use_id"].as_str();
                             if e["type"] == "message_start" {
                                 text_streams.start(parent, e["message"]["id"].as_str());
+                            } else if e["type"] == "message_stop" {
+                                text_streams.stop(parent);
+                            } else if e["type"] == "content_block_start" {
+                                text_streams.block_start(
+                                    parent,
+                                    e["index"].as_u64(),
+                                    &e["content_block"],
+                                );
                             } else if e["type"] == "content_block_delta" {
                                 let delta = &e["delta"];
                                 let event = match delta["type"].as_str() {
@@ -195,28 +203,24 @@ impl AgentDriver for ClaudeDriver {
                                 let message =
                                     is_assistant.then(|| v["message"]["id"].as_str()).flatten();
                                 let parent = v["parent_tool_use_id"].as_str();
-                                let streamed = is_assistant
-                                    .then(|| text_streams.take(parent, message))
-                                    .flatten();
                                 for (index, block) in blocks.iter().enumerate() {
-                                    let block_id = text_block_id(message, Some(index as u64));
-                                    let already_streamed =
-                                        streamed.as_ref().is_some_and(|streamed| {
-                                            streamed.anonymous
-                                                || streamed.indices.contains(&(index as u64))
-                                        });
-                                    if block["type"] != "text"
-                                        || (is_assistant && !already_streamed)
-                                    {
-                                        emit_block(
-                                            &tx,
-                                            block,
-                                            block_id,
-                                            thinking_streamed,
-                                            &mut tools,
-                                        )
+                                    let block_id = if block["type"] == "text" {
+                                        if !is_assistant {
+                                            continue;
+                                        }
+                                        match text_streams.summary(
+                                            parent,
+                                            message,
+                                            (blocks.len() > 1).then_some(index as u64),
+                                        ) {
+                                            TextSummary::Streamed => continue,
+                                            TextSummary::Fallback(id) => id,
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    emit_block(&tx, block, block_id, thinking_streamed, &mut tools)
                                         .await?;
-                                    }
                                 }
                             }
                         }
@@ -266,48 +270,98 @@ impl AgentDriver for ClaudeDriver {
     }
 }
 #[derive(Default)]
-struct ClaudeTextStreams {
-    active: HashMap<Option<String>, Option<String>>,
-    streamed: HashMap<(Option<String>, Option<String>), StreamedText>,
-}
+struct ClaudeTextStreams(HashMap<Option<String>, MessageText>);
 
 #[derive(Default)]
-struct StreamedText {
-    indices: std::collections::HashSet<u64>,
-    anonymous: bool,
+struct MessageText {
+    id: Option<String>,
+    stopped: bool,
+    last_block: Option<u64>,
+    blocks: HashMap<u64, TextBlock>,
+    streamed_without_index: bool,
+}
+
+#[derive(Clone, Copy)]
+enum TextBlock {
+    Started,
+    Streamed,
+}
+
+enum TextSummary {
+    Streamed,
+    Fallback(Option<String>),
 }
 
 impl ClaudeTextStreams {
     fn start(&mut self, parent: Option<&str>, message: Option<&str>) {
-        self.active.insert(
+        self.0.insert(
             parent.map(str::to_owned),
-            message.filter(|id| !id.is_empty()).map(str::to_owned),
+            MessageText {
+                id: message.filter(|id| !id.is_empty()).map(str::to_owned),
+                ..Default::default()
+            },
         );
     }
 
-    fn delta(&mut self, parent: Option<&str>, index: Option<u64>) -> Option<String> {
-        let parent = parent.map(str::to_owned);
-        let message = self.active.get(&parent).cloned().flatten();
-        let block = text_block_id(message.as_deref(), index);
-        let streamed = self.streamed.entry((parent, message)).or_default();
-        match (block.as_ref(), index) {
-            (Some(_), Some(index)) => {
-                streamed.indices.insert(index);
-            }
-            _ => streamed.anonymous = true,
+    fn stop(&mut self, parent: Option<&str>) {
+        if let Some(message) = self.0.get_mut(&parent.map(str::to_owned)) {
+            // message_stop の後に届く要約も重複するため、次の message_start まで履歴を保持する。
+            message.stopped = true;
         }
-        block
     }
 
-    fn take(&mut self, parent: Option<&str>, message: Option<&str>) -> Option<StreamedText> {
-        let parent = parent.map(str::to_owned);
-        let message = message.filter(|id| !id.is_empty()).map(str::to_owned);
-        if self.active.get(&parent) == Some(&message) {
-            self.active.remove(&parent);
+    fn block_start(&mut self, parent: Option<&str>, index: Option<u64>, block: &Value) {
+        let message = self.0.entry(parent.map(str::to_owned)).or_default();
+        message.last_block = index;
+        if let Some(index) = index
+            && block["type"] == "text"
+        {
+            message.blocks.entry(index).or_insert(TextBlock::Started);
         }
-        self.streamed
-            .remove(&(parent.clone(), message))
-            .or_else(|| self.streamed.remove(&(parent, None)))
+    }
+
+    fn delta(&mut self, parent: Option<&str>, index: Option<u64>) -> Option<String> {
+        let message = self.0.entry(parent.map(str::to_owned)).or_default();
+        if message.stopped {
+            *message = MessageText::default();
+        }
+        message.last_block = index;
+        if let Some(index) = index {
+            message.blocks.insert(index, TextBlock::Streamed);
+        } else {
+            message.streamed_without_index = true;
+        }
+        text_block_id(message.id.as_deref(), index)
+    }
+
+    fn summary(
+        &mut self,
+        parent: Option<&str>,
+        id: Option<&str>,
+        aggregate_index: Option<u64>,
+    ) -> TextSummary {
+        let Some(message) = self
+            .0
+            .get_mut(&parent.map(str::to_owned))
+            .filter(|message| message.id.is_none() || message.id.as_deref() == id)
+        else {
+            return TextSummary::Fallback(None);
+        };
+        // 分割 assistant フレームの配列位置は実 index ではない。
+        let index = aggregate_index.or(message.last_block);
+        match index.and_then(|index| message.blocks.get(&index)) {
+            Some(TextBlock::Streamed) => {
+                if message.id.is_none() {
+                    message.blocks.clear();
+                }
+                TextSummary::Streamed
+            }
+            Some(TextBlock::Started) => {
+                TextSummary::Fallback(text_block_id(message.id.as_deref(), index))
+            }
+            None if std::mem::take(&mut message.streamed_without_index) => TextSummary::Streamed,
+            None => TextSummary::Fallback(None),
+        }
     }
 }
 
@@ -463,21 +517,21 @@ mod tests {
             streams.delta(Some("tool"), Some(0)).as_deref(),
             Some("nested:0")
         );
-        assert!(
-            streams
-                .take(Some("tool"), Some("nested"))
-                .unwrap()
-                .indices
-                .contains(&0)
-        );
+        assert!(matches!(
+            streams.summary(Some("tool"), Some("nested"), None),
+            TextSummary::Streamed
+        ));
         assert_eq!(streams.delta(None, Some(2)).as_deref(), Some("main:2"));
-        assert!(
-            streams
-                .take(None, Some("main"))
-                .unwrap()
-                .indices
-                .contains(&2)
-        );
+        assert!(matches!(
+            streams.summary(None, Some("main"), None),
+            TextSummary::Streamed
+        ));
+        assert_eq!(streams.delta(None, Some(3)).as_deref(), Some("main:3"));
+        streams.stop(None);
+        assert!(matches!(
+            streams.summary(None, Some("main"), None),
+            TextSummary::Streamed
+        ));
         assert_eq!(streams.delta(None, Some(0)), None);
     }
 

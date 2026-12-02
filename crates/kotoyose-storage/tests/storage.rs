@@ -713,6 +713,20 @@ async fn cancelled_interactions_join_latest_runtime_without_merging_forks() {
             })
             .await
             .unwrap();
+        if offset == 1 {
+            repo.append_event(InteractionEventRow {
+                id: 0,
+                interaction_id: id,
+                seq: 0,
+                ts: start,
+                kind: "text_delta".into(),
+                tool_name: None,
+                summary: None,
+                payload: Some(serde_json::json!({"text":"partial"})),
+            })
+            .await
+            .unwrap();
+        }
         if runtime.is_none() {
             repo.record_failed(id, status).await.unwrap();
         }
@@ -721,6 +735,21 @@ async fn cancelled_interactions_join_latest_runtime_without_merging_forks() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].runtime_session_id.as_deref(), Some("main"));
     assert_eq!(rows[0].turn_count, 3);
+    let detail = repo
+        .get_session_detail("conversation", Some("main"), Some("claude"), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.summary.runtime_session_id.as_deref(), Some("main"));
+    assert_eq!(detail.interactions.len(), rows[0].turn_count);
+    let runtimes: Vec<_> = detail
+        .interactions
+        .iter()
+        .map(|row| row.runtime_session_id.as_deref())
+        .collect();
+    assert_eq!(runtimes, [None, None, Some("main")]);
+    let partial = repo.list_events(detail.interactions[1].id).await.unwrap();
+    assert_eq!(partial[0].payload.as_ref().unwrap()["text"], "partial");
 
     repo.record_received(InteractionRecord {
         conversation_key: Some("conversation".into()),
@@ -736,4 +765,34 @@ async fn cancelled_interactions_join_latest_runtime_without_merging_forks() {
         .map(|row| (row.runtime_session_id.as_deref(), row.turn_count))
         .collect();
     assert_eq!(groups, [(Some("fork"), 3), (Some("main"), 1)]);
+    assert_eq!(
+        repo.get_session_detail("conversation", Some("main"), Some("claude"), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .interactions
+            .len(),
+        1
+    );
+    assert_eq!(
+        repo.soft_delete_session("conversation", Some("fork"), Some("claude"), None)
+            .await
+            .unwrap(),
+        3
+    );
+    let remaining = repo.list_sessions(10, 0, None, false, None).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].runtime_session_id.as_deref(), Some("main"));
+    assert_eq!(
+        repo.soft_delete_session("conversation", Some("main"), Some("claude"), None)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        repo.list_sessions(10, 0, None, false, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

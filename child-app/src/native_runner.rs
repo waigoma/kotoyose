@@ -1,13 +1,12 @@
 //! mTLS の既存 mux に接続する、プロセスを持たない Rust runner。
 mod collect;
 pub(crate) mod declarations;
+mod events;
 mod instructions;
 mod login;
 pub(crate) mod official;
 #[cfg(any(windows, test))]
 mod windows;
-
-mod events;
 
 use crate::{
     VERSION,

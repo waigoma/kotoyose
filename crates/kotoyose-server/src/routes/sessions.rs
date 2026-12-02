@@ -8,7 +8,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use kotoyose_storage::{HourlyBucket, InteractionRecord};
+use kotoyose_storage::{
+    HourlyBucket, InteractionRecord, SessionScope, SessionSelection, SessionSubagents,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -30,6 +32,29 @@ pub(crate) struct DetailQuery {
     runtime_session_id: Option<String>,
     provider: Option<String>,
     claude_session_id: Option<String>,
+    include_subagents: Option<bool>,
+}
+
+impl DetailQuery {
+    fn selection<'a>(&'a self, scope: SessionScope<'a>) -> SessionSelection<'a> {
+        let runtime = self
+            .runtime_session_id
+            .as_deref()
+            .or(self.claude_session_id.as_deref());
+        let provider = self.provider.as_deref();
+        let subagents = match self.include_subagents {
+            Some(true) => SessionSubagents::Include,
+            Some(false) => SessionSubagents::Exclude,
+            None if runtime.is_none() && provider.is_none() => SessionSubagents::Include,
+            None => SessionSubagents::Exclude,
+        };
+        SessionSelection {
+            runtime,
+            provider,
+            scope,
+            subagents,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -164,17 +189,11 @@ pub async fn client_session_detail(
     Path(conversation_key): Path<String>,
     Query(query): Query<DetailQuery>,
 ) -> Result<Json<Value>, AppError> {
-    let runtime = query
-        .runtime_session_id
-        .clone()
-        .or(query.claude_session_id.clone());
     let detail = state
         .sessions
-        .get_session_detail(
+        .session_detail(
             &conversation_key,
-            runtime.as_deref(),
-            query.provider.as_deref(),
-            Some(principal.key.name.as_str()),
+            query.selection(SessionScope::Owner(Some(principal.key.name.as_str()))),
         )
         .await?;
     // ターンが無いときはタイトルを付けない。別キーの custom title を漏らさない。
@@ -300,11 +319,23 @@ pub(crate) async fn delete_admin_session(
     State(state): State<Arc<AppState>>,
     key: Option<Path<String>>,
     uri: Uri,
+    Query(query): Query<DetailQuery>,
 ) -> Result<Response, AppError> {
     let conversation_key = admin_conversation_key(key, uri);
     let Ok(_lease) = state.turns.reserve(ADMIN_OWNER, &conversation_key) else {
         return Ok(busy());
     };
+    let selection = query.selection(SessionScope::All);
+    if selection.runtime.is_some()
+        || selection.provider.is_some()
+        || query.include_subagents.is_some()
+    {
+        state
+            .sessions
+            .delete_session_selection(&conversation_key, selection)
+            .await?;
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     for key in state.sessions.delete_session(&conversation_key).await? {
         state.runtime.sessions.remove(&key);
     }
@@ -340,17 +371,12 @@ pub async fn admin_session_detail(
     Query(query): Query<DetailQuery>,
 ) -> Result<Json<Value>, AppError> {
     let conversation_key = admin_conversation_key(key, uri);
-    let runtime = query
-        .runtime_session_id
-        .clone()
-        .or(query.claude_session_id.clone());
-    let turns = admin_turns(
-        &state,
-        &conversation_key,
-        runtime.as_deref(),
-        query.provider.as_deref(),
-    )
-    .await?;
+    let turns = state
+        .sessions
+        .session_detail(&conversation_key, query.selection(SessionScope::All))
+        .await?
+        .map(|detail| detail.interactions)
+        .unwrap_or_default();
     let settings = state
         .sessions
         .get_session_settings(&conversation_key)
@@ -561,43 +587,6 @@ fn prompt_title(turns: &[InteractionRecord]) -> Option<String> {
             .find(|line| !line.trim().is_empty())
             .map(|line| line.trim().chars().take(120).collect())
     })
-}
-
-async fn admin_turns(
-    state: &AppState,
-    key: &str,
-    runtime: Option<&str>,
-    provider: Option<&str>,
-) -> Result<Vec<InteractionRecord>, AppError> {
-    let mut turns = Vec::new();
-    if let Some(detail) = state
-        .sessions
-        .get_session_detail(key, runtime, provider, None)
-        .await?
-    {
-        turns.extend(detail.interactions);
-    }
-    if let Some(detail) = state
-        .sessions
-        .get_session_detail(key, runtime, provider, Some("admin"))
-        .await?
-    {
-        turns.extend(detail.interactions);
-    }
-    for api_key in state.api_keys.list().await? {
-        if api_key.name == "admin" {
-            continue;
-        }
-        if let Some(detail) = state
-            .sessions
-            .get_session_detail(key, runtime, provider, Some(api_key.name.as_str()))
-            .await?
-        {
-            turns.extend(detail.interactions);
-        }
-    }
-    turns.sort_by_key(|row| (row.received_at, row.id));
-    Ok(turns)
 }
 
 fn stats_bucket(rows: &[HourlyBucket]) -> Value {

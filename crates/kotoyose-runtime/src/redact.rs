@@ -164,12 +164,11 @@ impl OutputGuard {
                 cut = matched.start();
             }
         }
-        for secret in self.secrets.iter().filter(|s| s.chars().count() >= 8) {
-            if let Some(start) = self.pending.find(secret.as_str())
-                && start < cut
-                && start + secret.len() > cut
-            {
-                cut = start;
+        for secret in ordered_secrets(&self.secrets) {
+            for (start, _) in self.pending.match_indices(secret) {
+                if start < cut && start + secret.len() > cut {
+                    cut = start;
+                }
             }
         }
         for prefix in [
@@ -326,6 +325,36 @@ mod stream_tests {
             );
         }
     }
+    #[test]
+    fn block_guard_redacts_every_chunk_size_and_boundary() {
+        let input = "hello private long value and sk-ant-token_12345 Bearer abcdefghijklmnop, private long value. End.";
+        let secrets = vec!["private long value".into()];
+        let expected = redact(input, &secrets);
+        for size in 1..=input.len() {
+            for boundary in 0..=input.len() {
+                let mut guard = BlockOutputGuard::new(secrets.clone());
+                let mut parts = Vec::new();
+                for (text, block) in [
+                    (&input[..boundary], "first"),
+                    (&input[boundary..], "second"),
+                ] {
+                    for chunk in text.as_bytes().chunks(size) {
+                        parts.extend(guard.push(std::str::from_utf8(chunk).unwrap(), Some(block)));
+                    }
+                }
+                parts.extend(guard.finish());
+                let actual: String = parts.iter().map(|(_, text)| text.as_str()).collect();
+                assert_eq!(actual, expected, "chunk size {size}, boundary {boundary}");
+                assert!(
+                    parts
+                        .iter()
+                        .all(|(block, _)| matches!(block.as_deref(), Some("first" | "second")))
+                );
+                assert!(parts.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+            }
+        }
+    }
+
     #[test]
     fn ordinary_text_streams_before_completion() {
         let mut japanese = OutputGuard::default();
