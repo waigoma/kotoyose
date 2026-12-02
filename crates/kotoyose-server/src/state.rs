@@ -45,6 +45,8 @@ pub struct AppState {
     pub child_registry: std::sync::RwLock<Option<Arc<crate::child_registry::ChildRegistry>>>,
     pub pool_state: Arc<RwLock<HashMap<String, PoolRuntimeState>>>,
     pub drivers: HashMap<String, Arc<dyn AgentDriver>>,
+    /// ブラウザー接続から独立したターンを保持する。
+    pub turns: Arc<crate::turns::TurnRegistry>,
     pub config: Arc<RwLock<ConfigV2>>,
     pub config_path: Option<PathBuf>,
     pub sessions: Arc<SessionRepository>,
@@ -127,6 +129,9 @@ impl AppState {
                 0
             }
         };
+        let approvals = Arc::new(ApprovalRegistry::new(Duration::from_secs(
+            approval_timeout_seconds,
+        )));
         Arc::new(Self {
             login_sessions: Default::default(),
             mcp_status: Default::default(),
@@ -134,15 +139,14 @@ impl AppState {
             provider_cache: Default::default(),
             probe_inflight: Default::default(),
             runtime: Arc::new(RuntimeDispatcher::with_host_acp_discovery()),
-            approvals: Arc::new(ApprovalRegistry::new(Duration::from_secs(
-                approval_timeout_seconds,
-            ))),
+            approvals: approvals.clone(),
             approval_owners: std::sync::Mutex::new(HashMap::new()),
             update_dir: crate::child_update::directory(),
             child_hub: Arc::new(ChildHub::default()),
             child_registry: std::sync::RwLock::new(None),
             pool_state: Arc::new(RwLock::new(HashMap::new())),
             drivers,
+            turns: Arc::new(crate::turns::TurnRegistry::with_approvals(approvals)),
             config: Arc::new(RwLock::new(config)),
             config_path,
             sessions: Arc::new(SessionRepository::new(pool.clone())),

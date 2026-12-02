@@ -49,7 +49,7 @@ impl Drop for WaitGuard<'_> {
     }
 }
 
-/// principal ごとに承認を分離する。HTTP 層は decide だけを呼ぶ。
+/// principal ごとに未回答の承認を管理する。
 pub struct ApprovalRegistry {
     pending: Mutex<Pending>,
     timeout: Duration,
@@ -70,6 +70,15 @@ impl ApprovalRegistry {
     /// 個別の指定がないターンの承認待機上限を返す。
     pub fn timeout(&self) -> Duration {
         self.timeout
+    }
+
+    /// 指定した principal の要求がまだ回答可能かを返す。
+    pub fn is_pending(&self, principal: &str, request_id: &str) -> bool {
+        self.pending
+            .lock()
+            .expect("approval mutex")
+            .get(principal)
+            .is_some_and(|requests| requests.contains_key(request_id))
     }
 
     /// 所有 principal と一致する未回答の要求に一度だけ回答する。

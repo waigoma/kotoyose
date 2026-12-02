@@ -83,6 +83,15 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/admin/machine", get(admin_api::machine))
         .route("/v1/chat/completions", post(chat::client))
         .route("/admin/chat/completions", post(chat::admin))
+        .route("/admin/chat/turns", get(crate::routes::turns::list))
+        .route(
+            "/admin/chat/turns/{turn_id}/events",
+            get(crate::routes::turns::events),
+        )
+        .route(
+            "/admin/chat/turns/{turn_id}/cancel",
+            post(crate::routes::turns::cancel),
+        )
         .route("/v1/chat/approvals/{id}", post(chat::client_approval))
         .route("/admin/chat/approvals/{id}", post(chat::admin_approval))
         .route("/v1/sessions/continue", post(sessions_continue::client))

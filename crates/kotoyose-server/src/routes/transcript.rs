@@ -92,7 +92,10 @@ async fn persist(
     mut queue: mpsc::UnboundedReceiver<Write>,
 ) -> Result<(), StorageError> {
     let first = queue.recv().await;
-    let id = state.sessions.record_received(record.clone()).await?;
+    let id = match record.id {
+        0 => state.sessions.record_received(record.clone()).await?,
+        id => id,
+    };
     let result = async {
         match write_events(&state.sessions, id, queue, first).await? {
             Outcome::Completed {

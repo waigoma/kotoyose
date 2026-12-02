@@ -166,7 +166,15 @@ async fn run(
     let mut headers = HeaderMap::new();
     headers.insert("x-conversation-key", key.parse().unwrap());
     let request=serde_json::from_value(json!({"model":body.model,"messages":[{"role":"user","content":format!("Previous conversation:\n{summary}\n\n{}",body.message)}],"stream":false,"cwd":body.cwd,"reasoning_effort":body.reasoning_effort})).map_err(|_|AppError::new(StatusCode::BAD_REQUEST,"invalid continuation"))?;
-    let response = execute(state, policy, owner, headers, request).await?;
+    let response = execute(
+        state,
+        policy,
+        owner,
+        headers,
+        request,
+        super::turns::Delivery::Attached,
+    )
+    .await?;
     let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
         .await
         .map_err(|_| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "response unavailable"))?;

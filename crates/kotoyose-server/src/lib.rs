@@ -16,6 +16,7 @@ mod mcp;
 mod router;
 mod routes;
 mod state;
+pub mod turns;
 
 pub use auth::AdminAuthConfig;
 pub use child_hub::ChildHub;
