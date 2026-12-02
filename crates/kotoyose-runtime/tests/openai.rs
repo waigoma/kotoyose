@@ -82,6 +82,8 @@ async fn bearer_stream_and_usage() {
         TurnEvent::Usage {
             prompt_tokens: 3,
             completion_tokens: 4,
+            context_tokens: None,
+            context_window: None,
             ..
         }
     )));

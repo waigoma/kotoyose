@@ -1,9 +1,12 @@
-use super::{mounts, permission, prompt, text, tool_kind, transport::JsonProcess, usage};
+use super::{
+    cap_tool_input, cap_tool_output, mounts, permission, prompt, text, tool_kind,
+    transport::JsonProcess, usage,
+};
 use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
-use kotoyose_domain::{AuthConfig, TurnEvent};
+use kotoyose_domain::{AuthConfig, FileDiff, ToolOutput, TurnEvent};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// Claude stream-json CLI。テスト時は binary を差し替えられる。
 pub struct ClaudeDriver {
@@ -124,7 +127,8 @@ impl AgentDriver for ClaudeDriver {
                 let mut session = req.resume_session_id.clone();
                 let mut streamed = false;
                 let mut thinking_streamed = false;
-                let mut tools = HashSet::new();
+                let mut tools = HashMap::new();
+                let mut latest_context_tokens = None;
                 loop {
                     let v = process.read().await?;
                     if let Some(id) = v["session_id"].as_str() {
@@ -180,20 +184,11 @@ impl AgentDriver for ClaudeDriver {
                                     tx.send(e).await.map_err(|_| RuntimeError::Cancelled)?;
                                 }
                             }
-                            if e["type"] == "content_block_start"
-                                && e["content_block"]["type"] == "tool_use"
-                            {
-                                emit_block(
-                                    &tx,
-                                    &e["content_block"],
-                                    streamed,
-                                    thinking_streamed,
-                                    &mut tools,
-                                )
-                                .await?;
-                            }
                         }
                         Some("assistant" | "user") => {
+                            if let Some(tokens) = assistant_context_tokens(&v) {
+                                latest_context_tokens = Some(tokens);
+                            }
                             if let Some(blocks) = v["message"]["content"].as_array() {
                                 for block in blocks {
                                     emit_block(&tx, block, streamed, thinking_streamed, &mut tools)
@@ -208,8 +203,14 @@ impl AgentDriver for ClaudeDriver {
                             }
                             if v["usage"].is_object() {
                                 let mut e = usage(&v["usage"]);
-                                if let TurnEvent::Usage { cost_usd, .. } = &mut e {
+                                if let TurnEvent::Usage {
+                                    cost_usd,
+                                    context_tokens,
+                                    ..
+                                } = &mut e
+                                {
                                     *cost_usd = v["total_cost_usd"].as_f64();
+                                    *context_tokens = latest_context_tokens;
                                 }
                                 let _ = tx.send(e).await;
                             }
@@ -245,7 +246,7 @@ async fn emit_block(
     b: &Value,
     streamed: bool,
     thinking_streamed: bool,
-    tools: &mut HashSet<String>,
+    tools: &mut HashMap<String, (String, Value)>,
 ) -> Result<(), RuntimeError> {
     let e = match b["type"].as_str() {
         Some("text") if !streamed => Some(TurnEvent::TextDelta {
@@ -254,31 +255,256 @@ async fn emit_block(
         Some("thinking") if !thinking_streamed => Some(TurnEvent::ThinkingDelta {
             text: text(b, "thinking"),
         }),
-        Some("tool_use") if tools.insert(text(b, "id")) => {
-            let name = text(b, "name");
-            Some(TurnEvent::ToolCall {
-                id: text(b, "id"),
-                kind: tool_kind(&name).into(),
-                title: name.clone(),
-                name,
-                status: "in_progress".into(),
-                input: None,
-            })
-        }
-        Some("tool_result") => Some(TurnEvent::ToolResult {
-            id: text(b, "tool_use_id"),
-            is_error: b["is_error"] == true,
-            summary: if let Some(s) = b["content"].as_str() {
-                s.into()
-            } else {
-                b["content"].to_string()
-            },
-            output: None,
-        }),
+        Some("tool_use") => tool_call(b, tools),
+        Some("tool_result") => Some(tool_result(b, tools)),
         _ => None,
     };
     if let Some(e) = e {
         tx.send(e).await.map_err(|_| RuntimeError::Cancelled)?;
     }
     Ok(())
+}
+
+fn assistant_context_tokens(message: &Value) -> Option<u64> {
+    if message["type"] != "assistant" || !message["parent_tool_use_id"].is_null() {
+        return None;
+    }
+    let usage_fields = &message["message"]["usage"];
+    usage_fields["input_tokens"]
+        .as_u64()?
+        .checked_add(usage_fields["cache_read_input_tokens"].as_u64()?)?
+        .checked_add(usage_fields["cache_creation_input_tokens"].as_u64()?)
+}
+
+fn tool_call(block: &Value, tools: &mut HashMap<String, (String, Value)>) -> Option<TurnEvent> {
+    let id = block["id"].as_str()?.to_owned();
+    let name = block["name"].as_str()?.to_owned();
+    let std::collections::hash_map::Entry::Vacant(entry) = tools.entry(id.clone()) else {
+        return None;
+    };
+    entry.insert((name.clone(), block["input"].clone()));
+    Some(TurnEvent::ToolCall {
+        id,
+        kind: tool_kind(&name).into(),
+        title: name.clone(),
+        name,
+        status: "in_progress".into(),
+        input: block.get("input").cloned().map(cap_tool_input),
+    })
+}
+
+fn tool_result(block: &Value, tools: &mut HashMap<String, (String, Value)>) -> TurnEvent {
+    let id = text(block, "tool_use_id");
+    let content = &block["content"];
+    let is_error = block["is_error"] == true;
+    let mut output = ToolOutput {
+        text: tool_result_text(content),
+        ..Default::default()
+    };
+    if let Some((name, input)) = tools.remove(&id) {
+        match name.as_str() {
+            "Bash" => output.exit_code = block["exit_code"].as_i64(),
+            _ if !is_error => output.diffs = tool_diffs(&name, &input),
+            _ => {}
+        }
+    }
+    TurnEvent::ToolResult {
+        id,
+        is_error,
+        summary: content
+            .as_str()
+            .map_or_else(|| content.to_string(), str::to_owned),
+        output: Some(cap_tool_output(output)),
+    }
+}
+
+fn tool_result_text(content: &Value) -> Option<String> {
+    match content {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => {
+            let mut texts = blocks
+                .iter()
+                .filter(|block| block["type"] == "text")
+                .filter_map(|block| block["text"].as_str());
+            let mut text = texts.next()?.to_owned();
+            for part in texts {
+                text.push_str(part);
+            }
+            Some(text)
+        }
+        _ => None,
+    }
+}
+
+fn tool_diffs(name: &str, input: &Value) -> Vec<FileDiff> {
+    let Some(path) = input["file_path"].as_str() else {
+        return Vec::new();
+    };
+    match name {
+        "Edit" => edit_diff(path, input).into_iter().collect(),
+        "MultiEdit" => input["edits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|edit| edit_diff(path, edit))
+            .collect(),
+        "Write" => input["content"]
+            .as_str()
+            .map(|content| FileDiff {
+                path: path.into(),
+                new_text: Some(content.into()),
+                ..Default::default()
+            })
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn edit_diff(path: &str, input: &Value) -> Option<FileDiff> {
+    Some(FileDiff {
+        path: path.into(),
+        old_text: Some(input["old_string"].as_str()?.into()),
+        new_text: Some(input["new_string"].as_str()?.into()),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paired_results_map_multiedit_write_and_bash() {
+        let mut tools = HashMap::new();
+        for (id, name, input) in [
+            (
+                "multi",
+                "MultiEdit",
+                json!({"file_path":"x","edits":[
+                    {"old_string":"a","new_string":"b"},
+                    {"old_string":"c","new_string":"d"}
+                ]}),
+            ),
+            (
+                "write",
+                "Write",
+                json!({"file_path":"y","content":"z".repeat(65537)}),
+            ),
+            ("bash", "Bash", json!({"command":"false"})),
+            ("unknown", "Bash", json!({"command":"true"})),
+        ] {
+            let block = json!({"id":id,"name":name,"input":input});
+            let Some(TurnEvent::ToolCall {
+                input: Some(forwarded),
+                ..
+            }) = tool_call(&block, &mut tools)
+            else {
+                panic!("missing tool input");
+            };
+            if id == "write" {
+                assert!(
+                    forwarded["content"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with("…[truncated]")
+                );
+            }
+            assert!(tool_call(&block, &mut tools).is_none());
+        }
+
+        let mut result = |id, extra: Value| {
+            let mut block = extra;
+            block["tool_use_id"] = json!(id);
+            let TurnEvent::ToolResult {
+                output: Some(output),
+                ..
+            } = tool_result(&block, &mut tools)
+            else {
+                panic!("missing tool output");
+            };
+            output
+        };
+        let bash = result("bash", json!({"content":"error","exit_code":1}));
+        assert_eq!(bash.exit_code, Some(1));
+        assert_eq!(bash.text.as_deref(), Some("error"));
+        assert_eq!(result("unknown", json!({"content":"ok"})).exit_code, None);
+
+        let write = result("write", json!({}));
+        assert!(write.truncated);
+        assert_eq!(write.diffs[0].path, "y");
+        assert_eq!(write.diffs[0].old_text, None);
+        assert_eq!(write.diffs[0].new_text.as_ref().unwrap().len(), 65536);
+
+        let multi = result("multi", json!({}));
+        assert_eq!(multi.diffs.len(), 2);
+        for (diff, (old, new)) in multi.diffs.iter().zip([("a", "b"), ("c", "d")]) {
+            assert_eq!(diff.path, "x");
+            assert_eq!(diff.old_text.as_deref(), Some(old));
+            assert_eq!(diff.new_text.as_deref(), Some(new));
+        }
+        assert!(tools.is_empty());
+    }
+
+    #[test]
+    fn failed_edits_do_not_carry_diffs() {
+        for (name, input) in [
+            (
+                "Edit",
+                json!({"file_path":"x","old_string":"a","new_string":"b"}),
+            ),
+            (
+                "MultiEdit",
+                json!({"file_path":"x","edits":[{"old_string":"a","new_string":"b"}]}),
+            ),
+            ("Write", json!({"file_path":"x","content":"b"})),
+        ] {
+            let mut tools = HashMap::new();
+            assert!(
+                tool_call(
+                    &json!({"id":"failed","name":name,"input":input}),
+                    &mut tools
+                )
+                .is_some()
+            );
+            let event = tool_result(
+                &json!({"tool_use_id":"failed","is_error":true,"content":"failed"}),
+                &mut tools,
+            );
+            let TurnEvent::ToolResult {
+                is_error: true,
+                output: Some(output),
+                ..
+            } = event
+            else {
+                panic!("missing failed tool output");
+            };
+            assert!(output.diffs.is_empty(), "{name}");
+            assert_eq!(output.text.as_deref(), Some("failed"));
+            assert!(tools.is_empty());
+        }
+    }
+
+    #[test]
+    fn subagent_request_usage_stays_absent() {
+        assert_eq!(
+            assistant_context_tokens(&json!({
+                "type":"assistant", "parent_tool_use_id":"agent",
+                "message":{"usage":{
+                    "input_tokens":10, "cache_read_input_tokens":90, "cache_creation_input_tokens":0
+                }}
+            })),
+            None
+        );
+    }
+
+    #[test]
+    fn incomplete_request_usage_stays_absent() {
+        assert!(
+            assistant_context_tokens(&json!({
+                "type":"assistant", "message":{"usage":{"input_tokens":10}}
+            }))
+            .is_none()
+        );
+    }
 }
