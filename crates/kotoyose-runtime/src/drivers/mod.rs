@@ -5,8 +5,9 @@ pub mod openai;
 mod transport;
 
 use crate::{RuntimeError, TurnRequest};
-use kotoyose_domain::{ApprovalDecision, ApprovalMode, Surface, TurnEvent};
+use kotoyose_domain::{ApprovalDecision, ApprovalMode, Surface, ToolOutput, TurnEvent};
 use kotoyose_protocol::{ContentPart, MessageContent};
+use serde_json::Value;
 use tokio::sync::mpsc;
 
 /// 隔離実行で追加する読み取り専用 bind (skill の展開先)。
@@ -97,7 +98,68 @@ fn usage(v: &serde_json::Value) -> TurnEvent {
             .unwrap_or(0),
         cache_write_tokens: v["cache_creation_input_tokens"].as_u64().unwrap_or(0),
         cost_usd: None,
+        context_tokens: None,
+        context_window: None,
     }
+}
+
+const TOOL_STRING_MAX_BYTES: usize = 64 * 1024;
+const TOOL_DIFFS_MAX_BYTES: usize = 256 * 1024;
+const TOOL_INPUT_TRUNCATION_MARKER: &str = "…[truncated]";
+
+/// 入力の構造を保ち、上限を超える文字列値に切り詰めマーカーを付ける。
+pub fn cap_tool_input(mut v: Value) -> Value {
+    cap_input_strings(&mut v);
+    v
+}
+
+fn cap_input_strings(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if cap_tool_string(text) {
+                text.push_str(TOOL_INPUT_TRUNCATION_MARKER);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(cap_input_strings),
+        Value::Object(fields) => fields.values_mut().for_each(cap_input_strings),
+        _ => {}
+    }
+}
+
+/// UTF-8 の文字境界で出力を切り詰め、JSON 化した差分配列の上限を超える末尾を省く。
+pub fn cap_tool_output(mut o: ToolOutput) -> ToolOutput {
+    if let Some(text) = &mut o.text {
+        o.truncated |= cap_tool_string(text);
+    }
+
+    let mut remaining = TOOL_DIFFS_MAX_BYTES - "[]".len();
+    for (index, diff) in o.diffs.iter_mut().enumerate() {
+        o.truncated |= cap_tool_string(&mut diff.path);
+        for text in [&mut diff.old_text, &mut diff.new_text, &mut diff.unified]
+            .into_iter()
+            .flatten()
+        {
+            o.truncated |= cap_tool_string(text);
+        }
+
+        // エスケープ後のサイズと、要素間のカンマを予算に含める。
+        let size = serde_json::to_vec(diff).expect("file diff JSON").len() + usize::from(index > 0);
+        if size > remaining {
+            o.diffs.truncate(index);
+            o.truncated = true;
+            break;
+        }
+        remaining -= size;
+    }
+    o
+}
+
+fn cap_tool_string(text: &mut String) -> bool {
+    if text.len() <= TOOL_STRING_MAX_BYTES {
+        return false;
+    }
+    text.truncate(text.floor_char_boundary(TOOL_STRING_MAX_BYTES));
+    true
 }
 
 #[cfg(test)]

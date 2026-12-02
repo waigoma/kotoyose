@@ -186,3 +186,30 @@ fn typed_child_payloads_round_trip() {
         stats
     );
 }
+
+#[test]
+fn tagged_turn_event_with_new_fields_roundtrips() {
+    for payload in [
+        json!({"type":"tool_call","id":"a","name":"Bash","kind":"execute","title":"ls","status":"pending","input":{"command":"ls"}}),
+        json!({"type":"tool_result","id":"a","is_error":true,"summary":"failed","output":{"exit_code":2,"truncated":true}}),
+        json!({"type":"usage","prompt_tokens":1,"completion_tokens":2,"cache_read_tokens":0,"cache_write_tokens":0,"cost_usd":null,"context_tokens":123,"context_window":200000}),
+    ] {
+        let event: TurnEventPayload = serde_json::from_value(payload.clone()).unwrap();
+        let frame = encode_frame(7, "turn_event", &serde_json::to_value(&event).unwrap()).unwrap();
+        assert_eq!(decode_frame(&frame).unwrap().payload, payload);
+    }
+}
+
+#[test]
+fn legacy_turn_event_without_new_fields_decodes() {
+    for payload in [
+        json!({"type":"tool_call","id":"a","name":"Bash","kind":"execute","title":"ls","status":"pending"}),
+        json!({"type":"tool_result","id":"a","is_error":false,"summary":"done"}),
+        json!({"type":"usage","prompt_tokens":1,"completion_tokens":2,"cache_read_tokens":0,"cache_write_tokens":0,"cost_usd":null}),
+    ] {
+        let frame = encode_frame(7, "turn_event", &payload).unwrap();
+        let event: TurnEventPayload =
+            serde_json::from_value(decode_frame(&frame).unwrap().payload).unwrap();
+        assert_eq!(serde_json::to_value(event).unwrap(), payload);
+    }
+}

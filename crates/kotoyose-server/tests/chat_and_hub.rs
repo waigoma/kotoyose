@@ -80,10 +80,10 @@ impl AgentDriver for Mock {
                 yield event;
                 assert_eq!(pending.wait().await.unwrap(),kotoyose_domain::ApprovalDecision::AllowOnce);
             }
-            yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into()};
+            yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into(),input:None};
             yield TurnEvent::TextDelta {text:"hello".into()};
             if req.model=="hang" { std::future::pending::<()>().await; }
-            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None};
+            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
             yield TurnEvent::Done {runtime_session_id:Some("native-id".into()),finish_reason:"stop".into()};
         }))
     }

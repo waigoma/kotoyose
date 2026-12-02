@@ -268,6 +268,7 @@ fn item_event(item: &Value, completed: bool) -> Option<TurnEvent> {
             id: text(item, "id"),
             is_error: item["status"] == "failed",
             summary: item["aggregatedOutput"].as_str().unwrap_or_default().into(),
+            output: None,
         })
     } else {
         Some(TurnEvent::ToolCall {
@@ -276,6 +277,7 @@ fn item_event(item: &Value, completed: bool) -> Option<TurnEvent> {
             title: item["command"].as_str().unwrap_or(&name).into(),
             name,
             status: "in_progress".into(),
+            input: None,
         })
     }
 }
