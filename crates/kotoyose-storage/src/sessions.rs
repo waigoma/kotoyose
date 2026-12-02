@@ -12,6 +12,11 @@ use std::{
 #[path = "session_groups.rs"]
 mod session_groups;
 pub use session_groups::{SessionScope, SessionSelection, SessionSubagents};
+#[path = "resume_key.rs"]
+mod resume_key;
+pub use resume_key::ResumeKey;
+#[path = "session_delete.rs"]
+mod session_delete;
 #[path = "session_settings.rs"]
 mod session_settings;
 pub use session_settings::SessionSettings;
@@ -408,8 +413,18 @@ impl SessionRepository {
         }
     }
     pub async fn record_failed(&self, id: i64, message: &str) -> Result<bool> {
+        self.record_failed_at(id, message, Utc::now()).await
+    }
+
+    /// 呼び出し側が取得した終端時刻で記録する。対象の ID が存在しなければ false を返す。
+    pub async fn record_failed_at(
+        &self,
+        id: i64,
+        message: &str,
+        finished_at: DateTime<Utc>,
+    ) -> Result<bool> {
         if let Some(pool) = self.pool.postgres() {
-            Ok(sqlx::query("UPDATE kotoyose.interactions SET status='failed',error_message=$2,completed_at=now() WHERE id=$1").bind(id).bind(message).execute(pool).await?.rows_affected()>0)
+            Ok(sqlx::query("UPDATE kotoyose.interactions SET status='failed',error_message=$2,completed_at=$3 WHERE id=$1").bind(id).bind(message).bind(finished_at).execute(pool).await?.rows_affected()>0)
         } else {
             let mut m = self.memory.lock().map_err(|_| StorageError::Lock)?;
             Ok(m.interactions
@@ -418,7 +433,7 @@ impl SessionRepository {
                 .map(|r| {
                     r.status = "failed".into();
                     r.error_message = Some(message.into());
-                    r.completed_at = Some(Utc::now());
+                    r.completed_at = Some(finished_at);
                 })
                 .is_some())
         }
@@ -562,7 +577,7 @@ impl SessionRepository {
         Ok(SessionSummary {
             conversation_key: key,
             runtime_session_id: first.runtime().map(str::to_owned),
-            provider: first.provider.clone(),
+            provider: rows.iter().rev().find_map(|row| row.provider.clone()),
             model: last.model.clone(),
             title: custom.clone().or(native).or(prompt),
             custom_title: custom,
@@ -600,9 +615,10 @@ impl SessionRepository {
         });
         let needle = q.unwrap_or("").trim().to_lowercase();
         let mut summaries = vec![];
-        for ((_, _, runtime), rows) in session_groups::group_sessions(rows) {
+        for ((_, provider, runtime), rows) in session_groups::group_sessions(rows) {
             let mut summary = self.summarize(&rows).await?;
             summary.runtime_session_id = runtime;
+            summary.provider = provider;
             if needle.is_empty()
                 || serde_json::to_string(&summary)?
                     .to_lowercase()

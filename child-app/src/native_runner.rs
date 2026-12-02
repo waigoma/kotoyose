@@ -226,7 +226,7 @@ async fn execute(
                     kind
                 };
                 terminal = matches!(kind, "result" | "error" | "done");
-                emit(sender, Frame::try_new(id, kind, body)?).await?;
+                emit(sender, events::bounded_frame(id, kind, body)?).await?;
                 if terminal {
                     break;
                 }

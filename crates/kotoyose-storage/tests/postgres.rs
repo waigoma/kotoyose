@@ -244,7 +244,9 @@ async fn delete_session_removes_rows() {
     .await
     .unwrap();
     let cached = format!("5:admin:{key}:4:fast");
-    for session_key in [&key, &cached] {
+    let other_conversation = format!("{key}:other");
+    let other = ResumeKey::encode("admin", &other_conversation, "fast");
+    for session_key in [&key, &cached, &other] {
         repo.upsert_session(SessionRecord {
             conversation_key: session_key.clone(),
             claude_session_id: "native".into(),
@@ -272,6 +274,12 @@ async fn delete_session_removes_rows() {
     assert_eq!(settings.cwd.as_deref(), Some("/tmp"));
     assert_eq!(settings.reasoning_effort.as_deref(), Some("high"));
     repo.delete_session(&key).await.unwrap();
+    assert!(
+        repo.lookup_session(&other, None, None, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert!(repo.find_by_id(id).await.unwrap().is_none());
     assert!(repo.list_events(id).await.unwrap().is_empty());
     assert!(repo.get_session_title(&key).await.unwrap().is_none());
@@ -284,6 +292,7 @@ async fn delete_session_removes_rows() {
                 .is_none()
         );
     }
+    repo.delete_session(&other_conversation).await.unwrap();
 }
 
 #[tokio::test]
@@ -339,6 +348,7 @@ async fn postgres_cancelled_interactions_join_the_runtime_group() {
                 conversation_key: Some(key.clone()),
                 api_key_name: Some(key.clone()),
                 runtime_session_id: runtime.map(str::to_owned),
+                provider: runtime.map(|_| "claude".into()),
                 received_at: start + chrono::Duration::seconds(offset),
                 ..Default::default()
             })

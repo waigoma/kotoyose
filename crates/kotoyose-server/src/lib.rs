@@ -24,3 +24,5 @@ pub use console::console_version;
 pub use router::build_router;
 pub use routes::admin_providers::warm_provider_cache;
 pub use state::{AppState, PoolRuntimeState};
+
+pub(crate) const ADMIN_OWNER: &str = "admin";

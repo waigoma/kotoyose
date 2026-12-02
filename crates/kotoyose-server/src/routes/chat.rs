@@ -1,5 +1,5 @@
 pub(crate) use super::chat_prepare::{expand_host_alias_paths, policy_for_place};
-use super::{chat_candidates::candidates, turns::Delivery};
+use super::{chat_candidates::candidates, chat_headers::Delivery};
 use crate::{
     auth::{ApiKeyPrincipal, RequireAdmin},
     error::AppError,
@@ -45,7 +45,14 @@ pub async fn admin(
 ) -> Result<Response, AppError> {
     require_admin_csrf(&parts)?;
     let delivery = Delivery::from_headers(&parts.headers);
-    let run = execute(state, None, "admin".into(), parts.headers, body, delivery);
+    let run = execute(
+        state,
+        None,
+        crate::ADMIN_OWNER.into(),
+        parts.headers,
+        body,
+        delivery,
+    );
     match delivery {
         Delivery::Attached => run.await,
         // ドライバーの起動中に HTTP が切れても、会話の登録まで続ける。
@@ -85,7 +92,7 @@ pub(super) async fn execute(
         return Err(AppError::new(StatusCode::FORBIDDEN, "pool is not allowed"));
     }
     let names = candidates(&config, &body.model)?;
-    super::chat_execution::run(super::chat_execution::ExecutionContext {
+    super::chat_execution::run(super::chat_context::ExecutionContext {
         state,
         policy,
         owner,
@@ -123,7 +130,7 @@ pub async fn admin_approval(
         .expect("approval owners")
         .get(&id)
         .cloned()
-        .unwrap_or_else(|| "admin".into());
+        .unwrap_or_else(|| crate::ADMIN_OWNER.into());
     decide(&state, &owner, &id, body.decision)
 }
 fn decide(

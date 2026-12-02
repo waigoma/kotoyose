@@ -778,21 +778,40 @@ async fn provider_declarations_offer_upload_and_delete() {
 
 async fn live_session(state: &AppState, key: &str) -> Arc<kotoyose_server::turns::LiveTurn> {
     seed(state, "admin", key, "prompt").await;
-    state
-        .turns
-        .start(
-            kotoyose_server::turns::TurnMeta {
-                owner: "admin".into(),
-                conversation_key: key.into(),
-                interaction_id: 1,
-                model: "fast".into(),
-                request_id: "request".into(),
-                context_breakdown: Default::default(),
-                requested_pool: None,
-            },
-            Box::pin(futures_util::stream::pending()),
-        )
-        .unwrap()
+    let lease = state.turns.reserve("admin", key).unwrap();
+    state.turns.start_reserved(
+        kotoyose_server::turns::TurnMeta {
+            owner: "admin".into(),
+            conversation_key: key.into(),
+            interaction_id: 1,
+            model: "fast".into(),
+            request_id: "request".into(),
+            context_breakdown: Default::default(),
+            requested_pool: None,
+        },
+        lease,
+        |_, _| Box::pin(futures_util::stream::pending()),
+    )
+}
+
+#[tokio::test]
+async fn turn_with_invalid_console_effort_is_unprocessable() {
+    let app = router(app_state(fixture(), None));
+    let response = send(
+        &app,
+        admin(
+            "POST",
+            "/admin/chat/completions",
+            Some(json!({
+                "model": "fast",
+                "reasoning_effort": "invalid",
+                "messages": [{"role": "user", "content": "hi"}],
+            })),
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]

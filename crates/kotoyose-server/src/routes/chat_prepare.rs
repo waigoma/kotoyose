@@ -1,8 +1,12 @@
 use super::{
-    chat_execution::ExecutionContext,
-    turns::{Delivery, context_breakdown, flag},
+    chat_context::ExecutionContext,
+    chat_headers::{Delivery, flag},
 };
-use crate::{error::AppError, state::AppState, turns::ContextBreakdown};
+use crate::{
+    error::AppError,
+    state::AppState,
+    turns::{ContextBreakdown, context_breakdown},
+};
 use axum::http::StatusCode;
 use kotoyose_domain::{
     ApprovalMode, ClientPolicy, Driver, Placement, SkillsMode, Surface,
@@ -14,6 +18,7 @@ use std::sync::Arc;
 
 pub(super) struct PreparedCandidate {
     pub request: TurnRequest,
+    pub approval_timeout_seconds: u64,
     pub context: ContextBreakdown,
     pub system: Vec<String>,
     pub skill_trees: Vec<SkillTree>,
@@ -116,10 +121,15 @@ pub(super) async fn prepare_candidate(
             ));
         }
     }
+    let approval_timeout = config
+        .approval_timeout_seconds()
+        .map_err(|error| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        .unwrap_or(crate::state::DEFAULT_APPROVAL_TIMEOUT_SECONDS);
     let approvals = (!restricted && flag(headers, "x-kotoyose-approvals")).then(|| {
-        Arc::new(TurnApprovals::new(
+        Arc::new(TurnApprovals::with_timeout(
             state.approvals.clone(),
             owner.to_owned(),
+            std::time::Duration::from_secs(approval_timeout),
         ))
     });
     if matches!(delivery, Delivery::Attached) && !body.stream && approval == ApprovalMode::Client {
@@ -254,6 +264,7 @@ pub(super) async fn prepare_candidate(
     };
     Ok(PreparedCandidate {
         request: req,
+        approval_timeout_seconds: approval_timeout,
         context,
         system,
         skill_trees,

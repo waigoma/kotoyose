@@ -708,6 +708,7 @@ async fn cancelled_interactions_join_latest_runtime_without_merging_forks() {
             .record_received(InteractionRecord {
                 conversation_key: Some("conversation".into()),
                 runtime_session_id: runtime.map(str::to_owned),
+                provider: runtime.map(|_| "claude".into()),
                 received_at: start + chrono::Duration::seconds(offset),
                 ..Default::default()
             })

@@ -7,7 +7,6 @@ import { notifications } from "./notifications.js";
 import {
   TURN_STATUS,
   TURN_STATUS_META,
-  isCancelledTurn,
   isLiveTurnStatus,
   normalizeSessionLiveStatus,
 } from "./turn-status.js";
@@ -111,6 +110,7 @@ function emitStatusIfChanged() {
 
 function syncCompletionSeq(entry) {
   if (!entry) return;
+  if (!isLiveTurnStatus(entry.record.status)) entry.record.cancelError = null;
   if (!isLiveTurnStatus(entry.record.status) && entry.completedSeq === null) {
     entry.completedSeq = ++completionSeq;
   }
@@ -127,15 +127,19 @@ async function requestCancel(entry) {
   const turnId = entry.record.turnId;
   if (!turnId || entry.cancelSent) return { cancelled: false, alreadyStopping: true };
   entry.cancelSent = true;
+  entry.record.cancelError = null;
   entry.cancelRequested = false;
   entry.record.cancelling = true;
   emitAll(key);
   try {
-    return await api.cancelTurn(turnId);
+    const response = await api.cancelTurn(turnId);
+    if (response?.cancelled === false) throw new Error("Could not stop the turn");
+    return response;
   } catch (err) {
     entry.cancelSent = false;
     entry.cancelRequested = false;
     entry.record.cancelling = false;
+    entry.record.cancelError = err?.message || "Could not stop turn";
     emitAll(key);
     throw err;
   }
@@ -218,14 +222,7 @@ function startStream(entry, openInitial) {
   return promise;
 }
 
-function toKeySet(source) {
-  if (!source) return null;
-  if (source instanceof Set) return source;
-  if (Array.isArray(source)) return new Set(source.filter(Boolean));
-  return null;
-}
-
-function seedEntryFromTurn(item, knownSessionKeys = null) {
+function seedEntryFromTurn(item) {
   const key = item.conversation_key;
   if (!key) return;
   const existing = entries.get(key);
@@ -240,7 +237,6 @@ function seedEntryFromTurn(item, knownSessionKeys = null) {
         status: item.status,
         lastSeq: -1,
         model: item.model ?? null,
-        title: item.title ?? null,
         startedAt: item.started_at ?? Date.now(),
         approvals: [],
       });
@@ -294,7 +290,6 @@ function seedEntryFromTurn(item, knownSessionKeys = null) {
     status: resolvedStatus,
     lastSeq: item.last_seq ?? -1,
     model: item.model ?? null,
-    title: item.title ?? null,
     startedAt: item.started_at ?? Date.now(),
   });
   applyTurnListItem(record, item);
@@ -302,38 +297,6 @@ function seedEntryFromTurn(item, knownSessionKeys = null) {
   const unread = normalizedStatus !== TURN_STATUS.STOPPED && !seen;
   entries.set(key, createEntry(record, { unread }));
   emitAll(key);
-
-  // 一覧項目に error_code が無い旧応答だけ interaction 詳細で補完する。
-  // 削除済み会話の 404 を避けるため、セッション一覧に含まれるキーのみ照会する。
-  const hasErrorCode = typeof item.error_code === "string" && item.error_code.trim().length > 0;
-  if (
-    normalizedStatus === TURN_STATUS.FAILED
-    && !hasErrorCode
-    && item.error_message == null
-    && item.interaction_id != null
-    && knownSessionKeys != null
-    && typeof api.interaction === "function"
-  ) {
-    const turnId = item.turn_id;
-    void Promise.resolve(knownSessionKeys)
-      .then((resolvedKeys) => {
-        const keySet = toKeySet(resolvedKeys);
-        if (!keySet || !keySet.has(key)) return null;
-        return api.interaction(item.interaction_id);
-      })
-      .then((detail) => {
-        if (detail && isCancelledTurn(detail)) {
-          const current = entries.get(key);
-          if (current && current.record.turnId === turnId && current.record.status === TURN_STATUS.FAILED) {
-            current.record.status = TURN_STATUS.STOPPED;
-            current.record.error = null;
-            current.unread = false;
-            emitAll(key);
-          }
-        }
-      })
-      .catch(() => {});
-  }
 }
 
 export const turnStore = {
@@ -557,7 +520,7 @@ export const turnStore = {
     emitAll(conversationKey);
   },
 
-  async syncActiveTurns({ knownSessionKeys = null } = {}) {
+  async syncActiveTurns() {
     if (typeof api.chatTurns !== "function") return [];
     let res;
     try {
@@ -567,7 +530,7 @@ export const turnStore = {
     }
     const turns = Array.isArray(res?.turns) ? res.turns : [];
     for (const item of turns) {
-      seedEntryFromTurn(item, knownSessionKeys);
+      seedEntryFromTurn(item);
     }
     return turns;
   },

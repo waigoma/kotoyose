@@ -45,6 +45,10 @@ pub enum TurnEvent {
         prompt_tokens: u64,
         completion_tokens: u64,
         cache_read_tokens: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        input_includes_cache: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cache_read_unknown: bool,
         cache_write_tokens: u64,
         cost_usd: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

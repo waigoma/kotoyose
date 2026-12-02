@@ -9,7 +9,7 @@ const load = (mod) => import(pathToFileURL(join(consoleDir, "js", mod)));
 const { api } = await load("core/api.js");
 const { parseSseBlock, createSseParser, readSseStream } = await load("pages/chat/sse.js");
 const { notifications } = await load("pages/chat/notifications.js");
-const { turnStore, TURN_STATUS } = await load("pages/chat/turn-store.js");
+const { turnStore, TURN_STATUS, isLiveTurnStatus } = await load("pages/chat/turn-store.js");
 const { createTurnRecord, applyTurnFrame, mergeApprovals } = await load("pages/chat/turn-reducer.js");
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -393,56 +393,51 @@ test("turnStore: pending_approvals is authoritative on replay; decided request s
   }
 });
 
-test("turnStore: resets retry budget after applying a frame and fails with Connection lost when EOF retries exhaust", async () => {
+async function runReconnectScenario(key, advancing, total) {
   turnStore._resetForTest();
-  const prevAttach = api.attachTurn;
+  const previous = api.attachTurn;
   let attempts = 0;
-
-  // 7 drops where each connection delivers 1 new frame before dropping -> retry budget resets every time, then [DONE].
   api.attachTurn = async (_turnId, afterSeq) => {
-    const idx = attempts++;
-    if (idx < 7) {
-      return makeSseResponse([
-        `id: ${idx}\ndata: ${JSON.stringify({ choices: [{ delta: { content: String(idx) } }] })}\n\n`,
-        new Error("transient blip"),
-      ]);
+    const index = attempts++;
+    if (index >= advancing) {
+      assert.equal(afterSeq, advancing - 1);
+      if (index >= total) return makeSseResponse([`id: ${advancing}\ndata: [DONE]\n\n`]);
+      return makeSseResponse([]);
     }
-    assert.equal(afterSeq, 6);
+    assert.equal(afterSeq, index - 1);
     return makeSseResponse([
-      "id: 7\ndata: [DONE]\n\n",
+      `id: ${index}\ndata: ${JSON.stringify({ choices: [{ delta: { content: String(index) } }] })}\n\n`,
     ]);
   };
-
   try {
-    const rec = turnStore.attach({ conversationKey: "chat:reset-budget", turnId: "t-budget", afterSeq: -1 });
-    await flush();
-    await new Promise((r) => setTimeout(r, 30));
-    await flush();
-    assert.equal(rec.text, "0123456");
-    assert.equal(rec.status, TURN_STATUS.DONE_UNREAD);
+    const finished = new Promise((resolve) => {
+      const unsubscribe = turnStore.subscribe(key, (record) => {
+        if (!isLiveTurnStatus(record.status)) {
+          unsubscribe();
+          resolve(record);
+        }
+      });
+    });
+    const record = turnStore.attach({ conversationKey: key, turnId: `t-${key}`, afterSeq: -1 });
+    await finished;
+    return { attempts, record };
   } finally {
-    api.attachTurn = prevAttach;
+    api.attachTurn = previous;
     turnStore._resetForTest();
   }
+}
 
-  // Now test exhausted retries on EOF with a turnId -> must fail ("Connection lost"), never completed
-  const prevAttach2 = api.attachTurn;
-  let eofAttempts = 0;
-  api.attachTurn = async () => {
-    eofAttempts++;
-    return makeSseResponse([]); // EOF without [DONE] and without applying any frames
-  };
-  try {
-    const recFail = turnStore.attach({ conversationKey: "chat:eof-exhaust", turnId: "t-eof", afterSeq: -1 });
-    await new Promise((r) => setTimeout(r, 1900));
-    await flush();
-    assert.equal(eofAttempts, 6, "Initial attach + 5 retries");
-    assert.equal(recFail.status, TURN_STATUS.FAILED);
-    assert.equal(recFail.error, "Connection lost");
-  } finally {
-    api.attachTurn = prevAttach2;
-    turnStore._resetForTest();
-  }
+test("turnStore: many drops each followed by progress keep the turn going", async () => {
+  const { record } = await runReconnectScenario("chat:budget-progress", 12, 12);
+  assert.ok(!isLiveTurnStatus(record.status) && record.status !== TURN_STATUS.FAILED);
+  assert.equal(record.text, "01234567891011");
+});
+
+test("turnStore: consecutive drops without progress fail as Connection lost", async () => {
+  const { attempts, record } = await runReconnectScenario("chat:budget-stall", 2, 1000);
+  assert.equal(record.status, TURN_STATUS.FAILED);
+  assert.equal(record.error, "Connection lost");
+  assert.equal(attempts, 2 + 5);
 });
 
 test("turnStore: stop ignores repeat clicks, handles rejection, and marks cancelled turn as STOPPED", async () => {
@@ -520,6 +515,7 @@ test("turnStore: stop ignores repeat clicks, handles rejection, and marks cancel
     assert.equal(rec.status, "stopped");
     assert.equal(rec.error, null);
     assert.equal(rec.cancelling, false);
+    assert.equal(rec.cancelError, null);
     assert.equal(shown.length, 0, "Cancelled turn must not fire Turn failed notification");
     assert.equal(turnStore.statuses().has("chat:stop-test"), false);
   } finally {
@@ -863,6 +859,27 @@ test("turnStore: clearCompletedProvisionals only clears entries in reloaded list
     assert.deepEqual(remainingKeys, ["chat:after-missing"]);
   } finally {
     api.chatStream = prevStream;
+    turnStore._resetForTest();
+  }
+});
+
+test("turnStore: a rejected Stop can be retried", async () => {
+  turnStore._resetForTest();
+  const previous = api.cancelTurn;
+  let attempts = 0;
+  api.cancelTurn = async () => ({ cancelled: ++attempts === 2 });
+  api.chatTurns = async () => ({
+    turns: [{ turn_id: "stop", conversation_key: "chat:stop-retry", status: "running" }],
+  });
+  try {
+    await turnStore.syncActiveTurns();
+    await assert.rejects(turnStore.stop("chat:stop-retry"), /Could not stop/);
+    assert.equal(turnStore.get("chat:stop-retry").cancelling, false);
+    assert.match(turnStore.get("chat:stop-retry").cancelError, /Could not stop/);
+    assert.deepEqual(await turnStore.stop("chat:stop-retry"), { cancelled: true });
+    assert.equal(turnStore.get("chat:stop-retry").cancelError, null);
+  } finally {
+    api.cancelTurn = previous;
     turnStore._resetForTest();
   }
 });

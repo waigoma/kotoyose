@@ -78,8 +78,8 @@ export function createTurnRecord({
 export function applyTurnListItem(record, item) {
   if (!record || !item || typeof item !== "object") return false;
   let changed = false;
-  if (typeof item.requested === "string" && item.requested.trim()) {
-    const req = item.requested.trim();
+  if (typeof item.requested_pool === "string" && item.requested_pool.trim()) {
+    const req = item.requested_pool.trim();
     record.isPool = true;
     record.requestedModel = req;
     if (!record.model || record.model === record.resolvedModel) {
@@ -272,9 +272,6 @@ export function applyTurnFrame(entry, frame) {
     return { control: "ok", effects: [] };
   }
 
-  if (parsed.error?.code === "lagged" || parsed.kind === "lagged") {
-    return { control: "lagged", effects: [] };
-  }
 
   if (parsed.error) {
     record.cancelling = false;

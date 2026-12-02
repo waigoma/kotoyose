@@ -10,10 +10,9 @@ use futures_util::{FutureExt, Stream, StreamExt};
 use kotoyose_domain::TurnEvent;
 use kotoyose_runtime::{ApprovalRegistry, TurnStream};
 use serde::Serialize;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
 
 const RETENTION: Duration = Duration::from_secs(60);
-const LIVE_CAPACITY: usize = 64;
 pub(crate) const FIRST_EVENT_SEQ: i64 = 2;
 
 /// ターンを所有者と会話に結び付ける実行メタデータ。
@@ -69,6 +68,8 @@ pub struct TurnSummary {
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_pool: Option<String>,
     pub(crate) status: Status,
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub last_seq: i64,
@@ -112,9 +113,10 @@ pub struct LiveTurn {
     pub meta: TurnMeta,
     pub started_at: chrono::DateTime<chrono::Utc>,
     progress: Mutex<Progress>,
-    updates: broadcast::Sender<i64>,
+    updates: watch::Sender<i64>,
     cancel: watch::Sender<bool>,
     resolved_model: OnceLock<String>,
+    pub(crate) stopped_at: OnceLock<chrono::DateTime<chrono::Utc>>,
 }
 
 impl LiveTurn {
@@ -168,7 +170,7 @@ impl LiveTurn {
             progress.block_starts.push(seq);
         }
         progress.events.push(event);
-        let _ = self.updates.send(seq);
+        self.updates.send_replace(seq);
     }
 
     fn event(&self, seq: i64) -> TurnEvent {
@@ -176,47 +178,27 @@ impl LiveTurn {
     }
 
     /// 指定位置より後の履歴を再生してからライブ配信へ移る。
-    /// ライブ配信に遅れた購読は、最後に配信した位置で lagged を返して終了する。
     pub fn subscribe(&self, after_seq: i64) -> impl Stream<Item = (i64, TurnEvent)> + '_ {
-        let (mut receiver, last, finished) = {
-            let progress = self.progress.lock().unwrap();
-            (
-                self.updates.subscribe(),
-                FIRST_EVENT_SEQ + progress.events.len() as i64 - 1,
-                progress.terminal.is_some(),
-            )
-        };
+        let mut receiver = self.updates.subscribe();
         async_stream::stream! {
             let mut cursor = after_seq;
-            for seq in after_seq.saturating_add(1).max(FIRST_EVENT_SEQ)..=last {
-                cursor = seq;
-                yield (seq, self.event(seq));
-            }
-            if finished {
-                return;
-            }
             loop {
-                match receiver.recv().await {
-                    Ok(seq) => {
-                        let event = self.event(seq);
-                        let terminal = is_terminal(&event);
-                        if seq > cursor {
-                            cursor = seq;
-                            yield (seq, event);
-                        }
-                        if terminal {
-                            return;
-                        }
+                let latest = *receiver.borrow_and_update();
+                for seq in cursor.saturating_add(1).max(FIRST_EVENT_SEQ)..=latest {
+                    if seq <= cursor {
+                        break;
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        yield (cursor.max(FIRST_EVENT_SEQ - 1), TurnEvent::Error {
-                            code: "lagged".into(),
-                            message: "Subscriber fell behind. Re-attach with the last event ID.".into(),
-                            retryable: true,
-                        });
-                        return;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => return,
+                    let event = self.event(seq);
+                    cursor = seq;
+                    yield (seq, event);
+                }
+                if self.progress.lock().unwrap().terminal.is_some()
+                    && *receiver.borrow() <= cursor.max(latest)
+                {
+                    return;
+                }
+                if receiver.changed().await.is_err() {
+                    return;
                 }
             }
         }
@@ -233,6 +215,7 @@ impl LiveTurn {
             interaction_id: self.meta.interaction_id,
             model: self.model().into(),
             resolved_model: self.resolved_model.get().cloned(),
+            requested_pool: self.meta.requested_pool.clone(),
             status: progress
                 .terminal
                 .unwrap_or(if progress.approvals.is_empty() {
@@ -262,7 +245,8 @@ pub struct TurnRegistry {
     turns: Arc<Mutex<HashMap<String, Arc<LiveTurn>>>>,
 }
 
-pub(crate) struct ConversationLease {
+/// 会話の実行枠。破棄時に解放し、実行開始後はレジストリが保持する。
+pub struct ConversationLease {
     active: Arc<Mutex<HashSet<ConversationKey>>>,
     key: ConversationKey,
 }
@@ -281,7 +265,8 @@ impl TurnRegistry {
         }
     }
 
-    pub(crate) fn reserve(&self, owner: &str, key: &str) -> Result<ConversationLease, TurnBusy> {
+    /// 所有者と会話の組で実行枠を確保する。実行枠の保持中は `TurnBusy` を返す。
+    pub fn reserve(&self, owner: &str, key: &str) -> Result<ConversationLease, TurnBusy> {
         let key = (owner.to_owned(), key.to_owned());
         if !self.active.lock().unwrap().insert(key.clone()) {
             return Err(TurnBusy);
@@ -292,13 +277,9 @@ impl TurnRegistry {
         })
     }
 
-    /// 会話を確保し、購読の有無に関わらずストリームを実行する。
-    pub fn start(&self, meta: TurnMeta, stream: TurnStream) -> Result<Arc<LiveTurn>, TurnBusy> {
-        let lease = self.reserve(&meta.owner, &meta.conversation_key)?;
-        Ok(self.start_reserved(meta, lease, move |cancel, _| cancellable(stream, cancel)))
-    }
-
-    pub(crate) fn start_reserved(
+    /// 同じ所有者・会話の予約を引き継ぎ、購読の有無にかかわらず実行する。
+    /// ビルダーはキャンセル受信側と、メタデータを更新するためのターンを受け取る。
+    pub fn start_reserved(
         &self,
         meta: TurnMeta,
         lease: ConversationLease,
@@ -310,9 +291,10 @@ impl TurnRegistry {
             meta,
             started_at: chrono::Utc::now(),
             progress: Mutex::new(Progress::default()),
-            updates: broadcast::channel(LIVE_CAPACITY).0,
+            updates: watch::channel(FIRST_EVENT_SEQ - 1).0,
             cancel,
             resolved_model: OnceLock::new(),
+            stopped_at: OnceLock::new(),
         });
         self.turns
             .lock()
@@ -360,7 +342,11 @@ impl TurnRegistry {
     pub fn cancel(&self, turn_id: &str) -> bool {
         self.turns.lock().unwrap().get(turn_id).is_some_and(|turn| {
             let progress = turn.progress.lock().unwrap();
-            progress.terminal.is_none() && turn.cancel.send(true).is_ok()
+            if progress.terminal.is_some() || turn.cancel.receiver_count() == 0 {
+                return false;
+            }
+            turn.stopped_at.get_or_init(chrono::Utc::now);
+            turn.cancel.send(true).is_ok()
         })
     }
 
@@ -413,28 +399,59 @@ pub(crate) fn cancelled_event() -> TurnEvent {
     }
 }
 
-pub(crate) fn cancellable(mut stream: TurnStream, mut cancel: watch::Receiver<bool>) -> TurnStream {
-    Box::pin(async_stream::stream! {
-        loop {
-            tokio::select! {
-                biased;
-                _ = cancel.changed() => {
-                    drop(stream);
-                    yield cancelled_event();
-                    return;
-                }
-                event = stream.next() => match event {
-                    Some(event) => yield event,
-                    None => return,
-                }
-            }
+const ASCII_BYTES_PER_TOKEN: usize = 4;
+
+pub(crate) fn context_breakdown<'a>(
+    system: &[String],
+    skills: &[String],
+    sandbox: Option<&str>,
+    mcp_servers: impl Iterator<Item = &'a String>,
+) -> ContextBreakdown {
+    ContextBreakdown {
+        system_prompt_tokens: estimate_tokens(&system.join("\n\n")),
+        skills_tokens: estimate_tokens(&skills.join("\n\n")),
+        sandbox_tokens: sandbox.map_or(0, estimate_tokens),
+        mcp_servers: mcp_servers.cloned().collect(),
+    }
+}
+
+pub(crate) fn estimate_tokens(text: &str) -> usize {
+    let (ascii, non_ascii) = text.chars().fold((0usize, 0), |(ascii, non_ascii), ch| {
+        if ch.is_ascii() {
+            (ascii + 1, non_ascii)
+        } else {
+            (ascii, non_ascii + 1)
         }
-    })
+    });
+    ascii.div_ceil(ASCII_BYTES_PER_TOKEN) + non_ascii
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn start(registry: &TurnRegistry, meta: TurnMeta, mut stream: TurnStream) -> Arc<LiveTurn> {
+        let lease = registry
+            .reserve(&meta.owner, &meta.conversation_key)
+            .unwrap();
+        registry.start_reserved(meta, lease, |mut cancel, _| {
+            Box::pin(async_stream::stream! {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.changed() => {
+                            yield cancelled_event();
+                            return;
+                        }
+                        event = stream.next() => match event {
+                            Some(event) => yield event,
+                            None => return,
+                        }
+                    }
+                }
+            })
+        })
+    }
 
     fn meta(owner: &str) -> TurnMeta {
         TurnMeta {
@@ -471,20 +488,17 @@ mod tests {
         let registry = TurnRegistry::default();
         let mut failed = meta("admin");
         failed.conversation_key = "failed".into();
-        let failed = registry
-            .start(failed, Box::pin(futures_util::stream::pending()))
-            .unwrap();
+        let failed = start(&registry, failed, Box::pin(futures_util::stream::pending()));
         let mut done = meta("admin");
         done.conversation_key = "done".into();
-        let done = registry
-            .start(
-                done,
-                Box::pin(futures_util::stream::iter([TurnEvent::Done {
-                    runtime_session_id: None,
-                    finish_reason: "stop".into(),
-                }])),
-            )
-            .unwrap();
+        let done = start(
+            &registry,
+            done,
+            Box::pin(futures_util::stream::iter([TurnEvent::Done {
+                runtime_session_id: None,
+                finish_reason: "stop".into(),
+            }])),
+        );
         assert!(registry.cancel(&failed.turn_id));
         for turn in [&failed, &done] {
             turn.subscribe(-1).collect::<Vec<_>>().await;
@@ -515,21 +529,14 @@ mod tests {
                 finish_reason: "stop".into(),
             }])) as TurnStream
         };
-        let target = registry
-            .start(finished("a", "admin"), done_stream())
-            .unwrap();
-        let other = registry
-            .start(finished("b", "admin"), done_stream())
-            .unwrap();
-        let other_owner = registry
-            .start(finished("a", "other"), done_stream())
-            .unwrap();
-        let running = registry
-            .start(
-                finished("c", "admin"),
-                Box::pin(futures_util::stream::pending()),
-            )
-            .unwrap();
+        let target = start(&registry, finished("a", "admin"), done_stream());
+        let other = start(&registry, finished("b", "admin"), done_stream());
+        let other_owner = start(&registry, finished("a", "other"), done_stream());
+        let running = start(
+            &registry,
+            finished("c", "admin"),
+            Box::pin(futures_util::stream::pending()),
+        );
         for turn in [&target, &other, &other_owner] {
             turn.subscribe(-1).collect::<Vec<_>>().await;
         }
@@ -547,9 +554,7 @@ mod tests {
         let registry = TurnRegistry::default();
         let meta = meta("admin");
         let requested = meta.model.clone();
-        let turn = registry
-            .start(meta, Box::pin(futures_util::stream::pending()))
-            .unwrap();
+        let turn = start(&registry, meta, Box::pin(futures_util::stream::pending()));
         assert_eq!(turn.model(), requested);
         assert_eq!(registry.list("admin")[0].resolved_model, None);
         turn.set_resolved_model("member".into());
@@ -590,7 +595,7 @@ mod tests {
         let (request, pending) = approvals.request("tool", "Permission", "read").unwrap();
         let stream =
             Box::pin(futures_util::stream::iter([request]).chain(futures_util::stream::pending()));
-        let turn = registry.start(meta("admin"), stream).unwrap();
+        let turn = start(&registry, meta("admin"), stream);
         let frames = turn.subscribe(-1);
         futures_util::pin_mut!(frames);
         assert!(matches!(
@@ -607,19 +612,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lag_does_not_block_driver_and_history_remains_replayable() {
+    async fn slow_subscriber_and_late_replay_receive_every_event() {
+        const EVENT_COUNT: usize = 130;
         let registry = TurnRegistry::default();
         let (release, ready) = tokio::sync::oneshot::channel();
         let stream = Box::pin(async_stream::stream! {
             ready.await.unwrap();
-            for index in 0..=LIVE_CAPACITY {
+            for index in 0..=EVENT_COUNT - 2 {
                 yield TurnEvent::TextDelta { text: index.to_string(), block: None };
             }
             yield TurnEvent::Done { runtime_session_id: None, finish_reason: "stop".into() };
         });
-        let turn = registry.start(meta("admin"), stream).unwrap();
+        let lease = registry.reserve("admin", "conversation").unwrap();
+        let turn = registry.start_reserved(meta("admin"), lease, |_, _| stream);
         assert!(matches!(
-            registry.start(meta("admin"), Box::pin(futures_util::stream::pending())),
+            registry.reserve("admin", "conversation"),
             Err(TurnBusy)
         ));
         assert!(registry.list("another-owner").is_empty());
@@ -627,9 +634,15 @@ mod tests {
         release.send(()).unwrap();
         tokio::task::yield_now().await;
         let frames = slow.collect::<Vec<_>>().await;
-        assert!(matches!(&frames[..], [(1, TurnEvent::Error { code, .. })] if code == "lagged"));
+        assert_eq!(frames.len(), EVENT_COUNT);
+        assert!(
+            frames
+                .iter()
+                .enumerate()
+                .all(|(index, (seq, _))| *seq == FIRST_EVENT_SEQ + index as i64)
+        );
         let replay = turn.subscribe(-1).collect::<Vec<_>>().await;
-        assert_eq!(replay.len(), LIVE_CAPACITY + 2);
+        assert_eq!(replay.len(), EVENT_COUNT);
         assert_eq!(replay[0].0, FIRST_EVENT_SEQ);
         assert!(matches!(replay.last(), Some((_, TurnEvent::Done { .. }))));
     }

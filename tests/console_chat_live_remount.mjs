@@ -1,4 +1,4 @@
-// Round-5 regression tests for Console Chat finding G7 (duplicate bubble on remount during live turn).
+// Console Chat remount and live history reconciliation regression tests.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";

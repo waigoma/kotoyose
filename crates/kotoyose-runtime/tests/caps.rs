@@ -63,3 +63,11 @@ fn caps_each_output_string_and_preserves_existing_truncation() {
         ToolOutput::default()
     );
 }
+
+#[test]
+fn tool_input_has_a_serialized_budget() {
+    let input = serde_json::json!(vec!["\n".repeat(64 * 1024); 5]);
+    let capped = cap_tool_input(input);
+    assert!(serde_json::to_vec(&capped).unwrap().len() <= 256 * 1024);
+    assert_eq!(capped["truncated"], true);
+}

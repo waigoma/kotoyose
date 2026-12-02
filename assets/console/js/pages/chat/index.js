@@ -116,7 +116,7 @@ export async function renderChat(main, { config, rest }) {
 
   sidebar.restore();
   const sessionsPromise = chat.loadSessions();
-  const activeTurnsPromise = turnStore.syncActiveTurns({ knownSessionKeys: sessionsPromise });
+  const activeTurnsPromise = turnStore.syncActiveTurns();
   const tasks = [
     sessionsPromise,
     activeTurnsPromise,

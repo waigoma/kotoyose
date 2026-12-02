@@ -26,8 +26,13 @@ export async function runTurnStream({
 }) {
   let nextSource = openInitial ? "start" : "attach";
   let retries = 0;
+  let seqAtAttempt = getLastSeq();
 
   async function waitRetryOrFail(err) {
+    // 再接続で進捗 (cursor 前進) があれば、その断線は解消済みとして予算を戻す。
+    const seq = getLastSeq();
+    if (seq !== seqAtAttempt) retries = 0;
+    seqAtAttempt = seq;
     if (!getTurnId() || isNonRetryableError(err) || retries >= delays.length) {
       onFail(err);
       return false;
@@ -56,11 +61,8 @@ export async function runTurnStream({
       await readSseStream(response, (frame) => {
         const result = onFrame(frame);
         if (result.control === "duplicate") return true;
-        // Any non-duplicate frame means this connection delivered live/replay data; reset retry budget.
-        retries = 0;
         if (
           result.control === "done"
-          || result.control === "lagged"
           || result.control === "error"
           || result.control === "cancelled"
         ) {
@@ -86,16 +88,6 @@ export async function runTurnStream({
       onCancelled();
       return;
     }
-    if (outcome === "lagged") {
-      if (!getTurnId()) {
-        onFail(new Error("Stream lagged"));
-        return;
-      }
-      retries = 0;
-      nextSource = "attach";
-      continue;
-    }
-
     // EOF before [DONE]: only legacy non-detached mocks without a turnId treat EOF as completed.
     if (!getTurnId()) {
       onComplete();

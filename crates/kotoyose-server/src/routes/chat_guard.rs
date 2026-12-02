@@ -10,7 +10,7 @@ pub(super) fn guarded_stream(stream: TurnStream, secrets: Vec<String>) -> TurnSt
 }
 
 /// キャンセル通知を待つ。通知源が無い、または閉じている場合は待ち続ける。
-async fn cancelled(cancel: &mut Option<watch::Receiver<bool>>) {
+pub(super) async fn cancelled(cancel: &mut Option<watch::Receiver<bool>>) {
     if let Some(cancel) = cancel
         && cancel.changed().await.is_ok()
     {
@@ -56,14 +56,76 @@ pub(super) fn guarded_cancellable_stream(
                     continue;
                 }
                 // ツールなど別種のイベントの前に、保留中のテキストを順序どおり確定させる。
-                _ => for flushed in flush(&mut text, &mut thinking, &secrets) { yield flushed; },
+                TurnEvent::ToolCall { .. } | TurnEvent::ToolResult { .. } | TurnEvent::PermissionRequest { .. }
+                | TurnEvent::Done { .. } | TurnEvent::Error { .. } => {
+                    for flushed in flush(&mut text, &mut thinking, &secrets) { yield flushed; }
+                }
+                _ => {}
             }
+            let mut event = event;
+            redact_truncated_tool_fields(&mut event, &secrets);
             let mut value = serde_json::to_value(&event).expect("turn event");
             kotoyose_runtime::redact::redact_value(&mut value, &secrets);
-            yield serde_json::from_value(value).expect("redacted turn event");
+            let mut event = serde_json::from_value(value).expect("redacted turn event");
+            kotoyose_runtime::drivers::cap_tool_event(&mut event);
+            yield event;
         }
         for flushed in flush(&mut text, &mut thinking, &secrets) { yield flushed; }
     })
+}
+
+fn redact_truncated_tool_fields(event: &mut TurnEvent, secrets: &[String]) {
+    use kotoyose_runtime::{
+        drivers::{TOOL_INPUT_TRUNCATION_MARKER, TOOL_STRING_MAX_BYTES},
+        redact::redact_truncated_suffix,
+    };
+    use serde_json::Value;
+
+    fn input(value: &mut Value, secrets: &[String]) {
+        match value {
+            Value::String(text) => {
+                if let Some(prefix) = text.strip_suffix(TOOL_INPUT_TRUNCATION_MARKER) {
+                    *text = redact_truncated_suffix(prefix, secrets) + TOOL_INPUT_TRUNCATION_MARKER;
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|value| input(value, secrets)),
+            Value::Object(items) => items.values_mut().for_each(|value| input(value, secrets)),
+            _ => {}
+        }
+    }
+
+    fn output(text: &mut String, secrets: &[String]) {
+        // UTF-8 の境界に合わせるため、上限から最大 3 バイト短い場合がある。
+        if (TOOL_STRING_MAX_BYTES - 3..=TOOL_STRING_MAX_BYTES).contains(&text.len()) {
+            *text = redact_truncated_suffix(text, secrets);
+        }
+    }
+
+    match event {
+        TurnEvent::ToolCall {
+            input: Some(value), ..
+        } => input(value, secrets),
+        TurnEvent::ToolResult {
+            summary,
+            output: Some(details),
+            ..
+        } if details.truncated => {
+            output(summary, secrets);
+            if let Some(text) = &mut details.text {
+                output(text, secrets);
+            }
+            for diff in &mut details.diffs {
+                output(&mut diff.path, secrets);
+                for text in [&mut diff.old_text, &mut diff.new_text, &mut diff.unified]
+                    .into_iter()
+                    .flatten()
+                {
+                    output(text, secrets);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn flush(
@@ -96,6 +158,34 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn guard_redacts_secret_split_at_input_cap() {
+        let secret = "private-value";
+        let input = kotoyose_runtime::drivers::cap_tool_input(serde_json::json!({
+            "value": format!("{}{secret}", "x".repeat(64 * 1024 - 8)),
+        }));
+        let call = TurnEvent::ToolCall {
+            id: "call".into(),
+            kind: "read".into(),
+            title: "Read".into(),
+            name: "Read".into(),
+            status: "running".into(),
+            input: Some(input),
+        };
+        let events: Vec<_> = guarded_stream(
+            Box::pin(futures_util::stream::iter([call])),
+            vec![secret.into()],
+        )
+        .collect()
+        .await;
+        let serialized = serde_json::to_string(&events).unwrap();
+        assert!(
+            !serialized.contains("private-"),
+            "{:?}",
+            &serialized[serialized.len() - 70..]
+        );
+    }
+
+    #[tokio::test]
     async fn text_before_a_tool_is_flushed_in_order() {
         let text = "Here is the then report the result to you.";
         let events = [
@@ -125,6 +215,40 @@ mod tests {
         };
         assert_eq!(format!("{a}{b}"), text);
         assert_eq!(block.as_deref(), Some("m:0"));
+    }
+
+    #[tokio::test]
+    async fn usage_does_not_flush_a_split_secret() {
+        let events = [
+            TurnEvent::TextDelta {
+                text: "private-".into(),
+                block: None,
+            },
+            TurnEvent::Usage {
+                prompt_tokens: 1,
+                completion_tokens: 1,
+                cache_read_tokens: 0,
+                cache_read_unknown: true,
+                input_includes_cache: false,
+                cache_write_tokens: 0,
+                cost_usd: None,
+                context_tokens: None,
+                context_window: None,
+            },
+            TurnEvent::TextDelta {
+                text: "value".into(),
+                block: None,
+            },
+        ];
+        let out = guarded_stream(
+            Box::pin(futures_util::stream::iter(events)),
+            vec!["private-value".into()],
+        )
+        .collect::<Vec<_>>()
+        .await;
+        assert!(
+            matches!(&out[..], [TurnEvent::Usage { .. }, TurnEvent::TextDelta { text, .. }] if text == "[REDACTED]")
+        );
     }
 
     #[tokio::test]

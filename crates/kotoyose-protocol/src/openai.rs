@@ -404,6 +404,8 @@ pub fn turn_event_to_sse(
             prompt_tokens,
             completion_tokens,
             cache_read_tokens,
+            input_includes_cache,
+            cache_read_unknown,
             cache_write_tokens,
             cost_usd,
             context_tokens,
@@ -418,6 +420,12 @@ pub fn turn_event_to_sse(
                 "cache_write_tokens": cache_write_tokens,
                 "cost_usd": cost_usd,
             });
+            if *cache_read_unknown {
+                frame["cache_read_unknown"] = json!(true);
+            }
+            if *input_includes_cache {
+                frame["input_includes_cache"] = json!(true);
+            }
             if let Some(context_tokens) = context_tokens {
                 frame["context_tokens"] = json!(context_tokens);
             }

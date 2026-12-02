@@ -1,34 +1,20 @@
 use super::{
     chat_candidates::{Selection, preflight},
+    chat_context::{ExecutionContext, extract_prompt_text, fallback_conversation},
     chat_guard::guarded_cancellable_stream,
+    chat_headers::{Delivery, EventFrames},
     chat_prepare::{PreparedCandidate, policy_for_place, prepare_candidate},
     chat_start::start_candidate,
     transcript::recorded_stream,
-    turns::{Admission, Delivery, EventFrames, Selected},
+    turns::{Admission, Selected},
 };
 use crate::{error::AppError, state::AppState};
-use axum::{
-    http::{HeaderMap, StatusCode},
-    response::Response,
-};
+use axum::{http::StatusCode, response::Response};
 use futures_util::StreamExt;
-use kotoyose_domain::{ClientPolicy, ConfigV2, TurnEvent, policy::authorize_alias};
-use kotoyose_protocol::ChatCompletionRequest;
+use kotoyose_domain::{ClientPolicy, TurnEvent, policy::authorize_alias};
 use kotoyose_runtime::{RuntimeError, TurnStream};
 use kotoyose_storage::{InteractionRecord, SessionDetail};
 use serde_json::json;
-use std::sync::Arc;
-
-pub(super) struct ExecutionContext {
-    pub state: Arc<AppState>,
-    pub policy: Option<ClientPolicy>,
-    pub owner: String,
-    pub headers: HeaderMap,
-    pub body: ChatCompletionRequest,
-    pub delivery: Delivery,
-    pub config: ConfigV2,
-    pub names: Vec<String>,
-}
 
 struct Candidates {
     names: std::vec::IntoIter<String>,
@@ -73,6 +59,14 @@ impl From<AppError> for CandidateFailure {
 }
 
 pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, AppError> {
+    if execution.policy.is_none()
+        && super::chat_settings::invalid_effort(execution.body.reasoning_effort.as_deref())
+    {
+        return Err(AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid reasoning_effort",
+        ));
+    }
     let events = EventFrames::from_headers(&execution.headers);
     let mut candidates = Candidates {
         names: std::mem::take(&mut execution.names).into_iter(),
@@ -92,13 +86,16 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
                 .select(&execution, None)
                 .await
                 .map_err(|failure| failure.http)?;
-            super::turns::save_console_settings(
+            if let Err(error) = super::chat_settings::save_console_settings(
                 &execution.state,
                 execution.policy.as_ref(),
                 &record,
                 &execution.body,
             )
-            .await?;
+            .await
+            {
+                tracing::warn!(?error, "could not save attached chat settings");
+            }
             let id = record.request_id.clone();
             let model = record.model.clone();
             let stream = recorded_stream(execution.state, stream, record, cache_key);
@@ -173,7 +170,7 @@ async fn admit(
         conversation.clone(),
         session_event,
     );
-    super::turns::save_console_settings(
+    super::chat_settings::save_console_settings(
         &execution.state,
         execution.policy.as_ref(),
         &record,
@@ -445,13 +442,7 @@ impl ExecutionContext {
     ) -> Result<CandidateSession, AppError> {
         let cache_key = candidate
             .map(|candidate| {
-                let owner = &self.owner;
-                let name = &candidate.name;
-                format!(
-                    "{}:{owner}:{conversation}:{}:{name}",
-                    owner.len(),
-                    name.len()
-                )
+                kotoyose_storage::ResumeKey::encode(&self.owner, conversation, &candidate.name)
             })
             .unwrap_or_default();
         let existing = self
@@ -512,41 +503,4 @@ async fn cooldown(state: &AppState, key: &str, message: &str, seconds: u64) {
             .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC),
     );
     entry.last_error = Some(message.into());
-}
-pub(super) fn extract_prompt_text(messages: &[kotoyose_protocol::ChatMessage]) -> String {
-    let target = messages
-        .iter()
-        .rev()
-        .find(|m| m.role == "user")
-        .or_else(|| messages.last());
-    let Some(message) = target else {
-        return String::new();
-    };
-    match &message.content {
-        kotoyose_protocol::MessageContent::Text(text) => text.clone(),
-        kotoyose_protocol::MessageContent::Parts(parts) => parts
-            .iter()
-            .filter_map(|part| match part {
-                kotoyose_protocol::ContentPart::Text { text } => Some(text.as_str()),
-                kotoyose_protocol::ContentPart::ImageUrl { .. } => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    }
-}
-
-pub(super) fn fallback_conversation(
-    owner: &str,
-    alias: &str,
-    messages: &[kotoyose_protocol::ChatMessage],
-) -> String {
-    use sha2::{Digest, Sha256};
-    if messages.len() >= 3
-        && let Some(first) = messages.iter().find(|m| m.role == "user")
-    {
-        let text = extract_prompt_text(std::slice::from_ref(first));
-        let input = serde_json::to_vec(&(owner, alias, text)).expect("conversation tuple");
-        return format!("history-{}", &hex::encode(Sha256::digest(input))[..32]);
-    }
-    uuid::Uuid::new_v4().to_string()
 }
