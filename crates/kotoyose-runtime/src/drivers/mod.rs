@@ -4,11 +4,48 @@ pub mod codex;
 pub mod openai;
 mod transport;
 
-use crate::{RuntimeError, TurnRequest};
+use crate::{RuntimeError, TurnApprovals, TurnRequest};
 use kotoyose_domain::{ApprovalDecision, ApprovalMode, Surface, ToolOutput, TurnEvent};
 use kotoyose_protocol::{ContentPart, MessageContent};
 use serde_json::Value;
-use tokio::sync::mpsc;
+use std::{future::Future, time::Duration};
+use tokio::{sync::mpsc, time::Instant};
+
+/// 承認を待つ時間を除いた実行時間が上限に達したら Timeout を返す。
+pub async fn run_with_turn_deadline<F: Future>(
+    work: F,
+    timeout: Duration,
+    approvals: Option<&TurnApprovals>,
+) -> Result<F::Output, RuntimeError> {
+    let Some(approvals) = approvals else {
+        return tokio::time::timeout(timeout, work)
+            .await
+            .map_err(|_| RuntimeError::Timeout);
+    };
+
+    let start = Instant::now();
+    let deadline = async {
+        loop {
+            let (waiting, active) = approvals.wait_timing();
+            let remaining = timeout.saturating_sub(start.elapsed().saturating_sub(waiting));
+            if remaining.is_zero() {
+                break;
+            }
+            // 承認待機中は実行時間が増えないため、待機解除時に期限を再計算する。
+            if active.is_some() {
+                approvals.resumed().await;
+            } else {
+                tokio::time::sleep(remaining).await;
+            }
+        }
+    };
+
+    tokio::select! {
+        biased;
+        output = work => Ok(output),
+        _ = deadline => Err(RuntimeError::Timeout),
+    }
+}
 
 /// 隔離実行で追加する読み取り専用 bind (skill の展開先)。
 fn mounts(req: &TurnRequest) -> Vec<(&std::path::Path, &std::path::Path)> {

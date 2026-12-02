@@ -43,3 +43,89 @@ async fn timeout_and_reject_once() {
     assert!(registry.decide("alice", &wait.id, ApprovalDecision::RejectOnce));
     assert_eq!(wait.wait().await.unwrap(), ApprovalDecision::RejectOnce);
 }
+
+#[tokio::test]
+async fn approval_wait_extends_turn_deadline() {
+    use kotoyose_runtime::drivers::run_with_turn_deadline;
+
+    tokio::time::pause();
+    let registry = Arc::new(ApprovalRegistry::new(Duration::from_secs(2)));
+    let approvals = TurnApprovals::new(registry.clone(), "alice");
+    let work = async {
+        let (_, pending) = approvals.request("tool", "title", "read").unwrap();
+        let id = pending.id.clone();
+        let (decision, ()) = tokio::join!(pending.wait(), async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert!(registry.decide("alice", &id, ApprovalDecision::AllowOnce));
+        });
+        decision.unwrap()
+    };
+
+    assert_eq!(
+        run_with_turn_deadline(work, Duration::from_secs(1), Some(&approvals))
+            .await
+            .unwrap(),
+        ApprovalDecision::AllowOnce
+    );
+    assert!(
+        (Duration::from_millis(1500)..=Duration::from_millis(1501))
+            .contains(&approvals.waiting_total())
+    );
+}
+
+#[test]
+fn approval_timeout_from_settings() {
+    let config: kotoyose_domain::ConfigV2 =
+        serde_yaml_ng::from_str("version: 2\nsettings:\n  approval_timeout_seconds: 42\n").unwrap();
+    assert_eq!(config.approval_timeout_seconds().unwrap(), Some(42));
+    assert_eq!(
+        kotoyose_domain::ConfigV2::default()
+            .approval_timeout_seconds()
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn turn_deadline_resumes_after_approval_expires() {
+    use kotoyose_runtime::drivers::run_with_turn_deadline;
+
+    tokio::time::pause();
+    let approval_timeout = Duration::from_secs(2);
+    let approvals = TurnApprovals::new(Arc::new(ApprovalRegistry::new(approval_timeout)), "alice");
+    let (_, pending) = approvals.request("tool", "title", "read").unwrap();
+    let start = tokio::time::Instant::now();
+    let turn_timeout = Duration::from_secs(1);
+    let result = run_with_turn_deadline(
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(pending.wait().await.unwrap(), ApprovalDecision::RejectOnce);
+            std::future::pending::<()>().await;
+        },
+        turn_timeout,
+        Some(&approvals),
+    )
+    .await;
+    assert!(matches!(result, Err(RuntimeError::Timeout)));
+    let expected = approval_timeout + turn_timeout;
+    assert!((expected..=expected + Duration::from_millis(3)).contains(&start.elapsed()));
+}
+
+#[tokio::test]
+async fn cancelled_wait_preserves_elapsed_time() {
+    tokio::time::pause();
+    let registry = Arc::new(ApprovalRegistry::new(Duration::from_secs(2)));
+    let approvals = TurnApprovals::new(registry.clone(), "alice");
+    let (_, pending) = approvals.request("tool", "title", "read").unwrap();
+    let id = pending.id.clone();
+    let elapsed = Duration::from_millis(500);
+    {
+        let mut wait = std::pin::pin!(pending.wait());
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        tokio::time::advance(elapsed).await;
+        assert_eq!(approvals.waiting_total(), elapsed);
+    }
+    assert!(!registry.decide("alice", &id, ApprovalDecision::AllowOnce));
+    tokio::time::advance(elapsed).await;
+    assert_eq!(approvals.waiting_total(), elapsed);
+}

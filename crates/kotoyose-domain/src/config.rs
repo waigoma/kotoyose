@@ -275,6 +275,14 @@ pub fn valid_slug(name: &str) -> bool {
 }
 
 impl ConfigV2 {
+    /// 承認の待機上限を秒で返す。省略または null は None、型や範囲の不一致はエラー。
+    pub fn approval_timeout_seconds(&self) -> Result<Option<u64>, serde_yaml_ng::Error> {
+        match self.settings.get("approval_timeout_seconds") {
+            Some(value) => serde_yaml_ng::from_value(value.clone()),
+            None => Ok(None),
+        }
+    }
+
     /// YAML を解析して不変条件も検証する。エラーには入力値を含めない。
     pub fn from_yaml_str(input: &str) -> Result<Self, DomainError> {
         let config: Self = serde_yaml_ng::from_str(input)

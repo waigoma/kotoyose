@@ -5,9 +5,50 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::oneshot;
+use tokio::{
+    sync::{Notify, oneshot},
+    time::Instant,
+};
 
 type Pending = HashMap<String, HashMap<String, oneshot::Sender<ApprovalDecision>>>;
+#[derive(Default)]
+struct WaitClock {
+    timing: Mutex<WaitTiming>,
+    resumed: Notify,
+}
+
+#[derive(Default)]
+struct WaitTiming {
+    total: Duration,
+    started: Option<Instant>,
+    active: usize,
+}
+
+struct WaitGuard<'a>(&'a WaitClock);
+
+impl WaitClock {
+    fn enter(&self) -> WaitGuard<'_> {
+        let mut timing = self.timing.lock().expect("approval wait clock");
+        if timing.active == 0 {
+            timing.started = Some(Instant::now());
+        }
+        timing.active += 1;
+        WaitGuard(self)
+    }
+}
+
+impl Drop for WaitGuard<'_> {
+    fn drop(&mut self) {
+        let mut timing = self.0.timing.lock().expect("approval wait clock");
+        timing.active -= 1;
+        if timing.active == 0 {
+            let started = timing.started.take().expect("active approval wait");
+            timing.total += started.elapsed();
+            self.0.resumed.notify_one();
+        }
+    }
+}
+
 /// principal ごとに承認を分離する。HTTP 層は decide だけを呼ぶ。
 pub struct ApprovalRegistry {
     pending: Mutex<Pending>,
@@ -35,7 +76,11 @@ impl ApprovalRegistry {
         }
         sender.is_some_and(|s| s.send(decision).is_ok())
     }
-    fn register(self: &Arc<Self>, principal: &str) -> Result<PendingApproval, RuntimeError> {
+    fn register(
+        self: &Arc<Self>,
+        principal: &str,
+        clock: Arc<WaitClock>,
+    ) -> Result<PendingApproval, RuntimeError> {
         let mut map = self.pending.lock().expect("approval mutex");
         let requests = map.entry(principal.into()).or_default();
         if requests.len() >= 64 {
@@ -46,6 +91,7 @@ impl ApprovalRegistry {
         requests.insert(id.clone(), tx);
         Ok(PendingApproval {
             registry: self.clone(),
+            clock,
             principal: principal.into(),
             id,
             rx: Some(rx),
@@ -54,6 +100,7 @@ impl ApprovalRegistry {
 }
 /// 登録済みの承認要求。破棄すると未回答の登録も解除する。
 pub struct PendingApproval {
+    clock: Arc<WaitClock>,
     registry: Arc<ApprovalRegistry>,
     principal: String,
     pub id: String,
@@ -62,6 +109,7 @@ pub struct PendingApproval {
 impl PendingApproval {
     /// 回答を待つ。期限切れは当該要求だけを RejectOnce とし、登録を解除する。
     pub async fn wait(mut self) -> Result<ApprovalDecision, RuntimeError> {
+        let _waiting = self.clock.enter();
         match tokio::time::timeout(self.registry.timeout, self.rx.take().expect("receiver")).await {
             Ok(result) => result.map_err(|_| RuntimeError::Cancelled),
             Err(_) => Ok(ApprovalDecision::RejectOnce),
@@ -76,6 +124,7 @@ impl Drop for PendingApproval {
 }
 /// turn に束縛された principal。クライアントへ通知する前に登録することで回答競合を防ぐ。
 pub struct TurnApprovals {
+    clock: Arc<WaitClock>,
     registry: Arc<ApprovalRegistry>,
     principal: String,
 }
@@ -85,8 +134,29 @@ impl TurnApprovals {
         Self {
             registry,
             principal: principal.into(),
+            clock: Arc::default(),
         }
     }
+    /// 進行中の待機を含め、承認待機に費やした時間を返す。重複する待機は一度だけ数える。
+    pub fn waiting_total(&self) -> Duration {
+        self.wait_timing().0
+    }
+
+    pub(crate) fn wait_timing(&self) -> (Duration, Option<Instant>) {
+        let timing = self.clock.timing.lock().expect("approval wait clock");
+        (
+            timing.total
+                + timing
+                    .started
+                    .map_or(Duration::ZERO, |start| start.elapsed()),
+            timing.started,
+        )
+    }
+
+    pub(crate) async fn resumed(&self) {
+        self.clock.resumed.notified().await;
+    }
+
     /// HTTP 配信前に要求を登録し、配信イベントと待機ハンドルを返す。
     pub fn request(
         &self,
@@ -94,7 +164,9 @@ impl TurnApprovals {
         title: &str,
         kind: &str,
     ) -> Result<(TurnEvent, PendingApproval), RuntimeError> {
-        let pending = self.registry.register(&self.principal)?;
+        let pending = self
+            .registry
+            .register(&self.principal, self.clock.clone())?;
         Ok((
             TurnEvent::PermissionRequest {
                 request_id: pending.id.clone(),

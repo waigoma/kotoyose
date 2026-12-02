@@ -4,7 +4,10 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
+
+const DEFAULT_APPROVAL_TIMEOUT_SECONDS: u64 = 1800;
 
 /// Pool 候補の直近の失敗・利用時刻。cooldown 中の候補は新規実行から除外する。
 #[derive(Default, Clone, serde::Serialize)]
@@ -116,6 +119,14 @@ impl AppState {
         drivers: HashMap<String, Arc<dyn AgentDriver>>,
     ) -> Arc<Self> {
         let declarations_dir = host_declarations_dir();
+        let approval_timeout_seconds = match config.approval_timeout_seconds() {
+            Ok(seconds) => seconds.unwrap_or(DEFAULT_APPROVAL_TIMEOUT_SECONDS),
+            Err(_) => {
+                // 不正な値を受け取ったら、承認待ちを延長せず期限切れにする。
+                tracing::warn!("invalid approval_timeout_seconds; using zero seconds");
+                0
+            }
+        };
         Arc::new(Self {
             login_sessions: Default::default(),
             mcp_status: Default::default(),
@@ -123,7 +134,9 @@ impl AppState {
             provider_cache: Default::default(),
             probe_inflight: Default::default(),
             runtime: Arc::new(RuntimeDispatcher::with_host_acp_discovery()),
-            approvals: Arc::new(ApprovalRegistry::default()),
+            approvals: Arc::new(ApprovalRegistry::new(Duration::from_secs(
+                approval_timeout_seconds,
+            ))),
             approval_owners: std::sync::Mutex::new(HashMap::new()),
             update_dir: crate::child_update::directory(),
             child_hub: Arc::new(ChildHub::default()),

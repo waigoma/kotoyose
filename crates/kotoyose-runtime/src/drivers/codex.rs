@@ -235,7 +235,7 @@ impl AgentDriver for CodexDriver {
                     }
                 }
             };
-            let result = tokio::select! {_=tx.closed()=>Err(RuntimeError::Cancelled),r=tokio::time::timeout(std::time::Duration::from_secs(req.timeout_seconds),work)=>r.unwrap_or(Err(RuntimeError::Timeout))};
+            let result = tokio::select! {_=tx.closed()=>Err(RuntimeError::Cancelled),r=super::run_with_turn_deadline(work,std::time::Duration::from_secs(req.timeout_seconds),req.approvals.as_deref())=>r.flatten()};
             if let Err(e) = result {
                 let _ = process
                     .start(
