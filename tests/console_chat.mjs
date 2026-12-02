@@ -527,4 +527,204 @@ test("delete_session_confirms_and_calls_api", async () => {
   cleanup();
 });
 
+test("two_sends_in_fresh_chat_preserve_first_turn", async () => {
+  resetChatMocks();
+  let turnNum = 0;
+  api.chatStream = async (body, opts) => {
+    const n = ++turnNum;
+    const sse = createControlledSse(new Map([["x-kotoyose-turn-id", `t-multi-${n}`]]));
+    sse.push(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "turn_started", turn_id: `t-multi-${n}`, interaction_id: 200 + n, conversation_key: opts.conversationKey })}\n\n`);
+    sse.push(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: `Reply ${n}` } }] })}\n\n`);
+    sse.push("id: 2\ndata: [DONE]\n\n");
+    sse.close();
+    return sse.response;
+  };
+
+  const cleanup = await renderChat(main, { config, rest: [] });
+  await flush();
+
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = "First prompt";
+  await ta.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+
+  assert.ok(main.textContent.includes("First prompt"));
+  assert.ok(main.textContent.includes("Reply 1"));
+
+  ta.value = "Second prompt";
+  await ta.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+
+  assert.ok(main.textContent.includes("First prompt"), "First user prompt must stay on screen");
+  assert.ok(main.textContent.includes("Reply 1"), "First assistant reply must stay on screen");
+  assert.ok(main.textContent.includes("Second prompt"), "Second user prompt must appear");
+  assert.ok(main.textContent.includes("Reply 2"), "Second assistant reply must appear");
+
+  // Switching models after Turn 1/2 must trigger shouldForkOnSend -> "Fork & Send"
+  const modelSelect = main.querySelectorAll("select").find((s) => s.className.includes("chat-model-select"));
+  modelSelect.value = "win-cursor";
+  await modelSelect.fire("change");
+  await flush();
+  const forkBtn = main.querySelectorAll("button").find((b) => b.className.includes("chat-send-btn"));
+  assert.equal(forkBtn.textContent, "Fork & Send");
+  cleanup();
+});
+
+test("reopen_with_pending_and_decided_approvals_renders_one_live_card", async () => {
+  resetChatMocks();
+  api.sessionDetail = async () => ({ title: "Approval Reopen", turns: [] });
+  api.chatTurns = async () => ({
+    turns: [{
+      turn_id: "t-app-reopen",
+      conversation_key: "chat:app-reopen",
+      status: "awaiting_approval",
+      last_seq: 3,
+      pending_approvals: [{ request_id: "req-pending", tool_call_id: "tc-2", title: "Run deploy", tool_kind: "execute" }],
+    }],
+  });
+  api.attachTurn = async () => {
+    const sse = createControlledSse();
+    sse.push(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-decided", tool_call_id: "tc-1", title: "Old read", tool_kind: "read" })}\n\n`);
+    sse.push(`id: 1\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-pending", tool_call_id: "tc-2", title: "Run deploy", tool_kind: "execute" })}\n\n`);
+    return sse.response;
+  };
+
+  const cleanup = await renderChat(main, { config, rest: ["chat:app-reopen"] });
+  await flush();
+
+  const allowBtns = main.querySelectorAll("button").filter((b) => b.textContent === "Allow once");
+  const rejectBtns = main.querySelectorAll("button").filter((b) => b.textContent === "Reject once");
+  assert.equal(allowBtns.length, 1, "Only the live pending approval should render Allow once");
+  assert.equal(rejectBtns.length, 1, "Only the live pending approval should render Reject once");
+  assert.ok(main.textContent.includes("Old read"));
+  assert.ok(main.textContent.includes("Run deploy"));
+  cleanup();
+});
+
+test("browse_cwd_updates_header_and_surfaces_save_errors", async () => {
+  resetChatMocks();
+  api.sessionDetail = async () => ({ title: "Cwd Chat", turns: [], settings: { cwd: "/old", reasoning_effort: "" } });
+  api.browse = async () => ({ current: "/new/repo", parent: "/new", directories: [], files: [], entries: [] });
+  const savedSettings = [];
+  let failSave = false;
+  api.putSessionSettings = async (body) => {
+    if (failSave) throw new Error("Invalid directory");
+    savedSettings.push(body);
+    return body;
+  };
+
+  const cleanup = await renderChat(main, { config, rest: ["chat:cwd-1"] });
+  await flush();
+
+  const optionsToggle = main.querySelectorAll("button").find((b) => b.textContent === "Options");
+  await optionsToggle.fire("click");
+  const browseBtn = main.querySelectorAll("button").find((b) => b.textContent === "Browse…");
+  await browseBtn.fire("click");
+  await flush();
+  const chooseBtn = main.querySelectorAll("button").find((b) => b.textContent === "Choose this directory");
+  await chooseBtn.fire("click");
+  await flush();
+
+  const header = main.querySelectorAll("header")[0];
+  assert.ok(header.textContent.includes("/new/repo"), "Header must update when Browse picks cwd");
+  assert.equal(savedSettings.length, 1);
+  assert.equal(savedSettings[0].cwd, "/new/repo");
+
+  failSave = true;
+  const effortSelect = main.querySelectorAll("select").find((s) => s.getAttribute("aria-label") === "Reasoning effort");
+  effortSelect.value = "high";
+  await effortSelect.fire("change");
+  await flush();
+  assert.ok(main.textContent.includes("Invalid directory"), "Save error must be surfaced in errorArea");
+  cleanup();
+});
+
+test("stop_shows_stopping_state_prevents_duplicates_and_renders_calm_stopped", async () => {
+  resetChatMocks();
+  const sse = createControlledSse(new Map([["x-kotoyose-turn-id", "t-stop-ui"]]));
+  api.chatStream = async () => sse.response;
+  let resolveCancel;
+  const cancelCalls = [];
+  api.cancelTurn = (turnId) => {
+    cancelCalls.push(turnId);
+    return new Promise((resolve) => { resolveCancel = resolve; });
+  };
+
+  const cleanup = await renderChat(main, { config, rest: [] });
+  await flush();
+
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = "Cancel me";
+  await ta.fire("input");
+  const form = main.querySelectorAll("form").at(-1);
+  await form.fire("submit", { preventDefault() {} });
+  await flush();
+
+  const sendBtn = form.querySelectorAll("button").find((b) => b.className.includes("chat-send-btn"));
+  assert.equal(sendBtn.textContent, "Stop");
+  assert.equal(sendBtn.disabled, false);
+
+  await form.fire("submit", { preventDefault() {} });
+  assert.equal(sendBtn.textContent, "Stopping…");
+  assert.equal(sendBtn.disabled, true);
+
+  // Repeat submit while stopping must not fire another cancelTurn
+  await form.fire("submit", { preventDefault() {} });
+  assert.equal(cancelCalls.length, 1);
+
+  resolveCancel({ cancelled: true });
+  await flush();
+
+  sse.push(`id: 1\ndata: ${JSON.stringify({ error: { code: "cancelled", message: "Turn cancelled" } })}\n\n`);
+  sse.push("id: 2\ndata: [DONE]\n\n");
+  sse.close();
+  await flush();
+
+  assert.ok(main.textContent.includes("Stopped"), "Cancelled turn should display calm Stopped text");
+  assert.equal(main.querySelectorAll("p").filter((p) => p.className === "error").length, 0, "Cancelled turn must not render red error");
+  cleanup();
+});
+
+test("sidebar_clears_stale_active_dot_preserves_focus_and_exposes_sr_status", async () => {
+  resetChatMocks();
+  api.sessions = async () => ({
+    items: [
+      { conversation_key: "chat:sb-1", title: "Live Chat", model: "local-claude", is_active: true },
+      { conversation_key: "chat:sb-2", title: "Other Chat", model: "local-claude", live_status: "completed" },
+    ],
+    total: 2,
+  });
+  const sse = createControlledSse();
+  api.chatTurns = async () => ({
+    turns: [{ turn_id: "t-sb-1", conversation_key: "chat:sb-1", status: "running", last_seq: 0, pending_approvals: [] }],
+  });
+  api.attachTurn = async () => sse.response;
+
+  const cleanup = await renderChat(main, { config, rest: ["chat:sb-1"] });
+  await flush();
+
+  const row1Running = main.querySelectorAll("a").find((a) => a.getAttribute("href")?.includes("chat%3Asb-1"));
+  assert.ok(row1Running.textContent.includes("Running"), "Sidebar row must expose Running status text");
+
+  const row2 = main.querySelectorAll("a").find((a) => a.getAttribute("href")?.includes("chat%3Asb-2"));
+  assert.equal(row2.querySelectorAll("span").find((s) => s.className.startsWith("dot")), undefined, "Non-badge live_status completed must not render dot");
+  row2.focus();
+  assert.equal(document.activeElement, row2);
+
+  // Finish live turn on the open conversation -> store marks it completed (not unread), sidebar must NOT resurrect stale is_active dot
+  sse.push(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Done" } }] })}\n\n`);
+  sse.push("id: 2\ndata: [DONE]\n\n");
+  sse.close();
+  await flush();
+
+  const row1 = main.querySelectorAll("a").find((a) => a.getAttribute("href")?.includes("chat%3Asb-1"));
+  const row1Dot = row1.querySelectorAll("span").find((s) => s.className.startsWith("dot"));
+  assert.equal(row1Dot, undefined, "Completed open chat must not keep stale is_active dot");
+  const focusedRow2 = main.querySelectorAll("a").find((a) => a.getAttribute("href")?.includes("chat%3Asb-2"));
+  assert.equal(document.activeElement, focusedRow2, "Sidebar re-render must preserve keyboard focus");
+  cleanup();
+});
+
 console.log("Console chat tests passed");

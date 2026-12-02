@@ -73,10 +73,35 @@ export function buildToolTimeline() {
   };
 }
 
+const APPROVAL_DECISION_META = Object.freeze({
+  allow_once: Object.freeze({ className: "is-allowed", label: "Allowed", tone: "positive" }),
+  reject_once: Object.freeze({ className: "is-rejected", label: "Rejected", tone: "negative" }),
+});
+const DEFAULT_DECIDED_META = Object.freeze({ className: "is-decided", label: "Decided", tone: "" });
+
 export function buildApprovalCard(ev, onDecide) {
   const status = el("span", { class: "small muted", "aria-live": "polite" }, "Waiting for decision");
   const allowBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "Allow once");
   const rejectBtn = el("button", { type: "button", class: "btn btn-sm btn-quiet-danger" }, "Reject once");
+  const headChip = el("span", { class: "chip chip-state" }, dot("warning"), "Approval required");
+  const actions = el("div", { class: "chat-approval-actions" }, allowBtn, rejectBtn, status);
+  const card = el("div", { class: "chat-approval", role: "region", "aria-label": "Tool approval request" },
+    el("div", { class: "chat-approval-head" },
+      headChip,
+      ev.tool_kind ? el("span", { class: "place-tag" }, ev.tool_kind) : null),
+    el("p", { class: "chat-approval-title mono" }, ev.title || ev.tool_call_id || "Tool call"),
+    actions);
+
+  function applyDecision(decision) {
+    if (!decision) return;
+    const meta = APPROVAL_DECISION_META[decision] || DEFAULT_DECIDED_META;
+    card.classList.remove("is-allowed", "is-rejected", "is-decided");
+    card.classList.add(meta.className);
+    headChip.replaceChildren(dot(meta.tone), meta.label);
+    status.className = "small muted";
+    status.textContent = meta.label;
+    actions.replaceChildren(status);
+  }
 
   async function decide(decision) {
     allowBtn.disabled = true;
@@ -85,9 +110,7 @@ export function buildApprovalCard(ev, onDecide) {
     status.textContent = "Submitting…";
     try {
       await onDecide(ev.request_id, decision);
-      card.classList.add(decision === "allow_once" ? "is-allowed" : "is-rejected");
-      status.textContent = decision === "allow_once" ? "Allowed" : "Rejected";
-      actions.replaceChildren(status);
+      applyDecision(decision);
     } catch (err) {
       allowBtn.disabled = false;
       rejectBtn.disabled = false;
@@ -99,13 +122,8 @@ export function buildApprovalCard(ev, onDecide) {
   allowBtn.addEventListener("click", () => decide("allow_once"));
   rejectBtn.addEventListener("click", () => decide("reject_once"));
 
-  const actions = el("div", { class: "chat-approval-actions" }, allowBtn, rejectBtn, status);
-  const card = el("div", { class: "chat-approval", role: "region", "aria-label": "Tool approval request" },
-    el("div", { class: "chat-approval-head" },
-      el("span", { class: "chip chip-state" }, dot("warning"), "Approval required"),
-      ev.tool_kind ? el("span", { class: "place-tag" }, ev.tool_kind) : null),
-    el("p", { class: "chat-approval-title mono" }, ev.title || ev.tool_call_id || "Tool call"),
-    actions);
+  if (ev.decision) applyDecision(ev.decision);
+  card.syncDecision = applyDecision;
   return card;
 }
 
@@ -158,13 +176,16 @@ export function renderHistoricalTurn(turn) {
   ];
   const body = turn.status === "failed" && !turn.response
     ? errorLine(turn.error_message || "Turn failed")
-    : renderMarkdown(turn.response || "");
+    : turn.status === "stopped" && !turn.response
+      ? el("span", { class: "muted small" }, "Stopped")
+      : renderMarkdown(turn.response || "");
 
   nodes.push(el("article", { class: "chat-msg chat-msg--assistant" },
     timeline.node,
     el("div", { class: "chat-msg-bubble" },
       body,
-      turn.status === "failed" && turn.response ? errorLine(turn.error_message || "Turn failed") : null),
+      turn.status === "failed" && turn.response ? errorLine(turn.error_message || "Turn failed") : null,
+      turn.status === "stopped" && turn.response ? el("p", { class: "muted small" }, "Stopped") : null),
     el("div", { class: "chat-msg-meta" }, rowMeta(metaParts), eventsBtn)));
   return nodes;
 }

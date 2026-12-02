@@ -3,6 +3,13 @@ const IMAGE_UNSUPPORTED_DRIVERS = new Set(["acp", "cli.acp", "cli.print", "opena
 const STORAGE_MODEL_KEY = "kotoyose.chat.model";
 export const enc = encodeSegment;
 
+export function replaceChatHash(conversationKey = null) {
+  if (globalThis.history?.replaceState) {
+    const hash = conversationKey ? `#/chat/${enc(conversationKey)}` : "#/chat";
+    globalThis.history.replaceState(null, "", hash);
+  }
+}
+
 export function newConversationKey() {
   const raw = globalThis.crypto?.randomUUID
     ? globalThis.crypto.randomUUID()

@@ -2,7 +2,7 @@ import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { confirmButton } from "../../components/confirm.js";
 import { errorLine } from "../../components/states.js";
-import { executionsHref } from "./helpers.js";
+import { executionsHref, replaceChatHash } from "./helpers.js";
 import { formatBytes } from "./attachments.js";
 import { renderHistoricalTurn } from "./timeline.js";
 import { turnStore } from "./turn-store.js";
@@ -10,10 +10,11 @@ import { turnStore } from "./turn-store.js";
 export function mountConversation(chat) {
   const titleNode = el("h1", { class: "chat-title" }, "New chat");
   chat.titleWrap = el("div", { class: "chat-title-wrap" }, titleNode);
-  chat.settingsMeta = el("div", { class: "chat-header-settings", hidden: true });
+  chat.settingsMeta = el("div", { class: "chips chat-header-settings", hidden: true });
   chat.renameBtn = el("button", { type: "button", class: "btn btn-sm", hidden: true }, "Rename");
   chat.execLink = el("a", { class: "btn btn-sm", hidden: true, href: "#/executions" }, "Executions");
   chat.deleteSlot = el("span", { class: "chat-delete-slot", hidden: true });
+  chat.deleting = false;
   let deleteBtnKey = null;
 
   // Fork / Handoff banner
@@ -78,6 +79,12 @@ export function mountConversation(chat) {
       label: "Delete",
       confirmLabel: "Confirm delete",
       className: "btn btn-sm btn-quiet-danger",
+      setBusy: (busy) => {
+        if (!chat.isAlive()) return;
+        chat.deleting = busy;
+        chat.renameBtn.disabled = busy;
+        chat.syncSendButton?.();
+      },
       onConfirm: async () => {
         await api.deleteSession(keyToDelete);
         turnStore.forget(keyToDelete);
@@ -89,9 +96,9 @@ export function mountConversation(chat) {
       },
       after: () => {
         if (!chat.isAlive()) return;
-        if (globalThis.history?.replaceState) {
-          globalThis.history.replaceState(null, "", "#/chat");
-        }
+        chat.deleting = false;
+        chat.renameBtn.disabled = false;
+        replaceChatHash();
         chat.resetToNewChat();
         void chat.loadSessions();
       },
@@ -108,8 +115,9 @@ export function mountConversation(chat) {
       chat.execLink.setAttribute("href", executionsHref(chat.conversationKey, chat.sourceProvider, chat.sourceRuntimeSessionId));
     }
     const settingChips = [];
-    if (chat.conversationKey && chat.cwdValue.trim()) {
-      settingChips.push(el("span", { class: "chip" }, `cwd: ${chat.cwdValue.trim()}`));
+    const cwd = chat.cwdValue.trim();
+    if (chat.conversationKey && cwd) {
+      settingChips.push(el("span", { class: "chip chat-cwd-chip", title: cwd }, `cwd: ${cwd}`));
     }
     if (chat.conversationKey && chat.effortValue) {
       settingChips.push(el("span", { class: "chip" }, `effort: ${chat.effortValue}`));

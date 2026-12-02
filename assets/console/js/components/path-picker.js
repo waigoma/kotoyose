@@ -25,6 +25,7 @@ export function pathPicker(input, { directories = false, start = "" } = {}) {
   function choose(path) {
     input.value = path;
     input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
     close();
     input.focus();
   }

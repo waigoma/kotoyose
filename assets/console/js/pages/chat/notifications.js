@@ -25,11 +25,29 @@ export const notifications = {
     const NotificationCtor = globalThis.Notification;
     if (typeof NotificationCtor !== "function") return null;
     if (NotificationCtor.permission !== "granted") return null;
+    const { onClick, ...nativeOptions } = options || {};
     try {
-      return new NotificationCtor(title, options);
+      const notification = new NotificationCtor(title, nativeOptions);
+      if (typeof onClick === "function") {
+        notification.onclick = () => {
+          try { globalThis.window?.focus?.(); } catch {}
+          onClick();
+          try { notification.close?.(); } catch {}
+        };
+      }
+      return notification;
     } catch {
       return null;
     }
+  },
+
+  onVisibilityChange(handler) {
+    const doc = globalThis.document;
+    if (!doc || typeof doc.addEventListener !== "function") return () => {};
+    doc.addEventListener("visibilitychange", handler);
+    return () => {
+      doc.removeEventListener?.("visibilitychange", handler);
+    };
   },
 
   _resetForTest() {

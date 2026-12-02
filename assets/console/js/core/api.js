@@ -44,16 +44,16 @@ function redirectToLogin() {
   location.assign(`/admin/login?next=${encodeURIComponent(next)}`);
 }
 
-async function request(method, path, body, options = {}) {
+async function sendFetch(method, path, { accept = "application/json", headers = {}, body = undefined, raw = undefined, signal = null } = {}) {
   const init = {
     method,
     credentials: "same-origin",
-    headers: { Accept: "application/json", "X-Kotoyose-Admin": "1" },
+    headers: { Accept: accept, "X-Kotoyose-Admin": "1", ...headers },
   };
-  if (options.signal) init.signal = options.signal;
-  if (options.raw !== undefined) {
+  if (signal && typeof signal === "object") init.signal = signal;
+  if (raw !== undefined) {
     init.headers["Content-Type"] = "application/json";
-    init.body = options.raw;
+    init.body = raw;
   } else if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
@@ -69,47 +69,39 @@ async function request(method, path, body, options = {}) {
     redirectToLogin();
     throw new ApiError(401, "Authentication required");
   }
+  return response;
+}
+
+async function parseJsonSafe(response) {
   const text = await response.text();
-  let data = null;
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch (cause) {
-      data = null;
-    }
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
   }
+}
+
+async function request(method, path, body, options = {}) {
+  const response = await sendFetch(method, path, {
+    body,
+    raw: options.raw,
+    signal: options.signal,
+  });
+  const data = await parseJsonSafe(response);
   if (!response.ok) throw new ApiError(response.status, describeDetail(response.status, data), data);
   return data;
 }
 
 async function streamRequest(method, path, { headers = {}, body = undefined, signal = null } = {}) {
-  const init = {
-    method,
-    credentials: "same-origin",
-    headers: { Accept: "text/event-stream", "X-Kotoyose-Admin": "1", ...headers },
-  };
-  if (signal && typeof signal === "object") init.signal = signal;
-  if (body !== undefined) {
-    init.headers["Content-Type"] = "application/json";
-    init.body = JSON.stringify(body);
-  }
-  let response;
-  try {
-    response = await fetch(path, init);
-  } catch (cause) {
-    if (cause && cause.name === "AbortError") throw cause;
-    throw new ApiError(0, "Could not reach the server.");
-  }
-  if (response.status === 401) {
-    redirectToLogin();
-    throw new ApiError(401, "Authentication required");
-  }
+  const response = await sendFetch(method, path, {
+    accept: "text/event-stream",
+    headers,
+    body,
+    signal,
+  });
   if (!response.ok) {
-    const text = await response.text();
-    let data = null;
-    if (text) {
-      try { data = JSON.parse(text); } catch { data = null; }
-    }
+    const data = await parseJsonSafe(response);
     throw new ApiError(response.status, describeDetail(response.status, data), data);
   }
   return response;

@@ -10,6 +10,7 @@ const { api } = await load("core/api.js");
 const { parseSseBlock, createSseParser, readSseStream } = await load("pages/chat/sse.js");
 const { notifications } = await load("pages/chat/notifications.js");
 const { turnStore, TURN_STATUS } = await load("pages/chat/turn-store.js");
+const { createTurnRecord, applyTurnFrame } = await load("pages/chat/turn-reducer.js");
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -341,4 +342,290 @@ test("turnStore: markRead clears done_unread and failed badges; notifications fi
     globalThis.document = prevDoc;
     turnStore._resetForTest();
   }
+});
+
+test("turnStore: pending_approvals is authoritative on replay; decided request stays decided without notification", async () => {
+  turnStore._resetForTest();
+  const prevTurns = api.chatTurns;
+  const prevAttach = api.attachTurn;
+  const prevNotification = globalThis.Notification;
+  const prevDoc = globalThis.document;
+
+  const shown = [];
+  class FakeNotification {
+    constructor(title, opts) { shown.push({ title, opts }); }
+    static permission = "granted";
+  }
+  globalThis.Notification = FakeNotification;
+  globalThis.document = { hidden: true };
+
+  api.chatTurns = async () => ({
+    turns: [{
+      turn_id: "t-app-mix",
+      conversation_key: "chat:app-mix",
+      status: "awaiting_approval",
+      last_seq: 3,
+      pending_approvals: [{ request_id: "req-live", tool_call_id: "tc-2", title: "Live tool", tool_kind: "execute" }],
+    }],
+  });
+  api.attachTurn = async () => makeSseResponse([
+    `id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-old", tool_call_id: "tc-1", title: "Old decided tool", tool_kind: "read" })}\n\n`,
+    `id: 1\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-live", tool_call_id: "tc-2", title: "Live tool", tool_kind: "execute" })}\n\n`,
+  ]);
+
+  try {
+    await turnStore.syncActiveTurns();
+    await flush();
+    const rec = turnStore.get("chat:app-mix");
+    assert.equal(rec.approvals.length, 2);
+    const oldReq = rec.approvals.find((a) => a.request_id === "req-old");
+    const liveReq = rec.approvals.find((a) => a.request_id === "req-live");
+    assert.ok(oldReq.decision, "Historical replayed request not in pending_approvals must be marked decided");
+    assert.equal(liveReq.decision, null, "Pending request must stay pending");
+    assert.equal(rec.status, TURN_STATUS.AWAITING_APPROVAL);
+    assert.equal(shown.length, 0, "Replay of already-known approvals must not fire stale notifications");
+  } finally {
+    api.chatTurns = prevTurns;
+    api.attachTurn = prevAttach;
+    globalThis.Notification = prevNotification;
+    globalThis.document = prevDoc;
+    turnStore._resetForTest();
+  }
+});
+
+test("turnStore: resets retry budget after applying a frame and fails with Connection lost when EOF retries exhaust", async () => {
+  turnStore._resetForTest();
+  const prevAttach = api.attachTurn;
+  let attempts = 0;
+
+  // 7 drops where each connection delivers 1 new frame before dropping -> retry budget resets every time, then [DONE].
+  api.attachTurn = async (_turnId, afterSeq) => {
+    const idx = attempts++;
+    if (idx < 7) {
+      return makeSseResponse([
+        `id: ${idx}\ndata: ${JSON.stringify({ choices: [{ delta: { content: String(idx) } }] })}\n\n`,
+        new Error("transient blip"),
+      ]);
+    }
+    assert.equal(afterSeq, 6);
+    return makeSseResponse([
+      "id: 7\ndata: [DONE]\n\n",
+    ]);
+  };
+
+  try {
+    const rec = turnStore.attach({ conversationKey: "chat:reset-budget", turnId: "t-budget", afterSeq: -1 });
+    await flush();
+    await new Promise((r) => setTimeout(r, 30));
+    await flush();
+    assert.equal(rec.text, "0123456");
+    assert.equal(rec.status, TURN_STATUS.DONE_UNREAD);
+  } finally {
+    api.attachTurn = prevAttach;
+    turnStore._resetForTest();
+  }
+
+  // Now test exhausted retries on EOF with a turnId -> must fail ("Connection lost"), never completed
+  const prevAttach2 = api.attachTurn;
+  let eofAttempts = 0;
+  api.attachTurn = async () => {
+    eofAttempts++;
+    return makeSseResponse([]); // EOF without [DONE] and without applying any frames
+  };
+  try {
+    const recFail = turnStore.attach({ conversationKey: "chat:eof-exhaust", turnId: "t-eof", afterSeq: -1 });
+    await new Promise((r) => setTimeout(r, 1900));
+    await flush();
+    assert.equal(eofAttempts, 6, "Initial attach + 5 retries");
+    assert.equal(recFail.status, TURN_STATUS.FAILED);
+    assert.equal(recFail.error, "Connection lost");
+  } finally {
+    api.attachTurn = prevAttach2;
+    turnStore._resetForTest();
+  }
+});
+
+test("turnStore: stop ignores repeat clicks, handles rejection, and marks cancelled turn as STOPPED", async () => {
+  turnStore._resetForTest();
+  const prevStream = api.chatStream;
+  const prevCancel = api.cancelTurn;
+  const prevNotification = globalThis.Notification;
+  const prevDoc = globalThis.document;
+
+  const shown = [];
+  class FakeNotification {
+    constructor(title, opts) { shown.push({ title, opts }); }
+    static permission = "granted";
+  }
+  globalThis.Notification = FakeNotification;
+  globalThis.document = { hidden: true };
+
+  let cancelCount = 0;
+  let rejectFirst = true;
+  api.cancelTurn = async () => {
+    cancelCount++;
+    if (rejectFirst) {
+      rejectFirst = false;
+      throw new Error("Cancel failed");
+    }
+    return { cancelled: true };
+  };
+
+  const encoder = new TextEncoder();
+  let pushCancelled;
+  const cancelledPromise = new Promise((r) => { pushCancelled = r; });
+  api.chatStream = async () => ({
+    headers: new Map([["x-kotoyose-turn-id", "t-cancel-1"]]),
+    body: {
+      getReader() {
+        let step = 0;
+        return {
+          async read() {
+            if (step === 0) {
+              step++;
+              return { done: false, value: encoder.encode(`id: 0\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Partial" } }] })}\n\n`) };
+            }
+            if (step === 1) {
+              step++;
+              await cancelledPromise;
+              return { done: false, value: encoder.encode(`id: 1\ndata: ${JSON.stringify({ error: { code: "cancelled", message: "Cancelled" } })}\n\nid: 2\ndata: [DONE]\n\n`) };
+            }
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    },
+  });
+
+  try {
+    const rec = turnStore.start({ conversationKey: "chat:stop-test", body: { model: "m", stream: true, messages: [] } });
+    await flush();
+
+    // First stop rejects -> cancelling resets to false
+    await assert.rejects(() => turnStore.stop("chat:stop-test"), /Cancel failed/);
+    assert.equal(rec.cancelling, false);
+
+    // Second stop succeeds; immediate repeat stop is ignored
+    const p1 = turnStore.stop("chat:stop-test");
+    assert.equal(rec.cancelling, true);
+    const p2 = await turnStore.stop("chat:stop-test");
+    assert.equal(p2.cancelled, false);
+    assert.equal(p2.alreadyStopping, true);
+    await p1;
+    assert.equal(cancelCount, 2);
+
+    // Server emits cancelled frame followed by [DONE] -> status must be STOPPED (not FAILED or COMPLETED), no notification
+    pushCancelled();
+    await flush();
+    assert.equal(rec.status, "stopped");
+    assert.equal(rec.error, null);
+    assert.equal(rec.cancelling, false);
+    assert.equal(shown.length, 0, "Cancelled turn must not fire Turn failed notification");
+    assert.equal(turnStore.statuses().has("chat:stop-test"), false);
+  } finally {
+    api.chatStream = prevStream;
+    api.cancelTurn = prevCancel;
+    globalThis.Notification = prevNotification;
+    globalThis.document = prevDoc;
+    turnStore._resetForTest();
+  }
+});
+
+test("turnStore: visibilitychange marks open conversation read and notification click navigates", async () => {
+  turnStore._resetForTest();
+  const prevStream = api.chatStream;
+  const prevNotification = globalThis.Notification;
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevLoc = globalThis.location;
+
+  const docListeners = {};
+  let focused = false;
+  const createdNotifications = [];
+  class FakeNotification {
+    constructor(title, opts) {
+      this.title = title;
+      this.opts = opts;
+      this.closed = false;
+      createdNotifications.push(this);
+    }
+    close() { this.closed = true; }
+    static permission = "granted";
+  }
+  globalThis.Notification = FakeNotification;
+  globalThis.window = { focus() { focused = true; } };
+  globalThis.location = { hash: "#/chat" };
+  globalThis.document = {
+    hidden: true,
+    addEventListener(type, fn) { (docListeners[type] ??= []).push(fn); },
+    removeEventListener(type, fn) {
+      if (docListeners[type]) docListeners[type] = docListeners[type].filter((f) => f !== fn);
+    },
+  };
+
+  api.chatStream = async () => makeSseResponse([
+    `id: 0\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Hi" } }] })}\n\n`,
+    "id: 1\ndata: [DONE]\n\n",
+  ]);
+
+  try {
+    turnStore.setOpenConversation("chat:vis-change");
+    turnStore.start({ conversationKey: "chat:vis-change", body: { model: "m", stream: true, messages: [] }, prompt: "Hello there" });
+    await flush();
+
+    assert.equal(turnStore.statuses().get("chat:vis-change"), TURN_STATUS.DONE_UNREAD);
+    assert.equal(createdNotifications.length, 1);
+    assert.ok(!createdNotifications[0].opts.body.includes("chat:vis-change"));
+    createdNotifications[0].onclick?.();
+    assert.equal(focused, true);
+    assert.equal(globalThis.location.hash, "#/chat/chat%3Avis-change");
+
+    // Becoming visible marks the open conversation read
+    globalThis.document.hidden = false;
+    for (const fn of docListeners.visibilitychange || []) fn();
+    assert.equal(turnStore.statuses().has("chat:vis-change"), false);
+
+    // Open and visible failed turn must NOT stick as unread in statuses()
+    api.chatStream = async () => makeSseResponse([
+      `id: 0\ndata: ${JSON.stringify({ error: { code: "boom", message: "Server error" } })}\n\n`,
+    ]);
+    turnStore.setOpenConversation("chat:vis-fail");
+    turnStore.start({ conversationKey: "chat:vis-fail", body: { model: "m", stream: true, messages: [] } });
+    await flush();
+    assert.equal(turnStore.get("chat:vis-fail").status, TURN_STATUS.FAILED);
+    assert.equal(turnStore.statuses().has("chat:vis-fail"), false, "Open visible failed turn must not leave badge");
+  } finally {
+    api.chatStream = prevStream;
+    globalThis.Notification = prevNotification;
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.location = prevLoc;
+    turnStore._resetForTest();
+  }
+});
+
+test("turnReducer: applyTurnFrame is pure and returns expected effects", () => {
+  const entry = {
+    record: createTurnRecord({ conversationKey: "chat:pure", model: "m" }),
+    unread: false,
+    cancelRequested: true,
+    authoritativePendingIds: null,
+    unseenPendingIds: null,
+    snapshotSeq: null,
+  };
+  const started = applyTurnFrame(entry, {
+    id: 0,
+    event: "kotoyose",
+    data: JSON.stringify({ kind: "turn_started", turn_id: "t-p1", interaction_id: 9 }),
+  });
+  assert.equal(started.control, "ok");
+  assert.deepEqual(started.effects, [{ type: "trigger_cancel" }]);
+
+  const approval = applyTurnFrame(entry, {
+    id: 1,
+    event: "kotoyose",
+    data: JSON.stringify({ kind: "permission_request", request_id: "r-p1", title: "Write file" }),
+  });
+  assert.equal(approval.control, "ok");
+  assert.deepEqual(approval.effects, [{ type: "notify_approval", requestId: "r-p1", title: "Write file" }]);
 });

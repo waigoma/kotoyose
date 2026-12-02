@@ -4,17 +4,10 @@ import { errorLine } from "../../components/states.js";
 import { rowMeta } from "../../components/list.js";
 import { durationLabel, tokenPair } from "../../core/format.js";
 import { renderMarkdown } from "../../components/markdown.js";
-import { enc, newConversationKey } from "./helpers.js";
+import { newConversationKey, replaceChatHash } from "./helpers.js";
 import { composeOutgoingContent } from "./attachments.js";
 import { buildToolTimeline, buildApprovalCard } from "./timeline.js";
 import { turnStore, TURN_STATUS, isLiveTurnStatus } from "./turn-store.js";
-
-/** Put the conversation key in the address bar without adding a history entry. */
-function replaceChatHash(conversationKey) {
-  if (globalThis.history?.replaceState) {
-    globalThis.history.replaceState(null, "", `#/chat/${enc(conversationKey)}`);
-  }
-}
 
 /** Optional cwd / reasoning effort that every request carries. */
 function applyRunOptions(chat, payload) {
@@ -82,6 +75,7 @@ async function runForkTurn(chat, rawText) {
     chat.sessionLastModel = model;
     chat.sessionTitle = null;
     chat.sessionCustomTitle = null;
+    chat.turns = [{ id: data.interaction_id ?? null, prompt: rawText, response: data.response || "", model }];
     turnStore.setOpenConversation(chat.conversationKey);
     replaceChatHash(chat.conversationKey);
     pendingBody.className = "chat-msg-bubble";
@@ -132,7 +126,12 @@ function createTurnView(chat, conversationKey, record) {
       }
 
       for (const approval of nextRecord.approvals) {
-        if (!approval?.request_id || this.renderedApprovals.has(approval.request_id)) continue;
+        if (!approval?.request_id) continue;
+        const existingCard = this.renderedApprovals.get(approval.request_id);
+        if (existingCard) {
+          if (approval.decision) existingCard.syncDecision?.(approval.decision);
+          continue;
+        }
         const card = buildApprovalCard(approval, (id, decision) => turnStore.decideApproval(conversationKey, id, decision));
         this.renderedApprovals.set(approval.request_id, card);
         approvalsWrap.append(card);
@@ -157,6 +156,10 @@ function createTurnView(chat, conversationKey, record) {
           const line = errorLine(nextRecord.error || "Turn failed");
           if (nextRecord.text) bodyWrap.append(line);
           else bodyWrap.replaceChildren(line);
+        } else if (nextRecord.status === TURN_STATUS.STOPPED) {
+          const stoppedNote = el("span", { class: "muted small" }, "Stopped");
+          if (nextRecord.text) bodyWrap.append(el("p", { class: "muted small chat-stopped-note" }, "Stopped"));
+          else bodyWrap.replaceChildren(stoppedNote);
         } else if (!nextRecord.text) {
           bodyWrap.replaceChildren(el("span", { class: "muted small" }, "(empty response)"));
         }
@@ -164,14 +167,29 @@ function createTurnView(chat, conversationKey, record) {
         if (nextRecord.model) chat.sessionLastModel = nextRecord.model;
         const startMs = typeof nextRecord.startedAt === "number" ? nextRecord.startedAt : Date.now();
         const endMs = typeof nextRecord.finishedAt === "number" ? nextRecord.finishedAt : Date.now();
+        const elapsed = Math.max(0, endMs - startMs);
         const meta = turnMetaRow({
           model: nextRecord.model,
           resolvedModel: nextRecord.resolvedModel,
           usage: nextRecord.usage,
-          elapsed: Math.max(0, endMs - startMs),
+          elapsed,
           sessionEvent: nextRecord.sessionEvent,
         });
         metaWrap.replaceChildren(...[meta].filter(Boolean));
+        if (!isAlreadyInHistory(chat, nextRecord)) {
+          chat.turns.push({
+            id: nextRecord.interactionId ?? null,
+            _turnRecord: nextRecord,
+            prompt: nextRecord.prompt || "",
+            response: nextRecord.text || "",
+            model: nextRecord.model || null,
+            tokens_in: nextRecord.usage?.prompt_tokens ?? null,
+            tokens_out: nextRecord.usage?.completion_tokens ?? null,
+            latency_ms: elapsed,
+            status: nextRecord.status,
+            error_message: nextRecord.error || null,
+          });
+        }
         if (this.wasLive) void chat.loadSessions();
       }
       chat.scrollToBottom();
@@ -181,8 +199,10 @@ function createTurnView(chat, conversationKey, record) {
 
 function isAlreadyInHistory(chat, record) {
   if (!record || isLiveTurnStatus(record.status)) return false;
-  if (record.interactionId == null) return false;
-  return chat.turns.some((turn) => turn.id === record.interactionId);
+  return chat.turns.some((turn) => (
+    turn._turnRecord === record
+    || (record.interactionId != null && turn.id === record.interactionId)
+  ));
 }
 
 export function mountStream(chat) {
@@ -191,8 +211,16 @@ export function mountStream(chat) {
 
   chat.forking = false;
   chat.isStreaming = () => chat.forking || Boolean(chat.conversationKey && isLiveTurnStatus(turnStore.get(chat.conversationKey)?.status));
-  chat.stopStream = () => {
-    if (chat.conversationKey) void turnStore.stop(chat.conversationKey);
+  chat.isStopping = () => Boolean(chat.conversationKey && turnStore.get(chat.conversationKey)?.cancelling);
+  chat.stopStream = async () => {
+    if (!chat.conversationKey || chat.forking) return;
+    try {
+      await turnStore.stop(chat.conversationKey);
+    } catch (err) {
+      if (chat.isAlive()) {
+        chat.errorArea.replaceChildren(errorLine(err.message || "Could not stop turn"));
+      }
+    }
   };
 
   function renderRecord(conversationKey, record) {

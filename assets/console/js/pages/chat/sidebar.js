@@ -1,6 +1,6 @@
 import { api } from "../../core/api.js";
 import { dot } from "../../components/badge.js";
-import { el } from "../../core/dom.js";
+import { el, preservingFocus } from "../../core/dom.js";
 import { emptyState } from "../../components/states.js";
 import { count, timeLabel } from "../../core/format.js";
 import { enc } from "./helpers.js";
@@ -49,30 +49,42 @@ export function mountSidebar(chat) {
       return;
     }
     const statuses = turnStore.statuses();
-    listWrap.replaceChildren(...sessions.map((item) => {
-      const selected = Boolean(chat.conversationKey && item.conversation_key === chat.conversationKey
-        && (!chat.sourceRuntimeSessionId || item.runtime_session_id === chat.sourceRuntimeSessionId));
-      const liveStatus = statuses.get(item.conversation_key)
-        || item.live_status
-        || (item.is_active ? TURN_STATUS.RUNNING : null);
-      const statusMeta = liveStatus ? TURN_STATUS_META[liveStatus] : null;
-      const statusDot = statusMeta ? dot(statusMeta.tone) : null;
-      if (statusDot) statusDot.setAttribute("title", statusMeta.label);
-      const link = el("a", {
-        class: "chat-session-item",
-        href: chatHref(item),
-        "aria-current": selected ? "true" : null,
-      },
-      el("div", { class: "chat-session-head" },
-        statusDot,
-        el("span", { class: item.title ? "chat-session-title" : "chat-session-title mono" },
-          item.title || item.conversation_key || "—")),
-      el("div", { class: "chat-session-meta small muted" },
-        item.model || "—",
-        item.last_seen_at ? ` · ${timeLabel(item.last_seen_at)}` : ""));
-      link.addEventListener("click", () => { cachedSidebarScrollTop = listWrap.scrollTop; });
-      return link;
-    }));
+    preservingFocus(listWrap, () => {
+      listWrap.replaceChildren(...sessions.map((item) => {
+        const selected = Boolean(chat.conversationKey && item.conversation_key === chat.conversationKey
+          && (!chat.sourceRuntimeSessionId || item.runtime_session_id === chat.sourceRuntimeSessionId));
+        const hasStoreRecord = Boolean(item.conversation_key && turnStore.get(item.conversation_key));
+        const liveStatus = hasStoreRecord
+          ? (statuses.get(item.conversation_key) || null)
+          : (statuses.get(item.conversation_key) || item.live_status || (item.is_active ? TURN_STATUS.RUNNING : null));
+        const statusMeta = liveStatus ? TURN_STATUS_META[liveStatus] : null;
+        const showStatus = Boolean(statusMeta?.badge);
+        const statusDot = showStatus ? dot(statusMeta.tone) : null;
+        if (statusDot) statusDot.setAttribute("title", statusMeta.label);
+        const statusCue = showStatus && statusMeta.badgeLabel
+          ? el("span", { class: `chat-session-status is-${statusMeta.tone}`, "aria-hidden": "true" }, statusMeta.badgeLabel)
+          : null;
+        const srStatus = showStatus
+          ? el("span", { class: "sr-only" }, ` (${statusMeta.label})`)
+          : null;
+        const link = el("a", {
+          class: "chat-session-item",
+          href: chatHref(item),
+          "aria-current": selected ? "true" : null,
+        },
+        el("div", { class: "chat-session-head" },
+          statusDot,
+          el("span", { class: item.title ? "chat-session-title" : "chat-session-title mono" },
+            item.title || item.conversation_key || "—"),
+          statusCue,
+          srStatus),
+        el("div", { class: "chat-session-meta small muted" },
+          item.model || "—",
+          item.last_seen_at ? ` · ${timeLabel(item.last_seen_at)}` : ""));
+        link.addEventListener("click", () => { cachedSidebarScrollTop = listWrap.scrollTop; });
+        return link;
+      }));
+    });
     if (sessions.length < sessionsTotal) {
       const btn = el("button", { type: "button", class: "btn btn-sm", disabled: loadingMore },
         loadingMore ? "Loading…" : `Load more (${count(sessionsTotal - sessions.length)})`);

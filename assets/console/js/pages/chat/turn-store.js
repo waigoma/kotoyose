@@ -1,60 +1,64 @@
-// Console turn store: owns detached turn lifecycle, SSE frame state, reconnects, and status notifications.
-// Pure state module (no DOM access, no direct fetch): delegates HTTP to core/api.js and notifications to ./notifications.js.
+// Console turn store: public registry/facade for parallel detached turns, status badges, and notifications.
+// Pure DOM-free module: delegates frame reduction to ./turn-reducer.js and SSE transport to ./turn-transport.js.
 
-import { api } from "../../core/api.js";
-import { readSseStream } from "./sse.js";
+import { api, encodeSegment } from "../../core/api.js";
 import { notifications } from "./notifications.js";
 import { TURN_STATUS, TURN_STATUS_META, isLiveTurnStatus } from "./turn-status.js";
+import {
+  createTurnRecord,
+  mergeApprovals,
+  applyResponseHeaders,
+  applyTurnFrame,
+  applyRecordCompleted,
+  applyRecordFailed,
+} from "./turn-reducer.js";
+import { runTurnStream } from "./turn-transport.js";
 
 export { TURN_STATUS, TURN_STATUS_META, isLiveTurnStatus };
-
-const RECONNECT_DELAYS_MS = [0, 50, 200, 500, 1000];
-const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const entries = new Map();
 const conversationListeners = new Map();
 const statusListeners = new Set();
 let openConversationKey = null;
 let lastStatusSnapshot = new Map();
+let unwatchVisibility = null;
 
-function createRecord({
-  conversationKey,
-  turnId = null,
-  interactionId = null,
-  status = TURN_STATUS.RUNNING,
-  lastSeq = -1,
-  model = null,
-  prompt = null,
-  attachments = [],
-  startedAt = Date.now(),
-  approvals = [],
-}) {
+function createEntry(record, overrides = {}) {
   return {
-    conversationKey,
-    turnId,
-    interactionId,
-    status,
-    lastSeq,
-    text: "",
-    thinking: "",
-    events: [],
-    approvals: approvals.map((item) => ({ ...item, decision: item.decision ?? null })),
-    usage: null,
-    contextBreakdown: null,
-    startedAt,
-    firstTokenAt: null,
-    finishedAt: null,
-    error: null,
-    model,
-    resolvedModel: null,
-    sessionEvent: null,
-    prompt,
-    attachments,
+    record,
+    unread: false,
+    controller: new AbortController(),
+    streaming: false,
+    cancelRequested: false,
+    cancelSent: false,
+    authoritativePendingIds: null,
+    unseenPendingIds: null,
+    snapshotSeq: null,
+    donePromise: null,
+    ...overrides,
   };
 }
 
 function isOpenAndVisible(conversationKey) {
   return Boolean(conversationKey && openConversationKey === conversationKey && !notifications.isHidden());
+}
+
+function notificationSubject(record, fallback) {
+  const prompt = (record.prompt || "").trim().slice(0, 80);
+  return record.title || prompt || fallback;
+}
+
+function maybeNotifyBackground(record, title, body, tag) {
+  if (isOpenAndVisible(record.conversationKey)) return;
+  notifications.show(title, {
+    body,
+    tag,
+    onClick: () => {
+      if (globalThis.location) {
+        globalThis.location.hash = `#/chat/${encodeSegment(record.conversationKey)}`;
+      }
+    },
+  });
 }
 
 function notifyConversation(conversationKey) {
@@ -101,258 +105,158 @@ function emitAll(conversationKey) {
   emitStatusIfChanged();
 }
 
-function maybeNotifyBackground(entry, title, body, tag) {
-  if (isOpenAndVisible(entry.record.conversationKey)) return;
-  notifications.show(title, { body, tag });
-}
-
-function mergeApprovals(record, pendingApprovals = []) {
-  for (const item of pendingApprovals) {
-    if (!item?.request_id) continue;
-    if (!record.approvals.some((existing) => existing.request_id === item.request_id)) {
-      record.approvals.push({ ...item, decision: item.decision ?? null });
-    }
-  }
-}
-
-function triggerCancel(entry) {
+async function requestCancel(entry) {
+  const key = entry.record.conversationKey;
   const turnId = entry.record.turnId;
-  if (!turnId || entry.cancelSent) return;
+  if (!turnId || entry.cancelSent) return { cancelled: false, alreadyStopping: true };
   entry.cancelSent = true;
   entry.cancelRequested = false;
-  void api.cancelTurn(turnId).catch(() => {
+  entry.record.cancelling = true;
+  emitAll(key);
+  try {
+    return await api.cancelTurn(turnId);
+  } catch (err) {
     entry.cancelSent = false;
-  });
-}
-
-function handleKotoyoseEvent(entry, parsed) {
-  const record = entry.record;
-  switch (parsed.kind) {
-    case "turn_started":
-      if (parsed.turn_id && !record.turnId) record.turnId = parsed.turn_id;
-      if (parsed.interaction_id !== undefined && parsed.interaction_id !== null) {
-        record.interactionId = parsed.interaction_id;
-      }
-      if (parsed.context_breakdown) record.contextBreakdown = parsed.context_breakdown;
-      if (entry.cancelRequested && record.turnId) triggerCancel(entry);
-      return;
-    case "thinking_delta":
-      if (typeof parsed.text === "string" && parsed.text) {
-        record.thinking += parsed.text;
-        if (record.status === TURN_STATUS.AWAITING_APPROVAL) {
-          record.status = TURN_STATUS.RUNNING;
-        }
-      }
-      return;
-    case "usage":
-      record.usage = { ...parsed };
-      return;
-    case "permission_request":
-      if (parsed.request_id) {
-        const existed = record.approvals.some((item) => item.request_id === parsed.request_id);
-        if (!existed) {
-          record.approvals.push({ ...parsed, decision: null });
-        }
-        if (record.approvals.some((item) => !item.decision)) {
-          const wasAwaiting = record.status === TURN_STATUS.AWAITING_APPROVAL;
-          record.status = TURN_STATUS.AWAITING_APPROVAL;
-          if (!wasAwaiting) {
-            maybeNotifyBackground(
-              entry,
-              "Approval required",
-              parsed.title || record.conversationKey,
-              `approval:${parsed.request_id}`,
-            );
-          }
-        }
-      }
-      return;
-    default:
-      record.events.push(parsed);
-      return;
+    entry.cancelRequested = false;
+    entry.record.cancelling = false;
+    emitAll(key);
+    throw err;
   }
 }
 
-function applyFrame(entry, frame) {
+function executeEffects(entry, effects) {
   const record = entry.record;
-  if (frame.id !== null && frame.id !== undefined) {
-    if (frame.id <= record.lastSeq) return { control: "duplicate" };
-    record.lastSeq = frame.id;
-  }
-
-  const raw = frame.data;
-  if (!raw) return { control: "ok" };
-  if (raw === "[DONE]") return { control: "done" };
-
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { control: "ok" };
-  }
-
-  if (parsed.error?.code === "lagged" || parsed.kind === "lagged") {
-    return { control: "lagged" };
-  }
-  if (parsed.error) {
-    record.error = parsed.error.message || "Chat stream failed";
-    record.status = TURN_STATUS.FAILED;
-    record.finishedAt = Date.now();
-    entry.unread = true;
-    maybeNotifyBackground(
-      entry,
-      "Turn failed",
-      record.error,
-      `failed:${record.turnId || record.conversationKey}`,
-    );
-    return { control: "error" };
-  }
-
-  if (parsed.object === "kotoyose.event" || frame.event === "kotoyose") {
-    handleKotoyoseEvent(entry, parsed);
-    return { control: "ok" };
-  }
-
-  const delta = parsed.choices?.[0]?.delta?.content;
-  if (typeof delta === "string" && delta) {
-    if (record.firstTokenAt === null) record.firstTokenAt = Date.now();
-    record.text += delta;
-    if (record.status === TURN_STATUS.AWAITING_APPROVAL) {
-      record.status = TURN_STATUS.RUNNING;
+  for (const effect of effects) {
+    if (effect.type === "trigger_cancel") {
+      void requestCancel(entry).catch(() => {});
+    } else if (effect.type === "notify_approval") {
+      maybeNotifyBackground(
+        record,
+        "Approval required",
+        effect.title || notificationSubject(record, "Tool approval needed"),
+        `approval:${effect.requestId}`,
+      );
+    } else if (effect.type === "notify_failed") {
+      entry.unread = !isOpenAndVisible(record.conversationKey);
+      maybeNotifyBackground(
+        record,
+        "Turn failed",
+        effect.message,
+        `failed:${record.turnId || record.conversationKey}`,
+      );
     }
   }
-  if (parsed.usage) record.usage = parsed.usage;
-  return { control: "ok" };
 }
 
-function applyResponseHeaders(entry, response) {
-  const record = entry.record;
-  const turnId = response.headers?.get?.("x-kotoyose-turn-id");
-  if (turnId && !record.turnId) record.turnId = turnId;
-  const resolvedModel = response.headers?.get?.("x-resolved-model");
-  if (resolvedModel) record.resolvedModel = resolvedModel;
-  const sessionEvent = response.headers?.get?.("x-session-event");
-  if (sessionEvent) record.sessionEvent = sessionEvent;
-  if (entry.cancelRequested && record.turnId) triggerCancel(entry);
-}
-
-function finalizeCompleted(entry) {
-  const record = entry.record;
-  record.finishedAt = Date.now();
-  const visible = isOpenAndVisible(record.conversationKey);
-  record.status = visible ? TURN_STATUS.COMPLETED : TURN_STATUS.DONE_UNREAD;
-  entry.unread = !visible;
-  if (!visible) {
-    const preview = (record.text || "").trim().slice(0, 140) || record.conversationKey;
-    maybeNotifyBackground(
-      entry,
-      "Reply ready",
-      preview,
-      `done:${record.turnId || record.conversationKey}`,
-    );
-  }
-  emitAll(record.conversationKey);
-}
-
-function finalizeFailed(entry, err) {
-  const record = entry.record;
-  record.error = err?.message || String(err);
-  record.status = TURN_STATUS.FAILED;
-  record.finishedAt = Date.now();
-  entry.unread = true;
-  maybeNotifyBackground(
-    entry,
-    "Turn failed",
-    record.error,
-    `failed:${record.turnId || record.conversationKey}`,
-  );
-  emitAll(record.conversationKey);
-}
-
-async function runStreamLoop(entry, openInitialResponse) {
+function startStream(entry, openInitial) {
+  const key = entry.record.conversationKey;
   entry.streaming = true;
-  let nextSource = openInitialResponse ? "start" : "attach";
-  let retries = 0;
-
-  try {
-    while (!entry.controller.signal.aborted) {
-      let response;
-      try {
-        response = nextSource === "attach"
-          ? await api.attachTurn(entry.record.turnId, entry.record.lastSeq, entry.controller.signal)
-          : await openInitialResponse(entry.controller.signal);
-      } catch (err) {
-        if (err?.name === "AbortError" || entry.controller.signal.aborted) return;
-        const nonRetryable = !entry.record.turnId || err?.status === 404 || err?.status === 409 || err?.status === 400;
-        if (nonRetryable || retries >= RECONNECT_DELAYS_MS.length) {
-          finalizeFailed(entry, err);
-          return;
-        }
-        await delay(RECONNECT_DELAYS_MS[retries++]);
-        nextSource = "attach";
-        continue;
+  const promise = runTurnStream({
+    openInitial,
+    attach: (turnId, lastSeq, signal) => api.attachTurn(turnId, lastSeq, signal),
+    getTurnId: () => entry.record.turnId,
+    getLastSeq: () => entry.record.lastSeq,
+    signal: entry.controller.signal,
+    onHeaders: (response) => {
+      const effects = applyResponseHeaders(entry, response);
+      executeEffects(entry, effects);
+      emitAll(key);
+    },
+    onFrame: (frame) => {
+      const result = applyTurnFrame(entry, frame);
+      if (result.control !== "duplicate") {
+        executeEffects(entry, result.effects);
+        emitAll(key);
       }
-
-      applyResponseHeaders(entry, response);
-      emitAll(entry.record.conversationKey);
-
-      let outcome = "eof";
-      try {
-        await readSseStream(response, (frame) => {
-          const result = applyFrame(entry, frame);
-          if (result.control === "duplicate") return true;
-          if (result.control === "done" || result.control === "lagged" || result.control === "error") {
-            outcome = result.control;
-            emitAll(entry.record.conversationKey);
-            return false;
-          }
-          emitAll(entry.record.conversationKey);
-          return true;
-        });
-      } catch (err) {
-        if (err?.name === "AbortError" || entry.controller.signal.aborted) return;
-        if (!entry.record.turnId || retries >= RECONNECT_DELAYS_MS.length) {
-          finalizeFailed(entry, err);
-          return;
-        }
-        await delay(RECONNECT_DELAYS_MS[retries++]);
-        nextSource = "attach";
-        continue;
+      return result;
+    },
+    onComplete: () => {
+      const visible = isOpenAndVisible(key);
+      applyRecordCompleted(entry, visible ? TURN_STATUS.COMPLETED : TURN_STATUS.DONE_UNREAD);
+      if (!visible) {
+        const preview = (entry.record.text || "").trim().slice(0, 140) || notificationSubject(entry.record, "Response ready");
+        maybeNotifyBackground(entry.record, "Reply ready", preview, `done:${entry.record.turnId || key}`);
       }
-
-      if (outcome === "done") {
-        finalizeCompleted(entry);
-        return;
-      }
-      if (outcome === "error") {
-        emitAll(entry.record.conversationKey);
-        return;
-      }
-      if (outcome === "lagged") {
-        if (!entry.record.turnId) {
-          finalizeFailed(entry, new Error("Stream lagged"));
-          return;
-        }
-        nextSource = "attach";
-        retries = 0;
-        continue;
-      }
-      // Unexpected EOF before [DONE]: if we have a turnId, reconnect; otherwise treat legacy mock EOF as completed.
-      if (entry.record.turnId && retries < RECONNECT_DELAYS_MS.length) {
-        await delay(RECONNECT_DELAYS_MS[retries++]);
-        nextSource = "attach";
-        continue;
-      }
-      finalizeCompleted(entry);
-      return;
-    }
-  } finally {
+      emitAll(key);
+    },
+    onCancelled: () => {
+      emitAll(key);
+    },
+    onFail: (err) => {
+      const message = err?.message || String(err);
+      const unread = !isOpenAndVisible(key);
+      applyRecordFailed(entry, message, { markUnread: unread });
+      maybeNotifyBackground(entry.record, "Turn failed", message, `failed:${entry.record.turnId || key}`);
+      emitAll(key);
+    },
+  }).finally(() => {
     entry.streaming = false;
+  });
+  entry.donePromise = promise;
+  return promise;
+}
+
+function seedEntryFromTurn(item) {
+  const key = item.conversation_key;
+  if (!key) return;
+  const existing = entries.get(key);
+  const live = isLiveTurnStatus(item.status);
+
+  if (live) {
+    if (!existing || existing.record.turnId !== item.turn_id) {
+      const record = createTurnRecord({
+        conversationKey: key,
+        turnId: item.turn_id,
+        interactionId: item.interaction_id ?? null,
+        status: item.status,
+        lastSeq: -1,
+        model: item.model ?? null,
+        title: item.title ?? null,
+        startedAt: item.started_at ?? Date.now(),
+        approvals: item.pending_approvals || [],
+      });
+      const entry = createEntry(record);
+      mergeApprovals(entry, item.pending_approvals || [], item.last_seq);
+      entries.set(key, entry);
+    } else {
+      existing.record.status = item.status;
+      if (item.interaction_id !== undefined && item.interaction_id !== null) {
+        existing.record.interactionId = item.interaction_id;
+      }
+      mergeApprovals(existing, item.pending_approvals || [], item.last_seq);
+    }
+    emitAll(key);
+    turnStore.attach({ conversationKey: key, turnId: item.turn_id });
+    return;
   }
+
+  if (existing && existing.record.turnId === item.turn_id) return;
+  if (item.status !== TURN_STATUS.COMPLETED && item.status !== TURN_STATUS.FAILED && item.status !== TURN_STATUS.STOPPED) {
+    return;
+  }
+
+  const visible = isOpenAndVisible(key);
+  const resolvedStatus = item.status === TURN_STATUS.COMPLETED && !visible
+    ? TURN_STATUS.DONE_UNREAD
+    : item.status;
+  const record = createTurnRecord({
+    conversationKey: key,
+    turnId: item.turn_id,
+    interactionId: item.interaction_id ?? null,
+    status: resolvedStatus,
+    lastSeq: item.last_seq ?? -1,
+    model: item.model ?? null,
+    title: item.title ?? null,
+    startedAt: item.started_at ?? Date.now(),
+  });
+  record.finishedAt = Date.now();
+  const unread = item.status !== TURN_STATUS.STOPPED && !visible;
+  entries.set(key, createEntry(record, { unread }));
+  emitAll(key);
 }
 
 export const turnStore = {
-  start({ conversationKey, body, prompt = null, attachments = [] }) {
+  start({ conversationKey, body, prompt = null, attachments = [], title = null }) {
     if (!conversationKey) throw new Error("conversationKey is required");
     const existing = entries.get(conversationKey);
     if (existing && isLiveTurnStatus(existing.record.status)) {
@@ -360,25 +264,18 @@ export const turnStore = {
     }
     notifications.requestPermissionOnce();
 
-    const record = createRecord({
+    const record = createTurnRecord({
       conversationKey,
       model: body?.model || null,
+      title,
       prompt,
       attachments,
     });
-    const entry = {
-      record,
-      unread: false,
-      controller: new AbortController(),
-      streaming: false,
-      cancelRequested: false,
-      cancelSent: false,
-      donePromise: null,
-    };
+    const entry = createEntry(record);
     entries.set(conversationKey, entry);
     emitAll(conversationKey);
 
-    entry.donePromise = runStreamLoop(
+    startStream(
       entry,
       (signal) => api.chatStream(body, { conversationKey, events: true, approvals: true, signal }),
     );
@@ -398,27 +295,19 @@ export const turnStore = {
 
     const record = existing && existing.record.turnId === turnId
       ? existing.record
-      : createRecord({ conversationKey, turnId, lastSeq: effectiveSeq });
+      : createTurnRecord({ conversationKey, turnId, lastSeq: effectiveSeq });
     record.lastSeq = effectiveSeq;
 
     const entry = existing && existing.record.turnId === turnId
       ? existing
-      : {
-          record,
-          unread: false,
-          controller: new AbortController(),
-          streaming: false,
-          cancelRequested: false,
-          cancelSent: false,
-          donePromise: null,
-        };
+      : createEntry(record);
     if (entry.controller.signal.aborted) {
       entry.controller = new AbortController();
     }
     entries.set(conversationKey, entry);
     emitAll(conversationKey);
 
-    entry.donePromise = runStreamLoop(entry, null);
+    startStream(entry, null);
     return record;
   },
 
@@ -442,11 +331,14 @@ export const turnStore = {
   async stop(conversationKey) {
     const entry = entries.get(conversationKey);
     if (!entry || !isLiveTurnStatus(entry.record.status)) return { cancelled: false };
+    if (entry.cancelSent || entry.cancelRequested) {
+      return { cancelled: false, alreadyStopping: true };
+    }
     entry.cancelRequested = true;
+    entry.record.cancelling = true;
+    emitAll(conversationKey);
     if (!entry.record.turnId) return { cancelled: true, pending: true };
-    entry.cancelSent = true;
-    entry.cancelRequested = false;
-    return api.cancelTurn(entry.record.turnId);
+    return requestCancel(entry);
   },
 
   statuses() {
@@ -475,7 +367,20 @@ export const turnStore = {
 
   setOpenConversation(conversationKey) {
     openConversationKey = conversationKey || null;
-    if (openConversationKey) this.markRead(openConversationKey);
+    if (unwatchVisibility) {
+      unwatchVisibility();
+      unwatchVisibility = null;
+    }
+    if (openConversationKey) {
+      unwatchVisibility = notifications.onVisibilityChange(() => {
+        if (!notifications.isHidden() && openConversationKey) {
+          this.markRead(openConversationKey);
+        }
+      });
+      if (!notifications.isHidden()) {
+        this.markRead(openConversationKey);
+      }
+    }
   },
 
   async decideApproval(conversationKey, requestId, decision) {
@@ -503,84 +408,7 @@ export const turnStore = {
     }
     const turns = Array.isArray(res?.turns) ? res.turns : [];
     for (const item of turns) {
-      const key = item.conversation_key;
-      if (!key) continue;
-      const existing = entries.get(key);
-      if (item.status === TURN_STATUS.RUNNING || item.status === TURN_STATUS.AWAITING_APPROVAL) {
-        if (!existing || existing.record.turnId !== item.turn_id) {
-          const record = createRecord({
-            conversationKey: key,
-            turnId: item.turn_id,
-            interactionId: item.interaction_id ?? null,
-            status: item.status,
-            lastSeq: -1,
-            model: item.model ?? null,
-            startedAt: item.started_at ?? Date.now(),
-            approvals: item.pending_approvals || [],
-          });
-          entries.set(key, {
-            record,
-            unread: false,
-            controller: new AbortController(),
-            streaming: false,
-            cancelRequested: false,
-            cancelSent: false,
-            donePromise: null,
-          });
-        } else {
-          existing.record.status = item.status;
-          if (item.interaction_id !== undefined && item.interaction_id !== null) {
-            existing.record.interactionId = item.interaction_id;
-          }
-          mergeApprovals(existing.record, item.pending_approvals || []);
-        }
-        emitAll(key);
-        this.attach({ conversationKey: key, turnId: item.turn_id });
-      } else if (item.status === TURN_STATUS.COMPLETED && (!existing || existing.record.turnId !== item.turn_id)) {
-        const visible = isOpenAndVisible(key);
-        const record = createRecord({
-          conversationKey: key,
-          turnId: item.turn_id,
-          interactionId: item.interaction_id ?? null,
-          status: visible ? TURN_STATUS.COMPLETED : TURN_STATUS.DONE_UNREAD,
-          lastSeq: item.last_seq ?? -1,
-          model: item.model ?? null,
-          startedAt: item.started_at ?? Date.now(),
-        });
-        record.finishedAt = Date.now();
-        entries.set(key, {
-          record,
-          unread: !visible,
-          controller: new AbortController(),
-          streaming: false,
-          cancelRequested: false,
-          cancelSent: false,
-          donePromise: null,
-        });
-        emitAll(key);
-      } else if (item.status === TURN_STATUS.FAILED && (!existing || existing.record.turnId !== item.turn_id)) {
-        const visible = isOpenAndVisible(key);
-        const record = createRecord({
-          conversationKey: key,
-          turnId: item.turn_id,
-          interactionId: item.interaction_id ?? null,
-          status: TURN_STATUS.FAILED,
-          lastSeq: item.last_seq ?? -1,
-          model: item.model ?? null,
-          startedAt: item.started_at ?? Date.now(),
-        });
-        record.finishedAt = Date.now();
-        entries.set(key, {
-          record,
-          unread: !visible,
-          controller: new AbortController(),
-          streaming: false,
-          cancelRequested: false,
-          cancelSent: false,
-          donePromise: null,
-        });
-        emitAll(key);
-      }
+      seedEntryFromTurn(item);
     }
     return turns;
   },
@@ -602,6 +430,10 @@ export const turnStore = {
     statusListeners.clear();
     openConversationKey = null;
     lastStatusSnapshot = new Map();
+    if (unwatchVisibility) {
+      unwatchVisibility();
+      unwatchVisibility = null;
+    }
     notifications._resetForTest();
   },
 };

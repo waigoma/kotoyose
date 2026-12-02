@@ -91,6 +91,7 @@ export async function renderChat(main, { config, rest }) {
 
   return function cleanup() {
     sidebar.cleanup();
+    chat.composerCleanup?.();
     chat.streamCleanup?.();
     turnStore.setOpenConversation(null);
     disposed = true;

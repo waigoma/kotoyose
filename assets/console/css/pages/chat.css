@@ -83,6 +83,30 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.chat-session-status {
+  flex: none;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+.chat-session-status.is-warning { color: var(--warning); }
+.chat-session-status.is-negative { color: var(--negative); }
+.chat-session-status.is-positive,
+.chat-session-status.is-ring-positive { color: var(--positive); }
+
+.chat-session-head .dot.ring-positive {
+  animation: chat-dot-pulse 1.6s ease-in-out infinite;
+}
+@keyframes chat-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-session-head .dot.ring-positive { animation: none; }
 }
 
 .chat-session-meta {
@@ -114,14 +138,16 @@
 }
 
 .chat-header-settings {
-  display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
-.chat-header-settings[hidden],
-.chat-delete-slot[hidden] {
-  display: none;
+
+.chat-cwd-chip {
+  max-width: min(36ch, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-title {
@@ -132,7 +158,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 38ch;
+  max-width: min(38ch, 100%);
 }
 
 .chat-rename-form {
@@ -338,6 +364,15 @@
 .chat-approval.is-rejected {
   border-color: rgba(248, 81, 73, 0.4);
   background: rgba(248, 81, 73, 0.06);
+}
+
+.chat-approval.is-decided {
+  border-color: var(--hairline-soft);
+  background: var(--page);
+}
+
+.chat-stopped-note {
+  margin: 6px 0 0;
 }
 
 .chat-approval-head,
