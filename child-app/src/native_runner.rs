@@ -18,7 +18,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use events::event_frame;
 use futures_util::StreamExt;
-use kotoyose_domain::{ApprovalMode, AuthConfig, Surface};
+use kotoyose_domain::{ApprovalMode, AuthConfig, Surface, approval::TurnApproval};
 use kotoyose_protocol::{ProviderDeclaration, StatusOperation, parse_declaration};
 use kotoyose_runtime::{
     AcpDriver, AgentDriver, ApprovalRegistry, ClaudeDriver, CodexDriver, OpenAiDriver,
@@ -642,8 +642,8 @@ fn resolve_turn(
                 .as_str()
                 .or(preset["reasoning_effort"].as_str())
                 .map(str::to_owned),
-            surface,
-            approval,
+            // Child の preset JSON は surface と approval だけを運ぶため、旧経路 (種別単位) で動かす。
+            approval: TurnApproval::Legacy { surface, approval },
             timeout_seconds: preset["timeout_seconds"]
                 .as_u64()
                 .unwrap_or(300)
