@@ -2,7 +2,7 @@
 
 ## 2.2.0 (unreleased)
 
-Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から切り離して画面移動後も実行を継続できるようにしました。ツールの入出力と差分・思考内容・トークン内訳の可視化、セッション設定と会話全体の削除、承認待機タイムアウト設定を追加しています。さらに v2.2 T2 として、alias の中身を engine・toolset・place の部品に分けて独立に選べるようにし、承認を 5 つのプリセットで決める形にしました。Console の入力欄の下に選択の列を置き、プロジェクト、タグ、Child のフォルダ参照を追加しています。v2.2 T3 では、委譲を Host の組み込み機能にしました。orchestrator が `/v1/mcp` の道具で別の alias や、チームの枠内で組み立てた組み合わせに作業を頼め、子の進捗と承認は親のチャットで扱えます。v2.2 T4 として、skill と MCP の取り込み元を追跡し、更新を手動で確認・適用する Sources ページを追加しました。`2.1.x` へダウングレードする場合は「アップグレード / ロールバック時の注意」を確認してください。
+Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から切り離して画面移動後も実行を継続できるようにしました。ツールの入出力と差分・思考内容・トークン内訳の可視化、セッション設定と会話全体の削除、承認待機タイムアウト設定を追加しています。さらに v2.2 T2 として、alias の中身をモデル・toolset・place の部品に分けて独立に選べるようにし、承認を 5 つのプリセットで決める形にしました。Console の入力欄の下に選択の列を置き、プロジェクト、タグ、Child のフォルダ参照を追加しています。v2.2 T3 では、委譲を Host の組み込み機能にしました。orchestrator が `/v1/mcp` の道具で別の alias や、チームの枠内で組み立てた組み合わせに作業を頼め、子の進捗と承認は親のチャットで扱えます。v2.2 T4 として、skill と MCP の取り込み元を追跡し、更新を手動で確認・適用する Sources ページを追加しました。v2.2 T6 では、まとめテスト前のレビューを受けて、名前付きの engine をやめてモデルを `provider/model` で指す形にし、Combos をモデルの控えの並びにして、Chat の入力欄とメニューを整理しました。`2.1.x` へダウングレードする場合は「アップグレード / ロールバック時の注意」を確認してください。
 
 ### 破壊的変更・挙動の変更
 
@@ -11,26 +11,35 @@ Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から�
 - **`/v1/chat/completions` のチャンク配信**: 伏せ字処理が保留しているテキストの末尾をツールや承認のイベントに先立って配信します。テキストの内容は同一で、標準チャンクの分割や配信タイミングが変わる場合があります。
 - **`/v1` セッション一覧と詳細の集計変更**: `GET /v1/sessions` では、`runtime_session_id` を持たない停止済み／失敗済みインタラクションを同じ会話の最新ランタイムグループへ折りたたみます。また、`runtime_session_id`（または `claude_session_id`）や `provider` を指定したセッション詳細取得では既定でサブエージェント行を除外し、`include_subagents=true` を付けた場合のみ含めます。
 - **デタッチされた pool ターンのヘッダー**: pool を指定したデタッチターンでは、応答開始時に候補が未確定であるため `x-resolved-model` レスポンスヘッダーを送信しません。解決後のモデル名は `GET /admin/chat/turns` の `resolved_model` と後続チャンクから取得できます。
-- **セッション設定 `PUT /admin/sessions/settings` は部分更新になりました**: 送ったキーだけを更新し、省略したキーは保持します。`null` を送ったキーは消去します。以前は送った内容で全体を置き換えていました。対象のキーは `cwd`、`reasoning_effort`、`project`、`alias`、`engine`、`toolset`、`place`、`approval` です。ターン開始時の設定保存も同じ規則です。Console は変更したキーだけを送ります。
-- **Console の Fork & Send はストリーミングのターンとして実行します**: 実行先 (engine、alias、place) を変えて送ると、Console はまず `POST /admin/sessions/handoff-preview` で引き継ぎ要約を作り、新しい会話キーで通常のチャットと同じ経路 (`POST /admin/chat/completions`) にターンを流します。承認ルールが `Ask` のプリセットでも承認カードが出ます。`POST /admin/sessions/continue` と `POST /v1/sessions/continue` はそのままで、API の呼び出し元には変更がありません。toolset、承認、effort、フォルダの変更では fork せず、同じ会話の次のターンに反映します。
+- **セッション設定 `PUT /admin/sessions/settings` は部分更新になりました**: 送ったキーだけを更新し、省略したキーは保持します。`null` を送ったキーは消去します。以前は送った内容で全体を置き換えていました。対象のキーは `cwd`、`reasoning_effort`、`project`、`alias`、`model`、`toolset`、`place`、`approval` です。ターン開始時の設定保存も同じ規則です。Console は変更したキーだけを送ります。
+- **Console の Fork & Send はストリーミングのターンとして実行します**: 実行先 (モデル、alias、place) を変えて送ると、Console はまず `POST /admin/sessions/handoff-preview` で引き継ぎ要約を作り、新しい会話キーで通常のチャットと同じ経路 (`POST /admin/chat/completions`) にターンを流します。承認ルールが `Ask` のプリセットでも承認カードが出ます。`POST /admin/sessions/continue` と `POST /v1/sessions/continue` はそのままで、API の呼び出し元には変更がありません。toolset、承認、effort、フォルダの変更では fork せず、同じ会話の次のターンに反映します。
 - **alias 名の予約**: `adhoc:` または `adhoc.` で始まる alias 名・pool 名は検証で拒否します。Console の一時的な組み合わせが内部で使う名前です。該当する名前を使っている設定は、更新前に改名してください。
 - **pool の会話キー**: pool の会話キーは、クールダウン中を除いた先頭ではなく、設定上の先頭の候補から決めます。
-- **context window の補完**: provider が `context_window` を報告しないとき、provider キー (`connection.provider`、なければ driver 名) とモデルが `engines` の定義と一致する alias の使用率は、engine の `context_window` で補います。複数の engine が一致する場合は最小の値を使います。
+- **context window の補完**: provider が `context_window` を報告しないとき、provider キー (`connection.provider`、なければ driver 名) とモデルが `models` の上書きまたは同梱カタログと一致する alias の使用率は、その `context_window` で補います。複数が一致する場合は最小の値を使います。
 - **旧形式の alias の承認は変わりません**: `approval_preset` を持たない alias は、従来どおり `surface` と `approval` で判定します。道具の種別 (`think`、`delete`、`move` など) の扱いも以前と同じです。新しい分類表は、`approval_preset` を使う alias と Console の組み合わせにだけ適用します。
 
 - **`kotoyose` は予約された MCP 名になりました**: `config.mcps` に `kotoyose` を定義すると、検証が `"kotoyose" is a reserved MCP name` で拒否します。該当する MCP は、更新前に改名してください。サーバーが委譲用に自動で足す MCP がこの名前を使います。
 - **v1 の委譲の設定は不要になりました**: 親 alias の `mcp_refs: [kotoyose]` は要りません。alias に `delegates` か `team` があり、条件を満たすデタッチ実行の turn には、サーバーが `kotoyose` の MCP を自動で足します。詳細は「委譲 (v2.2 T3)」を参照してください。
 
+- **`engines` は 2.2 で廃止し、`models` に置き換わりました**: モデルは `<provider>/<model>` (最初の `/` で分ける) で指し、上書きは `models:` (キーはモデル参照) に書きます。`engines:` を含む `config.yml` は、`models:` への置き換えを案内するエラーで拒否します。`compose` は `{model, effort?, toolset?, place, approval?}` になり、`team` は `engines` ではなく `models` を持ちます。
+- **`pools` (Combos) の形が変わりました**: 候補は alias 名ではなく `{model, effort?}` のモデルの並びです。使用上限に当たると次の候補へ進み、cooldown は `接続|モデル参照` ごとに combo をまたいで共有します。全候補が使えないときは、待たずに 503 (`no available combo members`) を返します。Combo は `compose.model` に名前を書いた alias か Console の選択で使い、`/v1/chat/completions` の `model` に名前で直接は呼べず、`/v1/models` にも出さず、client の `aliases` にも書けません。`delegates` に書けるのも alias だけです。
+- **管理 API**: `GET /admin/components/catalog` は `engines[]` を `models[]` (`model_ref`・`label`・`sources`・place ごとの接続) に、`pools[]` を `combos[]` に替えました。`/admin/engines` は `/admin/models/{model_ref}` (参照は URL エンコード) になり、`POST /admin/models/refresh` が API のモデル一覧を取り直します。`GET /admin/pools/state` の鍵は `接続|モデル参照` です。`selection` の `engine` は `model` と `effort` に、セッション設定とプロジェクトの `engine` は `model` に替わりました (旧列は読みません)。
+- **MCP**: `compose` の引数は `{model, effort?, toolset?, place, approval?}` です。`engine` だけを渡すと `model` への置き換えを案内するエラーになります。`list_agents` のカードは `engine` をやめて `model` を持ち、`team.engines` は `team.models` (`model_ref`・`label`・`cost`・`description`・`efforts`) になりました。
+- **`run_target` イベント**: 管理者のターンは、実行先を決めた時点で `run_target` (`model_ref`、`connection`、`combo`) を 1 回流します。client 向けのストリームには流れません。
+- **承認プリセットの表示順**: 読むだけ → すべて確認 → 編集まで自動 → 編集は自動・ほかは確認 → 全許可。既定は `edit-auto-ask` のままです。
+
 ### アップグレード / ロールバック時の注意
+
+- **`engines` は出荷されていません**: `engines` は 2.2 の開発中にだけあり、リリースされた版にはありません。2.2.0 の `config.yml` に `engines` を書くことはできず、本番の設定と DB に移行は要りません。`pools` は候補の形が変わりました (alias 名からモデル参照へ)。本番の設定は `pools` が空なので影響しません。候補のある `pools` を使っている設定は、候補をモデル参照へ書き直してください。
 
 - **ロールバック前の SQL 実行**: 本版のスキーマ変更により `kotoyose.interactions.provider` が NULL 許容になりました。`2.1.x` へダウングレードする前に、PostgreSQL 上で次の SQL を参考に、NULL の行に適切な provider を設定してください。例の `claude` は仮の値です。pool によっては `codex` や `agy` の行も含まれます。
 
 ```sql
 UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 ```
-- **2.1 が読めなくなる設定**: `config.yml` に `engines`、`toolsets`、`places` のいずれか、`compose` 形式の alias、または alias の `approval_preset` があると、2.1.x は未知のキーとして設定を拒否し、起動しません。`engines` の `cost`、`toolsets` と alias の `team` も同じで、2.1.x は拒否します。2.2 の管理 API (Console を含む) は、こうした設定を初めて書く前に、元の `config.yml` を同じディレクトリの `config.yml.v2.1.bak` (権限 `0600`) へ一度だけ複製します。既にあるときは上書きしません。ロールバックでは `config.yml.v2.1.bak` を `config.yml` に戻してから 2.1.x を起動してください。退避後に行った設定変更は失われます。`config.yml` を手で編集して部品を追加した場合は退避が作られないため、自分で複製してください。
-- **データベース**: 2.2 の追加はすべて `IF NOT EXISTS` による追加で、プロジェクト、タグ、最近使ったフォルダ、取り込み元 (`library_sources`) の各テーブルと、セッション設定の列 (`project`、`alias`、`engine`、`toolset`、`place`、`approval`、`approval_grants`) です。2.1.x は読まないため、ロールバックで削除する必要はありません。上の `provider` の SQL は引き続き必要です。
-- **v2.1 の設定から部品へ移す補助**: `kotoyose-cli suggest-components <config.yml>` は、既存の alias から engine・place・toolset と、alias ごとの `compose` の案を YAML で標準出力へ出します。ファイルは書き換えません。名前は機械的に付けるため、必要に応じて手で直してください。alias を `compose` 形式へ書き換えなくても、既存の alias はそのまま動きます。
+- **2.1 が読めなくなる設定**: `config.yml` に `models`、`toolsets`、`places` のいずれか、`compose` 形式の alias、または alias の `approval_preset` があると、2.1.x は未知のキーとして設定を拒否し、起動しません。`models` の `cost`、`toolsets` と alias の `team` も同じで、2.1.x は拒否します。2.2 の管理 API (Console を含む) は、こうした設定を初めて書く前に、元の `config.yml` を同じディレクトリの `config.yml.v2.1.bak` (権限 `0600`) へ一度だけ複製します。既にあるときは上書きしません。ロールバックでは `config.yml.v2.1.bak` を `config.yml` に戻してから 2.1.x を起動してください。退避後に行った設定変更は失われます。`config.yml` を手で編集して部品を追加した場合は退避が作られないため、自分で複製してください。
+- **データベース**: 2.2 の追加はすべて `IF NOT EXISTS` による追加で、プロジェクト、タグ、最近使ったフォルダ、取り込み元 (`library_sources`) の各テーブルと、セッション設定の列 (`project`、`alias`、`model`、`toolset`、`place`、`approval`、`approval_grants`) です。2.1.x は読まないため、ロールバックで削除する必要はありません。上の `provider` の SQL は引き続き必要です。
+- **v2.1 の設定から部品へ移す補助**: `kotoyose-cli suggest-components <config.yml>` は、既存の alias からモデル・place・toolset と、alias ごとの `compose` の案を YAML で標準出力へ出します。ファイルは書き換えません。名前は機械的に付けるため、必要に応じて手で直してください。alias を `compose` 形式へ書き換えなくても、既存の alias はそのまま動きます。
 
 ### Console Chat とデタッチ実行
 
@@ -46,21 +55,21 @@ UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 - **ツールの入出力と差分**: `TurnEvent::ToolCall` に `input`、`TurnEvent::ToolResult` に `output`（テキスト・差分・`truncated` フラグ）、`TurnEvent::Usage` に `context_tokens` / `context_window` を追加しました。全文字列は既存の `output_guard` による伏せ字処理とサイズ上限（入力・出力の各文字列 64 KiB、シリアライズ済み入力・差分それぞれの合計 256 KiB）を適用し、ライブ表示と履歴表示の両方で差分・折りたたみ付き出力を描画します。Child の上限を超えるフレームはツールの詳細を省略して実行を続けます。`timeline.js` のイベント照合キー不整合と `thinking_delta` の分割表示も修正しました。
 - **テキストブロック境界**: `TurnEvent::TextDelta` に任意フィールド `block` を追加し、拡張ストリームではブロック切替時に `event: kotoyose` の `text_block_start` フレームを配信します。`/v1/chat/completions` の標準 OpenAI チャンク形式は従来どおり変わりません。
 
-### コンポーネント (engine / toolset / place) と承認プリセット
+### コンポーネント (モデル / toolset / place) と承認プリセット
 
-- **設定の部品**: `config.yml` に `engines` (provider、model、既定の `effort`、選べる `efforts`、`context_window`、`connections`)、`toolsets` (prompt、MCP、skill、`skills_mode`、`delegates`、既定の `approval` プリセット)、`places` (`on: host` または `child:<name>`、`isolation`、`cwd`、`roots`) を追加しました。alias は従来の平たい形のままでも、`compose: {engine, toolset?, place, approval?}` の形でも書けます。`compose` の alias は `description`、`timeout_seconds`、`fixed_conversation_key` だけを併記でき、平たい項目とは混在できません。メモリ上で平たい alias に展開するため、`/v1` の呼び出し名と挙動は変わりません。Console の Engines / Toolsets / Places ページと Aliases の編集フォームから編集できます。
-- **接続の選び方**: engine の `connections` があれば、その順で place の機械に合う最初の接続を使います。省略時は、`connection.provider` (なければ driver 名) が engine の `provider` と等しく、place の機械に合う接続が 1 つだけのときにそれを使います。0 件または複数のときは候補の名前を付けたエラーになります。`host` は接続の `on: local` / `isolated`、`child:<name>` は `on: child:<name>` に対応します。`child` の place は `isolation: isolated` にできません。
+- **設定の部品**: `config.yml` に `models` (モデル参照ごとの上書き。`label`、既定の `effort`、選べる `efforts`、`context_window`、`cost`、`connections`)、`toolsets` (prompt、MCP、skill、`skills_mode`、`delegates`、既定の `approval` プリセット)、`places` (`on: host` または `child:<name>`、`isolation`、`cwd`、`roots`) を追加しました。alias は従来の平たい形のままでも、`compose: {model, effort?, toolset?, place, approval?}` の形でも書けます。`compose` の alias は `description`、`timeout_seconds`、`fixed_conversation_key` だけを併記でき、平たい項目とは混在できません。メモリ上で平たい alias に展開するため、`/v1` の呼び出し名と挙動は変わりません。Console の Models / Combos / Toolsets / Places ページと Aliases の編集フォームから編集できます。
+- **接続の選び方**: `models.<参照>.connections` があれば、その順で place の機械に合う最初の接続を使います。省略時は、`connection.provider` (なければ driver 名) がモデル参照の provider と等しく、place の機械に合う接続が 1 つだけのときにそれを使います。0 件または複数のときは候補の名前を付けたエラーになります。`host` は接続の `on: local` / `isolated`、`child:<name>` は `on: child:<name>` に対応します。`child` の place は `isolation: isolated` にできません。
 - **承認プリセット**: 固定の 5 つ (`read-only`、`edit-auto`、`edit-auto-ask`、`ask-all`、`full`) から選びます。既定は `edit-auto-ask` です。alias には `approval_preset` を直接書け、書いたときは `surface` と `approval` より優先します。道具は read (`read`、`search`、`think`)、edit (`edit`、`write`、`delete`、`move`)、execute (`execute`)、other (それ以外。MCP や web を含む) の 4 分類で、分類ごとに許可・確認・拒否が決まります。プリセットの上限 (`ceiling`) は、従来の `surface` と同じ位置でサンドボックスと client の `max_surface` / `allow_full` に使われます。
 - **Codex の `approvalPolicy`**: プリセットではすべて許可のとき `never`、read の確認があるとき `on-request`、それ以外 (拒否や read 以外の確認がある) は `untrusted` を渡します。`untrusted` では runtime が規則から許可・拒否を答えるため、拒否も強制されます。`workspace-write` の Codex で承認したコマンドはネットワークなしで動きます。ネットワークが必要なセッションは `full` を選んでください。
 - **「このセッション中は許可」**: 承認カードに `Allow for this session` を追加しました (`POST /admin/chat/approvals/{id}` の `decision: "allow_for_session"`)。その分類の「確認」だけを許可に変え、拒否や上限は広げません。許可はセッション設定の `approval_grants` に保存され、そのセッションのプリセットを変えると消えます。`/v1/chat/approvals/{id}` は `allow_for_session` を `422` で拒否し、旧形式の alias のターンへの `allow_for_session` も `422` です。Child のターンでは Host が許可・拒否を判断し、確認だけを Child に回します。`allow_for_session` は Child には `allow_once` として渡すため、Child の更新は不要です。
-- **Console の組み合わせ**: `POST /admin/chat/completions` の `selection` (`engine`、`toolset`、`place`、`approval`、`project`) で、保存していない組み合わせをそのターンだけ実行できます。サーバーは `adhoc:<engine>/<toolset または ->/<place>` という一時 alias をそのリクエストの設定にだけ作り、保存も client への公開もしません。engine、toolset、place を変えると同じ会話でも新しいランタイムセッションになります。`engine` を指定せずに `approval` だけ送ると、選んだ alias (pool の候補を含む) の承認プリセットを上書きします。`/v1/chat/completions` は `selection` を無視します。解決できない組み合わせは、理由を付けた `422` を返します。
-- **コンポーネントの管理 API**: `GET /admin/components/catalog` (プリセット表、道具の分類、effort の段階、engine × place の解決結果、タグの上限)、`/admin/engines`、`/admin/toolsets`、`/admin/places` の一覧と `PUT` / `DELETE`。
+- **Console の組み合わせ**: `POST /admin/chat/completions` の `selection` (`model`、`effort`、`toolset`、`place`、`approval`、`project`) で、保存していない組み合わせをそのターンだけ実行できます。サーバーは `adhoc:<モデル参照>/<toolset または ->/<place>` という一時 alias をそのリクエストの設定にだけ作り、保存も client への公開もしません。モデル、toolset、place を変えると同じ会話でも新しいランタイムセッションになります。`model` を指定せずに `approval` だけ送ると、選んだ alias (combo を指す alias を含む) の承認プリセットを上書きします。`/v1/chat/completions` は `selection` を無視します。解決できない組み合わせは、理由を付けた `422` を返します。
+- **コンポーネントの管理 API**: `GET /admin/components/catalog` (プリセット表、道具の分類、effort の段階、モデル × place の解決結果、タグの上限)、`/admin/models`、`/admin/toolsets`、`/admin/places` の一覧と `PUT` / `DELETE`。
 
 ### Console の入力欄・プロジェクト・タグ
 
 - **入力欄の選択列**: 入力欄の下に Engine (provider ごとのモデルと effort)・Toolset・Place・Folder・Approval の 5 つのチップを置きました。選択が解決できないときは理由を表示して送信を止めます。ログインのない provider は一覧に出さず、「N providers need a login on <machine>」の 1 行だけを表示します。狭い画面ではチップを横にスクロールし、サイドバーはドロワーになります。ヘッダーの `⋯` メニューに `Rename`、`Move to project`、`Delete` をまとめました。
 - **フォルダの選択**: Folder は最近使ったフォルダ (`GET /admin/places/{name}/folders/recent`) と、place の `roots` の内側を辿る一覧 (`GET /admin/places/{name}/folders?path=...`) と新規作成 (`POST /admin/places/{name}/folders`) から選びます。`roots` のない place は一覧と作成を `409` で拒否します (最近のフォルダは取得できます)。`roots` の外へはたどれません。
-- **プロジェクト**: 名前、ラベル、place、フォルダ、既定の engine・toolset・承認、ピン留め、並び順を持ちます (`GET /admin/projects`、`PUT` / `DELETE /admin/projects/{name}`)。保存時にフォルダが無ければ place の `roots` の内側に作ります。削除してもセッションは消えず、プロジェクトから外れるだけです。サイドバーはプロジェクトごとにまとめ、ピン留めを上の `Pinned` に出します。
+- **プロジェクト**: 名前、ラベル、place、フォルダ、既定のモデル・toolset・承認、ピン留め、並び順を持ちます (`GET /admin/projects`、`PUT` / `DELETE /admin/projects/{name}`)。保存時にフォルダが無ければ place の `roots` の内側に作ります。削除してもセッションは消えず、プロジェクトから外れるだけです。サイドバーはプロジェクトごとにまとめ、ピン留めを上の `Pinned` に出します。
 - **タグ**: MCP、prompt、skill、toolset、alias に自由なタグを付けられ、一覧の絞り込みと並べ替えに使えます (`GET /admin/tags`、`PUT /admin/tags/{kind}/{name}`)。1 件 1〜32 文字、カンマと制御文字は不可、1 項目 16 件まで、大文字小文字を区別せず重複を除きます。項目の削除と MCP・prompt・skill の改名にはタグが追従します。`config.yml` を手で編集して alias 名を変えた場合は、タグが残らず付け直しになります。
 - **MCP・prompt・skill の改名**: toolset が参照している名前を改名しても、同じ設定の書き込みで `toolsets` の参照を書き換えるため、拒否されません。
 - **設定の書き込み**: すべての設定の書き込みは、展開、検証、バックアップ、保存を 1 つの経路で行います。`GET /admin/config` は `compose` の alias に、展開後の平たい形を読み取り専用の `expanded` で付けます。
@@ -69,8 +78,8 @@ UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 
 - **`POST /v1/mcp`**: 委譲の道具 `list_agents`、`ask_agent`、`start_agent`、`agent_status`、`cancel_agent` を、MCP (Streamable HTTP、JSON 応答のみ、protocolVersion `2025-06-18`) で公開します。認証は、親の turn のためにサーバーが発行する `kyd_` の grant か、Client API キー (`kys_`) です。管理セッションは受け付けません。`GET` は 405、道具の失敗は `isError: true` の結果に 1 文で返します。
 - **自動の組み込み**: alias に `delegates` か `team` があり、デタッチ実行で、Host (`local` / `isolated`) の turn には、サーバーが `kotoyose` の MCP を足します。URL は `http://127.0.0.1:<PORT>/v1/mcp` で、全アドレスとループバックに bind したときは `127.0.0.1` に固定します。委譲された子には渡しません (深さ 1)。`[::1]` だけに bind したサーバーには、この URL は届きません。接続したままの `/v1/chat/completions` の turn と、Child の place の orchestrator (v2.3) には渡しません。
-- **チームの枠 (`team`)**: toolset または flat な alias に `team: {engines, toolsets, places, max_approval}` を書くと、orchestrator はその範囲内で `compose: {engine, toolset?, place, approval?}` を組み立てて頼めます。`max_approval` の既定は `edit-auto-ask` で、組み立ての承認はこれと同じか厳しい必要があります (比較は道具の分類ごと)。`"*"` と未知の名前は検証が拒否します。`delegates` の名前付きの対象は枠で制限しません。組み立ては管理者の turn だけです。Console の Toolsets に「Team frame」の編集があります。
-- **engine の `cost`**: `engines.<名前>.cost` に `low` / `medium` / `high` を書けます。`list_agents` のカードとチームの一覧に出て、選ぶときの相対的な目安になります。得意分野は `tags` と `description` で表します。Console の Engines で編集できます。
+- **チームの枠 (`team`)**: toolset または flat な alias に `team: {models, toolsets, places, max_approval}` を書くと、orchestrator はその範囲内で `compose: {model, effort?, toolset?, place, approval?}` を組み立てて頼めます。`max_approval` の既定は `edit-auto-ask` で、組み立ての承認はこれと同じか厳しい必要があります (比較は道具の分類ごと)。`"*"` と未知の名前は検証が拒否します。`delegates` の名前付きの対象は枠で制限しません。組み立ては管理者の turn だけです。Console の Toolsets に「Team frame」の編集があります。
+- **モデルの `cost`**: `models.<参照>.cost` (または同梱カタログの値) に `low` / `medium` / `high` を書けます。`list_agents` のカードとチームの一覧に出て、選ぶときの相対的な目安になります。得意分野は `tags` と `description` で表します。Console の Models で編集できます。
 - **委譲の道具は承認の対象外**: 組み込みの `kotoyose` MCP の道具は、親の承認プリセット (`read-only` を含む) に関係なく確認なしで使えます。Claude と ACP は道具名で、Codex は MCP の承認モードで許可します。子の実行は委譲先・枠・上限と子の側の承認で守ります。
 - **委譲ごとの effort**: `ask_agent` / `start_agent` の `effort` で、子の推論の強さを選べます。値は `list_agents` の `efforts` にあるものだけです。
 - **作業フォルダと排他**: `cwd` は相手の place の `roots` の内側に限ります。書き込める子は、そのマシンのそのフォルダを独占し (1 フォルダ 1 書き手)、読み取りだけの子は独占しません。

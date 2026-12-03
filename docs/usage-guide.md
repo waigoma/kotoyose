@@ -4,9 +4,11 @@
 
 | やりたいこと | 場所 | 詳細 |
 | --- | --- | --- |
-| Chat の入力欄で engine・toolset・place・承認を選ぶ | Console の Chat、入力欄の下の選択列 | [入力欄の選択列](#入力欄の選択列-v22)、[承認プリセット](#承認プリセットと「このセッション中は許可」) |
-| engine・toolset・place を設定で定義する | `config.yml` の `engines` / `toolsets` / `places` と alias の `compose` | [部品と compose](#部品-engines--toolsets--places-と-compose-v22) |
-| 部品を画面で編集し、タグで整理する | Console の Engines / Toolsets / Places | [部品のページとタグ](#部品のページ-engines--toolsets--places-とタグ) |
+| Chat の入力欄でフォルダ・場所・モデル・承認を選ぶ | Console の Chat、入力欄 | [入力欄](#入力欄-v22)、[承認プリセット](#承認プリセットと「このセッション中は許可」) |
+| モデル・toolset・place を設定で定義する | `config.yml` の `models` / `toolsets` / `places` / `pools` と alias の `compose` | [部品と compose](#部品-models--toolsets--places--combos-と-compose-v22) |
+| モデルの一覧、上限に当たったときの控え (Combos) を整える | Console の Models › Providers / Models / Combos | [モデルと Combos](#モデルと-combos-v22) |
+| 部品を画面で編集し、タグで整理する | Console の Models / Combos / Toolsets / Places | [部品のページとタグ](#部品のページ-models--combos--toolsets--places-とタグ) |
+| Console のメニューの並び | サイドバー | [メニューの地図](#console-のメニューの地図-v22) |
 | 会話をプロジェクトとタグで整理する | Chat のサイドバー | [プロジェクトとサイドバー](#プロジェクトとサイドバー) |
 | 取り込み元から prompt・skill・MCP を同期する | Console の Library、Sources | [Sources](#sources-取り込み元) |
 | 親のエージェントから子のエージェントへ仕事を任せる | toolset の `delegates` / `team`、`kotoyose` MCP | [委譲](#委譲-v22) |
@@ -14,6 +16,20 @@
 | 互換 API (プロキシ・ゲートウェイ) に向ける | `connections` の `auth.base_url` | [互換 API に向ける](#互換-api-に向ける-base_url) |
 | 2.1 へ戻す | | [ロールバック](#21-へ戻すとき-ロールバック) |
 
+
+### Console のメニューの地図 (v2.2)
+
+| グループ | ページ |
+| --- | --- |
+| (上) | Dashboard、Chat |
+| Models | Providers (接続とログイン)、Models (モデルの一覧と上書き)、Combos (モデルの控え) |
+| Agents | Aliases、Toolsets |
+| Library | Prompts、Skills、MCPs、Sources |
+| Machines | Host (従来の Settings › Machine)、Children、Places |
+| Monitor | Usage、Imports、Executions |
+| Settings | Endpoint、Secrets |
+
+古い `#/engines` は `#/models` に転送します。
 
 ## 導入と起動
 
@@ -90,7 +106,8 @@ target/release/kotoyose-server
 | --- | --- |
 | `connections` | driver、認証、provider、データ利用方針 |
 | `aliases` | connection、model、place、surface、approval、prompt、skill、MCP、委譲先 |
-| `pools` | 複数 alias の候補 |
+| `models` | モデルの上書き (キーは `<provider>/<model>`) |
+| `pools` | Combos。モデルの控えの並び |
 | `clients` | 許可 alias、place、権限上限、workspace root、scope |
 | `mcps` / `prompts` / `skills` | alias が参照する共有部品 |
 
@@ -110,35 +127,81 @@ Host (`local` / `isolated`) の実行で `no_training` 以外の接続には、w
 Host の実行では、`cwd`、各 root、認証の `config_dir` / `home` の単独の `~` と先頭の `~/` をサーバーの `HOME` に展開します。
 API key の値は YAML に直接書かず、`auth.secret` の secret 名または `auth.env` の環境変数名を使います。API の宛先を変える `base_url` は「互換 API に向ける (`base_url`)」を参照してください。
 
-### 部品 (`engines` / `toolsets` / `places`) と `compose` (v2.2)
+### 部品 (`models` / `toolsets` / `places` / `pools`) と `compose` (v2.2)
 
-alias の中身を、独立に選べる 3 つの部品に分けて書けます。従来の平たい alias は、そのまま使えます。
+alias の中身を、モデル・toolset・place に分けて書けます。従来の平たい alias は、そのまま使えます。
+モデルは名前を付けて定義せず、`<provider>/<model>` (例: `claude/claude-sonnet-5-5`、`openrouter/openai/gpt-x`) で指します。最初の `/` が provider と model の境目で、model 側に `/` があっても構いません。
+2.2 で `engines` は廃止し、`models` (上書き) に置き換わりました。`engines:` を書くと、`models:` への置き換えを案内するエラーで拒否します。
 
 | セクション | 主なキー |
 | --- | --- |
-| `engines` | `provider`、`model` (必須)。`label`、`description`、`effort` (既定の推論 effort)、`efforts` (選べる段階を絞る)、`context_window`、`cost` (`low` / `medium` / `high`。委譲先を選ぶ相対的な目安)、`connections` (候補の接続名を優先順に) |
+| `models` | キーは `<provider>/<model>`。上書きしたい項目だけを書く: `label`、`description`、`effort` (既定の推論 effort)、`efforts` (選べる段階を絞る)、`context_window`、`cost` (`low` / `medium` / `high`。委譲先を選ぶ相対的な目安)、`connections` (候補の接続名を優先順に)。書かなくてもモデルは使えます |
+| `pools` (Combos) | `candidates` (`{model, effort?}` の並び)、`cooldown_seconds` (既定 30)、`description`。後述 |
 | `toolsets` | `prompts`、`mcps`、`skills`、`skills_mode` (`index` / `inline`)、`delegates`、`team` (組み立てて委譲できる範囲。後述)、`approval` (既定の承認プリセット)、`description` |
 | `places` | `on` (`host` または `child:<name>`、必須)、`isolation` (`local` / `isolated`。`isolated` は `host` だけ)、`cwd`、`roots`、`description` |
 
 ```yaml
-engines:
-  sonnet: {provider: claude, model: example-claude, effort: medium}
+models:
+  claude/claude-sonnet-5-5: {effort: medium, cost: medium}
+  openrouter/openai/gpt-x: {label: GPT X (OpenRouter), connections: [openrouter-api]}
 toolsets:
   coding: {prompts: [example-prompt], approval: edit-auto-ask}
 places:
   host: {on: host, cwd: /srv/workspaces/example, roots: [/srv/workspaces]}
+pools:
+  assist:
+    cooldown_seconds: 60
+    candidates:
+      - {model: claude/claude-sonnet-5-5}
+      - {model: codex/gpt-6.2-sol, effort: high}
 aliases:
   coding-sonnet:
-    compose: {engine: sonnet, toolset: coding, place: host}
+    compose: {model: claude/claude-sonnet-5-5, effort: medium, toolset: coding, place: host}
     description: 実装用
+  coding-assist:
+    compose: {model: assist, toolset: coding, place: host}
+    description: 上限に当たったら次のモデルへ
 ```
 
-- `compose` の alias は `compose: {engine, toolset?, place, approval?}` と、`description`、`timeout_seconds`、`fixed_conversation_key` だけを持てます。平たい項目 (`connection` など) とは同居できません。
-- 接続は、engine の `connections` があればその順で place の機械に合う最初のものを使います。省略時は `connection.provider` (なければ driver 名) が engine の `provider` と等しく、place の機械に合うものが 1 つだけのときに選びます。0 件または複数のときは検証が候補名を付けて失敗するので、`connections` を書いてください。
+- `compose` の alias は `compose: {model, effort?, toolset?, place, approval?}` と、`description`、`timeout_seconds`、`fixed_conversation_key` だけを持てます。平たい項目 (`connection` など) とは同居できません。
+- `model` には、`<provider>/<model>` か、combo の名前 (`/` を含まない名前) を書きます。combo を指すときは `effort` を書けません (候補ごとに持ちます)。
+- 接続は、`models.<参照>.connections` があればその順で place の機械に合う最初のものを使います。省略時は `connection.provider` (なければ driver 名。`anthropic` → `claude` のような別名は正規名に寄せます) がモデル参照の provider と等しく、place の機械に合うものが 1 つだけのときに選びます。0 件または複数のとき (たとえば同じ機械に claude の接続が 2 つ) は、候補名を付けたエラーになるので、`models.<参照>.connections` を書いてください。同じ接続が黙って選ばれることはありません。
 - `host` の place は `on: local` / `isolated` の接続、`child:<name>` の place は `on: child:<name>` の接続に対応します。
 - alias には `approval_preset` (`read-only`、`edit-auto`、`edit-auto-ask`、`ask-all`、`full`) も直接書けます。書くと `surface` と `approval` より優先します。
 - `adhoc:` と `adhoc.` で始まる alias 名・pool 名は予約済みで、使えません。
-- 既存の設定から部品の案を作るには、`kotoyose-cli suggest-components config.yml` を使います。engine・place・toolset と alias ごとの `compose` の案を YAML で出力するだけで、ファイルは書き換えません。
+- 既存の設定から部品の案を作るには、`kotoyose-cli suggest-components config.yml` を使います。モデル・place・toolset と alias ごとの `compose` の案を YAML で出力するだけで、ファイルは書き換えません。
+
+### モデルと Combos (v2.2)
+
+**モデルの一覧**
+
+Chat と Models ページに出るモデルは、次の和集合です。接続のある provider のものだけを出します。
+
+- 同梱カタログ: claude、codex、antigravity、cursor、grok の代表的なモデル。
+- API の一覧: `auth.kind: api_key` の接続 (Anthropic、OpenAI 互換) が返すモデル。接続ごとに 10 分キャッシュします。取得に失敗しても (401、遅い、HTTPS でない非ループバックの宛先)、カタログと上書きだけで動き、鍵は応答にもログにも出ません。Models ページの `Refresh list` で取り直せます。
+- `models:` に書いたキー。カタログにも API にもないモデルは、ここに書くか、Models の `Add model` で足します。
+
+表示名は、`models:` の `label`、同梱カタログの `label`、model ID から作る名前の順です (`claude-haiku-5-5` → `Haiku 5.5`、`gpt-6.2-sol` → `GPT-6.2 Sol`)。作れない ID はそのまま出します。
+
+**Combos (`pools`)**
+
+Combo は、モデルを優先順に並べた控えです。
+
+```yaml
+pools:
+  assist:
+    cooldown_seconds: 60        # 省略時は 30
+    candidates:
+      - {model: claude/claude-sonnet-5-5}
+      - {model: codex/gpt-6.2-sol, effort: high}
+```
+
+- 先頭から試し、使用上限 (`rate_limited`) に当たったら次の候補へ進みます。cooldown が過ぎると先頭へ戻ります。選んだ place で動かせない候補 (その機械に接続がない、など) は飛ばします。
+- cooldown は `接続|モデル参照` ごとに、combo をまたいで共有します。ある combo で上限に当たったモデルは、別の combo でも飛ばします。状態は Combos ページの cooldown の表で見えます。
+- 全候補が cooldown 中、または場所で動かせないときは、待たずに 503 (`no available combo members`) で止まります。管理者の画面には理由が出ます。
+- 候補は `{model, effort?}` です。入れ子 (combo を候補にする) はできません。
+- Combo は、`compose` の `model` に名前を書いた alias か、Chat のモデル一覧の `Combos` から選んで使います。`/v1/chat/completions` の `model` に combo 名を直接書いても呼べず、`/v1/models` にも出ません。client の `aliases` に combo 名は書けません (alias 経由で許可してください)。
+- 管理者のターンでは、実行先が決まった時点で、どのモデルで答えているかをターンの足元に出します (`combo名 → モデル`)。これは `run_target` イベントで、再読込しても残ります。
 
 ### 隔離実行のサブスク認証
 
@@ -269,7 +332,7 @@ v2 ネイティブ Console UI は [assets/console](../assets/console/) からサ
 `Origin` がないリクエストは、`Referer` の origin で同じ照合をします。
 
 Console で client に対応する Client API key を発行し、外部 API に Bearer として渡します。
-外部クライアントの base URL は HTTP 接続先に `/v1` を付け、model に許可された alias または pool を指定します。
+外部クライアントの base URL は HTTP 接続先に `/v1` を付け、model に許可された alias を指定します (combo の名前は直接は呼べません。combo を指す alias を許可してください)。
 
 | API | 用途 |
 | --- | --- |
@@ -322,33 +385,36 @@ Chat ヘッダーの `Delete` → `Confirm delete`（`DELETE /admin/sessions/{co
 
 `Context` タブに **Context window unknown**（ステータスバーのツールチップに `(window unknown)`）と表示される場合、provider から現在の `context_tokens` は取得できたものの、`context_window`（上限値）が不明であることを意味します。Kotoyose は不明な上限値を推測や `0` で補完しないため、使用率と円グラフは `—` のまま表示されます。
 
-### 入力欄の選択列 (v2.2)
+### 入力欄 (v2.2)
 
-入力欄の下に 5 つのチップが並びます。各チップを押すとポップオーバーが開きます。選んだ内容は会話ごとに保存され、開き直しても復元します。
+入力欄は、Cursor と同じ配置です。選んだ内容は会話ごとに保存され、開き直しても復元します。
 
-| チップ | 選ぶもの |
-| --- | --- |
-| Engine | provider ごとのモデルと、推論 effort の段階。保存した alias も `Saved` に並び、alias を選ぶとその alias をそのまま使います。選んだ place の機械にログインのない provider は一覧に出さず、`N providers need a login on <machine>` と 1 行だけ表示します |
-| Toolset | `No toolset` または `toolsets` のどれか。alias を選んだ間は alias の内容を表示するだけで変更できません |
-| Place | `places` のどれか |
-| Folder | 作業フォルダ。`Recent folders` (最近使ったもの)、place の `roots` の内側をたどる一覧、`New folder`、パスの手入力 (`Type a path`) |
-| Approval | 承認プリセット (下記) |
+| 位置 | 部品 | 選ぶもの |
+| --- | --- | --- |
+| 左上 | `フォルダ · 場所 ▾` のチップ | 作業フォルダと place を 1 つで選びます。検索、最近使った (フォルダ + 場所)、場所 › フォルダの一覧、`フォルダを開く…` (パスの手入力と参照)。狭い画面では横に開かず下に積みます |
+| 左下 | `+`、alias の札、ツールセット | `+` は添付。alias の札は alias を選んだときだけ出ます。ツールセットは `No toolset` か `toolsets` のどれか |
+| 右下 | モデル + effort (例 `Opus 5.5 High ▾`) | 上に `Effort ›`、下に `Model ›`。effort はそのモデルが対応する段と `default` で、選択中が塗られます。effort が既定のときは表示名だけを出します。モデルは provider ごとに並び、最後に `Combos` と、たためる `Saved` (保存した alias。タグごと、タグ無しは `No tag`) が続きます。モデル名の横の薄い文字は、そのモデルで最後に使った effort です |
+| 右下 | 承認 | 短い名前 (Read only / Ask all / Auto edit / Auto edit, ask / Full)。並びは 読むだけ → すべて確認 → 編集まで自動 → 編集は自動・ほかは確認 → 全許可。`Full` のときだけ警告色です |
+| 右下 | 送信 `↑` | 実行中は停止 `■` に替わります (`aria-label` と `title` は Send / Stop)。Enter 送信などの操作は従来どおりです |
 
-- **解決できない組み合わせ**: engine を消した、Child が落ちている、place の `roots` を狭めたなどで選択が成り立たないと、チップの下に理由を表示して `Send` を止めます。サーバーも同じ理由を付けた `422` を返し、黙って別の組み合わせに置き換えることはありません。
-- **一時的な組み合わせ**: alias を選ばず engine・toolset・place で組んだターンは、サーバー内の一時 alias (`adhoc:<engine>/<toolset または ->/<place>`) として実行され、`config.yml` には保存されません。保存したいときは Aliases で `compose` の alias を作ります。
-- **Fork & Send**: engine (alias を選んでいる場合は alias)・place のどれかを変えて送ると、`Send` が `Fork & Send` に変わり、元の会話の要約を引き継いだ新しい会話としてストリーミングで実行します。toolset、承認、effort、フォルダの変更では fork せず、同じ会話の次のターンから反映します。
+- **alias を選んだとき**: チップに alias の中身 (モデル・ツールセット・場所) を出し、左下に alias 名の札が付きます。部品を変えると札は `lead (changed)` になり、その場の組み合わせとして送ります。札の × で alias を外します。
+- **選択できないモデルを消す**: 選んだ place の機械にログインのない provider のモデルは一覧に出さず、`N providers need a login on <machine>` と 1 行だけ表示します。
+- **古い保存データ**: 以前の Console が保存した engine 名の選択は無視し、既定のモデルに戻ります。
+- **解決できない組み合わせ**: モデルの接続を外した、Child が落ちている、place の `roots` を狭めたなどで選択が成り立たないと、チップの下に理由を表示して `Send` を止めます。サーバーも同じ理由を付けた `422` を返し、黙って別の組み合わせに置き換えることはありません。
+- **一時的な組み合わせ**: alias を選ばずモデル・toolset・place で組んだターンは、サーバー内の一時 alias (`adhoc:<モデル参照>/<toolset または ->/<place>`。effort を選んだときは末尾に `@<effort>`) として実行され、`config.yml` には保存されません。保存したいときは Aliases で `compose` の alias を作ります。
+- **Fork & Send**: モデル (alias を選んでいる場合は alias)・place のどれかを変えて送ると、`Send` が `Fork & Send` に変わり、元の会話の要約を引き継いだ新しい会話としてストリーミングで実行します。toolset、承認、effort、フォルダの変更では fork せず、同じ会話の次のターンから反映します。
 - **フォルダの範囲**: 一覧をたどれるのは place の `roots` の内側だけです。`roots` のない place では、一覧と作成が使えません。Child の place では、Child 側の `workspace_roots` との共通部分だけをたどれます。Child が古くてフォルダ参照に対応しないときは `Update the Child to browse folders` と表示し、パスの手入力を使います。
 
 ### 承認プリセットと「このセッション中は許可」
 
-承認は 5 つの固定プリセットから選びます。各プリセットは、道具の分類ごとに許可・確認・拒否を決めます。
+承認は 5 つの固定プリセットから選びます。各プリセットは、道具の分類ごとに許可・確認・拒否を決めます。表と Chat の選択肢は、制限の強い順に並びます。
 
 | プリセット (`id`) | 表示名 | read | edit | execute | other | 上限 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `read-only` | Read only | 許可 | 拒否 | 拒否 | 拒否 | read |
+| `ask-all` | Ask for everything but reads | 許可 | 確認 | 確認 | 確認 | write |
 | `edit-auto` | Auto edit, no commands | 許可 | 許可 | 拒否 | 拒否 | write |
 | `edit-auto-ask` (既定) | Auto edit, ask for the rest | 許可 | 許可 | 確認 | 確認 | write |
-| `ask-all` | Ask for everything but reads | 許可 | 確認 | 確認 | 確認 | write |
 | `full` | Allow everything | 許可 | 許可 | 許可 | 許可 | full |
 
 - 分類は、`read` / `search` / `think` が read、`edit` / `write` / `delete` / `move` が edit、`execute` が execute、それ以外 (MCP、web など) が other です。
@@ -363,19 +429,20 @@ Chat ヘッダーの `Delete` → `Confirm delete`（`DELETE /admin/sessions/{co
 
 サイドバーは会話をプロジェクトごとにまとめます。ピン留めしたプロジェクトは上の `Pinned` に出ます。`New project` で作り、各プロジェクトのメニューから `Edit`、`Pin` / `Unpin`、`Move up` / `Move down` ができます。
 
-- プロジェクトは、名前 (英数字と `-` `_` `.`)、ラベル、place、フォルダ、既定の engine・toolset・承認を持ちます。プロジェクトを選んだ会話は、これらを初期値として使います。
+- プロジェクトは、名前 (英数字と `-` `_` `.`)、ラベル、place、フォルダ、既定のモデル (effort 付き)・toolset・承認を持ちます。プロジェクトを選んだ会話は、これらを初期値として使います。
 - フォルダが存在しなければ、保存時に place の `roots` の内側に作ります。`roots` の外や、`roots` のない place では保存できません。Child の place では、Child が接続中のときだけ保存できます。
 - ヘッダーの `⋯` メニューの `Move to project` で、会話を別のプロジェクトへ移せます。プロジェクトを削除しても会話は消えず、プロジェクトから外れます。
 - 検索欄 (`Search chats…`) で会話を絞り込めます。
 
-プロジェクト、タグ、最近使ったフォルダ、セッションごとの選択は PostgreSQL に保存します (未構成のインメモリでは再起動で消えます)。`engines` / `toolsets` / `places` は `config.yml` の設定です。
+プロジェクト、タグ、最近使ったフォルダ、セッションごとの選択は PostgreSQL に保存します (未構成のインメモリでは再起動で消えます)。`models` / `toolsets` / `places` / `pools` は `config.yml` の設定です。
 
-### 部品のページ (Engines / Toolsets / Places) とタグ
+### 部品のページ (Models / Combos / Toolsets / Places) とタグ
 
-Console の Library に `Engines`、`Toolsets`、`Places` のページがあります。それぞれ `config.yml` の同名のセクションを編集します。保存はファイル全体を書き直し、コメントは残りません。
+Console の `Models` グループに `Models`・`Combos`、`Agents` に `Toolsets`、`Machines` に `Places` のページがあります。それぞれ `config.yml` の `models`・`pools`・`toolsets`・`places` を編集します。保存はファイル全体を書き直し、コメントは残りません。
 
-- **Engines**: provider、モデル、既定の effort、選べる effort、context window、コスト (`low` / `medium` / `high`)、候補の接続。effort は接続の driver が持つ段階の中から選びます (claude は `low` `medium` `high` `xhigh` `max`、codex は `none` `minimal` `low` `medium` `high` `xhigh`、openai は `none` `minimal` `low` `medium` `high`。acp は段階を持ちません)。
-- **Toolsets**: prompt、MCP、skill、skill の渡し方、委譲先、チームの枠 (`Team frame`)、既定の承認プリセット。MCP、prompt、skill を改名すると、`toolsets` の参照も同じ書き込みで更新します。
+- **Models**: provider ごとにモデルを並べ、表示名・ID・出どころ (Bundled / API / Config)・place ごとに解決される接続を出します。行を開くと上書きを編集できます (label、description、既定の effort、使う effort の段、context window、cost、接続の順)。`Add model` で、接続のある provider にモデル ID を足します。`Refresh list` は API の一覧を取り直します。effort は接続の driver が持つ段階の中から選びます (claude は `low` `medium` `high` `xhigh` `max`、codex は `none` `minimal` `low` `medium` `high` `xhigh`、openai は `none` `minimal` `low` `medium` `high`。acp は段階を持ちません)。
+- **Combos**: 候補を「モデル (Models の一覧から選ぶ) + effort」の並びで編集し、並べ替えます。`接続 | モデル` ごとの cooldown の表も、このページで見えます。
+- **Toolsets**: 「中身」(prompt・skill・MCP)、「承認」(既定のプリセット)、「委譲」(委譲先とチームの枠 `Team frame`。どちらも未設定なら畳んで一文だけ出します) の 3 節。Skills mode とタグは「詳細」にあります。MCP、prompt、skill を改名すると、`toolsets` の参照も同じ書き込みで更新します。
 - **Places**: 機械 (Host または Child)、隔離の有無、既定の `cwd`、`roots`。`Browse…` は、すでにある `roots` の内側だけをたどれます。最初の `roots` はパスを入力します。
 - **タグ**: MCP、prompt、skill、toolset、alias に自由なタグを付けられます。1 件は 1〜32 文字で、カンマと制御文字は使えません。1 項目に 16 件まで付けられ、大文字小文字を区別せず重複を除きます。各一覧でタグによる絞り込みとグループ分けができます。タグは `config.yml` ではなくデータベースに保存するため、`config.yml` のバックアップには含まれません。`config.yml` を手で編集して alias 名を変えると、タグは付け直しになります。
 
@@ -385,8 +452,8 @@ orchestrator (親) のエージェントは、別のエージェント (子) に
 
 **頼める相手**
 
-- **名前で頼む**: 親の alias (または toolset) の `delegates` に書いた alias と pool です。親自身は除きます。`delegates` から外すと、すぐ効きます。
-- **組み立てて頼む**: 親に `team` (チームの枠) があると、engine・toolset・place の組み合わせをその場で作って頼めます。名前付きの `delegates` は、枠の制限を受けません。
+- **名前で頼む**: 親の alias (または toolset) の `delegates` に書いた alias です。combo を使うときは、combo を指す alias を作って並べます。親自身は除きます。`delegates` から外すと、すぐ効きます。
+- **組み立てて頼む**: 親に `team` (チームの枠) があると、モデル (または combo)・toolset・place の組み合わせをその場で作って頼めます。名前付きの `delegates` は、枠の制限を受けません。
 
 **チームの枠 (`team`)**
 
@@ -397,7 +464,7 @@ toolsets:
   lead:
     delegates: [reviewer]
     team:
-      engines: [sonnet, haiku]
+      models: [claude/claude-sonnet-5-5, claude/claude-haiku-5-5, assist]
       toolsets: [coding, research]
       places: [host]
       max_approval: edit-auto-ask
@@ -408,9 +475,9 @@ toolsets:
 - 組み立てられるのは、管理者の turn で動く親だけです。Client の turn の親と、API キーで直接つないだ呼び出しは、名前付きの相手だけを頼めます。
 - Console の Toolsets に `Team frame` の編集があります。
 
-**エンジンのコスト**
+**モデルのコスト**
 
-engine の `cost` (`low` / `medium` / `high`) は、`list_agents` に出る相対的な目安です。金額ではありません。得意分野は、alias の `tags` と `description` に書きます。
+モデルの `cost` (`models:` の上書きか同梱カタログの値) (`low` / `medium` / `high`) は、`list_agents` の `team.models[].cost` に出る相対的な目安です。金額ではありません。得意分野は、alias の `tags` と `description` に書きます。
 
 **起動と組み込み**
 
@@ -446,11 +513,11 @@ Client API キー (`kys_`) で、Claude Code などの外部のエージェン�
 claude mcp add --transport http kotoyose http://<host>:<port>/v1/mcp --header "Authorization: Bearer kys_…"
 ```
 
-この場合に呼べるのは、Client の `aliases` で許可された名前付きの alias と pool だけです。チームの枠と組み立て (`compose`) はなく、`list_agents` に `team` は付きません。管理セッションと管理の Basic 認証では、この入口を呼べません。
+この場合に呼べるのは、Client の `aliases` で許可された名前付きの alias だけです。チームの枠と組み立て (`compose`) はなく、`list_agents` に `team` は付きません。管理セッションと管理の Basic 認証では、この入口を呼べません。
 
 ### 2.1 へ戻すとき (ロールバック)
 
-`engines`、`toolsets`、`places`、`compose` の alias、alias の `approval_preset` のいずれかを含む `config.yml` は、2.1.x では未知のキーとして拒否され、起動できません。
+`models`、`toolsets`、`places`、`compose` の alias、alias の `approval_preset` のいずれかを含む `config.yml` は、2.1.x では未知のキーとして拒否され、起動できません。
 
 - 2.2 の Console や管理 API がこれらを初めて書き込むとき、書き込み前の `config.yml` を `config.yml.v2.1.bak` (同じディレクトリ、権限 `0600`) へ一度だけ複製します。すでに `config.yml.v2.1.bak` があるとき、またはディスク上の `config.yml` がすでに部品を使っているときは、複製しません。
 - ロールバックでは、2.1.x を止めて `config.yml.v2.1.bak` を `config.yml` に戻し、2.1.x を起動します。退避後に行った設定変更 (alias の追加や編集を含む) は戻りません。
