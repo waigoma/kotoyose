@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { installFakeDom, flush } from "./support/fake-dom.mjs";
+import { createRouter } from "../assets/console/js/core/router.js";
 import { api } from "../assets/console/js/core/api.js";
 import { el } from "../assets/console/js/core/dom.js";
 import { renderChat } from "../assets/console/js/pages/chat/index.js";
@@ -15,7 +16,7 @@ const third = { ...project, name: "third", label: "Third", position: 2 };
 const other = { ...project, name: "other", label: "Other", position: 1 };
 const byClass = (root, tag, name) => root.all(tag).find((node) => node.className.split(" ").includes(name));
 const button = (root, text) => root.all("button").find((b) => b.textContent === text);
-async function setup(t, key = null) {
+async function setup(t, key = null, render = renderChat) {
   const main = el("main");
   document.body.append(main);
   api.componentsCatalog = async () => ({ places: [{ name: "host", roots: ["/"] }],
@@ -31,7 +32,7 @@ async function setup(t, key = null) {
   api.chatTurns = async () => ({ turns: [] });
   api.recentFolders = async () => ({ folders: [] });
   api.placeFolders = async () => { throw Object.assign(new Error("missing"), { status: 404 }); };
-  const cleanup = await renderChat(main, { config: {}, rest: key ? [key] : [] });
+  const cleanup = await render(main, { config: {}, rest: key ? [key] : [] });
   t.after(() => { cleanup(); main.remove(); });
   return main;
 }
@@ -182,4 +183,55 @@ test("moving a chat during loading shows a standard inline error", () => {
   } finally {
     sidebar.cleanup();
   }
+});
+
+test("drawer restores the background when CSS hides its toggle on resize", async (t) => {
+  const originalWindow = globalThis.window;
+  const listeners = new Map();
+  let display = "inline-flex";
+  globalThis.window = {
+    ...originalWindow,
+    addEventListener: (name, callback) => listeners.set(name, callback),
+    removeEventListener: (name) => listeners.delete(name),
+    getComputedStyle: () => ({ display }),
+  };
+  const main = await setup(t);
+  t.after(() => { globalThis.window = originalWindow; });
+  const toggle = button(main, "Chats");
+  const stage = byClass(main, "section", "chat-stage");
+  await toggle.click();
+  assert.equal(stage.inert, true);
+  listeners.get("resize")?.();
+  assert.equal(stage.inert, true);
+  display = "none";
+  listeners.get("resize")?.();
+  assert.equal(stage.inert, false);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+});
+
+test("Back restores the shell with a drawer detail still open", async (t) => {
+  const previousHash = location.hash;
+  location.hash = "#/chat/session";
+  const header = el("header");
+  document.body.append(header);
+  t.after(() => { header.remove(); location.hash = previousHash; });
+  let router;
+  const main = await setup(t, "session", async (chatMain) => {
+    router = createRouter({
+      pages: { chat: renderChat, dashboard: () => {} },
+      load: async () => ({}),
+      frame: () => ({ main: chatMain, context: { config: {} } }),
+    });
+    await router.render();
+    return () => {};
+  });
+  await button(main, "Chats").click();
+  const detail = byClass(main, "details", "chat-project-menu");
+  detail.open = true;
+  assert.equal(header.inert, true);
+
+  location.hash = "#/dashboard";
+  await router.onHashChange();
+  assert.equal(header.inert, false);
+  assert.equal(byClass(main, "section", "chat-stage").inert, false);
 });

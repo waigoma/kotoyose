@@ -53,7 +53,8 @@ fn token_of(request: &TurnRequest) -> String {
 impl AgentDriver for Script {
     async fn run_turn(&self, request: TurnRequest) -> Result<TurnStream, RuntimeError> {
         let task = task_of(&request);
-        if task == "fail" {
+        // pool の最初の候補 (boss) だけが起動に失敗し、次の候補へ移る。
+        if task == "fail" || (task == "fallback" && request.alias_name == "boss") {
             self.seen.lock().unwrap().push(request);
             return Err(RuntimeError::ProcessFailed("boom".into()));
         }
@@ -63,7 +64,7 @@ impl AgentDriver for Script {
             .then(|| token_of(&request));
         self.seen.lock().unwrap().push(request);
         Ok(Box::pin(async_stream::stream! {
-            if task == "hang" {
+            if task == "hang" || task == "fallback" {
                 yield TurnEvent::TextDelta { text: "working".into(), block: None };
                 futures_util::future::pending::<()>().await;
             } else if task == "echo-token" {
@@ -115,6 +116,9 @@ aliases:
   worker: {connection: local, model: m-worker, surface: write}
   idler: {connection: local, model: m-idle}
   lead: {connection: local, model: m-lead, delegates: [worker]}
+  boss2: {compose: {engine: fast, toolset: coding, place: host}}
+pools:
+  bosses: {candidates: [boss, boss2]}
 clients:
   caller: {aliases: [worker, idler], places: [local], max_surface: write}
 ";
@@ -396,6 +400,88 @@ async fn missing_or_admin_cookie_auth_is_401() {
 }
 
 #[tokio::test]
+async fn admin_basic_credentials_are_refused() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let h = harness_with(AdminAuthConfig::new("admin", Some("secret".into())));
+    let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
+    let mut request = mcp_request(None, &ping);
+    request.headers_mut().insert(
+        "authorization",
+        format!("Basic {}", STANDARD.encode("admin:secret"))
+            .parse()
+            .unwrap(),
+    );
+    let (status, _) = read(h.app.clone().oneshot(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn kys_key_runs_only_its_named_targets() {
+    let h = harness();
+    let key = h.key().await;
+    // client に無い alias (lead) と、一時的な組み合わせ (compose) は使えない。
+    let (error, text) = h
+        .call(&key, "ask_agent", json!({"alias":"lead","task":"hi"}))
+        .await;
+    assert!(error, "{text}");
+    let (error, text) = h
+        .call(
+            &key,
+            "ask_agent",
+            json!({"compose":{"engine":"fast","place":"host"},"task":"hi"}),
+        )
+        .await;
+    assert!(error, "{text}");
+    assert!(h.script.requests("lead").is_empty());
+    let (error, value) = h
+        .call(&key, "ask_agent", json!({"alias":"worker","task":"hi"}))
+        .await;
+    assert!(!error, "{value}");
+}
+
+#[tokio::test]
+async fn an_empty_or_missing_task_is_a_tool_error() {
+    let h = harness();
+    let key = h.key().await;
+    for arguments in [
+        json!({"alias":"worker"}),
+        json!({"alias":"worker","task":"  "}),
+    ] {
+        let (error, text) = h.call(&key, "ask_agent", arguments).await;
+        assert!(error);
+        assert_eq!(text, "task is required");
+    }
+}
+
+#[tokio::test]
+async fn browser_origins_are_refused_but_cli_clients_are_not() {
+    let h = harness();
+    let key = h.key().await;
+    let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
+    let with_origin = |origin: &str| {
+        let mut request = mcp_request(Some(&key), &ping);
+        request
+            .headers_mut()
+            .insert("origin", origin.parse().unwrap());
+        request
+    };
+    // CLI の MCP クライアントは Origin を送らない。
+    assert_eq!(h.rpc(Some(&key), ping.clone()).await.0, StatusCode::OK);
+    // 自分の origin (Host と同じ) は通す。
+    let own = h
+        .app
+        .clone()
+        .oneshot(with_origin("http://127.0.0.1:7777"))
+        .await
+        .unwrap();
+    assert_eq!(own.status(), StatusCode::OK);
+    for foreign in ["https://evil.example", "http://127.0.0.1:9999", "null"] {
+        let response = h.app.clone().oneshot(with_origin(foreign)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{foreign}");
+    }
+}
+
+#[tokio::test]
 async fn kys_key_lists_only_client_aliases() {
     let h = harness();
     let key = h.key().await;
@@ -551,6 +637,23 @@ async fn failed_parent_turn_revokes_its_grant() {
         .0,
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[tokio::test]
+async fn a_pool_candidate_that_fails_to_start_loses_its_grant() {
+    let h = harness();
+    let id = h.orchestrate("bosses", "fallback", "conv-pool").await;
+    let failed = token_of(&h.until_requested("boss").await);
+    let chosen = token_of(&h.until_requested("boss2").await);
+    let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
+    // 起動に失敗した候補の grant は、親 turn が続いていても使えない。選ばれた候補のは使える。
+    assert_eq!(
+        h.rpc(Some(&failed), ping.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(h.rpc(Some(&chosen), ping).await.0, StatusCode::OK);
+    h.state.turns.cancel(&id);
+    h.replay(&id).await;
 }
 
 #[tokio::test]

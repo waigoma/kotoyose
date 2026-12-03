@@ -200,7 +200,7 @@ impl LibraryStore {
     pub async fn get_all(&self, kind: LibraryKind, name: &str) -> Result<Vec<LibraryDocument>> {
         if let Some(pool) = self.pool.postgres() {
             let rows = sqlx::query(
-                "SELECT path, content, updated_at FROM kotoyose.library_documents WHERE kind=$1 AND name=$2 ORDER BY path",
+                "SELECT path, content, updated_at FROM kotoyose.library_documents WHERE kind=$1 AND name=$2 ORDER BY path COLLATE \"C\"",
             )
             .bind(kind.as_str())
             .bind(name)
@@ -269,7 +269,7 @@ impl LibraryStore {
     pub async fn list_files(&self, kind: LibraryKind, name: &str) -> Result<Vec<LibraryFile>> {
         if let Some(pool) = self.pool.postgres() {
             let rows = sqlx::query(
-                "SELECT path, octet_length(content)::bigint AS size, updated_at FROM kotoyose.library_documents WHERE kind=$1 AND name=$2 ORDER BY path",
+                "SELECT path, octet_length(content)::bigint AS size, updated_at FROM kotoyose.library_documents WHERE kind=$1 AND name=$2 ORDER BY path COLLATE \"C\"",
             )
             .bind(kind.as_str())
             .bind(name)

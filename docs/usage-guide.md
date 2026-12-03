@@ -1,4 +1,19 @@
-# Kotoyose v2.1.0 利用ガイド
+# Kotoyose v2.2.0 利用ガイド
+
+## v2.2 の新しい画面と設定の地図
+
+| やりたいこと | 場所 | 詳細 |
+| --- | --- | --- |
+| Chat の入力欄で engine・toolset・place・承認を選ぶ | Console の Chat、入力欄の下の選択列 | [入力欄の選択列](#入力欄の選択列-v22)、[承認プリセット](#承認プリセットと「このセッション中は許可」) |
+| engine・toolset・place を設定で定義する | `config.yml` の `engines` / `toolsets` / `places` と alias の `compose` | [部品と compose](#部品-engines--toolsets--places-と-compose-v22) |
+| 部品を画面で編集し、タグで整理する | Console の Engines / Toolsets / Places | [部品のページとタグ](#部品のページ-engines--toolsets--places-とタグ) |
+| 会話をプロジェクトとタグで整理する | Chat のサイドバー | [プロジェクトとサイドバー](#プロジェクトとサイドバー) |
+| 取り込み元から prompt・skill・MCP を同期する | Console の Library、Sources | [Sources](#sources-取り込み元) |
+| 親のエージェントから子のエージェントへ仕事を任せる | toolset の `delegates` / `team`、`kotoyose` MCP | [委譲](#委譲-v22) |
+| ブラウザを閉じても turn を続け、後から付け直す | Chat (自動) | [デタッチ実行と Stop](#デタッチ実行と-stop-の動作) |
+| 互換 API (プロキシ・ゲートウェイ) に向ける | `connections` の `auth.base_url` | [互換 API に向ける](#互換-api-に向ける-base_url) |
+| 2.1 へ戻す | | [ロールバック](#21-へ戻すとき-ロールバック) |
+
 
 ## 導入と起動
 
@@ -93,7 +108,7 @@ Host (`local` / `isolated`) の実行で `no_training` 以外の接続には、w
 隔離実行の CLI には、利用者の普段のホーム (例: `~/.codex`) を公開しません。
 子機の実行にはこの制限を適用しません。
 Host の実行では、`cwd`、各 root、認証の `config_dir` / `home` の単独の `~` と先頭の `~/` をサーバーの `HOME` に展開します。
-API key の値は YAML に直接書かず、`auth.secret` の secret 名または `auth.env` の環境変数名を使います。
+API key の値は YAML に直接書かず、`auth.secret` の secret 名または `auth.env` の環境変数名を使います。API の宛先を変える `base_url` は「互換 API に向ける (`base_url`)」を参照してください。
 
 ### 部品 (`engines` / `toolsets` / `places`) と `compose` (v2.2)
 
@@ -144,6 +159,52 @@ acp_env=(HOME="$dir" XDG_CONFIG_HOME="$dir/.config" XDG_DATA_HOME="$dir/.local/s
 env "${acp_env[@]}" agent login                         # Cursor
 env "${acp_env[@]}" grok login --device-auth            # Grok Build
 env "${acp_env[@]}" agy -p /usage --output-format json  # Antigravity (表示されるコードを貼り付けてログイン)
+```
+
+### 互換 API に向ける (`base_url`)
+
+claude / codex driver の CLI を、公式 API の代わりに互換のプロキシやゲートウェイへ向けられます。
+connection の認証を `kind: api_key` にして `base_url` を書きます。
+値は Host (Child の接続では Child) が CLI の環境変数として渡します。
+
+| driver | `base_url` の渡し先 | 鍵の渡し先 |
+| --- | --- | --- |
+| `claude` | `ANTHROPIC_BASE_URL` | `ANTHROPIC_AUTH_TOKEN` (`base_url` なしのときは `ANTHROPIC_API_KEY`) |
+| `codex` | `OPENAI_BASE_URL` | `OPENAI_API_KEY` |
+
+```yaml
+version: 2
+connections:
+  claude-proxy:
+    driver: claude
+    auth:
+      kind: api_key
+      env: PROXY_API_KEY               # 鍵そのものではなく環境変数名 (secret の名前でもよい)
+      base_url: https://llm-proxy.example.com/anthropic
+    on: isolated
+    provider: claude
+    data_policy: unknown               # 学習利用が不明な API の既定どおり
+  codex-proxy:
+    driver: codex
+    auth:
+      kind: api_key
+      env: PROXY_API_KEY
+      base_url: https://llm-proxy.example.com/v1
+    on: isolated
+    provider: codex
+    data_policy: unknown
+```
+
+- 対応するのは `claude` と `codex` driver の `kind: api_key` だけです。`kind: subscription` には `base_url` がありません。`kind: local_llm` は `openai` driver 専用で、claude / codex では認証に失敗します。
+- 認証のタグは `kind` です (`type` ではありません)。`type` と書くと検証が失敗します。
+- 鍵は `auth.secret` (secret store の名前) か `auth.env` (環境変数名) から取ります。どちらからも取れないとターンは認証失敗になります。`env` は、その接続を実行するプロセス (Host、または Child) の環境変数を読みます。
+- 隔離実行 (`on: isolated`) でも、CLI の環境は最小限の OS 変数に絞られたうえで、上の変数だけが追加されて `bwrap` の中へ引き継がれます。bwrap はネットワークを共有するので、`base_url` に到達できる必要があります。
+- `openai` driver の `kind: api_key` も `base_url` を受け付けます (省略時は `https://api.openai.com/v1`)。これは CLI ではなく Host が HTTP で直接呼びます。ACP 系の driver (`acp`) は `base_url` を使いません。
+- Host (`local` / `isolated`) の実行では、`data_policy` が `no_training` 以外の接続には workspace・MCP・skill・個別承認が付かず、権限が `read` に固定されます (「Config v2」)。プロキシ先の契約に合わせて設定してください。
+- `base_url` の URL 形式は `validate` では検査しません (`local_llm` の空文字だけ拒否します)。設定ファイルの構文と参照の確認には使えますが、疎通は確かめられないため、反映後に Chat から短い turn を流して確認してください。
+
+```sh
+kotoyose-cli validate --config config.yml
 ```
 
 ## Library (prompt・skill・MCP)
@@ -478,6 +539,8 @@ node tests/smoke/child-smoke.mjs
 対象 alias を参照できる client の API キーを使い、キーはファイルで渡すと出力や履歴に残りません。
 
 確認する alias と内容は、環境ごとの計画ファイル (JSON) に書きます。形式は [見本](../tests/smoke/e2e-plan.example.json) を参照し、実際の alias 名を書いたファイルはリポジトリの外に置きます。デタッチ実行・再接続・キャンセル・`tool_call.input` を確認する場合は `--detach` と `--aliases` を指定します（管理認証が有効な Host では `KOTOYOSE_E2E_ADMIN_PASSWORD` または `KOTOYOSE_E2E_ADMIN_PASSWORD_FILE` を設定します）。
+
+v2.2 の委譲と並列は、管理 API だけで確認できます (計画ファイルは不要)。`--delegation --lead <orchestrator> --worker <alias>` は、orchestrator から worker への `ask_agent`・`start_agent`・`agent_status`・`cancel_agent` を流し、子の進捗がその場と記録の両方に残ること、子の会話が親を指すことを確かめます。子が承認を求める alias では `--approve` を付けると `allow_once` で答えます。worker が委譲先にない、または `kotoyose` MCP が注入されないときは SKIP です。`--parallel --aliases <a>,<b>` は、別会話の同時実行がどちらも完了すること、同じ会話への二重送信が 409 になること、付け直して最後まで読めることを確かめます。受入の通し方は [v2.2 受入の手順](acceptance/v2.2.md) にまとめています。
 
 ```sh
 KOTOYOSE_E2E_PLAN=<計画ファイル> KOTOYOSE_E2E_API_KEY_FILE=<キーのファイル> node tests/smoke/e2e-v2.mjs

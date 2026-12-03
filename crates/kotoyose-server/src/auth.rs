@@ -210,7 +210,7 @@ impl FromRequestParts<std::sync::Arc<AppState>> for ApiKeyPrincipal {
             .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage error"))?
             .ok_or_else(api_key_unauthorized)?;
         // admin は Console の記録と承認の予約 principal。API キーによるなりすましを拒否する。
-        if key.name == "admin" {
+        if key.name == crate::ADMIN_OWNER {
             return Err(api_key_unauthorized());
         }
         let client_name = key.caller.clone().ok_or_else(api_key_unauthorized)?;
@@ -313,6 +313,23 @@ pub fn enforce_csrf(parts: &Parts) -> Result<(), Box<Response>> {
         )));
     }
     Ok(())
+}
+
+/// `Origin` を持つ要求は、その origin がリクエスト自身の origin と一致するときだけ通す。
+/// ブラウザ (DNS rebinding や他サイトのページ) からの呼び出しを拒否する。CLI の MCP クライアントは
+/// `Origin` を送らないので影響しない。
+pub(crate) fn reject_foreign_origin(parts: &Parts) -> Result<(), Box<Response>> {
+    let Some(origin) = parts.headers.get(ORIGIN) else {
+        return Ok(());
+    };
+    let actual = origin.to_str().ok().and_then(origin_tuple);
+    if actual.is_some() && actual == request_origin(parts) {
+        return Ok(());
+    }
+    Err(Box::new(json_error(
+        StatusCode::FORBIDDEN,
+        "origin not allowed",
+    )))
 }
 
 pub fn is_mutating(method: &Method) -> bool {

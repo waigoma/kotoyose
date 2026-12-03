@@ -125,6 +125,16 @@ impl Delegation {
             .cloned()
     }
 
+    /// 新しい子の会話を主体に結び付ける。失効済みの grant には残さない。失効は旗を立ててから
+    /// 対応表を掃除するので、旗が先なら登録しない。登録が先なら失効側の掃除が消す。
+    fn remember_conversation(&self, key: String, scope: Scope, grant: Option<&Grant>) {
+        let mut book = self.book.lock().unwrap();
+        if grant.is_some_and(Grant::is_revoked) {
+            return;
+        }
+        book.register_conversation(key, scope);
+    }
+
     /// 実行中の子の数 (全主体)。
     pub fn running(&self) -> usize {
         self.book.lock().unwrap().running()
@@ -422,11 +432,7 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
         }
     };
     if let Some(scope) = register {
-        service
-            .book
-            .lock()
-            .unwrap()
-            .register_conversation(conversation_key, scope);
+        service.remember_conversation(conversation_key, scope, revoked.as_deref());
     }
     // 失効と同時に起動した子も取り残さない。失効は旗を立ててから実行中の子を数えるので、
     // どちらかが必ずこの子を見る。
@@ -468,5 +474,52 @@ impl Drop for CancelOnDrop {
         if let Some(task) = self.0.take() {
             task.cancel();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routes::chat_turn::TurnOrigin;
+
+    fn grant(service: &Delegation) -> Arc<Grant> {
+        service
+            .issue(GrantSpec {
+                owner: "admin".into(),
+                policy: None,
+                parent_alias: "boss".into(),
+                parent_conversation_key: "parent".into(),
+                approvals: false,
+                parent_compose: None,
+                origin: TurnOrigin::Direct,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_revoked_grant_keeps_no_conversation_even_when_the_child_registers_late() {
+        let service = Delegation::default();
+        let live = grant(&service);
+        let scope = Scope::Grant(live.token.clone());
+        service.remember_conversation("early".into(), scope.clone(), Some(&live));
+        service.revoke(&live.token);
+        assert!(
+            service
+                .book
+                .lock()
+                .unwrap()
+                .conversation_owner("early")
+                .is_none()
+        );
+        // 失効と同時に起動した子が、掃除の後で登録する順序。
+        service.remember_conversation("late".into(), scope, Some(&live));
+        assert!(
+            service
+                .book
+                .lock()
+                .unwrap()
+                .conversation_owner("late")
+                .is_none()
+        );
     }
 }

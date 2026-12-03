@@ -5,7 +5,7 @@ export function createSidebarDrawer() {
   let search;
   let open = false;
   const background = [];
-  const phone = globalThis.matchMedia?.("(max-width: 640px)");
+  const viewport = globalThis.window;
 
   function blockBackground() {
     for (let node = sidebar; node !== document.body && node.parentElement; node = node.parentElement) {
@@ -21,8 +21,8 @@ export function createSidebarDrawer() {
     for (const node of background.splice(0)) node.inert = false;
   }
 
-  function onViewportChange(event) {
-    if (!event.matches) close();
+  function onViewportChange() {
+    if (open && viewport.getComputedStyle(toggle).display === "none") setOpen(false, false);
   }
 
   const toggle = el("button", {
@@ -37,7 +37,7 @@ export function createSidebarDrawer() {
     class: "chat-drawer-backdrop", hidden: true, "aria-hidden": "true", onclick: close,
   });
 
-  function setOpen(next) {
+  function setOpen(next, restoreFocus = true) {
     open = next;
     if (open) sidebar.setAttribute("data-drawer-open", "");
     else sidebar.removeAttribute("data-drawer-open");
@@ -48,7 +48,7 @@ export function createSidebarDrawer() {
       blockBackground();
     } else {
       restoreBackground();
-      toggle.focus();
+      if (restoreFocus) toggle.focus();
     }
   }
 
@@ -66,12 +66,12 @@ export function createSidebarDrawer() {
     sidebar = node;
     search = input;
     document.addEventListener("keydown", escape);
-    phone?.addEventListener("change", onViewportChange);
+    viewport?.addEventListener?.("resize", onViewportChange);
   }
 
   function cleanup() {
     restoreBackground();
-    phone?.removeEventListener("change", onViewportChange);
+    viewport?.removeEventListener?.("resize", onViewportChange);
     document.removeEventListener("keydown", escape);
   }
 

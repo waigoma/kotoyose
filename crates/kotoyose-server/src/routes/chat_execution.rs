@@ -9,7 +9,7 @@ use super::{
     transcript::recorded_stream,
     turns::{Admission, Launched, Selected},
 };
-use crate::{error::AppError, state::AppState};
+use crate::{delegation::Grant, error::AppError, state::AppState};
 use axum::{http::StatusCode, response::Response};
 use futures_util::StreamExt;
 use kotoyose_domain::{
@@ -18,6 +18,7 @@ use kotoyose_domain::{
 use kotoyose_runtime::{RuntimeError, TurnStream};
 use kotoyose_storage::{InteractionRecord, SessionDetail};
 use serde_json::json;
+use std::sync::Arc;
 
 struct Candidates {
     names: std::vec::IntoIter<String>,
@@ -357,6 +358,23 @@ impl Candidates {
     }
 }
 
+/// 候補が選ばれずに終わったとき、その候補向けの grant を失効させる。
+struct UnusedGrant(Option<(Arc<AppState>, Arc<Grant>)>);
+
+impl UnusedGrant {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for UnusedGrant {
+    fn drop(&mut self) {
+        if let Some((state, grant)) = self.0.take() {
+            state.delegation.revoke(&grant.token);
+        }
+    }
+}
+
 enum Attempt {
     Retry(CandidateFailure),
     Selected(TurnStream),
@@ -389,6 +407,8 @@ impl Candidate {
         let state = &execution.state;
         let timeout = std::time::Duration::from_secs(prepared.request.timeout_seconds);
         let secrets = std::mem::take(&mut prepared.output_secrets);
+        // 起動に失敗した (または別の候補へ移る) 候補の grant は、親 turn を待たずに失効させる。
+        let unused_grant = UnusedGrant(prepared.grant.take().map(|grant| (state.clone(), grant)));
         let cooldown_seconds = execution
             .config
             .pools
@@ -457,6 +477,7 @@ impl Candidate {
             .entry(self.pool_key.clone())
             .or_default()
             .last_used = Some(chrono::Utc::now());
+        unused_grant.keep();
         Ok(Attempt::Selected(Box::pin(
             futures_util::stream::iter(buffered.into_iter().chain(first)).chain(stream),
         )))
