@@ -10,15 +10,16 @@ import { el } from "../core/dom.js";
  *   `directories` / `files`; `truncated` adds a note). Defaults to the host's file browser.
  * @param {{ label: string, path: string }} [options.recover] the button offered when a listing fails
  * @param {string} [options.title] the panel's accessible name, which says whose folders it lists
+ * @param {string} [options.browseWhere] where the folders are, for the button's name: "Browse <browseWhere> for <label>"
  */
 export function pathPicker(input, {
   directories = false, start = "", loader = (path) => api.browse(path),
-  recover = { label: "Go to home directory", path: "~" }, title = "Server file browser",
+  recover = { label: "Go to home directory", path: "~" }, title = "Server file browser", browseWhere = "server paths",
 } = {}) {
   const label = input.getAttribute("aria-label");
   const browse = el("button", {
     class: "btn btn-sm", type: "button", "aria-expanded": "false",
-    "aria-label": label ? `Browse for ${label} (${title})` : null,
+    "aria-label": label ? `Browse ${browseWhere} for ${label}` : null,
   }, "Browse…");
   const location = el("p", { class: "file-path mono" });
   const status = el("p", { class: "hint", role: "status" });

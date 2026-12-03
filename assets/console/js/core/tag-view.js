@@ -35,6 +35,15 @@ const SORT_COMPARATORS = Object.freeze({
   },
 });
 
+/** コレクション内の重複しないタグを名前順で返す（フィルタのチップ用）。 */
+export function distinctTags(tagsByName = null) {
+  const seen = new Set();
+  for (const name of Object.keys(tagsByName && typeof tagsByName === "object" ? tagsByName : {})) {
+    for (const tag of entityTags(tagsByName, name)) seen.add(tag);
+  }
+  return [...seen].sort(compareText);
+}
+
 /** 選択されたすべてのタグを持つエンティティ名だけを元の順序で返す。 */
 export function filterByTags(names = [], tagsByName = null, selected = []) {
   const list = Array.isArray(names) ? names : [];

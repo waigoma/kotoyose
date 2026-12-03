@@ -6,7 +6,7 @@ import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
 import { folderMenu } from "../chat/selection/folder-model.js";
-import { machineFolderTitle } from "./component-model.js";
+import { machineBrowsePhrase, machineFolderTitle } from "./component-model.js";
 
 /** The picker's listing of one folder of a place: FolderListResult mapped to `{ current, parent, entries }`. */
 export function placeFolderLoader(place) {
@@ -39,9 +39,11 @@ export function rootsEditor({ place = null, browse = null, on = "host", value = 
     addLabel: "+ add",
     emptyText: "No roots yet. A place with roots limits the folders a session may use.",
     browse: browsable,
-    pickerOptions: browsable
-      ? { title: machineFolderTitle(on), loader: placeFolderLoader(place), recover: { label: "Show the place's folders", path: "" } }
-      : { title: machineFolderTitle(on) },
+    pickerOptions: {
+      title: machineFolderTitle(on),
+      browseWhere: machineBrowsePhrase(on),
+      ...(browsable ? { loader: placeFolderLoader(place), recover: { label: "Show the place's folders", path: "" } } : {}),
+    },
   });
   const note = !browsable && menu.note ? el("p", { class: "hint" }, menu.note) : null;
   const heading = el("span", { class: "field-label" }, "Folders this place may use");

@@ -98,6 +98,12 @@ export function aliasForm(value, { config = {}, children = [], catalog = null } 
   const places = ["local", "isolated", ...children.map((child) => `child:${child.name}`)];
   const names = (key) => Object.keys(config[key] || {});
   const effortsOf = (connection) => ["", ...(catalog?.effort_steps?.[config.connections?.[connection]?.driver] || [])];
+  // A saved effort the connection's driver does not offer stays selectable, labelled with the driver that lacks it.
+  const staleEffort = (connection) => ({ staleLabel: (value) => `${value} (not offered by ${config.connections?.[connection]?.driver ?? "this connection"})` });
+  const effortControl = (value, connection, helpText) => {
+    const input = selectInput(value, optionsOf(effortsOf(connection)), { "aria-label": "Reasoning effort" }, staleEffort(connection));
+    return { key: "reasoning_effort", input, node: field("Reasoning effort", input, { hint: hint(helpText) }), read: () => input.value || null };
+  };
   const compose = value.compose || {};
   const engines = (catalog?.engines || []).map((engine) => ({ value: engine.name, label: engine.label || engine.name }));
   const toolsetChoices = [{ value: "", label: "None" }, ...(catalog?.toolsets || []).map((toolset) => toolset.name)];
@@ -124,8 +130,7 @@ export function aliasForm(value, { config = {}, children = [], catalog = null } 
     ["Model & connection", "Which model answers, and through which connection.", [
       withModes(FLAT, selectControl("connection", "Connection", connectionValue, connections, "Credentials and provider used for requests.")),
       withModes(FLAT, textControl("model", "Model", value.model, { required: true, helpText: "Model id as the provider names it." })),
-      withModes(FLAT, selectControl("reasoning_effort", "Reasoning effort", value.reasoning_effort || "", effortsOf(connectionValue), "How much the model thinks before answering. Providers that do not support it ignore it.",
-        { nullable: true })),
+      withModes(FLAT, effortControl(value.reasoning_effort || "", connectionValue, "How much the model thinks before answering. Providers that do not support it ignore it.")),
     ]],
     ["Execution", "Where the agent runs and what it may touch.", [
       withModes(FLAT, selectControl("place", "Place", value.place || "local", places, "local runs on this host, isolated in a sandbox, child:<name> on an enrolled child.")),
@@ -194,7 +199,7 @@ export function aliasForm(value, { config = {}, children = [], catalog = null } 
 
   const connectionInput = byKey("connection").input;
   const effortInput = byKey("reasoning_effort").input;
-  connectionInput.addEventListener("change", () => setSelectChoices(effortInput, optionsOf(effortsOf(connectionInput.value))));
+  connectionInput.addEventListener("change", () => setSelectChoices(effortInput, optionsOf(effortsOf(connectionInput.value)), staleEffort(connectionInput.value)));
 
   const switchField = fieldGroup("Form", formSwitch, { hint: hint("Flat sets the connection and model directly. Compose from parts uses the library.") });
   return { sections: [switchField, ...sections.map((section) => section.node)], body };

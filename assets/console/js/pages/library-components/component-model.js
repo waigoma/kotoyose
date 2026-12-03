@@ -93,6 +93,11 @@ export function presetChoices(catalog) {
   ];
 }
 
+/** Where a folder button's folders are, for its name ("Browse server paths for …", "Browse folders on win for …"). */
+export function machineBrowsePhrase(on) {
+  return isChildMachine(on) ? `folders on ${String(on).slice("child:".length)}` : "server paths";
+}
+
 /** Heading of a place's folder picker: the machine its folders are on ("host" or "child:<name>"). */
 export function machineFolderTitle(on) {
   return isChildMachine(on) ? `Folders on ${String(on).slice("child:".length)}` : "Folders on this machine";

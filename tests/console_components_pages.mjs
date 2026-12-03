@@ -12,7 +12,7 @@ globalThis.location = { hash: "" };
 
 const root = process.argv[2] || join(process.cwd(), "assets/console");
 const load = (module) => import(pathToFileURL(join(root, "js", module)));
-const { api } = await load("core/api.js");
+const { api, ApiError } = await load("core/api.js");
 const { el } = await load("core/dom.js");
 const { destroyPeek } = await load("components/peek.js");
 const { NAV_GROUPS, renderSidebar } = await load("components/nav.js");
@@ -20,6 +20,7 @@ const { renderEngines } = await load("pages/engines/index.js");
 const { renderToolsets } = await load("pages/toolsets/index.js");
 const { renderPlaces } = await load("pages/places/index.js");
 const { renderAliases } = await load("pages/aliases/index.js");
+const { renderPrompts } = await load("pages/prompts/index.js");
 const { usageByRef } = await load("core/references.js");
 
 const panel = () => document.body.querySelectorAll("aside")[0];
@@ -230,7 +231,7 @@ test("place roots: the folder picker keeps the shared picker's keyboard, status 
   };
   const main = await mount(renderPlaces, placeConfig, ["home"]);
   const browse = buttonsNamed("Browse…")[0];
-  assert.equal(browse.getAttribute("aria-label"), "Browse for Root 1 (Folders on this machine)", "the button is named after the picker's title");
+  assert.equal(browse.getAttribute("aria-label"), "Browse server paths for Root 1", "the host's Browse names where the folders are");
   const row = withClass(panel(), "path-picker-row")[0];
   assert.equal(row.children.length, 2, "a row keeps the two-column grid: picker and Remove");
   assert.equal(row.children[1].textContent, "Remove");
@@ -505,6 +506,7 @@ test("alias_form_effort_choices_follow_the_selected_connection", async () => {
   await control("Connection").fire("change");
   assert.deepEqual(effort.children.map((option) => option.value), ["max", "", "none", "low", "high"],
     "the new driver's steps are offered; the saved value the driver lacks stays visible so the user changes it");
+  assert.equal(effort.children[0].textContent, "max (not offered by codex)", "the stale choice says which driver lacks it");
   effort.value = "high";
   await control("Connection").fire("change");
   assert.deepEqual(effort.children.map((option) => option.value), ["", "none", "low", "high"], "a value the driver offers is not a stale choice");
@@ -519,6 +521,7 @@ test("place roots: the folder picker is titled after the place's machine and the
   const catalog = { ...componentCatalog, places: [{ name: "win-work", on: "child:win", cwd: "C:/work", roots: ["C:/work"], browse: "child" }] };
   await mount(renderPlaces, config, ["win-work"], { catalog });
   assert.ok(panel().querySelectorAll("section").some((node) => node.attributes["aria-label"] === "Folders on win"), "the picker names the Child");
+  assert.equal(buttonsNamed("Browse…")[0].getAttribute("aria-label"), "Browse folders on win for Root 1", "a Child's Browse names its machine");
   assert.doesNotMatch(panel().textContent, /Server file browser/);
   assert.match(panel().textContent, /Folders this place may use/);
 });
@@ -532,4 +535,137 @@ test("used by: a compose alias counts for prompts through its expanded flat view
   };
   assert.deepEqual(usageByRef(config, "prompts").get("house").models, ["plain", "reviewer"]);
   assert.deepEqual(usageByRef(config, "prompts").get("tone").models, ["reviewer"]);
+});
+
+// Tags: GET /admin/tags answers `{ tags: { <kind>: { <name>: [tag] } } }`; PUT /admin/tags/{kind}/{name} answers the
+// normalized list the server stored, which the field shows as it comes back (no tag rules in the Console).
+const tagsAnswer = (tags) => async () => ({ tags });
+const toolsetOf = (extra = {}) => ({ description: "Dev", prompts: [], mcps: [], skills: [], skills_mode: "index", delegates: [], approval: "", ...extra });
+const rowHrefs = (rootNode, prefix) => rootNode.querySelectorAll("a")
+  .map((link) => link.attributes.href || "")
+  .filter((href) => href.startsWith(prefix) && href !== `${prefix}new`)
+  .map((href) => href.slice(prefix.length));
+
+test("tags_field_saves_via_put_tags: the entity is saved first, then its tags go through PUT /admin/tags/{kind}/{name}", async () => {
+  const saves = [];
+  const refreshes = [];
+  api.putToolset = async (name) => saves.push(["toolset", name]);
+  api.putTags = async (kind, name, tags) => {
+    saves.push(["tags", kind, name, tags]);
+    return { tags: tags.map((tag) => tag.toLowerCase()) };
+  };
+  api.tags = tagsAnswer({ toolset: { dev: ["prod"] } });
+  const config = { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  await mount(renderToolsets, config, ["dev"], { refresh: async (options) => refreshes.push(options) });
+  assert.equal(control("Tag 1").value, "prod", "the field starts from the server's tags");
+  button("+ add tag").click();
+  await type(control("Tag 2"), "DB");
+  await submit();
+  assert.deepEqual(saves, [["toolset", "dev"], ["tags", "toolset", "dev", ["prod", "DB"]]]);
+  assert.deepEqual(refreshes, [{ notice: "Saved." }]);
+  assert.equal(control("Tag 2").value, "db", "the field shows the tags the server stored, not what was typed");
+});
+
+test("tags_unavailable_never_clears_tags: when the tag list failed to load the field is read-only and no tag save is sent", async () => {
+  const puts = [];
+  api.putToolset = async () => {};
+  api.putTags = async (...args) => puts.push(args);
+  api.tags = async () => { throw new ApiError(0, "Could not reach the server."); };
+  await mount(renderToolsets, { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} }, ["dev"]);
+  assert.match(panel().textContent, /Tags could not be loaded: Could not reach the server\./);
+  assert.equal(buttonsNamed("+ add tag").length, 0, "no tag can be added while the list is unknown");
+  await submit();
+  assert.deepEqual(puts, [], "saving the toolset must not send an empty tag list over the stored one");
+});
+
+test("entity_list_filters_and_groups_by_tag: filter chips narrow the rows, Group by tag and the Tag sort rearrange them", async () => {
+  api.tags = tagsAnswer({ toolset: { alpha: ["prod", "db"], beta: ["prod"], gamma: [], delta: ["db"] } });
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf(), gamma: toolsetOf(), delta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  const main = await mount(renderToolsets, config, []);
+  const rows = () => rowHrefs(main, "#/toolsets/");
+  assert.deepEqual(rows(), ["alpha", "beta", "delta", "gamma"], "the list starts by name");
+
+  await button("prod", main).fire("click");
+  assert.deepEqual(rows(), ["alpha", "beta"], "a chip keeps the entries with that tag");
+  await button("db", main).fire("click");
+  assert.deepEqual(rows(), ["alpha"], "chips combine: every selected tag must be present");
+  await button("db", main).fire("click");
+  await button("prod", main).fire("click");
+  assert.deepEqual(rows(), ["alpha", "beta", "delta", "gamma"], "unselecting every chip shows the whole list");
+
+  await button("Group by tag", main).fire("click");
+  const groups = main.querySelectorAll("section").filter((node) => node.className === "tag-group");
+  assert.deepEqual(groups.map((node) => node.attributes["aria-label"]), ["db", "prod", "Untagged"], "one group per tag, untagged last");
+  assert.deepEqual(rowHrefs(groups[0], "#/toolsets/"), ["alpha", "delta"]);
+  assert.deepEqual(rowHrefs(groups[2], "#/toolsets/"), ["gamma"]);
+
+  await button("Group by tag", main).fire("click");
+  await button("Tag", main).fire("click");
+  assert.deepEqual(rows(), ["alpha", "delta", "beta", "gamma"], "the Tag sort orders by each entry's first tag; untagged last");
+  await button("Name", main).fire("click");
+  assert.deepEqual(rows(), ["alpha", "beta", "delta", "gamma"], "the Name sort goes back to the names");
+});
+
+test("tag_save_failure_shows_the_server_text_and_keeps_the_entity_saved", async () => {
+  const saves = [];
+  const refreshes = [];
+  api.putToolset = async (name) => saves.push(name);
+  api.putTags = async () => { throw new ApiError(422, "tag 'bad tag' is not allowed"); };
+  api.tags = tagsAnswer({ toolset: {} });
+  await mount(renderToolsets, { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} }, ["dev"],
+    { refresh: async (options) => refreshes.push(options) });
+  button("+ add tag").click();
+  await type(control("Tag 1"), "bad tag");
+  await submit();
+  assert.deepEqual(saves, ["dev"], "the toolset itself was saved");
+  assert.match(panel().textContent, /tag 'bad tag' is not allowed/, "the server's text is shown");
+  assert.deepEqual(refreshes, [], "the page is not re-rendered, so the tags can be corrected and saved again");
+});
+
+test("tags follow a library rename: the entry is renamed first, then its tags are saved under the new name", async () => {
+  const calls = [];
+  api.libraryList = async () => ({ storage: "postgres", items: {} });
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "managed", description: "Notes", storage: "postgres", exists: true, content: "x" });
+  api.putPrompt = async () => {};
+  api.renameLibraryEntry = async (kind, from, to) => { calls.push(["rename", kind, from, to]); };
+  api.putTags = async (kind, name, tags) => { calls.push(["tags", kind, name, tags]); return { tags }; };
+  api.tags = tagsAnswer({ prompt: { notes: ["house"] } });
+  await mount(renderPrompts, { prompts: { notes: { description: "Notes" } }, skills: {}, aliases: {} }, ["notes"]);
+  await type(control("Name"), "house-notes");
+  button("+ add tag").click();
+  await type(control("Tag 2"), "review");
+  await submit();
+  assert.deepEqual(calls, [
+    ["rename", "prompts", "notes", "house-notes"],
+    ["tags", "prompt", "house-notes", ["house", "review"]],
+  ]);
+  assert.equal(location.hash, "#/prompts/house-notes");
+});
+
+test("a failed tag save after a rename keeps the new name: the retry does not rename again", async () => {
+  const calls = [];
+  let failTags = true;
+  api.libraryList = async () => ({ storage: "postgres", items: {} });
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "managed", description: "Notes", storage: "postgres", exists: true, content: "x" });
+  api.putPrompt = async (name) => { calls.push(["put", name]); };
+  api.renameLibraryEntry = async (kind, from, to) => { calls.push(["rename", from, to]); };
+  api.putTags = async (kind, name) => {
+    calls.push(["tags", name]);
+    if (failTags) throw new ApiError(422, "tag 'x' is not allowed");
+    return { tags: [] };
+  };
+  api.tags = tagsAnswer({ prompt: { notes: [] } });
+  await mount(renderPrompts, { prompts: { notes: { description: "Notes" } }, skills: {}, aliases: {} }, ["notes"]);
+  await type(control("Name"), "house-notes");
+  button("+ add tag").click();
+  await type(control("Tag 1"), "x");
+  await submit();
+  assert.match(panel().textContent, /tag 'x' is not allowed/);
+  failTags = false;
+  await submit();
+  assert.deepEqual(calls, [
+    ["rename", "notes", "house-notes"],
+    ["tags", "house-notes"],
+    ["tags", "house-notes"],
+  ], "the entry is renamed once; the retry saves the tags under the name it already has");
 });

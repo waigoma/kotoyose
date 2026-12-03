@@ -14,6 +14,7 @@ export async function renderPrompts(main, context) {
     singular: "prompt",
     emptyText: "No prompts yet.",
     put: api.putPrompt,
+    tagKind: "prompt",
     remove: api.deletePrompt,
     namePlaceholder: "e.g. reviewer",
     contentPlaceholder: "# Instructions\n\nWrite the prompt here.",

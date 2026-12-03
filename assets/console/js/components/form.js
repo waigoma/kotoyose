@@ -37,18 +37,21 @@ export function textInput(value, props = {}, { mono = true } = {}) {
  * `<select>` over `choices`: strings, or `{ value, label }` when the shown text differs from the stored value.
  * The current value is kept as an option even when it is not one of them.
  */
-export function selectInput(value, choices, props = {}) {
+export function selectInput(value, choices, props = {}, { staleLabel = null } = {}) {
   const input = el("select", { class: "input", ...props });
-  fillSelect(input, value, choices);
+  fillSelect(input, value, choices, staleLabel);
   return input;
 }
 
-/** Replaces the choices of a `selectInput`, keeping its current value (as a stale option when no longer offered). */
-export function setSelectChoices(input, choices) {
-  fillSelect(input, input.value, choices);
+/**
+ * Replaces the choices of a `selectInput`, keeping its current value (as a stale option when no longer offered).
+ * `staleLabel(value)` labels that stale option; it defaults to the value itself.
+ */
+export function setSelectChoices(input, choices, { staleLabel = null } = {}) {
+  fillSelect(input, input.value, choices, staleLabel);
 }
 
-function fillSelect(input, value, choices) {
+function fillSelect(input, value, choices, staleLabel = null) {
   const items = [];
   for (const choice of choices) {
     const item = choice !== null && typeof choice === "object" ? choice : { value: choice };
@@ -56,7 +59,7 @@ function fillSelect(input, value, choices) {
     items.push({ value: String(item.value), label: String(item.label ?? item.value) });
   }
   if (value !== undefined && value !== null && !items.some((item) => item.value === String(value))) {
-    items.unshift({ value: String(value), label: String(value) });
+    items.unshift({ value: String(value), label: staleLabel ? staleLabel(String(value)) : String(value) });
   }
   input.replaceChildren(...items.map((item) => el("option", { value: item.value }, item.label)));
   input.value = value ?? items[0]?.value ?? "";

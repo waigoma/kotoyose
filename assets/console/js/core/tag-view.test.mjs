@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as tagView from "./tag-view.js";
-import { filterByTags, groupByTag, sortNames } from "./tag-view.js";
+import { distinctTags, filterByTags, groupByTag, sortNames } from "./tag-view.js";
 
 test("tag_view_has_no_client_normalize_tags", () => {
   // B21: no client normalizeTags — server validates and normalizes tags.
@@ -82,4 +82,10 @@ test("sort_names_by_name_and_tag", () => {
 
   // Unknown sort key is rejected rather than silently coerced.
   assert.throws(() => sortNames(names, "unknown", tagsByName), RangeError);
+});
+
+test("distinct_tags_lists_each_tag_once_in_name_order", () => {
+  const tagsByName = { a: ["prod", "db"], b: ["prod"], c: [], d: ["Db"] };
+  assert.deepEqual(distinctTags(tagsByName), ["db", "Db", "prod"]);
+  assert.deepEqual(distinctTags(null), []);
 });

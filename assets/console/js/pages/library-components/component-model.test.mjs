@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  composeUsers, engineBody, engineEffortSteps, isChildMachine, machineChoices, machineFolderTitle, orNull, placeBody, presetChoices, toolsetBody,
+  composeUsers, engineBody, engineEffortSteps, isChildMachine, machineBrowsePhrase, machineChoices, machineFolderTitle, orNull, placeBody, presetChoices, toolsetBody,
 } from "./component-model.js";
 
 const catalog = {
@@ -87,4 +87,10 @@ test("machineFolderTitle names the machine a place's folders are on", () => {
   assert.equal(machineFolderTitle("host"), "Folders on this machine");
   assert.equal(machineFolderTitle("child:win"), "Folders on win");
   assert.equal(machineFolderTitle(undefined), "Folders on this machine");
+});
+
+test("machineBrowsePhrase says where a folder button's folders are", () => {
+  assert.equal(machineBrowsePhrase("host"), "server paths");
+  assert.equal(machineBrowsePhrase(undefined), "server paths");
+  assert.equal(machineBrowsePhrase("child:win"), "folders on win");
 });

@@ -5,6 +5,7 @@ import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
 import { field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
+import { loadTagsByName, tagsField } from "../../components/tags-field.js";
 import { SKILLS_MODES, SKILLS_MODE_LABELS } from "../../core/skills-modes.js";
 import { usedBySection } from "../../components/used-by.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
@@ -19,6 +20,7 @@ function hint(text) {
 export async function renderToolsets(main, context) {
   const { config, refresh } = context;
   const { catalog, error } = await loadCatalog();
+  const tags = await loadTagsByName("toolset");
   if (!main.isConnected) return;
   const names = (key) => Object.keys(config[key] || {});
   await entityPage(main, context, {
@@ -31,6 +33,8 @@ export async function renderToolsets(main, context) {
     listTitle: "All toolsets",
     emptyText: "No toolsets yet. Create one to bundle prompts, tools and skills for an alias.",
     notices: [catalogNotice(error)],
+    tagKind: "toolset",
+    tagsByName: tags.byName,
     row: (_name, toolset) => ({ sub: toolset.description || null }),
     editor: ({ name, isNew, value }) => {
       const description = textInput(value.description ?? "", { "aria-label": "Description" }, { mono: false });
@@ -46,6 +50,7 @@ export async function renderToolsets(main, context) {
         SKILLS_MODES.map((mode) => ({ value: mode, label: SKILLS_MODE_LABELS[mode] ?? mode })), { "aria-label": "Skills mode" });
       const delegates = reference([...names("aliases"), ...names("pools")], value.delegates);
       const approval = selectInput(value.approval ?? "", presetChoices(catalog), { "aria-label": "Default approval preset" });
+      const tagList = tagsField("toolset", isNew ? null : name, isNew ? [] : (tags.byName?.[name] ?? []), { error: tags.error });
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
         sections: [
@@ -56,6 +61,7 @@ export async function renderToolsets(main, context) {
           field("Skills mode", skillsMode, { hint: hint("How skills reach the agent.") }),
           fieldGroup("Delegates", delegates.shown, { hint: hint("Aliases and combos this toolset may hand work to.") }),
           field("Default approval preset", approval, { hint: hint("The preset a compose alias starts from when it does not choose one.") }),
+          tagList.node,
           isNew ? null : usedBySection(composeUsers(catalog, "toolset", name), { singular: "toolset", who: "compose alias" }),
         ],
         notice: context.notice,
@@ -72,6 +78,7 @@ export async function renderToolsets(main, context) {
             delegates: delegates.read(),
             approval: approval.value,
           }));
+          await tagList.save(target);
           return isNew ? { hash: toolsetHash(target) } : { refresh: SAVED };
         },
       });
