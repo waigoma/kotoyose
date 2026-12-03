@@ -3,6 +3,7 @@ mod admin_provider_auth;
 pub(crate) mod health;
 pub(crate) mod sessions;
 
+pub(crate) mod admin_components;
 pub(crate) mod admin_crud;
 pub(crate) mod admin_library;
 pub(crate) mod admin_mcp;

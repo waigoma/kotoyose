@@ -6,8 +6,8 @@ use tower_http::trace::TraceLayer;
 
 use crate::console;
 use crate::routes::{
-    admin_api, admin_crud, admin_library, admin_login, admin_mcp, admin_providers, chat, children,
-    declaration_bump, health, sessions, sessions_continue,
+    admin_api, admin_components, admin_crud, admin_library, admin_login, admin_mcp,
+    admin_providers, chat, children, declaration_bump, health, sessions, sessions_continue,
 };
 use crate::state::AppState;
 
@@ -169,6 +169,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/admin/toolsets/{name}",
             put(admin_crud::put_toolset).delete(admin_crud::delete_toolset),
         )
+        .route("/admin/components/catalog", get(admin_components::catalog))
         .route("/admin/places", get(admin_crud::places))
         .route(
             "/admin/places/{name}",

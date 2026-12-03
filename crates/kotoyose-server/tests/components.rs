@@ -336,3 +336,113 @@ async fn toolset_and_place_writes_preserve_compose_references() {
     assert!(config.toolsets.contains_key("coding"));
     assert!(config.places.contains_key("alternate"));
 }
+
+#[tokio::test]
+async fn catalog_lists_presets_effort_steps_and_matrix() {
+    let yaml = compose_yaml().replace(
+        "host: {on: host}",
+        "host: {on: host}\n  remote: {on: 'child:remote', roots: [/work]}",
+    );
+    let (_, app) = setup(&yaml, None);
+    let (status, body) = request(&app, "GET", "/admin/components/catalog", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids: Vec<_> = body["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| &row["id"])
+        .collect();
+    assert_eq!(
+        json!(ids),
+        json!(["read-only", "edit-auto", "edit-auto-ask", "ask-all", "full"])
+    );
+    assert_eq!(body["default_preset"], "edit-auto-ask");
+    assert_eq!(
+        body["tool_classes"],
+        json!(["read", "edit", "execute", "other"])
+    );
+    assert_eq!(
+        body["effort_steps"]["codex"],
+        json!(["none", "minimal", "low", "medium", "high", "xhigh"])
+    );
+    assert_eq!(body["effort_steps"]["acp"], json!([]));
+    assert_eq!(
+        body["engines"][0]["efforts"],
+        body["effort_steps"]["claude"]
+    );
+    assert_eq!(
+        body["engines"][0]["places"],
+        json!({
+            "host": {"connection": "cli"},
+            "remote": {"error": "no connection for engine 'opus' on place 'remote'"}
+        })
+    );
+    assert_eq!(body["places"][0]["browse"], "none");
+    assert_eq!(body["places"][1]["browse"], "child_offline");
+    assert_eq!(body["aliases"][0]["form"], "compose");
+    assert_eq!(body["aliases"][0]["compose"]["place"], "host");
+}
+
+#[tokio::test]
+async fn catalog_browse_reflects_child_hello_and_place_roots() {
+    use kotoyose_server::child_hub::ChildHelloInfo;
+
+    let yaml = compose_yaml().replace(
+        "host: {on: host}",
+        "host: {on: host, roots: [/work]}\n  remote: {on: 'child:remote', roots: [/work]}\n  rootless: {on: 'child:remote'}",
+    );
+    let (state, app) = setup(&yaml, None);
+    for (features, browse) in [
+        (vec![], "child_unsupported"),
+        (vec!["folders/1".into()], "child"),
+    ] {
+        let (outbox, _receiver) = tokio::sync::mpsc::channel(1);
+        state.child_hub.register_child_with_info(
+            "remote",
+            outbox,
+            Some(ChildHelloInfo {
+                features,
+                ..Default::default()
+            }),
+        );
+        let (status, body) = request(&app, "GET", "/admin/components/catalog", Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["places"][0]["browse"], "host");
+        assert_eq!(body["places"][1]["browse"], browse);
+        assert_eq!(body["places"][2]["browse"], "none");
+    }
+}
+
+#[tokio::test]
+async fn catalog_lists_explicit_efforts_toolsets_flat_aliases_and_pools() {
+    let yaml = compose_yaml()
+        .replace("model: original", "model: original, effort: high, efforts: [high, low], context_window: 1000")
+        .replace("\naliases:", "\ntoolsets:\n  coding: {description: Coding, approval: ask-all}\naliases:\n  flat: {connection: cli, model: original}")
+        + "pools:\n  default: {candidates: [flat, dev]}\n";
+    let (_, app) = setup(&yaml, None);
+    let (status, body) = request(&app, "GET", "/admin/components/catalog", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let engine = &body["engines"][0];
+    assert_eq!(engine["driver"], "claude");
+    assert_eq!(engine["effort"], "high");
+    assert_eq!(engine["efforts"], json!(["high", "low"]));
+    assert_eq!(engine["context_window"], 1000);
+    assert_eq!(
+        body["toolsets"],
+        json!([{
+            "name": "coding", "description": "Coding", "approval": "ask-all",
+            "prompts": [], "mcps": [], "skills": [], "delegates": [],
+        }])
+    );
+    assert_eq!(
+        body["aliases"][1],
+        json!({
+            "name": "flat", "form": "flat", "compose": null, "driver": "claude",
+            "model": "original", "place": "local", "approval_preset": null, "description": null,
+        })
+    );
+    assert_eq!(
+        body["pools"],
+        json!([{"name": "default", "candidates": ["flat", "dev"]}])
+    );
+}
