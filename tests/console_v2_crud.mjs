@@ -35,13 +35,14 @@ const { destroyPeek } = await load("components/peek.js");
 const config = {
   connections: { host: { driver: "claude", provider: "claude" } },
   aliases: { sample: { connection: "host", model: "model", description: "example", place: "child:win", surface: "write", approval: "client", cwd: "/workspace", allow_cwd_override: true, cwd_allowed_roots: ["/workspace"], reasoning_effort: "high", timeout_seconds: 60, fixed_conversation_key: "fixed", mcps: ["mcp"], prompts: ["prompt"], skills: ["skill"], delegates: ["other"], skills_mode: "inline", bare: true } },
-  pools: { sample: { candidates: ["sample"], description: "pool" } },
+  pools: { sample: { candidates: [{ model: "openrouter/openai/gpt-x", effort: "high" }, { model: "claude/sol" }], description: "pool" } },
   prompts: { sample: { path: "/prompt.md", description: "prompt" } },
   skills: { sample: { path: "/SKILL.md", description: "skill" } },
   mcps: { sample: { type: "stdio", command: "mcp-command", args: ["arg"], env: { TOKEN: "secret:token" } } },
 };
 api.children = async () => ({ children: [{ name: "win", connected: true, state: "online", mcp: [{ name: "child-mcp" }] }] });
-api.poolState = async () => ({ pools: { sample: { cooldown_until: "2030-01-01T00:00:00Z", last_error: "rate limit" } } });
+api.componentsCatalog = async () => ({ models: [{ model_ref: "openrouter/openai/gpt-x", label: "GPT X", efforts: ["high"] }, { model_ref: "claude/sol", label: "Sol" }] });
+api.poolState = async () => ({ pools: { "host|openrouter/openai/gpt-x": { cooldown_until: "2030-01-01T00:00:00Z", last_error: "rate limit" } } });
 // Prompts, Skills and MCPs have their own editors; tests/console_library_pages.mjs covers them.
 for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"], ["combos", "Pool", "renderCombos"]]) {
   const key = page === "combos" ? "pools" : page;
@@ -58,6 +59,17 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
   const form = panel.all("form")[0];
   await form.fire("submit", { preventDefault() {} });
   assert.deepEqual(writes, [["sample", config[key].sample]], `${key} must round trip its native definition`);
+  if (page === "combos") {
+    assert.match(main.textContent, /host · GPT X/);
+    const cooldown = main.all("a").find((link) => link.textContent.includes("host · GPT X"));
+    assert.equal(cooldown.getAttribute("href"), "#/models/openrouter%2Fopenai%2Fgpt-x");
+    const down = panel.all("button").find((node) => node.getAttribute("aria-label") === "Move candidate 1 down");
+    await down.fire("click");
+    await form.fire("submit", { preventDefault() {} });
+    assert.deepEqual(writes.at(-1), ["sample", {
+      ...config.pools.sample, candidates: [...config.pools.sample.candidates].reverse(),
+    }]);
+  }
   const deletion = button("Delete", panel);
   await deletion.fire("click");
   assert.deepEqual(deletes, []);

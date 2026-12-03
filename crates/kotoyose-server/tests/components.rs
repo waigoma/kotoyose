@@ -17,12 +17,12 @@ connections:
   cli: {driver: claude, on: local, auth: {kind: subscription}}
 ";
 const COMPONENTS: &str = "
-engines:
-  opus: {provider: claude, model: original}
+models:
+  claude/original: {}
 places:
   host: {on: host}
 aliases:
-  dev: {compose: {engine: opus, place: host}}
+  dev: {compose: {model: claude/original, place: host}}
 clients:
   test: {aliases: [dev], places: [local], max_surface: write}
 ";
@@ -40,6 +40,16 @@ fn setup(yaml: &str, path: Option<PathBuf>) -> (Arc<AppState>, Router) {
         None,
     );
     (state.clone(), build_router(state))
+}
+
+/// catalog の `models[]` から、このテストが使うモデル `claude/original` の行を返す。
+fn model_row(body: &Value) -> &Value {
+    body["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["model_ref"] == "claude/original")
+        .expect("claude/original is listed")
 }
 
 async fn request(app: &Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
@@ -77,7 +87,7 @@ async fn send(
 }
 
 #[tokio::test]
-async fn put_engine_rematerializes_compose_aliases() {
+async fn put_model_keeps_compose_aliases_materialized() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yml");
     std::fs::write(&path, compose_yaml()).unwrap();
@@ -85,34 +95,55 @@ async fn put_engine_rematerializes_compose_aliases() {
     let (status, body) = request(
         &app,
         "PUT",
-        "/admin/engines/opus",
-        json!({"provider":"claude","model":"updated"}),
+        "/admin/models/claude%2Foriginal",
+        json!({"description":"updated"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(state.config.read().await.aliases["dev"].model, "updated");
+    assert_eq!(body["model_ref"], "claude/original");
+    assert_eq!(state.config.read().await.aliases["dev"].model, "original");
+    assert_eq!(
+        state.config.read().await.models["claude/original"]
+            .description
+            .as_deref(),
+        Some("updated")
+    );
     let yaml: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
-        yaml["aliases"]["dev"]["compose"]["engine"].as_str(),
-        Some("opus")
+        yaml["aliases"]["dev"]["compose"]["model"].as_str(),
+        Some("claude/original")
     );
     assert!(yaml["aliases"]["dev"].get("model").is_none());
     assert!(!dir.path().join("config.yml.v2.1.bak").exists());
 }
 
 #[tokio::test]
-async fn delete_engine_used_by_compose_alias_is_422() {
-    let (state, app) = setup(&compose_yaml(), None);
-    let (status, body) = request(&app, "DELETE", "/admin/engines/opus", Value::Null).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert!(
-        body["detail"]
-            .as_str()
-            .unwrap()
-            .contains("unknown engine reference")
+async fn model_overrides_round_trip_by_encoded_reference() {
+    let (_, app) = setup(&compose_yaml(), None);
+    let route = "/admin/models/openrouter%2Fopenai%2Fgpt-x";
+    let body = json!({"description":"routed","cost":"low","context_window":1000});
+    let (status, put) = request(&app, "PUT", route, body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    let (status, got) = request(&app, "GET", route, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!(got["model_ref"], "openrouter/openai/gpt-x");
+    assert_eq!(got["override"], body);
+    let (_, listed) = request(&app, "GET", "/admin/models", Value::Null).await;
+    assert!(listed["models"]["openrouter/openai/gpt-x"].is_object());
+    let (status, _) = request(&app, "PUT", "/admin/models/noslash", json!({})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        request(&app, "DELETE", route, Value::Null).await.0,
+        StatusCode::OK
     );
-    assert_eq!(state.config.read().await.engines["opus"].model, "original");
+    assert_eq!(
+        request(&app, "DELETE", route, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    // 旧 engine の経路は無い。
+    let (status, _) = request(&app, "GET", "/admin/engines", Value::Null).await;
+    assert!(status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED);
 }
 
 #[tokio::test]
@@ -126,8 +157,8 @@ async fn first_component_write_backs_up_v21_config() {
         let (status, body) = request(
             &app,
             "PUT",
-            "/admin/engines/opus",
-            json!({"provider":"claude","model":model}),
+            "/admin/models/claude%2Fopus",
+            json!({"description":model}),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -190,7 +221,7 @@ async fn admin_config_exposes_read_only_expansion() {
     let (status, body) = request(&app, "GET", "/admin/config", Value::Null).await;
     assert_eq!(status, StatusCode::OK);
     let alias = &body["aliases"]["dev"];
-    assert_eq!(alias["compose"]["engine"], "opus");
+    assert_eq!(alias["compose"]["model"], "claude/original");
     assert_eq!(alias["expanded"]["model"], "original");
     assert_eq!(alias["expanded"]["connection"], "cli");
     assert!(alias["expanded"].get("compose").is_none());
@@ -205,7 +236,11 @@ async fn admin_config_exposes_read_only_expansion() {
 #[tokio::test]
 async fn component_routes_build_and_list() {
     let (_, app) = setup(&compose_yaml(), None);
-    for (field, expected) in [("engines", "opus"), ("places", "host"), ("toolsets", "")] {
+    for (field, expected) in [
+        ("models", "claude/original"),
+        ("places", "host"),
+        ("toolsets", ""),
+    ] {
         let (status, body) = request(&app, "GET", &format!("/admin/{field}"), Value::Null).await;
         assert_eq!(status, StatusCode::OK);
         let map = body[field].as_object().unwrap();
@@ -221,12 +256,12 @@ async fn component_routes_build_and_list() {
 async fn put_connection_rematerializes_compose_alias_and_expanded_view() {
     let yaml = compose_yaml()
         .replace(
-            "engines:",
-            "  fallback: {driver: claude, on: local, auth: {kind: subscription}}\nengines:",
+            "models:",
+            "  fallback: {driver: claude, on: local, auth: {kind: subscription}}\nmodels:",
         )
         .replace(
-            "model: original",
-            "model: original, connections: [cli, fallback]",
+            "claude/original: {}",
+            "claude/original: {connections: [cli, fallback]}",
         );
     let (state, app) = setup(&yaml, None);
     assert_eq!(state.config.read().await.aliases["dev"].connection, "cli");
@@ -259,8 +294,8 @@ async fn first_component_write_backs_up_unparseable_original() {
     let (status, body) = request(
         &app,
         "PUT",
-        "/admin/engines/opus",
-        json!({"provider":"claude","model":"first"}),
+        "/admin/models/claude%2Fopus",
+        json!({"description":"first"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -313,7 +348,7 @@ async fn toolset_and_place_writes_preserve_compose_references() {
             "PUT",
             "/admin/aliases/dev",
             json!({
-                "compose":{"engine":"opus","toolset":"coding","place":"alternate"}
+                "compose":{"model":"claude/original","toolset":"coding","place":"alternate"}
             })
         )
         .await
@@ -347,21 +382,21 @@ async fn catalog_lists_the_surface_and_approval_choices() {
 }
 
 #[tokio::test]
-async fn catalog_lists_costs_engine_cost_and_toolset_team() {
+async fn catalog_lists_costs_model_cost_and_toolset_team() {
     let yaml = compose_yaml()
-        .replace("model: original", "model: original, cost: medium")
+        .replace("claude/original: {}", "claude/original: {cost: medium}")
         .replace(
             "\naliases:",
-            "\ntoolsets:\n  coding: {team: {engines: [opus], toolsets: [], places: [host], max_approval: ask-all}}\naliases:",
+            "\ntoolsets:\n  coding: {team: {models: [claude/original], toolsets: [], places: [host], max_approval: ask-all}}\naliases:",
         );
     let (_, app) = setup(&yaml, None);
     let (status, body) = request(&app, "GET", "/admin/components/catalog", Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["costs"], json!(["low", "medium", "high"]));
-    assert_eq!(body["engines"][0]["cost"], "medium");
+    assert_eq!(model_row(&body)["cost"], "medium");
     assert_eq!(
         body["toolsets"][0]["team"],
-        json!({"engines": ["opus"], "toolsets": [], "places": ["host"], "max_approval": "ask-all"})
+        json!({"models": ["claude/original"], "toolsets": [], "places": ["host"], "max_approval": "ask-all"})
     );
 }
 
@@ -382,7 +417,7 @@ async fn catalog_lists_presets_effort_steps_and_matrix() {
         .collect();
     assert_eq!(
         json!(ids),
-        json!(["read-only", "edit-auto", "edit-auto-ask", "ask-all", "full"])
+        json!(["read-only", "ask-all", "edit-auto", "edit-auto-ask", "full"])
     );
     assert_eq!(body["presets"][0]["ceiling"], "read");
     assert_eq!(
@@ -399,15 +434,12 @@ async fn catalog_lists_presets_effort_steps_and_matrix() {
         json!(["none", "minimal", "low", "medium", "high", "xhigh"])
     );
     assert_eq!(body["effort_steps"]["acp"], json!([]));
+    assert_eq!(model_row(&body)["efforts"], body["effort_steps"]["claude"]);
     assert_eq!(
-        body["engines"][0]["efforts"],
-        body["effort_steps"]["claude"]
-    );
-    assert_eq!(
-        body["engines"][0]["places"],
+        model_row(&body)["places"],
         json!({
             "host": {"connection": "cli"},
-            "remote": {"error": "no connection for engine 'opus' on place 'remote'"}
+            "remote": {"error": "no connection for model 'claude/original' on place 'remote'"}
         })
     );
     assert_eq!(body["places"][0]["browse"], "none");
@@ -451,14 +483,14 @@ async fn catalog_browse_reflects_child_hello_and_place_roots() {
 #[tokio::test]
 async fn catalog_lists_explicit_efforts_toolsets_flat_aliases_and_pools() {
     let yaml = compose_yaml()
-        .replace("model: original", "model: original, effort: high, efforts: [high, low], context_window: 1000, description: Engine")
+        .replace("claude/original: {}", "claude/original: {effort: high, efforts: [high, low], context_window: 1000, description: Engine}")
         .replace("host: {on: host}", "host: {on: host, description: Workstation}")
         .replace("\naliases:", "\ntoolsets:\n  coding: {description: Coding, approval: ask-all, skills_mode: inline}\naliases:\n  flat: {connection: cli, model: original}")
-        + "pools:\n  default: {candidates: [flat, dev]}\n";
+        + "pools:\n  default: {candidates: [{model: claude/original}]}\n";
     let (_, app) = setup(&yaml, None);
     let (status, body) = request(&app, "GET", "/admin/components/catalog", Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let engine = &body["engines"][0];
+    let engine = model_row(&body);
     assert_eq!(engine["driver"], "claude");
     assert_eq!(engine["description"], "Engine");
     assert_eq!(body["places"][0]["description"], "Workstation");
@@ -478,12 +510,15 @@ async fn catalog_lists_explicit_efforts_toolsets_flat_aliases_and_pools() {
         body["aliases"][1],
         json!({
             "name": "flat", "form": "flat", "compose": null, "driver": "claude",
-            "model": "original", "place": null, "placement": "local", "approval_preset": null, "description": null,
+            "model": "original", "model_ref": "claude/original", "combo": null, "place": null, "placement": "local", "approval_preset": null, "description": null,
         })
     );
     assert_eq!(
-        body["pools"],
-        json!([{"name": "default", "candidates": ["flat", "dev"]}])
+        body["combos"],
+        json!([{
+            "name": "default", "description": null, "cooldown_seconds": null,
+            "candidates": [{"model": "claude/original"}]
+        }])
     );
 }
 

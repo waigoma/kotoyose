@@ -46,7 +46,7 @@ const cases = {
     const config = {
       connections: Object.fromEntries(connections.map((conn) => [conn.id, conn])),
       aliases: { "alias-a": { model: "fixture", connection: "disconnected", place: "child:disconnected" } },
-      pools: { "pool-a": { candidates: ["alias-a"] } },
+      pools: { "pool-a": { candidates: [{ model: "claude/fixture" }] } },
     };
     api.connections = async () => ({ connections });
     api.children = async () => ({ children: [
@@ -59,7 +59,10 @@ const cases = {
     ] });
     api.machine = api.tools = api.secrets = api.providerDeclarations = async () => ({});
     api.interactions = async () => ({ items: [] });
-    api.poolState = async () => ({ pools: {} });
+    api.componentsCatalog = async () => ({ models: [{ model_ref: "claude/fixture", label: "Fixture" }] });
+    api.poolState = async () => ({ pools: { "disconnected|claude/fixture": {
+      cooldown_until: new Date(Date.now() + 60000).toISOString(),
+    } } });
     globalThis.location = { hash: "#/providers/connection/disconnected" };
     globalThis.requestAnimationFrame = (callback) => callback();
     const context = { config, rest: [], query: new URLSearchParams(), refresh: async () => {}, counts: {} };
@@ -108,7 +111,10 @@ const cases = {
         assert.ok(document.body.all("aside")[0].textContent.includes("No workspace folders configured"));
         destroyPeek();
       }
-      if (render === renderDashboard) assert.match(main.textContent, /Quota not shared/);
+      if (render === renderDashboard) {
+        assert.match(main.textContent, /Quota not shared/);
+        assert.match(main.textContent, /disconnected · Fixture cooling down/);
+      }
     }
 
   },

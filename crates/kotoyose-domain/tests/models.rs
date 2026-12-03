@@ -1,0 +1,449 @@
+//! モデル参照 (`provider/model`)・同梱カタログ・上書き・接続の解決。
+use kotoyose_domain::{approval::*, models::*, resolve::*, *};
+use std::collections::BTreeMap;
+
+const BASE: &str = "
+version: 2
+connections:
+  claude-cli: {driver: claude, provider: claude, on: local, auth: {kind: subscription}}
+  router: {driver: openai, provider: openrouter, auth: {kind: api_key, env: ROUTER_KEY}}
+places:
+  host: {on: host}
+";
+
+fn config(extra: &str) -> ConfigV2 {
+    ConfigV2::from_yaml_str(&format!("{BASE}{extra}")).expect("config")
+}
+
+fn no_api() -> BTreeMap<String, Vec<String>> {
+    BTreeMap::new()
+}
+
+fn find<'a>(models: &'a [AvailableModel], model_ref: &str) -> &'a AvailableModel {
+    models
+        .iter()
+        .find(|model| model.model_ref == model_ref)
+        .unwrap_or_else(|| panic!("{model_ref} not listed"))
+}
+
+#[test]
+fn model_ref_splits_at_the_first_slash() {
+    let parsed = ModelRef::parse("openrouter/openai/gpt-x").unwrap();
+    assert_eq!(parsed.provider, "openrouter");
+    assert_eq!(parsed.model, "openai/gpt-x");
+    assert_eq!(parsed.to_string(), "openrouter/openai/gpt-x");
+    for bad in ["claude", "/x", "x/", "", " / "] {
+        assert!(ModelRef::parse(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn provider_aliases_normalize_to_one_name() {
+    for (raw, expected) in [
+        ("anthropic", "claude"),
+        ("agy", "antigravity"),
+        ("agy-cli", "antigravity"),
+        ("cursor-cli", "cursor"),
+        ("grok-build", "grok"),
+        ("local", "openai"),
+        ("openrouter", "openrouter"),
+    ] {
+        assert_eq!(normalize_provider(raw), expected);
+    }
+}
+
+#[test]
+fn display_label_follows_the_known_id_shapes() {
+    for (id, label) in [
+        ("claude-opus-5-5", "Opus 5.5"),
+        ("claude-haiku-5-5", "Haiku 5.5"),
+        ("gpt-6.2-sol", "GPT-6.2 Sol"),
+        ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen High"),
+        ("auto", "auto"),
+        ("claude-3-5-sonnet-20241022", "claude-3-5-sonnet-20241022"),
+        ("openai/gpt-x", "openai/gpt-x"),
+    ] {
+        assert_eq!(display_label(id), label, "{id}");
+    }
+}
+
+#[test]
+fn bundled_catalog_is_well_formed() {
+    let catalog = bundled_catalog();
+    assert!(
+        catalog
+            .iter()
+            .any(|m| m.provider == "claude" && m.model == "claude-opus-5-5")
+    );
+    for entry in catalog {
+        assert_eq!(normalize_provider(&entry.provider), entry.provider);
+        assert!(ModelRef::parse(&format!("{}/{}", entry.provider, entry.model)).is_ok());
+    }
+}
+
+#[test]
+fn available_models_only_lists_connected_providers() {
+    let models = available_models(&config(""), &no_api());
+    assert!(
+        models
+            .iter()
+            .any(|m| m.model_ref == "claude/claude-opus-5-5")
+    );
+    assert!(models.iter().all(|m| m.provider != "codex"));
+    let opus = find(&models, "claude/claude-opus-5-5");
+    assert_eq!(opus.label, "Opus 5.5");
+    assert_eq!(opus.driver, Some(Driver::Claude));
+    assert_eq!(opus.sources, [ModelSource::Bundled]);
+    assert_eq!(opus.efforts, ["low", "medium", "high", "xhigh", "max"]);
+}
+
+#[test]
+fn api_ids_are_added_for_connected_providers_only() {
+    let api = BTreeMap::from([
+        (
+            "openrouter".to_string(),
+            vec!["openai/gpt-x".to_string(), "b/model".to_string()],
+        ),
+        ("codex".to_string(), vec!["ignored".to_string()]),
+        ("claude".to_string(), vec!["claude-opus-5-5".to_string()]),
+    ]);
+    let models = available_models(&config(""), &api);
+    let routed = find(&models, "openrouter/openai/gpt-x");
+    assert_eq!(routed.model, "openai/gpt-x");
+    assert_eq!(routed.sources, [ModelSource::Api]);
+    assert!(models.iter().all(|m| m.model != "ignored"));
+    assert_eq!(
+        find(&models, "claude/claude-opus-5-5").sources,
+        [ModelSource::Bundled, ModelSource::Api]
+    );
+    // provider 順、そのなかでカタログ順 → 名前順。
+    let order: Vec<_> = models.iter().map(|m| m.provider.as_str()).collect();
+    let mut sorted = order.clone();
+    sorted.sort();
+    assert_eq!(order, sorted);
+    let routed: Vec<_> = models
+        .iter()
+        .filter(|m| m.provider == "openrouter")
+        .map(|m| m.model.as_str())
+        .collect();
+    assert_eq!(routed, ["b/model", "openai/gpt-x"]);
+}
+
+#[test]
+fn config_only_models_and_labels() {
+    let extra = "
+models:
+  claude/claude-opus-5-5: {label: Big one}
+  claude/custom-1: {effort: high, cost: low}
+  codex/not-connected: {}
+";
+    let models = available_models(&config(extra), &no_api());
+    assert_eq!(find(&models, "claude/claude-opus-5-5").label, "Big one");
+    let custom = find(&models, "claude/custom-1");
+    assert_eq!(custom.sources, [ModelSource::Config]);
+    assert_eq!(custom.label, "custom-1");
+    assert_eq!(custom.effort.as_deref(), Some("high"));
+    assert_eq!(custom.cost, Some(Cost::Low));
+    assert!(models.iter().all(|m| m.model != "not-connected"));
+}
+
+#[test]
+fn nested_model_ids_resolve_and_round_trip() {
+    let extra = "models:\n  openrouter/openai/gpt-x: {label: Routed, context_window: 1000}\n";
+    let config = config(extra);
+    assert_eq!(
+        resolve_connection(&config, "openrouter/openai/gpt-x", "host").unwrap(),
+        "router"
+    );
+    assert_eq!(
+        context_window_for(&config, "router", "openai/gpt-x"),
+        Some(1000)
+    );
+    let saved = config.to_yaml_string().unwrap();
+    assert_eq!(ConfigV2::from_yaml_str(&saved).unwrap(), config);
+}
+
+#[test]
+fn two_connections_of_one_provider_need_an_explicit_choice() {
+    let two = "
+version: 2
+connections:
+  claude-cli: {driver: claude, provider: claude, auth: {kind: subscription}}
+  win-claude: {driver: claude, provider: claude, auth: {kind: subscription}}
+places:
+  host: {on: host}
+";
+    let config = ConfigV2::from_yaml_str(two).unwrap();
+    let message = resolve_connection(&config, "claude/claude-opus-5-5", "host")
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("claude-cli, win-claude"), "{message}");
+    assert!(
+        message.contains("models.claude/claude-opus-5-5.connections"),
+        "{message}"
+    );
+    let chosen = ConfigV2::from_yaml_str(&format!(
+        "{two}models:\n  claude/claude-opus-5-5: {{connections: [win-claude, claude-cli]}}\n"
+    ))
+    .unwrap();
+    assert_eq!(
+        resolve_connection(&chosen, "claude/claude-opus-5-5", "host").unwrap(),
+        "win-claude"
+    );
+}
+
+#[test]
+fn engines_section_points_at_models() {
+    let source = format!("{BASE}engines:\n  opus: {{provider: claude, model: x}}\n");
+    let message = ConfigV2::from_yaml_str(&source).unwrap_err().to_string();
+    assert!(message.contains("engines"), "{message}");
+    assert!(message.contains("models"), "{message}");
+}
+
+#[test]
+fn model_override_keys_and_values_are_validated() {
+    for (extra, reason) in [
+        ("models:\n  not-a-ref: {}\n", "model reference"),
+        (
+            "models:\n  claude/x: {context_window: 0}\n",
+            "context_window",
+        ),
+        (
+            "models:\n  claude/x: {connections: [missing]}\n",
+            "connection",
+        ),
+        ("models:\n  claude/x: {efforts: [low, nope]}\n", "effort"),
+        (
+            "models:\n  claude/x: {connections: [claude-cli, router]}\n",
+            "share one driver",
+        ),
+    ] {
+        let error = ConfigV2::from_yaml_str(&format!("{BASE}{extra}")).unwrap_err();
+        assert!(error.to_string().contains(reason), "{extra}: {error}");
+    }
+}
+
+#[test]
+fn combination_alias_takes_model_and_effort() {
+    let config = config("models:\n  claude/claude-opus-5-5: {effort: medium}\n");
+    let pick = |effort| {
+        combination_alias(
+            &config,
+            &Combination {
+                model: "claude/claude-opus-5-5",
+                effort,
+                toolset: None,
+                place: "host",
+                approval: None,
+            },
+        )
+    };
+    let alias = pick(None).unwrap();
+    assert_eq!(alias.model, "claude-opus-5-5");
+    assert_eq!(alias.reasoning_effort.as_deref(), Some("medium"));
+    assert_eq!(
+        pick(Some("max")).unwrap().reasoning_effort.as_deref(),
+        Some("max")
+    );
+    assert!(pick(Some("minimal")).is_err());
+    assert_eq!(
+        adhoc_alias_name(&Combination {
+            model: "openrouter/openai/gpt-x",
+            effort: Some("low"),
+            toolset: Some("coding"),
+            place: "host",
+            approval: None
+        }),
+        "adhoc:openrouter/openai/gpt-x/coding/host@low"
+    );
+}
+
+#[test]
+fn model_place_matrix_covers_listed_models() {
+    let matrix = model_place_matrix(&config(""), &no_api());
+    assert_eq!(
+        matrix["claude/claude-opus-5-5"]["host"],
+        Ok("claude-cli".into())
+    );
+}
+
+#[test]
+fn presets_are_listed_from_strict_to_open() {
+    let order: Vec<_> = PRESETS.iter().map(|row| row.id).collect();
+    assert_eq!(
+        order,
+        [
+            PresetId::ReadOnly,
+            PresetId::AskAll,
+            PresetId::EditAuto,
+            PresetId::EditAutoAsk,
+            PresetId::Full
+        ]
+    );
+    assert_eq!(DEFAULT_PRESET, PresetId::EditAutoAsk);
+    for row in PRESETS {
+        assert_eq!(ApprovalPolicy::preset(row.id), row.policy);
+    }
+}
+
+#[test]
+fn compose_model_is_a_reference_or_an_existing_combo() {
+    let flat = "aliases:\n  base: {connection: claude-cli, model: m}\n";
+    let pool = "pools:\n  fast: {candidates: [{model: claude/m}]}\n";
+    let alias =
+        |model: &str| format!("{flat}  dev: {{compose: {{model: {model}, place: host}}}}\n");
+    // combo を指す compose alias は展開されず、そのまま検証を通る。
+    let config = config(&format!("{pool}{}", alias("fast")));
+    assert!(config.aliases["dev"].connection.is_empty());
+    for bad in ["nope", "claude/"] {
+        let source = format!("{BASE}{pool}{}", alias(bad));
+        assert!(ConfigV2::from_yaml_str(&source).is_err(), "{bad}");
+    }
+    let old = format!("{BASE}aliases:\n  dev: {{compose: {{engine: x, place: host}}}}\n");
+    let message = ConfigV2::from_yaml_str(&old).unwrap_err().to_string();
+    assert!(message.contains("`models`"), "{message}");
+}
+
+#[test]
+fn model_ref_rejects_surrounding_whitespace() {
+    for bad in [
+        " claude/x",
+        "claude /x",
+        "claude/ x",
+        "claude/x ",
+        "claude/x\n",
+    ] {
+        assert!(ModelRef::parse(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn provider_aliases_match_connections_and_override_keys() {
+    let source = "
+version: 2
+connections:
+  anth: {driver: claude, provider: anthropic, auth: {kind: subscription}}
+places:
+  host: {on: host}
+models:
+  anthropic/x: {label: Aliased, effort: low}
+";
+    let config = ConfigV2::from_yaml_str(source).unwrap();
+    assert_eq!(
+        resolve_connection(&config, "claude/x", "host").unwrap(),
+        "anth"
+    );
+    let listed = available_models(&config, &no_api());
+    let x = find(&listed, "claude/x");
+    assert_eq!(x.label, "Aliased");
+    assert_eq!(x.effort.as_deref(), Some("low"));
+    // 別名違いの同じモデルを 2 つ書くと、どちらが効くか決まらないので弾く。
+    let twice = format!("{source}  claude/x: {{label: Again}}\n");
+    let message = ConfigV2::from_yaml_str(&twice).unwrap_err().to_string();
+    assert!(message.contains("duplicates"), "{message}");
+}
+
+#[test]
+fn team_models_must_be_refs_or_known_combos() {
+    let team = |model: &str| {
+        format!(
+            "{BASE}pools:\n  fast: {{candidates: [{{model: claude/m}}]}}\ntoolsets:\n  t: {{team: {{models: [{model}], toolsets: [], places: [host]}}}}\n"
+        )
+    };
+    assert!(ConfigV2::from_yaml_str(&team("fast")).is_ok());
+    assert!(ConfigV2::from_yaml_str(&team("claude/m")).is_ok());
+    for bad in ["unknown", "claude/", "' claude/m'"] {
+        let message = ConfigV2::from_yaml_str(&team(bad)).unwrap_err().to_string();
+        assert!(message.contains("team.models"), "{bad}: {message}");
+    }
+}
+
+#[test]
+fn same_provider_connections_on_different_machines_are_not_ambiguous() {
+    let source = "
+version: 2
+connections:
+  local-claude: {driver: claude, provider: claude, on: local, auth: {kind: subscription}}
+  win-claude: {driver: claude, provider: claude, on: 'child:win', auth: {kind: subscription}}
+places:
+  host: {on: host}
+  win: {on: 'child:win'}
+";
+    let config = ConfigV2::from_yaml_str(source).unwrap();
+    assert_eq!(
+        resolve_connection(&config, "claude/claude-opus-5-5", "host").unwrap(),
+        "local-claude"
+    );
+    assert_eq!(
+        resolve_connection(&config, "claude/claude-opus-5-5", "win").unwrap(),
+        "win-claude"
+    );
+}
+
+#[test]
+fn default_effort_prefers_the_override_then_the_request_then_nothing() {
+    // カタログに無いモデルで、上書きの既定 → 明示指定 → 何も無し、の順を確かめる。
+    let config = config("models:\n  claude/claude-future-9: {effort: medium}\n");
+    let alias = |model: &str, effort: Option<&str>| {
+        combination_alias(
+            &config,
+            &Combination {
+                model,
+                effort,
+                toolset: None,
+                place: "host",
+                approval: None,
+            },
+        )
+        .unwrap()
+        .reasoning_effort
+    };
+    assert_eq!(
+        alias("claude/claude-future-9", None).as_deref(),
+        Some("medium")
+    );
+    assert_eq!(
+        alias("claude/claude-future-9", Some("high")).as_deref(),
+        Some("high")
+    );
+    assert_eq!(alias("claude/claude-future-8", None), None);
+}
+
+#[test]
+fn override_effort_errors_name_the_problem() {
+    let message = ConfigV2::from_yaml_str(&format!("{BASE}models:\n  codex/x: {{effort: high}}\n"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("needs a connection for provider \"codex\""),
+        "{message}"
+    );
+    let message = ConfigV2::from_yaml_str(&format!(
+        "{BASE}models:\n  claude/x: {{effort: low, efforts: [high, max]}}\n"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(message.contains("one of its efforts"), "{message}");
+    assert!(
+        ConfigV2::from_yaml_str(&format!(
+            "{BASE}models:\n  claude/x: {{effort: high, efforts: [high, max]}}\n"
+        ))
+        .is_ok()
+    );
+}
+
+#[test]
+fn team_frame_matches_models_by_canonical_provider() {
+    let config =
+        config("toolsets:\n  t: {team: {models: [anthropic/x], toolsets: [t], places: [host]}}\n");
+    let frame = config.toolsets["t"].team.as_ref().unwrap();
+    let request = |model: &str| delegation::ComposeRequest {
+        model: model.into(),
+        effort: None,
+        toolset: Some("t".into()),
+        place: "host".into(),
+        approval: None,
+    };
+    assert!(delegation::check_compose(&config, frame, &request("claude/x")).is_ok());
+    assert!(delegation::check_compose(&config, frame, &request("claude/y")).is_err());
+}

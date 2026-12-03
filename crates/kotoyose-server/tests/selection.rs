@@ -1,4 +1,4 @@
-//! Console の選択 (engine / toolset / place) と承認の上書きが、管理 API の turn だけで働くことを確かめる。
+//! Console の選択 (model / toolset / place) と承認の上書きが、管理 API の turn だけで働くことを確かめる。
 use async_trait::async_trait;
 use axum::{
     Router,
@@ -8,8 +8,8 @@ use axum::{
 use http_body_util::BodyExt;
 use kotoyose_domain::approval::{ApprovalPolicy, DEFAULT_PRESET, PresetId, TurnApproval};
 use kotoyose_domain::{
-    Alias, AuthConfig, ClientPolicy, ConfigV2, Connection, DataPolicy, Driver, Engine, Machine,
-    Place, Placement, Surface, Toolset, TurnEvent,
+    Alias, AuthConfig, ClientPolicy, ConfigV2, Connection, DataPolicy, Driver, Machine, Place,
+    Placement, Surface, Toolset, TurnEvent,
 };
 use kotoyose_runtime::{AgentDriver, RuntimeError, TurnRequest, TurnStream};
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
@@ -63,7 +63,7 @@ fn state(config: ConfigV2) -> (Arc<AppState>, Arc<Capture>) {
     (state, capture)
 }
 
-/// 接続 `local` (Claude driver) と、engine `opus`、場所 `host` (roots 付き) と `cloud` (child のみ) を持つ設定。
+/// 接続 `local` (Claude driver) と、モデル `claude/claude-opus-5-5` (同梱カタログ)、場所 `host` (roots 付き) と `cloud` (child のみ) を持つ設定。
 fn config(host_roots: &[String]) -> ConfigV2 {
     let mut config = ConfigV2::default();
     config.connections.insert(
@@ -78,20 +78,6 @@ fn config(host_roots: &[String]) -> ConfigV2 {
             provider: None,
             data_policy: DataPolicy::NoTraining,
             show_quota: false,
-        },
-    );
-    config.engines.insert(
-        "opus".into(),
-        Engine {
-            provider: "claude".into(),
-            model: "claude-opus-5-5".into(),
-            label: None,
-            description: None,
-            effort: None,
-            efforts: Vec::new(),
-            context_window: None,
-            connections: Vec::new(),
-            cost: None,
         },
     );
     config.toolsets.insert("coding".into(), Toolset::default());
@@ -195,7 +181,7 @@ async fn adhoc_selection_runs_materialized_alias() {
             "stream": true,
             "cwd": ws_text,
             "messages": message(),
-            "selection": {"engine": "opus", "toolset": "coding", "place": "host"}
+            "selection": {"model": "claude/claude-opus-5-5", "toolset": "coding", "place": "host"}
         })),
     )
     .await;
@@ -211,7 +197,7 @@ async fn adhoc_selection_runs_materialized_alias() {
         TurnApproval::Policy(ApprovalPolicy::preset(DEFAULT_PRESET))
     );
 
-    let name = "adhoc:opus/coding/host";
+    let name = "adhoc:claude/claude-opus-5-5/coding/host";
     let detail = state
         .sessions
         .get_session_detail("conversation", None, None, Some("admin"))
@@ -228,7 +214,7 @@ async fn adhoc_selection_runs_materialized_alias() {
         .get_session_settings("conversation")
         .await
         .expect("settings");
-    assert_eq!(settings.engine.as_deref(), Some("opus"));
+    assert_eq!(settings.model.as_deref(), Some("claude/claude-opus-5-5"));
     assert_eq!(settings.toolset.as_deref(), Some("coding"));
     assert_eq!(settings.place.as_deref(), Some("host"));
     assert_eq!(settings.alias, None);
@@ -244,7 +230,7 @@ async fn selection_requires_place() {
         admin_turn(json!({
             "model": "opus",
             "messages": message(),
-            "selection": {"engine": "opus"}
+            "selection": {"model": "claude/claude-opus-5-5"}
         })),
     )
     .await;
@@ -254,25 +240,25 @@ async fn selection_requires_place() {
 }
 
 #[tokio::test]
-async fn selection_effort_outside_engine_steps_422() {
+async fn selection_effort_outside_model_steps_422() {
     let (state, capture) = state(config(&[]));
     let app = build_router(state);
 
-    // Claude の engine は minimal を受け付けない。
+    // Claude のモデルは minimal を受け付けない。
     let response = send(
         &app,
         admin_turn(json!({
             "model": "opus",
             "reasoning_effort": "minimal",
             "messages": message(),
-            "selection": {"engine": "opus", "place": "host"}
+            "selection": {"model": "claude/claude-opus-5-5", "place": "host"}
         })),
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         detail_of(response).await,
-        "reasoning_effort is not offered by engine 'opus'"
+        "effort 'minimal' is not offered by model 'claude/claude-opus-5-5'"
     );
     assert!(capture.is_empty());
 }
@@ -282,20 +268,20 @@ async fn unresolvable_selection_422_with_reason() {
     let (state, capture) = state(config(&[]));
     let app = build_router(state);
 
-    // 場所 cloud には engine を動かせる接続がない。
+    // 場所 cloud にはモデルを動かせる接続がない。
     let response = send(
         &app,
         admin_turn(json!({
             "model": "opus",
             "messages": message(),
-            "selection": {"engine": "opus", "place": "cloud"}
+            "selection": {"model": "claude/claude-opus-5-5", "place": "cloud"}
         })),
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let detail = detail_of(response).await;
     assert!(
-        detail.contains("no connection for engine"),
+        detail.contains("no connection for model"),
         "unexpected reason: {detail}"
     );
     assert!(capture.is_empty());
@@ -318,7 +304,7 @@ async fn v1_ignores_selection() {
             json!({
                 "model": "dev",
                 "messages": message(),
-                "selection": {"engine": "opus", "place": "host"}
+                "selection": {"model": "claude/claude-opus-5-5", "place": "host"}
             }),
             Some(&token),
         ),
@@ -333,7 +319,7 @@ async fn v1_ignores_selection() {
             .get_session_settings("conversation")
             .await
             .expect("settings")
-            .engine
+            .model
             .is_none()
     );
 }
@@ -353,7 +339,7 @@ async fn v1_cannot_name_adhoc_alias() {
         &app,
         post(
             "/v1/chat/completions",
-            json!({"model": "adhoc:opus/-/host", "messages": message()}),
+            json!({"model": "adhoc:claude/claude-opus-5-5/-/host", "messages": message()}),
             Some(&token),
         ),
     )
@@ -389,7 +375,7 @@ async fn session_approval_override_for_alias_mode() {
         .expect("settings");
     assert_eq!(settings.approval.as_deref(), Some("full"));
     assert_eq!(settings.alias.as_deref(), Some("fast"));
-    assert_eq!(settings.engine, None);
+    assert_eq!(settings.model, None);
     assert_eq!(settings.toolset, None);
 }
 

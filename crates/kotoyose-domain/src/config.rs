@@ -1,7 +1,7 @@
 use crate::{
     DomainError,
     approval::PresetId,
-    components::{Compose, Engine, Place, TeamFrame, Toolset},
+    components::{Compose, ModelOverride, Place, TeamFrame, Toolset},
 };
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, collections::BTreeMap};
@@ -19,7 +19,8 @@ pub struct ConfigV2 {
     #[serde(default)]
     pub aliases: BTreeMap<String, Alias>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub engines: BTreeMap<String, Engine>,
+    /// モデル参照 (`<provider>/<model>`) をキーにした上書き。
+    pub models: BTreeMap<String, ModelOverride>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub toolsets: BTreeMap<String, Toolset>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -44,7 +45,7 @@ impl Default for ConfigV2 {
             version: 2,
             connections: BTreeMap::new(),
             aliases: BTreeMap::new(),
-            engines: BTreeMap::new(),
+            models: BTreeMap::new(),
             toolsets: BTreeMap::new(),
             places: BTreeMap::new(),
             pools: BTreeMap::new(),
@@ -241,12 +242,20 @@ impl SkillsMode {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
-/// Alias または pool の候補。候補は非空で、循環参照を許可しない。
+/// Combo (設定キーは `pools`)。モデルの並びで、先頭から順に試す。候補は非空で入れ子にしない。
 pub struct Pool {
     /// 制限された候補を除外する秒数。未設定時は 30 秒。
     pub cooldown_seconds: Option<u64>,
-    pub candidates: Vec<String>,
+    pub candidates: Vec<ComboCandidate>,
     pub description: Option<String>,
+}
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+/// Combo の候補。`model` はモデル参照 (`<provider>/<model>`)、`effort` は省略時にモデルの既定。
+pub struct ComboCandidate {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -312,6 +321,8 @@ pub fn valid_slug(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
 }
 
+const ENGINES_REPLACED: &str = "`engines` was replaced by `models` in 2.2: reference models as \"<provider>/<model>\" and put overrides under `models:`";
+
 impl ConfigV2 {
     /// 正の整数で指定された承認待機上限を秒で返す。省略時は None を返す。
     pub fn approval_timeout_seconds(&self) -> Result<Option<u64>, DomainError> {
@@ -333,8 +344,11 @@ impl ConfigV2 {
     /// YAML を解析して不変条件も検証する。エラーには入力値を含めない。
     pub fn from_yaml_str(input: &str) -> Result<Self, DomainError> {
         let config = serde_yaml_ng::from_str(input).map_err(|error| {
-            let message = if error.to_string().contains(crate::alias_serde::MIXED_FIELDS) {
+            let text = error.to_string();
+            let message = if text.contains(crate::alias_serde::MIXED_FIELDS) {
                 crate::alias_serde::MIXED_FIELDS
+            } else if text.contains("unknown field `engine") {
+                ENGINES_REPLACED
             } else {
                 "invalid v2 YAML schema"
             };

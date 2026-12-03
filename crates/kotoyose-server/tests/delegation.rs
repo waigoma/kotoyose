@@ -94,8 +94,8 @@ version: 2
 connections:
   local: {driver: openai, auth: {kind: local_llm, base_url: 'http://localhost:9'}}
   gpu: {driver: openai, auth: {kind: local_llm, base_url: 'http://localhost:9'}, on: 'child:gpu'}
-engines:
-  fast: {provider: openai, model: m-fast, cost: low, efforts: [low, high]}
+models:
+  openai/m-fast: {cost: low, efforts: [low, high]}
 places:
   host: {on: host, cwd: ROOT/a, roots: [ROOT]}
   cloud: {on: 'child:gpu', roots: [/srv]}
@@ -103,19 +103,20 @@ toolsets:
   coding:
     approval: edit-auto-ask
     delegates: [worker, reader, group, remote, writer, looker]
-    team: {engines: [fast], toolsets: [coding, ro], places: [host], max_approval: edit-auto-ask}
+    team: {models: [openai/m-fast], toolsets: [coding, ro], places: [host], max_approval: edit-auto-ask}
   ro: {approval: read-only}
   work: {approval: edit-auto-ask}
 aliases:
-  boss: {compose: {engine: fast, toolset: coding, place: host}}
+  boss: {compose: {model: openai/m-fast, toolset: coding, place: host}}
   worker: {connection: local, model: m-worker, surface: write}
   reader: {connection: local, model: m-reader}
   idler: {connection: local, model: m-idle}
   remote: {connection: gpu, model: m-remote, place: 'child:gpu', surface: write}
-  writer: {compose: {engine: fast, toolset: work, place: host}}
-  looker: {compose: {engine: fast, toolset: ro, place: host}}
+  writer: {compose: {model: openai/m-fast, toolset: work, place: host}}
+  looker: {compose: {model: openai/m-fast, toolset: ro, place: host}}
+  group: {compose: {model: grp, toolset: work, place: host}}
 pools:
-  group: {candidates: [worker, reader]}
+  grp: {candidates: [{model: openai/m-fast}]}
 clients:
   caller: {aliases: [worker, idler], places: [local], max_surface: write}
 ";
@@ -127,11 +128,16 @@ struct Harness {
 }
 
 fn harness() -> Harness {
+    harness_with(str::to_owned)
+}
+
+/// YAML を差し替えてから設定を読む。
+fn harness_with(edit: impl FnOnce(&str) -> String) -> Harness {
     let root = tempfile::tempdir().unwrap();
     for dir in ["a", "b"] {
         std::fs::create_dir(root.path().join(dir)).unwrap();
     }
-    let yaml = YAML.replace("ROOT", root.path().to_str().unwrap());
+    let yaml = edit(YAML).replace("ROOT", root.path().to_str().unwrap());
     let config = ConfigV2::from_yaml_str(&yaml).unwrap();
     let script = Arc::new(Script::default());
     let drivers: HashMap<String, Arc<dyn AgentDriver>> =
@@ -247,7 +253,8 @@ fn named(name: &str, task: &str) -> AgentCall {
 
 fn compose(toolset: Option<&str>, approval: Option<kotoyose_domain::approval::PresetId>) -> Target {
     Target::Compose(ComposeRequest {
-        engine: "fast".into(),
+        model: "openai/m-fast".into(),
+        effort: None,
         toolset: toolset.map(Into::into),
         place: "host".into(),
         approval,
@@ -411,15 +418,78 @@ async fn list_shows_cards_with_efforts_and_the_team_frame() {
         json!(["none", "minimal", "low", "medium", "high"])
     );
     assert_eq!(listed["team"]["max_approval"], "edit-auto-ask");
-    assert_eq!(listed["team"]["engines"][0]["name"], "fast");
+    assert_eq!(listed["team"]["models"][0]["model_ref"], "openai/m-fast");
     assert_eq!(
-        listed["team"]["engines"][0]["efforts"],
+        listed["team"]["models"][0]["efforts"],
         json!(["low", "high"])
     );
     assert_eq!(
         listed["team"]["places"][0],
         json!({"name": "host", "on": "host"})
     );
+}
+
+/// combo の候補として動く親は、保存された alias を持たない。toolset の team と delegates を候補の組み合わせから引き直す。
+#[tokio::test]
+async fn a_combo_candidate_parent_keeps_the_toolset_team_and_delegates() {
+    let h = harness();
+    let parent = h.parent("combo-parent", false);
+    let grant = h
+        .state
+        .delegation
+        .issue(GrantSpec {
+            owner: "admin".into(),
+            policy: None,
+            parent_alias: "adhoc:openai/m-fast/coding/host".into(),
+            parent_conversation_key: "combo-parent".into(),
+            approvals: false,
+            parent_compose: Some(ComposeRequest {
+                model: "openai/m-fast".into(),
+                effort: None,
+                toolset: Some("coding".into()),
+                place: "host".into(),
+                approval: None,
+            }),
+            origin: TurnOrigin::Direct,
+        })
+        .unwrap();
+    h.state.delegation.attach(&grant, parent.turn.clone());
+    let listed = h
+        .state
+        .delegation
+        .list(&h.state, &Caller::Grant(grant))
+        .await
+        .unwrap();
+    assert_eq!(listed["team"]["models"][0]["model_ref"], "openai/m-fast");
+    let names: Vec<_> = listed["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|agent| agent["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(names.contains(&"worker".to_owned()), "{names:?}");
+}
+
+#[tokio::test]
+async fn composing_a_combo_with_an_effort_is_refused() {
+    let h = harness();
+    let parent = h.parent("parent", false);
+    let call = AgentCall {
+        effort: None,
+        ..named("ignored", "task")
+    };
+    let call = AgentCall {
+        target: Target::Compose(ComposeRequest {
+            model: "grp".into(),
+            effort: Some("low".into()),
+            toolset: Some("work".into()),
+            place: "host".into(),
+            approval: None,
+        }),
+        ..call
+    };
+    let message = error(h.ask(&parent.caller(), call).await);
+    assert!(message.contains("a combo takes no effort"), "{message}");
 }
 
 #[tokio::test]
@@ -433,15 +503,16 @@ async fn compose_within_frame_runs_adhoc_child_and_mirrors_compose() {
     let result = h.ask(&parent.caller(), call).await.unwrap();
     assert_eq!(result["text"], "ok:compose me");
     let request = &h.script.requests()[0];
-    assert_eq!(request.alias_name, "adhoc:fast/ro/host");
+    assert_eq!(request.alias_name, "adhoc:openai/m-fast/ro/host");
     let events = events_of(&parent.turn).await;
     match &events[0] {
         TurnEvent::SubagentProgress { alias, compose, .. } => {
-            assert_eq!(alias, "fast");
+            assert_eq!(alias, "openai/m-fast");
             assert_eq!(
                 compose.as_ref().unwrap(),
                 &ComposeRequest {
-                    engine: "fast".into(),
+                    model: "openai/m-fast".into(),
+                    effort: None,
                     toolset: Some("ro".into()),
                     place: "host".into(),
                     approval: Some(kotoyose_domain::approval::PresetId::ReadOnly),
@@ -453,7 +524,8 @@ async fn compose_within_frame_runs_adhoc_child_and_mirrors_compose() {
     // 枠の外と、枠より緩い承認は断る。
     let outside = AgentCall {
         target: Target::Compose(ComposeRequest {
-            engine: "fast".into(),
+            model: "openai/m-fast".into(),
+            effort: None,
             toolset: None,
             place: "cloud".into(),
             approval: None,
@@ -778,14 +850,10 @@ async fn cwd_outside_place_roots_is_refused() {
     // `..` で root の外へ出る指定も、正規化したうえで断る。
     let up = at(named("writer", "x"), &format!("{}/../..", h.dir("a")));
     assert!(error(h.ask(&caller, up).await).ends_with("is outside the place roots"));
-    // Place を持たない旧 alias や pool は cwd を受け付けない。
+    // Place を持たない旧 alias は cwd を受け付ける場所が無い。
     assert_eq!(
         error(h.ask(&caller, at(named("worker", "x"), &h.dir("a"))).await),
         "worker has no place with folder roots; cwd is not accepted"
-    );
-    assert_eq!(
-        error(h.ask(&caller, at(named("group", "x"), &h.dir("a"))).await),
-        "group has no place with folder roots; cwd is not accepted"
     );
     // roots の内側なら通り、子には正規化した cwd が渡る。
     h.ask(&caller, at(named("writer", "in"), &h.dir("b")))
@@ -816,7 +884,7 @@ async fn effort_is_checked_against_the_target_and_passed_on() {
     };
     assert_eq!(
         error(h.ask(&caller, with(composed, "max")).await),
-        "effort \"max\" is not offered by fast; choose one of: low, high"
+        "effort \"max\" is not offered by openai/m-fast; choose one of: low, high"
     );
     assert_eq!(
         error(h.ask(&caller, with(named("group", "x"), "low")).await),
@@ -1080,4 +1148,44 @@ async fn a_dropped_ask_cancels_the_child_and_returns_the_slot() {
         .await
         .unwrap();
     assert_eq!(result["text"], "ok:after");
+}
+
+/// 動かせる候補が無い combo の 503 は、API キーの呼び出し側に候補の理由を見せない。
+#[tokio::test]
+async fn an_unrunnable_combo_hides_its_reasons_from_api_key_callers() {
+    let h = harness_with(|yaml| {
+        yaml.replace(
+            "  cloud: {on: 'child:gpu', roots: [/srv]}",
+            "  cloud: {on: 'child:gpu', roots: [/srv]}\n  nowhere: {on: 'child:nowhere'}",
+        )
+        .replace(
+            "  group: {compose",
+            "  dead: {compose: {model: deadcombo, toolset: ro, place: nowhere}}\n  group: {compose",
+        )
+        .replace(
+            "pools:\n",
+            "pools:\n  deadcombo: {candidates: [{model: openai/m-fast}]}\n",
+        )
+        .replace(
+            "caller: {aliases: [worker, idler]",
+            "caller: {aliases: [worker, idler, dead]",
+        )
+        .replace(
+            "delegates: [worker, reader,",
+            "delegates: [dead, worker, reader,",
+        )
+    });
+    let key = Caller::ApiKey {
+        name: "caller".into(),
+        policy: h.state.config.read().await.clients["caller"].clone(),
+    };
+    let message = error(h.ask(&key, named("dead", "hi")).await);
+    assert_eq!(message, "no available combo members");
+    // 管理者が起こした親には、理由が付く。
+    let parent = h.parent("p", false);
+    let message = error(h.ask(&parent.caller(), named("dead", "hi")).await);
+    assert!(
+        message.starts_with("no available combo members: "),
+        "{message}"
+    );
 }

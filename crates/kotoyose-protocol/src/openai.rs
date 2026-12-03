@@ -201,11 +201,14 @@ pub struct ChatCompletionRequest {
     pub selection: Option<TurnSelection>,
 }
 
-/// Console のターンで選ぶ組み合わせ。engine を指定すると place が必要になる。
+/// Console のターンで選ぶ組み合わせ。model を指定すると place が必要になる。
+/// `model` はモデル参照 (`<provider>/<model>`) か combo 名。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TurnSelection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub engine: Option<String>,
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toolset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -219,7 +222,8 @@ pub struct TurnSelection {
 impl From<kotoyose_domain::delegation::ComposeRequest> for TurnSelection {
     fn from(request: kotoyose_domain::delegation::ComposeRequest) -> Self {
         Self {
-            engine: Some(request.engine),
+            model: Some(request.model),
+            effort: request.effort,
             toolset: request.toolset,
             place: Some(request.place),
             approval: request.approval,
@@ -442,6 +446,17 @@ pub fn turn_event_to_sse(
             }
             frame
         }
+        TurnEvent::RunTarget {
+            model_ref,
+            connection,
+            combo,
+        } => json!({
+            "object": "kotoyose.event",
+            "kind": "run_target",
+            "model_ref": model_ref,
+            "connection": connection,
+            "combo": combo,
+        }),
         TurnEvent::Usage {
             prompt_tokens,
             completion_tokens,

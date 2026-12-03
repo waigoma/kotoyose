@@ -91,11 +91,12 @@ export function projectSelection(project) {
   if (place) selection.place = place;
   const folder = str(project.folder);
   if (folder) selection.folder = folder;
-  const engine = str(project.engine);
-  if (engine) {
+  const model = str(project.model);
+  if (model) {
     selection.mode = "compose";
     selection.alias = null;
-    selection.engine = engine;
+    selection.model = model;
+    selection.effort = str(project.effort) || null;
   }
   const toolset = str(project.toolset);
   if (toolset) selection.toolset = toolset;

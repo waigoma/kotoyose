@@ -95,9 +95,13 @@ fn suggest_components_prints_yaml_and_never_writes_the_input() {
     // 入力ファイルは読むだけで、書き換えない。
     assert_eq!(after, source);
     let printed: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&output.stdout).unwrap();
-    assert_eq!(printed["compose"]["fast"]["engine"], "vendor-model-1");
+    assert_eq!(
+        printed["compose"]["fast"]["model"],
+        "example/Vendor/Model-1"
+    );
     assert_eq!(printed["compose"]["fast"]["place"], "host");
-    assert_eq!(printed["engines"]["vendor-model-1"]["provider"], "example");
+    // 接続が一意なので上書きは要らない。
+    assert!(printed["models"].as_mapping().unwrap().is_empty());
     // 不正な設定は何も出さずに失敗する。
     assert!(!rejected.status.success());
     assert!(rejected.stdout.is_empty());

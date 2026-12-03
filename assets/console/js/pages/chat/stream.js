@@ -4,7 +4,7 @@ import { errorLine } from "../../components/states.js";
 import { rowMeta } from "../../components/list.js";
 import { durationLabel, tokenPair } from "../../core/format.js";
 import { renderMarkdown } from "../../components/markdown.js";
-import { derivePromptTitle, handoffBlockedReason, newConversationKey, replaceChatHash, savePreferredModel } from "./helpers.js";
+import { runTargetLabel, derivePromptTitle, handoffBlockedReason, newConversationKey, replaceChatHash, savePreferredModel } from "./helpers.js";
 import { composeOutgoingContent } from "./attachments.js";
 import { buildToolTimeline, buildApprovalCard } from "./timeline.js";
 import { requestFields, validateSelection } from "./selection/selection-model.js";
@@ -30,7 +30,7 @@ function userMessage(rawText, attachments = []) {
 
 function turnMetaRow({ model, resolvedModel, usage, elapsed, sessionEvent }) {
   return rowMeta([
-    resolvedModel && resolvedModel !== model ? `${model} → ${resolvedModel}` : model,
+    [model, resolvedModel].filter((name, index, all) => name && !name.startsWith("adhoc:") && all.indexOf(name) === index).join(" → ") || null,
     usage ? el("span", { class: "mono" }, tokenPair(usage.prompt_tokens, usage.completion_tokens)) : null,
     el("span", { class: "mono" }, durationLabel(elapsed)),
     sessionEvent ? el("span", { class: "place-tag" }, sessionEvent) : null,
@@ -89,9 +89,9 @@ async function runForkTurn(chat, rawText) {
     chat.sourceProvider = null;
     chat.sourceRuntimeSessionId = null;
     chat.sessionLastModel = fields.model;
-    const { mode, alias, engine, place } = selection;
-    chat.lastRunTarget = { mode, name: alias ?? engine, place };
-    savePreferredModel(alias ?? engine);
+    const { mode, alias, model, place } = selection;
+    chat.lastRunTarget = { mode, name: mode === "alias" ? alias : model, place };
+    savePreferredModel(mode === "alias" ? alias : model);
     chat.resetSettingsBaseline(selection);
     chat.sessionTitle = title;
     chat.sessionCustomTitle = null;
@@ -121,8 +121,9 @@ function createTurnView(chat, conversationKey, record) {
   const approvalsWrap = el("div", { class: "chat-approvals-wrap" });
   const bodyWrap = el("div", { class: "chat-msg-bubble" });
   const metaWrap = el("div", { class: "chat-msg-meta" });
+  const target = el("div", { class: "chat-run-target small muted", hidden: true });
   const assistantNode = el("article", { class: "chat-msg chat-msg--assistant" },
-    timeline.node, approvalsWrap, bodyWrap, metaWrap);
+    target, timeline.node, approvalsWrap, bodyWrap, metaWrap);
   const userNode = record.prompt || record.attachments?.length
     ? userMessage(record.prompt || "", record.attachments || [])
     : null;
@@ -144,6 +145,9 @@ function createTurnView(chat, conversationKey, record) {
     wasLive: isLiveTurnStatus(record.status),
     finalized: false,
     sync(nextRecord) {
+      const label = runTargetLabel(nextRecord.runTarget, chat.catalog);
+      target.textContent = label ?? "";
+      target.hidden = !label;
       if ((nextRecord.thinking || "") !== this.renderedThinking) {
         this.renderedThinking = nextRecord.thinking || "";
         timeline.setThinking(this.renderedThinking);
@@ -214,8 +218,8 @@ function createTurnView(chat, conversationKey, record) {
         const endMs = typeof nextRecord.finishedAt === "number" ? nextRecord.finishedAt : Date.now();
         const elapsed = Math.max(0, endMs - startMs);
         const meta = turnMetaRow({
-          model: nextRecord.model,
-          resolvedModel: nextRecord.resolvedModel,
+          model: label ? null : nextRecord.model,
+          resolvedModel: label ? null : nextRecord.resolvedModel,
           usage: nextRecord.usage,
           elapsed,
           sessionEvent: nextRecord.sessionEvent,
@@ -376,9 +380,9 @@ export function mountStream(chat) {
     if (!chat.conversationKey) {
       chat.conversationKey = newConversationKey();
       chat.resetSettingsBaseline();
-      const { mode, alias, engine, place } = chat.selection;
-      chat.lastRunTarget = { mode, name: alias ?? engine, place };
-      savePreferredModel(chat.selection.alias ?? chat.selection.engine);
+      const { mode, alias, model, place } = chat.selection;
+      chat.lastRunTarget = { mode, name: mode === "alias" ? alias : model, place };
+      savePreferredModel(mode === "alias" ? alias : model);
       chat.sessionTitle = derivePromptTitle(rawText) || chat.conversationKey;
       replaceChatHash(chat.conversationKey);
     }

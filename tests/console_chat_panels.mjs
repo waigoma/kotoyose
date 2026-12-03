@@ -425,7 +425,7 @@ test("three_sends_in_one_conversation_no_duplicate_bubbles_and_picker_closes_on_
   const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const engine = main.all("button").find((b) => b.getAttribute("data-selection") === "engine");
+  const engine = main.all("button").find((b) => b.getAttribute("data-selection") === "model");
   await engine.fire("click");
   assert.equal(engine.getAttribute("aria-expanded"), "true");
 
@@ -606,20 +606,23 @@ test("stopped_turn_after_reload_shows_calm_stopped_and_no_failed_sidebar_badge",
   cleanup();
 });
 
-test("E1_E2_pool_turn_resolved_from_chunk_and_context_panel_not_available_wording", async () => {
+test("combo run target labels the turn without adding activity", async () => {
   resetMocks();
   const stream = createControlledStream("t-pool-live");
-  api.chatStream = async () => stream.response;
+  let request;
+  api.chatStream = async (body) => { request = body; return stream.response; };
 
   const loadCatalog = api.componentsCatalog;
   api.componentsCatalog = async () => ({
     ...await loadCatalog(),
-    pools: [{ name: "my-pool" }],
+    combos: [{ name: "my-pool" }],
+    places: [{ name: "local" }],
+    models: [{ model_ref: "claude/opus", provider: "claude", label: "Opus 5.5", places: { local: { connection: "cli" } } }],
   });
   const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const engine = main.all("button").find((b) => b.getAttribute("data-selection") === "engine");
+  const engine = main.all("button").find((b) => b.getAttribute("data-selection") === "model");
   await engine.fire("click");
   await main.all("button").find((b) => b.textContent === "my-pool").fire("click");
   const ta = main.all("textarea")[0];
@@ -628,12 +631,18 @@ test("E1_E2_pool_turn_resolved_from_chunk_and_context_panel_not_available_wordin
   await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
-  // Frame 0: turn_started with requested = pool name, no context_breakdown
-  stream.push({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-pool-live", requested: "my-pool" }, 0);
+  assert.equal(request.selection.model, "my-pool");
+  assert.equal(Object.hasOwn(request.selection, "effort"), false);
+  stream.push({ object: "kotoyose.event", kind: "run_target", model_ref: "claude/opus", connection: "cli", combo: "my-pool" }, 0);
+  await flush();
+  assert.equal(main.all("article").filter((node) => node.className.includes("chat-msg--assistant")).length, 1);
+  assert.equal(main.all("div").find((node) => node.className.includes("chat-run-target")).textContent, "my-pool → Opus 5.5");
+  // Frame 1: turn_started with requested = pool name, no context_breakdown
+  stream.push({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-pool-live", requested: "my-pool" }, 1);
   // Frame 1: role chunk with requested name
-  stream.push({ model: "my-pool", choices: [{ delta: { role: "assistant" } }] }, 1);
+  stream.push({ model: "my-pool", choices: [{ delta: { role: "assistant" } }] }, 2);
   // Frame 2: content chunk with resolved alias
-  stream.push({ model: "local-claude", choices: [{ delta: { content: "Pool reply." } }] }, 2);
+  stream.push({ model: "local-claude", choices: [{ delta: { content: "Pool reply." } }] }, 3);
   await flush();
 
   // E2: Context tab for pool turn shows "not available" wording, NOT "appears once a turn starts"
@@ -644,14 +653,14 @@ test("E1_E2_pool_turn_resolved_from_chunk_and_context_panel_not_available_wordin
   assert.ok(!ctxPanel.textContent.includes("appears once a turn starts"));
 
   // Complete turn and verify pool -> alias meta row + Trajectory model
-  stream.push("[DONE]", 3);
+  stream.push("[DONE]", 4);
   stream.close();
   await flush();
 
   await findTabs(main)[0].fire("click");
   await flush();
-  const metaEl = main.all("div").find((d) => d.className.includes("chat-msg-meta"));
-  assert.ok(metaEl?.textContent.includes("my-pool → local-claude"), `Expected 'my-pool → local-claude' in '${metaEl?.textContent}'`);
+  const metaEl = main.all("div").find((d) => d.className.includes("chat-run-target"));
+  assert.ok(metaEl?.textContent.includes("my-pool → Opus 5.5"), `Expected 'my-pool → local-claude' in '${metaEl?.textContent}'`);
 
   await findTabs(main)[1].fire("click");
   await flush();
@@ -898,4 +907,18 @@ test("F4_sidebar_reload_race_preserves_provisional_unless_in_list_or_ended_befor
   const sidebarList2 = main.all("div").find((d) => d.className.includes("chat-sidebar-list"));
   assert.ok(!sidebarList2.textContent.includes("Bg race"), "Provisional entry that ended before reload started must clear when omitted from newer reload");
   cleanup2();
+});
+
+test("a stored run target hydrates the historical turn without creating an activity row", async () => {
+  const { renderHistoricalTurn } = await load("pages/chat/timeline.js");
+  const [assistant] = renderHistoricalTurn({ id: 42, response: "Answer", model: "adhoc:fallback/-/local" }, {
+    catalog: { models: [{ model_ref: "claude/opus", label: "Opus 5.5" }] },
+    loadEvents: async () => [],
+  });
+  assert.doesNotMatch(assistant.textContent, /adhoc:/);
+  assert.equal(assistant.hydrateEvents([
+    { kind: "run_target", payload: { type: "run_target", model_ref: "claude/opus", combo: "fallback" } },
+  ]), true);
+  assert.equal(assistant.all("div").find((d) => d.className.includes("chat-run-target")).textContent, "fallback → Opus 5.5");
+  assert.equal(assistant.all("button").find((b) => b.className.includes("chat-events-toggle")).textContent, "No activity");
 });

@@ -172,13 +172,14 @@ async fn put_project_unknown_place_422() {
 }
 
 #[tokio::test]
-async fn put_project_unknown_engine_toolset_or_preset_422() {
+async fn put_project_unknown_model_toolset_or_preset_422() {
     let root = tempfile::tempdir().unwrap();
     let state = app_state(vec![("work", host_place(&[root.path()]))]);
     let app = build_router(state);
     let folder = root.path().join("x").display().to_string();
     for extra in [
-        json!({"engine": "ghost"}),
+        json!({"model": "ghost"}),
+        json!({"effort": "low"}),
         json!({"toolset": "ghost"}),
         json!({"approval": "ghost-preset"}),
     ] {

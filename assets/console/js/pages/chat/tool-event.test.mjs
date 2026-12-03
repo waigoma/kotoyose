@@ -11,6 +11,7 @@ import {
   finalizeToolEntryForTurnStatus,
   formatActivitySummary,
   formatHeaderSummary,
+  formatToolTitle,
   formatToolLabel,
   formatToolStatus,
   isEntryActive,
@@ -316,7 +317,7 @@ test("delegate_progress_merges_by_id_and_keeps_latest_summary", () => {
   const first = normalizeToolEvent({
     kind: "subagent_progress", id: "delegate:child", alias: "reviewer",
     summary: "Starting", status: "in_progress", conversation_key: "child",
-    compose: { engine: "sol", place: "home" },
+    compose: { model: "claude/sol", effort: "high", place: "home" },
   });
   const latest = normalizeToolEvent({
     kind: "subagent_progress", payload: { id: first.id, summary: "Reviewed", status: "completed" },
@@ -326,5 +327,6 @@ test("delegate_progress_merges_by_id_and_keeps_latest_summary", () => {
   assert.equal(row.summary, "Reviewed");
   assert.equal(row.status, "completed");
   assert.equal(row.conversationKey, "child");
-  assert.deepEqual(row.compose, { engine: "sol", place: "home" });
+  assert.equal(formatToolTitle(row, { models: [{ model_ref: "claude/sol", label: "Sonnet" }] }), "Sonnet · — · home · high");
+  assert.deepEqual(row.compose, { model: "claude/sol", effort: "high", place: "home" });
 });

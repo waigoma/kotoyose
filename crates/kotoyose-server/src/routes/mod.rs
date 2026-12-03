@@ -1,5 +1,5 @@
 pub(crate) mod admin_api;
-mod admin_provider_auth;
+pub(crate) mod admin_provider_auth;
 pub(crate) mod health;
 pub(crate) mod session_settings;
 pub(crate) mod sessions;
@@ -26,6 +26,7 @@ pub(crate) mod probe_cache;
 pub(crate) mod admin_login;
 
 pub(crate) mod chat_candidates;
+pub(crate) mod chat_combo;
 mod chat_context;
 mod chat_delegation;
 mod chat_execution;

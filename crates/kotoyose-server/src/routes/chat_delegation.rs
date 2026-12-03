@@ -1,6 +1,9 @@
 //! orchestrator の turn と委譲の接続。`kotoyose` MCP を渡す条件、grant の発行、親 turn への結び付け、
 //! どの経路でも grant を残さない失効をまとめる。
-use super::{chat_headers::Delivery, chat_selection::Composition, chat_turn::TurnOrigin};
+use super::{
+    chat_context::ExecutionContext, chat_headers::Delivery, chat_selection::Composition,
+    chat_turn::TurnOrigin,
+};
 use crate::{
     delegation::{Delegation, Grant, GrantSpec},
     turns::LiveTurn,
@@ -9,7 +12,6 @@ use kotoyose_domain::{
     Alias, McpServer, Placement,
     delegation::{ComposeRequest, RESERVED_MCP},
 };
-use kotoyose_protocol::ChatCompletionRequest;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, Weak},
@@ -32,24 +34,40 @@ pub(super) fn orchestrates(
 }
 
 /// 一時的な組み合わせで動く親の指定。保存された alias が無い親の `delegates` と `team` を引き直すのに使う。
-pub(super) fn parent_compose(
-    composition: &Composition,
-    body: &ChatCompletionRequest,
-) -> Option<ComposeRequest> {
-    match composition {
+/// combo の候補は、その候補 (モデル参照と effort) の組み合わせとして返す。
+pub(super) fn parent_compose(execution: &ExecutionContext, name: &str) -> Option<ComposeRequest> {
+    let approval = execution
+        .body
+        .selection
+        .as_ref()
+        .and_then(|selection| selection.approval);
+    if let Some(target) = execution
+        .combo
+        .as_ref()
+        .and_then(|run| run.targets.get(name))
+    {
+        return Some(ComposeRequest {
+            approval: approval.or(target.request.approval),
+            ..target.request.clone()
+        });
+    }
+    match &execution.composition {
         Composition::Named => None,
         Composition::Adhoc {
-            engine,
+            model,
             toolset,
             place,
         } => Some(ComposeRequest {
-            engine: engine.clone(),
-            toolset: toolset.clone(),
-            place: place.clone(),
-            approval: body
+            model: model.clone(),
+            effort: execution
+                .body
                 .selection
                 .as_ref()
-                .and_then(|selection| selection.approval),
+                .and_then(|selection| selection.effort.clone())
+                .or_else(|| execution.body.reasoning_effort.clone()),
+            toolset: toolset.clone(),
+            place: place.clone(),
+            approval,
         }),
     }
 }
@@ -172,7 +190,7 @@ mod tests {
         ));
         let team = Alias {
             team: Some(kotoyose_domain::TeamFrame {
-                engines: Vec::new(),
+                models: Vec::new(),
                 toolsets: Vec::new(),
                 places: Vec::new(),
                 max_approval: kotoyose_domain::approval::DEFAULT_PRESET,

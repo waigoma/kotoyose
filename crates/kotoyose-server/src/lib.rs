@@ -16,6 +16,7 @@ pub mod error;
 mod library;
 mod linked_paths;
 mod mcp;
+mod model_listing;
 mod router;
 mod routes;
 mod sources;

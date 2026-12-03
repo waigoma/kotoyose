@@ -80,14 +80,14 @@ client の経路では `max_surface: full` と `allow_full: true` の両方が�
 - 委譲された子の turn (孫は作れません)。
 
 `mcps` に `kotoyose` を書くと、予約された名前として検証が拒否します。
-`team` の `engines` / `toolsets` / `places` には `"*"` も未知の名前も書けません。
+`team` の `models` / `toolsets` / `places` には `"*"` も未知の名前も書けません。
 組み立て (`compose`) は、管理者の turn で動く、`team` を持つ親だけが使えます。
 
 **対処**: Console の Chat (デタッチ実行) で試します。外部のクライアントから使うなら、Client API キーで `/v1/mcp` に直接つなぎます。
 
 ## 11. 部品を使うと 2.1 に戻せない
 
-`engines`、`toolsets`、`places`、`compose` の alias、alias の `approval_preset` のいずれかがあると、2.1.x は設定を拒否します。
+`models`、`toolsets`、`places`、`compose` の alias、alias の `approval_preset` のいずれかがあると、2.1.x は設定を拒否します。
 2.2 の管理 API は、初めて部品を書くときに元の `config.yml` を `config.yml.v2.1.bak` へ一度だけ複製します。
 手で編集して部品を足した場合は複製されません。
 
@@ -95,10 +95,10 @@ client の経路では `max_surface: full` と `allow_full: true` の両方が�
 
 ## 12. compose の接続が決まらない
 
-engine の `connections` がなく、同じ `provider` で place の機械に合う接続が複数あると、検証が候補名を挙げて失敗します。
-0 件のときは「no connection for engine ... on place ...」になります。
+モデル参照の provider が同じで place の機械に合う接続が複数あると (例: 同じ機械に claude の接続が 2 つ)、黙って片方を選ばず、検証が候補名を挙げて失敗します。
+0 件のときは接続が無い旨のエラーになります。
 
-**対処**: `engines.<名前>.connections` に接続を優先順で書きます。`child:<slug>` の place には `on: child:<slug>` の接続が必要です。
+**対処**: `models.<参照>.connections` に接続を優先順で書きます。`child:<slug>` の place には `on: child:<slug>` の接続が必要です。
 
 ## 13. 承認プリセットは旧形式の alias と判定が違う
 

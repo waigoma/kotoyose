@@ -15,6 +15,12 @@ fn preset_table_matches_spec() {
     let expected = [
         (ReadOnly, "Read only", Read, [Allow, Deny, Deny, Deny]),
         (
+            AskAll,
+            "Ask for everything but reads",
+            Write,
+            [Allow, Ask, Ask, Ask],
+        ),
+        (
             EditAuto,
             "Auto edit, no commands",
             Write,
@@ -25,12 +31,6 @@ fn preset_table_matches_spec() {
             "Auto edit, ask for the rest",
             Write,
             [Allow, Allow, Ask, Ask],
-        ),
-        (
-            AskAll,
-            "Ask for everything but reads",
-            Write,
-            [Allow, Ask, Ask, Ask],
         ),
         (Full, "Allow everything", Surface::Full, [Allow; 4]),
     ];

@@ -1,8 +1,11 @@
 use crate::{
-    Alias, ApprovalMode, ClientPolicy, ConfigV2 as Config, Cost, Engine, Machine, Placement,
+    Alias, ApprovalMode, ClientPolicy, ConfigV2 as Config, Cost, Machine, ModelRef, Placement,
     Surface, TeamFrame,
     approval::{ApprovalPolicy, PresetId},
-    resolve::{driver_effort_choices, effective_preset, effort_choices, provider_key},
+    models::{alias_model_ref, catalog_entry, model_label},
+    resolve::{
+        driver_effort_choices, effective_preset, effort_choices, find_override, is_combo_name,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,7 +26,9 @@ pub const DELEGATION_TOOLS: [&str; 5] = [
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComposeRequest {
-    pub engine: String,
+    /// モデル参照 (`<provider>/<model>`) または combo 名。
+    pub model: String,
+    pub effort: Option<String>,
     pub toolset: Option<String>,
     pub place: String,
     pub approval: Option<PresetId>,
@@ -56,24 +61,21 @@ pub fn delegate_names(
     delegates
         .iter()
         .filter(|name| name.as_str() != parent)
-        .filter(|name| config.aliases.contains_key(*name) || config.pools.contains_key(*name))
-        // 子のターンが通る認可と同じ判定 (`*` と pool 経由の候補を含む) で絞る。
-        .filter(|name| {
-            client.is_none_or(|client| crate::policy::client_grants_alias(client, name, config))
-        })
+        .filter(|name| config.aliases.contains_key(*name))
+        // 子のターンが通る認可と同じ判定 (`*` を含む) で絞る。
+        .filter(|name| client.is_none_or(|client| crate::policy::client_grants_alias(client, name)))
         .cloned()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
 }
 
-/// API キーが呼べる名前付き委譲先 (許可リストにある alias と pool)。`*` は全件。名前順。
+/// API キーが呼べる名前付き委譲先 (許可リストにある alias)。`*` は全件。名前順。
 pub fn client_targets(config: &Config, client: &ClientPolicy) -> Vec<String> {
     let all = client.aliases.iter().any(|name| name == "*");
     config
         .aliases
         .keys()
-        .chain(config.pools.keys())
         .filter(|name| all || client.aliases.contains(name))
         .cloned()
         .collect::<BTreeSet<_>>()
@@ -89,12 +91,14 @@ pub fn check_compose(
 ) -> Result<PresetId, String> {
     let toolset = request.toolset.as_deref();
     for (field, name, members) in [
-        ("engine", Some(request.engine.as_str()), &frame.engines),
+        ("model", Some(request.model.as_str()), &frame.models),
         ("toolset", toolset, &frame.toolsets),
         ("place", Some(request.place.as_str()), &frame.places),
     ] {
         if let Some(name) = name
-            && !members.iter().any(|member| member == name)
+            && !members
+                .iter()
+                .any(|member| same_member(field == "model", member, name))
         {
             return Err(format!("{field} {name:?} is outside the team frame"));
         }
@@ -121,7 +125,21 @@ pub fn check_compose(
     Ok(approval)
 }
 
-/// 名前付き委譲先の公開メタデータ。pool の実行先は選択時に決まる。
+/// フレームの要素と指定が同じか。モデル参照は provider の別名を正規名にして比べ、combo 名はそのまま。
+fn same_member(is_model: bool, member: &str, name: &str) -> bool {
+    if member == name {
+        return true;
+    }
+    if !is_model || is_combo_name(member) || is_combo_name(name) {
+        return false;
+    }
+    matches!(
+        (ModelRef::parse(member), ModelRef::parse(name)),
+        (Ok(a), Ok(b)) if a.canonical() == b.canonical()
+    )
+}
+
+/// 名前付き委譲先の公開メタデータ。combo を指す alias の実行先は選択時に決まる。
 #[derive(Debug, Serialize)]
 pub struct AgentCard {
     name: String,
@@ -129,8 +147,7 @@ pub struct AgentCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
     tags: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    engine: Option<String>,
+    /// モデル参照 (`<provider>/<model>`)。compose alias で combo を指す場合は combo 名。
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -147,7 +164,6 @@ pub struct AgentCard {
 #[serde(rename_all = "lowercase")]
 enum AgentKind {
     Alias,
-    Pool,
 }
 
 /// 存在する名前のカードを入力順で返す。
@@ -160,70 +176,58 @@ pub fn agent_cards(
         .iter()
         .filter_map(|name| {
             let tags = tags.get(name).cloned().unwrap_or_default();
-            if let Some(alias) = config.aliases.get(name) {
-                let engine = card_engine(config, alias);
-                Some(AgentCard {
-                    name: name.clone(),
-                    kind: AgentKind::Alias,
-                    description: alias.description.clone(),
-                    tags,
-                    engine: engine.map(|(name, _)| name.to_owned()),
-                    model: Some(alias.model.clone()),
-                    cost: engine.and_then(|(_, engine)| engine.cost),
-                    place: Some(alias.place.clone()),
-                    approval: Some(approval_label(alias)),
-                    efforts: card_efforts(config, alias, engine.map(|(name, _)| name)),
-                })
-            } else {
-                config.pools.get(name).map(|pool| AgentCard {
-                    name: name.clone(),
-                    kind: AgentKind::Pool,
-                    description: pool.description.clone(),
-                    tags,
-                    engine: None,
-                    model: None,
-                    cost: None,
-                    place: None,
-                    approval: None,
-                    efforts: Vec::new(),
-                })
-            }
+            let alias = config.aliases.get(name)?;
+            let model = alias_model_ref(config, alias);
+            Some(AgentCard {
+                name: name.clone(),
+                kind: AgentKind::Alias,
+                description: alias.description.clone(),
+                tags,
+                cost: model.as_deref().and_then(|model| model_cost(config, model)),
+                efforts: card_efforts(config, alias, model.as_deref()),
+                model,
+                place: Some(alias.place.clone()),
+                approval: Some(approval_label(alias)),
+            })
         })
         .collect()
 }
 
-fn card_engine<'a>(config: &'a Config, alias: &Alias) -> Option<(&'a str, &'a Engine)> {
-    if let Some(compose) = &alias.compose {
-        return config
-            .engines
-            .get_key_value(&compose.engine)
-            .map(|(name, engine)| (name.as_str(), engine));
-    }
-
-    let provider = provider_key(config.connections.get(&alias.connection)?);
-    let mut matches = config
-        .engines
-        .iter()
-        .filter(|(_, engine)| engine.provider == provider && engine.model == alias.model);
-    let (name, engine) = matches.next()?;
-    matches.next().is_none().then_some((name.as_str(), engine))
+/// 上書き → 同梱カタログの順のコスト。
+fn model_cost(config: &Config, model_ref: &str) -> Option<Cost> {
+    let model = ModelRef::parse(model_ref).ok()?;
+    find_override(config, &model)
+        .and_then(|over| over.cost)
+        .or_else(|| catalog_entry(&model).and_then(|entry| entry.cost))
 }
 
-/// alias の effort の選択肢。engine が分かればその段階、無ければ接続 driver の既定段階。
+/// alias の effort の選択肢。モデルが分かればその段階、無ければ接続 driver の既定段階。
 pub fn alias_effort_choices(config: &Config, alias: &Alias) -> Vec<String> {
-    let engine = card_engine(config, alias).map(|(name, _)| name);
-    card_efforts(config, alias, engine)
+    let model = alias_model_ref(config, alias);
+    card_efforts(config, alias, model.as_deref())
 }
 
-fn card_efforts(config: &Config, alias: &Alias, engine: Option<&str>) -> Vec<String> {
-    match engine {
-        Some(engine) => effort_choices(config, engine),
-        None => config
-            .connections
-            .get(&alias.connection)
-            .map(|connection| driver_effort_choices(connection.driver))
-            .unwrap_or_default(),
+fn card_efforts(config: &Config, alias: &Alias, model: Option<&str>) -> Vec<String> {
+    match model {
+        Some(model) if !is_combo_name(model) => {
+            let efforts = effort_choices(config, model);
+            if efforts.is_empty() {
+                connection_efforts(config, alias)
+            } else {
+                efforts
+            }
+        }
+        Some(_) => Vec::new(),
+        None => connection_efforts(config, alias),
     }
+}
+
+fn connection_efforts(config: &Config, alias: &Alias) -> Vec<String> {
+    config
+        .connections
+        .get(&alias.connection)
+        .map(|connection| driver_effort_choices(connection.driver))
+        .unwrap_or_default()
 }
 
 fn approval_label(alias: &Alias) -> String {
@@ -245,16 +249,17 @@ fn approval_label(alias: &Alias) -> String {
 /// チームのコンポーネント一覧と承認上限。
 #[derive(Debug, Serialize)]
 pub struct TeamCard {
-    engines: Vec<TeamEngine>,
+    models: Vec<TeamModel>,
     toolsets: Vec<TeamToolset>,
     places: Vec<TeamPlace>,
     max_approval: PresetId,
 }
 
 #[derive(Debug, Serialize)]
-struct TeamEngine {
-    name: String,
-    model: String,
+struct TeamModel {
+    /// モデル参照。combo の場合は combo 名。
+    model_ref: String,
+    label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     cost: Option<Cost>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -278,18 +283,10 @@ struct TeamPlace {
 /// コンポーネントの表示情報をフレームの定義順で返す。
 pub fn team_card(config: &Config, frame: &TeamFrame) -> TeamCard {
     TeamCard {
-        engines: frame
-            .engines
+        models: frame
+            .models
             .iter()
-            .filter_map(|name| {
-                config.engines.get(name).map(|engine| TeamEngine {
-                    name: name.clone(),
-                    model: engine.model.clone(),
-                    cost: engine.cost,
-                    description: engine.description.clone(),
-                    efforts: effort_choices(config, name),
-                })
-            })
+            .filter_map(|name| team_model(config, name))
             .collect(),
         toolsets: frame
             .toolsets
@@ -313,4 +310,25 @@ pub fn team_card(config: &Config, frame: &TeamFrame) -> TeamCard {
             .collect(),
         max_approval: frame.max_approval,
     }
+}
+
+fn team_model(config: &Config, name: &str) -> Option<TeamModel> {
+    if is_combo_name(name) {
+        let pool = config.pools.get(name)?;
+        return Some(TeamModel {
+            model_ref: name.into(),
+            label: name.into(),
+            cost: None,
+            description: pool.description.clone(),
+            efforts: Vec::new(),
+        });
+    }
+    let model = ModelRef::parse(name).ok()?;
+    Some(TeamModel {
+        model_ref: name.into(),
+        label: model_label(config, &model),
+        cost: model_cost(config, name),
+        description: find_override(config, &model).and_then(|over| over.description.clone()),
+        efforts: effort_choices(config, name),
+    })
 }

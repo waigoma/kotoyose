@@ -53,8 +53,10 @@ fn token_of(request: &TurnRequest) -> String {
 impl AgentDriver for Script {
     async fn run_turn(&self, request: TurnRequest) -> Result<TurnStream, RuntimeError> {
         let task = task_of(&request);
-        // pool の最初の候補 (boss) だけが起動に失敗し、次の候補へ移る。
-        if task == "fail" || (task == "fallback" && request.alias_name == "boss") {
+        // combo の最初の候補だけが起動に失敗し、次の候補へ移る。
+        if task == "fail"
+            || (task == "fallback" && request.alias_name == "adhoc:openai/m-fast/coding/host")
+        {
             self.seen.lock().unwrap().push(request);
             return Err(RuntimeError::ProcessFailed("boom".into()));
         }
@@ -103,8 +105,9 @@ const YAML: &str = "
 version: 2
 connections:
   local: {driver: openai, auth: {kind: local_llm, base_url: 'http://localhost:9'}}
-engines:
-  fast: {provider: openai, model: m-fast, cost: low}
+models:
+  openai/m-fast: {cost: low}
+  openai/m-boss2: {}
 places:
   host: {on: host}
 toolsets:
@@ -112,13 +115,14 @@ toolsets:
     approval: edit-auto-ask
     delegates: [worker, lead]
 aliases:
-  boss: {compose: {engine: fast, toolset: coding, place: host}}
+  boss: {compose: {model: openai/m-fast, toolset: coding, place: host}}
   worker: {connection: local, model: m-worker, surface: write}
   idler: {connection: local, model: m-idle}
   lead: {connection: local, model: m-lead, delegates: [worker]}
-  boss2: {compose: {engine: fast, toolset: coding, place: host}}
+  boss2: {compose: {model: openai/m-fast, toolset: coding, place: host}}
+  bossgroup: {compose: {model: bosses, toolset: coding, place: host}}
 pools:
-  bosses: {candidates: [boss, boss2]}
+  bosses: {candidates: [{model: openai/m-fast}, {model: openai/m-boss2}]}
 clients:
   caller: {aliases: [worker, idler], places: [local], max_surface: write}
 ";
@@ -428,7 +432,7 @@ async fn kys_key_runs_only_its_named_targets() {
         .call(
             &key,
             "ask_agent",
-            json!({"compose":{"engine":"fast","place":"host"},"task":"hi"}),
+            json!({"compose":{"model":"openai/m-fast","place":"host"},"task":"hi"}),
         )
         .await;
     assert!(error, "{text}");
@@ -560,10 +564,7 @@ async fn tools_list_has_five_tools_with_schemas() {
             assert!(properties.get(field).is_some(), "{name}: {field}");
         }
         assert_eq!(tools[name]["inputSchema"]["required"], json!(["task"]));
-        assert_eq!(
-            properties["compose"]["required"],
-            json!(["engine", "place"])
-        );
+        assert_eq!(properties["compose"]["required"], json!(["model", "place"]));
     }
     assert_eq!(tools[3]["inputSchema"]["required"], json!(["task_id"]));
     assert_eq!(tools[4]["inputSchema"]["required"], json!(["task_id"]));
@@ -577,7 +578,7 @@ async fn ask_agent_both_alias_and_compose_is_tool_error() {
         .call(
             &token,
             "ask_agent",
-            json!({"alias":"worker","compose":{"engine":"fast","place":"host"},"task":"hi"}),
+            json!({"alias":"worker","compose":{"model":"openai/m-fast","place":"host"},"task":"hi"}),
         )
         .await;
     assert!(error);
@@ -640,11 +641,11 @@ async fn failed_parent_turn_revokes_its_grant() {
 }
 
 #[tokio::test]
-async fn a_pool_candidate_that_fails_to_start_loses_its_grant() {
+async fn a_combo_member_that_fails_to_start_loses_its_grant() {
     let h = harness();
-    let id = h.orchestrate("bosses", "fallback", "conv-pool").await;
-    let failed = token_of(&h.until_requested("boss").await);
-    let chosen = token_of(&h.until_requested("boss2").await);
+    let id = h.orchestrate("bossgroup", "fallback", "conv-pool").await;
+    let failed = token_of(&h.until_requested("adhoc:openai/m-fast/coding/host").await);
+    let chosen = token_of(&h.until_requested("adhoc:openai/m-boss2/coding/host").await);
     let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
     // 起動に失敗した候補の grant は、親 turn が続いていても使えない。選ばれた候補のは使える。
     assert_eq!(

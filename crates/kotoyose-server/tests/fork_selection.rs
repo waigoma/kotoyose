@@ -24,9 +24,9 @@ version: 2
 connections:
   cli: {driver: claude, on: local, auth: {kind: subscription}}
   public: {driver: claude, on: local, auth: {kind: subscription}, data_policy: trains}
-engines:
-  opus: {provider: claude, model: claude-opus-5-5, connections: [cli]}
-  open: {provider: claude, model: open-model, connections: [public]}
+models:
+  claude/claude-opus-5-5: {connections: [cli]}
+  claude/open-model: {connections: [public]}
 toolsets:
   coding: {}
 places:
@@ -131,19 +131,19 @@ async fn fork_runs_the_selected_adhoc_alias() {
             "POST",
             "/admin/sessions/continue",
             fork_body(json!({
-                "engine": "opus", "toolset": "coding", "place": "host", "approval": "edit-auto"
+                "model": "claude/claude-opus-5-5", "toolset": "coding", "place": "host", "approval": "edit-auto"
             })),
             None,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["model"], "adhoc:opus/coding/host");
+    assert_eq!(body["model"], "adhoc:claude/claude-opus-5-5/coding/host");
     assert_eq!(capture.0.lock().unwrap()[0].model, "claude-opus-5-5");
     // 分岐先の会話に、選んだ組み合わせを記録する。
     let key = body["conversation_key"].as_str().unwrap();
     let settings = state.sessions.get_session_settings(key).await.unwrap();
-    assert_eq!(settings.engine.as_deref(), Some("opus"));
+    assert_eq!(settings.model.as_deref(), Some("claude/claude-opus-5-5"));
     assert_eq!(settings.place.as_deref(), Some("host"));
 }
 
@@ -179,7 +179,7 @@ async fn fork_selection_is_checked_against_the_data_policy_of_the_real_target() 
     capture.0.lock().unwrap().clear();
 
     // 名前付きの転送先 fast は安全でも、選んだ組み合わせが学習利用の接続なら止める。
-    let body = fork_body(json!({"engine": "open", "place": "host"}));
+    let body = fork_body(json!({"model": "claude/open-model", "place": "host"}));
     for path in [
         "/admin/sessions/continue",
         "/admin/sessions/handoff-preview",
@@ -203,7 +203,7 @@ async fn fork_selection_errors_are_422() {
         request(
             "POST",
             "/admin/sessions/handoff-preview",
-            fork_body(json!({"engine": "opus"})),
+            fork_body(json!({"model": "claude/claude-opus-5-5"})),
             None,
         ),
     )
@@ -225,7 +225,7 @@ async fn v1_fork_ignores_selection() {
         request(
             "POST",
             "/v1/sessions/continue",
-            fork_body(json!({"engine": "opus", "place": "host"})),
+            fork_body(json!({"model": "claude/claude-opus-5-5", "place": "host"})),
             Some(&token),
         ),
     )

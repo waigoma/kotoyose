@@ -1,6 +1,7 @@
 // Toolsets: the prompts, MCP servers, skills and delegates a compose alias brings, and the approval preset it starts
 // from. The preset choices come from the catalog; the skills modes are shared with the alias form.
 
+import { modelChoices } from "../../components/model-label.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
@@ -21,7 +22,7 @@ function teamEditor(team, catalog) {
   const enabled = checkbox(Boolean(team));
   const components = TEAM_COMPONENTS.map(([key, label]) => ({
     key, label,
-    ...checkGroup({ options: (catalog?.[key] || []).map(({ name }) => name), value: team?.[key], names: true }),
+    ...checkGroup({ options: key === "models" ? modelChoices(catalog) : (catalog?.[key] || []).map(({ name }) => name), value: team?.[key], names: true }),
   }));
   const maxApproval = selectInput(team?.max_approval ?? "", presetChoices(catalog), { "aria-label": "Maximum approval preset" });
   const fields = el("div", { hidden: !enabled.checked },
@@ -29,9 +30,8 @@ function teamEditor(team, catalog) {
     field("Maximum approval preset", maxApproval));
   enabled.addEventListener("change", () => { fields.hidden = !enabled.checked; });
   return {
-    node: formSection({ title: "Team frame", fields: [
-      checkRow(enabled, "Allow delegation by composition"), fields,
-    ] }),
+    node: fieldGroup("Team frame", el("div", { class: "stack" },
+      checkRow(enabled, "Allow delegation by composition"), fields)),
     read: () => ({
       enabled: enabled.checked,
       ...Object.fromEntries(components.map(({ key, read }) => [key, read()])),
@@ -75,18 +75,27 @@ export async function renderToolsets(main, context) {
       const approval = selectInput(value.approval ?? "", presetChoices(catalog), { "aria-label": "Default approval preset" });
       const team = teamEditor(value.team, catalog);
       const tagList = tagsField("toolset", isNew ? null : name, isNew ? [] : (tags.byName?.[name] ?? []), { error: tags.error });
+      const delegation = [
+        fieldGroup("Delegates", delegates.shown, { hint: hint("Aliases and combos this toolset may hand work to.") }),
+        team.node,
+      ];
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
         sections: [
           field("Description", description),
-          fieldGroup("Prompts, in order", prompts.shown, { hint: hint("Appended to the system prompt in this order.") }),
-          fieldGroup("MCP servers", mcps.shown),
-          fieldGroup("Skills", skills.shown),
-          field("Skills mode", skillsMode, { hint: hint("How skills reach the agent.") }),
-          fieldGroup("Delegates", delegates.shown, { hint: hint("Aliases and combos this toolset may hand work to.") }),
-          field("Default approval preset", approval, { hint: hint("The preset a compose alias starts from when it does not choose one.") }),
-          team.node,
-          tagList.node,
+          formSection({ title: "Contents", fields: [
+            fieldGroup("Prompts, in order", prompts.shown, { hint: hint("Appended to the system prompt in this order.") }),
+            fieldGroup("Skills", skills.shown),
+            fieldGroup("MCP servers", mcps.shown),
+          ] }),
+          formSection({ title: "Approval", fields: [
+            field("Default approval preset", approval, { hint: hint("The preset a compose alias starts from when it does not choose one.") }),
+          ] }),
+          formSection({ title: "Delegation", fields: value.delegates?.length || value.team ? delegation : [
+            el("details", {}, el("summary", {}, "Lets this toolset hand work to other aliases"), delegation),
+          ] }),
+          el("details", {}, el("summary", {}, "Advanced"),
+            field("Skills mode", skillsMode, { hint: hint("How skills reach the agent.") }), tagList.node),
           isNew ? null : usedBySection(composeUsers(catalog, "toolset", name), { singular: "toolset", who: "compose alias" }),
         ],
         notice: context.notice,

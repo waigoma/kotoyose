@@ -43,7 +43,7 @@ api.handoffPreview = async (body) => {
   previews.push(body);
   return { ...allowed, policy_blocked_reason: body.model === "blocked" ? "Policy <denied>" : null };
 };
-const config = { aliases: { "codex-sol": {}, blocked: {} }, pools: { pool: {}, "codex-sol": {} } };
+const config = { aliases: { "codex-sol": {}, blocked: {} }, pools: { pool: { candidates: [] } } };
 const render = async (cfg = config, rest = ["session", source.source_conversation_key, "claude", "sess-1"]) => {
   main.replaceChildren();
   const cleanup = await renderExecutions(main, { config: cfg, rest });
@@ -60,7 +60,7 @@ const model = root.all("select")[0];
 const message = root.all("textarea")[0];
 const form = root.all("form")[0];
 const submit = button("Continue (Fork)", root);
-assert.deepEqual(model.children.map((n) => n.value), ["blocked", "codex-sol", "pool"]);
+assert.deepEqual(model.children.map((n) => n.value), ["blocked", "codex-sol"]);
 assert.deepEqual(previews[0], { ...source, model: "blocked" });
 assert.ok(root.textContent.includes("Policy <denied>"));
 assert.equal(submit.disabled, true);
@@ -94,7 +94,7 @@ api.handoffPreview = () => new Promise((resolve) => { resolveOld = resolve; });
 model.value = "blocked";
 const old = model.fire("change");
 api.handoffPreview = async () => allowed;
-model.value = "pool";
+model.value = "codex-sol";
 await model.fire("change");
 resolveOld({ ...allowed, policy_blocked_reason: "Stale denial" });
 await old;

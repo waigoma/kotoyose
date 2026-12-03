@@ -6,8 +6,8 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use kotoyose_domain::{
-    Alias, ApprovalMode, AuthConfig, ClientPolicy, ConfigV2, Connection, DataPolicy, Driver,
-    Placement, Pool, Surface, TurnEvent,
+    Alias, ApprovalMode, AuthConfig, ClientPolicy, ComboCandidate, Compose, ConfigV2, Connection,
+    DataPolicy, Driver, Machine, ModelOverride, Place, Placement, Pool, Surface, TurnEvent,
 };
 use kotoyose_runtime::{AgentDriver, RuntimeError, TurnRequest, TurnStream};
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
@@ -128,6 +128,47 @@ fn config() -> ConfigV2 {
     );
     c
 }
+/// `name` の alias が、`models` (`openai/<model>`) を順に試す combo を指すようにする。
+fn with_combo(config: &mut ConfigV2, name: &str, models: &[&str], cooldown: Option<u64>) {
+    for model in models {
+        config.models.entry(format!("openai/{model}")).or_default();
+    }
+    config.places.entry("host".into()).or_insert_with(|| Place {
+        on: Machine::Host,
+        isolation: Default::default(),
+        cwd: None,
+        roots: Vec::new(),
+        description: None,
+    });
+    config.pools.insert(
+        format!("{name}-combo"),
+        Pool {
+            candidates: models
+                .iter()
+                .map(|model| ComboCandidate {
+                    model: format!("openai/{model}"),
+                    effort: None,
+                })
+                .collect(),
+            cooldown_seconds: cooldown,
+            ..Default::default()
+        },
+    );
+    config.aliases.insert(
+        name.into(),
+        Alias {
+            compose: Some(Compose {
+                model: format!("{name}-combo"),
+                effort: None,
+                toolset: None,
+                place: "host".into(),
+                approval: None,
+            }),
+            ..Default::default()
+        },
+    );
+}
+
 fn state(config: ConfigV2, approval: bool) -> (Arc<AppState>, Arc<AtomicBool>) {
     state_with_signal(config, approval, Arc::new(Notify::new()))
 }
@@ -459,7 +500,8 @@ async fn list_tracks_approval_and_completed_turn() {
     let rows = json_body(send(&app, sessions()).await).await;
     assert_eq!(rows["items"][0]["is_active"], true);
     assert_eq!(rows["items"][0]["live_status"], "awaiting_approval");
-    assert_eq!(pending["last_seq"], 2);
+    // run_target が先頭に入るので、承認要求は 3 番目のイベントになる。
+    assert_eq!(pending["last_seq"], 3);
     assert_eq!(pending["pending_approvals"][0]["tool_call_id"], "tool");
     let approval_id = pending["pending_approvals"][0]["request_id"]
         .as_str()
@@ -555,14 +597,7 @@ async fn panicking_detached_driver_finishes_subscriptions_and_releases_lock() {
 #[tokio::test]
 async fn detached_pool_retries_first_event_error_and_records_cooldown() {
     let mut config = config();
-    config.pools.insert(
-        "pool".into(),
-        Pool {
-            candidates: vec!["limited".into(), "fast".into()],
-            cooldown_seconds: Some(90),
-            ..Default::default()
-        },
-    );
+    with_combo(&mut config, "pool", &["limited", "ok"], Some(90));
     let (state, _) = state(config, false);
     let app = build_router(state.clone());
     let response = send(&app, detached("pool")).await;
@@ -587,13 +622,24 @@ async fn detached_pool_retries_first_event_error_and_records_cooldown() {
         .filter(|frame| frame["object"] == "chat.completion.chunk")
         .collect();
     assert!(!chunks.is_empty());
-    assert!(chunks.iter().all(|chunk| chunk["model"] == "fast"));
+    assert!(
+        chunks
+            .iter()
+            .all(|chunk| chunk["model"] == "adhoc:openai/ok/-/host")
+    );
     let listing =
         json_body(send(&app, request("GET", "/admin/chat/turns", json!({}), None)).await).await;
-    assert_eq!(listing["turns"][0]["resolved_model"], "fast");
+    assert_eq!(
+        listing["turns"][0]["resolved_model"],
+        "adhoc:openai/ok/-/host"
+    );
     let replay = attach(&app, &id, 1).await;
     assert!(replay.contains("id: 2\nevent: kotoyose"));
-    assert!(replay.contains(r#""model":"fast""#));
+    assert!(replay.contains(r#""model":"adhoc:openai/ok/-/host""#));
+    // 実行する候補が決まった時点の run_target は 1 回だけで、付け直しでも再生される。
+    assert_eq!(replay.matches(r#""kind":"run_target""#).count(), 1);
+    assert!(replay.contains(r#""model_ref":"openai/ok""#));
+    assert!(replay.contains(r#""combo":"pool-combo""#));
     assert!(replay.contains("tool_call"));
     assert!(!replay.contains("failed candidate prefix"));
     assert!(!replay.contains("rate_limited"));
@@ -604,10 +650,10 @@ async fn detached_pool_retries_first_event_error_and_records_cooldown() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(detail.interactions[0].model, "fast");
+    assert_eq!(detail.interactions[0].model, "adhoc:openai/ok/-/host");
     assert_eq!(interaction_status(&state).await, "completed");
     assert!(
-        state.pool_state.read().await["pool/limited"]
+        state.pool_state.read().await["local|openai/limited"]
             .cooldown_until
             .unwrap()
             > chrono::Utc::now()
@@ -622,13 +668,7 @@ async fn detached_start_and_pool_failures_are_terminal_events() {
         ("exhausted", "rate_limited"),
     ] {
         let mut config = config();
-        config.pools.insert(
-            "exhausted".into(),
-            Pool {
-                candidates: vec!["limited".into()],
-                ..Default::default()
-            },
-        );
+        with_combo(&mut config, "exhausted", &["limited"], None);
         let (state, _) = state(config, false);
         let app = build_router(state.clone());
         let id = turn_id(&send(&app, detached(model)).await);
@@ -654,31 +694,34 @@ async fn detached_start_and_pool_failures_are_terminal_events() {
 
 #[tokio::test]
 async fn detached_pool_skips_cooled_candidate_before_validation() {
-    for members in [vec!["limited", "fast"], vec!["limited"]] {
+    for members in [vec!["limited", "ok"], vec!["limited"]] {
         let all_cooled = members.len() == 1;
         let mut config = config();
         // 禁止された cwd を持つ候補は準備まで進むと 403 になる。
         let mut restricted = config.connections["local"].clone();
         restricted.data_policy = DataPolicy::TrainingAllowed;
         config.connections.insert("restricted".into(), restricted);
-        config.aliases.get_mut("limited").unwrap().connection = "restricted".into();
         let project = tempfile::tempdir().unwrap();
-        let fast = config.aliases.get_mut("fast").unwrap();
-        fast.cwd = Some(project.path().to_string_lossy().into());
-        fast.allow_cwd_override = true;
-        config.pools.insert(
-            "pool".into(),
-            Pool {
-                candidates: members.into_iter().map(str::to_owned).collect(),
-                ..Default::default()
-            },
-        );
+        with_combo(&mut config, "pool", &members, None);
+        // 同じ provider の接続が 2 つあるので、モデルごとに接続を決める。
+        for (model, connection) in [("openai/limited", "restricted"), ("openai/ok", "local")] {
+            config.models.insert(
+                model.into(),
+                ModelOverride {
+                    connections: vec![connection.into()],
+                    ..ModelOverride::default()
+                },
+            );
+        }
+        let host = config.places.get_mut("host").unwrap();
+        host.cwd = Some(project.path().to_string_lossy().into());
+        host.roots = vec![project.path().to_string_lossy().into()];
         let (state, _) = state(config, false);
         state
             .pool_state
             .write()
             .await
-            .entry("pool/limited".into())
+            .entry("restricted|openai/limited".into())
             .or_default()
             .cooldown_until = Some(chrono::Utc::now() + chrono::Duration::minutes(1));
         let app = build_router(state.clone());
@@ -706,7 +749,7 @@ async fn detached_pool_skips_cooled_candidate_before_validation() {
             assert!(replay.contains("service_unavailable"));
             assert_eq!(detail.interactions[0].provider, None);
         } else {
-            assert!(replay.contains(r#""model":"fast""#));
+            assert!(replay.contains(r#""model":"adhoc:openai/ok/-/host""#));
         }
     }
 }

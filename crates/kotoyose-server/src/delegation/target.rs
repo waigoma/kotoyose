@@ -1,14 +1,14 @@
 //! 委譲先の解決。設定とツール入力から、実行する名前・組み合わせ・作業フォルダの排他の対象を決める。
 //! 設定だけを読む同期の処理で、入出力は持たない。
 use super::{AgentCall, ToolError, grants::Caller};
-use crate::routes::chat_candidates::candidates;
+use crate::routes::chat_combo::{combo_compose, expand, generic_no_members, insert_combo_alias};
 use kotoyose_domain::{
     Alias, ConfigV2 as Config, Place, Placement, Surface, TeamFrame,
     approval::alias_ceiling,
     delegation::{
         ComposeRequest, Target, alias_effort_choices, check_compose, client_targets, delegate_names,
     },
-    resolve::{Combination, combination_alias, effort_choices},
+    resolve::{Combination, combination_alias, effort_choices, is_combo_name},
 };
 use kotoyose_protocol::TurnSelection;
 
@@ -25,9 +25,9 @@ pub(super) struct Resolved {
     pub label: String,
     /// `cwd` を検査する Place。名前付きで Place を持たない対象には無い。
     pub place: Option<Place>,
-    /// 実行しうる alias ごとの書き込み範囲。pool は候補の数だけ並ぶ。
+    /// 実行しうる alias ごとの書き込み範囲。combo は動かせる候補の数だけ並ぶ。
     pub workspaces: Vec<Workspace>,
-    /// 選べる effort。選べない対象 (pool を含む) は空。
+    /// 選べる effort。選べない対象 (combo を含む) は空。
     pub efforts: Vec<String>,
 }
 
@@ -65,7 +65,8 @@ fn parent_alias(config: &Config, caller: &Caller) -> Option<Alias> {
     combination_alias(
         config,
         &Combination {
-            engine: &compose.engine,
+            model: &compose.model,
+            effort: compose.effort.as_deref(),
             toolset: compose.toolset.as_deref(),
             place: &compose.place,
             approval: compose.approval,
@@ -136,26 +137,41 @@ fn named(config: &Config, caller: &Caller, name: &str) -> Result<Resolved, ToolE
             Caller::ApiKey { .. } => UNKNOWN_AGENT.into(),
         }));
     }
-    let (workspaces, place, efforts) = if config.pools.contains_key(name) {
-        let names = candidates(config, name).map_err(|error| ToolError(error.detail))?;
-        let workspaces = names
-            .iter()
-            .filter_map(|candidate| config.aliases.get(candidate))
-            .map(Workspace::of)
-            .collect();
-        (workspaces, None, Vec::new())
-    } else {
-        let alias = &config.aliases[name];
-        let place = alias
-            .compose
-            .as_ref()
-            .and_then(|compose| config.places.get(&compose.place))
-            .cloned();
-        (
-            vec![Workspace::of(alias)],
-            place,
-            alias_effort_choices(config, alias),
-        )
+    let alias = &config.aliases[name];
+    let (workspaces, place, efforts) = match combo_compose(config, name) {
+        Some(compose) => {
+            // 候補ごとの一時 alias に展開して、実行しうる書き込み範囲を求める。
+            let mut scratch = config.clone();
+            let run = expand(&mut scratch, name)
+                .map_err(|error| match caller {
+                    // API キーの呼び出し側には、候補の理由を見せない。
+                    Caller::ApiKey { .. } => ToolError(generic_no_members().detail),
+                    Caller::Grant(_) => ToolError(error.detail),
+                })?
+                .ok_or_else(|| ToolError(UNKNOWN_AGENT.into()))?;
+            let workspaces = run
+                .names
+                .iter()
+                .map(|candidate| Workspace::of(&scratch.aliases[candidate]))
+                .collect();
+            (
+                workspaces,
+                config.places.get(&compose.place).cloned(),
+                Vec::new(),
+            )
+        }
+        None => {
+            let place = alias
+                .compose
+                .as_ref()
+                .and_then(|compose| config.places.get(&compose.place))
+                .cloned();
+            (
+                vec![Workspace::of(alias)],
+                place,
+                alias_effort_choices(config, alias),
+            )
+        }
     };
     Ok(Resolved {
         model: name.into(),
@@ -181,6 +197,12 @@ fn compose(
             "Compose is available only to agents run by an administrator".into(),
         ));
     }
+    // combo の候補は effort を自分で持つので、compose の effort は受け付けない。
+    if is_combo_name(&request.model) && request.effort.is_some() {
+        return Err(ToolError(
+            "a combo takes no effort; set it per member".into(),
+        ));
+    }
     let frame =
         team_of(config, caller).ok_or_else(|| ToolError("This agent has no team frame".into()))?;
     let approval = check_compose(config, &frame, request).map_err(ToolError)?;
@@ -188,23 +210,43 @@ fn compose(
         approval: Some(approval),
         ..request.clone()
     };
-    let alias = combination_alias(
-        config,
-        &Combination {
-            engine: &effective.engine,
-            toolset: effective.toolset.as_deref(),
-            place: &effective.place,
-            approval: effective.approval,
-        },
-    )
-    .map_err(|error| ToolError(error.to_string()))?;
+    let (workspaces, efforts) = if is_combo_name(&effective.model) {
+        let mut scratch = config.clone();
+        let name = insert_combo_alias(&mut scratch, &effective)
+            .map_err(|error| ToolError(error.detail))?;
+        let run = expand(&mut scratch, &name)
+            .map_err(|error| ToolError(error.detail))?
+            .ok_or_else(|| ToolError("The combo could not be expanded".into()))?;
+        let workspaces = run
+            .names
+            .iter()
+            .map(|candidate| Workspace::of(&scratch.aliases[candidate]))
+            .collect();
+        (workspaces, Vec::new())
+    } else {
+        let alias = combination_alias(
+            config,
+            &Combination {
+                model: &effective.model,
+                effort: effective.effort.as_deref(),
+                toolset: effective.toolset.as_deref(),
+                place: &effective.place,
+                approval: effective.approval,
+            },
+        )
+        .map_err(|error| ToolError(error.to_string()))?;
+        (
+            vec![Workspace::of(&alias)],
+            effort_choices(config, &effective.model),
+        )
+    };
     Ok(Resolved {
-        model: effective.engine.clone(),
+        model: effective.model.clone(),
         selection: Some(TurnSelection::from(effective.clone())),
-        label: effective.engine.clone(),
+        label: effective.model.clone(),
         place: config.places.get(&effective.place).cloned(),
-        workspaces: vec![Workspace::of(&alias)],
-        efforts: effort_choices(config, &effective.engine),
+        workspaces,
+        efforts,
         compose: Some(effective),
     })
 }

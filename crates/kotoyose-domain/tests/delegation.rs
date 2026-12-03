@@ -6,21 +6,21 @@ const BASE: &str = "
 version: 2
 connections:
   cli: {driver: codex, auth: {kind: subscription}}
-engines:
-  fast: {provider: codex, model: example, cost: low}
+models:
+  codex/example: {cost: low}
 places:
   local: {on: host}
 toolsets:
   coding:
     approval: read-only
-    team: {engines: [fast], toolsets: [coding], places: [local]}
+    team: {models: [codex/example], toolsets: [coding], places: [local]}
 aliases:
-  parent: {compose: {engine: fast, toolset: coding, place: local}}
+  parent: {compose: {model: codex/example, toolset: coding, place: local}}
   legacy: {connection: cli, model: example, description: Legacy}
   flat:
     connection: cli
     model: example
-    team: {engines: [fast], toolsets: [coding], places: [local]}
+    team: {models: [codex/example], toolsets: [coding], places: [local]}
 ";
 
 const CODEX_EFFORTS: [&str; 6] = ["none", "minimal", "low", "medium", "high", "xhigh"];
@@ -31,7 +31,8 @@ fn config() -> ConfigV2 {
 
 fn request() -> ComposeRequest {
     ComposeRequest {
-        engine: "fast".into(),
+        model: "codex/example".into(),
+        effort: None,
         toolset: Some("coding".into()),
         place: "local".into(),
         approval: None,
@@ -42,7 +43,7 @@ fn request() -> ComposeRequest {
 fn toolset_team_round_trips_and_compose_copies_it() {
     let config = config();
     let team = TeamFrame {
-        engines: vec!["fast".into()],
+        models: vec!["codex/example".into()],
         toolsets: vec!["coding".into()],
         places: vec!["local".into()],
         max_approval: PresetId::EditAutoAsk,
@@ -50,7 +51,7 @@ fn toolset_team_round_trips_and_compose_copies_it() {
     assert_eq!(config.toolsets["coding"].team.as_ref(), Some(&team));
     assert_eq!(config.aliases["parent"].team.as_ref(), Some(&team));
     assert_eq!(config.aliases["flat"].team.as_ref(), Some(&team));
-    assert_eq!(config.engines["fast"].cost, Some(Cost::Low));
+    assert_eq!(config.models["codex/example"].cost, Some(Cost::Low));
     let legacy = include_str!("fixtures/legacy-example-saved.yml");
     let saved = ConfigV2::from_yaml_str(legacy)
         .unwrap()
@@ -67,7 +68,7 @@ fn toolset_team_round_trips_and_compose_copies_it() {
     assert_eq!(
         serde_json::to_value(team_card(&config, &team)).unwrap(),
         json!({
-            "engines": [{"name":"fast", "model":"example", "cost":"low",
+            "models": [{"model_ref":"codex/example", "label":"example", "cost":"low",
                 "efforts":["none","minimal","low","medium","high","xhigh"]}],
             "toolsets": [{"name":"coding"}],
             "places": [{"name":"local", "on":"host"}],
@@ -79,7 +80,7 @@ fn toolset_team_round_trips_and_compose_copies_it() {
 #[test]
 fn team_frame_rejects_unknown_member() {
     for (field, member, kind) in [
-        ("engines", "fast", "engine"),
+        ("models", "codex/example", "model"),
         ("toolsets", "coding", "toolset"),
         ("places", "local", "place"),
     ] {
@@ -93,10 +94,10 @@ fn team_frame_rejects_unknown_member() {
 
 #[test]
 fn team_frame_rejects_star() {
-    let source = BASE.replace("engines: [fast]", "engines: ['*']");
+    let source = BASE.replace("models: [codex/example]", "models: ['*']");
     assert_eq!(
         ConfigV2::from_yaml_str(&source).unwrap_err(),
-        DomainError::Validation("team.engines: unknown engine \"*\"".into())
+        DomainError::Validation("team.models: unknown model \"*\"".into())
     );
 }
 
@@ -112,34 +113,22 @@ fn reserved_mcp_name_is_rejected() {
 #[test]
 fn named_targets_exclude_self_and_respect_client_aliases() {
     let mut config = config();
-    config.pools.insert(
-        "group".into(),
-        Pool {
-            candidates: vec!["legacy".into()],
-            ..Pool::default()
-        },
-    );
-    config.aliases.get_mut("parent").unwrap().delegates =
-        ["parent", "legacy", "group", "removed", "legacy"]
-            .map(String::from)
-            .to_vec();
+    config.aliases.get_mut("parent").unwrap().delegates = ["parent", "legacy", "removed", "legacy"]
+        .map(String::from)
+        .to_vec();
     let client = ClientPolicy {
-        aliases: vec!["group".into()],
+        aliases: vec!["legacy".into()],
         ..ClientPolicy::default()
     };
-    assert_eq!(named_targets(&config, "parent", None), ["group", "legacy"]);
-    // pool を許可された client は、その候補も子として呼べる (子のターンの認可と同じ)。
-    assert_eq!(
-        named_targets(&config, "parent", Some(&client)),
-        ["group", "legacy"]
-    );
+    assert_eq!(named_targets(&config, "parent", None), ["legacy"]);
+    assert_eq!(named_targets(&config, "parent", Some(&client)), ["legacy"]);
     let everything = ClientPolicy {
         aliases: vec!["*".into()],
         ..ClientPolicy::default()
     };
     assert_eq!(
         named_targets(&config, "parent", Some(&everything)),
-        ["group", "legacy"]
+        ["legacy"]
     );
     let nothing = ClientPolicy::default();
     assert!(named_targets(&config, "parent", Some(&nothing)).is_empty());
@@ -159,12 +148,12 @@ fn check_compose_defaults_approval_from_toolset_then_default() {
         check_compose(&config, frame, &request),
         Ok(PresetId::EditAutoAsk)
     );
-    request.engine = "outside".into();
+    request.model = "outside".into();
     assert_eq!(
         check_compose(&config, frame, &request),
-        Err("engine \"outside\" is outside the team frame".into())
+        Err("model \"outside\" is outside the team frame".into())
     );
-    request.engine = "fast".into();
+    request.model = "codex/example".into();
     request.toolset = Some("outside".into());
     assert_eq!(
         check_compose(&config, frame, &request),
@@ -218,28 +207,26 @@ fn legacy_card(config: &ConfigV2) -> serde_json::Value {
 }
 
 #[test]
-fn agent_card_fills_engine_and_cost_for_legacy_alias_with_one_match() {
+fn agent_card_fills_model_ref_and_cost_for_legacy_alias() {
     assert_eq!(
         legacy_card(&config()),
         json!([{
             "name":"legacy", "kind":"alias", "description":"Legacy", "tags":["coding"],
-            "engine":"fast", "model":"example", "cost":"low", "place":"local",
+            "model":"codex/example", "cost":"low", "place":"local",
             "approval":"legacy:read/auto", "efforts":CODEX_EFFORTS
         }])
     );
 }
 
 #[test]
-fn agent_card_omits_engine_when_two_engines_match() {
+fn agent_card_omits_cost_for_an_unlisted_model() {
     let mut config = config();
-    config
-        .engines
-        .insert("other".into(), config.engines["fast"].clone());
+    config.models.clear();
     assert_eq!(
         legacy_card(&config),
         json!([{
             "name":"legacy", "kind":"alias", "description":"Legacy", "tags":["coding"],
-            "model":"example", "place":"local", "approval":"legacy:read/auto",
+            "model":"codex/example", "place":"local", "approval":"legacy:read/auto",
             "efforts":CODEX_EFFORTS
         }])
     );
@@ -251,31 +238,13 @@ fn cards(config: &ConfigV2, names: &[&str]) -> serde_json::Value {
 }
 
 #[test]
-fn pool_card_omits_every_absent_field() {
-    let mut config = config();
-    config.pools.insert(
-        "group".into(),
-        Pool {
-            candidates: vec!["legacy".into()],
-            ..Pool::default()
-        },
-    );
-    assert_eq!(
-        cards(&config, &["group"]),
-        json!([{"name":"group", "kind":"pool", "tags":[], "efforts":[]}])
-    );
-    config.pools.get_mut("group").unwrap().description = Some("Pool".into());
-    assert_eq!(cards(&config, &["group"])[0]["description"], "Pool");
-}
-
-#[test]
-fn compose_alias_card_uses_compose_engine_preset_and_place_wire_form() {
-    // compose alias: engine は compose から、承認は legacy: を付けないプリセット名。
+fn compose_alias_card_uses_compose_model_preset_and_place_wire_form() {
+    // compose alias: model は compose から、承認は legacy: を付けないプリセット名。
     assert_eq!(
         cards(&config(), &["parent"]),
         json!([{
-            "name":"parent", "kind":"alias", "tags":[], "engine":"fast",
-            "model":"example", "cost":"low", "place":"local",
+            "name":"parent", "kind":"alias", "tags":[],
+            "model":"codex/example", "cost":"low", "place":"local",
             "approval":"read-only", "efforts":CODEX_EFFORTS
         }])
     );
@@ -288,8 +257,8 @@ fn compose_alias_card_uses_compose_engine_preset_and_place_wire_form() {
 }
 
 #[test]
-fn engine_efforts_come_from_the_engine_before_the_driver() {
-    let source = BASE.replace("cost: low}", "cost: low, efforts: [high, low]}");
+fn model_efforts_come_from_the_override_before_the_driver() {
+    let source = BASE.replace("{cost: low}", "{cost: low, efforts: [high, low]}");
     let config = ConfigV2::from_yaml_str(&source).unwrap();
     assert_eq!(
         cards(&config, &["parent"])[0]["efforts"],
@@ -297,10 +266,10 @@ fn engine_efforts_come_from_the_engine_before_the_driver() {
     );
     let frame = config.toolsets["coding"].team.as_ref().unwrap();
     assert_eq!(
-        serde_json::to_value(team_card(&config, frame)).unwrap()["engines"][0]["efforts"],
+        serde_json::to_value(team_card(&config, frame)).unwrap()["models"][0]["efforts"],
         json!(["high", "low"])
     );
-    assert_eq!(effort_choices(&config, "fast"), ["high", "low"]);
+    assert_eq!(effort_choices(&config, "codex/example"), ["high", "low"]);
     assert!(effort_choices(&config, "missing").is_empty());
 }
 
@@ -335,25 +304,18 @@ fn preset_names_match_the_serde_names() {
 
 #[test]
 fn client_targets_follow_the_policy_aliases() {
-    let mut config = config();
-    config.pools.insert(
-        "group".into(),
-        Pool {
-            candidates: vec!["legacy".into()],
-            ..Pool::default()
-        },
-    );
+    let config = config();
     let named = |aliases: &[&str]| ClientPolicy {
         aliases: aliases.iter().map(|name| (*name).into()).collect(),
         ..ClientPolicy::default()
     };
     assert_eq!(
-        client_targets(&config, &named(&["legacy", "missing", "group"])),
-        ["group", "legacy"]
+        client_targets(&config, &named(&["legacy", "missing"])),
+        ["legacy"]
     );
     assert_eq!(
         client_targets(&config, &named(&["*"])),
-        ["flat", "group", "legacy", "parent"]
+        ["flat", "legacy", "parent"]
     );
     assert!(client_targets(&config, &named(&[])).is_empty());
 }

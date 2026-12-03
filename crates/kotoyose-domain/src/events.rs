@@ -47,6 +47,13 @@ pub enum TurnEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compose: Option<crate::delegation::ComposeRequest>,
     },
+    /// 実際に動かす候補が決まった時点で 1 回出る。combo のときは `combo` に combo 名が入る。
+    RunTarget {
+        model_ref: String,
+        connection: String,
+        #[serde(default)]
+        combo: Option<String>,
+    },
     Usage {
         prompt_tokens: u64,
         completion_tokens: u64,

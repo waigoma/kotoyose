@@ -4,8 +4,8 @@ const BASE: &str = "
 version: 2
 connections:
   claude-cli: {driver: claude, provider: claude, on: local, auth: {kind: subscription}}
-engines:
-  opus: {provider: claude, model: claude-opus-5-5, effort: high, context_window: 200000}
+models:
+  claude/claude-opus-5-5: {effort: high, context_window: 200000}
 places:
   host: {on: host, cwd: /work, roots: [/work]}
 toolsets:
@@ -13,7 +13,8 @@ toolsets:
 prompts:
   p: {}
 ";
-const ALIAS: &str = "aliases:\n  dev: {compose: {engine: opus, toolset: coding, place: host}}\n";
+const ALIAS: &str =
+    "aliases:\n  dev: {compose: {model: claude/claude-opus-5-5, toolset: coding, place: host}}\n";
 
 #[test]
 fn legacy_example_roundtrip_preserves_config_values() {
@@ -71,8 +72,8 @@ fn compose_mixed_with_flat_fields_rejected() {
 #[test]
 fn compose_unknown_key_errors_as_schema_error() {
     for alias in [
-        "compose: {engine: opus, place: host}, conection: cli",
-        "conection: cli, compose: {engine: opus, place: host}",
+        "compose: {model: claude/claude-opus-5-5, place: host}, conection: cli",
+        "conection: cli, compose: {model: claude/claude-opus-5-5, place: host}",
     ] {
         let source = format!("{BASE}aliases:\n  dev: {{{alias}}}");
         assert_eq!(
@@ -84,18 +85,19 @@ fn compose_unknown_key_errors_as_schema_error() {
 
 #[test]
 fn adhoc_prefix_reserved() {
-    for name in ["adhoc.saved", "adhoc:opus/-/host"] {
+    for name in ["adhoc.saved", "adhoc:claude/claude-opus-5-5/-/host"] {
         let input = ALIAS.replace("dev:", &format!("\"{name}\":"));
         assert!(ConfigV2::from_yaml_str(&format!("{BASE}{input}")).is_err());
     }
     assert_eq!(
         adhoc_alias_name(&Combination {
-            engine: "opus",
+            model: "claude/claude-opus-5-5",
+            effort: None,
             toolset: None,
             place: "host",
             approval: None
         }),
-        "adhoc:opus/-/host"
+        "adhoc:claude/claude-opus-5-5/-/host"
     );
 }
 
@@ -118,15 +120,18 @@ fn ambiguous_connection_lists_candidates() {
     );
     let config = ConfigV2::from_yaml_str(&input).unwrap();
     assert!(
-        resolve_connection(&config, "opus", "host")
+        resolve_connection(&config, "claude/claude-opus-5-5", "host")
             .unwrap_err()
             .to_string()
-            .contains("a, b; set engines.opus.connections")
+            .contains("a, b; set models.claude/claude-opus-5-5.connections")
     );
     let config =
         ConfigV2::from_yaml_str(&input.replace("effort: high", "effort: high, connections: [b]"))
             .unwrap();
-    assert_eq!(resolve_connection(&config, "opus", "host").unwrap(), "b");
+    assert_eq!(
+        resolve_connection(&config, "claude/claude-opus-5-5", "host").unwrap(),
+        "b"
+    );
 }
 
 #[test]
@@ -142,14 +147,14 @@ fn child_place_picks_child_connection() {
 }
 
 #[test]
-fn engine_effort_must_be_in_driver_steps() {
+fn model_effort_must_be_in_driver_steps() {
     let input = BASE.replace("effort: high", "effort: max");
     assert!(ConfigV2::from_yaml_str(&input).is_ok());
-    assert!(ConfigV2::from_yaml_str(&input.replace("claude", "codex")).is_err());
+    assert!(ConfigV2::from_yaml_str(&input.replace("claude/", "codex/")).is_err());
 }
 
 #[test]
-fn context_window_for_flat_alias_matches_engine() {
+fn context_window_for_flat_alias_matches_model() {
     let config = ConfigV2::from_yaml_str(&format!(
         "{BASE}aliases:\n  dev: {{connection: claude-cli, model: claude-opus-5-5}}"
     ))
@@ -166,15 +171,18 @@ fn context_window_for_flat_alias_matches_engine() {
 }
 
 #[test]
-fn engine_place_matrix_reports_reasons() {
+fn model_place_matrix_reports_reasons() {
     let config =
         ConfigV2::from_yaml_str(&BASE.replace("places:", "places:\n  win: {on: 'child:win'}"))
             .unwrap();
-    let matrix = engine_place_matrix(&config);
-    assert_eq!(matrix["opus"]["host"], Ok("claude-cli".into()));
+    let matrix = model_place_matrix(&config, &Default::default());
     assert_eq!(
-        matrix["opus"]["win"],
-        Err("no connection for engine 'opus' on place 'win'".into())
+        matrix["claude/claude-opus-5-5"]["host"],
+        Ok("claude-cli".into())
+    );
+    assert_eq!(
+        matrix["claude/claude-opus-5-5"]["win"],
+        Err("no connection for model 'claude/claude-opus-5-5' on place 'win'".into())
     );
 }
 
@@ -214,7 +222,7 @@ fn serde_preserves_metadata_scalar_types_and_duplicate_checks() {
     assert_eq!(alias.model, "123");
     assert!(serde_json::from_str::<Alias>(r#"{"model":"a","model":"b"}"#).is_err());
     assert!(serde_json::from_str::<Alias>(
-        r#"{"compose":{"engine":"opus","place":"host"},"compose":{"engine":"opus","place":"host"}}"#
+        r#"{"compose":{"model":"claude/claude-opus-5-5","place":"host"},"compose":{"model":"claude/claude-opus-5-5","place":"host"}}"#
     ).is_err());
     let source = ALIAS.replace(
         "place: host}}",
@@ -263,10 +271,10 @@ fn validates_unused_component_values_and_references() {
         ),
         ("effort: high", "efforts: [max, invalid]", "effort"),
         ("effort: high", "connections: [missing]", "connection"),
+        ("claude/claude-opus-5-5:", "opus:", "model reference"),
         ("prompts: [p]", "prompts: [missing]", "prompt"),
         ("cwd: /work,", "cwd: /outside,", "outside roots"),
         ("cwd: /work,", "cwd: relative,", "absolute"),
-        ("model: claude-opus-5-5", "model: ' '", "cannot be empty"),
     ] {
         let error = ConfigV2::from_yaml_str(&BASE.replace(original, replacement)).unwrap_err();
         assert!(error.to_string().contains(reason), "{error}");
@@ -275,7 +283,7 @@ fn validates_unused_component_values_and_references() {
 
 #[test]
 fn flat_approval_preset_requires_new_config_format() {
-    let plain = BASE.split("engines:").next().unwrap();
+    let plain = BASE.split("models:").next().unwrap();
     let flat = format!("{plain}aliases:\n  dev: {{connection: claude-cli, model: opus}}");
     assert!(!ConfigV2::from_yaml_str(&flat).unwrap().uses_components());
     let preset = flat.replace("model: opus", "model: opus, approval_preset: read-only");
@@ -297,12 +305,19 @@ fn host_isolation_requires_matching_connection_in_both_directions() {
                 .replace("on: local", &format!("on: {on}"))
                 .replace("effort: high", &format!("effort: high{connections}"));
             let config = ConfigV2::from_yaml_str(&source).unwrap();
-            let matrix = engine_place_matrix(&config);
-            assert_eq!(matrix["opus"][matches], Ok("claude-cli".into()));
-            let reason = format!("no connection for engine 'opus' on place '{mismatch}'");
-            assert_eq!(matrix["opus"][mismatch], Err(reason.clone()));
+            let matrix = model_place_matrix(&config, &Default::default());
             assert_eq!(
-                resolve_connection(&config, "opus", mismatch),
+                matrix["claude/claude-opus-5-5"][matches],
+                Ok("claude-cli".into())
+            );
+            let reason =
+                format!("no connection for model 'claude/claude-opus-5-5' on place '{mismatch}'");
+            assert_eq!(
+                matrix["claude/claude-opus-5-5"][mismatch],
+                Err(reason.clone())
+            );
+            assert_eq!(
+                resolve_connection(&config, "claude/claude-opus-5-5", mismatch),
                 Err(DomainError::Validation(reason))
             );
         }
@@ -313,11 +328,11 @@ fn host_isolation_requires_matching_connection_in_both_directions() {
     );
     let config = ConfigV2::from_yaml_str(&source).unwrap();
     assert_eq!(
-        resolve_connection(&config, "opus", "host").unwrap(),
+        resolve_connection(&config, "claude/claude-opus-5-5", "host").unwrap(),
         "claude-cli"
     );
     assert_eq!(
-        resolve_connection(&config, "opus", "sandbox").unwrap(),
+        resolve_connection(&config, "claude/claude-opus-5-5", "sandbox").unwrap(),
         "sandbox-cli"
     );
 }
@@ -343,13 +358,15 @@ fn explicit_connections_restrict_context_window_matching() {
 
 #[test]
 fn effort_requires_a_resolvable_driver() {
-    let error = ConfigV2::from_yaml_str(
-        &BASE.replace("provider: claude, model:", "provider: other, model:"),
-    )
-    .unwrap_err();
+    let error =
+        ConfigV2::from_yaml_str(&BASE.replace("claude/claude-opus-5-5:", "other/claude-opus-5-5:"))
+            .unwrap_err();
     assert_eq!(
         error,
-        DomainError::Validation("engine effort requires connections with a shared driver".into())
+        DomainError::Validation(
+            "models.\"other/claude-opus-5-5\": effort needs a connection for provider \"other\""
+                .into()
+        )
     );
 }
 
@@ -397,8 +414,7 @@ aliases:
     )
     .unwrap();
     let suggestion = suggest_components(&config);
-    assert_eq!(suggestion.engines.len(), 1);
-    assert_eq!(suggestion.engines["vendor-model-1.2"].provider, "example");
+    assert!(suggestion.models.is_empty());
     assert_eq!(suggestion.places.len(), 2);
     assert_eq!(
         suggestion.places["child-worker"].on,
@@ -406,14 +422,17 @@ aliases:
     );
     assert_eq!(suggestion.toolsets.len(), 1);
     assert_eq!(suggestion.toolsets["alpha"].prompts, ["p"]);
-    assert_eq!(suggestion.compose["alpha"].engine, "vendor-model-1.2");
+    assert_eq!(
+        suggestion.compose["alpha"].model,
+        "example/Vendor/Model-1.2"
+    );
     assert_eq!(suggestion.compose["alpha"].place, "host");
     assert_eq!(suggestion.compose["beta"].place, "child-worker");
     assert_eq!(suggestion.compose["beta"].toolset.as_deref(), Some("alpha"));
 }
 
 #[test]
-fn suggestion_names_collisions_and_omits_empty_toolsets() {
+fn suggestion_names_places_and_omits_empty_toolsets() {
     let config = ConfigV2::from_yaml_str(
         "
 version: 2
@@ -428,9 +447,9 @@ aliases:
     )
     .unwrap();
     let suggested = suggest_components(&config);
-    assert_eq!(suggested.compose["a"].engine, "common");
-    assert_eq!(suggested.compose["b"].engine, "common-codex");
-    assert_eq!(suggested.compose["c"].engine, "common-codex");
+    assert_eq!(suggested.compose["a"].model, "claude/Common");
+    assert_eq!(suggested.compose["b"].model, "codex/Common");
+    assert_eq!(suggested.compose["c"].model, "codex/Common");
     assert_eq!(suggested.compose["a"].place, "host");
     assert_eq!(suggested.compose["b"].place, "host-2");
     assert_eq!(suggested.compose["c"].place, "host-2");

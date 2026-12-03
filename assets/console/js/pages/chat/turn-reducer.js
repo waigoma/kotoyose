@@ -202,6 +202,9 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
   const record = entry.record;
   const kind = parsed.kind || parsed.type || "";
   switch (kind) {
+    case "run_target":
+      record.runTarget = parsed;
+      return;
     case "turn_started":
       if (parsed.turn_id && !record.turnId) record.turnId = parsed.turn_id;
       if (parsed.interaction_id !== undefined && parsed.interaction_id !== null) {

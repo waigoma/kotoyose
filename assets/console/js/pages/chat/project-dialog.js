@@ -1,3 +1,5 @@
+import { selectInput } from "../../components/form.js";
+import { modelChoices, modelEffortInput } from "../../components/model-label.js";
 import { allowedPresets } from "./selection/selection-model.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
@@ -35,7 +37,9 @@ export function openProjectDialog(root, { catalog, project, trigger, onSave }) {
   const place = projectSelect("Place", catalog.places ?? [], project?.place ?? catalog.places?.[0]?.name, "Choose a place");
   place.required = true;
   const folder = el("input", { class: "input", "aria-label": "Folder", required: true, value: project?.folder });
-  const engine = projectSelect("Default engine", catalog.engines ?? [], project?.engine);
+  const model = selectInput(project?.model ?? "", [{ value: "", label: "Default" }, ...modelChoices(catalog)],
+    { "aria-label": "Default model" });
+  const effort = modelEffortInput(catalog, model, project?.effort);
   const toolset = projectSelect("Default toolset", catalog.toolsets ?? [], project?.toolset);
   const approval = projectSelect("Default approval", allowedPresets(catalog)
     .map(({ id, label }) => ({ name: id, label })), project?.approval);
@@ -93,12 +97,12 @@ export function openProjectDialog(root, { catalog, project, trigger, onSave }) {
     try {
       const result = await api.putProject(name.value.trim(), {
         label: label.value.trim() || name.value.trim(), place: place.value, folder: folder.value.trim(),
-        engine: engine.value || null, toolset: toolset.value || null, approval: approval.value || null,
+        model: model.value || null, effort: effort.value || null, toolset: toolset.value || null, approval: approval.value || null,
         pinned: project?.pinned ?? false, position: project?.position ?? 0,
       });
       onSave(result.project);
       status.textContent = result.created ? `Folder created: ${result.project.folder}` : "Project saved";
-      for (const field of [name, label, place, folder, engine, toolset, approval, browse]) field.disabled = true;
+      for (const field of [name, label, place, folder, model, effort, toolset, approval, browse]) field.disabled = true;
       closePicker();
       cancel.focus();
     } catch (err) {
@@ -111,7 +115,7 @@ export function openProjectDialog(root, { catalog, project, trigger, onSave }) {
   const form = el("form", { class: "stack chat-project-form", onsubmit: submit },
     field("Name", name), field("Label", label), field("Place", place),
     field("Folder", folder), browse, picker,
-    field("Default engine", engine), field("Default toolset", toolset), field("Default approval", approval),
+    field("Default model", model), field("Effort", effort), field("Default toolset", toolset), field("Default approval", approval),
     status, el("div", { class: "inline-form" }, save, cancel));
   const panel = dialog(project ? "Edit project" : "New project", trigger, form);
   panel.open(root);

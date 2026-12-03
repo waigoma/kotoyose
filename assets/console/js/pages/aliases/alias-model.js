@@ -1,4 +1,4 @@
-// Alias forms: the Flat form (one connection and model) and Compose from parts (an engine, a toolset and a named place
+// Alias forms: the Flat form (one connection and model) and Compose from parts (a model, a toolset and a named place
 // from the library). DOM-free: the form renders these values and saves the bodies built here.
 
 import { orNull } from "../library-components/component-model.js";
@@ -15,8 +15,9 @@ export function aliasFormOf(alias) {
 }
 
 /** The `compose` object of a Compose alias. An empty toolset or approval preset is left out. */
-export function composeRef({ engine, place, toolset = null, approval = null }) {
-  const ref = { engine, place };
+export function composeRef({ model, effort, place, toolset = null, approval = null }) {
+  const ref = { model, place };
+  if (effort) ref.effort = effort;
   const toolsetName = orNull(toolset);
   const preset = orNull(approval);
   if (toolsetName !== null) ref.toolset = toolsetName;
@@ -28,9 +29,9 @@ export function composeRef({ engine, place, toolset = null, approval = null }) {
  * PUT body of a Compose alias: the reference and the description, timeout and fixed key. The flat fields (connection,
  * model, …) are not sent, so saving a flat alias in Compose mode drops them.
  */
-export function composeAliasBody({ engine, place, toolset, approval, description, timeout_seconds, fixed_conversation_key }) {
+export function composeAliasBody({ model, effort, place, toolset, approval, description, timeout_seconds, fixed_conversation_key }) {
   return {
-    compose: composeRef({ engine, place, toolset, approval }),
+    compose: composeRef({ model, effort, place, toolset, approval }),
     description,
     timeout_seconds,
     fixed_conversation_key,
@@ -54,7 +55,7 @@ export function aliasComposePrefill(query) {
   } catch {
     return null;
   }
-  if (!compose || !["engine", "place"].every((key) => typeof compose[key] === "string" && compose[key].trim())) return null;
-  if (!["toolset", "approval"].every((key) => compose[key] == null || typeof compose[key] === "string")) return null;
+  if (!compose || !["model", "place"].every((key) => typeof compose[key] === "string" && compose[key].trim())) return null;
+  if (!["effort", "toolset", "approval"].every((key) => compose[key] == null || typeof compose[key] === "string")) return null;
   return composeRef(compose);
 }

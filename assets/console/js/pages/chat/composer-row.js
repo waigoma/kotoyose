@@ -3,66 +3,63 @@ import { folderChipLabel } from "./selection/folder-model.js";
 import { folderPicker } from "./folder-picker.js";
 import { el } from "../../core/dom.js";
 import {
-  SELECTION_MODE, allowedPresets, chipLabels, chooseAlias, chooseApproval, chooseEffort, chooseEngine, choosePlace, chooseToolset,
-  effortStepsFor, engineGroups, providerLabel, savedGroups,
+  clearAlias, allowedPresets, chipLabels, chooseAlias, chooseApproval, chooseEffort, chooseModel, chooseToolset,
+  effortStepsFor, modelGroups, providerLabel, savedGroups,
 } from "./selection/selection-model.js";
 
-const TITLES = { engine: "Engine", toolset: "Toolset", place: "Place", folder: "Folder", approval: "Approval" };
+const TITLES = { folder: "Folder", toolset: "Toolset", model: "Model", approval: "Approval" };
 
 function option(label, selected, onClick, { reason, disabled } = {}) {
   return el("button", {
     type: "button", class: "chat-selection-option", role: "radio", "aria-checked": String(selected),
     disabled, onclick: onClick,
-  }, label, reason && el("small", { class: "muted" }, reason));
+  }, label, reason && el("small", { class: "muted chat-selection-option-detail" }, reason));
 }
 
 function group(title, options) {
   return options.length ? el("section", {}, el("div", { class: "chat-selection-group" }, title), options) : null;
 }
 
-function enginePicker(chat, apply) {
+function modelPicker(chat, apply) {
   const { selection, catalog, tags } = chat;
   const search = el("input", { type: "search", class: "input", placeholder: "Search models", "aria-label": "Search models" });
   const list = el("div", { class: "chat-selection-list", role: "radiogroup", "aria-label": "Models" });
-  const groups = engineGroups(catalog, selection.place);
-  const visible = groups.filter(({ engines }) => engines.some((engine) => !engine.disabled));
-  const hidden = groups.length - visible.length;
-  const machine = catalog.places?.find(({ name }) => name === selection.place)?.on ?? selection.place;
-  const saved = savedGroups(catalog, tags);
-
+  const steps = effortStepsFor(catalog, selection.model);
+  const effort = el("div", { role: "radiogroup", "aria-label": "Reasoning effort" },
+    [null, ...steps].map((step) => option(step ?? "default", selection.effort === step, () => apply(chooseEffort, step))));
+  const saved = el("details", {}, el("summary", {}, "Saved"));
+  const savedList = el("div");
+  saved.append(savedList);
   function renderList() {
     const query = search.value.trim().toLowerCase();
     const matches = (...values) => values.some((value) => value.toLowerCase().includes(query));
-    const savedSections = saved.map(({ tag, items }) => group(tag, items
+    savedList.replaceChildren(...savedGroups(catalog, tags).map(({ tag, items }) => group(tag, items
       .filter(({ name }) => matches(name, tag))
-      .map(({ name }) => option(name, selection.alias === name, () => apply(chooseAlias, name))))).filter(Boolean);
-    list.replaceChildren(
-      ...[savedSections.length && group("Saved", savedSections)].filter(Boolean),
-      ...visible.map(({ provider, engines }) => group(providerLabel(provider), engines
-        .filter(({ label, name }) => matches(label, name, provider))
-        .map(({ name, label, reason, disabled }) => option(label, selection.engine === name,
-          () => apply(chooseEngine, name), { reason, disabled })))).filter(Boolean),
-    );
+      .map(({ name }) => option(name, selection.mode === "alias" && selection.alias === name, () => apply(chooseAlias, name))))).filter(Boolean));
+    saved.hidden = !savedList.children.length;
+    if (query) saved.open = true;
+    list.replaceChildren(...modelGroups(catalog, selection.place).map(({ provider, models }) => group(providerLabel(provider), models
+      .filter(({ name, label }) => matches(name, label, provider))
+      .map(({ name, label, disabled, reason }) => option(label, selection.model === name,
+        () => apply(chooseModel, name), { disabled, reason: reason ?? chat.lastModelEfforts.get(name) })))).filter(Boolean));
   }
   search.addEventListener("input", renderList);
-  // The popover sits inside the chat form: Enter in the search box must not send the message or stop a stream.
   search.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.isComposing) return;
     event.preventDefault();
     event.stopPropagation();
   });
   renderList();
-  const steps = effortStepsFor(catalog, selection.alias ?? selection.engine);
-  return {
-    initialFocus: search,
-    content: [
-      search, list,
-      hidden ? el("p", { class: "small muted" }, `${hidden === 1 ? "1 provider needs" : `${hidden} providers need`} a login on ${machine}`) : null,
-      steps.length ? el("div", { class: "chat-selection-effort", role: "radiogroup", "aria-label": "Reasoning effort" },
-        el("span", { class: "muted" }, "Effort"),
-        steps.map((step) => option(step, selection.effort === step, () => apply(chooseEffort, step)))) : null,
-    ],
-  };
+  const effortDetails = el("details", {}, el("summary", {}, "Effort ›"), effort);
+  effortDetails.addEventListener("toggle", () => {
+    if (effortDetails.open) effort.children[0]?.scrollIntoView?.({ block: "nearest" });
+  });
+  const flatAlias = selection.mode === "alias" && catalog.aliases?.some(({ name, form }) => name === selection.alias && form === "flat");
+  return { initialFocus: search, content: [
+    flatAlias && el("p", { class: "small muted" }, "Changing a part starts from the model only; this alias's own prompts and tools are not carried over."),
+    steps.length > 0 && effortDetails,
+    el("details", { open: true }, el("summary", {}, "Model ›"), search, list, saved),
+  ] };
 }
 
 function radioPicker(title, options) {
@@ -70,28 +67,32 @@ function radioPicker(title, options) {
 }
 
 const PICKERS = {
-  engine: enginePicker,
+  model: modelPicker,
   toolset({ catalog, selection }, apply) {
-    if (selection.mode === SELECTION_MODE.ALIAS) {
-      return radioPicker(TITLES.toolset, [option(chipLabels(selection, catalog).toolset, true, null, { disabled: true })]);
-    }
     return radioPicker(TITLES.toolset, [option("No toolset", !selection.toolset, () => apply(chooseToolset, null)),
       ...(catalog.toolsets ?? []).map(({ name }) => option(name, selection.toolset === name, () => apply(chooseToolset, name)))]);
   },
-  place({ catalog, selection }, apply) {
-    return radioPicker(TITLES.place, (catalog.places ?? [])
-      .map(({ name }) => option(name, selection.place === name, () => apply(choosePlace, name))));
-  },
-  folder: folderPicker,
+  folder: (chat, apply, recent) => folderPicker(chat, apply, recent),
   approval({ catalog, selection }, apply) {
     return radioPicker(TITLES.approval, allowedPresets(catalog)
       .map(({ id, label }) => option(label, selection.approval === id, () => apply(chooseApproval, id))));
   },
 };
 
-export function mountSelectionRow(chat, onChange) {
+export function mountSelectionRow(chat, onChange, { attach, send }) {
   const row = el("div", { class: "chat-selection-row" });
-  row.addEventListener("scroll", () => { if (active) positionPopup(); });
+  const top = el("div", { class: "chat-selection-top" });
+  const aliasTag = el("span", { class: "chip chat-alias-tag", hidden: true });
+  const aliasLabel = el("span");
+  aliasTag.append(aliasLabel, el("button", {
+    type: "button", class: "chat-attach-remove", "aria-label": "Remove alias",
+    onclick: () => onChange(clearAlias(chat.selection)),
+  }, "×"));
+  const left = el("div", { class: "chat-selection-left" }, attach, aliasTag);
+  const right = el("div", { class: "chat-selection-right" });
+  row.append(left, right);
+  chat.lastModelEfforts = new Map();
+  const recentFolders = new Map();
   const chips = {};
   let active = null;
 
@@ -113,7 +114,7 @@ export function mountSelectionRow(chat, onChange) {
     }
     const anchor = slot.getBoundingClientRect?.();
     if (!anchor) return;
-    const stage = row.closest(".chat-stage").getBoundingClientRect();
+    const stage = row.closest(".chat-stage")?.getBoundingClientRect() ?? { left: 0, right: innerWidth, top: 0, bottom: innerHeight };
     const viewport = document.documentElement;
     const leftBound = Math.max(0, stage.left) + 8;
     const rightBound = Math.min(viewport.clientWidth, stage.right) - 8;
@@ -161,8 +162,8 @@ export function mountSelectionRow(chat, onChange) {
       close();
       return onChange(next);
     };
-    const { initialFocus, placement, content } = PICKERS[key](chat, apply);
-    const panel = el("div", { class: "chat-selection-popup", role: "dialog", "aria-label": TITLES[key], tabindex: "-1" },
+    const { initialFocus, placement, content } = PICKERS[key](chat, apply, recentFolders);
+    const panel = el("div", { class: `chat-selection-popup chat-selection-popup--${key}`, role: "dialog", "aria-label": TITLES[key], tabindex: "-1" },
       el("strong", {}, TITLES[key]), content);
     panel.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
@@ -174,7 +175,7 @@ export function mountSelectionRow(chat, onChange) {
     panel.addEventListener("keydown", (event) => {
       if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
       if (event.target?.type === "search" && ["ArrowLeft", "ArrowRight"].includes(event.key)) return;
-      const buttons = Array.from(panel.querySelectorAll("button")).filter((button) => !button.disabled && button.getAttribute("role") === "radio");
+      const buttons = Array.from(panel.querySelectorAll("button")).filter((button) => !button.disabled && !button.closest?.("details:not([open])") && button.getAttribute("role") === "radio");
       if (!buttons.length) return;
       event.preventDefault();
       const current = buttons.indexOf(document.activeElement);
@@ -214,19 +215,25 @@ export function mountSelectionRow(chat, onChange) {
       });
     }
     chips[key] = chip;
-    row.append(slot);
+    (key === "folder" ? top : key === "toolset" ? left : right).append(slot);
   }
+  right.append(send);
   chat.closeSelectionPopup = close;
   chat.syncSelectionRow = () => {
     close();
+    const { alias, mode, model, effort } = chat.selection;
+    if (model) chat.lastModelEfforts.set(model, effort);
+    aliasTag.hidden = !alias;
+    aliasLabel.textContent = alias ? alias + (mode === "compose" ? " (changed)" : "") : "";
+    chips.approval.classList.toggle("chat-approval-full", chat.selection.approval === "full");
     const labels = chipLabels(chat.selection, chat.catalog);
     for (const [key, chip] of Object.entries(chips)) {
       chip.disabled = Boolean(chat.loadingSelection || !PICKERS[key]);
-      const label = key === "folder" ? folderChipLabel(labels[key]) : labels[key];
+      const label = key === "folder" ? `${folderChipLabel(labels.folder)} · ${labels.place}` : labels[key];
       chip.textContent = `${label} ▾`;
-      chip.setAttribute("aria-label", `${TITLES[key]}: ${labels[key]}`);
+      chip.setAttribute("aria-label", `${TITLES[key]}: ${key === "folder" ? `${labels.folder} · ${labels.place}` : labels[key]}`);
       chip.setAttribute("title", labels[key]);
     }
   };
-  return row;
+  return { top, row };
 }

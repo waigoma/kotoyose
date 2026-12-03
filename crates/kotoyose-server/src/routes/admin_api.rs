@@ -392,6 +392,7 @@ pub async fn delete_secret(
         ));
     }
     state.provider_cache.write().await.clear();
+    state.model_listing.clear();
     Ok(Json(json!({ "status": "ok", "name": name })))
 }
 

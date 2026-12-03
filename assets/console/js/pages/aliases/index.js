@@ -1,5 +1,6 @@
 // Aliases: named model + connection + execution settings. List with connection / place chips, editor in a side peek.
 
+import { modelWithEffortLabel } from "../../components/model-label.js";
 import { api } from "../../core/api.js";
 import { SAVED, entityForm, entityHash, entityPage } from "../../components/entity-page.js";
 import { loadTagsByName, tagsField } from "../../components/tags-field.js";
@@ -31,8 +32,8 @@ export async function renderAliases(main, context) {
     tagKind: "alias",
     tagsByName: tags.byName,
     row: (_name, alias) => ({
-      sub: [alias.model, alias.description].filter(Boolean).join(" · ") || null,
-      chips: [alias.connection, alias.place || "local"].filter(Boolean),
+      sub: [alias.compose ? modelWithEffortLabel(catalog, alias.compose.model, alias.compose.effort) : alias.model, alias.description].filter(Boolean).join(" · ") || null,
+      chips: [alias.connection, alias.compose?.place || alias.place || "local"].filter(Boolean),
     }),
     editor: ({ name, isNew, value }) => {
       const compose = isNew ? aliasComposePrefill(context.query) : null;

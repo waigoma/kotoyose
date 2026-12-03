@@ -1,5 +1,5 @@
 // Aliases: the editor in two forms. Flat sets the connection, model and execution directly; Compose from parts picks an
-// engine, a toolset and a named place from the library. Each control is `{ key, node, read, modes }`; `modes` says the
+// model, a toolset and a named place from the library. Each control is `{ key, node, read, modes }`; `modes` says the
 // forms it shows in. The choices come from the catalog; a value the catalog does not list stays selectable.
 
 import { el } from "../../core/dom.js";
@@ -8,6 +8,7 @@ import { pathField } from "../../components/path-picker.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
 import { SKILLS_MODES, SKILLS_MODE_LABELS } from "../../core/skills-modes.js";
 import { presetChoices } from "../library-components/component-model.js";
+import { modelChoices, modelEffortInput } from "../../components/model-label.js";
 import { ALIAS_FORMS, aliasFormOf, composeAliasBody, flatAliasBody } from "./alias-model.js";
 
 const FLAT = Object.freeze(["flat"]);
@@ -105,18 +106,19 @@ export function aliasForm(value, { config = {}, children = [], catalog = null } 
     return { key: "reasoning_effort", input, node: field("Reasoning effort", input, { hint: hint(helpText) }), read: () => input.value || null };
   };
   const compose = value.compose || {};
-  const engines = (catalog?.engines || []).map((engine) => ({ value: engine.name, label: engine.label || engine.name }));
   const toolsetChoices = [{ value: "", label: "None" }, ...(catalog?.toolsets || []).map((toolset) => toolset.name)];
   const namedPlaces = (catalog?.places || []).map((place) => place.name);
 
   let current = aliasFormOf(value);
   const connectionValue = value.connection || connections[0] || "";
-  const engineInput = selectInput(compose.engine, engines, { "aria-label": "Engine" });
+  const modelInput = selectInput(compose.model, modelChoices(catalog), { "aria-label": "Model" });
+  const composeEffortInput = modelEffortInput(catalog, modelInput, compose.effort);
   const toolsetInput = selectInput(compose.toolset ?? "", toolsetChoices, { "aria-label": "Toolset" });
   const placeInput = selectInput(compose.place, namedPlaces, { "aria-label": "Named place" });
   const composeApprovalInput = selectInput(compose.approval ?? "", presetChoices(catalog), { "aria-label": "Compose approval preset" });
   const composeRows = [
-    withModes(COMPOSE, { key: "engine", node: field("Engine", engineInput, { hint: hint("The engine that answers: model, provider and efforts.") }), read: () => engineInput.value }),
+    withModes(COMPOSE, { key: "model", node: field("Model", modelInput), read: () => modelInput.value }),
+    withModes(COMPOSE, { key: "effort", node: field("Effort", composeEffortInput), read: () => composeEffortInput.value }),
     withModes(COMPOSE, { key: "toolset", node: field("Toolset", toolsetInput, { hint: hint("Prompts, tools and skills this alias brings. None brings nothing.") }), read: () => toolsetInput.value }),
     withModes(COMPOSE, { key: "named_place", node: field("Place", placeInput, { hint: hint("A named place from Places: where the work runs and which folders it may use.") }), read: () => placeInput.value }),
     withModes(COMPOSE, { key: "compose_approval", node: field("Approval preset", composeApprovalInput, { hint: hint("Empty uses the toolset's preset, or the server's default.") }), read: () => composeApprovalInput.value || null }),
@@ -126,7 +128,7 @@ export function aliasForm(value, { config = {}, children = [], catalog = null } 
     ["Details", "Shown in lists and model pickers.", [
       withModes(BOTH, textControl("description", "Description", value.description, { nullable: true })),
     ]],
-    ["Compose from parts", "An engine, a toolset and a named place from the library. Saving in this form replaces the flat settings.", composeRows],
+    ["Compose from parts", "A model or combo, a toolset and a named place from the library. Saving in this form replaces the flat settings.", composeRows],
     ["Model & connection", "Which model answers, and through which connection.", [
       withModes(FLAT, selectControl("connection", "Connection", connectionValue, connections, "Credentials and provider used for requests.")),
       withModes(FLAT, textControl("model", "Model", value.model, { required: true, helpText: "Model id as the provider names it." })),
@@ -185,7 +187,8 @@ export function aliasForm(value, { config = {}, children = [], catalog = null } 
   const body = () => {
     if (current === "compose") {
       return composeAliasBody({
-        engine: byKey("engine").read(),
+        model: byKey("model").read(),
+        effort: byKey("effort").read(),
         place: byKey("named_place").read(),
         toolset: byKey("toolset").read(),
         approval: byKey("compose_approval").read(),

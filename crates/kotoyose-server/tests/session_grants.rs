@@ -1,4 +1,4 @@
-//! セッション承認グラント、コンテキスト窓、pool の会話キー、保存する設定の整合を確かめる。
+//! セッション承認グラント、コンテキスト窓、combo の会話キー、保存する設定の整合を確かめる。
 use async_trait::async_trait;
 use axum::{
     Router,
@@ -8,8 +8,8 @@ use axum::{
 use http_body_util::BodyExt;
 use kotoyose_domain::approval::{ApprovalPolicy, PresetId, ToolClass, TurnApproval};
 use kotoyose_domain::{
-    Alias, ApprovalMode, AuthConfig, ConfigV2, Connection, DataPolicy, Driver, Engine, Machine,
-    Place, Placement, Pool, Surface, Toolset, TurnEvent,
+    Alias, ApprovalMode, AuthConfig, ConfigV2, Connection, DataPolicy, Driver, Machine,
+    ModelOverride, Place, Placement, Pool, Surface, Toolset, TurnEvent,
 };
 use kotoyose_runtime::{AgentDriver, RuntimeError, TurnRequest, TurnStream};
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
@@ -105,20 +105,21 @@ fn config() -> ConfigV2 {
         "untrusted".into(),
         connection(Driver::Claude, DataPolicy::Unknown),
     );
-    config.engines.insert(
-        "opus".into(),
-        Engine {
-            provider: "claude".into(),
-            model: "claude-opus-5-5".into(),
-            label: None,
-            description: None,
-            effort: None,
-            efforts: Vec::new(),
-            context_window: Some(200_000),
-            connections: vec!["local".into()],
-            cost: None,
-        },
-    );
+    // 同じ provider の接続が 2 つあるので、モデルごとに接続を決める。
+    for (model, window) in [
+        ("claude/claude-opus-5-5", Some(200_000)),
+        ("claude/pool-a", None),
+        ("claude/pool-b", None),
+    ] {
+        config.models.insert(
+            model.into(),
+            ModelOverride {
+                context_window: window,
+                connections: vec!["local".into()],
+                ..ModelOverride::default()
+            },
+        );
+    }
     config.toolsets.insert("coding".into(), Toolset::default());
     config.places.insert(
         "host".into(),
@@ -159,7 +160,8 @@ fn config() -> ConfigV2 {
         "composed".into(),
         Alias {
             compose: Some(kotoyose_domain::Compose {
-                engine: "opus".into(),
+                model: "claude/claude-opus-5-5".into(),
+                effort: None,
                 toolset: None,
                 place: "host".into(),
                 approval: None,
@@ -167,21 +169,32 @@ fn config() -> ConfigV2 {
             ..alias("claude-opus-5-5")
         },
     );
-    for (name, key) in [("pool-a", "key-a"), ("pool-b", "key-b")] {
-        config.aliases.insert(
-            name.into(),
-            Alias {
-                fixed_conversation_key: Some(key.into()),
-                ..alias(name)
-            },
-        );
-    }
+    // combo の候補は同じ alias の固定会話キーを共有する。
     config.pools.insert(
         "pool".into(),
         Pool {
             cooldown_seconds: None,
-            candidates: vec!["pool-a".into(), "pool-b".into()],
+            candidates: ["claude/pool-a", "claude/pool-b"]
+                .map(|model| kotoyose_domain::ComboCandidate {
+                    model: model.into(),
+                    effort: None,
+                })
+                .into(),
             description: None,
+        },
+    );
+    config.aliases.insert(
+        "pooled".into(),
+        Alias {
+            compose: Some(kotoyose_domain::Compose {
+                model: "pool".into(),
+                effort: None,
+                toolset: None,
+                place: "host".into(),
+                approval: None,
+            }),
+            fixed_conversation_key: Some("key-a".into()),
+            ..Alias::default()
         },
     );
     config.validate().expect("fixture config");
@@ -435,7 +448,7 @@ async fn allow_for_session_on_a_legacy_turn_is_rejected_and_stores_nothing() {
 }
 
 #[tokio::test]
-async fn context_window_filled_from_engine() {
+async fn context_window_filled_from_the_model_override() {
     let (_state, _driver, app) = state(false);
     let mut turn = request(
         "POST",
@@ -443,7 +456,7 @@ async fn context_window_filled_from_engine() {
         json!({
             "model": "opus", "stream": true,
             "messages": [{"role": "user", "content": "hi"}],
-            "selection": {"engine": "opus", "toolset": "coding", "place": "host"},
+            "selection": {"model": "claude/claude-opus-5-5", "toolset": "coding", "place": "host"},
         }),
     );
     turn.headers_mut()
@@ -466,7 +479,7 @@ async fn pool_conversation_key_stable_across_cooldown() {
         let mut turn = request(
             "POST",
             "/admin/chat/completions",
-            json!({"model": "pool", "stream": false, "messages": [{"role": "user", "content": "hi"}]}),
+            json!({"model": "pooled", "stream": true, "messages": [{"role": "user", "content": "hi"}]}),
         );
         turn.headers_mut()
             .insert("x-kotoyose-events", "1".parse().unwrap());
@@ -481,12 +494,15 @@ async fn pool_conversation_key_stable_across_cooldown() {
         .pool_state
         .write()
         .await
-        .entry("pool/pool-a".into())
+        .entry("local|claude/pool-a".into())
         .or_default()
         .cooldown_until = Some(chrono::Utc::now() + chrono::Duration::seconds(60));
     let second = send(&app, pool_turn()).await;
     assert_eq!(second.status(), StatusCode::OK);
-    assert_eq!(second.headers()["x-resolved-model"], "pool-b");
+    assert_eq!(
+        second.headers()["x-resolved-model"],
+        "adhoc:claude/pool-b/-/host"
+    );
     text_body(second).await;
 
     let under = |key: &'static str| {
@@ -525,17 +541,17 @@ async fn restricted_connection_with_approval_override_stays_read_only() {
 }
 
 #[tokio::test]
-async fn engine_less_selection_with_place_422_names_the_engine() {
+async fn model_less_selection_with_place_422_names_the_model() {
     let (_state, driver, app) = state(false);
     let response = send(
         &app,
-        detached("ask", "no-engine", json!({"selection": {"place": "host"}})),
+        detached("ask", "no-model", json!({"selection": {"place": "host"}})),
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         json_body(response).await["detail"],
-        "selection.engine is required"
+        "selection.model is required"
     );
     assert!(driver.seen().is_empty());
 }
@@ -577,7 +593,7 @@ async fn alias_mode_turn_records_the_compose_place_or_clears_it() {
 }
 
 #[tokio::test]
-async fn pool_turn_clears_the_saved_alias() {
+async fn combo_selection_clears_the_saved_alias_and_records_the_model() {
     let (state, _driver, app) = state(false);
     let named = send(&app, detached("ask", "pool-conv", json!({}))).await;
     assert_eq!(named.status(), StatusCode::OK);
@@ -592,7 +608,15 @@ async fn pool_turn_clears_the_saved_alias() {
             .as_deref(),
         Some("ask")
     );
-    let pooled = send(&app, detached("pool", "pool-conv", json!({}))).await;
+    let pooled = send(
+        &app,
+        detached(
+            "ask",
+            "pool-conv",
+            json!({"selection": {"model": "pool", "place": "host"}}),
+        ),
+    )
+    .await;
     assert_eq!(pooled.status(), StatusCode::OK);
     wait_idle(&app).await;
     let settings = state

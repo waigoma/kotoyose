@@ -117,14 +117,28 @@ pub(super) async fn prepare(
         None => super::chat_selection::apply(&mut config, &mut body)?,
         Some(_) => super::chat_selection::Composition::Named,
     };
-    expand_host_alias_paths(&mut config);
+    // combo を指す alias は、候補ごとの一時 alias に展開する。候補の effort は combo が決める。
+    // client は展開の前に認可し、許可のない combo の 503 の理由を見せない。
     if let Some(policy) = &policy
-        && config.pools.contains_key(&body.model)
-        && !super::health::policy_grants(policy, &body.model, &config)
+        && super::chat_combo::is_combo_alias(&config, &body.model)
     {
-        return Err(AppError::new(StatusCode::FORBIDDEN, "pool is not allowed"));
+        kotoyose_domain::authorize_alias(policy, &body.model, &config).map_err(AppError::from)?;
     }
-    let names = candidates(&config, &body.model)?;
+    let combo = match super::chat_combo::expand(&mut config, &body.model) {
+        // client には候補の理由を返さない。
+        Err(error) if policy.is_some() && error.status == StatusCode::SERVICE_UNAVAILABLE => {
+            return Err(super::chat_combo::generic_no_members());
+        }
+        other => other?,
+    };
+    expand_host_alias_paths(&mut config);
+    let names = match &combo {
+        Some(run) => {
+            body.reasoning_effort = None;
+            run.names.clone()
+        }
+        None => candidates(&config, &body.model)?,
+    };
     // 保存済みのセッション許可は管理 API の turn だけが受け取る。
     let requested_approval = body
         .selection
@@ -153,6 +167,7 @@ pub(super) async fn prepare(
         delivery,
         config,
         names,
+        combo,
         composition,
         configured_conversation,
         session_grants,

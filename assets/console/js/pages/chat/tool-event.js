@@ -2,12 +2,14 @@
 // and header/activity summary formatting (no DOM).
 
 import { TURN_STATUS } from "./turn-status.js";
+import { latestComponentCatalog } from "../../core/api.js";
+import { findModel, modelLabel } from "../../components/model-label.js";
 
 export const SUMMARY_MAX_CHARS = 120;
 export const OUTPUT_PREVIEW_LINES = 20;
 const ACTIVITY_SUMMARY_MAX_TOOLS = 6;
 
-const NON_ROW_EVENT_KINDS = new Set([
+const NON_ROW_EVENT_KINDS = new Set(["run_target",
   "text_delta",
   "text_block_start",
   "usage",
@@ -323,10 +325,10 @@ export function hasOutputDiffs(entry) {
 }
 
 /** Clean display title for a tool row (strips shell wrapper if driver used raw command as title). */
-export function formatToolTitle(entry) {
+export function formatToolTitle(entry, catalog = latestComponentCatalog) {
   if (entry?.kind === "subagent_progress" && entry.compose) {
-    const { engine, toolset, place, effort } = entry.compose;
-    return [engine, toolset || "—", place, effort].filter(Boolean).join(" · ");
+    const { model, toolset, place, effort } = entry.compose;
+    return [modelLabel(findModel(catalog, model) || { model_ref: model }), toolset || "—", place, effort].filter(Boolean).join(" · ");
   }
   const rawTitle = entry?.title || entry?.toolName || entry?.kind || "event";
   if (resolveToolKind(entry) === "execute") {

@@ -3,61 +3,34 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::{
-    Compose, ConfigV2, Engine, Isolation, Machine, Place, Placement, Toolset, resolve::provider_key,
+    Compose, ConfigV2, Isolation, Machine, ModelOverride, Place, Placement, Toolset,
+    resolve::provider_key,
 };
 
 /// フラット alias から抽出したコンポーネントと、その参照案。
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Suggestion {
-    pub engines: BTreeMap<String, Engine>,
+    /// 接続の指定が要るモデルだけの上書き。`models:` にそのまま貼れる。
+    pub models: BTreeMap<String, ModelOverride>,
     pub toolsets: BTreeMap<String, Toolset>,
     pub places: BTreeMap<String, Place>,
     /// 元の alias 名ごとのコンポーネント参照。
     pub compose: BTreeMap<String, Compose>,
+    /// 移行案に入れなかった alias とその理由。空なら出力しない。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// 接続参照が検証済みの設定から、alias 名順に移行案を作る。
 /// 既存の compose alias は対象外。設定の変更や I/O は行わない。
 pub fn suggest_components(config: &ConfigV2) -> Suggestion {
     let mut suggestion = Suggestion::default();
-    let mut engine_names = BTreeMap::new();
     for (name, alias) in &config.aliases {
         if alias.compose.is_some() {
             continue;
         }
-        let provider = provider_key(&config.connections[&alias.connection]);
-        let engine = engine_names
-            .entry((provider, alias.model.as_str()))
-            .or_insert_with(|| {
-                let base = model_slug(&alias.model);
-                let base = if suggestion.engines.contains_key(&base) {
-                    let suffix = if crate::valid_slug(provider) {
-                        provider.to_owned()
-                    } else {
-                        model_slug(provider)
-                    };
-                    format!("{base}-{suffix}")
-                } else {
-                    base
-                };
-                let name = available_name(&suggestion.engines, base);
-                suggestion.engines.insert(
-                    name.clone(),
-                    Engine {
-                        provider: provider.into(),
-                        model: alias.model.clone(),
-                        label: None,
-                        description: None,
-                        effort: alias.reasoning_effort.clone(),
-                        efforts: Vec::new(),
-                        context_window: None,
-                        cost: None,
-                        connections: Vec::new(),
-                    },
-                );
-                name
-            })
-            .clone();
+        let connection = &config.connections[&alias.connection];
+        let model = format!("{}/{}", provider_key(connection), alias.model);
 
         let (base, on, isolation) = match &alias.place {
             Placement::Local => ("host".into(), Machine::Host, Isolation::Local),
@@ -68,6 +41,7 @@ pub fn suggest_components(config: &ConfigV2) -> Suggestion {
                 Isolation::Local,
             ),
         };
+        let places_before = suggestion.places.clone();
         let place = insert_distinct(
             &mut suggestion.places,
             base,
@@ -79,6 +53,36 @@ pub fn suggest_components(config: &ConfigV2) -> Suggestion {
                 description: None,
             },
         );
+
+        // 同じ provider の接続がこの機械に複数あると参照だけでは決まらないため、alias の接続を固定する。
+        let candidates = config
+            .connections
+            .values()
+            .filter(|other| {
+                provider_key(other) == provider_key(connection)
+                    && suggestion.places[&place].matches_connection(&other.on)
+            })
+            .count();
+        if candidates > 1 {
+            let pinned = suggestion
+                .models
+                .get(&model)
+                .map(|over| &over.connections)
+                .filter(|pinned| !pinned.is_empty());
+            // 同じモデル参照を別の接続に固定する alias は、黙って先の接続へ移さずフラットのまま残す。
+            if pinned.is_some_and(|pinned| !pinned.contains(&alias.connection)) {
+                suggestion.places = places_before;
+                suggestion.warnings.push(format!(
+                    "alias '{name}' stays flat: model '{model}' is already pinned to another connection, and '{}' would need a different one",
+                    alias.connection
+                ));
+                continue;
+            }
+            let over = suggestion.models.entry(model.clone()).or_default();
+            if !over.connections.contains(&alias.connection) {
+                over.connections.push(alias.connection.clone());
+            }
+        }
 
         let toolset = Toolset {
             prompts: alias.prompts.clone(),
@@ -94,7 +98,8 @@ pub fn suggest_components(config: &ConfigV2) -> Suggestion {
         suggestion.compose.insert(
             name.clone(),
             Compose {
-                engine,
+                model,
+                effort: alias.reasoning_effort.clone(),
                 toolset,
                 place,
                 approval: alias.approval_preset,
@@ -102,22 +107,6 @@ pub fn suggest_components(config: &ConfigV2) -> Suggestion {
         );
     }
     suggestion
-}
-
-fn model_slug(model: &str) -> String {
-    let slug = model
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
-        .replace("..", "-")
-        .trim_matches('.')
-        .to_ascii_lowercase();
-    if slug.is_empty() {
-        "model".into()
-    } else {
-        slug
-    }
 }
 
 fn available_name<T>(components: &BTreeMap<String, T>, base: String) -> String {

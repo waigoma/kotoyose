@@ -17,19 +17,12 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 const BACKGROUND_PROBE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) fn provider(conn: &Connection) -> &str {
-    match conn.provider.as_deref().unwrap_or(match conn.driver {
+    kotoyose_domain::normalize_provider(conn.provider.as_deref().unwrap_or(match conn.driver {
         Driver::Claude => "claude",
         Driver::Codex => "codex",
         Driver::Openai => "openai",
         Driver::Acp => "acp",
-    }) {
-        "anthropic" => "claude",
-        "agy" | "agy-cli" | "antigravity" | "antigravity-cli" => "antigravity",
-        "cursor" | "cursor-cli" => "cursor",
-        "grok" | "grok-cli" | "grok-build" => "grok",
-        "local" | "openai" => "openai",
-        other => other,
-    }
+    }))
 }
 
 // v2 の省略時 local と明示 local は区別できないため、alias が一意な場合だけ補う。

@@ -22,7 +22,7 @@ import { renderChildren } from "./pages/children/index.js";
 import { renderCombos } from "./pages/combos/index.js";
 import { renderDashboard } from "./pages/dashboard/index.js";
 import { renderEndpoint } from "./pages/endpoint/index.js";
-import { renderEngines } from "./pages/engines/index.js";
+import { renderModels } from "./pages/models/index.js";
 import { renderExecutions } from "./pages/executions/index.js";
 import { renderImports } from "./pages/imports/index.js";
 import { renderMachine } from "./pages/machine/index.js";
@@ -44,7 +44,8 @@ const PAGES = {
   children: renderChildren,
   combos: renderCombos,
   aliases: renderAliases,
-  engines: renderEngines,
+  models: renderModels,
+  engines: () => { location.replace("#/models"); },
   toolsets: renderToolsets,
   places: renderPlaces,
   prompts: renderPrompts,

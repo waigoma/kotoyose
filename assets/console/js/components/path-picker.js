@@ -35,14 +35,14 @@ export function placePathPicker({ onChoose, ...options } = {}) {
 function createPathPicker(input, {
   directories = false, start = "", loader = (path) => api.browse(path),
   onChoose = null, chooseLabel = "Choose this directory", mode = "input", folderActions = null,
-  recover = { label: "Go to home directory", path: "~" }, title = "Server file browser", browseWhere = "server paths",
+  recover = { label: "Go to home directory", path: "~" }, title = "Server file browser", browseWhere = "server paths", buttonLabel = "Browse…",
 } = {}) {
   const label = input?.getAttribute("aria-label");
   const browse = el("button", {
     class: "btn btn-sm", type: "button", "aria-expanded": "false",
     "aria-label": mode === "place" ? `Browse folders on ${browseWhere}`
       : label ? `Browse ${browseWhere} for ${label}` : null,
-  }, "Browse…");
+  }, buttonLabel);
   const location = el("p", { class: "file-path mono", "aria-label": mode === "place" ? "Current folder" : null });
   const status = el("p", { class: "hint", role: "status" });
   const entries = el("div", { class: "path-picker-entries" });

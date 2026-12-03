@@ -11,7 +11,7 @@ installFakeDom();
 globalThis.location = { hash: "#/chat" };
 globalThis.history = { replaceState() {} };
 const project = { name: "work", label: "Work", place: "host", folder: "/work", pinned: true, position: 0,
-  engine: "sol", toolset: "coding", approval: "ask" };
+  model: "claude/sol", effort: "high", toolset: "coding", approval: "ask" };
 const third = { ...project, name: "third", label: "Third", position: 2 };
 const other = { ...project, name: "other", label: "Other", position: 1 };
 const byClass = (root, tag, name) => root.all(tag).find((node) => node.className.split(" ").includes(name));
@@ -20,7 +20,7 @@ async function setup(t, key = null, render = renderChat) {
   const main = el("main");
   document.body.append(main);
   api.componentsCatalog = async () => ({ places: [{ name: "host", roots: ["/"] }],
-    engines: [{ name: "sol", places: { host: { connection: "sol-login" } } }],
+    models: [{ model_ref: "claude/sol", label: "Sol", efforts: ["high"], places: { host: { connection: "sol-login" } } }],
     toolsets: [{ name: "coding" }], presets: [{ id: "ask", label: "Ask" }] });
   api.tags = async () => ({});
   api.projects = async () => ({ projects: [project, other, third, { ...other, name: "unpinned", label: "Unpinned", pinned: false }] });
@@ -47,11 +47,23 @@ test("sidebar_groups_by_project", async (t) => {
 });
 
 test("new_chat_in_project_seeds_selection", async (t) => {
-  const main = await setup(t);
-  const plus = main.all("button").find((b) => b.getAttribute("aria-label") === "New chat in Work");
+  let selection;
+  const chat = {
+    isAlive: () => true,
+    resetToNewChat: (value) => { selection = value; },
+  };
+  const sidebar = mountSidebar(chat);
+  document.body.append(sidebar.node);
+  t.after(() => { sidebar.cleanup(); sidebar.node.remove(); });
+  api.projects = async () => ({ projects: [project] });
+  await sidebar.loadProjects();
+  const plus = sidebar.node.all("button").find((b) => b.getAttribute("aria-label") === "New chat in Work");
   assert.ok(plus);
   plus.click();
-  assert.match(byClass(main, "form", "chat-composer").textContent, /sol.*coding.*host.*work.*Ask/i);
+  assert.deepEqual(selection, {
+    mode: "compose", alias: null, project: "work", place: "host", folder: "/work",
+    model: "claude/sol", effort: "high", toolset: "coding", approval: "ask",
+  });
 });
 
 test("project_dialog_reports_created_folder", async (t) => {
@@ -71,7 +83,7 @@ test("project_dialog_reports_created_folder", async (t) => {
   assert.match(form.textContent, /Folder created/);
   assert.deepEqual(writes, [["new", {
     label: "new", place: "host", folder: "/new",
-    engine: null, toolset: null, approval: null, pinned: false, position: 0,
+    model: null, effort: null, toolset: null, approval: null, pinned: false, position: 0,
   }]]);
 });
 
