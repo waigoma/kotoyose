@@ -1,6 +1,8 @@
 use crate::{
-    Alias, ApprovalMode, Compose, ConfigV2, Connection, DomainError, Driver, Engine,
+    Alias, ApprovalMode, Compose, ConfigV2, Connection, DomainError, Driver, ModelOverride,
+    ModelRef,
     approval::{ApprovalPolicy, DEFAULT_PRESET, PresetId, effort_steps},
+    models::{available_models, catalog_entry, normalize_provider},
 };
 use std::collections::BTreeMap;
 
@@ -9,7 +11,9 @@ pub const ADHOC_PREFIX: &str = "adhoc:";
 
 /// 実行に使うコンポーネント名と承認プリセットの上書き。
 pub struct Combination<'a> {
-    pub engine: &'a str,
+    /// モデル参照 (`<provider>/<model>`)。
+    pub model: &'a str,
+    pub effort: Option<&'a str>,
     pub toolset: Option<&'a str>,
     pub place: &'a str,
     pub approval: Option<PresetId>,
@@ -18,7 +22,8 @@ pub struct Combination<'a> {
 impl<'a> From<&'a Compose> for Combination<'a> {
     fn from(compose: &'a Compose) -> Self {
         Self {
-            engine: &compose.engine,
+            model: &compose.model,
+            effort: compose.effort.as_deref(),
             toolset: compose.toolset.as_deref(),
             place: &compose.place,
             approval: compose.approval,
@@ -26,61 +31,100 @@ impl<'a> From<&'a Compose> for Combination<'a> {
     }
 }
 
-/// 明示された provider を使い、省略時は driver の識別子を使う。
+/// `Compose.model` などが combo 名 (`/` を含まない) かを返す。
+pub fn is_combo_name(model: &str) -> bool {
+    !model.contains('/')
+}
+
+/// 明示された provider を正規名にして返す。省略時は driver の識別子を使う。
 pub fn provider_key(connection: &Connection) -> &str {
-    connection
-        .provider
-        .as_deref()
-        .unwrap_or(match connection.driver {
-            Driver::Claude => "claude",
-            Driver::Codex => "codex",
-            Driver::Acp => "acp",
-            Driver::Openai => "openai",
+    normalize_provider(
+        connection
+            .provider
+            .as_deref()
+            .unwrap_or(match connection.driver {
+                Driver::Claude => "claude",
+                Driver::Codex => "codex",
+                Driver::Acp => "acp",
+                Driver::Openai => "openai",
+            }),
+    )
+}
+
+/// モデル参照に対応する上書き。provider の別名表記も同じ参照として探す。
+pub(crate) fn find_override<'a>(
+    config: &'a ConfigV2,
+    model: &ModelRef,
+) -> Option<&'a ModelOverride> {
+    let canonical = model.canonical();
+    config
+        .models
+        .get(&model.to_string())
+        .or_else(|| config.models.get(&canonical.to_string()))
+        .or_else(|| {
+            config.models.iter().find_map(|(key, over)| {
+                ModelRef::parse(key)
+                    .ok()
+                    .filter(|parsed| parsed.canonical() == canonical)
+                    .map(|_| over)
+            })
         })
 }
 
-fn engine_connections<'a>(
+fn model_accepts(
+    model: &ModelRef,
+    over: Option<&ModelOverride>,
+    name: &str,
+    connection: &Connection,
+) -> bool {
+    match over.filter(|over| !over.connections.is_empty()) {
+        Some(over) => over.connections.iter().any(|candidate| candidate == name),
+        None => provider_key(connection) == normalize_provider(&model.provider),
+    }
+}
+
+fn model_connections<'a>(
     config: &'a ConfigV2,
-    engine: &'a Engine,
+    model: &'a ModelRef,
+    over: Option<&'a ModelOverride>,
 ) -> impl Iterator<Item = (&'a String, &'a Connection)> {
     config
         .connections
         .iter()
-        .filter(move |(name, connection)| engine_accepts(engine, name, connection))
+        .filter(move |(name, connection)| model_accepts(model, over, name, connection))
 }
 
-fn engine_accepts(engine: &Engine, name: &str, connection: &Connection) -> bool {
-    if engine.connections.is_empty() {
-        provider_key(connection) == engine.provider
-    } else {
-        engine.connections.iter().any(|candidate| candidate == name)
-    }
-}
-
-/// engine の候補すべてに共通する driver を返す。
-pub fn engine_driver(config: &ConfigV2, engine: &str) -> Option<Driver> {
-    let engine = config.engines.get(engine)?;
-    let mut drivers = engine_connections(config, engine).map(|(_, connection)| connection.driver);
+pub(crate) fn model_driver_for(
+    config: &ConfigV2,
+    model: &ModelRef,
+    over: Option<&ModelOverride>,
+) -> Option<Driver> {
+    let mut drivers =
+        model_connections(config, model, over).map(|(_, connection)| connection.driver);
     let first = drivers.next()?;
     drivers.all(|driver| driver == first).then_some(first)
 }
 
-/// engine と同じマシンで使える接続が一意に定まる場合、その名前を返す。
+/// モデルの候補接続すべてに共通する driver を返す。
+pub fn model_driver(config: &ConfigV2, model_ref: &str) -> Option<Driver> {
+    let model = ModelRef::parse(model_ref).ok()?;
+    model_driver_for(config, &model, find_override(config, &model))
+}
+
+/// モデルと同じマシンで使える接続が一意に定まる場合、その名前を返す。
 pub fn resolve_connection(
     config: &ConfigV2,
-    engine: &str,
+    model_ref: &str,
     place: &str,
 ) -> Result<String, DomainError> {
-    let engine_def = config
-        .engines
-        .get(engine)
-        .ok_or_else(|| invalid("unknown engine reference"))?;
+    let model = ModelRef::parse(model_ref)?;
+    let over = find_override(config, &model);
     let place_def = config
         .places
         .get(place)
         .ok_or_else(|| invalid("unknown place reference"))?;
-    if !engine_def.connections.is_empty() {
-        return engine_def
+    if let Some(over) = over.filter(|over| !over.connections.is_empty()) {
+        return over
             .connections
             .iter()
             .find(|name| {
@@ -90,17 +134,17 @@ pub fn resolve_connection(
                     .is_some_and(|connection| place_def.matches_connection(&connection.on))
             })
             .cloned()
-            .ok_or_else(|| no_connection(engine, place));
+            .ok_or_else(|| no_connection(model_ref, place));
     }
-    let names: Vec<_> = engine_connections(config, engine_def)
+    let names: Vec<_> = model_connections(config, &model, over)
         .filter(|(_, connection)| place_def.matches_connection(&connection.on))
         .map(|(name, _)| name.as_str())
         .collect();
     match names.as_slice() {
-        [] => Err(no_connection(engine, place)),
+        [] => Err(no_connection(model_ref, place)),
         [name] => Ok((*name).into()),
         _ => Err(DomainError::Validation(format!(
-            "ambiguous connection for engine '{engine}' on place '{place}': {}; set engines.{engine}.connections",
+            "ambiguous connection for model '{model_ref}' on place '{place}': {}; set models.{model_ref}.connections",
             names.join(", ")
         ))),
     }
@@ -111,9 +155,14 @@ pub fn combination_alias(
     config: &ConfigV2,
     selection: &Combination<'_>,
 ) -> Result<Alias, DomainError> {
-    let connection = resolve_connection(config, selection.engine, selection.place)?;
-    let engine = &config.engines[selection.engine];
+    let model = ModelRef::parse(selection.model)?;
+    let connection = resolve_connection(config, selection.model, selection.place)?;
     let place = &config.places[selection.place];
+    let reasoning_effort = match selection.effort {
+        Some(effort) if model_offers_effort(config, selection.model, effort) => Some(effort.into()),
+        Some(_) => return Err(invalid("effort is not offered by the model")),
+        None => model_default_effort(config, &model),
+    };
     let empty = crate::Toolset::default();
     let toolset = match selection.toolset {
         Some(name) => config
@@ -125,12 +174,12 @@ pub fn combination_alias(
     let preset = effective_preset(selection.approval, toolset.approval);
     Ok(Alias {
         connection,
-        model: engine.model.clone(),
+        model: model.model,
         place: place.placement(),
         cwd: place.cwd.clone(),
         allow_cwd_override: !place.roots.is_empty(),
         cwd_allowed_roots: place.roots.clone(),
-        reasoning_effort: engine.effort.clone(),
+        reasoning_effort,
         mcps: toolset.mcps.clone(),
         prompts: toolset.prompts.clone(),
         skills: toolset.skills.clone(),
@@ -144,18 +193,31 @@ pub fn combination_alias(
     })
 }
 
-/// engine が受け付ける effort の一覧。engine に段階の指定がなければ接続 driver の既定段階を返す。
-pub fn effort_choices(config: &ConfigV2, engine: &str) -> Vec<String> {
-    let Some(engine_def) = config.engines.get(engine) else {
-        return Vec::new();
-    };
-    if engine_def.efforts.is_empty() {
-        engine_driver(config, engine)
-            .map(driver_effort_choices)
-            .unwrap_or_default()
-    } else {
-        engine_def.efforts.clone()
+/// 既定の effort。上書き → 同梱カタログの順。
+pub(crate) fn model_default_effort(config: &ConfigV2, model: &ModelRef) -> Option<String> {
+    find_override(config, model)
+        .and_then(|over| over.effort.clone())
+        .or_else(|| catalog_entry(model).and_then(|entry| entry.effort.clone()))
+}
+
+pub(crate) fn model_effort_choices(config: &ConfigV2, model: &ModelRef) -> Vec<String> {
+    let over = find_override(config, model);
+    if let Some(over) = over.filter(|over| !over.efforts.is_empty()) {
+        return over.efforts.clone();
     }
+    if let Some(entry) = catalog_entry(model).filter(|entry| !entry.efforts.is_empty()) {
+        return entry.efforts.clone();
+    }
+    model_driver_for(config, model, over)
+        .map(driver_effort_choices)
+        .unwrap_or_default()
+}
+
+/// モデルが受け付ける effort の一覧。段階の指定がなければ接続 driver の既定段階を返す。
+pub fn effort_choices(config: &ConfigV2, model_ref: &str) -> Vec<String> {
+    ModelRef::parse(model_ref)
+        .map(|model| model_effort_choices(config, &model))
+        .unwrap_or_default()
 }
 
 /// driver の既定の effort 段階を所有する一覧で返す。
@@ -166,18 +228,22 @@ pub fn driver_effort_choices(driver: Driver) -> Vec<String> {
         .collect()
 }
 
-/// engine が受け付ける effort かどうか。
-pub fn engine_offers_effort(config: &ConfigV2, engine: &str, effort: &str) -> bool {
-    effort_choices(config, engine)
+/// モデルが受け付ける effort かどうか。
+pub fn model_offers_effort(config: &ConfigV2, model_ref: &str, effort: &str) -> bool {
+    effort_choices(config, model_ref)
         .iter()
         .any(|offered| offered == effort)
 }
 
 /// 一時 alias 名を返す。承認プリセットの選択は名前に含めない。
 pub fn adhoc_alias_name(selection: &Combination<'_>) -> String {
+    let effort = selection
+        .effort
+        .map(|effort| format!("@{effort}"))
+        .unwrap_or_default();
     format!(
-        "{ADHOC_PREFIX}{}/{}/{}",
-        selection.engine,
+        "{ADHOC_PREFIX}{}/{}/{}{effort}",
+        selection.model,
         selection.toolset.unwrap_or("-"),
         selection.place
     )
@@ -185,12 +251,16 @@ pub fn adhoc_alias_name(selection: &Combination<'_>) -> String {
 
 impl ConfigV2 {
     /// compose alias を展開する。いずれかの展開に失敗した場合、全 alias を保持する。
+    /// combo を指す compose alias は実行時に候補ごとに展開するため、ここでは展開しない。
     pub fn materialize(&mut self) -> Result<(), DomainError> {
         let expanded = self
             .aliases
             .iter()
             .filter_map(|(name, alias)| {
-                let compose = alias.compose.as_ref()?;
+                let compose = alias
+                    .compose
+                    .as_ref()
+                    .filter(|c| !is_combo_name(&c.model))?;
                 Some(
                     combination_alias(self, &Combination::from(compose)).map(|mut expanded| {
                         expanded.compose = Some(compose.clone());
@@ -208,7 +278,7 @@ impl ConfigV2 {
 
     /// v2.1 形式にない設定を使用しているかを返す。
     pub fn uses_components(&self) -> bool {
-        !self.engines.is_empty()
+        !self.models.is_empty()
             || !self.toolsets.is_empty()
             || !self.places.is_empty()
             || self.aliases.values().any(|alias| {
@@ -217,40 +287,51 @@ impl ConfigV2 {
     }
 }
 
-/// 接続とモデルに対応する engine のコンテキスト上限を返す。
-/// 複数の engine が対応する場合は、指定された上限のうち最小値を使う。
+/// 接続とモデルに対応する上書き・カタログのコンテキスト上限を返す。
+/// 複数の上書きが対応する場合は、指定された上限のうち最小値を使う。
 pub fn context_window_for(config: &ConfigV2, connection: &str, model: &str) -> Option<u64> {
     let connection_def = config.connections.get(connection)?;
-    config
-        .engines
-        .values()
-        .filter(|engine| engine.model == model)
-        .filter(|engine| engine_accepts(engine, connection, connection_def))
-        .filter_map(|engine| engine.context_window)
-        .min()
+    let overrides = config
+        .models
+        .iter()
+        .filter_map(|(key, over)| Some((ModelRef::parse(key).ok()?, over)))
+        .filter(|(reference, over)| {
+            reference.model == model
+                && model_accepts(reference, Some(over), connection, connection_def)
+        })
+        .filter_map(|(_, over)| over.context_window)
+        .min();
+    overrides.or_else(|| {
+        let reference = ModelRef {
+            provider: provider_key(connection_def).into(),
+            model: model.into(),
+        };
+        catalog_entry(&reference).and_then(|entry| entry.context_window)
+    })
 }
 
-/// engine と place の全組み合わせについて接続名または失敗理由を返す。
-pub fn engine_place_matrix(
+/// 選べるモデルと place の全組み合わせについて接続名または失敗理由を返す。
+pub fn model_place_matrix(
     config: &ConfigV2,
+    api_models: &BTreeMap<String, Vec<String>>,
 ) -> BTreeMap<String, BTreeMap<String, Result<String, String>>> {
-    config
-        .engines
-        .keys()
-        .map(|engine| {
-            let places = config
-                .places
-                .keys()
-                .map(|place| {
-                    let result =
-                        resolve_connection(config, engine, place).map_err(|error| match error {
-                            DomainError::Validation(message) => message,
-                            other => other.to_string(),
-                        });
-                    (place.clone(), result)
-                })
-                .collect();
-            (engine.clone(), places)
+    available_models(config, api_models)
+        .into_iter()
+        .map(|available| {
+            let places =
+                config
+                    .places
+                    .keys()
+                    .map(|place| {
+                        let result = resolve_connection(config, &available.model_ref, place)
+                            .map_err(|error| match error {
+                                DomainError::Validation(message) => message,
+                                other => other.to_string(),
+                            });
+                        (place.clone(), result)
+                    })
+                    .collect();
+            (available.model_ref, places)
         })
         .collect()
 }
@@ -263,8 +344,8 @@ fn invalid(message: &str) -> DomainError {
     DomainError::Validation(message.into())
 }
 
-fn no_connection(engine: &str, place: &str) -> DomainError {
+fn no_connection(model: &str, place: &str) -> DomainError {
     DomainError::Validation(format!(
-        "no connection for engine '{engine}' on place '{place}'"
+        "no connection for model '{model}' on place '{place}'"
     ))
 }

@@ -102,7 +102,7 @@ const fn preset_row(
     }
 }
 
-/// 表示順のプリセット一覧。各行のルールは read、edit、execute、other の順。
+/// 表示順 (厳しい順) のプリセット一覧。順序に意味を持つ処理はなく、`ApprovalPolicy::preset` だけが添字を使う。各行のルールは read、edit、execute、other の順。
 pub const PRESETS: [Preset; 5] = {
     use PresetId::*;
     use Rule::*;
@@ -112,6 +112,12 @@ pub const PRESETS: [Preset; 5] = {
             "Read only",
             Surface::Read,
             [Allow, Deny, Deny, Deny],
+        ),
+        preset_row(
+            AskAll,
+            "Ask for everything but reads",
+            Surface::Write,
+            [Allow, Ask, Ask, Ask],
         ),
         preset_row(
             EditAuto,
@@ -124,12 +130,6 @@ pub const PRESETS: [Preset; 5] = {
             "Auto edit, ask for the rest",
             Surface::Write,
             [Allow, Allow, Ask, Ask],
-        ),
-        preset_row(
-            AskAll,
-            "Ask for everything but reads",
-            Surface::Write,
-            [Allow, Ask, Ask, Ask],
         ),
         preset_row(Full, "Allow everything", Surface::Full, [Allow; 4]),
     ]
@@ -186,9 +186,9 @@ impl ApprovalPolicy {
     pub fn preset(id: PresetId) -> Self {
         let index = match id {
             PresetId::ReadOnly => 0,
-            PresetId::EditAuto => 1,
-            PresetId::EditAutoAsk => 2,
-            PresetId::AskAll => 3,
+            PresetId::AskAll => 1,
+            PresetId::EditAuto => 2,
+            PresetId::EditAutoAsk => 3,
             PresetId::Full => 4,
         };
         PRESETS[index].policy

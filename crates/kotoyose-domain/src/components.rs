@@ -5,12 +5,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-/// モデルと利用可能な接続の指定。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// モデル (`"<provider>/<model>"`) ごとの上書き。省略した項目は同梱カタログと driver の既定に従う。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Engine {
-    pub provider: String,
-    pub model: String,
+pub struct ModelOverride {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,7 +67,8 @@ impl Cost {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TeamFrame {
-    pub engines: Vec<String>,
+    /// モデル参照 (`<provider>/<model>`) または combo 名。
+    pub models: Vec<String>,
     pub toolsets: Vec<String>,
     pub places: Vec<String>,
     /// 省略時はドメイン既定の承認プリセット。
@@ -100,7 +99,10 @@ pub struct Place {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Compose {
-    pub engine: String,
+    /// モデル参照 (`<provider>/<model>`)。`/` を含まなければ combo 名。
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toolset: Option<String>,
     pub place: String,

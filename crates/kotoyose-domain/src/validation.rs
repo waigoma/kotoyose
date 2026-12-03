@@ -2,6 +2,7 @@ use crate::{
     approval::alias_ceiling,
     config::valid_slug,
     policy::{normalize_path, validate_placement},
+    resolve::is_combo_name,
     *,
 };
 use std::collections::BTreeSet;
@@ -55,6 +56,15 @@ pub(crate) fn validate(config: &ConfigV2) -> Result<(), DomainError> {
     for (name, alias) in &config.aliases {
         if config.pools.contains_key(name) {
             return Err(invalid("alias and pool names must be distinct"));
+        }
+        // combo を指す compose alias は実行時に候補ごとに展開する (接続などの flat 項目を持たない)。
+        if alias.connection.is_empty()
+            && alias
+                .compose
+                .as_ref()
+                .is_some_and(|compose| is_combo_name(&compose.model))
+        {
+            continue;
         }
         let connection = config
             .connections
@@ -214,7 +224,7 @@ fn validate_tool_references(
 pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> {
     use crate::{
         delegation::RESERVED_MCP,
-        resolve::{ADHOC_PREFIX, engine_driver},
+        resolve::{ADHOC_PREFIX, model_driver_for},
     };
 
     if config.mcps.contains_key(RESERVED_MCP) {
@@ -235,9 +245,8 @@ pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> 
     }
 
     if config
-        .engines
+        .toolsets
         .keys()
-        .chain(config.toolsets.keys())
         .chain(config.places.keys())
         .any(|name| !valid_slug(name))
     {
@@ -251,37 +260,42 @@ pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> 
     {
         return Err(invalid("adhoc alias prefix is reserved"));
     }
-    for (name, engine) in &config.engines {
-        if engine.model.trim().is_empty() || engine.provider.trim().is_empty() {
-            return Err(invalid("engine model and provider cannot be empty"));
+    for (key, over) in &config.models {
+        let model = ModelRef::parse(key)?;
+        if over.context_window == Some(0) {
+            return Err(invalid("model context_window must be positive"));
         }
-        if engine.context_window == Some(0) {
-            return Err(invalid("engine context_window must be positive"));
-        }
-        if engine
+        if over
             .connections
             .iter()
             .any(|name| !config.connections.contains_key(name))
         {
-            return Err(invalid("unknown engine connection reference"));
+            return Err(invalid("unknown model connection reference"));
         }
-        let driver = engine_driver(config, name);
-        if !engine.connections.is_empty() && driver.is_none() {
-            return Err(invalid("engine connections must share one driver"));
+        let driver = model_driver_for(config, &model, Some(over));
+        if !over.connections.is_empty() && driver.is_none() {
+            return Err(invalid("model connections must share one driver"));
         }
-        if engine.effort.is_none() && engine.efforts.is_empty() {
+        if over.effort.is_none() && over.efforts.is_empty() {
             continue;
         }
         let driver = driver
-            .ok_or_else(|| invalid("engine effort requires connections with a shared driver"))?;
+            .ok_or_else(|| invalid("model effort requires connections with a shared driver"))?;
         let steps = approval::effort_steps(driver);
-        if engine
+        if over
             .effort
             .iter()
-            .chain(&engine.efforts)
+            .chain(&over.efforts)
             .any(|effort| !steps.contains(&effort.as_str()))
         {
-            return Err(invalid("engine effort must be in driver steps"));
+            return Err(invalid("model effort must be in driver steps"));
+        }
+    }
+    for alias in config.aliases.values() {
+        if let Some(compose) = &alias.compose {
+            validate_model_member(config, &compose.model).map_err(|_| {
+                invalid("compose model must be a provider/model reference or a combo")
+            })?;
         }
     }
     for toolset in config.toolsets.values() {
@@ -314,6 +328,19 @@ pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> 
     Ok(())
 }
 
+/// `<provider>/<model>` として読めるか、既存の combo 名であること。
+fn validate_model_member(config: &ConfigV2, name: &str) -> Result<(), DomainError> {
+    if is_combo_name(name) {
+        if config.pools.contains_key(name) {
+            Ok(())
+        } else {
+            Err(invalid("unknown combo"))
+        }
+    } else {
+        ModelRef::parse(name).map(|_| ())
+    }
+}
+
 fn validate_team_frame(config: &ConfigV2, frame: &TeamFrame) -> Result<(), DomainError> {
     fn check<T>(
         names: &[String],
@@ -329,7 +356,11 @@ fn validate_team_frame(config: &ConfigV2, frame: &TeamFrame) -> Result<(), Domai
         Ok(())
     }
 
-    check(&frame.engines, &config.engines, "engines", "engine")?;
+    for name in &frame.models {
+        if validate_model_member(config, name).is_err() {
+            return Err(invalid(&format!("team.models: unknown model {name:?}")));
+        }
+    }
     check(&frame.toolsets, &config.toolsets, "toolsets", "toolset")?;
     check(&frame.places, &config.places, "places", "place")
 }
