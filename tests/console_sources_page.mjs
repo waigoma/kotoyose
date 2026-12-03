@@ -16,13 +16,13 @@ const root = process.argv[2] || join(process.cwd(), "assets/console");
 const load = (module) => import(pathToFileURL(join(root, "js", module)));
 const { api } = await load("core/api.js");
 const { el } = await load("core/dom.js");
-const { destroyPeek, isPeekDirty } = await load("components/peek.js");
+const { destroyPeek, isPeekDirty, isPeekOpen } = await load("components/peek.js");
 const { NAV_GROUPS } = await load("components/nav.js");
 const { renderSources } = await load("pages/sources/index.js");
 
 const original = { ...api };
-const panel = () => document.body.querySelectorAll("aside")[0];
-const buttons = (rootNode) => rootNode.querySelectorAll("button");
+const panel = () => document.body.all("aside")[0];
+const buttons = (rootNode) => rootNode.all("button");
 const button = (label, rootNode = panel()) => {
   const found = buttons(rootNode).find((node) => node.textContent === label);
   assert.ok(found, `Missing button: ${label}`);
@@ -30,9 +30,9 @@ const button = (label, rootNode = panel()) => {
 };
 const input = (label, rootNode = panel()) => {
   const found = [
-    ...rootNode.querySelectorAll("input"),
-    ...rootNode.querySelectorAll("textarea"),
-    ...rootNode.querySelectorAll("select"),
+    ...rootNode.all("input"),
+    ...rootNode.all("textarea"),
+    ...rootNode.all("select"),
   ].find((node) => node.attributes["aria-label"] === label);
   assert.ok(found, `Missing input: ${label}`);
   return found;
@@ -144,11 +144,11 @@ test("sources_list_shows_version_and_update_state", async () => {
   assert.match(text, /Where imported skills, plugins and MCP servers came from\. Kotoyose never updates them on its own\./);
   assert.match(text, /kept in memory only/i);
 
-  const addLink = main.querySelectorAll("a").find((node) => node.textContent === "Add source");
+  const addLink = main.all("a").find((node) => node.textContent === "Add source");
   assert.ok(addLink, "Add source link present");
   assert.equal(addLink.attributes.href, "#/sources/new");
 
-  const rows = main.querySelectorAll("a").filter((node) => node.attributes.href?.startsWith("#/sources/src-"));
+  const rows = main.all("a").filter((node) => node.attributes.href?.startsWith("#/sources/src-"));
   assert.equal(rows.length, 3);
 
   const ghRow = rows.find((node) => node.attributes.href === "#/sources/src-gh");
@@ -156,12 +156,12 @@ test("sources_list_shows_version_and_update_state", async () => {
   assert.match(ghRow.textContent, /2 skills · 1 MCP · 1 draft/);
   assert.match(ghRow.textContent, /v1\.2 @ abc1234/);
   assert.match(ghRow.textContent, /Update available: v1\.3/);
-  const warnChip = ghRow.querySelectorAll("span").find((node) => node.className.includes("is-warning"));
+  const warnChip = ghRow.all("span").find((node) => node.className.includes("is-warning"));
   assert.ok(warnChip, "available update uses warning tone");
 
   const rateRow = rows.find((node) => node.attributes.href === "#/sources/src-rate");
   assert.match(rateRow.textContent, /Check failed: rate limited by GitHub; add a token secret/);
-  const errChip = rateRow.querySelectorAll("span").find((node) => node.className.includes("is-negative"));
+  const errChip = rateRow.all("span").find((node) => node.className.includes("is-negative"));
   assert.ok(errChip, "unknown check uses negative tone");
   assert.equal(errChip.attributes.title, "rate limited by GitHub; add a token secret");
 
@@ -172,7 +172,7 @@ test("sources_list_shows_version_and_update_state", async () => {
   await button("Check all for updates", main).fire("click");
   await flush();
   assert.equal(checkAllCalls.length, 1);
-  const updatedGhRow = main.querySelectorAll("a").find((node) => node.attributes.href === "#/sources/src-gh");
+  const updatedGhRow = main.all("a").find((node) => node.attributes.href === "#/sources/src-gh");
   assert.match(updatedGhRow.textContent, /Up to date/);
 });
 
@@ -198,7 +198,7 @@ test("source_detail_shows_metadata_items_check_and_update", async () => {
   assert.match(view.textContent, /v1\.2 @ abc1234/);
   assert.match(view.textContent, /edited locally/);
 
-  const links = view.querySelectorAll("a").map((node) => node.attributes.href);
+  const links = view.all("a").map((node) => node.attributes.href);
   assert.ok(links.includes("#/skills/pdf"), "links to skill pdf");
   assert.ok(links.includes("#/skills/review"), "links to skill review");
   assert.ok(links.includes("#/mcps/docs"), "links to mcp docs");
@@ -216,7 +216,7 @@ test("source_detail_shows_metadata_items_check_and_update", async () => {
   const rateView = panel();
   assert.match(rateView.textContent, /gone/);
   assert.match(rateView.textContent, /removed/);
-  assert.ok(!rateView.querySelectorAll("a").some((node) => node.attributes.href === "#/skills/gone"), "removed item is not linked");
+  assert.ok(!rateView.all("a").some((node) => node.attributes.href === "#/skills/gone"), "removed item is not linked");
 
   await mount(["src-npm"]);
   assert.ok(!buttons(panel()).some((node) => node.textContent === "Update…"), "declared source hides Update…");
@@ -347,7 +347,8 @@ test("detail_actions_update_in_place_and_manage_focus", async () => {
   api.discardMcpDraft = async () => ({ status: "ok" });
 
   await mount(["src-gh"]);
-  const peekBody = panel().querySelectorAll("div").find((node) => node.className.includes("peek-body"));
+  assert.equal(typeof panel().querySelectorAll("button").find, "undefined", "fake DOM querySelectorAll returns NodeList-like without .find");
+  const peekBody = panel().all("div").find((node) => node.className.includes("peek-body"));
   assert.ok(peekBody, "peek body exists");
   peekBody.scrollTop = 120;
 
@@ -667,7 +668,7 @@ test("update_with_local_edits_requires_choice", async () => {
   const updateBtn = button("Update");
   assert.equal(updateBtn.disabled, true, "Update blocked until local edit handling is chosen");
 
-  const radios = view.querySelectorAll("input").filter((node) => node.attributes.type === "radio");
+  const radios = view.all("input").filter((node) => node.attributes.type === "radio");
   const keepRadio = radios.find((node) => node.value === "keep");
   const overwriteRadio = radios.find((node) => node.value === "overwrite");
   assert.ok(keepRadio && overwriteRadio, "Keep and Overwrite radio buttons rendered");
@@ -733,7 +734,7 @@ test("add_marketplace_npm_and_local_flows", async () => {
   assert.match(view.textContent, /Official Catalog/);
   assert.match(view.textContent, /Unsupported \(git\)/);
 
-  const pluginRadios = view.querySelectorAll("input").filter((node) => node.attributes.type === "radio");
+  const pluginRadios = view.all("input").filter((node) => node.attributes.type === "radio");
   const legacyRadio = pluginRadios.find((node) => node.value === "legacy");
   const alphaRadio = pluginRadios.find((node) => node.value === "alpha");
   assert.equal(legacyRadio.disabled, true, "unsupported plugin is disabled");
@@ -831,5 +832,158 @@ test("add_and_update_flow_error_paths", async () => {
   await flush();
   assert.equal(declaredPreviewCalled, false);
   assert.match(panel().textContent, /Declared/i);
+  destroyPeek();
+});
+
+test("stale_preview_and_catalog_responses_are_ignored_after_edit", async () => {
+  reset();
+  api.sources = async () => sampleSourcesPayload();
+  api.secrets = async () => ({ secrets: [] });
+  let resolveOldPreview;
+  let previewCallCount = 0;
+  const oldPreview = samplePreviewPayload({ origin: { kind: "github", repo: "acme/old" }, version: "v0.1-stale" });
+  const newPreview = samplePreviewPayload({ origin: { kind: "github", repo: "acme/new" }, version: "v2.0-fresh" });
+  api.previewSource = () => (++previewCallCount === 1
+    ? new Promise((resolve) => { resolveOldPreview = resolve; })
+    : Promise.resolve(newPreview));
+  const installCalls = [];
+  api.installSource = async (body) => {
+    installCalls.push(body);
+    return { source: { id: "src-fresh", origin: body.origin, items: [], drafts: [] } };
+  };
+  let resolveOldCatalog;
+  api.sourceCatalog = () => new Promise((resolve) => { resolveOldCatalog = resolve; });
+
+  await mount(["new"]);
+  await flush();
+  await type(input("Repository"), "acme/old");
+  button("Preview").fire("click");
+  await flush();
+  assert.equal(button("Previewing…").disabled, true);
+
+  // Editing Repository while preview is pending invalidates the in-flight preview and re-enables Preview.
+  await type(input("Repository"), "acme/new");
+  assert.equal(button("Preview").disabled, false);
+  resolveOldPreview(oldPreview);
+  await flush();
+  assert.doesNotMatch(panel().textContent, /v0\.1-stale/, "stale preview must not render");
+  assert.ok(!buttons(panel()).some((b) => b.textContent === "Install"), "Install must not appear for dropped preview");
+
+  // Re-previewing submits the fresh origin only.
+  await button("Preview").fire("click");
+  await flush();
+  assert.match(panel().textContent, /v2\.0-fresh/);
+  await button("Install").fire("click");
+  await flush();
+  assert.deepEqual(installCalls.map((call) => call.origin), [{ kind: "github", repo: "acme/new" }]);
+
+  // Stale catalog response after catalog field edit is also dropped.
+  await mount(["new"]);
+  await flush();
+  await button("Claude marketplace").fire("click");
+  await type(input("Repository"), "acme/cat-old");
+  button("Load plugins").fire("click");
+  await flush();
+  await type(input("Repository"), "acme/cat-new");
+  assert.equal(button("Load plugins").disabled, false);
+  resolveOldCatalog({ name: "Stale Catalog", plugins: [{ name: "stale-plugin", source: "relative", supported: true }] });
+  await flush();
+  assert.doesNotMatch(panel().textContent, /Stale Catalog|stale-plugin/);
+  destroyPeek();
+});
+
+test("update_flow_closes_without_discard_prompt_and_unchecking_modified_unblocks_update", async () => {
+  reset();
+  api.sources = async () => sampleSourcesPayload();
+  api.secrets = async () => ({ secrets: [] });
+  const previewCalls = [];
+  const updateCalls = [];
+  const preview = samplePreviewPayload({
+    origin: { kind: "github", repo: "acme/toolkit", path: "skills", reference: "v1.2" },
+    skills: [
+      { source_path: "skills/review", name: "review", description: "", files: 2, bytes: 800, conflict: null, modified: true },
+      { source_path: "skills/pdf", name: "pdf", description: "", files: 1, bytes: 400, conflict: null, modified: false },
+    ],
+    mcp_drafts: [],
+    ignored: [],
+    skipped: [],
+  });
+  api.previewSource = async (origin, sourceId) => { previewCalls.push([origin, sourceId]); return preview; };
+  api.updateSource = async (id, body) => { updateCalls.push([id, body]); return { source: { id, origin: preview.origin, items: [], drafts: [] } }; };
+
+  // Opening update mode + Refresh preview leaves panel clean and closes without a discard dialog.
+  await mount(["src-gh", "update"]);
+  await flush();
+  assert.equal(isPeekDirty(), false, "auto-preview does not mark update flow dirty");
+  await button("Refresh preview").fire("click");
+  await flush();
+  assert.equal(previewCalls.length, 2);
+  assert.deepEqual(previewCalls[1], [previewCalls[0][0], "src-gh"]);
+  assert.equal(isPeekDirty(), false, "Refresh preview keeps update flow clean");
+
+  await buttons(panel()).find((b) => b.attributes["aria-label"] === "Close panel").fire("click");
+  await flush();
+  assert.equal(document.body.all("div").some((node) => node.attributes.role === "alertdialog"), false, "no discard prompt");
+  assert.equal(isPeekOpen(), false, "update flow closed immediately");
+  assert.equal(location.hash, "#/sources/src-gh");
+
+  // Unchecking the only modified skill hides the Edited locally section and enables Update.
+  await mount(["src-gh", "update"]);
+  await flush();
+  const updateBtn = button("Update");
+  const localSec = panel().all("section").find((s) => s.attributes["aria-label"] === "Edited locally");
+  assert.equal(updateBtn.disabled, true);
+  assert.equal(localSec.hidden, false);
+  await setChecked(input("Include skill skills/review"), false);
+  assert.equal(isPeekDirty(), true, "unchecking a skill marks panel dirty");
+  assert.equal(localSec.hidden, true, "Edited locally section hidden when no modified skill is included");
+  assert.equal(updateBtn.disabled, false, "Update enabled when no included skill is modified");
+  await updateBtn.fire("click");
+  await flush();
+  assert.equal(updateCalls.length, 1);
+  assert.equal("local_changes" in updateCalls[0][1], false, "local_changes omitted when no included skill is modified");
+  destroyPeek();
+});
+
+test("hostile_text_renders_as_plain_text", async () => {
+  reset();
+  const HOSTILE = "<img src=x onerror=alert(1)>";
+  api.sources = async () => sampleSourcesPayload();
+  api.secrets = async () => ({ secrets: [] });
+  api.sourceCatalog = async () => ({
+    name: `Catalog ${HOSTILE}`,
+    plugins: [{ name: HOSTILE, description: HOSTILE, version: "1.0", source: "relative", supported: true }],
+  });
+  api.previewSource = async () => samplePreviewPayload({
+    skills: [{ source_path: "skills/x", name: HOSTILE, description: HOSTILE, files: 1, bytes: 10, conflict: "invalid_name", modified: false }],
+    mcp_drafts: [{ name: HOSTILE, server: { type: "stdio", command: HOSTILE }, warnings: [HOSTILE], conflict: null }],
+    ignored: [{ path: HOSTILE, reason: HOSTILE }],
+    skipped: [],
+  });
+  const assertNoHtml = () => { assert.equal(panel().all("img").length, 0); assert.equal(panel().all("script").length, 0); };
+
+  await mount(["new"]);
+  await flush();
+  await button("Claude marketplace").fire("click");
+  await type(input("Repository"), "acme/hostile-cat");
+  await button("Load plugins").fire("click");
+  await flush();
+  assertNoHtml();
+  assert.ok(panel().textContent.includes(HOSTILE), "hostile plugin name rendered as literal text");
+
+  await button("GitHub").fire("click");
+  await type(input("Repository"), "acme/hostile-skills");
+  await button("Preview").fire("click");
+  await flush();
+  assertNoHtml();
+  assert.equal(input("Skill name for skills/x").value, HOSTILE);
+  assert.ok(panel().textContent.includes(HOSTILE), "hostile preview fields rendered as literal text");
+
+  api.previewSource = async () => { throw new Error(`Server rejected: ${HOSTILE}`); };
+  await type(input("Repository"), "acme/hostile-err");
+  await button("Preview").fire("click");
+  await flush();
+  assertNoHtml();
+  assert.ok(panel().textContent.includes(`Server rejected: ${HOSTILE}`), "hostile server error rendered as literal text");
   destroyPeek();
 });

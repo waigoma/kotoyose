@@ -157,7 +157,7 @@ test("buildToolTimeline respects user toggle on Activity across live events and 
   // First tool event auto-opens Activity
   ssePush(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "tool_call", id: "t1", name: "Bash", title: "Step 1", input: { command: "ls" } })}\n\n`);
   await flush();
-  const activity = main.querySelectorAll("details").find((d) => d.className.includes("chat-activity"));
+  const activity = main.all("details").find((d) => d.className.includes("chat-activity"));
   assert.equal(activity.open, true, "First tool event should auto-open Activity");
 
   // User collapses Activity
@@ -229,7 +229,7 @@ test("buildToolTimeline keeps Activity open on completion when a row is expanded
   ssePush(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "tool_call", id: "t1", name: "Bash", title: "Step 1", input: { command: "ls" } })}\n\n`);
   await flush();
 
-  const activity = main.querySelectorAll("details").find((d) => d.className.includes("chat-activity"));
+  const activity = main.all("details").find((d) => d.className.includes("chat-activity"));
   const rowDetails = activity.querySelector("ul").querySelector("details");
   rowDetails.open = true;
   await rowDetails.fire("toggle");
@@ -288,13 +288,13 @@ test("thinking streams in non-mono div without duplicated placeholder in empty b
   ssePush(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "thinking_delta", text: "Reasoning..." })}\n\n`);
   await flush();
 
-  const thinking = main.querySelectorAll("details").find((d) => d.className.includes("chat-thinking"));
-  const thinkingBody = thinking.querySelectorAll("div").find((d) => d.className.includes("chat-thinking-body"));
+  const thinking = main.all("details").find((d) => d.className.includes("chat-thinking"));
+  const thinkingBody = thinking.all("div").find((d) => d.className.includes("chat-thinking-body"));
   assert.ok(thinkingBody, "Thinking body must render as a non-mono <div>, not <pre>");
   assert.ok(!thinkingBody.className.includes("mono"));
   assert.equal(thinking.querySelector("summary").textContent, "Thinking…");
 
-  const bubble = main.querySelectorAll("div").find((d) => d.className.includes("chat-msg-bubble") && d.parent?.className.includes("chat-msg--assistant"));
+  const bubble = main.all("div").find((d) => d.className.includes("chat-msg-bubble") && d.parent?.className.includes("chat-msg--assistant"));
   assert.equal(bubble.textContent, "", "Empty bubble must not duplicate Thinking… while Thinking block is shown");
 
   ssePush(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Answer" } }] })}\n\n`);
@@ -319,7 +319,7 @@ test("renderHistoricalTurn uses merged counts, aria attributes, skips error/perm
   });
   const nodes = renderHistoricalTurn({ id: 42, prompt: "Hi", response: "Done", model: "local" }, { loadEvents: loadToolEvents });
   const assistant = nodes[1];
-  const btn = assistant.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle"));
+  const btn = assistant.all("button").find((b) => b.className.includes("chat-events-toggle"));
   assert.equal(btn.getAttribute("aria-expanded"), "false");
   assert.ok(btn.getAttribute("aria-controls"));
 
@@ -327,7 +327,7 @@ test("renderHistoricalTurn uses merged counts, aria attributes, skips error/perm
   await flush();
   assert.equal(btn.textContent, "Activity (1)", "Activity button must show merged row count, not raw DB row count");
   assert.equal(btn.getAttribute("aria-expanded"), "true");
-  assert.equal(assistant.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item")).length, 1);
+  assert.equal(assistant.all("li").filter((li) => li.className.includes("chat-activity-item")).length, 1);
 
   // Thinking-only history opens Thinking directly and labels button Thinking
   const loadThinkingEvents = async () => ({
@@ -337,11 +337,11 @@ test("renderHistoricalTurn uses merged counts, aria attributes, skips error/perm
   });
   const thinkNodes = renderHistoricalTurn({ id: 43, prompt: "Think", response: "Ok", model: "local" }, { loadEvents: loadThinkingEvents });
   const thinkAssistant = thinkNodes[1];
-  const thinkBtn = thinkAssistant.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle"));
+  const thinkBtn = thinkAssistant.all("button").find((b) => b.className.includes("chat-events-toggle"));
   await thinkBtn.fire("click");
   await flush();
   assert.equal(thinkBtn.textContent, "Thinking");
-  const thinkingDetails = thinkAssistant.querySelectorAll("details").find((d) => d.className.includes("chat-thinking"));
+  const thinkingDetails = thinkAssistant.all("details").find((d) => d.className.includes("chat-thinking"));
   assert.equal(thinkingDetails.open, true, "Thinking-only history must open Thinking block on click");
 });
 
@@ -362,14 +362,14 @@ test("renderHistoricalTurn shows upfront one-line summary, lazy rows on expand, 
     { initialEvents: items },
   );
   const assistant = nodes[1];
-  const activity = assistant.querySelectorAll("details").find((d) => d.className.includes("chat-activity"));
+  const activity = assistant.all("details").find((d) => d.className.includes("chat-activity"));
   assert.equal(activity.hidden, false, "Historical activity summary must be visible up front once events are cached");
   assert.equal(activity.open, false, "Successful historical activity starts collapsed");
   assert.ok(activity.querySelector("summary").textContent.includes("2 steps · Read, Bash"));
-  assert.equal(activity.querySelectorAll("li").length, 0, "Row bodies must be materialized lazily on expand");
+  assert.equal(activity.all("li").length, 0, "Row bodies must be materialized lazily on expand");
 
   // Reconstructed text splits First part. and Second part. into two paragraphs when block changes
-  const paragraphs = assistant.querySelectorAll("p");
+  const paragraphs = assistant.all("p");
   assert.equal(paragraphs.length, 2, "Historical text with block boundary must render as two paragraphs");
 
   // Absent block in legacy history must NOT guess a paragraph break across tool events
@@ -384,12 +384,12 @@ test("renderHistoricalTurn shows upfront one-line summary, lazy rows on expand, 
       ],
     },
   );
-  assert.equal(legacyNodes[1].querySelectorAll("p").length, 1, "Legacy history without block must stay one paragraph");
+  assert.equal(legacyNodes[1].all("p").length, 1, "Legacy history without block must stay one paragraph");
 
   // Expanding materializes rows
   activity.open = true;
   await activity.fire("toggle");
-  assert.equal(activity.querySelectorAll("li").length, 2, "Expanding must materialize lazy tool rows");
+  assert.equal(activity.all("li").length, 2, "Expanding must materialize lazy tool rows");
 
   // 2. Failed tools auto-open and apply error accent
   const failNodes = renderHistoricalTurn(
@@ -401,7 +401,7 @@ test("renderHistoricalTurn shows upfront one-line summary, lazy rows on expand, 
       ],
     },
   );
-  const failActivity = failNodes[1].querySelectorAll("details").find((d) => d.className.includes("chat-activity"));
+  const failActivity = failNodes[1].all("details").find((d) => d.className.includes("chat-activity"));
   assert.equal(failActivity.open, true, "Activity with failed tools must auto-open");
   assert.ok(failActivity.className.includes("is-error"), "Activity with failed tools must carry error accent");
 
@@ -416,7 +416,7 @@ test("renderHistoricalTurn shows upfront one-line summary, lazy rows on expand, 
   });
   const stoppedAssistant = stoppedNodes[1];
   assert.ok(stoppedAssistant.textContent.includes("Stopped"), "Cancelled turn must render calm Stopped");
-  assert.equal(stoppedAssistant.querySelectorAll("p").filter((p) => p.className.includes("error")).length, 0, "Cancelled turn must not render red error line");
+  assert.equal(stoppedAssistant.all("p").filter((p) => p.className.includes("error")).length, 0, "Cancelled turn must not render red error line");
 
   // 4. Empty completed response renders "(empty response)"
   const emptyNodes = renderHistoricalTurn({
@@ -437,7 +437,7 @@ test("renderHistoricalTurn shows upfront one-line summary, lazy rows on expand, 
       ],
     },
   );
-  const stoppedActivity = stoppedOpenNodes[1].querySelectorAll("details").find((d) => d.className.includes("chat-activity"));
+  const stoppedActivity = stoppedOpenNodes[1].all("details").find((d) => d.className.includes("chat-activity"));
   assert.ok(!stoppedActivity.querySelector("summary").textContent.includes("running"), "Stopped historical turn must not show '1 running'");
   assert.ok(stoppedActivity.querySelector("summary").textContent.includes("1 stopped"));
   stoppedActivity.open = true;
@@ -492,7 +492,7 @@ test("F2 live: stopping or failing a turn with an open tool call transitions row
   ssePush(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "tool_call", id: "t-open", name: "Bash", tool_kind: "execute", status: "in_progress", input: { command: "sleep 20" } })}\n\n`);
   await flush();
 
-  const activity = main.querySelectorAll("details").find((d) => d.className.includes("chat-activity"));
+  const activity = main.all("details").find((d) => d.className.includes("chat-activity"));
   assert.ok(activity.querySelector("summary").textContent.includes("1 running"));
 
   ssePush(`id: 1\ndata: ${JSON.stringify({ error: { code: "cancelled", message: "turn cancelled" } })}\n\n`);

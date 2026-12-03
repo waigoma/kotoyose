@@ -58,7 +58,7 @@ export async function renderSources(main, { rest = [], refresh = async () => {},
 
   const findControl = (container, attr, value = null) => {
     for (const tag of ["input", "button", "a"]) {
-      const match = container.querySelectorAll(tag).find((node) => (
+      const match = Array.from(container.querySelectorAll(tag)).find((node) => (
         value === null ? node.getAttribute(attr) !== null : node.getAttribute(attr) === value
       ));
       if (match) return match;

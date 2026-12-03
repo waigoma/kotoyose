@@ -340,8 +340,8 @@ export function selectionFromPreview(preview) {
   };
 }
 
-/** Return included skill names that still conflict (unchanged preview conflict, invalid slug, or duplicate). */
-export function selectionConflicts(selection, preview) {
+/** Return per-`source_path` conflict entries (`{ code, name }`) for included skills. */
+export function selectionConflictMap(selection, preview) {
   const previewByPath = new Map((preview?.skills || []).map((skill) => [skill.source_path, skill]));
   const included = (selection?.skills || []).filter((skill) => skill.include);
 
@@ -351,15 +351,33 @@ export function selectionConflicts(selection, preview) {
     if (name) counts.set(name, (counts.get(name) || 0) + 1);
   }
 
-  const conflicts = new Set();
+  const entries = new Map();
   for (const item of included) {
     const name = trimText(item.name);
     const orig = previewByPath.get(item.source_path);
-    const unchangedPreviewConflict = Boolean(orig?.conflict) && name === orig.name;
-    const duplicate = Boolean(name) && (counts.get(name) || 0) > 1;
-    if (unchangedPreviewConflict || !isValidSlug(name) || duplicate) {
-      conflicts.add(name || orig?.name || item.source_path || "");
+    let code = null;
+    if (orig?.conflict && name === orig.name) {
+      code = orig.conflict;
+    } else if (!isValidSlug(name)) {
+      code = "invalid_name";
+    } else if ((counts.get(name) || 0) > 1) {
+      code = "duplicate";
     }
+    if (code) {
+      entries.set(item.source_path, {
+        code,
+        name: name || orig?.name || item.source_path || "",
+      });
+    }
+  }
+  return entries;
+}
+
+/** Return included skill names that still conflict (unchanged preview conflict, invalid slug, or duplicate). */
+export function selectionConflicts(selection, preview) {
+  const conflicts = new Set();
+  for (const entry of selectionConflictMap(selection, preview).values()) {
+    conflicts.add(entry.name);
   }
   return [...conflicts];
 }

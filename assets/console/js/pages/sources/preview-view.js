@@ -14,7 +14,6 @@ import {
   canSubmit,
   layoutLabel,
   modifiedSkillNames,
-  requiresLocalChangesChoice,
   skillConflictReasons,
 } from "./add-flow-state.js";
 
@@ -56,10 +55,11 @@ function draftsPreviewSection(drafts, selection, onDraftToggle, registerDisable)
 }
 
 function localChangesSection(state, onLocalChange, registerDisable) {
-  if (!requiresLocalChangesChoice(state)) return null;
-  return formSection({
+  if (state.mode !== FLOW_MODES.UPDATE || modifiedSkillNames(state.preview).length === 0) return null;
+  const description = el("span", {});
+  const section = formSection({
     title: "Edited locally",
-    description: `Modified skills: ${modifiedSkillNames(state.preview).join(", ")}. Choose how to handle local edits.`,
+    description,
     fields: el("div", { class: "source-local-choices", role: "radiogroup", "aria-label": "Edited locally" },
       LOCAL_CHANGE_CHOICES.map((choice) => {
         const radio = el("input", {
@@ -75,6 +75,7 @@ function localChangesSection(state, onLocalChange, registerDisable) {
         return checkRow(radio, choice.label);
       })),
   });
+  return { section, description };
 }
 
 /**
@@ -132,6 +133,8 @@ export function renderPreviewView(initialState, { onSkillToggle, onSkillRename, 
     })
     : null;
 
+  const localChangesRef = localChangesSection(initialState, onLocalChange, registerDisable);
+
   const nodes = [
     formSection({
       title: "Preview",
@@ -148,7 +151,7 @@ export function renderPreviewView(initialState, { onSkillToggle, onSkillRename, 
     draftsPreviewSection(preview.mcp_drafts || [], initialState.selection, onDraftToggle, registerDisable),
     noteListSection("Not imported", preview.ignored),
     noteListSection("Skipped", preview.skipped),
-    localChangesSection(initialState, onLocalChange, registerDisable),
+    localChangesRef?.section || null,
     el("div", { class: "source-flow-actions" }, submitErrorEl, submitBtn),
   ].filter(Boolean);
 
@@ -161,6 +164,13 @@ export function renderPreviewView(initialState, { onSkillToggle, onSkillRename, 
       ref.nameInput.disabled = !skill.include || state.submitting;
       const reason = reasons.get(skill.source_path);
       ref.conflictSlot.replaceChildren(...(reason ? [statusChip({ tone: "negative", label: reason })] : []));
+    }
+    if (localChangesRef) {
+      const includedModified = modifiedSkillNames(preview, state.selection);
+      localChangesRef.section.hidden = includedModified.length === 0;
+      localChangesRef.description.textContent = includedModified.length > 0
+        ? `Modified skills: ${includedModified.join(", ")}. Choose how to handle local edits.`
+        : "";
     }
     conflictSummary.textContent = reasons.size > 0
       ? "Resolve skill name conflicts (rename or uncheck) before continuing."

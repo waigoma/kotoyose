@@ -16,6 +16,7 @@ import {
   originLabel,
   parseGithubInput,
   parseNpmInput,
+  selectionConflictMap,
   selectionConflicts,
   selectionFromPreview,
   sortSources,
@@ -212,12 +213,19 @@ test("selectionFromPreview, selectionConflicts, installBody, and updateBody", ()
 
   // Unchanged exists, other_source, and invalid_name conflicts are reported.
   assert.deepEqual(selectionConflicts(selection, preview), ["brainstorming", "other", "bad name"]);
+  const conflictMap = selectionConflictMap(selection, preview);
+  assert.deepEqual(conflictMap.get("skills/b"), { code: "exists", name: "brainstorming" });
+  assert.deepEqual(conflictMap.get("skills/c"), { code: "other_source", name: "other" });
+  assert.deepEqual(conflictMap.get("skills/d"), { code: "invalid_name", name: "bad name" });
+  assert.equal(conflictMap.has("skills/a"), false);
 
   // Renaming to valid unique slugs clears conflicts; duplicating a name creates a conflict; unchecking excludes it.
   selection.skills[1].name = "alpha"; // duplicates skills/a
   selection.skills[2].include = false; // unchecked
   selection.skills[3].name = "good-name";
   assert.deepEqual(selectionConflicts(selection, preview), ["alpha"]);
+  assert.deepEqual(selectionConflictMap(selection, preview).get("skills/b"), { code: "duplicate", name: "alpha" });
+  assert.equal(selectionConflictMap(selection, preview).has("skills/c"), false);
 
   selection.skills[1].name = "beta";
   selection.drafts[1].include = false;

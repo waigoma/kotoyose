@@ -1,13 +1,18 @@
-// 追加 (`#/sources/new`)・更新 (`#/sources/<id>/update`) ウィザードの入力フォームと API 連携。
-// 状態遷移・検証は `add-flow-state.js`、プレビュー結果の描画は `preview-view.js` が担う。
+// 追加 (`#/sources/new`)・更新 (`#/sources/<id>/update`) ウィザードのコントローラと API 連携。
+// 状態遷移・トークン管理は `add-flow-state.js`、入力部品は `add-flow-fields.js`、プレビュー描画は `preview-view.js` が担う。
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { statusChip } from "../../components/badge.js";
-import { field, fieldGroup, segmentedControl, selectInput, textInput } from "../../components/form.js";
-import { pathField } from "../../components/path-picker.js";
-import { emptyState, errorLine, errorState, loadingState } from "../../components/states.js";
+import { fieldGroup, segmentedControl } from "../../components/form.js";
+import { errorLine, errorState, loadingState } from "../../components/states.js";
 import { sourceLabel } from "./model.js";
+import {
+  githubFieldsGrid,
+  localFolderField,
+  npmFieldsGrid,
+  renderCatalogPlugins,
+  secretChoices,
+} from "./add-flow-fields.js";
 import { renderPreviewView } from "./preview-view.js";
 import {
   CATALOG_KINDS,
@@ -26,7 +31,6 @@ import {
   canSubmit,
   createAddState,
   createUpdateState,
-  pluginSourceLabel,
   selectPlugin,
   setCatalogField,
   setCatalogKind,
@@ -41,90 +45,16 @@ import {
   startSubmit,
 } from "./add-flow-state.js";
 
-const TOKEN_HINT = "Needed for private repositories.";
 const SUBMIT_CALLERS = {
   [FLOW_MODES.ADD]: (_state, body) => api.installSource(body),
   [FLOW_MODES.UPDATE]: (state, body) => api.updateSource(state.sourceId, body),
 };
-
-const secretChoices = (names) => [
-  { value: "", label: "None (public repository)" },
-  ...names.map((name) => ({ value: name, label: name })),
-];
-
-function githubFieldsGrid(values, secretNames, onEdit, registerSelect) {
-  const repoInput = textInput(values.repo, {
-    "aria-label": "Repository",
-    placeholder: "owner/repo or https://github.com/owner/repo",
-  });
-  repoInput.addEventListener("input", () => onEdit("repo", repoInput.value));
-
-  const folderInput = textInput(values.path, { "aria-label": "Folder", placeholder: "skills/pdf (optional)" });
-  folderInput.addEventListener("input", () => onEdit("path", folderInput.value));
-
-  const refInput = textInput(values.reference, {
-    "aria-label": "Tag/branch/commit",
-    placeholder: "main, v1.2, or commit SHA (optional)",
-  });
-  refInput.addEventListener("input", () => onEdit("reference", refInput.value));
-
-  const tokenSelect = selectInput(values.token_secret, secretChoices(secretNames), { "aria-label": "Token secret" });
-  tokenSelect.addEventListener("change", () => onEdit("token_secret", tokenSelect.value));
-  registerSelect(tokenSelect);
-
-  return el("div", { class: "form-grid" },
-    field("Repository", repoInput, { wide: true, hint: el("p", { class: "hint" }, "Paste a GitHub URL or owner/repo.") }),
-    field("Folder", folderInput),
-    field("Tag/branch/commit", refInput),
-    field("Token secret", tokenSelect, { hint: el("p", { class: "hint" }, TOKEN_HINT) }));
-}
-
-function renderCatalogPlugins(marketplace, onSelectPlugin) {
-  if (marketplace.loading) return loadingState("Loading plugins…");
-  if (marketplace.error) return errorLine(marketplace.error);
-  if (!marketplace.catalog) return null;
-
-  const { name, version, plugins = [] } = marketplace.catalog;
-  const header = el("div", { class: "source-catalog-head" },
-    el("strong", {}, name || "Marketplace catalog"),
-    version ? el("span", { class: "chip" }, version) : null);
-
-  if (plugins.length === 0) {
-    return el("div", { class: "source-catalog-box" }, header, emptyState("No plugins found in this catalog."));
-  }
-
-  const rows = plugins.map((plugin) => {
-    const supported = Boolean(plugin.supported);
-    const radio = el("input", {
-      type: "radio",
-      name: "marketplace-plugin",
-      value: plugin.name,
-      checked: marketplace.selectedPlugin === plugin.name,
-      disabled: !supported,
-      "aria-label": plugin.name,
-    });
-    radio.addEventListener("change", () => { if (radio.checked) onSelectPlugin(plugin.name); });
-    const sourceBadge = supported
-      ? el("span", { class: "chip" }, pluginSourceLabel(plugin))
-      : statusChip({ tone: "", label: pluginSourceLabel(plugin) });
-    return el("label", { class: `source-plugin-row${supported ? "" : " is-disabled"}` },
-      radio,
-      el("span", { class: "source-plugin-main" },
-        el("span", { class: "source-plugin-title" },
-          el("span", { class: "item-name mono" }, plugin.name),
-          plugin.version ? el("span", { class: "chip" }, plugin.version) : null,
-          sourceBadge),
-        plugin.description ? el("span", { class: "small muted" }, plugin.description) : null));
-  });
-  return el("div", { class: "source-catalog-box" }, header, el("div", { class: "source-plugin-list" }, rows));
-}
 
 function renderFlow(initialState, { onSaved }) {
   let state = initialState;
   let secretNames = [];
   let secretSelects = [];
   let mounted = true;
-  let previewGeneration = 0;
 
   const configSlot = el("div", { class: "source-flow-config" });
   const previewSlot = el("div", { class: "source-flow-preview" });
@@ -178,22 +108,27 @@ function renderFlow(initialState, { onSaved }) {
   const runCatalogLoad = async () => {
     const locationSpec = buildCatalogLocation(state);
     if (locationSpec.error) {
-      state = applyCatalogFailed(state, locationSpec.error);
+      state = applyCatalogFailed(state, locationSpec.error, state.marketplace.catalogToken);
       renderCatalogArea();
       syncConfigControls();
       return;
     }
     state = startCatalogLoad(state);
+    const token = state.marketplace.catalogToken;
     renderCatalogArea();
     renderPreviewArea();
     syncConfigControls();
     try {
       const catalog = await api.sourceCatalog(locationSpec);
       if (!mounted) return;
-      state = applyCatalogLoaded(state, catalog);
+      const next = applyCatalogLoaded(state, catalog, token);
+      if (next === state) return;
+      state = next;
     } catch (error) {
       if (!mounted) return;
-      state = applyCatalogFailed(state, error.message);
+      const next = applyCatalogFailed(state, error.message, token);
+      if (next === state) return;
+      state = next;
     }
     renderCatalogArea();
     syncConfigControls();
@@ -202,22 +137,26 @@ function renderFlow(initialState, { onSaved }) {
   const runPreview = async () => {
     const origin = buildFlowOrigin(state);
     if (origin.error) {
-      state = applyPreviewFailed(state, origin.error);
+      state = applyPreviewFailed(state, origin.error, state.previewToken);
       syncConfigControls();
       renderPreviewArea();
       return;
     }
-    const run = ++previewGeneration;
     state = startPreview(state);
+    const token = state.previewToken;
     syncConfigControls();
     renderPreviewArea();
     try {
       const preview = await api.previewSource(origin, state.sourceId);
-      if (!mounted || run !== previewGeneration) return;
-      state = applyPreviewLoaded(state, preview);
+      if (!mounted) return;
+      const next = applyPreviewLoaded(state, preview, token);
+      if (next === state) return;
+      state = next;
     } catch (error) {
-      if (!mounted || run !== previewGeneration) return;
-      state = applyPreviewFailed(state, error.message);
+      if (!mounted) return;
+      const next = applyPreviewFailed(state, error.message, token);
+      if (next === state) return;
+      state = next;
     }
     syncConfigControls();
     renderPreviewArea();
@@ -226,6 +165,7 @@ function renderFlow(initialState, { onSaved }) {
   const runSubmit = async () => {
     if (!canSubmit(state)) return;
     const body = buildSubmitRequest(state);
+    if (!body) return;
     const caller = SUBMIT_CALLERS[state.mode];
     state = startSubmit(state);
     activePreviewSync?.(state);
@@ -234,7 +174,7 @@ function renderFlow(initialState, { onSaved }) {
       const result = await caller(state, body);
       if (!mounted) return;
       state = applySubmitSucceeded(state);
-      onSaved?.(result?.source || { id: state.sourceId }, result?.detached || []);
+      onSaved?.(result?.source || { id: state.sourceId });
     } catch (error) {
       if (!mounted) return;
       state = applySubmitFailed(state, error.message);
@@ -284,11 +224,7 @@ function renderFlow(initialState, { onSaved }) {
 
   const CATALOG_RENDERERS = {
     github: () => githubFieldsGrid(state.marketplace.github, secretNames, (n, v) => onCatalogEdit("github", n, v), registerSelect),
-    local: () => {
-      const pathInput = textInput(state.marketplace.local.path, { placeholder: "/path/to/marketplace" });
-      pathInput.addEventListener("input", () => onCatalogEdit("local", "path", pathInput.value));
-      return pathField("Local folder", pathInput, { directories: true });
-    },
+    local: () => localFolderField(state.marketplace.local.path, "/path/to/marketplace", (v) => onCatalogEdit("local", "path", v)),
   };
 
   const KIND_RENDERERS = {
@@ -321,23 +257,8 @@ function renderFlow(initialState, { onSaved }) {
         el("div", { class: "inline-actions" }, loadPluginsBtn),
         catalogSlot);
     },
-    npm: () => {
-      const pkgInput = textInput(state.npm.package, { "aria-label": "Package", placeholder: "@scope/name@version" });
-      pkgInput.addEventListener("input", () => onFieldChange("npm", "package", pkgInput.value));
-      const folderInput = textInput(state.npm.path, {
-        "aria-label": "Folder inside the package",
-        placeholder: "skills (optional)",
-      });
-      folderInput.addEventListener("input", () => onFieldChange("npm", "path", folderInput.value));
-      return el("div", { class: "form-grid" },
-        field("Package", pkgInput, { hint: el("p", { class: "hint" }, "npm package name with optional @version or tag.") }),
-        field("Folder inside the package", folderInput));
-    },
-    local: () => {
-      const pathInput = textInput(state.local.path, { placeholder: "/path/to/skills" });
-      pathInput.addEventListener("input", () => onFieldChange("local", "path", pathInput.value));
-      return pathField("Local folder", pathInput, { directories: true });
-    },
+    npm: () => npmFieldsGrid(state.npm, (n, v) => onFieldChange("npm", n, v)),
+    local: () => localFolderField(state.local.path, "/path/to/skills", (v) => onFieldChange("local", "path", v)),
   };
 
   if (state.mode === FLOW_MODES.UPDATE) {
