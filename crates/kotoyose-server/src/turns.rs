@@ -10,7 +10,7 @@ use futures_util::{FutureExt, Stream, StreamExt};
 use kotoyose_domain::TurnEvent;
 use kotoyose_runtime::{ApprovalRegistry, TurnStream};
 use serde::Serialize;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 const RETENTION: Duration = Duration::from_secs(60);
 pub const FIRST_EVENT_SEQ: i64 = 2;
@@ -199,12 +199,19 @@ pub struct LiveTurn {
     updates: watch::Sender<i64>,
     cancel: watch::Sender<bool>,
     resolved_model: OnceLock<String>,
+    /// 保存側の記録ストリームへ進捗を渡す口。設定されていれば進捗はそこで保存され、配信される。
+    recorder: OnceLock<mpsc::UnboundedSender<TurnEvent>>,
     pub(crate) stopped_at: OnceLock<chrono::DateTime<chrono::Utc>>,
 }
 
 impl LiveTurn {
     pub(crate) fn set_resolved_model(&self, model: String) {
         let _ = self.resolved_model.set(model);
+    }
+
+    /// 記録ストリームの注入口を結び付ける。`inject` した進捗は seq を共有してそこで保存される。
+    pub(crate) fn set_recorder(&self, sender: mpsc::UnboundedSender<TurnEvent>) {
+        let _ = self.recorder.set(sender);
     }
 
     pub(crate) fn model(&self) -> &str {
@@ -240,6 +247,13 @@ impl LiveTurn {
         let mut progress = self.progress.lock().unwrap();
         if progress.terminal.is_some() {
             return false;
+        }
+        // 保存対象の進捗は記録ストリーム経由にして、親自身のイベントと同じ seq で保存する。
+        // 承認要求は子の turn が答えるので保存せず、ここで直接配信する。
+        if matches!(event, TurnEvent::SubagentProgress { .. })
+            && let Some(recorder) = self.recorder.get()
+        {
+            return recorder.send(event).is_ok();
         }
         Self::track(&mut progress, &event, true);
         self.append(&mut progress, event);
@@ -438,6 +452,7 @@ impl TurnRegistry {
             updates: watch::channel(FIRST_EVENT_SEQ - 1).0,
             cancel,
             resolved_model: OnceLock::new(),
+            recorder: OnceLock::new(),
             stopped_at: OnceLock::new(),
         });
         self.turns
