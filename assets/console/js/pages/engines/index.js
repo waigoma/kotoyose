@@ -5,7 +5,8 @@ import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
 import { checkGroup, field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
-import { catalogNotice, loadCatalog, placeMatrixSection, usedBySection } from "../library-components/sections.js";
+import { usedBySection } from "../../components/used-by.js";
+import { catalogNotice, loadCatalog, placeMatrixSection } from "../library-components/sections.js";
 import { composeUsers, engineBody, engineEffortSteps } from "../library-components/component-model.js";
 
 export const engineHash = (name) => entityHash("engines", name);
@@ -44,7 +45,8 @@ export async function renderEngines(main, context) {
         { "aria-label": "Default effort" });
       const efforts = checkGroup({ options: steps, value: value.efforts || [] });
       const contextWindow = textInput(value.context_window ?? "", { "aria-label": "Context window", type: "number", min: 0 });
-      const connections = orderedCheckGroup({ options: Object.keys(config.connections || {}), value: value.connections || [], names: true });
+      const connectionNames = Object.keys(config.connections || {});
+      const connections = orderedCheckGroup({ options: connectionNames, value: value.connections || [], names: true });
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
         sections: [
@@ -57,10 +59,10 @@ export async function renderEngines(main, context) {
             hint: hint(steps.length ? "Leave all unticked to allow every effort the driver offers." : "Choose the effort steps after the engine is saved."),
           }),
           field("Context window", contextWindow, { hint: hint("Tokens. Empty leaves it to the provider.") }),
-          fieldGroup("Preferred connections, in order", connections.node, {
+          fieldGroup("Preferred connections, in order", connectionNames.length || (value.connections || []).length ? connections.node : hint("Nothing defined yet."), {
             hint: hint("Tried top to bottom on each place. Empty uses the connections of the provider."),
           }),
-          isNew ? null : usedBySection(composeUsers(catalog, "engine", name), "engine"),
+          isNew ? null : usedBySection(composeUsers(catalog, "engine", name), { singular: "engine", who: "compose alias" }),
           isNew ? null : placeMatrixSection((catalog?.engines || []).find((item) => item.name === name) || null),
         ],
         notice: context.notice,

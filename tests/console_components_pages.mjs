@@ -175,40 +175,161 @@ test("place_form_child_hides_isolation: isolation is offered for the host only",
   assert.equal(control("Isolation").parent.hidden, false, "switching back to the host shows it");
 });
 
-test("place roots: a browsable place picks folders through the folder API, a child place only types them", async () => {
+const keydown = (name) => ({ key: name, preventDefault() {}, stopPropagation() {} });
+const withClass = (rootNode, name) => {
+  const found = [];
+  const walk = (node) => {
+    if (String(node.className ?? "").split(" ").includes(name)) found.push(node);
+    node.children.forEach(walk);
+  };
+  walk(rootNode);
+  return found;
+};
+const placeConfig = {
+  places: {
+    home: { on: "host", isolation: "isolated", cwd: "/work", roots: ["/work"] },
+    "win-work": { on: "child:win", cwd: "C:/work", roots: [] },
+  },
+};
+const folderTree = (calls) => async (place, path = null) => {
+  calls.push([place, path]);
+  if (path === null) return { path: null, parent: null, directories: [{ name: "work", path: "/work" }], truncated: false };
+  if (path === "/work") return { path: "/work", parent: null, directories: [{ name: "api", path: "/work/api" }], truncated: false };
+  return { path, parent: "/work", directories: [], truncated: false };
+};
+
+test("place roots: Browse… narrows a root through the place's folder API", async () => {
   const puts = [];
   const calls = [];
   api.putPlace = async (...args) => puts.push(args);
-  api.placeFolders = async (place, path = null) => {
-    calls.push([place, path]);
-    if (path === null) return { path: null, parent: null, directories: [{ name: "work", path: "/work" }], truncated: false };
-    if (path === "/work") return { path: "/work", parent: null, directories: [{ name: "api", path: "/work/api" }], truncated: false };
-    return { path, parent: "/work", directories: [], truncated: false };
-  };
-  const config = {
-    places: {
-      home: { on: "host", isolation: "isolated", cwd: "/work", roots: ["/work"] },
-      "win-work": { on: "child:win", cwd: "C:/work", roots: [] },
-    },
-  };
+  api.placeFolders = folderTree(calls);
 
-  await mount(renderPlaces, config, ["home"]);
+  await mount(renderPlaces, placeConfig, ["home"]);
   assert.equal(buttonsNamed("Browse…").length, 1, "the host place can browse");
   buttonsNamed("Browse…")[0].click();
   await flush();
-  buttonsNamed("work")[0].click();
+  buttonsNamed("apiDirectory")[0].click();
   await flush();
-  buttonsNamed("api")[0].click();
-  await flush();
-  button("Use this folder").click();
+  button("Choose this directory").click();
   await flush();
   button("+ add").click();
   await submit();
-  assert.deepEqual(calls, [["home", null], ["home", "/work"], ["home", "/work/api"]]);
+  assert.deepEqual(calls, [["home", "/work"], ["home", "/work/api"]], "the picker opens at the typed root");
   assert.deepEqual(puts.at(-1), ["home", { on: "host", isolation: "isolated", cwd: "/work", roots: ["/work/api"], description: null }],
     "the chosen folder replaces the root and the empty row is dropped");
+});
 
-  await mount(renderPlaces, config, ["win-work"]);
+test("place roots: the folder picker keeps the shared picker's keyboard, status and layout", async () => {
+  const calls = [];
+  api.placeFolders = async (place, path = null) => {
+    calls.push([place, path]);
+    if (path === "/work") return { path, parent: null, directories: [{ name: "api", path: "/work/api" }, { name: "web", path: "/work/web" }], truncated: true };
+    return { path, parent: "/work", directories: [], truncated: false };
+  };
+  const main = await mount(renderPlaces, placeConfig, ["home"]);
+  const browse = buttonsNamed("Browse…")[0];
+  assert.equal(browse.getAttribute("aria-label"), "Browse server paths for Root 1");
+  const row = withClass(panel(), "path-picker-row")[0];
+  assert.equal(row.children.length, 2, "a row keeps the two-column grid: picker and Remove");
+  assert.equal(row.children[1].textContent, "Remove");
+
+  let pending;
+  const gate = new Promise((resolve) => { pending = resolve; });
+  const original = api.placeFolders;
+  api.placeFolders = async (...args) => { await gate; return original(...args); };
+  await browse.fire("click");
+  assert.equal(browse.getAttribute("aria-expanded"), "true");
+  assert.match(panel().textContent, /Loading…/);
+  pending();
+  await flush();
+  assert.equal(document.activeElement, button("Choose this directory"), "focus moves into the list");
+  assert.match(panel().textContent, /truncated/i, "a truncated listing says so");
+  const section = panel().querySelectorAll("section")[0];
+  await section.fire("keydown", keydown("ArrowDown"));
+  assert.equal(document.activeElement, buttonsNamed("apiDirectory")[0]);
+  await section.fire("keydown", keydown("ArrowDown"));
+  assert.equal(document.activeElement, buttonsNamed("webDirectory")[0]);
+  await buttonsNamed("webDirectory")[0].fire("click");
+  await flush();
+  assert.match(panel().textContent, /This directory is empty\./);
+  await section.fire("keydown", keydown("Escape"));
+  assert.equal(section.hidden, true);
+  assert.equal(browse.getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement, browse);
+  await browse.fire("click");
+  await flush();
+  await browse.fire("click");
+  assert.equal(section.hidden, true, "Browse… toggles the panel");
+  assert.ok(main.isConnected);
+});
+
+test("place roots: a child place with browse child offers Browse…, one that cannot browse says why", async () => {
+  api.placeFolders = folderTree([]);
+  const withBrowse = (browse) => ({
+    ...componentCatalog,
+    places: [{ name: "win-work", on: "child:win", cwd: "C:/work", roots: ["C:/work"], browse }],
+  });
+  const config = { places: { "win-work": { on: "child:win", cwd: "C:/work", roots: ["C:/work"] } } };
+  await mount(renderPlaces, config, ["win-work"], { catalog: withBrowse("child") });
+  assert.equal(buttonsNamed("Browse…").length, 1, "a child that can list folders offers Browse…");
+
+  await mount(renderPlaces, config, ["win-work"], { catalog: withBrowse("child_offline") });
+  assert.equal(buttonsNamed("Browse…").length, 0);
+  assert.match(panel().textContent, /Child is offline/, "the reason is shown as a hint");
+  assert.equal(buttonsNamed("+ add").length, 1);
+
+  await mount(renderPlaces, placeConfig, ["win-work"]);
   assert.equal(buttonsNamed("Browse…").length, 0, "a place that cannot browse offers no folder picker");
   assert.equal(buttonsNamed("+ add").length, 1);
+});
+
+test("places page: a failed children request is shown with the server's text and the form stays usable", async () => {
+  const puts = [];
+  api.putPlace = async (...args) => puts.push(args);
+  await mount(renderPlaces, placeConfig, ["home"]);
+  api.children = async () => { throw new Error("children are unavailable: 503"); };
+  const main = el("main");
+  document.body.replaceChildren(main);
+  destroyPeek();
+  await renderPlaces(main, { config: placeConfig, rest: ["home"], refresh: async () => {}, notice: null });
+  assert.match(document.body.textContent, /children are unavailable: 503/);
+  assert.equal(control("Machine").value, "host", "the machine choice still offers Host");
+  await submit();
+  assert.equal(puts.length, 1);
+});
+
+test("component pages: a catalog failure shows the notice and keeps the form usable", async () => {
+  const puts = [];
+  api.putEngine = async (...args) => puts.push(args);
+  destroyPeek();
+  api.componentsCatalog = async () => { throw new Error("catalog down: 500"); };
+  api.children = async () => ({ children: [] });
+  const main = el("main");
+  document.body.replaceChildren(main);
+  await renderEngines(main, { config: engineConfig, rest: ["sol"], refresh: async () => {}, notice: null });
+  assert.match(document.body.textContent, /Could not load the component catalog: catalog down: 500/);
+  await type(control("Label"), "Sol 2");
+  await submit();
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0][1].effort, "medium", "the saved effort survives without catalog steps");
+  assert.deepEqual(puts[0][1].efforts, ["low", "high"]);
+});
+
+test("engine places matrix: the server's reason is shown verbatim", async () => {
+  await mount(renderEngines, engineConfig, ["sol"]);
+  assert.match(panel().textContent, /no connection for engine 'sol' on place 'win'/);
+  assert.match(panel().textContent, /via claude-cli/);
+});
+
+test("toolset form: empty collections say Nothing defined yet and the skills modes read like the alias form", async () => {
+  await mount(renderToolsets, { toolsets: { dev: {} } }, ["dev"]);
+  assert.equal(panel().textContent.split("Nothing defined yet.").length - 1, 4, "prompts, MCPs, skills and delegates are empty");
+  const modes = control("Skills mode").children.map((option) => option.textContent);
+  assert.deepEqual(modes, ["Index (name, description, path; agent reads on demand)", "Inline (inject SKILL.md body)"]);
+});
+
+test("used by: the compose aliases link to their editors through the shared renderer", async () => {
+  await mount(renderPlaces, { places: { "win-work": { on: "child:win", roots: [] } } }, ["win-work"]);
+  assert.match(panel().textContent, /Used by/);
+  assert.ok(panel().querySelectorAll("a").some((link) => link.attributes.href === "#/aliases/reviewer"));
 });

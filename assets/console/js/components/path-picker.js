@@ -1,7 +1,19 @@
 import { api } from "../core/api.js";
 import { el } from "../core/dom.js";
 
-export function pathPicker(input, { directories = false, start = "" } = {}) {
+/**
+ * @param {HTMLInputElement} input
+ * @param {object} [options]
+ * @param {boolean} [options.directories] choose directories (and show only them) rather than files
+ * @param {string} [options.start] the path listed when the input is empty
+ * @param {(path: string) => Promise<object>} [options.loader] lists one path as `{ current, parent, entries }` (or
+ *   `directories` / `files`; `truncated` adds a note). Defaults to the host's file browser.
+ * @param {{ label: string, path: string }} [options.recover] the button offered when a listing fails
+ */
+export function pathPicker(input, {
+  directories = false, start = "", loader = (path) => api.browse(path),
+  recover = { label: "Go to home directory", path: "~" },
+} = {}) {
   const label = input.getAttribute("aria-label");
   const browse = el("button", {
     class: "btn btn-sm", type: "button", "aria-expanded": "false",
@@ -42,15 +54,15 @@ export function pathPicker(input, { directories = false, start = "" } = {}) {
     entries.replaceChildren();
     panel.focus();
     try {
-      const data = await api.browse(path);
+      const data = await loader(path);
       if (run !== generation) return;
       const current = data.current || data.path;
       const items = data.entries || [...(data.directories || []), ...(data.files || [])];
-      location.textContent = current;
-      status.textContent = items.length === 0 ? "This directory is empty." : "";
+      location.textContent = current || "";
+      status.textContent = items.length === 0 ? "This directory is empty." : (data.truncated ? "The list is truncated. Type a path to go further." : "");
       const controls = [
         data.parent ? button("Parent directory", () => load(data.parent)) : null,
-        directories ? button("Choose this directory", () => choose(current)) : null,
+        directories && current ? button("Choose this directory", () => choose(current)) : null,
         ...items.filter((entry) => entry.is_dir || !directories).map((entry) => entry.is_dir
           ? button(entry.name, () => load(entry.path), "Directory")
           : button(entry.name, () => choose(entry.path), "File")),
@@ -64,7 +76,7 @@ export function pathPicker(input, { directories = false, start = "" } = {}) {
         return;
       }
       status.textContent = `Could not browse: ${error.message}`;
-      const home = button("Go to home directory", () => load("~"));
+      const home = button(recover.label, () => load(recover.path));
       entries.replaceChildren(home);
       if (document.activeElement === panel) home.focus();
     }

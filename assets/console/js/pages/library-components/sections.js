@@ -1,10 +1,10 @@
 // Shared pieces of the Engines, Toolsets and Places pages: the component catalog (read once per render, a failure is
-// shown as a notice), the "Used by" list of compose aliases, and an engine's place matrix with the server's reasons.
+// shown as a notice), and an engine's place matrix with the server's reasons.
 
-import { api, encodeSegment } from "../../core/api.js";
+import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { formSection } from "../../components/form.js";
-import { attachmentTags, listRow } from "../../components/list.js";
+import { listRow } from "../../components/list.js";
 import { notice } from "../../components/states.js";
 
 /** `GET /admin/components/catalog`, or the reason it failed (the page still opens, without catalog data). */
@@ -18,19 +18,6 @@ export async function loadCatalog() {
 
 export function catalogNotice(error) {
   return error ? notice(`Could not load the component catalog: ${error}`) : null;
-}
-
-/** "Used by": the compose aliases that refer to this component, each linked to its editor. */
-export function usedBySection(names, singular) {
-  return formSection({
-    title: "Used by",
-    actions: el("span", { class: "mono small muted" }, String(names.length)),
-    fields: [
-      names.length
-        ? attachmentTags(names, (alias) => `#/aliases/${encodeSegment(alias)}`)
-        : el("p", { class: "hint" }, `No compose alias uses this ${singular} yet.`),
-    ],
-  });
 }
 
 /**

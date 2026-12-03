@@ -7,9 +7,9 @@ import { pathField } from "../../components/path-picker.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
 
 import { REASONING_EFFORTS } from "../../core/reasoning-effort.js";
+import { SKILLS_MODES, SKILLS_MODE_LABELS } from "../../core/skills-modes.js";
 export const SURFACES = ["read", "write", "full"];
 export const APPROVALS = ["auto", "client"];
-export const SKILLS_MODES = ["index", "inline"];
 
 const LABELS = {
   "": "Default (provider decides)",
@@ -20,8 +20,7 @@ const LABELS = {
   full: "full (unrestricted tools)",
   auto: "auto (decide automatically)",
   client: "client (caller approves each action)",
-  index: "Index (name, description, path; agent reads on demand)",
-  inline: "Inline (inject SKILL.md body)",
+  ...SKILLS_MODE_LABELS,
 };
 
 function hint(text) {

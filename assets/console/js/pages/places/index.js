@@ -5,7 +5,9 @@ import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
 import { field, selectInput, textInput, fieldGroup } from "../../components/form.js";
-import { catalogNotice, loadCatalog, usedBySection } from "../library-components/sections.js";
+import { usedBySection } from "../../components/used-by.js";
+import { notice } from "../../components/states.js";
+import { catalogNotice, loadCatalog } from "../library-components/sections.js";
 import {
   ISOLATION_CHOICES, composeUsers, isChildMachine, machineChoices, placeBody,
 } from "../library-components/component-model.js";
@@ -17,11 +19,22 @@ function hint(text) {
   return el("span", { class: "hint" }, text);
 }
 
+async function loadChildren() {
+  try {
+    return { children: (await api.children()).children || [], error: null };
+  } catch (error) {
+    return { children: [], error: error.message };
+  }
+}
+
+function childrenNotice(error) {
+  return error ? notice(`Could not load the enrolled Children: ${error}`) : null;
+}
+
 export async function renderPlaces(main, context) {
   const { config, refresh } = context;
-  let children = [];
-  try { children = (await api.children()).children || []; } catch { /* The host remains a place to choose. */ }
-  const { catalog, error } = await loadCatalog();
+  // A failed children request leaves Host as the only machine to choose; the notice says why.
+  const [{ children, error: childrenError }, { catalog, error }] = await Promise.all([loadChildren(), loadCatalog()]);
   if (!main.isConnected) return;
   const catalogPlaces = new Map((catalog?.places || []).map((place) => [place.name, place]));
   await entityPage(main, context, {
@@ -33,7 +46,7 @@ export async function renderPlaces(main, context) {
     items: config.places || {},
     listTitle: "All places",
     emptyText: "No places yet. Create one to say where work runs and which folders it may use.",
-    notices: [catalogNotice(error)],
+    notices: [catalogNotice(error), childrenNotice(childrenError)],
     row: (_name, place) => ({ sub: [place.on, place.cwd].filter(Boolean).join(" · ") || null }),
     editor: ({ name, isNew, value }) => {
       const machine = selectInput(value.on ?? "host", machineChoices(children), { "aria-label": "Machine" });
@@ -55,7 +68,7 @@ export async function renderPlaces(main, context) {
           field("Working directory", cwd),
           fieldGroup("Roots", roots.node, { hint: hint("The folders sessions here may use. Empty leaves the folder unlimited by the place.") }),
           field("Description", description),
-          isNew ? null : usedBySection(composeUsers(catalog, "place", name), "place"),
+          isNew ? null : usedBySection(composeUsers(catalog, "place", name), { singular: "place", who: "compose alias" }),
         ],
         notice: context.notice,
         back: "#/places",

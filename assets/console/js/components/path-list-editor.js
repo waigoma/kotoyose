@@ -13,11 +13,13 @@ import { textInput } from "./form.js";
  * @param {string} [options.addLabel]
  * @param {string} [options.emptyText] shown while the list is empty
  * @param {boolean} [options.directories] the picker chooses directories (default) rather than files
+ * @param {boolean} [options.browse] offer Browse… on each row (default); false leaves plain text rows
+ * @param {object} [options.pickerOptions] `loader` and `recover` of pathPicker, for a list that is not on this host
  * @returns {{ node: HTMLElement, read: () => string[] }} `read()` trims and drops empty rows
  */
 export function pathListEditor({
   value = [], itemLabel = "Path", placeholder = "/path/to/directory", addLabel = "Add path", emptyText = "None.",
-  directories = true,
+  directories = true, browse = true, pickerOptions = {},
 } = {}) {
   const entries = [];
   const list = el("div", { class: "path-list" });
@@ -31,7 +33,7 @@ export function pathListEditor({
   const addRow = (text = "") => {
     const input = textInput(text, { placeholder, "aria-label": `${itemLabel} ${entries.length + 1}` });
     const remove = el("button", { class: "btn btn-sm btn-quiet-danger", type: "button" }, "Remove");
-    const row = el("div", { class: "inline-form path-picker-row" }, pathPicker(input, { directories }), remove);
+    const row = el("div", { class: "inline-form path-picker-row" }, browse ? pathPicker(input, { directories, ...pickerOptions }) : input, remove);
     const entry = { input, row };
     remove.addEventListener("click", () => {
       entries.splice(entries.indexOf(entry), 1);

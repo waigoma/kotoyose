@@ -1,17 +1,16 @@
 // Toolsets: the prompts, MCP servers, skills and delegates a compose alias brings, and the approval preset it starts
-// from. The preset choices come from the catalog; the skills modes are the alias form's own list.
+// from. The preset choices come from the catalog; the skills modes are shared with the alias form.
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
-import { checkGroup, field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
-import { SKILLS_MODES } from "../aliases/form.js";
-import { catalogNotice, loadCatalog, usedBySection } from "../library-components/sections.js";
+import { field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
+import { SKILLS_MODES, SKILLS_MODE_LABELS } from "../../core/skills-modes.js";
+import { usedBySection } from "../../components/used-by.js";
+import { catalogNotice, loadCatalog } from "../library-components/sections.js";
 import { composeUsers, toolsetBody } from "../library-components/component-model.js";
 
 export const toolsetHash = (name) => entityHash("toolsets", name);
-
-const SKILLS_MODE_LABELS = { index: "Index (name, description, path; agent reads on demand)", inline: "Inline (inject SKILL.md body)" };
 
 function hint(text) {
   return el("span", { class: "hint" }, text);
@@ -35,12 +34,17 @@ export async function renderToolsets(main, context) {
     row: (_name, toolset) => ({ sub: toolset.description || null }),
     editor: ({ name, isNew, value }) => {
       const description = textInput(value.description ?? "", { "aria-label": "Description" }, { mono: false });
-      const prompts = orderedCheckGroup({ options: names("prompts"), value: value.prompts || [], names: true });
-      const mcps = checkGroup({ options: names("mcps"), value: value.mcps || [], names: true });
-      const skills = checkGroup({ options: names("skills"), value: value.skills || [], names: true });
+      // Same control and empty state as the alias form's library references.
+      const reference = (options, selected) => {
+        const group = orderedCheckGroup({ options, value: selected || [], names: true });
+        return { ...group, shown: options.length || (selected || []).length ? group.node : hint("Nothing defined yet.") };
+      };
+      const prompts = reference(names("prompts"), value.prompts);
+      const mcps = reference(names("mcps"), value.mcps);
+      const skills = reference(names("skills"), value.skills);
       const skillsMode = selectInput(value.skills_mode ?? "index",
         SKILLS_MODES.map((mode) => ({ value: mode, label: SKILLS_MODE_LABELS[mode] ?? mode })), { "aria-label": "Skills mode" });
-      const delegates = checkGroup({ options: [...names("aliases"), ...names("pools")], value: value.delegates || [], names: true });
+      const delegates = reference([...names("aliases"), ...names("pools")], value.delegates);
       const presets = (catalog?.presets || []).map((preset) => ({ value: preset.id, label: preset.label }));
       const approval = selectInput(value.approval ?? "", [
         { value: "", label: `Default (${catalog?.default_preset ?? "the server's default"})` },
@@ -50,13 +54,13 @@ export async function renderToolsets(main, context) {
         name: isNew ? null : name,
         sections: [
           field("Description", description),
-          fieldGroup("Prompts, in order", prompts.node, { hint: hint("Appended to the system prompt in this order.") }),
-          fieldGroup("MCP servers", mcps.node),
-          fieldGroup("Skills", skills.node),
+          fieldGroup("Prompts, in order", prompts.shown, { hint: hint("Appended to the system prompt in this order.") }),
+          fieldGroup("MCP servers", mcps.shown),
+          fieldGroup("Skills", skills.shown),
           field("Skills mode", skillsMode, { hint: hint("How skills reach the agent.") }),
-          fieldGroup("Delegates", delegates.node, { hint: hint("Aliases and combos this toolset may hand work to.") }),
+          fieldGroup("Delegates", delegates.shown, { hint: hint("Aliases and combos this toolset may hand work to.") }),
           field("Default approval preset", approval, { hint: hint("The preset a compose alias starts from when it does not choose one.") }),
-          isNew ? null : usedBySection(composeUsers(catalog, "toolset", name), "toolset"),
+          isNew ? null : usedBySection(composeUsers(catalog, "toolset", name), { singular: "toolset", who: "compose alias" }),
         ],
         notice: context.notice,
         back: "#/toolsets",
