@@ -274,3 +274,91 @@ fn non_utf8_skill_markdown_cannot_form_a_candidate() {
         }]
     );
 }
+
+#[test]
+fn frontmatter_accepts_bom_and_trailing_delimiter_spaces() {
+    let parsed = parse_frontmatter("\u{feff}---  \r\nname: demo\r\n---  \r\nBody");
+    assert_eq!(parsed.name.as_deref(), Some("demo"));
+}
+
+#[test]
+fn skills_directory_is_reserved_in_collections() {
+    let bundle = interpret(
+        tree(&[("skills/SKILL.md", ""), ("skills/demo/SKILL.md", "")]),
+        vec![],
+        LayoutHint::Auto,
+        "fallback",
+        &Limits::DEFAULT,
+    )
+    .unwrap();
+    assert_eq!(bundle.skills.len(), 1);
+    assert_eq!(bundle.skills[0].source_path, "skills/demo");
+    assert!(matches!(
+        interpret(
+            tree(&[("skills/SKILL.md", "")]),
+            vec![],
+            LayoutHint::Auto,
+            "fallback",
+            &Limits::DEFAULT
+        ),
+        Err(SourceError::Invalid(_))
+    ));
+}
+
+#[test]
+fn invalid_directory_name_is_a_conflict() {
+    let bundle = interpret(
+        tree(&[("skills/bad name/SKILL.md", "")]),
+        vec![],
+        LayoutHint::Auto,
+        "fallback",
+        &Limits::DEFAULT,
+    )
+    .unwrap();
+    assert_eq!(bundle.skills[0].name, "bad name");
+    assert_eq!(bundle.skills[0].conflict(), Some("invalid_name"));
+}
+
+#[test]
+fn plugin_skills_dot_paths_select_the_root() {
+    for path in [".", "./"] {
+        let manifest = format!(r#"{{"skills":"{path}"}}"#);
+        let bundle = interpret(
+            tree(&[
+                (".claude-plugin/plugin.json", &manifest),
+                ("SKILL.md", ""),
+                ("other/SKILL.md", ""),
+            ]),
+            vec![],
+            LayoutHint::Plugin,
+            "fallback",
+            &Limits::DEFAULT,
+        )
+        .unwrap();
+        assert_eq!(bundle.skills.len(), 1);
+        assert_eq!(bundle.skills[0].source_path, "");
+    }
+}
+
+#[test]
+fn file_count_limit_uses_source_path_for_invalid_skill_names() {
+    let limits = Limits {
+        files_per_skill: 1,
+        ..Limits::DEFAULT
+    };
+    for label in [".", "skills/bad name"] {
+        let files = [
+            (format!("{label}/SKILL.md"), ""),
+            (format!("{label}/extra"), ""),
+        ];
+        let tree = tree(
+            &files
+                .each_ref()
+                .map(|(path, text)| (path.trim_start_matches("./"), *text)),
+        );
+        assert!(
+            matches!(interpret(tree, vec![], LayoutHint::Auto, "bad name", &limits),
+            Err(SourceError::TooLarge(message)) if message == format!("skill {label} has more than 1 files"))
+        );
+    }
+}

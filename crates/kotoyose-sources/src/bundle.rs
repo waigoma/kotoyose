@@ -105,13 +105,13 @@ pub struct Frontmatter {
 /// 先頭と終端の区切り行の間を YAML として読み取る。
 /// 区切りの欠落や不正な YAML では空のメタデータを返す。
 pub fn parse_frontmatter(text: &str) -> Frontmatter {
-    let mut lines = text.lines();
-    if lines.next() != Some("---") {
+    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(text).lines();
+    if lines.next().map(str::trim_end) != Some("---") {
         return Frontmatter::default();
     }
     let mut yaml = String::new();
     for line in lines {
-        if line == "---" {
+        if line.trim_end() == "---" {
             let Ok(value) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&yaml) else {
                 break;
             };
@@ -132,7 +132,7 @@ fn is_collection_dir(dir: &str) -> bool {
     match dir.split_once('/') {
         Some(("skills", name)) => !name.contains('/'),
         Some(_) => false,
-        None => !dir.is_empty(),
+        None => !matches!(dir, "" | "skills"),
     }
 }
 
