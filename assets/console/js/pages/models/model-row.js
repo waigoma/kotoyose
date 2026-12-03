@@ -6,6 +6,8 @@ import { effortLabel, modelLabel } from "../../components/model-label.js";
 
 const SOURCE_LABELS = { bundled: "Bundled", api: "API", config: "Config" };
 const EFFORT_SHORT = { minimal: "min", medium: "med", xhigh: "xhigh" };
+/** The list's column headings, in the order of the row's cells. */
+export const MODEL_COLUMNS = [["efforts", "Efforts"], ["context", "Context"], ["cost", "Cost"], ["sources", "Source"], ["places", "Runs on"]];
 const COST_STEPS = ["low", "medium", "high"];
 
 /** "200k", "1M", "1.5M" for a token count; null when unknown. */
@@ -38,20 +40,40 @@ export function modelFacts(model) {
 
 const cell = (name, children, title = null) => el("span", { class: `model-cell model-${name}`, title }, children);
 
-/** listRow options for one model. */
-export function modelRow(model) {
+/** "low–max" for three steps or more, "low · high" for fewer: the steps a model offers, in one short run. */
+export function effortRange(efforts) {
+  const shorts = efforts.map(({ short }) => short);
+  return shorts.length > 2 ? `${shorts[0]}–${shorts.at(-1)}` : shorts.join(" · ");
+}
+
+/** The class of every model row (and the heading row): without a context window anywhere, that column goes. */
+export const modelRowClass = (withContext) => withContext ? "model-row" : "model-row no-context";
+
+/** The heading row over the model rows, laid out on the same columns. */
+export function modelColumnsHead(withContext = true) {
+  return el("div", { class: `${modelRowClass(withContext)} model-head`, "aria-hidden": "true" },
+    el("span", { class: "row-main" }, "Model"),
+    MODEL_COLUMNS.filter(([name]) => withContext || name !== "context")
+      .map(([name, label]) => el("span", { class: `model-cell model-${name}` }, label)));
+}
+
+/** listRow options for one model; `withContext` keeps the context column. */
+export function modelRow(model, { withContext = true } = {}) {
   const facts = modelFacts(model);
   const effortTitle = facts.efforts.length
     ? `Efforts: ${facts.efforts.map(({ step, isDefault }) => `${effortLabel(step)}${isDefault ? " (default)" : ""}`).join(", ")}`
     : null;
+  const fallback = facts.efforts.find(({ isDefault }) => isDefault);
   return {
-    className: "model-row",
+    className: modelRowClass(withContext),
     title: facts.label,
     sub: el("span", { class: "mono model-id" }, facts.id),
     meta: [
-      cell("efforts", facts.efforts.map(({ step, short, isDefault }) =>
-        el("span", { class: isDefault ? "effort-step is-default" : "effort-step", "data-effort": step }, short)), effortTitle),
-      cell("context", facts.context, facts.context ? `Context window: ${model.context_window.toLocaleString("en")} tokens` : null),
+      cell("efforts", facts.efforts.length ? [
+        el("span", { class: "effort-range" }, effortRange(facts.efforts)),
+        fallback ? el("span", { class: "effort-default", "data-effort": fallback.step }, fallback.short) : null,
+      ] : null, effortTitle),
+      withContext ? cell("context", facts.context, facts.context ? `Context window: ${model.context_window.toLocaleString("en")} tokens` : null) : null,
       cell("cost", facts.cost && [
         el("span", { class: "cost-on" }, "$".repeat(facts.cost.tier)),
         el("span", { class: "cost-off" }, "$".repeat(facts.cost.of - facts.cost.tier)),

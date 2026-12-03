@@ -47,6 +47,7 @@
 
 .error { margin: 0; color: var(--negative); font-size: 13px; }
 .hint { margin: 0; color: var(--text-3); font-size: 12px; }
+.hint:empty { display: none; }
 
 /* ── buttons, fields, switch ─────────────────────── */
 
@@ -998,6 +999,8 @@ p.card-body.muted {
 .path-picker-panel {
   margin-top: 8px;
 }
+/* Outside the chat's side panel the toolbar's buttons sit in the entry grid like any entry. */
+.path-picker-tools { display: contents; }
 
 .path-picker-entries {
   display: grid;

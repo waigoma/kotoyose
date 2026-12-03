@@ -244,9 +244,9 @@ composerTest("model popover groups by provider and opens a model's effort beside
   assert.deepEqual(side().all("button").map((node) => node.textContent), ["Default", "Low", "High"]);
   assert.equal(button("Default").getAttribute("aria-checked"), "true");
   assert.equal(document.activeElement, button("Default"));
-  assert.equal(chip("model").textContent, "sol ▾");
+  assert.equal(chip("model").textContent, "sol");
   await button("High").fire("click");
-  assert.equal(chip("model").textContent, "sol High ▾");
+  assert.equal(chip("model").textContent, "sol High");
   await chip("model").fire("click");
   assert.equal(row("sol").textContent, "solHigh", "the row shows its effort as muted text");
   await more("sol settings").fire("click");
@@ -344,7 +344,7 @@ test("loading a conversation or changing another part does not count as using an
   globalThis.localStorage = { getItem: (name) => stored.get(name) ?? null, setItem: (name, value) => stored.set(name, value) };
   const cleanup = await renderChat(main, { config, rest: ["chat:selection"] });
   try {
-    assert.equal(chip("model").textContent, "sol High ▾");
+    assert.equal(chip("model").textContent, "sol High");
     assert.deepEqual(JSON.parse(stored.get("kotoyose.chat.modelEfforts")), { "codex/sol": "low" }, "models gone from the catalog are forgotten");
     await chip("toolset").fire("click");
     await button("coding").fire("click");
@@ -355,7 +355,7 @@ test("loading a conversation or changing another part does not count as using an
     await row("fast").fire("click");
     await chip("model").fire("click");
     await row("sol").fire("click");
-    assert.equal(chip("model").textContent, "sol Low ▾", "sol comes back with the effort last picked for it, not the loaded one");
+    assert.equal(chip("model").textContent, "sol Low", "sol comes back with the effort last picked for it, not the loaded one");
   } finally {
     cleanup();
     globalThis.localStorage = previous;
@@ -396,7 +396,9 @@ composerTest("place_change_switches_folder_options", async () => {
   assert.equal(machine("win").textContent, "win");
   await more("Folders on this machine").fire("click");
   assert.deepEqual(side().all("div").filter((node) => node.className === "chat-selection-group").map((node) => node.textContent), ["Places", "Recent"]);
-  assert.equal(row("/custom").getAttribute("aria-checked"), "true", "the current folder leads the machine's folders");
+  assert.equal(row("custom").getAttribute("aria-checked"), "true", "the current folder leads the machine's folders");
+  assert.equal(row("custom").children[1].textContent, "host", "a place's root is named by the place");
+  assert.equal(row("custom").getAttribute("title"), "/custom");
   assert.equal(row("host").getAttribute("aria-checked"), "false");
   await more("Folders on win").fire("click");
   assert.equal(row("win").children[1].textContent, "C:/work", "a place shows its root");
@@ -610,11 +612,11 @@ composerTest("folder search offers Use <path> for a typed absolute path, without
 composerTest("list_focuses_checked_radio_and_dismisses_on_outside_pointer", async () => {
   const trigger = chip("approval");
   await trigger.fire("click");
-  assert.equal(document.activeElement, button("Ask all"));
-  assert.equal(button("Ask all").getAttribute("role"), "radio");
-  assert.equal(button("Ask all").getAttribute("aria-checked"), "true");
+  assert.equal(document.activeElement, row("Ask all"));
+  assert.equal(row("Ask all").getAttribute("role"), "radio");
+  assert.equal(row("Ask all").getAttribute("aria-checked"), "true");
   assert.ok(main.all("div").some((node) => node.getAttribute("role") === "radiogroup"));
-  await document.fire("pointerdown", { target: button("Ask all") });
+  await document.fire("pointerdown", { target: row("Ask all") });
   assert.equal(trigger.getAttribute("aria-expanded"), "true");
   await document.fire("pointerdown", { target: main });
   assert.equal(trigger.getAttribute("aria-expanded"), "false");
@@ -941,7 +943,7 @@ composerTest("Escape in the folder browser closes the side panel, then the popup
 
 composerTest("folder chip shows its basename and keeps the accessible path", async () => {
   const trigger = chip("folder");
-  assert.equal(trigger.textContent, "old · win ▾");
+  assert.equal(trigger.textContent, "old · win");
   assert.equal(trigger.getAttribute("title"), "C:/parent/old");
   assert.equal(trigger.getAttribute("aria-label"), "Folder: C:/parent/old · win");
   await trigger.fire("click");
@@ -986,7 +988,7 @@ test("stale localStorage engine preference quietly falls back to the default mod
   globalThis.localStorage = { getItem: () => "retired-engine" };
   const cleanup = await renderChat(main, { config, rest: [] });
   try {
-    assert.equal(chip("model").textContent, "sol ▾");
+    assert.equal(chip("model").textContent, "sol");
     assert.doesNotMatch(main.textContent, /retired-engine/);
   } finally {
     cleanup();
@@ -1023,14 +1025,14 @@ test("each model remembers its last effort, and a stale one falls back to Defaul
     assert.equal(row("deep").textContent, "deep", "a stale stored effort is not shown");
     await chip("model").fire("click");
     await pick("sol", "High");
-    assert.equal(chip("model").textContent, "sol High ▾");
+    assert.equal(chip("model").textContent, "sol High");
     await pick("deep");
-    assert.equal(chip("model").textContent, "deep ▾", "xhigh is not offered any more, so deep starts at Default");
+    assert.equal(chip("model").textContent, "deep", "xhigh is not offered any more, so deep starts at Default");
     await pick("deep", "Medium");
     await pick("sol");
-    assert.equal(chip("model").textContent, "sol High ▾", "sol comes back with its own effort");
+    assert.equal(chip("model").textContent, "sol High", "sol comes back with its own effort");
     await pick("deep");
-    assert.equal(chip("model").textContent, "deep Medium ▾");
+    assert.equal(chip("model").textContent, "deep Medium");
     await pick("sol", "Default");
     assert.deepEqual(JSON.parse(stored.get("kotoyose.chat.modelEfforts")), { "codex/deep": "medium", "codex/fast": 7 });
     cleanup();
@@ -1136,16 +1138,17 @@ test("folder popup without places still lists this machine and every Child", asy
     assert.deepEqual(popup().all("button").filter((b) => b.className === "chat-selection-option").map((b) => b.textContent),
       ["This machine", "win", "mac-minioffline"]);
     assert.ok(more("Folders on this machine"));
-    assert.ok(more("Folders on mac-mini"));
+    const offline = popup().all("button").find((b) => b.textContent === "mac-minioffline");
+    assert.equal(offline.disabled, true, "an offline Child's row opens nothing");
+    assert.equal(offline.getAttribute("title"), "mac-mini is offline");
+    assert.equal(more("Folders on mac-mini"), undefined, "and has no chevron");
     await more("Folders on this machine").fire("click");
     assert.match(side().textContent, /No folders opened here yet/);
     assert.ok(button("Open folder…"));
-    await more("Folders on mac-mini").fire("click");
-    assert.match(side().textContent, /mac-mini is offline/);
     await chip("folder").fire("click");
     await chip("folder").fire("click");
     await flush();
-    assert.equal(calls.children, 1, "the Children are asked once per page");
+    assert.equal(calls.children, 2, "each opening asks for the Children again: they come and go");
   }, { children });
 });
 
@@ -1187,7 +1190,7 @@ test("opening a folder outside every place adds a place for it, reloads the cata
         { on: "host", isolation: "local", cwd: "/home/me/proj", roots: ["/home/me/proj"], description: null });
       assert.equal(calls.catalogs, before + 1, "the catalog is reloaded once");
       assert.equal(popup(), undefined);
-      assert.equal(chip("folder").textContent, "proj · proj ▾");
+      assert.equal(chip("folder").textContent, "proj · proj");
       assert.deepEqual(calls.patches, [{ conversation_key: "chat:selection", place: "proj", cwd: "/home/me/proj" }]);
       assert.equal(tab().hidden, true, "the place unblocks Send");
     } finally {
@@ -1224,9 +1227,14 @@ composerTest("the model side panel follows the pointer and closes on rows withou
     await chip("model").fire("click");
     const search = document.activeElement;
     await hover(row("sol"));
-    assert.equal(side(), undefined, "a row opens nothing until the panel is open");
-    await more("sol settings").fire("pointerenter");
-    assert.equal(side().getAttribute("aria-label"), "sol settings");
+    assert.equal(side(), undefined, "a passing pointer opens nothing");
+    await hover(row("fast"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(side(), undefined, "resting on a row without settings opens nothing");
+    await hover(row("sol"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(side().getAttribute("aria-label"), "sol settings", "resting on a row with settings opens its panel");
+    assert.equal(document.activeElement, search);
     await hover(row("deep"));
     assert.equal(side().getAttribute("aria-label"), "deep settings", "another row with settings takes the panel");
     assert.equal(more("deep settings").getAttribute("aria-expanded"), "true");
@@ -1251,5 +1259,140 @@ composerTest("the model side panel follows the pointer and closes on rows withou
     assert.ok(side(), "a panel holding focus stays");
   } finally {
     catalog.models.pop();
+  }
+});
+
+test("an open picker hides the reason tab, and nothing selected reads Choose folder", async () => {
+  await withoutPlaces(async () => {
+    assert.equal(chip("folder").textContent, "Choose folder", "the chip names the action, the tab says why");
+    assert.equal(chip("folder").getAttribute("aria-label"), "Folder: none");
+    assert.equal(tab().hidden, false);
+    await chip("folder").fire("click");
+    assert.equal(tab().hidden, true, "the open picker is where the reason gets fixed");
+    await chip("folder").fire("click");
+    assert.equal(tab().hidden, false);
+    const ta = main.all("textarea")[0];
+    ta.value = "Hello";
+    await ta.fire("input");
+    await chip("model").fire("click");
+    assert.equal(send().disabled, true, "a hidden tab still blocks Send");
+  });
+});
+
+composerTest("the folder popup lists five recent folders over a fixed row of machines", async () => {
+  api.recentFolders = async (place) => ({ folders: Array.from({ length: 4 }, (_, i) => ({ path: `/${place}/r${i}` })) });
+  await chip("folder").fire("click");
+  await flush();
+  const list = popup().all("div").find((node) => node.getAttribute("aria-label") === "Folders");
+  const footer = popup().all("div").find((node) => node.className === "chat-folder-machines");
+  assert.equal(list.all("button").filter((b) => b.getAttribute("role") === "radio").length, 5);
+  assert.equal(footer.parentElement, list.parentElement, "the machines sit beside the list, not in its scroll");
+  assert.ok(footer.contains(machine("This machine")));
+  const search = main.all("input").find((node) => node.getAttribute("aria-label") === "Search folders");
+  search.value = "r";
+  await search.fire("input");
+  assert.equal(list.all("button").filter((b) => b.getAttribute("role") === "radio").length, 8, "a search lists every match");
+});
+
+composerTest("Open folder turns the machine panel into the folder browser, and Places turns it back", async () => {
+  api.browse = async () => ({ current: "/home/me", parent: "/home", directories: [{ name: "proj", path: "/home/me/proj", is_dir: true }] });
+  await chip("folder").fire("click");
+  await more("Folders on this machine").fire("click");
+  const view = side().all("div").find((node) => node.className === "chat-folder-panel");
+  const back = view.all("button").find((b) => b.className === "chat-folder-back");
+  const list = view.all("div").find((node) => node.getAttribute("aria-label") === "Folders on this machine");
+  assert.equal(back.hidden, true);
+  await button("Open folder…").fire("click");
+  await flush();
+  assert.notEqual(view.getAttribute("data-browsing"), null, "the browser replaces the list");
+  assert.equal(list.hidden, true);
+  assert.equal(back.hidden, false);
+  const tools = view.all("div").find((node) => node.className === "path-picker-tools");
+  assert.deepEqual(tools.all("button").map((b) => b.textContent), ["Home", "Parent directory", "Use this folder"]);
+  assert.ok(button("projDirectory"), "the folders follow the toolbar");
+  await back.fire("click");
+  assert.equal(view.getAttribute("data-browsing"), null);
+  assert.equal(list.hidden, false);
+  assert.equal(button("Open folder…").getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement.getAttribute("aria-label"), "Search this machine");
+});
+
+test("a lone untagged Saved group lists its aliases without a No tag heading", async () => {
+  resetChatMocks();
+  api.componentsCatalog = async () => catalog;
+  api.tags = async () => ({ tags: {} });
+  api.sessionDetail = async () => ({ turns: [], settings: { model: "codex/sol", place: "host" } });
+  const cleanup = await renderChat(main, { config, rest: ["chat:selection"] });
+  try {
+    await chip("model").fire("click");
+    const headings = popup().all("div").filter((node) => /chat-selection-(sub)?group/.test(node.className)).map((node) => node.textContent);
+    assert.ok(headings.includes("Saved"));
+    assert.ok(!headings.includes("No tag"));
+    assert.ok(row("local-claude"));
+    assert.ok(row("win-cursor"));
+  } finally {
+    cleanup();
+  }
+});
+
+composerTest("an alias steps back the chips it fixes", async () => {
+  await chip("model").fire("click");
+  await row("local-claude").fire("click");
+  await flush();
+  for (const key of ["model", "toolset", "approval"]) assert.ok(chip(key).classList.contains("is-from-alias"), key);
+  assert.ok(!chip("folder").classList.contains("is-from-alias"));
+});
+
+composerTest("a side panel ends level with the popup, never over the composer below it", async () => {
+  const originalCreate = document.createElement;
+  const originalViewport = document.documentElement;
+  document.documentElement = { clientWidth: 1200, clientHeight: 800 };
+  try {
+    await chip("model").fire("click");
+    popup().getBoundingClientRect = () => ({ left: 300, right: 580, top: 300, bottom: 600, width: 280, height: 300 });
+    row("sol").parentElement.getBoundingClientRect = () => ({ left: 304, right: 576, top: 570, bottom: 596 });
+    document.createElement = (tag) => {
+      const node = originalCreate(tag);
+      node.getBoundingClientRect = () => ({ width: 150, height: 120 });
+      return node;
+    };
+    await more("sol settings").fire("click");
+    assert.equal(side().style.maxHeight, "420px");
+    assert.equal(side().style.top, "480px", "pulled up so its bottom meets the popup's (600), not the row's top");
+    assert.equal(side().style.left, "584px");
+  } finally {
+    document.createElement = originalCreate;
+    document.documentElement = originalViewport;
+  }
+});
+
+test("the status bar waits for the first turn", async () => {
+  const { mountStatusBar } = await load("pages/chat/status-bar.js");
+  const bar = mountStatusBar();
+  bar.update({ turnCount: 0, stepCount: 0, totalTokens: null, tokensPerSecond: null, cacheHitPercent: null, context: null });
+  assert.equal(bar.node.hidden, true);
+  bar.update({ turnCount: 1, stepCount: 0, totalTokens: 10, tokensPerSecond: null, cacheHitPercent: null, context: null });
+  assert.equal(bar.node.hidden, false);
+});
+
+test("on a phone the toolset (or, while one holds, the alias) moves up beside the folder", async () => {
+  resetChatMocks();
+  api.componentsCatalog = async () => catalog;
+  api.sessionDetail = async () => ({ turns: [], settings: { model: "codex/sol", place: "host" } });
+  const previous = globalThis.matchMedia;
+  globalThis.matchMedia = () => ({ matches: true, addEventListener() {} });
+  const cleanup = await renderChat(main, { config, rest: ["chat:selection"] });
+  try {
+    const top = chip("folder").parentElement.parentElement;
+    assert.equal(chip("toolset").parentElement.parentElement, top, "four chips do not fit beside + and Send");
+    await chip("model").fire("click");
+    await row("local-claude").fire("click");
+    await flush();
+    const tag = main.all("span").find((node) => node.className === "chip chat-alias-tag");
+    assert.equal(tag.parentElement, top, "the alias takes the toolset's place up top");
+    assert.notEqual(chip("toolset").parentElement.parentElement, top);
+  } finally {
+    globalThis.matchMedia = previous;
+    cleanup();
   }
 });

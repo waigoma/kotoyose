@@ -7,7 +7,7 @@ import { card } from "../../components/card.js";
 import { SAVED, entityForm, entityHash, entityPage } from "../../components/entity-page.js";
 import { field, fieldGroup, selectInput, textInput } from "../../components/form.js";
 import { listRow } from "../../components/list.js";
-import { emptyState, errorState } from "../../components/states.js";
+import { errorState } from "../../components/states.js";
 import { effortLabel, findModel, modelLabel, modelWithEffortLabel, modelEffortInput, splitCooldownKey } from "../../components/model-label.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
 import { timeLabel } from "../../core/format.js";
@@ -78,13 +78,15 @@ function comboRow(value, catalog) {
       ? el("span", { class: "combo-chain", "aria-label": (value.candidates || []).map(({ model, effort }) => modelWithEffortLabel(catalog, model, effort)).join(" then ") }, steps)
       : value.description || null,
     meta: Number.isFinite(cooldown) && cooldown > 0
-      ? el("span", { class: "mono small muted", title: "Cooldown after a limit" }, cooldownLabel(cooldown))
+      ? el("span", { class: "small muted", title: "How long a limited candidate is skipped" }, `${cooldownLabel(cooldown)} cooldown`)
       : null,
   };
 }
 
+/** The candidates cooling down now (or the error reading them); nothing at all while none is recorded. */
 function cooldownCard(state, catalog) {
   const runtime = Object.entries(state.pools || {});
+  if (!state.error && !runtime.length) return null;
   const body = state.error ? errorState(state.error)
     : runtime.length
       ? el("div", { class: "rows" }, runtime.map(([name, value]) => {
@@ -101,7 +103,7 @@ function cooldownCard(state, catalog) {
           href: `#/models/${encodeSegment(ref)}`,
         });
       }))
-      : emptyState("No cooldowns recorded. Limited candidates show up here until they recover.");
+      : null;
   return card({ title: "Cooldown state", count: state.error ? null : runtime.length, flush: true, body });
 }
 
@@ -114,7 +116,7 @@ export async function renderCombos(main, context) {
   await entityPage(main, context, {
     route: "combos",
     title: "Combos",
-    subtitle: "Fallback chains over models. A combo tries its candidates in priority order and skips any that are cooling down after a limit.",
+    subtitle: "Fallback chains: candidates in order, skipping any that are cooling down.",
     newLabel: "New combo",
     singular: "combo",
     items: config.pools || {},

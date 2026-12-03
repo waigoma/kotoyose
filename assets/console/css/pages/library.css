@@ -50,13 +50,18 @@
 
 /* ── models list (pages/models/model-row.js): fixed columns so each fact lines up down the list ── */
 
-.row.model-row {
+.model-row {
   display: grid;
-  grid-template-columns: minmax(160px, 1fr) 132px 44px 34px 156px minmax(96px, .7fr);
+  grid-template-columns: minmax(160px, 1fr) 112px 52px 34px 132px minmax(96px, .7fr);
   align-items: center;
   gap: 4px 14px;
   padding: 8px 16px;
 }
+.model-row.no-context { grid-template-columns: minmax(160px, 1fr) 112px 34px 132px minmax(96px, .7fr); }
+/* The column headings: same grid, small and muted, above the first group. */
+.model-head { padding-block: 10px 6px; border-bottom: 1px solid var(--hairline-soft); color: var(--text-3); font-size: 11px; }
+.model-head > .model-cell { color: inherit; font-size: inherit; font-family: var(--font-ui); }
+.model-head + .tag-group .group-title { border-top: 0; }
 .model-row > .row-main { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
 .model-row .row-title { font-size: 13.5px; }
 .model-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-3); }
@@ -65,20 +70,22 @@
 .model-context { justify-content: flex-end; font-family: var(--font-mono); font-size: 11.5px; color: var(--text-2); }
 .model-cost { gap: 0; font-family: var(--font-mono); font-size: 11.5px; letter-spacing: -0.5px; }
 .cost-on { color: var(--text-2); }
-.cost-off { color: rgba(238, 240, 245, 0.16); }
+.cost-off { color: rgba(238, 240, 245, 0.3); }
 .model-places { flex-wrap: wrap; gap: 2px 10px; }
 
-.effort-step,
+/* Efforts as one short run ("low–max"), the default after it in full text colour. */
+.model-efforts { gap: 6px; font-family: var(--font-mono); font-size: 11.5px; white-space: nowrap; }
+.effort-range { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
+.effort-default { color: var(--text); }
 .source-badge {
   flex: none;
   padding: 0 5px;
+  border: 1px solid var(--hairline);
   border-radius: 4px;
+  color: var(--text-3);
   font-size: 10.5px;
   line-height: 16px;
 }
-.effort-step { font-family: var(--font-mono); background: rgba(238, 240, 245, 0.05); color: var(--text-3); }
-.effort-step.is-default { background: rgba(238, 240, 245, 0.1); color: var(--text); }
-.source-badge { border: 1px solid var(--hairline); color: var(--text-3); }
 .source-badge.is-config { border-color: rgba(63, 185, 166, 0.35); color: var(--accent); }
 
 .place-state { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
@@ -86,6 +93,7 @@
 .place-state-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (max-width: 900px) {
+  .model-head { display: none; }
   .row.model-row { display: flex; flex-wrap: wrap; gap: 6px 12px; }
   .model-row > .row-main { flex: 1 1 100%; }
   .model-cell:empty { display: none; }

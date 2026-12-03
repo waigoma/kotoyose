@@ -22,7 +22,7 @@ export async function renderAliases(main, context) {
   await entityPage(main, context, {
     route: "aliases",
     title: "Aliases",
-    subtitle: "Named agents that clients call by name: a model, the connection that serves it, where it runs and what it may use.",
+    subtitle: "Named agents: a model, where it runs and what it may use.",
     newLabel: "New alias",
     singular: "alias",
     items: config.aliases || {},

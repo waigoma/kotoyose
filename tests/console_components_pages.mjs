@@ -161,7 +161,8 @@ test("models page: providers are headings with a count and each row lines up its
   const [haiku, opus, sol] = rows;
   assert.deepEqual(rows.map((row) => row.all("span")[1].textContent), ["Haiku 5.5", "Opus 5.5", "Sol"]);
   assert.deepEqual(cell(opus, "efforts").all("span").map((node) => [node.textContent, node.className]),
-    [["low", "effort-step"], ["med", "effort-step is-default"], ["high", "effort-step"]]);
+    [["low–high", "effort-range"], ["med", "effort-default"]], "the steps as one run, the default after it");
+  assert.equal(cell(sol, "efforts").textContent, "low · high", "two steps are named, not ranged");
   assert.equal(cell(opus, "efforts").getAttribute("title"), "Efforts: Low, Medium (default), High");
   assert.equal(cell(opus, "context").textContent, "1M");
   assert.equal(cell(sol, "context").textContent, "200k");
@@ -175,8 +176,22 @@ test("models page: providers are headings with a count and each row lines up its
   assert.deepEqual(places.map((node) => node.getAttribute("title")), ["local: via claude-cli", "win: no connection for model 'sol' on place 'win'"]);
   assert.deepEqual(places.map((node) => node.all("span")[0].className), ["dot positive", "dot negative"]);
   assert.equal(cell(opus, "places").textContent, "No place");
-  assert.equal(main.all("a").find((node) => node.textContent === "Add model").className, "btn btn-sm", "the actions stay quiet");
-  assert.equal(button("Refresh list", main).className, "btn btn-sm btn-quiet");
+  assert.equal(main.all("a").find((node) => node.textContent === "Add model").className, "btn btn-primary", "like New alias");
+  assert.equal(button("Refresh list", main).className, "btn");
+  const head = main.all("div").find((node) => node.className === "model-row model-head");
+  assert.deepEqual(head.children.map((node) => node.textContent), ["Model", "Efforts", "Context", "Cost", "Source", "Runs on"],
+    "one heading row on the rows' columns");
+  assert.equal(main.all("h2").find((node) => node.textContent === "All models"), undefined, "the groups carry the counts");
+});
+
+test("models page: without any context window the column goes", async () => {
+  const catalog = { ...componentCatalog, models: componentCatalog.models.map(({ context_window: _, ...model }) => model) };
+  const main = await mount(renderModels, modelConfig, [], { catalog });
+  const head = main.all("div").find((node) => node.className === "model-row no-context model-head");
+  assert.deepEqual(head.children.map((node) => node.textContent), ["Model", "Efforts", "Cost", "Source", "Runs on"]);
+  const rows = main.all("a").filter((node) => node.className === "row model-row no-context");
+  assert.ok(rows.length);
+  assert.ok(rows.every((row) => !row.all("span").some((node) => node.className === "model-cell model-context")));
 });
 
 test("toolset_form_saves_its_fields", async () => {

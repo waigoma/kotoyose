@@ -107,3 +107,12 @@ test("placeNameFor: a slug of the folder's name, unique among the places", async
   assert.equal(placeNameFor("/x/..hidden..", []), "hidden");
   assert.equal(placeNameFor("/x/日本語", []), "folder");
 });
+
+test("folderDetail: where a recent folder sits under its place's root", async () => {
+  const { folderDetail } = await import("./folder-model.js");
+  assert.equal(folderDetail({ name: "lab", roots: ["/home/me/lab/"] }, "/home/me/lab/src/App"), "src/App");
+  assert.equal(folderDetail({ name: "lab", roots: ["/home/me/lab"] }, "/home/me/lab"), "lab", "the root itself is the place");
+  assert.equal(folderDetail({ name: "w", roots: ["C:\\Work"] }, "c:\\work\\My App"), "My App");
+  assert.equal(folderDetail({ name: "w", cwd: "/x" }, "/x/y"), "y", "a place without roots counts from its cwd");
+  assert.equal(folderDetail({ name: "w", roots: ["/x"] }, "/a/very/long/path/that/no/root/of/this/place/holds"), "/a/very/lon…/of/this/place/holds");
+});

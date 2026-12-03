@@ -125,3 +125,24 @@ export function placeNameFor(path, taken = []) {
   if (!names.has(slug)) return slug;
   for (let n = 2; ; n += 1) if (!names.has(`${slug}-${n}`)) return `${slug}-${n}`;
 }
+
+/**
+ * The muted line beside a recent folder: where it sits under its place's root ("src/app", or the place's name for the
+ * root itself), else the path shortened.
+ */
+export function folderDetail(place, path) {
+  const target = comparable(path);
+  const roots = (place?.roots?.length ? place.roots : [place?.cwd]).filter(Boolean)
+    .map((root) => ({ root, base: comparable(root) }))
+    .sort((a, b) => b.base.length - a.base.length);
+  for (const { base } of roots) {
+    if (target === base) return place.name;
+    const prefix = base === "/" ? "/" : `${base}/`;
+    if (target.startsWith(prefix)) {
+      // The tail as written, without the parts the root already says.
+      const written = String(path).trim().replace(/\\/g, "/").replace(/\/+$/, "");
+      return written.slice(written.length - (target.length - prefix.length));
+    }
+  }
+  return shortenPath(String(path ?? ""), 32);
+}

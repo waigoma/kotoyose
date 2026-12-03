@@ -11,7 +11,7 @@ import { notice } from "../../components/states.js";
 import { usedBySection } from "../../components/used-by.js";
 import { catalogNotice, loadCatalog, placeMatrixSection } from "../library-components/sections.js";
 import { composeUsers, modelBody, modelEffortSteps } from "../library-components/component-model.js";
-import { modelRow } from "./model-row.js";
+import { modelColumnsHead, modelRow } from "./model-row.js";
 
 export const modelHash = (name) => entityHash("models", name);
 
@@ -39,7 +39,8 @@ export async function renderModels(main, context) {
   });
   const items = Object.fromEntries((catalog?.models ?? configured).map((model) => [model.model_ref, model]));
   const status = el("span", { class: "hint", role: "status" }, context.notice === SAVED ? null : context.notice);
-  const refreshButton = el("button", { class: "btn btn-sm btn-quiet", type: "button", onclick: async () => {
+  const withContext = Object.values(items).some((model) => Number.isFinite(model.context_window) && model.context_window > 0);
+  const refreshButton = el("button", { class: "btn", type: "button", onclick: async () => {
     if (isPeekDirty() && !await confirmDiscardChanges()) return;
     refreshButton.disabled = true;
     status.textContent = "";
@@ -62,17 +63,17 @@ export async function renderModels(main, context) {
   await entityPage(main, context, {
     route: "models",
     title: "Models",
-    subtitle: "What each connected provider offers, and where it can run.",
+    subtitle: "What each provider offers and where it runs.",
     newLabel: "Add model",
     singular: "model",
     items,
     listTitle: "All models",
+    listHead: modelColumnsHead(withContext),
     emptyText: "No models available.",
     notices: [catalogNotice(error), overrides.error ? notice(`Could not load model overrides: ${overrides.error.message}`) : null, status],
     headerActions: [refreshButton],
-    newClass: "btn btn-sm",
     groupBy: (model) => providerLabel(model.provider),
-    row: (_ref, model) => modelRow(model),
+    row: (_ref, model) => modelRow(model, { withContext }),
     editor: ({ name, isNew, value: entry }) => {
       if (overrides.error) throw overrides.error;
       const value = overrides.models?.[name] || {};
