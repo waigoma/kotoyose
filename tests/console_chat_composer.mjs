@@ -174,6 +174,13 @@ const catalog = {
 const chip = (name) => main.all("button").find((b) => b.getAttribute("data-selection") === name);
 const button = (label) => main.all("button").find((b) => b.textContent === label || (b.getAttribute("title") === label && b.getAttribute("role") === "radio"));
 const send = () => main.all("button").find((b) => b.className.includes("chat-send-btn"));
+/** A row's › button, named by its aria-label ("sol settings", "Folders on win"). */
+const more = (label) => main.all("button").find((b) => b.getAttribute("aria-label") === label);
+/** A popup row by its label alone (its text also holds a muted detail such as the remembered effort). */
+const row = (label) => main.all("button").find((b) => b.getAttribute("role") === "radio" && b.children[0]?.textContent === label);
+const popup = () => main.all("div").find((node) => node.getAttribute("role") === "dialog");
+const side = () => main.all("div").find((node) => node.className === "chat-selection-side");
+const key = (node, name) => node.fire("keydown", { key: name, target: node, bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; } });
 
 function composerTest(name, run, settings = { model: "codex/sol", place: "host", cwd: "/custom" }, model = null) {
   test(name, async () => {
@@ -202,27 +209,99 @@ composerTest("selection_row_renders_five_chips_and_send", async () => {
   assert.equal(button("Full"), undefined);
 });
 
-composerTest("engine_popover_groups_by_provider_with_effort_segment", async () => {
-  assert.ok(chip("model"), "Engine chip exists");
+composerTest("model popover groups by provider and opens a model's effort beside its row", async () => {
   await chip("model").fire("click");
+  assert.equal(popup().all("strong").length, 0, "the popover has no title row");
+  assert.equal(popup().all("details").length, 0, "no disclosure rows");
+  assert.equal(popup().all("input")[0].getAttribute("placeholder"), "Search models");
   assert.match(main.textContent, /Codex/);
   assert.match(main.textContent, /Offline/);
   assert.match(main.textContent, /Server says no connection/);
-  assert.equal(main.all("button").find((b) => b.textContent.startsWith("mini")).disabled, true);
-  assert.equal(button("default").getAttribute("aria-checked"), "true");
-  const efforts = main.all("div").find((node) => node.getAttribute("aria-label") === "Reasoning effort");
-  assert.deepEqual(efforts.all("button").map((node) => node.textContent), ["default", "low", "high"]);
+  assert.equal(row("mini").disabled, true);
+  assert.equal(more("mini settings"), undefined, "a disabled model has no settings");
+  assert.equal(more("fast settings"), undefined, "a model without efforts has no settings");
+  assert.equal(popup().all("a").find((a) => a.textContent === "Manage models").getAttribute("href"), "#/models");
+  assert.equal(side(), undefined);
+  await more("sol settings").fire("click");
+  assert.equal(more("sol settings").getAttribute("aria-expanded"), "true");
+  assert.deepEqual(side().all("div").filter((n) => n.className === "chat-selection-group").map((n) => n.textContent), ["Effort"]);
+  assert.deepEqual(side().all("button").map((node) => node.textContent), ["Default", "Low", "High"]);
+  assert.equal(button("Default").getAttribute("aria-checked"), "true");
+  assert.equal(document.activeElement, button("Default"));
   assert.equal(chip("model").textContent, "sol ▾");
-  await button("high").fire("click");
+  await button("High").fire("click");
   assert.equal(chip("model").textContent, "sol High ▾");
   await chip("model").fire("click");
-  assert.equal(button("high").getAttribute("aria-checked"), "true");
+  assert.equal(row("sol").textContent, "solHigh", "the row shows its effort as muted text");
+  await more("sol settings").fire("click");
+  assert.equal(button("High").getAttribute("aria-checked"), "true");
+});
+
+composerTest("hovering a row's › previews its side panel without moving focus", async () => {
+  await chip("model").fire("click");
+  const search = document.activeElement;
+  await more("sol settings").fire("pointerenter");
+  assert.ok(side());
+  assert.equal(document.activeElement, search);
+  search.value = "fa";
+  await search.fire("input", { bubbles: true });
+  assert.equal(side(), undefined, "searching rebuilds the rows and closes the panel");
+  assert.ok(row("fast"));
+  assert.equal(row("sol"), undefined);
+});
+
+composerTest("keyboard: ↓ walks the rows, → opens the side panel, ← and Escape close it, Escape closes the popover", async () => {
+  const trigger = chip("model");
+  await trigger.fire("click");
+  await key(document.activeElement, "ArrowDown");
+  assert.equal(document.activeElement, row("sol"));
+  await key(row("sol"), "ArrowRight");
+  assert.ok(side());
+  assert.equal(document.activeElement, button("Default"));
+  await key(document.activeElement, "ArrowDown");
+  assert.equal(document.activeElement, button("Low"));
+  await key(document.activeElement, "ArrowLeft");
+  assert.equal(side(), undefined);
+  assert.equal(document.activeElement, row("sol"));
+  await key(row("sol"), "ArrowRight");
+  await key(document.activeElement, "Escape");
+  assert.equal(side(), undefined);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true", "the first Escape only closes the side panel");
+  assert.equal(document.activeElement, row("sol"));
+  await key(row("sol"), "ArrowDown");
+  assert.equal(document.activeElement, row("fast"));
+  await key(row("fast"), "ArrowRight");
+  assert.equal(side(), undefined, "fast has no settings");
+  await key(row("fast"), "Escape");
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement, trigger);
+});
+
+composerTest("on a narrow screen the side panel drills in with a Back button", async () => {
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => "1" });
+  try {
+    await chip("model").fire("click");
+    await more("sol settings").fire("pointerenter");
+    assert.equal(side(), undefined, "hover does not drill in");
+    await more("sol settings").fire("click");
+    assert.equal(popup().getAttribute("data-drilled"), "");
+    assert.equal(document.activeElement, button("Default"));
+    await button("‹ Back").fire("click");
+    assert.equal(side(), undefined);
+    assert.equal(popup().getAttribute("data-drilled"), null);
+    assert.equal(document.activeElement, row("sol"));
+  } finally {
+    delete globalThis.getComputedStyle;
+  }
 });
 
 composerTest("saved_group_selects_alias_mode", async () => {
   assert.ok(chip("model"), "Engine chip exists");
   await chip("model").fire("click");
-  assert.match(main.textContent, /Saved.*daily/);
+  assert.equal(popup().all("details").length, 0, "Saved is always open");
+  const headings = popup().all("div").filter((node) => node.className.startsWith("chat-selection-group")).map((node) => node.textContent);
+  assert.deepEqual(headings.slice(-3), ["Saved", "daily", "No tag"]);
+  assert.equal(row("win-cursor").parentElement.parentElement.parentElement.children[0].textContent, "No tag");
   const patches = [];
   api.putSessionSettings = async (body) => { patches.push(body); };
   await button("local-claude").fire("click");
@@ -237,17 +316,22 @@ composerTest("place_change_switches_folder_options", async () => {
     recentCalls.push(place);
     return { folders: [{ path: `recent-${place}` }] };
   };
+  const patches = [];
+  api.putSessionSettings = async (body) => { patches.push(body); };
   assert.match(chip("folder")?.textContent ?? "", /custom/);
   await chip("folder").fire("click");
   await flush();
   assert.ok(button("recent-host"));
-  await button("win ›").fire("click");
-  await button("Use default folder").fire("click");
-  assert.match(chip("folder").getAttribute("title"), /C:\/work/);
+  assert.equal(row("host").getAttribute("aria-checked"), "true");
+  assert.equal(row("win").getAttribute("aria-checked"), "false");
+  await row("win").fire("click");
+  assert.match(chip("folder").getAttribute("title"), /C:\/work/, "the place row selects the place with its default folder");
+  assert.deepEqual(patches, [{ conversation_key: "chat:selection", place: "win", cwd: null }]);
   await chip("folder").fire("click");
   await flush();
   assert.ok(button("recent-win"));
   assert.equal(button("recent-host").getAttribute("role"), "radio");
+  assert.equal(row("win").getAttribute("aria-checked"), "true");
   assert.deepEqual(recentCalls, ["host", "win"]);
 });
 
@@ -301,7 +385,8 @@ composerTest("persisted_folder_renders_in_header_and_selection_save_errors_surfa
   assert.match(main.all("header")[0].textContent, /\/custom/);
   api.putSessionSettings = async () => { throw new Error("Invalid directory"); };
   await chip("model").fire("click");
-  await button("high").fire("click");
+  await more("sol settings").fire("click");
+  await button("High").fire("click");
   assert.match(main.textContent, /Invalid directory/);
 });
 
@@ -352,8 +437,8 @@ for (const [key, value, forks] of [
       return sse.response;
     };
     await chip(key).fire("click");
-    await button(key === "folder" ? `${value} ›` : value).fire("click");
-    if (key === "folder") await button("Use default folder").fire("click");
+    if (value === "high") await more("sol settings").fire("click");
+    await button(value === "high" ? "High" : value).fire("click");
     assert.equal(Boolean(preview), forks);
     if (!forks) {
       assert.equal(preview, undefined);
@@ -424,13 +509,19 @@ composerTest("engine_popover_headings_capitalise_the_provider", async () => {
   }
 });
 
-composerTest("folder_chip_applies_typed_path_without_forking", async () => {
+composerTest("folder search offers Use <path> for a typed absolute path, without forking", async () => {
   let patch;
   api.putSessionSettings = async (body) => { patch = body; };
   await chip("folder").fire("click");
-  const input = main.all("input").find((node) => node.getAttribute("aria-label") === "Folder path");
+  assert.equal(button("Apply"), undefined);
+  assert.equal(button("Use default folder"), undefined);
+  const input = main.all("input").find((node) => node.getAttribute("aria-label") === "Search folders");
+  input.value = "typed";
+  await input.fire("input");
+  assert.equal(main.all("button").find((b) => b.textContent.startsWith("Use ")), undefined, "a relative word only searches");
   input.value = " /typed ";
-  await button("Apply").fire("click");
+  await input.fire("input");
+  await button("Use /typed").fire("click");
   assert.match(chip("folder").textContent, /typed/);
   assert.deepEqual(patch, { conversation_key: "chat:selection", cwd: "/typed" });
   assert.equal(send().getAttribute("aria-label"), "Send");
@@ -526,6 +617,10 @@ composerTest("folder_picker_recent_and_browse", async () => {
   await chip("folder").fire("click");
   await flush();
   assert.ok(button("C:/win/recent"));
+  assert.equal(button("Open folder…"), undefined, "the browser lives in the place's side panel");
+  await more("Folders on win").fire("click");
+  assert.equal(document.activeElement.getAttribute("aria-label"), "Search win");
+  assert.ok(side().all("button").some((b) => b.getAttribute("title") === "C:/win/recent"));
   assert.equal(button("Open folder…").getAttribute("aria-label"), "Browse folders on win");
   await button("Open folder…").fire("click");
   await flush();
@@ -542,12 +637,13 @@ for (const [status, message] of [[409, "This place needs a root"], [403, "Path d
   composerTest(`folder_browse_${status}_shows_server_text_and_keeps_typed_path`, async () => {
     api.placeFolders = async () => { throw Object.assign(new Error(message), { status }); };
     await chip("folder").fire("click");
+    await more("Folders on host").fire("click");
     await button("Open folder…").fire("click");
     await flush();
     assert.ok(main.all("p").some((p) => p.textContent === message));
     assert.equal(button("Use this folder"), undefined);
     assert.equal(button("New folder"), undefined);
-    const input = main.all("input").find((n) => n.getAttribute("aria-label") === "Folder path");
+    const input = main.all("input").find((n) => n.getAttribute("aria-label") === "Search host");
     input.value = "/typed";
     await input.fire("keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
     assert.match(chip("folder").textContent, /typed/);
@@ -565,6 +661,7 @@ composerTest("folder_picker_creates_folder_and_reopens_it", async () => {
     return { path: args[1] };
   };
   await chip("folder").fire("click");
+  await more("Folders on win").fire("click");
   await button("Open folder…").fire("click");
   await flush();
   await main.all("button").find((b) => b.textContent.startsWith("Work")).fire("click");
@@ -638,8 +735,10 @@ composerTest("folder_picker_focuses_typed_path_without_browse", async () => {
   place.browse = "none";
   try {
     await chip("folder").fire("click");
+    assert.equal(document.activeElement.getAttribute("aria-label"), "Search folders");
+    await more("Folders on host").fire("click");
+    assert.ok(side());
     assert.equal(button("Open folder…"), undefined);
-    assert.equal(document.activeElement.getAttribute("aria-label"), "Search folders or places");
   } finally {
     place.browse = browse;
   }
@@ -727,15 +826,19 @@ composerTest("fork preview preserves edits to the next draft", async () => {
   assert.doesNotMatch(draftAttachments.textContent, /sent\.txt/);
 }, previousCompose, "adhoc:codex/sol/-/host");
 
-composerTest("Escape in the folder browser closes the selection popup", async () => {
+composerTest("Escape in the folder browser closes the side panel, then the popup", async () => {
   api.placeFolders = async () => ({ directories: [{ name: "Work", path: "C:/work" }] });
   const trigger = chip("folder");
   await trigger.fire("click");
+  await more("Folders on win").fire("click");
   await button("Open folder…").fire("click");
   await flush();
   const entry = main.all("button").find((b) => b.textContent.startsWith("Work"));
   assert.ok(entry);
-  await entry.fire("keydown", { bubbles: true, key: "Escape", preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  await key(entry, "Escape");
+  assert.equal(side(), undefined, "Escape first closes the place's panel");
+  assert.equal(document.activeElement, row("win"));
+  await key(row("win"), "Escape");
   assert.equal(trigger.getAttribute("aria-expanded"), "false");
   assert.equal(document.activeElement, trigger);
 }, { model: "codex/sol", place: "win", cwd: "C:/old" }, "adhoc:codex/sol/-/win");
@@ -746,8 +849,8 @@ composerTest("folder chip shows its basename and keeps the accessible path", asy
   assert.equal(trigger.getAttribute("title"), "C:/parent/old");
   assert.equal(trigger.getAttribute("aria-label"), "Folder: C:/parent/old · win");
   await trigger.fire("click");
-  const input = main.all("input").find((node) => node.getAttribute("aria-label") === "Folder path");
-  assert.equal(input.getAttribute("placeholder"), "Type a path");
+  assert.equal(main.all("input").find((node) => node.getAttribute("aria-label") === "Folder path"), undefined);
+  assert.equal(popup().all("input")[0].getAttribute("placeholder"), "Search folders");
 }, { model: "codex/sol", place: "win", cwd: "C:/parent/old" }, "adhoc:codex/sol/-/win");
 
 composerTest("page scroll dismisses the desktop selection popup and removes its listener", async () => {
@@ -799,17 +902,76 @@ test("stale localStorage engine preference quietly falls back to the default mod
 composerTest("flat aliases explain what a part change drops", async () => {
   await chip("model").fire("click");
   assert.equal(button("win-cursor").getAttribute("aria-checked"), "true");
-  assert.match(main.textContent, /Changing a part starts from the model only; this alias's own prompts and tools are not carried over/);
+  const note = popup().all("p").find((node) => node.className === "chat-menu-note");
+  assert.equal(note.textContent, "Editing drops this alias's prompts and tools.");
+  assert.match(note.getAttribute("title"), /starts from the model only/);
 }, { alias: "win-cursor" });
 
-composerTest("opening Effort scrolls the default option into view", async () => {
-  await chip("model").fire("click");
-  const detail = main.all("details").find((node) => node.all("summary")[0].textContent === "Effort ›");
-  const scrolls = [];
-  button("default").scrollIntoView = (options) => scrolls.push(options);
-  detail.open = true;
-  await detail.fire("toggle");
-  assert.deepEqual(scrolls, [{ block: "nearest" }]);
+test("each model remembers its last effort, and a stale one falls back to Default", async () => {
+  resetChatMocks();
+  const deep = { model_ref: "codex/deep", label: "deep", provider: "Codex", efforts: ["low", "medium", "high"], places: { host: { connection: "c" } } };
+  api.componentsCatalog = async () => ({ ...catalog, models: [...catalog.models, deep] });
+  api.sessionDetail = async () => ({ turns: [], settings: { model: "codex/sol", place: "host" } });
+  const stored = new Map([["kotoyose.chat.modelEfforts", JSON.stringify({ "codex/deep": "xhigh", "codex/fast": 7 })]]);
+  const previous = globalThis.localStorage;
+  globalThis.localStorage = { getItem: (name) => stored.get(name) ?? null, setItem: (name, value) => stored.set(name, value) };
+  const pick = async (label, effort) => {
+    await chip("model").fire("click");
+    if (!effort) return row(label).fire("click");
+    await more(`${label} settings`).fire("click");
+    await button(effort).fire("click");
+  };
+  let cleanup = await renderChat(main, { config, rest: ["chat:selection"] });
+  try {
+    await chip("model").fire("click");
+    assert.equal(row("deep").textContent, "deep", "a stale stored effort is not shown");
+    await chip("model").fire("click");
+    await pick("sol", "High");
+    assert.equal(chip("model").textContent, "sol High ▾");
+    await pick("deep");
+    assert.equal(chip("model").textContent, "deep ▾", "xhigh is not offered any more, so deep starts at Default");
+    await pick("deep", "Medium");
+    await pick("sol");
+    assert.equal(chip("model").textContent, "sol High ▾", "sol comes back with its own effort");
+    await pick("deep");
+    assert.equal(chip("model").textContent, "deep Medium ▾");
+    await pick("sol", "Default");
+    assert.deepEqual(JSON.parse(stored.get("kotoyose.chat.modelEfforts")), { "codex/deep": "medium", "codex/fast": 7 });
+    cleanup();
+    cleanup = await renderChat(main, { config, rest: ["chat:selection"] });
+    await chip("model").fire("click");
+    assert.equal(row("deep").textContent, "deepMedium", "the memory outlives the page");
+  } finally {
+    cleanup();
+    globalThis.localStorage = previous;
+  }
+});
+
+composerTest("the message box grows with its text up to 40% of the window and resets after send", async () => {
+  api.chatStream = async () => {
+    const sse = createControlledSse();
+    sse.close();
+    return sse.response;
+  };
+  const previous = globalThis.innerHeight;
+  globalThis.innerHeight = 1000;
+  try {
+    const ta = main.all("textarea")[0];
+    assert.equal(ta.getAttribute("rows"), "2");
+    ta.value = "one\ntwo\nthree";
+    ta.scrollHeight = 150;
+    await ta.fire("input");
+    assert.equal(ta.style.height, "150px");
+    ta.scrollHeight = 900;
+    await ta.fire("input");
+    assert.equal(ta.style.height, "400px");
+    await main.all("form").at(-1).fire("submit", { preventDefault() {} });
+    await flush();
+    assert.equal(ta.value, "");
+    assert.equal(ta.style.height, "");
+  } finally {
+    globalThis.innerHeight = previous;
+  }
 });
 
 composerTest("a compose target can continue under an alias at the same place", async () => {

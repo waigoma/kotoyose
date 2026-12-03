@@ -1,83 +1,113 @@
 // 入力欄の選択チップとポップオーバー。
 import { folderChipLabel } from "./selection/folder-model.js";
 import { folderPicker } from "./folder-picker.js";
+import { modelEffortMemory } from "./selection/model-efforts.js";
+import { emptyLine, menuGroup, menuRow, searchField } from "./selection-menu.js";
 import { el } from "../../core/dom.js";
+import { effortLabel } from "../../components/model-label.js";
 import {
-  clearAlias, allowedPresets, chipLabels, chooseAlias, chooseApproval, chooseEffort, chooseModel, chooseToolset,
+  clearAlias, allowedPresets, chipLabels, chooseAlias, chooseApproval, chooseModel, chooseModelEffort, chooseToolset,
   effortStepsFor, modelGroups, providerLabel, savedGroups,
 } from "./selection/selection-model.js";
 
 const TITLES = { folder: "Folder", toolset: "Toolset", model: "Model", approval: "Approval" };
+const FLAT_ALIAS_NOTE = "Changing a part starts from the model only; this alias's own prompts and tools are not carried over.";
 
-function option(label, selected, onClick, { reason, disabled } = {}) {
-  return el("button", {
-    type: "button", class: "chat-selection-option", role: "radio", "aria-checked": String(selected),
-    disabled, onclick: onClick,
-  }, label, reason && el("small", { class: "muted chat-selection-option-detail" }, reason));
-}
+/**
+ * What a model row's side panel offers, one group per setting. Each lists its choices for one model ref
+ * (none: the setting does not apply) and applies one of them as a selection change.
+ */
+const MODEL_SETTINGS = [{
+  title: "Effort",
+  choices(catalog, ref) {
+    const steps = effortStepsFor(catalog, ref);
+    return steps.length ? [null, ...steps].map((value) => ({ value, label: value ? effortLabel(value) : "Default" })) : [];
+  },
+  current: ({ effortOf }, ref) => effortOf(ref),
+  choose: chooseModelEffort,
+}];
 
-function group(title, options) {
-  return options.length ? el("section", {}, el("div", { class: "chat-selection-group" }, title), options) : null;
-}
-
-function modelPicker(chat, apply) {
+function modelPicker(chat, ui) {
   const { selection, catalog, tags } = chat;
-  const search = el("input", { type: "search", class: "input", placeholder: "Search models", "aria-label": "Search models" });
-  const list = el("div", { class: "chat-selection-list", role: "radiogroup", "aria-label": "Models" });
-  const steps = effortStepsFor(catalog, selection.model);
-  const effort = el("div", { role: "radiogroup", "aria-label": "Reasoning effort" },
-    [null, ...steps].map((step) => option(step ?? "default", selection.effort === step, () => apply(chooseEffort, step))));
-  const saved = el("details", {}, el("summary", {}, "Saved"));
-  const savedList = el("div");
-  saved.append(savedList);
-  function renderList() {
-    const query = search.value.trim().toLowerCase();
-    const matches = (...values) => values.some((value) => value.toLowerCase().includes(query));
-    savedList.replaceChildren(...savedGroups(catalog, tags).map(({ tag, items }) => group(tag, items
-      .filter(({ name }) => matches(name, tag))
-      .map(({ name }) => option(name, selection.mode === "alias" && selection.alias === name, () => apply(chooseAlias, name))))).filter(Boolean));
-    saved.hidden = !savedList.children.length;
-    if (query) saved.open = true;
-    list.replaceChildren(...modelGroups(catalog, selection.place).map(({ provider, models }) => group(providerLabel(provider), models
-      .filter(({ name, label }) => matches(name, label, provider))
-      .map(({ name, label, disabled, reason }) => option(label, selection.model === name,
-        () => apply(chooseModel, name), { disabled, reason: reason ?? chat.lastModelEfforts.get(name) })))).filter(Boolean));
+  const effortOf = (ref) => {
+    const effort = ref === selection.model ? selection.effort : chat.modelEfforts.get(ref);
+    return effortStepsFor(catalog, ref).includes(effort) ? effort : null;
+  };
+  const search = searchField("Search models");
+  const list = el("div", { class: "chat-menu-list", role: "radiogroup", "aria-label": "Models" });
+
+  const settingsPanel = (ref, label) => () => ({
+    label: `${label} settings`,
+    content: MODEL_SETTINGS.map((setting) => {
+      const current = setting.current({ effortOf }, ref);
+      return menuGroup(setting.title, setting.choices(catalog, ref).map(({ value, label: choice }) => menuRow({
+        label: choice, checked: value === current,
+        onSelect: () => ui.apply((sel, all) => setting.choose(sel, all, ref, value)),
+      }).node));
+    }),
+  });
+
+  function modelRow({ name, label, disabled, reason }) {
+    const effort = effortOf(name);
+    const row = menuRow({
+      label, detail: reason ?? (effort && effortLabel(effort)), title: reason ?? name, disabled,
+      checked: selection.mode !== "alias" && selection.model === name,
+      onSelect: () => ui.apply((sel, all) => chooseModel(sel, all, name, chat.modelEfforts.get(name))),
+    });
+    if (!disabled && MODEL_SETTINGS.some((setting) => setting.choices(catalog, name).length)) {
+      ui.attachSide(row, settingsPanel(name, label), `${label} settings`);
+    }
+    return row.node;
   }
-  search.addEventListener("input", renderList);
-  search.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.isComposing) return;
-    event.preventDefault();
-    event.stopPropagation();
-  });
-  renderList();
-  const effortDetails = el("details", {}, el("summary", {}, "Effort ›"), effort);
-  effortDetails.addEventListener("toggle", () => {
-    if (effortDetails.open) effort.children[0]?.scrollIntoView?.({ block: "nearest" });
-  });
+
+  function render() {
+    const query = search.input.value.trim().toLowerCase();
+    const matches = (...values) => values.some((value) => value?.toLowerCase().includes(query));
+    const models = modelGroups(catalog, selection.place).map(({ provider, models: items }) => menuGroup(providerLabel(provider),
+      items.filter(({ name, label }) => matches(name, label, provider)).map(modelRow)));
+    const saved = savedGroups(catalog, tags).map(({ tag, items }) => menuGroup(tag, items
+      .filter(({ name }) => matches(name, tag))
+      .map(({ name }) => menuRow({
+        label: name, checked: selection.mode === "alias" && selection.alias === name,
+        onSelect: () => ui.apply(chooseAlias, name),
+      }).node), { sub: true }));
+    const groups = [...models, menuGroup("Saved", saved)].filter(Boolean);
+    list.replaceChildren(...(groups.length ? groups : [emptyLine("No matches")]));
+  }
+  search.input.addEventListener("input", render);
+  render();
   const flatAlias = selection.mode === "alias" && catalog.aliases?.some(({ name, form }) => name === selection.alias && form === "flat");
-  return { initialFocus: search, content: [
-    flatAlias && el("p", { class: "small muted" }, "Changing a part starts from the model only; this alias's own prompts and tools are not carried over."),
-    steps.length > 0 && effortDetails,
-    el("details", { open: true }, el("summary", {}, "Model ›"), search, list, saved),
+  return { initialFocus: search.input, content: [
+    search.node,
+    flatAlias && el("p", { class: "chat-menu-note", title: FLAT_ALIAS_NOTE }, "Editing drops this alias's prompts and tools."),
+    list,
+    el("a", { class: "chat-menu-footer", href: "#/models", "data-menu-item": "", onclick: () => ui.close() }, "Manage models"),
   ] };
 }
 
-function radioPicker(title, options) {
-  return { content: el("div", { role: "radiogroup", "aria-label": title }, options) };
+function radioPicker(title, rows) {
+  return { content: el("div", { class: "chat-menu-list", role: "radiogroup", "aria-label": title }, rows.map((row) => row.node)) };
 }
 
 const PICKERS = {
   model: modelPicker,
-  toolset({ catalog, selection }, apply) {
-    return radioPicker(TITLES.toolset, [option("No toolset", !selection.toolset, () => apply(chooseToolset, null)),
-      ...(catalog.toolsets ?? []).map(({ name }) => option(name, selection.toolset === name, () => apply(chooseToolset, name)))]);
+  toolset({ catalog, selection }, ui) {
+    return radioPicker(TITLES.toolset, [
+      menuRow({ label: "No toolset", checked: !selection.toolset, onSelect: () => ui.apply(chooseToolset, null) }),
+      ...(catalog.toolsets ?? []).map(({ name, description }) => menuRow({
+        label: name, title: description, checked: selection.toolset === name, onSelect: () => ui.apply(chooseToolset, name),
+      }))]);
   },
-  folder: (chat, apply, recent) => folderPicker(chat, apply, recent),
-  approval({ catalog, selection }, apply) {
-    return radioPicker(TITLES.approval, allowedPresets(catalog)
-      .map(({ id, label }) => option(label, selection.approval === id, () => apply(chooseApproval, id))));
+  folder: folderPicker,
+  approval({ catalog, selection }, ui) {
+    return radioPicker(TITLES.approval, allowedPresets(catalog).map(({ id, label }) => menuRow({
+      label, checked: selection.approval === id, onSelect: () => ui.apply(chooseApproval, id),
+    })));
   },
 };
+
+const menuItems = (pane) => [...pane.querySelectorAll("button"), ...pane.querySelectorAll("a")]
+  .filter((node) => node.getAttribute("data-menu-item") != null && !node.disabled);
 
 export function mountSelectionRow(chat, onChange, { attach, send }) {
   const row = el("div", { class: "chat-selection-row" });
@@ -85,13 +115,13 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
   const aliasTag = el("span", { class: "chip chat-alias-tag", hidden: true });
   const aliasLabel = el("span");
   aliasTag.append(aliasLabel, el("button", {
-    type: "button", class: "chat-attach-remove", "aria-label": "Remove alias",
+    type: "button", class: "chat-attach-remove", "aria-label": "Remove alias", title: "Remove alias",
     onclick: () => onChange(clearAlias(chat.selection)),
   }, "×"));
   const left = el("div", { class: "chat-selection-left" }, attach, aliasTag);
   const right = el("div", { class: "chat-selection-right" });
   row.append(left, right);
-  chat.lastModelEfforts = new Map();
+  chat.modelEfforts = modelEffortMemory();
   const recentFolders = new Map();
   const chips = {};
   let active = null;
@@ -103,6 +133,12 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
   function onPageScroll() {
     // The chip may already be off screen: return focus without scrolling the page back to it.
     if (active && !isSheet(active.panel)) dismiss()?.focus({ preventScroll: true });
+  }
+
+  function onResize() {
+    // A side panel opened beside the popup cannot follow it into the bottom sheet (or back).
+    active?.closeSide();
+    positionPopup();
   }
 
   function positionPopup() {
@@ -141,7 +177,7 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
     const { chip, panel } = active;
     active = null;
     document.removeEventListener("pointerdown", onOutsidePointer, true);
-    globalThis.removeEventListener?.("resize", positionPopup);
+    globalThis.removeEventListener?.("resize", onResize);
     globalThis.removeEventListener?.("scroll", onPageScroll);
     panel.remove();
     chip.setAttribute("aria-expanded", "false");
@@ -152,6 +188,116 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
     dismiss()?.focus();
   }
 
+  /**
+   * The popup's optional side panel: beside the popup on wide screens, or in place of its list (with a Back
+   * button) in the bottom sheet. Rows opt in with `attachSide`; → opens it, ← and Escape close it.
+   */
+  function sidePanels(panel, main) {
+    const openers = new Map();
+    let side = null;
+
+    function place() {
+      if (!side || panel.getAttribute("data-drilled") != null) return;
+      const box = panel.getBoundingClientRect?.();
+      const anchor = side.row.node.getBoundingClientRect?.();
+      if (!box || !anchor) return;
+      const viewport = document.documentElement;
+      const [minX, maxX, minY, maxY] = [8, viewport.clientWidth - 8, 8, viewport.clientHeight - 8];
+      const node = side.node;
+      node.style.maxHeight = `${Math.max(0, Math.min(420, maxY - minY))}px`;
+      const { width, height } = node.getBoundingClientRect();
+      const fitsRight = box.right + 4 + width <= maxX;
+      const leftEdge = fitsRight || box.left - 4 - width < minX ? Math.min(box.right + 4, maxX - width) : box.left - 4 - width;
+      node.style.left = `${Math.max(minX, leftEdge)}px`;
+      node.style.top = `${Math.max(minY, Math.min(anchor.top - 5, maxY - height))}px`;
+    }
+
+    function closeSide(returnFocus = false) {
+      if (!side) return;
+      const { node, row: owner, observer } = side;
+      side = null;
+      observer?.disconnect();
+      node.remove();
+      panel.removeAttribute("data-drilled");
+      owner.node.removeAttribute("data-open");
+      owner.more.setAttribute("aria-expanded", "false");
+      if (returnFocus) owner.option.focus();
+    }
+
+    function openSide(owner, build, focus) {
+      if (side?.row !== owner) {
+        closeSide();
+        const drill = isSheet(panel);
+        const { label, content, initialFocus } = build();
+        const node = el("div", { class: "chat-selection-side", role: "group", "aria-label": label },
+          drill && el("div", { class: "chat-selection-back" },
+            el("button", { type: "button", onclick: () => closeSide(true) }, "‹ Back"),
+            el("span", { "aria-hidden": "true" }, owner.option.children[0]?.textContent)),
+          content);
+        // Opening the folder browser grows the panel: keep it inside the window.
+        const observer = typeof globalThis.ResizeObserver === "function" && !drill ? new globalThis.ResizeObserver(() => place()) : null;
+        side = { node, row: owner, initialFocus, observer };
+        panel.append(node);
+        observer?.observe(node);
+        if (drill) panel.setAttribute("data-drilled", "");
+        owner.node.setAttribute("data-open", "");
+        owner.more.setAttribute("aria-expanded", "true");
+        place();
+        if (drill) focus = true;
+      }
+      if (focus) (side.initialFocus ?? menuItems(side.node).find((item) => item.getAttribute("aria-checked") === "true") ?? menuItems(side.node)[0] ?? side.node).focus();
+    }
+
+    function attachSide(owner, build, label) {
+      const more = el("button", {
+        type: "button", class: "chat-menu-more", tabindex: "-1", "aria-label": label, title: label,
+        "aria-haspopup": "true", "aria-expanded": "false",
+      }, "›");
+      const open = (focus) => openSide(owner, build, focus);
+      more.addEventListener("click", () => open(true));
+      // Hover and focus preview the panel beside the popup; the bottom sheet only drills in on a tap.
+      more.addEventListener("pointerenter", () => { if (!isSheet(panel)) open(false); });
+      more.addEventListener("focus", () => { if (!isSheet(panel)) open(false); });
+      owner.more = more;
+      owner.node.append(more);
+      openers.set(owner.option, () => open(true));
+    }
+
+    // Typing in the list's search rebuilds its rows, so a panel opened from one of them closes.
+    main.addEventListener("input", () => closeSide());
+    panel.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation?.();
+        if (side) closeSide(true);
+        else close();
+      }
+    }, true);
+    panel.addEventListener("keydown", (event) => {
+      const inSide = Boolean(side?.node.contains(event.target));
+      const typing = event.target?.tagName === "INPUT";
+      if (event.key === "ArrowRight" && !typing && openers.has(event.target)) {
+        event.preventDefault();
+        openers.get(event.target)();
+        return;
+      }
+      if (event.key === "ArrowLeft" && inSide && !typing) {
+        event.preventDefault();
+        closeSide(true);
+        return;
+      }
+      if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+      const items = menuItems(inSide ? side.node : main);
+      if (!items.length) return;
+      event.preventDefault();
+      const current = items.indexOf(document.activeElement);
+      const forward = event.key === "ArrowDown";
+      const index = current < 0 ? (forward ? 0 : items.length - 1) : current + (forward ? 1 : -1);
+      items[(index + items.length) % items.length].focus();
+    });
+    return { attachSide, closeSide };
+  }
+
   function toggle(key, chip, slot) {
     const wasOpen = active?.chip === chip;
     close();
@@ -159,42 +305,28 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
 
     const apply = (choose, value) => {
       const next = choose(chat.selection, chat.catalog, value);
+      // Only a choice made here counts as using a model's effort; opening a saved conversation does not.
+      if (next.model && effortStepsFor(chat.catalog, next.model).length) chat.modelEfforts.remember(next.model, next.effort);
       close();
       return onChange(next);
     };
-    const { initialFocus, placement, content } = PICKERS[key](chat, apply, recentFolders);
-    const panel = el("div", { class: `chat-selection-popup chat-selection-popup--${key}`, role: "dialog", "aria-label": TITLES[key], tabindex: "-1" },
-      el("strong", {}, TITLES[key]), content);
-    panel.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation?.();
-        close();
-      }
-    }, true);
-    panel.addEventListener("keydown", (event) => {
-      if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
-      if (event.target?.type === "search" && ["ArrowLeft", "ArrowRight"].includes(event.key)) return;
-      const buttons = Array.from(panel.querySelectorAll("button")).filter((button) => !button.disabled && !button.closest?.("details:not([open])") && button.getAttribute("role") === "radio");
-      if (!buttons.length) return;
-      event.preventDefault();
-      const current = buttons.indexOf(document.activeElement);
-      const forward = ["ArrowDown", "ArrowRight"].includes(event.key);
-      const index = current < 0 ? (forward ? 0 : buttons.length - 1) : current + (forward ? 1 : -1);
-      buttons[(index + buttons.length) % buttons.length].focus();
-    });
+    const main = el("div", { class: "chat-selection-main" });
+    const panel = el("div", { class: `chat-selection-popup chat-selection-popup--${key}`, role: "dialog", "aria-label": TITLES[key], tabindex: "-1" }, main);
+    const { attachSide, closeSide } = sidePanels(panel, main);
+    const { initialFocus, placement, content } = PICKERS[key](chat, { apply, attachSide, closeSide, close }, recentFolders);
+    main.append(...[content].flat().filter(Boolean));
     panel.addEventListener("focusout", (event) => {
       if (active?.panel === panel && event.relatedTarget && !slot.contains(event.relatedTarget)) dismiss();
     });
     slot.append(panel);
-    active = { placement, chip, panel, slot };
+    active = { placement, chip, panel, slot, closeSide };
     positionPopup();
     document.addEventListener("pointerdown", onOutsidePointer, true);
-    globalThis.addEventListener?.("resize", positionPopup);
+    globalThis.addEventListener?.("resize", onResize);
     globalThis.addEventListener?.("scroll", onPageScroll);
     chip.setAttribute("aria-expanded", "true");
-    const enabled = Array.from(panel.querySelectorAll("button")).filter((button) => !button.disabled);
-    (initialFocus ?? panel.querySelector("input") ?? enabled.find((button) => button.getAttribute("aria-checked") === "true") ?? enabled[0] ?? panel).focus();
+    const enabled = menuItems(main);
+    (initialFocus ?? enabled.find((item) => item.getAttribute("aria-checked") === "true") ?? enabled[0] ?? panel).focus();
   }
 
   for (const key of Object.keys(TITLES)) {
@@ -221,8 +353,7 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
   chat.closeSelectionPopup = close;
   chat.syncSelectionRow = () => {
     close();
-    const { alias, mode, model, effort } = chat.selection;
-    if (model) chat.lastModelEfforts.set(model, effort);
+    const { alias, mode } = chat.selection;
     aliasTag.hidden = !alias;
     aliasLabel.textContent = alias ? alias + (mode === "compose" ? " (changed)" : "") : "";
     chips.approval.classList.toggle("chat-approval-full", chat.selection.approval === "full");

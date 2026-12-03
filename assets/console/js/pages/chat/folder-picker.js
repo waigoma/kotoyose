@@ -2,8 +2,12 @@ import { placePathPicker } from "../../components/path-picker.js";
 import { placeFolderLoader } from "../../components/place-folder-loader.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { folderMenu } from "./selection/folder-model.js";
+import { folderChipLabel, folderMenu, looksLikePath, placeMachine, shortenPath } from "./selection/folder-model.js";
+import { menuGroup, menuRow, searchField } from "./selection-menu.js";
 import { chooseFolder, choosePlace } from "./selection/selection-model.js";
+
+const RECENT_LIMIT = 8;
+const fill = (slot, node) => slot.replaceChildren(...(node ? [node] : []));
 
 function onEnter(input, action) {
   input.addEventListener("keydown", (event) => {
@@ -49,61 +53,81 @@ function newFolderControl(place, current, load) {
   return el("div", { class: "stack" }, toggle, fields);
 }
 
-export function folderPicker({ selection, catalog }, apply, recentFolders = new Map()) {
+/**
+ * The folder popup: a search, the recent folders of every place, then one row per place. A place row selects
+ * the place with its default folder; its › panel lists that place's folders and opens the folder browser.
+ * A search that reads as an absolute path offers "Use <path>".
+ */
+export function folderPicker({ selection, catalog }, ui, recentFolders = new Map()) {
   const places = catalog.places ?? [];
-  const search = el("input", { type: "search", class: "input", placeholder: "Search folders or places", "aria-label": "Search folders or places" });
-  const matches = (text) => text.toLowerCase().includes(search.value.trim().toLowerCase());
-  onEnter(search, () => {});
-  const menu = el("div");
-  const folders = el("div", { class: "stack" });
   const recent = new Map();
+  let refreshSide = null;
+  const choose = (place, path) => ui.apply((sel, all) => chooseFolder(choosePlace(sel, all, place), all, path));
+  const isCurrent = (place, path) => selection.place === place && selection.folder === path;
+  const useRow = (place, query) => looksLikePath(query) && place
+    ? menuRow({ label: `Use ${query}`, title: `${query} on ${place}`, icon: "folder", action: true, onSelect: () => choose(place, query) }).node
+    : null;
+  const useTyped = (place) => (query) => { if (looksLikePath(query) && place) choose(place, query); };
 
-  function recentOption(place, path) {
-    return el("button", {
-      type: "button", class: "chat-selection-option", title: path,
-      role: "radio", "aria-checked": String(selection.place === place && selection.folder === path),
-      onclick: () => choose(place, path),
-    }, path, el("small", { class: "muted" }, place));
+  const search = searchField("Search folders", useTyped(selection.place));
+  const query = () => search.input.value.trim();
+  const matches = (...values) => values.some((value) => value?.toLowerCase().includes(query().toLowerCase()));
+  const useSlot = el("div");
+  const recentSlot = el("div");
+  const placesSlot = el("div");
+
+  function renderRecent() {
+    const current = selection.place;
+    const entries = [...recent].sort(([a], [b]) => (b === current) - (a === current))
+      .flatMap(([place, paths]) => paths.filter((path) => matches(path, place)).map((path) => ({ place, path })));
+    fill(recentSlot, menuGroup("Recent", entries.slice(0, query() ? undefined : RECENT_LIMIT).map(({ place, path }) => menuRow({
+      label: folderChipLabel(path), title: path, icon: "folder", checked: isCurrent(place, path), onSelect: () => choose(place, path),
+    }).node)));
   }
 
-  function choose(place, path) {
-    apply((sel, catalog) => chooseFolder(choosePlace(sel, catalog, place), catalog, path));
+  function placeRow(place) {
+    const row = menuRow({
+      label: place.name, detail: placeMachine(place), title: place.cwd ? `Default folder: ${place.cwd}` : null, icon: "machine",
+      checked: selection.place === place.name, onSelect: () => choose(place.name, null),
+    });
+    ui.attachSide(row, () => placePanel(place), `Folders on ${place.name}`);
+    return row.node;
   }
 
-  let recentList;
-  let active = places.find(({ name }) => name === selection.place) ?? places[0];
-  function renderMenu() {
-    const options = Array.from(recent, ([place, paths]) => paths
-      .filter((path) => matches(`${path} ${place}`)).map((path) => recentOption(place, path))).flat();
-    menu.replaceChildren(
-      ...(options.length ? [el("div", { class: "chat-selection-group" }, "Recent folders"), ...options] : []),
-      el("div", { class: "chat-selection-group" }, "Places"),
-      ...places.filter(({ name }) => matches(name)).map((place) => el("button", {
-        type: "button", class: "chat-selection-option", role: "radio", "aria-checked": String(place === active), "data-folder-place": place.name,
-        onclick: () => {
-          active = place;
-          for (const button of Array.from(menu.querySelectorAll("button"))) {
-            if (button.getAttribute("data-folder-place") != null) button.setAttribute("aria-checked", String(button.getAttribute("data-folder-place") === place.name));
-          }
-          renderFolders();
-        },
-      }, `${place.name} ›`)),
-    );
+  function placePanel(place) {
+    const { canBrowse, note } = folderMenu({ place });
+    const own = searchField(`Search ${place.name}`, useTyped(place.name));
+    const items = el("div", { class: "chat-menu-list", role: "radiogroup", "aria-label": `Folders on ${place.name}` });
+    const render = () => {
+      const typed = own.input.value.trim();
+      items.replaceChildren(...[useRow(place.name, typed), ...(recent.get(place.name) ?? [])
+        .filter((path) => path.toLowerCase().includes(typed.toLowerCase()))
+        .map((path) => menuRow({ label: shortenPath(path), title: path, icon: "folder", checked: isCurrent(place.name, path), onSelect: () => choose(place.name, path) }).node)]
+        .filter(Boolean));
+    };
+    own.input.addEventListener("input", render);
+    render();
+    refreshSide = (name) => { if (name === place.name && !items.contains(document.activeElement)) render(); };
+    const browser = canBrowse ? placePathPicker({
+      recover: null, buttonLabel: "Open folder…",
+      loader: placeFolderLoader(place.name), title: `Folders on ${place.name}`, browseWhere: place.name,
+      chooseLabel: "Use this folder", onChoose: (path) => choose(place.name, path),
+      folderActions: (path, load) => newFolderControl(place.name, path, load),
+    }) : null;
+    browser?.querySelector("button")?.setAttribute("data-menu-item", "");
+    return {
+      label: `Folders on ${place.name}`, initialFocus: own.input,
+      content: [own.node, items, note && el("p", { class: "chat-menu-note" }, note), browser],
+    };
   }
-  function renderPlaceRecents() {
-    if (!active || !recentList) return;
-    recentList.replaceChildren(...(recent.get(active.name) ?? [])
-      .filter((path) => matches(`${path} ${active.name}`)).map((path) => recentOption(active.name, path)));
+
+  function render() {
+    fill(useSlot, useRow(selection.place, query()));
+    renderRecent();
+    fill(placesSlot, menuGroup("Workspaces", places.filter((place) => matches(place.name, placeMachine(place))).map(placeRow)));
   }
-  function renderFolders() {
-    const place = active;
-    recentList = el("div", { class: "chat-selection-list" });
-    folders.replaceChildren(folderControls(place, selection, (path) => choose(place?.name ?? null, path), recentList));
-    renderPlaceRecents();
-  }
-  search.addEventListener("input", () => { renderMenu(); renderPlaceRecents(); });
-  renderMenu();
-  renderFolders();
+  search.input.addEventListener("input", render);
+  render();
   for (const place of places) {
     if (!recentFolders.has(place.name)) {
       recentFolders.set(place.name, api.recentFolders(place.name)
@@ -112,32 +136,13 @@ export function folderPicker({ selection, catalog }, apply, recentFolders = new 
     }
     recentFolders.get(place.name).then((paths) => {
       recent.set(place.name, paths);
-      // Preserve focus and any open directory browser while requests complete.
-      if (!menu.contains(document.activeElement)) renderMenu();
-      if (active === place) renderPlaceRecents();
+      // Keep focus (and an open side panel) while requests complete.
+      if (!recentSlot.contains(document.activeElement)) renderRecent();
+      refreshSide?.(place.name);
     });
   }
   return {
-    initialFocus: search, placement: "roomiest",
-    content: [search, el("div", { class: "chat-folder-columns" }, menu, folders)],
+    initialFocus: search.input, placement: "roomiest",
+    content: [search.node, el("div", { class: "chat-menu-list", role: "radiogroup", "aria-label": "Folders" }, useSlot, recentSlot, placesSlot)],
   };
-}
-
-function folderControls(place, selection, choose, recent) {
-  const { canBrowse, note } = folderMenu({ place });
-  const input = el("input", { type: "text", class: "input", "aria-label": "Folder path", placeholder: "Type a path", value: selection.place === (place?.name ?? null) ? selection.folder ?? "" : "" });
-  const applyPath = () => choose(input.value);
-  onEnter(input, applyPath);
-  const browser = canBrowse ? placePathPicker({
-    recover: null, buttonLabel: "Open folder…",
-    loader: placeFolderLoader(place.name), title: `Folders on ${place.name}`, browseWhere: place.name,
-    chooseLabel: "Use this folder", onChoose: choose,
-    folderActions: (path, load) => newFolderControl(place.name, path, load),
-  }) : null;
-  return el("div", { class: "stack" },
-    el("div", { class: "chat-selection-group" }, place?.name),
-    recent, browser, note && el("p", { class: "hint" }, note),
-    el("div", { class: "inline-form" }, input,
-      el("button", { type: "button", class: "btn btn-sm", onclick: applyPath }, "Apply")),
-    el("button", { type: "button", class: "chat-selection-option", onclick: () => choose(null) }, "Use default folder"));
 }

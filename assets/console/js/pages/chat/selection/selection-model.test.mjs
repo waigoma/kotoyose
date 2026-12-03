@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  allowedPresets, initialSelection, lastCompletedTurnModel, chooseModel, chooseEffort,
+  allowedPresets, initialSelection, lastCompletedTurnModel, chooseModel, chooseModelEffort, chooseEffort,
   chooseToolset, choosePlace, chooseFolder, chooseAlias, modelGroups, savedGroups,
   effortStepsFor, validateSelection, requestFields, chipLabels, settingsPatch, runTargetForModel,
 } from "./selection-model.js";
@@ -103,4 +103,26 @@ test("failed, stopped and live turns cannot override the last completed alias", 
   const turns = [{ status: "done_unread", model: "lead" }, { status: "failed", model: "untagged" }, { status: "running", model: other }];
   assert.equal(lastCompletedTurnModel(turns), "lead");
   assert.equal(initialSelection({ catalog, turns, preferred: other }).alias, "lead");
+});
+
+test("a newly chosen model starts from its remembered effort, or Default when that is stale", () => {
+  const start = chooseModel(initial(), catalog, "fallback");
+  assert.equal(chooseModel(start, catalog, opus, "high").effort, "high");
+  assert.equal(chooseModel(start, catalog, opus, "medium").effort, null, "Opus no longer offers medium");
+  assert.equal(chooseModel(start, catalog, opus).effort, null);
+  const high = chooseEffort(initial(), catalog, "high");
+  assert.equal(chooseModel(high, catalog, opus, "low").effort, "high", "choosing the current model keeps its effort");
+  assert.equal(chooseModel(high, catalog, "fallback", "high").effort, null, "combos take no effort");
+});
+
+test("an effort chosen beside another model selects that model with it", () => {
+  const lead = chooseAlias(initial(), catalog, "lead");
+  const low = chooseModelEffort(lead, catalog, opus, "low");
+  assert.equal(low.model, opus);
+  assert.equal(low.effort, "low");
+  assert.equal(low.mode, "compose");
+  assert.equal(chooseModelEffort(chooseModel(initial(), catalog, "fallback"), catalog, opus, null).effort, null);
+  assert.equal(chooseModelEffort(initial(), catalog, opus, "max").effort, null);
+  const current = initial();
+  assert.equal(chooseModelEffort(current, catalog, "gone", "low"), current, "an unknown model changes nothing");
 });
