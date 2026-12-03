@@ -137,8 +137,8 @@ main.replaceChildren();
 const cleanup2 = await renderChat(main, { config, rest: ["import:claude:abc", "claude", "abc"] });
 await flush();
 assert.ok(main.textContent.includes("Imported conversation"));
-const sendBtn = main.all("button").find((b) => b.getAttribute("aria-label") === "Send");
-assert.ok(sendBtn, "Expected Fork & Send button on imported session");
+const sendBtn = main.all("button").find((b) => b.getAttribute("aria-label") === "Fork & send");
+assert.ok(sendBtn, "Expected Fork & send button on imported session");
 const ta2 = main.all("textarea")[0];
 async function submitFork() {
   ta2.value = "Continue this";

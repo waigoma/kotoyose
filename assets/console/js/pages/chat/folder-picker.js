@@ -49,7 +49,7 @@ function newFolderControl(place, current, load) {
   return el("div", { class: "stack" }, toggle, fields);
 }
 
-export function folderPicker({ selection, catalog }, apply) {
+export function folderPicker({ selection, catalog }, apply, recentFolders = new Map()) {
   const places = catalog.places ?? [];
   const search = el("input", { type: "search", class: "input", placeholder: "Search folders or places", "aria-label": "Search folders or places" });
   const matches = (text) => text.toLowerCase().includes(search.value.trim().toLowerCase());
@@ -61,7 +61,7 @@ export function folderPicker({ selection, catalog }, apply) {
   function recentOption(place, path) {
     return el("button", {
       type: "button", class: "chat-selection-option", title: path,
-      "aria-pressed": String(selection.place === place && selection.folder === path),
+      role: "radio", "aria-checked": String(selection.place === place && selection.folder === path),
       onclick: () => choose(place, path),
     }, path, el("small", { class: "muted" }, place));
   }
@@ -79,11 +79,11 @@ export function folderPicker({ selection, catalog }, apply) {
       ...(options.length ? [el("div", { class: "chat-selection-group" }, "Recent folders"), ...options] : []),
       el("div", { class: "chat-selection-group" }, "Places"),
       ...places.filter(({ name }) => matches(name)).map((place) => el("button", {
-        type: "button", class: "chat-selection-option", role: "radio", "aria-checked": String(place === active),
+        type: "button", class: "chat-selection-option", role: "radio", "aria-checked": String(place === active), "data-folder-place": place.name,
         onclick: () => {
           active = place;
           for (const button of Array.from(menu.querySelectorAll("button"))) {
-            if (button.getAttribute("role") === "radio") button.setAttribute("aria-checked", String(button.textContent === `${place.name} ›`));
+            if (button.getAttribute("data-folder-place") != null) button.setAttribute("aria-checked", String(button.getAttribute("data-folder-place") === place.name));
           }
           renderFolders();
         },
@@ -105,12 +105,17 @@ export function folderPicker({ selection, catalog }, apply) {
   renderMenu();
   renderFolders();
   for (const place of places) {
-    api.recentFolders(place.name).then(({ folders: paths }) => {
-      recent.set(place.name, folderMenu({ recent: paths }).recent);
+    if (!recentFolders.has(place.name)) {
+      recentFolders.set(place.name, api.recentFolders(place.name)
+        .then(({ folders: paths }) => folderMenu({ recent: paths }).recent)
+        .catch(() => { recentFolders.delete(place.name); return []; }));
+    }
+    recentFolders.get(place.name).then((paths) => {
+      recent.set(place.name, paths);
       // Preserve focus and any open directory browser while requests complete.
       if (!menu.contains(document.activeElement)) renderMenu();
       if (active === place) renderPlaceRecents();
-    }).catch(() => {});
+    });
   }
   return {
     initialFocus: search, placement: "roomiest",

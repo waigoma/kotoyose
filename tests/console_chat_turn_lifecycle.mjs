@@ -427,6 +427,9 @@ test("stop_shows_stopping_state_prevents_duplicates_and_renders_calm_stopped", a
   assert.equal(sendBtn.textContent, "■");
   assert.equal(sendBtn.disabled, true);
 
+  assert.equal(sendBtn.getAttribute("aria-label"), "Stopping");
+  assert.equal(sendBtn.getAttribute("title"), "Stopping");
+
   // Repeat submit while stopping must not fire another cancelTurn
   await form.fire("submit", { preventDefault() {} });
   assert.equal(cancelCalls.length, 1);

@@ -195,7 +195,7 @@ export async function entityPage(main, context, options) {
  */
 export function entityForm({
   name, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = null, nameHint = null, beside = [], sections, lead = [], notice: flash = null,
-  requireChanges = false, isChanged = null, save, remove = null, back, refresh = async () => {}, className = "",
+  requireChanges = false, isChanged = null, save, remove = null, removeLabel = "Delete", back, refresh = async () => {}, className = "",
 }) {
   const isNew = name === null;
   const nameInput = textInput(isNew ? "" : name, {
@@ -214,7 +214,7 @@ export function entityForm({
   };
   tracker.onChange(sync);
   const deletion = isNew || !remove ? null : deleteControl({
-    label: "Delete",
+    label: removeLabel,
     onDelete: remove,
     status,
     backHash: back,

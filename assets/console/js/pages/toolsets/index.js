@@ -30,9 +30,8 @@ function teamEditor(team, catalog) {
     field("Maximum approval preset", maxApproval));
   enabled.addEventListener("change", () => { fields.hidden = !enabled.checked; });
   return {
-    node: formSection({ title: "Team frame", fields: [
-      checkRow(enabled, "Allow delegation by composition"), fields,
-    ] }),
+    node: fieldGroup("Team frame", el("div", { class: "stack" },
+      checkRow(enabled, "Allow delegation by composition"), fields)),
     read: () => ({
       enabled: enabled.checked,
       ...Object.fromEntries(components.map(({ key, read }) => [key, read()])),

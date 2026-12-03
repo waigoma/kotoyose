@@ -1,5 +1,5 @@
 import { groupByTag } from "../../../core/tag-view.js";
-import { findModel, modelLabel } from "../../../components/model-label.js";
+import { effortLabel, findModel, modelLabel } from "../../../components/model-label.js";
 
 export const SELECTION_MODE = Object.freeze({ COMPOSE: "compose", ALIAS: "alias" });
 const byName = (list, name) => list?.find((item) => item.name === name);
@@ -7,8 +7,7 @@ const combo = (catalog, name) => byName(catalog?.combos, name);
 const known = (catalog, name) => findModel(catalog, name) || combo(catalog, name);
 const usable = (model, place) => Boolean(model?.places?.[place]?.connection);
 const firstPlace = (catalog) => catalog?.places?.[0]?.name ?? null;
-const titleCase = (value) => value ? value[0].toUpperCase() + value.slice(1) : value;
-export const providerLabel = titleCase;
+export { providerLabel } from "../../../components/model-label.js";
 
 export function lastCompletedTurnModel(turns) {
   return turns?.findLast((turn) => ["completed", "done_unread"].includes(turn.status?.trim().toLowerCase()) && turn.model)?.model ?? null;
@@ -160,7 +159,7 @@ export function chipLabels(sel, catalog) {
   const label = model ? modelLabel(model) : sel?.model ?? "Choose model";
   const approval = sel?.approval ?? catalog?.default_preset;
   return {
-    model: [label, titleCase(sel?.effort)].filter(Boolean).join(" "),
+    model: [label, effortLabel(sel?.effort)].filter(Boolean).join(" "),
     toolset: sel?.toolset ?? "No toolset",
     place: sel?.place ?? "Choose place",
     folder: sel?.folder ?? byName(catalog?.places, sel?.place)?.cwd ?? "No folder",

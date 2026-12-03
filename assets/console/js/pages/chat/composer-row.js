@@ -35,7 +35,7 @@ function modelPicker(chat, apply) {
     const matches = (...values) => values.some((value) => value.toLowerCase().includes(query));
     savedList.replaceChildren(...savedGroups(catalog, tags).map(({ tag, items }) => group(tag, items
       .filter(({ name }) => matches(name, tag))
-      .map(({ name }) => option(name, selection.alias === name, () => apply(chooseAlias, name))))).filter(Boolean));
+      .map(({ name }) => option(name, selection.mode === "alias" && selection.alias === name, () => apply(chooseAlias, name))))).filter(Boolean));
     saved.hidden = !savedList.children.length;
     if (query) saved.open = true;
     list.replaceChildren(...modelGroups(catalog, selection.place).map(({ provider, models }) => group(providerLabel(provider), models
@@ -50,8 +50,14 @@ function modelPicker(chat, apply) {
     event.stopPropagation();
   });
   renderList();
+  const effortDetails = el("details", {}, el("summary", {}, "Effort ›"), effort);
+  effortDetails.addEventListener("toggle", () => {
+    if (effortDetails.open) effort.children[0]?.scrollIntoView?.({ block: "nearest" });
+  });
+  const flatAlias = selection.mode === "alias" && catalog.aliases?.some(({ name, form }) => name === selection.alias && form === "flat");
   return { initialFocus: search, content: [
-    steps.length > 0 && el("details", {}, el("summary", {}, "Effort ›"), effort),
+    flatAlias && el("p", { class: "small muted" }, "Changing a part starts from the model only; this alias's own prompts and tools are not carried over."),
+    steps.length > 0 && effortDetails,
     el("details", { open: true }, el("summary", {}, "Model ›"), search, list, saved),
   ] };
 }
@@ -66,7 +72,7 @@ const PICKERS = {
     return radioPicker(TITLES.toolset, [option("No toolset", !selection.toolset, () => apply(chooseToolset, null)),
       ...(catalog.toolsets ?? []).map(({ name }) => option(name, selection.toolset === name, () => apply(chooseToolset, name)))]);
   },
-  folder: folderPicker,
+  folder: (chat, apply, recent) => folderPicker(chat, apply, recent),
   approval({ catalog, selection }, apply) {
     return radioPicker(TITLES.approval, allowedPresets(catalog)
       .map(({ id, label }) => option(label, selection.approval === id, () => apply(chooseApproval, id))));
@@ -86,7 +92,7 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
   const right = el("div", { class: "chat-selection-right" });
   row.append(left, right);
   chat.lastModelEfforts = new Map();
-  row.addEventListener("scroll", () => { if (active) positionPopup(); });
+  const recentFolders = new Map();
   const chips = {};
   let active = null;
 
@@ -156,7 +162,7 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
       close();
       return onChange(next);
     };
-    const { initialFocus, placement, content } = PICKERS[key](chat, apply);
+    const { initialFocus, placement, content } = PICKERS[key](chat, apply, recentFolders);
     const panel = el("div", { class: `chat-selection-popup chat-selection-popup--${key}`, role: "dialog", "aria-label": TITLES[key], tabindex: "-1" },
       el("strong", {}, TITLES[key]), content);
     panel.addEventListener("keydown", (event) => {

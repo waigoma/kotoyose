@@ -41,7 +41,7 @@ export function attentionItems(config, pools, connections = [], catalog = null) 
       const [connection, ref] = splitCooldownKey(name);
       const label = modelLabel(findModel(catalog, ref) || { model_ref: ref });
       items.push({
-        tone: "warning", title: `${connection} · ${label} cooling down`,
+        tone: "warning", title: `${[connection, label].filter(Boolean).join(" · ")} cooling down`,
         detail: [runtime.last_error, `Until ${timeLabel(runtime.cooldown_until)}`],
         action: { label: "Open model", href: `#/models/${encodeSegment(ref)}` },
       });

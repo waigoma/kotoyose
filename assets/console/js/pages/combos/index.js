@@ -8,7 +8,7 @@ import { SAVED, entityForm, entityHash, entityPage } from "../../components/enti
 import { field, fieldGroup, selectInput, textInput } from "../../components/form.js";
 import { listRow } from "../../components/list.js";
 import { emptyState, errorState } from "../../components/states.js";
-import { findModel, modelLabel, modelEffortInput, splitCooldownKey } from "../../components/model-label.js";
+import { findModel, modelLabel, modelWithEffortLabel, modelEffortInput, splitCooldownKey } from "../../components/model-label.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
 import { timeLabel } from "../../core/format.js";
 
@@ -33,7 +33,8 @@ export function candidatesField(value, catalog) {
         changed();
         model.focus();
       };
-      return el("div", { class: "form-section" },
+      return el("div", { class: "form-section combo-candidate" },
+        el("h3", { class: "field-label" }, `Candidate ${index + 1}`),
         el("div", { class: "form-grid" }, field("Model", model), field("Effort", effort)),
         el("div", { class: "ordered-moves" },
           el("button", { type: "button", class: "btn btn-sm", disabled: index === 0,
@@ -98,7 +99,7 @@ export async function renderCombos(main, context) {
     items: config.pools || {},
     listTitle: "All combos",
     emptyText: "No combos yet. Create one to chain models with a fallback order.",
-    row: (_name, value) => ({ sub: (value.candidates || []).map(({ model }) => modelLabel(findModel(catalog, model) || { model_ref: model })).join(" → ") || value.description || null }),
+    row: (_name, value) => ({ sub: (value.candidates || []).map(({ model, effort }) => modelWithEffortLabel(catalog, model, effort)).join(" → ") || value.description || null }),
     notices: [catalogNotice(error)],
     extra: cooldownCard(state, catalog),
     editor: ({ name, isNew, value }) => {

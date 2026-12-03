@@ -158,7 +158,7 @@ test("two_sends_in_fresh_chat_preserve_first_turn", async () => {
 });
 
 const catalog = {
-  aliases: [{ name: "local-claude", compose: { model: "codex/sol", place: "host" } }, { name: "win-cursor" }],
+  aliases: [{ name: "local-claude", compose: { model: "codex/sol", place: "host" } }, { name: "win-cursor", form: "flat", model_ref: "codex/sol", place: "win" }],
   models: [
     { model_ref: "codex/sol", label: "sol", provider: "Codex", effort: "low", efforts: ["low", "high"], places: { host: { connection: "c" }, win: { connection: "w" } } },
     { model_ref: "codex/fast", label: "fast", provider: "Codex", places: { host: { connection: "c" } } },
@@ -172,7 +172,7 @@ const catalog = {
 };
 
 const chip = (name) => main.all("button").find((b) => b.getAttribute("data-selection") === name);
-const button = (label) => main.all("button").find((b) => b.textContent === label || (b.getAttribute("title") === label && b.getAttribute("aria-pressed") !== null));
+const button = (label) => main.all("button").find((b) => b.textContent === label || (b.getAttribute("title") === label && b.getAttribute("role") === "radio"));
 const send = () => main.all("button").find((b) => b.className.includes("chat-send-btn"));
 
 function composerTest(name, run, settings = { model: "codex/sol", place: "host", cwd: "/custom" }, model = null) {
@@ -232,7 +232,11 @@ composerTest("saved_group_selects_alias_mode", async () => {
 });
 
 composerTest("place_change_switches_folder_options", async () => {
-  api.recentFolders = async (place) => ({ folders: [{ path: `recent-${place}` }] });
+  const recentCalls = [];
+  api.recentFolders = async (place) => {
+    recentCalls.push(place);
+    return { folders: [{ path: `recent-${place}` }] };
+  };
   assert.match(chip("folder")?.textContent ?? "", /custom/);
   await chip("folder").fire("click");
   await flush();
@@ -243,7 +247,8 @@ composerTest("place_change_switches_folder_options", async () => {
   await chip("folder").fire("click");
   await flush();
   assert.ok(button("recent-win"));
-  assert.ok(button("recent-host"));
+  assert.equal(button("recent-host").getAttribute("role"), "radio");
+  assert.deepEqual(recentCalls, ["host", "win"]);
 });
 
 composerTest("send_blocked_with_reason_when_invalid", async () => {
@@ -380,8 +385,16 @@ composerTest("changing a saved part marks the alias and switches to compose", as
   await chip("toolset").fire("click");
   await button("coding").fire("click");
   assert.match(main.textContent, /local-claude \(changed\)/);
-  assert.equal(preview.selection.model, "codex/sol");
+  assert.equal(preview, undefined, "A toolset-only edit does not fork");
+  assert.equal(send().getAttribute("aria-label"), "Send");
+  await chip("model").fire("click");
+  assert.equal(button("local-claude").getAttribute("aria-checked"), "false");
+  await button("fast").fire("click");
+  assert.equal(preview.selection.model, "codex/fast");
   assert.equal(preview.selection.toolset, "coding");
+  assert.equal(send().getAttribute("aria-label"), "Fork & send");
+  assert.equal(send().getAttribute("title"), "Fork & send");
+  assert.match(main.textContent, /Run target changed \(sol → fast\)/);
   await main.all("button").find((b) => b.getAttribute("aria-label") === "Remove alias").fire("click");
   assert.equal(main.all("span").find((node) => node.className.includes("chat-alias-tag")).hidden, true);
 }, { alias: "local-claude" }, "local-claude");
@@ -781,3 +794,31 @@ test("stale localStorage engine preference quietly falls back to the default mod
     globalThis.localStorage = previous;
   }
 });
+
+
+composerTest("flat aliases explain what a part change drops", async () => {
+  await chip("model").fire("click");
+  assert.equal(button("win-cursor").getAttribute("aria-checked"), "true");
+  assert.match(main.textContent, /Changing a part starts from the model only; this alias's own prompts and tools are not carried over/);
+}, { alias: "win-cursor" });
+
+composerTest("opening Effort scrolls the default option into view", async () => {
+  await chip("model").fire("click");
+  const detail = main.all("details").find((node) => node.all("summary")[0].textContent === "Effort ›");
+  const scrolls = [];
+  button("default").scrollIntoView = (options) => scrolls.push(options);
+  detail.open = true;
+  await detail.fire("toggle");
+  assert.deepEqual(scrolls, [{ block: "nearest" }]);
+});
+
+composerTest("a compose target can continue under an alias at the same place", async () => {
+  await chip("model").fire("click");
+  await button("local-claude").fire("click");
+  assert.equal(send().getAttribute("aria-label"), "Send");
+  assert.doesNotMatch(main.textContent, /adhoc:/);
+  await chip("model").fire("click");
+  await button("win-cursor").fire("click");
+  assert.equal(send().getAttribute("aria-label"), "Fork & send");
+  assert.doesNotMatch(main.textContent, /adhoc:/);
+}, { model: "codex/sol", place: "host" }, "adhoc:codex/sol/-/host");

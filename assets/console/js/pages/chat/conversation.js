@@ -4,14 +4,14 @@ import { el } from "../../core/dom.js";
 import { mountHeaderMenu } from "./header-menu.js";
 import { confirmDialog } from "../../components/confirm.js";
 import { errorLine } from "../../components/states.js";
-import { executionsHref, handoffBlockedReason, replaceChatHash } from "./helpers.js";
+import { runTargetLabel, executionsHref, handoffBlockedReason, replaceChatHash } from "./helpers.js";
 import { formatBytes } from "./attachments.js";
 import { TURN_EVENTS_STATE } from "./session-events.js";
 import { renderHistoricalTurn } from "./timeline.js";
 import { isCancelledTurn, partitionHistoryTurns } from "./turn-status.js";
 import { turnStore } from "./turn-store.js";
 
-import { requestFields, runTargetForModel, SELECTION_MODE } from "./selection/selection-model.js";
+import { chooseAlias, requestFields, runTargetForModel, SELECTION_MODE } from "./selection/selection-model.js";
 
 export function mountConversation(chat) {
   const titleNode = el("h1", { class: "chat-title" }, "New chat");
@@ -32,15 +32,25 @@ export function mountConversation(chat) {
   chat.forkBlockedReason = null;
   let handoffRevision = 0;
 
+  function effectiveTarget(target) {
+    if (target?.mode !== SELECTION_MODE.ALIAS) return target;
+    const alias = chooseAlias({}, chat.catalog, target.name);
+    return { name: alias.model ?? target.name, place: alias.place ?? target.place ?? null };
+  }
+  const previousTarget = () => effectiveTarget(chat.lastRunTarget ?? runTargetForModel(chat.sessionLastModel, chat.catalog));
+  const selectedTarget = () => {
+    const { mode, model, alias, place } = chat.selection;
+    return effectiveTarget({ mode, name: mode === SELECTION_MODE.ALIAS ? alias : model, place });
+  };
+  const targetLabel = (target) => runTargetLabel({ model_ref: target?.name }, chat.catalog) ?? "previous model";
+
   chat.shouldForkOnSend = function() {
     if (!chat.conversationKey || !chat.turns.length) return false;
     if (chat.conversationKey.startsWith("import:")) return true;
-    const previous = chat.lastRunTarget ?? runTargetForModel(chat.sessionLastModel, chat.catalog);
-    const { mode, model, alias, place } = chat.selection;
-    const name = mode === SELECTION_MODE.ALIAS ? alias : model;
+    const previous = previousTarget();
+    const selected = selectedTarget();
     return Boolean(previous && chat.requestModel()
-      // An alias carries its own place, so only a compose turn compares the chosen place (B26).
-      && (previous.mode !== mode || previous.name !== name || (mode === SELECTION_MODE.COMPOSE && previous.place !== place)));
+      && (previous.name !== selected.name || previous.place !== selected.place));
   };
 
   chat.handoffPreviewBody = (fields = requestFields(chat.selection)) => ({
@@ -68,8 +78,8 @@ export function mountConversation(chat) {
     }
     const isImport = chat.conversationKey.startsWith("import:");
     const summary = el("span", { class: "small" }, isImport
-      ? `Imported conversation — sending will fork context onto ${chat.requestModel()}.`
-      : `Run target changed (${chat.sessionLastModel} → ${chat.requestModel()}) — sending will fork context into a new conversation.`);
+      ? `Imported conversation — sending will fork context onto ${targetLabel(selectedTarget())}.`
+      : `Run target changed (${targetLabel(previousTarget())} → ${targetLabel(selectedTarget())}) — sending will fork context into a new conversation.`);
     const detail = el("span", { class: "small muted mono" }, "Checking handoff…");
     chat.handoffBanner.replaceChildren(summary, detail);
     chat.handoffBanner.hidden = false;

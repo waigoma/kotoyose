@@ -5,7 +5,7 @@ import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
 import { checkGroup, field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
-import { modelLabel } from "../../components/model-label.js";
+import { modelLabel, providerLabel } from "../../components/model-label.js";
 import { confirmDiscardChanges, isPeekDirty } from "../../components/peek.js";
 import { notice } from "../../components/states.js";
 import { usedBySection } from "../../components/used-by.js";
@@ -32,23 +32,30 @@ export async function renderModels(main, context) {
   ]);
   if (!main.isConnected) return;
   const connectionNames = Object.keys(config.connections || {});
-  const providers = [...new Set(Object.values(config.connections || {}).map(({ provider, driver }) => provider || driver).filter(Boolean))].sort();
+  const providers = [...new Set((catalog?.models ?? []).map(({ provider }) => provider).filter(Boolean))].sort();
   const configured = Object.entries(overrides.models || {}).map(([ref, override]) => {
     const separator = ref.indexOf("/");
     return { model_ref: ref, provider: ref.slice(0, separator), model: ref.slice(separator + 1),
       label: override.label, sources: ["config"] };
   });
   const items = Object.fromEntries((catalog?.models ?? configured).map((model) => [model.model_ref, model]));
-  const status = el("span", { class: "hint", role: "status" });
+  const status = el("span", { class: "hint", role: "status" }, context.notice === SAVED ? null : context.notice);
   const refreshButton = el("button", { class: "btn", type: "button", onclick: async () => {
     if (isPeekDirty() && !await confirmDiscardChanges()) return;
     refreshButton.disabled = true;
     status.textContent = "";
     try {
-      await api.refreshModels();
-      if (main.isConnected) await refresh();
+      const { providers = {}, errors = {} } = await api.refreshModels();
+      const message = ["List refreshed",
+        ...Object.entries(providers).map(([provider, count]) => `${providerLabel(provider)}: ${count}`),
+        ...Object.entries(errors).map(([connection, reason]) => `${connection}: ${reason}`),
+      ].join(" · ");
+      if (main.isConnected) {
+        status.textContent = message;
+        await refresh({ notice: message });
+      }
     } catch (error) {
-      status.textContent = error.status === 404 ? "Refresh is not available yet." : error.message;
+      status.textContent = error.message;
     } finally {
       refreshButton.disabled = false;
     }
@@ -64,7 +71,7 @@ export async function renderModels(main, context) {
     emptyText: "No models available.",
     notices: [catalogNotice(error), overrides.error ? notice(`Could not load model overrides: ${overrides.error.message}`) : null, status],
     headerActions: [refreshButton],
-    groupBy: (model) => model.provider,
+    groupBy: (model) => providerLabel(model.provider),
     row: (_ref, model) => ({
       title: modelLabel(model),
       sub: [model.model, ...(model.sources || []).map((source) => SOURCE_LABELS[source] || source),
@@ -108,6 +115,7 @@ export async function renderModels(main, context) {
         notice: context.notice,
         back: "#/models",
         refresh,
+        removeLabel: entry?.sources?.some((source) => source !== "config") ? "Reset overrides" : "Delete",
         remove: overrides.models?.[name] ? () => api.deleteModel(name) : null,
         save: async (target) => {
           if (isNew && !provider.value) throw new Error("Choose a connected provider.");

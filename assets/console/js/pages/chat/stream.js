@@ -30,7 +30,7 @@ function userMessage(rawText, attachments = []) {
 
 function turnMetaRow({ model, resolvedModel, usage, elapsed, sessionEvent }) {
   return rowMeta([
-    resolvedModel && resolvedModel !== model ? `${model} → ${resolvedModel}` : model,
+    [model, resolvedModel].filter((name, index, all) => name && !name.startsWith("adhoc:") && all.indexOf(name) === index).join(" → ") || null,
     usage ? el("span", { class: "mono" }, tokenPair(usage.prompt_tokens, usage.completion_tokens)) : null,
     el("span", { class: "mono" }, durationLabel(elapsed)),
     sessionEvent ? el("span", { class: "place-tag" }, sessionEvent) : null,

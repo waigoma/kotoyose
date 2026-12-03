@@ -10,6 +10,13 @@ export function modelLabel(catalogModel) {
   return `${family[0].toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ""}`;
 }
 
+export const providerLabel = (value) => value ? value[0].toUpperCase() + value.slice(1) : value;
+export const effortLabel = (value) => value === "xhigh" ? "XHigh" : providerLabel(value);
+
+export function modelWithEffortLabel(catalog, ref, effort) {
+  return [modelLabel(findModel(catalog, ref) ?? { model_ref: ref }), effortLabel(effort)].filter(Boolean).join(" ");
+}
+
 export function findModel(catalog, ref) {
   return catalog?.models?.find((model) => model.model_ref === ref);
 }
@@ -17,7 +24,7 @@ export function findModel(catalog, ref) {
 export function modelChoices(catalog) {
   return [
     ...(catalog?.models || []).map((model) => ({ value: model.model_ref, label: modelLabel(model) })),
-    ...(catalog?.combos || []).map(({ name }) => ({ value: name, label: name })),
+    ...(catalog?.combos || []).map(({ name }) => ({ value: name, label: `${name} (combo)` })),
   ];
 }
 

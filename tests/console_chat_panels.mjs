@@ -911,10 +911,11 @@ test("F4_sidebar_reload_race_preserves_provisional_unless_in_list_or_ended_befor
 
 test("a stored run target hydrates the historical turn without creating an activity row", async () => {
   const { renderHistoricalTurn } = await load("pages/chat/timeline.js");
-  const [assistant] = renderHistoricalTurn({ id: 42, response: "Answer", model: "fallback" }, {
+  const [assistant] = renderHistoricalTurn({ id: 42, response: "Answer", model: "adhoc:fallback/-/local" }, {
     catalog: { models: [{ model_ref: "claude/opus", label: "Opus 5.5" }] },
     loadEvents: async () => [],
   });
+  assert.doesNotMatch(assistant.textContent, /adhoc:/);
   assert.equal(assistant.hydrateEvents([
     { kind: "run_target", payload: { type: "run_target", model_ref: "claude/opus", combo: "fallback" } },
   ]), true);

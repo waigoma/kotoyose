@@ -11,7 +11,7 @@ export const NAV_GROUPS = [
   ] },
   { label: "Models", items: [
     { key: "providers", label: "Providers" },
-    { key: "models", label: "Models", count: "models" },
+    { key: "models", label: "Models" },
     { key: "combos", label: "Combos", count: "pools" },
   ] },
   { label: "Agents", items: [

@@ -100,7 +100,8 @@ test("sidebar follows the regrouped menu order", () => {
     ["Monitor", ["Usage", "Imports", "Executions"]],
     ["Settings", ["Endpoint", "Secrets"]],
   ]);
-  const sidebar = renderSidebar({ current: "machine", config: {}, counts: {} });
+  const sidebar = renderSidebar({ current: "machine", config: modelConfig, counts: {} });
+  assert.equal(sidebar.all("a").find((link) => link.getAttribute("data-nav") === "models").textContent, "Models");
   assert.equal(sidebar.all("a").find((link) => link.textContent === "Host").getAttribute("href"), "#/machine");
 });
 
@@ -123,7 +124,7 @@ test("models_page_lists_and_saves: the list shows each model and the PUT body is
   const refreshes = [];
   api.putModel = async (...args) => puts.push(args);
   await mount(renderModels, modelConfig, [], { refresh: async (options) => refreshes.push(options) });
-  assert.match(document.body.textContent, /openrouter.*Sol.*openai\/gpt-x · Bundled · API · Config · local: claude-cli/);
+  assert.match(document.body.textContent, /Openrouter.*Sol.*openai\/gpt-x · Bundled · API · Config · local: claude-cli/);
 
   await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { refresh: async (options) => refreshes.push(options) });
   await type(control("Label"), "Sol");
@@ -783,6 +784,8 @@ test("toolset_editor_saves_team_frame", async () => {
   await mount(renderToolsets, { toolsets: { dev: { team } } }, ["dev"], {
     catalog: { ...componentCatalog, toolsets: [{ name: "dev" }] },
   });
+  assert.ok(panel().all("div").some((node) => node.getAttribute("role") === "group" && node.getAttribute("aria-label") === "Team frame"));
+  assert.ok(![...panel().all("h2"), ...panel().all("h3")].some((node) => node.textContent === "Team frame"));
   const model = panel().all("input").find((input) => input.value === "openrouter/openai/gpt-x");
   assert.ok(model?.checked);
   const place = panel().all("input").find((input) => input.value === "win-work");
@@ -845,7 +848,7 @@ test("add model uses a connected provider and accepts a model ID containing a sl
     connections: { router: { provider: "openrouter" }, native: { driver: "claude" } },
   }, ["new"]);
   const provider = control("Provider");
-  assert.deepEqual(provider.children.map((option) => option.value), ["claude", "openrouter"]);
+  assert.deepEqual(provider.children.map((option) => option.value), ["openrouter"]);
   provider.value = "openrouter";
   await type(control("Model ID"), "openai/new-model");
   await submit();
@@ -857,6 +860,36 @@ test("Refresh list handles an unavailable endpoint as a status", async () => {
   api.refreshModels = async () => { throw new ApiError(404, "missing"); };
   const main = await mount(renderModels, modelConfig, []);
   await button("Refresh list", main).fire("click");
-  assert.match(main.textContent, /Refresh is not available yet/);
+  assert.match(main.textContent, /missing/);
   assert.equal(button("Refresh list", main).disabled, false);
+});
+
+
+test("refresh reports counts and per-connection errors after redrawing Models", async () => {
+  api.refreshModels = async () => ({ providers: { claude: 4 }, errors: { secondary: "timed out" } });
+  const main = await mount(renderModels, modelConfig, [], {
+    refresh: async ({ notice }) => {
+      main.replaceChildren();
+      await renderModels(main, { config: modelConfig, rest: [], notice });
+    },
+  });
+  await button("Refresh list", main).fire("click");
+  assert.match(main.textContent, /List refreshed · Claude: 4 · secondary: timed out/);
+});
+
+test("model editor offers reset for catalog models and delete for config-only models", async () => {
+  const ref = "openrouter/openai/gpt-x";
+  await mount(renderModels, modelConfig, [ref]);
+  const reset = button("Reset overrides");
+  await reset.fire("click");
+  assert.equal(reset.textContent, "Confirm reset overrides");
+  const catalog = { ...componentCatalog, models: [{ ...componentCatalog.models[0], sources: ["config"] }] };
+  await mount(renderModels, modelConfig, [ref], { catalog });
+  assert.ok(button("Delete"));
+});
+
+test("alias summary includes its compose effort", async () => {
+  const reviewer = aliasConfig.aliases.reviewer;
+  await mountAlias({ ...aliasConfig, aliases: { reviewer: { ...reviewer, compose: { ...reviewer.compose, effort: "high" } } } }, []);
+  assert.match(document.body.textContent, /Sol High · Reviews/);
 });

@@ -1252,3 +1252,10 @@ p.card-body.muted {
 
 .path-list { display: flex; flex-direction: column; gap: 8px; }
 .path-list:empty { display: none; }
+
+.combo-candidate + .combo-candidate {
+  border-top: 1px solid var(--hairline);
+  padding-top: 12px;
+}
+
+.combo-candidate > h3 { margin: 0 0 8px; }

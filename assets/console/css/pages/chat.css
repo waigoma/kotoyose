@@ -999,7 +999,7 @@ details.chat-tool-row > .chat-tool-summary:hover {
 .chat-selection-top { padding: 3px; }
 .chat-selection-chip[data-selection="folder"] { max-width: min(100%, 320px); }
 .chat-selection-chip[data-selection="model"] { max-width: min(47vw, 240px); }
-.chat-alias-tag { max-width: 100%; overflow-wrap: anywhere; }
+.chat-alias-tag { border: 1px solid var(--hairline); border-radius: 6px; font-family: var(--font-ui); max-width: 100%; overflow-wrap: anywhere; }
 .chat-alias-tag[hidden] { display: none; }
 .chat-selection-chip.chat-approval-full { color: var(--warning, #d29922); }
 .chat-selection-popup details > summary { cursor: pointer; padding: 5px 6px; list-style: none; }

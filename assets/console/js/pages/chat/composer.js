@@ -76,7 +76,8 @@ function buildMessageInput(chat, addFiles) {
   chat.syncSendButton = function() {
     reasonLine.textContent = validateSelection(chat.selection, chat.catalog)[0] ?? "";
     reasonLine.hidden = chat.loadingSelection || !reasonLine.textContent;
-    const action = chat.isStreaming?.() ? "Stop" : "Send";
+    const action = chat.isStreaming?.() ? (chat.isStopping?.() ? "Stopping" : "Stop")
+      : chat.shouldForkOnSend?.() ? "Fork & send" : "Send";
     sendBtn.setAttribute("aria-label", action);
     sendBtn.setAttribute("title", action);
     if (chat.forking) {

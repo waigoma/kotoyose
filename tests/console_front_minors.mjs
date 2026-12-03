@@ -38,3 +38,48 @@ test("tag chip backgrounds distinguish pressed and unpressed states", async () =
   assert.ok(base && pressed);
   assert.notEqual(base, pressed);
 });
+
+test("combo choices distinguish combos and chat capitalizes XHigh", async () => {
+  const { modelChoices } = await import("../assets/console/js/components/model-label.js");
+  const { chipLabels } = await import("../assets/console/js/pages/chat/selection/selection-model.js");
+  const catalog = { models: [{ model_ref: "claude/opus", label: "Opus 5.5" }], combos: [{ name: "Fallback" }] };
+  assert.deepEqual(modelChoices(catalog).map(({ label }) => label), ["Opus 5.5", "Fallback (combo)"]);
+  assert.equal(chipLabels({ model: "claude/opus", effort: "xhigh" }, catalog).model, "Opus 5.5 XHigh");
+});
+
+test("combo summaries include efforts and candidate editors are numbered in order", async () => {
+  installFakeDom();
+  const { api } = await import("../assets/console/js/core/api.js");
+  const { candidatesField, renderCombos } = await import("../assets/console/js/pages/combos/index.js");
+  const candidates = [{ model: "claude/opus", effort: "high" }, { model: "claude/sonnet", effort: "medium" }];
+  const catalog = { models: [
+    { model_ref: "claude/opus", label: "Opus 5.5", efforts: ["high"] },
+    { model_ref: "claude/sonnet", label: "Sonnet 5.5", efforts: ["medium"] },
+  ] };
+  api.componentsCatalog = async () => catalog;
+  api.poolState = async () => ({});
+  globalThis.location = { hash: "#/combos" };
+  const main = document.createElement("main");
+  document.body.append(main);
+  await renderCombos(main, { config: { pools: { fallback: { candidates } } }, rest: [] });
+  assert.match(main.textContent, /Opus 5.5 High → Sonnet 5.5 Medium/);
+  const editor = candidatesField(candidates, catalog);
+  assert.deepEqual(editor.node.all("h3").map((heading) => heading.textContent), ["Candidate 1", "Candidate 2"]);
+  assert.equal(editor.node.all("div").filter((node) => node.className.split(" ").includes("combo-candidate")).length, 2);
+});
+
+test("dashboard cooldown without a connection has no leading separator", async () => {
+  const { attentionItems } = await import("../assets/console/js/pages/dashboard/index.js");
+  const state = { pools: { "claude/opus": { cooldown_until: "2099-01-01T00:00:00Z" } } };
+  assert.equal(attentionItems({}, state)[0].title, "claude/opus cooling down");
+});
+
+test("alias chip and combo separators have styles outside viewport-specific rules", async () => {
+  const chatCss = await readFile(new URL("../assets/console/css/pages/chat.css", import.meta.url), "utf8");
+  const componentsCss = await readFile(new URL("../assets/console/css/components.css", import.meta.url), "utf8");
+  const aliasRule = chatCss.match(/^\.chat-alias-tag\s*\{[^}]+}/m)?.[0] ?? "";
+  assert.match(aliasRule, /border: 1px solid/);
+  assert.match(aliasRule, /border-radius:/);
+  assert.match(aliasRule, /font-family: var\(--font-ui\)/);
+  assert.match(componentsCss, /^\.combo-candidate \+ \.combo-candidate\s*\{\s*border-top: 1px solid/m);
+});
