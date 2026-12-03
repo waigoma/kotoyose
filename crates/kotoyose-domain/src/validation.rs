@@ -419,7 +419,7 @@ fn validate_combo_candidate(config: &ConfigV2, candidate: &ComboCandidate) -> Re
         return Err(format!("unknown model {:?}", candidate.model));
     }
     if let Some(effort) = &candidate.effort
-        && !resolve::model_offers_effort(config, &candidate.model, effort)
+        && !resolve::config_offers_effort(config, &candidate.model, effort)
     {
         return Err(format!(
             "model {:?} does not offer effort {effort:?}",

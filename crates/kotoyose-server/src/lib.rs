@@ -3,6 +3,7 @@
 //! 管理コンソール、管理 API、API キーで絞った読み取りを提供する。
 //! Runtime と ChildHub を通じたチャット、承認、セッション継続を提供する。
 
+mod agent_listing;
 mod auth;
 pub mod child_hub;
 mod child_hub_folders;
@@ -34,6 +35,10 @@ pub use child_hub_folders::ChildFolderError;
 pub use console::console_version;
 pub use router::build_router;
 pub use routes::admin_providers::warm_provider_cache;
+/// 起動時に 1 度呼ぶ。ACP 接続のモデル探索を裏で始める (待たない)。
+pub async fn warm_agent_models(state: std::sync::Arc<AppState>) {
+    agent_listing::sync(&state).await;
+}
 pub use state::{AppState, PoolRuntimeState};
 
 pub(crate) const ADMIN_OWNER: &str = "admin";

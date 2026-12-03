@@ -1,4 +1,5 @@
 //! API キー接続のモデル一覧。接続ごとに 10 分キャッシュし、catalog は取得済みの分だけを使う。
+//! ACP 接続の一覧は `agent_listing` が同じ作法で扱う。
 //!
 //! 取得の失敗・遅延・401・非 HTTPS はすべて「一覧なし」として扱い、catalog は同梱カタログと
 //! `models:` の上書きだけで開く。鍵は応答にもログにも出さない。
@@ -41,6 +42,10 @@ pub(crate) enum ListError {
     Rejected,
     Unreachable,
     BadResponse,
+    /// ACP の agent を起動できない (宣言・実行ファイル・隔離の失敗)。
+    AgentUnavailable,
+    /// ACP の agent が時間内に model を答えなかった、または不正な応答だった。
+    AgentFailed,
 }
 
 impl ListError {
@@ -53,6 +58,8 @@ impl ListError {
             Self::Rejected => "API key rejected",
             Self::Unreachable => "API endpoint unreachable",
             Self::BadResponse => "unexpected model list response",
+            Self::AgentUnavailable => "agent could not be started",
+            Self::AgentFailed => "agent did not report its models",
         }
     }
 }
@@ -79,6 +86,7 @@ impl Entry {
 pub(crate) struct ModelListing {
     entries: Mutex<HashMap<String, Entry>>,
     inflight: Mutex<HashSet<String>>,
+    pub(crate) agents: crate::agent_listing::AgentListing,
 }
 
 fn fingerprint(connection: &Connection) -> String {
@@ -313,17 +321,19 @@ pub(crate) async fn refresh(
         .map(|(name, connection)| (name.clone(), connection.clone()))
         .collect();
     let state_ref: &AppState = &state;
-    let results = futures_util::future::join_all(connections.iter().map(|entry| async move {
+    let api = futures_util::future::join_all(connections.iter().map(|entry| async move {
         let name = &entry.0;
         let result = list_api_models(state_ref, name).await;
         if let Err(error) = &result {
             tracing::debug!(connection = %name, error = error.message(), "model listing failed");
         }
         result
-    }))
-    .await;
-    let mut merged: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut errors = serde_json::Map::new();
+    }));
+    // agent の探索は API と並べて待つ。各 agent は自分の上限で打ち切られる。
+    let (results, (agent_ids, agent_errors)) =
+        tokio::join!(api, crate::agent_listing::refresh(&state));
+    let mut merged: BTreeMap<String, Vec<String>> = agent_ids;
+    let mut errors = agent_errors;
     for ((name, connection), result) in connections.iter().zip(results) {
         match &result {
             Ok(ids) => merge(&mut merged, provider_key(connection), ids),

@@ -23,38 +23,30 @@ impl AcpDriver {
         }
     }
 
-    /// executable と固定引数を受け取る。空の command は実行時に拒否する。
-    pub fn new(command: Vec<String>) -> Self {
-        Self {
-            command,
-            auth: None,
-            home_auth_methods: vec!["cursor_login".into()],
-        }
-    }
-}
-#[async_trait]
-impl AgentDriver for AcpDriver {
-    async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
-        let input = match &req.system_prompt {
-            Some(system) => format!("system: {system}\n\n{}", prompt(&req)?),
-            None => prompt(&req)?,
-        };
+    /// 起動コマンド。隔離・認証保存先・ブラウザー抑止の扱いは turn と discovery で共通にする。
+    pub(super) fn build_command(
+        &self,
+        cwd: Option<&str>,
+        isolated: bool,
+        surface: kotoyose_domain::Surface,
+        mounts: &[(&std::path::Path, &std::path::Path)],
+    ) -> Result<tokio::process::Command, RuntimeError> {
         let binary = self
             .command
             .first()
             .ok_or_else(|| RuntimeError::ProcessFailed("empty ACP command".into()))?;
         let dir = self.auth.as_ref().and_then(isolation::auth_directory);
-        let mut cmd = if req.isolated {
+        let mut cmd = if isolated {
             isolation::isolated_command_with_mounts(
                 binary,
                 &self.command[1..],
-                req.cwd.as_deref(),
-                req.approval.ceiling(),
+                cwd,
+                surface,
                 dir,
-                &mounts(&req),
+                mounts,
             )?
         } else {
-            isolation::command(binary, &self.command[1..], req.cwd.as_deref())
+            isolation::command(binary, &self.command[1..], cwd)
         };
         if let Some(dir) = dir {
             let path = std::path::Path::new(dir);
@@ -67,6 +59,37 @@ impl AgentDriver for AcpDriver {
         if self.home_auth_methods.iter().any(|m| m == "cursor_login") {
             cmd.env("NO_OPEN_BROWSER", "1");
         }
+        Ok(cmd)
+    }
+
+    /// executable と固定引数を受け取る。空の command は実行時に拒否する。
+    pub fn new(command: Vec<String>) -> Self {
+        Self {
+            command,
+            auth: None,
+            home_auth_methods: vec!["cursor_login".into()],
+        }
+    }
+}
+#[async_trait]
+impl AgentDriver for AcpDriver {
+    async fn discover(
+        &self,
+        isolated: bool,
+    ) -> Result<super::acp_discovery::AgentCatalog, RuntimeError> {
+        AcpDriver::discover(self, isolated).await
+    }
+    async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
+        let input = match &req.system_prompt {
+            Some(system) => format!("system: {system}\n\n{}", prompt(&req)?),
+            None => prompt(&req)?,
+        };
+        let cmd = self.build_command(
+            req.cwd.as_deref(),
+            req.isolated,
+            req.approval.ceiling(),
+            &mounts(&req),
+        )?;
         let mut process = JsonProcess::spawn(cmd)?;
         let methods = self.home_auth_methods.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(64);
@@ -171,6 +194,10 @@ impl AgentDriver for AcpDriver {
                     || result.get("configOptions").is_some()
                 {
                     select_model(&mut process, &result, &session, &req.model).await?;
+                    if let Some(effort) = req.reasoning_effort.as_deref() {
+                        select_thought_level(&mut process, &result, &session, &req.model, effort)
+                            .await?;
+                    }
                 }
                 let prompt_id = process
                     .start(
@@ -374,7 +401,7 @@ fn token_usage(totals: &Value, context: ContextUsage) -> Option<TurnEvent> {
     Some(event)
 }
 
-fn choices<'a>(options: &'a Value, out: &mut Vec<(&'a str, &'a str)>, key: &str) {
+pub(super) fn choices<'a>(options: &'a Value, out: &mut Vec<(&'a str, &'a str)>, key: &str) {
     if let Some(a) = options.as_array() {
         for v in a {
             if v.get("group").is_some() {
@@ -486,6 +513,43 @@ async fn select_model(
         }
     }
     Err(RuntimeError::UnsupportedModel)
+}
+
+/// effort を `thought_level` の select に当てる。best-effort で、select が無い・値が無い・model ID が
+/// すでに `-<effort>` を含むときは何もしない (旧来の挙動)。Console の組み合わせの厳密な検証は turn の前に済んでいる。
+async fn select_thought_level(
+    p: &mut JsonProcess,
+    result: &Value,
+    sid: &str,
+    model: &str,
+    effort: &str,
+) -> Result<(), RuntimeError> {
+    if model.ends_with(&format!("-{effort}")) {
+        return Ok(());
+    }
+    let option = result["configOptions"].as_array().and_then(|a| {
+        a.iter()
+            .find(|v| v["type"] == "select" && v["category"] == "thought_level")
+    });
+    let Some(option) = option else {
+        tracing::debug!("agent reports no thought_level option; effort ignored");
+        return Ok(());
+    };
+    let mut values = Vec::new();
+    choices(&option["options"], &mut values, "value");
+    if !values.iter().any(|(id, _)| *id == effort) {
+        tracing::debug!("effort is not a thought_level value of the agent; ignored");
+        return Ok(());
+    }
+    // model の切り替え後は現在値が変わりうるため、古い currentValue を根拠に省略しない。
+    let mut stale = option.clone();
+    if let Some(object) = stale.as_object_mut() {
+        object.remove("currentValue");
+    }
+    let options = [stale];
+    set_config(p, sid, &options, &option["id"], effort)
+        .await
+        .map(|_| ())
 }
 
 async fn set_config(

@@ -161,7 +161,7 @@ pub(super) fn child_skills(
     (Some(Value::Array(skills)), None, Default::default())
 }
 
-pub(super) fn expand_host_auth_paths(auth: &mut kotoyose_domain::AuthConfig) {
+pub(crate) fn expand_host_auth_paths(auth: &mut kotoyose_domain::AuthConfig) {
     if let kotoyose_domain::AuthConfig::Subscription { config_dir, home } = auth {
         config_dir.iter_mut().chain(home).for_each(expand_home);
     }
