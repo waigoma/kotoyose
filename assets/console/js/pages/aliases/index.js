@@ -2,6 +2,7 @@
 
 import { modelWithEffortLabel } from "../../components/model-label.js";
 import { api } from "../../core/api.js";
+import { el } from "../../core/dom.js";
 import { SAVED, entityForm, entityHash, entityPage } from "../../components/entity-page.js";
 import { loadTagsByName, tagsField } from "../../components/tags-field.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
@@ -33,7 +34,8 @@ export async function renderAliases(main, context) {
     tagsByName: tags.byName,
     row: (_name, alias) => ({
       sub: [alias.compose ? modelWithEffortLabel(catalog, alias.compose.model, alias.compose.effort) : alias.model, alias.description].filter(Boolean).join(" · ") || null,
-      chips: [alias.connection, alias.compose?.place || alias.place || "local"].filter(Boolean),
+      meta: el("span", { class: "row-tags" }, [alias.connection, alias.compose?.place || alias.place || "local"].filter(Boolean)
+        .map((tag) => el("span", { class: "place-tag" }, tag))),
     }),
     editor: ({ name, isNew, value }) => {
       const compose = isNew ? aliasComposePrefill(context.query) : null;

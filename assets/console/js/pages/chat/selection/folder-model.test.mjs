@@ -64,3 +64,46 @@ test("folder chip labels handle trailing separators, Windows paths and roots", (
   assert.equal(folderChipLabel("C:\\"), "C:\\");
   assert.equal(folderChipLabel("/"), "/");
 });
+
+test("folder machines: this machine first, then the Children, with each machine's places", async () => {
+  const { folderMachines } = await import("./folder-model.js");
+  const places = [
+    { name: "lab", on: "host" }, { name: "legacy" }, { name: "win-work", on: "child:win" },
+    { name: "gone", on: "child:ghost", browse: "child_offline" },
+  ];
+  const children = [{ name: "win", status: "online" }, { name: "mac", status: "waiting" }, { name: "old", status: "revoked", revoked: true }];
+  assert.deepEqual(folderMachines(places, children).map(({ id, label, online, places: own }) => [id, label, online, own.map(({ name }) => name)]), [
+    ["host", "This machine", true, ["lab", "legacy"]],
+    ["child:win", "win", true, ["win-work"]],
+    ["child:mac", "mac", false, []],
+    ["child:ghost", "ghost", false, ["gone"]],
+  ]);
+  assert.deepEqual(folderMachines([], undefined).map(({ id }) => id), ["host"], "no places and no Children still list this machine");
+});
+
+test("placeForFolder: the deepest root on the same machine holds the folder", async () => {
+  const { placeForFolder } = await import("./folder-model.js");
+  const places = [
+    { name: "home", on: "host", roots: ["/home/me"] },
+    { name: "proj", on: "host", roots: ["/home/me/proj/"] },
+    { name: "bare", on: "host", roots: [] },
+    { name: "win", on: "child:win", roots: ["C:\\Work"] },
+  ];
+  assert.equal(placeForFolder(places, "host", "/home/me/proj/src")?.name, "proj");
+  assert.equal(placeForFolder(places, "host", "/home/me/projects")?.name, "home", "a sibling with the same prefix is not inside");
+  assert.equal(placeForFolder(places, "host", "/home/me")?.name, "home");
+  assert.equal(placeForFolder(places, "host", "/srv"), null);
+  assert.equal(placeForFolder(places, "child:win", "c:/work/app")?.name, "win", "drive paths compare case-folded across separators");
+  assert.equal(placeForFolder(places, "child:win", "/home/me"), null, "another machine's roots never hold it");
+});
+
+test("placeNameFor: a slug of the folder's name, unique among the places", async () => {
+  const { placeNameFor } = await import("./folder-model.js");
+  assert.equal(placeNameFor("/home/me/My Project", []), "my-project");
+  assert.equal(placeNameFor("D:\\Programming\\Café_v2.0", []), "cafe_v2.0");
+  assert.equal(placeNameFor("/work/app", ["app", "app-2"]), "app-3");
+  assert.equal(placeNameFor("C:\\", []), "c");
+  assert.equal(placeNameFor("/", []), "folder");
+  assert.equal(placeNameFor("/x/..hidden..", []), "hidden");
+  assert.equal(placeNameFor("/x/日本語", []), "folder");
+});

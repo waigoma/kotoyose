@@ -8,7 +8,7 @@ import { SAVED, entityForm, entityHash, entityPage } from "../../components/enti
 import { field, fieldGroup, selectInput, textInput } from "../../components/form.js";
 import { listRow } from "../../components/list.js";
 import { emptyState, errorState } from "../../components/states.js";
-import { findModel, modelLabel, modelWithEffortLabel, modelEffortInput, splitCooldownKey } from "../../components/model-label.js";
+import { effortLabel, findModel, modelLabel, modelWithEffortLabel, modelEffortInput, splitCooldownKey } from "../../components/model-label.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
 import { timeLabel } from "../../core/format.js";
 
@@ -62,6 +62,27 @@ export function candidatesField(value, catalog) {
   };
 }
 
+const cooldownLabel = (seconds) => seconds < 60 ? `${seconds}s`
+  : seconds < 3600 ? `${Math.round(seconds / 60)}m` : `${Number((seconds / 3600).toFixed(1))}h`;
+
+/** A combo's list row: its candidates as a compact chain, the cooldown on the right. */
+function comboRow(value, catalog) {
+  const steps = (value.candidates || []).map(({ model, effort }, index) => [
+    index ? el("span", { class: "combo-arrow", "aria-hidden": "true" }, "→") : null,
+    el("span", { class: "combo-step" }, modelLabel(findModel(catalog, model) || { model_ref: model }),
+      effort ? el("span", { class: "combo-step-effort" }, ` ${effortLabel(effort)}`) : null),
+  ]);
+  const cooldown = Number(value.cooldown_seconds);
+  return {
+    sub: steps.length
+      ? el("span", { class: "combo-chain", "aria-label": (value.candidates || []).map(({ model, effort }) => modelWithEffortLabel(catalog, model, effort)).join(" then ") }, steps)
+      : value.description || null,
+    meta: Number.isFinite(cooldown) && cooldown > 0
+      ? el("span", { class: "mono small muted", title: "Cooldown after a limit" }, cooldownLabel(cooldown))
+      : null,
+  };
+}
+
 function cooldownCard(state, catalog) {
   const runtime = Object.entries(state.pools || {});
   const body = state.error ? errorState(state.error)
@@ -99,7 +120,7 @@ export async function renderCombos(main, context) {
     items: config.pools || {},
     listTitle: "All combos",
     emptyText: "No combos yet. Create one to chain models with a fallback order.",
-    row: (_name, value) => ({ sub: (value.candidates || []).map(({ model, effort }) => modelWithEffortLabel(catalog, model, effort)).join(" → ") || value.description || null }),
+    row: (_name, value) => comboRow(value, catalog),
     notices: [catalogNotice(error)],
     extra: cooldownCard(state, catalog),
     editor: ({ name, isNew, value }) => {

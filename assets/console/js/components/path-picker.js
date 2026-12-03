@@ -15,6 +15,7 @@ import { el } from "../core/dom.js";
  *   controls for the current directory; reload applies only while that listing is current
  * @param {string} [options.title] the panel's accessible name, which says whose folders it lists
  * @param {string} [options.browseWhere] where the folders are, for the button's name: "Browse <browseWhere> for <label>"
+ * @param {string} [options.startLabel] the place picker's button back to its first listing ("Roots" by default)
  */
 export function pathPicker(input, options) {
   return createPathPicker(input, { ...options, mode: "input" });
@@ -35,7 +36,7 @@ export function placePathPicker({ onChoose, ...options } = {}) {
 function createPathPicker(input, {
   directories = false, start = "", loader = (path) => api.browse(path),
   onChoose = null, chooseLabel = "Choose this directory", mode = "input", folderActions = null,
-  recover = { label: "Go to home directory", path: "~" }, title = "Server file browser", browseWhere = "server paths", buttonLabel = "Browse…",
+  recover = { label: "Go to home directory", path: "~" }, title = "Server file browser", browseWhere = "server paths", buttonLabel = "Browse…", startLabel = "Roots",
 } = {}) {
   const label = input?.getAttribute("aria-label");
   const browse = el("button", {
@@ -67,8 +68,8 @@ function createPathPicker(input, {
     input.focus();
   }
 
-  function button(label, action, kind) {
-    return el("button", { class: "btn btn-sm path-entry", type: "button", onclick: action },
+  function button(label, action, kind, role = null) {
+    return el("button", { class: role ? `btn btn-sm path-entry ${role}` : "btn btn-sm path-entry", type: "button", onclick: action },
       label, kind ? el("span", { class: "place-tag" }, kind) : null);
   }
 
@@ -86,11 +87,11 @@ function createPathPicker(input, {
       location.textContent = current || "";
       status.textContent = items.length === 0 ? "This directory is empty." : (data.truncated ? "The list is truncated. Type a path to go further." : "");
       const controls = [
-        mode === "place" && current ? button("Roots", () => load(start)) : null,
-        data.parent ? button("Parent directory", () => load(data.parent)) : null,
-        directories && current ? button(chooseLabel, () => choose(current)) : null,
+        mode === "place" && current ? button(startLabel, () => load(start), null, "path-nav") : null,
+        data.parent ? button("Parent directory", () => load(data.parent), null, "path-nav") : null,
+        directories && current ? button(chooseLabel, () => choose(current), null, "path-choose") : null,
         ...items.filter((entry) => entry.is_dir || !directories).map((entry) => entry.is_dir
-          ? button(entry.name, () => load(entry.path), "Directory")
+          ? button(entry.name, () => load(entry.path), "Directory", "path-dir")
           : button(entry.name, () => choose(entry.path), "File")),
       ].filter(Boolean);
       const actions = current && folderActions?.(current, (path) => {

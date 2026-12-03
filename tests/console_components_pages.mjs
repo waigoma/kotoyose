@@ -124,7 +124,9 @@ test("models_page_lists_and_saves: the list shows each model and the PUT body is
   const refreshes = [];
   api.putModel = async (...args) => puts.push(args);
   await mount(renderModels, modelConfig, [], { refresh: async (options) => refreshes.push(options) });
-  assert.match(document.body.textContent, /Openrouter.*Sol.*openai\/gpt-x · Bundled · API · Config · local: claude-cli/);
+  const row = document.body.all("a").find((node) => node.className === "row model-row");
+  assert.equal(row.all("span").find((node) => node.className === "row-title").textContent, "Sol");
+  assert.equal(row.all("span").find((node) => node.className === "mono model-id").textContent, "openai/gpt-x");
 
   await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { refresh: async (options) => refreshes.push(options) });
   await type(control("Label"), "Sol");
@@ -140,6 +142,41 @@ test("models_page_lists_and_saves: the list shows each model and the PUT body is
     connections: ["claude-cli"],
   }]]);
   assert.deepEqual(refreshes, [{ notice: "Saved." }]);
+});
+
+test("models page: providers are headings with a count and each row lines up its facts in small marks", async () => {
+  const catalog = { ...componentCatalog, models: [
+    ...componentCatalog.models,
+    { model_ref: "claude/opus", label: "Opus 5.5", provider: "claude", model: "claude-opus-5-5", sources: ["bundled"],
+      efforts: ["low", "medium", "high"], effort: "medium", cost: "high", context_window: 1000000, places: {} },
+    { model_ref: "claude/haiku", label: "Haiku 5.5", provider: "claude", model: "claude-haiku-5-5", sources: ["api"],
+      cost: "low", places: { local: { connection: "claude-cli" } } },
+  ] };
+  const main = await mount(renderModels, modelConfig, [], { catalog });
+  const sections = main.all("section").filter((node) => node.className === "tag-group");
+  assert.deepEqual(sections.map((node) => node.all("h3")[0].textContent), ["Claude2", "Openrouter1"]);
+  assert.equal(sections[0].all("span").find((node) => node.className === "group-count mono").textContent, "2");
+  const rows = main.all("a").filter((node) => node.className === "row model-row");
+  const cell = (row, name) => row.all("span").find((node) => node.className === `model-cell model-${name}`);
+  const [haiku, opus, sol] = rows;
+  assert.deepEqual(rows.map((row) => row.all("span")[1].textContent), ["Haiku 5.5", "Opus 5.5", "Sol"]);
+  assert.deepEqual(cell(opus, "efforts").all("span").map((node) => [node.textContent, node.className]),
+    [["low", "effort-step"], ["med", "effort-step is-default"], ["high", "effort-step"]]);
+  assert.equal(cell(opus, "efforts").getAttribute("title"), "Efforts: Low, Medium (default), High");
+  assert.equal(cell(opus, "context").textContent, "1M");
+  assert.equal(cell(sol, "context").textContent, "200k");
+  assert.equal(cell(haiku, "context").textContent, "", "an unknown window leaves the column empty");
+  assert.equal(cell(opus, "cost").textContent, "$$$");
+  assert.equal(cell(haiku, "cost").all("span")[0].textContent, "$", "one of three steps lit");
+  assert.equal(cell(haiku, "cost").getAttribute("title"), "Cost: low");
+  assert.deepEqual(cell(sol, "sources").all("span").map((node) => node.textContent), ["Bundled", "API", "Config"]);
+  assert.equal(cell(sol, "sources").all("span")[2].className, "source-badge is-config");
+  const places = cell(sol, "places").all("span").filter((node) => node.className === "place-state");
+  assert.deepEqual(places.map((node) => node.getAttribute("title")), ["local: via claude-cli", "win: no connection for model 'sol' on place 'win'"]);
+  assert.deepEqual(places.map((node) => node.all("span")[0].className), ["dot positive", "dot negative"]);
+  assert.equal(cell(opus, "places").textContent, "No place");
+  assert.equal(main.all("a").find((node) => node.textContent === "Add model").className, "btn btn-sm", "the actions stay quiet");
+  assert.equal(button("Refresh list", main).className, "btn btn-sm btn-quiet");
 });
 
 test("toolset_form_saves_its_fields", async () => {

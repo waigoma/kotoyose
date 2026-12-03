@@ -14,10 +14,11 @@ import { el } from "../core/dom.js";
  * @param {boolean} [options.selected] marks the row that the open panel shows
  * @param {boolean} [options.titleMono]
  * @param {boolean} [options.inline] title and sub side by side instead of stacked (dense lists)
+ * @param {string|null} [options.className] an extra class on the row, for a page's own column layout
  */
 export function listRow({
   title, sub = null, meta = null, chips = null, href = null, onSelect = null, selected = false, titleMono = false,
-  inline = false,
+  inline = false, className = null,
 }) {
   const text = [
     el("span", { class: titleMono ? "row-title mono" : "row-title" }, title),
@@ -30,9 +31,10 @@ export function listRow({
     metaNodes.length ? el("span", { class: "row-status" }, metaNodes) : null,
   ];
   const current = selected ? "true" : null;
-  if (href) return el("a", { class: "row", href, "aria-current": current }, children);
-  if (!onSelect) return el("div", { class: "row", "aria-current": current }, children);
-  const row = el("div", { class: "row clickable-row", role: "button", tabindex: "0", "aria-current": current }, children);
+  const rowClass = className ? `row ${className}` : "row";
+  if (href) return el("a", { class: rowClass, href, "aria-current": current }, children);
+  if (!onSelect) return el("div", { class: rowClass, "aria-current": current }, children);
+  const row = el("div", { class: `${rowClass} clickable-row`, role: "button", tabindex: "0", "aria-current": current }, children);
   row.addEventListener("click", () => onSelect());
   row.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" && event.key !== " ") return;

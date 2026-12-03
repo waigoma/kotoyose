@@ -82,11 +82,13 @@ function buildMessageInput(chat, addFiles) {
   };
   const sendBtn = el("button", { type: "submit", class: "btn btn-primary chat-send-btn" }, "↑");
 
-  const reasonLine = el("p", { class: "chat-selection-reason error small", role: "status", hidden: true });
+  // Why Send is blocked: a small tab on the box's top edge, so the box keeps its height.
+  const reasonLine = el("p", { class: "chat-composer-tab", role: "status", hidden: true });
 
   chat.syncSendButton = function() {
     reasonLine.textContent = validateSelection(chat.selection, chat.catalog)[0] ?? "";
     reasonLine.hidden = chat.loadingSelection || !reasonLine.textContent;
+    reasonLine.title = reasonLine.textContent;
     const action = chat.isStreaming?.() ? (chat.isStopping?.() ? "Stopping" : "Stop")
       : chat.shouldForkOnSend?.() ? "Fork & send" : "Send";
     sendBtn.setAttribute("aria-label", action);
@@ -210,11 +212,11 @@ export function mountComposer(chat) {
 
   chat.composerForm = el("form", { class: "chat-composer" },
     el("div", { class: "chat-composer-box" },
+      reasonLine,
       attachments.list,
       attachments.fileInput,
       top,
       chat.textarea,
-      row,
-      reasonLine));
+      row));
   wireComposerForm(chat, attachments.addFiles, sendBtn);
 }

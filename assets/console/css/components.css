@@ -68,6 +68,8 @@
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 500; }
 .btn-primary:hover { background: #6fd3c3; border-color: #6fd3c3; color: var(--accent-ink); }
 .btn-danger { color: var(--negative); }
+.btn-quiet { background: transparent; border-color: transparent; color: var(--text-2); }
+.btn-quiet:hover:not(:disabled) { border-color: var(--hairline); color: var(--text); }
 .btn-quiet-danger { background: transparent; border-color: transparent; color: var(--text-3); }
 .btn-quiet-danger:hover:not(:disabled) { border-color: transparent; color: var(--negative); }
 
@@ -328,6 +330,25 @@
   color: var(--text);
 }
 .tag-group .sub-title { padding: 10px 16px 0; }
+.tag-group .group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 6px;
+  border-top: 1px solid var(--hairline-soft);
+  font-size: 13px;
+  font-weight: 600;
+}
+.tag-group:first-child .group-title { border-top: 0; }
+.group-count {
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+}
 
 .table-scroll { overflow-x: auto; }
 /* ── connect & settings pages ─────────────────────── */

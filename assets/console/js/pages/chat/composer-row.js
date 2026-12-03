@@ -3,6 +3,7 @@ import { folderChipLabel } from "./selection/folder-model.js";
 import { folderPicker } from "./folder-picker.js";
 import { modelEffortMemory } from "./selection/model-efforts.js";
 import { emptyLine, menuGroup, menuRow, searchField } from "./selection-menu.js";
+import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { effortLabel } from "../../components/model-label.js";
 import {
@@ -128,7 +129,15 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
   const right = el("div", { class: "chat-selection-right" });
   row.append(left, right);
   chat.modelEfforts = modelEffortMemory();
-  const recentFolders = new Map();
+  // Kept between openings of the folder popup: each place's recent folders and the enrolled Children.
+  let childList = null;
+  const folderCache = {
+    recentFolders: new Map(),
+    children: () => childList ??= api.children().then(({ children } = {}) => children ?? [], () => {
+      childList = null;
+      return [];
+    }),
+  };
   const chips = {};
   let active = null;
   let sideIds = 0;
@@ -199,11 +208,19 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
   /**
    * The popup's optional side panel: beside the popup on wide screens, or in place of its list (with a Back
    * button) in the bottom sheet. Rows opt in with `attachSide`; → opens it, ← and Escape close it.
+   * Once open beside the popup it follows the pointer: another row with a panel switches it, a row without one
+   * closes it, and leaving popup and panel closes it shortly after unless focus is inside the panel.
    */
   function sidePanels(panel, main) {
     // Rows are rebuilt as the search changes; openers of dropped rows go with them.
     const openers = new WeakMap();
+    const previews = new WeakMap();
     let side = null;
+    let leaveTimer = null;
+    const cancelLeave = () => {
+      clearTimeout(leaveTimer);
+      leaveTimer = null;
+    };
 
     function place() {
       if (!side || panel.getAttribute("data-drilled") != null) return;
@@ -222,6 +239,7 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
     }
 
     function closeSide(returnFocus = false) {
+      cancelLeave();
       if (!side) return;
       const { node, row: owner, observer } = side;
       side = null;
@@ -285,7 +303,36 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
       owner.more = more;
       owner.node.append(more);
       openers.set(owner.option, () => open(true));
+      previews.set(owner.node, () => open(false));
+      return () => open(true);
     }
+
+    /** The menu row (or footer link) under the pointer, or null over a heading, the search or a gap. */
+    function hoveredRow(target) {
+      for (let node = target; node && node !== main; node = node.parentElement) {
+        const names = String(node.className ?? "").split(" ");
+        if (names.includes("chat-menu-row") || names.includes("chat-menu-footer")) return node;
+      }
+      return null;
+    }
+
+    main.addEventListener("pointerover", (event) => {
+      if (!side || side.drill) return;
+      const hovered = hoveredRow(event.target);
+      if (!hovered || hovered === side.row.node) return;
+      const preview = previews.get(hovered);
+      if (preview) preview();
+      else closeSide();
+    });
+    panel.addEventListener("pointerenter", cancelLeave);
+    panel.addEventListener("pointerleave", () => {
+      if (!side || side.drill) return;
+      cancelLeave();
+      leaveTimer = setTimeout(() => {
+        leaveTimer = null;
+        if (side && !side.node.contains(document.activeElement)) closeSide();
+      }, 200);
+    });
 
     // Typing in the list's search rebuilds its rows, so a panel opened from one of them closes.
     main.addEventListener("input", () => closeSide());
@@ -335,7 +382,7 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
     const main = el("div", { class: "chat-selection-main" });
     const panel = el("div", { class: `chat-selection-popup chat-selection-popup--${key}`, role: "dialog", "aria-label": TITLES[key], tabindex: "-1" }, main);
     const { attachSide, closeSide, syncSide } = sidePanels(panel, main);
-    const { initialFocus, placement, content } = PICKERS[key](chat, { apply, attachSide, closeSide, close }, recentFolders);
+    const { initialFocus, placement, content } = PICKERS[key](chat, { apply, attachSide, closeSide, close }, folderCache);
     main.append(...[content].flat().filter(Boolean));
     panel.addEventListener("focusout", (event) => {
       if (active?.panel === panel && event.relatedTarget && !slot.contains(event.relatedTarget)) dismiss();
