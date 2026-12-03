@@ -540,6 +540,8 @@ node tests/smoke/child-smoke.mjs
 
 確認する alias と内容は、環境ごとの計画ファイル (JSON) に書きます。形式は [見本](../tests/smoke/e2e-plan.example.json) を参照し、実際の alias 名を書いたファイルはリポジトリの外に置きます。デタッチ実行・再接続・キャンセル・`tool_call.input` を確認する場合は `--detach` と `--aliases` を指定します（管理認証が有効な Host では `KOTOYOSE_E2E_ADMIN_PASSWORD` または `KOTOYOSE_E2E_ADMIN_PASSWORD_FILE` を設定します）。
 
+v2.2 の委譲と並列は、管理 API だけで確認できます (計画ファイルは不要)。`--delegation --lead <orchestrator> --worker <alias>` は、orchestrator から worker への `ask_agent`・`start_agent`・`agent_status`・`cancel_agent` を流し、子の進捗がその場と記録の両方に残ること、子の会話が親を指すことを確かめます。子が承認を求める alias では `--approve` を付けると `allow_once` で答えます。worker が委譲先にない、または `kotoyose` MCP が注入されないときは SKIP です。`--parallel --aliases <a>,<b>` は、別会話の同時実行がどちらも完了すること、同じ会話への二重送信が 409 になること、付け直して最後まで読めることを確かめます。受入の通し方は [v2.2 受入の手順](acceptance/v2.2.md) にまとめています。
+
 ```sh
 KOTOYOSE_E2E_PLAN=<計画ファイル> KOTOYOSE_E2E_API_KEY_FILE=<キーのファイル> node tests/smoke/e2e-v2.mjs
 KOTOYOSE_E2E_PLAN=<計画ファイル> KOTOYOSE_E2E_API_KEY_FILE=<キーのファイル> node tests/smoke/e2e-v2.mjs --only <alias>,<alias>
