@@ -193,6 +193,12 @@ fn compose(
             "Compose is available only to agents run by an administrator".into(),
         ));
     }
+    // combo の候補は effort を自分で持つので、compose の effort は受け付けない。
+    if is_combo_name(&request.model) && request.effort.is_some() {
+        return Err(ToolError(
+            "a combo takes no effort; set it per member".into(),
+        ));
+    }
     let frame =
         team_of(config, caller).ok_or_else(|| ToolError("This agent has no team frame".into()))?;
     let approval = check_compose(config, &frame, request).map_err(ToolError)?;

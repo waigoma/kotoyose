@@ -26,6 +26,8 @@ struct Candidates {
     selection: Selection,
     /// 動かせず、または cooldown で外した候補とその理由。候補が尽きたときの 503 に並べる。
     skipped: Vec<String>,
+    /// client の turn。503 に候補の手掛かりを載せない。
+    for_client: bool,
     fixed_conversation: Option<String>,
     admitted_interaction: Option<i64>,
     /// デタッチ実行時のキャンセル通知。ガードが保留テキストを流してから終了するために渡す。
@@ -101,6 +103,7 @@ impl Candidates {
                 .as_ref()
                 .map(|run| run.skipped.clone())
                 .unwrap_or_default(),
+            for_client: execution.policy.is_some(),
             fixed_conversation: None,
             admitted_interaction: None,
             cancel: None,
@@ -385,7 +388,14 @@ impl Candidates {
                 }
             }
         }
-        Err(last_error.unwrap_or_else(|| super::chat_combo::no_members(&self.skipped).into()))
+        Err(last_error.unwrap_or_else(|| {
+            // client には、候補のモデルや cooldown の手掛かりを返さない。
+            if self.for_client {
+                super::chat_combo::generic_no_members().into()
+            } else {
+                super::chat_combo::no_members(&self.skipped).into()
+            }
+        }))
     }
 }
 
@@ -492,6 +502,7 @@ impl Candidate {
                 "capacity_exhausted" | "child_unavailable" | "authentication_failed"
             )
         {
+            // 最初のイベントの Error は retry_after を持たないので、combo の cooldown_seconds を使う。
             if code == "rate_limited"
                 && let Some(key) = &self.cooldown_key
             {

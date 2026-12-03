@@ -4,7 +4,7 @@
 use crate::error::AppError;
 use axum::http::StatusCode;
 use kotoyose_domain::{
-    Alias, Compose, ConfigV2, DomainError,
+    Alias, Compose, ConfigV2, DomainError, ModelRef,
     delegation::ComposeRequest,
     resolve::{
         Combination, adhoc_alias_name, combination_alias, combo_members, cooldown_key,
@@ -148,7 +148,8 @@ pub(crate) fn expand(
         run.targets.insert(
             name.clone(),
             RunTarget {
-                cooldown_key: cooldown_key(&member.model_ref, &connection),
+                // provider の別名 (`anthropic/x` と `claude/x`) は同じ鍵にする。
+                cooldown_key: cooldown_key(&canonical_ref(&member.model_ref), &connection),
                 request: ComposeRequest {
                     model: member.model_ref.clone(),
                     effort: member.effort.clone(),
@@ -165,6 +166,17 @@ pub(crate) fn expand(
         return Err(no_members(&run.skipped));
     }
     Ok(Some(run))
+}
+
+fn canonical_ref(model_ref: &str) -> String {
+    ModelRef::parse(model_ref)
+        .map(|parsed| parsed.canonical().to_string())
+        .unwrap_or_else(|_| model_ref.to_owned())
+}
+
+/// client 向けの 503。候補のモデルや接続の手掛かりは返さない。
+pub(crate) fn generic_no_members() -> AppError {
+    no_members(&[])
 }
 
 /// 候補が尽きたときの 503。理由があれば添える。
