@@ -220,16 +220,17 @@ await page.unroute(/\/admin\//);
 
 await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete removes conversation after reload", async () => {
   const configuredAliases = Object.keys(config.aliases || {});
-  const configuredPools = Object.keys(config.pools || {});
-  const chatAlias = chatAliasArg || process.env.KOTOYOSE_SMOKE_CHAT_ALIAS || configuredAliases[0] || configuredPools[0];
-  assert.ok(chatAlias, "the server needs at least one alias or combo (or pass --chat-alias / KOTOYOSE_SMOKE_CHAT_ALIAS)");
-  assert.ok(config.aliases?.[chatAlias] || config.pools?.[chatAlias], `alias or combo '${chatAlias}' not found on server`);
+  const chatAlias = chatAliasArg || process.env.KOTOYOSE_SMOKE_CHAT_ALIAS || configuredAliases[0];
+  assert.ok(chatAlias, "the server needs at least one alias (or pass --chat-alias / KOTOYOSE_SMOKE_CHAT_ALIAS)");
+  assert.ok(config.aliases?.[chatAlias], `alias '${chatAlias}' not found on server`);
 
   let createdKey = null;
   try {
     await go("#/chat");
-    await page.locator('[data-selection="engine"]').click();
-    await page.getByRole("dialog", { name: "Engine" }).getByRole("button", { name: chatAlias, exact: true }).first().click();
+    await page.locator('[data-selection="model"]').click();
+    const modelDialog = page.getByRole("dialog", { name: "Model" });
+    await modelDialog.getByLabel("Search models").fill(chatAlias);
+    await modelDialog.getByRole("button", { name: chatAlias, exact: true }).first().click();
 
     const messageBox = page.getByLabel("Message", { exact: true });
     const sendBtn = page.locator("button.chat-send-btn");

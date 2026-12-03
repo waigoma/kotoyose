@@ -284,7 +284,7 @@ export function mountConversation(chat) {
   chat.renderWelcome = function() {
     chat.messagesEl.replaceChildren(el("div", { class: "chat-empty" },
       el("h2", { class: "chat-empty-title" }, "Start a conversation"),
-      el("p", { class: "muted" }, "Pick an model or alias below and send a message.")));
+      el("p", { class: "muted" }, "Pick a model or alias below and send a message.")));
     chat.refreshInsights?.();
   };
 
