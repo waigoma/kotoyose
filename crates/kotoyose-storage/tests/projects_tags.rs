@@ -327,3 +327,38 @@ async fn postgres_recent_folders_distinct_latest_first() {
         .await
         .unwrap();
 }
+
+async fn exercise_project_model_and_effort_round_trip(store: &ProjectStore, prefix: &str) {
+    let name = format!("{prefix}-model");
+    let mut row = project(&name, false, 0);
+    row.model = Some("openrouter/openai/gpt-x".into());
+    row.effort = Some("high".into());
+    store.upsert(&row).await.unwrap();
+    let listed = store.list().await.unwrap();
+    let found = listed.iter().find(|row| row.name == name).unwrap();
+    assert_eq!(found.model.as_deref(), Some("openrouter/openai/gpt-x"));
+    assert_eq!(found.effort.as_deref(), Some("high"));
+}
+
+#[tokio::test]
+async fn memory_project_model_and_effort_round_trip() {
+    let store = ProjectStore::new(SessionRepository::new(StoragePool::memory()));
+    exercise_project_model_and_effort_round_trip(&store, "mem").await;
+}
+
+#[tokio::test]
+async fn postgres_project_model_and_effort_round_trip() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let prefix = format!("pg-{}", uuid::Uuid::new_v4());
+    let store = ProjectStore::new(SessionRepository::new(pool.clone()));
+    exercise_project_model_and_effort_round_trip(&store, &prefix).await;
+    sqlx::query("DELETE FROM kotoyose.projects WHERE name LIKE $1")
+        .bind(format!("{prefix}%"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}

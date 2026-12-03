@@ -100,3 +100,41 @@ async fn postgres_patch_keeps_absent_clears_null_and_dedups_grants() {
         .await
         .unwrap();
 }
+
+/// 2.1 の `engine` 列だけを持つ行は、モデル未選択として読む。
+#[tokio::test]
+async fn postgres_row_with_only_the_old_engine_column_has_no_model() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let key = format!("legacy-{}", uuid::Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO kotoyose.session_settings (conversation_key, engine) VALUES ($1, 'opus')",
+    )
+    .bind(&key)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let repo = SessionRepository::new(pool.clone());
+    let settings = repo.get_session_settings(&key).await.unwrap();
+    assert_eq!(settings.model, None);
+    // 後から選んだモデルは model 列に入り、engine 列は読まれないままになる。
+    let patched = repo
+        .patch_session_settings(
+            &key,
+            &SessionSettingsPatch {
+                model: Some(Some("claude/claude-opus-5-5".into())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(patched.model.as_deref(), Some("claude/claude-opus-5-5"));
+    sqlx::query("DELETE FROM kotoyose.session_settings WHERE conversation_key=$1")
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
+}

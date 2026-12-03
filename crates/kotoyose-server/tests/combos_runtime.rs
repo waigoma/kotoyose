@@ -7,8 +7,8 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use kotoyose_domain::{
-    Alias, AuthConfig, ComboCandidate, Compose, ConfigV2, Connection, DataPolicy, Driver, Machine,
-    Place, Placement, Pool, TurnEvent,
+    Alias, AuthConfig, ClientPolicy, ComboCandidate, Compose, ConfigV2, Connection, DataPolicy,
+    Driver, Machine, Place, Placement, Pool, Surface, TurnEvent, approval::PresetId,
 };
 use kotoyose_runtime::{AgentDriver, RuntimeError, TurnRequest, TurnStream};
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
@@ -64,7 +64,8 @@ fn combo_alias(combo: &str) -> Alias {
             effort: None,
             toolset: None,
             place: "host".into(),
-            approval: None,
+            // client の上限は Read。
+            approval: Some(PresetId::ReadOnly),
         }),
         ..Alias::default()
     }
@@ -99,18 +100,27 @@ fn config() -> ConfigV2 {
     for model in ["claude/limited", "claude/ok", "claude/other"] {
         config.models.insert(model.into(), Default::default());
     }
-    config
-        .pools
-        .insert("duo".into(), combo(&["claude/limited", "claude/ok"]));
-    config
-        .pools
-        .insert("trio".into(), combo(&["claude/limited", "claude/other"]));
-    config
-        .pools
-        .insert("solo".into(), combo(&["claude/limited"]));
-    for name in ["duo", "trio", "solo"] {
-        config.aliases.insert(name.into(), combo_alias(name));
+    // alias 名と combo 名は別にして、combo 名を直接呼べないことを確かめられるようにする。
+    for (name, models) in [
+        ("duo", vec!["claude/limited", "claude/ok"]),
+        ("trio", vec!["claude/limited", "claude/other"]),
+        ("solo", vec!["claude/limited"]),
+        // 別名の provider 表記で同じモデルを指す combo。
+        ("alias", vec!["anthropic/limited", "claude/ok"]),
+    ] {
+        let combo_name = format!("{name}-combo");
+        config.pools.insert(combo_name.clone(), combo(&models));
+        config.aliases.insert(name.into(), combo_alias(&combo_name));
     }
+    config.clients.insert(
+        "caller".into(),
+        ClientPolicy {
+            aliases: vec!["solo".into(), "duo".into()],
+            places: vec![Placement::Local],
+            max_surface: Surface::Read,
+            ..Default::default()
+        },
+    );
     config
 }
 
@@ -182,7 +192,10 @@ async fn catalog_returns_models_and_combos_without_engines() {
     let models = body["models"].as_array().unwrap();
     assert!(models.iter().any(|row| row["model_ref"] == "claude/ok"));
     let combos = body["combos"].as_array().unwrap();
-    let duo = combos.iter().find(|row| row["name"] == "duo").unwrap();
+    let duo = combos
+        .iter()
+        .find(|row| row["name"] == "duo-combo")
+        .unwrap();
     assert_eq!(duo["candidates"][1]["model"], "claude/ok");
     let alias = body["aliases"]
         .as_array()
@@ -190,8 +203,8 @@ async fn catalog_returns_models_and_combos_without_engines() {
         .iter()
         .find(|row| row["name"] == "duo")
         .unwrap();
-    assert_eq!(alias["combo"], "duo");
-    assert_eq!(alias["compose"]["model"], "duo");
+    assert_eq!(alias["combo"], "duo-combo");
+    assert_eq!(alias["compose"]["model"], "duo-combo");
 }
 
 #[tokio::test]
@@ -225,7 +238,7 @@ async fn combo_failover_shares_the_cooldown_across_combos() {
         "adhoc:claude/ok/-/host"
     );
     let body = text(response).await;
-    assert!(body.contains(r#""model_ref":"claude/ok""#) && body.contains(r#""combo":"duo""#));
+    assert!(body.contains(r#""model_ref":"claude/ok""#) && body.contains(r#""combo":"duo-combo""#));
     assert!(!body.contains("rate_limited"));
     let states = json_of(send(&app, request("GET", "/admin/pools/state", json!({}))).await).await;
     assert!(states["pools"]["local|claude/limited"]["cooldown_until"].is_string());
@@ -261,13 +274,32 @@ async fn all_members_cooling_down_is_503_with_reasons() {
     assert!(detail.contains("claude/limited: cooling down"), "{detail}");
 }
 
+fn client_request(token: &str, model: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri("http://localhost/v1/chat/completions")
+        .header("authorization", format!("Bearer {token}"))
+        .header("origin", "http://localhost")
+        .header("x-kotoyose-admin", "1")
+        .header("content-type", "application/json")
+        .header("x-conversation-key", "client-c")
+        .header("x-kotoyose-events", "1")
+        .body(Body::from(
+            json!({"model": model, "stream": true, "messages": [{"role": "user", "content": "hi"}]})
+                .to_string(),
+        ))
+        .unwrap()
+}
+
 #[tokio::test]
 async fn a_combo_name_is_not_a_callable_model_and_is_not_listed() {
     let (state, app) = state();
-    // combo 名そのものは alias ではないので 404。
-    let response = send(&app, named("nonexistent-combo")).await;
+    // 実在する combo 名は alias ではないので、管理 API でも client でも 404。
+    let response = send(&app, named("duo-combo")).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    let (_, key) = state.api_keys.create("k", None).await.unwrap();
+    let (_, key) = state.api_keys.create("k", Some("caller")).await.unwrap();
+    let response = send(&app, client_request(&key, "duo-combo")).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let listing = Request::builder()
         .uri("http://localhost/v1/models")
         .header("authorization", format!("Bearer {key}"))
@@ -276,9 +308,70 @@ async fn a_combo_name_is_not_a_callable_model_and_is_not_listed() {
     let body = json_of(send(&app, listing).await).await;
     let ids: Vec<_> = body["data"]
         .as_array()
-        .map(|rows| rows.iter().map(|row| row["id"].clone()).collect())
-        .unwrap_or_default();
-    assert!(!ids.contains(&json!("duo-combo")));
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].clone())
+        .collect();
+    assert!(ids.contains(&json!("duo")), "{ids:?}");
+    assert!(!ids.contains(&json!("duo-combo")), "{ids:?}");
+}
+
+#[tokio::test]
+async fn provider_aliases_share_one_cooldown_key_across_combos() {
+    let (state, app) = state();
+    // `anthropic/limited` は使用上限に当たり、正規名 `claude/limited` の鍵で cooldown に入る。
+    let first = send(&app, named("alias")).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let _ = text(first).await;
+    {
+        let states = state.pool_state.read().await;
+        assert!(states["local|claude/limited"].cooldown_until.is_some());
+        assert!(!states.keys().any(|key| key.contains("anthropic")));
+    }
+    // `claude/limited` を持つ別の combo は、先頭を飛ばす。
+    let second = send(&app, named("trio")).await;
+    assert_eq!(
+        second.headers()["x-resolved-model"],
+        "adhoc:claude/other/-/host"
+    );
+}
+
+#[tokio::test]
+async fn an_unauthorized_client_gets_403_before_any_combo_detail() {
+    let (state, app) = state();
+    let (_, key) = state.api_keys.create("k", Some("caller")).await.unwrap();
+    // trio は client の許可にない。cooldown で候補が尽きる状態でも、理由は見せない。
+    let _ = text(send(&app, named("solo")).await).await;
+    let response = send(&app, client_request(&key, "trio")).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn client_503_is_generic_while_admin_503_lists_reasons() {
+    let (state, app) = state();
+    let (_, key) = state.api_keys.create("k", Some("caller")).await.unwrap();
+    let _ = text(send(&app, named("solo")).await).await;
+    let response = send(&app, client_request(&key, "solo")).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        json_of(response).await["detail"],
+        "no available combo members"
+    );
+    let admin = send(&app, named("solo")).await;
+    assert_eq!(admin.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let detail = json_of(admin).await["detail"].as_str().unwrap().to_owned();
+    assert!(detail.contains("claude/limited"), "{detail}");
+}
+
+#[tokio::test]
+async fn a_client_stream_never_carries_run_target() {
+    let (state, app) = state();
+    let (_, key) = state.api_keys.create("k", Some("caller")).await.unwrap();
+    let response = send(&app, client_request(&key, "duo")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = text(response).await;
+    assert!(body.contains("hello"), "{body}");
+    assert!(!body.contains("run_target"), "{body}");
 }
 
 #[tokio::test]

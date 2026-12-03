@@ -424,6 +424,69 @@ async fn list_shows_cards_with_efforts_and_the_team_frame() {
     );
 }
 
+/// combo の候補として動く親は、保存された alias を持たない。toolset の team と delegates を候補の組み合わせから引き直す。
+#[tokio::test]
+async fn a_combo_candidate_parent_keeps_the_toolset_team_and_delegates() {
+    let h = harness();
+    let parent = h.parent("combo-parent", false);
+    let grant = h
+        .state
+        .delegation
+        .issue(GrantSpec {
+            owner: "admin".into(),
+            policy: None,
+            parent_alias: "adhoc:openai/m-fast/coding/host".into(),
+            parent_conversation_key: "combo-parent".into(),
+            approvals: false,
+            parent_compose: Some(ComposeRequest {
+                model: "openai/m-fast".into(),
+                effort: None,
+                toolset: Some("coding".into()),
+                place: "host".into(),
+                approval: None,
+            }),
+            origin: TurnOrigin::Direct,
+        })
+        .unwrap();
+    h.state.delegation.attach(&grant, parent.turn.clone());
+    let listed = h
+        .state
+        .delegation
+        .list(&h.state, &Caller::Grant(grant))
+        .await
+        .unwrap();
+    assert_eq!(listed["team"]["models"][0]["model_ref"], "openai/m-fast");
+    let names: Vec<_> = listed["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|agent| agent["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(names.contains(&"worker".to_owned()), "{names:?}");
+}
+
+#[tokio::test]
+async fn composing_a_combo_with_an_effort_is_refused() {
+    let h = harness();
+    let parent = h.parent("parent", false);
+    let call = AgentCall {
+        effort: None,
+        ..named("ignored", "task")
+    };
+    let call = AgentCall {
+        target: Target::Compose(ComposeRequest {
+            model: "grp".into(),
+            effort: Some("low".into()),
+            toolset: Some("work".into()),
+            place: "host".into(),
+            approval: None,
+        }),
+        ..call
+    };
+    let message = error(h.ask(&parent.caller(), call).await);
+    assert!(message.contains("a combo takes no effort"), "{message}");
+}
+
 #[tokio::test]
 async fn compose_within_frame_runs_adhoc_child_and_mirrors_compose() {
     let h = harness();
