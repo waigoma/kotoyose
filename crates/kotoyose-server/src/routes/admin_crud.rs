@@ -1,4 +1,5 @@
 use super::chat::require_admin_csrf;
+use super::tags::warn_tag_failure;
 use crate::{auth::RequireAdmin, error::AppError, state::AppState};
 use axum::{
     Json,
@@ -11,10 +12,15 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
 /// 項目の削除後に、その項目のタグも消す。タグを持てない種類 (pool・engine・place) は `None`。
-async fn cascade_tags(state: &AppState, kind: Option<TagKind>, name: &str) -> Result<(), AppError> {
-    match kind {
-        Some(kind) => Ok(state.tags.delete_entity(kind, name).await?),
-        None => Ok(()),
+/// 設定の削除は済んでいるので、タグの失敗は記録だけして削除の成功を返す。
+async fn cascade_tags(state: &AppState, kind: Option<TagKind>, name: &str) {
+    if let Some(kind) = kind {
+        warn_tag_failure(
+            state.tags.delete_entity(kind, name).await,
+            "delete",
+            kind,
+            name,
+        );
     }
 }
 
@@ -41,7 +47,7 @@ macro_rules! crud {
             let mut config=guard.clone();
             if config.$field.remove(&name).is_none() { return Err(AppError::new(StatusCode::NOT_FOUND,"entry not found")); }
             *guard = state.commit_config(config).await?;
-            cascade_tags(&state, $tags, &name).await?;
+            cascade_tags(&state, $tags, &name).await;
             Ok(Json(json!({"status":"ok"})))
         }
     }
@@ -79,8 +85,8 @@ pub async fn delete_mcp(
         return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
     }
     *guard = state.commit_config(config).await?;
-    state.tags.delete_entity(TagKind::Mcp, &name).await?;
     state.mcp_status.write().await.invalidate(&name);
+    cascade_tags(&state, Some(TagKind::Mcp), &name).await;
     Ok(Json(json!({"status":"ok"})))
 }
 

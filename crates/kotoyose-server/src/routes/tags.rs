@@ -7,6 +7,7 @@ use axum::{
     http::{StatusCode, request::Parts},
 };
 use kotoyose_domain::{ConfigV2, DomainError, TagKind, normalize_tags};
+use kotoyose_storage::StorageError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
@@ -28,6 +29,25 @@ fn entity_exists(config: &ConfigV2, kind: TagKind, name: &str) -> bool {
         TagKind::Skill => config.skills.contains_key(name),
         TagKind::Toolset => config.toolsets.contains_key(name),
         TagKind::Alias => config.aliases.contains_key(name),
+    }
+}
+
+/// 設定の保存の後に行うタグの付随処理の失敗を記録する。設定はもう保存済みなので、呼び出し元は成功を返す。
+/// `operation` は記録の種類 (`delete` / `rename`)。
+pub(crate) fn warn_tag_failure(
+    result: Result<(), StorageError>,
+    operation: &'static str,
+    kind: TagKind,
+    name: &str,
+) {
+    if let Err(error) = result {
+        tracing::warn!(
+            operation,
+            kind = kind.as_str(),
+            name,
+            error = %error,
+            "tags were not updated after the config change"
+        );
     }
 }
 
@@ -64,10 +84,14 @@ pub async fn put(
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
     let kind = parse_kind(&kind)?;
-    if !entity_exists(&*state.config.read().await, kind, &name) {
+    // 項目の確認から保存までを設定の読み取りロックの中で行う。同時の削除は書き込みロックを待つので、
+    // 消えた項目にタグが残ることはない。
+    let config = state.config.read().await;
+    if !entity_exists(&config, kind, &name) {
         return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
     }
     let tags = normalize(body.tags)?;
     state.tags.replace(kind, &name, &tags).await?;
+    drop(config);
     Ok(Json(json!({ "tags": tags })))
 }

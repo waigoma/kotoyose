@@ -1,5 +1,6 @@
 //! MCP の一覧 (伏せ字付き)、接続確認、直接値の Secrets への移行。
 use super::chat::require_admin_csrf;
+use super::tags::warn_tag_failure;
 use crate::{auth::RequireAdmin, error::AppError, mcp, state::AppState};
 use axum::{
     Json,
@@ -134,30 +135,42 @@ pub async fn rename(
         return Err(AppError::new(StatusCode::CONFLICT, "target already exists"));
     }
     next.mcps.insert(body.name.clone(), server);
-    let mut updated_aliases = Vec::new();
-    for (alias_name, alias) in &mut next.aliases {
-        if alias.mcps.iter().any(|reference| reference == &name) {
-            for reference in &mut alias.mcps {
-                if reference == &name {
-                    *reference = body.name.clone();
-                }
-            }
-            updated_aliases.push(alias_name.clone());
-        }
-    }
-    // toolset の参照も同じ書き込みで移す。参照のある項目を改名しても 422 にしない。
-    rewrite_toolset_refs(&mut next, ToolsetRef::Mcp, &name, &body.name);
+    // alias と toolset の参照も同じ書き込みで移す。参照のある項目を改名しても 422 にしない。
+    let updated_aliases = rename_mcp_refs(&mut next, &name, &body.name);
     *guard = state.commit_config(next).await?;
-    state
-        .tags
-        .rename_entity(TagKind::Mcp, &name, &body.name)
-        .await?;
     state.mcp_status.write().await.invalidate(&name);
     state.mcp_status.write().await.invalidate(&body.name);
     state.provider_cache.write().await.clear();
+    warn_tag_failure(
+        state
+            .tags
+            .rename_entity(TagKind::Mcp, &name, &body.name)
+            .await,
+        "rename",
+        TagKind::Mcp,
+        &name,
+    );
     Ok(Json(
         json!({"status":"ok", "name":body.name, "updated_aliases":updated_aliases}),
     ))
+}
+
+/// MCP の改名に伴う参照の書き換え。alias の `mcps` と toolset の `mcps` を同じ設定の中で `from` から `to` へ移し、
+/// 参照を直した alias の名前を返す。
+fn rename_mcp_refs(config: &mut ConfigV2, from: &str, to: &str) -> Vec<String> {
+    let mut updated_aliases = Vec::new();
+    for (alias_name, alias) in &mut config.aliases {
+        let mut touched = false;
+        for reference in alias.mcps.iter_mut().filter(|reference| *reference == from) {
+            *reference = to.to_owned();
+            touched = true;
+        }
+        if touched {
+            updated_aliases.push(alias_name.clone());
+        }
+    }
+    rewrite_toolset_refs(config, ToolsetRef::Mcp, from, to);
+    updated_aliases
 }
 
 #[derive(Deserialize)]

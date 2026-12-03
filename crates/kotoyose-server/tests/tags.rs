@@ -8,9 +8,10 @@ use axum::{
 use http_body_util::BodyExt;
 use kotoyose_domain::ConfigV2;
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
-use kotoyose_storage::StoragePool;
+use kotoyose_storage::{LibraryKind, StoragePool, TagStore};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use sqlx::postgres::PgPoolOptions;
+use std::{sync::Arc, time::Duration};
 use tower::ServiceExt;
 
 /// admin:test-token の Basic 認証。
@@ -39,14 +40,32 @@ aliases:
   dev: {compose: {engine: opus, place: host, toolset: coding}}
 ";
 
-fn app() -> (Arc<AppState>, Router) {
-    let state = AppState::new(
+fn new_state() -> Arc<AppState> {
+    AppState::new(
         ConfigV2::from_yaml_str(FIXTURE).unwrap(),
         None,
         StoragePool::memory(),
         AdminAuthConfig::new("admin", Some("test-token".into())),
         None,
-    );
+    )
+}
+
+fn app() -> (Arc<AppState>, Router) {
+    let state = new_state();
+    (state.clone(), build_router(state))
+}
+
+/// タグの保存だけが失敗する状態。接続先は到達できないポストグレスで、最初の利用で失敗する。
+/// 設定・ライブラリはメモリのまま動く。
+fn app_with_failing_tags() -> (Arc<AppState>, Router) {
+    let mut state = new_state();
+    let pool = PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(200))
+        .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+        .unwrap();
+    Arc::get_mut(&mut state)
+        .expect("a fresh state has one owner")
+        .tags = Arc::new(TagStore::new(pool));
     (state.clone(), build_router(state))
 }
 
@@ -257,4 +276,90 @@ async fn library_renames_rewrite_toolset_references() {
         vec!["review2".to_owned()]
     );
     assert_eq!(config.toolsets["coding"].skills, vec!["git2".to_owned()]);
+}
+
+#[tokio::test]
+async fn failing_tag_store_does_not_fail_an_alias_delete() {
+    let (state, app) = app_with_failing_tags();
+    let (status, _) = send(&app, "DELETE", "/admin/aliases/dev", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!state.config.read().await.aliases.contains_key("dev"));
+}
+
+#[tokio::test]
+async fn failing_tag_store_does_not_fail_an_mcp_delete() {
+    let (state, app) = app_with_failing_tags();
+    let (status, _) = send(&app, "DELETE", "/admin/mcps/spare", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!state.config.read().await.mcps.contains_key("spare"));
+}
+
+#[tokio::test]
+async fn failing_tag_store_does_not_fail_an_mcp_rename() {
+    let (state, app) = app_with_failing_tags();
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/admin/mcps/github/rename",
+        Some(json!({"name": "gh"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let config = state.config.read().await;
+    assert!(config.mcps.contains_key("gh"));
+    assert_eq!(config.toolsets["coding"].mcps, vec!["gh".to_owned()]);
+}
+
+#[tokio::test]
+async fn failing_tag_store_does_not_fail_a_library_rename_and_documents_move() {
+    let (state, app) = app_with_failing_tags();
+    state
+        .library
+        .replace_all(
+            LibraryKind::Prompts,
+            "review",
+            &[(String::new(), "body".into())],
+        )
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/admin/library/prompts/review/rename",
+        Some(json!({"name": "review2"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["moved_documents"], 1);
+    let moved = state
+        .library
+        .list_files(LibraryKind::Prompts, "review2")
+        .await
+        .unwrap();
+    assert_eq!(moved.len(), 1);
+}
+
+#[tokio::test]
+async fn failing_tag_store_does_not_fail_a_library_delete_and_documents_go() {
+    let (state, app) = app_with_failing_tags();
+    state
+        .library
+        .replace_all(
+            LibraryKind::Prompts,
+            "notes",
+            &[(String::new(), "body".into())],
+        )
+        .await
+        .unwrap();
+    let (status, body) = send(&app, "DELETE", "/admin/prompts/notes", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deleted_documents"], 1);
+    assert!(
+        state
+            .library
+            .list_files(LibraryKind::Prompts, "notes")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

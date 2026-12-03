@@ -4,6 +4,7 @@
 //! リンク型は設定が参照するファイルを読み書きする。設定と本文の両方を変える操作は
 //! 設定の書き込みロックを保持したまま行い、途中で失敗したら本文側を元に戻す。
 use super::chat::require_admin_csrf;
+use super::tags::warn_tag_failure;
 use crate::{
     auth::RequireAdmin,
     error::AppError,
@@ -470,10 +471,15 @@ pub async fn rename(
             return Err(error);
         }
     };
-    state
-        .tags
-        .rename_entity(tag_kind(kind), &name, &body.name)
-        .await?;
+    warn_tag_failure(
+        state
+            .tags
+            .rename_entity(tag_kind(kind), &name, &body.name)
+            .await,
+        "rename",
+        tag_kind(kind),
+        &name,
+    );
     Ok(Json(
         json!({"status": "ok", "name": body.name, "moved_documents": moved}),
     ))
@@ -623,7 +629,6 @@ async fn delete_entry(
         return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
     }
     *guard = state.commit_config(next).await?;
-    state.tags.delete_entity(tag_kind(kind), &name).await?;
     let deleted = match state.library.delete_all(kind, &name).await {
         Ok(count) => count,
         Err(error) => {
@@ -631,6 +636,12 @@ async fn delete_entry(
             0
         }
     };
+    warn_tag_failure(
+        state.tags.delete_entity(tag_kind(kind), &name).await,
+        "delete",
+        tag_kind(kind),
+        &name,
+    );
     Ok(Json(json!({"status":"ok","deleted_documents":deleted})))
 }
 

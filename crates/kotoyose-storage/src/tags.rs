@@ -4,17 +4,24 @@ use crate::{
     StoragePool,
     error::{Result, StorageError},
 };
-use kotoyose_domain::{TagKind, normalize_tags};
+use kotoyose_domain::{TAG_MAX_COUNT, TagKind};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
-/// 改名先の既存タグを先に並べ、同じタグ (綴りだけ違うもの) は最初の綴りを残して一つにまとめる。
-/// 件数の上限を超えたら保存しない。
-fn merge_tags(existing: Vec<String>, moved: Vec<String>) -> Result<Vec<String>> {
-    normalize_tags(existing.into_iter().chain(moved).collect())
-        .map_err(|_| StorageError::Invalid("merged tag list exceeds the limit"))
+/// 改名先の既存タグを先に並べ、移動するタグを後ろにつける。同じタグ (綴りだけ違うもの) は
+/// 最初の綴りを残して一つにまとめる。統合後が上限 (16 件) を超えたら、先頭から 16 件だけ残す。
+/// 改名は設定の改名の後に行う付随処理で取り消せないため、ここでは失敗させない。
+fn merge_tags(existing: Vec<String>, moved: Vec<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    existing
+        .into_iter()
+        .chain(moved)
+        .map(|tag| tag.trim().to_owned())
+        .filter(|tag| seen.insert(tag.to_lowercase()))
+        .take(TAG_MAX_COUNT)
+        .collect()
 }
 
 /// 種類ごとに、項目名から並べ替え済みのタグ一覧へ写す。
@@ -121,7 +128,7 @@ impl TagStore {
         Ok(())
     }
 
-    /// 改名先が既にタグを持つときは統合する (同じタグは最初の綴りを残す)。同じ名前なら何もしない。
+    /// 改名先が既にタグを持つときは統合する (同じタグは最初の綴りを残し、統合後は先頭 16 件まで)。同じ名前なら何もしない。
     pub async fn rename_entity(&self, kind: TagKind, from: &str, to: &str) -> Result<()> {
         if from == to {
             return Ok(());
@@ -143,7 +150,7 @@ impl TagStore {
                     .bind(to)
                     .fetch_all(&mut *tx)
                     .await?;
-            let merged = merge_tags(existing, moved)?;
+            let merged = merge_tags(existing, moved);
             sqlx::query("DELETE FROM kotoyose.tags WHERE kind = $1 AND name IN ($2, $3)")
                 .bind(kind.as_str())
                 .bind(from)
@@ -168,7 +175,7 @@ impl TagStore {
         };
         let to_key = (kind, to.to_owned());
         let existing = memory.get(&to_key).cloned().unwrap_or_default();
-        let merged = merge_tags(existing, moved)?;
+        let merged = merge_tags(existing, moved);
         memory.remove(&from_key);
         memory.insert(to_key, merged);
         Ok(())

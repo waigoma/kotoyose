@@ -27,6 +27,29 @@ async fn exercise_rename_merge_keeps_first_spelling(store: &TagStore, prefix: &s
     assert!(!all[&TagKind::Mcp].contains_key(&from));
 }
 
+/// 統合後が 16 件を超えるときは、改名は失敗せず、並べ替え後の先頭 16 件を残す。
+async fn exercise_rename_merge_keeps_first_sixteen(store: &TagStore, prefix: &str) {
+    let from = format!("{prefix}-from");
+    let to = format!("{prefix}-to");
+    let existing: Vec<String> = (0..10).map(|n| format!("e{n}")).collect();
+    let moved: Vec<String> = (0..10).map(|n| format!("m{n}")).collect();
+    store.replace(TagKind::Mcp, &to, &existing).await.unwrap();
+    store.replace(TagKind::Mcp, &from, &moved).await.unwrap();
+    store.rename_entity(TagKind::Mcp, &from, &to).await.unwrap();
+
+    let all = store.all().await.unwrap();
+    let mut expected = existing.clone();
+    expected.extend(moved.iter().take(6).cloned());
+    assert_eq!(&all[&TagKind::Mcp][&to], &expected);
+    assert!(!all[&TagKind::Mcp].contains_key(&from));
+}
+
+#[tokio::test]
+async fn memory_rename_merge_keeps_first_sixteen() {
+    let store = TagStore::new(StoragePool::memory());
+    exercise_rename_merge_keeps_first_sixteen(&store, "mem16").await;
+}
+
 #[tokio::test]
 async fn memory_rename_merge_keeps_first_spelling() {
     let store = TagStore::new(StoragePool::memory());
@@ -34,17 +57,18 @@ async fn memory_rename_merge_keeps_first_spelling() {
 }
 
 #[tokio::test]
-async fn postgres_rename_merge_keeps_first_spelling() {
+async fn postgres_rename_merges_keep_the_documented_rules() {
     let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
         return;
     };
     let pool = sqlx::PgPool::connect(&url).await.unwrap();
     init_schema(&pool).await.unwrap();
-    let prefix = format!("pg-{}", uuid::Uuid::new_v4());
+    let base = format!("pg-{}", uuid::Uuid::new_v4());
     let store = TagStore::new(pool.clone());
-    exercise_rename_merge_keeps_first_spelling(&store, &prefix).await;
+    exercise_rename_merge_keeps_first_spelling(&store, &format!("{base}-a")).await;
+    exercise_rename_merge_keeps_first_sixteen(&store, &format!("{base}-b")).await;
     sqlx::query("DELETE FROM kotoyose.tags WHERE name LIKE $1")
-        .bind(format!("{prefix}%"))
+        .bind(format!("{base}%"))
         .execute(&pool)
         .await
         .unwrap();
