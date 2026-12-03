@@ -51,6 +51,7 @@ pub fn suggest_components(config: &ConfigV2) -> Suggestion {
                         effort: alias.reasoning_effort.clone(),
                         efforts: Vec::new(),
                         context_window: None,
+                        cost: None,
                         connections: Vec::new(),
                     },
                 );
@@ -85,6 +86,7 @@ pub fn suggest_components(config: &ConfigV2) -> Suggestion {
             skills: alias.skills.clone(),
             skills_mode: alias.skills_mode,
             delegates: alias.delegates.clone(),
+            team: alias.team.clone(),
             ..Toolset::default()
         };
         let toolset = (toolset != Toolset::default())

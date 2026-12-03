@@ -2,6 +2,7 @@ mod alias_serde;
 pub mod approval;
 pub mod components;
 pub mod config;
+pub mod delegation;
 pub mod error;
 pub mod events;
 pub mod policy;

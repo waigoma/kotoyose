@@ -91,6 +91,7 @@ fn config(host_roots: &[String]) -> ConfigV2 {
             efforts: Vec::new(),
             context_window: None,
             connections: Vec::new(),
+            cost: None,
         },
     );
     config.toolsets.insert("coding".into(), Toolset::default());

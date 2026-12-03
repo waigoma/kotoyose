@@ -1,4 +1,8 @@
-use crate::{Placement, SkillsMode, approval::PresetId, config::valid_slug};
+use crate::{
+    Placement, SkillsMode,
+    approval::{DEFAULT_PRESET, PresetId},
+    config::valid_slug,
+};
 use serde::{Deserialize, Serialize};
 
 /// モデルと利用可能な接続の指定。
@@ -17,6 +21,9 @@ pub struct Engine {
     pub efforts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// 委譲先の選択に使う相対的なコスト。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Cost>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connections: Vec<String>,
 }
@@ -39,6 +46,34 @@ pub struct Toolset {
     pub delegates: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<PresetId>,
+    /// 組み合わせによる委譲を許可する範囲。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<TeamFrame>,
+}
+
+/// モデルの相対的なコスト。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cost {
+    Low,
+    Medium,
+    High,
+}
+
+/// 組み合わせによる委譲で選べるコンポーネントと承認の上限。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamFrame {
+    pub engines: Vec<String>,
+    pub toolsets: Vec<String>,
+    pub places: Vec<String>,
+    /// 省略時はドメイン既定の承認プリセット。
+    #[serde(default = "default_preset")]
+    pub max_approval: PresetId,
+}
+
+fn default_preset() -> PresetId {
+    DEFAULT_PRESET
 }
 
 /// マシン上の実行場所と作業ディレクトリの境界。

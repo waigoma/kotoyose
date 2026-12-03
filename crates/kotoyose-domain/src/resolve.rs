@@ -122,10 +122,7 @@ pub fn combination_alias(
             .ok_or_else(|| invalid("unknown toolset reference"))?,
         None => &empty,
     };
-    let preset = selection
-        .approval
-        .or(toolset.approval)
-        .unwrap_or(DEFAULT_PRESET);
+    let preset = effective_preset(selection.approval, toolset.approval);
     Ok(Alias {
         connection,
         model: engine.model.clone(),
@@ -139,6 +136,7 @@ pub fn combination_alias(
         skills: toolset.skills.clone(),
         skills_mode: toolset.skills_mode,
         delegates: toolset.delegates.clone(),
+        team: toolset.team.clone(),
         approval_preset: Some(preset),
         surface: ApprovalPolicy::preset(preset).ceiling,
         approval: ApprovalMode::Auto,
@@ -196,10 +194,9 @@ impl ConfigV2 {
         !self.engines.is_empty()
             || !self.toolsets.is_empty()
             || !self.places.is_empty()
-            || self
-                .aliases
-                .values()
-                .any(|alias| alias.compose.is_some() || alias.approval_preset.is_some())
+            || self.aliases.values().any(|alias| {
+                alias.compose.is_some() || alias.approval_preset.is_some() || alias.team.is_some()
+            })
     }
 }
 
@@ -239,6 +236,10 @@ pub fn engine_place_matrix(
             (engine.clone(), places)
         })
         .collect()
+}
+
+pub(crate) fn effective_preset(requested: Option<PresetId>, toolset: Option<PresetId>) -> PresetId {
+    requested.or(toolset).unwrap_or(DEFAULT_PRESET)
 }
 
 fn invalid(message: &str) -> DomainError {
