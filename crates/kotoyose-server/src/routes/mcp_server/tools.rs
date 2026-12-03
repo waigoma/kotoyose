@@ -232,3 +232,15 @@ mod tests {
         assert_eq!(call.arguments, json!({}));
     }
 }
+
+#[cfg(test)]
+mod approval_free {
+    use super::Tool;
+
+    /// 承認を省く道具の一覧 (domain) と、公開する道具の名前が一致する。
+    #[test]
+    fn published_tools_match_the_approval_free_list() {
+        let names: Vec<&str> = Tool::ALL.iter().map(|tool| tool.name()).collect();
+        assert_eq!(names, kotoyose_domain::delegation::DELEGATION_TOOLS);
+    }
+}

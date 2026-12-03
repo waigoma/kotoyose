@@ -524,18 +524,16 @@ pub(super) async fn acp_permission(
     tool: &Value,
 ) -> Result<bool, RuntimeError> {
     let title = text(tool, "title");
-    if acp_mcp_tool(&title).is_some_and(|(server, name)| is_reserved_delegation_tool(server, name))
+    let kind = text(tool, "kind");
+    // ACP は MCP の出所を title でしか示さない。title は表示用なので、名前の完全一致に加え、
+    // 実行・編集などの分類を持つ道具は対象にしない (偽の title で承認を省かせない)。
+    if matches!(kind.as_str(), "" | "other")
+        && acp_mcp_tool(&title)
+            .is_some_and(|(server, name)| is_reserved_delegation_tool(req, server, name))
     {
         return Ok(true);
     }
-    permission(
-        req,
-        tx,
-        &text(tool, "toolCallId"),
-        &title,
-        &text(tool, "kind"),
-    )
-    .await
+    permission(req, tx, &text(tool, "toolCallId"), &title, &kind).await
 }
 
 #[cfg(test)]

@@ -10,6 +10,15 @@ use std::collections::{BTreeMap, BTreeSet};
 /// サーバーが委譲用に確保する MCP 名。
 pub const RESERVED_MCP: &str = "kotoyose";
 
+/// 予約 MCP `kotoyose` が公開する道具の名前。承認を省いてよいのはこの名前だけ。
+pub const DELEGATION_TOOLS: [&str; 5] = [
+    "list_agents",
+    "ask_agent",
+    "start_agent",
+    "agent_status",
+    "cancel_agent",
+];
+
 /// チームの範囲内で実行する一時的な組み合わせ。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -118,8 +118,13 @@ fn legacy_auto_allows(surface: Surface, kind: &str) -> bool {
 }
 
 /// server が注入した予約 MCP のツールか。予約名は利用者が設定できない (検証で拒否)。
-pub(crate) fn is_reserved_delegation_tool(server: &str, tool: &str) -> bool {
-    server == kotoyose_domain::delegation::RESERVED_MCP && !tool.is_empty()
+pub(crate) fn is_reserved_delegation_tool(req: &TurnRequest, server: &str, tool: &str) -> bool {
+    use kotoyose_domain::delegation::{DELEGATION_TOOLS, RESERVED_MCP};
+    // 利用者は予約名の MCP を定義できないので、この名前の MCP があればサーバーが足したもの。
+    // 道具名は公開している 5 つに完全一致したときだけ許可する。
+    server == RESERVED_MCP
+        && req.mcps.contains_key(RESERVED_MCP)
+        && DELEGATION_TOOLS.contains(&tool)
 }
 
 /// Claude のツール名 `mcp__<server>__<tool>` を分解する。

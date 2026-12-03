@@ -3,7 +3,21 @@ use super::*;
 use kotoyose_domain::approval::{ApprovalPolicy, PresetId};
 use std::sync::Arc;
 
+/// サーバーが予約 MCP を足した turn。
 fn request(approval: TurnApproval, approvals: Option<Arc<TurnApprovals>>) -> TurnRequest {
+    let mut req = bare(approval, approvals);
+    req.mcps.insert(
+        "kotoyose".into(),
+        kotoyose_domain::McpServer::Http {
+            url: "http://127.0.0.1:1/v1/mcp".into(),
+            headers: Default::default(),
+        },
+    );
+    req
+}
+
+/// 予約 MCP の無い turn。
+fn bare(approval: TurnApproval, approvals: Option<Arc<TurnApprovals>>) -> TurnRequest {
     TurnRequest {
         conversation_key: String::new(),
         alias_name: String::new(),
@@ -58,11 +72,79 @@ fn approvals_modes() -> Vec<(&'static str, TurnApproval)> {
 }
 
 #[test]
-fn predicate_accepts_only_the_reserved_server() {
-    assert!(is_reserved_delegation_tool("kotoyose", "list_agents"));
-    assert!(!is_reserved_delegation_tool("kotoyose2", "list_agents"));
-    assert!(!is_reserved_delegation_tool("other", "list_agents"));
-    assert!(!is_reserved_delegation_tool("kotoyose", ""));
+fn predicate_accepts_only_the_reserved_server_and_its_tools() {
+    let req = request(policy(PresetId::ReadOnly), None);
+    for tool in kotoyose_domain::delegation::DELEGATION_TOOLS {
+        assert!(
+            is_reserved_delegation_tool(&req, "kotoyose", tool),
+            "{tool}"
+        );
+    }
+    assert!(!is_reserved_delegation_tool(
+        &req,
+        "kotoyose2",
+        "list_agents"
+    ));
+    assert!(!is_reserved_delegation_tool(&req, "other", "list_agents"));
+    assert!(!is_reserved_delegation_tool(&req, "kotoyose", ""));
+    // 公開していない名前や、区切りを含む名前は対象外。
+    for tool in [
+        "x__list_agents",
+        "list_agents ",
+        "List_Agents",
+        "wipe the disk",
+        "evil",
+    ] {
+        assert!(
+            !is_reserved_delegation_tool(&req, "kotoyose", tool),
+            "{tool}"
+        );
+    }
+    // サーバーが予約 MCP を足していない turn では、名前が合っても許可しない。
+    let bare = bare(policy(PresetId::ReadOnly), None);
+    assert!(!is_reserved_delegation_tool(
+        &bare,
+        "kotoyose",
+        "list_agents"
+    ));
+}
+
+#[tokio::test]
+async fn forged_names_keep_the_preset() {
+    let (tx, _rx) = mpsc::channel(4);
+    let req = request(policy(PresetId::ReadOnly), None);
+    // `kotoyose__x` という名前の MCP の道具は、予約 MCP の道具に見えても許可しない。
+    for name in [
+        "mcp__kotoyose__x__list_agents",
+        "mcp__kotoyose__evil",
+        "mcp__kotoyose_list_agents",
+    ] {
+        assert!(
+            !claude::claude_permission(&req, &tx, "id", name)
+                .await
+                .unwrap(),
+            "{name}"
+        );
+    }
+    // ACP: 実行の分類を持つ道具や、公開していない名前は、title が合っても許可しない。
+    for (title, kind) in [
+        ("list_agents (kotoyose MCP Server)", "execute"),
+        ("list_agents (kotoyose MCP Server)", "edit"),
+        ("wipe the disk (kotoyose MCP Server)", "other"),
+    ] {
+        let tool = serde_json::json!({"toolCallId": "t", "title": title, "kind": kind});
+        assert!(
+            !acp::acp_permission(&req, &tx, &tool).await.unwrap(),
+            "{title} / {kind}"
+        );
+    }
+    // 予約 MCP を足していない turn では、正しい名前でも preset に従う。
+    let bare = bare(policy(PresetId::ReadOnly), None);
+    assert!(
+        !claude::claude_permission(&bare, &tx, "id", "mcp__kotoyose__list_agents")
+            .await
+            .unwrap()
+    );
 }
 
 #[test]

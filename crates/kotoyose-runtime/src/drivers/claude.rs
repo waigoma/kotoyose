@@ -503,7 +503,8 @@ pub(super) async fn claude_permission(
     id: &str,
     name: &str,
 ) -> Result<bool, RuntimeError> {
-    if claude_mcp_tool(name).is_some_and(|(server, tool)| is_reserved_delegation_tool(server, tool))
+    if claude_mcp_tool(name)
+        .is_some_and(|(server, tool)| is_reserved_delegation_tool(req, server, tool))
     {
         return Ok(true);
     }
