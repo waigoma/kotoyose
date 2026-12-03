@@ -104,6 +104,8 @@ fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
     json!({
         "presets": presets,
         "default_preset": DEFAULT_PRESET,
+        // Console は管理者で、client の上限を持たない。承認のプリセットは全て選べる。
+        "allow_full": true,
         "tool_classes": ToolClass::ALL,
         "effort_steps": EFFORT_STEPS.into_iter().map(|(driver, steps)| {
             (json!(driver).as_str().expect("driver serializes as a string").to_owned(), steps)

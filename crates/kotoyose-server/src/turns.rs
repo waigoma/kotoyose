@@ -235,6 +235,12 @@ fn is_terminal(event: &TurnEvent) -> bool {
     matches!(event, TurnEvent::Done { .. } | TurnEvent::Error { .. })
 }
 
+/// 回答待ちの承認要求と、それを持つターンの会話。
+pub(crate) struct AwaitedApproval {
+    pub conversation_key: String,
+    pub tool_kind: String,
+}
+
 type ConversationKey = (String, String);
 
 /// ターンを購読者から独立して実行するレジストリ。
@@ -371,6 +377,32 @@ impl TurnRegistry {
                 || turn.meta.conversation_key != conversation_key
                 || turn.progress.lock().unwrap().terminal.is_none()
         });
+    }
+
+    /// 承認要求 `request_id` を回答待ちで持つ実行中ターンの会話キーと要求の種別を返す。
+    /// セッション許可の保存先は、この結果だけで決める (クライアントの指定は使わない)。
+    pub(crate) fn awaiting_approval(
+        &self,
+        owner: &str,
+        request_id: &str,
+    ) -> Option<AwaitedApproval> {
+        self.turns.lock().unwrap().values().find_map(|turn| {
+            if turn.meta.owner != owner {
+                return None;
+            }
+            let progress = turn.progress.lock().unwrap();
+            if progress.terminal.is_some() {
+                return None;
+            }
+            progress
+                .approvals
+                .iter()
+                .find(|pending| pending.request_id == request_id)
+                .map(|pending| AwaitedApproval {
+                    conversation_key: turn.meta.conversation_key.clone(),
+                    tool_kind: pending.tool_kind.clone(),
+                })
+        })
     }
 
     pub(crate) fn get(&self, owner: &str, id: &str) -> Option<Arc<LiveTurn>> {

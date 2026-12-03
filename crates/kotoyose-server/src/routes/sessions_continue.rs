@@ -10,6 +10,7 @@ use axum::{
     http::{HeaderMap, StatusCode, request::Parts},
     response::Response,
 };
+use kotoyose_protocol::TurnSelection;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -23,6 +24,9 @@ pub struct ContinueBody {
     message: String,
     cwd: Option<String>,
     reasoning_effort: Option<String>,
+    /// Console の選択。管理 API だけが使え、`/v1` では捨てる。
+    #[serde(default)]
+    selection: Option<TurnSelection>,
 }
 async fn history(
     state: &AppState,
@@ -86,14 +90,27 @@ async fn history(
         ));
     }
     // 転送元の公開区分は保存済みの証拠だけを使い、不明なら転送先を制限する。
-    let config = state.config.read().await.clone();
+    let mut config = state.config.read().await.clone();
     let mut blocked = None;
     config.validate()?;
+    // 選択があれば、実際に動かす組み合わせ (一時 alias) を転送先として判定する。
+    let target = match &body.selection {
+        Some(selection) => {
+            super::chat_selection::resolve(
+                &mut config,
+                &body.model,
+                body.reasoning_effort.as_deref(),
+                selection,
+            )?
+            .0
+        }
+        None => body.model.clone(),
+    };
     for detail in &details {
         for row in &detail.interactions {
             if let Err(error) = kotoyose_domain::policy::check_handoff_data_policy(
                 &config,
-                &body.model,
+                &target,
                 row.metadata["origin_hint"].as_str(),
             ) {
                 blocked = Some(error.to_string());
@@ -165,7 +182,7 @@ async fn run(
     let key = uuid::Uuid::new_v4().to_string();
     let mut headers = HeaderMap::new();
     headers.insert("x-conversation-key", key.parse().unwrap());
-    let request=serde_json::from_value(json!({"model":body.model,"messages":[{"role":"user","content":format!("Previous conversation:\n{summary}\n\n{}",body.message)}],"stream":false,"cwd":body.cwd,"reasoning_effort":body.reasoning_effort})).map_err(|_|AppError::new(StatusCode::BAD_REQUEST,"invalid continuation"))?;
+    let request=serde_json::from_value(json!({"model":body.model,"messages":[{"role":"user","content":format!("Previous conversation:\n{summary}\n\n{}",body.message)}],"stream":false,"cwd":body.cwd,"reasoning_effort":body.reasoning_effort,"selection":body.selection})).map_err(|_|AppError::new(StatusCode::BAD_REQUEST,"invalid continuation"))?;
     let response = execute(
         state,
         policy,
@@ -186,8 +203,10 @@ async fn run(
 pub async fn client(
     principal: ApiKeyPrincipal,
     State(state): State<Arc<AppState>>,
-    Json(body): Json<ContinueBody>,
+    Json(mut body): Json<ContinueBody>,
 ) -> Result<Response, AppError> {
+    // 選択は Console (管理 API) だけが使える。
+    body.selection = None;
     let summary = history(&state, &body, Some(&principal.key.name)).await?;
     run(
         state,

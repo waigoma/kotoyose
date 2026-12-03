@@ -1,9 +1,9 @@
 use super::{chat_headers::Delivery, chat_selection::Composition};
 use crate::state::AppState;
 use axum::http::HeaderMap;
-use kotoyose_domain::{ClientPolicy, ConfigV2};
+use kotoyose_domain::{ClientPolicy, ConfigV2, approval::ToolClass};
 use kotoyose_protocol::ChatCompletionRequest;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) struct ExecutionContext {
     pub state: Arc<AppState>,
@@ -15,6 +15,42 @@ pub(super) struct ExecutionContext {
     pub config: ConfigV2,
     pub names: Vec<String>,
     pub composition: Composition,
+    /// この会話で許可済みの分類。管理 API の turn だけが保存済みの値を持つ。
+    pub session_grants: BTreeSet<ToolClass>,
+}
+
+/// 呼び出し側が会話キーを決めているときのキー。ヘッダーを優先し、無ければ alias の固定キー。
+/// 履歴から導く会話キーは turn の実行時にしか決まらないため、ここでは返さない。
+pub(super) fn configured_conversation(
+    headers: &HeaderMap,
+    config: &ConfigV2,
+    alias: Option<&str>,
+) -> Option<String> {
+    headers
+        .get("x-conversation-key")
+        .and_then(|header| header.to_str().ok())
+        .filter(|key| !key.is_empty())
+        .or_else(|| {
+            alias
+                .and_then(|name| config.aliases.get(name))
+                .and_then(|alias| alias.fixed_conversation_key.as_deref())
+                .filter(|key| !key.is_empty())
+        })
+        .map(str::to_owned)
+}
+
+/// 会話に保存されたセッション許可を読む。
+/// 未知の分類名は許可として扱わない (読み込みを安全側に狭める)。
+pub(super) async fn load_session_grants(
+    state: &AppState,
+    conversation: &str,
+) -> Result<BTreeSet<ToolClass>, crate::error::AppError> {
+    let settings = state.sessions.get_session_settings(conversation).await?;
+    Ok(settings
+        .approval_grants
+        .iter()
+        .filter_map(|name| ToolClass::from_name(name))
+        .collect())
 }
 
 pub(super) fn extract_prompt_text(messages: &[kotoyose_protocol::ChatMessage]) -> String {

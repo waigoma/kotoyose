@@ -30,31 +30,49 @@ pub(super) fn apply(
     let Some(selection) = body.selection.clone() else {
         return Ok(Composition::Named);
     };
-    match selection.engine.clone() {
-        Some(engine) => compose(config, body, &selection, &engine),
+    let (model, composition) = resolve(
+        config,
+        &body.model,
+        body.reasoning_effort.as_deref(),
+        &selection,
+    )?;
+    body.model = model;
+    Ok(composition)
+}
+
+/// 選択を実行設定へ反映し、実際に動かすモデル名 (一時 alias 名を含む) を返す。
+/// 引き継ぎ (fork) の転送先判定も同じ解決を使うため、リクエスト本体から切り離している。
+pub(super) fn resolve(
+    config: &mut ConfigV2,
+    model: &str,
+    reasoning_effort: Option<&str>,
+    selection: &TurnSelection,
+) -> Result<(String, Composition), AppError> {
+    match selection.engine.as_deref() {
+        Some(engine) => compose(config, reasoning_effort, selection, engine),
         None => {
             if selection.toolset.is_some() || selection.place.is_some() {
                 return Err(unprocessable("selection.engine is required"));
             }
             // 承認の上書きは、名前付き alias (pool の候補を含む) の承認プリセットを置き換える。
             if let Some(approval) = selection.approval {
-                for name in candidates(config, &body.model)? {
+                for name in candidates(config, model)? {
                     if let Some(alias) = config.aliases.get_mut(&name) {
                         alias.approval_preset = Some(approval);
                     }
                 }
             }
-            Ok(Composition::Named)
+            Ok((model.to_owned(), Composition::Named))
         }
     }
 }
 
 fn compose(
     config: &mut ConfigV2,
-    body: &mut ChatCompletionRequest,
+    reasoning_effort: Option<&str>,
     selection: &TurnSelection,
     engine: &str,
-) -> Result<Composition, AppError> {
+) -> Result<(String, Composition), AppError> {
     let place = selection
         .place
         .as_deref()
@@ -66,7 +84,7 @@ fn compose(
         approval: selection.approval,
     };
     let alias = combination_alias(config, &combination)?;
-    if let Some(effort) = body.reasoning_effort.as_deref()
+    if let Some(effort) = reasoning_effort
         && !engine_offers_effort(config, engine, effort)
     {
         return Err(unprocessable(format!(
@@ -75,12 +93,14 @@ fn compose(
     }
     let name = adhoc_alias_name(&combination);
     config.aliases.insert(name.clone(), alias);
-    body.model = name;
-    Ok(Composition::Adhoc {
-        engine: engine.into(),
-        toolset: selection.toolset.clone(),
-        place: place.into(),
-    })
+    Ok((
+        name,
+        Composition::Adhoc {
+            engine: engine.into(),
+            toolset: selection.toolset.clone(),
+            place: place.into(),
+        },
+    ))
 }
 
 fn unprocessable(message: impl Into<String>) -> AppError {

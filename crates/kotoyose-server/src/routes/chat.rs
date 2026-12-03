@@ -11,7 +11,7 @@ use axum::{
     http::{HeaderMap, StatusCode, request::Parts},
     response::Response,
 };
-use kotoyose_domain::{ApprovalDecision, ClientPolicy};
+use kotoyose_domain::{ApprovalDecision, ClientPolicy, approval::ToolClass};
 use kotoyose_protocol::ChatCompletionRequest;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -99,6 +99,20 @@ pub(super) async fn execute(
         return Err(AppError::new(StatusCode::FORBIDDEN, "pool is not allowed"));
     }
     let names = candidates(&config, &body.model)?;
+    // 保存済みのセッション許可は管理 API の turn だけが受け取る。
+    let session_grants = match (
+        &policy,
+        super::chat_context::configured_conversation(
+            &headers,
+            &config,
+            names.first().map(String::as_str),
+        ),
+    ) {
+        (None, Some(conversation)) => {
+            super::chat_context::load_session_grants(&state, &conversation).await?
+        }
+        _ => Default::default(),
+    };
     super::chat_execution::run(super::chat_context::ExecutionContext {
         state,
         policy,
@@ -109,6 +123,7 @@ pub(super) async fn execute(
         config,
         names,
         composition,
+        session_grants,
     })
     .await
 }
@@ -155,7 +170,23 @@ pub async fn admin_approval(
         .get(&id)
         .cloned()
         .unwrap_or_else(|| crate::ADMIN_OWNER.into());
+    if body.decision == ApprovalDecision::AllowForSession {
+        remember_session_grant(&state, &owner, &id).await?;
+    }
     decide(&state, &owner, &id, body.decision)
+}
+/// 許可する分類を、要求を持つ実行中ターンの会話へ保存する。保存先は要求 ID から引いた会話だけで、
+/// 実行中のターンが見つからない要求 (接続連動の実行など) はそのターンの間だけの許可になる。
+async fn remember_session_grant(state: &AppState, owner: &str, id: &str) -> Result<(), AppError> {
+    let Some(turn) = state.turns.awaiting_approval(owner, id) else {
+        return Ok(());
+    };
+    let class = ToolClass::of_kind(&turn.tool_kind);
+    state
+        .sessions
+        .add_approval_grant(&turn.conversation_key, class.name())
+        .await?;
+    Ok(())
 }
 fn decide(
     state: &AppState,

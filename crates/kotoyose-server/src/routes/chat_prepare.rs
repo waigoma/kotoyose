@@ -42,6 +42,7 @@ pub(super) async fn prepare_candidate(
         headers,
         delivery,
         owner,
+        session_grants,
         ..
     } = execution;
     let alias = &config.aliases[name];
@@ -133,10 +134,11 @@ pub(super) async fn prepare_candidate(
             owner.to_owned(),
             std::time::Duration::from_secs(approval_timeout),
         );
-        Arc::new(if matches!(approval, TurnApproval::Legacy { .. }) {
-            turn.without_session_grants()
-        } else {
-            turn
+        // 保存済みのセッション許可は分類方式の turn だけが受け取る。
+        // 旧 alias は従来の種別単位の判定で、許可が上書きなしに承認を省く経路を作らない。
+        Arc::new(match approval {
+            TurnApproval::Legacy { .. } => turn.without_session_grants(),
+            TurnApproval::Policy(_) => turn.with_grants(session_grants.clone()),
         })
     });
     if matches!(delivery, Delivery::Attached) && !body.stream && approval.has_ask() {

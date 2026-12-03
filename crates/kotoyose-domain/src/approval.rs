@@ -144,6 +144,21 @@ impl ToolClass {
     /// 表示順のツール分類一覧。
     pub const ALL: [Self; 4] = [Self::Read, Self::Edit, Self::Execute, Self::Other];
 
+    /// 保存・表示で使う分類名。serde の表記と同じ。
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Edit => "edit",
+            Self::Execute => "execute",
+            Self::Other => "other",
+        }
+    }
+
+    /// 保存された分類名を読み戻す。未知の名前は None にし、許可として扱わない。
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|class| class.name() == name)
+    }
+
     /// 種別を完全一致で分類する。分類表にない種別は Other として扱う。
     pub fn of_kind(kind: &str) -> Self {
         TOOL_KIND_CLASSES

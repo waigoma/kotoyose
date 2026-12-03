@@ -1,23 +1,30 @@
 use super::{
     chat_candidates::{Selection, preflight},
-    chat_context::{ExecutionContext, extract_prompt_text, fallback_conversation},
+    chat_context::{
+        ExecutionContext, configured_conversation, extract_prompt_text, fallback_conversation,
+    },
     chat_guard::guarded_cancellable_stream,
     chat_headers::{Delivery, EventFrames},
     chat_prepare::{PreparedCandidate, policy_for_place, prepare_candidate},
     chat_start::start_candidate,
+    chat_window::fill_context_window,
     transcript::recorded_stream,
     turns::{Admission, Selected},
 };
 use crate::{error::AppError, state::AppState};
 use axum::{http::StatusCode, response::Response};
 use futures_util::StreamExt;
-use kotoyose_domain::{ClientPolicy, TurnEvent, policy::authorize_alias};
+use kotoyose_domain::{
+    ClientPolicy, TurnEvent, policy::authorize_alias, resolve::context_window_for,
+};
 use kotoyose_runtime::{RuntimeError, TurnStream};
 use kotoyose_storage::{InteractionRecord, SessionDetail};
 use serde_json::json;
 
 struct Candidates {
     names: std::vec::IntoIter<String>,
+    /// cooldown で飛ばす前の、設定上の先頭候補。pool の会話キーはこの候補で決める。
+    first_configured: Option<String>,
     selection: Selection,
     fixed_conversation: Option<String>,
     admitted_interaction: Option<i64>,
@@ -68,8 +75,10 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
         ));
     }
     let events = EventFrames::from_headers(&execution.headers);
+    let names = std::mem::take(&mut execution.names);
     let mut candidates = Candidates {
-        names: std::mem::take(&mut execution.names).into_iter(),
+        first_configured: names.first().cloned(),
+        names: names.into_iter(),
         selection: Selection::for_model(&execution.config, &execution.body.model),
         fixed_conversation: None,
         admitted_interaction: None,
@@ -124,14 +133,9 @@ async fn admit(
     mut candidates: Candidates,
     events: EventFrames,
 ) -> Result<Response, AppError> {
-    let first_configured = candidates.names.as_slice().first().cloned();
     let first = candidates.next(&execution).await?;
-    let conversation = execution.conversation(
-        first
-            .as_ref()
-            .filter(|candidate| Some(&candidate.name) == first_configured.as_ref())
-            .map(|candidate| candidate.name.as_str()),
-    );
+    // 先頭の候補が cooldown で外れても、会話キーは設定上の先頭候補のものに保つ。
+    let conversation = execution.conversation(candidates.first_configured.as_deref());
     let Ok(lease) = execution
         .state
         .turns
@@ -265,10 +269,9 @@ impl Candidates {
                     let Some(candidate) = self.next(execution).await? else {
                         break;
                     };
-                    let conversation = self
-                        .fixed_conversation
-                        .clone()
-                        .unwrap_or_else(|| execution.conversation(Some(&candidate.name)));
+                    let conversation = self.fixed_conversation.clone().unwrap_or_else(|| {
+                        execution.conversation(self.first_configured.as_deref())
+                    });
                     let mut session = execution.session(&conversation, Some(&candidate)).await?;
                     if let Some(id) = self.admitted_interaction
                         && let Some(detail) = &mut session.existing
@@ -359,7 +362,11 @@ impl Candidate {
             .and_then(|pool| pool.cooldown_seconds)
             .unwrap_or(30);
         let mut stream = match start_candidate(execution, &self.name, prepared).await {
-            Ok(stream) => guarded_cancellable_stream(stream, secrets, cancel),
+            Ok(stream) => {
+                let alias = &execution.config.aliases[&self.name];
+                let window = context_window_for(&execution.config, &alias.connection, &alias.model);
+                fill_context_window(guarded_cancellable_stream(stream, secrets, cancel), window)
+            }
             Err(error) => {
                 let message = kotoyose_runtime::redact::redact(&error.to_string(), &secrets);
                 let status = if matches!(error, RuntimeError::ChildUnavailable(_)) {
@@ -424,19 +431,9 @@ impl Candidate {
 
 impl ExecutionContext {
     fn conversation(&self, alias: Option<&str>) -> String {
-        self.headers
-            .get("x-conversation-key")
-            .and_then(|header| header.to_str().ok())
-            .filter(|key| !key.is_empty())
-            .or_else(|| {
-                alias
-                    .and_then(|name| self.config.aliases[name].fixed_conversation_key.as_deref())
-                    .filter(|key| !key.is_empty())
-            })
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                fallback_conversation(&self.owner, &self.body.model, &self.body.messages)
-            })
+        configured_conversation(&self.headers, &self.config, alias).unwrap_or_else(|| {
+            fallback_conversation(&self.owner, &self.body.model, &self.body.messages)
+        })
     }
 
     async fn session(

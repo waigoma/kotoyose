@@ -250,3 +250,14 @@ fn approval_enum_order_and_wire_values() {
         assert_eq!(serde_json::from_value::<PresetId>(name.into()).unwrap(), id);
     }
 }
+
+#[test]
+fn tool_class_names_round_trip_and_match_serde() {
+    for class in CLASSES {
+        assert_eq!(ToolClass::from_name(class.name()), Some(class));
+        assert_eq!(serde_json::to_value(class).unwrap(), class.name());
+    }
+    // 旧実装が種別名を保存していた値などは、許可として復元しない。
+    assert_eq!(ToolClass::from_name("write"), None);
+    assert_eq!(ToolClass::from_name(""), None);
+}

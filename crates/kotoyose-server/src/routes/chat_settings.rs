@@ -44,13 +44,15 @@ fn console_patch(
     };
     match composition {
         Composition::Named => {
-            // alias モードでは engine・toolset を使わない。名前付き Place の記録は従来どおり。
-            if Selection::for_model(config, &body.model) == Selection::Alias {
-                patch.alias = Some(Some(body.model.clone()));
-            }
+            // alias モードでは engine・toolset を使わない。pool は実行候補が後で決まるので alias も残さない。
+            patch.alias = Some(
+                (Selection::for_model(config, &body.model) == Selection::Alias)
+                    .then(|| body.model.clone()),
+            );
             patch.engine = Some(None);
             patch.toolset = Some(None);
-            patch.place = alias_place(config, &body.model).map(Some);
+            // 名前付き Place を持たない alias や pool では、前の Place を残さず消す。
+            patch.place = Some(alias_place(config, &body.model));
         }
         Composition::Adhoc {
             engine,
