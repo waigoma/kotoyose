@@ -1541,6 +1541,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "kotoyose-sources"
+version = "2.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "flate2",
+ "futures-util",
+ "hex",
+ "kotoyose-domain",
+ "regex",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "kotoyose-storage"
 version = "2.1.0"
 dependencies = [
