@@ -1,6 +1,6 @@
 //! MCP 下書きの生成。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use kotoyose_domain::{McpServer, config::valid_slug};
@@ -18,12 +18,14 @@ const MANIFEST_FILE: &str = ".claude-plugin/plugin.json";
 const RUNTIMES: &[&str] = &[
     "npx", "uvx", "node", "python", "python3", "bunx", "deno", "docker",
 ];
+const DIRECT_SECRET: &str = "refers to a Secret directly; plugins may only use ${VAR} placeholders";
 const PLUGIN_ROOT: &str = "CLAUDE_PLUGIN_ROOT";
 
 static VARIABLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\$\{([^{}]+)\}").expect("valid variable regex"));
-static SECRET_NAME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").expect("valid variable name regex"));
+    LazyLock::new(|| Regex::new(r"\$\{([^}]*)\}").expect("valid variable regex"));
+static SECRET_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$").expect("valid variable name regex")
+});
 static HEADER_SCHEME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Za-z][A-Za-z0-9-]{0,31} $").expect("valid header scheme regex")
 });
@@ -31,6 +33,7 @@ static HEADER_SCHEME: LazyLock<Regex> = LazyLock::new(|| {
 #[derive(Clone, Copy)]
 enum TextKind {
     Plain,
+    Env,
     Header,
 }
 
@@ -41,9 +44,10 @@ fn convert(text: &mut String, kind: TextKind, warnings: &mut Vec<DraftWarning>) 
         let prefix = &text[..token.start()];
         let warning = if name == PLUGIN_ROOT {
             DraftWarning::PluginRoot
+        } else if !SECRET_NAME.is_match(name) {
+            DraftWarning::InvalidVariable
         } else if token.end() == text.len()
-            && SECRET_NAME.is_match(name)
-            && (prefix.is_empty()
+            && (!matches!(kind, TextKind::Plain) && prefix.is_empty()
                 || matches!(kind, TextKind::Header) && HEADER_SCHEME.is_match(prefix))
         {
             let warning = DraftWarning::Secret { name: name.into() };
@@ -72,10 +76,22 @@ fn file_config(tree: &FileTree, path: &str) -> Option<Value> {
     serde_json::from_slice(tree.get(path)?).ok()
 }
 
-fn server_config(value: &Value) -> Result<McpServer, String> {
+fn server_config(value: &Value) -> Result<(McpServer, Vec<DraftWarning>), String> {
     let Some(fields) = value.as_object() else {
         return Err("invalid server configuration".into());
     };
+    if ["env", "headers"]
+        .iter()
+        .filter_map(|key| fields.get(*key)?.as_object())
+        .flat_map(serde_json::Map::values)
+        .filter_map(Value::as_str)
+        .any(|text| {
+            text.split_once("secret:")
+                .is_some_and(|(prefix, _)| prefix.is_empty() || HEADER_SCHEME.is_match(prefix))
+        })
+    {
+        return Err(DIRECT_SECRET.into());
+    }
     let transport = match (fields.get("type"), fields.get("command"), fields.get("url")) {
         (Some(Value::String(kind)), _, _) => kind.as_str(),
         (Some(_), _, _) => return Err("invalid server type".into()),
@@ -93,36 +109,49 @@ fn server_config(value: &Value) -> Result<McpServer, String> {
             .filter_map(|&key| fields.get(key).map(|value| (key.into(), value.clone()))),
     );
     config.insert("type".into(), transport.into());
-    serde_json::from_value(Value::Object(config)).map_err(|_| "invalid server configuration".into())
+    let mut server = serde_json::from_value(Value::Object(config))
+        .map_err(|_| "invalid server configuration".to_owned())?;
+    let mut warnings = Vec::new();
+    convert_server(&mut server, &mut warnings);
+    if fields
+        .keys()
+        .any(|key| key != "type" && !keys.contains(&key.as_str()))
+    {
+        warnings.push(DraftWarning::OmittedFields);
+    }
+    Ok((server, warnings))
 }
 
-fn convert_server(server: &mut McpServer) -> Vec<DraftWarning> {
-    let mut warnings = Vec::new();
+fn convert_server(server: &mut McpServer, warnings: &mut Vec<DraftWarning>) {
     match server {
         McpServer::Stdio { command, args, env } => {
-            if RUNTIMES.contains(&command.as_str()) {
+            let basename = command.rsplit(['/', '\\']).next().unwrap_or(command);
+            let runtime = basename.strip_suffix(".cmd").unwrap_or(basename);
+            if RUNTIMES.contains(&runtime) {
                 warnings.push(DraftWarning::NeedsRuntime {
                     command: command.clone(),
                 });
             }
-            convert(command, TextKind::Plain, &mut warnings);
-            for value in args.iter_mut().chain(env.values_mut()) {
-                convert(value, TextKind::Plain, &mut warnings);
+            convert(command, TextKind::Plain, warnings);
+            for value in args {
+                convert(value, TextKind::Plain, warnings);
+            }
+            for value in env.values_mut() {
+                convert(value, TextKind::Env, warnings);
             }
         }
         McpServer::Http { url, headers } | McpServer::Sse { url, headers } => {
-            convert(url, TextKind::Plain, &mut warnings);
+            convert(url, TextKind::Plain, warnings);
             for value in headers.values_mut() {
-                convert(value, TextKind::Header, &mut warnings);
+                convert(value, TextKind::Header, warnings);
             }
         }
     }
-    warnings
 }
 
 fn unique_name(
     name: &str,
-    used: &mut BTreeSet<String>,
+    used: &mut BTreeMap<String, String>,
     next_suffix: &mut BTreeMap<String, usize>,
 ) -> String {
     let mut base: String = name
@@ -141,14 +170,19 @@ fn unique_name(
             base = "mcp".into();
         }
     }
-    if used.insert(base.clone()) {
+    if let Some(original) = used.get(&base) {
+        // 採番で生成済みの名前に衝突した場合は元の名前の連番を続ける。
+        base = original.clone();
+    } else {
+        used.insert(base.clone(), base.clone());
         return base;
     }
     let suffix = next_suffix.entry(base.clone()).or_insert(2);
     loop {
         let candidate = format!("{base}-{suffix}");
         *suffix += 1;
-        if used.insert(candidate.clone()) {
+        if !used.contains_key(&candidate) {
+            used.insert(candidate.clone(), base.clone());
             return candidate;
         }
     }
@@ -173,7 +207,7 @@ pub fn plugin_mcp_drafts(
             .collect(),
         None => vec![Source::File(MCP_FILE)],
     };
-    let mut used = BTreeSet::new();
+    let mut used = BTreeMap::new();
     let mut next_suffix = BTreeMap::new();
     let mut drafts = Vec::new();
     let mut ignored = Vec::new();
@@ -196,8 +230,7 @@ pub fn plugin_mcp_drafts(
         };
         for (name, value) in servers {
             match server_config(value) {
-                Ok(mut server) => {
-                    let warnings = convert_server(&mut server);
+                Ok((server, warnings)) => {
                     drafts.push(McpDraft {
                         name: unique_name(name, &mut used, &mut next_suffix),
                         server,
@@ -227,29 +260,6 @@ mod tests {
         let mut tree = FileTree::default();
         tree.insert(".mcp.json".into(), config.to_string().into_bytes());
         tree
-    }
-
-    #[test]
-    fn plugin_layout_collects_skills_drafts_and_ignored_parts() {
-        use crate::bundle::{LayoutHint, interpret};
-        use crate::policy::Limits;
-
-        let mut tree = tree(&json!({"fallback": {"command": "run"}}));
-        tree.insert(
-            MANIFEST_FILE.into(),
-            br#"{"mcpServers":{"chosen":{"command":"run"},"ignored":{"type":"ws"}}}"#.to_vec(),
-        );
-        tree.insert("skills/demo/SKILL.md".into(), b"# Demo".to_vec());
-        tree.insert("commands/demo.md".into(), b"# Demo".to_vec());
-
-        let bundle = interpret(tree, Vec::new(), LayoutHint::Auto, "demo", &Limits::DEFAULT)
-            .expect("valid plugin");
-        assert_eq!(bundle.skills[0].name, "demo");
-        assert_eq!(bundle.mcp_drafts.len(), 1);
-        assert_eq!(bundle.mcp_drafts[0].name, "chosen");
-        assert_eq!(bundle.ignored.len(), 2);
-        assert_eq!(bundle.ignored[0].part, PluginPart::Commands);
-        assert_eq!(bundle.ignored[1].path, MANIFEST_FILE);
     }
 
     #[test]
@@ -309,13 +319,15 @@ mod tests {
 
     #[test]
     fn npx_command_warns_needs_runtime() {
-        let (drafts, _) = plugin_mcp_drafts(&tree(&json!({"mcp": {"command":"npx"}})), None);
-        assert_eq!(
-            drafts[0].warnings,
-            [DraftWarning::NeedsRuntime {
-                command: "npx".into()
-            }]
-        );
+        for command in ["npx", "/usr/bin/node", r"C:\bin\npx.cmd"] {
+            let (drafts, _) = plugin_mcp_drafts(&tree(&json!({"mcp": {"command":command}})), None);
+            assert_eq!(
+                drafts[0].warnings,
+                [DraftWarning::NeedsRuntime {
+                    command: command.into()
+                }]
+            );
+        }
     }
 
     #[test]
@@ -335,7 +347,7 @@ mod tests {
                 .iter()
                 .map(|draft| draft.name.as_str())
                 .collect::<Vec<_>>(),
-            ["same-name", "same-name-2", "same-name-2-2"]
+            ["same-name", "same-name-2", "same-name-3"]
         );
         assert_eq!(ignored[0].path, ".mcp.json");
         assert_eq!(
@@ -344,6 +356,134 @@ mod tests {
                 name: "unsupported".into(),
                 reason: "type ws is not supported".into()
             }
+        );
+    }
+    #[test]
+    fn literal_secret_references_are_rejected_in_resolved_fields() {
+        let (drafts, ignored) = plugin_mcp_drafts(
+            &tree(&json!({
+                "env": {"command":"run", "env":{"KEY":"secret:X"}},
+                "header": {"url":"https://example.test", "headers":{"Authorization":"Bearer secret:X"}},
+            "filtered": {"command":"run", "headers":{"X":"secret:X"}},
+                "args": {"command":"run", "args":["secret:X"]}
+            })),
+            None,
+        );
+        assert_eq!(drafts.len(), 1);
+        assert!(
+            matches!(&drafts[0].server, McpServer::Stdio { args, .. } if args == &["secret:X"])
+        );
+        assert!(drafts[0].warnings.is_empty());
+        assert_eq!(ignored.len(), 3);
+        for item in ignored {
+            assert!(matches!(item.part, PluginPart::McpServer { reason, .. }
+                if reason == "refers to a Secret directly; plugins may only use ${VAR} placeholders"));
+        }
+    }
+
+    #[test]
+    fn placeholders_outside_resolved_fields_stay_literal() {
+        let (drafts, ignored) = plugin_mcp_drafts(
+            &tree(&json!({
+                "local": {"command":"${BIN}", "args":["${ARG}"], "env":{"X":"x ${T}"}},
+                "remote": {"url":"${URL}", "headers":{"X":"Bearer  ${T}", "Y":"${T} extra", "Z":"1a ${T}"}}
+            })),
+            None,
+        );
+        assert!(ignored.is_empty());
+        assert!(
+            matches!(&drafts[0].server, McpServer::Stdio { command, args, env }
+            if command == "${BIN}" && args == &["${ARG}"] && env["X"] == "x ${T}")
+        );
+        assert!(matches!(&drafts[1].server, McpServer::Http { url, headers }
+            if url == "${URL}" && headers["X"] == "Bearer  ${T}"
+            && headers["Y"] == "${T} extra" && headers["Z"] == "1a ${T}"));
+        for (draft, names) in drafts
+            .iter()
+            .zip([["BIN", "ARG", "T"].as_slice(), &["URL", "T"]])
+        {
+            assert_eq!(
+                draft.warnings,
+                names
+                    .iter()
+                    .map(|name| DraftWarning::Variable {
+                        name: (*name).into()
+                    })
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_placeholder_names_are_kept_without_echoing_them_in_warnings() {
+        let limit = "A".repeat(64);
+        for name in ["".into(), "INVALID NAME".into(), "A".repeat(65)] {
+            let value = format!("${{{name}}}");
+            let (drafts, _) = plugin_mcp_drafts(
+                &tree(&json!({"mcp": {
+                    "command":"run", "env":{"BAD":value, "GOOD":format!("${{{limit}}}")}
+                }})),
+                None,
+            );
+            assert!(matches!(&drafts[0].server, McpServer::Stdio { env, .. }
+                if env["BAD"] == value && env["GOOD"] == format!("secret:{limit}")));
+            assert_eq!(drafts[0].warnings.len(), 2);
+            assert_eq!(
+                drafts[0].warnings[0].message(),
+                "Resolve invalid variable placeholder"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_draft_names_are_slugged() {
+        for (name, expected) in [
+            (".", "mcp"),
+            ("..", "--"),
+            ("a/b", "a-b"),
+            ("猫", "-"),
+            ("", "mcp"),
+        ] {
+            let (drafts, _) = plugin_mcp_drafts(&tree(&json!({(name):{"command":"run"}})), None);
+            assert_eq!(drafts[0].name, expected);
+            assert!(valid_slug(&drafts[0].name));
+        }
+    }
+
+    #[test]
+    fn malformed_referenced_file_does_not_interrupt_manifest_array() {
+        let mut tree = tree(&json!({"from_file":{"command":"run"}}));
+        tree.insert("broken.json".into(), b"{".to_vec());
+        let manifest =
+            json!({"mcpServers":["broken.json", ".mcp.json", {"inline":{"command":"run"}}]});
+        let (drafts, ignored) = plugin_mcp_drafts(&tree, Some(&manifest));
+        assert!(ignored.is_empty());
+        assert_eq!(
+            drafts
+                .iter()
+                .map(|draft| draft.name.as_str())
+                .collect::<Vec<_>>(),
+            ["from_file", "inline"]
+        );
+    }
+
+    #[test]
+    fn non_object_servers_are_ignored_and_dropped_fields_are_reported() {
+        let (drafts, ignored) = plugin_mcp_drafts(
+            &tree(&json!({
+                "invalid": false, "filtered": {"command":"run", "cwd":"./plugin"}
+            })),
+            None,
+        );
+        assert_eq!(ignored.len(), 1);
+        assert!(
+            matches!(&ignored[0].part, PluginPart::McpServer { name, reason }
+            if name == "invalid" && reason == "invalid server configuration")
+        );
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(
+            drafts[0].warnings[0].message(),
+            "Some server configuration fields were omitted"
         );
     }
 }

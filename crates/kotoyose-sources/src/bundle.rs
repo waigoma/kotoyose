@@ -357,3 +357,37 @@ pub fn interpret(
         skipped,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_layout_collects_skills_drafts_and_ignored_parts() {
+        let mut tree = FileTree::default();
+        tree.insert(
+            ".mcp.json".into(),
+            br#"{"fallback":{"command":"run"}}"#.to_vec(),
+        );
+        tree.insert(
+            PLUGIN_MANIFEST.into(),
+            br#"{"mcpServers":{"chosen":{"command":"run"},"ignored":{"type":"ws"}}}"#.to_vec(),
+        );
+        tree.insert("skills/demo/SKILL.md".into(), b"# Demo".to_vec());
+        tree.insert("commands/demo.md".into(), b"# Demo".to_vec());
+
+        let bundle = interpret(tree, Vec::new(), LayoutHint::Auto, "demo", &Limits::DEFAULT)
+            .expect("valid plugin");
+        assert_eq!(bundle.skills[0].name, "demo");
+        assert_eq!(bundle.mcp_drafts.len(), 1);
+        assert_eq!(bundle.mcp_drafts[0].name, "chosen");
+        assert_eq!(bundle.ignored.len(), 2);
+        assert!(
+            bundle
+                .ignored
+                .iter()
+                .any(|item| item.part == PluginPart::Commands)
+        );
+        assert!(bundle.ignored.iter().any(|item| item.path == PLUGIN_MANIFEST && matches!(&item.part, PluginPart::McpServer { name, .. } if name == "ignored")));
+    }
+}

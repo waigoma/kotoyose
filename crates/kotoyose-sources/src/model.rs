@@ -157,6 +157,8 @@ pub enum DraftWarning {
     Secret { name: String },
     PluginRoot,
     Variable { name: String },
+    InvalidVariable,
+    OmittedFields,
     NeedsRuntime { command: String },
 }
 
@@ -423,6 +425,8 @@ impl DraftWarning {
             Self::Secret { name } => format!("Requires secret: {name}"),
             Self::PluginRoot => "Replace the plugin root placeholder with a local path".into(),
             Self::Variable { name } => format!("Resolve variable: {name}"),
+            Self::InvalidVariable => "Resolve invalid variable placeholder".into(),
+            Self::OmittedFields => "Some server configuration fields were omitted".into(),
             Self::NeedsRuntime { command } => format!("Requires runtime command: {command}"),
         }
     }
