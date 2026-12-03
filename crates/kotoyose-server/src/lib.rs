@@ -15,6 +15,7 @@ mod linked_paths;
 mod mcp;
 mod router;
 mod routes;
+mod sources;
 mod state;
 pub mod turns;
 

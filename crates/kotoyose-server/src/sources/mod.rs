@@ -1,0 +1,146 @@
+#![allow(
+    dead_code,
+    reason = "Task 9 wires the source use cases into the admin routes"
+)]
+
+pub(crate) mod apply;
+#[cfg(test)]
+mod apply_tests;
+
+use std::path::Path;
+
+use axum::http::StatusCode;
+use kotoyose_domain::ConfigV2;
+use kotoyose_sources::{
+    LocalReader,
+    error::{SourceError, Token},
+    local::read_local_tree,
+    model::{CatalogLocation, ItemKind, SourceRecord, SourceSpec},
+    policy::Limits,
+    tree::{FileTree, Skipped},
+};
+
+use crate::{error::AppError, state::AppState};
+
+fn record_error(_: serde_json::Error) -> AppError {
+    AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "invalid source record")
+}
+
+pub(crate) async fn load_all(state: &AppState) -> Result<Vec<SourceRecord>, AppError> {
+    state
+        .source_store
+        .list()
+        .await?
+        .into_iter()
+        .map(|row| serde_json::from_value(row.record).map_err(record_error))
+        .collect()
+}
+
+pub(crate) async fn save(state: &AppState, record: &SourceRecord) -> Result<(), AppError> {
+    let value = serde_json::to_value(record).map_err(record_error)?;
+    state.source_store.put(&record.id, &value).await?;
+    Ok(())
+}
+
+pub(crate) fn owner<'a>(
+    records: &'a [SourceRecord],
+    kind: ItemKind,
+    name: &str,
+) -> Option<&'a SourceRecord> {
+    records.iter().find(|record| {
+        record
+            .items
+            .iter()
+            .any(|item| item.kind == kind && item.name == name)
+    })
+}
+
+pub(crate) async fn token_for(
+    state: &AppState,
+    origin: &SourceSpec,
+) -> Result<Option<Token>, AppError> {
+    Ok(token_secret(state, origin).await?.map(Token::new))
+}
+
+pub(crate) async fn token_secret(
+    state: &AppState,
+    origin: &SourceSpec,
+) -> Result<Option<String>, AppError> {
+    let github = match origin {
+        SourceSpec::Github(spec)
+        | SourceSpec::Marketplace(kotoyose_sources::model::MarketplaceSpec {
+            catalog: CatalogLocation::Github(spec),
+            ..
+        }) => spec,
+        _ => return Ok(None),
+    };
+    let Some(name) = &github.token_secret else {
+        return Ok(None);
+    };
+    let store = state.secrets.read().await;
+    let value = match store.as_ref() {
+        Some(store) => store.get(name)?,
+        None => None,
+    };
+    value.map(Some).ok_or_else(|| {
+        AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("secret '{name}' not found"),
+        )
+    })
+}
+
+// ロック順は config → Library / SourceStore。改名フックは config を保持した呼び出し元から実行する。
+pub(crate) async fn follow_rename(state: &AppState, kind: ItemKind, old: &str, new: &str) {
+    let result = async {
+        let records = load_all(state).await?;
+        if let Some(record) = owner(&records, kind.clone(), old) {
+            let mut record = record.clone();
+            for item in &mut record.items {
+                if item.kind == kind && item.name == old {
+                    item.name = new.to_owned();
+                }
+            }
+            save(state, &record).await?;
+        }
+        Ok::<(), AppError>(())
+    }
+    .await;
+    if result.is_err() {
+        tracing::warn!("failed to follow source item rename");
+    }
+}
+
+pub(crate) struct PolicyLocalReader;
+
+#[async_trait::async_trait]
+impl LocalReader for PolicyLocalReader {
+    async fn read(&self, path: &str) -> Result<(FileTree, Vec<Skipped>), SourceError> {
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let path = crate::linked_paths::validate(Path::new(&path))
+                .map_err(|error| SourceError::Unsafe(error.detail))?;
+            read_local_tree(&path, &Limits::DEFAULT)
+        })
+        .await
+        .map_err(|_| SourceError::Invalid("local source read failed".into()))?
+    }
+}
+
+pub(crate) fn skill_digest(files: &[(String, String)]) -> String {
+    let mut tree = FileTree::default();
+    for (path, content) in files {
+        tree.insert(path.clone(), content.as_bytes().to_vec());
+    }
+    kotoyose_sources::skill_digest(&tree)
+}
+
+async fn commit_config(
+    state: &AppState,
+    current: &mut ConfigV2,
+    next: ConfigV2,
+) -> Result<(), AppError> {
+    state.write_config(&next).await?;
+    *current = next;
+    Ok(())
+}
