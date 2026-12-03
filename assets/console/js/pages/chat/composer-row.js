@@ -100,7 +100,8 @@ export function mountSelectionRow(chat, onChange) {
   }
 
   function onPageScroll() {
-    if (active && !isSheet(active.panel)) close();
+    // The chip may already be off screen: return focus without scrolling the page back to it.
+    if (active && !isSheet(active.panel)) dismiss()?.focus({ preventScroll: true });
   }
 
   function positionPopup() {

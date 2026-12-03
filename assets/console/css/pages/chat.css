@@ -799,6 +799,7 @@ details.chat-tool-row > .chat-tool-summary:hover {
   grid-template-columns: minmax(0, 1fr);
   max-height: min(380px, 50vh);
   overflow-y: auto;
+  overscroll-behavior: contain; /* scrolling the list past its end must not scroll (and close) the page */
   display: grid;
   gap: 8px;
   border: 1px solid var(--hairline);
