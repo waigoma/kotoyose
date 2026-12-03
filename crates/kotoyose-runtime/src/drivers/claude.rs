@@ -1,6 +1,6 @@
 use super::{
-    cap_tool_input, cap_tool_output, mounts, permission, prompt, text, tool_kind,
-    transport::JsonProcess, usage,
+    cap_tool_input, cap_tool_output, claude_mcp_tool, is_reserved_delegation_tool, mounts,
+    permission, prompt, text, tool_kind, transport::JsonProcess, usage,
 };
 use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
@@ -143,14 +143,7 @@ impl AgentDriver for ClaudeDriver {
                             }
                             let allowed = if r["subtype"] == "can_use_tool" {
                                 let name = text(r, "tool_name");
-                                permission(
-                                    &req,
-                                    &tx,
-                                    &text(r, "tool_use_id"),
-                                    &name,
-                                    tool_kind(&name),
-                                )
-                                .await?
+                                claude_permission(&req, &tx, &text(r, "tool_use_id"), &name).await?
                             } else {
                                 false
                             };
@@ -501,6 +494,20 @@ fn edit_diff(path: &str, input: &Value) -> Option<FileDiff> {
         new_text: Some(input["new_string"].as_str()?.into()),
         ..Default::default()
     })
+}
+
+/// 予約 MCP のツールは preset を見ずに許可し、それ以外は共通の判定に任せる。
+pub(super) async fn claude_permission(
+    req: &TurnRequest,
+    tx: &tokio::sync::mpsc::Sender<TurnEvent>,
+    id: &str,
+    name: &str,
+) -> Result<bool, RuntimeError> {
+    if claude_mcp_tool(name).is_some_and(|(server, tool)| is_reserved_delegation_tool(server, tool))
+    {
+        return Ok(true);
+    }
+    permission(req, tx, id, name, tool_kind(name)).await
 }
 
 #[cfg(test)]

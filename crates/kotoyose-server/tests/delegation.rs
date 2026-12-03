@@ -919,6 +919,11 @@ async fn child_approval_mirrors_and_clears_in_parent() {
         summary["pending_approvals"][0]["request_id"],
         ids[0].as_str()
     );
+    // 親自身の要求と見分けられるよう、題は子の名前で始まる。
+    assert_eq!(
+        summary["pending_approvals"][0]["title"],
+        "worker: Run a command"
+    );
     // 親のチャットから ID で答えると、子が続きを進める。
     assert!(
         h.state

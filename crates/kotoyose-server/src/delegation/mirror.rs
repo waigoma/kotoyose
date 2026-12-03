@@ -96,10 +96,21 @@ impl Mirror {
                 *sent += 1;
                 self.send(self.progress(IN_PROGRESS, Some(format!("{title} — {status}"))));
             }
-            // 承認は ID で答えるので、親の一覧へそのまま映せば親のチャットから答えられる。
-            TurnEvent::PermissionRequest { ref request_id, .. } => {
+            // 承認は ID で答えるので、親の一覧へ映せば親のチャットから答えられる。
+            // 親自身の要求と見分けられるよう、題に子の名前を付ける。
+            TurnEvent::PermissionRequest {
+                request_id,
+                tool_call_id,
+                title,
+                tool_kind,
+            } => {
                 mirrored.push(request_id.clone());
-                self.send(event);
+                self.send(TurnEvent::PermissionRequest {
+                    request_id,
+                    tool_call_id,
+                    title: format!("{}: {title}", self.label),
+                    tool_kind,
+                });
             }
             TurnEvent::Error { code, .. } => followed.error_code = Some(code),
             _ => {}

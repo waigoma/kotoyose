@@ -1,6 +1,6 @@
 use super::{
-    cap_tool_input, cap_tool_output, mounts, permission, prompt, text, transport::JsonProcess,
-    usage,
+    acp_mcp_tool, cap_tool_input, cap_tool_output, is_reserved_delegation_tool, mounts, permission,
+    prompt, text, transport::JsonProcess, usage,
 };
 use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
@@ -199,15 +199,7 @@ impl AgentDriver for AcpDriver {
                     if v.get("id").is_some() && v.get("method").is_some() {
                         if v["method"] == "session/request_permission" {
                             let tool = &p["toolCall"];
-                            let allow = matches
-                                && permission(
-                                    &req,
-                                    &tx,
-                                    &text(tool, "toolCallId"),
-                                    &text(tool, "title"),
-                                    &text(tool, "kind"),
-                                )
-                                .await?;
+                            let allow = matches && acp_permission(&req, &tx, tool).await?;
                             let kind = if allow { "allow_once" } else { "reject_once" };
                             let option = p["options"]
                                 .as_array()
@@ -523,6 +515,27 @@ async fn set_config(
     } else {
         Err(RuntimeError::UnsupportedModel)
     }
+}
+
+/// 予約 MCP のツールは preset を見ずに許可し、それ以外は共通の判定に任せる。
+pub(super) async fn acp_permission(
+    req: &TurnRequest,
+    tx: &tokio::sync::mpsc::Sender<TurnEvent>,
+    tool: &Value,
+) -> Result<bool, RuntimeError> {
+    let title = text(tool, "title");
+    if acp_mcp_tool(&title).is_some_and(|(server, name)| is_reserved_delegation_tool(server, name))
+    {
+        return Ok(true);
+    }
+    permission(
+        req,
+        tx,
+        &text(tool, "toolCallId"),
+        &title,
+        &text(tool, "kind"),
+    )
+    .await
 }
 
 #[cfg(test)]
