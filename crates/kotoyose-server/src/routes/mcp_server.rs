@@ -4,7 +4,7 @@ mod tools;
 
 use self::tools::ToolCall;
 use crate::{
-    auth::{ApiKeyPrincipal, bearer_token},
+    auth::{ApiKeyPrincipal, bearer_token, reject_foreign_origin},
     delegation::{Caller, GRANT_PREFIX, ToolError},
     state::AppState,
 };
@@ -26,10 +26,12 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
-/// 同じ機械の CLI が届く URL。全アドレス待ち受けとループバックは `127.0.0.1`、それ以外は待ち受けたアドレス。
+/// 同じ機械の CLI が届く URL。全アドレス待ち受けと `127.0.0.1` は `127.0.0.1`。
+/// IPv6 のループバック (`::1`) だけで待ち受けるときは IPv4 側に届かないので `[::1]` のまま、
+/// それ以外は待ち受けたアドレス。
 pub(crate) fn mcp_url(bound: SocketAddr) -> String {
     let ip = bound.ip();
-    if ip.is_unspecified() || ip.is_loopback() {
+    if ip.is_unspecified() || ip == std::net::Ipv4Addr::LOCALHOST {
         return format!("http://127.0.0.1:{}/v1/mcp", bound.port());
     }
     match ip {
@@ -48,6 +50,7 @@ impl FromRequestParts<Arc<AppState>> for McpCaller {
         parts: &mut Parts,
         state: &Arc<AppState>,
     ) -> Result<Self, Self::Rejection> {
+        reject_foreign_origin(parts).map_err(|response| *response)?;
         let grant = bearer_token(&parts.headers)
             .filter(|token| token.starts_with(GRANT_PREFIX))
             .and_then(|token| state.delegation.caller_for_token(token));
@@ -144,13 +147,17 @@ mod tests {
 
     #[test]
     fn url_uses_loopback_for_wildcard_and_loopback_binds() {
-        for bound in ["0.0.0.0:8000", "127.0.0.1:8000", "[::]:8000", "[::1]:8000"] {
+        for bound in ["0.0.0.0:8000", "127.0.0.1:8000", "[::]:8000"] {
             assert_eq!(
                 mcp_url(bound.parse().unwrap()),
                 "http://127.0.0.1:8000/v1/mcp",
                 "{bound}"
             );
         }
+        assert_eq!(
+            mcp_url("[::1]:8000".parse().unwrap()),
+            "http://[::1]:8000/v1/mcp"
+        );
         assert_eq!(
             mcp_url("192.0.2.7:9000".parse().unwrap()),
             "http://192.0.2.7:9000/v1/mcp"

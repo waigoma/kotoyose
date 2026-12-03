@@ -214,6 +214,12 @@ impl LiveTurn {
         let _ = self.recorder.set(sender);
     }
 
+    /// 記録ストリームが注入口を結び付け終えたか (テストが待ち合わせに使う)。
+    #[cfg(test)]
+    pub(crate) fn is_recording(&self) -> bool {
+        self.recorder.get().is_some()
+    }
+
     pub(crate) fn model(&self) -> &str {
         self.resolved_model.get().unwrap_or(&self.meta.model)
     }
@@ -337,9 +343,6 @@ impl LiveTurn {
             loop {
                 let latest = *receiver.borrow_and_update();
                 for seq in cursor.saturating_add(1).max(FIRST_EVENT_SEQ)..=latest {
-                    if seq <= cursor {
-                        break;
-                    }
                     let event = self.event(seq);
                     cursor = seq;
                     yield (seq, event);
@@ -576,9 +579,12 @@ pub(crate) fn internal_error() -> TurnEvent {
     }
 }
 
+/// 取り消しのエラーコード。保存側 (`transcript`) も同じ値で取り消しを見分ける。
+pub(crate) const CANCELLED_CODE: &str = "cancelled";
+
 pub(crate) fn cancelled_event() -> TurnEvent {
     TurnEvent::Error {
-        code: "cancelled".into(),
+        code: CANCELLED_CODE.into(),
         message: "turn cancelled".into(),
         retryable: false,
     }
@@ -771,6 +777,33 @@ mod tests {
         tokio::time::sleep(RETENTION - Duration::from_secs(1)).await;
         assert_eq!(registry.list("admin").len(), 1);
         tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(registry.list("admin").is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn completed_turn_replays_for_the_retention_window_then_expires() {
+        let registry = TurnRegistry::default();
+        let turn = start(
+            &registry,
+            meta("admin"),
+            Box::pin(futures_util::stream::iter([
+                TurnEvent::TextDelta {
+                    text: "hi".into(),
+                    block: None,
+                },
+                TurnEvent::Done {
+                    runtime_session_id: None,
+                    finish_reason: "stop".into(),
+                },
+            ])),
+        );
+        turn.wait_end().await;
+        tokio::time::sleep(RETENTION - Duration::from_secs(1)).await;
+        // 期限の内側では、続きの購読が全イベントを再生できる。
+        assert!(registry.get("admin", &turn.turn_id).is_some());
+        assert_eq!(turn.subscribe(-1).collect::<Vec<_>>().await.len(), 2);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(registry.get("admin", &turn.turn_id).is_none());
         assert!(registry.list("admin").is_empty());
     }
 

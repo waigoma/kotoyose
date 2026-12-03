@@ -27,6 +27,8 @@ pub(super) struct PreparedCandidate {
     pub capability: Option<String>,
     pub declaration_sha256: Option<String>,
     pub output_secrets: Vec<String>,
+    /// この候補のために発行した委譲の grant。候補が起動に失敗したら失効させる。
+    pub grant: Option<std::sync::Arc<crate::delegation::Grant>>,
 }
 
 pub(super) async fn prepare_candidate(
@@ -198,6 +200,7 @@ pub(super) async fn prepare_candidate(
     if !on_child {
         output_secrets.extend(crate::mcp::resolve_all(state, &mut mcps).await?);
     }
+    let mut issued = None;
     // orchestrator には、この turn 1 件に限る grant を持つ `kotoyose` MCP を渡す。
     // token は CLI が設定を表示しても出力に残らないよう、伏せ字の対象にも加える。
     if let Some(url) = state.self_url()
@@ -215,6 +218,7 @@ pub(super) async fn prepare_candidate(
         let (key, server) = super::chat_delegation::mcp_entry(url, &grant);
         mcps.insert(key, server);
         output_secrets.push(grant.token.clone());
+        issued = Some(grant);
     }
     let context = context_breakdown(
         &system,
@@ -299,6 +303,7 @@ pub(super) async fn prepare_candidate(
         capability,
         declaration_sha256,
         output_secrets,
+        grant: issued,
     })
 }
 /// ファイルを読めない driver (openai) は index の指定に関わらず inline にする。
