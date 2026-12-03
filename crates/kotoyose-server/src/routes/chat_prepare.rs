@@ -132,11 +132,16 @@ pub(super) async fn prepare_candidate(
         .map_err(|error| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
         .unwrap_or(crate::state::DEFAULT_APPROVAL_TIMEOUT_SECONDS);
     let approvals = (!restricted && flag(headers, "x-kotoyose-approvals")).then(|| {
-        Arc::new(TurnApprovals::with_timeout(
+        let turn = TurnApprovals::with_timeout(
             state.approvals.clone(),
             owner.to_owned(),
             std::time::Duration::from_secs(approval_timeout),
-        ))
+        );
+        Arc::new(if matches!(approval, TurnApproval::Legacy { .. }) {
+            turn.without_session_grants()
+        } else {
+            turn
+        })
     });
     if matches!(delivery, Delivery::Attached) && !body.stream && approval.has_ask() {
         return Err(AppError::new(
@@ -330,12 +335,13 @@ async fn child_capability(
     if connection.driver != Driver::Acp {
         return Ok((None, None));
     }
+    let ceiling = alias_ceiling(alias);
     let declarations = state.declarations.read().await;
     let Some(decl) = declarations
         .iter()
         .find(|d| Some(&d.id) == connection.provider.as_ref())
     else {
-        return if alias_ceiling(alias) == Surface::Full {
+        return if ceiling == Surface::Full {
             Err(AppError::new(
                 StatusCode::FORBIDDEN,
                 "child has not approved unrestricted capability",
@@ -359,7 +365,7 @@ async fn child_capability(
                 })
         })
     });
-    let capability = if alias_ceiling(alias) == Surface::Full {
+    let capability = if ceiling == Surface::Full {
         if !unrestricted {
             return Err(AppError::new(
                 StatusCode::FORBIDDEN,
@@ -367,7 +373,7 @@ async fn child_capability(
             ));
         }
         "unrestricted"
-    } else if alias_ceiling(alias) == Surface::Write {
+    } else if ceiling == Surface::Write {
         if alias.mcps.is_empty() {
             "write"
         } else {

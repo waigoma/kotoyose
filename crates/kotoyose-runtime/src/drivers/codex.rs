@@ -25,14 +25,14 @@ impl CodexDriver {
         }
     }
 }
-/// 確認を要する範囲。Codex の approvalPolicy を選ぶ行の鍵。
+/// 判断を runtime へ集める範囲。Codex の approvalPolicy を選ぶ行の鍵。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AskScope {
     /// read を含めて確認する。
     IncludesRead,
-    /// read 以外の分類だけ確認する。
+    /// read 以外の分類に Ask か Deny があり、その要求を runtime が判断する。
     BeyondRead,
-    /// 確認しない。
+    /// すべて Allow で、判断する要求がない。
     Nothing,
 }
 
@@ -53,19 +53,26 @@ fn ask_scope(approval: &TurnApproval) -> AskScope {
         TurnApproval::Policy(policy) if policy.rule(ToolClass::Read) == Rule::Ask => {
             AskScope::IncludesRead
         }
-        TurnApproval::Policy(policy) if policy.has_ask() => AskScope::BeyondRead,
+        // Deny も never では Codex が要求を出さず強制できないため、Allow 以外は untrusted にする。
+        TurnApproval::Policy(policy)
+            if ToolClass::ALL
+                .iter()
+                .any(|&class| policy.rule(class) != Rule::Allow) =>
+        {
+            AskScope::BeyondRead
+        }
         TurnApproval::Policy(_) => AskScope::Nothing,
     }
 }
 
 /// Codex app-server に渡す approvalPolicy。
 pub fn codex_approval_policy(approval: &TurnApproval) -> &'static str {
-    let row = match ask_scope(approval) {
-        AskScope::IncludesRead => 0,
-        AskScope::BeyondRead => 1,
-        AskScope::Nothing => 2,
-    };
-    CODEX_APPROVAL_POLICY[row].1
+    let scope = ask_scope(approval);
+    CODEX_APPROVAL_POLICY
+        .iter()
+        .find(|(row, _)| *row == scope)
+        .map(|(_, policy)| *policy)
+        .expect("every ask scope has a policy row")
 }
 
 #[async_trait]

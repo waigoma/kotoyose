@@ -456,3 +456,39 @@ async fn catalog_lists_explicit_efforts_toolsets_flat_aliases_and_pools() {
         json!([{"name": "default", "candidates": ["flat", "dev"]}])
     );
 }
+
+#[tokio::test]
+async fn admin_rejects_session_grant_for_legacy_turn_approval() {
+    let (state, app) = setup(&compose_yaml(), None);
+    let legacy = kotoyose_runtime::TurnApprovals::new(state.approvals.clone(), "admin")
+        .without_session_grants();
+    let (_, legacy_pending) = legacy.request("tool", "Permission", "execute").unwrap();
+    let preset = kotoyose_runtime::TurnApprovals::new(state.approvals.clone(), "admin");
+    let (_, preset_pending) = preset.request("tool", "Permission", "execute").unwrap();
+    let path = |id: &str| format!("/admin/chat/approvals/{id}");
+    let (status, _) = request(
+        &app,
+        "POST",
+        &path(&legacy_pending.id),
+        json!({"decision":"allow_for_session"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    // 拒否しても要求は回答待ちのまま、1 回限りなら通る。
+    let (status, _) = request(
+        &app,
+        "POST",
+        &path(&legacy_pending.id),
+        json!({"decision":"allow_once"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = request(
+        &app,
+        "POST",
+        &path(&preset_pending.id),
+        json!({"decision":"allow_for_session"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}

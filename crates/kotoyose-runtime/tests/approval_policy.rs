@@ -165,8 +165,15 @@ fn codex_approval_policy_table() {
         codex_approval_policy(&preset(PresetId::AskAll)),
         "untrusted"
     );
-    assert_eq!(codex_approval_policy(&preset(PresetId::EditAuto)), "never");
-    assert_eq!(codex_approval_policy(&preset(PresetId::ReadOnly)), "never");
+    // Deny や Ask がある方針は、Codex が承認要求を出す untrusted にして判断を runtime へ集める。
+    assert_eq!(
+        codex_approval_policy(&preset(PresetId::EditAuto)),
+        "untrusted"
+    );
+    assert_eq!(
+        codex_approval_policy(&preset(PresetId::ReadOnly)),
+        "untrusted"
+    );
     assert_eq!(codex_approval_policy(&preset(PresetId::Full)), "never");
     // read まで確認する方針だけが on-request になる。
     let mut ask_read = ApprovalPolicy::preset(PresetId::EditAutoAsk);

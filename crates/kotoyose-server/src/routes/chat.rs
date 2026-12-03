@@ -131,6 +131,15 @@ pub async fn admin_approval(
     Json(body): Json<DecisionBody>,
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
+    // 旧 alias の turn はセッション許可の対象外。分類単位の許可を持たない。
+    if body.decision == ApprovalDecision::AllowForSession
+        && !state.approvals.allows_session_grant(&id)
+    {
+        return Err(AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "allow_for_session is not available for this alias",
+        ));
+    }
     let owner = state
         .approval_owners
         .lock()
