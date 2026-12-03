@@ -25,7 +25,7 @@ pub struct SourceRow {
 }
 
 #[derive(Clone, Default)]
-/// 由来レコードのストア。clone 間でメモリデータを共有する。
+/// 由来レコードのストア。`clone` 間でメモリデータを共有する。
 pub struct SourceStore {
     pool: StoragePool,
     rows: Arc<Mutex<BTreeMap<String, SourceRow>>>,
@@ -56,11 +56,11 @@ impl SourceStore {
         }
     }
 
-    /// id 順に全件を返す。
+    /// `id` のバイト順に全件を返す。
     pub async fn list(&self) -> Result<Vec<SourceRow>> {
         if let Some(pool) = self.pool.postgres() {
             let rows = sqlx::query(
-                "SELECT id, record, updated_at FROM kotoyose.library_sources ORDER BY id",
+                r#"SELECT id, record, updated_at FROM kotoyose.library_sources ORDER BY id COLLATE "C""#,
             )
             .fetch_all(pool)
             .await?;

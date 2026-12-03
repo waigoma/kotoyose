@@ -830,3 +830,19 @@ async fn source_store_rejects_oversized_record() {
     ));
     assert!(store.get("big").await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn source_store_memory_lists_ids_in_byte_order() {
+    let store = SourceStore::default();
+    for id in ["a", "B", "_x"] {
+        store.put(id, &json!({})).await.unwrap();
+    }
+    let listed_ids: Vec<_> = store
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(listed_ids, ["B", "_x", "a"]);
+}
