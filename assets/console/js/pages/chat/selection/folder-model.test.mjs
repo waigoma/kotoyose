@@ -34,6 +34,12 @@ test("folder_menu_browse_modes_and_notes", () => {
     { recent: ["C:\\work\\a"], canBrowse: false, note: "Child is offline" },
   );
 
+  // Unknown external place.browse narrows safely to non-browsable without inventing a reason.
+  assert.deepEqual(
+    folderMenu({ recent: ["/work/a"], place: { name: "future", browse: "future_mode", roots: [] } }),
+    { recent: ["/work/a"], canBrowse: false, note: null },
+  );
+
   assert.deepEqual(folderMenu({ recent: [], place: null }), { recent: [], canBrowse: false, note: null });
   assert.deepEqual(folderMenu(), { recent: [], canBrowse: false, note: null });
 });

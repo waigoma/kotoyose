@@ -1,5 +1,5 @@
 // エンティティ一覧のタグによる絞り込み・グルーピング・並び替えを行う DOM 非依存モジュール。
-// B21: タグの正規化・検証規則はクライアントに複製せず、サーバーから受け取ったタグ一覧を表示・整理する。
+// B21/B22: タグの正規化・大文字小文字畳み込みはクライアントで行わず、サーバーから受け取った文字列のまま比較・整理する。
 
 const UNTAGGED_LABEL = "Untagged";
 
@@ -8,7 +8,7 @@ export const TAG_SORT_KEY = Object.freeze({ NAME: "name", TAG: "tag" });
 const compareText = (a, b) => a.localeCompare(b, "en", { sensitivity: "base" }) || a.localeCompare(b);
 
 function entityTags(tagsByName, name) {
-  const raw = tagsByName && typeof tagsByName === "object" ? tagsByName[name] : null;
+  const raw = tagsByName && typeof tagsByName === "object" && Object.hasOwn(tagsByName, name) ? tagsByName[name] : null;
   if (!Array.isArray(raw)) return [];
   const out = [];
   for (const entry of raw) {
@@ -41,19 +41,19 @@ export function filterByTags(names = [], tagsByName = null, selected = []) {
   const required = [];
   if (selected && typeof selected[Symbol.iterator] === "function" && typeof selected !== "string") {
     for (const tag of selected) {
-      if (typeof tag === "string" && tag.trim()) required.push(tag.trim().toLowerCase());
+      if (typeof tag === "string" && tag.trim()) required.push(tag);
     }
   }
   if (!required.length) return list.slice();
   return list.filter((name) => {
-    const present = new Set(entityTags(tagsByName, name).map((t) => t.toLowerCase()));
+    const present = new Set(entityTags(tagsByName, name));
     return required.every((tag) => present.has(tag));
   });
 }
 
 /** エンティティ名をタグ単位でグループ化する。未タグは常に末尾の "Untagged" グループにまとめる。 */
 export function groupByTag(names = [], tagsByName = null) {
-  const byKey = new Map();
+  const byTag = new Map();
   const untagged = [];
 
   for (const name of Array.isArray(names) ? names : []) {
@@ -64,15 +64,16 @@ export function groupByTag(names = [], tagsByName = null) {
     }
     const seenForEntity = new Set();
     for (const tag of tags) {
-      const key = tag.toLowerCase();
-      if (seenForEntity.has(key)) continue;
-      seenForEntity.add(key);
-      if (!byKey.has(key)) byKey.set(key, { tag, names: [] });
-      byKey.get(key).names.push(name);
+      if (seenForEntity.has(tag)) continue;
+      seenForEntity.add(tag);
+      if (!byTag.has(tag)) byTag.set(tag, []);
+      byTag.get(tag).push(name);
     }
   }
 
-  const groups = Array.from(byKey.values()).sort((a, b) => compareText(a.tag, b.tag));
+  const groups = Array.from(byTag.entries())
+    .sort(([a], [b]) => compareText(a, b))
+    .map(([tag, groupNames]) => ({ tag, names: groupNames }));
   if (untagged.length > 0) {
     groups.push({ tag: UNTAGGED_LABEL, names: untagged });
   }

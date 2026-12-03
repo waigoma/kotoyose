@@ -22,12 +22,15 @@ test("filter_requires_all_selected", () => {
   assert.deepEqual(all, ["mcp-a", "mcp-b", "mcp-c", "mcp-d"]);
   assert.notEqual(all, names);
 
-  // Single selected tag (case-insensitive match).
-  assert.deepEqual(filterByTags(names, tagsByName, ["prod"]), ["mcp-a", "mcp-b", "mcp-c"]);
+  // B22: exact tag matching as returned by the server (no client-side case folding).
+  assert.deepEqual(filterByTags(names, tagsByName, ["prod"]), ["mcp-b", "mcp-c"]);
+  assert.deepEqual(filterByTags(names, tagsByName, ["Prod"]), ["mcp-a"]);
 
-  // Multiple selected tags require ALL selected tags (AND semantics).
-  assert.deepEqual(filterByTags(names, tagsByName, ["prod", "db"]), ["mcp-a", "mcp-c"]);
-  assert.deepEqual(filterByTags(names, tagsByName, new Set(["DB", "internal"])), ["mcp-c"]);
+  // Multiple selected tags require ALL selected tags (AND semantics), case-sensitive.
+  assert.deepEqual(filterByTags(names, tagsByName, ["prod", "db"]), ["mcp-c"]);
+  assert.deepEqual(filterByTags(names, tagsByName, ["Prod", "db"]), ["mcp-a"]);
+  assert.deepEqual(filterByTags(names, tagsByName, new Set(["DB", "internal"])), []);
+  assert.deepEqual(filterByTags(names, tagsByName, new Set(["db", "internal"])), ["mcp-c"]);
   assert.deepEqual(filterByTags(names, tagsByName, ["prod", "missing"]), []);
 });
 
@@ -50,6 +53,13 @@ test("group_untagged_last", () => {
     { tag: "alpha", names: ["a", "c"] },
     { tag: "zebra", names: ["a"] },
   ]);
+
+  // B22: tags are grouped verbatim without case folding; exact duplicates on one entity are deduplicated.
+  const caseGroups = groupByTag(["a", "b"], { a: ["Work", "work", "Work"], b: ["work"] });
+  const byTag = Object.fromEntries(caseGroups.map((g) => [g.tag, g.names]));
+  assert.deepEqual(Object.keys(byTag).sort(), ["Work", "work"]);
+  assert.deepEqual(byTag.Work, ["a"]);
+  assert.deepEqual(byTag.work, ["a", "b"]);
 });
 
 test("sort_names_by_name_and_tag", () => {

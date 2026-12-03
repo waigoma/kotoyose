@@ -1,10 +1,11 @@
 // チャット入力欄の選択状態 (DOM 非依存モデル)。カタログを唯一のポリシー情報源として扱う。
 
+import { groupByTag } from "../../../core/tag-view.js";
+
 export const SELECTION_MODE = Object.freeze({ COMPOSE: "compose", ALIAS: "alias" });
 
 const ADHOC_PREFIX = "adhoc:";
 const ADHOC_EMPTY_TOOLSET = "-";
-const UNTAGGED_LABEL = "Untagged";
 const COMPLETED_TURN_STATUSES = new Set(["completed", "done_unread"]);
 const CHIP_DEFAULTS = Object.freeze({
   engine: "Choose engine", toolset: "No toolset", place: "Choose place",
@@ -224,30 +225,22 @@ export function savedGroups(catalog, tagsResponse = null) {
     : null;
   const aliasTags = byKind?.alias && typeof byKind.alias === "object" && !Array.isArray(byKind.alias) ? byKind.alias : {};
   const poolTags = byKind?.pool && typeof byKind.pool === "object" && !Array.isArray(byKind.pool) ? byKind.pool : {};
-  const entries = [
-    ...(Array.isArray(catalog?.aliases) ? catalog.aliases.map((a) => ({ name: a.name, kind: "alias", tags: aliasTags[a.name] })) : []),
-    ...(Array.isArray(catalog?.pools) ? catalog.pools.map((p) => ({ name: p.name, kind: "pool", tags: poolTags[p.name] })) : []),
-  ];
-  const byTag = new Map();
-  const untagged = [];
-  for (const entry of entries) {
-    const seen = new Set();
-    const unique = (Array.isArray(entry.tags) ? entry.tags.map(str).filter(Boolean) : []).filter((t) => {
-      const k = t.toLowerCase();
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    });
-    const item = { name: entry.name, kind: entry.kind };
-    if (!unique.length) untagged.push(item);
-    else for (const tag of unique) {
-      if (!byTag.has(tag)) byTag.set(tag, []);
-      byTag.get(tag).push(item);
-    }
-  }
-  const out = Array.from(byTag.entries()).sort(([a], [b]) => a.localeCompare(b, "en", { sensitivity: "base" })).map(([tag, items]) => ({ tag, items }));
-  if (untagged.length) out.push({ tag: UNTAGGED_LABEL, items: untagged });
-  return out;
+  const keys = [];
+  const itemsByKey = new Map();
+  const tagsByKey = Object.create(null);
+  const addEntry = (kind, name, tagMap) => {
+    const key = `${kind}:${name}`;
+    if (itemsByKey.has(key)) return;
+    keys.push(key);
+    itemsByKey.set(key, { name, kind });
+    tagsByKey[key] = Object.hasOwn(tagMap, name) ? tagMap[name] : null;
+  };
+  for (const a of Array.isArray(catalog?.aliases) ? catalog.aliases : []) addEntry("alias", a.name, aliasTags);
+  for (const p of Array.isArray(catalog?.pools) ? catalog.pools : []) addEntry("pool", p.name, poolTags);
+  return groupByTag(keys, tagsByKey).map(({ tag, names }) => ({
+    tag,
+    items: names.map((key) => itemsByKey.get(key)),
+  }));
 }
 
 const VALIDATORS = {
@@ -258,9 +251,11 @@ const VALIDATORS = {
     if (!engineName || !eng) reasons.push("Choose an engine");
     else if (placeName) {
       const cell = matrixCell(eng, placeName);
+      // B22: 接続不可の理由はサーバーの cell.error のみを表示し、マトリクス未登録の古い選択は "Choose an engine" を返す。
       if (str(cell?.error)) reasons.push(cell.error);
-      else if (!str(cell?.connection)) reasons.push(`${engineName} has no connection on ${placeName}`);
+      else if (!str(cell?.connection)) reasons.push("Choose an engine");
     }
+    // place 未選択やカタログ外の toolset はクライアント側で理由文を捏造せずサーバー 422 に委ねる（送信可否の補完は呼び出し側で扱う）。
     if (effort && eng && !effortStepsFor(catalog, engineName).includes(effort)) {
       reasons.push(`${engineName} does not offer effort ${effort}`);
     }

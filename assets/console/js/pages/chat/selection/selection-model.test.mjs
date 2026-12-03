@@ -257,19 +257,35 @@ test("validate_selection_reasons", () => {
   };
   assert.deepEqual(validateSelection(valid, catalog), []);
   assert.deepEqual(validateSelection({ ...valid, engine: null, effort: null }, catalog), ["Choose an engine"]);
-  // B13/B20: matrix error text rendered verbatim.
+  // B13/B20/B22: matrix error text (including "has no connection") is rendered verbatim from cell.error only.
   assert.deepEqual(
     validateSelection({ ...valid, engine: "opus", place: "win", folder: "C:\\proj\\app" }, catalog),
     ["no connection for engine 'opus' on place 'win'"],
+  );
+  const withServerHasNoConn = {
+    ...catalog,
+    engines: catalog.engines.map((e) => (
+      e.name === "opus"
+        ? { ...e, places: { ...e.places, win: { error: "opus has no connection on win" }, empty: {} } }
+        : e
+    )),
+  };
+  assert.deepEqual(
+    validateSelection({ ...valid, engine: "opus", place: "win" }, withServerHasNoConn),
+    ["opus has no connection on win"],
   );
   assert.deepEqual(
     validateSelection({ ...valid, engine: "agy", place: "host", effort: null }, catalog),
     ["ambiguous connection for engine 'agy' on place 'host': a, b; set engines.agy.connections"],
   );
-  // Missing matrix cell falls back to the brief's exact connection string, never an invented string.
+  // B22: missing matrix cell (or cell without error/connection) returns "Choose an engine", never a Console-made "has no connection".
   assert.deepEqual(
     validateSelection({ ...valid, engine: "opus", place: "missing-place" }, catalog),
-    ["opus has no connection on missing-place"],
+    ["Choose an engine"],
+  );
+  assert.deepEqual(
+    validateSelection({ ...valid, engine: "opus", place: "empty" }, withServerHasNoConn),
+    ["Choose an engine"],
   );
   // B21: validateSelection does no client-side root check (server 422 decides).
   assert.deepEqual(validateSelection({ ...valid, folder: "/etc/passwd" }, catalog), []);
@@ -350,6 +366,28 @@ test("savedGroups accepts api.tags() shape only with Untagged last", () => {
   assert.deepEqual(savedGroups(withKindNamedAlias, { tags: { alias: { alias: ["Ops"] } } }), [
     { tag: "Ops", items: [{ name: "alias", kind: "alias" }] },
   ]);
+
+  // B22: tags are compared and grouped exactly as returned by the server (no client-side case folding).
+  const caseSplit = savedGroups(catalog, {
+    tags: {
+      alias: { dev: ["Work", "work", "Work"], "flat-claude": ["work"] },
+      pool: { "default-pool": ["Work"] },
+    },
+  });
+  const byTag = Object.fromEntries(caseSplit.map((g) => [g.tag, g.items]));
+  assert.deepEqual(Object.keys(byTag).sort(), ["Work", "work"]);
+  assert.deepEqual(byTag.Work, [{ name: "dev", kind: "alias" }, { name: "default-pool", kind: "pool" }]);
+  assert.deepEqual(byTag.work, [{ name: "dev", kind: "alias" }, { name: "flat-claude", kind: "alias" }]);
+
+  // Same-named alias and pool stay distinct when grouped via tag-view.
+  const sameNameCatalog = { ...catalog, aliases: [{ name: "shared" }], pools: [{ name: "shared" }] };
+  assert.deepEqual(
+    savedGroups(sameNameCatalog, { tags: { alias: { shared: ["alpha"] }, pool: { shared: ["beta"] } } }),
+    [
+      { tag: "alpha", items: [{ name: "shared", kind: "alias" }] },
+      { tag: "beta", items: [{ name: "shared", kind: "pool" }] },
+    ],
+  );
 
   // Flat or unwrapped shapes are not sniffed: items fall into Untagged.
   const expectedUntagged = [

@@ -9,6 +9,7 @@ const BROWSE_POLICY = Object.freeze({
   child_offline: Object.freeze({ canBrowse: false, note: "Child is offline" }),
 });
 
+// 未知の外部 place.browse 値は UI を落とさず安全側 (参照不可・理由文言は捏造しない) に倒す。
 const DEFAULT_BROWSE = Object.freeze({ canBrowse: false, note: null });
 
 const extractPath = (entry) => {
