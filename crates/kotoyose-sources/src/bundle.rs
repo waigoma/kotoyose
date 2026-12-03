@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::{
     error::SourceError,
+    mcp_json::plugin_mcp_drafts,
     model::McpDraft,
     policy::Limits,
     tree::{FileTree, SkipReason, Skipped},
@@ -314,23 +315,31 @@ pub fn interpret(
         .map(|(layout, _)| *layout)
         .ok_or_else(|| SourceError::Invalid(NO_LAYOUT.into()))?;
     let all_dirs = tree.dirs_containing(SKILL_FILE);
-    let (dirs, ignored) = match layout {
+    let (dirs, ignored, mcp_drafts) = match layout {
         Layout::ClaudePlugin => {
-            let manifest = match tree.get(PLUGIN_MANIFEST) {
-                Some(bytes) => serde_json::from_slice(bytes).map_err(|_| {
-                    SourceError::Invalid("invalid .claude-plugin/plugin.json".into())
-                })?,
+            let invalid_manifest =
+                |_| SourceError::Invalid("invalid .claude-plugin/plugin.json".into());
+            let value: Option<Value> = tree
+                .get(PLUGIN_MANIFEST)
+                .map(serde_json::from_slice)
+                .transpose()
+                .map_err(invalid_manifest)?;
+            let manifest = match &value {
+                Some(value) => PluginManifest::deserialize(value).map_err(invalid_manifest)?,
                 None => PluginManifest::default(),
             };
-            let ignored = ignored_parts(&tree, &manifest);
-            (plugin_skill_dirs(manifest, &all_dirs)?, ignored)
+            let mut ignored = ignored_parts(&tree, &manifest);
+            let (drafts, mcp_ignored) = plugin_mcp_drafts(&tree, value.as_ref());
+            ignored.extend(mcp_ignored);
+            (plugin_skill_dirs(manifest, &all_dirs)?, ignored, drafts)
         }
-        Layout::SingleSkill => (BTreeSet::from([String::new()]), Vec::new()),
+        Layout::SingleSkill => (BTreeSet::from([String::new()]), Vec::new(), Vec::new()),
         Layout::SkillCollection => (
             all_dirs
                 .into_iter()
                 .filter(|dir| is_collection_dir(dir))
                 .collect(),
+            Vec::new(),
             Vec::new(),
         ),
     };
@@ -343,7 +352,7 @@ pub fn interpret(
     Ok(Bundle {
         layout,
         skills,
-        mcp_drafts: Vec::new(),
+        mcp_drafts,
         ignored,
         skipped,
     })
