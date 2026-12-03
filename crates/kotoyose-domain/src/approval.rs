@@ -153,11 +153,14 @@ impl ToolClass {
 impl ApprovalPolicy {
     /// 固定プリセットを展開する。
     pub fn preset(id: PresetId) -> Self {
-        PRESETS
-            .iter()
-            .find(|row| row.id == id)
-            .expect("every preset id has a row")
-            .policy
+        let index = match id {
+            PresetId::ReadOnly => 0,
+            PresetId::EditAuto => 1,
+            PresetId::EditAutoAsk => 2,
+            PresetId::AskAll => 3,
+            PresetId::Full => 4,
+        };
+        PRESETS[index].policy
     }
 
     /// 旧設定を上限と分類単位の方針に変換する。旧実行経路では既存の種別単位の判定を使う。
@@ -219,6 +222,11 @@ pub fn alias_policy(alias: &Alias) -> ApprovalPolicy {
     }
 }
 
+/// Task 3 まで runtime は alias.surface で実行するため、認可と検証には両方の上限の最大値を使う。
+pub(crate) fn effective_alias_ceiling(alias: &Alias) -> Surface {
+    alias_policy(alias).ceiling.max(alias.surface)
+}
+
 /// プリセットの ceiling がクライアントの権限上限内かを返す。
 pub fn preset_allowed(client: &ClientPolicy, id: PresetId) -> bool {
     crate::policy::ceiling_allowed(client, ApprovalPolicy::preset(id).ceiling)
@@ -240,9 +248,11 @@ pub const EFFORT_STEPS: [(Driver, &[&str]); 4] = [
 
 /// driver の effort 段階を表示順で返す。
 pub fn effort_steps(driver: Driver) -> &'static [&'static str] {
-    EFFORT_STEPS
-        .iter()
-        .find(|(known, _)| *known == driver)
-        .expect("every driver has an effort row")
-        .1
+    let index = match driver {
+        Driver::Claude => 0,
+        Driver::Codex => 1,
+        Driver::Openai => 2,
+        Driver::Acp => 3,
+    };
+    EFFORT_STEPS[index].1
 }

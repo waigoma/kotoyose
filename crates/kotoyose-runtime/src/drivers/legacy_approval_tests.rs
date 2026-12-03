@@ -21,19 +21,27 @@ async fn legacy_auto_allow_set() {
         isolated: false,
         read_only_mounts: Vec::new(),
     };
+    let kinds = [
+        "read", "search", "think", "edit", "write", "delete", "move", "execute", "fetch", "",
+    ];
     for (surface, allowed) in [
         (Surface::Read, &["read", "search"][..]),
         (Surface::Write, &["read", "search", "edit", "write"][..]),
+        (Surface::Full, &kinds[..]),
     ] {
         req.surface = surface;
-        for kind in [
-            "read", "search", "think", "edit", "write", "delete", "move", "execute", "fetch", "",
+        for (approval, allowed) in [
+            (ApprovalMode::Auto, allowed),
+            (ApprovalMode::Client, &[][..]),
         ] {
-            assert_eq!(
-                permission(&req, &tx, "id", "tool", kind).await.unwrap(),
-                allowed.contains(&kind),
-                "{surface:?}: {kind:?}",
-            );
+            req.approval = approval;
+            for kind in kinds {
+                assert_eq!(
+                    permission(&req, &tx, "id", "tool", kind).await.unwrap(),
+                    allowed.contains(&kind),
+                    "{surface:?}/{approval:?}: {kind:?}",
+                );
+            }
         }
     }
 }

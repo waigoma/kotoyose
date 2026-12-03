@@ -1,5 +1,6 @@
 use crate::{
-    Alias, ClientPolicy, ConfigV2, DomainError, Placement, Surface, approval::alias_policy,
+    Alias, ClientPolicy, ConfigV2, DomainError, Placement, Surface,
+    approval::effective_alias_ceiling,
 };
 
 /// Unix・Windows・UNC・~/ を字句的に正規化する。環境変数や HOME は読まない。
@@ -112,7 +113,7 @@ pub fn authorize_alias<'a>(
         .ok_or_else(|| DomainError::NotFound("alias".into()))?;
     if !client_grants_alias(client, alias_name, config)
         || !client.places.contains(&alias.place)
-        || !ceiling_allowed(client, alias_policy(alias).ceiling)
+        || !ceiling_allowed(client, effective_alias_ceiling(alias))
     {
         return Err(DomainError::PermissionDenied(
             "alias exceeds client policy".into(),

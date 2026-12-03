@@ -150,7 +150,7 @@ fn flat_alias_preset_respects_client_cap() {
 }
 
 #[test]
-fn child_full_validation_uses_preset_ceiling() {
+fn child_full_validation_rejects_full_surface_with_read_only_preset() {
     let mut config = ConfigV2::from_yaml_str(
         "version: 2\nconnections:\n  account: {driver: claude, auth: {kind: subscription}, on: 'child:win'}\naliases:\n  agent: {connection: account, model: sonnet, place: 'child:win'}\nclients:\n  app: {aliases: [agent], places: ['child:win'], max_surface: full}\n"
     ).unwrap();
@@ -163,6 +163,11 @@ fn child_full_validation_uses_preset_ceiling() {
     let alias = config.aliases.get_mut("agent").unwrap();
     alias.surface = Surface::Full;
     alias.approval_preset = Some(PresetId::ReadOnly);
+    assert_eq!(
+        config.validate().unwrap_err().to_string(),
+        "validation: child full surface requires client allow_full"
+    );
+    config.clients.get_mut("app").unwrap().allow_full = true;
     assert!(config.validate().is_ok());
 }
 
@@ -202,4 +207,61 @@ fn preset_yaml_is_optional_and_kebab_case() {
             .contains("approval_preset")
     );
     assert!(serde_yaml_ng::from_str::<Alias>("approval_preset: unknown").is_err());
+}
+
+#[test]
+fn authorize_alias_rejects_full_surface_with_read_only_preset() {
+    let config = ConfigV2::from_yaml_str(
+        "version: 2\nconnections:\n  account: {driver: claude, auth: {kind: subscription}}\naliases:\n  agent: {connection: account, model: sonnet, surface: full, approval_preset: read-only}\nclients:\n  app: {aliases: [agent], places: [local], max_surface: read}\n"
+    ).unwrap();
+    assert!(matches!(
+        authorize_alias(&config.clients["app"], "agent", &config),
+        Err(DomainError::PermissionDenied(_))
+    ));
+}
+
+#[test]
+fn alias_policy_uses_legacy_fields_without_preset() {
+    let alias = Alias {
+        surface: Surface::Write,
+        approval: ApprovalMode::Client,
+        approval_preset: None,
+        ..Default::default()
+    };
+    let policy = alias_policy(&alias);
+    assert_eq!(policy.ceiling, Surface::Write);
+    assert_eq!(CLASSES.map(|class| policy.rule(class)), [Rule::Ask; 4]);
+}
+
+#[test]
+fn approval_enum_order_and_wire_values() {
+    assert!(Rule::Allow < Rule::Ask && Rule::Ask < Rule::Deny);
+    for (class, name) in CLASSES
+        .into_iter()
+        .zip(["read", "edit", "execute", "other"])
+    {
+        assert_eq!(serde_json::to_value(class).unwrap(), name);
+        assert_eq!(
+            serde_json::from_value::<ToolClass>(name.into()).unwrap(),
+            class
+        );
+    }
+    for (rule, name) in [
+        (Rule::Allow, "allow"),
+        (Rule::Ask, "ask"),
+        (Rule::Deny, "deny"),
+    ] {
+        assert_eq!(serde_json::to_value(rule).unwrap(), name);
+        assert_eq!(serde_json::from_value::<Rule>(name.into()).unwrap(), rule);
+    }
+    for (id, name) in [
+        (PresetId::ReadOnly, "read-only"),
+        (PresetId::EditAuto, "edit-auto"),
+        (PresetId::EditAutoAsk, "edit-auto-ask"),
+        (PresetId::AskAll, "ask-all"),
+        (PresetId::Full, "full"),
+    ] {
+        assert_eq!(serde_json::to_value(id).unwrap(), name);
+        assert_eq!(serde_json::from_value::<PresetId>(name.into()).unwrap(), id);
+    }
 }
