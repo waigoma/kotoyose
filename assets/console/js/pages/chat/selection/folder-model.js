@@ -35,3 +35,8 @@ export function folderMenu({ recent = [], place = null } = {}) {
     : DEFAULT_BROWSE;
   return { recent: recentPaths, canBrowse: policy.canBrowse, note: policy.note };
 }
+
+export function folderChipLabel(path) {
+  if (/^[A-Za-z]:[\\/]+$/.test(path)) return path;
+  return path.split(/[\\/]+/).filter(Boolean).at(-1) ?? path;
+}

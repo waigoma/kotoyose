@@ -104,7 +104,9 @@ export class FakeElement {
 
   focus() { globalThis.document.activeElement = this; }
   click() { return this.fire("click"); }
-  addEventListener(name, callback) { (this.listeners[name] ??= []).push(callback); }
+  addEventListener(name, callback, capture = false) {
+    (this.listeners[capture ? `capture:${name}` : name] ??= []).push(callback);
+  }
 
   removeEventListener(name, callback) {
     if (this.listeners[name]) this.listeners[name] = this.listeners[name].filter((item) => item !== callback);
@@ -113,8 +115,18 @@ export class FakeElement {
   dispatchEvent(event) { return this.fire(event.type, event); }
 
   async fire(name, event = {}) {
-    await Promise.all((this.listeners[name] || []).slice().map((callback) => callback(event)));
-    if (event.bubbles && !event.stopped && !event.cancelBubble) await this.parent?.fire(name, event);
+    const path = [this];
+    for (let parent = this.parent; parent; parent = parent.parent) path.push(parent);
+    const run = (node, key) => Promise.all((node.listeners[key] || []).slice().map((callback) => callback(event)));
+    const stopped = () => event.stopped || event.cancelBubble;
+    for (const node of [...path].reverse()) {
+      for (const callback of node.listeners[`capture:${name}`] ?? []) callback(event);
+      if (stopped()) return;
+    }
+    for (const node of path) {
+      await run(node, name);
+      if (stopped() || !event.bubbles) return;
+    }
   }
 
   querySelectorAll(tag) {

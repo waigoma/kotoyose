@@ -1,3 +1,4 @@
+import { allowedPresets } from "./selection/selection-model.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { folderPicker } from "./folder-picker.js";
@@ -36,8 +37,7 @@ export function openProjectDialog(root, { catalog, project, trigger, onSave }) {
   const folder = el("input", { class: "input", "aria-label": "Folder", required: true, value: project?.folder });
   const engine = projectSelect("Default engine", catalog.engines ?? [], project?.engine);
   const toolset = projectSelect("Default toolset", catalog.toolsets ?? [], project?.toolset);
-  const approval = projectSelect("Default approval", (catalog.presets ?? [])
-    .filter(({ ceiling }) => ceiling !== "full" || catalog.allow_full === true)
+  const approval = projectSelect("Default approval", allowedPresets(catalog)
     .map(({ id, label }) => ({ name: id, label })), project?.approval);
   const status = el("p", { class: "hint", role: "status" });
   const picker = el("div", { class: "stack", hidden: true });

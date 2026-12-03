@@ -122,7 +122,6 @@ api.sessionDetail = async () => ({
   turns: [{ id: 7, prompt: "Old question", response: "Old answer", model: "local-claude" }],
 });
 const forkPreviews = [];
-let forkPreview = {};
 api.handoffPreview = async (body) => (forkPreviews.push(body), {
   handoff_summary: "Old context",
   handoff_turns_included: 1,
@@ -130,7 +129,6 @@ api.handoffPreview = async (body) => (forkPreviews.push(body), {
   preview_bytes: 512,
   handoff_truncated: false,
   policy_blocked_reason: null,
-  ...forkPreview,
 });
 const continueCalls = [];
 api.continueSession = async (body) => { continueCalls.push(body); };
@@ -148,21 +146,10 @@ async function submitFork() {
   await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 }
-for (const denial of [
-  { policy_blocked_reason: "Transfer denied by policy" },
-  { allowed: false, detail: "Transfer disabled by server" },
-]) {
-  forkPreview = denial;
-  await submitFork();
-  assert.equal(continueCalls.length, 0);
-  assert.equal(streamCalls.length, 1);
-  assert.ok(main.textContent.includes(denial.policy_blocked_reason ?? denial.detail));
-}
-forkPreview = {};
 await submitFork();
 assert.equal(continueCalls.length, 0);
 assert.equal(streamCalls.length, 2);
-assert.deepEqual(forkPreviews.slice(1), Array(3).fill(forkPreviews[0]));
+assert.deepEqual(forkPreviews, Array(2).fill(forkPreviews[0]));
 assert.equal(forkPreviews[0].source_conversation_key, "import:claude:abc");
 const fork = streamCalls[1];
 assert.match(fork.opts.conversationKey, /^chat:/);

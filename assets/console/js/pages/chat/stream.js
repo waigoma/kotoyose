@@ -53,6 +53,7 @@ async function runForkTurn(chat, rawText) {
   const fields = requestFields(selection);
   const previewBody = chat.handoffPreviewBody(fields);
   const attachments = chat.attachments.slice();
+  const draft = chat.textarea.value;
 
   chat.closeSelectionPopup?.();
   chat.forking = true;
@@ -65,7 +66,7 @@ async function runForkTurn(chat, rawText) {
     if (!stillOnSource()) return;
     const blocked = handoffBlockedReason(preview);
     if (blocked !== null) {
-      chat.errorArea.replaceChildren(errorLine(blocked));
+      if (chat.selection === selection) chat.blockHandoff(blocked);
       return;
     }
 
@@ -75,7 +76,12 @@ async function runForkTurn(chat, rawText) {
     const content = typeof outgoing === "string" ? prefix + outgoing
       : [{ type: "text", text: prefix }, ...outgoing];
     const title = derivePromptTitle(rawText) || key;
-    clearComposer(chat, { resetHeight: true });
+    chat.attachments = chat.attachments.filter((item) => !attachments.includes(item));
+    if (chat.textarea.value === draft) {
+      chat.textarea.value = "";
+      chat.textarea.style.height = "";
+    }
+    chat.renderAttachments();
     turnStore.setOpenConversation(key);
     startTurn(key, fields, content, rawText, attachments, title);
 
@@ -358,7 +364,7 @@ export function mountStream(chat) {
   };
 
   chat.submitMessage = async function() {
-    if (chat.loadingSelection || chat.isStreaming()) return;
+    if (chat.loadingSelection || chat.isStreaming() || chat.forkBlockedReason != null) return;
     const rawText = chat.textarea.value.trim();
     if (!rawText && !chat.attachments.length) return;
     if (!chat.requestModel() || validateSelection(chat.selection, chat.catalog).length) return;

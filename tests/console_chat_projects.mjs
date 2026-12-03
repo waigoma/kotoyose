@@ -8,16 +8,20 @@ import { renderChat } from "../assets/console/js/pages/chat/index.js";
 installFakeDom();
 globalThis.location = { hash: "#/chat" };
 globalThis.history = { replaceState() {} };
-const project = { name: "work", label: "Work", place: "host", folder: "/work", pinned: true, position: 0 };
+const project = { name: "work", label: "Work", place: "host", folder: "/work", pinned: true, position: 0,
+  engine: "sol", toolset: "coding", approval: "ask" };
+const third = { ...project, name: "third", label: "Third", position: 2 };
 const other = { ...project, name: "other", label: "Other", position: 1 };
 const byClass = (root, tag, name) => root.querySelectorAll(tag).find((node) => node.className.split(" ").includes(name));
 const button = (root, text) => root.querySelectorAll("button").find((b) => b.textContent === text);
 async function setup(t, key = null) {
   const main = el("main");
   document.body.append(main);
-  api.componentsCatalog = async () => ({ places: [{ name: "host", roots: ["/"] }] });
+  api.componentsCatalog = async () => ({ places: [{ name: "host", roots: ["/"] }],
+    engines: [{ name: "sol", places: { host: { connection: "sol-login" } } }],
+    toolsets: [{ name: "coding" }], presets: [{ id: "ask", label: "Ask" }] });
   api.tags = async () => ({});
-  api.projects = async () => ({ projects: [project, other] });
+  api.projects = async () => ({ projects: [project, other, third, { ...other, name: "unpinned", label: "Unpinned", pinned: false }] });
   api.sessions = async () => ({ items: [
     { conversation_key: "session", title: "Assigned", project: "work" },
     { conversation_key: "loose", title: "Loose" },
@@ -33,7 +37,11 @@ async function setup(t, key = null) {
 
 test("sidebar_groups_by_project", async (t) => {
   const main = await setup(t);
-  assert.match(main.querySelector("aside").textContent, /Pinned.*Work · host · \/work.*Assigned.*No project.*Loose/);
+  const pinned = main.querySelectorAll("section").find((node) => node.getAttribute("aria-label") === "Pinned");
+  assert.ok(pinned);
+  assert.match(pinned.textContent, /Work · host · \/work.*Assigned/);
+  assert.doesNotMatch(pinned.textContent, /Unpinned|No project/);
+  assert.match(main.querySelector("aside").textContent, /Unpinned.*No project.*Loose/);
 });
 
 test("new_chat_in_project_seeds_selection", async (t) => {
@@ -41,12 +49,13 @@ test("new_chat_in_project_seeds_selection", async (t) => {
   const plus = main.querySelectorAll("button").find((b) => b.getAttribute("aria-label") === "New chat in Work");
   assert.ok(plus);
   plus.click();
-  assert.match(byClass(main, "form", "chat-composer").textContent, /host.*\/work/);
+  assert.match(byClass(main, "form", "chat-composer").textContent, /sol.*coding.*host.*work.*Ask/i);
 });
 
 test("project_dialog_reports_created_folder", async (t) => {
   const main = await setup(t);
-  api.putProject = async (name, body) => ({ project: { name, ...body }, created: true });
+  const writes = [];
+  api.putProject = async (name, body) => { writes.push([name, body]); return { project: { name, ...body }, created: true }; };
   assert.ok(button(main, "New project"));
   button(main, "New project").click();
   const form = byClass(main, "form", "chat-project-form");
@@ -58,6 +67,10 @@ test("project_dialog_reports_created_folder", async (t) => {
   await form.fire("submit", { preventDefault() {} });
   await flush();
   assert.match(form.textContent, /Folder created/);
+  assert.deepEqual(writes, [["new", {
+    label: "new", place: "host", folder: "/new",
+    engine: null, toolset: null, approval: null, pinned: false, position: 0,
+  }]]);
 });
 
 test("pin_and_reorder_call_put_project", async (t) => {
@@ -66,8 +79,8 @@ test("pin_and_reorder_call_put_project", async (t) => {
   api.putProject = async (name, body) => { calls.push([name, body]); return { project: { name, ...body } }; };
   assert.ok(button(main, "Move down"));
   await button(main, "Move down").click();
-  assert.equal(calls[0][0], "work");
-  assert.ok(calls[0][1].position > other.position);
+  assert.deepEqual(calls.map(([name, body]) => [name, body.position]), [["third", 3], ["work", 2]]);
+  assert.equal(document.activeElement.getAttribute("data-project"), "work");
   await button(main, "Unpin").click();
   assert.equal(calls.at(-1)[1].pinned, false);
 });
@@ -82,4 +95,65 @@ test("move_session_to_project_patches_settings", async (t) => {
   byClass(main, "div", "chat-project-move").querySelector("select").value = "work";
   await button(main, "Move").click();
   assert.deepEqual(patches, [{ conversation_key: "session", project: "work" }]);
+});
+
+test("drawer closes with Escape, close control and backdrop and returns focus", async (t) => {
+  const main = await setup(t);
+  const toggle = button(main, "Chats");
+  for (const dismiss of [
+    () => document.fire("keydown", { key: "Escape", preventDefault() {} }),
+    () => button(main, "Close chats")?.click(),
+    () => byClass(main, "div", "chat-drawer-backdrop")?.click(),
+  ]) {
+    await toggle.click();
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    await dismiss();
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(document.activeElement, toggle);
+  }
+});
+
+test("move to project failure restores the previous project", async (t) => {
+  const main = await setup(t, "session");
+  api.putSessionSettings = async () => { throw new Error("Move denied"); };
+  const open = () => {
+    byClass(main, "div", "chat-header-menu").querySelector("button").click();
+    button(main, "Move to project").click();
+    return byClass(main, "div", "chat-project-move").querySelector("select");
+  };
+  const select = open();
+  const previous = select.value;
+  select.value = "other";
+  await button(main, "Move").click();
+  assert.match(main.textContent, /Move denied/);
+  await button(main, "Cancel").click();
+  assert.equal(open().value, previous);
+});
+
+test("failed reorder restores earlier writes and reports the server error", async (t) => {
+  const main = await setup(t);
+  const calls = [];
+  api.putProject = async (name, body) => {
+    calls.push([name, body.position]);
+    if (name === "work") throw new Error("Place offline");
+    return { project: { name, ...body } };
+  };
+  await button(main, "Move down").click();
+  assert.deepEqual(calls, [["third", 3], ["work", 2], ["third", 2]]);
+  assert.match(main.textContent, /Place offline/);
+  assert.equal(document.activeElement.getAttribute("data-project"), "work");
+});
+
+test("Escape in a project dialog keeps the drawer open and new chat focuses the composer", async (t) => {
+  const main = await setup(t);
+  const toggle = button(main, "Chats");
+  await toggle.click();
+  await button(main, "New project").click();
+  const dialog = main.querySelector("dialog");
+  await document.fire("keydown", { target: dialog.querySelector("input"), key: "Escape", preventDefault() {} });
+  await dialog.fire("cancel", { preventDefault() {} });
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  await button(main, "+ New chat").click();
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement, main.querySelector("textarea"));
 });

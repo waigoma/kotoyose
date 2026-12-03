@@ -69,7 +69,7 @@ export function folderPicker({ selection, catalog }, apply) {
     })();
   }
 
-  const input = el("input", { type: "text", class: "input", "aria-label": "Folder path", value: selection.folder ?? "" });
+  const input = el("input", { type: "text", class: "input", "aria-label": "Folder path", placeholder: "Type a path", value: selection.folder ?? "" });
   const applyPath = () => choose(input.value);
   onEnter(input, applyPath);
   const browser = canBrowse ? pathPicker(null, {

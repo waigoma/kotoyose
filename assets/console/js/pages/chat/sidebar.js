@@ -8,8 +8,10 @@ import { mergeProvisionalSessions } from "./session-events.js";
 import { normalizeSessionLiveStatus } from "./turn-status.js";
 import { turnStore, TURN_STATUS, TURN_STATUS_META } from "./turn-store.js";
 
-import { groupSessions, projectSelection } from "./projects-model.js";
+import { groupSessions, pinnedPositionChanges, projectSelection } from "./projects-model.js";
 import { openMoveProjectDialog, openProjectDialog } from "./project-dialog.js";
+
+import { createSidebarDrawer } from "./sidebar-drawer.js";
 
 const SESSION_LIMIT = 50;
 const SEARCH_DEBOUNCE_MS = 200;
@@ -30,24 +32,7 @@ export function mountSidebar(chat) {
   let openMenu = null;
   let projectWritePending = false;
   const projectStatus = el("p", { class: "hint chat-project-status", role: "status" });
-  const drawerToggle = el("button", {
-    class: "btn btn-sm chat-drawer-toggle", type: "button",
-    "aria-controls": "chat-sidebar", "aria-expanded": "false", "aria-label": "Toggle chats",
-    onclick: () => setDrawer(!drawerOpen, true),
-  }, "Chats");
-  let drawerOpen = false;
-  function setDrawer(open, focus = false) {
-    drawerOpen = open;
-    if (open) sidebar.setAttribute("data-drawer-open", "");
-    else sidebar.removeAttribute("data-drawer-open");
-    drawerToggle.setAttribute("aria-expanded", String(open));
-    if (focus) (open ? searchInput : drawerToggle).focus();
-  }
-  function escapeDrawer(event) {
-    if (event.key !== "Escape" || event.defaultPrevented || !drawerOpen) return;
-    event.preventDefault();
-    setDrawer(false, true);
-  }
+  const drawer = createSidebarDrawer();
 
   function updateProject(project) {
     if (!chat.isAlive()) return;
@@ -69,21 +54,27 @@ export function mountSidebar(chat) {
   }
 
   async function reorder(pinned, index, direction) {
-    const neighbor = pinned[index + direction];
-    const beyond = pinned[index + 2 * direction];
-    const position = (neighbor.position ?? 0) + direction;
-    if (beyond && direction * position >= direction * (beyond.position ?? 0)) {
-      const start = direction > 0 ? pinned.length - 1 : 0;
-      for (let i = start; direction * i >= direction * (index + 2 * direction); i -= direction) {
-        const next = position + i - (index + 2 * direction) + direction;
-        await putProject(pinned[i], { position: next });
+    const applied = [];
+    try {
+      for (const { project, position } of pinnedPositionChanges(pinned, index, direction)) {
+        await putProject(project, { position });
+        applied.push(project);
       }
+    } catch (error) {
+      const rollbackErrors = [];
+      for (const project of applied.reverse()) {
+        try { await putProject(project, { position: project.position }); }
+        catch (rollbackError) { rollbackErrors.push(rollbackError.message); }
+      }
+      if (rollbackErrors.length) {
+        throw new Error(`${error.message}. Could not restore project order: ${rollbackErrors.join("; ")}`);
+      }
+      throw error;
     }
-    await putProject(pinned[index], { position });
   }
 
   function newProjectChat(project) {
-    setDrawer(false);
+    drawer.close();
     if (location.hash !== chatHash()) replaceChatHash();
     chat.resetToNewChat(projectSelection(project));
   }
@@ -93,7 +84,7 @@ export function mountSidebar(chat) {
     const heading = [title, subtitle].filter(Boolean).join(" · ");
     const index = pinned.indexOf(project);
     const actions = project && el("details", { class: "chat-project-menu" });
-    const trigger = actions && el("summary", { "aria-label": `Actions for ${title}` }, "⋯");
+    const trigger = actions && el("summary", { "aria-label": `Actions for ${title}`, "data-project": project.name }, "⋯");
     if (actions) {
       const action = (label, run, disabled = false) => el("button", {
         class: "chat-selection-option", type: "button", disabled,
@@ -169,6 +160,7 @@ export function mountSidebar(chat) {
       return;
     }
     const statuses = turnStore.statuses();
+    const focusedProject = document.activeElement?.getAttribute("data-project");
     preservingFocus(listWrap, () => {
       function renderSession(item) {
         const selected = Boolean(chat.conversationKey && item.conversation_key === chat.conversationKey
@@ -204,17 +196,24 @@ export function mountSidebar(chat) {
           item.last_seen_at ? ` · ${timeLabel(item.last_seen_at)}` : ""));
         link.addEventListener("click", () => {
           cachedSidebarScrollTop = listWrap.scrollTop;
-          if (drawerOpen) setDrawer(false, true);
+          drawer.close();
         });
         return link;
       }
       const groups = groupSessions(displaySessions, projects);
-      const pinned = groups.filter(({ project }) => project?.pinned);
+      const pinnedGroups = groups.filter(({ project }) => project?.pinned);
+      const pinned = pinnedGroups.map(({ project }) => project);
+      const renderGroup = (group) => section(group, pinned, renderSession);
       listWrap.replaceChildren(
-        ...(pinned.length ? [el("h3", { class: "chat-project-pinned" }, "Pinned")] : []),
-        ...groups.map((group) => section(group, pinned.map(({ project }) => project), renderSession)),
+        ...(pinned.length ? [el("section", { "aria-label": "Pinned" },
+          el("h3", { class: "chat-project-pinned" }, "Pinned"), pinnedGroups.map(renderGroup))] : []),
+        ...groups.slice(pinned.length).map(renderGroup),
       );
     });
+    if (focusedProject) {
+      Array.from(listWrap.querySelectorAll("summary"))
+        .find((node) => node.getAttribute("data-project") === focusedProject)?.focus();
+    }
     if (sessions.length < sessionsTotal) {
       const btn = el("button", { type: "button", class: "btn btn-sm", disabled: loadingMore },
         loadingMore ? "Loading…" : `Load more (${count(sessionsTotal - sessions.length)})`);
@@ -268,7 +267,7 @@ export function mountSidebar(chat) {
   });
 
   newChatBtn.addEventListener("click", () => {
-    setDrawer(false);
+    drawer.close();
     const baseHash = chatHash();
     if (location.hash === baseHash) {
       chat.resetToNewChat();
@@ -287,10 +286,10 @@ export function mountSidebar(chat) {
   const sidebar = el("aside", { id: "chat-sidebar", class: "card chat-sidebar", "aria-label": "Conversations" },
     el("div", { class: "card-head chat-sidebar-head" },
       el("h2", { class: "card-title" }, "Chats"),
-      el("div", { class: "inline-form" }, newProject, newChatBtn)),
+      el("div", { class: "inline-form" }, newProject, newChatBtn), drawer.closeButton),
     el("div", { class: "chat-sidebar-search" }, searchInput),
     projectStatus, listWrap, listFooter);
-  document.addEventListener("keydown", escapeDrawer);
+  drawer.bind(sidebar, searchInput);
 
   function restore() {
     if (cachedSessions.length && cachedSidebarQuery === sidebarQuery) {
@@ -311,7 +310,7 @@ export function mountSidebar(chat) {
     cachedSidebarScrollTop = listWrap.scrollTop;
     if (searchTimer) clearTimeout(searchTimer);
     unsubscribeStatuses();
-    document.removeEventListener("keydown", escapeDrawer);
+    drawer.cleanup();
     closeDialog?.();
   }
   async function loadProjects() {
@@ -328,13 +327,16 @@ export function mountSidebar(chat) {
   }
 
   function moveSession(key) {
-    if (!key || chat.loadingSelection) return;
+    if (!key || chat.loadingSelection) {
+      chat.errorArea.textContent = "Wait for the chat to finish loading before moving it.";
+      return;
+    }
     closeDialog?.();
     closeDialog = openMoveProjectDialog(chat.main, {
       projects, project: chat.selection.project,
       onMove: async (project) => {
-        if (chat.conversationKey !== key) return false;
-        if (!await chat.moveToProject(project)) return false;
+        if (chat.conversationKey !== key) throw new Error("The active chat changed. Reopen Move to project.");
+        if (!await chat.moveToProject(project)) throw new Error("The chat changed before the move could be saved.");
         if (chat.isAlive()) {
           sessions = sessions.map((item) => item.conversation_key === key ? { ...item, project } : item);
           cachedSessions = sessions;
@@ -346,5 +348,5 @@ export function mountSidebar(chat) {
     });
   }
 
-  return { node: sidebar, drawerToggle, loadProjects, moveSession, restore, cleanup };
+  return { node: sidebar, drawerToggle: drawer.toggle, backdrop: drawer.backdrop, loadProjects, moveSession, restore, cleanup };
 }

@@ -3,9 +3,9 @@
 import { TURN_STATUS, isCancelledError } from "./turn-status.js";
 import { mergeUsage } from "./chat-metrics.js";
 import {
-  appendTextDelta,
   createTextBlockState,
   markTextBlockStart,
+  appendConversationText,
   trajectoryRowCategory,
 } from "./tool-event.js";
 
@@ -325,11 +325,8 @@ export function applyTurnFrame(entry, frame) {
       record.firstTokenAt = Date.now();
     }
     const block = parsed.choices[0].delta.block ?? parsed.choices[0].delta.block_id;
-    if (!block && !record.hasExplicitTextBlocks && record.afterToolCall && !record.textBlock.lastBlockId) {
-      record.textBlock = markTextBlockStart(record.textBlock);
-    }
+    record.textBlock = appendConversationText(record.textBlock, delta, block, record);
     record.afterToolCall = false;
-    record.textBlock = appendTextDelta(record.textBlock, delta, block);
     record.text = record.textBlock.text;
     if (record.status === TURN_STATUS.AWAITING_APPROVAL && !isReplayedFrame(entry, frame.id)) {
       record.status = TURN_STATUS.RUNNING;

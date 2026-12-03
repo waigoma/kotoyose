@@ -1,8 +1,9 @@
 // 入力欄の選択チップとポップオーバー。
+import { folderChipLabel } from "./selection/folder-model.js";
 import { folderPicker } from "./folder-picker.js";
 import { el } from "../../core/dom.js";
 import {
-  SELECTION_MODE, chipLabels, chooseAlias, chooseApproval, chooseEffort, chooseEngine, choosePlace, chooseToolset,
+  SELECTION_MODE, allowedPresets, chipLabels, chooseAlias, chooseApproval, chooseEffort, chooseEngine, choosePlace, chooseToolset,
   effortStepsFor, engineGroups, providerLabel, savedGroups,
 } from "./selection/selection-model.js";
 
@@ -78,20 +79,21 @@ const PICKERS = {
   },
   folder: folderPicker,
   approval({ catalog, selection }, apply) {
-    return (catalog.presets ?? []).filter(({ ceiling }) => ceiling !== "full" || catalog.allow_full === true)
+    return allowedPresets(catalog)
       .map(({ id, label }) => option(label, selection.approval === id, () => apply(chooseApproval, id)));
   },
 };
 
 export function mountSelectionRow(chat, onChange) {
   const row = el("div", { class: "chat-selection-row" });
+  row.addEventListener("scroll", () => { if (active) positionPopup(); });
   const chips = {};
   let active = null;
 
   function positionPopup() {
     const { panel, slot } = active;
     // CSS owns the mobile breakpoint and switches the popup to a fixed bottom sheet.
-    if (globalThis.getComputedStyle?.(panel)?.position === "fixed") {
+    if (globalThis.getComputedStyle?.(panel)?.getPropertyValue("--chat-popup-sheet").trim() === "1") {
       panel.style.removeProperty("left");
       return;
     }
@@ -109,10 +111,10 @@ export function mountSelectionRow(chat, onChange) {
     const openBelow = (active.placement === "roomiest" || height > above) && below > above;
     const availableHeight = openBelow ? below : above;
     panel.style.maxHeight = `min(380px, 50vh, ${Math.max(0, availableHeight)}px)`;
-    panel.style.top = openBelow ? "calc(100% + 8px)" : "auto";
-    panel.style.bottom = openBelow ? "auto" : "calc(100% + 8px)";
+    panel.style.top = openBelow ? `${anchor.bottom + 8}px` : "auto";
+    panel.style.bottom = openBelow ? "auto" : `${viewport.clientHeight - anchor.top + 8}px`;
     const preferredLeft = anchor.left + width > rightBound ? anchor.right - width : anchor.left;
-    panel.style.left = `${Math.max(leftBound, Math.min(preferredLeft, rightBound - width)) - anchor.left}px`;
+    panel.style.left = `${Math.max(leftBound, Math.min(preferredLeft, rightBound - width))}px`;
   }
 
   function onOutsidePointer(event) {
@@ -154,8 +156,9 @@ export function mountSelectionRow(chat, onChange) {
         event.preventDefault();
         event.stopPropagation?.();
         close();
-        return;
       }
+    }, true);
+    panel.addEventListener("keydown", (event) => {
       if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
       if (event.target?.type === "search" && ["ArrowLeft", "ArrowRight"].includes(event.key)) return;
       const buttons = Array.from(panel.querySelectorAll("button")).filter((button) => !button.disabled && button.getAttribute("role") === "radio");
@@ -205,7 +208,8 @@ export function mountSelectionRow(chat, onChange) {
     const labels = chipLabels(chat.selection, chat.catalog);
     for (const [key, chip] of Object.entries(chips)) {
       chip.disabled = Boolean(chat.loadingSelection || !PICKERS[key]);
-      chip.textContent = `${labels[key]} ▾`;
+      const label = key === "folder" ? folderChipLabel(labels[key]) : labels[key];
+      chip.textContent = `${label} ▾`;
       chip.setAttribute("aria-label", `${TITLES[key]}: ${labels[key]}`);
       chip.setAttribute("title", labels[key]);
     }

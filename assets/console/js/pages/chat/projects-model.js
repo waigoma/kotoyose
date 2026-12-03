@@ -102,3 +102,20 @@ export function projectSelection(project) {
   if (approval) selection.approval = approval;
   return selection;
 }
+
+export function pinnedPositionChanges(pinned, index, direction) {
+  const project = pinned[index];
+  const neighbor = pinned[index + direction];
+  if (!project || !neighbor) return [];
+
+  const position = (neighbor.position ?? 0) + direction;
+  const changes = [];
+  let next = position + direction;
+  for (let i = index + 2 * direction; pinned[i]; i += direction) {
+    const current = pinned[i].position ?? 0;
+    if (direction * current >= direction * next) break;
+    changes.push({ project: pinned[i], position: next });
+    next += direction;
+  }
+  return [...changes.reverse(), { project, position }];
+}

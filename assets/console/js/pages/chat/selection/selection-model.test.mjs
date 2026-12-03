@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  initialSelection, lastCompletedTurnModel,
+  allowedPresets, initialSelection, lastCompletedTurnModel,
   chooseEngine, chooseEffort, chooseToolset, choosePlace, chooseFolder, chooseApproval, chooseAlias,
   engineGroups, savedGroups, effortStepsFor, validateSelection, requestFields, chipLabels, settingsPatch,
 } from "./selection-model.js";
@@ -420,4 +420,11 @@ test("transitions and settingsPatch cover compose and alias modes", () => {
     alias: "dev", engine: null, toolset: null, place: "host",
     cwd: "/work/demo", reasoning_effort: "low", approval: "edit-auto-ask", project: null,
   });
+});
+
+test("allowedPresets exposes full only when the catalog allows it", () => {
+  const presets = [{ id: "ask" }, { id: "full", ceiling: "full" }];
+  assert.deepEqual(allowedPresets({ presets }), [presets[0]]);
+  assert.deepEqual(allowedPresets({ presets, allow_full: true }), presets);
+  assert.deepEqual(allowedPresets({}), []);
 });

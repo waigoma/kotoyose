@@ -462,6 +462,13 @@ export function appendTextDelta(state, delta, block = null) {
   };
 }
 
+export function appendConversationText(state, delta, block, { afterToolCall, hasExplicitTextBlocks }) {
+  if (!block && !hasExplicitTextBlocks && afterToolCall && !state.lastBlockId) {
+    state = markTextBlockStart(state);
+  }
+  return appendTextDelta(state, delta, block);
+}
+
 /**
  * Reconstruct assistant text from historical `interaction_events`, sharing the exact same
  * block-boundary rules as the live turn reducer. Returns null if no text_delta exists.
@@ -470,13 +477,19 @@ export function reconstructTextFromEvents(events) {
   if (!Array.isArray(events) || !events.length) return null;
   let state = createTextBlockState();
   let hasText = false;
+  let hasExplicitTextBlocks = false;
+  let afterToolCall = false;
   for (const raw of events) {
     const ev = normalizeToolEvent(raw);
     if (ev.eventKind === "text_block_start") {
+      hasExplicitTextBlocks = true;
       state = markTextBlockStart(state);
+    } else if (ev.eventKind === "tool_call" || ev.eventKind === "tool_call_update") {
+      afterToolCall = true;
     } else if (ev.eventKind === "text_delta" && typeof ev.text === "string" && ev.text) {
       hasText = true;
-      state = appendTextDelta(state, ev.text, ev.block);
+      state = appendConversationText(state, ev.text, ev.block, { afterToolCall, hasExplicitTextBlocks });
+      afterToolCall = false;
     }
   }
   return hasText ? state.text : null;

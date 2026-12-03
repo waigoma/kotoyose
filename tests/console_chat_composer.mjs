@@ -225,13 +225,13 @@ composerTest("saved_group_selects_alias_mode", async () => {
 
 composerTest("place_change_switches_folder_options", async () => {
   api.recentFolders = async (place) => ({ folders: [{ path: `recent-${place}` }] });
-  assert.match(chip("folder")?.textContent ?? "", /\/custom/);
+  assert.match(chip("folder")?.textContent ?? "", /custom/);
   await chip("folder").fire("click");
   await flush();
   assert.ok(button("recent-host"));
   await chip("place").fire("click");
   await button("win").fire("click");
-  assert.match(chip("folder").textContent, /C:\/work/);
+  assert.match(chip("folder").getAttribute("title"), /C:\/work/);
   await chip("folder").fire("click");
   await flush();
   assert.ok(button("recent-win"));
@@ -400,7 +400,7 @@ composerTest("folder_chip_applies_typed_path_without_forking", async () => {
   const input = main.querySelectorAll("input").find((node) => node.getAttribute("aria-label") === "Folder path");
   input.value = " /typed ";
   await button("Apply").fire("click");
-  assert.match(chip("folder").textContent, /\/typed/);
+  assert.match(chip("folder").textContent, /typed/);
   assert.deepEqual(patch, { conversation_key: "chat:selection", cwd: "/typed" });
   assert.equal(send().textContent, "Send");
 }, previousCompose, "adhoc:sol/-/host");
@@ -468,13 +468,13 @@ composerTest("popup_flips_and_clamps_to_stage_bounds", async () => {
   try {
     await trigger.fire("click");
     const popup = () => slot.querySelector("div");
-    assert.equal(popup().style.left, "-250px");
-    assert.equal(popup().style.top, "calc(100% + 8px)");
+    assert.equal(popup().style.left, "285px");
+    assert.equal(popup().style.top, "178px");
     await trigger.fire("click");
     anchor = { left: 250, right: 320, top: 520, bottom: 540 };
     await trigger.fire("click");
-    assert.equal(popup().style.left, "8px");
-    assert.equal(popup().style.bottom, "calc(100% + 8px)");
+    assert.equal(popup().style.left, "258px");
+    assert.equal(popup().style.bottom, "38px");
   } finally {
     document.createElement = originalCreate;
     document.documentElement = originalViewport;
@@ -519,7 +519,7 @@ for (const [status, message] of [[409, "This place needs a root"], [403, "Path d
     const input = main.querySelectorAll("input").find((n) => n.getAttribute("aria-label") === "Folder path");
     input.value = "/typed";
     await input.fire("keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
-    assert.match(chip("folder").textContent, /\/typed/);
+    assert.match(chip("folder").textContent, /typed/);
   });
 }
 
@@ -630,3 +630,84 @@ test("header_menu_registered_move_and_outside_pointer", async () => {
   await document.fire("pointerdown", { target: main });
   assert.equal(trigger.getAttribute("aria-expanded"), "false");
 });
+
+for (const denial of [
+  { policy_blocked_reason: "Destination denied" },
+  { allowed: false, detail: "Destination disabled" },
+]) {
+  composerTest(`send-time fork denial keeps Send disabled (${Object.keys(denial)[0]})`, async () => {
+    api.handoffPreview = async () => ({ allowed: true });
+    await chip("engine").fire("click");
+    await button("fast").fire("click");
+    const ta = main.querySelector("textarea");
+    ta.value = "Fork this";
+    await ta.fire("input");
+    let previewCalls = 0;
+    api.handoffPreview = async () => { previewCalls++; return denial; };
+    await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+    assert.equal(send().disabled, true);
+    assert.ok(main.textContent.includes(denial.policy_blocked_reason ?? denial.detail));
+    await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+    assert.equal(previewCalls, 1);
+    assert.equal(ta.value, "Fork this");
+  }, previousCompose, "adhoc:sol/-/host");
+}
+
+composerTest("fork preview preserves edits to the next draft", async () => {
+  api.handoffPreview = async () => ({ allowed: true });
+  await chip("engine").fire("click");
+  await button("fast").fire("click");
+  const ta = main.querySelector("textarea");
+  ta.value = "Fork this";
+  await ta.fire("input");
+  let resolvePreview;
+  api.handoffPreview = () => new Promise((resolve) => { resolvePreview = resolve; });
+  let sent;
+  api.chatStream = async (body) => {
+    sent = body.messages[0].content;
+    const sse = createControlledSse();
+    sse.close();
+    return sse.response;
+  };
+  const form = main.querySelectorAll("form").at(-1);
+  const attach = async (name) => {
+    await form.fire("drop", { preventDefault() {}, dataTransfer: { files: [new File(["notes"], name)] } });
+    await flush();
+  };
+  await attach("sent.txt");
+  const sending = form.fire("submit", { preventDefault() {} });
+  ta.value = "Next draft";
+  await ta.fire("input");
+  await attach("next.txt");
+  resolvePreview({ handoff_summary: "Context" });
+  await sending;
+  assert.equal(ta.value, "Next draft");
+  assert.match(sent, /sent\.txt/);
+  assert.doesNotMatch(sent, /next\.txt|Next draft/);
+  const draftAttachments = main.querySelectorAll("div").find((node) => node.className === "chat-attachments");
+  assert.match(draftAttachments.textContent, /next\.txt/);
+  assert.doesNotMatch(draftAttachments.textContent, /sent\.txt/);
+}, previousCompose, "adhoc:sol/-/host");
+
+composerTest("Escape in the folder browser closes the selection popup", async () => {
+  api.placeFolders = async () => ({ directories: [{ name: "Work", path: "C:/work" }] });
+  const trigger = chip("folder");
+  await trigger.fire("click");
+  await button("Browse…").fire("click");
+  await flush();
+  const entry = main.querySelectorAll("button").find((b) => b.textContent.startsWith("Work"));
+  assert.ok(entry);
+  await entry.fire("keydown", { bubbles: true, key: "Escape", preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement, trigger);
+}, { engine: "sol", place: "win", cwd: "C:/old" }, "adhoc:sol/-/win");
+
+composerTest("folder chip shows its basename and keeps the accessible path", async () => {
+  const trigger = chip("folder");
+  assert.equal(trigger.textContent, "old ▾");
+  assert.equal(trigger.getAttribute("title"), "C:/parent/old");
+  assert.equal(trigger.getAttribute("aria-label"), "Folder: C:/parent/old");
+  await trigger.fire("click");
+  const input = main.querySelectorAll("input").find((node) => node.getAttribute("aria-label") === "Folder path");
+  assert.equal(input.getAttribute("placeholder"), "Type a path");
+}, { engine: "sol", place: "win", cwd: "C:/parent/old" }, "adhoc:sol/-/win");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as folderModel from "./folder-model.js";
-import { folderMenu } from "./folder-model.js";
+import { folderChipLabel, folderMenu } from "./folder-model.js";
 
 test("folder_model_has_no_client_within_roots", () => {
   // B21: no client withinRoots — server decides root containment.
@@ -56,4 +56,11 @@ test("folder_menu_accepts_recent_objects_and_preserves_order", () => {
   // B21: does not drop paths outside roots client-side; deduplicates exact repeats preserving order.
   assert.deepEqual(menu, { recent: ["/work/api", "/etc/outside"], canBrowse: true, note: null });
   assert.equal(input.length, 5);
+});
+
+test("folder chip labels handle trailing separators, Windows paths and roots", () => {
+  assert.equal(folderChipLabel("/work/project/"), "project");
+  assert.equal(folderChipLabel("C:\\work\\project"), "project");
+  assert.equal(folderChipLabel("C:\\"), "C:\\");
+  assert.equal(folderChipLabel("/"), "/");
 });

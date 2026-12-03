@@ -360,3 +360,7 @@ const PATCH_BUILDERS = {
 
 /** `PUT /admin/sessions/settings` に渡す merge-patch 本体を返す（conversation_key は呼び出し側で付与する）。 */
 export const settingsPatch = (sel) => PATCH_BUILDERS[modeOf(sel)](sel || {});
+
+export function allowedPresets(catalog) {
+  return (catalog.presets ?? []).filter(({ ceiling }) => ceiling !== "full" || catalog.allow_full === true);
+}

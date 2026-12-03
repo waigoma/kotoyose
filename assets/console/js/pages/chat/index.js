@@ -118,7 +118,7 @@ export async function renderChat(main, { config, rest }) {
     chat.composerForm,
     statusBar.node);
 
-  main.replaceChildren(el("div", { class: "chat-layout" }, sidebar.node, stage));
+  main.replaceChildren(el("div", { class: "chat-layout" }, sidebar.backdrop, sidebar.node, stage));
   turnStore.setOpenConversation(chat.conversationKey);
   tabs.restore(chat.conversationKey);
   chat.syncSelectionRow();

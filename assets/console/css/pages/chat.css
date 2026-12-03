@@ -26,9 +26,8 @@
   overflow: hidden;
 }
 
-.chat-sidebar-head {
-  flex-shrink: 0;
-}
+.chat-sidebar-head { flex: none; flex-wrap: wrap; }
+.chat-sidebar-head .inline-form { display: flex; white-space: nowrap; }
 
 .chat-sidebar-search {
   padding: 10px 12px;
@@ -759,10 +758,11 @@ details.chat-tool-row > .chat-tool-summary:hover {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
-.chat-selection-row { flex: 1; gap: 6px; }
-.chat-selection-slot { position: relative; min-width: 0; }
+.chat-selection-row { flex: 1; gap: 6px; overflow-x: auto; padding: 3px; }
+.chat-selection-slot { flex: none; }
+.chat-selection-chip[data-selection="folder"] { max-width: 140px; }
 
 .chat-selection-chip {
   max-width: min(220px, 100%);
@@ -788,7 +788,7 @@ details.chat-tool-row > .chat-tool-summary:hover {
 .chat-selection-chip:disabled { cursor: default; }
 
 .chat-selection-popup {
-  position: absolute;
+  position: fixed;
   z-index: 5;
   bottom: calc(100% + 8px);
   left: 0;
@@ -890,12 +890,8 @@ details.chat-tool-row > .chat-tool-summary:hover {
 .chat-selection-option[aria-pressed="true"] { color: var(--accent); }
 
 @media (max-width: 640px) {
-  .chat-composer-bar,
-  .chat-selection-row { flex-wrap: nowrap; }
-  .chat-selection-row { overflow-x: auto; padding: 3px; }
-  .chat-selection-slot { flex: 0 0 auto; }
   .chat-selection-popup {
-    position: fixed;
+    --chat-popup-sheet: 1;
     inset: auto 0 0 !important;
     z-index: 20;
     width: 100%;
@@ -955,10 +951,17 @@ details.chat-tool-row > .chat-tool-summary:hover {
 .chat-project-dialog h2 { margin-bottom: 12px; }
 .chat-project-dialog label { display: grid; gap: 4px; }
 .chat-project-dialog .hint:empty { display: none; }
-.chat-drawer-toggle { display: none; }
+.chat-drawer-toggle, .chat-drawer-backdrop { display: none; }
 
 @media (max-width: 640px) {
   .chat-drawer-toggle { display: inline-flex; }
+  .chat-drawer-backdrop:not([hidden]) {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 49; /* above the sticky site header (base.css, z-index 40) */
+    background: rgb(0 0 0 / 45%);
+  }
   .chat-sidebar { display: none; }
   .chat-sidebar[data-drawer-open] {
     display: flex;
@@ -966,7 +969,7 @@ details.chat-tool-row > .chat-tool-summary:hover {
     inset: 0 auto 0 0;
     width: min(340px, 86vw);
     max-height: none;
-    z-index: 15;
+    z-index: 50;
     background: var(--card);
     box-shadow: 0 8px 32px rgb(0 0 0 / 30%);
   }

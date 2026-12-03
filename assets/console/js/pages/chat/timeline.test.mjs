@@ -384,7 +384,7 @@ test("renderHistoricalTurn shows upfront one-line summary, lazy rows on expand, 
       ],
     },
   );
-  assert.equal(legacyNodes[1].querySelectorAll("p").length, 1, "Legacy history without block must stay one paragraph");
+  assert.equal(legacyNodes[1].querySelectorAll("p").length, 2, "Tool calls separate paragraphs in history without block IDs");
 
   // Expanding materializes rows
   activity.open = true;

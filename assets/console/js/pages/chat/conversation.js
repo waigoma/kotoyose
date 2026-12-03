@@ -42,6 +42,13 @@ export function mountConversation(chat) {
     ...fields,
   });
 
+  chat.blockHandoff = (reason) => {
+    handoffRevision += 1;
+    chat.forkBlockedReason = reason;
+    chat.handoffBanner.replaceChildren(errorLine(reason));
+    chat.syncSendButton();
+  };
+
   chat.syncHandoffBanner = async function() {
     const rev = ++handoffRevision;
     chat.forkBlockedReason = null;
@@ -269,7 +276,7 @@ export function mountConversation(chat) {
   chat.renderWelcome = function() {
     chat.messagesEl.replaceChildren(el("div", { class: "chat-empty" },
       el("h2", { class: "chat-empty-title" }, "Start a conversation"),
-      el("p", { class: "muted" }, "Choose an alias or combo below, set an optional working directory in Options, and send a message.")));
+      el("p", { class: "muted" }, "Pick an engine or alias below and send a message.")));
     chat.refreshInsights?.();
   };
 
