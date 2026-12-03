@@ -172,8 +172,8 @@ async fn settings_merge_keeps_absent_fields() {
     let after_turn = settings_of(&app, "merge").await;
     assert_eq!(after_turn["reasoning_effort"], "high");
     assert_eq!(after_turn["cwd"], "/b");
-    // alias で実行したターンは、その alias の実行場所を記録する。
-    assert_eq!(after_turn["place"], "local");
+    // 従来の alias は名前付き Place を持たないため、place を記録しない。
+    assert_eq!(after_turn["place"], Value::Null);
 }
 
 #[tokio::test]
