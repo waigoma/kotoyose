@@ -438,3 +438,21 @@ async fn postgres_cancelled_interactions_join_the_runtime_group() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn postgres_source_store_upsert() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let store = SourceStore::new(pool.clone());
+    assert_eq!(store.backend(), "postgres");
+    let id = format!("test-{}", uuid::Uuid::new_v4());
+    store.put(&id, &json!({"n":1})).await.unwrap();
+    store.put(&id, &json!({"n":2})).await.unwrap();
+    assert_eq!(store.get(&id).await.unwrap().unwrap().record["n"], 2);
+    assert!(store.list().await.unwrap().iter().any(|r| r.id == id));
+    assert!(store.delete(&id).await.unwrap());
+    assert!(!store.delete(&id).await.unwrap());
+}
