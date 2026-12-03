@@ -26,6 +26,10 @@ const FRESH_SUCCESS: Duration = Duration::from_secs(10 * 60);
 const FRESH_FAILURE: Duration = Duration::from_secs(60);
 /// anthropic の `has_more` が止まらない相手への上限。
 const MAX_PAGES: usize = 20;
+/// 複数ページの取得全体にかける時間。超えたら「到達不能」として扱う。
+const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// 1 ページの応答本文の上限。
+const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// 一覧を取れなかった理由。メッセージに鍵・URL を含めない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +102,30 @@ pub(crate) async fn list_api_models(
 }
 
 async fn fetch(state: &AppState, connection: &Connection) -> Result<Vec<String>, ListError> {
+    tokio::time::timeout(FETCH_TIMEOUT, fetch_pages(state, connection))
+        .await
+        .unwrap_or(Err(ListError::Unreachable))
+}
+
+/// 本文を上限まで読む。上限を超える応答は一覧として扱わない。
+async fn read_body(mut response: reqwest::Response) -> Result<Value, ListError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_BODY_BYTES as u64)
+    {
+        return Err(ListError::BadResponse);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| ListError::Unreachable)? {
+        if body.len() + chunk.len() > MAX_BODY_BYTES {
+            return Err(ListError::BadResponse);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| ListError::BadResponse)
+}
+
+async fn fetch_pages(state: &AppState, connection: &Connection) -> Result<Vec<String>, ListError> {
     let AuthConfig::ApiKey {
         secret,
         env,
@@ -131,7 +159,7 @@ async fn fetch(state: &AppState, connection: &Connection) -> Result<Vec<String>,
         if !status.is_success() {
             return Err(ListError::Unreachable);
         }
-        let body: Value = response.json().await.map_err(|_| ListError::BadResponse)?;
+        let body = read_body(response).await?;
         let data = body
             .get("data")
             .and_then(Value::as_array)
@@ -154,6 +182,11 @@ async fn fetch(state: &AppState, connection: &Connection) -> Result<Vec<String>,
 }
 
 impl ModelListing {
+    /// 鍵の値が変わったときに、取得済みの一覧を全て捨てる (指紋は鍵の値を含まないため)。
+    pub(crate) fn clear(&self) {
+        self.entries.lock().expect("model listing").clear();
+    }
+
     fn store(&self, name: &str, fingerprint: String, result: Result<Vec<String>, ListError>) {
         self.entries.lock().expect("model listing").insert(
             name.to_owned(),
@@ -180,7 +213,9 @@ pub(crate) async fn cached_api_models(state: &Arc<AppState>) -> BTreeMap<String,
     let mut merged: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut stale = Vec::new();
     {
-        let entries = state.model_listing.entries.lock().expect("model listing");
+        let mut entries = state.model_listing.entries.lock().expect("model listing");
+        // 無くなった接続の結果は残さない。
+        entries.retain(|name, _| connections.iter().any(|(known, _)| known == name));
         for (name, connection) in connections {
             let print = fingerprint(&connection);
             match entries
@@ -226,6 +261,11 @@ fn spawn_fetch(state: &Arc<AppState>, name: String, connection: Connection) {
     }
     let state = state.clone();
     tokio::spawn(async move {
+        // panic しても取得中の印が残らないようにする。
+        let _inflight = Inflight {
+            state: state.clone(),
+            name: name.clone(),
+        };
         let result = list_api_models(&state, &name).await;
         if let Err(error) = &result {
             tracing::debug!(connection = %name, error = error.message(), "model listing failed");
@@ -233,13 +273,20 @@ fn spawn_fetch(state: &Arc<AppState>, name: String, connection: Connection) {
         state
             .model_listing
             .store(&name, fingerprint(&connection), result);
-        state
-            .model_listing
-            .inflight
-            .lock()
-            .expect("model listing")
-            .remove(&name);
     });
+}
+
+struct Inflight {
+    state: Arc<AppState>,
+    name: String,
+}
+
+impl Drop for Inflight {
+    fn drop(&mut self) {
+        if let Ok(mut inflight) = self.state.model_listing.inflight.lock() {
+            inflight.remove(&self.name);
+        }
+    }
 }
 
 /// `POST /admin/models/refresh`: キャッシュを捨てて今取り直す。

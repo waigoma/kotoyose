@@ -392,3 +392,18 @@ async fn a_selection_without_a_model_is_rejected() {
         "selection.model is required"
     );
 }
+
+#[tokio::test]
+async fn client_exhaustion_by_failures_hides_the_upstream_error() {
+    let (state, app) = state();
+    let (_, key) = state.api_keys.create("k", Some("caller")).await.unwrap();
+    // 先頭の呼び出しで候補が使用上限に当たって尽きる。upstream の文言 (`busy`) は返さない。
+    let response = send(&app, client_request(&key, "solo")).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = text(response).await;
+    assert!(body.contains("no available combo members"), "{body}");
+    assert!(
+        !body.contains("busy") && !body.contains("rate_limited"),
+        "{body}"
+    );
+}

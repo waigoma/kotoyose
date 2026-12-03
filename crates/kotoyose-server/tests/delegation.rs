@@ -128,11 +128,16 @@ struct Harness {
 }
 
 fn harness() -> Harness {
+    harness_with(str::to_owned)
+}
+
+/// YAML を差し替えてから設定を読む。
+fn harness_with(edit: impl FnOnce(&str) -> String) -> Harness {
     let root = tempfile::tempdir().unwrap();
     for dir in ["a", "b"] {
         std::fs::create_dir(root.path().join(dir)).unwrap();
     }
-    let yaml = YAML.replace("ROOT", root.path().to_str().unwrap());
+    let yaml = edit(YAML).replace("ROOT", root.path().to_str().unwrap());
     let config = ConfigV2::from_yaml_str(&yaml).unwrap();
     let script = Arc::new(Script::default());
     let drivers: HashMap<String, Arc<dyn AgentDriver>> =
@@ -1143,4 +1148,44 @@ async fn a_dropped_ask_cancels_the_child_and_returns_the_slot() {
         .await
         .unwrap();
     assert_eq!(result["text"], "ok:after");
+}
+
+/// 動かせる候補が無い combo の 503 は、API キーの呼び出し側に候補の理由を見せない。
+#[tokio::test]
+async fn an_unrunnable_combo_hides_its_reasons_from_api_key_callers() {
+    let h = harness_with(|yaml| {
+        yaml.replace(
+            "  cloud: {on: 'child:gpu', roots: [/srv]}",
+            "  cloud: {on: 'child:gpu', roots: [/srv]}\n  nowhere: {on: 'child:nowhere'}",
+        )
+        .replace(
+            "  group: {compose",
+            "  dead: {compose: {model: deadcombo, toolset: ro, place: nowhere}}\n  group: {compose",
+        )
+        .replace(
+            "pools:\n",
+            "pools:\n  deadcombo: {candidates: [{model: openai/m-fast}]}\n",
+        )
+        .replace(
+            "caller: {aliases: [worker, idler]",
+            "caller: {aliases: [worker, idler, dead]",
+        )
+        .replace(
+            "delegates: [worker, reader,",
+            "delegates: [dead, worker, reader,",
+        )
+    });
+    let key = Caller::ApiKey {
+        name: "caller".into(),
+        policy: h.state.config.read().await.clients["caller"].clone(),
+    };
+    let message = error(h.ask(&key, named("dead", "hi")).await);
+    assert_eq!(message, "no available combo members");
+    // 管理者が起こした親には、理由が付く。
+    let parent = h.parent("p", false);
+    let message = error(h.ask(&parent.caller(), named("dead", "hi")).await);
+    assert!(
+        message.starts_with("no available combo members: "),
+        "{message}"
+    );
 }

@@ -388,6 +388,10 @@ impl Candidates {
                 }
             }
         }
+        // client には、候補の upstream のエラー文もイベントも返さない。
+        if self.for_client && self.selection == Selection::Pool {
+            return Err(super::chat_combo::generic_no_members().into());
+        }
         Err(last_error.unwrap_or_else(|| {
             // client には、候補のモデルや cooldown の手掛かりを返さない。
             if self.for_client {
@@ -632,6 +636,20 @@ fn retryable_start_error(error: &RuntimeError) -> bool {
 
 async fn cooldown(state: &AppState, key: &str, message: &str, seconds: u64) {
     let mut states = state.pool_state.write().await;
+    // 期限切れの cooldown は外し、1 日以上使われていない候補の行は捨てる。
+    let now = chrono::Utc::now();
+    for entry in states.values_mut() {
+        if entry.cooldown_until.is_some_and(|until| until <= now) {
+            entry.cooldown_until = None;
+            entry.last_error = None;
+        }
+    }
+    states.retain(|_, entry| {
+        entry.cooldown_until.is_some()
+            || entry
+                .last_used
+                .is_some_and(|used| now - used < chrono::Duration::days(1))
+    });
     let entry = states.entry(key.into()).or_default();
     entry.cooldown_until = Some(
         chrono::Duration::try_seconds(i64::try_from(seconds).unwrap_or(i64::MAX))

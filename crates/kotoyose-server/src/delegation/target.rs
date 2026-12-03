@@ -1,7 +1,7 @@
 //! 委譲先の解決。設定とツール入力から、実行する名前・組み合わせ・作業フォルダの排他の対象を決める。
 //! 設定だけを読む同期の処理で、入出力は持たない。
 use super::{AgentCall, ToolError, grants::Caller};
-use crate::routes::chat_combo::{combo_compose, expand, insert_combo_alias};
+use crate::routes::chat_combo::{combo_compose, expand, generic_no_members, insert_combo_alias};
 use kotoyose_domain::{
     Alias, ConfigV2 as Config, Place, Placement, Surface, TeamFrame,
     approval::alias_ceiling,
@@ -143,7 +143,11 @@ fn named(config: &Config, caller: &Caller, name: &str) -> Result<Resolved, ToolE
             // 候補ごとの一時 alias に展開して、実行しうる書き込み範囲を求める。
             let mut scratch = config.clone();
             let run = expand(&mut scratch, name)
-                .map_err(|error| ToolError(error.detail))?
+                .map_err(|error| match caller {
+                    // API キーの呼び出し側には、候補の理由を見せない。
+                    Caller::ApiKey { .. } => ToolError(generic_no_members().detail),
+                    Caller::Grant(_) => ToolError(error.detail),
+                })?
                 .ok_or_else(|| ToolError(UNKNOWN_AGENT.into()))?;
             let workspaces = run
                 .names
