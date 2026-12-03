@@ -6,8 +6,10 @@
 //   KOTOYOSE_E2E_PLAN=plan.json KOTOYOSE_E2E_API_KEY=... node tests/smoke/e2e-v2.mjs
 //   KOTOYOSE_E2E_PLAN=plan.json KOTOYOSE_E2E_API_KEY_FILE=/path/to/key node tests/smoke/e2e-v2.mjs --only <alias>,<alias>
 //   node tests/smoke/e2e-v2.mjs --detach --aliases claude-local,codex-local,agy-local
+//   node tests/smoke/e2e-v2.mjs --delegation --lead lead --worker helper [--approve]
+//   node tests/smoke/e2e-v2.mjs --parallel --aliases helper,writer
 //
-// 環境変数: KOTOYOSE_E2E_PLAN (通常実行時は必須。--detach のみなら省略可)、KOTOYOSE_E2E_API_KEY / KOTOYOSE_E2E_API_KEY_FILE
+// 環境変数: KOTOYOSE_E2E_PLAN (通常実行時は必須。管理 API のモードでは省略可)、KOTOYOSE_E2E_API_KEY / KOTOYOSE_E2E_API_KEY_FILE
 // (KOTOYOSE_E2E_PLAN を使う場合に必須)、KOTOYOSE_E2E_URL (既定 http://127.0.0.1:8000)、KOTOYOSE_E2E_TIMEOUT_MS (既定 240000)、
 // KOTOYOSE_E2E_MCP_SERVERS (MCP 確認で期待するサーバー名のカンマ区切り。計画の servers より優先)、
 // KOTOYOSE_E2E_DETACH_ALIASES (--aliases 省略時の既定)、KOTOYOSE_E2E_ADMIN_USER (既定 KOTOYOSE_SMOKE_USER または kotoyose-service)、
@@ -15,6 +17,7 @@
 // KOTOYOSE_SMOKE_PASSWORD → KOTOYOSE_TOKEN の順にフォールバック。admin Basic 認証パスワードはサーバーのトークンと同一)、
 // KOTOYOSE_E2E_READ_FILE (--detach の tool_call.input 確認で読むファイル名の目安。既定 README.md)。
 
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 function readFlagValue(flag) {
@@ -27,6 +30,11 @@ function readFlagValue(flag) {
 const base = (process.env.KOTOYOSE_E2E_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const baseOrigin = new URL(base).origin;
 const timeoutMs = Number(process.env.KOTOYOSE_E2E_TIMEOUT_MS || 240_000);
+const delegationMode = process.argv.includes("--delegation");
+const parallelMode = process.argv.includes("--parallel");
+const approve = process.argv.includes("--approve");
+const lead = readFlagValue("--lead");
+const worker = readFlagValue("--worker");
 const detachMode = process.argv.includes("--detach");
 const onlyRaw = readFlagValue("--only");
 const only = onlyRaw !== null ? onlyRaw.split(",").filter(Boolean) : null;
@@ -37,8 +45,8 @@ const readTargetFile = readFlagValue("--read-file") || process.env.KOTOYOSE_E2E_
 const key = (process.env.KOTOYOSE_E2E_API_KEY
   || (process.env.KOTOYOSE_E2E_API_KEY_FILE ? readFileSync(process.env.KOTOYOSE_E2E_API_KEY_FILE, "utf8") : "")).trim();
 const planFile = process.env.KOTOYOSE_E2E_PLAN;
-if (!detachMode && !planFile) {
-  console.error("Set KOTOYOSE_E2E_PLAN to a plan JSON file (see tests/smoke/e2e-plan.example.json), or pass --detach.");
+if (!detachMode && !delegationMode && !parallelMode && !planFile) {
+  console.error("Set KOTOYOSE_E2E_PLAN to a plan JSON file (see tests/smoke/e2e-plan.example.json), or pass --detach, --delegation, or --parallel.");
   process.exit(2);
 }
 if (planFile && !key) {
@@ -250,6 +258,13 @@ async function readSseFrames(response, onFrame) {
   if (!stopped && buffer.trim()) await emitBlock(buffer);
 }
 
+function attachSmokeTurn(turnId, afterSeq, signal = AbortSignal.timeout(timeoutMs)) {
+  return adminRequest(`/admin/chat/turns/${encodeURIComponent(turnId)}/events?after_seq=${afterSeq}`, {
+    method: "GET",
+    signal,
+  });
+}
+
 async function detachAndAttachToolCheck(alias, createdConversations) {
   const conversationKey = `e2e-detach-${alias}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   createdConversations.push(conversationKey);
@@ -313,10 +328,7 @@ async function detachAndAttachToolCheck(alias, createdConversations) {
     throw new Error("initial stream ended before turn_started with SSE id");
   }
 
-  const attachRes = await adminRequest(
-    `/admin/chat/turns/${encodeURIComponent(turnId)}/events?after_seq=${lastSeq}`,
-    { method: "GET", signal: AbortSignal.timeout(timeoutMs) },
-  );
+  const attachRes = await attachSmokeTurn(turnId, lastSeq);
   if (!attachRes.ok) {
     throw new Error(`GET /admin/chat/turns/${turnId}/events failed: HTTP ${attachRes.status} ${(await attachRes.text()).slice(0, 200)}`);
   }
@@ -462,6 +474,184 @@ async function cleanupDetachConversations(conversationKeys) {
   }
 }
 
+function smokeConversation(mode, conversations) {
+  const key = `e2e-${mode}-${randomUUID()}`;
+  conversations.push(key);
+  return key;
+}
+
+function startSmokeTurn(alias, conversationKey, content, signal) {
+  return adminRequest("/admin/chat/completions", {
+    extraHeaders: {
+      "X-Kotoyose-Detach": "1",
+      "X-Kotoyose-Events": "1",
+      "X-Kotoyose-Approvals": "1",
+      "X-Conversation-Key": conversationKey,
+    },
+    body: { model: alias, stream: true, messages: [{ role: "user", content }] },
+    signal,
+  });
+}
+
+async function smokeJson(path) {
+  const response = await adminRequest(path, { signal: AbortSignal.timeout(15_000) });
+  if (!response.ok) throw new Error(`GET ${path} failed: HTTP ${response.status}`);
+  return response.json();
+}
+
+async function consumeSmokeTurn(response, onEvent = () => {}) {
+  if (!response.ok) throw new Error(`POST /admin/chat/completions failed: HTTP ${response.status}`);
+  let done = false;
+  let finishReason;
+  let content = "";
+  let pendingApproval = false;
+  await readSseFrames(response, async ({ data }) => {
+    if (data === "[DONE]") {
+      done = true;
+      return;
+    }
+    const event = JSON.parse(data);
+    await onEvent(event);
+    if (event.error) throw new Error("Detached stream reported an error");
+    if (event.kind === "permission_request") {
+      const answer = await adminRequest(`/admin/chat/approvals/${encodeURIComponent(event.request_id)}`, {
+        body: { decision: approve ? "allow_once" : "reject_once" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!answer.ok) throw new Error(`Approval answer failed: HTTP ${answer.status}`);
+      pendingApproval ||= !approve;
+    }
+    const choice = event.choices?.[0];
+    finishReason = choice?.finish_reason ?? finishReason;
+    content += choice?.delta?.content ?? "";
+  });
+  if (pendingApproval) throw new Error("Approval was required. Rerun with --approve to allow it.");
+  if (!done || finishReason !== "stop") throw new Error("Detached turn did not complete successfully");
+  return content;
+}
+
+async function delegationCheck(conversations) {
+  const config = await smokeJson("/admin/config");
+  const alias = Object.hasOwn(config.aliases, lead) ? config.aliases[lead] : null;
+  if (!alias) throw new Error("Lead alias was not found");
+  const delegates = alias.compose ? config.toolsets[alias.compose.toolset]?.delegates : alias.delegates;
+  if (!delegates?.includes(worker)) return { status: "SKIP", detail: "worker is not configured as a lead delegate" };
+
+  const key = smokeConversation("delegation", conversations);
+  const progress = [];
+  const calls = new Map();
+  const results = [];
+  let interactionId;
+  const token = `delegation-${randomUUID()}`;
+  const prompt = [
+    `Use only the kotoyose MCP delegation tools with agent ${JSON.stringify(worker)}.`,
+    `Call ask_agent and instruct it to reply exactly "${token}".`,
+    'Then use start_agent for a new task asking for a one-word reply. Call agent_status for its task_id until completed.',
+    'Then use start_agent for a separate task asking for a detailed 2,000-word explanation of rainbows, with no tools.',
+    'Immediately call cancel_agent for that task_id and verify cancelled (check agent_status if cancellation is still running).',
+    'Finally return the answer from ask_agent.',
+  ].join(" ");
+  const content = await consumeSmokeTurn(
+    await startSmokeTurn(lead, key, prompt, AbortSignal.timeout(timeoutMs)),
+    (event) => {
+      if (event.kind === "turn_started") interactionId = event.interaction_id;
+      if (event.kind === "subagent_progress") {
+        progress.push(event);
+        if (event.conversation_key && !conversations.includes(event.conversation_key)) {
+          conversations.push(event.conversation_key);
+        }
+      }
+      if (event.kind === "tool_call") calls.set(event.id, event.name);
+      if (event.kind === "tool_call_update" && !event.is_error) {
+        const name = calls.get(event.id);
+        try {
+          results.push({ name, value: JSON.parse(event.output?.text ?? event.summary) });
+        } catch { /* Non-JSON results do not establish delegation outcomes. */ }
+      }
+    },
+  );
+
+  const parent = await smokeJson(`/admin/sessions/${encodeURIComponent(key)}`);
+  if (!parent.turns?.some((turn) => turn.metadata?.context_breakdown?.mcp_servers?.includes("kotoyose"))) {
+    return { status: "SKIP", detail: "kotoyose MCP was not injected on the lead turn" };
+  }
+  if (!interactionId) throw new Error("Missing interaction_id on turn_started");
+  const { events } = await smokeJson(`/admin/interactions/${encodeURIComponent(interactionId)}/events?after_seq=-1`);
+  const storedChildren = new Set(events.filter((event) => event.kind === "subagent_progress")
+    .map((event) => event.payload?.conversation_key).filter(Boolean));
+  for (const childKey of storedChildren) {
+    if (!conversations.includes(childKey)) conversations.push(childKey);
+  }
+
+  const outcomes = (tool) => results.filter(({ name }) => name === `mcp__kotoyose__${tool}`).map(({ value }) => value);
+  const asked = outcomes("ask_agent").find((value) => value.text?.trim() === token);
+  if (!asked || !content.includes(token)) throw new Error("ask_agent answer was not returned by the lead");
+  if (!progress.some((event) => event.alias === worker && event.conversation_key === asked.conversation_id)) {
+    throw new Error("Missing live subagent_progress for ask_agent child");
+  }
+  if (!storedChildren.has(asked.conversation_id)) throw new Error("Missing stored subagent_progress child key");
+  const child = await smokeJson(`/admin/sessions/${encodeURIComponent(asked.conversation_id)}`);
+  if (!child.turns?.some((turn) => turn.metadata?.parent_conversation_key === key)) {
+    throw new Error("Child session does not reference the lead conversation");
+  }
+
+  const tasks = new Set(outcomes("start_agent").map((value) => value.task_id).filter(Boolean));
+  const statuses = outcomes("agent_status");
+  const completed = statuses.find((value) => tasks.has(value.task_id) && value.status === "completed");
+  if (!completed) throw new Error("agent_status did not report completed for a started task");
+  const cancelled = outcomes("cancel_agent").find((value) => tasks.has(value.task_id)
+    && value.task_id !== completed.task_id
+    && (value.status === "cancelled" || (value.status === "running"
+      && statuses.some((status) => status.task_id === value.task_id && status.status === "cancelled"))));
+  if (!cancelled) throw new Error("cancel_agent did not cancel a separate started task");
+  return { status: "PASS", detail: "ask_agent, live/stored progress, child linkage, async completion and cancellation" };
+}
+
+async function parallelCheck(conversations) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const runs = detachAliases.map(async (alias, index) => {
+    const key = smokeConversation("parallel", conversations);
+    let response = await startSmokeTurn(alias, key, ping, signal);
+    if (index === 0 && response.ok) {
+      const turnId = response.headers.get("x-kotoyose-turn-id");
+      let startSeq;
+      await readSseFrames(response, ({ id, data }) => {
+        if (data === "[DONE]" || JSON.parse(data).kind !== "turn_started") return;
+        startSeq = id;
+        return false;
+      });
+      if (!turnId || startSeq == null) throw new Error("Missing turn_started cursor for parallel check");
+      const duplicate = await startSmokeTurn(alias, key, ping, signal);
+      await duplicate.body?.cancel();
+      if (duplicate.status !== 409) throw new Error(`Concurrent turn on the same conversation returned HTTP ${duplicate.status}, expected 409`);
+      response = await attachSmokeTurn(turnId, startSeq, signal);
+      if (!response.ok) throw new Error(`Reattaching parallel turn failed: HTTP ${response.status}`);
+    }
+    const content = await consumeSmokeTurn(response);
+    if (content.trim() !== TOKEN) throw new Error(`Unexpected ping reply from ${alias}`);
+  });
+  const settled = await Promise.allSettled(runs);
+  const failure = settled.find((run) => run.status === "rejected");
+  if (failure) throw failure.reason;
+  return { status: "PASS", detail: "two detached turns completed, concurrent reuse returned HTTP 409" };
+}
+
+async function runLiveCheck(name, check) {
+  const conversations = [];
+  const t0 = Date.now();
+  let result;
+  try {
+    result = await check(conversations);
+  } catch (error) {
+    result = { status: "FAIL", detail: error.message };
+  } finally {
+    await cleanupDetachConversations(conversations);
+  }
+  const seconds = ((Date.now() - t0) / 1000).toFixed(1);
+  results.push({ name, ...result, seconds });
+  console.log(`${result.status}  ${name} ${seconds}s — ${result.detail}`);
+}
+
 const started = Date.now();
 const results = [];
 
@@ -549,6 +739,22 @@ if (detachMode) {
   } finally {
     await cleanupDetachConversations(createdConversations);
   }
+}
+
+if (delegationMode) {
+  if (!lead || !worker || lead.startsWith("--") || worker.startsWith("--")) {
+    console.error("Pass --lead <alias> --worker <alias> with --delegation.");
+    process.exit(2);
+  }
+  await runLiveCheck(`delegation [${lead} → ${worker}]`, delegationCheck);
+}
+
+if (parallelMode) {
+  if (detachAliases?.length !== 2 || detachAliases.some((alias) => alias.startsWith("--"))) {
+    console.error("Pass --aliases a,b with --parallel.");
+    process.exit(2);
+  }
+  await runLiveCheck(`parallel [${detachAliases.join(", ")}]`, parallelCheck);
 }
 
 const count = (status) => results.filter((row) => row.status === status).length;

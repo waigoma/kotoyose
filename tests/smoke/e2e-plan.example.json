@@ -2,7 +2,13 @@
   {
     "name": "claude (host, local)",
     "alias": "claude-local",
-    "kind": "ping"
+    "kind": "ping",
+    "_live_examples": {
+      "delegation": "node tests/smoke/e2e-v2.mjs --delegation --lead lead --worker helper",
+      "delegation_with_approvals": "node tests/smoke/e2e-v2.mjs --delegation --lead lead --worker helper --approve",
+      "parallel": "node tests/smoke/e2e-v2.mjs --parallel --aliases helper,writer",
+      "environment": "Set KOTOYOSE_E2E_URL and KOTOYOSE_E2E_ADMIN_PASSWORD or KOTOYOSE_E2E_ADMIN_PASSWORD_FILE. These commands can run without KOTOYOSE_E2E_PLAN."
+    }
   },
   {
     "name": "codex (host, local)",
