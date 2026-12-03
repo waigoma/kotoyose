@@ -20,6 +20,13 @@ export function pathPicker(input, options) {
   return createPathPicker(input, { ...options, mode: "input" });
 }
 
+/**
+ * Browse a place's directories without binding the selection to an input.
+ * @param {NonNullable<Parameters<typeof pathPicker>[1]> & {onChoose: (path: string) => unknown}} options
+ *   The caller applies the chosen path in the required onChoose callback.
+ * @returns {HTMLElement} The browse button and its expandable directory panel.
+ * @throws {TypeError} If onChoose is missing or is not a function.
+ */
 export function placePathPicker({ onChoose, ...options } = {}) {
   if (typeof onChoose !== "function") throw new TypeError("placePathPicker requires onChoose to be a function");
   return createPathPicker(null, { ...options, directories: true, mode: "place", onChoose });

@@ -269,13 +269,8 @@ export function mountStream(chat) {
   chat.isStopping = () => Boolean(chat.conversationKey && turnStore.get(chat.conversationKey)?.cancelling);
   chat.stopStream = async () => {
     if (!chat.conversationKey || chat.forking) return;
-    try {
-      await turnStore.stop(chat.conversationKey);
-    } catch (err) {
-      if (chat.isAlive()) {
-        chat.errorArea.replaceChildren(errorLine(err.message || "Could not stop turn"));
-      }
-    }
+    // The store reports cancellation failures through the conversation subscription.
+    await turnStore.stop(chat.conversationKey).catch(() => {});
   };
 
   function maybeRefreshInsights(record, force = false) {
@@ -292,17 +287,18 @@ export function mountStream(chat) {
     }
   }
 
-  let cancelErrorShown = false;
+  let cancelErrorLine = null;
+
+  function renderCancelError(message) {
+    if (message && cancelErrorLine && chat.errorArea.contains(cancelErrorLine) && cancelErrorLine.textContent === message) return;
+    cancelErrorLine?.remove();
+    cancelErrorLine = message ? errorLine(message) : null;
+    if (cancelErrorLine) chat.errorArea.append(cancelErrorLine);
+  }
 
   function renderRecord(conversationKey, record) {
     if (!chat.isAlive() || chat.conversationKey !== conversationKey || !record) return;
-    if (record.cancelError) {
-      chat.errorArea.replaceChildren(errorLine(record.cancelError));
-      cancelErrorShown = true;
-    } else if (cancelErrorShown) {
-      chat.errorArea.replaceChildren();
-      cancelErrorShown = false;
-    }
+    renderCancelError(record.cancelError);
     chat.reconcileLiveTurn?.(record);
     if (isAlreadyInHistory(chat, record)) {
       maybeRefreshInsights(record);
@@ -340,6 +336,7 @@ export function mountStream(chat) {
     if (!keepView) {
       activeView = null;
     }
+    if (!existing) renderCancelError(null);
     if (!conversationKey) {
       lastInsightsRecord = null;
       lastInsightsVersion = null;
@@ -354,6 +351,7 @@ export function mountStream(chat) {
   };
 
   chat.streamCleanup = function() {
+    renderCancelError(null);
     if (unsubscribe) {
       unsubscribe();
       unsubscribe = null;
