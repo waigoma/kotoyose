@@ -1,0 +1,327 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { api } from "../../core/api.js";
+import {
+  buildOrigin,
+  installBody,
+  itemIndex,
+  originLabel,
+  parseGithubInput,
+  parseNpmInput,
+  selectionConflicts,
+  selectionFromPreview,
+  updateBody,
+  updateLabel,
+} from "./model.js";
+
+test("parseGithubInput parses shorthand, .git, repo URLs, and tree URLs", () => {
+  assert.deepEqual(parseGithubInput("o/r"), { repo: "o/r", path: null, reference: null });
+  assert.deepEqual(parseGithubInput("o/r.git"), { repo: "o/r", path: null, reference: null });
+  assert.deepEqual(parseGithubInput("https://github.com/o/r"), { repo: "o/r", path: null, reference: null });
+  assert.deepEqual(parseGithubInput("https://github.com/o/r.git"), { repo: "o/r", path: null, reference: null });
+  assert.deepEqual(parseGithubInput("https://github.com/o/r/"), { repo: "o/r", path: null, reference: null });
+  assert.deepEqual(parseGithubInput("https://github.com/o/r/tree/v1.2"), {
+    repo: "o/r",
+    path: null,
+    reference: "v1.2",
+  });
+  assert.deepEqual(parseGithubInput("https://github.com/o/r/tree/v1.2/skills/pdf"), {
+    repo: "o/r",
+    path: "skills/pdf",
+    reference: "v1.2",
+  });
+  assert.deepEqual(parseGithubInput("https://github.com/o/r/tree/v1.2/skills/pdf/"), {
+    repo: "o/r",
+    path: "skills/pdf",
+    reference: "v1.2",
+  });
+
+  for (const bad of [
+    "",
+    "   ",
+    "o",
+    "o/r/x",
+    "o/..",
+    "https://gitlab.com/o/r",
+    "http://github.com/o/r",
+    "https://github.com/o",
+    "https://github.com/o/r/blob/main/SKILL.md",
+    "https://github.com/o/r/tree/",
+    "https://github.com/o/r/tree/-bad/skills",
+    "https://github.com/o/r/tree/v1.2/../evil",
+  ]) {
+    const res = parseGithubInput(bad);
+    assert.equal(typeof res.error, "string", `expected error for ${JSON.stringify(bad)}`);
+  }
+});
+
+test("parseNpmInput parses scoped and unscoped packages with optional version", () => {
+  assert.deepEqual(parseNpmInput("@s/n@1.2.3"), { package: "@s/n", version: "1.2.3" });
+  assert.deepEqual(parseNpmInput("@s/n"), { package: "@s/n", version: null });
+  assert.deepEqual(parseNpmInput("n"), { package: "n", version: null });
+  assert.deepEqual(parseNpmInput("n@latest"), { package: "n", version: "latest" });
+  assert.deepEqual(parseNpmInput("my-pkg@1.2.3-rc.1"), { package: "my-pkg", version: "1.2.3-rc.1" });
+
+  for (const bad of ["", "Upper", "@Scope/pkg", "@s/n@", "n@", "@onlyscope", "pkg@bad/tag", "has space"]) {
+    const res = parseNpmInput(bad);
+    assert.equal(typeof res.error, "string", `expected error for ${JSON.stringify(bad)}`);
+  }
+});
+
+test("buildOrigin validates and builds github, marketplace, npm, and local specs", () => {
+  assert.deepEqual(
+    buildOrigin("github", {
+      repo: "https://github.com/o/r/tree/v1.2/skills/pdf/",
+      token_secret: "gh-token",
+    }),
+    {
+      kind: "github",
+      repo: "o/r",
+      path: "skills/pdf",
+      reference: "v1.2",
+      token_secret: "gh-token",
+    },
+  );
+
+  assert.deepEqual(buildOrigin("github", { repo: "o/r" }), {
+    kind: "github",
+    repo: "o/r",
+  });
+
+  assert.deepEqual(buildOrigin("npm", { package: "@s/n@1.2.3", path: "skills/" }), {
+    kind: "npm",
+    package: "@s/n",
+    version: "1.2.3",
+    path: "skills",
+  });
+
+  assert.deepEqual(buildOrigin("local", { path: "/opt/skills" }), {
+    kind: "local",
+    path: "/opt/skills",
+  });
+
+  assert.deepEqual(
+    buildOrigin("marketplace", {
+      catalog: { kind: "github", repo: "o/catalog", reference: "main" },
+      plugin: "dev-tools",
+    }),
+    {
+      kind: "marketplace",
+      catalog: { kind: "github", repo: "o/catalog", reference: "main" },
+      plugin: "dev-tools",
+    },
+  );
+
+  assert.equal(typeof buildOrigin("github", { repo: "o/r", path: "../x" }).error, "string");
+  assert.equal(typeof buildOrigin("github", { repo: "o/r", path: "a//b" }).error, "string");
+  assert.equal(typeof buildOrigin("github", { repo: "o/r", reference: "-x" }).error, "string");
+  assert.equal(typeof buildOrigin("github", { repo: "o/r", token_secret: "a/b" }).error, "string");
+  assert.equal(typeof buildOrigin("local", { path: "relative/path" }).error, "string");
+  assert.equal(typeof buildOrigin("marketplace", { catalog: { kind: "npm", package: "x" }, plugin: "p" }).error, "string");
+  assert.equal(typeof buildOrigin("marketplace", { catalog: { kind: "local", path: "/cat" }, plugin: "bad/plugin" }).error, "string");
+  assert.equal(typeof buildOrigin("unknown", {}).error, "string");
+});
+
+test("originLabel matches Task 1 label() format", () => {
+  assert.equal(originLabel({ kind: "github", repo: "o/r" }), "github:o/r");
+  assert.equal(
+    originLabel({ kind: "github", repo: "o/r", path: "skills/pdf", reference: "v1.2" }),
+    "github:o/r/skills/pdf@v1.2",
+  );
+  assert.equal(originLabel({ kind: "npm", package: "@s/n", version: "1.2.3" }), "npm:@s/n@1.2.3");
+  assert.equal(originLabel({ kind: "npm", package: "plain" }), "npm:plain");
+  assert.equal(originLabel({ kind: "local", path: "/abs/path" }), "local:/abs/path");
+  assert.equal(
+    originLabel({
+      kind: "marketplace",
+      catalog: { kind: "github", repo: "o/cat" },
+      plugin: "tools",
+    }),
+    "marketplace:github:o/cat › tools",
+  );
+});
+
+test("updateLabel formats every check state with exact text, tone, and title", () => {
+  assert.deepEqual(updateLabel(null), { text: "Not checked", tone: "muted" });
+  assert.deepEqual(updateLabel({ checked_at: "2026-12-03T00:00:00Z", state: "up_to_date" }), {
+    text: "Up to date",
+    tone: "ok",
+  });
+  assert.deepEqual(updateLabel({ checked_at: "2026-12-03T00:00:00Z", state: "available", latest: "2.0.0" }), {
+    text: "Update available: 2.0.0",
+    tone: "warn",
+  });
+  assert.deepEqual(updateLabel({ checked_at: "2026-12-03T00:00:00Z", state: "unpinned", latest: "1.4.0" }), {
+    text: "Not pinned (latest 1.4.0)",
+    tone: "muted",
+  });
+  assert.deepEqual(
+    updateLabel({
+      checked_at: "2026-12-03T00:00:00Z",
+      state: "unknown",
+      reason: "rate limited by GitHub; add a token secret",
+    }),
+    {
+      text: "Check failed: rate limited by GitHub; add a token secret",
+      tone: "error",
+      title: "rate limited by GitHub; add a token secret",
+    },
+  );
+});
+
+test("selectionFromPreview, selectionConflicts, installBody, and updateBody", () => {
+  const preview = {
+    origin: { kind: "github", repo: "o/r" },
+    resolved: { concrete: { kind: "github", repo: "o/r", reference: "abc1234" }, pin: { kind: "github" } },
+    skills: [
+      { source_path: "skills/a", name: "alpha", conflict: null },
+      { source_path: "skills/b", name: "brainstorming", conflict: "exists" },
+      { source_path: "skills/c", name: "other", conflict: "other_source" },
+      { source_path: "skills/d", name: "bad name", conflict: "invalid_name" },
+    ],
+    mcp_drafts: [
+      { name: "db", warnings: [], conflict: null },
+      { name: "fs", warnings: [], conflict: "exists" },
+    ],
+  };
+
+  const selection = selectionFromPreview(preview);
+  assert.deepEqual(selection, {
+    skills: [
+      { source_path: "skills/a", name: "alpha", include: true },
+      { source_path: "skills/b", name: "brainstorming", include: true },
+      { source_path: "skills/c", name: "other", include: true },
+      { source_path: "skills/d", name: "bad name", include: true },
+    ],
+    drafts: [
+      { name: "db", include: true },
+      { name: "fs", include: true },
+    ],
+  });
+
+  // Unchanged exists, other_source, and invalid_name conflicts are reported.
+  assert.deepEqual(selectionConflicts(selection, preview), ["brainstorming", "other", "bad name"]);
+
+  // Renaming to valid unique slugs clears conflicts; duplicating a name creates a conflict; unchecking excludes it.
+  selection.skills[1].name = "alpha"; // duplicates skills/a
+  selection.skills[2].include = false; // unchecked
+  selection.skills[3].name = "good-name";
+  assert.deepEqual(selectionConflicts(selection, preview), ["alpha"]);
+
+  selection.skills[1].name = "beta";
+  selection.drafts[1].include = false;
+  assert.deepEqual(selectionConflicts(selection, preview), []);
+
+  assert.deepEqual(installBody(preview, selection), {
+    origin: preview.origin,
+    resolved: preview.resolved,
+    skills: [
+      { source_path: "skills/a", name: "alpha" },
+      { source_path: "skills/b", name: "beta" },
+      { source_path: "skills/d", name: "good-name" },
+    ],
+    mcp_drafts: ["db"],
+  });
+
+  assert.deepEqual(updateBody(preview, selection, null), {
+    resolved: preview.resolved,
+    skills: [
+      { source_path: "skills/a", name: "alpha" },
+      { source_path: "skills/b", name: "beta" },
+      { source_path: "skills/d", name: "good-name" },
+    ],
+    mcp_drafts: ["db"],
+  });
+
+  assert.deepEqual(updateBody(preview, selection, "keep"), {
+    resolved: preview.resolved,
+    skills: [
+      { source_path: "skills/a", name: "alpha" },
+      { source_path: "skills/b", name: "beta" },
+      { source_path: "skills/d", name: "good-name" },
+    ],
+    mcp_drafts: ["db"],
+    local_changes: "keep",
+  });
+});
+
+test("itemIndex returns ItemView for skills and mcps and null otherwise", () => {
+  const payload = {
+    items: {
+      skills: {
+        pdf: { source_id: "s1", label: "github:o/r", version: "v1.0", update: "up_to_date" },
+      },
+      mcps: {
+        fs: { source_id: "s2", label: "npm:@s/fs", version: "1.0.0", update: "available" },
+      },
+    },
+  };
+  const lookup = itemIndex(payload);
+  assert.deepEqual(lookup("skills", "pdf"), payload.items.skills.pdf);
+  assert.deepEqual(lookup("mcps", "fs"), payload.items.mcps.fs);
+  assert.equal(lookup("skills", "missing"), null);
+  assert.equal(lookup("skills", "toString"), null);
+  assert.equal(lookup("prompts", "pdf"), null);
+  assert.equal(itemIndex(null)("skills", "pdf"), null);
+});
+
+test("api Sources endpoints issue expected methods, paths, and bodies", async () => {
+  const prevFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (path, init) => {
+    calls.push({ path, method: init.method, body: init.body ? JSON.parse(init.body) : null });
+    return { status: 200, ok: true, text: async () => "{}" };
+  };
+  try {
+    await api.sources();
+    await api.sourceCatalog({ kind: "github", repo: "o/cat" });
+    await api.previewSource({ kind: "npm", package: "pkg" });
+    await api.previewSource({ kind: "npm", package: "pkg" }, "src/1");
+    await api.installSource({ origin: { kind: "local", path: "/tmp/s" }, resolved: {}, skills: [], mcp_drafts: [] });
+    await api.updateSource("src/1", { resolved: {}, skills: [], mcp_drafts: [], local_changes: "keep" });
+    await api.checkSource("src/1");
+    await api.checkAllSources();
+    await api.forgetSource("src/1");
+    await api.enableMcpDraft("src/1", "my/draft");
+    await api.enableMcpDraft("src/1", "my/draft", "renamed");
+    await api.discardMcpDraft("src/1", "my/draft");
+    await api.putMcpOrigin("my/mcp", { kind: "npm", package: "pkg", version: "1.0.0" });
+    await api.deleteMcpOrigin("my/mcp");
+
+    assert.deepEqual(calls, [
+      { path: "/admin/sources", method: "GET", body: null },
+      { path: "/admin/sources/catalog", method: "POST", body: { location: { kind: "github", repo: "o/cat" } } },
+      { path: "/admin/sources/preview", method: "POST", body: { origin: { kind: "npm", package: "pkg" } } },
+      {
+        path: "/admin/sources/preview",
+        method: "POST",
+        body: { origin: { kind: "npm", package: "pkg" }, source_id: "src/1" },
+      },
+      {
+        path: "/admin/sources",
+        method: "POST",
+        body: { origin: { kind: "local", path: "/tmp/s" }, resolved: {}, skills: [], mcp_drafts: [] },
+      },
+      {
+        path: "/admin/sources/src%2F1/update",
+        method: "POST",
+        body: { resolved: {}, skills: [], mcp_drafts: [], local_changes: "keep" },
+      },
+      { path: "/admin/sources/src%2F1/check", method: "POST", body: {} },
+      { path: "/admin/sources/check", method: "POST", body: {} },
+      { path: "/admin/sources/src%2F1", method: "DELETE", body: null },
+      { path: "/admin/sources/src%2F1/drafts/my%2Fdraft/enable", method: "POST", body: {} },
+      { path: "/admin/sources/src%2F1/drafts/my%2Fdraft/enable", method: "POST", body: { name: "renamed" } },
+      { path: "/admin/sources/src%2F1/drafts/my%2Fdraft", method: "DELETE", body: null },
+      {
+        path: "/admin/mcp-origins/my%2Fmcp",
+        method: "PUT",
+        body: { origin: { kind: "npm", package: "pkg", version: "1.0.0" } },
+      },
+      { path: "/admin/mcp-origins/my%2Fmcp", method: "DELETE", body: null },
+    ]);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
