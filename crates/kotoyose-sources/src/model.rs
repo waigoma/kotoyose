@@ -100,18 +100,23 @@ pub enum Pin {
 
 /// 更新確認で参照する GitHub の追跡対象。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type")]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum GithubTracking {
+    #[serde(alias = "Branch")]
     Branch { name: String },
+    #[serde(alias = "Tag")]
     Tag { name: String },
+    #[serde(alias = "Commit")]
     Commit,
 }
 
 /// 更新確認で参照する npm の追跡対象。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type")]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum NpmTracking {
+    #[serde(alias = "DistTag")]
     DistTag { name: String },
+    #[serde(alias = "Exact")]
     Exact,
 }
 
@@ -252,11 +257,11 @@ impl SourceSpec {
                 &spec.path,
                 text.reference(&spec.version),
             ),
-            Self::Local(spec) => format!("local:{}", spec.path),
+            Self::Local(spec) => spec.describe(text),
             Self::Marketplace(spec) => {
                 let catalog = match &spec.catalog {
                     CatalogLocation::Github(catalog) => catalog.describe(text),
-                    CatalogLocation::Local(catalog) => format!("local:{}", catalog.path),
+                    CatalogLocation::Local(catalog) => catalog.describe(text),
                 };
                 format!("marketplace:{catalog} › {}", spec.plugin)
             }
@@ -280,12 +285,8 @@ impl SourceText {
 }
 
 impl GithubSpec {
-    fn validate(&self) -> Result<(), SourceError> {
-        require(
-            REPO.is_match(&self.repo)
-                && !matches!(self.repo.split_once('/'), Some((_, "." | ".."))),
-            "invalid GitHub repository",
-        )?;
+    pub(crate) fn validate(&self) -> Result<(), SourceError> {
+        validate_repo(&self.repo)?;
         validate_path(self.path.as_deref())?;
         require(
             self.reference.as_deref().is_none_or(valid_reference),
@@ -298,16 +299,37 @@ impl GithubSpec {
     }
 
     fn describe(&self, text: SourceText) -> String {
-        locator(
-            "github",
-            &self.repo,
-            &self.path,
-            text.reference(&self.reference),
-        )
+        let repo = match text {
+            SourceText::Label => std::borrow::Cow::Borrowed(self.repo.as_str()),
+            SourceText::Identity => self.repo.to_ascii_lowercase().into(),
+        };
+        locator("github", &repo, &self.path, text.reference(&self.reference))
     }
 }
 
+pub(crate) fn validate_repo(repo: &str) -> Result<(), SourceError> {
+    require(
+        REPO.is_match(repo) && !matches!(repo.split_once('/'), Some((_, "." | ".."))),
+        "invalid GitHub repository",
+    )
+}
+
 impl LocalSpec {
+    fn describe(&self, text: SourceText) -> String {
+        let path = match text {
+            SourceText::Label => &self.path,
+            SourceText::Identity => {
+                let trimmed = self.path.trim_end_matches('/');
+                if trimmed.is_empty() && self.path.starts_with('/') {
+                    "/"
+                } else {
+                    trimmed
+                }
+            }
+        };
+        format!("local:{path}")
+    }
+
     fn validate(&self) -> Result<(), SourceError> {
         require(
             Path::new(&self.path).is_absolute(),

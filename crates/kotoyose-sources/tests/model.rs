@@ -18,7 +18,7 @@ fn spec_roundtrips_with_kind_tag() {
     assert_eq!(serde_json::to_value(spec(input)).unwrap(), github());
     assert_eq!(
         serde_json::to_value(GithubTracking::Commit).unwrap(),
-        json!({"type":"Commit"})
+        json!({"type":"commit"})
     );
 }
 
@@ -261,5 +261,81 @@ fn validation_accepts_boundary_values() {
         spec(json!({"kind":"npm","package":package,"version":version}))
             .validate()
             .unwrap();
+    }
+}
+
+#[test]
+fn identity_normalizes_repositories_and_local_paths_without_changing_labels() {
+    let mixed = spec(json!({"kind":"github","repo":"O/R","path":"Skill"}));
+    let lower = spec(json!({"kind":"github","repo":"o/r","path":"Skill"}));
+    assert_eq!(mixed.identity(), lower.identity());
+    assert_eq!(mixed.label(), "github:O/R/Skill");
+    for (path, trimmed) in [("/abs/", "/abs"), ("//", "/")] {
+        let local = spec(json!({"kind":"local","path":path}));
+        let expected = spec(json!({"kind":"local","path":trimmed}));
+        assert_eq!(local.identity(), expected.identity());
+        assert_eq!(local.label(), format!("local:{path}"));
+        let marketplace = |path| {
+            spec(
+                json!({"kind":"marketplace","catalog":{"kind":"local","path":path},"plugin":"foo"}),
+            )
+        };
+        assert_eq!(
+            marketplace(path).identity(),
+            marketplace(trimmed).identity()
+        );
+    }
+}
+
+#[test]
+fn tracking_serializes_in_snake_case_and_reads_existing_records() {
+    for (old, new) in [
+        (
+            json!({"type":"Branch","name":"main"}),
+            json!({"type":"branch","name":"main"}),
+        ),
+        (
+            json!({"type":"Tag","name":"v1"}),
+            json!({"type":"tag","name":"v1"}),
+        ),
+        (json!({"type":"Commit"}), json!({"type":"commit"})),
+    ] {
+        let tracking: GithubTracking = serde_json::from_value(old).unwrap();
+        assert_eq!(serde_json::to_value(tracking).unwrap(), new);
+    }
+    for (old, new) in [
+        (
+            json!({"type":"DistTag","name":"latest"}),
+            json!({"type":"dist_tag","name":"latest"}),
+        ),
+        (json!({"type":"Exact"}), json!({"type":"exact"})),
+    ] {
+        let tracking: NpmTracking = serde_json::from_value(old).unwrap();
+        assert_eq!(serde_json::to_value(tracking).unwrap(), new);
+    }
+}
+
+#[test]
+fn validation_rejects_one_past_each_length_limit() {
+    for (field, value) in [
+        ("repo", format!("{}/r", "o".repeat(40))),
+        ("repo", format!("o/{}", "r".repeat(101))),
+        ("path", "a".repeat(513)),
+        ("reference", "é".repeat(256)),
+        ("token_secret", "s".repeat(129)),
+    ] {
+        let mut input = github();
+        input[field] = json!(value);
+        assert!(spec(input).validate().is_err(), "{field}");
+    }
+    for (field, limit) in [("package", 214), ("version", 64), ("plugin", 128)] {
+        let mut input = match field {
+            "plugin" => json!({"kind":"marketplace","catalog":{"kind":"local","path":"/abs"}}),
+            _ => json!({"kind":"npm","package":"pkg"}),
+        };
+        input[field] = json!("a".repeat(limit));
+        spec(input.clone()).validate().unwrap();
+        input[field] = json!("a".repeat(limit + 1));
+        assert!(spec(input).validate().is_err(), "{field}");
     }
 }

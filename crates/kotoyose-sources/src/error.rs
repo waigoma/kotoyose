@@ -29,6 +29,12 @@ pub enum SourceError {
     Network { host: String },
 }
 
+impl SourceError {
+    pub(crate) fn repo_not_found() -> Self {
+        Self::NotFound("repository not found or private: set a token secret".into())
+    }
+}
+
 /// デバッグ出力から値を隠す認証トークン。
 pub struct Token(String);
 
