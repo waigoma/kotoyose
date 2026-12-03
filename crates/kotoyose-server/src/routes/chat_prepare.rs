@@ -211,7 +211,7 @@ pub(super) async fn prepare_candidate(
             parent_alias: name.to_owned(),
             parent_conversation_key: conversation.to_owned(),
             approvals: approvals.is_some(),
-            parent_compose: super::chat_delegation::parent_compose(&execution.composition, body),
+            parent_compose: super::chat_delegation::parent_compose(execution, name),
             origin: execution.origin.clone(),
         })
     {

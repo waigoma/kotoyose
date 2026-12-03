@@ -80,12 +80,13 @@ fn agent_schema() -> Value {
                 "type": "object",
                 "description": "A one-off combination inside your team frame. Give either alias or compose.",
                 "properties": {
-                    "engine": {"type": "string"},
+                    "model": {"type": "string", "description": "A model as provider/model (see list_agents team.models), or a combo name."},
+                    "effort": {"type": "string", "description": "Reasoning effort the model offers. Not for combos."},
                     "toolset": {"type": "string"},
                     "place": {"type": "string"},
                     "approval": {"type": "string", "description": "An approval preset id, at or below your team limit."},
                 },
-                "required": ["engine", "place"],
+                "required": ["model", "place"],
             },
             "task": {"type": "string", "description": "What the agent should do."},
             "conversation_id": {"type": "string", "description": "Continue an earlier conversation returned by a previous call."},
@@ -144,6 +145,15 @@ impl AgentArgs {
 }
 
 fn arguments<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, ToolError> {
+    // 2.2 で compose の engine は model (provider/model か combo 名) に替わった。
+    if let Some(compose) = value.get("compose").and_then(Value::as_object)
+        && compose.contains_key("engine")
+        && !compose.contains_key("model")
+    {
+        return Err(ToolError(
+            "compose.engine was replaced by compose.model: give a model as provider/model (see team.models in list_agents) or a combo name".into(),
+        ));
+    }
     serde_json::from_value(value).map_err(|error| ToolError(format!("Invalid arguments: {error}")))
 }
 
@@ -214,14 +224,22 @@ mod tests {
     fn alias_xor_compose() {
         let args = |value: Value| arguments::<AgentArgs>(value).unwrap().into_call();
         assert!(args(json!({"alias": "a", "task": "t"})).is_ok());
-        assert!(args(json!({"compose": {"engine": "e", "place": "p"}, "task": "t"})).is_ok());
-        let both = json!({"alias": "a", "compose": {"engine": "e", "place": "p"}, "task": "t"});
+        assert!(args(json!({"compose": {"model": "p/e", "place": "p"}, "task": "t"})).is_ok());
+        let both = json!({"alias": "a", "compose": {"model": "p/e", "place": "p"}, "task": "t"});
         assert_eq!(
             args(both).err().unwrap().to_string(),
             "Give either alias or compose"
         );
         assert!(args(json!({"task": "t"})).is_err());
-        assert!(arguments::<AgentArgs>(json!({"compose": {"engine": "e"}})).is_err());
+        assert!(arguments::<AgentArgs>(json!({"compose": {"model": "p/e"}})).is_err());
+        let old =
+            arguments::<AgentArgs>(json!({"compose": {"engine": "e", "place": "p"}, "task": "t"}));
+        assert!(
+            old.err()
+                .unwrap()
+                .to_string()
+                .contains("compose.engine was replaced by compose.model")
+        );
     }
 
     #[test]

@@ -17,6 +17,8 @@ pub(super) struct ExecutionContext {
     pub delivery: Delivery,
     pub config: ConfigV2,
     pub names: Vec<String>,
+    /// combo を指す alias を展開した計画。combo でなければ無い。
+    pub combo: Option<super::chat_combo::ComboRun>,
     pub composition: Composition,
     /// 呼び出し側が決めた会話キー (ヘッダー、無ければ設定上の先頭候補の固定キー)。turn ごとに 1 度だけ決め、
     /// 許可の読み込み・会話の登録・許可の保存のすべてがこの値を使う。無いときは履歴から導く。

@@ -1,5 +1,5 @@
 //! プロジェクト (名前付きの作業場所) の一覧・保存・削除。
-//! 参照先 (Place・engine・toolset・承認プリセット) は設定で検査し、作業フォルダは Place の境界で作る。
+//! 参照先 (Place・モデル・toolset・承認プリセット) は設定で検査し、作業フォルダは Place の境界で作る。
 use super::{
     chat::require_admin_csrf,
     folders::{FolderPurpose, create_folder_in, folder_site},
@@ -10,7 +10,12 @@ use axum::{
     extract::{Path, State},
     http::{StatusCode, request::Parts},
 };
-use kotoyose_domain::{ConfigV2, approval::PresetId, config::valid_slug};
+use kotoyose_domain::{
+    ConfigV2, ModelRef,
+    approval::PresetId,
+    config::valid_slug,
+    resolve::{is_combo_name, model_offers_effort},
+};
 use kotoyose_storage::Project;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,7 +26,8 @@ pub struct ProjectBody {
     label: String,
     place: String,
     folder: String,
-    engine: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
     toolset: Option<String>,
     approval: Option<String>,
     #[serde(default)]
@@ -36,10 +42,20 @@ fn check_references(config: &ConfigV2, body: &ProjectBody) -> Result<(), AppErro
     if body.label.trim().is_empty() {
         return Err(unprocessable("label is required".into()));
     }
-    if let Some(engine) = &body.engine
-        && !config.engines.contains_key(engine)
+    if let Some(model) = &body.model
+        && !model_known(config, model)
     {
-        return Err(unprocessable(format!("unknown engine: {engine}")));
+        return Err(unprocessable(format!("unknown model: {model}")));
+    }
+    if let Some(effort) = &body.effort {
+        let Some(model) = body.model.as_deref().filter(|model| !is_combo_name(model)) else {
+            return Err(unprocessable("effort needs a model reference".into()));
+        };
+        if !model_offers_effort(config, model, effort) {
+            return Err(unprocessable(format!(
+                "effort {effort} is not offered by {model}"
+            )));
+        }
     }
     if let Some(toolset) = &body.toolset
         && !config.toolsets.contains_key(toolset)
@@ -54,6 +70,16 @@ fn check_references(config: &ConfigV2, body: &ProjectBody) -> Result<(), AppErro
         )));
     }
     Ok(())
+}
+
+/// モデル参照か combo 名か。モデル参照は形式が正しければよく、一覧にあるかは問わない
+/// (API の一覧が取れていない間も保存できる)。
+fn model_known(config: &ConfigV2, model: &str) -> bool {
+    if is_combo_name(model) {
+        config.pools.contains_key(model)
+    } else {
+        ModelRef::parse(model).is_ok()
+    }
 }
 
 pub async fn list(
@@ -90,7 +116,8 @@ pub async fn put(
         label: body.label,
         place: body.place,
         folder: created.path,
-        engine: body.engine,
+        model: body.model,
+        effort: body.effort,
         toolset: body.toolset,
         approval: body.approval,
         pinned: body.pinned,

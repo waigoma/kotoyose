@@ -6,12 +6,12 @@ use axum::{
     extract::{Path, Query, State},
     http::{StatusCode, request::Parts},
 };
-use kotoyose_domain::{McpServer, TagKind};
+use kotoyose_domain::{McpServer, ModelOverride, ModelRef, TagKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
-/// 項目の削除後に、その項目のタグも消す。タグを持てない種類 (pool・engine・place) は `None`。
+/// 項目の削除後に、その項目のタグも消す。タグを持てない種類 (combo・place) は `None`。
 /// 設定の削除は済んでいるので、タグの失敗は記録だけして削除の成功を返す。
 async fn cascade_tags(state: &AppState, kind: Option<TagKind>, name: &str) {
     if let Some(kind) = kind {
@@ -61,7 +61,6 @@ crud!(
     Some(TagKind::Alias)
 );
 crud!(pools, put_pool, delete_pool, pools, None);
-crud!(engines, put_engine, delete_engine, engines, None);
 crud!(
     toolsets,
     put_toolset,
@@ -184,8 +183,78 @@ pub(super) fn restore_masked_values(
     Ok(())
 }
 
+/// combo の cooldown 状態。鍵は `{connection}|{model_ref}` で、同じモデルなら combo をまたいで共有する。
 pub async fn pool_state(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({"pools":*state.pool_state.read().await}))
+}
+
+fn model_ref_of(raw: &str) -> Result<String, AppError> {
+    ModelRef::parse(raw).map_err(|_| {
+        AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "model reference must be <provider>/<model>",
+        )
+    })?;
+    Ok(raw.to_owned())
+}
+
+/// モデルごとの上書きの一覧 (キーはモデル参照)。モデルの一覧そのものは `/admin/components/catalog`。
+pub async fn models(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({"models": state.config.read().await.models}))
+}
+
+/// 1 件の上書き。`model_ref` は URL エンコードされた `<provider>/<model>`。
+pub async fn get_model(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(model_ref): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let model_ref = model_ref_of(&model_ref)?;
+    let config = state.config.read().await;
+    let over = config
+        .models
+        .get(&model_ref)
+        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "entry not found"))?;
+    Ok(Json(json!({"model_ref": model_ref, "override": over})))
+}
+
+pub async fn put_model(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(model_ref): Path<String>,
+    parts: Parts,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, AppError> {
+    require_admin_csrf(&parts)?;
+    let model_ref = model_ref_of(&model_ref)?;
+    let entry: ModelOverride = serde_json::from_value(body).map_err(|_| {
+        AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid configuration entry",
+        )
+    })?;
+    let mut guard = state.config.write().await;
+    let mut config = guard.clone();
+    config.models.insert(model_ref.clone(), entry);
+    *guard = state.commit_config(config).await?;
+    Ok(Json(json!({"status":"ok","model_ref":model_ref})))
+}
+
+pub async fn delete_model(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(model_ref): Path<String>,
+    parts: Parts,
+) -> Result<Json<Value>, AppError> {
+    require_admin_csrf(&parts)?;
+    let model_ref = model_ref_of(&model_ref)?;
+    let mut guard = state.config.write().await;
+    let mut config = guard.clone();
+    if config.models.remove(&model_ref).is_none() {
+        return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
+    }
+    *guard = state.commit_config(config).await?;
+    Ok(Json(json!({"status":"ok"})))
 }
 pub async fn reload(
     _admin: RequireAdmin,

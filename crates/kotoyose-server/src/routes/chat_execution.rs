@@ -4,6 +4,7 @@ use super::{
     chat_guard::guarded_cancellable_stream,
     chat_headers::{Delivery, EventFrames},
     chat_prepare::{PreparedCandidate, policy_for_place, prepare_candidate},
+    chat_selection::Composition,
     chat_start::start_candidate,
     chat_window::fill_context_window,
     transcript::recorded_stream,
@@ -13,7 +14,7 @@ use crate::{delegation::Grant, error::AppError, state::AppState};
 use axum::{http::StatusCode, response::Response};
 use futures_util::StreamExt;
 use kotoyose_domain::{
-    ClientPolicy, TurnEvent, policy::authorize_alias, resolve::context_window_for,
+    ClientPolicy, TurnEvent, alias_model_ref, policy::authorize_alias, resolve::context_window_for,
 };
 use kotoyose_runtime::{RuntimeError, TurnStream};
 use kotoyose_storage::{InteractionRecord, SessionDetail};
@@ -23,6 +24,8 @@ use std::sync::Arc;
 struct Candidates {
     names: std::vec::IntoIter<String>,
     selection: Selection,
+    /// 動かせず、または cooldown で外した候補とその理由。候補が尽きたときの 503 に並べる。
+    skipped: Vec<String>,
     fixed_conversation: Option<String>,
     admitted_interaction: Option<i64>,
     /// デタッチ実行時のキャンセル通知。ガードが保留テキストを流してから終了するために渡す。
@@ -31,7 +34,8 @@ struct Candidates {
 
 struct Candidate {
     name: String,
-    pool_key: String,
+    /// combo の候補だけが持つ。combo をまたいで cooldown を共有する鍵。
+    cooldown_key: Option<String>,
     policy: Option<ClientPolicy>,
 }
 
@@ -92,6 +96,11 @@ impl Candidates {
         Self {
             names: names.into_iter(),
             selection: Selection::for_model(&execution.config, &execution.body.model),
+            skipped: execution
+                .combo
+                .as_ref()
+                .map(|run| run.skipped.clone())
+                .unwrap_or_default(),
             fixed_conversation: None,
             admitted_interaction: None,
             cancel: None,
@@ -256,29 +265,42 @@ struct Pending {
 impl Candidates {
     async fn next(&mut self, execution: &ExecutionContext) -> Result<Option<Candidate>, AppError> {
         for name in self.names.by_ref() {
+            let target = execution
+                .combo
+                .as_ref()
+                .and_then(|run| run.targets.get(&name));
+            // combo の候補は一時 alias だが、client の認可は combo を指す alias 自身で行う。
             let policy = execution
                 .policy
                 .as_ref()
                 .map(|policy| policy_for_place(policy, &execution.config.aliases[&name].place));
             if let Some(policy) = &policy {
-                authorize_alias(policy, &name, &execution.config)?;
+                let authorized = target.map_or(name.as_str(), |_| execution.body.model.as_str());
+                authorize_alias(policy, authorized, &execution.config)?;
             }
-            let pool_key = format!("{}/{name}", execution.body.model);
-            if self.selection == Selection::Pool
-                && execution
+            let cooldown_key = target.map(|target| target.cooldown_key.clone());
+            if let (Selection::Pool, Some(key)) = (self.selection, &cooldown_key)
+                && let Some(until) = execution
                     .state
                     .pool_state
                     .read()
                     .await
-                    .get(&pool_key)
+                    .get(key)
                     .and_then(|state| state.cooldown_until)
-                    .is_some_and(|until| until > chrono::Utc::now())
+                    .filter(|until| *until > chrono::Utc::now())
             {
+                let model_ref = target
+                    .map(|target| target.model_ref.as_str())
+                    .unwrap_or_default();
+                self.skipped.push(format!(
+                    "{model_ref}: cooling down until {}",
+                    until.to_rfc3339()
+                ));
                 continue;
             }
             return Ok(Some(Candidate {
                 name,
-                pool_key,
+                cooldown_key,
                 policy,
             }));
         }
@@ -343,6 +365,17 @@ impl Candidates {
                         session.conversation,
                         session_event,
                     );
+                    // 実行する候補が決まった時点で 1 回だけ知らせる。以降の購読と付け直しでも同じ位置で再生される。
+                    let stream: TurnStream = if execution.policy.is_none() {
+                        Box::pin(
+                            futures_util::stream::once(std::future::ready(
+                                execution.run_target(&candidate.name),
+                            ))
+                            .chain(stream),
+                        )
+                    } else {
+                        stream
+                    };
                     return Ok(Selected {
                         record,
                         cache_key: session.cache_key,
@@ -352,9 +385,7 @@ impl Candidates {
                 }
             }
         }
-        Err(last_error.unwrap_or_else(|| {
-            AppError::new(StatusCode::SERVICE_UNAVAILABLE, "no available pool members").into()
-        }))
+        Err(last_error.unwrap_or_else(|| super::chat_combo::no_members(&self.skipped).into()))
     }
 }
 
@@ -410,11 +441,9 @@ impl Candidate {
         // 起動に失敗した (または別の候補へ移る) 候補の grant は、親 turn を待たずに失効させる。
         let unused_grant = UnusedGrant(prepared.grant.take().map(|grant| (state.clone(), grant)));
         let cooldown_seconds = execution
-            .config
-            .pools
-            .get(&execution.body.model)
-            .and_then(|pool| pool.cooldown_seconds)
-            .unwrap_or(30);
+            .combo
+            .as_ref()
+            .map_or(30, |run| run.cooldown_seconds);
         let mut stream = match start_candidate(execution, &self.name, prepared).await {
             Ok(stream) => {
                 let alias = &execution.config.aliases[&self.name];
@@ -436,10 +465,11 @@ impl Candidate {
                     if let RuntimeError::RateLimited {
                         retry_after_secs, ..
                     } = error
+                        && let Some(key) = &self.cooldown_key
                     {
                         cooldown(
                             state,
-                            &self.pool_key,
+                            key,
                             &message,
                             retry_after_secs.unwrap_or(cooldown_seconds),
                         )
@@ -462,21 +492,25 @@ impl Candidate {
                 "capacity_exhausted" | "child_unavailable" | "authentication_failed"
             )
         {
-            if code == "rate_limited" {
-                cooldown(state, &self.pool_key, message, cooldown_seconds).await;
+            if code == "rate_limited"
+                && let Some(key) = &self.cooldown_key
+            {
+                cooldown(state, key, message, cooldown_seconds).await;
             }
             return Ok(Attempt::Retry(CandidateFailure {
                 http: AppError::new(StatusCode::SERVICE_UNAVAILABLE, message),
                 event: first.map(Box::new),
             }));
         }
-        state
-            .pool_state
-            .write()
-            .await
-            .entry(self.pool_key.clone())
-            .or_default()
-            .last_used = Some(chrono::Utc::now());
+        if let Some(key) = &self.cooldown_key {
+            state
+                .pool_state
+                .write()
+                .await
+                .entry(key.clone())
+                .or_default()
+                .last_used = Some(chrono::Utc::now());
+        }
         unused_grant.keep();
         Ok(Attempt::Selected(Box::pin(
             futures_util::stream::iter(buffered.into_iter().chain(first)).chain(stream),
@@ -512,6 +546,28 @@ impl ExecutionContext {
             cache_key,
             existing,
         })
+    }
+
+    /// 実行する alias の `run_target` イベント。combo の候補はその候補のモデル参照、
+    /// 一時的な組み合わせは選んだモデル参照、保存済みの alias はその接続と model から作る。
+    fn run_target(&self, name: &str) -> TurnEvent {
+        let alias = &self.config.aliases[name];
+        let combo = self.combo.as_ref();
+        let model_ref = match (
+            combo.and_then(|run| run.targets.get(name)),
+            &self.composition,
+        ) {
+            (Some(target), _) => target.model_ref.clone(),
+            (None, Composition::Adhoc { model, .. }) => model.clone(),
+            (None, Composition::Named) => {
+                alias_model_ref(&self.config, alias).unwrap_or_else(|| alias.model.clone())
+            }
+        };
+        TurnEvent::RunTarget {
+            model_ref,
+            connection: alias.connection.clone(),
+            combo: combo.map(|run| run.combo.clone()),
+        }
     }
 
     /// 会話本文に加え、委譲された子 turn は親の情報を残す。

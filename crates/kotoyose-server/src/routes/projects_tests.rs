@@ -23,8 +23,17 @@ fn check_references_accepts_empty_references_and_names_the_missing_one() {
         "label is required"
     );
     assert_eq!(
-        refusal(&config, &body(json!({"engine": "ghost"}))),
-        "unknown engine: ghost"
+        refusal(&config, &body(json!({"model": "ghost"}))),
+        "unknown model: ghost"
+    );
+    assert_eq!(
+        refusal(&config, &body(json!({"model": "/bad"}))),
+        "unknown model: /bad"
+    );
+    assert!(check_references(&config, &body(json!({"model": "claude/claude-opus-5-5"}))).is_ok());
+    assert_eq!(
+        refusal(&config, &body(json!({"effort": "high"}))),
+        "effort needs a model reference"
     );
     assert_eq!(
         refusal(&config, &body(json!({"toolset": "ghost"}))),

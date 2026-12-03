@@ -1,38 +1,29 @@
 use crate::error::AppError;
 use axum::http::StatusCode;
-use std::collections::BTreeSet;
 
+/// 実行する alias 名。combo は呼び出し側 (`chat_combo::expand`) が候補ごとの一時 alias に展開済みで、
+/// ここで引くのは保存済みまたは一時的な alias だけ。combo 名そのものは alias ではないので 404 になる。
 pub(crate) fn candidates(
     config: &kotoyose_domain::ConfigV2,
     model: &str,
 ) -> Result<Vec<String>, AppError> {
-    let mut pending = vec![model.to_owned()];
-    let mut visited = BTreeSet::new();
-    let mut aliases = Vec::new();
-    while let Some(name) = pending.pop() {
-        if !visited.insert(name.clone()) {
-            continue;
-        }
-        if let Some(pool) = config.pools.get(&name) {
-            pending.extend(pool.candidates.iter().rev().cloned());
-        } else if config.aliases.contains_key(&name) {
-            aliases.push(name);
-        } else {
-            return Err(AppError::new(StatusCode::NOT_FOUND, "model not found"));
-        }
+    if config.aliases.contains_key(model) {
+        Ok(vec![model.to_owned()])
+    } else {
+        Err(AppError::new(StatusCode::NOT_FOUND, "model not found"))
     }
-    Ok(aliases)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Selection {
     Alias,
+    /// combo。使用上限に当たった候補は次へ回す。
     Pool,
 }
 
 impl Selection {
     pub(super) fn for_model(config: &kotoyose_domain::ConfigV2, model: &str) -> Self {
-        if config.pools.contains_key(model) {
+        if super::chat_combo::is_combo_alias(config, model) {
             Self::Pool
         } else {
             Self::Alias

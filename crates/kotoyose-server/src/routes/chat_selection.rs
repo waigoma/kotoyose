@@ -1,22 +1,25 @@
-//! Console の組み合わせ (engine / toolset / place) を一時 alias に展開し、承認の上書きを反映する。
+//! Console の組み合わせ (model / toolset / place) を一時 alias に展開し、承認の上書きを反映する。
 //! 管理 API の turn だけが対象。一時 alias は実行時の設定にだけ入り、保存も client への公開もしない。
-use super::chat_candidates::candidates;
+//! `model` が combo 名のときは、候補を展開する前の未展開 alias を加える (展開は `chat_combo::expand`)。
+use super::chat_combo::insert_combo_alias;
 use crate::error::AppError;
 use axum::http::StatusCode;
 use kotoyose_domain::{
     ConfigV2,
-    resolve::{Combination, adhoc_alias_name, combination_alias, engine_offers_effort},
+    delegation::ComposeRequest,
+    resolve::{Combination, adhoc_alias_name, combination_alias, is_combo_name},
 };
 use kotoyose_protocol::{ChatCompletionRequest, TurnSelection};
 
 /// このターンを保存するときの組み合わせの形。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Composition {
-    /// 保存済みの alias または pool をそのまま使う。
+    /// 保存済みの alias をそのまま使う (combo を指す alias を含む)。
     Named,
     /// Console の組み合わせから展開した一時 alias を使う。
     Adhoc {
-        engine: String,
+        /// モデル参照 (`<provider>/<model>`) または combo 名。
+        model: String,
         toolset: Option<String>,
         place: String,
     },
@@ -40,7 +43,7 @@ pub(super) fn apply(
     Ok(composition)
 }
 
-/// 選択を実行設定へ反映し、実際に動かすモデル名 (一時 alias 名を含む) を返す。
+/// 選択を実行設定へ反映し、実際に動かす alias 名 (一時 alias 名を含む) を返す。
 /// 引き継ぎ (fork) の転送先判定も同じ解決を使うため、リクエスト本体から切り離している。
 pub(super) fn resolve(
     config: &mut ConfigV2,
@@ -48,18 +51,29 @@ pub(super) fn resolve(
     reasoning_effort: Option<&str>,
     selection: &TurnSelection,
 ) -> Result<(String, Composition), AppError> {
-    match selection.engine.as_deref() {
-        Some(engine) => compose(config, reasoning_effort, selection, engine),
+    match selection.model.as_deref() {
+        Some(requested) => compose(config, reasoning_effort, selection, requested),
         None => {
-            if selection.toolset.is_some() || selection.place.is_some() {
-                return Err(unprocessable("selection.engine is required"));
+            if selection.toolset.is_some()
+                || selection.place.is_some()
+                || selection.effort.is_some()
+            {
+                return Err(unprocessable("selection.model is required"));
             }
-            // 承認の上書きは、名前付き alias (pool の候補を含む) の承認プリセットを置き換える。
+            // 承認の上書きは、名前付き alias の承認プリセットを置き換える。
+            // combo を指す alias は候補の展開時にこの承認で一時 alias を作る。
             if let Some(approval) = selection.approval {
-                for name in candidates(config, model)? {
-                    if let Some(alias) = config.aliases.get_mut(&name) {
-                        alias.approval_preset = Some(approval);
+                let alias = config
+                    .aliases
+                    .get_mut(model)
+                    .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "model not found"))?;
+                match alias.compose.as_mut() {
+                    Some(compose)
+                        if alias.connection.is_empty() && is_combo_name(&compose.model) =>
+                    {
+                        compose.approval = Some(approval);
                     }
+                    _ => alias.approval_preset = Some(approval),
                 }
             }
             Ok((model.to_owned(), Composition::Named))
@@ -71,36 +85,46 @@ fn compose(
     config: &mut ConfigV2,
     reasoning_effort: Option<&str>,
     selection: &TurnSelection,
-    engine: &str,
+    model: &str,
 ) -> Result<(String, Composition), AppError> {
     let place = selection
         .place
         .as_deref()
         .ok_or_else(|| unprocessable("selection.place is required"))?;
+    let composition = Composition::Adhoc {
+        model: model.into(),
+        toolset: selection.toolset.clone(),
+        place: place.into(),
+    };
+    if is_combo_name(model) {
+        // combo の候補は effort を自分で持つので、選択の effort は受け付けない。
+        if selection.effort.is_some() {
+            return Err(unprocessable("a combo takes no effort; set it per member"));
+        }
+        let name = insert_combo_alias(
+            config,
+            &ComposeRequest {
+                model: model.into(),
+                effort: None,
+                toolset: selection.toolset.clone(),
+                place: place.into(),
+                approval: selection.approval,
+            },
+        )?;
+        return Ok((name, composition));
+    }
+    let effort = selection.effort.as_deref().or(reasoning_effort);
     let combination = Combination {
-        engine,
+        model,
+        effort,
         toolset: selection.toolset.as_deref(),
         place,
         approval: selection.approval,
     };
     let alias = combination_alias(config, &combination)?;
-    if let Some(effort) = reasoning_effort
-        && !engine_offers_effort(config, engine, effort)
-    {
-        return Err(unprocessable(format!(
-            "reasoning_effort is not offered by engine '{engine}'"
-        )));
-    }
     let name = adhoc_alias_name(&combination);
     config.aliases.insert(name.clone(), alias);
-    Ok((
-        name,
-        Composition::Adhoc {
-            engine: engine.into(),
-            toolset: selection.toolset.clone(),
-            place: place.into(),
-        },
-    ))
+    Ok((name, composition))
 }
 
 fn unprocessable(message: impl Into<String>) -> AppError {

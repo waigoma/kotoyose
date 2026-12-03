@@ -1,39 +1,40 @@
+use super::chat_combo::combo_compose;
 use crate::{auth::RequireAdmin, child_hub::ChildHub, state::AppState};
 use axum::{Json, extract::State};
 use kotoyose_domain::{
-    ApprovalMode, ConfigV2, Cost, Machine, Place, Surface,
-    approval::{DEFAULT_PRESET, EFFORT_STEPS, PRESETS, ToolClass, effort_steps},
-    resolve::{engine_driver, engine_place_matrix},
+    ApprovalMode, ConfigV2, Cost, Machine, Place, Surface, alias_model_ref,
+    approval::{DEFAULT_PRESET, EFFORT_STEPS, PRESETS, ToolClass},
+    available_models,
+    resolve::model_place_matrix,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
 pub async fn catalog(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
     let config = state.config.read().await;
-    Json(catalog_view(&config, &state.child_hub))
+    // API のモデル一覧は別の仕組みで足す。取れていない間はカタログと上書きだけで開く。
+    Json(catalog_view(&config, &state.child_hub, &BTreeMap::new()))
 }
 
-fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
+/// Console のカタログ。`api_models` は provider → API で得たモデル ID (取れていなければ空)。
+fn catalog_view(
+    config: &ConfigV2,
+    hub: &ChildHub,
+    api_models: &BTreeMap<String, Vec<String>>,
+) -> Value {
     let presets = PRESETS.map(|preset| {
         json!({
             "id": preset.id, "label": preset.label,
             "ceiling": preset.policy.ceiling, "rules": preset.policy.rules,
         })
     });
-    let mut matrix = engine_place_matrix(config);
-    let engines: Vec<_> = config
-        .engines
-        .iter()
-        .map(|(name, engine)| {
-            let driver = engine_driver(config, name);
-            let efforts = if engine.efforts.is_empty() {
-                json!(driver.map(effort_steps).unwrap_or_default())
-            } else {
-                json!(engine.efforts)
-            };
+    let mut matrix = model_place_matrix(config, api_models);
+    let models: Vec<_> = available_models(config, api_models)
+        .into_iter()
+        .map(|model| {
             let places: BTreeMap<_, _> = matrix
-                .remove(name)
-                .expect("matrix covers every engine")
+                .remove(&model.model_ref)
+                .unwrap_or_default()
                 .into_iter()
                 .map(|(place, result)| {
                     let outcome = match result {
@@ -43,10 +44,16 @@ fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
                     (place, outcome)
                 })
                 .collect();
+            let description = config
+                .models
+                .get(&model.model_ref)
+                .and_then(|over| over.description.clone());
             json!({
-                "name": name, "label": engine.label, "provider": engine.provider,
-                "description": engine.description, "driver": driver, "model": engine.model, "effort": engine.effort, "cost": engine.cost,
-                "efforts": efforts, "context_window": engine.context_window, "places": places,
+                "model_ref": model.model_ref, "provider": model.provider, "model": model.model,
+                "label": model.label, "description": description, "driver": model.driver,
+                "effort": model.effort, "efforts": model.efforts, "cost": model.cost,
+                "context_window": model.context_window, "sources": model.sources,
+                "places": places,
             })
         })
         .collect();
@@ -84,20 +91,24 @@ fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
                 .connections
                 .get(&alias.connection)
                 .map(|conn| conn.driver);
+            // combo を指す alias は候補ごとに実行先が決まるので、接続・場所の配置は持たない。
+            let combo = combo_compose(config, name).map(|compose| &compose.model);
             json!({
                 "name": name, "form": form, "compose": alias.compose, "driver": driver,
-                "model": alias.model, "place": alias.compose.as_ref().map(|compose| &compose.place),
-                "placement": alias.place, "approval_preset": alias.approval_preset,
-                "description": alias.description,
+                "model": alias.model, "model_ref": alias_model_ref(config, alias), "combo": combo,
+                "place": alias.compose.as_ref().map(|compose| &compose.place),
+                "placement": combo.is_none().then_some(&alias.place),
+                "approval_preset": alias.approval_preset, "description": alias.description,
             })
         })
         .collect();
-    let pools: Vec<_> = config
+    let combos: Vec<_> = config
         .pools
         .iter()
         .map(|(name, pool)| {
             json!({
-                "name": name, "candidates": pool.candidates,
+                "name": name, "description": pool.description,
+                "cooldown_seconds": pool.cooldown_seconds, "candidates": pool.candidates,
             })
         })
         .collect();
@@ -114,11 +125,11 @@ fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
         "effort_steps": EFFORT_STEPS.into_iter().map(|(driver, steps)| {
             (json!(driver).as_str().expect("driver serializes as a string").to_owned(), steps)
         }).collect::<BTreeMap<_, _>>(),
-        "engines": engines,
+        "models": models,
         "toolsets": toolsets,
         "places": places,
         "aliases": aliases,
-        "pools": pools,
+        "combos": combos,
     })
 }
 
