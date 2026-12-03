@@ -311,3 +311,20 @@ test("formatActivitySummary formats step counts, tool names, and failures", () =
     "2 steps · Bash, Bash · 2 failed",
   );
 });
+
+test("delegate_progress_merges_by_id_and_keeps_latest_summary", () => {
+  const first = normalizeToolEvent({
+    kind: "subagent_progress", id: "delegate:child", alias: "reviewer",
+    summary: "Starting", status: "in_progress", conversation_key: "child",
+    compose: { engine: "sol", place: "home" },
+  });
+  const latest = normalizeToolEvent({
+    kind: "subagent_progress", payload: { id: first.id, summary: "Reviewed", status: "completed" },
+  });
+  const row = mergeToolEntry(mergeToolEntry({}, first), latest);
+  assert.equal(row.id, "delegate:child");
+  assert.equal(row.summary, "Reviewed");
+  assert.equal(row.status, "completed");
+  assert.equal(row.conversationKey, "child");
+  assert.deepEqual(row.compose, { engine: "sol", place: "home" });
+});

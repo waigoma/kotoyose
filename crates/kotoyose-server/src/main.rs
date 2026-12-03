@@ -31,6 +31,7 @@ async fn main() -> anyhow::Result<()> {
         .parse()
         .context("PORT must be a number")?;
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
+    state.set_self_url(listener.local_addr()?);
     tracing::info!(%instance, %host, port, "kotoyose server listening");
     let child_home = kotoyose_server::child_mtls::child_home();
     kotoyose_server::child_mtls::initialize(&child_home, &state)?;

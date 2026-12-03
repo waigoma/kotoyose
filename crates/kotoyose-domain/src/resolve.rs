@@ -122,10 +122,7 @@ pub fn combination_alias(
             .ok_or_else(|| invalid("unknown toolset reference"))?,
         None => &empty,
     };
-    let preset = selection
-        .approval
-        .or(toolset.approval)
-        .unwrap_or(DEFAULT_PRESET);
+    let preset = effective_preset(selection.approval, toolset.approval);
     Ok(Alias {
         connection,
         model: engine.model.clone(),
@@ -139,6 +136,7 @@ pub fn combination_alias(
         skills: toolset.skills.clone(),
         skills_mode: toolset.skills_mode,
         delegates: toolset.delegates.clone(),
+        team: toolset.team.clone(),
         approval_preset: Some(preset),
         surface: ApprovalPolicy::preset(preset).ceiling,
         approval: ApprovalMode::Auto,
@@ -146,16 +144,33 @@ pub fn combination_alias(
     })
 }
 
-/// engine が受け付ける effort かどうか。engine に段階の指定がなければ接続 driver の既定段階を使う。
-pub fn engine_offers_effort(config: &ConfigV2, engine: &str, effort: &str) -> bool {
+/// engine が受け付ける effort の一覧。engine に段階の指定がなければ接続 driver の既定段階を返す。
+pub fn effort_choices(config: &ConfigV2, engine: &str) -> Vec<String> {
     let Some(engine_def) = config.engines.get(engine) else {
-        return false;
+        return Vec::new();
     };
     if engine_def.efforts.is_empty() {
-        engine_driver(config, engine).is_some_and(|driver| effort_steps(driver).contains(&effort))
+        engine_driver(config, engine)
+            .map(driver_effort_choices)
+            .unwrap_or_default()
     } else {
-        engine_def.efforts.iter().any(|offered| offered == effort)
+        engine_def.efforts.clone()
     }
+}
+
+/// driver の既定の effort 段階を所有する一覧で返す。
+pub fn driver_effort_choices(driver: Driver) -> Vec<String> {
+    effort_steps(driver)
+        .iter()
+        .map(|step| (*step).into())
+        .collect()
+}
+
+/// engine が受け付ける effort かどうか。
+pub fn engine_offers_effort(config: &ConfigV2, engine: &str, effort: &str) -> bool {
+    effort_choices(config, engine)
+        .iter()
+        .any(|offered| offered == effort)
 }
 
 /// 一時 alias 名を返す。承認プリセットの選択は名前に含めない。
@@ -196,10 +211,9 @@ impl ConfigV2 {
         !self.engines.is_empty()
             || !self.toolsets.is_empty()
             || !self.places.is_empty()
-            || self
-                .aliases
-                .values()
-                .any(|alias| alias.compose.is_some() || alias.approval_preset.is_some())
+            || self.aliases.values().any(|alias| {
+                alias.compose.is_some() || alias.approval_preset.is_some() || alias.team.is_some()
+            })
     }
 }
 
@@ -239,6 +253,10 @@ pub fn engine_place_matrix(
             (engine.clone(), places)
         })
         .collect()
+}
+
+pub(crate) fn effective_preset(requested: Option<PresetId>, toolset: Option<PresetId>) -> PresetId {
+    requested.or(toolset).unwrap_or(DEFAULT_PRESET)
 }
 
 fn invalid(message: &str) -> DomainError {

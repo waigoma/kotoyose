@@ -11,6 +11,7 @@ pub mod child_registry;
 mod child_relay;
 mod child_update;
 mod console;
+pub mod delegation;
 pub mod error;
 mod library;
 mod linked_paths;
@@ -20,6 +21,11 @@ mod routes;
 mod sources;
 mod state;
 pub mod turns;
+
+/// 委譲など、HTTP を介さない turn の開始口。
+pub mod turn_start {
+    pub use crate::routes::chat_turn::{DelegatedFrom, TurnOrigin, TurnStart, start_turn};
+}
 
 pub use auth::AdminAuthConfig;
 pub use child_hub::ChildHub;

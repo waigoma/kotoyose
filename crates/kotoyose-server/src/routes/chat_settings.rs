@@ -70,11 +70,7 @@ fn console_patch(
 
 /// 承認プリセットの保存名。設定と同じ表記 (kebab-case) を使う。
 pub(super) fn preset_name(preset: PresetId) -> String {
-    serde_json::to_value(preset)
-        .expect("preset serializes")
-        .as_str()
-        .expect("preset serializes as a string")
-        .to_owned()
+    preset.as_str().to_owned()
 }
 
 /// compose alias の名前付き Place を記録する。pool は実行候補が後で確定し、

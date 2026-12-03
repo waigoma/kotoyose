@@ -44,13 +44,13 @@ const type = async (node, value) => {
 };
 const submit = () => panel().all("form")[0].fire("submit", { preventDefault() {} });
 
-async function mount(render, config, rest, { catalog = componentCatalog, children = [], refresh = async () => {} } = {}) {
+async function mount(render, config, rest, { catalog = componentCatalog, children = [], query, refresh = async () => {} } = {}) {
   destroyPeek();
   api.componentsCatalog = async () => catalog;
   api.children = async () => ({ children });
   const main = el("main");
   document.body.replaceChildren(main);
-  await render(main, { config, rest, refresh, notice: null });
+  await render(main, { config, rest, query, refresh, notice: null });
   return main;
 }
 
@@ -749,4 +749,66 @@ test("alias_tags_field_saves_after_the_alias: new aliases start empty and the fi
   await type(control("Tag 2"), "x");
   await submit();
   assert.deepEqual(calls.at(-1), ["tags", "alias", "plain", ["fast", "x"]]);
+});
+
+test("toolset_editor_saves_team_frame", async () => {
+  const team = { engines: ["sol"], toolsets: ["dev"], places: ["home"], max_approval: "ask-all" };
+  const puts = [];
+  api.putToolset = async (...args) => puts.push(args);
+  await mount(renderToolsets, { toolsets: { dev: { team } } }, ["dev"], {
+    catalog: { ...componentCatalog, toolsets: [{ name: "dev" }] },
+  });
+  const engine = panel().all("input").find((input) => input.value === "sol");
+  assert.ok(engine?.checked);
+  const place = panel().all("input").find((input) => input.value === "win-work");
+  place.checked = true;
+  control("Maximum approval preset").value = "read-only";
+  await submit();
+  assert.deepEqual(puts[0][1].team, { ...team, places: ["home", "win-work"], max_approval: "read-only" });
+  const toggle = panel().all("label").find((label) => label.textContent.trim() === "Allow delegation by composition");
+  toggle.querySelector("input").checked = false;
+  await submit();
+  assert.equal(Object.hasOwn(puts[1][1], "team"), false);
+});
+
+test("engine_editor_saves_cost", async () => {
+  const puts = [];
+  api.putEngine = async (...args) => puts.push(args);
+  await mount(renderEngines, { engines: { sol: { ...engineConfig.engines.sol, cost: "medium" } } }, ["sol"], {
+    catalog: { ...componentCatalog, costs: ["medium", "high"] },
+  });
+  assert.deepEqual(control("Cost").children.map((option) => option.value), ["", "medium", "high"]);
+  assert.equal(control("Cost").value, "medium");
+  control("Cost").value = "high";
+  await submit();
+  assert.equal(puts[0][1].cost, "high");
+  control("Cost").value = "";
+  await submit();
+  assert.equal(puts[1][1].cost, undefined);
+});
+
+test("engine_editor_offers_only_not_set_without_catalog_costs", async () => {
+  const puts = [];
+  api.putEngine = async (...args) => puts.push(args);
+  await mount(renderEngines, { engines: { sol: { ...engineConfig.engines.sol, cost: "medium" } } }, ["sol"]);
+  const cost = control("Cost");
+  assert.deepEqual(cost.children.map((option) => option.textContent), ["Not set"]);
+  assert.equal(cost.disabled, true);
+  await submit();
+  assert.equal(puts[0][1].cost, "medium");
+});
+
+test("alias_editor_prefills_compose_from_hash", async () => {
+  const compose = { engine: "sol", toolset: "dev", place: "win-work", approval: "ask-all" };
+  const puts = [];
+  api.putAlias = async (...args) => puts.push(args);
+  await mount(renderAliases, {}, ["new"], { query: new URLSearchParams({ compose: JSON.stringify({ ...compose, effort: "high" }) }) });
+  assert.equal(control("Engine").value, "sol");
+  assert.equal(control("Toolset").value, "dev");
+  assert.equal(control("Named place").value, "win-work");
+  assert.equal(control("Compose approval preset").value, "ask-all");
+  assert.equal(control("Named place").closest("label").hidden, false);
+  await type(control("Name"), "delegated-reviewer");
+  await submit();
+  assert.deepEqual(puts.map(([name, body]) => [name, body.compose]), [["delegated-reviewer", compose]]);
 });

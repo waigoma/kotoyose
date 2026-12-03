@@ -39,10 +39,12 @@ test("orNull trims text and maps empty text to null", () => {
 });
 
 test("engineBody keeps the order of connections and efforts and nulls empty optional text", () => {
-  assert.deepEqual(engineBody({
+  const form = {
     provider: "claude", model: "m", label: "", description: " ", effort: "", efforts: ["high", "low"],
     context_window: null, connections: ["b", "a"],
-  }), {
+  };
+  assert.equal(engineBody({ ...form, cost: "medium" }).cost, "medium");
+  assert.deepEqual(engineBody({ ...form, cost: "" }), {
     provider: "claude", model: "m", label: null, description: null, effort: null, efforts: ["high", "low"],
     context_window: null, connections: ["b", "a"],
   });
@@ -54,6 +56,21 @@ test("toolsetBody sends the approval preset only when one is chosen", () => {
     description: null, prompts: ["p"], mcps: [], skills: [], skills_mode: "index", delegates: [], approval: null,
   });
   assert.equal(toolsetBody({ ...form, approval: "read-only" }).approval, "read-only");
+});
+
+test("toolsetBody shapes an enabled team frame and omits an empty maximum approval", () => {
+  const form = { prompts: [], mcps: [], skills: [], delegates: [] };
+  const frame = { engines: ["sol"], toolsets: ["dev"], places: ["home"] };
+  const team = { enabled: true, ...frame, max_approval: "" };
+  assert.deepEqual(toolsetBody({ ...form, team }).team, frame);
+  assert.deepEqual(toolsetBody({ ...form, team: { ...team, max_approval: "read-only" } }).team,
+    { ...frame, max_approval: "read-only" });
+});
+
+test("toolsetBody omits the team frame when unticked", () => {
+  const form = { prompts: [], mcps: [], skills: [], delegates: [] };
+  const team = { enabled: false, engines: ["sol"], toolsets: ["dev"], places: ["home"], max_approval: "read-only" };
+  assert.equal(Object.hasOwn(toolsetBody({ ...form, team }), "team"), false);
 });
 
 test("placeBody sends isolation for the host only", () => {

@@ -212,7 +212,27 @@ fn validate_tool_references(
 }
 
 pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> {
-    use crate::resolve::{ADHOC_PREFIX, engine_driver};
+    use crate::{
+        delegation::RESERVED_MCP,
+        resolve::{ADHOC_PREFIX, engine_driver},
+    };
+
+    if config.mcps.contains_key(RESERVED_MCP) {
+        return Err(invalid(&format!("{RESERVED_MCP:?} is a reserved MCP name")));
+    }
+    for frame in config
+        .aliases
+        .values()
+        .filter_map(|alias| alias.team.as_ref())
+        .chain(
+            config
+                .toolsets
+                .values()
+                .filter_map(|toolset| toolset.team.as_ref()),
+        )
+    {
+        validate_team_frame(config, frame)?;
+    }
 
     if config
         .engines
@@ -292,6 +312,26 @@ pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> 
         }
     }
     Ok(())
+}
+
+fn validate_team_frame(config: &ConfigV2, frame: &TeamFrame) -> Result<(), DomainError> {
+    fn check<T>(
+        names: &[String],
+        definitions: &std::collections::BTreeMap<String, T>,
+        field: &str,
+        kind: &str,
+    ) -> Result<(), DomainError> {
+        for name in names {
+            if name == "*" || !definitions.contains_key(name) {
+                return Err(invalid(&format!("team.{field}: unknown {kind} {name:?}")));
+            }
+        }
+        Ok(())
+    }
+
+    check(&frame.engines, &config.engines, "engines", "engine")?;
+    check(&frame.toolsets, &config.toolsets, "toolsets", "toolset")?;
+    check(&frame.places, &config.places, "places", "place")
 }
 
 #[cfg(test)]

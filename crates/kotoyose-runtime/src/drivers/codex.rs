@@ -75,25 +75,36 @@ pub fn codex_approval_policy(approval: &TurnApproval) -> &'static str {
         .expect("every ask scope has a policy row")
 }
 
+/// Codex の `mcp_servers` 設定。予約 MCP は承認モードを approve にし、確認を出させない。
+pub(super) fn codex_mcp_servers(
+    req: &TurnRequest,
+) -> Result<serde_json::Map<String, Value>, RuntimeError> {
+    let mut mcps = serde_json::Map::new();
+    for (name, server) in &req.mcps {
+        let mut value = match server {
+            McpServer::Stdio { command, args, env } => {
+                json!({"command":command,"args":args,"env":env})
+            }
+            McpServer::Http { url, headers } => json!({"url":url,"http_headers":headers}),
+            McpServer::Sse { .. } => {
+                return Err(RuntimeError::ProtocolError(
+                    "Codex does not support legacy SSE MCP transport".into(),
+                ));
+            }
+        };
+        if name == kotoyose_domain::delegation::RESERVED_MCP {
+            value["default_tools_approval_mode"] = json!("approve");
+        }
+        mcps.insert(name.clone(), value);
+    }
+    Ok(mcps)
+}
+
 #[async_trait]
 impl AgentDriver for CodexDriver {
     async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
         let input = prompt(&req)?;
-        let mut mcps = serde_json::Map::new();
-        for (name, server) in &req.mcps {
-            let value = match server {
-                McpServer::Stdio { command, args, env } => {
-                    json!({"command":command,"args":args,"env":env})
-                }
-                McpServer::Http { url, headers } => json!({"url":url,"http_headers":headers}),
-                McpServer::Sse { .. } => {
-                    return Err(RuntimeError::ProtocolError(
-                        "Codex does not support legacy SSE MCP transport".into(),
-                    ));
-                }
-            };
-            mcps.insert(name.clone(), value);
-        }
+        let mcps = codex_mcp_servers(&req)?;
         let auth_dir = match &self.auth {
             AuthConfig::Subscription { home, config_dir } => {
                 home.as_deref().or(config_dir.as_deref())

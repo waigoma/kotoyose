@@ -1,7 +1,7 @@
 // Alias forms: which form a saved alias opens in, and the bodies Flat and Compose save. DOM-free.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { aliasFormOf, composeAliasBody, composeRef, flatAliasBody } from "./alias-model.js";
+import { aliasComposePrefill, aliasFormOf, composeAliasBody, composeRef, flatAliasBody } from "./alias-model.js";
 
 test("aliasFormOf: an alias with a compose reference opens in Compose mode, any other alias in Flat", () => {
   assert.equal(aliasFormOf({ compose: { engine: "sol", place: "home" } }), "compose");
@@ -29,4 +29,13 @@ test("composeAliasBody saves only the compose reference and the shared fields", 
 
 test("flatAliasBody drops a key whose control reports no value, so the saved alias keeps its old meaning", () => {
   assert.deepEqual(flatAliasBody([["model", "m"], ["approval_preset", undefined], ["bare", false]]), { model: "m", bare: false });
+});
+
+test("alias compose prefill accepts references and discards event-only fields", () => {
+  const query = (value) => new URLSearchParams({ compose: value });
+  assert.equal(aliasComposePrefill(query("{")), null);
+  assert.equal(aliasComposePrefill(query('{"engine":"sol","place":7}')), null);
+  assert.equal(aliasComposePrefill(query('{"engine":"sol","place":"home","approval":[]}')), null);
+  assert.deepEqual(aliasComposePrefill(query('{"engine":"sol","place":"home","toolset":null,"effort":"high"}')),
+    { engine: "sol", place: "home" });
 });

@@ -2,7 +2,7 @@ use crate::error::AppError;
 use axum::http::StatusCode;
 use std::collections::BTreeSet;
 
-pub(super) fn candidates(
+pub(crate) fn candidates(
     config: &kotoyose_domain::ConfigV2,
     model: &str,
 ) -> Result<Vec<String>, AppError> {

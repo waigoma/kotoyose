@@ -3,6 +3,7 @@ use super::{
     chat_headers::{Delivery, flag},
 };
 use crate::{
+    delegation::GrantSpec,
     error::AppError,
     state::AppState,
     turns::{ContextBreakdown, context_breakdown},
@@ -31,6 +32,7 @@ pub(super) struct PreparedCandidate {
 pub(super) async fn prepare_candidate(
     execution: &ExecutionContext,
     name: &str,
+    conversation: &str,
     cache_key: &str,
     existing: Option<&SessionDetail>,
     policy: Option<&ClientPolicy>,
@@ -195,6 +197,24 @@ pub(super) async fn prepare_candidate(
         .collect();
     if !on_child {
         output_secrets.extend(crate::mcp::resolve_all(state, &mut mcps).await?);
+    }
+    // orchestrator には、この turn 1 件に限る grant を持つ `kotoyose` MCP を渡す。
+    // token は CLI が設定を表示しても出力に残らないよう、伏せ字の対象にも加える。
+    if let Some(url) = state.self_url()
+        && super::chat_delegation::orchestrates(alias, &execution.origin, *delivery, restricted)
+        && let Some(grant) = execution.grants.issue(GrantSpec {
+            owner: owner.clone(),
+            policy: execution.policy.clone(),
+            parent_alias: name.to_owned(),
+            parent_conversation_key: conversation.to_owned(),
+            approvals: approvals.is_some(),
+            parent_compose: super::chat_delegation::parent_compose(&execution.composition, body),
+            origin: execution.origin.clone(),
+        })
+    {
+        let (key, server) = super::chat_delegation::mcp_entry(url, &grant);
+        mcps.insert(key, server);
+        output_secrets.push(grant.token.clone());
     }
     let context = context_breakdown(
         &system,

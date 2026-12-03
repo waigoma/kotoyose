@@ -7,8 +7,8 @@ use tower_http::trace::TraceLayer;
 use crate::console;
 use crate::routes::{
     admin_api, admin_components, admin_crud, admin_library, admin_login, admin_mcp,
-    admin_providers, admin_sources, chat, children, declaration_bump, folders, health, projects,
-    session_settings, sessions, sessions_continue, tags,
+    admin_providers, admin_sources, chat, children, declaration_bump, folders, health, mcp_server,
+    projects, session_settings, sessions, sessions_continue, tags,
 };
 use crate::state::AppState;
 
@@ -86,6 +86,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             delete(admin_api::delete_declaration),
         )
         .route("/admin/machine", get(admin_api::machine))
+        .route(
+            "/v1/mcp",
+            post(mcp_server::post).get(mcp_server::method_not_allowed),
+        )
         .route("/v1/chat/completions", post(chat::client))
         .route("/admin/chat/completions", post(chat::admin))
         .route("/admin/chat/turns", get(crate::routes::turns::list))

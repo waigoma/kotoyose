@@ -40,6 +40,12 @@ pub enum TurnEvent {
         alias: String,
         status: String,
         summary: Option<String>,
+        /// 委譲した子会話のキー。委譲以外の進捗では付かない。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation_key: Option<String>,
+        /// 子が一時的な組み合わせで動いたときの指定。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compose: Option<crate::delegation::ComposeRequest>,
     },
     Usage {
         prompt_tokens: u64,

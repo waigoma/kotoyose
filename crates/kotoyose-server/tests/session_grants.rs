@@ -116,6 +116,7 @@ fn config() -> ConfigV2 {
             efforts: Vec::new(),
             context_window: Some(200_000),
             connections: vec!["local".into()],
+            cost: None,
         },
     );
     config.toolsets.insert("coding".into(), Toolset::default());

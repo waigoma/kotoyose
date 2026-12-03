@@ -1,7 +1,7 @@
 use crate::{auth::RequireAdmin, child_hub::ChildHub, state::AppState};
 use axum::{Json, extract::State};
 use kotoyose_domain::{
-    ApprovalMode, ConfigV2, Machine, Place, Surface,
+    ApprovalMode, ConfigV2, Cost, Machine, Place, Surface,
     approval::{DEFAULT_PRESET, EFFORT_STEPS, PRESETS, ToolClass, effort_steps},
     resolve::{engine_driver, engine_place_matrix},
 };
@@ -45,7 +45,7 @@ fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
                 .collect();
             json!({
                 "name": name, "label": engine.label, "provider": engine.provider,
-                "description": engine.description, "driver": driver, "model": engine.model, "effort": engine.effort,
+                "description": engine.description, "driver": driver, "model": engine.model, "effort": engine.effort, "cost": engine.cost,
                 "efforts": efforts, "context_window": engine.context_window, "places": places,
             })
         })
@@ -57,7 +57,7 @@ fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
             json!({
                 "name": name, "description": toolset.description, "approval": toolset.approval,
                 "prompts": toolset.prompts, "mcps": toolset.mcps, "skills": toolset.skills,
-                "delegates": toolset.delegates, "skills_mode": toolset.skills_mode,
+                "delegates": toolset.delegates, "skills_mode": toolset.skills_mode, "team": toolset.team,
             })
         })
         .collect();
@@ -109,6 +109,7 @@ fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
         // 従来の alias のフォームで選べる Surface と Approval。`ALL` の順に並べる。
         "surfaces": Surface::ALL,
         "approval_modes": ApprovalMode::ALL,
+        "costs": Cost::ALL,
         "tool_classes": ToolClass::ALL,
         "effort_steps": EFFORT_STEPS.into_iter().map(|(driver, steps)| {
             (json!(driver).as_str().expect("driver serializes as a string").to_owned(), steps)

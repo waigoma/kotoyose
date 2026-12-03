@@ -1,5 +1,8 @@
 pub(crate) use super::chat_prepare::{expand_host_alias_paths, policy_for_place};
-use super::{chat_candidates::candidates, chat_headers::Delivery};
+use super::{
+    chat_candidates::candidates, chat_context::ExecutionContext, chat_headers::Delivery,
+    chat_turn::TurnOrigin,
+};
 use crate::{
     auth::{ApiKeyPrincipal, RequireAdmin},
     error::AppError,
@@ -69,9 +72,32 @@ pub(super) async fn execute(
     policy: Option<ClientPolicy>,
     owner: String,
     headers: HeaderMap,
-    mut body: ChatCompletionRequest,
+    body: ChatCompletionRequest,
     delivery: Delivery,
 ) -> Result<Response, AppError> {
+    let execution = prepare(
+        state,
+        policy,
+        owner,
+        headers,
+        body,
+        delivery,
+        TurnOrigin::Direct,
+    )
+    .await?;
+    super::chat_execution::run(execution).await
+}
+
+/// 入力の検査、設定の確定、候補と会話キーの決定まで行う。HTTP 経路と `start_turn` が共有する。
+pub(super) async fn prepare(
+    state: Arc<AppState>,
+    policy: Option<ClientPolicy>,
+    owner: String,
+    headers: HeaderMap,
+    mut body: ChatCompletionRequest,
+    delivery: Delivery,
+    origin: TurnOrigin,
+) -> Result<ExecutionContext, AppError> {
     // 現行 TurnRequest に token 上限を渡す契約がないため、指定を黙って無視しない。
     if body.max_tokens.is_some() {
         return Err(AppError::new(
@@ -117,7 +143,8 @@ pub(super) async fn execute(
         }
         _ => Default::default(),
     };
-    super::chat_execution::run(super::chat_context::ExecutionContext {
+    let grants = super::chat_delegation::TurnGrants::new(state.delegation.clone());
+    Ok(ExecutionContext {
         state,
         policy,
         owner,
@@ -129,8 +156,9 @@ pub(super) async fn execute(
         composition,
         configured_conversation,
         session_grants,
+        origin,
+        grants,
     })
-    .await
 }
 #[derive(Deserialize)]
 pub struct DecisionBody {

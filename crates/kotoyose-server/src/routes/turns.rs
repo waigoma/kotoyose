@@ -47,6 +47,8 @@ pub(super) struct Admission {
     pub lease: ConversationLease,
     pub session_event: &'static str,
     pub resolved_alias: Option<String>,
+    pub origin_child: bool,
+    pub grants: Arc<super::chat_delegation::TurnGrants>,
 }
 
 pub(super) struct Selected {
@@ -56,18 +58,41 @@ pub(super) struct Selected {
     pub stream: TurnStream,
 }
 
+/// 開始済みの detached turn。HTTP では購読応答へ、`start_turn` ではそのまま返す。
+pub(super) struct Launched {
+    pub turn: Arc<LiveTurn>,
+    session_event: &'static str,
+    resolved_header: Option<axum::http::HeaderValue>,
+}
+
+impl Launched {
+    pub(super) fn into_response(self, events: EventFrames) -> Response {
+        let id = self.turn.turn_id.parse().expect("UUID header");
+        let mut response = subscription(self.turn, INITIAL_CURSOR, events);
+        response.headers_mut().insert("x-kotoyose-turn-id", id);
+        response
+            .headers_mut()
+            .insert("x-session-event", self.session_event.parse().unwrap());
+        if let Some(resolved) = self.resolved_header {
+            response.headers_mut().insert("x-resolved-model", resolved);
+        }
+        response
+    }
+}
+
 pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Send>(
     state: Arc<AppState>,
     admission: Admission,
     execute: impl FnOnce(i64, watch::Receiver<bool>) -> F + Send + 'static,
-    events: EventFrames,
-) -> Result<Response, AppError> {
+) -> Result<Launched, AppError> {
     let Admission {
         mut record,
         context,
         lease,
         session_event,
         resolved_alias,
+        origin_child,
+        grants,
     } = admission;
     let resolved_header = resolved_alias
         .as_deref()
@@ -90,9 +115,12 @@ pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Sen
         request_id: record.request_id.clone(),
         context_breakdown: context,
         requested_pool: resolved_alias.is_none().then(|| record.model.clone()),
+        origin_child,
     };
     let registry = state.turns.clone();
     let turn = registry.start_reserved(meta, lease, move |cancel, live| {
+        // 親の turn が決まった直後 (CLI が起動する前) に、委譲の grant を親へ結び付ける。
+        grants.bind(&live);
         let interaction_id = record.id;
         let resolved = Arc::new(OnceLock::new());
         let selected_route = resolved.clone();
@@ -122,16 +150,11 @@ pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Sen
         let stream: TurnStream = Box::pin(stream);
         super::transcript::record_stream(state, stream, record, String::new(), Some(resolved), Some(live))
     });
-    let id = turn.turn_id.parse().expect("UUID header");
-    let mut response = subscription(turn, INITIAL_CURSOR, events);
-    response.headers_mut().insert("x-kotoyose-turn-id", id);
-    response
-        .headers_mut()
-        .insert("x-session-event", session_event.parse().unwrap());
-    if let Some(resolved) = resolved_header {
-        response.headers_mut().insert("x-resolved-model", resolved);
-    }
-    Ok(response)
+    Ok(Launched {
+        turn,
+        session_event,
+        resolved_header,
+    })
 }
 
 pub(super) fn preflight_error(error: AppError) -> TurnEvent {

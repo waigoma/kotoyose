@@ -788,6 +788,7 @@ async fn live_session(state: &AppState, key: &str) -> Arc<kotoyose_server::turns
             request_id: "request".into(),
             context_breakdown: Default::default(),
             requested_pool: None,
+            origin_child: false,
         },
         lease,
         |_, _| Box::pin(futures_util::stream::pending()),

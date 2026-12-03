@@ -507,3 +507,28 @@ test("F2 live: stopping or failing a turn with an open tool call transitions row
   chat.streamCleanup();
   turnStore._resetForTest();
 });
+
+test("stored subagent_progress events rebuild one delegate row with Open and Save as alias after a reload", async () => {
+  installFakeDom();
+  const stored = (seq, payload) => ({ seq, kind: "subagent_progress", payload: { type: "subagent_progress", ...payload } });
+  const nodes = renderHistoricalTurn(
+    { id: 201, prompt: "Delegate", response: "ok", model: "local", status: "completed" },
+    {
+      initialEvents: [
+        stored(0, { id: "delegate:child-key", alias: "helper", status: "in_progress", summary: null, conversation_key: "child-key", compose: { engine: "sol", place: "home" } }),
+        stored(1, { id: "delegate:child-key", alias: "helper", status: "completed", summary: "done", conversation_key: "child-key", compose: { engine: "sol", place: "home" } }),
+      ],
+    },
+  );
+  const activity = nodes[1].all("details").find((d) => d.className.includes("chat-activity"));
+  activity.open = true;
+  await activity.fire("toggle");
+  const rows = activity.querySelectorAll("li");
+  assert.equal(rows.length, 1, "latest status per delegate id collapses to a single row");
+  const links = rows[0].all("a");
+  const open = links.find((a) => a.textContent === "Open");
+  assert.ok(open, "Open link comes from conversation_key");
+  assert.ok(String(open.getAttribute?.("href") ?? open.href).includes("child-key"));
+  assert.ok(links.some((a) => a.textContent === "Save as alias"));
+  assert.ok(rows[0].textContent.includes("completed") || rows[0].textContent.includes("Completed"));
+});

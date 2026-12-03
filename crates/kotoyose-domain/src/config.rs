@@ -1,7 +1,7 @@
 use crate::{
     DomainError,
     approval::PresetId,
-    components::{Compose, Engine, Place, Toolset},
+    components::{Compose, Engine, Place, TeamFrame, Toolset},
 };
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, collections::BTreeMap};
@@ -219,6 +219,9 @@ pub struct Alias {
     /// skill をシステムプロンプトへ渡す方式。省略時は index。
     pub skills_mode: SkillsMode,
     pub delegates: Vec<String>,
+    /// flat alias の委譲範囲。compose alias は toolset から引き継ぐ。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<TeamFrame>,
     pub bare: bool,
 }
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

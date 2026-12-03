@@ -1,6 +1,10 @@
 // Engines, Toolsets and Places: DOM-free data for their forms. The server owns the rules (names, reasons, what a
 // place can browse); this module only reads the catalog and shapes the PUT bodies from the values the form holds.
 
+export const TEAM_COMPONENTS = Object.freeze([
+  ["engines", "Team engines"], ["toolsets", "Team toolsets"], ["places", "Team places"],
+]);
+
 /** Where a place's machine is. Isolation is a host choice; a child place is always local to its Child. */
 export const ISOLATION_CHOICES = Object.freeze([
   Object.freeze({ value: "local", label: "local (this host)" }),
@@ -59,11 +63,19 @@ export function engineBody(form) {
     efforts: [...form.efforts],
     context_window: form.context_window ?? null,
     connections: [...form.connections],
+    ...(form.cost ? { cost: form.cost } : {}),
   };
+}
+
+function teamBody(form) {
+  if (!form?.enabled) return null;
+  const { engines, toolsets, places, max_approval } = form;
+  return { engines, toolsets, places, ...(max_approval ? { max_approval } : {}) };
 }
 
 /** PUT body of a toolset. */
 export function toolsetBody(form) {
+  const team = teamBody(form.team);
   return {
     description: orNull(form.description),
     prompts: [...form.prompts],
@@ -72,6 +84,7 @@ export function toolsetBody(form) {
     skills_mode: form.skills_mode,
     delegates: [...form.delegates],
     approval: orNull(form.approval),
+    ...(team ? { team } : {}),
   };
 }
 

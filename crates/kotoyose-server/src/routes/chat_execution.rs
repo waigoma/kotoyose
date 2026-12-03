@@ -7,7 +7,7 @@ use super::{
     chat_start::start_candidate,
     chat_window::fill_context_window,
     transcript::recorded_stream,
-    turns::{Admission, Selected},
+    turns::{Admission, Launched, Selected},
 };
 use crate::{error::AppError, state::AppState};
 use axum::{http::StatusCode, response::Response};
@@ -61,7 +61,19 @@ impl From<AppError> for CandidateFailure {
     }
 }
 
-pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, AppError> {
+/// デタッチ開始の失敗。busy は HTTP では 409 の本文付き応答になる。
+pub(super) enum StartFailure {
+    Busy,
+    Http(AppError),
+}
+
+impl From<AppError> for StartFailure {
+    fn from(error: AppError) -> Self {
+        Self::Http(error)
+    }
+}
+
+fn check_effort(execution: &ExecutionContext) -> Result<(), AppError> {
     if execution.policy.is_none()
         && super::chat_settings::invalid_effort(execution.body.reasoning_effort.as_deref())
     {
@@ -70,15 +82,35 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
             "invalid reasoning_effort",
         ));
     }
+    Ok(())
+}
+
+impl Candidates {
+    fn new(execution: &mut ExecutionContext) -> Self {
+        let names = std::mem::take(&mut execution.names);
+        Self {
+            names: names.into_iter(),
+            selection: Selection::for_model(&execution.config, &execution.body.model),
+            fixed_conversation: None,
+            admitted_interaction: None,
+            cancel: None,
+        }
+    }
+}
+
+/// 接続から切り離して実行する turn を開始する。`start_turn` と HTTP の detached が共有する。
+pub(super) async fn start_detached(
+    mut execution: ExecutionContext,
+) -> Result<Launched, StartFailure> {
+    check_effort(&execution)?;
+    let candidates = Candidates::new(&mut execution);
+    admit(execution, candidates).await
+}
+
+pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, AppError> {
+    check_effort(&execution)?;
     let events = EventFrames::from_headers(&execution.headers);
-    let names = std::mem::take(&mut execution.names);
-    let mut candidates = Candidates {
-        names: names.into_iter(),
-        selection: Selection::for_model(&execution.config, &execution.body.model),
-        fixed_conversation: None,
-        admitted_interaction: None,
-        cancel: None,
-    };
+    let mut candidates = Candidates::new(&mut execution);
     match execution.delivery {
         Delivery::Attached => {
             let Selected {
@@ -119,15 +151,18 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
             );
             Ok(response)
         }
-        Delivery::Detached => admit(execution, candidates, events).await,
+        Delivery::Detached => match admit(execution, candidates).await {
+            Ok(launched) => Ok(launched.into_response(events)),
+            Err(StartFailure::Busy) => Ok(super::turns::busy()),
+            Err(StartFailure::Http(error)) => Err(error),
+        },
     }
 }
 
 async fn admit(
     execution: ExecutionContext,
     mut candidates: Candidates,
-    events: EventFrames,
-) -> Result<Response, AppError> {
+) -> Result<Launched, StartFailure> {
     let first = candidates.next(&execution).await?;
     // 先頭の候補が cooldown で外れても、会話キーは設定上の先頭候補のものに保つ。
     let conversation = execution.conversation();
@@ -136,7 +171,7 @@ async fn admit(
         .turns
         .reserve(&execution.owner, &conversation)
     else {
-        return Ok(super::turns::busy());
+        return Err(StartFailure::Busy);
     };
     let session = execution.session(&conversation, first.as_ref()).await?;
     let session_event = session.event();
@@ -145,7 +180,7 @@ async fn admit(
         if let Err(error) = &prepared
             && error.status.is_client_error()
         {
-            return Err(AppError::new(error.status, &error.detail));
+            return Err(AppError::new(error.status, &error.detail).into());
         }
         Some(Pending {
             candidate,
@@ -187,6 +222,8 @@ async fn admit(
         lease,
         session_event,
         resolved_alias: alias,
+        origin_child: execution.origin.is_child(),
+        grants: execution.grants.clone(),
     };
     super::turns::launch(
         execution.state.clone(),
@@ -204,9 +241,9 @@ async fn admit(
                         .unwrap_or_else(|| super::turns::preflight_error(failure.http))
                 })
         },
-        events,
     )
     .await
+    .map_err(StartFailure::from)
 }
 
 struct Pending {
@@ -334,6 +371,7 @@ impl Candidate {
         prepare_candidate(
             execution,
             &self.name,
+            &session.conversation,
             &session.cache_key,
             session.existing.as_ref(),
             self.policy.as_ref(),
@@ -455,6 +493,18 @@ impl ExecutionContext {
         })
     }
 
+    /// 会話本文に加え、委譲された子 turn は親の情報を残す。
+    fn record_metadata(&self) -> serde_json::Value {
+        let mut metadata = json!({"messages": &self.body.messages});
+        if let Some(origin) = self.origin.metadata() {
+            metadata
+                .as_object_mut()
+                .expect("object")
+                .extend(origin.as_object().expect("object").clone());
+        }
+        metadata
+    }
+
     fn record(
         &self,
         model: &str,
@@ -477,7 +527,7 @@ impl ExecutionContext {
             prompt: extract_prompt_text(&self.body.messages),
             streamed: self.body.stream || matches!(self.delivery, Delivery::Detached),
             session_event: Some(session_event.into()),
-            metadata: json!({"messages": &self.body.messages}),
+            metadata: self.record_metadata(),
             ..Default::default()
         }
     }

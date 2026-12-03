@@ -50,6 +50,11 @@ pub struct AppState {
     pub drivers: HashMap<String, Arc<dyn AgentDriver>>,
     /// ブラウザー接続から独立したターンを保持する。
     pub turns: Arc<crate::turns::TurnRegistry>,
+    /// 委譲の grant・子 turn・作業フォルダの排他。
+    pub delegation: Arc<crate::delegation::Delegation>,
+    /// 子 turn の CLI が自分へ届く `/v1/mcp` の URL。待ち受けが決まってから 1 度だけ設定する。
+    /// 未設定なら orchestrator の turn に `kotoyose` MCP を渡さない。
+    self_url: std::sync::OnceLock<String>,
     pub config: Arc<RwLock<ConfigV2>>,
     pub config_path: Option<PathBuf>,
     pub sessions: Arc<SessionRepository>,
@@ -72,6 +77,15 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// 待ち受けアドレスから、同じ機械の CLI が使う `/v1/mcp` の URL を決める。2 回目以降の設定は無視する。
+    pub fn set_self_url(&self, bound: std::net::SocketAddr) {
+        let _ = self.self_url.set(crate::routes::mcp_server::mcp_url(bound));
+    }
+
+    pub(crate) fn self_url(&self) -> Option<&str> {
+        self.self_url.get().map(String::as_str)
+    }
+
     /// 現在の設定を検証し、設定パスがあれば同じディレクトリ内で原子的に保存する。
     pub async fn persist_config(&self) -> Result<(), AppError> {
         let mut guard = self.config.write().await;
@@ -156,6 +170,8 @@ impl AppState {
             pool_state: Arc::new(RwLock::new(HashMap::new())),
             drivers,
             turns: Arc::new(crate::turns::TurnRegistry::with_approvals(approvals)),
+            delegation: Arc::default(),
+            self_url: std::sync::OnceLock::new(),
             config: Arc::new(RwLock::new(config)),
             config_path,
             projects: Arc::new(ProjectStore::new((*sessions).clone())),

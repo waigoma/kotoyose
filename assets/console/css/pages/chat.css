@@ -975,3 +975,17 @@ details.chat-tool-row > .chat-tool-summary:hover {
     box-shadow: 0 8px 32px rgb(0 0 0 / 30%);
   }
 }
+
+.chat-delegate-item {
+  margin-inline-start: 12px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--hairline-soft);
+}
+
+.chat-delegate-item .chat-tool-summary {
+  flex-wrap: wrap;
+}
+
+.chat-parent-link {
+  overflow-wrap: anywhere;
+}

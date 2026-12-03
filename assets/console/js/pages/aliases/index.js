@@ -4,6 +4,7 @@ import { api } from "../../core/api.js";
 import { SAVED, entityForm, entityHash, entityPage } from "../../components/entity-page.js";
 import { loadTagsByName, tagsField } from "../../components/tags-field.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
+import { aliasComposePrefill } from "./alias-model.js";
 import { aliasForm } from "./form.js";
 
 export const aliasHash = (name) => entityHash("aliases", name);
@@ -34,7 +35,8 @@ export async function renderAliases(main, context) {
       chips: [alias.connection, alias.place || "local"].filter(Boolean),
     }),
     editor: ({ name, isNew, value }) => {
-      const { sections, body } = aliasForm(value, { config, children, catalog });
+      const compose = isNew ? aliasComposePrefill(context.query) : null;
+      const { sections, body } = aliasForm(compose ? { ...value, compose } : value, { config, children, catalog });
       const tagList = tagsField("alias", isNew ? null : name, isNew ? [] : (tags.byName?.[name] ?? []), { error: tags.error });
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,

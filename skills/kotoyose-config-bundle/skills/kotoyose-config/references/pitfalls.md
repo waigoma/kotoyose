@@ -70,10 +70,20 @@ Console や管理 API からの保存は、設定ファイル全体を書き直�
 client の経路では `max_surface: full` と `allow_full: true` の両方が必要です。
 子機で実行する場合は、子機側でも unrestricted の承認が必要です。
 
-## 10. `delegates` を書いても委譲は始まらない
+## 10. `delegates` を書いても委譲が始まらないことがある
 
-v2 の Host は委譲先の参照と循環を検証しますが、委譲を実行する機能を提供していません。
-v1 の移行で組み込みの委譲 MCP を使っていた場合は、移行の警告が出ます。
+`delegates` か `team` を書くと、サーバーは `kotoyose` の MCP を自動で足します (`mcp_refs` は要りません)。ただし次の turn には足しません。
+
+- 接続したままの `/v1/chat/completions` の turn (デタッチ実行ではないもの)。
+- Child の place で動く alias (v2.3 で扱います)。
+- 接続の `data_policy` が capability を許さない alias。
+- 委譲された子の turn (孫は作れません)。
+
+`mcps` に `kotoyose` を書くと、予約された名前として検証が拒否します。
+`team` の `engines` / `toolsets` / `places` には `"*"` も未知の名前も書けません。
+組み立て (`compose`) は、管理者の turn で動く、`team` を持つ親だけが使えます。
+
+**対処**: Console の Chat (デタッチ実行) で試します。外部のクライアントから使うなら、Client API キーで `/v1/mcp` に直接つなぎます。
 
 ## 11. 部品を使うと 2.1 に戻せない
 

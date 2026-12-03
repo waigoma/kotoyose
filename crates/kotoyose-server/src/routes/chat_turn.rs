@@ -1,0 +1,112 @@
+//! HTTP を介さずにデタッチ turn を開始する入口。委譲された子 turn がこれを使う。
+use super::{
+    chat::prepare,
+    chat_execution::{StartFailure, start_detached},
+    chat_headers::Delivery,
+};
+use crate::{error::AppError, state::AppState, turns::LiveTurn};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use kotoyose_domain::ClientPolicy;
+use kotoyose_protocol::ChatCompletionRequest;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+/// turn を始めた経路。
+#[derive(Debug, Clone)]
+pub enum TurnOrigin {
+    Direct,
+    Delegated(DelegatedFrom),
+}
+
+/// 子 turn を委譲した親の情報。子の interactions.metadata に残る。
+#[derive(Debug, Clone)]
+pub struct DelegatedFrom {
+    pub parent_conversation_key: String,
+    pub parent_turn_id: String,
+    pub parent_alias: String,
+}
+
+impl TurnOrigin {
+    pub(crate) fn is_child(&self) -> bool {
+        matches!(self, Self::Delegated(_))
+    }
+
+    /// interactions.metadata に足すキー。サイドバーの絞り込みは `agent_origin` で子を隠す。
+    pub(super) fn metadata(&self) -> Option<Value> {
+        match self {
+            Self::Direct => None,
+            Self::Delegated(from) => Some(json!({
+                "agent_origin": "subagent",
+                "parent_conversation_key": from.parent_conversation_key,
+                "parent_turn_id": from.parent_turn_id,
+                "delegated_by": from.parent_alias,
+            })),
+        }
+    }
+}
+
+/// `start_turn` への入力。
+pub struct TurnStart {
+    pub policy: Option<ClientPolicy>,
+    pub owner: String,
+    pub conversation_key: String,
+    pub body: ChatCompletionRequest,
+    pub approvals: bool,
+    pub origin: TurnOrigin,
+}
+
+/// HTTP の detached と同じ検査・会話の予約・記録を通して turn を開始する。
+/// 組み合わせの指定 (`body.selection`) は管理側 (`policy` なし) だけが使える。
+pub async fn start_turn(state: Arc<AppState>, start: TurnStart) -> Result<Arc<LiveTurn>, AppError> {
+    let TurnStart {
+        policy,
+        owner,
+        conversation_key,
+        body,
+        approvals,
+        origin,
+    } = start;
+    if policy.is_some() && body.selection.is_some() {
+        return Err(AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "selection is not available for API keys",
+        ));
+    }
+    if conversation_key.is_empty() {
+        return Err(AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "conversation_key is required",
+        ));
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-conversation-key",
+        HeaderValue::from_str(&conversation_key).map_err(|_| {
+            AppError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "conversation_key is not a valid header value",
+            )
+        })?,
+    );
+    if approvals {
+        headers.insert("x-kotoyose-approvals", HeaderValue::from_static("1"));
+    }
+    let execution = prepare(
+        state,
+        policy,
+        owner,
+        headers,
+        body,
+        Delivery::Detached,
+        origin,
+    )
+    .await?;
+    match start_detached(execution).await {
+        Ok(launched) => Ok(launched.turn),
+        Err(StartFailure::Busy) => Err(AppError::new(
+            StatusCode::CONFLICT,
+            "A turn is already running in this conversation.",
+        )),
+        Err(StartFailure::Http(error)) => Err(error),
+    }
+}

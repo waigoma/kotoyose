@@ -216,6 +216,18 @@ pub struct TurnSelection {
     pub project: Option<String>,
 }
 
+impl From<kotoyose_domain::delegation::ComposeRequest> for TurnSelection {
+    fn from(request: kotoyose_domain::delegation::ComposeRequest) -> Self {
+        Self {
+            engine: Some(request.engine),
+            toolset: request.toolset,
+            place: Some(request.place),
+            approval: request.approval,
+            project: None,
+        }
+    }
+}
+
 /// 非ストリームの choice。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatCompletionChoice {
@@ -410,14 +422,26 @@ pub fn turn_event_to_sse(
             alias,
             status,
             summary,
-        } => json!({
-            "object": "kotoyose.event",
-            "kind": "subagent_progress",
-            "id": id,
-            "alias": alias,
-            "status": status,
-            "summary": summary,
-        }),
+            conversation_key,
+            compose,
+        } => {
+            let mut frame = json!({
+                "object": "kotoyose.event",
+                "kind": "subagent_progress",
+                "id": id,
+                "alias": alias,
+                "status": status,
+                "summary": summary,
+            });
+            // 付かない進捗は従来のフレームのまま出す。
+            if let Some(key) = conversation_key {
+                frame["conversation_key"] = json!(key);
+            }
+            if let Some(compose) = compose {
+                frame["compose"] = json!(compose);
+            }
+            frame
+        }
         TurnEvent::Usage {
             prompt_tokens,
             completion_tokens,
