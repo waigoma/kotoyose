@@ -165,7 +165,7 @@ test("failed_turn_does_not_pick_model", () => {
   assert.equal(selAfterMixed.alias, "dev");
 });
 
-test("choose_place_drops_unresolvable_engine_and_outside_folder", () => {
+test("choose_place_drops_unresolvable_engine", () => {
   const catalog = makeCatalog();
   const start = {
     mode: "compose", alias: null, engine: "opus", toolset: "coding",
@@ -180,11 +180,48 @@ test("choose_place_drops_unresolvable_engine_and_outside_folder", () => {
   assert.equal(start.engine, "opus");
   assert.equal(start.folder, "/work/repo");
 
-  // Resolvable engine + folder inside the new place's roots are both kept.
+  // B21: changing place always clears folder, even when engine resolves on the new place.
   const solOnWin = choosePlace({ ...start, engine: "sol", effort: "low", folder: "C:\\proj\\app" }, catalog, "win");
+  assert.equal(solOnWin.place, "win");
   assert.equal(solOnWin.engine, "sol");
   assert.equal(solOnWin.effort, "low");
-  assert.equal(solOnWin.folder, "C:\\proj\\app");
+  assert.equal(solOnWin.folder, null);
+
+  // Choosing the same place keeps both folder and resolvable engine.
+  const sameHost = choosePlace(start, catalog, "host");
+  assert.equal(sameHost.place, "host");
+  assert.equal(sameHost.engine, "opus");
+  assert.equal(sameHost.effort, "high");
+  assert.equal(sameHost.folder, "/work/repo");
+});
+
+test("project_place_override_clears_unresolvable_engine", () => {
+  const catalog = makeCatalog();
+  // opus does not resolve on win: project.place overriding preferred.place must clear engine & effort.
+  const cleared = initialSelection({
+    catalog,
+    preferred: { mode: "compose", engine: "opus", toolset: "coding", place: "host", folder: "/work/pref", effort: "high", approval: "read-only" },
+    project: { name: "win-app", place: "win", folder: "C:\\proj\\win-app" },
+  });
+  assert.equal(cleared.mode, "compose");
+  assert.equal(cleared.place, "win");
+  assert.equal(cleared.engine, null);
+  assert.equal(cleared.effort, null);
+  assert.equal(cleared.folder, "C:\\proj\\win-app");
+  assert.equal(cleared.toolset, "coding");
+  assert.equal(cleared.project, "win-app");
+
+  // sol resolves on win: engine & effort stay; old place's folder is cleared when project has no folder.
+  const kept = initialSelection({
+    catalog,
+    preferred: { mode: "compose", engine: "sol", place: "host", folder: "/work/pref", effort: "medium" },
+    project: { name: "win-bare", place: "win" },
+  });
+  assert.equal(kept.place, "win");
+  assert.equal(kept.engine, "sol");
+  assert.equal(kept.effort, "medium");
+  assert.equal(kept.folder, null);
+  assert.equal(kept.project, "win-bare");
 });
 
 test("engine_groups_mark_unresolvable_with_reason", () => {
@@ -229,13 +266,25 @@ test("validate_selection_reasons", () => {
     validateSelection({ ...valid, engine: "agy", place: "host", effort: null }, catalog),
     ["ambiguous connection for engine 'agy' on place 'host': a, b; set engines.agy.connections"],
   );
-  assert.deepEqual(validateSelection({ ...valid, folder: "/etc/passwd" }, catalog), ["Folder is outside the roots of host"]);
-  assert.deepEqual(validateSelection({ ...valid, folder: "/work/../etc" }, catalog), ["Folder is outside the roots of host"]);
+  // Missing matrix cell falls back to the brief's exact connection string, never an invented string.
+  assert.deepEqual(
+    validateSelection({ ...valid, engine: "opus", place: "missing-place" }, catalog),
+    ["opus has no connection on missing-place"],
+  );
+  // B21: validateSelection does no client-side root check (server 422 decides).
+  assert.deepEqual(validateSelection({ ...valid, folder: "/etc/passwd" }, catalog), []);
+  assert.deepEqual(validateSelection({ ...valid, folder: "/work/../etc" }, catalog), []);
+  // Brief's exact effort mismatch string.
   assert.deepEqual(validateSelection({ ...valid, effort: "minimal" }, catalog), ["opus does not offer effort minimal"]);
   assert.deepEqual(
     validateSelection({ ...valid, engine: "agy", place: "win", folder: "C:\\proj\\a", effort: "low" }, catalog),
     ["agy does not offer effort low"],
   );
+  // No invented "Unknown engine/place/toolset/alias" or "Choose a place" strings.
+  assert.deepEqual(validateSelection({ ...valid, engine: "deleted-engine", effort: null }, catalog), ["Choose an engine"]);
+  assert.deepEqual(validateSelection({ ...valid, mode: "alias", alias: "deleted-alias", effort: null }, catalog), ["Choose an engine"]);
+  assert.deepEqual(validateSelection({ ...valid, toolset: "deleted-toolset" }, catalog), []);
+  assert.deepEqual(validateSelection({ ...valid, place: null }, catalog), []);
 });
 
 test("request_fields_compose_and_alias_modes", () => {
@@ -287,12 +336,27 @@ test("chip_labels", () => {
   assert.equal(chipLabels(flatAliasSel, catalog).toolset, "No toolset");
 });
 
-test("savedGroups groups aliases and pools by tag with Untagged last", () => {
-  assert.deepEqual(savedGroups(makeCatalog(), { alias: { dev: ["Work", "Primary"] } }), [
+test("savedGroups accepts api.tags() shape only with Untagged last", () => {
+  const catalog = makeCatalog();
+  // Exact shape returned by api.tags() -> GET /admin/tags: { tags: { alias: { ... }, ... } }
+  assert.deepEqual(savedGroups(catalog, { tags: { alias: { dev: ["Work", "Primary"] } } }), [
     { tag: "Primary", items: [{ name: "dev", kind: "alias" }] },
     { tag: "Work", items: [{ name: "dev", kind: "alias" }] },
     { tag: "Untagged", items: [{ name: "flat-claude", kind: "alias" }, { name: "default-pool", kind: "pool" }] },
   ]);
+
+  // An alias named "alias" is unambiguous under { tags: { alias: { ... } } }.
+  const withKindNamedAlias = { ...catalog, aliases: [{ name: "alias" }], pools: [] };
+  assert.deepEqual(savedGroups(withKindNamedAlias, { tags: { alias: { alias: ["Ops"] } } }), [
+    { tag: "Ops", items: [{ name: "alias", kind: "alias" }] },
+  ]);
+
+  // Flat or unwrapped shapes are not sniffed: items fall into Untagged.
+  const expectedUntagged = [
+    { tag: "Untagged", items: [{ name: "dev", kind: "alias" }, { name: "flat-claude", kind: "alias" }, { name: "default-pool", kind: "pool" }] },
+  ];
+  assert.deepEqual(savedGroups(catalog, { dev: ["Work"] }), expectedUntagged);
+  assert.deepEqual(savedGroups(catalog, { alias: { dev: ["Work"] } }), expectedUntagged);
 });
 
 test("transitions and settingsPatch cover compose and alias modes", () => {

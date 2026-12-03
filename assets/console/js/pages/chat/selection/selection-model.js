@@ -6,7 +6,6 @@ const ADHOC_PREFIX = "adhoc:";
 const ADHOC_EMPTY_TOOLSET = "-";
 const UNTAGGED_LABEL = "Untagged";
 const COMPLETED_TURN_STATUSES = new Set(["completed", "done_unread"]);
-const TAG_KIND_KEYS = new Set(["alias", "pool", "mcp", "prompt", "skill", "toolset"]);
 const CHIP_DEFAULTS = Object.freeze({
   engine: "Choose engine", toolset: "No toolset", place: "Choose place",
   folder: "No folder", approval: "Default approval",
@@ -20,50 +19,6 @@ const matrixCell = (eng, place) => (eng && place && eng.places && typeof eng.pla
 const isResolvable = (eng, place) => Boolean(str(matrixCell(eng, place)?.connection));
 const modeOf = (sel) => (sel?.mode === SELECTION_MODE.ALIAS ? SELECTION_MODE.ALIAS : SELECTION_MODE.COMPOSE);
 const hasSaved = (catalog, name) => Boolean(byName(catalog?.aliases, name) || byName(catalog?.pools, name));
-
-/** サーバー側 normalize_path と同じ字句規則で正規化する（UX 事前判定用、最終検証はサーバー側）。 */
-function normalizeLexicalPath(raw) {
-  if (typeof raw !== "string" || !raw.trim() || raw.includes("\0")) return null;
-  const trimmed = raw.trim();
-  const win = /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\") || trimmed.startsWith("//");
-  const s = win ? trimmed.replace(/\\/g, "/").toLowerCase() : trimmed;
-  let prefix, rest;
-  if (win && /^[a-z]:\//.test(s)) [prefix, rest] = [s.slice(0, 3), s.slice(3)];
-  else if (win && s.startsWith("//")) {
-    const [server, share, ...tail] = s.slice(2).split("/");
-    if (!server || !share || server === "." || server === ".." || share === "." || share === "..") return null;
-    [prefix, rest] = [`//${server}/${share}/`, tail.join("/")];
-  } else if (s.startsWith("/")) [prefix, rest] = ["/", s.replace(/^\/+/, "")];
-  else if (s === "~" || s.startsWith("~/")) [prefix, rest] = ["~/", s.startsWith("~/") ? s.slice(2) : ""];
-  else return null;
-  const parts = [];
-  for (const part of rest.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") {
-      if (!parts.length) return null;
-      parts.pop();
-    } else {
-      if (win && (part.includes(":") || part.endsWith(".") || part.endsWith(" "))) return null;
-      parts.push(part);
-    }
-  }
-  return `${prefix}${parts.join("/")}`;
-}
-
-function isWithinRoots(path, roots) {
-  const np = normalizeLexicalPath(path);
-  return Boolean(np && roots.some((root) => {
-    const nr = normalizeLexicalPath(root);
-    return Boolean(nr && (np === nr || np.startsWith(nr.endsWith("/") ? nr : `${nr}/`)));
-  }));
-}
-
-function isFolderKept(folder, placeObj) {
-  if (!folder || !placeObj) return false;
-  if (Array.isArray(placeObj.roots) && placeObj.roots.length > 0) return isWithinRoots(folder, placeObj.roots);
-  const [a, b] = [normalizeLexicalPath(folder), normalizeLexicalPath(placeObj.cwd)];
-  return Boolean(a && b && a === b);
-}
 
 const makeSelection = (f = {}) => ({
   mode: modeOf(f),
@@ -93,16 +48,18 @@ function buildAlias(catalog, f) {
   });
 }
 
-function overlayFields(base, src, projectName) {
+function overlayFields(base, src, catalog, projectName) {
   if (!base || !src || typeof src !== "object") return base;
   const isCompose = base.mode === SELECTION_MODE.COMPOSE;
+  const srcPlace = isCompose ? str(src.place) : null;
+  // project.place 等が place を上書きした場合は choosePlace と同様に engine の解決可否を再確認する。
+  const placed = srcPlace && srcPlace !== base.place ? choosePlace(base, catalog, srcPlace) : base;
   return makeSelection({
-    ...base,
-    place: isCompose ? (str(src.place) ?? base.place) : base.place,
-    toolset: isCompose ? (str(src.toolset) ?? base.toolset) : null,
-    folder: str(src.cwd ?? src.folder) ?? base.folder,
-    effort: str(src.reasoning_effort ?? src.effort) ?? base.effort,
-    approval: str(src.approval) ?? base.approval,
+    ...placed,
+    toolset: isCompose ? (str(src.toolset) ?? placed.toolset) : null,
+    folder: str(src.cwd ?? src.folder) ?? placed.folder,
+    effort: str(src.reasoning_effort ?? src.effort) ?? placed.effort,
+    approval: str(src.approval) ?? placed.approval,
     project: projectName,
   });
 }
@@ -189,9 +146,9 @@ export function initialSelection({ catalog, sessionSettings = null, project = nu
       base = buildAlias(catalog, { alias: completed, folder: project?.folder ?? null, approval: project?.approval ?? null, project: projectName });
     }
   }
-  if (!base) base = overlayFields(fromPreferred(catalog, preferred, projectName), project, projectName);
+  if (!base) base = overlayFields(fromPreferred(catalog, preferred, projectName), project, catalog, projectName);
   if (!base) base = fallbackSelection(catalog, project);
-  return overlayFields(base, sessionSettings, projectName);
+  return overlayFields(base, sessionSettings, catalog, projectName);
 }
 
 export function chooseEngine(sel, catalog, engineName) {
@@ -216,9 +173,11 @@ export function chooseToolset(sel, catalog, toolsetName) {
 }
 
 export function choosePlace(sel, catalog, placeName) {
+  const prevPlace = str(sel?.place);
   const nextPlace = str(placeName);
   const prevFolder = str(sel?.folder);
-  const nextFolder = isFolderKept(prevFolder, byName(catalog?.places, nextPlace)) ? prevFolder : null;
+  // B21: folder は place に属するため、place が実際に変わったときのみクリアする。
+  const nextFolder = prevPlace === nextPlace ? prevFolder : null;
   let [nextEngine, nextEffort] = [str(sel?.engine), str(sel?.effort)];
   if (sel?.mode !== SELECTION_MODE.ALIAS && nextEngine) {
     const eng = byName(catalog?.engines, nextEngine);
@@ -230,9 +189,11 @@ export function choosePlace(sel, catalog, placeName) {
 export function chooseAlias(sel, catalog, aliasName) {
   const name = str(aliasName);
   const aliasObj = byName(catalog?.aliases, name);
-  const nextPlace = aliasObj?.place ?? null;
+  const prevPlace = str(sel?.place);
+  const nextPlace = str(aliasObj?.place);
   const prevFolder = str(sel?.folder);
-  const nextFolder = nextPlace ? (isFolderKept(prevFolder, byName(catalog?.places, nextPlace)) ? prevFolder : null) : prevFolder;
+  // compose alias で place が変わる場合のみ folder をクリアし、flat alias (place なし) や同一 place は維持する。
+  const nextFolder = nextPlace ? (prevPlace === nextPlace ? prevFolder : null) : prevFolder;
   const prevEffort = str(sel?.effort);
   return makeSelection({
     ...sel, mode: SELECTION_MODE.ALIAS, alias: name, engine: null, toolset: null, place: nextPlace, folder: nextFolder,
@@ -255,11 +216,14 @@ export function engineGroups(catalog, place) {
   return Array.from(groups.values());
 }
 
-/** 保存済み alias / pool をタグ単位でグループ化する。未タグは最後に "Untagged" としてまとめる。 */
-export function savedGroups(catalog, tags = null) {
-  const structured = tags && typeof tags === "object" && Object.keys(tags).some((k) => TAG_KIND_KEYS.has(k) && tags[k] && typeof tags[k] === "object" && !Array.isArray(tags[k]));
-  const aliasTags = structured ? (tags.alias || {}) : (tags && typeof tags === "object" ? tags : {});
-  const poolTags = structured ? (tags.pool || {}) : (tags && typeof tags === "object" ? tags : {});
+/** 保存済み alias / pool をタグ単位でグループ化する。api.tags() が返す { tags: { <kind>: { <name>: string[] } } } 形式のみを受け取る。 */
+export function savedGroups(catalog, tagsResponse = null) {
+  const byKind = tagsResponse && typeof tagsResponse === "object"
+    && tagsResponse.tags && typeof tagsResponse.tags === "object" && !Array.isArray(tagsResponse.tags)
+    ? tagsResponse.tags
+    : null;
+  const aliasTags = byKind?.alias && typeof byKind.alias === "object" && !Array.isArray(byKind.alias) ? byKind.alias : {};
+  const poolTags = byKind?.pool && typeof byKind.pool === "object" && !Array.isArray(byKind.pool) ? byKind.pool : {};
   const entries = [
     ...(Array.isArray(catalog?.aliases) ? catalog.aliases.map((a) => ({ name: a.name, kind: "alias", tags: aliasTags[a.name] })) : []),
     ...(Array.isArray(catalog?.pools) ? catalog.pools.map((p) => ({ name: p.name, kind: "pool", tags: poolTags[p.name] })) : []),
@@ -289,31 +253,27 @@ export function savedGroups(catalog, tags = null) {
 const VALIDATORS = {
   [SELECTION_MODE.COMPOSE](sel, catalog) {
     const reasons = [];
-    const [engineName, placeName, toolsetName, folder, effort] = [str(sel.engine), str(sel.place), str(sel.toolset), str(sel.folder), str(sel.effort)];
-    const [eng, placeObj] = [byName(catalog?.engines, engineName), byName(catalog?.places, placeName)];
-    if (!engineName) reasons.push("Choose an engine");
-    else if (!eng) reasons.push(`Unknown engine '${engineName}'`);
-    if (!placeName) reasons.push("Choose a place");
-    else if (!placeObj) reasons.push(`Unknown place '${placeName}'`);
-    else if (eng) {
+    const [engineName, placeName, effort] = [str(sel.engine), str(sel.place), str(sel.effort)];
+    const eng = byName(catalog?.engines, engineName);
+    if (!engineName || !eng) reasons.push("Choose an engine");
+    else if (placeName) {
       const cell = matrixCell(eng, placeName);
       if (str(cell?.error)) reasons.push(cell.error);
-      else if (!str(cell?.connection)) reasons.push(`Engine '${engineName}' is unavailable on place '${placeName}'`);
+      else if (!str(cell?.connection)) reasons.push(`${engineName} has no connection on ${placeName}`);
     }
-    if (toolsetName && !byName(catalog?.toolsets, toolsetName)) reasons.push(`Unknown toolset '${toolsetName}'`);
-    if (folder && placeObj?.roots?.length && !isWithinRoots(folder, placeObj.roots)) reasons.push(`Folder is outside the roots of ${placeName}`);
-    if (effort && eng && !effortStepsFor(catalog, engineName).includes(effort)) reasons.push(`${engineName} does not offer effort ${effort}`);
+    if (effort && eng && !effortStepsFor(catalog, engineName).includes(effort)) {
+      reasons.push(`${engineName} does not offer effort ${effort}`);
+    }
     return reasons;
   },
   [SELECTION_MODE.ALIAS](sel, catalog) {
     const reasons = [];
-    const [aliasName, folder, effort] = [str(sel.alias), str(sel.folder), str(sel.effort)];
-    if (!aliasName) return ["Choose an engine"];
+    const [aliasName, effort] = [str(sel.alias), str(sel.effort)];
     const aliasObj = byName(catalog?.aliases, aliasName);
-    if (!aliasObj && !byName(catalog?.pools, aliasName)) return [`Unknown alias '${aliasName}'`];
-    const placeObj = byName(catalog?.places, aliasObj?.place ?? null);
-    if (folder && placeObj?.roots?.length && !isWithinRoots(folder, placeObj.roots)) reasons.push(`Folder is outside the roots of ${aliasObj.place}`);
-    if (effort && aliasObj && !effortStepsFor(catalog, aliasName).includes(effort)) reasons.push(`${aliasName} does not offer effort ${effort}`);
+    if (!aliasName || (!aliasObj && !byName(catalog?.pools, aliasName))) return ["Choose an engine"];
+    if (effort && aliasObj && !effortStepsFor(catalog, aliasName).includes(effort)) {
+      reasons.push(`${aliasName} does not offer effort ${effort}`);
+    }
     return reasons;
   },
 };
