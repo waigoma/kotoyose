@@ -446,6 +446,17 @@ pub fn turn_event_to_sse(
             }
             frame
         }
+        TurnEvent::RunTarget {
+            model_ref,
+            connection,
+            combo,
+        } => json!({
+            "object": "kotoyose.event",
+            "kind": "run_target",
+            "model_ref": model_ref,
+            "connection": connection,
+            "combo": combo,
+        }),
         TurnEvent::Usage {
             prompt_tokens,
             completion_tokens,

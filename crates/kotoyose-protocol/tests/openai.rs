@@ -120,6 +120,11 @@ fn projects_every_turn_event_into_sse() {
             conversation_key: None,
             compose: None,
         },
+        TurnEvent::RunTarget {
+            model_ref: "claude/claude-haiku-5-5".into(),
+            connection: "cli".into(),
+            combo: Some("fast".into()),
+        },
         TurnEvent::Usage {
             prompt_tokens: 3,
             completion_tokens: 4,
@@ -175,6 +180,13 @@ fn projects_every_turn_event_into_sse() {
             }
             TurnEvent::SubagentProgress { .. } => {
                 assert_eq!(data_json(&sse)["kind"], "subagent_progress");
+            }
+            TurnEvent::RunTarget { .. } => {
+                let body = data_json(&sse);
+                assert_eq!(body["kind"], "run_target");
+                assert_eq!(body["model_ref"], "claude/claude-haiku-5-5");
+                assert_eq!(body["connection"], "cli");
+                assert_eq!(body["combo"], "fast");
             }
             TurnEvent::ThinkingDelta { .. } => {
                 let body = data_json(&sse);
