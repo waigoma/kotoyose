@@ -1,5 +1,5 @@
 pub(crate) mod admin_api;
-mod admin_provider_auth;
+pub(crate) mod admin_provider_auth;
 pub(crate) mod health;
 pub(crate) mod session_settings;
 pub(crate) mod sessions;

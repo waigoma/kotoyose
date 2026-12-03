@@ -38,6 +38,8 @@ pub struct AppState {
     pub(crate) provider_cache: RwLock<crate::routes::probe_cache::ProbeCache>,
     /// 裏で確認中の接続キー。同じ確認の二重起動を防ぐ。
     pub(crate) probe_inflight: tokio::sync::Mutex<HashSet<String>>,
+    /// API キー接続のモデル一覧 (接続ごとに 10 分キャッシュ)。
+    pub(crate) model_listing: crate::model_listing::ModelListing,
     pub runtime: Arc<RuntimeDispatcher>,
     pub approvals: Arc<ApprovalRegistry>,
     pub(crate) approval_owners: std::sync::Mutex<HashMap<String, String>>,
@@ -161,6 +163,7 @@ impl AppState {
             mcp_check_slots: tokio::sync::Semaphore::new(4),
             provider_cache: Default::default(),
             probe_inflight: Default::default(),
+            model_listing: Default::default(),
             runtime: Arc::new(RuntimeDispatcher::with_host_acp_discovery()),
             approvals: approvals.clone(),
             approval_owners: std::sync::Mutex::new(HashMap::new()),

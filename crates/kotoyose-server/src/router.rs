@@ -165,6 +165,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             put(admin_providers::put_settings),
         )
         .route("/admin/models", get(admin_crud::models))
+        .route("/admin/models/refresh", post(crate::model_listing::refresh))
         .route(
             "/admin/models/{model_ref}",
             get(admin_crud::get_model)

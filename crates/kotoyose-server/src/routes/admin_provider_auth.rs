@@ -2,7 +2,7 @@ use crate::state::AppState;
 use serde_json::{Value, json};
 use std::time::Duration;
 
-pub(super) async fn resolve_secret(
+pub(crate) async fn resolve_secret(
     state: &AppState,
     reference: Option<&str>,
     env: Option<&str>,
@@ -28,7 +28,24 @@ pub(super) async fn resolve_secret(
     })
 }
 
-pub(super) async fn probe_api_key(provider: &str, base_url: Option<&str>, key: &str) -> Value {
+/// API キー接続への要求が出せなかった理由。鍵を含めない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApiRequestError {
+    /// HTTPS でない非 loopback の base URL。
+    InsecureBase,
+    /// 接続できない、タイムアウト、または URL を組めない。
+    Unreachable,
+}
+
+/// `GET {base}/v1/models?{query}` (anthropic) または `GET {base}/models` (openai 互換) を送る。
+/// URL の組み立て・ヘッダー・HTTPS 強制 (loopback のみ http 可)・リダイレクト無効・8 秒の上限を
+/// probe と一覧取得で共有する。`query` は anthropic の要求にだけ付く。
+pub(crate) async fn api_models_get(
+    provider: &str,
+    base_url: Option<&str>,
+    key: &str,
+    query: &[(&str, &str)],
+) -> Result<reqwest::Response, ApiRequestError> {
     if let Some(base) = base_url {
         let safe = reqwest::Url::parse(base).is_ok_and(|url| {
             url.scheme() == "https"
@@ -36,7 +53,7 @@ pub(super) async fn probe_api_key(provider: &str, base_url: Option<&str>, key: &
                     && matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost")))
         });
         if !safe {
-            return json!({"auth":"unknown","cli_version":null,"quota":[],"last_error":"API base URL requires HTTPS unless loopback"});
+            return Err(ApiRequestError::InsecureBase);
         }
     }
     let anthropic = matches!(provider, "claude" | "anthropic")
@@ -50,34 +67,45 @@ pub(super) async fn probe_api_key(provider: &str, base_url: Option<&str>, key: &
             "https://api.openai.com/v1"
         })
         .trim_end_matches('/');
-    let url = if anthropic {
-        format!("{base}/v1/models?limit=1")
+    let mut url = reqwest::Url::parse(&if anthropic {
+        format!("{base}/v1/models")
     } else {
         format!("{base}/models")
-    };
-    let result = async {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(8))
-            .build()?;
-        let request = client.get(url);
-        let request = if anthropic && base_url.is_none() {
-            request
-                .header("x-api-key", key)
-                .header("anthropic-version", "2023-06-01")
-        } else {
-            let request = request.bearer_auth(key);
-            if anthropic {
-                request.header("anthropic-version", "2023-06-01")
-            } else {
-                request
-            }
-        };
-        request.send().await
+    })
+    .map_err(|_| ApiRequestError::Unreachable)?;
+    if anthropic && !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
     }
-    .await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|_| ApiRequestError::Unreachable)?;
+    let request = client.get(url);
+    let request = if anthropic && base_url.is_none() {
+        request
+            .header("x-api-key", key)
+            .header("anthropic-version", "2023-06-01")
+    } else {
+        let request = request.bearer_auth(key);
+        if anthropic {
+            request.header("anthropic-version", "2023-06-01")
+        } else {
+            request
+        }
+    };
+    request
+        .send()
+        .await
+        .map_err(|_| ApiRequestError::Unreachable)
+}
+
+pub(super) async fn probe_api_key(provider: &str, base_url: Option<&str>, key: &str) -> Value {
     let mut result_view = json!({"auth":"unknown","cli_version":null,"quota":[]});
-    match result {
+    match api_models_get(provider, base_url, key, &[("limit", "1")]).await {
+        Err(ApiRequestError::InsecureBase) => {
+            return json!({"auth":"unknown","cli_version":null,"quota":[],"last_error":"API base URL requires HTTPS unless loopback"});
+        }
         Ok(response) if response.status().is_success() => result_view["auth"] = json!("ok"),
         Ok(response) if matches!(response.status().as_u16(), 401 | 403) => {
             result_view["auth"] = json!("logged_out");
