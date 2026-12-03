@@ -15,7 +15,7 @@ use axum::{
     extract::{Path, State},
     http::{StatusCode, request::Parts},
 };
-use kotoyose_domain::{ConfigV2, PromptFile, SkillDef};
+use kotoyose_domain::{ConfigV2, PromptFile, SkillDef, TagKind};
 use kotoyose_storage::{LibraryKind, library::SKILL_MAIN};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,6 +24,14 @@ use std::{path::PathBuf, sync::Arc};
 fn parse_kind(kind: &str) -> Result<LibraryKind, AppError> {
     LibraryKind::parse(kind)
         .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "unknown library kind"))
+}
+
+/// Library の種類に対応するタグの種類。Prompt と Skill は別の項目として扱う。
+fn tag_kind(kind: LibraryKind) -> TagKind {
+    match kind {
+        LibraryKind::Prompts => TagKind::Prompt,
+        LibraryKind::Skills => TagKind::Skill,
+    }
 }
 
 fn mode(path: &Option<String>) -> &'static str {
@@ -462,6 +470,10 @@ pub async fn rename(
             return Err(error);
         }
     };
+    state
+        .tags
+        .rename_entity(tag_kind(kind), &name, &body.name)
+        .await?;
     Ok(Json(
         json!({"status": "ok", "name": body.name, "moved_documents": moved}),
     ))
@@ -611,6 +623,7 @@ async fn delete_entry(
         return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
     }
     *guard = state.commit_config(next).await?;
+    state.tags.delete_entity(tag_kind(kind), &name).await?;
     let deleted = match state.library.delete_all(kind, &name).await {
         Ok(count) => count,
         Err(error) => {

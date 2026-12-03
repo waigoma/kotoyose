@@ -5,14 +5,22 @@ use axum::{
     extract::{Path, Query, State},
     http::{StatusCode, request::Parts},
 };
-use kotoyose_domain::McpServer;
+use kotoyose_domain::{McpServer, TagKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
+/// 項目の削除後に、その項目のタグも消す。タグを持てない種類 (pool・engine・place) は `None`。
+async fn cascade_tags(state: &AppState, kind: Option<TagKind>, name: &str) -> Result<(), AppError> {
+    match kind {
+        Some(kind) => Ok(state.tags.delete_entity(kind, name).await?),
+        None => Ok(()),
+    }
+}
+
 macro_rules! crud {
-    ($list:ident, $put:ident, $delete:ident, $field:ident) => {
-        crud!($list, $delete, $field);
+    ($list:ident, $put:ident, $delete:ident, $field:ident, $tags:expr) => {
+        crud!($list, $delete, $field, $tags);
         pub async fn $put(_admin:RequireAdmin, State(state):State<Arc<AppState>>, Path(name):Path<String>, parts:Parts, Json(body):Json<Value>) -> Result<Json<Value>,AppError> {
             require_admin_csrf(&parts)?;
             let mut guard=state.config.write().await;
@@ -23,7 +31,7 @@ macro_rules! crud {
             Ok(Json(json!({"status":"ok","name":name})))
         }
     };
-    ($list:ident, $delete:ident, $field:ident) => {
+    ($list:ident, $delete:ident, $field:ident, $tags:expr) => {
         pub async fn $list(_admin:RequireAdmin, State(state):State<Arc<AppState>>) -> Json<Value> {
             Json(json!({stringify!($field): state.config.read().await.$field}))
         }
@@ -33,16 +41,29 @@ macro_rules! crud {
             let mut config=guard.clone();
             if config.$field.remove(&name).is_none() { return Err(AppError::new(StatusCode::NOT_FOUND,"entry not found")); }
             *guard = state.commit_config(config).await?;
+            cascade_tags(&state, $tags, &name).await?;
             Ok(Json(json!({"status":"ok"})))
         }
     }
 }
 
-crud!(aliases, put_alias, delete_alias, aliases);
-crud!(pools, put_pool, delete_pool, pools);
-crud!(engines, put_engine, delete_engine, engines);
-crud!(toolsets, put_toolset, delete_toolset, toolsets);
-crud!(places, put_place, delete_place, places);
+crud!(
+    aliases,
+    put_alias,
+    delete_alias,
+    aliases,
+    Some(TagKind::Alias)
+);
+crud!(pools, put_pool, delete_pool, pools, None);
+crud!(engines, put_engine, delete_engine, engines, None);
+crud!(
+    toolsets,
+    put_toolset,
+    delete_toolset,
+    toolsets,
+    Some(TagKind::Toolset)
+);
+crud!(places, put_place, delete_place, places, None);
 
 /// MCP の削除。一覧は `admin_mcp::list` (伏せ字付き)。
 pub async fn delete_mcp(
@@ -58,6 +79,7 @@ pub async fn delete_mcp(
         return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
     }
     *guard = state.commit_config(config).await?;
+    state.tags.delete_entity(TagKind::Mcp, &name).await?;
     state.mcp_status.write().await.invalidate(&name);
     Ok(Json(json!({"status":"ok"})))
 }

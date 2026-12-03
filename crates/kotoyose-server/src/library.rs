@@ -5,7 +5,7 @@
 use crate::error::AppError;
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use kotoyose_domain::{ConfigV2, PromptFile};
+use kotoyose_domain::{ConfigV2, PromptFile, ToolsetRef, rewrite_toolset_refs};
 use kotoyose_runtime::skills::SkillTree;
 use kotoyose_storage::{
     LibraryKind, LibraryStore,
@@ -100,6 +100,11 @@ pub(crate) fn rename_entry(
             .filter(|r| r.as_str() == old)
             .for_each(|r| *r = new.into());
     }
+    let toolset_kind = match kind {
+        LibraryKind::Prompts => ToolsetRef::Prompt,
+        LibraryKind::Skills => ToolsetRef::Skill,
+    };
+    rewrite_toolset_refs(config, toolset_kind, old, new);
     Ok(())
 }
 

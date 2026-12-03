@@ -7,7 +7,7 @@ use axum::{
     extract::{Path, State},
     http::{StatusCode, request::Parts},
 };
-use kotoyose_domain::{ConfigV2, McpServer, valid_slug};
+use kotoyose_domain::{ConfigV2, McpServer, TagKind, ToolsetRef, rewrite_toolset_refs, valid_slug};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -145,7 +145,13 @@ pub async fn rename(
             updated_aliases.push(alias_name.clone());
         }
     }
+    // toolset の参照も同じ書き込みで移す。参照のある項目を改名しても 422 にしない。
+    rewrite_toolset_refs(&mut next, ToolsetRef::Mcp, &name, &body.name);
     *guard = state.commit_config(next).await?;
+    state
+        .tags
+        .rename_entity(TagKind::Mcp, &name, &body.name)
+        .await?;
     state.mcp_status.write().await.invalidate(&name);
     state.mcp_status.write().await.invalidate(&body.name);
     state.provider_cache.write().await.clear();

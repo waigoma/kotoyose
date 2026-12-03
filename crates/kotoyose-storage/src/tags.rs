@@ -4,11 +4,18 @@ use crate::{
     StoragePool,
     error::{Result, StorageError},
 };
-use kotoyose_domain::TagKind;
+use kotoyose_domain::{TagKind, normalize_tags};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+
+/// 改名先の既存タグを先に並べ、同じタグ (綴りだけ違うもの) は最初の綴りを残して一つにまとめる。
+/// 件数の上限を超えたら保存しない。
+fn merge_tags(existing: Vec<String>, moved: Vec<String>) -> Result<Vec<String>> {
+    normalize_tags(existing.into_iter().chain(moved).collect())
+        .map_err(|_| StorageError::Invalid("merged tag list exceeds the limit"))
+}
 
 /// 種類ごとに、項目名から並べ替え済みのタグ一覧へ写す。
 pub type TagMap = BTreeMap<TagKind, BTreeMap<String, Vec<String>>>;
@@ -114,39 +121,56 @@ impl TagStore {
         Ok(())
     }
 
-    /// 改名先が既にタグを持つときは和集合にする。同じ名前なら何もしない。
+    /// 改名先が既にタグを持つときは統合する (同じタグは最初の綴りを残す)。同じ名前なら何もしない。
     pub async fn rename_entity(&self, kind: TagKind, from: &str, to: &str) -> Result<()> {
         if from == to {
             return Ok(());
         }
         if let Some(pool) = self.pool.postgres() {
             let mut tx = pool.begin().await?;
-            sqlx::query(
-                "INSERT INTO kotoyose.tags(kind, name, tag)
-                 SELECT kind, $3, tag FROM kotoyose.tags WHERE kind = $1 AND name = $2
-                 ON CONFLICT (kind, name, tag) DO NOTHING",
-            )
-            .bind(kind.as_str())
-            .bind(from)
-            .bind(to)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query("DELETE FROM kotoyose.tags WHERE kind = $1 AND name = $2")
+            let moved: Vec<String> =
+                sqlx::query_scalar("SELECT tag FROM kotoyose.tags WHERE kind = $1 AND name = $2")
+                    .bind(kind.as_str())
+                    .bind(from)
+                    .fetch_all(&mut *tx)
+                    .await?;
+            if moved.is_empty() {
+                return Ok(());
+            }
+            let existing: Vec<String> =
+                sqlx::query_scalar("SELECT tag FROM kotoyose.tags WHERE kind = $1 AND name = $2")
+                    .bind(kind.as_str())
+                    .bind(to)
+                    .fetch_all(&mut *tx)
+                    .await?;
+            let merged = merge_tags(existing, moved)?;
+            sqlx::query("DELETE FROM kotoyose.tags WHERE kind = $1 AND name IN ($2, $3)")
                 .bind(kind.as_str())
                 .bind(from)
+                .bind(to)
                 .execute(&mut *tx)
                 .await?;
+            for tag in &merged {
+                sqlx::query("INSERT INTO kotoyose.tags(kind, name, tag) VALUES ($1, $2, $3)")
+                    .bind(kind.as_str())
+                    .bind(to)
+                    .bind(tag)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             tx.commit().await?;
             return Ok(());
         }
         let mut memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
-        let Some(moved) = memory.remove(&(kind, from.to_owned())) else {
+        let from_key = (kind, from.to_owned());
+        let Some(moved) = memory.get(&from_key).cloned() else {
             return Ok(());
         };
-        let target = memory.entry((kind, to.to_owned())).or_default();
-        target.extend(moved);
-        target.sort();
-        target.dedup();
+        let to_key = (kind, to.to_owned());
+        let existing = memory.get(&to_key).cloned().unwrap_or_default();
+        let merged = merge_tags(existing, moved)?;
+        memory.remove(&from_key);
+        memory.insert(to_key, merged);
         Ok(())
     }
 }

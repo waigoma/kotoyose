@@ -8,7 +8,7 @@ use crate::console;
 use crate::routes::{
     admin_api, admin_components, admin_crud, admin_library, admin_login, admin_mcp,
     admin_providers, chat, children, declaration_bump, folders, health, projects, sessions,
-    sessions_continue,
+    sessions_continue, tags,
 };
 use crate::state::AppState;
 
@@ -182,6 +182,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(folders::list).post(folders::create),
         )
         .route("/admin/places/{name}/folders/recent", get(folders::recent))
+        .route("/admin/tags", get(tags::list))
+        .route("/admin/tags/{kind}/{name}", put(tags::put))
         .route("/admin/projects", get(projects::list))
         .route(
             "/admin/projects/{name}",

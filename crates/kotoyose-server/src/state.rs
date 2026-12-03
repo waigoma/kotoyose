@@ -20,7 +20,7 @@ pub struct PoolRuntimeState {
 use kotoyose_domain::ConfigV2;
 use kotoyose_protocol::ProviderDeclaration;
 use kotoyose_storage::{
-    ApiKeyStore, LibraryStore, ProjectStore, SecretStore, SessionRepository, StoragePool,
+    ApiKeyStore, LibraryStore, ProjectStore, SecretStore, SessionRepository, StoragePool, TagStore,
 };
 use tokio::sync::RwLock;
 
@@ -54,6 +54,8 @@ pub struct AppState {
     pub sessions: Arc<SessionRepository>,
     /// プロジェクト項目。セッションと同じ接続先・同じメモリを使い、削除時の紐付け解除を揃える。
     pub projects: Arc<ProjectStore>,
+    /// 項目のタグ。項目の削除・改名と同じ接続先を使い、MCP/Prompt/Skill は改名でタグを移す。
+    pub tags: Arc<TagStore>,
     pub api_keys: Arc<ApiKeyStore>,
     /// 管理型 Prompt / Skill の本文。PostgreSQL 未設定時はプロセス内にのみ保持する。
     pub library: Arc<LibraryStore>,
@@ -154,6 +156,7 @@ impl AppState {
             config: Arc::new(RwLock::new(config)),
             config_path,
             projects: Arc::new(ProjectStore::new((*sessions).clone())),
+            tags: Arc::new(TagStore::new(pool.clone())),
             sessions,
             library: Arc::new(LibraryStore::new(pool.clone())),
             skill_cache_dir: skill_cache_dir(),

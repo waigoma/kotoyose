@@ -19,6 +19,15 @@ pub enum TagKind {
 }
 
 impl TagKind {
+    /// 全種類。一覧 API が種類を欠かさず返すために使う。
+    pub const ALL: [Self; 5] = [
+        Self::Mcp,
+        Self::Prompt,
+        Self::Skill,
+        Self::Toolset,
+        Self::Alias,
+    ];
+
     /// 保存と HTTP パスで使う小文字の名前。
     pub const fn as_str(self) -> &'static str {
         match self {

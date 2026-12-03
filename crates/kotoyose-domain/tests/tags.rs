@@ -56,3 +56,13 @@ fn tag_kind_names_are_lowercase() {
     assert_eq!(TagKind::from_name("Mcp"), None);
     assert_eq!(TagKind::from_name("unknown"), None);
 }
+
+#[test]
+fn tag_kind_all_lists_every_kind_once() {
+    let mut names: Vec<&str> = TagKind::ALL.iter().map(|kind| kind.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["alias", "mcp", "prompt", "skill", "toolset"]);
+    for kind in TagKind::ALL {
+        assert_eq!(TagKind::from_name(kind.as_str()), Some(kind));
+    }
+}

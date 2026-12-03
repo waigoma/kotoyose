@@ -12,6 +12,7 @@ pub(crate) mod children;
 pub(crate) mod folders;
 pub(crate) mod projects;
 pub(crate) mod sessions_continue;
+pub(crate) mod tags;
 
 mod transcript;
 
