@@ -14,8 +14,6 @@ pub async fn catalog(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -
 }
 
 fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
-    use ToolClass::{Edit, Execute, Other, Read};
-
     let presets = PRESETS.map(|preset| {
         json!({
             "id": preset.id, "label": preset.label,
@@ -47,7 +45,7 @@ fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
                 .collect();
             json!({
                 "name": name, "label": engine.label, "provider": engine.provider,
-                "driver": driver, "model": engine.model, "effort": engine.effort,
+                "description": engine.description, "driver": driver, "model": engine.model, "effort": engine.effort,
                 "efforts": efforts, "context_window": engine.context_window, "places": places,
             })
         })
@@ -59,7 +57,7 @@ fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
             json!({
                 "name": name, "description": toolset.description, "approval": toolset.approval,
                 "prompts": toolset.prompts, "mcps": toolset.mcps, "skills": toolset.skills,
-                "delegates": toolset.delegates,
+                "delegates": toolset.delegates, "skills_mode": toolset.skills_mode,
             })
         })
         .collect();
@@ -69,19 +67,31 @@ fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
         .map(|(name, place)| {
             json!({
                 "name": name, "on": place.on, "isolation": place.isolation,
-                "cwd": place.cwd, "roots": place.roots, "browse": browse_status(place, hub),
+                "description": place.description, "cwd": place.cwd, "roots": place.roots, "browse": browse_status(place, hub),
             })
         })
         .collect();
-    let aliases: Vec<_> = config.aliases.iter().map(|(name, alias)| {
-        let form = if alias.compose.is_some() { "compose" } else { "flat" };
-        let driver = config.connections.get(&alias.connection).map(|conn| conn.driver);
-        json!({
-            "name": name, "form": form, "compose": alias.compose, "driver": driver,
-            "model": alias.model, "place": alias.place, "approval_preset": alias.approval_preset,
-            "description": alias.description,
+    let aliases: Vec<_> = config
+        .aliases
+        .iter()
+        .map(|(name, alias)| {
+            let form = if alias.compose.is_some() {
+                "compose"
+            } else {
+                "flat"
+            };
+            let driver = config
+                .connections
+                .get(&alias.connection)
+                .map(|conn| conn.driver);
+            json!({
+                "name": name, "form": form, "compose": alias.compose, "driver": driver,
+                "model": alias.model, "place": alias.compose.as_ref().map(|compose| &compose.place),
+                "placement": alias.place, "approval_preset": alias.approval_preset,
+                "description": alias.description,
+            })
         })
-    }).collect();
+        .collect();
     let pools: Vec<_> = config
         .pools
         .iter()
@@ -94,7 +104,7 @@ fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
     json!({
         "presets": presets,
         "default_preset": DEFAULT_PRESET,
-        "tool_classes": [Read, Edit, Execute, Other],
+        "tool_classes": ToolClass::ALL,
         "effort_steps": EFFORT_STEPS.into_iter().map(|(driver, steps)| {
             (json!(driver).as_str().expect("driver serializes as a string").to_owned(), steps)
         }).collect::<BTreeMap<_, _>>(),

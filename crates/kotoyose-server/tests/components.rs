@@ -356,6 +356,11 @@ async fn catalog_lists_presets_effort_steps_and_matrix() {
         json!(ids),
         json!(["read-only", "edit-auto", "edit-auto-ask", "ask-all", "full"])
     );
+    assert_eq!(body["presets"][0]["ceiling"], "read");
+    assert_eq!(
+        body["presets"][0]["rules"],
+        json!({"read": "allow", "edit": "deny", "execute": "deny", "other": "deny"})
+    );
     assert_eq!(body["default_preset"], "edit-auto-ask");
     assert_eq!(
         body["tool_classes"],
@@ -381,6 +386,8 @@ async fn catalog_lists_presets_effort_steps_and_matrix() {
     assert_eq!(body["places"][1]["browse"], "child_offline");
     assert_eq!(body["aliases"][0]["form"], "compose");
     assert_eq!(body["aliases"][0]["compose"]["place"], "host");
+    assert_eq!(body["aliases"][0]["place"], "host");
+    assert_eq!(body["aliases"][0]["placement"], "local");
 }
 
 #[tokio::test]
@@ -416,14 +423,17 @@ async fn catalog_browse_reflects_child_hello_and_place_roots() {
 #[tokio::test]
 async fn catalog_lists_explicit_efforts_toolsets_flat_aliases_and_pools() {
     let yaml = compose_yaml()
-        .replace("model: original", "model: original, effort: high, efforts: [high, low], context_window: 1000")
-        .replace("\naliases:", "\ntoolsets:\n  coding: {description: Coding, approval: ask-all}\naliases:\n  flat: {connection: cli, model: original}")
+        .replace("model: original", "model: original, effort: high, efforts: [high, low], context_window: 1000, description: Engine")
+        .replace("host: {on: host}", "host: {on: host, description: Workstation}")
+        .replace("\naliases:", "\ntoolsets:\n  coding: {description: Coding, approval: ask-all, skills_mode: inline}\naliases:\n  flat: {connection: cli, model: original}")
         + "pools:\n  default: {candidates: [flat, dev]}\n";
     let (_, app) = setup(&yaml, None);
     let (status, body) = request(&app, "GET", "/admin/components/catalog", Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let engine = &body["engines"][0];
     assert_eq!(engine["driver"], "claude");
+    assert_eq!(engine["description"], "Engine");
+    assert_eq!(body["places"][0]["description"], "Workstation");
     assert_eq!(engine["effort"], "high");
     assert_eq!(engine["efforts"], json!(["high", "low"]));
     assert_eq!(engine["context_window"], 1000);
@@ -431,14 +441,14 @@ async fn catalog_lists_explicit_efforts_toolsets_flat_aliases_and_pools() {
         body["toolsets"],
         json!([{
             "name": "coding", "description": "Coding", "approval": "ask-all",
-            "prompts": [], "mcps": [], "skills": [], "delegates": [],
+            "prompts": [], "mcps": [], "skills": [], "delegates": [], "skills_mode": "inline",
         }])
     );
     assert_eq!(
         body["aliases"][1],
         json!({
             "name": "flat", "form": "flat", "compose": null, "driver": "claude",
-            "model": "original", "place": "local", "approval_preset": null, "description": null,
+            "model": "original", "place": null, "placement": "local", "approval_preset": null, "description": null,
         })
     );
     assert_eq!(

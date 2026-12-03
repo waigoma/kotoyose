@@ -141,6 +141,9 @@ pub const TOOL_KIND_CLASSES: &[(&str, ToolClass)] = {
 };
 
 impl ToolClass {
+    /// 表示順のツール分類一覧。
+    pub const ALL: [Self; 4] = [Self::Read, Self::Edit, Self::Execute, Self::Other];
+
     /// 種別を完全一致で分類する。分類表にない種別は Other として扱う。
     pub fn of_kind(kind: &str) -> Self {
         TOOL_KIND_CLASSES

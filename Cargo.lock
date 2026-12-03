@@ -1433,6 +1433,7 @@ dependencies = [
  "anyhow",
  "clap",
  "kotoyose-domain",
+ "serde_yaml_ng",
 ]
 
 [[package]]

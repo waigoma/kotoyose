@@ -379,3 +379,61 @@ fn authorize_alias_rejects_unmaterialized_compose() {
     };
     assert!(authorize_alias(&client, "dev", &config).is_ok());
 }
+
+#[test]
+fn suggest_components_from_flat_aliases() {
+    let config = ConfigV2::from_yaml_str(
+        "
+version: 2
+connections:
+  cli: {driver: claude, provider: example, auth: {kind: subscription}}
+  worker: {driver: claude, provider: example, on: 'child:worker', auth: {kind: subscription}}
+prompts:
+  p: {}
+aliases:
+  alpha: {connection: cli, model: Vendor/Model-1.2, prompts: [p]}
+  beta: {connection: worker, model: Vendor/Model-1.2, place: 'child:worker', prompts: [p]}
+",
+    )
+    .unwrap();
+    let suggestion = suggest_components(&config);
+    assert_eq!(suggestion.engines.len(), 1);
+    assert_eq!(suggestion.engines["vendor-model-1.2"].provider, "example");
+    assert_eq!(suggestion.places.len(), 2);
+    assert_eq!(
+        suggestion.places["child-worker"].on,
+        Machine::Child("worker".into())
+    );
+    assert_eq!(suggestion.toolsets.len(), 1);
+    assert_eq!(suggestion.toolsets["alpha"].prompts, ["p"]);
+    assert_eq!(suggestion.compose["alpha"].engine, "vendor-model-1.2");
+    assert_eq!(suggestion.compose["alpha"].place, "host");
+    assert_eq!(suggestion.compose["beta"].place, "child-worker");
+    assert_eq!(suggestion.compose["beta"].toolset.as_deref(), Some("alpha"));
+}
+
+#[test]
+fn suggestion_names_collisions_and_omits_empty_toolsets() {
+    let config = ConfigV2::from_yaml_str(
+        "
+version: 2
+connections:
+  claude: {driver: claude, auth: {kind: subscription}}
+  codex: {driver: codex, auth: {kind: subscription}}
+aliases:
+  a: {connection: claude, model: Common, cwd: /a}
+  b: {connection: codex, model: Common, cwd: /b}
+  c: {connection: codex, model: Common, cwd: /b, skills_mode: inline}
+",
+    )
+    .unwrap();
+    let suggested = suggest_components(&config);
+    assert_eq!(suggested.compose["a"].engine, "common");
+    assert_eq!(suggested.compose["b"].engine, "common-codex");
+    assert_eq!(suggested.compose["c"].engine, "common-codex");
+    assert_eq!(suggested.compose["a"].place, "host");
+    assert_eq!(suggested.compose["b"].place, "host-2");
+    assert_eq!(suggested.compose["c"].place, "host-2");
+    assert_eq!(suggested.compose["a"].toolset, None);
+    assert_eq!(suggested.toolsets["c"].skills_mode, SkillsMode::Inline);
+}
