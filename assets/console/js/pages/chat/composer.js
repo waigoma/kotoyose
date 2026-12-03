@@ -2,7 +2,7 @@ import { api } from "../../core/api.js";
 import { el, svgEl } from "../../core/dom.js";
 import { errorLine } from "../../components/states.js";
 import { mountSelectionRow } from "./composer-row.js";
-import { newConversationKey, selectionInfo, savePreferredModel } from "./helpers.js";
+import { selectionInfo, savePreferredModel } from "./helpers.js";
 import { formatBytes, readAttachments } from "./attachments.js";
 import { settingsPatch, validateSelection } from "./selection/selection-model.js";
 
@@ -142,31 +142,36 @@ export function mountComposer(chat) {
   let pendingSave = Promise.resolve();
   let saveRevision = 0;
   let settingsSaveError = null;
+  let savedSettings;
+  chat.resetSettingsBaseline = (selection = chat.selection) => { savedSettings = settingsPatch(selection); };
   const row = mountSelectionRow(chat, (selection) => {
     const fields = settingsPatch(selection);
     const current = settingsPatch(chat.selection);
     if (Object.keys(fields).every((key) => fields[key] === current[key])) return;
+    const key = chat.conversationKey;
+    const baseline = savedSettings ??= current;
     chat.selection = selection;
-    savePreferredModel(selection.alias ?? selection.engine);
+    if (key) savePreferredModel(selection.alias ?? selection.engine);
     chat.syncSelectionRow();
     chat.updateHeader();
     chat.renderAttachments();
     void chat.syncHandoffBanner();
     chat.syncSendButton();
 
-    // 初回送信まで下書きのキーを URL やサイドバーに出さない。
-    const key = chat.conversationKey ?? (chat.draftConversationKey ??= newConversationKey());
-    const patch = { conversation_key: key, ...fields };
+    if (!key) return;
     const revision = ++saveRevision;
     pendingSave = pendingSave.then(async () => {
       try {
-        await api.putSessionSettings(patch);
-        if (settingsSaveError && chat.isAlive() && (chat.conversationKey ?? chat.draftConversationKey) === key && revision === saveRevision) {
+        const changes = Object.fromEntries(Object.entries(fields).filter(([field, value]) => baseline[field] !== value));
+        if (!Object.keys(changes).length) return;
+        await api.putSessionSettings({ conversation_key: key, ...changes });
+        Object.assign(baseline, changes);
+        if (settingsSaveError && chat.isAlive() && chat.conversationKey === key && revision === saveRevision) {
           settingsSaveError.remove();
           settingsSaveError = null;
         }
       } catch (err) {
-        if (!chat.isAlive() || (chat.conversationKey ?? chat.draftConversationKey) !== key || revision !== saveRevision) return;
+        if (!chat.isAlive() || chat.conversationKey !== key || revision !== saveRevision) return;
         settingsSaveError?.remove();
         settingsSaveError = errorLine(err.message);
         chat.errorArea.append(settingsSaveError);

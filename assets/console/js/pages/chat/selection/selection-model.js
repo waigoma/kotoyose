@@ -296,6 +296,15 @@ const REQUEST_BUILDERS = {
   }),
 };
 
+export function runTargetForModel(model, catalog) {
+  if (!model) return null;
+  if (model.startsWith(ADHOC_PREFIX)) {
+    const [engine, , place] = model.slice(ADHOC_PREFIX.length).split("/");
+    return { mode: SELECTION_MODE.COMPOSE, name: engine, place };
+  }
+  return { mode: SELECTION_MODE.ALIAS, name: model, place: byName(catalog?.aliases, model)?.place ?? null };
+}
+
 export const requestFields = (sel) => REQUEST_BUILDERS[modeOf(sel)](sel || {});
 
 const approvalLabel = (catalog, presetId) => {
@@ -306,7 +315,9 @@ const approvalLabel = (catalog, presetId) => {
 const CHIP_BUILDERS = {
   [SELECTION_MODE.COMPOSE](sel, catalog) {
     const eng = byName(catalog?.engines, str(sel.engine));
-    const base = str(eng?.label) || str(sel.engine) || CHIP_DEFAULTS.engine;
+    const label = str(eng?.label) || str(sel.engine) || CHIP_DEFAULTS.engine;
+    const provider = str(eng?.provider);
+    const base = provider ? `${provider[0].toUpperCase()}${provider.slice(1)} ${label}` : label;
     const place = str(sel.place);
     return {
       engine: str(sel.engine) && str(sel.effort) ? `${base} · ${str(sel.effort)}` : base,

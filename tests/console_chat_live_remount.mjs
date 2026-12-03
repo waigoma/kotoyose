@@ -1,7 +1,8 @@
 // Console Chat remount and live history reconciliation regression tests.
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
+import { withChatCatalog } from "./support/chat-catalog.mjs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { installFakeDom, flush } from "./support/fake-dom.mjs";
@@ -41,6 +42,7 @@ const config = {
   },
   pools: {},
 };
+const test = withChatCatalog(nodeTest, api, config);
 
 function resetMocks() {
   globalThis.sessionStorage.clear();

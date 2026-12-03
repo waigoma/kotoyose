@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
+import { withChatCatalog } from "./support/chat-catalog.mjs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { installFakeDom, flush } from "./support/fake-dom.mjs";
@@ -38,6 +39,7 @@ const config = {
   },
   pools: {},
 };
+const test = withChatCatalog(nodeTest, api, config);
 
 function resetMocks() {
   globalThis.sessionStorage.clear();
@@ -606,14 +608,15 @@ test("stopped_turn_after_reload_shows_calm_stopped_and_no_failed_sidebar_badge",
 
 test("E1_E2_pool_turn_resolved_from_chunk_and_context_panel_not_available_wording", async () => {
   resetMocks();
-  const poolConfig = {
-    ...config,
-    pools: { "my-pool": { members: ["local-claude"] } },
-  };
   const stream = createControlledStream("t-pool-live");
   api.chatStream = async () => stream.response;
 
-  const cleanup = await renderChat(main, { config: poolConfig, rest: [] });
+  const loadCatalog = api.componentsCatalog;
+  api.componentsCatalog = async () => ({
+    ...await loadCatalog(),
+    pools: [{ name: "my-pool" }],
+  });
+  const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
   const engine = main.querySelectorAll("button").find((b) => b.getAttribute("data-selection") === "engine");

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
+import { withChatCatalog } from "./support/chat-catalog.mjs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { installFakeDom } from "./support/fake-dom.mjs";
@@ -31,6 +32,7 @@ const config = {
   },
   pools: { "combo-1": { candidates: ["local-claude"] } },
 };
+const test = withChatCatalog(nodeTest, api, config);
 
 function createControlledSse(headers = new Map()) {
   const encoder = new TextEncoder();
@@ -155,16 +157,16 @@ test("two_sends_in_fresh_chat_preserve_first_turn", async () => {
 });
 
 const catalog = {
-  allow_full: false,
-  aliases: [{ name: "local-claude" }],
+  aliases: [{ name: "local-claude" }, { name: "win-cursor" }],
   engines: [
     { name: "sol", provider: "Codex", effort: "low", efforts: ["low", "high"], places: { host: { connection: "c" }, win: { connection: "w" } } },
+    { name: "fast", provider: "Codex", places: { host: { connection: "c" } } },
     { name: "mini", provider: "Codex", places: { host: { error: "Server says no connection" } } },
     { name: "other", provider: "Offline", places: {} },
   ],
   toolsets: [{ name: "coding" }],
   places: [{ name: "host", cwd: "/host" }, { name: "win", cwd: "C:/work" }],
-  presets: [{ id: "ask", label: "Ask", ceiling: "write" }, { id: "full", label: "Allow everything", ceiling: "full" }],
+  presets: [...["read", "edit", "safe"].map((id) => ({ id, label: id, ceiling: "write" })), { id: "ask", label: "Ask", ceiling: "write" }, { id: "full", label: "Allow everything", ceiling: "full" }],
   default_preset: "ask",
 };
 
@@ -172,12 +174,12 @@ const chip = (name) => main.querySelectorAll("button").find((b) => b.getAttribut
 const button = (label) => main.querySelectorAll("button").find((b) => b.textContent === label);
 const send = () => main.querySelectorAll("button").find((b) => b.className.includes("chat-send-btn"));
 
-function composerTest(name, run, settings = { engine: "sol", place: "host", cwd: "/custom" }) {
+function composerTest(name, run, settings = { engine: "sol", place: "host", cwd: "/custom" }, model = null) {
   test(name, async () => {
     resetChatMocks();
     api.componentsCatalog = async () => catalog;
     api.tags = async () => ({ tags: { alias: { "local-claude": ["daily"] } } });
-    api.sessionDetail = async () => ({ turns: [], settings });
+    api.sessionDetail = async () => ({ turns: model ? [{ model, status: "completed", prompt: "Previous" }] : [], settings });
     const cleanup = await renderChat(main, { config, rest: ["chat:selection"] });
     try {
       await run();
@@ -192,6 +194,7 @@ composerTest("selection_row_renders_five_chips_and_send", async () => {
     ["engine", "toolset", "place", "folder", "approval"]);
   assert.equal(send().textContent, "Send");
   await chip("approval").fire("click");
+  assert.equal(main.querySelectorAll("button").filter((b) => b.className === "chat-selection-option").length, 4);
   assert.ok(button("Ask"));
   assert.equal(button("Allow everything"), undefined);
 });
@@ -200,10 +203,10 @@ composerTest("engine_popover_groups_by_provider_with_effort_segment", async () =
   assert.ok(chip("engine"), "Engine chip exists");
   await chip("engine").fire("click");
   assert.match(main.textContent, /Codex/);
-  assert.match(main.textContent, /1 providers need a login on host/);
+  assert.match(main.textContent, /1 provider needs a login on host/);
   assert.match(main.textContent, /Server says no connection/);
   assert.equal(main.querySelectorAll("button").find((b) => b.textContent.startsWith("mini")).disabled, true);
-  assert.equal(button("low").getAttribute("aria-pressed"), "true");
+  assert.equal(button("low").getAttribute("aria-checked"), "true");
   assert.ok(button("high"));
 });
 
@@ -268,8 +271,7 @@ composerTest("selection_saved_as_merge_patch", async () => {
   await chip("toolset").fire("click");
   await button("coding").fire("click");
   assert.deepEqual(patches, [{
-    conversation_key: "chat:selection", alias: null, engine: "sol", toolset: "coding",
-    place: "host", cwd: "/custom", reasoning_effort: "low", approval: "ask", project: null,
+    conversation_key: "chat:selection", toolset: "coding",
   }]);
 });
 
@@ -281,14 +283,14 @@ composerTest("persisted_folder_renders_in_header_and_selection_save_errors_surfa
   assert.match(main.textContent, /Invalid directory/);
 });
 
-test("first_send_reuses_the_key_of_a_saved_draft_selection", async () => {
+test("fresh_selection_is_sent_without_a_settings_put", async () => {
   resetChatMocks();
   api.componentsCatalog = async () => ({ ...catalog, allow_full: true });
   const patches = [];
-  let conversationKey;
+  let body;
   api.putSessionSettings = async (body) => { patches.push(body); };
-  api.chatStream = async (_body, opts) => {
-    conversationKey = opts.conversationKey;
+  api.chatStream = async (payload) => {
+    body = payload;
     const sse = createControlledSse();
     sse.close();
     return sse.response;
@@ -296,16 +298,139 @@ test("first_send_reuses_the_key_of_a_saved_draft_selection", async () => {
   const cleanup = await renderChat(main, { config, rest: [] });
   try {
     await chip("approval").fire("click");
+    assert.equal(main.querySelectorAll("button").filter((b) => b.className === "chat-selection-option").length, 5);
     await button("Allow everything").fire("click");
+    assert.deepEqual(patches, []);
     const ta = main.querySelectorAll("textarea")[0];
     ta.value = "Start";
     await ta.fire("input");
     await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
     await flush();
-    assert.equal(patches.length, 1);
-    assert.equal(patches[0].approval, "full");
-    assert.equal(patches[0].conversation_key, conversationKey);
+    assert.deepEqual(patches, []);
+    assert.equal(body.selection.approval, "full");
   } finally {
     cleanup();
+  }
+});
+
+const previousCompose = { engine: "sol", place: "host", cwd: "/custom" };
+for (const [key, value, forks] of [
+  ["engine", "fast", true], ["place", "win", true],
+  ["toolset", "coding", false], ["approval", "read", false], ["engine", "high", false],
+]) {
+  composerTest(`choose_${value}_${forks ? "forks" : "keeps_conversation"}`, async () => {
+    let preview;
+    let fork;
+    api.handoffPreview = async (body) => { preview = body; return {}; };
+    api.continueSession = async (body) => { fork = body; return { conversation_key: "chat:forked" }; };
+    await chip(key).fire("click");
+    await button(value).fire("click");
+    assert.equal(send().textContent, forks ? "Fork & Send" : "Send");
+    if (!forks) {
+      assert.equal(preview, undefined);
+      return;
+    }
+    const expected = { engine: value === "fast" ? "fast" : "sol", place: value === "win" ? "win" : "host",
+      toolset: null, approval: "ask", project: null };
+    assert.deepEqual(preview.selection, expected);
+    const ta = main.querySelector("textarea");
+    ta.value = "Fork this";
+    await ta.fire("input");
+    await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+    assert.deepEqual(fork.selection, expected);
+  }, previousCompose, "adhoc:sol/-/host");
+}
+
+composerTest("changing_alias_forks", async () => {
+  await chip("engine").fire("click");
+  await button("win-cursor").fire("click");
+  assert.equal(send().textContent, "Fork & Send");
+}, { alias: "local-claude" }, "local-claude");
+
+composerTest("folder_chip_applies_typed_path_without_forking", async () => {
+  let patch;
+  api.putSessionSettings = async (body) => { patch = body; };
+  await chip("folder").fire("click");
+  const input = main.querySelectorAll("input").find((node) => node.getAttribute("aria-label") === "Folder path");
+  input.value = " /typed ";
+  await button("Apply").fire("click");
+  assert.match(chip("folder").textContent, /\/typed/);
+  assert.deepEqual(patch, { conversation_key: "chat:selection", cwd: "/typed" });
+  assert.equal(send().textContent, "Send");
+}, previousCompose, "adhoc:sol/-/host");
+
+composerTest("list_focuses_checked_radio_and_dismisses_on_outside_pointer", async () => {
+  const trigger = chip("place");
+  await trigger.fire("click");
+  assert.equal(document.activeElement, button("win"));
+  assert.equal(button("win").getAttribute("role"), "radio");
+  assert.equal(button("win").getAttribute("aria-checked"), "true");
+  assert.ok(main.querySelectorAll("div").some((node) => node.getAttribute("role") === "radiogroup"));
+  await document.fire("pointerdown", { target: button("win") });
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  await document.fire("pointerdown", { target: main });
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+}, { engine: "sol", place: "win" });
+
+test("catalog_failure_preserves_config_alias_fallback", async () => {
+  resetChatMocks();
+  api.componentsCatalog = async () => { throw new Error("catalog unavailable"); };
+  const cleanup = await renderChat(main, { config, rest: [] });
+  try {
+    assert.match(main.textContent, /Could not load selection catalog: catalog unavailable/);
+    await chip("engine").fire("click");
+    assert.ok(button("local-claude"));
+  } finally {
+    cleanup();
+  }
+});
+
+composerTest("next_settings_patch_includes_changes_from_failed_save", async () => {
+  const patches = [];
+  api.putSessionSettings = async (body) => {
+    patches.push(body);
+    if (patches.length === 1) throw new Error("Temporary failure");
+  };
+  await chip("toolset").fire("click");
+  await button("coding").fire("click");
+  await chip("approval").fire("click");
+  await button("read").fire("click");
+  await chip("approval").fire("click");
+  await button("Ask").fire("click");
+  assert.deepEqual(patches, [
+    { conversation_key: "chat:selection", toolset: "coding" },
+    { conversation_key: "chat:selection", toolset: "coding", approval: "read" },
+    { conversation_key: "chat:selection", approval: "ask" },
+  ]);
+});
+
+composerTest("popup_flips_and_clamps_to_stage_bounds", async () => {
+  const trigger = chip("toolset");
+  const slot = trigger.parentElement;
+  const row = slot.parentElement;
+  const originalCreate = document.createElement;
+  const originalViewport = document.documentElement;
+  let anchor = { left: 535, right: 605, top: 150, bottom: 170 };
+  slot.getBoundingClientRect = () => anchor;
+  row.closest = () => ({ getBoundingClientRect: () => ({ left: 250, right: 630, top: 0, bottom: 600 }) });
+  document.documentElement = { clientWidth: 650, clientHeight: 550 };
+  document.createElement = (tag) => {
+    const node = originalCreate(tag);
+    node.getBoundingClientRect = () => ({ width: 320, height: 240 });
+    return node;
+  };
+  try {
+    await trigger.fire("click");
+    const popup = () => slot.querySelector("div");
+    assert.equal(popup().style.left, "-250px");
+    assert.equal(popup().style.top, "calc(100% + 8px)");
+    await trigger.fire("click");
+    anchor = { left: 250, right: 320, top: 520, bottom: 540 };
+    await trigger.fire("click");
+    assert.equal(popup().style.left, "8px");
+    assert.equal(popup().style.bottom, "calc(100% + 8px)");
+  } finally {
+    document.createElement = originalCreate;
+    document.documentElement = originalViewport;
   }
 });

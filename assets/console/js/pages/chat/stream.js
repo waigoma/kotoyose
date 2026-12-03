@@ -4,7 +4,7 @@ import { errorLine } from "../../components/states.js";
 import { rowMeta } from "../../components/list.js";
 import { durationLabel, tokenPair } from "../../core/format.js";
 import { renderMarkdown } from "../../components/markdown.js";
-import { derivePromptTitle, newConversationKey, replaceChatHash } from "./helpers.js";
+import { derivePromptTitle, newConversationKey, replaceChatHash, savePreferredModel } from "./helpers.js";
 import { composeOutgoingContent } from "./attachments.js";
 import { buildToolTimeline, buildApprovalCard } from "./timeline.js";
 import { requestFields, validateSelection } from "./selection/selection-model.js";
@@ -40,7 +40,10 @@ function turnMetaRow({ model, resolvedModel, usage, elapsed, sessionEvent }) {
 async function runForkTurn(chat, rawText) {
   const outgoing = composeOutgoingContent(rawText, chat.attachments.slice());
   const promptText = typeof outgoing === "string" ? outgoing : rawText;
-  const model = chat.requestModel();
+  const selection = chat.selection;
+  const fields = requestFields(selection);
+  const { model } = fields;
+  const { mode, alias, engine, place } = selection;
 
   clearComposer(chat);
   chat.closeSelectionPopup?.();
@@ -57,7 +60,7 @@ async function runForkTurn(chat, rawText) {
 
   try {
     const data = await api.continueSession({
-      ...requestFields(chat.selection),
+      ...fields,
       source_conversation_key: chat.conversationKey,
       source_provider: chat.sourceProvider,
       source_runtime_session_id: chat.sourceRuntimeSessionId,
@@ -68,6 +71,8 @@ async function runForkTurn(chat, rawText) {
     chat.sourceProvider = null;
     chat.sourceRuntimeSessionId = null;
     chat.sessionLastModel = model;
+    chat.lastRunTarget = { mode, name: alias ?? engine, place };
+    chat.resetSettingsBaseline(selection);
     chat.sessionTitle = null;
     chat.sessionCustomTitle = null;
     chat.turns = [{ id: data.interaction_id ?? null, prompt: rawText, response: data.response || "", model }];
@@ -349,8 +354,11 @@ export function mountStream(chat) {
     const currentAttachments = chat.attachments.slice();
     const content = composeOutgoingContent(rawText, currentAttachments);
     if (!chat.conversationKey) {
-      chat.conversationKey = chat.draftConversationKey ?? newConversationKey();
-      chat.draftConversationKey = null;
+      chat.conversationKey = newConversationKey();
+      chat.resetSettingsBaseline();
+      const { mode, alias, engine, place } = chat.selection;
+      chat.lastRunTarget = { mode, name: alias ?? engine, place };
+      savePreferredModel(chat.selection.alias ?? chat.selection.engine);
       chat.sessionTitle = derivePromptTitle(rawText) || chat.conversationKey;
       replaceChatHash(chat.conversationKey);
     }

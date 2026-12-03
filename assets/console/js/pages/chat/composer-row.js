@@ -1,7 +1,7 @@
 // 入力欄の選択チップとポップオーバー。
 import { el } from "../../core/dom.js";
 import {
-  SELECTION_MODE, chipLabels, chooseAlias, chooseApproval, chooseEffort, chooseEngine, choosePlace, chooseToolset,
+  SELECTION_MODE, chipLabels, chooseAlias, chooseApproval, chooseEffort, chooseEngine, chooseFolder, choosePlace, chooseToolset,
   effortStepsFor, engineGroups, savedGroups,
 } from "./selection/selection-model.js";
 
@@ -9,7 +9,7 @@ const TITLES = { engine: "Engine", toolset: "Toolset", place: "Place", folder: "
 
 function option(label, selected, onClick, { reason, disabled } = {}) {
   return el("button", {
-    type: "button", class: "chat-selection-option", "aria-pressed": String(selected),
+    type: "button", class: "chat-selection-option", role: "radio", "aria-checked": String(selected),
     disabled, onclick: onClick,
   }, label, reason && el("small", { class: "muted" }, reason));
 }
@@ -21,7 +21,7 @@ function group(title, options) {
 function enginePicker(chat, apply) {
   const { selection, catalog, tags } = chat;
   const search = el("input", { type: "search", class: "input", placeholder: "Search models", "aria-label": "Search models" });
-  const list = el("div", { class: "chat-selection-list" });
+  const list = el("div", { class: "chat-selection-list", role: "radiogroup", "aria-label": "Models" });
   const groups = engineGroups(catalog, selection.place);
   const visible = groups.filter(({ engines }) => engines.some((engine) => !engine.disabled));
   const hidden = groups.length - visible.length;
@@ -47,8 +47,8 @@ function enginePicker(chat, apply) {
   const steps = effortStepsFor(catalog, selection.alias ?? selection.engine);
   return [
     search, list,
-    hidden ? el("p", { class: "small muted" }, `${hidden} providers need a login on ${machine}`) : null,
-    steps.length ? el("div", { class: "chat-selection-effort", role: "group", "aria-label": "Reasoning effort" },
+    hidden ? el("p", { class: "small muted" }, `${hidden === 1 ? "1 provider needs" : `${hidden} providers need`} a login on ${machine}`) : null,
+    steps.length ? el("div", { class: "chat-selection-effort", role: "radiogroup", "aria-label": "Reasoning effort" },
       el("span", { class: "muted" }, "Effort"),
       steps.map((step) => option(step, selection.effort === step, () => apply(chooseEffort, step)))) : null,
   ];
@@ -66,6 +66,17 @@ const PICKERS = {
   place({ catalog, selection }, apply) {
     return (catalog.places ?? []).map(({ name }) => option(name, selection.place === name, () => apply(choosePlace, name)));
   },
+  folder({ selection }, apply) {
+    const input = el("input", { type: "text", class: "input", "aria-label": "Folder path", value: selection.folder ?? "" });
+    const applyPath = () => apply(chooseFolder, input.value);
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      return applyPath();
+    });
+    return [input, el("button", { type: "button", class: "btn btn-sm", onclick: applyPath }, "Apply")];
+  },
   approval({ catalog, selection }, apply) {
     return (catalog.presets ?? []).filter(({ ceiling }) => ceiling !== "full" || catalog.allow_full === true)
       .map(({ id, label }) => option(label, selection.approval === id, () => apply(chooseApproval, id)));
@@ -77,10 +88,38 @@ export function mountSelectionRow(chat, onChange) {
   const chips = {};
   let active = null;
 
+  function positionPopup() {
+    const { panel, slot } = active;
+    const anchor = slot.getBoundingClientRect?.();
+    if (!anchor) return;
+    const stage = row.closest(".chat-stage").getBoundingClientRect();
+    const viewport = document.documentElement;
+    const leftBound = Math.max(0, stage.left) + 8;
+    const rightBound = Math.min(viewport.clientWidth, stage.right) - 8;
+    const above = anchor.top - Math.max(0, stage.top) - 8;
+    const below = Math.min(viewport.clientHeight, stage.bottom) - anchor.bottom - 8;
+    panel.style.setProperty("--chat-popup-width", `${Math.max(0, rightBound - leftBound)}px`);
+    panel.style.maxHeight = "";
+    const { width, height } = panel.getBoundingClientRect();
+    const openBelow = height > above && below > above;
+    const availableHeight = openBelow ? below : above;
+    panel.style.maxHeight = `min(380px, 50vh, ${Math.max(0, availableHeight)}px)`;
+    panel.style.top = openBelow ? "calc(100% + 8px)" : "auto";
+    panel.style.bottom = openBelow ? "auto" : "calc(100% + 8px)";
+    const preferredLeft = anchor.left + width > rightBound ? anchor.right - width : anchor.left;
+    panel.style.left = `${Math.max(leftBound, Math.min(preferredLeft, rightBound - width)) - anchor.left}px`;
+  }
+
+  function onOutsidePointer(event) {
+    if (!active.slot.contains(event.target)) dismiss();
+  }
+
   function dismiss() {
     if (!active) return null;
     const { chip, panel } = active;
     active = null;
+    document.removeEventListener("pointerdown", onOutsidePointer, true);
+    globalThis.removeEventListener?.("resize", positionPopup);
     panel.remove();
     chip.setAttribute("aria-expanded", "false");
     return chip;
@@ -100,8 +139,11 @@ export function mountSelectionRow(chat, onChange) {
       close();
       return onChange(next);
     };
+    const options = PICKERS[key](chat, apply);
+    const content = key === "engine" || key === "folder" ? options
+      : el("div", { role: "radiogroup", "aria-label": TITLES[key] }, options);
     const panel = el("div", { class: "chat-selection-popup", role: "dialog", "aria-label": TITLES[key], tabindex: "-1" },
-      el("strong", {}, TITLES[key]), PICKERS[key](chat, apply));
+      el("strong", {}, TITLES[key]), content);
     panel.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -111,7 +153,7 @@ export function mountSelectionRow(chat, onChange) {
       }
       if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
       if (event.target?.type === "search" && ["ArrowLeft", "ArrowRight"].includes(event.key)) return;
-      const buttons = Array.from(panel.querySelectorAll("button")).filter((button) => !button.disabled);
+      const buttons = Array.from(panel.querySelectorAll("button")).filter((button) => !button.disabled && button.getAttribute("role") === "radio");
       if (!buttons.length) return;
       event.preventDefault();
       const current = buttons.indexOf(document.activeElement);
@@ -123,9 +165,13 @@ export function mountSelectionRow(chat, onChange) {
       if (active?.panel === panel && event.relatedTarget && !slot.contains(event.relatedTarget)) dismiss();
     });
     slot.append(panel);
-    active = { chip, panel };
+    active = { chip, panel, slot };
+    positionPopup();
+    document.addEventListener("pointerdown", onOutsidePointer, true);
+    globalThis.addEventListener?.("resize", positionPopup);
     chip.setAttribute("aria-expanded", "true");
-    (panel.querySelector("input") ?? Array.from(panel.querySelectorAll("button")).find((button) => !button.disabled) ?? panel).focus();
+    const enabled = Array.from(panel.querySelectorAll("button")).filter((button) => !button.disabled);
+    (panel.querySelector("input") ?? enabled.find((button) => button.getAttribute("aria-checked") === "true") ?? enabled[0] ?? panel).focus();
   }
 
   for (const key of Object.keys(TITLES)) {

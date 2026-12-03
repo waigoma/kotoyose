@@ -9,6 +9,8 @@ import { renderHistoricalTurn } from "./timeline.js";
 import { isCancelledTurn, partitionHistoryTurns } from "./turn-status.js";
 import { turnStore } from "./turn-store.js";
 
+import { requestFields, runTargetForModel, SELECTION_MODE } from "./selection/selection-model.js";
+
 export function mountConversation(chat) {
   const titleNode = el("h1", { class: "chat-title" }, "New chat");
   chat.titleWrap = el("div", { class: "chat-title-wrap" }, titleNode);
@@ -27,7 +29,11 @@ export function mountConversation(chat) {
   chat.shouldForkOnSend = function() {
     if (!chat.conversationKey || !chat.turns.length) return false;
     if (chat.conversationKey.startsWith("import:")) return true;
-    return Boolean(chat.sessionLastModel && chat.requestModel() && chat.sessionLastModel !== chat.requestModel());
+    const previous = chat.lastRunTarget ?? runTargetForModel(chat.sessionLastModel, chat.catalog);
+    const { mode, engine, alias, place } = chat.selection;
+    const name = mode === SELECTION_MODE.ALIAS ? alias : engine;
+    return Boolean(previous && chat.requestModel()
+      && (previous.mode !== mode || previous.name !== name || previous.place !== place));
   };
 
   chat.syncHandoffBanner = async function() {
@@ -42,7 +48,7 @@ export function mountConversation(chat) {
     const isImport = chat.conversationKey.startsWith("import:");
     const summary = el("span", { class: "small" }, isImport
       ? `Imported conversation — sending will fork context onto ${chat.requestModel()}.`
-      : `Model switched (${chat.sessionLastModel} → ${chat.requestModel()}) — sending will fork context into a new conversation.`);
+      : `Run target changed (${chat.sessionLastModel} → ${chat.requestModel()}) — sending will fork context into a new conversation.`);
     const detail = el("span", { class: "small muted mono" }, "Checking handoff…");
     chat.handoffBanner.replaceChildren(summary, detail);
     chat.handoffBanner.hidden = false;
@@ -53,7 +59,7 @@ export function mountConversation(chat) {
         source_conversation_key: chat.conversationKey,
         source_provider: chat.sourceProvider,
         source_runtime_session_id: chat.sourceRuntimeSessionId,
-        model: chat.requestModel(),
+        ...requestFields(chat.selection),
       });
       if (!chat.isAlive() || rev !== handoffRevision) return;
       if (preview.policy_blocked_reason) {
@@ -362,15 +368,16 @@ export function mountConversation(chat) {
 
   chat.resetToNewChat = function() {
     chat.conversationKey = null;
-    chat.draftConversationKey = null;
     chat.sourceProvider = null;
     chat.sourceRuntimeSessionId = null;
     chat.sessionTitle = null;
     chat.sessionCustomTitle = null;
     chat.sessionLastModel = null;
+    chat.lastRunTarget = null;
     chat.turns = [];
     chat.attachments = [];
     chat.selection = chat.initialSelection();
+    chat.resetSettingsBaseline();
     turnStore.setOpenConversation(null);
     chat.bindLiveTurn?.(null);
     chat.resetPanels?.();

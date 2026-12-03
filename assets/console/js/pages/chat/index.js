@@ -182,6 +182,7 @@ export async function renderChat(main, { config, rest }) {
             ? { ...settings, alias: liveAlias } : settings,
           rawTurns,
         );
+        chat.resetSettingsBaseline();
         chat.loadingSelection = false;
         chat.syncSelectionRow();
         chat.renderAttachments();

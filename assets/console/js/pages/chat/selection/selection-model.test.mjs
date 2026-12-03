@@ -333,14 +333,14 @@ test("chip_labels", () => {
     place: "host", folder: "/work/repo", effort: "low", approval: "edit-auto-ask", project: null,
   };
   assert.deepEqual(chipLabels(compose, catalog), {
-    engine: "gpt-6.2-sol · low",
+    engine: "Codex gpt-6.2-sol · low",
     toolset: "No toolset",
     place: "host",
     folder: "/work/repo",
     approval: "Auto edit, ask for the rest",
   });
   assert.deepEqual(chipLabels({ ...compose, toolset: "coding", effort: null, folder: null, approval: "read-only" }, catalog), {
-    engine: "gpt-6.2-sol",
+    engine: "Codex gpt-6.2-sol",
     toolset: "coding",
     place: "host",
     folder: "/work",

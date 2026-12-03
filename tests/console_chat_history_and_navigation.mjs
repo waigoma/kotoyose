@@ -2,7 +2,8 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
+import { withChatCatalog } from "./support/chat-catalog.mjs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { installFakeDom, flush } from "./support/fake-dom.mjs";
@@ -41,6 +42,7 @@ const config = {
   },
   pools: {},
 };
+const test = withChatCatalog(nodeTest, api, config);
 
 function resetMocks() {
   globalThis.sessionStorage.clear();
@@ -486,7 +488,6 @@ test("G6_header_renders_identically_live_and_after_reload", async () => {
 
   const stream = createControlledStream("t-g6-hdr");
   api.chatStream = async () => stream.response;
-  const loadCatalog = api.componentsCatalog;
   api.componentsCatalog = async () => ({
     aliases: [{ name: "local-claude", driver: "claude.agent-sdk" }],
     effort_steps: { "claude.agent-sdk": ["low", "high"] },
@@ -539,5 +540,4 @@ test("G6_header_renders_identically_live_and_after_reload", async () => {
   const chatCss = readFileSync(join(consoleDir, "css/pages/chat.css"), "utf8");
   assert.match(chatCss, /\.chat-title\s*\{[^}]*max-width:\s*38ch;/, ".chat-title must use a definite max-width so flexbox intrinsic sizing does not vary with string length");
   assert.match(chatCss, /\.chat-header-settings\[hidden\]\s*\{\s*display:\s*none;\s*\}/, "Hidden settings container must not occupy flex space");
-  api.componentsCatalog = loadCatalog;
 });
