@@ -74,3 +74,26 @@ client の経路では `max_surface: full` と `allow_full: true` の両方が�
 
 v2 の Host は委譲先の参照と循環を検証しますが、委譲を実行する機能を提供していません。
 v1 の移行で組み込みの委譲 MCP を使っていた場合は、移行の警告が出ます。
+
+## 11. 部品を使うと 2.1 に戻せない
+
+`engines`、`toolsets`、`places`、`compose` の alias、alias の `approval_preset` のいずれかがあると、2.1.x は設定を拒否します。
+2.2 の管理 API は、初めて部品を書くときに元の `config.yml` を `config.yml.v2.1.bak` へ一度だけ複製します。
+手で編集して部品を足した場合は複製されません。
+
+**対処**: 手で編集する前に `config.yml` を複製します。戻すときは `config.yml.v2.1.bak` を `config.yml` に戻します。
+
+## 12. compose の接続が決まらない
+
+engine の `connections` がなく、同じ `provider` で place の機械に合う接続が複数あると、検証が候補名を挙げて失敗します。
+0 件のときは「no connection for engine ... on place ...」になります。
+
+**対処**: `engines.<名前>.connections` に接続を優先順で書きます。`child:<slug>` の place には `on: child:<slug>` の接続が必要です。
+
+## 13. 承認プリセットは旧形式の alias と判定が違う
+
+`approval_preset` を持つ alias と Console の組み合わせは、道具を read / edit / execute / other に分けて判定します (`delete` と `move` は edit、`think` は read)。
+`approval_preset` のない alias は従来の種別単位の判定のままです。
+Codex の `workspace-write` では、承認したコマンドがネットワークを使えません。
+
+**対処**: ネットワークが必要な作業には `full` を使います。

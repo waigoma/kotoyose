@@ -2,7 +2,7 @@
 
 ## 2.2.0 (unreleased)
 
-Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から切り離して画面移動後も実行を継続できるようにしました。ツールの入出力と差分・思考内容・トークン内訳の可視化、セッション設定と会話全体の削除、承認待機タイムアウト設定を追加しています。`2.1.x` へダウングレードする場合は「アップグレード / ロールバック時の注意」を確認してください。
+Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から切り離して画面移動後も実行を継続できるようにしました。ツールの入出力と差分・思考内容・トークン内訳の可視化、セッション設定と会話全体の削除、承認待機タイムアウト設定を追加しています。さらに v2.2 T2 として、alias の中身を engine・toolset・place の部品に分けて独立に選べるようにし、承認を 5 つのプリセットで決める形にしました。Console の入力欄の下に選択の列を置き、プロジェクト、タグ、Child のフォルダ参照を追加しています。`2.1.x` へダウングレードする場合は「アップグレード / ロールバック時の注意」を確認してください。
 
 ### 破壊的変更・挙動の変更
 
@@ -11,6 +11,12 @@ Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から�
 - **`/v1/chat/completions` のチャンク配信**: 伏せ字処理が保留しているテキストの末尾をツールや承認のイベントに先立って配信します。テキストの内容は同一で、標準チャンクの分割や配信タイミングが変わる場合があります。
 - **`/v1` セッション一覧と詳細の集計変更**: `GET /v1/sessions` では、`runtime_session_id` を持たない停止済み／失敗済みインタラクションを同じ会話の最新ランタイムグループへ折りたたみます。また、`runtime_session_id`（または `claude_session_id`）や `provider` を指定したセッション詳細取得では既定でサブエージェント行を除外し、`include_subagents=true` を付けた場合のみ含めます。
 - **デタッチされた pool ターンのヘッダー**: pool を指定したデタッチターンでは、応答開始時に候補が未確定であるため `x-resolved-model` レスポンスヘッダーを送信しません。解決後のモデル名は `GET /admin/chat/turns` の `resolved_model` と後続チャンクから取得できます。
+- **セッション設定 `PUT /admin/sessions/settings` は部分更新になりました**: 送ったキーだけを更新し、省略したキーは保持します。`null` を送ったキーは消去します。以前は送った内容で全体を置き換えていました。対象のキーは `cwd`、`reasoning_effort`、`project`、`alias`、`engine`、`toolset`、`place`、`approval` です。ターン開始時の設定保存も同じ規則です。Console は変更したキーだけを送ります。
+- **Console の Fork & Send はストリーミングのターンとして実行します**: 実行先 (engine、alias、place) を変えて送ると、Console はまず `POST /admin/sessions/handoff-preview` で引き継ぎ要約を作り、新しい会話キーで通常のチャットと同じ経路 (`POST /admin/chat/completions`) にターンを流します。承認ルールが `Ask` のプリセットでも承認カードが出ます。`POST /admin/sessions/continue` と `POST /v1/sessions/continue` はそのままで、API の呼び出し元には変更がありません。toolset、承認、effort、フォルダの変更では fork せず、同じ会話の次のターンに反映します。
+- **alias 名の予約**: `adhoc:` または `adhoc.` で始まる alias 名・pool 名は検証で拒否します。Console の一時的な組み合わせが内部で使う名前です。該当する名前を使っている設定は、更新前に改名してください。
+- **pool の会話キー**: pool の会話キーは、クールダウン中を除いた先頭ではなく、設定上の先頭の候補から決めます。
+- **context window の補完**: provider が `context_window` を報告しないとき、provider キー (`connection.provider`、なければ driver 名) とモデルが `engines` の定義と一致する alias の使用率は、engine の `context_window` で補います。複数の engine が一致する場合は最小の値を使います。
+- **旧形式の alias の承認は変わりません**: `approval_preset` を持たない alias は、従来どおり `surface` と `approval` で判定します。道具の種別 (`think`、`delete`、`move` など) の扱いも以前と同じです。新しい分類表は、`approval_preset` を使う alias と Console の組み合わせにだけ適用します。
 
 ### アップグレード / ロールバック時の注意
 
@@ -19,6 +25,9 @@ Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から�
 ```sql
 UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 ```
+- **2.1 が読めなくなる設定**: `config.yml` に `engines`、`toolsets`、`places` のいずれか、`compose` 形式の alias、または alias の `approval_preset` があると、2.1.x は未知のキーとして設定を拒否し、起動しません。2.2 の管理 API (Console を含む) は、こうした設定を初めて書く前に、元の `config.yml` を同じディレクトリの `config.yml.v2.1.bak` (権限 `0600`) へ一度だけ複製します。既にあるときは上書きしません。ロールバックでは `config.yml.v2.1.bak` を `config.yml` に戻してから 2.1.x を起動してください。退避後に行った設定変更は失われます。`config.yml` を手で編集して部品を追加した場合は退避が作られないため、自分で複製してください。
+- **データベース**: 2.2 の追加はすべて `IF NOT EXISTS` による追加で、プロジェクト、タグ、最近使ったフォルダの各テーブルと、セッション設定の列 (`project`、`alias`、`engine`、`toolset`、`place`、`approval`、`approval_grants`) です。2.1.x は読まないため、ロールバックで削除する必要はありません。上の `provider` の SQL は引き続き必要です。
+- **v2.1 の設定から部品へ移す補助**: `kotoyose-cli suggest-components <config.yml>` は、既存の alias から engine・place・toolset と、alias ごとの `compose` の案を YAML で標準出力へ出します。ファイルは書き換えません。名前は機械的に付けるため、必要に応じて手で直してください。alias を `compose` 形式へ書き換えなくても、既存の alias はそのまま動きます。
 
 ### Console Chat とデタッチ実行
 
@@ -33,6 +42,29 @@ UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 
 - **ツールの入出力と差分**: `TurnEvent::ToolCall` に `input`、`TurnEvent::ToolResult` に `output`（テキスト・差分・`truncated` フラグ）、`TurnEvent::Usage` に `context_tokens` / `context_window` を追加しました。全文字列は既存の `output_guard` による伏せ字処理とサイズ上限（入力・出力の各文字列 64 KiB、シリアライズ済み入力・差分それぞれの合計 256 KiB）を適用し、ライブ表示と履歴表示の両方で差分・折りたたみ付き出力を描画します。Child の上限を超えるフレームはツールの詳細を省略して実行を続けます。`timeline.js` のイベント照合キー不整合と `thinking_delta` の分割表示も修正しました。
 - **テキストブロック境界**: `TurnEvent::TextDelta` に任意フィールド `block` を追加し、拡張ストリームではブロック切替時に `event: kotoyose` の `text_block_start` フレームを配信します。`/v1/chat/completions` の標準 OpenAI チャンク形式は従来どおり変わりません。
+
+### コンポーネント (engine / toolset / place) と承認プリセット
+
+- **設定の部品**: `config.yml` に `engines` (provider、model、既定の `effort`、選べる `efforts`、`context_window`、`connections`)、`toolsets` (prompt、MCP、skill、`skills_mode`、`delegates`、既定の `approval` プリセット)、`places` (`on: host` または `child:<name>`、`isolation`、`cwd`、`roots`) を追加しました。alias は従来の平たい形のままでも、`compose: {engine, toolset?, place, approval?}` の形でも書けます。`compose` の alias は `description`、`timeout_seconds`、`fixed_conversation_key` だけを併記でき、平たい項目とは混在できません。メモリ上で平たい alias に展開するため、`/v1` の呼び出し名と挙動は変わりません。Console の Engines / Toolsets / Places ページと Aliases の編集フォームから編集できます。
+- **接続の選び方**: engine の `connections` があれば、その順で place の機械に合う最初の接続を使います。省略時は、`connection.provider` (なければ driver 名) が engine の `provider` と等しく、place の機械に合う接続が 1 つだけのときにそれを使います。0 件または複数のときは候補の名前を付けたエラーになります。`host` は接続の `on: local` / `isolated`、`child:<name>` は `on: child:<name>` に対応します。`child` の place は `isolation: isolated` にできません。
+- **承認プリセット**: 固定の 5 つ (`read-only`、`edit-auto`、`edit-auto-ask`、`ask-all`、`full`) から選びます。既定は `edit-auto-ask` です。alias には `approval_preset` を直接書け、書いたときは `surface` と `approval` より優先します。道具は read (`read`、`search`、`think`)、edit (`edit`、`write`、`delete`、`move`)、execute (`execute`)、other (それ以外。MCP や web を含む) の 4 分類で、分類ごとに許可・確認・拒否が決まります。プリセットの上限 (`ceiling`) は、従来の `surface` と同じ位置でサンドボックスと client の `max_surface` / `allow_full` に使われます。
+- **Codex の `approvalPolicy`**: プリセットではすべて許可のとき `never`、read の確認があるとき `on-request`、それ以外 (拒否や read 以外の確認がある) は `untrusted` を渡します。`untrusted` では runtime が規則から許可・拒否を答えるため、拒否も強制されます。`workspace-write` の Codex で承認したコマンドはネットワークなしで動きます。ネットワークが必要なセッションは `full` を選んでください。
+- **「このセッション中は許可」**: 承認カードに `Allow for this session` を追加しました (`POST /admin/chat/approvals/{id}` の `decision: "allow_for_session"`)。その分類の「確認」だけを許可に変え、拒否や上限は広げません。許可はセッション設定の `approval_grants` に保存され、そのセッションのプリセットを変えると消えます。`/v1/chat/approvals/{id}` は `allow_for_session` を `422` で拒否し、旧形式の alias のターンへの `allow_for_session` も `422` です。Child のターンでは Host が許可・拒否を判断し、確認だけを Child に回します。`allow_for_session` は Child には `allow_once` として渡すため、Child の更新は不要です。
+- **Console の組み合わせ**: `POST /admin/chat/completions` の `selection` (`engine`、`toolset`、`place`、`approval`、`project`) で、保存していない組み合わせをそのターンだけ実行できます。サーバーは `adhoc:<engine>/<toolset または ->/<place>` という一時 alias をそのリクエストの設定にだけ作り、保存も client への公開もしません。engine、toolset、place を変えると同じ会話でも新しいランタイムセッションになります。`engine` を指定せずに `approval` だけ送ると、選んだ alias (pool の候補を含む) の承認プリセットを上書きします。`/v1/chat/completions` は `selection` を無視します。解決できない組み合わせは、理由を付けた `422` を返します。
+- **コンポーネントの管理 API**: `GET /admin/components/catalog` (プリセット表、道具の分類、effort の段階、engine × place の解決結果、タグの上限)、`/admin/engines`、`/admin/toolsets`、`/admin/places` の一覧と `PUT` / `DELETE`。
+
+### Console の入力欄・プロジェクト・タグ
+
+- **入力欄の選択列**: 入力欄の下に Engine (provider ごとのモデルと effort)・Toolset・Place・Folder・Approval の 5 つのチップを置きました。選択が解決できないときは理由を表示して送信を止めます。ログインのない provider は一覧に出さず、「N providers need a login on <machine>」の 1 行だけを表示します。狭い画面ではチップを横にスクロールし、サイドバーはドロワーになります。ヘッダーの `⋯` メニューに `Rename`、`Move to project`、`Delete` をまとめました。
+- **フォルダの選択**: Folder は最近使ったフォルダ (`GET /admin/places/{name}/folders/recent`) と、place の `roots` の内側を辿る一覧 (`GET /admin/places/{name}/folders?path=...`) と新規作成 (`POST /admin/places/{name}/folders`) から選びます。`roots` のない place は一覧と作成を `409` で拒否します (最近のフォルダは取得できます)。`roots` の外へはたどれません。
+- **プロジェクト**: 名前、ラベル、place、フォルダ、既定の engine・toolset・承認、ピン留め、並び順を持ちます (`GET /admin/projects`、`PUT` / `DELETE /admin/projects/{name}`)。保存時にフォルダが無ければ place の `roots` の内側に作ります。削除してもセッションは消えず、プロジェクトから外れるだけです。サイドバーはプロジェクトごとにまとめ、ピン留めを上の `Pinned` に出します。
+- **タグ**: MCP、prompt、skill、toolset、alias に自由なタグを付けられ、一覧の絞り込みと並べ替えに使えます (`GET /admin/tags`、`PUT /admin/tags/{kind}/{name}`)。1 件 1〜32 文字、カンマと制御文字は不可、1 項目 16 件まで、大文字小文字を区別せず重複を除きます。項目の削除と MCP・prompt・skill の改名にはタグが追従します。`config.yml` を手で編集して alias 名を変えた場合は、タグが残らず付け直しになります。
+- **MCP・prompt・skill の改名**: toolset が参照している名前を改名しても、同じ設定の書き込みで `toolsets` の参照を書き換えるため、拒否されません。
+- **設定の書き込み**: すべての設定の書き込みは、展開、検証、バックアップ、保存を 1 つの経路で行います。`GET /admin/config` は `compose` の alias に、展開後の平たい形を読み取り専用の `expanded` で付けます。
+
+### Child
+
+- **フォルダ参照**: Child のプロトコル (`2` のまま) に機能 `folders/1` と `folder_list` / `folder_create` のフレームを追加しました。Host はこの機能を申告した Child にだけ送ります。古い Child への参照は `409` になり、Console は「Update the Child to browse folders」と表示して、パスの手入力を使います。フォルダを辿れるのは Child の `workspace_roots` と place の `roots` の両方の内側です。
 
 ## 2.1.0 (2026-12-02)
 

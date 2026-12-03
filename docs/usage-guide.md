@@ -95,6 +95,36 @@ Host (`local` / `isolated`) の実行で `no_training` 以外の接続には、w
 Host の実行では、`cwd`、各 root、認証の `config_dir` / `home` の単独の `~` と先頭の `~/` をサーバーの `HOME` に展開します。
 API key の値は YAML に直接書かず、`auth.secret` の secret 名または `auth.env` の環境変数名を使います。
 
+### 部品 (`engines` / `toolsets` / `places`) と `compose` (v2.2)
+
+alias の中身を、独立に選べる 3 つの部品に分けて書けます。従来の平たい alias は、そのまま使えます。
+
+| セクション | 主なキー |
+| --- | --- |
+| `engines` | `provider`、`model` (必須)。`label`、`description`、`effort` (既定の推論 effort)、`efforts` (選べる段階を絞る)、`context_window`、`connections` (候補の接続名を優先順に) |
+| `toolsets` | `prompts`、`mcps`、`skills`、`skills_mode` (`index` / `inline`)、`delegates`、`approval` (既定の承認プリセット)、`description` |
+| `places` | `on` (`host` または `child:<name>`、必須)、`isolation` (`local` / `isolated`。`isolated` は `host` だけ)、`cwd`、`roots`、`description` |
+
+```yaml
+engines:
+  sonnet: {provider: claude, model: example-claude, effort: medium}
+toolsets:
+  coding: {prompts: [example-prompt], approval: edit-auto-ask}
+places:
+  host: {on: host, cwd: /srv/workspaces/example, roots: [/srv/workspaces]}
+aliases:
+  coding-sonnet:
+    compose: {engine: sonnet, toolset: coding, place: host}
+    description: 実装用
+```
+
+- `compose` の alias は `compose: {engine, toolset?, place, approval?}` と、`description`、`timeout_seconds`、`fixed_conversation_key` だけを持てます。平たい項目 (`connection` など) とは同居できません。
+- 接続は、engine の `connections` があればその順で place の機械に合う最初のものを使います。省略時は `connection.provider` (なければ driver 名) が engine の `provider` と等しく、place の機械に合うものが 1 つだけのときに選びます。0 件または複数のときは検証が候補名を付けて失敗するので、`connections` を書いてください。
+- `host` の place は `on: local` / `isolated` の接続、`child:<name>` の place は `on: child:<name>` の接続に対応します。
+- alias には `approval_preset` (`read-only`、`edit-auto`、`edit-auto-ask`、`ask-all`、`full`) も直接書けます。書くと `surface` と `approval` より優先します。
+- `adhoc:` と `adhoc.` で始まる alias 名・pool 名は予約済みで、使えません。
+- 既存の設定から部品の案を作るには、`kotoyose-cli suggest-components config.yml` を使います。engine・place・toolset と alias ごとの `compose` の案を YAML で出力するだけで、ファイルは書き換えません。
+
 ### 隔離実行のサブスク認証
 
 Console の Providers で隔離実行の接続に Kotoyose 専用の `config_dir` を設定します。
@@ -172,7 +202,7 @@ v1 の実行 API (`/v1/executions` と `/v1/capabilities`) は v2.0.0 では公�
 
 Console の **Chat** (`#/chat`) は、alias や combo を選んで対話・ツール実行・承認を行える開発者向け画面です。
 
-> 注意: 現在の Console Chat は PC ブラウザ向けレイアウトです。スマートフォン向けのレイアウト対応は **v2.2 T2** で追加予定です。
+入力欄の下の選択列、プロジェクト付きのサイドバー、スマートフォン向けのレイアウト (狭い画面ではサイドバーがドロワーになり、チップが横にスクロールします) は v2.2 T2 で追加しました。
 
 ### タブ (`Chat` / `Trajectory` / `Context`)
 
@@ -206,6 +236,72 @@ Chat ヘッダーの `Delete` → `Confirm delete`（`DELETE /admin/sessions/{co
 入力欄の下にあるステータスバーには、ターン数 (`turns`)、ツール呼び出し回数 (`steps`)、直近ターンの生成速度 (`tok/s`、最初のトークンから完了まで 0.5 秒以上の場合)、セッション合計トークン数 (`tokens` / `cached`)、キャッシュヒット率 (`cache %` = `cache_read / (input + cache_read + cache_write)`)、コンテキスト占有率 (`◔ %`) を表示します。
 
 `Context` タブに **Context window unknown**（ステータスバーのツールチップに `(window unknown)`）と表示される場合、provider から現在の `context_tokens` は取得できたものの、`context_window`（上限値）が不明であることを意味します。Kotoyose は不明な上限値を推測や `0` で補完しないため、使用率と円グラフは `—` のまま表示されます。
+
+### 入力欄の選択列 (v2.2)
+
+入力欄の下に 5 つのチップが並びます。各チップを押すとポップオーバーが開きます。選んだ内容は会話ごとに保存され、開き直しても復元します。
+
+| チップ | 選ぶもの |
+| --- | --- |
+| Engine | provider ごとのモデルと、推論 effort の段階。保存した alias も `Saved` に並び、alias を選ぶとその alias をそのまま使います。選んだ place の機械にログインのない provider は一覧に出さず、`N providers need a login on <machine>` と 1 行だけ表示します |
+| Toolset | `No toolset` または `toolsets` のどれか。alias を選んだ間は alias の内容を表示するだけで変更できません |
+| Place | `places` のどれか |
+| Folder | 作業フォルダ。`Recent folders` (最近使ったもの)、place の `roots` の内側をたどる一覧、`New folder`、パスの手入力 (`Type a path`) |
+| Approval | 承認プリセット (下記) |
+
+- **解決できない組み合わせ**: engine を消した、Child が落ちている、place の `roots` を狭めたなどで選択が成り立たないと、チップの下に理由を表示して `Send` を止めます。サーバーも同じ理由を付けた `422` を返し、黙って別の組み合わせに置き換えることはありません。
+- **一時的な組み合わせ**: alias を選ばず engine・toolset・place で組んだターンは、サーバー内の一時 alias (`adhoc:<engine>/<toolset または ->/<place>`) として実行され、`config.yml` には保存されません。保存したいときは Aliases で `compose` の alias を作ります。
+- **Fork & Send**: engine (alias を選んでいる場合は alias)・place のどれかを変えて送ると、`Send` が `Fork & Send` に変わり、元の会話の要約を引き継いだ新しい会話としてストリーミングで実行します。toolset、承認、effort、フォルダの変更では fork せず、同じ会話の次のターンから反映します。
+- **フォルダの範囲**: 一覧をたどれるのは place の `roots` の内側だけです。`roots` のない place では、一覧と作成が使えません。Child の place では、Child 側の `workspace_roots` との共通部分だけをたどれます。Child が古くてフォルダ参照に対応しないときは `Update the Child to browse folders` と表示し、パスの手入力を使います。
+
+### 承認プリセットと「このセッション中は許可」
+
+承認は 5 つの固定プリセットから選びます。各プリセットは、道具の分類ごとに許可・確認・拒否を決めます。
+
+| プリセット (`id`) | 表示名 | read | edit | execute | other | 上限 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `read-only` | Read only | 許可 | 拒否 | 拒否 | 拒否 | read |
+| `edit-auto` | Auto edit, no commands | 許可 | 許可 | 拒否 | 拒否 | write |
+| `edit-auto-ask` (既定) | Auto edit, ask for the rest | 許可 | 許可 | 確認 | 確認 | write |
+| `ask-all` | Ask for everything but reads | 許可 | 確認 | 確認 | 確認 | write |
+| `full` | Allow everything | 許可 | 許可 | 許可 | 許可 | full |
+
+- 分類は、`read` / `search` / `think` が read、`edit` / `write` / `delete` / `move` が edit、`execute` が execute、それ以外 (MCP、web など) が other です。
+- 上限は、従来の `surface` と同じ位置で provider のサンドボックスを決めます。プリセットが確認や拒否を決めても、上限を超える権限は与えません。client の `max_surface` と `allow_full` も従来どおり上限です。
+- 既定のプリセットは、選択列、toolset の `approval`、compose alias の `approval`、alias の `approval_preset` の順に、より具体的な指定が優先されます。何も指定しなければ `edit-auto-ask` です。
+- 承認カードの `Allow for this session` を押すと、その分類の「確認」が、このセッションの間は許可になります。拒否と上限は変わりません。許可はセッションに保存され、セッションのプリセットを変えると消えます。`Allow once` / `Reject once` は従来どおりです。
+- 旧形式の alias (`approval_preset` なし) は従来どおり `surface` と `approval` で判定し、`Allow for this session` は出せません。API キー経路 (`/v1/chat/approvals/{id}`) も `allow_for_session` を受け付けません。
+- Codex では、`workspace-write` の下で承認したコマンドはネットワークを使えません。ネットワークが必要な作業は `Allow everything` を選びます。
+- Child のターンでも同じプリセットで動きます。Host が許可・拒否を判断し、確認が必要なものだけを Child に回すため、Child の更新は不要です。
+
+### プロジェクトとサイドバー
+
+サイドバーは会話をプロジェクトごとにまとめます。ピン留めしたプロジェクトは上の `Pinned` に出ます。`New project` で作り、各プロジェクトのメニューから `Edit`、`Pin` / `Unpin`、`Move up` / `Move down` ができます。
+
+- プロジェクトは、名前 (英数字と `-` `_` `.`)、ラベル、place、フォルダ、既定の engine・toolset・承認を持ちます。プロジェクトを選んだ会話は、これらを初期値として使います。
+- フォルダが存在しなければ、保存時に place の `roots` の内側に作ります。`roots` の外や、`roots` のない place では保存できません。Child の place では、Child が接続中のときだけ保存できます。
+- ヘッダーの `⋯` メニューの `Move to project` で、会話を別のプロジェクトへ移せます。プロジェクトを削除しても会話は消えず、プロジェクトから外れます。
+- 検索欄 (`Search chats…`) で会話を絞り込めます。
+
+プロジェクト、タグ、最近使ったフォルダ、セッションごとの選択は PostgreSQL に保存します (未構成のインメモリでは再起動で消えます)。`engines` / `toolsets` / `places` は `config.yml` の設定です。
+
+### 部品のページ (Engines / Toolsets / Places) とタグ
+
+Console の Library に `Engines`、`Toolsets`、`Places` のページがあります。それぞれ `config.yml` の同名のセクションを編集します。保存はファイル全体を書き直し、コメントは残りません。
+
+- **Engines**: provider、モデル、既定の effort、選べる effort、context window、候補の接続。effort は接続の driver が持つ段階の中から選びます (claude は `low` `medium` `high` `xhigh` `max`、codex は `none` `minimal` `low` `medium` `high` `xhigh`、openai は `none` `minimal` `low` `medium` `high`。acp は段階を持ちません)。
+- **Toolsets**: prompt、MCP、skill、skill の渡し方、委譲先、既定の承認プリセット。MCP、prompt、skill を改名すると、`toolsets` の参照も同じ書き込みで更新します。
+- **Places**: 機械 (Host または Child)、隔離の有無、既定の `cwd`、`roots`。`Browse…` は、すでにある `roots` の内側だけをたどれます。最初の `roots` はパスを入力します。
+- **タグ**: MCP、prompt、skill、toolset、alias に自由なタグを付けられます。1 件は 1〜32 文字で、カンマと制御文字は使えません。1 項目に 16 件まで付けられ、大文字小文字を区別せず重複を除きます。各一覧でタグによる絞り込みとグループ分けができます。タグは `config.yml` ではなくデータベースに保存するため、`config.yml` のバックアップには含まれません。`config.yml` を手で編集して alias 名を変えると、タグは付け直しになります。
+
+### 2.1 へ戻すとき (ロールバック)
+
+`engines`、`toolsets`、`places`、`compose` の alias、alias の `approval_preset` のいずれかを含む `config.yml` は、2.1.x では未知のキーとして拒否され、起動できません。
+
+- 2.2 の Console や管理 API がこれらを初めて書き込むとき、書き込み前の `config.yml` を `config.yml.v2.1.bak` (同じディレクトリ、権限 `0600`) へ一度だけ複製します。すでに `config.yml.v2.1.bak` があるとき、またはディスク上の `config.yml` がすでに部品を使っているときは、複製しません。
+- ロールバックでは、2.1.x を止めて `config.yml.v2.1.bak` を `config.yml` に戻し、2.1.x を起動します。退避後に行った設定変更 (alias の追加や編集を含む) は戻りません。
+- `config.yml` を手で編集して部品を足した場合、退避は作られません。先に自分で複製してください。
+- データベースの変更は追加だけなので、そのまま 2.1.x を使えます。T1 の変更に伴う `interactions.provider` の SQL は、変更履歴の「アップグレード / ロールバック時の注意」を参照してください。
 
 ## Provider と quota
 
