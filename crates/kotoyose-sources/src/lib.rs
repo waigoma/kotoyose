@@ -15,4 +15,5 @@ pub mod policy;
 pub mod service;
 pub mod tree;
 
+pub use service::{LocalReader, SourceClient};
 pub use tree::skill_digest;

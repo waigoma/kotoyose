@@ -15,6 +15,7 @@ const JSON: &str = "application/vnd.github+json";
 const SHA: &str = "application/vnd.github.sha";
 const RAW: &str = "application/vnd.github.raw+json";
 const SHORT_SHA_LEN: usize = 7;
+const COMPARE_FILE_LIMIT: usize = 300;
 
 /// リポジトリの既定ブランチ、タグ、ブランチ、または完全な SHA をコミットに固定する。
 pub async fn resolve(
@@ -27,13 +28,15 @@ pub async fn resolve(
     let (sha, tracking) = match spec.reference.as_deref() {
         None => {
             let name = api.default_branch().await?;
-            let sha = api.branch_head(&name).await?;
+            let sha = api
+                .confirm_repo_on_404(api.branch_head(&name).await)
+                .await?;
             (sha, GithubTracking::Branch { name })
         }
         Some(reference) => match api.resolve_reference(reference).await {
             Err(SourceError::NotFound(_)) => {
                 api.metadata().await?;
-                return Err(SourceError::NotFound(format!("reference {reference}")));
+                return Err(SourceError::NotFound(format!("reference {reference}")).redacted(token));
             }
             result => result?,
         },
@@ -71,8 +74,10 @@ pub async fn raw_file(
     let segments: Vec<_> = std::iter::once("contents").chain(path.split('/')).collect();
     let mut url = api.url(&segments)?;
     url.query_pairs_mut().append_pair("ref", sha);
-    http.get(url, RAW, token, http.limits().catalog_bytes, "catalog")
-        .await
+    let result = http
+        .get(url, RAW, token, http.limits().catalog_bytes, "catalog")
+        .await;
+    api.confirm_repo_on_404(result).await
 }
 
 /// GitHub の固定版を追跡対象の現行版と比較する。フォルダ指定があれば、その配下の変更を調べる。
@@ -92,8 +97,11 @@ pub async fn check(
         GithubTracking::Branch { name } => name.clone(),
         GithubTracking::Commit => api.default_branch().await?,
     };
-    let head = api.branch_head(&branch).await?;
-    api.compare(sha, &head, spec.path.as_deref()).await
+    let head = api
+        .confirm_repo_on_404(api.branch_head(&branch).await)
+        .await?;
+    api.confirm_repo_on_404(api.compare(sha, &head, spec.path.as_deref()).await)
+        .await
 }
 
 /// 宣言された参照を最新タグと比較し、参照の指定がなければ Unpinned を返す。
@@ -157,6 +165,17 @@ impl<'a> Repository<'a> {
         }
     }
 
+    async fn confirm_repo_on_404<T>(
+        &self,
+        result: Result<T, SourceError>,
+    ) -> Result<T, SourceError> {
+        // 下位リソースの 404 は、リポジトリそのものが見えない場合にも返る。
+        if matches!(&result, Err(SourceError::NotFound(_))) {
+            self.metadata().await?;
+        }
+        result
+    }
+
     async fn default_branch(&self) -> Result<String, SourceError> {
         let metadata: Metadata =
             serde_json::from_slice(&self.metadata().await?).map_err(|_| invalid_response())?;
@@ -214,7 +233,7 @@ impl<'a> Repository<'a> {
         let name = reference.to_owned();
         match tag {
             Ok(_) => Ok((
-                self.commit_sha(reference).await?,
+                self.commit_sha(&format!("refs/tags/{reference}")).await?,
                 GithubTracking::Tag { name },
             )),
             Err(SourceError::NotFound(_)) => Ok((
@@ -238,13 +257,13 @@ impl<'a> Repository<'a> {
         let result: Comparison = self.json(self.url(&["compare", &range])?).await?;
         let changed = match path {
             None => result.ahead_by > 0,
+            // 不完全な一覧から、対象フォルダに変更がないとは判定できない。
+            Some(_) if result.truncated => true,
             Some(path) => {
                 let prefix = format!("{}/", path.trim_end_matches('/'));
-                result
-                    .files
-                    .ok_or_else(invalid_response)?
-                    .iter()
-                    .any(|file| file.filename.starts_with(&prefix))
+                let files = result.files.ok_or_else(invalid_response)?;
+                files.len() >= COMPARE_FILE_LIMIT
+                    || files.iter().any(|file| file.filename.starts_with(&prefix))
             }
         };
         Ok(if changed {
@@ -265,7 +284,7 @@ impl<'a> Repository<'a> {
             Err(SourceError::NotFound(_)) => {
                 let mut url = self.url(&["tags"])?;
                 url.query_pairs_mut().append_pair("per_page", "100");
-                let tags: Vec<Tag> = self.json(url).await?;
+                let tags: Vec<Tag> = self.confirm_repo_on_404(self.json(url).await).await?;
                 tags.into_iter()
                     .filter_map(|tag| tag_version(&tag.name).map(|version| (version, tag.name)))
                     .max_by(|(a, _), (b, _)| a.cmp_precedence(b))
@@ -309,7 +328,7 @@ fn append_segments(url: &mut Url, segments: &[&str]) -> Result<(), SourceError> 
     Ok(())
 }
 
-fn is_sha(value: &str) -> bool {
+pub(crate) fn is_sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -347,6 +366,8 @@ struct GitObject {
 #[derive(Deserialize)]
 struct Comparison {
     ahead_by: u64,
+    #[serde(default, alias = "files_truncated")]
+    truncated: bool,
     files: Option<Vec<ChangedFile>>,
 }
 

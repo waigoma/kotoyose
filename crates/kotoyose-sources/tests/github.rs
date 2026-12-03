@@ -70,7 +70,9 @@ async fn resolve_default_branch() {
 async fn resolve_tag_pins_commit_sha() {
     let (_server, http) = upstream(&[
         ("/git/ref/tags/release/1.x", "{}"),
-        ("/commits/release%2F1.x", SHA),
+        ("/commits/release%2F1.x", OLD),
+        ("/git/ref/heads/release/1.x", HEAD),
+        ("/commits/refs%2Ftags%2Frelease%2F1.x", SHA),
     ])
     .await;
     assert_eq!(
@@ -345,4 +347,110 @@ async fn raw_file_uses_encoded_path_and_query_and_catalog_cap() {
         raw_file(&http, "o/r", "a/b&c", "a/b #.md", None).await,
         Err(SourceError::TooLarge(_))
     ));
+}
+
+#[tokio::test]
+async fn folder_check_reports_update_for_incomplete_compare() {
+    for (count, truncated, available) in [(299, false, false), (300, false, true), (1, true, true)]
+    {
+        let server = FakeUpstream::start(Router::new().fallback(
+            move |request: Request<Body>| async move {
+                if request.uri().path().contains("/compare/") {
+                    let files = (0..count)
+                        .map(|i| serde_json::json!({"filename": format!("other/{i}")}))
+                        .collect::<Vec<_>>();
+                    Response::new(Body::from(
+                        serde_json::json!({
+                            "ahead_by": 1, "files": files, "truncated": truncated
+                        })
+                        .to_string(),
+                    ))
+                } else {
+                    Response::new(Body::from(HEAD))
+                }
+            },
+        ))
+        .await;
+        let http = SourceHttp::new(server.endpoints(), Limits::DEFAULT);
+        let mut folder = spec(None);
+        folder.path = Some("skill".into());
+        let pin = Pin::Github {
+            sha: OLD.into(),
+            tracking: GithubTracking::Branch {
+                name: "main".into(),
+            },
+        };
+        let state = check(&http, &folder, &pin, None).await.unwrap();
+        let expected = if available {
+            UpdateState::Available {
+                latest: "abcdef0".into(),
+            }
+        } else {
+            UpdateState::UpToDate
+        };
+        assert_eq!(state, expected, "count={count} truncated={truncated}");
+    }
+}
+
+#[tokio::test]
+async fn checks_report_repository_not_found_for_all_tracking_modes() {
+    for (tracking, routes) in [
+        (
+            GithubTracking::Branch {
+                name: "main".into(),
+            },
+            vec![],
+        ),
+        (GithubTracking::Commit, vec![("/git/ref/heads/main", HEAD)]),
+        (
+            GithubTracking::Tag {
+                name: "v1.0.0".into(),
+            },
+            vec![],
+        ),
+    ] {
+        let (_server, http) = upstream(&routes).await;
+        let pin = Pin::Github {
+            sha: OLD.into(),
+            tracking,
+        };
+        let error = check(&http, &spec(None), &pin, None).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "repository not found or private: set a token secret"
+        );
+    }
+}
+
+#[tokio::test]
+async fn compare_404_checks_repository_visibility() {
+    let (_server, http) = upstream(&[("/git/ref/heads/main", HEAD)]).await;
+    let pin = Pin::Github {
+        sha: OLD.into(),
+        tracking: GithubTracking::Branch {
+            name: "main".into(),
+        },
+    };
+    let error = check(&http, &spec(None), &pin, None).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "repository not found or private: set a token secret"
+    );
+}
+
+#[tokio::test]
+async fn catalog_404_distinguishes_missing_file_from_missing_repository() {
+    let (_server, http) = upstream(&[]).await;
+    let error = raw_file(&http, "o/r", SHA, ".claude-plugin/marketplace.json", None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "repository not found or private: set a token secret"
+    );
+    let (_server, http) = upstream(&[("", REPO)]).await;
+    let error = raw_file(&http, "o/r", SHA, ".claude-plugin/marketplace.json", None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "not found on 127.0.0.1");
 }

@@ -30,6 +30,26 @@ pub enum SourceError {
 }
 
 impl SourceError {
+    pub(crate) fn redacted(mut self, token: Option<&Token>) -> Self {
+        if let Some(secret) = token.map(Token::expose).filter(|secret| !secret.is_empty()) {
+            let text = match &mut self {
+                Self::Invalid(text)
+                | Self::NotFound(text)
+                | Self::TooLarge(text)
+                | Self::Unsafe(text)
+                | Self::Unauthorized { host: text }
+                | Self::RateLimited { host: text }
+                | Self::Upstream { host: text, .. }
+                | Self::Network { host: text } => text,
+                Self::Integrity | Self::Mismatch | Self::Changed => return self,
+            };
+            if text.contains(secret) {
+                *text = text.replace(secret, "[redacted]");
+            }
+        }
+        self
+    }
+
     pub(crate) fn repo_not_found() -> Self {
         Self::NotFound("repository not found or private: set a token secret".into())
     }
