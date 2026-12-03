@@ -1,4 +1,4 @@
-use super::{chat_headers::Delivery, chat_selection::Composition};
+use super::{chat_headers::Delivery, chat_selection::Composition, chat_turn::TurnOrigin};
 use crate::state::AppState;
 use axum::http::HeaderMap;
 use kotoyose_domain::{ClientPolicy, ConfigV2, approval::ToolClass};
@@ -20,6 +20,8 @@ pub(super) struct ExecutionContext {
     pub configured_conversation: Option<String>,
     /// この会話で許可済みの分類。管理 API の turn だけが保存済みの値を持つ。
     pub session_grants: BTreeSet<ToolClass>,
+    /// 直接の turn か、他の agent から委譲された子 turn か。
+    pub origin: TurnOrigin,
 }
 
 /// 呼び出し側が会話キーを決めているときのキー。ヘッダーを優先し、無ければ alias の固定キー。

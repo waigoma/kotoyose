@@ -34,6 +34,7 @@ mod chat_response;
 mod chat_selection;
 mod chat_settings;
 mod chat_start;
+pub(crate) mod chat_turn;
 mod chat_window;
 pub(crate) mod mcp_status;
 pub(crate) mod turns;

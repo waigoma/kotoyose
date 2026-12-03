@@ -13,7 +13,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 
 const RETENTION: Duration = Duration::from_secs(60);
-pub(crate) const FIRST_EVENT_SEQ: i64 = 2;
+pub const FIRST_EVENT_SEQ: i64 = 2;
 
 /// ターンを所有者と会話に結び付ける実行メタデータ。
 pub struct TurnMeta {
@@ -27,6 +27,8 @@ pub struct TurnMeta {
     pub request_id: String,
     pub context_breakdown: Option<ContextBreakdown>,
     pub requested_pool: Option<String>,
+    /// 委譲された子ターンか。委譲 MCP は子へ注入しない (深さ 1)。
+    pub origin_child: bool,
 }
 
 /// 入力テキストから見積もったトークン数と MCP サーバー名。
@@ -42,9 +44,9 @@ pub struct ContextBreakdown {
 #[derive(Debug)]
 pub struct TurnBusy;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Status {
+pub enum Status {
     Running,
     AwaitingApproval,
     Completed,
@@ -97,6 +99,15 @@ impl TextBlocks {
     }
 }
 
+/// 終了したターンの結果。`wait_end` が返す。
+#[derive(Debug)]
+pub struct TurnOutcome {
+    pub text: String,
+    pub usage: Option<kotoyose_protocol::Usage>,
+    pub status: Status,
+    pub error: Option<String>,
+}
+
 #[derive(Default)]
 struct Progress {
     events: Vec<TurnEvent>,
@@ -139,7 +150,73 @@ impl LiveTurn {
 
     fn publish(&self, event: TurnEvent, lease: &mut Option<ConversationLease>) {
         let mut progress = self.progress.lock().unwrap();
-        match &event {
+        Self::track(&mut progress, &event);
+        if progress.terminal.is_some() {
+            progress.approvals.clear();
+            // 終了イベントを公開する時点で、次のターンを開始可能にする。
+            lease.take();
+        }
+        self.append(&mut progress, event);
+    }
+
+    /// 実行中のターンへ、ランタイム以外が作った非終端イベントを次の seq で追加する。
+    /// 終端イベント、または終了済みのターンには追加せず false を返す。
+    pub fn inject(&self, event: TurnEvent) -> bool {
+        if is_terminal(&event) {
+            return false;
+        }
+        let mut progress = self.progress.lock().unwrap();
+        if progress.terminal.is_some() {
+            return false;
+        }
+        Self::track(&mut progress, &event);
+        self.append(&mut progress, event);
+        true
+    }
+
+    /// 終端イベントまで購読し、本文・使用量・状態を集めて返す。
+    pub async fn wait_end(&self) -> TurnOutcome {
+        let mut outcome = TurnOutcome {
+            text: String::new(),
+            usage: None,
+            status: Status::Failed,
+            error: None,
+        };
+        let events = self.subscribe(-1);
+        futures_util::pin_mut!(events);
+        while let Some((_, event)) = events.next().await {
+            match event {
+                TurnEvent::TextDelta { text, .. } => outcome.text.push_str(&text),
+                TurnEvent::Usage {
+                    prompt_tokens,
+                    completion_tokens,
+                    cache_read_tokens,
+                    cache_write_tokens,
+                    cost_usd,
+                    ..
+                } => {
+                    outcome.usage = Some(kotoyose_protocol::Usage {
+                        prompt_tokens,
+                        completion_tokens,
+                        cache_read_tokens,
+                        cache_write_tokens,
+                        cost_usd,
+                    });
+                }
+                TurnEvent::Done { .. } => outcome.status = Status::Completed,
+                TurnEvent::Error { message, .. } => {
+                    outcome.status = Status::Failed;
+                    outcome.error = Some(message);
+                }
+                _ => {}
+            }
+        }
+        outcome
+    }
+
+    /// 承認待ちと終端状態を履歴に反映する。
+    fn track(progress: &mut Progress, event: &TurnEvent) {
+        match event {
             TurnEvent::PermissionRequest {
                 request_id,
                 tool_call_id,
@@ -160,11 +237,9 @@ impl LiveTurn {
             }
             _ => {}
         }
-        if progress.terminal.is_some() {
-            progress.approvals.clear();
-            // 終了イベントを公開する時点で、次のターンを開始可能にする。
-            lease.take();
-        }
+    }
+
+    fn append(&self, progress: &mut Progress, event: TurnEvent) {
         let seq = FIRST_EVENT_SEQ + progress.events.len() as i64;
         if progress.text_blocks.observe(&event) {
             progress.block_starts.push(seq);
@@ -494,6 +569,7 @@ mod tests {
             request_id: "request".into(),
             context_breakdown: None,
             requested_pool: None,
+            origin_child: false,
         }
     }
 

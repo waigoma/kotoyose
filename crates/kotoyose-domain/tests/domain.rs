@@ -237,6 +237,8 @@ fn event_serialization_roundtrip() {
             alias: "agent".into(),
             status: "done".into(),
             summary: None,
+            conversation_key: None,
+            compose: None,
         },
         TurnEvent::Usage {
             prompt_tokens: 1,

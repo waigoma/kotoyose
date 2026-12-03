@@ -117,6 +117,8 @@ fn projects_every_turn_event_into_sse() {
             alias: "researcher".into(),
             status: "running".into(),
             summary: None,
+            conversation_key: None,
+            compose: None,
         },
         TurnEvent::Usage {
             prompt_tokens: 3,
@@ -313,4 +315,38 @@ fn text_block_does_not_change_openai_chunk_bytes() {
             "\n\n",
         )
     );
+}
+
+#[test]
+fn subagent_progress_frame_carries_conversation_key_and_compose() {
+    use kotoyose_domain::delegation::ComposeRequest;
+    let event = TurnEvent::SubagentProgress {
+        id: "delegate:delegate-1".into(),
+        alias: "worker".into(),
+        status: "in_progress".into(),
+        summary: None,
+        conversation_key: Some("delegate-1".into()),
+        compose: Some(ComposeRequest {
+            engine: "opus".into(),
+            toolset: Some("dev".into()),
+            place: "host".into(),
+            approval: None,
+        }),
+    };
+    let body = data_json(&turn_event_to_sse("id", 0, "m", &event).unwrap());
+    assert_eq!(body["conversation_key"], "delegate-1");
+    assert_eq!(body["compose"]["engine"], "opus");
+    assert_eq!(body["compose"]["place"], "host");
+    // 付かないときはキー自体を出さず、既存のフレームを変えない。
+    let plain = TurnEvent::SubagentProgress {
+        id: "s".into(),
+        alias: "a".into(),
+        status: "completed".into(),
+        summary: None,
+        conversation_key: None,
+        compose: None,
+    };
+    let body = data_json(&turn_event_to_sse("id", 0, "m", &plain).unwrap());
+    assert!(body.get("conversation_key").is_none());
+    assert!(body.get("compose").is_none());
 }
