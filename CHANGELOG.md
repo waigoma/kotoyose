@@ -38,7 +38,7 @@ Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から�
 UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 ```
 - **2.1 が読めなくなる設定**: `config.yml` に `models`、`toolsets`、`places` のいずれか、`compose` 形式の alias、または alias の `approval_preset` があると、2.1.x は未知のキーとして設定を拒否し、起動しません。`models` の `cost`、`toolsets` と alias の `team` も同じで、2.1.x は拒否します。2.2 の管理 API (Console を含む) は、こうした設定を初めて書く前に、元の `config.yml` を同じディレクトリの `config.yml.v2.1.bak` (権限 `0600`) へ一度だけ複製します。既にあるときは上書きしません。ロールバックでは `config.yml.v2.1.bak` を `config.yml` に戻してから 2.1.x を起動してください。退避後に行った設定変更は失われます。`config.yml` を手で編集して部品を追加した場合は退避が作られないため、自分で複製してください。
-- **データベース**: 2.2 の追加はすべて `IF NOT EXISTS` による追加で、プロジェクト、タグ、最近使ったフォルダ、取り込み元 (`library_sources`) の各テーブルと、セッション設定の列 (`project`、`alias`、`model`、`toolset`、`place`、`approval`、`approval_grants`) です。2.1.x は読まないため、ロールバックで削除する必要はありません。上の `provider` の SQL は引き続き必要です。
+- **データベース**: 2.2 の追加はすべて `IF NOT EXISTS` による追加で、プロジェクト、タグ、最近使ったフォルダ、取り込み元 (`library_sources`) の各テーブルと、プロジェクトの列 (`projects.model`、`projects.effort`)、セッション設定の列 (`project`、`alias`、`model`、`toolset`、`place`、`approval`、`approval_grants`) です。`projects.model` と `projects.effort` も `ADD COLUMN IF NOT EXISTS` で足され、2.1.x は読みません。2.1.x は読まないため、ロールバックで削除する必要はありません。上の `provider` の SQL は引き続き必要です。
 - **v2.1 の設定から部品へ移す補助**: `kotoyose-cli suggest-components <config.yml>` は、既存の alias からモデル・place・toolset と、alias ごとの `compose` の案を YAML で標準出力へ出します。ファイルは書き換えません。名前は機械的に付けるため、必要に応じて手で直してください。alias を `compose` 形式へ書き換えなくても、既存の alias はそのまま動きます。
 
 ### Console Chat とデタッチ実行
@@ -67,7 +67,7 @@ UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 
 ### Console の入力欄・プロジェクト・タグ
 
-- **入力欄の選択列**: 入力欄の下に Engine (provider ごとのモデルと effort)・Toolset・Place・Folder・Approval の 5 つのチップを置きました。選択が解決できないときは理由を表示して送信を止めます。ログインのない provider は一覧に出さず、「N providers need a login on <machine>」の 1 行だけを表示します。狭い画面ではチップを横にスクロールし、サイドバーはドロワーになります。ヘッダーの `⋯` メニューに `Rename`、`Move to project`、`Delete` をまとめました。
+- **入力欄の選択列**: 入力欄は Cursor 風の配置にしました。左上に `フォルダ · 場所` のチップ、左下に `+` (添付)・alias の札・Toolset、右下にモデル + effort のチップ・Approval のチップ・`↑` 送信 (実行中は `■` 停止) を置きます。選択が解決できないときは理由を表示して送信を止めます。ログインのない provider は一覧に出さず、「N providers need a login on <machine>」の 1 行だけを表示します。狭い画面ではチップを横にスクロールし、サイドバーはドロワーになります。ヘッダーの `⋯` メニューに `Rename`、`Move to project`、`Delete` をまとめました。
 - **フォルダの選択**: Folder は最近使ったフォルダ (`GET /admin/places/{name}/folders/recent`) と、place の `roots` の内側を辿る一覧 (`GET /admin/places/{name}/folders?path=...`) と新規作成 (`POST /admin/places/{name}/folders`) から選びます。`roots` のない place は一覧と作成を `409` で拒否します (最近のフォルダは取得できます)。`roots` の外へはたどれません。
 - **プロジェクト**: 名前、ラベル、place、フォルダ、既定のモデル・toolset・承認、ピン留め、並び順を持ちます (`GET /admin/projects`、`PUT` / `DELETE /admin/projects/{name}`)。保存時にフォルダが無ければ place の `roots` の内側に作ります。削除してもセッションは消えず、プロジェクトから外れるだけです。サイドバーはプロジェクトごとにまとめ、ピン留めを上の `Pinned` に出します。
 - **タグ**: MCP、prompt、skill、toolset、alias に自由なタグを付けられ、一覧の絞り込みと並べ替えに使えます (`GET /admin/tags`、`PUT /admin/tags/{kind}/{name}`)。1 件 1〜32 文字、カンマと制御文字は不可、1 項目 16 件まで、大文字小文字を区別せず重複を除きます。項目の削除と MCP・prompt・skill の改名にはタグが追従します。`config.yml` を手で編集して alias 名を変えた場合は、タグが残らず付け直しになります。
