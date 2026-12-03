@@ -76,13 +76,24 @@ function edit(sel, fields) {
   return { ...sel, ...fields, mode: SELECTION_MODE.COMPOSE };
 }
 
-export function chooseModel(sel, catalog, model) {
+const supportedEffort = (catalog, model, effort) => effortStepsFor(catalog, model).includes(effort) ? effort : null;
+
+/** Select a model; a different model starts from `remembered` (its last effort), or Default when that is no longer offered. */
+export function chooseModel(sel, catalog, model, remembered = null) {
   if (!known(catalog, model)) return sel;
-  return edit(sel, { model, place: sel.place ?? firstPlace(catalog), effort: model === sel.model ? sel.effort : null });
+  return edit(sel, {
+    model, place: sel.place ?? firstPlace(catalog),
+    effort: model === sel.model ? sel.effort : supportedEffort(catalog, model, remembered),
+  });
 }
 
-export const chooseEffort = (sel, catalog, effort) =>
-  edit(sel, { effort: effortStepsFor(catalog, sel.model).includes(effort) ? effort : null });
+/** Select a model together with one of its efforts (null is Default). */
+export function chooseModelEffort(sel, catalog, model, effort) {
+  if (!known(catalog, model)) return sel;
+  return edit(sel, { model, place: sel.place ?? firstPlace(catalog), effort: supportedEffort(catalog, model, effort) });
+}
+
+export const chooseEffort = (sel, catalog, effort) => edit(sel, { effort: supportedEffort(catalog, sel.model, effort) });
 export const chooseFolder = (sel, _catalog, folder) => ({ ...sel, folder: folder?.trim() || null });
 export const chooseApproval = (sel, _catalog, approval) => edit(sel, { approval });
 export const chooseToolset = (sel, _catalog, toolset) => edit(sel, { toolset });

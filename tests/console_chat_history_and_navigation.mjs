@@ -498,7 +498,8 @@ test("G6_header_renders_identically_live_and_after_reload", async () => {
 
   const engine = main.all("button").find((b) => b.getAttribute("data-selection") === "model");
   await engine.fire("click");
-  await main.all("button").find((b) => b.textContent === "high").fire("click");
+  await main.all("button").find((b) => b.getAttribute("aria-label") === "claude/opus settings").fire("click");
+  await main.all("button").find((b) => b.textContent === "High").fire("click");
   const ta = main.all("textarea")[0];
   ta.value = longPrompt;
   await ta.fire("input");

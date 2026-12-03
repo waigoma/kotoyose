@@ -66,9 +66,20 @@ function buildMessageInput(chat, addFiles) {
   chat.textarea = el("textarea", {
     class: "input chat-input",
     rows: 2,
-    placeholder: "Message… (Enter to send, Shift+Enter for newline)",
+    placeholder: "Message…",
+    title: "Enter to send, Shift+Enter for a new line",
     "aria-label": "Message",
   });
+  // The box grows with its text up to 40% of the window, then scrolls; an empty box returns to its CSS height.
+  chat.fitTextarea = () => {
+    const { style } = chat.textarea;
+    if (!style) return;
+    style.height = "";
+    if (!chat.textarea.value) return;
+    style.height = "auto";
+    const limit = Math.round((globalThis.innerHeight || 800) * 0.4);
+    if (chat.textarea.scrollHeight) style.height = `${Math.min(chat.textarea.scrollHeight, limit)}px`;
+  };
   const sendBtn = el("button", { type: "submit", class: "btn btn-primary chat-send-btn" }, "↑");
 
   const reasonLine = el("p", { class: "chat-selection-reason error small", role: "status", hidden: true });
@@ -103,10 +114,7 @@ function buildMessageInput(chat, addFiles) {
 
   chat.textarea.addEventListener("input", () => {
     chat.syncSendButton();
-    if (chat.textarea.style) {
-      chat.textarea.style.height = "auto";
-      if (chat.textarea.scrollHeight) chat.textarea.style.height = `${Math.min(chat.textarea.scrollHeight, 220)}px`;
-    }
+    chat.fitTextarea();
   });
 
   chat.textarea.addEventListener("paste", (event) => {

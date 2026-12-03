@@ -11,10 +11,10 @@ import { requestFields, validateSelection } from "./selection/selection-model.js
 import { turnStore, TURN_STATUS, isLiveTurnStatus } from "./turn-store.js";
 
 /** Clear the composer after a message is taken from it. */
-function clearComposer(chat, { resetHeight = false } = {}) {
+function clearComposer(chat) {
   chat.attachments = [];
   chat.textarea.value = "";
-  if (resetHeight && chat.textarea.style) chat.textarea.style.height = "";
+  chat.fitTextarea?.();
   chat.renderAttachments();
 }
 
@@ -79,7 +79,7 @@ async function runForkTurn(chat, rawText) {
     chat.attachments = chat.attachments.filter((item) => !attachments.includes(item));
     if (chat.textarea.value === draft) {
       chat.textarea.value = "";
-      chat.textarea.style.height = "";
+      chat.fitTextarea?.();
     }
     chat.renderAttachments();
     turnStore.setOpenConversation(key);
@@ -390,7 +390,7 @@ export function mountStream(chat) {
     chat.updateHeader();
     if (!chat.turns.length) chat.messagesEl.replaceChildren();
 
-    clearComposer(chat, { resetHeight: true });
+    clearComposer(chat);
     chat.closeSelectionPopup?.();
     chat.errorArea.replaceChildren();
 

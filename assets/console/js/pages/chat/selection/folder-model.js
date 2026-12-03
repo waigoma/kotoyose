@@ -40,3 +40,22 @@ export function folderChipLabel(path) {
   if (/^[A-Za-z]:[\\/]+$/.test(path)) return path;
   return path.split(/[\\/]+/).filter(Boolean).at(-1) ?? path;
 }
+
+/** True when a search reads as an absolute path ("/srv", "~/work", "C:\\work", "\\\\host\\share"), so it can be used as typed. */
+export function looksLikePath(text) {
+  return /^(?:\/|~(?:[\\/]|$)|[A-Za-z]:[\\/]|\\\\)/.test(String(text ?? "").trim());
+}
+
+/** Where a place runs, for a muted label: "Host" or the Child's name. */
+export function placeMachine(place) {
+  const on = place?.on;
+  if (on === "host") return "Host";
+  return typeof on === "string" && on.startsWith("child:") ? on.slice(6) : null;
+}
+
+/** Shorten a long path in the middle, keeping its start and its last folders. */
+export function shortenPath(path, max = 38) {
+  if (path.length <= max) return path;
+  const tail = Math.ceil(max * 0.6);
+  return `${path.slice(0, max - tail - 1)}…${path.slice(-tail)}`;
+}
