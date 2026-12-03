@@ -1,6 +1,6 @@
 //! インポート先の許可ルールと読み取り上限。
 
-use std::time::Duration;
+use std::{net::IpAddr, time::Duration};
 
 use url::Url;
 
@@ -152,4 +152,60 @@ impl Limits {
         redirects: 5,
         timeout: Duration::from_secs(60),
     };
+}
+
+/// 宣言アーティファクト取得と同じ基準で公開 IP アドレスを判定する。
+pub fn public_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !(ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_broadcast()
+                || ip.is_documentation()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || a == 0
+                || a >= 240
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 198 && (b == 18 || b == 19))
+                || (a == 192 && b == 0 && c == 0))
+        }
+        IpAddr::V6(ip) => ip
+            .to_ipv4_mapped()
+            .map(|ip| public_address(IpAddr::V4(ip)))
+            .unwrap_or_else(|| {
+                let s = ip.segments();
+                s[0] & 0xe000 == 0x2000 && !(s[0] == 0x2001 && (s[1] == 0xdb8 || s[1] < 0x200))
+            }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::public_address;
+
+    #[test]
+    fn public_address_classifies_ipv4_ipv6_and_mapped_addresses() {
+        for (address, expected) in [
+            ("10.0.0.1", false),
+            ("127.0.0.1", false),
+            ("169.254.1.1", false),
+            ("100.64.0.1", false),
+            ("fc00::1", false),
+            ("fe80::1", false),
+            ("::1", false),
+            ("::ffff:127.0.0.1", false),
+            ("::ffff:8.8.8.8", true),
+            ("8.8.8.8", true),
+            ("2606:4700::1111", true),
+        ] {
+            assert_eq!(
+                public_address(address.parse().unwrap()),
+                expected,
+                "{address}"
+            );
+        }
+    }
 }

@@ -38,11 +38,6 @@ impl Token {
         Self(value)
     }
 
-    // HTTP アダプターが実装されるまで、このアクセサーは内部テストだけで使う。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 4 uses this accessor in the HTTP adapter")
-    )]
     pub(crate) fn expose(&self) -> &str {
         &self.0
     }
