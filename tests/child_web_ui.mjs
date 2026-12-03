@@ -40,7 +40,7 @@ async function browser(reply, clipboard = []) {
     };
     const query = element.querySelectorAll.bind(element);
     element.querySelectorAll = (selector) => selector === '.mcp-entry'
-      ? query('fieldset').filter((node) => node.className.split(' ').includes('mcp-entry'))
+      ? element.all('fieldset').filter((node) => node.className.split(' ').includes('mcp-entry'))
       : query(selector);
     return element;
   };
@@ -132,7 +132,7 @@ async function browser(reply, clipboard = []) {
     answerDialog: (accepted) => {
       const dialog = document.body.children.find((node) => node.className === 'confirm-dialog-root');
       assert.ok(dialog, 'confirmation dialog is open');
-      return dialog.querySelectorAll('button')[Number(accepted)].fire('click');
+      return dialog.all('button')[Number(accepted)].fire('click');
     },
     declarations: declarationCards,
     showWorkspace: () => select('workspace'),
@@ -235,7 +235,7 @@ test('Workspace editors send the exact legacy policy request body', async () => 
   ui.showWorkspace();
   await flush();
   const fill = (id, values) => {
-    const inputs = ui.elements.get(id).querySelectorAll('input');
+    const inputs = ui.elements.get(id).all('input');
     assert.equal(inputs.length, values.length);
     values.forEach((value, index) => { inputs[index].value = value; });
   };
@@ -266,8 +266,8 @@ test('cancelling reload and navigation preserves the Workspace draft and makes n
   ui.showWorkspace();
   await flush();
   const roots = ui.elements.get('roots');
-  await roots.querySelectorAll('button')[0].fire('click');
-  const [draft] = roots.querySelectorAll('input');
+  await roots.all('button')[0].fire('click');
+  const [draft] = roots.all('input');
   draft.value = '/draft';
   const before = ui.requests.length;
   for (const action of [ui.elements.get('reload-policy').onclick, ui.showConnection]) {
@@ -276,13 +276,13 @@ test('cancelling reload and navigation preserves the Workspace draft and makes n
     await pending;
     assert.equal(ui.requests.length, before);
     assert.equal(ui.elements.get('workspace').hidden, false);
-    assert.equal(roots.querySelectorAll('input')[0].value, '/draft');
+    assert.equal(roots.all('input')[0].value, '/draft');
   }
   const leaving = ui.showConnection();
   await ui.answerDialog(true);
   await leaving;
   assert.equal(ui.elements.get('workspace').hidden, true);
-  assert.equal(roots.querySelectorAll('input').length, 0);
+  assert.equal(roots.all('input').length, 0);
 });
 
 test('Workspace edits and clears the Local LLM allowlist', async () => {
@@ -301,11 +301,11 @@ test('Workspace edits and clears the Local LLM allowlist', async () => {
   await flush();
   const list = ui.elements.get('local-llm');
   const [existing] = list.children;
-  assert.deepEqual(existing.querySelectorAll('input').map((input) => input.value),
+  assert.deepEqual(existing.all('input').map((input) => input.value),
     ['ollama', local.url, 'qwen3:4b']);
   existing.children[1].fire('click');
   ui.elements.get('add-local-llm').onclick();
-  const [id, url, model] = list.querySelectorAll('input');
+  const [id, url, model] = list.all('input');
   id.value = 'studio';
   url.value = 'http://[::1]:1234/v1';
   model.value = 'loaded-model';
@@ -528,7 +528,7 @@ test('Workspace approves and revokes the reviewed host MCP version', async () =>
   ui.showWorkspace();
   await flush();
   assert.equal(ui.elements.get('host-mcp-card').hidden, false);
-  const button = () => ui.elements.get('host-mcp-offers').querySelectorAll('button')[0];
+  const button = () => ui.elements.get('host-mcp-offers').all('button')[0];
   assert.equal(button().textContent, 'Approve this version');
   button().fire('click');
   await flush();
@@ -560,7 +560,7 @@ test('Workspace shows a published stdio command as information only', async () =
   await flush();
   ui.showWorkspace();
   await flush();
-  const details = ui.elements.get('host-mcp-offers').querySelectorAll('p')
+  const details = ui.elements.get('host-mcp-offers').all('p')
     .find((node) => node.className === 'hint host-mcp-details').textContent;
   assert.match(details, /\/opt\/kotoyose\/host-only-stdio/);
   assert.match(details, /does not run it/);
@@ -592,7 +592,7 @@ test('Workspace shows stdio args, cwd, and env names without secret values', asy
   await flush();
   ui.showWorkspace();
   await flush();
-  const details = ui.elements.get('host-mcp-offers').querySelectorAll('p')
+  const details = ui.elements.get('host-mcp-offers').all('p')
     .find((node) => node.className === 'hint host-mcp-details').textContent;
   assert.match(details, /--serve/);
   assert.match(details, /\/srv\/host-files/);
@@ -621,7 +621,7 @@ test('Workspace shows all tools and a version-changed marker', async () => {
   await flush();
   ui.showWorkspace();
   await flush();
-  const details = ui.elements.get('host-mcp-offers').querySelectorAll('p')
+  const details = ui.elements.get('host-mcp-offers').all('p')
     .find((node) => node.className === 'hint host-mcp-details').textContent;
   assert.match(details, /All tools/);
   assert.match(details, /Version changed/);
@@ -649,7 +649,7 @@ test('Workspace shows Kotoyose delegation and the delegate names', async () => {
   await flush();
   ui.showWorkspace();
   await flush();
-  const details = ui.elements.get('host-mcp-offers').querySelectorAll('p')
+  const details = ui.elements.get('host-mcp-offers').all('p')
     .find((node) => node.className === 'hint host-mcp-details').textContent;
   assert.match(details, /Kotoyose delegation/);
   assert.ok(details.includes(`Delegates: ${delegates.join(', ')}`));
@@ -699,8 +699,8 @@ function insideDetails(node) {
   return false;
 }
 
-const findButton = (card, label) => card.querySelectorAll('button').find((item) => item.textContent === label);
-const cardResult = (card) => card.querySelectorAll('p').find((item) => item.className === 'component-result');
+const findButton = (card, label) => card.all('button').find((item) => item.textContent === label);
+const cardResult = (card) => card.all('p').find((item) => item.className === 'component-result');
 
 test('a CLI-only catalog row shows its pin and manual login without package controls', async () => {
   let installed = false;
@@ -723,11 +723,11 @@ test('a CLI-only catalog row shows its pin and manual login without package cont
   ui.showProviders();
   await flush();
   const rows = ui.elements.get('component-rows');
-  assert.ok(rows.querySelectorAll('p').some((p) => p.textContent === 'Child turns are not enabled for this provider.'));
-  assert.ok(rows.querySelectorAll('p').some((p) => p.textContent.includes('example sign-in')));
-  assert.ok(rows.querySelectorAll('p').some((p) => p.textContent === '1.2.3'));
+  assert.ok(rows.all('p').some((p) => p.textContent === 'Child turns are not enabled for this provider.'));
+  assert.ok(rows.all('p').some((p) => p.textContent.includes('example sign-in')));
+  assert.ok(rows.all('p').some((p) => p.textContent === '1.2.3'));
   assert.equal(findButton(rows, 'Install'), undefined);
-  assert.equal(rows.querySelectorAll('input').length, 0);
+  assert.equal(rows.all('input').length, 0);
 
   installed = true;
   await ui.elements.get('refresh-components').onclick();
@@ -765,17 +765,17 @@ test('native provider cards keep CLI status and policy without package Install, 
   ui.showProviders();
   await flush();
   const rows = ui.elements.get('component-rows');
-  const cards = () => rows.querySelectorAll('article');
+  const cards = () => rows.all('article');
   const copy = (card) => ['p', 'span', 'summary', 'li']
-    .flatMap((tag) => card.querySelectorAll(tag).filter((node) => !node.hidden).map((node) => node.textContent));
-  assert.deepEqual(cards().map((card) => card.querySelectorAll('h2')[0].textContent), ['Claude', 'Codex']);
-  assert.equal(rows.querySelectorAll('details').some((node) => node.className === 'unavailable-providers'), false);
+    .flatMap((tag) => card.all(tag).filter((node) => !node.hidden).map((node) => node.textContent));
+  assert.deepEqual(cards().map((card) => card.all('h2')[0].textContent), ['Claude', 'Codex']);
+  assert.equal(rows.all('details').some((node) => node.className === 'unavailable-providers'), false);
   for (const card of cards()) {
     assert.ok(copy(card).includes('CLI not installed'));
     assert.ok(copy(card).includes('Official CLI not found on PATH. Install it in a terminal, then click Check.'));
     assert.equal(copy(card).some((line) => /SDK|Child turns are not enabled/.test(line)), false);
     for (const label of ['Install', 'Repair', 'Remove', 'Update']) assert.equal(findButton(card, label), undefined);
-    assert.equal(card.querySelectorAll('input').length, 2);
+    assert.equal(card.all('input').length, 2);
   }
 
   assert.equal(ui.requests.filter(({ path }) => path === '/api/components/check').length, 0);
@@ -787,7 +787,7 @@ test('native provider cards keep CLI status and policy without package Install, 
     assert.ok(copy(card).some((line) => line.includes('System CLI · 2.0.0')));
     assert.equal(copy(card).some((line) => /SDK|Bundled CLI|Use the installed CLI/.test(line)), false);
     for (const label of ['Install', 'Repair', 'Remove', 'Update']) assert.equal(findButton(card, label), undefined);
-    assert.equal(card.querySelectorAll('input').length, 2);
+    assert.equal(card.all('input').length, 2);
   }
 });
 
@@ -817,7 +817,7 @@ test('provider toggles save driver and quota names after discarding a Workspace 
   await ui.answerDialog(true);
   await leaving;
   await flush();
-  const [adapter, quota] = ui.elements.get('component-rows').querySelectorAll('input');
+  const [adapter, quota] = ui.elements.get('component-rows').all('input');
   assert.equal(adapter.checked, false);
   assert.equal(quota.checked, true);
   adapter.checked = true;
@@ -883,16 +883,16 @@ test('login checks once on entering Providers and polls only the active login', 
   await ui.intervals.values().next().value.callback();
   assert.equal(checkCount(), 1);
   const cards = ui.elements.get('component-rows');
-  cards.querySelectorAll('button').find((button) => button.textContent === 'Log in').fire('click');
+  cards.all('button').find((button) => button.textContent === 'Log in').fire('click');
   await flush();
   ui.timeouts.shift()();
   await flush();
-  assert.equal(cards.querySelectorAll('a')[0].href, 'https://claude.ai/authorize');
-  assert.equal(cards.querySelectorAll('form').length, 1);
+  assert.equal(cards.all('a')[0].href, 'https://claude.ai/authorize');
+  assert.equal(cards.all('form').length, 1);
   ui.timeouts.shift()();
   await flush();
-  assert.equal(cards.querySelectorAll('form').length, 0);
-  assert.ok(cards.querySelectorAll('span').some((span) => span.textContent === 'Logged in'));
+  assert.equal(cards.all('form').length, 0);
+  assert.ok(cards.all('span').some((span) => span.textContent === 'Logged in'));
   assert.equal(ui.timeouts.length, 0);
   assert.equal(checkCount(), 1);
   ui.showConnection();
@@ -928,7 +928,7 @@ test('authorization code can be retried and login can be cancelled', async () =>
   ui.showProviders();
   await flush();
   const cards = ui.elements.get('component-rows');
-  const click = (text) => cards.querySelectorAll('button')
+  const click = (text) => cards.all('button')
     .find((button) => button.textContent === text).fire('click');
   const poll = async () => {
     ui.timeouts.shift()();
@@ -936,23 +936,23 @@ test('authorization code can be retried and login can be cancelled', async () =>
   };
   click('Log in');
   await flush();
-  assert.ok(cards.querySelectorAll('button').some((button) => button.textContent === 'Cancel'));
+  assert.ok(cards.all('button').some((button) => button.textContent === 'Cancel'));
   await poll();
-  const [form] = cards.querySelectorAll('form');
-  const [input] = form.querySelectorAll('input');
+  const [form] = cards.all('form');
+  const [input] = form.all('input');
   input.value = ' wrong-code ';
   form.onsubmit({ preventDefault() {} });
   await flush();
   assert.equal(input.value, '');
   await poll();
-  assert.equal(cards.querySelectorAll('form').length, 0);
+  assert.equal(cards.all('form').length, 0);
   view = prompt;
   await poll();
-  assert.equal(cards.querySelectorAll('form').length, 1);
+  assert.equal(cards.all('form').length, 1);
   click('Cancel');
   await flush();
-  assert.ok(cards.querySelectorAll('span').some((span) => span.textContent === 'Login cancelled'));
-  assert.equal(cards.querySelectorAll('form').length, 0);
+  assert.ok(cards.all('span').some((span) => span.textContent === 'Login cancelled'));
+  assert.equal(cards.all('form').length, 0);
   await poll();
   assert.equal(ui.timeouts.length, 0);
 });
@@ -1005,19 +1005,19 @@ test('a stored catalog error is shown and a matching declaration replaces its bu
   ui.showProviders();
   await flush();
   const rows = ui.elements.get('component-rows');
-  const cards = rows.querySelectorAll('article');
+  const cards = rows.all('article');
   assert.equal(cards.length, 1);
-  assert.equal(cards[0].querySelectorAll('h2')[0].textContent, 'Claude');
+  assert.equal(cards[0].all('h2')[0].textContent, 'Claude');
   assert.equal(insideDetails(findButton(cards[0], 'Review approval')), false);
   assert.equal(findButton(cards[0], 'Repair'), undefined);
-  const unavailable = rows.querySelectorAll('details').find((node) => node.className === 'unavailable-providers');
+  const unavailable = rows.all('details').find((node) => node.className === 'unavailable-providers');
   assert.equal(unavailable.open, false);
-  assert.match(unavailable.querySelectorAll('summary')[0].textContent, /Not available on this child/);
-  assert.match(unavailable.querySelectorAll('li')[0].textContent, /Cursor/);
+  assert.match(unavailable.all('summary')[0].textContent, /Not available on this child/);
+  assert.match(unavailable.all('li')[0].textContent, /Cursor/);
   const notice = ui.elements.get('host-declarations');
-  assert.equal(notice.querySelectorAll('p')[0].textContent, 'provider storage ACL grants access outside the current user');
-  assert.equal(notice.querySelectorAll('p')[0].getAttribute('data-error'), '');
-  assert.equal(notice.querySelectorAll('h2').length, 0);
+  assert.equal(notice.all('p')[0].textContent, 'provider storage ACL grants access outside the current user');
+  assert.equal(notice.all('p')[0].getAttribute('data-error'), '');
+  assert.equal(notice.all('h2').length, 0);
 });
 
 for (const displayName of ['Grok Build', '  gRoK bUiLd  ']) {
@@ -1054,12 +1054,12 @@ for (const displayName of ['Grok Build', '  gRoK bUiLd  ']) {
     ui.showProviders();
     await flush();
     const rows = ui.elements.get('component-rows');
-    assert.deepEqual(rows.querySelectorAll('article').map((card) =>
-      card.querySelectorAll('h2')[0].textContent), [displayName]);
-    const unavailable = rows.querySelectorAll('details')
+    assert.deepEqual(rows.all('article').map((card) =>
+      card.all('h2')[0].textContent), [displayName]);
+    const unavailable = rows.all('details')
       .find((node) => node.className === 'unavailable-providers');
-    assert.match(unavailable.querySelectorAll('summary')[0].textContent, /Not available on this child/);
-    const names = unavailable.querySelectorAll('li').map((node) => node.textContent);
+    assert.match(unavailable.all('summary')[0].textContent, /Not available on this child/);
+    const names = unavailable.all('li').map((node) => node.textContent);
     assert.equal(names.some((name) => /Grok Build/i.test(name)), false);
     assert.ok(names.some((name) => /Antigravity/.test(name)));
     assert.ok(names.some((name) => /Cursor/.test(name)));
@@ -1181,7 +1181,7 @@ test('an approved declaration can retry installation and open its device login',
     return [200, { state: 'running', url: 'https://auth.x.ai/device', device_code: 'ABCD-1234' }];
   });
   await flush();
-  const cards = () => ui.elements.get('component-rows').querySelectorAll('article');
+  const cards = () => ui.elements.get('component-rows').all('article');
   const card = () => cards()[0];
   const click = (label) => findButton(card(), label).fire('click');
   assert.equal(findButton(card(), 'Install'), undefined);
@@ -1199,17 +1199,17 @@ test('an approved declaration can retry installation and open its device login',
   assert.equal(cardResult(cards()[1]).textContent, '');
   assert.equal(ui.elements.get('components-message').textContent, '');
   assert.equal(findButton(card(), 'Install'), undefined);
-  assert.equal(card().querySelectorAll('input')[0].disabled, false);
-  const cardLoginButtons = card().querySelectorAll('button').filter((item) => item.textContent === 'Log in');
+  assert.equal(card().all('input')[0].disabled, false);
+  const cardLoginButtons = card().all('button').filter((item) => item.textContent === 'Log in');
   assert.equal(cardLoginButtons.length, 2);
   assert.match(card().textContent, /ターミナルで grok login を実行してログインしてください/);
   click('Log in');
   await flush();
   ui.timeouts.shift()();
   await flush();
-  assert.equal(card().querySelectorAll('a')[0].href, 'https://auth.x.ai/device');
-  assert.ok(card().querySelectorAll('p').some((item) => item.textContent.includes('ABCD-1234')));
-  assert.equal(card().querySelectorAll('form').length, 0);
+  assert.equal(card().all('a')[0].href, 'https://auth.x.ai/device');
+  assert.ok(card().all('p').some((item) => item.textContent.includes('ABCD-1234')));
+  assert.equal(card().all('form').length, 0);
 });
 
 for (const maximum of ['write', 'mcp']) test(`a ${maximum} declaration offers explicit capability upgrades`, async () => {
@@ -1234,25 +1234,25 @@ for (const maximum of ['write', 'mcp']) test(`a ${maximum} declaration offers ex
     return [200, {}];
   });
   await flush();
-  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
+  const card = () => ui.elements.get('component-rows').all('article')[0];
   const click = (label) => findButton(card(), label).fire('click');
   const review = findButton(card(), 'Review approval');
   assert.equal(insideDetails(review), false);
   assert.match(review.className, /\bbtn-primary\b/);
   assert.equal(findButton(card(), 'Approve write'), undefined);
   assert.equal(findButton(card(), 'Approve MCP'), undefined);
-  assert.ok(card().querySelectorAll('p').some((p) => /work folder.*without network.*home folder.*Read stays available/.test(p.textContent)));
+  assert.ok(card().all('p').some((p) => /work folder.*without network.*home folder.*Read stays available/.test(p.textContent)));
   await click('Review approval');
   assert.equal(insideDetails(findButton(card(), 'Approve write')), true);
   await click('Approve write');
   assert.deepEqual(approvals, [{ sha256, capability: 'read' }, { sha256, capability: 'write' }]);
-  assert.ok(card().querySelectorAll('p').some((p) => p.textContent === 'Approved capability write'));
+  assert.ok(card().all('p').some((p) => p.textContent === 'Approved capability write'));
   assert.equal(findButton(card(), 'Approve write'), undefined);
   if (maximum === 'mcp') {
-    assert.ok(card().querySelectorAll('p').some((p) => /only the MCP servers you register in Workspace/.test(p.textContent)));
+    assert.ok(card().all('p').some((p) => /only the MCP servers you register in Workspace/.test(p.textContent)));
     await click('Approve MCP');
     assert.deepEqual(approvals.at(-1), { sha256, capability: 'mcp' });
-    assert.ok(card().querySelectorAll('p').some((p) => p.textContent === 'Approved capability mcp'));
+    assert.ok(card().all('p').some((p) => p.textContent === 'Approved capability mcp'));
   }
   assert.equal(findButton(card(), 'Approve MCP'), undefined);
 });
@@ -1286,12 +1286,12 @@ test(`Windows unrestricted approval for ${name} needs a server warning and a fre
     return [200, {}];
   });
   await flush();
-  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
-  assert.ok(card().querySelectorAll('label').some((node) => node.textContent.includes(`I understand ${name} will run with my rights on this PC.`)));
-  const confirm = card().querySelectorAll('input')[0];
+  const card = () => ui.elements.get('component-rows').all('article')[0];
+  assert.ok(card().all('label').some((node) => node.textContent.includes(`I understand ${name} will run with my rights on this PC.`)));
+  const confirm = card().all('input')[0];
   const approve = findButton(card(), 'Approve unrestricted');
   const review = findButton(card(), 'Review unrestricted approval');
-  assert.ok(card().querySelectorAll('p').some((p) => p.textContent.includes('the work folder are not enforced')));
+  assert.ok(card().all('p').some((p) => p.textContent.includes('the work folder are not enforced')));
   for (const label of ['Approve', 'Approve read', 'Approve write', 'Approve MCP', 'Install']) {
     assert.equal(findButton(card(), label), undefined);
   }
@@ -1302,7 +1302,7 @@ test(`Windows unrestricted approval for ${name} needs a server warning and a fre
   assert.deepEqual(approvals, []);
   await review.fire('click');
   assert.deepEqual(reviews, [{ sha256 }]);
-  assert.ok(card().querySelectorAll('p').some((p) => !p.hidden && p.textContent.endsWith('Review 1.')));
+  assert.ok(card().all('p').some((p) => !p.hidden && p.textContent.endsWith('Review 1.')));
   assert.equal(approve.hidden, false);
   assert.equal(approve.disabled, true);
   confirm.checked = true;
@@ -1350,8 +1350,8 @@ test('use on this child saves the declaration id, not its driver', async () => {
     return [200, { revision, warnings: [] }];
   });
   await flush();
-  const card = ui.elements.get('component-rows').querySelectorAll('article')[0];
-  const enable = card.querySelectorAll('input').find((node) => node.type === 'checkbox');
+  const card = ui.elements.get('component-rows').all('article')[0];
+  const enable = card.all('input').find((node) => node.type === 'checkbox');
   enable.checked = true;
   await enable.onchange();
   await flush();
@@ -1381,10 +1381,10 @@ test('an enabled declaration shows that it is in use and can be stopped', async 
     return [200, { revision, warnings: [] }];
   });
   await flush();
-  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
+  const card = () => ui.elements.get('component-rows').all('article')[0];
   assert.equal(findButton(card(), 'Use on this child'), undefined);
-  assert.ok(card().querySelectorAll('span').some((item) => item.textContent === 'In use'));
-  const disable = card().querySelectorAll('div').find((node) => node.className === 'checks').querySelectorAll('input')[0];
+  assert.ok(card().all('span').some((item) => item.textContent === 'In use'));
+  const disable = card().all('div').find((node) => node.className === 'checks').all('input')[0];
   disable.checked = false;
   await disable.onchange();
   await flush();
@@ -1408,8 +1408,8 @@ for (const installed of [false, true]) test(`official install controls when CLI 
     throw new Error(path);
   });
   await flush();
-  const card = ui.elements.get('component-rows').querySelectorAll('article')[0];
-  const preview = card.querySelectorAll('pre').find((node) => node.textContent === command);
+  const card = ui.elements.get('component-rows').all('article')[0];
+  const preview = card.all('pre').find((node) => node.textContent === command);
   assert.ok(preview);
   const panel = preview.parentElement.parentElement;
   assert.ok(panel.children.some((node) => node.tag === 'p' && node.textContent.includes('without a pinned SHA-256')));
@@ -1422,7 +1422,7 @@ for (const installed of [false, true]) test(`official install controls when CLI 
     assert.equal(panel.children[0].textContent, 'Install / reinstall command');
     assert.equal(reinstall.parentElement, panel);
     assert.equal(update.parentElement.className, 'status-row');
-    assert.ok(card.querySelectorAll('fieldset').includes(update.parentElement.parentElement));
+    assert.ok(card.all('fieldset').includes(update.parentElement.parentElement));
     assert.equal(install, undefined);
   } else {
     assert.equal(panel.tag, 'div');
@@ -1467,12 +1467,12 @@ for (const [provider, driver, capability] of [
     return [200, { revision, warnings: [] }];
   }, clipboard);
   await flush();
-  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
+  const card = () => ui.elements.get('component-rows').all('article')[0];
   const notice = ui.elements.get('host-declarations');
-  assert.equal(notice.querySelectorAll('p')[0].textContent, 'Previous catalog error');
+  assert.equal(notice.all('p')[0].textContent, 'Previous catalog error');
   assert.ok(findButton(card(), 'Approve installer'));
   assert.equal(findButton(card(), 'Install (Official)'), undefined);
-  assert.ok(card().querySelectorAll('p').some((item) => item.textContent.includes('without a pinned SHA-256')));
+  assert.ok(card().all('p').some((item) => item.textContent.includes('without a pinned SHA-256')));
   const copy = findButton(card(), 'Copy');
   await copy.fire('click');
   assert.equal(copy.textContent, 'Copied');
@@ -1487,18 +1487,18 @@ for (const [provider, driver, capability] of [
 
   await findButton(card(), 'Check').fire('click');
   await flush();
-  assert.equal(notice.querySelectorAll('p').length, 0);
+  assert.equal(notice.all('p').length, 0);
   await findButton(card(), 'Log in').fire('click');
   await flush();
   assert.equal(login, 'logged_in');
   assert.ok(findButton(card(), 'Re-login'));
-  const enable = card().querySelectorAll('div').find((node) => node.className === 'checks').querySelectorAll('input')[0];
+  const enable = card().all('div').find((node) => node.className === 'checks').all('input')[0];
   enable.checked = true;
   await enable.onchange();
   await flush();
   assert.deepEqual(policy.adapters, [driver]);
-  assert.ok(card().querySelectorAll('span').some((item) => item.textContent === 'In use'));
-  const disable = card().querySelectorAll('div').find((node) => node.className === 'checks').querySelectorAll('input')[0];
+  assert.ok(card().all('span').some((item) => item.textContent === 'In use'));
+  const disable = card().all('div').find((node) => node.className === 'checks').all('input')[0];
   disable.checked = false;
   await disable.onchange();
   await flush();
@@ -1706,7 +1706,7 @@ test('Workspace edits and saves session history collection sources and origin la
   ui.showWorkspace();
   await flush();
 
-  const boxes = ui.elements.get('session-import-sources').querySelectorAll('input');
+  const boxes = ui.elements.get('session-import-sources').all('input');
   assert.deepEqual(boxes.map((box) => [box.value, box.checked]), [
     ['claude', true],
     ['codex', false],
@@ -1731,7 +1731,7 @@ test('Workspace edits and saves session history collection sources and origin la
   ui.showConnection();
   ui.showWorkspace();
   await flush();
-  const reloaded = ui.elements.get('session-import-sources').querySelectorAll('input');
+  const reloaded = ui.elements.get('session-import-sources').all('input');
   assert.equal(reloaded.every((box) => box.checked), true);
   assert.equal(ui.elements.get('session-import-origin-hint').value, 'personal');
 });
@@ -1752,8 +1752,8 @@ test('unrestricted review groups controls, cancels and recovers from confirmatio
     return [200, { nonce: 'fresh', warning: 'Runs with your rights.' }];
   });
   await flush();
-  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
-  const panel = () => card().querySelectorAll('div').find((node) => node.className === 'unrestricted-review');
+  const card = () => ui.elements.get('component-rows').all('article')[0];
+  const panel = () => card().all('div').find((node) => node.className === 'unrestricted-review');
   assert.equal(panel().hidden, true);
   await findButton(card(), 'Review unrestricted approval').fire('click');
   assert.match(cardResult(card()).textContent, /Confirmation unavailable/);
@@ -1761,9 +1761,9 @@ test('unrestricted review groups controls, cancels and recovers from confirmatio
   await findButton(card(), 'Review unrestricted approval').fire('click');
   const review = panel();
   assert.equal(review.hidden, false);
-  assert.equal(review.querySelectorAll('p')[0].className, 'unrestricted-warning');
-  assert.equal(review.querySelectorAll('p')[0].textContent, 'Runs with your rights.');
-  const checkbox = review.querySelectorAll('input')[0];
+  assert.equal(review.all('p')[0].className, 'unrestricted-warning');
+  assert.equal(review.all('p')[0].textContent, 'Runs with your rights.');
+  const checkbox = review.all('input')[0];
   const approve = findButton(review, 'Approve unrestricted');
   assert.equal(approve.parentElement.className, 'actions');
   checkbox.checked = true;
@@ -1794,10 +1794,10 @@ for (const matched of [true, false]) test(`unsupported declaration is unavailabl
   });
   await flush();
   const rows = ui.elements.get('component-rows');
-  assert.equal(rows.querySelectorAll('article').length, 0);
-  const group = rows.querySelectorAll('details').find((node) => node.className === 'unavailable-providers');
-  assert.equal(group.querySelectorAll('summary')[0].textContent, 'Not available on this child');
-  assert.deepEqual(group.querySelectorAll('li').map((node) => node.textContent), ['Cursor — Not available on windows-x64.']);
+  assert.equal(rows.all('article').length, 0);
+  const group = rows.all('details').find((node) => node.className === 'unavailable-providers');
+  assert.equal(group.all('summary')[0].textContent, 'Not available on this child');
+  assert.deepEqual(group.all('li').map((node) => node.textContent), ['Cursor — Not available on windows-x64.']);
 });
 
 test('bundled host declarations merge with the matching available built-in card', async () => {
@@ -1824,8 +1824,8 @@ test('bundled host declarations merge with the matching available built-in card'
   await flush();
   ui.showProviders();
   await flush();
-  const titles = ui.elements.get('component-rows').querySelectorAll('article')
-    .map((card) => card.querySelectorAll('h2')[0].textContent);
+  const titles = ui.elements.get('component-rows').all('article')
+    .map((card) => card.all('h2')[0].textContent);
   for (const [, name] of offers.map((offer) => [offer.id, offer.display_name])) {
     assert.equal(titles.filter((title) => title === name).length, 1, `${name} rendered once: ${titles.join(', ')}`);
   }
@@ -1896,7 +1896,7 @@ test('a manual CLI shows verified login state without login buttons', async () =
     assert.fail(path);
   });
   await flush();
-  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
+  const card = () => ui.elements.get('component-rows').all('article')[0];
   ui.showProviders();
   await flush();
   assert.match(card().textContent, /ターミナルで example sign-in を実行してログインしてください/);
@@ -1928,7 +1928,7 @@ test('an installed non-native declaration without local login has no login panel
     assert.fail(path);
   });
   await flush();
-  const card = () => ui.elements.get('component-rows').querySelectorAll('article')[0];
+  const card = () => ui.elements.get('component-rows').all('article')[0];
   const checks = () => ui.requests.filter(({ path }) => path === '/api/login/status/cursor-cli');
   assert.equal(checks().length, 1);
   assert.doesNotMatch(card().textContent, /Logged in/);

@@ -1,4 +1,4 @@
-//! KOTOYOSE_TEST_DATABASE_URL に明示した使い捨て DB だけで実行する。
+//! `KOTOYOSE_TEST_DATABASE_URL` に明示した使い捨て DB だけで実行する。
 use kotoyose_storage::*;
 use serde_json::json;
 #[tokio::test]
@@ -438,4 +438,49 @@ async fn postgres_cancelled_interactions_join_the_runtime_group() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn postgres_source_store_upsert() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let store = SourceStore::new(pool.clone());
+    assert_eq!(store.backend(), "postgres");
+    let id = format!("test-{}", uuid::Uuid::new_v4());
+    store.put(&id, &json!({"n":1})).await.unwrap();
+    store.put(&id, &json!({"n":2})).await.unwrap();
+    assert_eq!(store.get(&id).await.unwrap().unwrap().record["n"], 2);
+    assert!(store.list().await.unwrap().iter().any(|r| r.id == id));
+    assert!(store.delete(&id).await.unwrap());
+    assert!(!store.delete(&id).await.unwrap());
+}
+
+#[tokio::test]
+async fn postgres_source_store_lists_ids_in_byte_order() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let store = SourceStore::new(pool);
+    let prefix = format!("test-{}-", uuid::Uuid::new_v4());
+    let [a, upper_b, underscore_x] = ["a", "B", "_x"].map(|id| format!("{prefix}{id}"));
+    for id in [&a, &upper_b, &underscore_x] {
+        store.put(id, &json!({})).await.unwrap();
+    }
+    let listed_ids: Vec<_> = store
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id)
+        .filter(|id| id.starts_with(&prefix))
+        .collect();
+    for id in &listed_ids {
+        assert!(store.delete(id).await.unwrap());
+    }
+    assert_eq!(listed_ids, [upper_b, underscore_x, a]);
 }

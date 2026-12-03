@@ -16,6 +16,7 @@ import { pathText } from "../../components/list.js";
 import { createSettingsDisclosure } from "../../components/peek.js";
 import { errorLine, notice } from "../../components/states.js";
 import { usageSection } from "../../components/used-by.js";
+import { loadSourcesData, skillInstalledFromSection, sourceChip } from "../sources/badges.js";
 import { contentPane } from "./content-pane.js";
 
 /** `#/<kind>/<name>` */
@@ -51,8 +52,8 @@ export async function loadLibraryStatus(kind) {
   }
 }
 
-/** Right-hand marks of a list row: file count (skills), problems, then Managed / Linked. */
-export function libraryRowMeta(entry, item) {
+/** Right-hand marks of a list row: file count (skills), problems, source chip, then Managed / Linked. */
+export function libraryRowMeta(entry, item, sourceView = null) {
   const mode = item?.mode ? (item.mode === "linked" ? "Linked" : "Managed") : modeLabel(entry);
   const files = typeof item?.file_count === "number"
     ? el("span", { class: "mono small muted" }, `${item.file_count} ${item.file_count === 1 ? "file" : "files"}`)
@@ -61,6 +62,7 @@ export function libraryRowMeta(entry, item) {
     files,
     item?.mode === "linked" && item.exists === false ? statusChip({ tone: "negative", label: "Missing file" }) : null,
     item?.missing_content ? statusChip({ tone: "warning", label: "No content" }) : null,
+    sourceChip(sourceView),
     el("span", { class: "chip" }, mode),
   ];
 }
@@ -112,7 +114,7 @@ function detailNotices(entry, options) {
  * @param {{ byName: Record<string, string[]>|null, error: string|null }} tags the kind's tags (loadTagsByName)
  * @returns {Promise<{ body: Node, isDirty: () => boolean }|null>} null when the page went away meanwhile
  */
-async function detailPanel({ main, context, options, name, entry, flash, present, tags }) {
+async function detailPanel({ main, context, options, name, entry, sourceView = null, source = null, flash, present, tags }) {
   const { config, refresh } = context;
   const { kind, put, remove } = options;
   const configured = config[kind]?.[name] || {};
@@ -136,7 +138,7 @@ async function detailPanel({ main, context, options, name, entry, flash, present
     openFiles.set(key, selectPath);
     const [next, freshTags] = await Promise.all([api.libraryEntry(kind, name), loadTagsByName(options.tagKind)]);
     if (!main.isConnected) return;
-    const panel = await detailPanel({ main, context, options, name, entry: next, flash: message, present, tags: freshTags });
+    const panel = await detailPanel({ main, context, options, name, entry: next, sourceView, source, flash: message, present, tags: freshTags });
     if (panel) present(panel);
   };
   const files = options.filesSection?.({
@@ -161,6 +163,7 @@ async function detailPanel({ main, context, options, name, entry, flash, present
     sections: [
       entry.mode === "linked" ? linkedBlock({ kind, name, entry, options, isDirty: () => isDirty(), refresh }) : null,
       tagList.node,
+      sourceView || source ? skillInstalledFromSection(sourceView, source) : null,
       files,
       pane.node,
       usageSection(config, kind, name, options),
@@ -268,7 +271,11 @@ export async function libraryPage(main, context, options) {
   const { config } = context;
   const { kind } = options;
   const entries = config[kind] || {};
-  const [status, tags] = await Promise.all([loadLibraryStatus(kind), loadTagsByName(options.tagKind)]);
+  const [status, tags, sourcesData] = await Promise.all([
+    loadLibraryStatus(kind),
+    loadTagsByName(options.tagKind),
+    kind === "skills" ? loadSourcesData() : Promise.resolve(null),
+  ]);
   if (!main.isConnected) return;
   const storage = status?.storage || null;
   await entityPage(main, context, {
@@ -286,7 +293,7 @@ export async function libraryPage(main, context, options) {
     tagsByName: tags.byName,
     row: (name, entry) => ({
       sub: entry.description || (entry.path ? pathText(entry.path) : null),
-      meta: libraryRowMeta(entry, status?.items?.[name]),
+      meta: libraryRowMeta(entry, status?.items?.[name], sourcesData?.lookup(kind, name) || null),
     }),
     badge: (_name, entry) => modeChip(entry),
     showLoading: true,
@@ -294,7 +301,19 @@ export async function libraryPage(main, context, options) {
       if (isNew) return newEntryPanel({ context, options, storage, tags });
       const entry = await api.libraryEntry(kind, name);
       if (!main.isConnected) return null;
-      return detailPanel({ main, context, options, name, entry, flash: context.notice, present, tags });
+      const sourceView = sourcesData?.lookup(kind, name) || null;
+      return detailPanel({
+        main,
+        context,
+        options,
+        name,
+        entry,
+        sourceView,
+        source: sourceView ? sourcesData.sourceFor(sourceView) : null,
+        flash: context.notice,
+        present,
+        tags,
+      });
     },
   });
 }

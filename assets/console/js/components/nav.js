@@ -25,6 +25,7 @@ export const NAV_GROUPS = [
     { key: "prompts", label: "Prompts", count: "prompts" },
     { key: "skills", label: "Skills", count: "skills" },
     { key: "mcps", label: "MCPs", count: "mcps" },
+    { key: "sources", label: "Sources" },
   ] },
   { label: "Monitor", items: [
     { key: "usage", label: "Usage" },

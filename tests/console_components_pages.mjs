@@ -25,24 +25,24 @@ const { renderAliases } = await load("pages/aliases/index.js");
 const { renderPrompts } = await load("pages/prompts/index.js");
 const { usageByRef } = await load("core/references.js");
 
-const panel = () => document.body.querySelectorAll("aside")[0];
+const panel = () => document.body.all("aside")[0];
 const button = (label, rootNode = panel()) => {
-  const found = rootNode.querySelectorAll("button").find((node) => node.textContent === label);
+  const found = rootNode.all("button").find((node) => node.textContent === label);
   assert.ok(found, `Missing button: ${label}`);
   return found;
 };
 const control = (label, rootNode = panel()) => {
-  const found = [...rootNode.querySelectorAll("input"), ...rootNode.querySelectorAll("textarea"), ...rootNode.querySelectorAll("select")]
+  const found = [...rootNode.all("input"), ...rootNode.all("textarea"), ...rootNode.all("select")]
     .find((node) => node.attributes["aria-label"] === label);
   assert.ok(found, `Missing control: ${label}`);
   return found;
 };
-const buttonsNamed = (label, rootNode = panel()) => rootNode.querySelectorAll("button").filter((node) => node.textContent === label);
+const buttonsNamed = (label, rootNode = panel()) => rootNode.all("button").filter((node) => node.textContent === label);
 const type = async (node, value) => {
   node.value = value;
   await node.fire("input", { bubbles: true });
 };
-const submit = () => panel().querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+const submit = () => panel().all("form")[0].fire("submit", { preventDefault() {} });
 
 async function mount(render, config, rest, { catalog = componentCatalog, children = [], refresh = async () => {} } = {}) {
   destroyPeek();
@@ -92,7 +92,7 @@ test("nav_build_group_order: Build lists Combos, Aliases, Engines, Toolsets, Pla
   const build = NAV_GROUPS.find((group) => group.label === "Build");
   assert.deepEqual(build.items.map((item) => item.key), ["combos", "aliases", "engines", "toolsets", "places"]);
   const sidebar = renderSidebar({ current: "engines", config: {}, counts: {} });
-  const links = sidebar.querySelectorAll("a").map((link) => link.getAttribute("data-nav")).filter(Boolean);
+  const links = sidebar.all("a").map((link) => link.getAttribute("data-nav")).filter(Boolean);
   const start = links.indexOf("combos");
   assert.deepEqual(links.slice(start, start + 5), ["combos", "aliases", "engines", "toolsets", "places"]);
 });
@@ -249,7 +249,7 @@ test("place roots: the folder picker keeps the shared picker's keyboard, status 
   await flush();
   assert.equal(document.activeElement, button("Choose this directory"), "focus moves into the list");
   assert.match(panel().textContent, /truncated/i, "a truncated listing says so");
-  const section = panel().querySelectorAll("section")[0];
+  const section = panel().all("section")[0];
   await section.fire("keydown", keydown("ArrowDown"));
   assert.equal(document.activeElement, buttonsNamed("apiDirectory")[0]);
   await section.fire("keydown", keydown("ArrowDown"));
@@ -336,7 +336,7 @@ test("toolset form: empty collections say Nothing defined yet and the skills mod
 test("used by: the compose aliases link to their editors through the shared renderer", async () => {
   await mount(renderPlaces, { places: { "win-work": { on: "child:win", roots: [] } } }, ["win-work"]);
   assert.match(panel().textContent, /Used by/);
-  assert.ok(panel().querySelectorAll("a").some((link) => link.attributes.href === "#/aliases/reviewer"));
+  assert.ok(panel().all("a").some((link) => link.attributes.href === "#/aliases/reviewer"));
 });
 
 // The catalog the alias form reads: presets, surfaces and approval modes, the effort steps by driver, and the names a
@@ -456,7 +456,7 @@ test("alias_form_keeps_the_saved_choices_when_the_catalog_fails_to_load", async 
 });
 
 const hiddenWithin = (node) => { for (let n = node; n; n = n.parent) if (n.hidden) return true; return false; };
-const formControls = () => ["input", "select", "textarea"].flatMap((tag) => panel().querySelectorAll(tag));
+const formControls = () => ["input", "select", "textarea"].flatMap((tag) => panel().all(tag));
 
 test("alias_form_required_follows_the_mode: a hidden control is never required", async () => {
   await mountAlias(aliasConfig, ["new"]);
@@ -522,7 +522,7 @@ test("place roots: the folder picker is titled after the place's machine and the
   const config = { places: { "win-work": { on: "child:win", cwd: "C:/work", roots: ["C:/work"] } } };
   const catalog = { ...componentCatalog, places: [{ name: "win-work", on: "child:win", cwd: "C:/work", roots: ["C:/work"], browse: "child" }] };
   await mount(renderPlaces, config, ["win-work"], { catalog });
-  assert.ok(panel().querySelectorAll("section").some((node) => node.attributes["aria-label"] === "Folders on win"), "the picker names the Child");
+  assert.ok(panel().all("section").some((node) => node.attributes["aria-label"] === "Folders on win"), "the picker names the Child");
   assert.equal(buttonsNamed("Browse…")[0].getAttribute("aria-label"), "Browse folders on win for Root 1", "a Child's Browse names its machine");
   assert.doesNotMatch(panel().textContent, /Server file browser/);
   assert.match(panel().textContent, /Folders this place may use/);
@@ -543,7 +543,7 @@ test("used by: a compose alias counts for prompts through its expanded flat view
 // normalized list the server stored, which the field shows as it comes back (no tag rules in the Console).
 const tagsAnswer = (tags) => async () => ({ tags });
 const toolsetOf = (extra = {}) => ({ description: "Dev", prompts: [], mcps: [], skills: [], skills_mode: "index", delegates: [], approval: "", ...extra });
-const rowHrefs = (rootNode, prefix) => rootNode.querySelectorAll("a")
+const rowHrefs = (rootNode, prefix) => rootNode.all("a")
   .map((link) => link.attributes.href || "")
   .filter((href) => href.startsWith(prefix) && href !== `${prefix}new`)
   .map((href) => href.slice(prefix.length));
@@ -596,7 +596,7 @@ test("entity_list_filters_and_groups_by_tag: filter chips narrow the rows, Group
   assert.deepEqual(rows(), ["alpha", "beta", "delta", "gamma"], "unselecting every chip shows the whole list");
 
   await button("Group by tag", main).fire("click");
-  const groups = main.querySelectorAll("section").filter((node) => node.className === "tag-group");
+  const groups = main.all("section").filter((node) => node.className === "tag-group");
   assert.deepEqual(groups.map((node) => node.attributes["aria-label"]), ["db", "prod", "Untagged"], "one group per tag, untagged last");
   assert.deepEqual(rowHrefs(groups[0], "#/toolsets/"), ["alpha", "delta"]);
   assert.deepEqual(rowHrefs(groups[2], "#/toolsets/"), ["gamma"]);
@@ -678,15 +678,15 @@ test("tag_chips_wrap_and_multi_select: chips sit in a wrapping .chips row; only 
   api.tags = tagsAnswer({ toolset: { alpha: ["prod", "db"], beta: ["prod"] } });
   const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
   const main = await mount(renderToolsets, config, []);
-  const row = main.querySelectorAll("div").find((node) => node.attributes["aria-label"] === "Filter by tag");
+  const row = main.all("div").find((node) => node.attributes["aria-label"] === "Filter by tag");
   assert.ok(row.className.split(" ").includes("chips"), "the filter chips use the wrapping chips row");
   assert.ok(!row.className.includes("seg-group"));
-  assert.deepEqual(row.querySelectorAll("button").map((node) => node.textContent), ["db", "prod"]);
-  const groups = main.querySelectorAll("div").filter((node) => node.className.split(" ").includes("seg-group"));
+  assert.deepEqual(row.all("button").map((node) => node.textContent), ["db", "prod"]);
+  const groups = main.all("div").filter((node) => node.className.split(" ").includes("seg-group"));
   assert.deepEqual(groups.map((node) => node.attributes["aria-label"]), ["Sort by"], "seg-group stays for the sort only");
   await button("prod", main).fire("click");
   await button("db", main).fire("click");
-  assert.deepEqual(row.querySelectorAll("button").map((node) => node.getAttribute("aria-pressed")), ["true", "true"], "chips multi-select");
+  assert.deepEqual(row.all("button").map((node) => node.getAttribute("aria-pressed")), ["true", "true"], "chips multi-select");
 });
 
 test("tag_view_survives_opening_an_entry: the filter, grouping and sort come back after the page redraws", async () => {
@@ -733,7 +733,7 @@ test("alias_tags_field_saves_after_the_alias: new aliases start empty and the fi
   api.tags = tagsAnswer({ alias: { plain: ["fast"], reviewer: ["slow"] } });
   await mountAlias(aliasConfig, ["new"]);
   assert.equal(buttonsNamed("+ add tag").length, 1);
-  assert.equal(panel().querySelectorAll("input").filter((node) => /^Tag \d/.test(node.attributes["aria-label"] || "")).length, 0, "a new alias starts without tags");
+  assert.equal(panel().all("input").filter((node) => /^Tag \d/.test(node.attributes["aria-label"] || "")).length, 0, "a new alias starts without tags");
   const text = panel().textContent;
   assert.ok(text.indexOf("Tags") > text.indexOf("Advanced"), "Tags comes after Advanced");
   await type(control("Name"), "fresh");

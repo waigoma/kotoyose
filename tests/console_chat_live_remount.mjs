@@ -77,16 +77,16 @@ function createControlledStream(turnId) {
 
 function assistantBubbleTexts(root) {
   return root
-    .querySelectorAll("article")
+    .all("article")
     .filter((a) => a.className.includes("chat-msg--assistant"))
-    .map((a) => a.querySelectorAll("div").find((d) => d.className.includes("chat-msg-bubble"))?.textContent ?? "");
+    .map((a) => a.all("div").find((d) => d.className.includes("chat-msg-bubble"))?.textContent ?? "");
 }
 
 function userBubbleTexts(root) {
   return root
-    .querySelectorAll("article")
+    .all("article")
     .filter((a) => a.className.includes("chat-msg--user"))
-    .map((a) => a.querySelectorAll("div").find((d) => d.className.includes("chat-msg-bubble"))?.textContent ?? "");
+    .map((a) => a.all("div").find((d) => d.className.includes("chat-msg-bubble"))?.textContent ?? "");
 }
 
 test("G7_remount_during_live_turn_renders_exactly_one_assistant_bubble_live_and_after_completion", async () => {
@@ -106,13 +106,13 @@ test("G7_remount_during_live_turn_renders_exactly_one_assistant_bubble_live_and_
   // 1. Start a detached turn on a new conversation using a non-default alias
   const cleanup1 = await renderChat(main, { config, rest: [] });
   await flush();
-  const engine = () => main.querySelectorAll("button").find((b) => b.getAttribute("data-selection") === "engine");
+  const engine = () => main.all("button").find((b) => b.getAttribute("data-selection") === "engine");
   await engine().fire("click");
-  await main.querySelectorAll("button").find((b) => b.textContent === "harness-oneshot").fire("click");
-  const ta = main.querySelectorAll("textarea")[0];
+  await main.all("button").find((b) => b.textContent === "harness-oneshot").fire("click");
+  const ta = main.all("textarea")[0];
   ta.value = "Count from 1 to 20 and end with SMOKE-STREAM-OK.";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
   stream.push({
@@ -234,10 +234,10 @@ test("G7_remount_during_second_live_turn_keeps_prior_history_and_one_live_bubble
   assert.deepEqual(assistantBubbleTexts(main), ["First answer"]);
 
   // Send second turn
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "Second question";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
   stream.push({
@@ -388,10 +388,10 @@ test("G7_late_live_turn_reconciles_already_rendered_history_bubble_and_stale_in_
   };
   const cleanupB1 = await renderChat(main, { config, rest: [] });
   await flush();
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "Fast turn";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
   fastStream.push({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-g7-stale", interaction_id: 99, conversation_key: fastKey }, 0);
   fastStream.push({ choices: [{ delta: { content: "Finished in flight" } }] }, 1);

@@ -221,3 +221,9 @@ CREATE TABLE IF NOT EXISTS kotoyose.tags (
 );
 
 CREATE INDEX IF NOT EXISTS session_settings_place ON kotoyose.session_settings (place);
+
+CREATE TABLE IF NOT EXISTS kotoyose.library_sources (
+    id text PRIMARY KEY,
+    record jsonb NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);

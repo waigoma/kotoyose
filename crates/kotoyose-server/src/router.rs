@@ -7,8 +7,8 @@ use tower_http::trace::TraceLayer;
 use crate::console;
 use crate::routes::{
     admin_api, admin_components, admin_crud, admin_library, admin_login, admin_mcp,
-    admin_providers, chat, children, declaration_bump, folders, health, projects, session_settings,
-    sessions, sessions_continue, tags,
+    admin_providers, admin_sources, chat, children, declaration_bump, folders, health, projects,
+    session_settings, sessions, sessions_continue, tags,
 };
 use crate::state::AppState;
 
@@ -198,6 +198,28 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/admin/pools/{name}",
             put(admin_crud::put_pool).delete(admin_crud::delete_pool),
+        )
+        .route(
+            "/admin/sources",
+            get(admin_sources::list).post(admin_sources::install),
+        )
+        .route("/admin/sources/catalog", post(admin_sources::catalog))
+        .route("/admin/sources/preview", post(admin_sources::preview))
+        .route("/admin/sources/check", post(admin_sources::check_all))
+        .route("/admin/sources/{id}", delete(admin_sources::forget))
+        .route("/admin/sources/{id}/update", post(admin_sources::update))
+        .route("/admin/sources/{id}/check", post(admin_sources::check))
+        .route(
+            "/admin/sources/{id}/drafts/{draft}/enable",
+            post(admin_sources::enable_draft),
+        )
+        .route(
+            "/admin/sources/{id}/drafts/{draft}",
+            delete(admin_sources::discard_draft),
+        )
+        .route(
+            "/admin/mcp-origins/{name}",
+            put(admin_sources::put_origin).delete(admin_sources::delete_origin),
         )
         .route("/admin/mcps", get(admin_mcp::list))
         .route(

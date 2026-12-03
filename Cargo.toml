@@ -4,6 +4,7 @@ members = [
     "crates/kotoyose-domain",
     "crates/kotoyose-protocol",
     "crates/kotoyose-storage",
+    "crates/kotoyose-sources",
     "crates/kotoyose-runtime",
     "crates/kotoyose-server",
     "crates/kotoyose-cli",

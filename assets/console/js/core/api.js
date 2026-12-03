@@ -242,4 +242,19 @@ export const api = {
     if (approvals) headers["X-Kotoyose-Approvals"] = "1";
     return streamRequest("POST", "/admin/chat/completions", { headers, body, signal });
   },
+  // Sources: imported skills, plugins, MCP drafts, and declared MCP origins.
+  sources: () => request("GET", "/admin/sources"),
+  sourceCatalog: (location) => request("POST", "/admin/sources/catalog", { location }),
+  previewSource: (origin, sourceId = null) =>
+    request("POST", "/admin/sources/preview", sourceId ? { origin, source_id: sourceId } : { origin }),
+  installSource: (body) => request("POST", "/admin/sources", body),
+  updateSource: (id, body) => request("POST", `/admin/sources/${enc(id)}/update`, body),
+  checkSource: (id) => request("POST", `/admin/sources/${enc(id)}/check`, {}),
+  checkAllSources: () => request("POST", "/admin/sources/check", {}),
+  forgetSource: (id) => request("DELETE", `/admin/sources/${enc(id)}`),
+  enableMcpDraft: (id, draft, name = null) =>
+    request("POST", `/admin/sources/${enc(id)}/drafts/${enc(draft)}/enable`, name ? { name } : {}),
+  discardMcpDraft: (id, draft) => request("DELETE", `/admin/sources/${enc(id)}/drafts/${enc(draft)}`),
+  putMcpOrigin: (name, origin) => request("PUT", `/admin/mcp-origins/${enc(name)}`, { origin }),
+  deleteMcpOrigin: (name) => request("DELETE", `/admin/mcp-origins/${enc(name)}`),
 };

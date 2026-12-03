@@ -797,3 +797,52 @@ async fn cancelled_interactions_join_latest_runtime_without_merging_forks() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn source_store_memory_roundtrip_and_delete() {
+    let store = SourceStore::default();
+    assert_eq!(store.backend(), "memory");
+    assert!(store.get("b").await.unwrap().is_none());
+    store.put("b", &json!({"n":1})).await.unwrap();
+    store.put("a", &json!({"n":2})).await.unwrap();
+    store.put("b", &json!({"n":3})).await.unwrap();
+    let ids: Vec<_> = store
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert_eq!(store.get("b").await.unwrap().unwrap().record["n"], 3);
+    assert!(store.delete("b").await.unwrap());
+    assert!(!store.delete("b").await.unwrap());
+    assert!(store.get("b").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn source_store_rejects_oversized_record() {
+    let store = SourceStore::default();
+    let big = json!({"x": "a".repeat(1024 * 1024)});
+    assert!(matches!(
+        store.put("big", &big).await,
+        Err(StorageError::Invalid("source record too large"))
+    ));
+    assert!(store.get("big").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn source_store_memory_lists_ids_in_byte_order() {
+    let store = SourceStore::default();
+    for id in ["a", "B", "_x"] {
+        store.put(id, &json!({})).await.unwrap();
+    }
+    let listed_ids: Vec<_> = store
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(listed_ids, ["B", "_x", "a"]);
+}

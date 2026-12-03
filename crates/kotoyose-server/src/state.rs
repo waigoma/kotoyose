@@ -20,7 +20,8 @@ pub struct PoolRuntimeState {
 use kotoyose_domain::ConfigV2;
 use kotoyose_protocol::ProviderDeclaration;
 use kotoyose_storage::{
-    ApiKeyStore, LibraryStore, ProjectStore, SecretStore, SessionRepository, StoragePool, TagStore,
+    ApiKeyStore, LibraryStore, ProjectStore, SecretStore, SessionRepository, SourceStore,
+    StoragePool, TagStore,
 };
 use tokio::sync::RwLock;
 
@@ -59,6 +60,8 @@ pub struct AppState {
     pub api_keys: Arc<ApiKeyStore>,
     /// 管理型 Prompt / Skill の本文。PostgreSQL 未設定時はプロセス内にのみ保持する。
     pub library: Arc<LibraryStore>,
+    pub source_store: Arc<SourceStore>,
+    pub source_client: Arc<kotoyose_sources::SourceClient>,
     /// Host turn の skill 展開先 (`<dir>/<content-hash>/<skill>/`)。CLI の自動探索パスや作業場所の外に置く。
     pub skill_cache_dir: PathBuf,
     pub secrets: Arc<RwLock<Option<SecretStore>>>,
@@ -159,6 +162,10 @@ impl AppState {
             tags: Arc::new(TagStore::new(pool.clone())),
             sessions,
             library: Arc::new(LibraryStore::new(pool.clone())),
+            source_store: Arc::new(SourceStore::new(pool.clone())),
+            source_client: Arc::new(kotoyose_sources::SourceClient::new(
+                kotoyose_sources::policy::Endpoints::public(),
+            )),
             skill_cache_dir: skill_cache_dir(),
             api_keys: Arc::new(ApiKeyStore::new(pool)),
             secrets: Arc::new(RwLock::new(secrets)),

@@ -23,7 +23,7 @@ const { el } = await load("core/dom.js");
 const main = el("main");
 document.body.append(main);
 const button = (label, root = main) => {
-  const result = root.querySelectorAll("button").find((item) => item.textContent === label);
+  const result = root.all("button").find((item) => item.textContent === label);
   assert.ok(result, `Missing button: ${label}`);
   return result;
 };
@@ -54,8 +54,8 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
   main.replaceChildren();
   destroyPeek();
   await render(main, context);
-  const panel = document.body.querySelectorAll("aside")[0];
-  const form = panel.querySelectorAll("form")[0];
+  const panel = document.body.all("aside")[0];
+  const form = panel.all("form")[0];
   await form.fire("submit", { preventDefault() {} });
   assert.deepEqual(writes, [["sample", config[key].sample]], `${key} must round trip its native definition`);
   const deletion = button("Delete", panel);
@@ -66,10 +66,10 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
   destroyPeek();
   main.replaceChildren();
   await render(main, { ...context, rest: ["new"] });
-  const newPanel = document.body.querySelectorAll("aside")[0];
-  const inputs = newPanel.querySelectorAll("input");
+  const newPanel = document.body.all("aside")[0];
+  const inputs = newPanel.all("input");
   inputs[0].value = "created";
-  await newPanel.querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+  await newPanel.all("form")[0].fire("submit", { preventDefault() {} });
   assert.equal(writes.at(-1)[0], "created");
 }
 destroyPeek();
@@ -85,7 +85,7 @@ const enrolled = [];
 api.enrollChild = async (...args) => { enrolled.push(args); return { code: "one-time" }; };
 await button("Issue enrollment code").fire("click");
 assert.equal(enrolled.length, 0, "A name is required");
-main.querySelectorAll("input")[0].value = "new-child";
+main.all("input")[0].value = "new-child";
 await button("Issue enrollment code").fire("click");
 assert.deepEqual(enrolled, [["new-child", ""]]);
 assert.match(main.textContent, /one-time/);
@@ -93,10 +93,10 @@ api.pushChildDeclarations = async (name) => assert.equal(name, "win");
 main.replaceChildren();
 globalThis.location = { hash: "#/children/win" };
 await renderChildren(main, { refresh: async () => {}, rest: ["win"] });
-const winPanel = document.body.querySelectorAll("aside")[0];
+const winPanel = document.body.all("aside")[0];
 await button("Push declarations", winPanel).fire("click", { currentTarget: button("Push declarations", winPanel) });
 assert.match(winPanel.textContent, /Declarations sent/);
-assert.equal(winPanel.querySelectorAll("button").filter((node) => node.textContent === "Push declarations").length, 1);
+assert.equal(winPanel.all("button").filter((node) => node.textContent === "Push declarations").length, 1);
 destroyPeek();
 // Details, revoke and delete live in the side peek; actions use a two-step button, not window.confirm.
 const childRequests = [];
@@ -114,7 +114,7 @@ try {
     main.replaceChildren();
     globalThis.location = { hash: `#/children/${name}` };
     await renderChildren(main, { refresh: async () => { childRefreshes += 1; }, rest: [name] });
-    const panel = document.body.querySelectorAll("aside")[0];
+    const panel = document.body.all("aside")[0];
     const action = button(label, panel);
     const before = childRequests.length;
     await action.fire("click");
@@ -136,26 +136,26 @@ try {
   main.replaceChildren();
   globalThis.location = { hash: "#/aliases/sample" };
   await renderAliases(main, { config, rest: ["sample"], refresh: async () => {} });
-  const panel = document.body.querySelectorAll("aside")[0];
+  const panel = document.body.all("aside")[0];
   const text = panel.textContent;
   for (const heading of ["Model & connection", "Execution", "Library", "Advanced"]) assert.ok(text.includes(heading), heading);
   assert.ok(text.includes("Index (name, description, path; agent reads on demand)"));
   assert.ok(text.includes("Inline (inject SKILL.md body)"));
-  const selects = panel.querySelectorAll("select");
+  const selects = panel.all("select");
   const mode = selects.find((select) => select.getAttribute("aria-label") === "Skills mode");
   assert.equal(mode.value, "inline");
   mode.value = "index";
   const effort = selects.find((select) => select.getAttribute("aria-label") === "Reasoning effort");
   effort.value = "";
-  const rootInputs = () => panel.querySelectorAll("input").filter((input) => /^Allowed root \d+$/.test(input.getAttribute("aria-label") || ""));
+  const rootInputs = () => panel.all("input").filter((input) => /^Allowed root \d+$/.test(input.getAttribute("aria-label") || ""));
   assert.deepEqual(rootInputs().map((input) => input.value), ["/workspace"]);
   await button("Add root", panel).fire("click");
   rootInputs()[1].value = "  /other  ";
   await button("Add root", panel).fire("click");
   assert.equal(rootInputs().length, 3, "an empty row is dropped when saving");
-  const roleGroups = panel.querySelectorAll("div").filter((node) => node.getAttribute("role") === "group").map((node) => node.getAttribute("aria-label"));
+  const roleGroups = panel.all("div").filter((node) => node.getAttribute("role") === "group").map((node) => node.getAttribute("aria-label"));
   for (const label of ["Prompts", "Skills", "MCP servers", "Delegates", "Allowed roots"]) assert.ok(roleGroups.includes(label), label);
-  await panel.querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+  await panel.all("form")[0].fire("submit", { preventDefault() {} });
   assert.deepEqual(writes.at(-1), ["sample", { ...config.aliases.sample, skills_mode: "index", reasoning_effort: null, cwd_allowed_roots: ["/workspace", "/other"] }]);
   destroyPeek();
   main.replaceChildren();
@@ -178,14 +178,14 @@ try {
   destroyPeek();
   main.replaceChildren();
   await renderAliases(main, { config: ordered, rest: ["ordered"], refresh: async () => {} });
-  const panel = document.body.querySelectorAll("aside")[0];
-  const form = panel.querySelectorAll("form")[0];
+  const panel = document.body.all("aside")[0];
+  const form = panel.all("form")[0];
   await form.fire("submit", { preventDefault() {} });
   assert.deepEqual(writes.at(-1)[1].prompts, ["z-base", "a-override"], "saving without touching keeps the order");
-  const box = (value) => panel.querySelectorAll("input").find((node) => node.attributes.type === "checkbox" && node.value === value);
+  const box = (value) => panel.all("input").find((node) => node.attributes.type === "checkbox" && node.value === value);
   box("m-mid").checked = true;
   await box("m-mid").fire("change", { bubbles: true });
-  await panel.querySelectorAll("button").find((node) => node.attributes["aria-label"] === "Move a-override up").fire("click");
+  await panel.all("button").find((node) => node.attributes["aria-label"] === "Move a-override up").fire("click");
   await form.fire("submit", { preventDefault() {} });
   assert.deepEqual(writes.at(-1)[1].prompts, ["a-override", "z-base", "m-mid"], "ticked last, then moved");
   destroyPeek();
@@ -218,7 +218,7 @@ for (const provider of ["custom-provider", ""]) {
 for (const driver of ["claude", "codex", "acp"]) {
   const form = connectionForm({ driver, on: "isolated" }, true, [], [], async () => {}, createDirtyTracker());
   main.replaceChildren(form);
-  const configDir = form.querySelectorAll("input").find((node) => node.value === "~/.local/share/kotoyose/auth/claude-cli");
+  const configDir = form.all("input").find((node) => node.value === "~/.local/share/kotoyose/auth/claude-cli");
   assert.ok(configDir, driver);
   await form.fire("submit", { preventDefault() {} });
   assert.equal(connectionWrites.at(-1)[1].auth.config_dir, "~/.local/share/kotoyose/auth/claude-cli");
@@ -231,7 +231,7 @@ for (const driver of ["claude", "codex", "acp"]) {
 {
   const form = connectionForm(null, true, [], [], async () => {}, createDirtyTracker());
   main.replaceChildren(form);
-  const input = (label) => form.querySelectorAll("input").find((node) => node.attributes["aria-label"] === label);
+  const input = (label) => form.all("input").find((node) => node.attributes["aria-label"] === label);
   const place = input("Place");
   place.value = "isolated";
   await place.fire("input", { bubbles: true });
@@ -304,7 +304,7 @@ try {
   main.replaceChildren(widget.node);
   await button("Log in").fire("click");
   assert.match(main.textContent, /ABCD-1234/);
-  const link = main.querySelectorAll("a")[0];
+  const link = main.all("a")[0];
   assert.equal(link.getAttribute("href"), device.url);
   assert.equal(link.getAttribute("target"), "_blank");
   assert.equal(link.getAttribute("rel"), "noopener noreferrer");
@@ -327,19 +327,19 @@ try {
   widget = connectionLogin({ ...conn, on: "local" });
   main.replaceChildren(widget.node);
   await button("Log in").fire("click");
-  assert.equal(main.querySelectorAll("a").length, 0);
-  const persistentInput = main.querySelectorAll("input")[0];
+  assert.equal(main.all("a").length, 0);
+  const persistentInput = main.all("input")[0];
   persistentInput.focus();
   persistentInput.value = " invalid ";
   await tick();
-  assert.equal(main.querySelectorAll("input")[0], persistentInput);
+  assert.equal(main.all("input")[0], persistentInput);
   assert.equal(document.activeElement, persistentInput);
   assert.equal(persistentInput.value, " invalid ");
-  await main.querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+  await main.all("form")[0].fire("submit", { preventDefault() {} });
   assert.match(main.textContent, /Invalid code.*bad code/);
-  assert.equal(main.querySelectorAll("input")[0].value, "");
-  main.querySelectorAll("input")[0].value = " valid ";
-  await main.querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+  assert.equal(main.all("input")[0].value, "");
+  main.all("input")[0].value = " valid ";
+  await main.all("form")[0].fire("submit", { preventDefault() {} });
   assert.deepEqual(submitted, [[conn.id, device.session_id, "invalid"], [conn.id, device.session_id, "valid"]]);
   assert.equal(timers.size, 0);
   widget.teardown();
@@ -379,7 +379,7 @@ try {
   widget = connectionLogin(conn);
   main.replaceChildren(widget.node);
   await button("Log in").fire("click");
-  assert.equal(main.querySelectorAll("input").length, 0);
+  assert.equal(main.all("input").length, 0);
   assert.match(main.textContent, /ABCD-1234/);
   await tick();
   assert.match(main.textContent, /Signed in/);
@@ -476,8 +476,8 @@ const poll = async () => {
   await callback();
 };
 const context = { config: pollConfig, rest: [], query: new URLSearchParams(), refresh: async () => assert.fail("polling must not re-render the page"), counts: {} };
-const chip = () => main.querySelectorAll("a").find((item) => item.className === "connection-row")
-  .querySelectorAll("span").find((item) => item.className?.includes("state-chip")).textContent;
+const chip = () => main.all("a").find((item) => item.className === "connection-row")
+  .all("span").find((item) => item.className?.includes("state-chip")).textContent;
 try {
   // Providers: the open peek and its unsaved input survive while rows update in place.
   destroyPeek();
@@ -487,21 +487,21 @@ try {
   let teardown = await renderProviders(main, { ...context, rest: ["connection", "sub"] });
   assert.deepEqual(reads, [{ cached: true }]);
   assert.equal(chip(), "Checking…");
-  const panel = document.body.querySelectorAll("aside")[0];
+  const panel = document.body.all("aside")[0];
   assert.match(panel.textContent, /Checking…/);
-  const input = panel.querySelectorAll("input")[1];
+  const input = panel.all("input")[1];
   input.value = "unsaved";
-  const rowLink = main.querySelectorAll("a").find((item) => item.className === "connection-row");
+  const rowLink = main.all("a").find((item) => item.className === "connection-row");
   rowLink.focus();
   await poll();
-  assert.equal(main.querySelectorAll("a").find((item) => item.className === "connection-row"), rowLink, "Unchanged responses must not redraw");
+  assert.equal(main.all("a").find((item) => item.className === "connection-row"), rowLink, "Unchanged responses must not redraw");
   await poll();
   assert.equal(timers.size, 0, "Polling must stop when every check is done");
   assert.equal(chip(), "logged out");
-  assert.equal(document.activeElement, main.querySelectorAll("a").find((item) => item.className === "connection-row"), "Redrawing must keep focus");
+  assert.equal(document.activeElement, main.all("a").find((item) => item.className === "connection-row"), "Redrawing must keep focus");
   assert.notEqual(document.activeElement, rowLink);
-  assert.equal(document.body.querySelectorAll("aside")[0], panel);
-  assert.equal(panel.querySelectorAll("input")[1], input);
+  assert.equal(document.body.all("aside")[0], panel);
+  assert.equal(panel.all("input")[1], input);
   assert.equal(input.value, "unsaved");
   assert.match(panel.textContent, /logged out/);
   assert.doesNotMatch(panel.textContent, /Checking…/);

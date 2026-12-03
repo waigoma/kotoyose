@@ -183,6 +183,38 @@ await check("MCP peek renders its editor, check, Secrets and Used by sections", 
   await peek.getByRole("button", { name: "Create" }).waitFor();
 });
 
+await check("Sources: no sources shows the empty state; the add flow opens and switches all four kinds", async () => {
+  const errors = [];
+  const onConsole = (message) => { if (message.type() === "error") errors.push(message.text()); };
+  const isList = (url) => url.pathname === "/admin/sources";
+  // Answer the list locally so the check does not depend on what the server has imported.
+  const listHandler = (route) => (route.request().method() === "GET"
+    ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ storage: "postgres", sources: [], items: { skills: {}, mcps: {} } }) })
+    : route.fallback());
+  await page.route(isList, listHandler);
+  page.on("console", onConsole);
+  try {
+    await go("#/sources");
+    await page.getByRole("heading", { name: "Sources", exact: true }).waitFor();
+    await page.getByText("No sources imported yet.").waitFor();
+    assert.ok(await page.getByRole("link", { name: "Add source" }).count() >= 1, "the empty state links to the add flow");
+
+    await go("#/sources/new");
+    // The field wrapper and the segmented control are both groups named "Source kind"; use the control.
+    const group = page.locator(".seg-group[aria-label='Source kind']");
+    await group.waitFor();
+    for (const label of ["GitHub", "Claude marketplace", "npm", "Local folder"]) {
+      await group.getByRole("button", { name: label, exact: true }).click();
+      await page.waitForTimeout(150);
+      assert.equal(await group.getByRole("button", { name: label, exact: true }).getAttribute("aria-pressed"), "true", `${label} is selected`);
+    }
+    assert.deepEqual(errors, [], "no console errors on the Sources pages");
+  } finally {
+    page.off("console", onConsole);
+    await page.unroute(isList, listHandler);
+  }
+});
+
 // Chat scenario runs real detached turns on a temporary conversation and deletes it afterward.
 await page.unroute(/\/admin\//);
 

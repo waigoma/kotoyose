@@ -13,8 +13,8 @@ const project = { name: "work", label: "Work", place: "host", folder: "/work", p
   engine: "sol", toolset: "coding", approval: "ask" };
 const third = { ...project, name: "third", label: "Third", position: 2 };
 const other = { ...project, name: "other", label: "Other", position: 1 };
-const byClass = (root, tag, name) => root.querySelectorAll(tag).find((node) => node.className.split(" ").includes(name));
-const button = (root, text) => root.querySelectorAll("button").find((b) => b.textContent === text);
+const byClass = (root, tag, name) => root.all(tag).find((node) => node.className.split(" ").includes(name));
+const button = (root, text) => root.all("button").find((b) => b.textContent === text);
 async function setup(t, key = null) {
   const main = el("main");
   document.body.append(main);
@@ -38,7 +38,7 @@ async function setup(t, key = null) {
 
 test("sidebar_groups_by_project", async (t) => {
   const main = await setup(t);
-  const pinned = main.querySelectorAll("section").find((node) => node.getAttribute("aria-label") === "Pinned");
+  const pinned = main.all("section").find((node) => node.getAttribute("aria-label") === "Pinned");
   assert.ok(pinned);
   assert.match(pinned.textContent, /Work · host · \/work.*Assigned/);
   assert.doesNotMatch(pinned.textContent, /Unpinned|No project/);
@@ -47,7 +47,7 @@ test("sidebar_groups_by_project", async (t) => {
 
 test("new_chat_in_project_seeds_selection", async (t) => {
   const main = await setup(t);
-  const plus = main.querySelectorAll("button").find((b) => b.getAttribute("aria-label") === "New chat in Work");
+  const plus = main.all("button").find((b) => b.getAttribute("aria-label") === "New chat in Work");
   assert.ok(plus);
   plus.click();
   assert.match(byClass(main, "form", "chat-composer").textContent, /sol.*coding.*host.*work.*Ask/i);
@@ -61,8 +61,8 @@ test("project_dialog_reports_created_folder", async (t) => {
   button(main, "New project").click();
   const form = byClass(main, "form", "chat-project-form");
   form.querySelector("input").value = "new";
-  form.querySelectorAll("input").find((input) => input.getAttribute("aria-label") === "Folder").value = "/new";
-  const folder = form.querySelectorAll("input").find((input) => input.getAttribute("aria-label") === "Folder");
+  form.all("input").find((input) => input.getAttribute("aria-label") === "Folder").value = "/new";
+  const folder = form.all("input").find((input) => input.getAttribute("aria-label") === "Folder");
   await folder.fire("change");
   assert.match(form.textContent, /Folder will be created/);
   await form.fire("submit", { preventDefault() {} });

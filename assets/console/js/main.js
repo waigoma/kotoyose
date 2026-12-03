@@ -33,6 +33,7 @@ import { renderProviders } from "./pages/providers/index.js";
 import { renderSecrets } from "./pages/secrets/index.js";
 import { renderSkills } from "./pages/skills/index.js";
 import { renderToolsets } from "./pages/toolsets/index.js";
+import { renderSources } from "./pages/sources/index.js";
 import { renderUsage } from "./pages/usage/index.js";
 
 const PAGES = {
@@ -49,6 +50,7 @@ const PAGES = {
   prompts: renderPrompts,
   skills: renderSkills,
   mcps: renderMcps,
+  sources: renderSources,
   usage: renderUsage,
   imports: renderImports,
   executions: renderExecutions,

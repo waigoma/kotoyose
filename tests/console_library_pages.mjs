@@ -23,15 +23,15 @@ const { resetMcpStatusStore, relativeTime } = await load("pages/mcps/status.js")
 
 const original = { ...api };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
-const panel = () => document.body.querySelectorAll("aside")[0];
-const buttons = (rootNode) => rootNode.querySelectorAll("button");
+const panel = () => document.body.all("aside")[0];
+const buttons = (rootNode) => rootNode.all("button");
 const button = (label, rootNode = panel()) => {
   const found = buttons(rootNode).find((node) => node.textContent === label);
   assert.ok(found, `Missing button: ${label}`);
   return found;
 };
 const input = (label, rootNode = panel()) => {
-  const found = [...rootNode.querySelectorAll("input"), ...rootNode.querySelectorAll("textarea")]
+  const found = [...rootNode.all("input"), ...rootNode.all("textarea")]
     .find((node) => node.attributes["aria-label"] === label);
   assert.ok(found, `Missing input: ${label}`);
   return found;
@@ -40,7 +40,7 @@ const type = async (node, value) => {
   node.value = value;
   await node.fire("input", { bubbles: true });
 };
-const submit = () => panel().querySelectorAll("form")[0].fire("submit", { preventDefault() {} });
+const submit = () => panel().all("form")[0].fire("submit", { preventDefault() {} });
 // A bubbling event whose listeners may stop it, like the DOM's.
 const bubbling = () => ({ bubbles: true, stopPropagation() { this.stopped = true; } });
 
@@ -159,7 +159,7 @@ test("managed prompt: memory warning, content save with dirty tracking, used-by 
   await mount(renderPrompts, promptConfig, ["notes"]);
   const view = panel();
   assert.match(view.textContent, /Content is kept in memory only — configure PostgreSQL to persist it\./);
-  assert.deepEqual(view.querySelectorAll("a").map((link) => link.attributes.href), ["#/aliases/reviewer", "#/aliases/writer"]);
+  assert.deepEqual(view.all("a").map((link) => link.attributes.href), ["#/aliases/reviewer", "#/aliases/writer"]);
   const save = button("Save changes");
   assert.equal(save.disabled, true, "nothing to save yet");
   const content = input("Content");
@@ -241,7 +241,7 @@ test("an unreadable skill file is read-only on its own; the other files stay edi
   const view = panel();
   assert.match(view.textContent, /Cannot edit the content here: file is not UTF-8 text/);
   assert.equal(input("Content").hidden, true, "SKILL.md cannot be edited");
-  const rows = view.querySelectorAll("div").filter((node) => node.attributes.role === "button");
+  const rows = view.all("div").filter((node) => node.attributes.role === "button");
   await rows.find((row) => row.textContent.startsWith("references/a.md")).fire("click");
   assert.equal(input("Content").hidden, false, "another file of the same skill opens for editing");
   assert.equal(input("Content").value, "body of references/a.md");
@@ -257,16 +257,16 @@ test("a dirty prompt panel asks before closing; Keep editing keeps the edits", a
   api.libraryEntry = async (kind, name) => ({ kind, name, mode: "managed", description: "House notes", storage: "postgres", exists: true, content: "Be brief." });
   await mount(renderPrompts, promptConfig, ["notes"]);
   await type(input("Content"), "Edited");
-  const close = document.body.querySelectorAll("button").find((node) => node.attributes["aria-label"] === "Close panel");
+  const close = document.body.all("button").find((node) => node.attributes["aria-label"] === "Close panel");
   await close.fire("click");
-  const dialog = () => document.body.querySelectorAll("div").find((node) => node.attributes.role === "alertdialog");
+  const dialog = () => document.body.all("div").find((node) => node.attributes.role === "alertdialog");
   assert.match(dialog().textContent, /Discard unsaved changes\?.*Keep editing.*Discard changes/);
-  await dialog().querySelectorAll("button").find((node) => node.textContent === "Keep editing").fire("click");
+  await dialog().all("button").find((node) => node.textContent === "Keep editing").fire("click");
   await flush();
   assert.equal(input("Content").value, "Edited");
   assert.equal(location.hash, "", "the panel stayed");
   await close.fire("click");
-  await dialog().querySelectorAll("button").find((node) => node.textContent === "Discard changes").fire("click");
+  await dialog().all("button").find((node) => node.textContent === "Discard changes").fire("click");
   await flush();
   assert.equal(location.hash, "#/prompts");
   destroyPeek();
@@ -324,7 +324,7 @@ test("skill files: select, add (validated) and delete (not SKILL.md)", async () 
   let view = panel();
   assert.match(view.textContent, /Only the first 256 files are listed/);
   assert.match(view.textContent, /Aliases offer skills by index by default/);
-  const rows = view.querySelectorAll("div").filter((node) => node.attributes.role === "button");
+  const rows = view.all("div").filter((node) => node.attributes.role === "button");
   assert.deepEqual(rows.map((row) => row.textContent.split(/\d/)[0]), ["SKILL.md", "references/a.md"], "SKILL.md is listed first");
   assert.equal(button("Delete file").disabled, true, "SKILL.md cannot be deleted");
 
@@ -467,7 +467,7 @@ test("moving values to Secrets: pick keys (credentials pre-ticked), confirm, rep
     return { status: "ok", moved: keys.map(({ section, key }) => ({ section, key, secret: `mcp-${name}-${key.toLowerCase()}` })) };
   };
   await mount(renderMcps, config, ["local"], { refresh });
-  const box = (key) => panel().querySelectorAll("input").find((node) => node.attributes.type === "checkbox" && node.attributes.value === JSON.stringify(["env", key]));
+  const box = (key) => panel().all("input").find((node) => node.attributes.type === "checkbox" && node.attributes.value === JSON.stringify(["env", key]));
   assert.equal(box("API_TOKEN").checked, true, "a credential-looking key starts ticked");
   assert.ok(!box("LOG_LEVEL").checked, "other direct values start unticked");
   assert.equal(box("MODE"), undefined, "references are not offered");
@@ -492,7 +492,7 @@ test("moving values to Secrets: pick keys (credentials pre-ticked), confirm, rep
   const move = button("Move selected to Secrets");
   assert.equal(move.disabled, true);
   assert.match(panel().textContent, /Secrets are not available on this server \(secret store not configured\)/);
-  const secretSelect = panel().querySelectorAll("select").find((node) => node.attributes["aria-label"] === "Secret" && node.value === "team-token");
+  const secretSelect = panel().all("select").find((node) => node.attributes["aria-label"] === "Secret" && node.value === "team-token");
   assert.ok(secretSelect, "the reference is kept");
   assert.doesNotMatch(panel().textContent, /\(missing\)/, "references are not marked missing when Secrets cannot be listed");
 });
@@ -505,13 +505,13 @@ test("a refused hidden value is shown next to the headers / environment editor (
   api.putMcp = async () => { throw new ApiError(422, refusal); };
   api.checkMcpDraft = async () => { throw new ApiError(422, refusal); };
   await mount(renderMcps, mcpConfig, ["remote"]);
-  const alerts = () => panel().querySelectorAll("div").filter((node) => node.className === "value-alert");
+  const alerts = () => panel().all("div").filter((node) => node.className === "value-alert");
   const [headersAlert, envAlert] = alerts();
   await type(input("URL"), "https://elsewhere.example/mcp");
   await submit();
   assert.match(headersAlert.textContent, /masked values can only be reused with the same destination; re-enter them\. Type the hidden values again/);
   assert.equal(envAlert.textContent, "");
-  assert.match(panel().querySelectorAll("p").find((node) => node.attributes.role === "alert" && node.textContent).textContent, /re-enter them/);
+  assert.match(panel().all("p").find((node) => node.attributes.role === "alert" && node.textContent).textContent, /re-enter them/);
   await button("Check").fire("click");
   assert.match(headersAlert.textContent, /re-enter them/, "the draft check reports it in the same place");
 
@@ -582,7 +582,7 @@ test("new MCP server requires a command or URL", async () => {
 });
 
 const statusPayload = (items, checkedAt = new Date().toISOString()) => ({ checked_at: checkedAt, items });
-const rowOf = (main, name) => main.querySelectorAll("a").find((node) => node.attributes.href === `#/mcps/${name}`);
+const rowOf = (main, name) => main.all("a").find((node) => node.attributes.href === `#/mcps/${name}`);
 const click = (node) => node.fire("click", { preventDefault() {}, stopPropagation() { this.stopped = true; } });
 
 test("MCP list shows a state chip per row from the cached status, with errors in the row and tooltip", async () => {
@@ -598,7 +598,7 @@ test("MCP list shows a state chip per row from the cached status, with errors in
   const remote = rowOf(main, "remote");
   assert.match(remote.textContent, /Auth error/);
   assert.match(remote.textContent, /401 Unauthorized/, "the error is in the row sub-line");
-  const chip = remote.querySelectorAll("span").find((node) => node.className.includes("state-chip") && /Auth error/.test(node.textContent));
+  const chip = remote.all("span").find((node) => node.className.includes("state-chip") && /Auth error/.test(node.textContent));
   assert.equal(chip.attributes.title, "401 Unauthorized");
   assert.match(main.textContent, /Last checked just now/);
 
@@ -684,11 +684,11 @@ test("the MCP panel shows the state chip and re-checks the saved server after Ch
   api.putMcp = async () => {};
   await mount(renderMcps, mcpConfig, ["remote"]);
   await flush();
-  assert.match(panel().querySelectorAll("span").find((node) => node.className.includes("peek-badge")).textContent, /http.*Unreachable/);
+  assert.match(panel().all("span").find((node) => node.className.includes("peek-badge")).textContent, /http.*Unreachable/);
   await button("Check").fire("click");
   await flush();
   assert.deepEqual(refreshes, [["remote"]]);
-  assert.match(panel().querySelectorAll("span").find((node) => node.className.includes("peek-badge")).textContent, /Connected/);
+  assert.match(panel().all("span").find((node) => node.className.includes("peek-badge")).textContent, /Connected/);
   await type(input("URL"), "https://mcp.example/v3");
   await submit();
   await flush();

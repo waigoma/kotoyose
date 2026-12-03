@@ -97,10 +97,10 @@ test("engine_popup_keyboard_and_header_placement", async () => {
   resetChatMocks();
   const cleanup = await renderChat(main, { config, rest: [] });
   try {
-    assert.equal(main.querySelectorAll("header")[0].querySelectorAll("select").length, 0);
+    assert.equal(main.all("header")[0].all("select").length, 0);
     const trigger = chip("engine");
     await trigger.fire("click");
-    const dialog = main.querySelectorAll("div").find((node) => node.getAttribute("role") === "dialog");
+    const dialog = main.all("div").find((node) => node.getAttribute("role") === "dialog");
     assert.equal(trigger.getAttribute("aria-expanded"), "true");
     assert.equal(document.activeElement.getAttribute("aria-label"), "Search models");
     await dialog.fire("keydown", { key: "ArrowDown", preventDefault() {} });
@@ -129,10 +129,10 @@ test("two_sends_in_fresh_chat_preserve_first_turn", async () => {
   const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "First prompt";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
   assert.ok(main.textContent.includes("First prompt"));
@@ -140,7 +140,7 @@ test("two_sends_in_fresh_chat_preserve_first_turn", async () => {
 
   ta.value = "Second prompt";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
   assert.ok(main.textContent.includes("First prompt"), "First user prompt must stay on screen");
@@ -152,7 +152,7 @@ test("two_sends_in_fresh_chat_preserve_first_turn", async () => {
   await chip("engine").fire("click");
   await button("win-cursor").fire("click");
   await flush();
-  const forkBtn = main.querySelectorAll("button").find((b) => b.className.includes("chat-send-btn"));
+  const forkBtn = main.all("button").find((b) => b.className.includes("chat-send-btn"));
   assert.equal(forkBtn.textContent, "Fork & Send");
   cleanup();
 });
@@ -171,9 +171,9 @@ const catalog = {
   default_preset: "ask",
 };
 
-const chip = (name) => main.querySelectorAll("button").find((b) => b.getAttribute("data-selection") === name);
-const button = (label) => main.querySelectorAll("button").find((b) => b.textContent === label);
-const send = () => main.querySelectorAll("button").find((b) => b.className.includes("chat-send-btn"));
+const chip = (name) => main.all("button").find((b) => b.getAttribute("data-selection") === name);
+const button = (label) => main.all("button").find((b) => b.textContent === label);
+const send = () => main.all("button").find((b) => b.className.includes("chat-send-btn"));
 
 function composerTest(name, run, settings = { engine: "sol", place: "host", cwd: "/custom" }, model = null) {
   test(name, async () => {
@@ -191,11 +191,11 @@ function composerTest(name, run, settings = { engine: "sol", place: "host", cwd:
 }
 
 composerTest("selection_row_renders_five_chips_and_send", async () => {
-  assert.deepEqual(main.querySelectorAll("button").map((b) => b.getAttribute("data-selection")).filter(Boolean),
+  assert.deepEqual(main.all("button").map((b) => b.getAttribute("data-selection")).filter(Boolean),
     ["engine", "toolset", "place", "folder", "approval"]);
   assert.equal(send().textContent, "Send");
   await chip("approval").fire("click");
-  assert.equal(main.querySelectorAll("button").filter((b) => b.className === "chat-selection-option").length, 4);
+  assert.equal(main.all("button").filter((b) => b.className === "chat-selection-option").length, 4);
   assert.ok(button("Ask"));
   assert.equal(button("Allow everything"), undefined);
 });
@@ -206,7 +206,7 @@ composerTest("engine_popover_groups_by_provider_with_effort_segment", async () =
   assert.match(main.textContent, /Codex/);
   assert.match(main.textContent, /1 provider needs a login on host/);
   assert.match(main.textContent, /Server says no connection/);
-  assert.equal(main.querySelectorAll("button").find((b) => b.textContent.startsWith("mini")).disabled, true);
+  assert.equal(main.all("button").find((b) => b.textContent.startsWith("mini")).disabled, true);
   assert.equal(button("low").getAttribute("aria-checked"), "true");
   assert.ok(button("high"));
 });
@@ -239,14 +239,14 @@ composerTest("place_change_switches_folder_options", async () => {
 });
 
 composerTest("send_blocked_with_reason_when_invalid", async () => {
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "Invalid";
   await ta.fire("input");
   assert.match(main.textContent, /Server says no connection/);
   assert.equal(send().disabled, true);
   let sends = 0;
   api.chatStream = async () => { sends++; };
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
   assert.equal(sends, 0);
 }, { engine: "mini", place: "host" });
@@ -259,10 +259,10 @@ composerTest("send_body_contains_selection", async () => {
     sse.close();
     return sse.response;
   };
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "Run";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
   assert.deepEqual(body?.selection, { engine: "sol", toolset: "coding", place: "host", approval: "ask", project: null });
   assert.equal(body.model, "adhoc:sol/coding/host");
@@ -285,7 +285,7 @@ composerTest("selection_saved_as_merge_patch", async () => {
 });
 
 composerTest("persisted_folder_renders_in_header_and_selection_save_errors_surface", async () => {
-  assert.match(main.querySelectorAll("header")[0].textContent, /\/custom/);
+  assert.match(main.all("header")[0].textContent, /\/custom/);
   api.putSessionSettings = async () => { throw new Error("Invalid directory"); };
   await chip("engine").fire("click");
   await button("high").fire("click");
@@ -307,13 +307,13 @@ test("fresh_selection_is_sent_without_a_settings_put", async () => {
   const cleanup = await renderChat(main, { config, rest: [] });
   try {
     await chip("approval").fire("click");
-    assert.equal(main.querySelectorAll("button").filter((b) => b.className === "chat-selection-option").length, 5);
+    assert.equal(main.all("button").filter((b) => b.className === "chat-selection-option").length, 5);
     await button("Allow everything").fire("click");
     assert.deepEqual(patches, []);
-    const ta = main.querySelectorAll("textarea")[0];
+    const ta = main.all("textarea")[0];
     ta.value = "Start";
     await ta.fire("input");
-    await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+    await main.all("form").at(-1).fire("submit", { preventDefault() {} });
     await flush();
     assert.deepEqual(patches, []);
     assert.equal(body.selection.approval, "full");
@@ -351,7 +351,7 @@ for (const [key, value, forks] of [
     const ta = main.querySelector("textarea");
     ta.value = "Fork this";
     await ta.fire("input");
-    await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+    await main.all("form").at(-1).fire("submit", { preventDefault() {} });
     assert.deepEqual(fork.selection, expected);
   }, previousCompose, "adhoc:sol/-/host");
 }
@@ -372,7 +372,7 @@ composerTest("engine_search_enter_does_not_send: Enter in the model search stays
   let sends = 0;
   api.chatStream = async () => { sends++; };
   await chip("engine").fire("click");
-  const search = main.querySelectorAll("input").find((node) => node.getAttribute("aria-label") === "Search models");
+  const search = main.all("input").find((node) => node.getAttribute("aria-label") === "Search models");
   let prevented = false;
   let stopped = false;
   await search.fire("keydown", { key: "Enter", preventDefault() { prevented = true; }, stopPropagation() { stopped = true; } });
@@ -385,7 +385,7 @@ composerTest("engine_popover_headings_capitalise_the_provider", async () => {
   catalog.engines[0].provider = "codex";
   try {
     await chip("engine").fire("click");
-    const headings = main.querySelectorAll("div").filter((node) => node.className === "chat-selection-group").map((node) => node.textContent);
+    const headings = main.all("div").filter((node) => node.className === "chat-selection-group").map((node) => node.textContent);
     assert.ok(headings.includes("Codex"), `headings: ${headings}`);
     assert.ok(!headings.includes("codex"));
   } finally {
@@ -397,7 +397,7 @@ composerTest("folder_chip_applies_typed_path_without_forking", async () => {
   let patch;
   api.putSessionSettings = async (body) => { patch = body; };
   await chip("folder").fire("click");
-  const input = main.querySelectorAll("input").find((node) => node.getAttribute("aria-label") === "Folder path");
+  const input = main.all("input").find((node) => node.getAttribute("aria-label") === "Folder path");
   input.value = " /typed ";
   await button("Apply").fire("click");
   assert.match(chip("folder").textContent, /typed/);
@@ -411,7 +411,7 @@ composerTest("list_focuses_checked_radio_and_dismisses_on_outside_pointer", asyn
   assert.equal(document.activeElement, button("win"));
   assert.equal(button("win").getAttribute("role"), "radio");
   assert.equal(button("win").getAttribute("aria-checked"), "true");
-  assert.ok(main.querySelectorAll("div").some((node) => node.getAttribute("role") === "radiogroup"));
+  assert.ok(main.all("div").some((node) => node.getAttribute("role") === "radiogroup"));
   await document.fire("pointerdown", { target: button("win") });
   assert.equal(trigger.getAttribute("aria-expanded"), "true");
   await document.fire("pointerdown", { target: main });
@@ -499,7 +499,7 @@ composerTest("folder_picker_recent_and_browse", async () => {
   await button("Browse…").fire("click");
   await flush();
   assert.deepEqual(calls, [["win", null]]);
-  await main.querySelectorAll("button").find((b) => b.textContent.startsWith("Work")).fire("click");
+  await main.all("button").find((b) => b.textContent.startsWith("Work")).fire("click");
   await flush();
   assert.match(main.textContent, /C:\/work/);
   await button("Use this folder").fire("click");
@@ -513,10 +513,10 @@ for (const [status, message] of [[409, "This place needs a root"], [403, "Path d
     await chip("folder").fire("click");
     await button("Browse…").fire("click");
     await flush();
-    assert.ok(main.querySelectorAll("p").some((p) => p.textContent === message));
+    assert.ok(main.all("p").some((p) => p.textContent === message));
     assert.equal(button("Use this folder"), undefined);
     assert.equal(button("New folder"), undefined);
-    const input = main.querySelectorAll("input").find((n) => n.getAttribute("aria-label") === "Folder path");
+    const input = main.all("input").find((n) => n.getAttribute("aria-label") === "Folder path");
     input.value = "/typed";
     await input.fire("keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
     assert.match(chip("folder").textContent, /typed/);
@@ -536,33 +536,33 @@ composerTest("folder_picker_creates_folder_and_reopens_it", async () => {
   await chip("folder").fire("click");
   await button("Browse…").fire("click");
   await flush();
-  await main.querySelectorAll("button").find((b) => b.textContent.startsWith("Work")).fire("click");
+  await main.all("button").find((b) => b.textContent.startsWith("Work")).fire("click");
   await flush();
   await button("New folder").fire("click");
-  const input = main.querySelectorAll("input").find((n) => n.getAttribute("aria-label") === "New folder name");
+  const input = main.all("input").find((n) => n.getAttribute("aria-label") === "New folder name");
   input.value = "..";
   await button("Create").fire("click");
   await flush();
-  assert.ok(main.querySelectorAll("p").some((p) => p.textContent === "Name already exists"));
+  assert.ok(main.all("p").some((p) => p.textContent === "Name already exists"));
   input.value = "notes";
   await button("Create").fire("click");
   await flush();
   assert.deepEqual(calls, [["win", "C:\\work\\.."], ["win", "C:\\work\\notes"]]);
-  assert.ok(main.querySelectorAll("p").some((p) => p.textContent === "C:\\work\\notes"));
+  assert.ok(main.all("p").some((p) => p.textContent === "C:\\work\\notes"));
 }, { engine: "sol", place: "win" });
 
 test("approval_card_allow_for_session", async () => {
   const { buildApprovalCard } = await load("pages/chat/timeline.js");
   const calls = [];
   const event = { request_id: "approval-id" };
-  const action = (card) => card.querySelectorAll("button").find((b) => b.textContent === "Allow for this session");
+  const action = (card) => card.all("button").find((b) => b.textContent === "Allow for this session");
   const card = buildApprovalCard(event, async (...args) => {
     calls.push(args);
     if (calls.length === 1) throw new Error("Session approval rejected");
   });
   assert.ok(action(card));
   await action(card).fire("click");
-  assert.ok(card.querySelectorAll("span").some((n) => n.textContent === "Session approval rejected"));
+  assert.ok(card.all("span").some((n) => n.textContent === "Session approval rejected"));
   await action(card).fire("click");
   assert.deepEqual(calls, [["approval-id", "allow_for_session"], ["approval-id", "allow_for_session"]]);
   assert.equal(action(card), undefined);
@@ -572,7 +572,7 @@ composerTest("header_menu_has_rename_move_delete", async () => {
   const trigger = button("⋯");
   assert.ok(trigger);
   await trigger.fire("click");
-  const items = main.querySelectorAll("button").filter((b) => b.getAttribute("role") === "menuitem");
+  const items = main.all("button").filter((b) => b.getAttribute("role") === "menuitem");
   assert.deepEqual(items.map((b) => b.textContent), ["Rename", "Move to project", "Delete"]);
   assert.equal(items[1].getAttribute("aria-disabled"), null);
   await items[0].fire("click");
@@ -619,7 +619,7 @@ test("header_menu_registered_move_and_outside_pointer", async () => {
   const chat = { conversationKey: "chat:selection" };
   mountConversation(chat);
   const trigger = chat.headerMenu.querySelector("button");
-  const move = () => chat.headerMenu.querySelectorAll("button").find((b) => b.textContent === "Move to project");
+  const move = () => chat.headerMenu.all("button").find((b) => b.textContent === "Move to project");
   const calls = [];
   chat.registerMoveToProject((key) => calls.push(key));
   await trigger.fire("click");
@@ -644,10 +644,10 @@ for (const denial of [
     await ta.fire("input");
     let previewCalls = 0;
     api.handoffPreview = async () => { previewCalls++; return denial; };
-    await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+    await main.all("form").at(-1).fire("submit", { preventDefault() {} });
     assert.equal(send().disabled, true);
     assert.ok(main.textContent.includes(denial.policy_blocked_reason ?? denial.detail));
-    await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+    await main.all("form").at(-1).fire("submit", { preventDefault() {} });
     assert.equal(previewCalls, 1);
     assert.equal(ta.value, "Fork this");
   }, previousCompose, "adhoc:sol/-/host");
@@ -669,7 +669,7 @@ composerTest("fork preview preserves edits to the next draft", async () => {
     sse.close();
     return sse.response;
   };
-  const form = main.querySelectorAll("form").at(-1);
+  const form = main.all("form").at(-1);
   const attach = async (name) => {
     await form.fire("drop", { preventDefault() {}, dataTransfer: { files: [new File(["notes"], name)] } });
     await flush();
@@ -691,7 +691,7 @@ composerTest("fork preview preserves edits to the next draft", async () => {
   assert.equal(ta.value, "Next draft");
   assert.match(sent, /sent\.txt/);
   assert.doesNotMatch(sent, /next\.txt|Next draft/);
-  const draftAttachments = main.querySelectorAll("div").find((node) => node.className === "chat-attachments");
+  const draftAttachments = main.all("div").find((node) => node.className === "chat-attachments");
   assert.match(draftAttachments.textContent, /next\.txt/);
   assert.doesNotMatch(draftAttachments.textContent, /sent\.txt/);
 }, previousCompose, "adhoc:sol/-/host");
@@ -702,7 +702,7 @@ composerTest("Escape in the folder browser closes the selection popup", async ()
   await trigger.fire("click");
   await button("Browse…").fire("click");
   await flush();
-  const entry = main.querySelectorAll("button").find((b) => b.textContent.startsWith("Work"));
+  const entry = main.all("button").find((b) => b.textContent.startsWith("Work"));
   assert.ok(entry);
   await entry.fire("keydown", { bubbles: true, key: "Escape", preventDefault() {}, stopPropagation() { this.stopped = true; } });
   assert.equal(trigger.getAttribute("aria-expanded"), "false");
@@ -715,7 +715,7 @@ composerTest("folder chip shows its basename and keeps the accessible path", asy
   assert.equal(trigger.getAttribute("title"), "C:/parent/old");
   assert.equal(trigger.getAttribute("aria-label"), "Folder: C:/parent/old");
   await trigger.fire("click");
-  const input = main.querySelectorAll("input").find((node) => node.getAttribute("aria-label") === "Folder path");
+  const input = main.all("input").find((node) => node.getAttribute("aria-label") === "Folder path");
   assert.equal(input.getAttribute("placeholder"), "Type a path");
 }, { engine: "sol", place: "win", cwd: "C:/parent/old" }, "adhoc:sol/-/win");
 

@@ -7,6 +7,22 @@
 // It returns a promise, so tests can `await node.fire("click")` and see async handlers finish.
 // Queries match tag names only: `querySelectorAll("button")`, `closest("a, button")`.
 
+/** ブラウザの NodeList 互換オブジェクト。Array 専用メソッド (.find / .filter / .map 等) は持たない。 */
+export class FakeNodeList {
+  constructor(items) {
+    this._items = items;
+    this.length = items.length;
+    for (let i = 0; i < items.length; i += 1) this[i] = items[i];
+  }
+
+  item(index) { return this._items[index] ?? null; }
+  forEach(callback, thisArg) { this._items.forEach(callback, thisArg); }
+  entries() { return this._items.entries(); }
+  keys() { return this._items.keys(); }
+  values() { return this._items.values(); }
+  [Symbol.iterator]() { return this._items[Symbol.iterator](); }
+}
+
 /** A text node: an element with tag "#text" whose `text` is its content. */
 function textNode(text) {
   return Object.assign(new FakeElement("#text"), { text: String(text) });
@@ -137,14 +153,16 @@ export class FakeElement {
     }
   }
 
-  querySelectorAll(tag) {
-    return this.children.flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag)]);
+  /** テスト用の配列返却ヘルパ。本番コードが使う querySelectorAll は NodeList 互換を返す。 */
+  all(tag) {
+    return this.children.flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.all(tag)]);
   }
 
-  querySelector(tag) { return this.querySelectorAll(tag)[0] ?? null; }
+  querySelectorAll(tag) {
+    return new FakeNodeList(this.all(tag));
+  }
 
-  /** Same as querySelectorAll (a shorter name some tests use). */
-  all(tag) { return this.querySelectorAll(tag); }
+  querySelector(tag) { return this.all(tag)[0] ?? null; }
 
   closest(selector) {
     const tags = selector.split(",").map((part) => part.trim());
