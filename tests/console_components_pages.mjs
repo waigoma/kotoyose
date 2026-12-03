@@ -230,7 +230,7 @@ test("place roots: the folder picker keeps the shared picker's keyboard, status 
   };
   const main = await mount(renderPlaces, placeConfig, ["home"]);
   const browse = buttonsNamed("Browse…")[0];
-  assert.equal(browse.getAttribute("aria-label"), "Browse server paths for Root 1");
+  assert.equal(browse.getAttribute("aria-label"), "Browse for Root 1 (Folders on this machine)", "the button is named after the picker's title");
   const row = withClass(panel(), "path-picker-row")[0];
   assert.equal(row.children.length, 2, "a row keeps the two-column grid: picker and Remove");
   assert.equal(row.children[1].textContent, "Remove");
@@ -379,7 +379,6 @@ test("alias_form_compose_mode_saves_compose_only: Compose from parts saves the r
   assert.equal(button("Compose from parts").getAttribute("aria-pressed"), "true");
   assert.equal(control("Model").parent.hidden, true, "flat-only controls are hidden in Compose mode");
   await type(control("Name"), "lead");
-  await type(control("Engine"), "sol");
   control("Engine").value = "sol";
   control("Named place").value = "win-work";
   control("Toolset").value = "dev";
@@ -439,7 +438,7 @@ test("alias_form_opens_a_compose_alias_in_compose_mode", async () => {
   assert.deepEqual(writes, [["reviewer", { compose: { engine: "sol", place: "win-work", toolset: "dev" }, description: "Reviews", timeout_seconds: 90, fixed_conversation_key: null }]]);
 });
 
-test("alias_form_drops_a_stale_catalog_choice_only_when_the_user_changes_it", async () => {
+test("alias_form_keeps_the_saved_choices_when_the_catalog_fails_to_load", async () => {
   const writes = [];
   api.putAlias = async (...args) => writes.push(args);
   destroyPeek();
@@ -451,6 +450,67 @@ test("alias_form_drops_a_stale_catalog_choice_only_when_the_user_changes_it", as
   assert.match(document.body.textContent, /Could not load the component catalog: catalog down: 500/);
   await submit();
   assert.equal(writes.at(-1)[1].surface, "read", "the saved surface survives without the catalog");
+});
+
+const hiddenWithin = (node) => { for (let n = node; n; n = n.parent) if (n.hidden) return true; return false; };
+const formControls = () => ["input", "select", "textarea"].flatMap((tag) => panel().querySelectorAll(tag));
+
+test("alias_form_required_follows_the_mode: a hidden control is never required", async () => {
+  await mountAlias(aliasConfig, ["new"]);
+  assert.notEqual(control("Model").getAttribute("required"), null, "Flat requires Model");
+  button("Compose from parts").click();
+  await flush();
+  const hiddenRequired = formControls().filter((node) => hiddenWithin(node) && node.getAttribute("required") !== null);
+  assert.deepEqual(hiddenRequired, [], "the browser would refuse to submit over a hidden required control");
+  assert.equal(control("Model").getAttribute("required"), null);
+  button("Flat").click();
+  await flush();
+  assert.notEqual(control("Model").getAttribute("required"), null, "Model is required again in Flat");
+});
+
+test("alias_form_flat_compose_flat_keeps_typed_values and a new alias saves in Flat mode", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias(aliasConfig, ["new"]);
+  await type(control("Name"), "fresh");
+  await type(control("Model"), "claude-x");
+  await type(control("Description"), "Typed");
+  button("Compose from parts").click();
+  await flush();
+  button("Flat").click();
+  await flush();
+  assert.equal(control("Model").value, "claude-x");
+  assert.equal(control("Description").value, "Typed");
+  await submit();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][0], "fresh");
+  assert.equal(writes[0][1].model, "claude-x");
+  assert.equal(writes[0][1].description, "Typed");
+  assert.equal(writes[0][1].compose, undefined, "a Flat body carries no compose reference");
+});
+
+test("alias_form_effort_choices_follow_the_selected_connection", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const config = {
+    ...aliasConfig,
+    connections: { "claude-cli": { driver: "claude", provider: "claude" }, "codex-cli": { driver: "codex", provider: "codex" } },
+    aliases: { plain: { connection: "claude-cli", model: "m", place: "local", reasoning_effort: "max" } },
+  };
+  const catalog = { ...aliasCatalog, effort_steps: { claude: ["low", "medium", "high", "max"], codex: ["none", "low", "high"] } };
+  await mountAlias(config, ["plain"], { catalog });
+  const effort = control("Reasoning effort");
+  assert.deepEqual(effort.children.map((option) => option.value), ["", "low", "medium", "high", "max"]);
+  control("Connection").value = "codex-cli";
+  await control("Connection").fire("change");
+  assert.deepEqual(effort.children.map((option) => option.value), ["max", "", "none", "low", "high"],
+    "the new driver's steps are offered; the saved value the driver lacks stays visible so the user changes it");
+  effort.value = "high";
+  await control("Connection").fire("change");
+  assert.deepEqual(effort.children.map((option) => option.value), ["", "none", "low", "high"], "a value the driver offers is not a stale choice");
+  assert.equal(effort.value, "high");
+  await submit();
+  assert.equal(writes.at(-1)[1].reasoning_effort, "high");
 });
 
 test("place roots: the folder picker is titled after the place's machine and the roots keep their heading", async () => {

@@ -38,6 +38,17 @@ export function textInput(value, props = {}, { mono = true } = {}) {
  * The current value is kept as an option even when it is not one of them.
  */
 export function selectInput(value, choices, props = {}) {
+  const input = el("select", { class: "input", ...props });
+  fillSelect(input, value, choices);
+  return input;
+}
+
+/** Replaces the choices of a `selectInput`, keeping its current value (as a stale option when no longer offered). */
+export function setSelectChoices(input, choices) {
+  fillSelect(input, input.value, choices);
+}
+
+function fillSelect(input, value, choices) {
   const items = [];
   for (const choice of choices) {
     const item = choice !== null && typeof choice === "object" ? choice : { value: choice };
@@ -47,9 +58,8 @@ export function selectInput(value, choices, props = {}) {
   if (value !== undefined && value !== null && !items.some((item) => item.value === String(value))) {
     items.unshift({ value: String(value), label: String(value) });
   }
-  const input = el("select", { class: "input", ...props }, items.map((item) => el("option", { value: item.value }, item.label)));
+  input.replaceChildren(...items.map((item) => el("option", { value: item.value }, item.label)));
   input.value = value ?? items[0]?.value ?? "";
-  return input;
 }
 
 /**

@@ -154,6 +154,11 @@ pub enum Surface {
     Write,
     Full,
 }
+
+impl Surface {
+    /// 権限の弱い順に並べた全種別。
+    pub const ALL: [Self; 3] = [Self::Read, Self::Write, Self::Full];
+}
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 /// Auto は自動判断、Client は呼び出し元による個別承認を要求する。
@@ -161,6 +166,11 @@ pub enum ApprovalMode {
     #[default]
     Auto,
     Client,
+}
+
+impl ApprovalMode {
+    /// 宣言順に並べた全種別。
+    pub const ALL: [Self; 2] = [Self::Auto, Self::Client];
 }
 fn yes() -> bool {
     true

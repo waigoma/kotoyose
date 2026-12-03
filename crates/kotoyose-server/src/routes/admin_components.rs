@@ -104,9 +104,9 @@ fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
     json!({
         "presets": presets,
         "default_preset": DEFAULT_PRESET,
-        // 従来の alias のフォームで選べる Surface と Approval。列挙型の宣言順に並べる。
-        "surfaces": [Surface::Read, Surface::Write, Surface::Full],
-        "approval_modes": [ApprovalMode::Auto, ApprovalMode::Client],
+        // 従来の alias のフォームで選べる Surface と Approval。`ALL` の順に並べる。
+        "surfaces": Surface::ALL,
+        "approval_modes": ApprovalMode::ALL,
         "tool_classes": ToolClass::ALL,
         "effort_steps": EFFORT_STEPS.into_iter().map(|(driver, steps)| {
             (json!(driver).as_str().expect("driver serializes as a string").to_owned(), steps)

@@ -18,7 +18,7 @@ export function pathPicker(input, {
   const label = input.getAttribute("aria-label");
   const browse = el("button", {
     class: "btn btn-sm", type: "button", "aria-expanded": "false",
-    "aria-label": label ? `Browse server paths for ${label}` : null,
+    "aria-label": label ? `Browse for ${label} (${title})` : null,
   }, "Browse…");
   const location = el("p", { class: "file-path mono" });
   const status = el("p", { class: "hint", role: "status" });

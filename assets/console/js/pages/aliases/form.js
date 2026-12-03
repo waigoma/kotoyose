@@ -3,7 +3,7 @@
 // forms it shows in. The choices come from the catalog; a value the catalog does not list stays selectable.
 
 import { el } from "../../core/dom.js";
-import { checkbox, field, fieldGroup, formSection, orderedCheckGroup, segmentedControl, selectInput, textInput } from "../../components/form.js";
+import { checkbox, field, fieldGroup, formSection, orderedCheckGroup, segmentedControl, selectInput, setSelectChoices, textInput } from "../../components/form.js";
 import { pathField } from "../../components/path-picker.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
 import { SKILLS_MODES, SKILLS_MODE_LABELS } from "../../core/skills-modes.js";
@@ -35,10 +35,12 @@ function withModes(modes, control) {
 }
 
 function selectControl(key, title, value, choices, helpText, { nullable = false } = {}) {
-  const options = choices.map((item) => ({ value: item, label: LABELS[item] ?? item }));
-  const input = selectInput(value, options, { "aria-label": title });
-  return { key, node: field(title, input, { hint: helpText ? hint(helpText) : null }), read: () => (nullable && !input.value ? null : input.value) };
+  const input = selectInput(value, optionsOf(choices), { "aria-label": title });
+  return { key, input, node: field(title, input, { hint: helpText ? hint(helpText) : null }), read: () => (nullable && !input.value ? null : input.value) };
 }
+
+/** Select options for a list of plain choices, labelled like the rest of the form. */
+const optionsOf = (choices) => choices.map((item) => ({ value: item, label: LABELS[item] ?? item }));
 
 /** A select of `{ value, label }` choices. Its "Default" choice (empty) reads as `undefined`: the key is not saved. */
 function presetControl(key, title, aria, value, catalog, helpText) {
@@ -48,7 +50,7 @@ function presetControl(key, title, aria, value, catalog, helpText) {
 
 function textControl(key, title, value, { required = false, nullable = false, number = false, helpText = null, placeholder = null } = {}) {
   const input = textInput(value ?? "", { required, type: number ? "number" : "text", min: number ? 0 : null, placeholder, "aria-label": title }, { mono: !number });
-  return { key, node: field(title, input, { hint: helpText ? hint(helpText) : null }), read: () => {
+  return { key, input, required, node: field(title, input, { hint: helpText ? hint(helpText) : null }), read: () => {
     const raw = input.value.trim();
     if (!raw && nullable) return null;
     return number ? Number(raw) : raw;
@@ -95,8 +97,7 @@ export function aliasForm(value, { config = {}, children = [], catalog = null } 
   const connections = Object.keys(config.connections || {});
   const places = ["local", "isolated", ...children.map((child) => `child:${child.name}`)];
   const names = (key) => Object.keys(config[key] || {});
-  const driver = config.connections?.[value.connection || connections[0]]?.driver;
-  const efforts = ["", ...(catalog?.effort_steps?.[driver] || [])];
+  const effortsOf = (connection) => ["", ...(catalog?.effort_steps?.[config.connections?.[connection]?.driver] || [])];
   const compose = value.compose || {};
   const engines = (catalog?.engines || []).map((engine) => ({ value: engine.name, label: engine.label || engine.name }));
   const toolsetChoices = [{ value: "", label: "None" }, ...(catalog?.toolsets || []).map((toolset) => toolset.name)];
@@ -119,11 +120,11 @@ export function aliasForm(value, { config = {}, children = [], catalog = null } 
     ["Details", "Shown in lists and model pickers.", [
       withModes(BOTH, textControl("description", "Description", value.description, { nullable: true })),
     ]],
-    ["Compose from parts", "An engine, a toolset and a named place from the library.", composeRows],
+    ["Compose from parts", "An engine, a toolset and a named place from the library. Saving in this form replaces the flat settings.", composeRows],
     ["Model & connection", "Which model answers, and through which connection.", [
       withModes(FLAT, selectControl("connection", "Connection", connectionValue, connections, "Credentials and provider used for requests.")),
       withModes(FLAT, textControl("model", "Model", value.model, { required: true, helpText: "Model id as the provider names it." })),
-      withModes(FLAT, selectControl("reasoning_effort", "Reasoning effort", value.reasoning_effort || "", efforts, "How much the model thinks before answering. Providers that do not support it ignore it.",
+      withModes(FLAT, selectControl("reasoning_effort", "Reasoning effort", value.reasoning_effort || "", effortsOf(connectionValue), "How much the model thinks before answering. Providers that do not support it ignore it.",
         { nullable: true })),
     ]],
     ["Execution", "Where the agent runs and what it may touch.", [
@@ -159,7 +160,15 @@ export function aliasForm(value, { config = {}, children = [], catalog = null } 
   const byKey = (key) => controls.find((control) => control.key === key);
 
   const showForm = (mode) => {
-    for (const control of controls) control.node.hidden = !control.modes.includes(mode);
+    for (const control of controls) {
+      const shown = control.modes.includes(mode);
+      control.node.hidden = !shown;
+      // A hidden control must not block the browser's own validation: required follows the form in use.
+      if (control.required) {
+        if (shown) control.input.setAttribute("required", "");
+        else control.input.removeAttribute("required");
+      }
+    }
     for (const section of sections) section.node.hidden = !section.controls.some((control) => control.modes.includes(mode));
   };
   const formSwitch = segmentedControl({
@@ -171,10 +180,10 @@ export function aliasForm(value, { config = {}, children = [], catalog = null } 
   const body = () => {
     if (current === "compose") {
       return composeAliasBody({
-        engine: engineInput.value,
-        place: placeInput.value,
-        toolset: toolsetInput.value,
-        approval: composeApprovalInput.value || null,
+        engine: byKey("engine").read(),
+        place: byKey("named_place").read(),
+        toolset: byKey("toolset").read(),
+        approval: byKey("compose_approval").read(),
         description: byKey("description").read(),
         timeout_seconds: byKey("timeout_seconds").read(),
         fixed_conversation_key: byKey("fixed_conversation_key").read(),
@@ -182,6 +191,10 @@ export function aliasForm(value, { config = {}, children = [], catalog = null } 
     }
     return flatAliasBody(controls.filter((control) => control.modes.includes("flat")).map((control) => [control.key, control.read()]));
   };
+
+  const connectionInput = byKey("connection").input;
+  const effortInput = byKey("reasoning_effort").input;
+  connectionInput.addEventListener("change", () => setSelectChoices(effortInput, optionsOf(effortsOf(connectionInput.value))));
 
   const switchField = fieldGroup("Form", formSwitch, { hint: hint("Flat sets the connection and model directly. Compose from parts uses the library.") });
   return { sections: [switchField, ...sections.map((section) => section.node)], body };
