@@ -1,6 +1,6 @@
 use axum::http::HeaderMap;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Delivery {
     Attached,
     Detached,

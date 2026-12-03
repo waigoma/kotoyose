@@ -143,6 +143,7 @@ pub(super) async fn prepare(
         }
         _ => Default::default(),
     };
+    let grants = super::chat_delegation::TurnGrants::new(state.delegation.clone());
     Ok(ExecutionContext {
         state,
         policy,
@@ -156,6 +157,7 @@ pub(super) async fn prepare(
         configured_conversation,
         session_grants,
         origin,
+        grants,
     })
 }
 #[derive(Deserialize)]

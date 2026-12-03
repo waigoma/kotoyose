@@ -60,6 +60,11 @@ pub enum Cost {
     High,
 }
 
+impl Cost {
+    /// コストの低い順に並べた全種別。
+    pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
+}
+
 /// 組み合わせによる委譲で選べるコンポーネントと承認の上限。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

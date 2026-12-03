@@ -223,6 +223,7 @@ async fn admit(
         session_event,
         resolved_alias: alias,
         origin_child: execution.origin.is_child(),
+        grants: execution.grants.clone(),
     };
     super::turns::launch(
         execution.state.clone(),
@@ -370,6 +371,7 @@ impl Candidate {
         prepare_candidate(
             execution,
             &self.name,
+            &session.conversation,
             &session.cache_key,
             session.existing.as_ref(),
             self.policy.as_ref(),

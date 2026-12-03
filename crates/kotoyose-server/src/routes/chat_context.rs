@@ -1,4 +1,7 @@
-use super::{chat_headers::Delivery, chat_selection::Composition, chat_turn::TurnOrigin};
+use super::{
+    chat_delegation::TurnGrants, chat_headers::Delivery, chat_selection::Composition,
+    chat_turn::TurnOrigin,
+};
 use crate::state::AppState;
 use axum::http::HeaderMap;
 use kotoyose_domain::{ClientPolicy, ConfigV2, approval::ToolClass};
@@ -22,6 +25,8 @@ pub(super) struct ExecutionContext {
     pub session_grants: BTreeSet<ToolClass>,
     /// 直接の turn か、他の agent から委譲された子 turn か。
     pub origin: TurnOrigin,
+    /// この実行が発行した委譲の grant。実行が捨てられたら、親に結び付いていないものを失効させる。
+    pub grants: Arc<TurnGrants>,
 }
 
 /// 呼び出し側が会話キーを決めているときのキー。ヘッダーを優先し、無ければ alias の固定キー。

@@ -26,6 +26,7 @@ pub(crate) mod admin_login;
 
 pub(crate) mod chat_candidates;
 mod chat_context;
+mod chat_delegation;
 mod chat_execution;
 mod chat_guard;
 mod chat_headers;
@@ -36,5 +37,6 @@ mod chat_settings;
 mod chat_start;
 pub(crate) mod chat_turn;
 mod chat_window;
+pub(crate) mod mcp_server;
 pub(crate) mod mcp_status;
 pub(crate) mod turns;

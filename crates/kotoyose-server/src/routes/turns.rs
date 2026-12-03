@@ -48,6 +48,7 @@ pub(super) struct Admission {
     pub session_event: &'static str,
     pub resolved_alias: Option<String>,
     pub origin_child: bool,
+    pub grants: Arc<super::chat_delegation::TurnGrants>,
 }
 
 pub(super) struct Selected {
@@ -91,6 +92,7 @@ pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Sen
         session_event,
         resolved_alias,
         origin_child,
+        grants,
     } = admission;
     let resolved_header = resolved_alias
         .as_deref()
@@ -117,6 +119,8 @@ pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Sen
     };
     let registry = state.turns.clone();
     let turn = registry.start_reserved(meta, lease, move |cancel, live| {
+        // 親の turn が決まった直後 (CLI が起動する前) に、委譲の grant を親へ結び付ける。
+        grants.bind(&live);
         let interaction_id = record.id;
         let resolved = Arc::new(OnceLock::new());
         let selected_route = resolved.clone();

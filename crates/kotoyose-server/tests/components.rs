@@ -347,6 +347,25 @@ async fn catalog_lists_the_surface_and_approval_choices() {
 }
 
 #[tokio::test]
+async fn catalog_lists_costs_engine_cost_and_toolset_team() {
+    let yaml = compose_yaml()
+        .replace("model: original", "model: original, cost: medium")
+        .replace(
+            "\naliases:",
+            "\ntoolsets:\n  coding: {team: {engines: [opus], toolsets: [], places: [host], max_approval: ask-all}}\naliases:",
+        );
+    let (_, app) = setup(&yaml, None);
+    let (status, body) = request(&app, "GET", "/admin/components/catalog", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["costs"], json!(["low", "medium", "high"]));
+    assert_eq!(body["engines"][0]["cost"], "medium");
+    assert_eq!(
+        body["toolsets"][0]["team"],
+        json!({"engines": ["opus"], "toolsets": [], "places": ["host"], "max_approval": "ask-all"})
+    );
+}
+
+#[tokio::test]
 async fn catalog_lists_presets_effort_steps_and_matrix() {
     let yaml = compose_yaml().replace(
         "host: {on: host}",
@@ -446,11 +465,13 @@ async fn catalog_lists_explicit_efforts_toolsets_flat_aliases_and_pools() {
     assert_eq!(engine["effort"], "high");
     assert_eq!(engine["efforts"], json!(["high", "low"]));
     assert_eq!(engine["context_window"], 1000);
+    assert_eq!(engine["cost"], Value::Null);
     assert_eq!(
         body["toolsets"],
         json!([{
             "name": "coding", "description": "Coding", "approval": "ask-all",
             "prompts": [], "mcps": [], "skills": [], "delegates": [], "skills_mode": "inline",
+            "team": null,
         }])
     );
     assert_eq!(
