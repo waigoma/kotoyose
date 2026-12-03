@@ -35,6 +35,12 @@ function modelPicker(chat, ui) {
   };
   const search = searchField("Search models");
   const list = el("div", { class: "chat-menu-list", role: "radiogroup", "aria-label": "Models" });
+  // Picking a model (or a model's effort) here is what counts as using that effort.
+  const pick = (choose) => ui.apply((sel, all) => {
+    const next = choose(sel, all);
+    if (next.model && effortStepsFor(all, next.model).length) chat.modelEfforts.remember(next.model, next.effort);
+    return next;
+  });
 
   const settingsPanel = (ref, label) => () => ({
     label: `${label} settings`,
@@ -42,8 +48,8 @@ function modelPicker(chat, ui) {
       const current = setting.current({ effortOf }, ref);
       return menuGroup(setting.title, setting.choices(catalog, ref).map(({ value, label: choice }) => menuRow({
         label: choice, checked: value === current,
-        onSelect: () => ui.apply((sel, all) => setting.choose(sel, all, ref, value)),
-      }).node));
+        onSelect: () => pick((sel, all) => setting.choose(sel, all, ref, value)),
+      }).node), { radio: true });
     }),
   });
 
@@ -52,7 +58,7 @@ function modelPicker(chat, ui) {
     const row = menuRow({
       label, detail: reason ?? (effort && effortLabel(effort)), title: reason ?? name, disabled,
       checked: selection.mode !== "alias" && selection.model === name,
-      onSelect: () => ui.apply((sel, all) => chooseModel(sel, all, name, chat.modelEfforts.get(name))),
+      onSelect: () => pick((sel, all) => chooseModel(sel, all, name, chat.modelEfforts.get(name))),
     });
     if (!disabled && MODEL_SETTINGS.some((setting) => setting.choices(catalog, name).length)) {
       ui.attachSide(row, settingsPanel(name, label), `${label} settings`);
@@ -125,6 +131,8 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
   const recentFolders = new Map();
   const chips = {};
   let active = null;
+  let sideIds = 0;
+  let pruned = false;
 
   function isSheet(panel) {
     return globalThis.getComputedStyle?.(panel)?.getPropertyValue("--chat-popup-sheet").trim() === "1";
@@ -136,8 +144,7 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
   }
 
   function onResize() {
-    // A side panel opened beside the popup cannot follow it into the bottom sheet (or back).
-    active?.closeSide();
+    active?.syncSide();
     positionPopup();
   }
 
@@ -175,6 +182,7 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
   function dismiss() {
     if (!active) return null;
     const { chip, panel } = active;
+    active.closeSide();
     active = null;
     document.removeEventListener("pointerdown", onOutsidePointer, true);
     globalThis.removeEventListener?.("resize", onResize);
@@ -193,7 +201,8 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
    * button) in the bottom sheet. Rows opt in with `attachSide`; → opens it, ← and Escape close it.
    */
   function sidePanels(panel, main) {
-    const openers = new Map();
+    // Rows are rebuilt as the search changes; openers of dropped rows go with them.
+    const openers = new WeakMap();
     let side = null;
 
     function place() {
@@ -221,7 +230,19 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
       panel.removeAttribute("data-drilled");
       owner.node.removeAttribute("data-open");
       owner.more.setAttribute("aria-expanded", "false");
+      owner.option.setAttribute("aria-expanded", "false");
+      owner.option.removeAttribute("aria-controls");
       if (returnFocus) owner.option.focus();
+    }
+
+    /** After a resize: a panel opened beside the popup cannot follow it into the bottom sheet (or back). */
+    function syncSide() {
+      if (!side) return;
+      if (side.drill === isSheet(panel)) {
+        place();
+        return;
+      }
+      closeSide(side.node.contains(document.activeElement));
     }
 
     function openSide(owner, build, focus) {
@@ -229,19 +250,21 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
         closeSide();
         const drill = isSheet(panel);
         const { label, content, initialFocus } = build();
-        const node = el("div", { class: "chat-selection-side", role: "group", "aria-label": label },
+        const node = el("div", { class: "chat-selection-side", id: `chat-selection-side-${++sideIds}`, role: "group", "aria-label": label },
           drill && el("div", { class: "chat-selection-back" },
             el("button", { type: "button", onclick: () => closeSide(true) }, "‹ Back"),
             el("span", { "aria-hidden": "true" }, owner.option.children[0]?.textContent)),
           content);
         // Opening the folder browser grows the panel: keep it inside the window.
         const observer = typeof globalThis.ResizeObserver === "function" && !drill ? new globalThis.ResizeObserver(() => place()) : null;
-        side = { node, row: owner, initialFocus, observer };
+        side = { node, row: owner, initialFocus, observer, drill };
         panel.append(node);
         observer?.observe(node);
         if (drill) panel.setAttribute("data-drilled", "");
         owner.node.setAttribute("data-open", "");
         owner.more.setAttribute("aria-expanded", "true");
+        owner.option.setAttribute("aria-expanded", "true");
+        owner.option.setAttribute("aria-controls", node.getAttribute("id"));
         place();
         if (drill) focus = true;
       }
@@ -250,9 +273,10 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
 
     function attachSide(owner, build, label) {
       const more = el("button", {
-        type: "button", class: "chat-menu-more", tabindex: "-1", "aria-label": label, title: label,
-        "aria-haspopup": "true", "aria-expanded": "false",
+        type: "button", class: "chat-menu-more", tabindex: "-1", "aria-label": label, title: label, "aria-expanded": "false",
       }, "›");
+      owner.option.setAttribute("aria-keyshortcuts", "ArrowRight");
+      owner.option.setAttribute("aria-expanded", "false");
       const open = (focus) => openSide(owner, build, focus);
       more.addEventListener("click", () => open(true));
       // Hover and focus preview the panel beside the popup; the bottom sheet only drills in on a tap.
@@ -295,7 +319,7 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
       const index = current < 0 ? (forward ? 0 : items.length - 1) : current + (forward ? 1 : -1);
       items[(index + items.length) % items.length].focus();
     });
-    return { attachSide, closeSide };
+    return { attachSide, closeSide, syncSide };
   }
 
   function toggle(key, chip, slot) {
@@ -305,21 +329,19 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
 
     const apply = (choose, value) => {
       const next = choose(chat.selection, chat.catalog, value);
-      // Only a choice made here counts as using a model's effort; opening a saved conversation does not.
-      if (next.model && effortStepsFor(chat.catalog, next.model).length) chat.modelEfforts.remember(next.model, next.effort);
       close();
       return onChange(next);
     };
     const main = el("div", { class: "chat-selection-main" });
     const panel = el("div", { class: `chat-selection-popup chat-selection-popup--${key}`, role: "dialog", "aria-label": TITLES[key], tabindex: "-1" }, main);
-    const { attachSide, closeSide } = sidePanels(panel, main);
+    const { attachSide, closeSide, syncSide } = sidePanels(panel, main);
     const { initialFocus, placement, content } = PICKERS[key](chat, { apply, attachSide, closeSide, close }, recentFolders);
     main.append(...[content].flat().filter(Boolean));
     panel.addEventListener("focusout", (event) => {
       if (active?.panel === panel && event.relatedTarget && !slot.contains(event.relatedTarget)) dismiss();
     });
     slot.append(panel);
-    active = { placement, chip, panel, slot, closeSide };
+    active = { placement, chip, panel, slot, closeSide, syncSide };
     positionPopup();
     document.addEventListener("pointerdown", onOutsidePointer, true);
     globalThis.addEventListener?.("resize", onResize);
@@ -353,6 +375,11 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
   chat.closeSelectionPopup = close;
   chat.syncSelectionRow = () => {
     close();
+    // Once the catalog is in, forget efforts of models it no longer lists.
+    if (!pruned && !chat.loadingSelection && chat.catalog.models?.length) {
+      pruned = true;
+      chat.modelEfforts.prune(chat.catalog.models.map(({ model_ref: ref }) => ref));
+    }
     const { alias, mode } = chat.selection;
     aliasTag.hidden = !alias;
     aliasLabel.textContent = alias ? alias + (mode === "compose" ? " (changed)" : "") : "";

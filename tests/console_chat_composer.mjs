@@ -222,9 +222,17 @@ composerTest("model popover groups by provider and opens a model's effort beside
   assert.equal(more("fast settings"), undefined, "a model without efforts has no settings");
   assert.equal(popup().all("a").find((a) => a.textContent === "Manage models").getAttribute("href"), "#/models");
   assert.equal(side(), undefined);
+  assert.equal(row("sol").getAttribute("aria-keyshortcuts"), "ArrowRight");
+  assert.equal(row("sol").getAttribute("aria-expanded"), "false");
+  assert.equal(more("sol settings").getAttribute("aria-haspopup"), null);
   await more("sol settings").fire("click");
   assert.equal(more("sol settings").getAttribute("aria-expanded"), "true");
-  assert.deepEqual(side().all("div").filter((n) => n.className === "chat-selection-group").map((n) => n.textContent), ["Effort"]);
+  assert.equal(row("sol").getAttribute("aria-expanded"), "true");
+  assert.equal(row("sol").getAttribute("aria-controls"), side().getAttribute("id"));
+  const heading = side().all("div").find((n) => n.className === "chat-selection-group");
+  assert.equal(heading.textContent, "Effort");
+  const efforts = side().all("div").find((n) => n.getAttribute("role") === "radiogroup");
+  assert.equal(efforts.getAttribute("aria-labelledby"), heading.getAttribute("id"));
   assert.deepEqual(side().all("button").map((node) => node.textContent), ["Default", "Low", "High"]);
   assert.equal(button("Default").getAttribute("aria-checked"), "true");
   assert.equal(document.activeElement, button("Default"));
@@ -295,6 +303,57 @@ composerTest("on a narrow screen the side panel drills in with a Back button", a
   }
 });
 
+composerTest("a resize keeps the side panel unless the popup switches between sheet and beside", async () => {
+  let sheet = true;
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => sheet ? "1" : "" });
+  const page = new EventTarget();
+  globalThis.addEventListener = page.addEventListener.bind(page);
+  globalThis.removeEventListener = page.removeEventListener.bind(page);
+  try {
+    await chip("model").fire("click");
+    await more("sol settings").fire("click");
+    assert.equal(document.activeElement, button("Default"));
+    page.dispatchEvent(new Event("resize"));
+    assert.ok(side(), "the on-screen keyboard resizing the sheet keeps the drill-in");
+    sheet = false;
+    page.dispatchEvent(new Event("resize"));
+    assert.equal(side(), undefined);
+    assert.equal(document.activeElement, row("sol"), "focus leaves the closed panel for its row");
+    await chip("model").fire("click");
+  } finally {
+    delete globalThis.getComputedStyle;
+    delete globalThis.addEventListener;
+    delete globalThis.removeEventListener;
+  }
+});
+
+test("loading a conversation or changing another part does not count as using an effort", async () => {
+  resetChatMocks();
+  api.componentsCatalog = async () => catalog;
+  api.sessionDetail = async () => ({ turns: [], settings: { model: "codex/sol", place: "host", reasoning_effort: "high" } });
+  const stored = new Map([["kotoyose.chat.modelEfforts", JSON.stringify({ "codex/sol": "low", "retired/model": "high" })]]);
+  const previous = globalThis.localStorage;
+  globalThis.localStorage = { getItem: (name) => stored.get(name) ?? null, setItem: (name, value) => stored.set(name, value) };
+  const cleanup = await renderChat(main, { config, rest: ["chat:selection"] });
+  try {
+    assert.equal(chip("model").textContent, "sol High ▾");
+    assert.deepEqual(JSON.parse(stored.get("kotoyose.chat.modelEfforts")), { "codex/sol": "low" }, "models gone from the catalog are forgotten");
+    await chip("toolset").fire("click");
+    await button("coding").fire("click");
+    await chip("model").fire("click");
+    await button("local-claude").fire("click");
+    assert.deepEqual(JSON.parse(stored.get("kotoyose.chat.modelEfforts")), { "codex/sol": "low" });
+    await chip("model").fire("click");
+    await row("fast").fire("click");
+    await chip("model").fire("click");
+    await row("sol").fire("click");
+    assert.equal(chip("model").textContent, "sol Low ▾", "sol comes back with the effort last picked for it, not the loaded one");
+  } finally {
+    cleanup();
+    globalThis.localStorage = previous;
+  }
+});
+
 composerTest("saved_group_selects_alias_mode", async () => {
   assert.ok(chip("model"), "Engine chip exists");
   await chip("model").fire("click");
@@ -322,6 +381,7 @@ composerTest("place_change_switches_folder_options", async () => {
   await chip("folder").fire("click");
   await flush();
   assert.ok(button("recent-host"));
+  assert.equal(button("recent-host").textContent, "recent-hosthost", "with two places a recent folder names its place");
   assert.equal(row("host").getAttribute("aria-checked"), "true");
   assert.equal(row("win").getAttribute("aria-checked"), "false");
   await row("win").fire("click");

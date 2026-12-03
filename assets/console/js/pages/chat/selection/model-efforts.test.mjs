@@ -33,3 +33,24 @@ test("without usable storage the memory lasts for the page", () => {
   none.remember("claude/opus", "low");
   assert.equal(none.get("claude/opus"), "low");
 });
+
+test("each change starts from what another tab stored, and the oldest entries go past 50", () => {
+  const store = storage(JSON.stringify({ "claude/opus": "high" }));
+  const memory = modelEffortMemory(store);
+  store.values.set(KEY, JSON.stringify({ "claude/opus": "high", "codex/sol": "low" }));
+  memory.remember("claude/haiku", "max");
+  assert.deepEqual(JSON.parse(store.values.get(KEY)), { "claude/opus": "high", "codex/sol": "low", "claude/haiku": "max" });
+  for (let i = 0; i < 60; i += 1) memory.remember(`m/${i}`, "low");
+  const kept = Object.keys(JSON.parse(store.values.get(KEY)));
+  assert.equal(kept.length, 50);
+  assert.equal(kept[0], "m/10");
+  assert.equal(kept.at(-1), "m/59");
+});
+
+test("prune forgets models the catalog no longer lists", () => {
+  const store = storage(JSON.stringify({ "claude/opus": "high", "old/model": "low" }));
+  const memory = modelEffortMemory(store);
+  memory.prune(["claude/opus", "codex/sol"]);
+  assert.deepEqual(JSON.parse(store.values.get(KEY)), { "claude/opus": "high" });
+  assert.equal(memory.get("old/model"), null);
+});

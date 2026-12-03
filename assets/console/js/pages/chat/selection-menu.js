@@ -41,13 +41,19 @@ export function menuRow({ label, detail, title, icon, checked = false, disabled 
   return { node: el("div", { class: "chat-menu-row" }, option), option };
 }
 
-/** A muted heading over rows indented one step; nothing when no row is left. */
-export function menuGroup(title, rows, { sub = false } = {}) {
+let headingIds = 0;
+
+/**
+ * A muted heading over rows indented one step; nothing when no row is left. With `radio`, the rows form a
+ * radiogroup named by the heading.
+ */
+export function menuGroup(title, rows, { sub = false, radio = false } = {}) {
   const items = rows.filter(Boolean);
   if (!items.length) return null;
+  const id = radio ? `chat-menu-heading-${++headingIds}` : null;
   return el("div", { class: "chat-menu-group" },
-    el("div", { class: sub ? "chat-selection-group chat-selection-subgroup" : "chat-selection-group" }, title),
-    el("div", { class: "chat-menu-items" }, items));
+    el("div", { class: sub ? "chat-selection-group chat-selection-subgroup" : "chat-selection-group", id }, title),
+    el("div", { class: "chat-menu-items", role: radio ? "radiogroup" : null, "aria-labelledby": id }, items));
 }
 
 export const emptyLine = (text) => el("p", { class: "chat-menu-empty" }, text);

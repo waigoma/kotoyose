@@ -81,7 +81,8 @@ export function folderPicker({ selection, catalog }, ui, recentFolders = new Map
     const entries = [...recent].sort(([a], [b]) => (b === current) - (a === current))
       .flatMap(([place, paths]) => paths.filter((path) => matches(path, place)).map((path) => ({ place, path })));
     fill(recentSlot, menuGroup("Recent", entries.slice(0, query() ? undefined : RECENT_LIMIT).map(({ place, path }) => menuRow({
-      label: folderChipLabel(path), title: path, icon: "folder", checked: isCurrent(place, path), onSelect: () => choose(place, path),
+      label: folderChipLabel(path), detail: places.length > 1 ? place : null, title: path, icon: "folder",
+      checked: isCurrent(place, path), onSelect: () => choose(place, path),
     }).node)));
   }
 
