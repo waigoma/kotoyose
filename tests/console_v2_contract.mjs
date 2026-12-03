@@ -40,7 +40,7 @@ for (const [name, method] of Object.entries(api)) {
   if (/^(probe|refresh|enroll|collect|push|run|reload|create|revoke|install|upload|bump|decide)/.test(name)) assert.equal(call.method, "POST", name);
 }
 const sourceFiles = await files(root);
-const dead = /\/admin\/(?:routes|models|prompt-files|mcp-probe|native\/options|imports\/(?:sources|runs|children))|\/(?:claude-login|cli-login|claude-setup-token|enrollment-codes|events\/stream)|\/tools\/.*\/install/;
+const dead = /\/admin\/(?:routes|prompt-files|mcp-probe|native\/options|imports\/(?:sources|runs|children))|\/(?:claude-login|cli-login|claude-setup-token|enrollment-codes|events\/stream)|\/tools\/.*\/install/;
 for (const path of sourceFiles.filter((path) => path.endsWith('.js'))) {
   const source = await readFile(path, "utf8");
   assert.doesNotMatch(source, dead, path);

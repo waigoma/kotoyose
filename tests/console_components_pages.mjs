@@ -1,4 +1,4 @@
-// Library component pages (Engines, Toolsets, Places): the Build nav order, the engine list and its exact PUT body,
+// Library component pages (Models, Toolsets, Places): the Build nav order, the model list and its exact PUT body,
 // the toolset save, and the place form that hides isolation for a child machine.
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { flush, installFakeDom } from "./support/fake-dom.mjs";
 
 installFakeDom();
 globalThis.requestAnimationFrame = (callback) => callback();
-globalThis.location = { hash: "" };
+globalThis.location = { hash: "", replace(hash) { this.hash = hash; } };
 
 const root = process.argv[2] || join(process.cwd(), "assets/console");
 const load = (module) => import(pathToFileURL(join(root, "js", module)));
@@ -18,7 +18,7 @@ const { resetTagViews } = await load("components/entity-page.js");
 beforeEach(resetTagViews);
 const { destroyPeek } = await load("components/peek.js");
 const { NAV_GROUPS, renderSidebar } = await load("components/nav.js");
-const { renderEngines } = await load("pages/engines/index.js");
+const { renderModels } = await load("pages/models/index.js");
 const { renderToolsets } = await load("pages/toolsets/index.js");
 const { renderPlaces } = await load("pages/places/index.js");
 const { renderAliases } = await load("pages/aliases/index.js");
@@ -37,6 +37,7 @@ const control = (label, rootNode = panel()) => {
   assert.ok(found, `Missing control: ${label}`);
   return found;
 };
+const composeModel = () => panel().all("select").find((node) => node.getAttribute("aria-label") === "Model");
 const buttonsNamed = (label, rootNode = panel()) => rootNode.all("button").filter((node) => node.textContent === label);
 const type = async (node, value) => {
   node.value = value;
@@ -48,6 +49,7 @@ async function mount(render, config, rest, { catalog = componentCatalog, childre
   destroyPeek();
   api.componentsCatalog = async () => catalog;
   api.children = async () => ({ children });
+  api.models = async () => ({ models: config.models || {} });
   const main = el("main");
   document.body.replaceChildren(main);
   await render(main, { config, rest, query, refresh, notice: null });
@@ -63,11 +65,11 @@ const componentCatalog = {
   ],
   default_preset: "edit-auto",
   effort_steps: { claude: ["low", "medium", "high", "max"], codex: ["none", "low", "high"], openai: [], acp: [] },
-  engines: [
+  models: [
     {
-      name: "sol", label: "sol", provider: "claude", description: null, driver: "claude", model: "claude-sol",
+      model_ref: "openrouter/openai/gpt-x", label: "Sol", provider: "openrouter", description: null, driver: "claude", model: "openai/gpt-x", sources: ["bundled", "api", "config"],
       effort: "medium", efforts: ["low", "high"], context_window: 200000,
-      places: { local: { connection: "claude-cli" }, win: { error: "no connection for engine 'sol' on place 'win'" } },
+      places: { local: { connection: "claude-cli" }, win: { error: "no connection for model 'sol' on place 'win'" } },
     },
   ],
   toolsets: [],
@@ -76,42 +78,59 @@ const componentCatalog = {
     { name: "win-work", on: "child:win", cwd: "C:/work", roots: [], browse: "none" },
   ],
   aliases: [
-    { name: "reviewer", form: "compose", compose: { engine: "sol", toolset: "dev", place: "win-work" }, approval_preset: null },
+    { name: "reviewer", form: "compose", compose: { model: "openrouter/openai/gpt-x", toolset: "dev", place: "win-work" }, approval_preset: null },
     { name: "plain", form: "flat", compose: null, place: "local" },
   ],
 };
 
-const engineConfig = {
+const modelConfig = {
   connections: { "claude-cli": { driver: "claude", provider: "claude" } },
-  engines: {
-    sol: { provider: "claude", model: "claude-sol", label: "sol", effort: "medium", efforts: ["low", "high"], context_window: 200000, connections: ["claude-cli"] },
+  models: {
+    "openrouter/openai/gpt-x": { label: "openrouter/openai/gpt-x", effort: "medium", efforts: ["low", "high"], context_window: 200000, connections: ["claude-cli"] },
   },
 };
 
-test("nav_build_group_order: Build lists Combos, Aliases, Engines, Toolsets, Places", () => {
-  const build = NAV_GROUPS.find((group) => group.label === "Build");
-  assert.deepEqual(build.items.map((item) => item.key), ["combos", "aliases", "engines", "toolsets", "places"]);
-  const sidebar = renderSidebar({ current: "engines", config: {}, counts: {} });
-  const links = sidebar.all("a").map((link) => link.getAttribute("data-nav")).filter(Boolean);
-  const start = links.indexOf("combos");
-  assert.deepEqual(links.slice(start, start + 5), ["combos", "aliases", "engines", "toolsets", "places"]);
+test("sidebar follows the regrouped menu order", () => {
+  assert.deepEqual(NAV_GROUPS.map(({ label, items }) => [label, items.map(({ label }) => label)]), [
+    [undefined, ["Dashboard", "Chat"]],
+    ["Models", ["Providers", "Models", "Combos"]],
+    ["Agents", ["Aliases", "Toolsets"]],
+    ["Library", ["Prompts", "Skills", "MCPs", "Sources"]],
+    ["Machines", ["Host", "Children", "Places"]],
+    ["Monitor", ["Usage", "Imports", "Executions"]],
+    ["Settings", ["Endpoint", "Secrets"]],
+  ]);
+  const sidebar = renderSidebar({ current: "machine", config: {}, counts: {} });
+  assert.equal(sidebar.all("a").find((link) => link.textContent === "Host").getAttribute("href"), "#/machine");
 });
 
-test("engines_page_lists_and_saves: the list shows each engine and the PUT body is exact", async () => {
+test("the legacy engines route redirects to models", async () => {
+  const app = el("div", { id: "app" });
+  document.body.replaceChildren(app);
+  globalThis.location.hash = "#/engines";
+  const previous = window.addEventListener;
+  window.addEventListener = () => {};
+  api.config = async () => ({});
+  api.session = async () => ({});
+  await load("main.js");
+  await flush();
+  window.addEventListener = previous;
+  assert.equal(globalThis.location.hash, "#/models");
+});
+
+test("models_page_lists_and_saves: the list shows each model and the PUT body is exact", async () => {
   const puts = [];
   const refreshes = [];
-  api.putEngine = async (...args) => puts.push(args);
-  await mount(renderEngines, engineConfig, [], { refresh: async (options) => refreshes.push(options) });
-  assert.match(document.body.textContent, /sol.*claude · claude-sol/);
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, modelConfig, [], { refresh: async (options) => refreshes.push(options) });
+  assert.match(document.body.textContent, /openrouter.*Sol.*openai\/gpt-x · Bundled · API · Config · local: claude-cli/);
 
-  await mount(renderEngines, engineConfig, ["sol"], { refresh: async (options) => refreshes.push(options) });
+  await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { refresh: async (options) => refreshes.push(options) });
   await type(control("Label"), "Sol");
   await type(control("Context window"), "300000");
   control("Default effort").value = "high";
   await submit();
-  assert.deepEqual(puts, [["sol", {
-    provider: "claude",
-    model: "claude-sol",
+  assert.deepEqual(puts, [["openrouter/openai/gpt-x", {
     label: "Sol",
     description: null,
     effort: "high",
@@ -135,6 +154,9 @@ test("toolset_form_saves_its_fields", async () => {
     },
   };
   await mount(renderToolsets, config, ["dev"]);
+  const delegation = panel().all("details").find((node) => node.all("summary")[0].textContent === "Lets this toolset hand work to other aliases");
+  assert.ok(delegation);
+  assert.equal(delegation.getAttribute("open"), null);
   await type(control("Description"), "Dev tools v2");
   control("Default approval preset").value = "read-only";
   await submit();
@@ -305,13 +327,14 @@ test("places page: a failed children request is shown with the server's text and
 
 test("component pages: a catalog failure shows the notice and keeps the form usable", async () => {
   const puts = [];
-  api.putEngine = async (...args) => puts.push(args);
+  api.putModel = async (...args) => puts.push(args);
   destroyPeek();
   api.componentsCatalog = async () => { throw new Error("catalog down: 500"); };
+  api.models = async () => ({ models: modelConfig.models });
   api.children = async () => ({ children: [] });
   const main = el("main");
   document.body.replaceChildren(main);
-  await renderEngines(main, { config: engineConfig, rest: ["sol"], refresh: async () => {}, notice: null });
+  await renderModels(main, { config: modelConfig, rest: ["openrouter/openai/gpt-x"], refresh: async () => {}, notice: null });
   assert.match(document.body.textContent, /Could not load the component catalog: catalog down: 500/);
   await type(control("Label"), "Sol 2");
   await submit();
@@ -320,9 +343,9 @@ test("component pages: a catalog failure shows the notice and keeps the form usa
   assert.deepEqual(puts[0][1].efforts, ["low", "high"]);
 });
 
-test("engine places matrix: the server's reason is shown verbatim", async () => {
-  await mount(renderEngines, engineConfig, ["sol"]);
-  assert.match(panel().textContent, /no connection for engine 'sol' on place 'win'/);
+test("model places matrix: the server's reason is shown verbatim", async () => {
+  await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"]);
+  assert.match(panel().textContent, /no connection for model 'sol' on place 'win'/);
   assert.match(panel().textContent, /via claude-cli/);
 });
 
@@ -351,7 +374,7 @@ const aliasCatalog = {
 };
 const aliasConfig = {
   connections: { "claude-cli": { driver: "claude", provider: "claude" } },
-  engines: engineConfig.engines,
+  models: modelConfig.models,
   toolsets: { dev: {} },
   places: placeConfig.places,
   prompts: {},
@@ -360,13 +383,14 @@ const aliasConfig = {
   pools: {},
   aliases: {
     plain: { connection: "claude-cli", model: "m", place: "local" },
-    reviewer: { compose: { engine: "sol", toolset: "dev", place: "win-work" }, description: "Reviews", timeout_seconds: 90 },
+    reviewer: { compose: { model: "openrouter/openai/gpt-x", toolset: "dev", place: "win-work" }, description: "Reviews", timeout_seconds: 90 },
   },
 };
 async function mountAlias(config, rest, { catalog = aliasCatalog, children = [] } = {}) {
   destroyPeek();
   api.componentsCatalog = async () => catalog;
   api.children = async () => ({ children });
+  api.models = async () => ({ models: config.models || {} });
   const main = el("main");
   document.body.replaceChildren(main);
   await renderAliases(main, { config, rest, refresh: async () => {}, notice: null });
@@ -382,14 +406,14 @@ test("alias_form_compose_mode_saves_compose_only: Compose from parts saves the r
   assert.equal(button("Compose from parts").getAttribute("aria-pressed"), "true");
   assert.equal(control("Model").parent.hidden, true, "flat-only controls are hidden in Compose mode");
   await type(control("Name"), "lead");
-  control("Engine").value = "sol";
+  composeModel().value = "openrouter/openai/gpt-x";
   control("Named place").value = "win-work";
   control("Toolset").value = "dev";
   await type(control("Description"), "Lead reviewer");
   await type(control("Timeout (seconds)"), "45");
   await submit();
   assert.deepEqual(writes, [["lead", {
-    compose: { engine: "sol", place: "win-work", toolset: "dev" },
+    compose: { model: "openrouter/openai/gpt-x", place: "win-work", toolset: "dev" },
     description: "Lead reviewer",
     timeout_seconds: 45,
     fixed_conversation_key: null,
@@ -434,11 +458,11 @@ test("alias_form_opens_a_compose_alias_in_compose_mode", async () => {
   api.putAlias = async (...args) => writes.push(args);
   await mountAlias(aliasConfig, ["reviewer"]);
   assert.equal(button("Compose from parts").getAttribute("aria-pressed"), "true");
-  assert.equal(control("Engine").value, "sol");
+  assert.equal(composeModel().value, "openrouter/openai/gpt-x");
   assert.equal(control("Toolset").value, "dev");
   assert.equal(control("Named place").value, "win-work");
   await submit();
-  assert.deepEqual(writes, [["reviewer", { compose: { engine: "sol", place: "win-work", toolset: "dev" }, description: "Reviews", timeout_seconds: 90, fixed_conversation_key: null }]]);
+  assert.deepEqual(writes, [["reviewer", { compose: { model: "openrouter/openai/gpt-x", place: "win-work", toolset: "dev" }, description: "Reviews", timeout_seconds: 90, fixed_conversation_key: null }]]);
 });
 
 test("alias_form_keeps_the_saved_choices_when_the_catalog_fails_to_load", async () => {
@@ -446,6 +470,7 @@ test("alias_form_keeps_the_saved_choices_when_the_catalog_fails_to_load", async 
   api.putAlias = async (...args) => writes.push(args);
   destroyPeek();
   api.componentsCatalog = async () => { throw new Error("catalog down: 500"); };
+  api.models = async () => ({ models: modelConfig.models });
   api.children = async () => ({ children: [] });
   const main = el("main");
   document.body.replaceChildren(main);
@@ -532,7 +557,7 @@ test("used by: a compose alias counts for prompts through its expanded flat view
   const config = {
     aliases: {
       plain: { prompts: ["house"] },
-      reviewer: { compose: { engine: "sol", place: "home" }, expanded: { prompts: ["house", "tone"] } },
+      reviewer: { compose: { model: "openrouter/openai/gpt-x", place: "home" }, expanded: { prompts: ["house", "tone"] } },
     },
   };
   assert.deepEqual(usageByRef(config, "prompts").get("house").models, ["plain", "reviewer"]);
@@ -752,14 +777,14 @@ test("alias_tags_field_saves_after_the_alias: new aliases start empty and the fi
 });
 
 test("toolset_editor_saves_team_frame", async () => {
-  const team = { engines: ["sol"], toolsets: ["dev"], places: ["home"], max_approval: "ask-all" };
+  const team = { models: ["openrouter/openai/gpt-x"], toolsets: ["dev"], places: ["home"], max_approval: "ask-all" };
   const puts = [];
   api.putToolset = async (...args) => puts.push(args);
   await mount(renderToolsets, { toolsets: { dev: { team } } }, ["dev"], {
     catalog: { ...componentCatalog, toolsets: [{ name: "dev" }] },
   });
-  const engine = panel().all("input").find((input) => input.value === "sol");
-  assert.ok(engine?.checked);
+  const model = panel().all("input").find((input) => input.value === "openrouter/openai/gpt-x");
+  assert.ok(model?.checked);
   const place = panel().all("input").find((input) => input.value === "win-work");
   place.checked = true;
   control("Maximum approval preset").value = "read-only";
@@ -771,10 +796,10 @@ test("toolset_editor_saves_team_frame", async () => {
   assert.equal(Object.hasOwn(puts[1][1], "team"), false);
 });
 
-test("engine_editor_saves_cost", async () => {
+test("model_editor_saves_cost", async () => {
   const puts = [];
-  api.putEngine = async (...args) => puts.push(args);
-  await mount(renderEngines, { engines: { sol: { ...engineConfig.engines.sol, cost: "medium" } } }, ["sol"], {
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, { models: { ["openrouter/openai/gpt-x"]: { ...modelConfig.models["openrouter/openai/gpt-x"], cost: "medium" } } }, ["openrouter/openai/gpt-x"], {
     catalog: { ...componentCatalog, costs: ["medium", "high"] },
   });
   assert.deepEqual(control("Cost").children.map((option) => option.value), ["", "medium", "high"]);
@@ -787,10 +812,10 @@ test("engine_editor_saves_cost", async () => {
   assert.equal(puts[1][1].cost, undefined);
 });
 
-test("engine_editor_offers_only_not_set_without_catalog_costs", async () => {
+test("model_editor_offers_only_not_set_without_catalog_costs", async () => {
   const puts = [];
-  api.putEngine = async (...args) => puts.push(args);
-  await mount(renderEngines, { engines: { sol: { ...engineConfig.engines.sol, cost: "medium" } } }, ["sol"]);
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, { models: { ["openrouter/openai/gpt-x"]: { ...modelConfig.models["openrouter/openai/gpt-x"], cost: "medium" } } }, ["openrouter/openai/gpt-x"]);
   const cost = control("Cost");
   assert.deepEqual(cost.children.map((option) => option.textContent), ["Not set"]);
   assert.equal(cost.disabled, true);
@@ -799,16 +824,39 @@ test("engine_editor_offers_only_not_set_without_catalog_costs", async () => {
 });
 
 test("alias_editor_prefills_compose_from_hash", async () => {
-  const compose = { engine: "sol", toolset: "dev", place: "win-work", approval: "ask-all" };
+  const compose = { model: "openrouter/openai/gpt-x", toolset: "dev", place: "win-work", approval: "ask-all" };
   const puts = [];
   api.putAlias = async (...args) => puts.push(args);
   await mount(renderAliases, {}, ["new"], { query: new URLSearchParams({ compose: JSON.stringify({ ...compose, effort: "high" }) }) });
-  assert.equal(control("Engine").value, "sol");
+  assert.equal(composeModel().value, "openrouter/openai/gpt-x");
   assert.equal(control("Toolset").value, "dev");
   assert.equal(control("Named place").value, "win-work");
   assert.equal(control("Compose approval preset").value, "ask-all");
   assert.equal(control("Named place").closest("label").hidden, false);
   await type(control("Name"), "delegated-reviewer");
   await submit();
-  assert.deepEqual(puts.map(([name, body]) => [name, body.compose]), [["delegated-reviewer", compose]]);
+  assert.deepEqual(puts.map(([name, body]) => [name, body.compose]), [["delegated-reviewer", { ...compose, effort: "high" }]]);
+});
+
+test("add model uses a connected provider and accepts a model ID containing a slash", async () => {
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, {
+    connections: { router: { provider: "openrouter" }, native: { driver: "claude" } },
+  }, ["new"]);
+  const provider = control("Provider");
+  assert.deepEqual(provider.children.map((option) => option.value), ["claude", "openrouter"]);
+  provider.value = "openrouter";
+  await type(control("Model ID"), "openai/new-model");
+  await submit();
+  assert.equal(puts[0][0], "openrouter/openai/new-model");
+  assert.equal(location.hash, "#/models/openrouter%2Fopenai%2Fnew-model");
+});
+
+test("Refresh list handles an unavailable endpoint as a status", async () => {
+  api.refreshModels = async () => { throw new ApiError(404, "missing"); };
+  const main = await mount(renderModels, modelConfig, []);
+  await button("Refresh list", main).fire("click");
+  assert.match(main.textContent, /Refresh is not available yet/);
+  assert.equal(button("Refresh list", main).disabled, false);
 });

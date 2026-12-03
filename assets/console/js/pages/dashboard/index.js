@@ -1,6 +1,7 @@
 // Dashboard: what needs attention, and the latest requests. Uses only the existing admin reads.
 
 import { cliVersionLabel, providerOf, providerPanels } from "../../components/provider-badges.js";
+import { findModel, modelLabel, splitCooldownKey } from "../../components/model-label.js";
 import { api, encodeSegment } from "../../core/api.js";
 import { anyChecking, connectionPoller } from "../../core/connection-poll.js";
 import { setNavCount } from "../../components/nav.js";
@@ -17,7 +18,7 @@ import { quotaSignature, renderCompactQuota, renderQuotaRows } from "../../compo
 const ACTIVITY_LIMIT = 10;
 
 /** Items that need a person, built from the config, pool state, and connection health. */
-export function attentionItems(config, pools, connections = []) {
+export function attentionItems(config, pools, connections = [], catalog = null) {
   const items = [];
   for (const conn of connections || []) {
     const state = (conn && conn.state) || {};
@@ -37,7 +38,13 @@ export function attentionItems(config, pools, connections = []) {
   }
   for (const [name, runtime] of Object.entries(pools.pools || {})) {
     if (runtime.cooldown_until && Date.parse(runtime.cooldown_until) > Date.now()) {
-      items.push({ tone: "warning", title: `Alias ${name} cooling down`, detail: [runtime.last_error, `Until ${timeLabel(runtime.cooldown_until)}`], action: { label: "Open alias", href: `#/aliases/${encodeSegment(name.split("/").at(-1))}` } });
+      const [connection, ref] = splitCooldownKey(name);
+      const label = modelLabel(findModel(catalog, ref) || { model_ref: ref });
+      items.push({
+        tone: "warning", title: `${connection} · ${label} cooling down`,
+        detail: [runtime.last_error, `Until ${timeLabel(runtime.cooldown_until)}`],
+        action: { label: "Open model", href: `#/models/${encodeSegment(ref)}` },
+      });
     }
   }
   return items;
@@ -171,12 +178,13 @@ export async function renderDashboard(main, { config, counts }) {
     activity.card,
   );
 
-  const [pools, interactions, connectionsRes, secretsRes, childrenRes] = await Promise.allSettled([
+  const [pools, interactions, connectionsRes, secretsRes, childrenRes, catalogRes] = await Promise.allSettled([
     api.poolState(),
     api.interactions(ACTIVITY_LIMIT),
     api.connections({ cached: true }),
     api.secrets(),
     api.children(),
+    api.componentsCatalog(),
   ]);
   if (!main.isConnected) return;
   const secretsList = secretsRes.status === "fulfilled" ? ((secretsRes.value && secretsRes.value.secrets) || []) : [];
@@ -188,7 +196,7 @@ export async function renderDashboard(main, { config, counts }) {
 
   function drawAttention() {
     if (pools.status === "fulfilled") {
-      const items = attentionItems(config, pools.value, connections);
+      const items = attentionItems(config, pools.value, connections, catalogRes.value);
       for (const child of childrenRes.status === "fulfilled" ? childrenRes.value.children || [] : []) {
         const state = child.state || child.child_state;
         if (state === "disconnected" || state === "revoked") items.push({ tone: "warning", title: `Child ${child.name}: ${state}`, action: { label: "Open children", href: "#/children" } });

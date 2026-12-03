@@ -1,8 +1,8 @@
-// Engines, Toolsets and Places: DOM-free data for their forms. The server owns the rules (names, reasons, what a
+// Models, Toolsets and Places: DOM-free data for their forms. The server owns the rules (names, reasons, what a
 // place can browse); this module only reads the catalog and shapes the PUT bodies from the values the form holds.
 
 export const TEAM_COMPONENTS = Object.freeze([
-  ["engines", "Team engines"], ["toolsets", "Team toolsets"], ["places", "Team places"],
+  ["models", "Team models"], ["toolsets", "Team toolsets"], ["places", "Team places"],
 ]);
 
 /** Where a place's machine is. Isolation is a host choice; a child place is always local to its Child. */
@@ -17,7 +17,7 @@ export function orNull(text) {
   return value === "" ? null : value;
 }
 
-/** Compose aliases whose `compose[field]` is `name` (`field` is "engine", "toolset" or "place"), sorted by name. */
+/** Compose aliases whose `compose[field]` is `name` (`field` is "model", "toolset" or "place"), sorted by name. */
 export function composeUsers(catalog, field, name) {
   return (catalog?.aliases || [])
     .filter((alias) => alias.form === "compose" && alias.compose?.[field] === name)
@@ -26,12 +26,12 @@ export function composeUsers(catalog, field, name) {
 }
 
 /**
- * Effort steps an engine's form offers. A known engine uses its driver's steps from the catalog; an engine whose
- * driver is mixed (no single driver) uses the effective list the catalog gives. A new engine has no driver yet, so
+ * Effort steps a model's form offers. A known model uses its driver's steps from the catalog; a model whose
+ * driver is mixed (no single driver) uses the effective list the catalog gives. A new model has no driver yet, so
  * it offers none until it is saved.
  */
-export function engineEffortSteps(catalog, name) {
-  const entry = (catalog?.engines || []).find((engine) => engine.name === name);
+export function modelEffortSteps(catalog, name) {
+  const entry = (catalog?.models || []).find((model) => model.model_ref === name);
   if (!entry) return [];
   return entry.driver ? (catalog.effort_steps?.[entry.driver] || []) : (entry.efforts || []);
 }
@@ -50,13 +50,11 @@ export function machineChoices(children = []) {
 }
 
 /**
- * PUT body of an engine. `form` holds the values as the controls show them; empty text becomes null and the lists
+ * PUT body of a model. `form` holds the values as the controls show them; empty text becomes null and the lists
  * keep the order given.
  */
-export function engineBody(form) {
+export function modelBody(form) {
   return {
-    provider: form.provider,
-    model: form.model,
     label: orNull(form.label),
     description: orNull(form.description),
     effort: orNull(form.effort),
@@ -69,8 +67,8 @@ export function engineBody(form) {
 
 function teamBody(form) {
   if (!form?.enabled) return null;
-  const { engines, toolsets, places, max_approval } = form;
-  return { engines, toolsets, places, ...(max_approval ? { max_approval } : {}) };
+  const { models, toolsets, places, max_approval } = form;
+  return { models, toolsets, places, ...(max_approval ? { max_approval } : {}) };
 }
 
 /** PUT body of a toolset. */

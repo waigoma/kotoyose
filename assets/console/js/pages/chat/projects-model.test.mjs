@@ -60,7 +60,8 @@ test("projectSelection returns Partial<Selection> from project defaults", () => 
       label: "Web",
       place: "win",
       folder: "C:\\proj\\web",
-      engine: "sol",
+      model: "claude/sol",
+      effort: "high",
       toolset: "coding",
       approval: "ask-all",
       pinned: true,
@@ -72,20 +73,21 @@ test("projectSelection returns Partial<Selection> from project defaults", () => 
       project: "web",
       place: "win",
       folder: "C:\\proj\\web",
-      engine: "sol",
+      model: "claude/sol",
+      effort: "high",
       toolset: "coding",
       approval: "ask-all",
     },
   );
 
-  // Project without optional defaults does not clobber engine/toolset/approval.
+  // Project without optional defaults does not clobber model/toolset/approval.
   assert.deepEqual(
     projectSelection({
       name: "docs",
       label: "Docs",
       place: "host",
       folder: "/work/docs",
-      engine: null,
+      model: null,
       toolset: null,
       approval: null,
     }),

@@ -1,5 +1,8 @@
 // Thin wrapper over the existing admin API. Sends same-origin session cookies and CSRF header.
 
+// Event views may render without a page context, so keep the most recently loaded catalog.
+export let latestComponentCatalog = null;
+
 export class ApiError extends Error {
   constructor(status, message, data = null) {
     super(message);
@@ -134,10 +137,15 @@ export const api = {
   aliases: () => request("GET", "/admin/aliases"),
   putAlias: (name, body) => request("PUT", `/admin/aliases/${enc(name)}`, body),
   deleteAlias: (name) => request("DELETE", `/admin/aliases/${enc(name)}`),
-  componentsCatalog: () => request("GET", "/admin/components/catalog"),
-  engines: () => request("GET", "/admin/engines"),
-  putEngine: (name, body) => request("PUT", `/admin/engines/${enc(name)}`, body),
-  deleteEngine: (name) => request("DELETE", `/admin/engines/${enc(name)}`),
+  componentsCatalog: async () => {
+    const catalog = await request("GET", "/admin/components/catalog");
+    latestComponentCatalog = catalog;
+    return catalog;
+  },
+  models: () => request("GET", "/admin/models"),
+  putModel: (ref, body) => request("PUT", `/admin/models/${enc(ref)}`, body),
+  deleteModel: (ref) => request("DELETE", `/admin/models/${enc(ref)}`),
+  refreshModels: () => request("POST", "/admin/models/refresh"),
   toolsets: () => request("GET", "/admin/toolsets"),
   putToolset: (name, body) => request("PUT", `/admin/toolsets/${enc(name)}`, body),
   deleteToolset: (name) => request("DELETE", `/admin/toolsets/${enc(name)}`),

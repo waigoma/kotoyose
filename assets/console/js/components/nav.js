@@ -9,17 +9,14 @@ export const NAV_GROUPS = [
     { key: "dashboard", label: "Dashboard", count: "attention" },
     { key: "chat", label: "Chat" },
   ] },
-  { label: "Connect", items: [
+  { label: "Models", items: [
     { key: "providers", label: "Providers" },
-    { key: "endpoint", label: "Endpoint" },
-    { key: "children", label: "Children" },
-  ] },
-  { label: "Build", items: [
+    { key: "models", label: "Models", count: "models" },
     { key: "combos", label: "Combos", count: "pools" },
+  ] },
+  { label: "Agents", items: [
     { key: "aliases", label: "Aliases", count: "aliases" },
-    { key: "engines", label: "Engines", count: "engines" },
     { key: "toolsets", label: "Toolsets", count: "toolsets" },
-    { key: "places", label: "Places", count: "places" },
   ] },
   { label: "Library", items: [
     { key: "prompts", label: "Prompts", count: "prompts" },
@@ -27,13 +24,18 @@ export const NAV_GROUPS = [
     { key: "mcps", label: "MCPs", count: "mcps" },
     { key: "sources", label: "Sources" },
   ] },
+  { label: "Machines", items: [
+    { key: "machine", label: "Host" },
+    { key: "children", label: "Children" },
+    { key: "places", label: "Places", count: "places" },
+  ] },
   { label: "Monitor", items: [
     { key: "usage", label: "Usage" },
     { key: "imports", label: "Imports" },
     { key: "executions", label: "Executions" },
   ] },
   { label: "Settings", items: [
-    { key: "machine", label: "Machine" },
+    { key: "endpoint", label: "Endpoint" },
     { key: "secrets", label: "Secrets" },
   ] },
 ];

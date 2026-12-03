@@ -37,16 +37,16 @@ test("delegate_row_links_to_child_session", () => {
 });
 
 test("compose_delegate_row_offers_save_as_alias_with_prefill_href", () => {
-  const compose = { engine: "sol", place: "home", approval: "ask-all", effort: "high" };
+  const compose = { model: "codex/gpt-6.2-sol", place: "home", approval: "ask-all", effort: "high" };
   const delegate = row({ ...progress, compose });
   const href = link(delegate, "Save as alias")?.getAttribute("href");
   assert.ok(href?.startsWith("#/aliases/new?"));
   assert.deepEqual(JSON.parse(new URLSearchParams(href.split("?")[1]).get("compose")), compose);
   const spanText = (node, className) => node.all("span")
     .find((span) => span.className.split(" ").includes(className))?.textContent;
-  assert.equal(spanText(delegate, "chat-activity-title"), "sol · — · home · high");
-  const withoutEffort = row({ ...progress, compose: { engine: "sol", place: "home" } });
-  assert.equal(spanText(withoutEffort, "chat-activity-title"), "sol · — · home");
+  assert.equal(spanText(delegate, "chat-activity-title"), "codex/gpt-6.2-sol · — · home · high");
+  const withoutEffort = row({ ...progress, compose: { model: "codex/gpt-6.2-sol", place: "home" } });
+  assert.equal(spanText(withoutEffort, "chat-activity-title"), "codex/gpt-6.2-sol · — · home");
   assert.equal(spanText(withoutEffort, "chat-tool-summary-text"), "Reviewing");
   assert.equal(spanText(withoutEffort, "state-chip"), "running");
 });

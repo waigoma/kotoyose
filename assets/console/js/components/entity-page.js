@@ -43,6 +43,7 @@ export function entityHash(route, name) {
  * @param {Record<string, object>} options.items the configuration collection
  * @param {string} options.listTitle list card heading
  * @param {string} [options.listLabel] accessible name of the list card
+ * @param {(value: object) => string} [options.groupBy] section label for each list entry
  * @param {string} options.emptyText
  * @param {boolean} [options.emptyAction] offer the create link in the empty state
  * @param {(name: string, value: object) => object} [options.row] listRow options besides title, href and selected
@@ -65,7 +66,7 @@ export async function entityPage(main, context, options) {
   const {
     route, title, subtitle, newLabel, singular, items = {}, listTitle, listLabel = `${title} list`, emptyText,
     emptyAction = false, row = () => ({}), notices = [], tagKind = null, tagsByName = null, extra = null, headerActions = [],
-    listActions = [], defaults = {}, badge = () => null, showLoading = false, editor,
+    listActions = [], groupBy = null, defaults = {}, badge = () => null, showLoading = false, editor,
   } = options;
   const selected = context.rest?.[0] || null;
   const names = Object.keys(items).sort();
@@ -74,8 +75,8 @@ export async function entityPage(main, context, options) {
   // entry), so the view is kept per route and the controls restart from it.
   let view = tagViews.get(route) ?? { tags: [], group: false, sort: TAG_SORT_KEY.NAME };
   const rowFor = (name) => listRow({
-    ...row(name, items[name] || {}),
     title: name,
+    ...row(name, items[name] || {}),
     href: entityHash(route, name),
     selected: name === selected,
   });
@@ -84,6 +85,16 @@ export async function entityPage(main, context, options) {
     if (names.length === 0) return emptyState(emptyText, emptyAction ? newLink("btn btn-sm") : null);
     const visible = sortNames(filterByTags(names, tagsByName, view.tags), view.sort, tagsByName);
     if (visible.length === 0) return emptyState("No entries have all the selected tags.");
+    if (groupBy) {
+      const groups = new Map();
+      for (const name of visible) {
+        const group = groupBy(items[name]);
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group).push(rowFor(name));
+      }
+      return [...groups].map(([group, rows]) => el("section", { class: "tag-group", "aria-label": group },
+        el("h3", { class: "sub-title" }, group), el("div", { class: "rows" }, rows)));
+    }
     if (!view.group) return el("div", { class: "rows" }, visible.map(rowFor));
     return groupByTag(visible, tagsByName).map((group) => el("section", { class: "tag-group", "aria-label": group.tag },
       el("h3", { class: "sub-title" }, group.tag),
@@ -158,6 +169,8 @@ export async function entityPage(main, context, options) {
  * navigates or a delete releases it first, so leaving does not ask to discard.
  * @param {object} options
  * @param {string|null} options.name the saved name; null for a new entry
+ * @param {string} [options.nameLabel] label for the entity identifier
+ * @param {typeof validateName} [options.validate] validator for the entity identifier
  * @param {boolean} [options.renamable] an existing entry's Name can be edited (rename on save)
  * @param {string} [options.namePlaceholder]
  * @param {string|null} [options.nameHint]
@@ -181,14 +194,14 @@ export async function entityPage(main, context, options) {
  *   status: HTMLElement, nameInput: HTMLInputElement, sync: () => void }}
  */
 export function entityForm({
-  name, renamable = false, namePlaceholder = null, nameHint = null, beside = [], sections, lead = [], notice: flash = null,
+  name, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = null, nameHint = null, beside = [], sections, lead = [], notice: flash = null,
   requireChanges = false, isChanged = null, save, remove = null, back, refresh = async () => {}, className = "",
 }) {
   const isNew = name === null;
   const nameInput = textInput(isNew ? "" : name, {
-    required: true, disabled: !isNew && !renamable, "aria-label": "Name", placeholder: namePlaceholder,
+    required: true, disabled: !isNew && !renamable, "aria-label": nameLabel, placeholder: namePlaceholder,
   });
-  const nameField = field("Name", nameInput, { hint: nameHint ? el("span", { class: "hint" }, nameHint) : null });
+  const nameField = field(nameLabel, nameInput, { hint: nameHint ? el("span", { class: "hint" }, nameHint) : null });
   const nameChanged = () => !isNew && nameInput.value.trim() !== name;
   const tracker = createDirtyTracker(null, { isChanged: isChanged ? () => nameChanged() || isChanged() : null });
   const status = errorLine();
@@ -211,7 +224,7 @@ export function entityForm({
   const form = el("form", { class: className ? `form ${className}` : "form", onsubmit: async (event) => {
     event.preventDefault();
     if (button.disabled) return;
-    const target = validateName(nameInput.value, isNew || nameChanged());
+    const target = validate(nameInput.value, isNew || nameChanged());
     if (target.error) {
       status.textContent = target.error;
       return;

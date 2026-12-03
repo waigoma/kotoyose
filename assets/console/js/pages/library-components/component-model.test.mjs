@@ -1,35 +1,35 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  composeUsers, engineBody, engineEffortSteps, isChildMachine, machineBrowsePhrase, machineChoices, machineFolderTitle, orNull, placeBody, presetChoices, toolsetBody,
+  composeUsers, modelBody, modelEffortSteps, isChildMachine, machineBrowsePhrase, machineChoices, machineFolderTitle, orNull, placeBody, presetChoices, toolsetBody,
 } from "./component-model.js";
 
 const catalog = {
   effort_steps: { claude: ["low", "high"], codex: ["none", "low"], openai: [], acp: [] },
-  engines: [
-    { name: "sol", driver: "claude", efforts: ["low"] },
-    { name: "mixed", driver: null, efforts: ["none", "low"] },
+  models: [
+    { model_ref: "sol", driver: "claude", efforts: ["low"] },
+    { model_ref: "mixed", driver: null, efforts: ["none", "low"] },
   ],
   aliases: [
-    { name: "reviewer", form: "compose", compose: { engine: "sol", toolset: "dev", place: "win" } },
-    { name: "writer", form: "compose", compose: { engine: "sol", toolset: null, place: "home" } },
+    { name: "reviewer", form: "compose", compose: { model: "sol", toolset: "dev", place: "win" } },
+    { name: "writer", form: "compose", compose: { model: "sol", toolset: null, place: "home" } },
     { name: "plain", form: "flat", compose: null },
   ],
 };
 
-test("composeUsers lists the compose aliases that use an engine, toolset or place, sorted", () => {
-  assert.deepEqual(composeUsers(catalog, "engine", "sol"), ["reviewer", "writer"]);
+test("composeUsers lists the compose aliases that use an model, toolset or place, sorted", () => {
+  assert.deepEqual(composeUsers(catalog, "model", "sol"), ["reviewer", "writer"]);
   assert.deepEqual(composeUsers(catalog, "toolset", "dev"), ["reviewer"]);
   assert.deepEqual(composeUsers(catalog, "place", "home"), ["writer"]);
   assert.deepEqual(composeUsers(catalog, "place", "nowhere"), []);
-  assert.deepEqual(composeUsers(null, "engine", "sol"), []);
+  assert.deepEqual(composeUsers(null, "model", "sol"), []);
 });
 
-test("engineEffortSteps uses the driver's steps, the effective list for a mixed engine, and none for a new engine", () => {
-  assert.deepEqual(engineEffortSteps(catalog, "sol"), ["low", "high"]);
-  assert.deepEqual(engineEffortSteps(catalog, "mixed"), ["none", "low"]);
-  assert.deepEqual(engineEffortSteps(catalog, "new-engine"), []);
-  assert.deepEqual(engineEffortSteps(null, "sol"), []);
+test("modelEffortSteps uses the driver's steps, the effective list for a mixed model, and none for a new model", () => {
+  assert.deepEqual(modelEffortSteps(catalog, "sol"), ["low", "high"]);
+  assert.deepEqual(modelEffortSteps(catalog, "mixed"), ["none", "low"]);
+  assert.deepEqual(modelEffortSteps(catalog, "new-model"), []);
+  assert.deepEqual(modelEffortSteps(null, "sol"), []);
 });
 
 test("orNull trims text and maps empty text to null", () => {
@@ -38,14 +38,14 @@ test("orNull trims text and maps empty text to null", () => {
   assert.equal(orNull(undefined), null);
 });
 
-test("engineBody keeps the order of connections and efforts and nulls empty optional text", () => {
+test("modelBody keeps the order of connections and efforts and nulls empty optional text", () => {
   const form = {
     provider: "claude", model: "m", label: "", description: " ", effort: "", efforts: ["high", "low"],
     context_window: null, connections: ["b", "a"],
   };
-  assert.equal(engineBody({ ...form, cost: "medium" }).cost, "medium");
-  assert.deepEqual(engineBody({ ...form, cost: "" }), {
-    provider: "claude", model: "m", label: null, description: null, effort: null, efforts: ["high", "low"],
+  assert.equal(modelBody({ ...form, cost: "medium" }).cost, "medium");
+  assert.deepEqual(modelBody({ ...form, cost: "" }), {
+    label: null, description: null, effort: null, efforts: ["high", "low"],
     context_window: null, connections: ["b", "a"],
   });
 });
@@ -60,7 +60,7 @@ test("toolsetBody sends the approval preset only when one is chosen", () => {
 
 test("toolsetBody shapes an enabled team frame and omits an empty maximum approval", () => {
   const form = { prompts: [], mcps: [], skills: [], delegates: [] };
-  const frame = { engines: ["sol"], toolsets: ["dev"], places: ["home"] };
+  const frame = { models: ["sol"], toolsets: ["dev"], places: ["home"] };
   const team = { enabled: true, ...frame, max_approval: "" };
   assert.deepEqual(toolsetBody({ ...form, team }).team, frame);
   assert.deepEqual(toolsetBody({ ...form, team: { ...team, max_approval: "read-only" } }).team,
@@ -69,7 +69,7 @@ test("toolsetBody shapes an enabled team frame and omits an empty maximum approv
 
 test("toolsetBody omits the team frame when unticked", () => {
   const form = { prompts: [], mcps: [], skills: [], delegates: [] };
-  const team = { enabled: false, engines: ["sol"], toolsets: ["dev"], places: ["home"], max_approval: "read-only" };
+  const team = { enabled: false, models: ["sol"], toolsets: ["dev"], places: ["home"], max_approval: "read-only" };
   assert.equal(Object.hasOwn(toolsetBody({ ...form, team }), "team"), false);
 });
 

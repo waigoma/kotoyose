@@ -23,9 +23,9 @@ function withMockFetch(fn) {
 test("api_component_paths", async () => {
   await withMockFetch(async (calls) => {
     await api.componentsCatalog();
-    await api.engines();
-    await api.putEngine("opus/1", { provider: "claude", model: "claude-opus" });
-    await api.deleteEngine("opus/1");
+    await api.models();
+    await api.putModel("openrouter/openai/gpt-x", { label: "GPT X" });
+    await api.deleteModel("openrouter/openai/gpt-x");
     await api.toolsets();
     await api.putToolset("coding", { description: "Coding" });
     await api.deleteToolset("coding");
@@ -41,14 +41,15 @@ test("api_component_paths", async () => {
     await api.placeFolders("win", "C:\\work");
     await api.createPlaceFolder("win", "C:\\work\\new");
     await api.recentFolders("win");
+    await api.refreshModels();
 
     assert.deepEqual(
       calls.map((c) => [c.method, c.path]),
       [
         ["GET", "/admin/components/catalog"],
-        ["GET", "/admin/engines"],
-        ["PUT", "/admin/engines/opus%2F1"],
-        ["DELETE", "/admin/engines/opus%2F1"],
+        ["GET", "/admin/models"],
+        ["PUT", "/admin/models/openrouter%2Fopenai%2Fgpt-x"],
+        ["DELETE", "/admin/models/openrouter%2Fopenai%2Fgpt-x"],
         ["GET", "/admin/toolsets"],
         ["PUT", "/admin/toolsets/coding"],
         ["DELETE", "/admin/toolsets/coding"],
@@ -64,10 +65,11 @@ test("api_component_paths", async () => {
         ["GET", "/admin/places/win/folders?path=C%3A%5Cwork"],
         ["POST", "/admin/places/win/folders"],
         ["GET", "/admin/places/win/folders/recent"],
+        ["POST", "/admin/models/refresh"],
       ],
     );
 
-    assert.deepEqual(JSON.parse(calls[2].body), { provider: "claude", model: "claude-opus" });
+    assert.deepEqual(JSON.parse(calls[2].body), { label: "GPT X" });
     assert.deepEqual(JSON.parse(calls[14].body), { tags: ["work", "coding"] });
     assert.deepEqual(JSON.parse(calls[17].body), { path: "C:\\work\\new" });
   });
@@ -76,7 +78,8 @@ test("api_component_paths", async () => {
 test("chatStream passes body.selection through unchanged", async () => {
   await withMockFetch(async (calls) => {
     const selection = {
-      engine: "opus",
+      model: "claude/opus",
+      effort: "high",
       toolset: "coding",
       place: "host",
       approval: "edit-auto-ask",
