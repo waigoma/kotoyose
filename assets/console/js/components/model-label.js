@@ -1,7 +1,13 @@
 import { selectInput, setSelectChoices } from "./form.js";
 
 export function modelLabel(catalogModel) {
-  return catalogModel.label || catalogModel.model_ref;
+  if (catalogModel.label) return catalogModel.label;
+  const ref = catalogModel.model_ref ?? "";
+  const id = catalogModel.model ?? ref.slice(ref.indexOf("/") + 1);
+  const claude = /^claude-(opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-\d{8})?$/.exec(id);
+  if (!claude) return catalogModel.model ?? catalogModel.model_ref;
+  const [, family, major, minor] = claude;
+  return `${family[0].toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ""}`;
 }
 
 export function findModel(catalog, ref) {

@@ -69,22 +69,25 @@ function buildMessageInput(chat, addFiles) {
     placeholder: "Message… (Enter to send, Shift+Enter for newline)",
     "aria-label": "Message",
   });
-  const sendBtn = el("button", { type: "submit", class: "btn btn-primary chat-send-btn" }, "Send");
+  const sendBtn = el("button", { type: "submit", class: "btn btn-primary chat-send-btn" }, "↑");
 
   const reasonLine = el("p", { class: "chat-selection-reason error small", role: "status", hidden: true });
 
   chat.syncSendButton = function() {
     reasonLine.textContent = validateSelection(chat.selection, chat.catalog)[0] ?? "";
     reasonLine.hidden = chat.loadingSelection || !reasonLine.textContent;
+    const action = chat.isStreaming?.() ? "Stop" : "Send";
+    sendBtn.setAttribute("aria-label", action);
+    sendBtn.setAttribute("title", action);
     if (chat.forking) {
-      sendBtn.textContent = "Forking…";
+      sendBtn.textContent = "↑";
       sendBtn.className = "btn btn-primary chat-send-btn";
       sendBtn.disabled = true;
       return;
     }
     if (chat.isStreaming?.()) {
       const stopping = Boolean(chat.isStopping?.());
-      sendBtn.textContent = stopping ? "Stopping…" : "Stop";
+      sendBtn.textContent = "■";
       sendBtn.className = "btn btn-danger chat-send-btn";
       sendBtn.disabled = stopping;
       return;
@@ -92,7 +95,7 @@ function buildMessageInput(chat, addFiles) {
     const info = selectionInfo(chat);
     const blockedByImage = !info.supportsImages && chat.attachments.some((item) => item.kind === "image");
     const hasContent = Boolean(chat.textarea.value.trim() || chat.attachments.length);
-    sendBtn.textContent = chat.shouldForkOnSend() ? "Fork & Send" : "Send";
+    sendBtn.textContent = "↑";
     sendBtn.className = "btn btn-primary chat-send-btn";
     sendBtn.disabled = Boolean(chat.deleting || chat.loadingSelection) || !chat.requestModel() || !reasonLine.hidden || !hasContent || blockedByImage || chat.forkBlockedReason != null;
   };
@@ -147,11 +150,11 @@ export function mountComposer(chat) {
   function applySelection(selection, onlyField = null) {
     const fields = settingsPatch(selection);
     const current = settingsPatch(chat.selection);
-    if (!onlyField && Object.keys(fields).every((key) => fields[key] === current[key])) return;
+    if (!onlyField && selection.alias === chat.selection.alias && Object.keys(fields).every((key) => fields[key] === current[key])) return;
     const key = chat.conversationKey;
     const baseline = savedSettings ??= current;
     chat.selection = selection;
-    if (key) savePreferredModel(selection.alias ?? selection.engine);
+    if (key) savePreferredModel(selection.mode === "alias" ? selection.alias : selection.model);
     chat.syncSelectionRow();
     chat.updateHeader();
     chat.renderAttachments();
@@ -190,17 +193,19 @@ export function mountComposer(chat) {
     return save;
   }
   chat.moveToProject = (project) => applySelection({ ...chat.selection, project }, "project");
-  const row = mountSelectionRow(chat, (selection) => applySelection(selection));
   const attachments = buildAttachments(chat);
   const { sendBtn, reasonLine } = buildMessageInput(chat, attachments.addFiles);
+  const { top, row } = mountSelectionRow(chat, (selection) => applySelection(selection), {
+    attach: attachments.button, send: sendBtn,
+  });
 
   chat.composerForm = el("form", { class: "chat-composer" },
     el("div", { class: "chat-composer-box" },
       attachments.list,
       attachments.fileInput,
+      top,
       chat.textarea,
-      el("div", { class: "chat-composer-bar" },
-        attachments.button, row, sendBtn),
+      row,
       reasonLine));
   wireComposerForm(chat, attachments.addFiles, sendBtn);
 }

@@ -36,8 +36,8 @@ export function mountConversation(chat) {
     if (!chat.conversationKey || !chat.turns.length) return false;
     if (chat.conversationKey.startsWith("import:")) return true;
     const previous = chat.lastRunTarget ?? runTargetForModel(chat.sessionLastModel, chat.catalog);
-    const { mode, engine, alias, place } = chat.selection;
-    const name = mode === SELECTION_MODE.ALIAS ? alias : engine;
+    const { mode, model, alias, place } = chat.selection;
+    const name = mode === SELECTION_MODE.ALIAS ? alias : model;
     return Boolean(previous && chat.requestModel()
       // An alias carries its own place, so only a compose turn compares the chosen place (B26).
       && (previous.mode !== mode || previous.name !== name || (mode === SELECTION_MODE.COMPOSE && previous.place !== place)));
@@ -284,7 +284,7 @@ export function mountConversation(chat) {
   chat.renderWelcome = function() {
     chat.messagesEl.replaceChildren(el("div", { class: "chat-empty" },
       el("h2", { class: "chat-empty-title" }, "Start a conversation"),
-      el("p", { class: "muted" }, "Pick an engine or alias below and send a message.")));
+      el("p", { class: "muted" }, "Pick an model or alias below and send a message.")));
     chat.refreshInsights?.();
   };
 
@@ -361,7 +361,7 @@ export function mountConversation(chat) {
       if (isCancelledTurn(turn, initialEvents) && chat.conversationKey) {
         turnStore.reconcileStopped(chat.conversationKey, turn.id);
       }
-      const rendered = renderHistoricalTurn(turn, { initialEvents, loadEvents });
+      const rendered = renderHistoricalTurn(turn, { initialEvents, loadEvents, catalog: chat.catalog });
       const assistantNode = rendered[rendered.length - 1];
       historicalEntries.push({ turn, nodes: rendered, assistantNode });
       if (turn.id != null && assistantNode?.hydrateEvents) {

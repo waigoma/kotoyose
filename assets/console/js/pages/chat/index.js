@@ -41,7 +41,6 @@ export async function renderChat(main, { config, rest }) {
   // カタログの取得中も既存の会話とサイドバーを表示する。
   chat.catalog = {
     aliases: Object.keys(config?.aliases ?? {}).sort().map((name) => ({ name })),
-    pools: Object.keys(config?.pools ?? {}).sort().map((name) => ({ name })),
   };
   chat.initialSelection = (settings, turns) => initialSelection({
     catalog: chat.catalog, sessionSettings: settings, turns, preferred: preferredModel(),
@@ -182,7 +181,7 @@ export async function renderChat(main, { config, rest }) {
         const settings = detail?.settings;
         const liveAlias = liveRecord?.model;
         chat.selection = chat.initialSelection(
-          liveAlias && !settings?.alias && !settings?.engine && chat.catalog.aliases?.some(({ name }) => name === liveAlias)
+          liveAlias && !settings?.alias && !settings?.model && chat.catalog.aliases?.some(({ name }) => name === liveAlias)
             ? { ...settings, alias: liveAlias } : settings,
           rawTurns,
         );

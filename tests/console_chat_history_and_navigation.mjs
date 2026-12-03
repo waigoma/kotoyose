@@ -489,13 +489,14 @@ test("G6_header_renders_identically_live_and_after_reload", async () => {
   const stream = createControlledStream("t-g6-hdr");
   api.chatStream = async () => stream.response;
   api.componentsCatalog = async () => ({
-    aliases: [{ name: "local-claude", driver: "claude.agent-sdk" }],
+    models: [{ model_ref: "claude/opus", provider: "claude", driver: "claude.agent-sdk", places: { local: { connection: "r-claude" } } }],
+    places: [{ name: "local" }],
     effort_steps: { "claude.agent-sdk": ["low", "high"] },
   });
   const cleanupLive = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const engine = main.all("button").find((b) => b.getAttribute("data-selection") === "engine");
+  const engine = main.all("button").find((b) => b.getAttribute("data-selection") === "model");
   await engine.fire("click");
   await main.all("button").find((b) => b.textContent === "high").fire("click");
   const ta = main.all("textarea")[0];
@@ -527,7 +528,7 @@ test("G6_header_renders_identically_live_and_after_reload", async () => {
   resetMocks();
   api.sessionDetail = async () => ({
     title: longPrompt.slice(0, 120),
-    settings: { reasoning_effort: "high" },
+    settings: { model: "claude/opus", reasoning_effort: "high" },
     turns: [{ id: 801, prompt: longPrompt, response: "ok", model: "local-claude" }],
   });
   const cleanupReload = await renderChat(main, { config, rest: ["chat:g6-reload"] });

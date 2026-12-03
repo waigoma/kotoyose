@@ -9,7 +9,7 @@ export const SUMMARY_MAX_CHARS = 120;
 export const OUTPUT_PREVIEW_LINES = 20;
 const ACTIVITY_SUMMARY_MAX_TOOLS = 6;
 
-const NON_ROW_EVENT_KINDS = new Set([
+const NON_ROW_EVENT_KINDS = new Set(["run_target",
   "text_delta",
   "text_block_start",
   "usage",

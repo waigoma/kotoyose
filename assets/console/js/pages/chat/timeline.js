@@ -1,5 +1,6 @@
 // Tool timeline, approval card, and historical turn view components (pure view — never calls fetch directly).
 
+import { runTargetLabel } from "./helpers.js";
 import { dot } from "../../components/badge.js";
 import { el } from "../../core/dom.js";
 import { errorLine } from "../../components/states.js";
@@ -346,7 +347,7 @@ function renderBubbleContent(turn, events) {
   return [renderMarkdown(responseText)];
 }
 
-export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = null } = {}) {
+export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = null, catalog = null } = {}) {
   const nodes = [];
   if (turn.prompt) {
     nodes.push(el("article", { class: "chat-msg chat-msg--user" },
@@ -382,7 +383,12 @@ export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = 
     }
   }
 
+  const target = el("div", { class: "chat-run-target small muted", hidden: true });
   function applyLoadedEvents(list, { expand = false } = {}) {
+    const event = (list ?? []).findLast((item) => (item.kind ?? item.payload?.type) === "run_target");
+    const label = runTargetLabel(event?.payload ?? event ?? turn._turnRecord?.runTarget, catalog);
+    target.textContent = label ?? "";
+    target.hidden = !label;
     loadedEvents = true;
     bubble.replaceChildren(...renderBubbleContent(turn, list));
     if (list.length) {
@@ -439,6 +445,9 @@ export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = 
     });
   }
 
+  const liveTarget = runTargetLabel(turn._turnRecord?.runTarget, catalog);
+  target.textContent = liveTarget ?? "";
+  target.hidden = !liveTarget;
   bubble.replaceChildren(...renderBubbleContent(turn, initialEvents));
   if (Array.isArray(initialEvents)) {
     applyLoadedEvents(initialEvents, { expand: false });
@@ -454,7 +463,7 @@ export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = 
   ];
 
   const assistantNode = el("article", { class: "chat-msg chat-msg--assistant" },
-    timeline.node,
+    target, timeline.node,
     bubble,
     el("div", { class: "chat-msg-meta" }, rowMeta(metaParts), eventsBtn));
 

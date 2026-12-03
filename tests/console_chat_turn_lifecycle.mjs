@@ -200,7 +200,7 @@ test("reopen_attaches_from_last_seq", async () => {
   api.sessionDetail = async () => ({
     title: "Reopen Chat",
     turns: [],
-    settings: { cwd: "/repo", reasoning_effort: "high" },
+    settings: { cwd: "/repo", model: "claude/opus", reasoning_effort: "high" },
   });
   api.chatTurns = async () => ({
     turns: [
@@ -212,19 +212,24 @@ test("reopen_attaches_from_last_seq", async () => {
     attachCalls.push({ turnId, afterSeq });
     const sse = createControlledSse();
     if (attachCalls.length === 1) {
-      sse.push(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-reopen", interaction_id: 55, conversation_key: "chat:reopen" })}\n\n`);
-      sse.push(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: "First " } }] })}\n\n`);
-      sse.push(`id: 2\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Second " } }] })}\n\n`);
+      sse.push(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "run_target", model_ref: "claude/opus", connection: "cli", combo: null })}\n\n`);
+      sse.push(`id: 1\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-reopen", interaction_id: 55, conversation_key: "chat:reopen" })}\n\n`);
+      sse.push(`id: 2\ndata: ${JSON.stringify({ choices: [{ delta: { content: "First " } }] })}\n\n`);
+      sse.push(`id: 3\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Second " } }] })}\n\n`);
       sse.close();
     } else {
-      sse.push(`id: 2\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Second " } }] })}\n\n`);
-      sse.push(`id: 3\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Third" } }] })}\n\n`);
-      sse.push("id: 4\ndata: [DONE]\n\n");
+      sse.push(`id: 3\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Second " } }] })}\n\n`);
+      sse.push(`id: 4\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Third" } }] })}\n\n`);
+      sse.push("id: 5\ndata: [DONE]\n\n");
       sse.close();
     }
     return sse.response;
   };
 
+  api.componentsCatalog = async () => ({
+    models: [{ model_ref: "claude/opus", provider: "claude", label: "Opus 5.5", efforts: ["high"], places: { local: { connection: "r-claude" } } }],
+    places: [{ name: "local" }],
+  });
   const cleanup = await renderChat(main, { config, rest: ["chat:reopen"] });
   await flush();
   await new Promise((r) => setTimeout(r, 20));
@@ -233,10 +238,11 @@ test("reopen_attaches_from_last_seq", async () => {
   assert.equal(attachCalls.length, 2, "Should reconnect after premature EOF");
   assert.deepEqual(attachCalls, [
     { turnId: "t-reopen", afterSeq: -1 },
-    { turnId: "t-reopen", afterSeq: 2 },
+    { turnId: "t-reopen", afterSeq: 3 },
   ]);
   assert.ok(main.textContent.includes("First Second Third"), `Unexpected text: ${main.textContent}`);
   assert.ok(!main.textContent.includes("Second Second"), "Duplicate seq must be ignored");
+  assert.deepEqual(main.all("div").filter((d) => d.className.includes("chat-run-target")).map((d) => d.textContent), ["Opus 5.5"]);
   const header = main.all("header")[0];
   assert.ok(header.textContent.includes("/repo"), "Header must show saved cwd");
   assert.ok(header.textContent.includes("high"), "Header must show saved effort");
@@ -266,7 +272,7 @@ test("stop_calls_cancel_endpoint", async () => {
   await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
-  const stopBtn = main.all("button").find((b) => b.textContent === "Stop");
+  const stopBtn = main.all("button").find((b) => b.getAttribute("aria-label") === "Stop");
   assert.ok(stopBtn, "Expected Stop button while streaming");
   await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
@@ -414,11 +420,11 @@ test("stop_shows_stopping_state_prevents_duplicates_and_renders_calm_stopped", a
   await flush();
 
   const sendBtn = form.all("button").find((b) => b.className.includes("chat-send-btn"));
-  assert.equal(sendBtn.textContent, "Stop");
+  assert.equal(sendBtn.getAttribute("aria-label"), "Stop");
   assert.equal(sendBtn.disabled, false);
 
   await form.fire("submit", { preventDefault() {} });
-  assert.equal(sendBtn.textContent, "Stopping…");
+  assert.equal(sendBtn.textContent, "■");
   assert.equal(sendBtn.disabled, true);
 
   // Repeat submit while stopping must not fire another cancelTurn
