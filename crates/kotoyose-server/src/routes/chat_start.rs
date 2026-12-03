@@ -2,7 +2,7 @@ use super::{
     chat_context::{ExecutionContext, extract_prompt_text},
     chat_prepare::{PreparedCandidate, effective_skills_mode, expand_home},
 };
-use kotoyose_domain::{Driver, Placement, SkillsMode, Surface, approval::alias_ceiling};
+use kotoyose_domain::{Driver, Placement, SkillsMode, Surface, approval::TurnApproval};
 use kotoyose_runtime::{RuntimeError, TurnStream, skills::SkillTree};
 use serde_json::{Value, json};
 
@@ -33,8 +33,13 @@ pub(super) async fn start_candidate(
                 "bare": alias.bare, "allow_cwd_override": alias.allow_cwd_override,
                 "cwd_allowed_roots": alias.cwd_allowed_roots, "mcp_refs": alias.mcps,
             });
+            // preset の alias は規則を Child へ渡す。Child は Deny を自身でも拒否し、Ask は Host へ中継する。
+            if let TurnApproval::Policy(policy) = req.approval {
+                preset["approval_policy"] = json!(policy);
+            }
+            let ceiling = req.approval.ceiling();
             if connection.driver != Driver::Claude {
-                let surface = if alias_ceiling(alias) == Surface::Read {
+                let surface = if ceiling == Surface::Read {
                     "read"
                 } else {
                     "write"
@@ -47,7 +52,7 @@ pub(super) async fn start_candidate(
             if let Some(effort) = &req.reasoning_effort {
                 preset["effort"] = json!(effort);
             }
-            if alias_ceiling(alias) == Surface::Full {
+            if ceiling == Surface::Full {
                 preset["allow"] = json!({"full": true});
             }
             let mut route = json!({
@@ -107,7 +112,7 @@ pub(super) async fn start_candidate(
             };
             state
                 .child_hub
-                .dispatch_turn_with_approvals(child, start, req.approvals.clone())
+                .dispatch_turn_with_approvals(child, start, req.approvals.clone(), req.approval)
                 .await
         }
         Placement::Local | Placement::Isolated => {

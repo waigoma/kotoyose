@@ -144,6 +144,53 @@ emit({'jsonrpc':'2.0','method':'turn/completed','params':{'turn':{'status':'comp
 }
 
 #[tokio::test]
+async fn read_only_declines_file_change_locally_without_a_permission_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();reply(v,{})
+read()
+v=read();assert v['params']['approvalPolicy']=='untrusted';reply(v,{'thread':{'id':'t'}})
+v=read();reply(v,{'turn':{'id':'u'}})
+emit({'jsonrpc':'2.0','id':'approval','method':'item/fileChange/requestApproval','params':{'itemId':'tool'}})
+v=read();assert v['result']['decision']=='decline'
+emit({'jsonrpc':'2.0','method':'turn/completed','params':{'turn':{'status':'completed'}}})
+"#,
+    );
+    let driver = CodexDriver {
+        binary,
+        auth: AuthConfig::ApiKey {
+            env: None,
+            base_url: None,
+            secret: None,
+        },
+    };
+    let mut req = request();
+    req.resolved_secret = Some("key".into());
+    req.approval = kotoyose_domain::approval::TurnApproval::Policy(
+        kotoyose_domain::approval::ApprovalPolicy::preset(
+            kotoyose_domain::approval::PresetId::ReadOnly,
+        ),
+    );
+    let registry = std::sync::Arc::new(kotoyose_runtime::ApprovalRegistry::new(
+        std::time::Duration::from_secs(2),
+    ));
+    req.approvals = Some(std::sync::Arc::new(kotoyose_runtime::TurnApprovals::new(
+        registry.clone(),
+        "owner",
+    )));
+    let events = collect(driver.run_turn(req).await.unwrap(), Some(&registry)).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::PermissionRequest { .. })),
+        "{events:?}"
+    );
+    success(&events, Some("t"));
+}
+
+#[tokio::test]
 async fn completed_item_fallback_without_duplicate_delta() {
     let dir = tempfile::tempdir().unwrap();
     let binary = script(

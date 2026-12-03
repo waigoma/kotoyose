@@ -9,8 +9,8 @@ use crate::{
 };
 use axum::http::StatusCode;
 use kotoyose_domain::{
-    ApprovalMode, ClientPolicy, Driver, Placement, SkillsMode, Surface,
-    approval::{TurnApproval, alias_approval, alias_ceiling},
+    ClientPolicy, Driver, Placement, SkillsMode, Surface,
+    approval::{TurnApproval, alias_approval, alias_ceiling, restricted_approval},
     policy::{path_within, validate_cwd},
 };
 use kotoyose_runtime::{TurnApprovals, TurnRequest, skills::SkillTree};
@@ -55,13 +55,9 @@ pub(super) async fn prepare_candidate(
             "cwd is not allowed by the connection data policy",
         ));
     }
-    // 3b で TurnRequest の承認方式を server が直接組み立てる。それまでは alias の方式をそのまま渡す。
+    // 制限時は個別承認が surface を超える操作を許可できないよう、承認なしの読み取り専用に固定する。
     let approval = if restricted {
-        // 個別承認は surface を超える操作を許可できるため、自動判定に固定する。
-        TurnApproval::Legacy {
-            surface: Surface::Read,
-            approval: ApprovalMode::Auto,
-        }
+        restricted_approval(alias)
     } else {
         alias_approval(alias)
     };

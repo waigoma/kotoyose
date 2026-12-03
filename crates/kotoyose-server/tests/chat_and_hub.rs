@@ -630,7 +630,15 @@ async fn child_approval_is_remapped_and_forwarded() {
     ));
     let mut stream = state
         .child_hub
-        .dispatch_turn_with_approvals("child", request, Some(approvals))
+        .dispatch_turn_with_approvals(
+            "child",
+            request,
+            Some(approvals),
+            kotoyose_domain::approval::TurnApproval::Legacy {
+                surface: Surface::Read,
+                approval: ApprovalMode::Client,
+            },
+        )
         .await
         .unwrap();
     let start = rx.recv().await.unwrap();

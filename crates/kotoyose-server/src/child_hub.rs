@@ -1,4 +1,6 @@
+use crate::child_relay::RelayStep;
 use kotoyose_domain::TurnEvent;
+use kotoyose_domain::{ApprovalMode, Surface, approval::TurnApproval};
 use kotoyose_protocol::{
     DataDriver, Frame, ProviderDeclaration, TurnDonePayload, TurnStartRequest,
 };
@@ -374,16 +376,27 @@ impl ChildHub {
         name: &str,
         request: TurnStartRequest,
     ) -> Result<TurnStream, RuntimeError> {
-        self.dispatch_turn_with_approvals(name, request, None).await
+        self.dispatch_turn_with_approvals(
+            name,
+            request,
+            None,
+            TurnApproval::Legacy {
+                surface: Surface::Read,
+                approval: ApprovalMode::Client,
+            },
+        )
+        .await
     }
 
     /// Child の承認 ID を所有者に束縛した registry の ID に置き換える。
+    /// `approval` の Allow / Deny のセルは Host が答え、Ask のセルだけをユーザーへ出す。
     /// turn を開始する。返された stream の破棄で Child に cancel を送る。
     pub async fn dispatch_turn_with_approvals(
         self: &Arc<Self>,
         name: &str,
         request: TurnStartRequest,
         approvals: Option<Arc<TurnApprovals>>,
+        approval: TurnApproval,
     ) -> Result<TurnStream, RuntimeError> {
         let stream = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 2;
         if stream > kotoyose_protocol::MAX_STREAM {
@@ -416,15 +429,21 @@ impl ChildHub {
             while let Some(event) = rx.recv().await {
                 let done = matches!(event, TurnEvent::Done {..} | TurnEvent::Error {..});
                 if let TurnEvent::PermissionRequest { request_id, tool_call_id, title, tool_kind } = &event {
-                    let decision = if let Some(approvals) = &approvals {
-                        match approvals.request(tool_call_id, title, tool_kind) {
-                            Ok((local_event, pending)) => {
-                                yield local_event;
-                                pending.wait().await.unwrap_or(kotoyose_domain::ApprovalDecision::RejectOnce)
-                            }
-                            Err(_) => kotoyose_domain::ApprovalDecision::RejectOnce,
+                    let decision = match crate::child_relay::plan(approval, approvals.as_deref(), tool_kind) {
+                        RelayStep::Answer(decision) => decision,
+                        RelayStep::Surface(class) => {
+                            let decision = if let Some(approvals) = &approvals {
+                                match approvals.request(tool_call_id, title, tool_kind) {
+                                    Ok((local_event, pending)) => {
+                                        yield local_event;
+                                        pending.wait().await.unwrap_or(kotoyose_domain::ApprovalDecision::RejectOnce)
+                                    }
+                                    Err(_) => kotoyose_domain::ApprovalDecision::RejectOnce,
+                                }
+                            } else { kotoyose_domain::ApprovalDecision::RejectOnce };
+                            crate::child_relay::child_decision(class, approvals.as_deref(), decision)
                         }
-                    } else { kotoyose_domain::ApprovalDecision::RejectOnce };
+                    };
                     if guard.hub.send(&guard.name, Frame { stream, kind: "permission_response".into(), payload: serde_json::json!({"request_id":request_id,"decision":decision}) }).await.is_err() { break; }
                 } else { yield event; }
                 if done { break; }

@@ -8,6 +8,7 @@ pub mod child_hub;
 mod child_hub_folders;
 pub mod child_mtls;
 pub mod child_registry;
+mod child_relay;
 mod child_update;
 mod console;
 pub mod error;

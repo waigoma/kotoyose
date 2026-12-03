@@ -126,3 +126,30 @@ fn read_only_preset_runs_at_read_so_a_stale_full_surface_does_not_block_it() {
     );
     assert!(authorize_alias(&config.clients["app"], "agent", &config).is_ok());
 }
+
+#[test]
+fn restricted_approval_is_read_only_for_preset_and_legacy_aliases() {
+    assert_eq!(
+        restricted_approval(&alias(
+            Surface::Full,
+            ApprovalMode::Client,
+            Some(PresetId::Full)
+        )),
+        TurnApproval::Policy(ApprovalPolicy::preset(PresetId::ReadOnly))
+    );
+    assert_eq!(
+        restricted_approval(&alias(Surface::Full, ApprovalMode::Client, None)),
+        TurnApproval::Legacy {
+            surface: Surface::Read,
+            approval: ApprovalMode::Auto,
+        }
+    );
+    assert!(
+        !restricted_approval(&alias(
+            Surface::Full,
+            ApprovalMode::Client,
+            Some(PresetId::AskAll)
+        ))
+        .has_ask()
+    );
+}

@@ -266,6 +266,18 @@ pub fn alias_approval(alias: &Alias) -> TurnApproval {
     }
 }
 
+/// データポリシーで制限された Host turn の承認方式。常に読み取りだけを許し、個別承認は出さない。
+/// preset を持つ alias は ReadOnly の preset、旧 alias は従来どおり read / auto の種別判定にする。
+pub fn restricted_approval(alias: &Alias) -> TurnApproval {
+    match alias.approval_preset {
+        Some(_) => TurnApproval::Policy(ApprovalPolicy::preset(PresetId::ReadOnly)),
+        None => TurnApproval::Legacy {
+            surface: Surface::Read,
+            approval: ApprovalMode::Auto,
+        },
+    }
+}
+
 /// alias が実行時に持つ権限上限。認可と検証は実行経路と同じ上限を使う。
 pub fn alias_ceiling(alias: &Alias) -> Surface {
     alias_approval(alias).ceiling()

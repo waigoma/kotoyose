@@ -891,6 +891,8 @@ async fn local_declaration_preview(home: &Path) -> Result<Value> {
 mod folders_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod turn_request_tests;
 
 pub(crate) fn installed_providers(home: &Path) -> Vec<Value> {
     declarations::advertised(home)

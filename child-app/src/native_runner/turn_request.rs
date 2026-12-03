@@ -4,7 +4,10 @@ use super::windows;
 use super::{allowed, declaration, instructions, official, state, string};
 use crate::state::{Policy, Settings};
 use anyhow::{Context, Result, bail, ensure};
-use kotoyose_domain::{ApprovalMode, AuthConfig, Surface, approval::TurnApproval};
+use kotoyose_domain::{
+    ApprovalMode, AuthConfig, Surface,
+    approval::{ApprovalPolicy, TurnApproval},
+};
 use kotoyose_runtime::{
     AcpDriver, AgentDriver, ClaudeDriver, CodexDriver, OpenAiDriver, TurnRequest, isolation,
 };
@@ -43,6 +46,18 @@ fn cwd(policy: &Policy, payload: &Value) -> Result<String> {
     Ok(resolved.to_string_lossy().into_owned())
 }
 
+/// turn の承認方式。Host が規則を送った場合はそれを使い、旧 Host の要求は従来の種別単位の判定にする。
+/// 規則の上限は Child が実際に使う surface を超えない。壊れた規則は既定へ戻さず拒否する。
+fn turn_approval(preset: &Value, surface: Surface, approval: ApprovalMode) -> Result<TurnApproval> {
+    let Some(rules) = preset.get("approval_policy").filter(|v| !v.is_null()) else {
+        return Ok(TurnApproval::Legacy { surface, approval });
+    };
+    let mut policy: ApprovalPolicy =
+        serde_json::from_value(rules.clone()).context("invalid approval_policy")?;
+    policy.ceiling = policy.ceiling.min(surface);
+    Ok(TurnApproval::Policy(policy))
+}
+
 pub(super) fn resolve_turn(
     home: &Path,
     fingerprint: &str,
@@ -78,6 +93,7 @@ pub(super) fn resolve_turn(
             .map(|s| json!(s))
             .unwrap_or(json!("client")),
     )?;
+    let approval = turn_approval(preset, surface, approval)?;
     let mut mcps = BTreeMap::new();
     if let Some(refs) = preset["mcp_refs"].as_array() {
         for name in refs {
@@ -265,8 +281,7 @@ pub(super) fn resolve_turn(
                 .as_str()
                 .or(preset["reasoning_effort"].as_str())
                 .map(str::to_owned),
-            // Child の preset JSON は surface と approval だけを運ぶため、旧経路 (種別単位) で動かす。
-            approval: TurnApproval::Legacy { surface, approval },
+            approval,
             timeout_seconds: preset["timeout_seconds"]
                 .as_u64()
                 .unwrap_or(300)
