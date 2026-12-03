@@ -327,7 +327,8 @@ fn subagent_progress_frame_carries_conversation_key_and_compose() {
         summary: None,
         conversation_key: Some("delegate-1".into()),
         compose: Some(ComposeRequest {
-            engine: "opus".into(),
+            model: "claude/claude-opus-5-5".into(),
+            effort: Some("high".into()),
             toolset: Some("dev".into()),
             place: "host".into(),
             approval: None,
@@ -335,7 +336,7 @@ fn subagent_progress_frame_carries_conversation_key_and_compose() {
     };
     let body = data_json(&turn_event_to_sse("id", 0, "m", &event).unwrap());
     assert_eq!(body["conversation_key"], "delegate-1");
-    assert_eq!(body["compose"]["engine"], "opus");
+    assert_eq!(body["compose"]["model"], "claude/claude-opus-5-5");
     assert_eq!(body["compose"]["place"], "host");
     // 付かないときはキー自体を出さず、既存のフレームを変えない。
     let plain = TurnEvent::SubagentProgress {

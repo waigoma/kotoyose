@@ -16,7 +16,8 @@ pub struct Project {
     pub label: String,
     pub place: String,
     pub folder: String,
-    pub engine: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub toolset: Option<String>,
     pub approval: Option<String>,
     pub pinned: bool,
@@ -42,7 +43,7 @@ impl ProjectStore {
     pub async fn list(&self) -> Result<Vec<Project>> {
         if let Some(pool) = self.sessions.storage().postgres() {
             return Ok(sqlx::query_as(
-                "SELECT name, label, place, folder, engine, toolset, approval, pinned, position
+                "SELECT name, label, place, folder, model, effort, toolset, approval, pinned, position
                  FROM kotoyose.projects
                  ORDER BY pinned DESC, position, name",
             )
@@ -65,11 +66,11 @@ impl ProjectStore {
         if let Some(pool) = self.sessions.storage().postgres() {
             sqlx::query(
                 "INSERT INTO kotoyose.projects
-                   (name, label, place, folder, engine, toolset, approval, pinned, position)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                   (name, label, place, folder, model, effort, toolset, approval, pinned, position)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                  ON CONFLICT (name) DO UPDATE SET
                    label = EXCLUDED.label, place = EXCLUDED.place, folder = EXCLUDED.folder,
-                   engine = EXCLUDED.engine, toolset = EXCLUDED.toolset,
+                   model = EXCLUDED.model, effort = EXCLUDED.effort, toolset = EXCLUDED.toolset,
                    approval = EXCLUDED.approval, pinned = EXCLUDED.pinned,
                    position = EXCLUDED.position, updated_at = NOW()",
             )
@@ -77,7 +78,8 @@ impl ProjectStore {
             .bind(&project.label)
             .bind(&project.place)
             .bind(&project.folder)
-            .bind(&project.engine)
+            .bind(&project.model)
+            .bind(&project.effort)
             .bind(&project.toolset)
             .bind(&project.approval)
             .bind(project.pinned)

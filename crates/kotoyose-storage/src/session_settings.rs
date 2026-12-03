@@ -11,7 +11,7 @@ pub struct SessionSettings {
     pub reasoning_effort: Option<String>,
     pub project: Option<String>,
     pub alias: Option<String>,
-    pub engine: Option<String>,
+    pub model: Option<String>,
     pub toolset: Option<String>,
     pub place: Option<String>,
     pub approval: Option<String>,
@@ -42,7 +42,7 @@ pub struct SessionSettingsPatch {
     pub alias: Option<Option<String>>,
     #[serde(default, deserialize_with = "present_or_null")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub engine: Option<Option<String>>,
+    pub model: Option<Option<String>>,
     #[serde(default, deserialize_with = "present_or_null")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub toolset: Option<Option<String>>,
@@ -82,8 +82,8 @@ impl SessionSettingsPatch {
         if let Some(value) = &self.alias {
             next.alias.clone_from(value);
         }
-        if let Some(value) = &self.engine {
-            next.engine.clone_from(value);
+        if let Some(value) = &self.model {
+            next.model.clone_from(value);
         }
         if let Some(value) = &self.toolset {
             next.toolset.clone_from(value);
@@ -105,7 +105,7 @@ impl SessionRepository {
     pub async fn get_session_settings(&self, key: &str) -> Result<SessionSettings> {
         if let Some(pool) = self.pool.postgres() {
             return Ok(sqlx::query_as(
-                "SELECT cwd, reasoning_effort, project, alias, engine, toolset, place, approval, approval_grants
+                "SELECT cwd, reasoning_effort, project, alias, model, toolset, place, approval, approval_grants
                  FROM kotoyose.session_settings WHERE conversation_key=$1",
             )
             .bind(key)
@@ -139,7 +139,7 @@ impl SessionRepository {
             .execute(&mut *tx)
             .await?;
             let current: SessionSettings = sqlx::query_as(
-                "SELECT cwd, reasoning_effort, project, alias, engine, toolset, place, approval, approval_grants
+                "SELECT cwd, reasoning_effort, project, alias, model, toolset, place, approval, approval_grants
                  FROM kotoyose.session_settings WHERE conversation_key=$1 FOR UPDATE",
             )
             .bind(key)
@@ -148,7 +148,7 @@ impl SessionRepository {
             let next = patch.apply(current);
             sqlx::query(
                 "UPDATE kotoyose.session_settings
-                 SET cwd=$2, reasoning_effort=$3, project=$4, alias=$5, engine=$6, toolset=$7,
+                 SET cwd=$2, reasoning_effort=$3, project=$4, alias=$5, model=$6, toolset=$7,
                      place=$8, approval=$9, approval_grants=$10, updated_at=NOW(),
                      cwd_used_at = CASE WHEN cwd IS DISTINCT FROM $2 THEN NOW() ELSE cwd_used_at END
                  WHERE conversation_key=$1",
@@ -158,7 +158,7 @@ impl SessionRepository {
             .bind(&next.reasoning_effort)
             .bind(&next.project)
             .bind(&next.alias)
-            .bind(&next.engine)
+            .bind(&next.model)
             .bind(&next.toolset)
             .bind(&next.place)
             .bind(&next.approval)

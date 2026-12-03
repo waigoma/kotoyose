@@ -22,7 +22,7 @@ SELECT pg_advisory_xact_lock(hashtextextended('kotoyose-schema', 0));
             ALTER TABLE kotoyose.session_settings
                 ADD COLUMN IF NOT EXISTS project TEXT,
                 ADD COLUMN IF NOT EXISTS alias TEXT,
-                ADD COLUMN IF NOT EXISTS engine TEXT,
+                ADD COLUMN IF NOT EXISTS model TEXT,
                 ADD COLUMN IF NOT EXISTS toolset TEXT,
                 ADD COLUMN IF NOT EXISTS place TEXT,
                 ADD COLUMN IF NOT EXISTS approval TEXT,
@@ -212,6 +212,10 @@ CREATE TABLE IF NOT EXISTS kotoyose.projects (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+-- engine 列は 2.2 で廃止 (読まない)。モデル参照は model 列に持つ。
+ALTER TABLE kotoyose.projects
+    ADD COLUMN IF NOT EXISTS model TEXT,
+    ADD COLUMN IF NOT EXISTS effort TEXT;
 
 CREATE TABLE IF NOT EXISTS kotoyose.tags (
     kind TEXT NOT NULL,
