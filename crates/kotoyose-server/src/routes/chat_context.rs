@@ -15,6 +15,9 @@ pub(super) struct ExecutionContext {
     pub config: ConfigV2,
     pub names: Vec<String>,
     pub composition: Composition,
+    /// 呼び出し側が決めた会話キー (ヘッダー、無ければ設定上の先頭候補の固定キー)。turn ごとに 1 度だけ決め、
+    /// 許可の読み込み・会話の登録・許可の保存のすべてがこの値を使う。無いときは履歴から導く。
+    pub configured_conversation: Option<String>,
     /// この会話で許可済みの分類。管理 API の turn だけが保存済みの値を持つ。
     pub session_grants: BTreeSet<ToolClass>,
 }

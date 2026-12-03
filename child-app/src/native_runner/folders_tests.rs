@@ -138,3 +138,141 @@ async fn folder_list_intersects_policy_roots() {
     assert!(allowed.join("new").is_dir());
     assert!(!other.join("new").exists());
 }
+
+/// policy root の内側に入れた要求 root は、その内側だけを許可 root にする。
+#[tokio::test]
+async fn folder_list_nested_request_root_narrows_the_allowed_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let allowed = base.join("allowed");
+    std::fs::create_dir_all(allowed.join("sub/deep")).unwrap();
+    std::fs::create_dir_all(allowed.join("sibling")).unwrap();
+    let policy = policy(&[&allowed]);
+    let roots = json!([allowed.join("sub")]);
+
+    // 要求 root の外側 (policy root 自体) は列挙できない。
+    let denied = run(
+        Operation::FolderList,
+        &policy,
+        json!({"path":allowed,"roots":roots}),
+    )
+    .await
+    .unwrap();
+    assert_outside(&denied, "folder_list_error");
+    let denied = run(
+        Operation::FolderList,
+        &policy,
+        json!({"path":allowed.join("sibling"),"roots":roots}),
+    )
+    .await
+    .unwrap();
+    assert_outside(&denied, "folder_list_error");
+    // 内側は列挙でき、path 無しは狭い方の root を返す。
+    let top = run(Operation::FolderList, &policy, json!({"roots":roots}))
+        .await
+        .unwrap()
+        .payload()
+        .unwrap();
+    assert_eq!(top["directories"].as_array().unwrap().len(), 1);
+    assert_eq!(top["directories"][0]["path"], json!(allowed.join("sub")));
+    let listed = run(
+        Operation::FolderList,
+        &policy,
+        json!({"path":allowed.join("sub"),"roots":roots}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed.payload().unwrap()["directories"][0]["name"], "deep");
+}
+
+/// policy root が要求 root の内側にあるときは、policy root の内側だけを許可する。
+#[tokio::test]
+async fn folder_list_nested_policy_root_narrows_the_allowed_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let allowed = base.join("outer/inner");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(base.join("outer/elsewhere")).unwrap();
+    let policy = policy(&[&allowed]);
+    let roots = json!([base.join("outer")]);
+
+    let denied = run(
+        Operation::FolderList,
+        &policy,
+        json!({"path":base.join("outer/elsewhere"),"roots":roots}),
+    )
+    .await
+    .unwrap();
+    assert_outside(&denied, "folder_list_error");
+    let top = run(Operation::FolderList, &policy, json!({"roots":roots}))
+        .await
+        .unwrap()
+        .payload()
+        .unwrap();
+    assert_eq!(top["directories"][0]["path"], json!(allowed));
+}
+
+/// policy の外へ向く symlink の要求 root は、実体で判定して捨てる。
+#[cfg(unix)]
+#[tokio::test]
+async fn folder_list_drops_a_symlinked_request_root_that_escapes_the_policy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let allowed = base.join("allowed");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(outside.join("secret")).unwrap();
+    let link = allowed.join("link");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let policy = policy(&[&allowed]);
+
+    // 要求 root が symlink 経由で policy 外を指す: 見かけは policy 内でも許可 root に残らない。
+    for path in [Some(&link), Some(&outside), None] {
+        let payload = match path {
+            Some(path) => json!({"path":path,"roots":[link]}),
+            None => json!({"roots":[link]}),
+        };
+        let frame = run(Operation::FolderList, &policy, payload).await.unwrap();
+        match path {
+            Some(_) => assert_outside(&frame, "folder_list_error"),
+            None => {
+                assert_eq!(frame.envelope.kind, "folder_list_result");
+                assert!(
+                    frame.payload().unwrap()["directories"]
+                        .as_array()
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+        }
+    }
+}
+
+/// symlink の policy root は実体へ解決され、返すパスも実体になる。
+#[cfg(unix)]
+#[tokio::test]
+async fn folder_list_resolves_a_symlinked_policy_root_to_its_canonical_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let real = base.join("real");
+    std::fs::create_dir_all(real.join("sub")).unwrap();
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let policy = policy(&[&link]);
+
+    let top = run(Operation::FolderList, &policy, json!({"roots":[real]}))
+        .await
+        .unwrap()
+        .payload()
+        .unwrap();
+    assert_eq!(top["directories"][0]["path"], json!(real));
+    let listed = run(
+        Operation::FolderList,
+        &policy,
+        json!({"path":real,"roots":[link]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed.envelope.kind, "folder_list_result");
+    assert_eq!(listed.payload().unwrap()["directories"][0]["name"], "sub");
+}

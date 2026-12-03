@@ -1,8 +1,6 @@
 use super::{
     chat_candidates::{Selection, preflight},
-    chat_context::{
-        ExecutionContext, configured_conversation, extract_prompt_text, fallback_conversation,
-    },
+    chat_context::{ExecutionContext, extract_prompt_text, fallback_conversation},
     chat_guard::guarded_cancellable_stream,
     chat_headers::{Delivery, EventFrames},
     chat_prepare::{PreparedCandidate, policy_for_place, prepare_candidate},
@@ -23,8 +21,6 @@ use serde_json::json;
 
 struct Candidates {
     names: std::vec::IntoIter<String>,
-    /// cooldown で飛ばす前の、設定上の先頭候補。pool の会話キーはこの候補で決める。
-    first_configured: Option<String>,
     selection: Selection,
     fixed_conversation: Option<String>,
     admitted_interaction: Option<i64>,
@@ -77,7 +73,6 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
     let events = EventFrames::from_headers(&execution.headers);
     let names = std::mem::take(&mut execution.names);
     let mut candidates = Candidates {
-        first_configured: names.first().cloned(),
         names: names.into_iter(),
         selection: Selection::for_model(&execution.config, &execution.body.model),
         fixed_conversation: None,
@@ -135,7 +130,7 @@ async fn admit(
 ) -> Result<Response, AppError> {
     let first = candidates.next(&execution).await?;
     // 先頭の候補が cooldown で外れても、会話キーは設定上の先頭候補のものに保つ。
-    let conversation = execution.conversation(candidates.first_configured.as_deref());
+    let conversation = execution.conversation();
     let Ok(lease) = execution
         .state
         .turns
@@ -269,9 +264,10 @@ impl Candidates {
                     let Some(candidate) = self.next(execution).await? else {
                         break;
                     };
-                    let conversation = self.fixed_conversation.clone().unwrap_or_else(|| {
-                        execution.conversation(self.first_configured.as_deref())
-                    });
+                    let conversation = self
+                        .fixed_conversation
+                        .clone()
+                        .unwrap_or_else(|| execution.conversation());
                     let mut session = execution.session(&conversation, Some(&candidate)).await?;
                     if let Some(id) = self.admitted_interaction
                         && let Some(detail) = &mut session.existing
@@ -430,8 +426,9 @@ impl Candidate {
 }
 
 impl ExecutionContext {
-    fn conversation(&self, alias: Option<&str>) -> String {
-        configured_conversation(&self.headers, &self.config, alias).unwrap_or_else(|| {
+    /// turn の会話キー。呼び出し側が決めたキーを使い、無いときだけ履歴から導く。
+    fn conversation(&self) -> String {
+        self.configured_conversation.clone().unwrap_or_else(|| {
             fallback_conversation(&self.owner, &self.body.model, &self.body.messages)
         })
     }

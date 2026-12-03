@@ -145,8 +145,8 @@ pub struct SessionRecord {
 #[derive(Default)]
 struct Memory {
     settings: BTreeMap<String, SessionSettings>,
-    /// 設定行の最終更新時刻 (メモリ版の recent_folders 用)。PostgreSQL の updated_at に相当する。
-    settings_touched: BTreeMap<String, DateTime<Utc>>,
+    /// 会話ごとの cwd が最後に変わった時刻 (メモリ版の recent_folders 用)。PostgreSQL の cwd_used_at に相当し、設定行と同時に削除する。
+    cwd_changed_at: BTreeMap<String, DateTime<Utc>>,
     interactions: Vec<InteractionRecord>,
     titles: BTreeMap<String, String>,
     sessions: BTreeMap<String, SessionRecord>,

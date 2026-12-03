@@ -1,5 +1,5 @@
 use crate::child_relay::RelayStep;
-use kotoyose_domain::TurnEvent;
+use kotoyose_domain::{ApprovalDecision, TurnEvent};
 use kotoyose_domain::{ApprovalMode, Surface, approval::TurnApproval};
 use kotoyose_protocol::{
     DataDriver, Frame, ProviderDeclaration, TurnDonePayload, TurnStartRequest,
@@ -12,6 +12,13 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot};
+/// 承認チャネルを持たない turn の承認方式。全要求がユーザーへ出る旧方式のまま、
+/// チャネルが無いので Host は常に拒否する（Read 上限）。
+const NO_CHANNEL_APPROVAL: TurnApproval = TurnApproval::Legacy {
+    surface: Surface::Read,
+    approval: ApprovalMode::Client,
+};
+
 struct Control {
     reply: oneshot::Sender<(String, Value)>,
     batches: Vec<Value>,
@@ -29,6 +36,13 @@ pub struct ChildHelloInfo {
     pub features: Vec<String>,
     pub providers: Vec<Value>,
     pub workspace_roots: Vec<String>,
+}
+/// Child の feature 宣言の状況。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildFeature {
+    Offline,
+    Unsupported,
+    Supported,
 }
 struct Child {
     info: Option<ChildHelloInfo>,
@@ -158,6 +172,23 @@ impl ChildHub {
             .expect("children")
             .get(name)
             .and_then(|child| child.info.clone())
+    }
+
+    /// Child が feature を宣言しているかを 1 回のロックで判定する。
+    /// 未接続は Offline、接続済みで hello が未通知・未宣言なら Unsupported。
+    pub fn child_feature(&self, name: &str, feature: &str) -> ChildFeature {
+        match self.children.lock().expect("children").get(name) {
+            None => ChildFeature::Offline,
+            Some(child)
+                if child
+                    .info
+                    .as_ref()
+                    .is_some_and(|info| info.features.iter().any(|f| f == feature)) =>
+            {
+                ChildFeature::Supported
+            }
+            Some(_) => ChildFeature::Unsupported,
+        }
     }
 
     /// 古い WebSocket から新しい接続の turn に書き込めないよう世代を確認する。
@@ -376,21 +407,13 @@ impl ChildHub {
         name: &str,
         request: TurnStartRequest,
     ) -> Result<TurnStream, RuntimeError> {
-        self.dispatch_turn_with_approvals(
-            name,
-            request,
-            None,
-            TurnApproval::Legacy {
-                surface: Surface::Read,
-                approval: ApprovalMode::Client,
-            },
-        )
-        .await
+        self.dispatch_turn_with_approvals(name, request, None, NO_CHANNEL_APPROVAL)
+            .await
     }
 
+    /// turn を開始する。返された stream の破棄で Child に cancel を送る。
     /// Child の承認 ID を所有者に束縛した registry の ID に置き換える。
     /// `approval` の Allow / Deny のセルは Host が答え、Ask のセルだけをユーザーへ出す。
-    /// turn を開始する。返された stream の破棄で Child に cancel を送る。
     pub async fn dispatch_turn_with_approvals(
         self: &Arc<Self>,
         name: &str,
@@ -432,15 +455,13 @@ impl ChildHub {
                     let decision = match crate::child_relay::plan(approval, approvals.as_deref(), tool_kind) {
                         RelayStep::Answer(decision) => decision,
                         RelayStep::Surface(class) => {
-                            let decision = if let Some(approvals) = &approvals {
-                                match approvals.request(tool_call_id, title, tool_kind) {
-                                    Ok((local_event, pending)) => {
-                                        yield local_event;
-                                        pending.wait().await.unwrap_or(kotoyose_domain::ApprovalDecision::RejectOnce)
-                                    }
-                                    Err(_) => kotoyose_domain::ApprovalDecision::RejectOnce,
+                            let decision = match crate::child_relay::surface(approvals.as_deref(), tool_call_id, title, tool_kind) {
+                                Some((local_event, pending)) => {
+                                    yield local_event;
+                                    pending.wait().await.unwrap_or(ApprovalDecision::RejectOnce)
                                 }
-                            } else { kotoyose_domain::ApprovalDecision::RejectOnce };
+                                None => ApprovalDecision::RejectOnce,
+                            };
                             crate::child_relay::child_decision(class, approvals.as_deref(), decision)
                         }
                     };

@@ -149,7 +149,8 @@ impl SessionRepository {
             sqlx::query(
                 "UPDATE kotoyose.session_settings
                  SET cwd=$2, reasoning_effort=$3, project=$4, alias=$5, engine=$6, toolset=$7,
-                     place=$8, approval=$9, approval_grants=$10, updated_at=NOW()
+                     place=$8, approval=$9, approval_grants=$10, updated_at=NOW(),
+                     cwd_used_at = CASE WHEN cwd IS DISTINCT FROM $2 THEN NOW() ELSE cwd_used_at END
                  WHERE conversation_key=$1",
             )
             .bind(key)
@@ -169,9 +170,12 @@ impl SessionRepository {
         }
         let mut memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
         let current = memory.settings.get(key).cloned().unwrap_or_default();
+        let cwd_changed = current.cwd != patch.apply(current.clone()).cwd;
         let next = patch.apply(current);
         memory.settings.insert(key.to_owned(), next.clone());
-        memory.settings_touched.insert(key.to_owned(), Utc::now());
+        if cwd_changed {
+            memory.cwd_changed_at.insert(key.to_owned(), Utc::now());
+        }
         Ok(next)
     }
 
@@ -195,26 +199,25 @@ impl SessionRepository {
             .await?;
             return Ok(());
         }
-        let mut guard = self.memory.lock().map_err(|_| StorageError::Lock)?;
-        let memory = &mut *guard;
+        let mut memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
         let settings = memory.settings.entry(key.to_owned()).or_default();
         if !settings.approval_grants.iter().any(|grant| grant == class) {
             settings.approval_grants.push(class.to_owned());
         }
-        memory.settings_touched.insert(key.to_owned(), Utc::now());
         Ok(())
     }
 
-    /// 指定 place の作業フォルダを、新しく使われた順に最大 limit 件返す。PostgreSQL は updated_at を使う。
+    /// 指定 place の作業フォルダを、cwd が最後に変わった時刻の新しい順に最大 limit 件返す。
+    /// グラントや承認・project の更新では並びを動かさない。`cwd_used_at` を持たない既存の行は updated_at で並べる。
     pub async fn recent_folders(&self, place: &str, limit: usize) -> Result<Vec<RecentFolder>> {
         if let Some(pool) = self.pool.postgres() {
             let limit = i64::try_from(limit).map_err(|_| StorageError::Invalid("recent limit"))?;
             return Ok(sqlx::query_as(
                 "SELECT path, last_used_at FROM (
-                   SELECT DISTINCT ON (cwd) cwd AS path, updated_at AS last_used_at
+                   SELECT DISTINCT ON (cwd) cwd AS path, COALESCE(cwd_used_at, updated_at) AS last_used_at
                    FROM kotoyose.session_settings
                    WHERE place = $1 AND cwd IS NOT NULL AND cwd <> ''
-                   ORDER BY cwd, updated_at DESC
+                   ORDER BY cwd, COALESCE(cwd_used_at, updated_at) DESC
                  ) recent
                  ORDER BY last_used_at DESC, path
                  LIMIT $2",
@@ -232,7 +235,7 @@ impl SessionRepository {
             }
             let (Some(cwd), Some(touched)) = (
                 settings.cwd.as_deref().filter(|cwd| !cwd.is_empty()),
-                memory.settings_touched.get(key),
+                memory.cwd_changed_at.get(key),
             ) else {
                 continue;
             };
@@ -256,13 +259,10 @@ impl SessionRepository {
 
     /// メモリ上の設定から project の紐付けを外す。PostgreSQL は projects.rs の transaction 内で行う。
     pub(crate) fn unlink_project_memory(&self, project: &str) -> Result<()> {
-        let mut guard = self.memory.lock().map_err(|_| StorageError::Lock)?;
-        let memory = &mut *guard;
-        let now = Utc::now();
-        for (key, settings) in memory.settings.iter_mut() {
+        let mut memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
+        for settings in memory.settings.values_mut() {
             if settings.project.as_deref() == Some(project) {
                 settings.project = None;
-                memory.settings_touched.insert(key.clone(), now);
             }
         }
         Ok(())

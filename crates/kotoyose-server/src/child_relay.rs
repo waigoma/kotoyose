@@ -1,9 +1,10 @@
 //! Child から中継された承認要求を、turn の承認方式に従って Host が判定する。
+use kotoyose_domain::TurnEvent;
 use kotoyose_domain::{
     ApprovalDecision,
     approval::{Rule, ToolClass, TurnApproval},
 };
-use kotoyose_runtime::TurnApprovals;
+use kotoyose_runtime::{TurnApprovals, approvals::PendingApproval};
 
 /// 要求に対する Host の次の動作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,4 +51,15 @@ pub(crate) fn child_decision(
         }
         other => other,
     }
+}
+
+/// 要求を承認 registry へ登録し、配信するイベントと回答の待機ハンドルを返す。
+/// 承認チャネルが無い、または登録できないときは None で、呼び出し側は拒否として扱う。
+pub(crate) fn surface(
+    approvals: Option<&TurnApprovals>,
+    tool_call_id: &str,
+    title: &str,
+    tool_kind: &str,
+) -> Option<(TurnEvent, PendingApproval)> {
+    approvals?.request(tool_call_id, title, tool_kind).ok()
 }

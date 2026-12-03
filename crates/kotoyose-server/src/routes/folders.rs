@@ -22,8 +22,10 @@ use std::{
 
 /// 最近使ったフォルダの表示件数。
 const RECENT_LIMIT: usize = 8;
-/// 最近の記録を読む件数。範囲外の古い記録を除いても表示件数を埋められるよう多めに読む。
+/// 最近の記録を最初に読む件数。範囲外の記録が続くときは `RECENT_SCAN_MAX` まで 4 倍ずつ広げる。
 const RECENT_SCAN: usize = 64;
+/// 読む件数の上限。これを超えて範囲外の記録だけが続く場合は、見つかった分だけを返す。
+const RECENT_SCAN_MAX: usize = 4096;
 
 /// フォルダを作る理由。Child が落ちているときの文面を決める。
 #[derive(Clone, Copy)]
@@ -215,11 +217,30 @@ pub async fn recent(
         let place = known_place(&config, &name)?;
         (place.on.clone(), place.roots.clone())
     };
-    let recorded = state.sessions.recent_folders(&name, RECENT_SCAN).await?;
-    let folders = tokio::task::spawn_blocking(move || recent_within(&on, &roots, recorded))
-        .await
-        .map_err(|_| blocking_failed())?;
+    let folders = recent_filled(&state, &name, on, roots).await?;
     Ok(Json(json!({"folders": folders})))
+}
+
+/// 範囲内の記録で上限件数を埋める。範囲外の記録が窓を占めたときは、埋まるか読み尽くすまで窓を広げる。
+async fn recent_filled(
+    state: &AppState,
+    place: &str,
+    on: Machine,
+    roots: Vec<String>,
+) -> Result<Vec<RecentFolder>, AppError> {
+    let mut scan = RECENT_SCAN;
+    loop {
+        let recorded = state.sessions.recent_folders(place, scan).await?;
+        let exhausted = recorded.len() < scan;
+        let (on, roots) = (on.clone(), roots.clone());
+        let folders = tokio::task::spawn_blocking(move || recent_within(&on, &roots, recorded))
+            .await
+            .map_err(|_| blocking_failed())?;
+        if folders.len() >= RECENT_LIMIT || exhausted || scan >= RECENT_SCAN_MAX {
+            return Ok(folders);
+        }
+        scan = (scan * 4).min(RECENT_SCAN_MAX);
+    }
 }
 
 /// 記録を Place の表示対象に絞り、上限件数で切る。絞った後に切るので、範囲外の記録が枠を奪わない。

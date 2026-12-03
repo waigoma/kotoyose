@@ -1,7 +1,10 @@
 use kotoyose_protocol::{
     FOLDERS_FEATURE, FolderCreateRequest, FolderErrorReason, FolderListRequest, Frame,
 };
-use kotoyose_server::{ChildFolderError, ChildHub, child_hub::ChildHelloInfo};
+use kotoyose_server::{
+    ChildFolderError, ChildHub,
+    child_hub::{ChildFeature, ChildHelloInfo},
+};
 use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -163,4 +166,56 @@ async fn folder_requests_time_out_and_cancel() {
     assert_eq!(err, ChildFolderError::Timeout);
     assert_eq!(child.recv().await.unwrap().kind, "folder_list");
     assert_eq!(child.recv().await.unwrap().kind, "folder_list_cancel");
+}
+
+#[tokio::test]
+async fn child_feature_tells_offline_from_unsupported_in_one_lookup() {
+    let hub = Arc::new(ChildHub::default());
+    assert_eq!(
+        hub.child_feature("desktop", FOLDERS_FEATURE),
+        ChildFeature::Offline
+    );
+    // 接続済みで hello 未通知の Child は Offline ではなく Unsupported。
+    let (tx, _child) = mpsc::channel(16);
+    hub.register_child("desktop", tx);
+    assert_eq!(
+        hub.child_feature("desktop", FOLDERS_FEATURE),
+        ChildFeature::Unsupported
+    );
+    let (tx, _child) = mpsc::channel(16);
+    hub.register_child_with_info("desktop", tx, Some(info(&["codex-turns"])));
+    assert_eq!(
+        hub.child_feature("desktop", FOLDERS_FEATURE),
+        ChildFeature::Unsupported
+    );
+    let (tx, _child) = mpsc::channel(16);
+    hub.register_child_with_info("desktop", tx, Some(info(&[FOLDERS_FEATURE])));
+    assert_eq!(
+        hub.child_feature("desktop", FOLDERS_FEATURE),
+        ChildFeature::Supported
+    );
+}
+
+#[tokio::test]
+async fn folder_request_is_offline_when_the_child_disconnects_mid_request() {
+    let hub = Arc::new(ChildHub::default());
+    let (tx, mut child) = mpsc::channel(16);
+    hub.register_child_with_info("desktop", tx, Some(info(&[FOLDERS_FEATURE])));
+    let call = {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            hub.list_folders(
+                "desktop",
+                FolderListRequest {
+                    path: None,
+                    roots: vec![],
+                },
+            )
+            .await
+        })
+    };
+    assert_eq!(child.recv().await.unwrap().kind, "folder_list");
+    // 待機中に Child が外れる (待ち受けは破棄される) と、拒否ではなく Offline になる。
+    hub.remove("desktop");
+    assert_eq!(call.await.unwrap().unwrap_err(), ChildFolderError::Offline);
 }

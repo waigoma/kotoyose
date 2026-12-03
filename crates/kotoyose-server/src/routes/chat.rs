@@ -104,16 +104,15 @@ pub(super) async fn execute(
         .selection
         .as_ref()
         .and_then(|selection| selection.approval);
-    let session_grants = match (
-        &policy,
-        super::chat_context::configured_conversation(
-            &headers,
-            &config,
-            names.first().map(String::as_str),
-        ),
-    ) {
+    // 会話キーは turn ごとに 1 度だけ決める。pool は cooldown で候補が変わっても設定上の先頭候補で決まる。
+    let configured_conversation = super::chat_context::configured_conversation(
+        &headers,
+        &config,
+        names.first().map(String::as_str),
+    );
+    let session_grants = match (&policy, &configured_conversation) {
         (None, Some(conversation)) => {
-            super::chat_context::load_session_grants(&state, &conversation, requested_approval)
+            super::chat_context::load_session_grants(&state, conversation, requested_approval)
                 .await?
         }
         _ => Default::default(),
@@ -128,6 +127,7 @@ pub(super) async fn execute(
         config,
         names,
         composition,
+        configured_conversation,
         session_grants,
     })
     .await

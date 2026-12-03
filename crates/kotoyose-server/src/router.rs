@@ -7,8 +7,8 @@ use tower_http::trace::TraceLayer;
 use crate::console;
 use crate::routes::{
     admin_api, admin_components, admin_crud, admin_library, admin_login, admin_mcp,
-    admin_providers, chat, children, declaration_bump, folders, health, projects, sessions,
-    sessions_continue, tags,
+    admin_providers, chat, children, declaration_bump, folders, health, projects, session_settings,
+    sessions, sessions_continue, tags,
 };
 use crate::state::AppState;
 
@@ -37,7 +37,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/admin/sessions/settings",
-            admin_session().put(sessions::put_session_settings),
+            admin_session().put(session_settings::put_session_settings),
         )
         .route(
             "/admin/sessions/title",

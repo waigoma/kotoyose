@@ -1,5 +1,5 @@
 //! Child 上のフォルダ一覧・作成。hello に `folders/1` が無い Child へは何も送らない。
-use crate::child_hub::ChildHub;
+use crate::child_hub::{ChildFeature, ChildHub};
 use kotoyose_protocol::{
     FOLDERS_FEATURE, FolderCreateRequest, FolderCreateResult, FolderErrorPayload,
     FolderErrorReason, FolderListRequest, FolderListResult, folder_kinds,
@@ -67,14 +67,10 @@ impl ChildHub {
         call: &FolderCall,
         request: &impl Serialize,
     ) -> Result<T, ChildFolderError> {
-        if !self.names().iter().any(|name| name == child) {
-            return Err(ChildFolderError::Offline);
-        }
-        let supported = self
-            .child_info(child)
-            .is_some_and(|info| info.features.iter().any(|f| f == FOLDERS_FEATURE));
-        if !supported {
-            return Err(ChildFolderError::Unsupported);
+        match self.child_feature(child, FOLDERS_FEATURE) {
+            ChildFeature::Offline => return Err(ChildFolderError::Offline),
+            ChildFeature::Unsupported => return Err(ChildFolderError::Unsupported),
+            ChildFeature::Supported => {}
         }
         let payload = serde_json::to_value(request).map_err(|e| ChildFolderError::Rejected {
             reason: None,
@@ -85,6 +81,7 @@ impl ChildHub {
             .await
             .map_err(|error| match error {
                 RuntimeError::Timeout => ChildFolderError::Timeout,
+                // Cancelled は待機中に接続が外れて待ち受けが破棄されたときだけ起きる。
                 RuntimeError::ChildUnavailable(_) | RuntimeError::Cancelled => {
                     ChildFolderError::Offline
                 }

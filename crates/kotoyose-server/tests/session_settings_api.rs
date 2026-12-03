@@ -224,6 +224,21 @@ async fn session_list_items_carry_project() {
     let app = build_router(state.clone());
     seed(&state, "tagged").await;
     seed(&state, "untagged").await;
+    state
+        .projects
+        .upsert(&kotoyose_storage::Project {
+            name: "kotoyose".into(),
+            label: "Kotoyose".into(),
+            place: "work".into(),
+            folder: "/work".into(),
+            engine: None,
+            toolset: None,
+            approval: None,
+            pinned: false,
+            position: 0,
+        })
+        .await
+        .expect("project");
     put_settings(
         &app,
         json!({"conversation_key":"tagged","project":"kotoyose"}),

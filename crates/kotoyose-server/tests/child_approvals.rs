@@ -396,3 +396,30 @@ async fn data_policy_restricted_preset_alias_stays_read_only() {
         assert!(req.cwd.is_none() && req.mcps.is_empty());
     }
 }
+
+#[tokio::test]
+async fn data_policy_restricted_legacy_alias_stays_read_auto() {
+    for policy in [DataPolicy::TrainingAllowed, DataPolicy::Unknown] {
+        let capture = Arc::new(Capture(Default::default()));
+        let drivers = HashMap::from([("conn".to_owned(), capture.clone() as Arc<dyn AgentDriver>)]);
+        let mut config = config(Driver::Claude, Placement::Local, policy, PresetId::Full);
+        // 旧 alias: プリセットなし、surface は write のまま。
+        let alias = config.aliases.get_mut("remote").unwrap();
+        alias.approval_preset = None;
+        alias.surface = Surface::Write;
+        let (app, _) = app_with(config, drivers);
+        let response = app.clone().oneshot(admin_chat()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.into_body().collect().await.unwrap();
+        let requests = capture.0.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].approval,
+            TurnApproval::Legacy {
+                surface: Surface::Read,
+                approval: ApprovalMode::Auto
+            }
+        );
+        assert!(requests[0].cwd.is_none() && requests[0].mcps.is_empty());
+    }
+}
