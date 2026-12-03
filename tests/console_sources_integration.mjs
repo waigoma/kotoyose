@@ -20,6 +20,7 @@ const { renderSkills } = await load("pages/skills/index.js");
 const { renderMcps } = await load("pages/mcps/index.js");
 const { resetMcpStatusStore } = await load("pages/mcps/status.js");
 const { loadSourceIndex, sourceChip, installedFromSection } = await load("pages/sources/badges.js");
+const { draftCard } = await load("pages/sources/detail.js");
 
 const original = { ...api };
 const panel = () => document.body.all("aside")[0];
@@ -282,15 +283,32 @@ test("mcp_page_installed_from_saves_origin", async () => {
   assert.ok(!buttons(importedView).some((node) => node.textContent === "Save"));
   assert.ok(!buttons(importedView).some((node) => node.textContent === "Clear"));
 
-  // Direct call to installedFromSection works cleanly.
-  const direct = installedFromSection({
+  // Direct call to installedFromSection takes explicit source (no WeakMap side channel).
+  const directImported = installedFromSection({
     name: "custom",
     view: { source_id: "src-gh", label: "github:acme/toolkit", version: "v1.0", update: null },
+    source: { id: "src-gh", kind: "imported", label: "github:acme/toolkit", version: "v1.0" },
     secrets: ["gh-token"],
     onSaved: async () => {},
   });
-  assert.match(direct.textContent, /github:acme\/toolkit/);
-  assert.ok(direct.all("a").some((node) => node.attributes.href === "#/sources/src-gh"));
+  assert.match(directImported.textContent, /github:acme\/toolkit/);
+  assert.ok(directImported.all("a").some((node) => node.attributes.href === "#/sources/src-gh"));
+  assert.ok(!buttons(directImported).some((node) => node.textContent === "Save"));
+
+  const directDeclared = installedFromSection({
+    name: "custom-decl",
+    view: { source_id: "src-decl", label: "npm:@mcp/direct@2.0.0", version: "2.0.0", update: null },
+    source: {
+      id: "src-decl",
+      kind: "declared",
+      origin: { kind: "npm", package: "@mcp/direct", version: "2.0.0" },
+    },
+    secrets: ["gh-token"],
+    onSaved: async () => {},
+  });
+  assert.equal(input("Package", directDeclared).value, "@mcp/direct");
+  assert.equal(input("Version", directDeclared).value, "2.0.0");
+  assert.equal(button("Clear", directDeclared).hidden, false);
 });
 
 test("mcp_page_shows_draft_rows_and_enables_via_shared_flow", async () => {
@@ -378,4 +396,107 @@ test("pages_render_without_sources_endpoint", async () => {
   await mount(renderMcps, mcpsConfig, ["plain-mcp"]);
   assert.doesNotMatch(panel().textContent, /Installed from/);
   assert.ok(!buttons(panel()).some((node) => node.textContent === "Save" || node.textContent === "Clear"));
+});
+
+test("mcp_page_loads_sources_in_parallel_without_delaying_list", async () => {
+  reset();
+  let resolveSources;
+  api.sources = () => new Promise((resolve) => { resolveSources = resolve; });
+
+  // MCP list renders immediately even while /admin/sources is still pending.
+  const main = await mount(renderMcps, mcpsConfig, []);
+  const rowOf = (name) => main.all("a").find((node) => node.attributes.href === `#/mcps/${name}`);
+  assert.ok(rowOf("imported-mcp"), "MCP rows render before /admin/sources resolves");
+  assert.ok(rowOf("plain-mcp"));
+  assert.doesNotMatch(main.textContent, /Draft MCP servers|GitHub ·|npm ·/);
+
+  // Once /admin/sources arrives, row source chips and drafts appear.
+  resolveSources(sampleSourcesPayload());
+  await flush();
+  assert.match(rowOf("imported-mcp").textContent, /GitHub · v1\.2 @ abc1234/);
+  assert.match(rowOf("declared-mcp").textContent, /npm · 1\.0\.0/);
+  assert.match(main.textContent, /Draft MCP servers/);
+  assert.match(main.textContent, /fs/);
+
+  // Opening an MCP detail peek is also not blocked by a slow /admin/sources.
+  let resolveDetailSources;
+  api.sources = () => new Promise((resolve) => { resolveDetailSources = resolve; });
+  await mount(renderMcps, mcpsConfig, ["imported-mcp"]);
+  assert.ok(isPeekOpen(), "MCP editor peek opens before /admin/sources resolves");
+  assert.doesNotMatch(panel().textContent, /Installed from/);
+
+  resolveDetailSources(sampleSourcesPayload());
+  await flush();
+  assert.match(panel().textContent, /Installed from/);
+  assert.match(panel().textContent, /github:acme\/toolkit\/skills@v1\.2/);
+  assert.ok(panel().all("a").some((node) => node.attributes.href === "#/sources/src-gh"));
+});
+
+test("draft_card_awaits_callbacks_and_surfaces_rejections", async () => {
+  reset();
+  api.enableMcpDraft = async (_id, _draft, name) => ({ name });
+  api.discardMcpDraft = async () => ({ status: "ok" });
+
+  const source = sampleSourcesPayload().sources[0];
+  const draft = source.drafts[0];
+
+  // Rejecting onDraftDiscarded is awaited and shown in the card's error area.
+  const card = draftCard(source, draft, {
+    onDraftEnabled: async () => { throw new Error("enable refresh failed"); },
+    onDraftDiscarded: async () => { throw new Error("discard refresh failed"); },
+  });
+  const errorArea = () => card.all("p").find((node) => node.attributes.role === "alert");
+
+  await button("Discard", card).fire("click");
+  await button("Confirm discard", card).fire("click");
+  await flush();
+  assert.match(errorArea().textContent, /discard refresh failed/);
+  assert.equal(button("Discard", card).disabled, false);
+  assert.equal(button("Enable", card).disabled, false);
+  assert.equal(input("Enable fs as", card).disabled, false);
+
+  // Rejecting onDraftEnabled is awaited and shown in the same error area.
+  await button("Enable", card).fire("click");
+  await flush();
+  assert.match(errorArea().textContent, /enable refresh failed/);
+  assert.equal(button("Enable", card).disabled, false);
+  assert.equal(button("Discard", card).disabled, false);
+  assert.equal(input("Enable fs as", card).disabled, false);
+
+  // Through the MCPs draft peek: a refresh() failure on Discard stays visible in the peek.
+  api.sources = async () => sampleSourcesPayload();
+  const main = await mount(renderMcps, { aliases: {}, mcps: {}, mcp_values: {} }, [], {
+    refresh: async () => { throw new Error("reload failed"); },
+  });
+  await buttons(main).find((node) => node.textContent === "Enable…").fire("click");
+  await button("Discard").fire("click");
+  await button("Confirm discard").fire("click");
+  await flush();
+  assert.equal(isPeekOpen(), true, "peek stays open so the error stays visible");
+  assert.match(panel().textContent, /reload failed/);
+  destroyPeek();
+});
+
+test("draft_peek_on_close_restores_mcps_hash_only_when_opened_from_mcps", async () => {
+  reset();
+  api.sources = async () => sampleSourcesPayload();
+  const closeButton = () => buttons(panel()).find((node) => node.attributes["aria-label"] === "Close panel");
+
+  // Opened from #/mcps: closing restores #/mcps if the hash drifted.
+  location.hash = "#/mcps";
+  const mainFromList = await mount(renderMcps, mcpsConfig, []);
+  await buttons(mainFromList).find((node) => node.textContent === "Enable…").fire("click");
+  assert.ok(isPeekOpen());
+  location.hash = "#/mcps/drifted";
+  await closeButton().fire("click");
+  assert.equal(location.hash, "#/mcps");
+
+  // Opened from another hash (e.g. #/mcps/plain-mcp): closing leaves the hash alone.
+  location.hash = "#/mcps/plain-mcp";
+  const mainFromEditor = await mount(renderMcps, mcpsConfig, []);
+  await buttons(mainFromEditor).find((node) => node.textContent === "Enable…").fire("click");
+  assert.ok(isPeekOpen());
+  await closeButton().fire("click");
+  assert.equal(location.hash, "#/mcps/plain-mcp");
+  destroyPeek();
 });

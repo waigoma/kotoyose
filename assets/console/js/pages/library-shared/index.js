@@ -15,7 +15,7 @@ import { pathText } from "../../components/list.js";
 import { createSettingsDisclosure } from "../../components/peek.js";
 import { errorLine, notice } from "../../components/states.js";
 import { usageSection } from "../../components/used-by.js";
-import { loadSourceIndex, skillInstalledFromSection, sourceChip } from "../sources/badges.js";
+import { loadSourcesData, skillInstalledFromSection, sourceChip } from "../sources/badges.js";
 import { contentPane } from "./content-pane.js";
 
 /** `#/<kind>/<name>` */
@@ -112,7 +112,7 @@ function detailNotices(entry, options) {
  * The detail panel of a loaded entry.
  * @returns {Promise<{ body: Node, isDirty: () => boolean }|null>} null when the page went away meanwhile
  */
-async function detailPanel({ main, context, options, name, entry, sourceView = null, flash, present }) {
+async function detailPanel({ main, context, options, name, entry, sourceView = null, source = null, flash, present }) {
   const { config, refresh } = context;
   const { kind, put, remove } = options;
   const configured = config[kind]?.[name] || {};
@@ -133,7 +133,7 @@ async function detailPanel({ main, context, options, name, entry, sourceView = n
     openFiles.set(key, selectPath);
     const next = await api.libraryEntry(kind, name);
     if (!main.isConnected) return;
-    const panel = await detailPanel({ main, context, options, name, entry: next, sourceView, flash: message, present });
+    const panel = await detailPanel({ main, context, options, name, entry: next, sourceView, source, flash: message, present });
     if (panel) present(panel);
   };
   const files = options.filesSection?.({
@@ -157,7 +157,7 @@ async function detailPanel({ main, context, options, name, entry, sourceView = n
     isChanged: () => describeChanged() || pane.isDirty(),
     sections: [
       entry.mode === "linked" ? linkedBlock({ kind, name, entry, options, isDirty: () => isDirty(), refresh }) : null,
-      sourceView ? skillInstalledFromSection(sourceView) : null,
+      sourceView || source ? skillInstalledFromSection(sourceView, source) : null,
       files,
       pane.node,
       usageSection(config, kind, name, options),
@@ -258,9 +258,9 @@ export async function libraryPage(main, context, options) {
   const { config } = context;
   const { kind } = options;
   const entries = config[kind] || {};
-  const [status, sourceLookup] = await Promise.all([
+  const [status, sourcesData] = await Promise.all([
     loadLibraryStatus(kind),
-    kind === "skills" ? loadSourceIndex() : Promise.resolve(null),
+    kind === "skills" ? loadSourcesData() : Promise.resolve(null),
   ]);
   if (!main.isConnected) return;
   const storage = status?.storage || null;
@@ -277,7 +277,7 @@ export async function libraryPage(main, context, options) {
     notices: [storage === "memory" ? notice(MEMORY_PAGE_WARNING) : null],
     row: (name, entry) => ({
       sub: entry.description || (entry.path ? pathText(entry.path) : null),
-      meta: libraryRowMeta(entry, status?.items?.[name], sourceLookup?.(kind, name) || null),
+      meta: libraryRowMeta(entry, status?.items?.[name], sourcesData?.lookup(kind, name) || null),
     }),
     badge: (_name, entry) => modeChip(entry),
     showLoading: true,
@@ -285,13 +285,15 @@ export async function libraryPage(main, context, options) {
       if (isNew) return newEntryPanel({ context, options, storage });
       const entry = await api.libraryEntry(kind, name);
       if (!main.isConnected) return null;
+      const sourceView = sourcesData?.lookup(kind, name) || null;
       return detailPanel({
         main,
         context,
         options,
         name,
         entry,
-        sourceView: sourceLookup?.(kind, name) || null,
+        sourceView,
+        source: sourceView ? sourcesData.sourceFor(sourceView) : null,
         flash: context.notice,
         present,
       });

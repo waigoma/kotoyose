@@ -25,30 +25,12 @@ import {
   sourceLabel,
 } from "./model.js";
 
-// ItemView を破壊せずに対応する SourceView を引けるようにする関連付け表。
-const sourceByView = new WeakMap();
-
 const sourceHref = (id) => (id ? `#/sources/${encodeSegment(id)}` : "#/sources");
 
 function normalizeSecretNames(secrets) {
   if (Array.isArray(secrets)) return secrets;
   if (Array.isArray(secrets?.names)) return secrets.names;
   return [];
-}
-
-function registerSourceViews(payload) {
-  const sources = Array.isArray(payload?.sources) ? payload.sources : [];
-  const items = payload?.items;
-  if (!items || typeof items !== "object") return;
-  for (const kind of ["skills", "mcps"]) {
-    const bucket = items[kind];
-    if (!bucket || typeof bucket !== "object") continue;
-    for (const view of Object.values(bucket)) {
-      if (!view || typeof view !== "object") continue;
-      const source = sourceById(sources, view.source_id);
-      if (source) sourceByView.set(view, source);
-    }
-  }
 }
 
 /**
@@ -59,7 +41,6 @@ export async function loadSourcesData() {
   try {
     const payload = await api.sources();
     if (!payload || typeof payload !== "object") return null;
-    registerSourceViews(payload);
     const sources = Array.isArray(payload.sources) ? payload.sources : [];
     const lookup = itemIndex(payload);
     return {
@@ -111,10 +92,9 @@ function readOnlyInstalledFrom(view, source, hintText) {
 /** スキル詳細向けの読み取り専用 "Installed from" セクション。取り込み元が無ければ null。 */
 export function skillInstalledFromSection(view, source = null) {
   if (!view && !source) return null;
-  const resolved = source || (view ? sourceByView.get(view) : null);
   return readOnlyInstalledFrom(
     view,
-    resolved,
+    source,
     "Imported from a source. Check for updates, update, or forget it on the Sources page.",
   );
 }
@@ -283,18 +263,18 @@ function declaredOriginSection({ name, view, source, secrets, onSaved }) {
 /**
  * MCP 詳細向けの "Installed from" セクション。
  * 取り込み済みなら読み取り専用＋Sources へのリンク、それ以外は npm / GitHub の宣言フォームを返す。
+ * `source` は呼び出し側が明示的に渡す (`sourcesData.sourceFor(view)` 等)。
  */
 export function installedFromSection({ name, view = null, source = null, secrets = null, onSaved = null }) {
-  const resolved = source || (view && typeof view === "object" ? sourceByView.get(view) || null : null);
-  const isImported = resolved?.kind === "imported" || (!resolved && Boolean(view) && view.kind !== "declared");
+  const isImported = source?.kind === "imported" || (!source && Boolean(view) && view.kind !== "declared");
   if (isImported) {
     return readOnlyInstalledFrom(
       view,
-      resolved,
+      source,
       "Imported from a source. Check for updates or forget it on the Sources page.",
     );
   }
-  return declaredOriginSection({ name, view, source: resolved, secrets, onSaved });
+  return declaredOriginSection({ name, view, source, secrets, onSaved });
 }
 
 /**
@@ -307,6 +287,7 @@ export function createMcpDraftsSlot({ initialSources = [], refresh = async () =>
 
   const openDraftPeek = (entry) => {
     const { source, draft } = entry;
+    const openedFromMcpsList = location.hash === "#/mcps";
     const body = el("div", { class: "source-detail" },
       el("p", { class: "hint" },
         "Added as a draft from ",
@@ -316,15 +297,15 @@ export function createMcpDraftsSlot({ initialSources = [], refresh = async () =>
         onDraftEnabled: async (draftName, enabledName) => {
           const message = `Enabled MCP server "${enabledName}".`;
           sources = applyDraftEnabled(sources, source.id, draftName, enabledName);
-          closePeek({ force: true, skipOnClose: true });
-          await refresh({ notice: message });
           if (!main || main.isConnected) draw();
+          await refresh({ notice: message });
+          if (!main || main.isConnected) closePeek({ force: true, skipOnClose: true });
         },
         onDraftDiscarded: async (draftName) => {
           sources = applyDraftDiscarded(sources, source.id, draftName);
-          closePeek({ force: true, skipOnClose: true });
-          await refresh();
           if (!main || main.isConnected) draw();
+          await refresh();
+          if (!main || main.isConnected) closePeek({ force: true, skipOnClose: true });
         },
       }));
     openPeek({
@@ -334,7 +315,7 @@ export function createMcpDraftsSlot({ initialSources = [], refresh = async () =>
       badge: statusChip({ tone: "warning", label: "Draft" }),
       body,
       onClose: () => {
-        if (location.hash && location.hash !== "#/mcps") location.hash = "#/mcps";
+        if (openedFromMcpsList && location.hash !== "#/mcps") location.hash = "#/mcps";
       },
     });
   };
@@ -370,6 +351,11 @@ export function createMcpDraftsSlot({ initialSources = [], refresh = async () =>
     }));
   };
 
+  const setSources = (nextSources) => {
+    sources = Array.isArray(nextSources) ? nextSources : [];
+    draw();
+  };
+
   draw();
-  return slot;
+  return { node: slot, setSources };
 }

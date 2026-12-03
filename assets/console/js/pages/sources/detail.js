@@ -68,17 +68,22 @@ function actionsBlock(source, { onChecked, onUpdate, onForgotten }) {
     setBusy(true);
     try {
       const result = await api.checkSource(source.id);
-      onChecked?.(result?.check ?? null);
+      await onChecked?.(result?.check ?? null);
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = error?.message || String(error);
       checkBtn.textContent = "Check now";
       setBusy(false);
     }
   });
 
   if (updateBtn) {
-    updateBtn.addEventListener("click", () => {
-      onUpdate?.(source);
+    updateBtn.addEventListener("click", async () => {
+      status.textContent = "";
+      try {
+        await onUpdate?.(source);
+      } catch (error) {
+        status.textContent = error?.message || String(error);
+      }
     });
   }
 
@@ -89,7 +94,7 @@ function actionsBlock(source, { onChecked, onUpdate, onForgotten }) {
     setBusy,
     onConfirm: async () => {
       await api.forgetSource(source.id);
-      onForgotten?.(source.id);
+      await onForgotten?.(source.id);
     },
     after: "#/sources",
   });
@@ -155,7 +160,7 @@ export function draftCard(source, draft, { onDraftEnabled, onDraftDiscarded }) {
       const result = await api.enableMcpDraft(source.id, draft.name, check.name);
       await onDraftEnabled?.(draft.name, result?.name || check.name);
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = error?.message || String(error);
       setBusy(false);
     }
   });
@@ -168,7 +173,7 @@ export function draftCard(source, draft, { onDraftEnabled, onDraftDiscarded }) {
     setBusy,
     onConfirm: async () => {
       await api.discardMcpDraft(source.id, draft.name);
-      onDraftDiscarded?.(draft.name);
+      await onDraftDiscarded?.(draft.name);
     },
   });
 

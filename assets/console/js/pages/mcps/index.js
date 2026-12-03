@@ -272,7 +272,7 @@ function renameMessage(result, name) {
 }
 
 /** The editor panel of one server (or a new one). */
-function editor({ context, name, isNew, server, secrets, sourcesData }) {
+function editor({ main, context, name, isNew, server, secrets, getSourcesData, sourcesPromise }) {
   const { config, refresh } = context;
   const flash = flashes.get(name) || null;
   flashes.delete(name);
@@ -320,16 +320,29 @@ function editor({ context, name, isNew, server, secrets, sourcesData }) {
       throw error;
     }
   };
-  const sourceView = !isNew && sourcesData ? sourcesData.lookup("mcps", name) : null;
-  const installedFrom = !isNew && sourcesData
-    ? installedFromSection({
+  const installedFromSlot = isNew ? null : el("div", { class: "mcp-slot" });
+  const renderInstalledFrom = (data) => {
+    if (!installedFromSlot || !data) return;
+    const sourceView = data.lookup("mcps", name);
+    installedFromSlot.replaceChildren(installedFromSection({
       name,
       view: sourceView,
-      source: sourceView ? sourcesData.sourceFor(sourceView) : null,
+      source: sourceView ? data.sourceFor(sourceView) : null,
       secrets,
       onSaved: () => refresh(),
-    })
-    : null;
+    }));
+  };
+  if (installedFromSlot) {
+    const initial = getSourcesData();
+    if (initial.loaded) {
+      renderInstalledFrom(initial.data);
+    } else {
+      sourcesPromise.then((data) => {
+        if (!main.isConnected) return;
+        renderInstalledFrom(data);
+      });
+    }
+  }
   const editorForm = entityForm({
     name: isNew ? null : name,
     renamable: true,
@@ -343,7 +356,7 @@ function editor({ context, name, isNew, server, secrets, sourcesData }) {
       controls.groups,
       checkSection(controls, () => current),
       isNew ? null : secretsSection({ name, config, secrets, isDirty: () => isDirty(), refresh }),
-      installedFrom,
+      installedFromSlot,
       isNew ? null : usageSection(config, "mcps", name, { singular: "server" }),
     ],
     back: "#/mcps",
@@ -357,13 +370,32 @@ function editor({ context, name, isNew, server, secrets, sourcesData }) {
 
 export async function renderMcps(main, context) {
   const { config } = context;
-  const sourcesData = await loadSourcesData();
-  if (!main.isConnected) return;
   beginPage(Object.keys(config.mcps || {}));
   loadStatus();
-  const draftsSlot = sourcesData
-    ? createMcpDraftsSlot({ initialSources: sourcesData.sources, refresh: context.refresh, main })
-    : null;
+  const sourceSlots = new Map();
+  const draftsSlot = createMcpDraftsSlot({ initialSources: [], refresh: context.refresh, main });
+  let sourcesLoaded = false;
+  let sourcesData = null;
+  const sourcesPromise = loadSourcesData().then((data) => {
+    sourcesLoaded = true;
+    sourcesData = data;
+    if (!main.isConnected || !data) return data;
+    for (const [name, slot] of sourceSlots) {
+      const chip = sourceChip(data.lookup("mcps", name));
+      slot.replaceChildren(...(chip ? [chip] : []));
+    }
+    draftsSlot.setSources(data.sources);
+    return data;
+  });
+  const sourceChipSlot = (name) => {
+    const slot = el("span", { class: "mcp-slot" });
+    sourceSlots.set(name, slot);
+    if (sourcesLoaded && sourcesData) {
+      const chip = sourceChip(sourcesData.lookup("mcps", name));
+      if (chip) slot.replaceChildren(chip);
+    }
+    return slot;
+  };
   await entityPage(main, context, {
     route: "mcps",
     title: "MCPs",
@@ -378,11 +410,11 @@ export async function renderMcps(main, context) {
     defaults: { type: "stdio" },
     headerActions: [checkAllSlot()],
     listActions: [lastCheckedSlot()],
-    extra: draftsSlot,
+    extra: draftsSlot.node,
     row: (name, server) => ({
       sub: el("span", { class: "mcp-sub" }, pathText(target(server)), errorSlot(name)),
       meta: [
-        sourceChip(sourcesData?.lookup("mcps", name) || null),
+        sourceChipSlot(name),
         transportChip(server),
         secretsChip(valueViews(config, name)),
         chipSlot(name),
@@ -392,7 +424,16 @@ export async function renderMcps(main, context) {
     badge: (name, server) => el("span", { class: "row-status" }, transportChip(server), chipSlot(name)),
     editor: async ({ name, isNew, value }) => {
       const secrets = await loadSecrets();
-      return editor({ context, name, isNew, server: value, secrets, sourcesData });
+      return editor({
+        main,
+        context,
+        name,
+        isNew,
+        server: value,
+        secrets,
+        getSourcesData: () => ({ loaded: sourcesLoaded, data: sourcesData }),
+        sourcesPromise,
+      });
     },
   });
 }
