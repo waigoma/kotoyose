@@ -361,7 +361,7 @@ v=read();assert v['method']=='session/new';reply(v,{'sessionId':'s','models':{'a
 }
 
 #[tokio::test]
-async fn effort_selects_the_thought_level_and_unknown_effort_is_unsupported() {
+async fn effort_selects_the_thought_level_when_the_agent_offers_it() {
     let dir = tempfile::tempdir().unwrap();
     let binary = script(
         dir.path(),
@@ -376,6 +376,85 @@ v=read();assert v['method']=='session/prompt';reply(v,{'stopReason':'end_turn'})
     req.reasoning_effort = Some("high".into());
     success(
         &collect(
+            AcpDriver::new(vec![binary]).run_turn(req).await.unwrap(),
+            None,
+        )
+        .await,
+        Some("s"),
+    );
+}
+
+/// 旧来の alias や client の要求が持つ effort は、agent が受け付けなくても turn を失敗させない。
+#[tokio::test]
+async fn effort_the_agent_does_not_offer_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = [
+        // thought_level の select が無い。
+        "{'sessionId':'s','models':{'availableModels':[{'modelId':'test-model','name':'T'}],'currentModelId':'test-model'}}",
+        // select はあるが、その値が無い。
+        "{'sessionId':'s','models':{'availableModels':[{'modelId':'test-model','name':'T'}],'currentModelId':'test-model'},'configOptions':[{'id':'thought','type':'select','category':'thought_level','currentValue':'low','options':[{'value':'low','name':'Low'}]}]}",
+    ];
+    for session in agents {
+        let binary = script(
+            dir.path(),
+            &format!(
+                "v=read();reply(v,{{'protocolVersion':1}})\nv=read();reply(v,{session})\nv=read();assert v['method']=='session/prompt';reply(v,{{'stopReason':'end_turn'}})\n"
+            ),
+        );
+        let mut req = request();
+        req.reasoning_effort = Some("high".into());
+        success(
+            &collect(
+                AcpDriver::new(vec![binary]).run_turn(req).await.unwrap(),
+                None,
+            )
+            .await,
+            Some("s"),
+        );
+    }
+}
+
+#[tokio::test]
+async fn effort_is_skipped_when_the_model_id_already_carries_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();reply(v,{'protocolVersion':1})
+v=read();reply(v,{'sessionId':'s','models':{'availableModels':[{'modelId':'m-high','name':'M'}],'currentModelId':'m-high'},'configOptions':[{'id':'thought','type':'select','category':'thought_level','currentValue':'low','options':[{'value':'low','name':'Low'},{'value':'high','name':'High'}]}]})
+v=read();assert v['method']=='session/prompt';reply(v,{'stopReason':'end_turn'})
+"#,
+    );
+    let mut req = request();
+    req.model = "m-high".into();
+    req.reasoning_effort = Some("high".into());
+    success(
+        &collect(
+            AcpDriver::new(vec![binary]).run_turn(req).await.unwrap(),
+            None,
+        )
+        .await,
+        Some("s"),
+    );
+}
+
+#[tokio::test]
+async fn resumed_session_applies_effort_best_effort() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read();reply(v,{'protocolVersion':1,'agentCapabilities':{'loadSession':True}})
+v=read();assert v['method']=='session/load';reply(v,{'models':{'availableModels':[{'modelId':'test-model','name':'T'}],'currentModelId':'test-model'},'configOptions':[{'id':'thought','type':'select','category':'thought_level','currentValue':'low','options':[{'value':'low','name':'Low'},{'value':'high','name':'High'}]}]})
+v=read();assert v['method']=='session/set_config_option' and v['params']['value']=='high';reply(v,{'configOptions':[{'id':'thought','currentValue':'high'}]})
+v=read();assert v['method']=='session/prompt';reply(v,{'stopReason':'end_turn'})
+"#,
+    );
+    let mut req = request();
+    req.resume_session_id = Some("saved".into());
+    req.reasoning_effort = Some("high".into());
+    success(
+        &collect(
             AcpDriver::new(vec![binary.clone()])
                 .run_turn(req)
                 .await
@@ -383,14 +462,26 @@ v=read();assert v['method']=='session/prompt';reply(v,{'stopReason':'end_turn'})
             None,
         )
         .await,
-        Some("s"),
+        Some("saved"),
     );
     let mut req = request();
+    req.resume_session_id = Some("saved".into());
     req.reasoning_effort = Some("ultra".into());
-    let events = collect(
-        AcpDriver::new(vec![binary]).run_turn(req).await.unwrap(),
-        None,
-    )
-    .await;
-    assert!(matches!(events.last(),Some(TurnEvent::Error{code,..}) if code=="unsupported_model"));
+    // 未知の effort でも再開した turn は失敗しない (スクリプトは set_config を期待するので別の agent で確かめる)。
+    let quiet = script(
+        dir.path(),
+        r#"
+v=read();reply(v,{'protocolVersion':1,'agentCapabilities':{'loadSession':True}})
+v=read();reply(v,{'models':{'availableModels':[{'modelId':'test-model','name':'T'}],'currentModelId':'test-model'}})
+v=read();assert v['method']=='session/prompt';reply(v,{'stopReason':'end_turn'})
+"#,
+    );
+    success(
+        &collect(
+            AcpDriver::new(vec![quiet]).run_turn(req).await.unwrap(),
+            None,
+        )
+        .await,
+        Some("saved"),
+    );
 }

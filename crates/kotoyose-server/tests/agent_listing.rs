@@ -175,8 +175,8 @@ async fn refresh_discovers_merges_and_caches_agent_models() {
     assert_eq!(found["efforts"], json!(["low", "high"]));
     assert_eq!(found["sources"], json!(["agent"]));
     assert_eq!(found["label"], "Gemini 4 Hydrogen");
-    // 同梱の項目は agent が報告しなくても残る。
-    assert!(model(&catalog, "antigravity/gemini-4-hydrogen-high").is_some());
+    // 畳まれた同梱の `<モデル>-<段階>` は一覧から隠れる (報告が無いときは残る: 失敗のテスト)。
+    assert!(model(&catalog, "antigravity/gemini-4-hydrogen-high").is_none());
     // 1 時間キャッシュなので、catalog を何度開いても取り直さない。
     call(&f.app, "GET", "/admin/components/catalog", None).await;
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
@@ -248,4 +248,49 @@ async fn a_discovered_effort_is_accepted_and_an_unknown_one_is_422() {
         put_project(&f, "antigravity/gemini-4-hydrogen", "ultra").await,
         StatusCode::UNPROCESSABLE_ENTITY
     );
+}
+
+/// 呼ぶたびに結果を差し替えられる driver。
+struct Flaky {
+    ok: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl AgentDriver for Flaky {
+    async fn run_turn(&self, _req: TurnRequest) -> Result<TurnStream, RuntimeError> {
+        Err(RuntimeError::ProviderError("not a turn driver".into()))
+    }
+    async fn discover(&self, _isolated: bool) -> Result<AgentCatalog, RuntimeError> {
+        if self.ok.load(Ordering::SeqCst) {
+            Ok(hydrogen())
+        } else {
+            Err(RuntimeError::ProviderError("down".into()))
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failed_refresh_keeps_the_previous_models_and_reports_the_failure() {
+    let flaky = Arc::new(Flaky { ok: true.into() });
+    let mut config = ConfigV2::default();
+    config.connections.insert("agy".into(), connection("local"));
+    let driver: Arc<dyn AgentDriver> = flaky.clone();
+    let state = AppState::with_drivers(
+        config,
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new(USER, Some(PASS.into())),
+        None,
+        HashMap::from([("agy".to_owned(), driver)]),
+    );
+    let app = build_router(state);
+    let (_, body) = call(&app, "POST", "/admin/models/refresh", None).await;
+    assert_eq!(body["providers"], json!({"antigravity": 1}));
+    flaky.ok.store(false, Ordering::SeqCst);
+    let (_, body) = call(&app, "POST", "/admin/models/refresh", None).await;
+    assert_eq!(body["errors"], json!({"agy": "agent could not be started"}));
+    assert_eq!(body["providers"], json!({"antigravity": 1}));
+    let (_, catalog) = call(&app, "GET", "/admin/components/catalog", None).await;
+    let found = model(&catalog, "antigravity/gemini-4-hydrogen").expect("kept");
+    assert_eq!(found["efforts"], json!(["low", "high"]));
 }

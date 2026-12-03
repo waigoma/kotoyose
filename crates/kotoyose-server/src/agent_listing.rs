@@ -27,7 +27,10 @@ struct Entry {
     fingerprint: String,
     stored: Instant,
     provider: String,
-    result: Result<Vec<DiscoveredModel>, ListError>,
+    /// 最後に取れた一覧。後の失敗では消さない。
+    models: Option<Vec<DiscoveredModel>>,
+    /// 直近の試行の結果。
+    result: Result<(), ListError>,
 }
 
 impl Entry {
@@ -57,7 +60,9 @@ impl AgentListing {
         let mut merged = DiscoveredModels::new();
         for name in names {
             let entry = &entries[name];
-            let Ok(models) = &entry.result else { continue };
+            let Some(models) = &entry.models else {
+                continue;
+            };
             let target = merged.entry(entry.provider.clone()).or_default();
             for model in models {
                 if !target.iter().any(|known| known.id == model.id) {
@@ -66,13 +71,6 @@ impl AgentListing {
             }
         }
         merged
-    }
-
-    fn store(&self, name: &str, entry: Entry) {
-        self.entries
-            .lock()
-            .expect("agent listing")
-            .insert(name.to_owned(), entry);
     }
 }
 
@@ -189,25 +187,40 @@ async fn discover(
 
 async fn run(state: &AppState, name: &str, connection: &Connection) {
     let result = discover(state, connection, name).await;
-    state.model_listing.agents.store(
-        name,
-        Entry {
-            fingerprint: fingerprint(connection),
-            stored: Instant::now(),
-            provider: provider_key(connection).to_owned(),
-            result,
-        },
-    );
+    let print = fingerprint(connection);
+    let agents = &state.model_listing.agents;
+    {
+        let mut entries = agents.entries.lock().expect("agent listing");
+        // 失敗しても、同じ接続で取れていた一覧は捨てない。失敗は報告と再試行の間隔にだけ使う。
+        let kept = match (&result, entries.get(name)) {
+            (Err(_), Some(old)) if old.fingerprint == print => old.models.clone(),
+            _ => None,
+        };
+        let models = match &result {
+            Ok(models) => Some(models.clone()),
+            Err(_) => kept,
+        };
+        entries.insert(
+            name.to_owned(),
+            Entry {
+                fingerprint: print,
+                stored: Instant::now(),
+                provider: provider_key(connection).to_owned(),
+                models,
+                result: result.map(|_| ()),
+            },
+        );
+    }
     apply(state).await;
 }
 
 /// 取得結果を設定へ差し込む。変わらないときは書かない。
 pub(crate) async fn apply(state: &AppState) {
     let discovered = state.model_listing.agents.discovered();
-    if state.config.read().await.discovered == discovered {
-        return;
+    let mut config = state.config.write().await;
+    if config.discovered != discovered {
+        config.discovered = discovered;
     }
-    state.config.write().await.discovered = discovered;
 }
 
 /// catalog の前に呼ぶ。取得済みの結果を設定へ反映し、無い・古い接続は裏で取り直す (待たない)。
@@ -254,7 +267,6 @@ pub(crate) async fn refresh(
     serde_json::Map<String, serde_json::Value>,
 ) {
     let agents = &state.model_listing.agents;
-    agents.entries.lock().expect("agent listing").clear();
     let connections = acp_connections(state).await;
     futures_util::future::join_all(connections.iter().map(|(name, connection)| async move {
         // 裏の取得が走っていれば、その終わりを待ってから取り直す。同じ接続を二重に起動しない。
@@ -278,20 +290,19 @@ pub(crate) async fn refresh(
     {
         let entries = agents.entries.lock().expect("agent listing");
         for (name, _) in &connections {
-            match entries
-                .get(name)
-                .map(|entry| (&entry.provider, &entry.result))
-            {
-                Some((provider, Ok(models))) => {
-                    let target = ids.entry(provider.clone()).or_default();
-                    for model in models {
-                        if !target.contains(&model.id) {
-                            target.push(model.id.clone());
+            match entries.get(name) {
+                Some(entry) => {
+                    if let Some(models) = &entry.models {
+                        let target = ids.entry(entry.provider.clone()).or_default();
+                        for model in models {
+                            if !target.contains(&model.id) {
+                                target.push(model.id.clone());
+                            }
                         }
                     }
-                }
-                Some((_, Err(error))) => {
-                    errors.insert(name.clone(), error.message().into());
+                    if let Err(error) = &entry.result {
+                        errors.insert(name.clone(), error.message().into());
+                    }
                 }
                 None => {
                     errors.insert(name.clone(), ListError::AgentFailed.message().into());

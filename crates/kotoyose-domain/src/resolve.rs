@@ -201,12 +201,18 @@ pub(crate) fn model_default_effort(config: &ConfigV2, model: &ModelRef) -> Optio
 }
 
 pub(crate) fn model_effort_choices(config: &ConfigV2, model: &ModelRef) -> Vec<String> {
+    effort_choices_with(config, model, true)
+}
+
+fn effort_choices_with(config: &ConfigV2, model: &ModelRef, discovered: bool) -> Vec<String> {
     let over = find_override(config, model);
     if let Some(over) = over.filter(|over| !over.efforts.is_empty()) {
         return over.efforts.clone();
     }
     // agent が報告した値は、そのまま agent へ渡せる唯一の値なので同梱カタログより先に使う。
-    if let Some(entry) = discovered_entry(config, model).filter(|entry| !entry.efforts.is_empty()) {
+    if let Some(entry) =
+        discovered_entry(config, model).filter(|entry| discovered && !entry.efforts.is_empty())
+    {
         return entry.efforts.clone();
     }
     if let Some(entry) = catalog_entry(model).filter(|entry| !entry.efforts.is_empty()) {
@@ -237,6 +243,21 @@ pub fn model_offers_effort(config: &ConfigV2, model_ref: &str, effort: &str) -> 
     effort_choices(config, model_ref)
         .iter()
         .any(|offered| offered == effort)
+}
+
+/// 設定の検証用。agent の報告 (取得の有無で変わる) には依存させず、`models:` と同梱カタログだけで決める。
+/// ACP は共通の段階を持たないため、静的な段階が無ければ受け付ける (厳密な判定は選択・実行の時点でする)。
+pub fn config_offers_effort(config: &ConfigV2, model_ref: &str, effort: &str) -> bool {
+    let Ok(model) = ModelRef::parse(model_ref) else {
+        return false;
+    };
+    let choices = effort_choices_with(config, &model, false);
+    if choices.is_empty()
+        && model_driver_for(config, &model, find_override(config, &model)) == Some(Driver::Acp)
+    {
+        return true;
+    }
+    choices.iter().any(|offered| offered == effort)
 }
 
 /// Combo の候補 1 件と、指定した場所で動かせるか。

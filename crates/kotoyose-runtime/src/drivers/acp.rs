@@ -195,7 +195,8 @@ impl AgentDriver for AcpDriver {
                 {
                     select_model(&mut process, &result, &session, &req.model).await?;
                     if let Some(effort) = req.reasoning_effort.as_deref() {
-                        select_thought_level(&mut process, &result, &session, effort).await?;
+                        select_thought_level(&mut process, &result, &session, &req.model, effort)
+                            .await?;
                     }
                 }
                 let prompt_id = process
@@ -514,24 +515,31 @@ async fn select_model(
     Err(RuntimeError::UnsupportedModel)
 }
 
-/// effort を `thought_level` の select に当てる。agent が報告する値に無ければ受け付けない。
+/// effort を `thought_level` の select に当てる。best-effort で、select が無い・値が無い・model ID が
+/// すでに `-<effort>` を含むときは何もしない (旧来の挙動)。Console の組み合わせの厳密な検証は turn の前に済んでいる。
 async fn select_thought_level(
     p: &mut JsonProcess,
     result: &Value,
     sid: &str,
+    model: &str,
     effort: &str,
 ) -> Result<(), RuntimeError> {
+    if model.ends_with(&format!("-{effort}")) {
+        return Ok(());
+    }
     let option = result["configOptions"].as_array().and_then(|a| {
         a.iter()
             .find(|v| v["type"] == "select" && v["category"] == "thought_level")
     });
     let Some(option) = option else {
-        return Err(RuntimeError::UnsupportedModel);
+        tracing::debug!("agent reports no thought_level option; effort ignored");
+        return Ok(());
     };
     let mut values = Vec::new();
     choices(&option["options"], &mut values, "value");
     if !values.iter().any(|(id, _)| *id == effort) {
-        return Err(RuntimeError::UnsupportedModel);
+        tracing::debug!("effort is not a thought_level value of the agent; ignored");
+        return Ok(());
     }
     // model の切り替え後は現在値が変わりうるため、古い currentValue を根拠に省略しない。
     let mut stale = option.clone();

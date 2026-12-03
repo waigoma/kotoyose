@@ -24,6 +24,7 @@ async fn main() -> anyhow::Result<()> {
     let instance = uuid::Uuid::new_v4();
     let state = bootstrap(started_at).await?;
     tokio::spawn(kotoyose_server::warm_provider_cache(state.clone()));
+    tokio::spawn(kotoyose_server::warm_agent_models(state.clone()));
     let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
     validate_bind(&host, &state.auth)?;
     let port: u16 = std::env::var("PORT")

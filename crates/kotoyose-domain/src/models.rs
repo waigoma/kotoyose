@@ -192,6 +192,9 @@ pub fn available_models(
     };
     let mut rows: Vec<_> = found
         .into_iter()
+        .filter(|((provider, model), sources)| {
+            !folded_into_discovered(config, provider, model, sources)
+        })
         .filter(|((provider, model), _)| {
             connected.contains(provider.as_str())
                 || crate::resolve::find_override(
@@ -235,6 +238,31 @@ pub fn available_models(
             }
         })
         .collect()
+}
+
+/// 同梱の `<モデル>-<段階>` が、agent の報告したモデルとその effort に畳まれているか。
+/// 畳まれたものは一覧から隠す (実行では引き続き使える)。他の出どころがあれば隠さない。
+fn folded_into_discovered(
+    config: &ConfigV2,
+    provider: &str,
+    model: &str,
+    sources: &BTreeSet<ModelSource>,
+) -> bool {
+    if sources.len() != 1 || !sources.contains(&ModelSource::Bundled) {
+        return false;
+    }
+    let provider = normalize_provider(provider);
+    config
+        .discovered
+        .iter()
+        .filter(|(known, _)| normalize_provider(known) == provider)
+        .flat_map(|(_, models)| models)
+        .any(|found| {
+            model
+                .strip_prefix(found.id.as_str())
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|level| found.efforts.iter().any(|effort| effort == level))
+        })
 }
 
 /// 表示名。上書きの label → カタログの label → model ID から作る名前。

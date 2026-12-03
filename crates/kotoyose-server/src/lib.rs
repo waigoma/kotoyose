@@ -35,6 +35,10 @@ pub use child_hub_folders::ChildFolderError;
 pub use console::console_version;
 pub use router::build_router;
 pub use routes::admin_providers::warm_provider_cache;
+/// 起動時に 1 度呼ぶ。ACP 接続のモデル探索を裏で始める (待たない)。
+pub async fn warm_agent_models(state: std::sync::Arc<AppState>) {
+    agent_listing::sync(&state).await;
+}
 pub use state::{AppState, PoolRuntimeState};
 
 pub(crate) const ADMIN_OWNER: &str = "admin";

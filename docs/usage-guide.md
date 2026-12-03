@@ -179,7 +179,7 @@ Chat と Models ページに出るモデルは、次の和集合です。接続�
 
 - 同梱カタログ: claude、codex、antigravity、cursor、grok の代表的なモデル。
 - API の一覧: `auth.kind: api_key` の接続 (Anthropic、OpenAI 互換) が返すモデル。接続ごとに 10 分キャッシュします。取得に失敗しても (401、遅い、HTTPS でない非ループバックの宛先)、カタログと上書きだけで動き、鍵は応答にもログにも出ません。Models ページの `Refresh list` で取り直せます。
-- agent の報告: `driver: acp` の Host 接続 (antigravity、cursor、grok の CLI) は、CLI を起動して `session/new` までだけ進め、agent が報告するモデルと thought level を読みます (prompt は送りません)。一覧には `sources: ["agent"]` で出て、報告された thought level がそのモデルの effort の選択肢になります。antigravity の `gemini-4-hydrogen-low` のような `<モデル>-<段階>` は、モデル `gemini-4-hydrogen` と effort `low` に畳みます。同梱カタログの項目は、agent が報告しなくても残ります。起動は重いので、成功は 1 時間、失敗は 5 分だけ覚えます。Chat や Models ページを開いて足りなければ裏で取りに行き (待たせません)、`Refresh list` は取り直しを待ちます。`on: child:<名前>` の接続は対象外です。起動に失敗しても、一覧は同梱カタログと上書きだけで開きます。
+- agent の報告: `driver: acp` の Host 接続 (antigravity、cursor、grok の CLI) は、CLI を起動して `session/new` までだけ進め、agent が報告するモデルと thought level を読みます (prompt は送りません)。一覧には `sources: ["agent"]` で出て、報告された thought level がそのモデルの effort の選択肢になります。antigravity の `gemini-4-hydrogen-low` のような `<モデル>-<段階>` は、モデル `gemini-4-hydrogen` と effort `low` に畳みます。畳まれた同梱の項目は一覧から隠れますが、実行には使えます。畳まれない同梱の項目は、agent が報告しなくても残ります。再取得に失敗しても、前に取れた一覧は残します。設定の検証 (combo の effort など) は取得の有無に依存せず、ACP のモデルには静的な段階が無ければ effort を受け付けます。選択と実行の時点では、報告された値だけを受け付けます。起動は重いので、成功は 1 時間、失敗は 5 分だけ覚えます。Chat や Models ページを開いて足りなければ裏で取りに行き (待たせません)、`Refresh list` は取り直しを待ちます。`on: child:<名前>` の接続は対象外です。起動に失敗しても、一覧は同梱カタログと上書きだけで開きます。
 - `models:` に書いたキー。カタログにも API にもないモデルは、ここに書くか、Models の `Add model` で足します。
 
 表示名は、`models:` の `label`、同梱カタログの `label`、model ID から作る名前の順です (`claude-haiku-5-5` → `Haiku 5.5`、`gpt-6.2-sol` → `GPT-6.2 Sol`)。作れない ID はそのまま出します。

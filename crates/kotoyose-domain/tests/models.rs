@@ -466,12 +466,12 @@ fn with_agent(levels: &[&str]) -> ConfigV2 {
 
 #[test]
 fn agent_reported_models_are_listed_with_their_own_efforts_and_keep_bundled_ones() {
-    let config = with_agent(&["low", "high"]);
+    let config = with_agent(&["low", "medium"]);
     let models = available_models(&config, &no_api());
     let found = find(&models, "antigravity/gemini-4-hydrogen");
     assert_eq!(found.sources, [ModelSource::Agent]);
     assert_eq!(found.label, "Gemini 4 Hydrogen");
-    assert_eq!(found.efforts, ["low", "high"]);
+    assert_eq!(found.efforts, ["low", "medium"]);
     assert_eq!(found.driver, Some(Driver::Acp));
     // 同梱の項目は agent が報告しなくても残る。
     assert!(
@@ -505,4 +505,37 @@ fn acp_effort_is_accepted_only_when_the_agent_reported_it() {
     let alias = combination_alias(&config, &selection("high")).expect("reported effort");
     assert_eq!(alias.reasoning_effort.as_deref(), Some("high"));
     assert!(combination_alias(&config, &selection("ultra")).is_err());
+}
+
+#[test]
+fn folded_bundled_levels_are_hidden_and_config_validation_ignores_discovery() {
+    let config = with_agent(&["high"]);
+    let models = available_models(&config, &no_api());
+    // `gemini-4-hydrogen-high` は `gemini-4-hydrogen` + effort `high` に畳まれる。
+    assert!(
+        models
+            .iter()
+            .all(|m| m.model_ref != "antigravity/gemini-4-hydrogen-high")
+    );
+    // 報告が無ければ同梱のまま出る。
+    let bare = with_agent(&[]);
+    assert!(
+        available_models(&bare, &no_api())
+            .iter()
+            .any(|m| m.model_ref == "antigravity/gemini-4-hydrogen-high")
+    );
+    // 設定の検証は取得の有無に依存しない。ACP は静的な段階が無いので受け付ける。
+    for config in [&config, &bare] {
+        assert!(config_offers_effort(
+            config,
+            "agy/gemini-4-hydrogen",
+            "ultra"
+        ));
+    }
+    // 選択の時点では、報告された値だけを受け付ける。
+    assert!(!model_offers_effort(
+        &config,
+        "agy/gemini-4-hydrogen",
+        "ultra"
+    ));
 }
