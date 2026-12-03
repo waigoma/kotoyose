@@ -162,6 +162,8 @@ pub enum DraftWarning {
     Secret { name: String },
     PluginRoot,
     Variable { name: String },
+    InvalidVariable,
+    OmittedFields,
     NeedsRuntime { command: String },
 }
 
@@ -346,7 +348,7 @@ fn require(valid: bool, message: &str) -> Result<(), SourceError> {
     }
 }
 
-fn valid_reference(value: &str) -> bool {
+pub(crate) fn valid_reference(value: &str) -> bool {
     (1..=255).contains(&value.chars().count())
         && !value.starts_with(['-', '/'])
         && !value.contains("..")
@@ -362,7 +364,7 @@ fn valid_secret_name(name: &str) -> bool {
         && !name.contains("..")
 }
 
-fn validate_path(path: Option<&str>) -> Result<(), SourceError> {
+pub(crate) fn validate_path(path: Option<&str>) -> Result<(), SourceError> {
     require(
         path.is_none_or(|value| {
             let value = relative_path::normalize(value);
@@ -445,6 +447,8 @@ impl DraftWarning {
             Self::Secret { name } => format!("Requires secret: {name}"),
             Self::PluginRoot => "Replace the plugin root placeholder with a local path".into(),
             Self::Variable { name } => format!("Resolve variable: {name}"),
+            Self::InvalidVariable => "Resolve invalid variable placeholder".into(),
+            Self::OmittedFields => "Some server configuration fields were omitted".into(),
             Self::NeedsRuntime { command } => format!("Requires runtime command: {command}"),
         }
     }
