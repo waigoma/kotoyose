@@ -7,17 +7,32 @@ use axum::{
     extract::{Path, Query, State},
     http::{StatusCode, request::Parts},
 };
-use kotoyose_domain::{ConfigV2, Machine};
+use kotoyose_domain::{ConfigV2, Machine, Place};
 use kotoyose_protocol::{
-    FolderCreateRequest, FolderCreateResult, FolderListRequest, FolderListResult,
+    FolderCreateRequest, FolderCreateResult, FolderErrorReason, FolderListRequest, FolderListResult,
 };
-use kotoyose_runtime::folders::{FolderError, create_dir, list_dir};
+use kotoyose_runtime::folders::{FolderError, contains, create_dir, list_dir};
+use kotoyose_storage::RecentFolder;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path as FsPath, PathBuf},
+    sync::Arc,
+};
 
 /// 最近使ったフォルダの表示件数。
 const RECENT_LIMIT: usize = 8;
+/// 最近の記録を読む件数。範囲外の古い記録を除いても表示件数を埋められるよう多めに読む。
+const RECENT_SCAN: usize = 64;
+
+/// フォルダを作る理由。Child が落ちているときの文面を決める。
+#[derive(Clone, Copy)]
+pub(crate) enum FolderPurpose {
+    /// フォルダを一覧・作成する。
+    Browse,
+    /// プロジェクトを保存する途中で作業フォルダを確かめる。
+    SaveProject,
+}
 
 /// フォルダ操作の実行先。Place の `on` と roots から一度だけ決める。
 pub(crate) enum FolderSite {
@@ -26,13 +41,13 @@ pub(crate) enum FolderSite {
 }
 
 /// 設定から Place を引く。未知の Place と roots の無い Place は、フォルダ操作の前に拒否する。
-pub(crate) fn folder_site(config: &ConfigV2, place: &str) -> Result<FolderSite, AppError> {
-    let place = config
-        .places
-        .get(place)
-        .ok_or_else(|| AppError::new(StatusCode::UNPROCESSABLE_ENTITY, "unknown place"))?;
+pub(crate) fn folder_site(config: &ConfigV2, name: &str) -> Result<FolderSite, AppError> {
+    let place = known_place(config, name)?;
     if place.roots.is_empty() {
-        return Err(AppError::new(StatusCode::CONFLICT, "place_has_no_roots"));
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            format!("Place '{name}' has no folder roots"),
+        ));
     }
     Ok(match &place.on {
         Machine::Host => FolderSite::Host {
@@ -62,7 +77,7 @@ pub(crate) async fn list_folders_in(
             .child_hub
             .list_folders(&name, FolderListRequest { path, roots })
             .await
-            .map_err(child_folder_error),
+            .map_err(|error| child_folder_error(&name, error, FolderPurpose::Browse)),
     }
 }
 
@@ -71,6 +86,7 @@ pub(crate) async fn create_folder_in(
     state: &AppState,
     site: FolderSite,
     path: String,
+    purpose: FolderPurpose,
 ) -> Result<FolderCreateResult, AppError> {
     match site {
         FolderSite::Host { roots } => {
@@ -84,7 +100,7 @@ pub(crate) async fn create_folder_in(
             .child_hub
             .create_folder(&name, FolderCreateRequest { path, roots })
             .await
-            .map_err(child_folder_error),
+            .map_err(|error| child_folder_error(&name, error, purpose)),
     }
 }
 
@@ -105,21 +121,48 @@ fn host_folder_error(error: FolderError) -> AppError {
     AppError::new(status, error.to_string())
 }
 
-/// Child の拒否文面は runtime の FolderError と同じ定数で、範囲外かどうかを見分ける。
-fn child_folder_error(error: ChildFolderError) -> AppError {
+/// Child の失敗を HTTP 応答にする。文面は Child の文言を返さず、名前を含む固定の文にする。
+/// 範囲外かどうかは Child の構造化した理由で決め、文面では判定しない。
+pub(crate) fn child_folder_error(
+    name: &str,
+    error: ChildFolderError,
+    purpose: FolderPurpose,
+) -> AppError {
     match error {
-        ChildFolderError::Offline => {
-            AppError::new(StatusCode::SERVICE_UNAVAILABLE, "child_offline")
-        }
-        ChildFolderError::Unsupported => {
-            AppError::new(StatusCode::CONFLICT, "child_folders_unsupported")
-        }
-        ChildFolderError::Timeout => AppError::new(StatusCode::GATEWAY_TIMEOUT, "child_timeout"),
-        ChildFolderError::Rejected(message) if message == FolderError::OutsideRoots.to_string() => {
-            AppError::new(StatusCode::FORBIDDEN, message)
-        }
-        ChildFolderError::Rejected(message) => {
-            AppError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
+        ChildFolderError::Offline => match purpose {
+            FolderPurpose::Browse => AppError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("Child '{name}' is offline"),
+            ),
+            FolderPurpose::SaveProject => AppError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!(
+                    "Child '{name}' is offline, so the project cannot be saved; save it again when the Child is online"
+                ),
+            ),
+        },
+        ChildFolderError::Unsupported => AppError::new(
+            StatusCode::CONFLICT,
+            format!("Child '{name}' must be updated to browse folders"),
+        ),
+        ChildFolderError::Timeout => AppError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            format!("Child '{name}' did not answer in time"),
+        ),
+        ChildFolderError::Rejected {
+            reason: Some(FolderErrorReason::OutsideRoots),
+            ..
+        } => AppError::new(StatusCode::FORBIDDEN, FolderError::OutsideRoots.to_string()),
+        ChildFolderError::Rejected {
+            reason: Some(FolderErrorReason::NotFound),
+            ..
+        } => AppError::new(StatusCode::NOT_FOUND, FolderError::NotFound.to_string()),
+        ChildFolderError::Rejected { reason, message } => {
+            tracing::warn!(child = name, ?reason, child_message = %message, "child rejected a folder request");
+            AppError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("Child '{name}' rejected the folder request"),
+            )
         }
     }
 }
@@ -155,27 +198,55 @@ pub async fn create(
 ) -> Result<Json<FolderCreateResult>, AppError> {
     require_admin_csrf(&parts)?;
     let site = folder_site(&*state.config.read().await, &place)?;
-    Ok(Json(create_folder_in(&state, site, body.path).await?))
+    Ok(Json(
+        create_folder_in(&state, site, body.path, FolderPurpose::Browse).await?,
+    ))
 }
 
-/// 最近使われたフォルダ。一覧の境界は Place の roots で、ここでは保存済みの記録を返すだけ。
+/// 最近使われたフォルダ。Host の Place は現在の roots の内側だけを返す。
+/// Child の Place は Host から Child のファイルシステムを確かめられないため絞らず、Child 側が使うときに範囲を見る。
 pub async fn recent(
     _admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
-    Path(place): Path<String>,
+    Path(name): Path<String>,
 ) -> Result<Json<Value>, AppError> {
-    known_place(&*state.config.read().await, &place)?;
-    let folders = state.sessions.recent_folders(&place, RECENT_LIMIT).await?;
+    let (on, roots) = {
+        let config = state.config.read().await;
+        let place = known_place(&config, &name)?;
+        (place.on.clone(), place.roots.clone())
+    };
+    let recorded = state.sessions.recent_folders(&name, RECENT_SCAN).await?;
+    let folders = tokio::task::spawn_blocking(move || recent_within(&on, &roots, recorded))
+        .await
+        .map_err(|_| blocking_failed())?;
     Ok(Json(json!({"folders": folders})))
 }
 
-pub(crate) fn known_place(config: &ConfigV2, place: &str) -> Result<(), AppError> {
-    if config.places.contains_key(place) {
-        Ok(())
-    } else {
-        Err(AppError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "unknown place",
-        ))
+/// 記録を Place の表示対象に絞り、上限件数で切る。絞った後に切るので、範囲外の記録が枠を奪わない。
+fn recent_within(on: &Machine, roots: &[String], recorded: Vec<RecentFolder>) -> Vec<RecentFolder> {
+    match on {
+        Machine::Host => {
+            let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+            recorded
+                .into_iter()
+                .filter(|folder| contains(FsPath::new(&folder.path), &roots))
+                .take(RECENT_LIMIT)
+                .collect()
+        }
+        Machine::Child(_) => recorded.into_iter().take(RECENT_LIMIT).collect(),
     }
 }
+
+/// Place を名前で引く。無ければ 422 で拒否する。
+pub(crate) fn known_place<'a>(config: &'a ConfigV2, name: &str) -> Result<&'a Place, AppError> {
+    config.places.get(name).ok_or_else(|| {
+        AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Place '{name}' is not configured"),
+        )
+    })
+}
+
+#[cfg(test)]
+#[path = "folders_tests.rs"]
+mod tests;

@@ -369,8 +369,19 @@ pub struct FolderCreateResult {
     pub created: bool,
 }
 
-/// `folder_list_error` / `folder_create_error` の payload。
+/// フォルダ操作の拒否理由の種類。文面に頼らず判定するための構造化された値。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderErrorReason {
+    OutsideRoots,
+    NotFound,
+    Invalid,
+}
+
+/// `folder_list_error` / `folder_create_error` の payload。`reason` は新しい Child だけが付ける。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderErrorPayload {
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<FolderErrorReason>,
 }

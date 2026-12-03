@@ -307,3 +307,32 @@ fn folder_frames_roundtrip() {
         created
     );
 }
+
+#[test]
+fn folder_error_reason_is_additive() {
+    use kotoyose_protocol::{FolderErrorPayload, FolderErrorReason};
+    // 理由の無い旧 Child の payload はそのまま読め、理由は None になる。
+    let old: FolderErrorPayload = serde_json::from_value(json!({"message": "boom"})).unwrap();
+    assert_eq!(old.reason, None);
+    assert_eq!(old.message, "boom");
+
+    // 理由は snake_case で載り、無いときは項目ごと省く。
+    let outside = FolderErrorPayload {
+        message: "path is outside the allowed roots".into(),
+        reason: Some(FolderErrorReason::OutsideRoots),
+    };
+    let wire = serde_json::to_value(&outside).unwrap();
+    assert_eq!(wire["reason"], "outside_roots");
+    assert_eq!(
+        serde_json::from_value::<FolderErrorPayload>(wire).unwrap(),
+        outside
+    );
+    let plain = FolderErrorPayload {
+        message: "boom".into(),
+        reason: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&plain).unwrap(),
+        json!({"message": "boom"})
+    );
+}

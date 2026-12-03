@@ -2,7 +2,7 @@
 use crate::child_hub::ChildHub;
 use kotoyose_protocol::{
     FOLDERS_FEATURE, FolderCreateRequest, FolderCreateResult, FolderErrorPayload,
-    FolderListRequest, FolderListResult, folder_kinds,
+    FolderErrorReason, FolderListRequest, FolderListResult, folder_kinds,
 };
 use kotoyose_runtime::RuntimeError;
 use serde::{Serialize, de::DeserializeOwned};
@@ -17,8 +17,12 @@ pub enum ChildFolderError {
     Offline,
     /// Child の hello に `folders/1` が無い。
     Unsupported,
-    /// Child が拒否した。メッセージは Child の返した文面。
-    Rejected(String),
+    /// Child が拒否した。`reason` は新しい Child だけが付け、古い Child では `None`。
+    /// `message` は Child の返した文面で、利用者へは返さずログに残す。
+    Rejected {
+        reason: Option<FolderErrorReason>,
+        message: String,
+    },
     Timeout,
 }
 
@@ -72,8 +76,10 @@ impl ChildHub {
         if !supported {
             return Err(ChildFolderError::Unsupported);
         }
-        let payload =
-            serde_json::to_value(request).map_err(|e| ChildFolderError::Rejected(e.to_string()))?;
+        let payload = serde_json::to_value(request).map_err(|e| ChildFolderError::Rejected {
+            reason: None,
+            message: e.to_string(),
+        })?;
         let (kind, reply) = self
             .request_control_typed(child, call.kind, payload, FOLDER_TIMEOUT, Some(call.cancel))
             .await
@@ -82,14 +88,26 @@ impl ChildHub {
                 RuntimeError::ChildUnavailable(_) | RuntimeError::Cancelled => {
                     ChildFolderError::Offline
                 }
-                other => ChildFolderError::Rejected(other.to_string()),
+                other => ChildFolderError::Rejected {
+                    reason: None,
+                    message: other.to_string(),
+                },
             })?;
         if kind == call.result {
-            return serde_json::from_value(reply)
-                .map_err(|e| ChildFolderError::Rejected(e.to_string()));
+            return serde_json::from_value(reply).map_err(|e| ChildFolderError::Rejected {
+                reason: None,
+                message: e.to_string(),
+            });
         }
-        let message = serde_json::from_value::<FolderErrorPayload>(reply)
-            .map_or_else(|_| "folder operation failed".into(), |e| e.message);
-        Err(ChildFolderError::Rejected(message))
+        let payload = serde_json::from_value::<FolderErrorPayload>(reply).unwrap_or_else(|_| {
+            FolderErrorPayload {
+                message: "folder operation failed".into(),
+                reason: None,
+            }
+        });
+        Err(ChildFolderError::Rejected {
+            reason: payload.reason,
+            message: payload.message,
+        })
     }
 }

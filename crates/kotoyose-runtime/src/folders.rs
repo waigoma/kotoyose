@@ -1,5 +1,5 @@
 //! root 内のフォルダ一覧・作成。実パス (symlink 解決後) で root 内にあるものだけを扱う。
-use kotoyose_protocol::{FolderCreateResult, FolderEntry, FolderListResult};
+use kotoyose_protocol::{FolderCreateResult, FolderEntry, FolderErrorReason, FolderListResult};
 use std::path::{Component, Path, PathBuf};
 use thiserror::Error;
 
@@ -23,6 +23,20 @@ pub enum FolderError {
     Io,
 }
 
+impl FolderError {
+    /// Child が送る構造化理由。`Io` は文面だけで足りるので理由を付けない。
+    pub fn reason(&self) -> Option<FolderErrorReason> {
+        match self {
+            Self::OutsideRoots => Some(FolderErrorReason::OutsideRoots),
+            Self::NotFound => Some(FolderErrorReason::NotFound),
+            Self::NotAbsolute | Self::ParentSegment | Self::NotDirectory => {
+                Some(FolderErrorReason::Invalid)
+            }
+            Self::Io => None,
+        }
+    }
+}
+
 /// 解決できる root だけを実パスにして返す。
 fn canonical_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
     roots
@@ -34,6 +48,27 @@ fn canonical_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
 
 fn inside(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|r| path.starts_with(r))
+}
+
+/// 実在する最も近い祖先の実パスと、その先の未作成の部分。
+fn existing_prefix(path: &Path) -> Result<(PathBuf, &Path), FolderError> {
+    let ancestor = path
+        .ancestors()
+        .find(|a| a.symlink_metadata().is_ok())
+        .ok_or(FolderError::NotFound)?;
+    let actual = ancestor.canonicalize().map_err(|_| FolderError::NotFound)?;
+    let rest = path.strip_prefix(ancestor).map_err(|_| FolderError::Io)?;
+    Ok((actual, rest))
+}
+
+/// `path` が roots の内側か。実パス (symlink 解決後) で比べ、まだ無い末尾も判定できる。
+/// 字句的に `..` を含む相対パスは内側とみなさない。Host の一覧・最近の記録の絞り込みに使う。
+pub fn contains(path: &Path, roots: &[PathBuf]) -> bool {
+    if check_lexical(path).is_err() {
+        return false;
+    }
+    let roots = canonical_roots(roots);
+    existing_prefix(path).is_ok_and(|(actual, _)| inside(&actual, &roots))
 }
 
 /// `..` は文字列段階で拒否し、相対パスも受け付けない。FS には触れない。
@@ -148,18 +183,13 @@ pub fn create_dir(path: &Path, roots: &[PathBuf]) -> Result<FolderCreateResult, 
     check_lexical(path)?;
     let roots = canonical_roots(roots);
     // 実在する最も近い祖先 (壊れた symlink も実在扱い) を実パスにして root 内か確認する。
-    let ancestor = path
-        .ancestors()
-        .find(|a| a.symlink_metadata().is_ok())
-        .ok_or(FolderError::NotFound)?;
-    let actual = ancestor.canonicalize().map_err(|_| FolderError::NotFound)?;
+    let (actual, rest) = existing_prefix(path)?;
     if !inside(&actual, &roots) {
         return Err(FolderError::OutsideRoots);
     }
     if !actual.is_dir() {
         return Err(FolderError::NotDirectory);
     }
-    let rest = path.strip_prefix(ancestor).map_err(|_| FolderError::Io)?;
     let created = !rest.as_os_str().is_empty();
     let target = if created {
         let target = actual.join(rest);
@@ -360,5 +390,56 @@ mod tests {
         assert!(create_dir(&root.join("dangling/child"), &roots(&root)).is_err());
         assert!(create_dir(&root.join("dangling"), &roots(&root)).is_err());
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn contains_accepts_missing_path_inside_root_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        fs::create_dir(&root).unwrap();
+        assert!(contains(&root.join("not-yet/deeper"), &roots(&root)));
+        assert!(contains(&root, &roots(&root)));
+        assert!(!contains(&other.path().join("x"), &roots(&root)));
+        assert!(!contains(&root.join("../x"), &roots(&root)));
+        assert!(!contains(Path::new("relative"), &roots(&root)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn contains_resolves_symlinks_before_comparing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        fs::create_dir(&root).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("escape")).unwrap();
+        assert!(!contains(&root.join("escape"), &roots(&root)));
+        assert!(!contains(&root.join("escape/new"), &roots(&root)));
+    }
+
+    #[test]
+    fn error_reason_is_structured_for_the_wire() {
+        use kotoyose_protocol::FolderErrorReason;
+        assert_eq!(
+            FolderError::OutsideRoots.reason(),
+            Some(FolderErrorReason::OutsideRoots)
+        );
+        assert_eq!(
+            FolderError::NotFound.reason(),
+            Some(FolderErrorReason::NotFound)
+        );
+        assert_eq!(
+            FolderError::ParentSegment.reason(),
+            Some(FolderErrorReason::Invalid)
+        );
+        assert_eq!(
+            FolderError::NotAbsolute.reason(),
+            Some(FolderErrorReason::Invalid)
+        );
+        assert_eq!(
+            FolderError::NotDirectory.reason(),
+            Some(FolderErrorReason::Invalid)
+        );
+        assert_eq!(FolderError::Io.reason(), None);
     }
 }

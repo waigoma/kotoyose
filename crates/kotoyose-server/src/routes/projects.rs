@@ -2,7 +2,7 @@
 //! 参照先 (Place・engine・toolset・承認プリセット) は設定で検査し、作業フォルダは Place の境界で作る。
 use super::{
     chat::require_admin_csrf,
-    folders::{create_folder_in, folder_site},
+    folders::{FolderPurpose, create_folder_in, folder_site},
 };
 use crate::{auth::RequireAdmin, error::AppError, state::AppState};
 use axum::{
@@ -10,7 +10,7 @@ use axum::{
     extract::{Path, State},
     http::{StatusCode, request::Parts},
 };
-use kotoyose_domain::{ConfigV2, approval::PresetId};
+use kotoyose_domain::{ConfigV2, approval::PresetId, config::valid_slug};
 use kotoyose_storage::Project;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -71,13 +71,20 @@ pub async fn put(
     Json(body): Json<ProjectBody>,
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
+    // 項目名は設定の項目名と同じ slug 規則で検める。
+    if !valid_slug(&name) {
+        return Err(AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "project name must be a non-empty slug without traversal",
+        ));
+    }
     let site = {
         let config = state.config.read().await;
         check_references(&config, &body)?;
         folder_site(&config, &body.place)?
     };
     // 保存前に作業フォルダを確定させる。範囲外や失敗なら項目は保存しない。
-    let created = create_folder_in(&state, site, body.folder).await?;
+    let created = create_folder_in(&state, site, body.folder, FolderPurpose::SaveProject).await?;
     let project = Project {
         name,
         label: body.label,
@@ -105,3 +112,7 @@ pub async fn delete(
     state.projects.delete(&name).await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+#[cfg(test)]
+#[path = "projects_tests.rs"]
+mod tests;

@@ -6,10 +6,19 @@ use crate::{
     state::Policy,
 };
 use anyhow::{Context, Result, bail, ensure};
-use kotoyose_protocol::{FolderCreateRequest, FolderListRequest, folder_kinds};
-use kotoyose_runtime::folders;
+use kotoyose_protocol::{FolderCreateRequest, FolderErrorPayload, FolderListRequest, folder_kinds};
+use kotoyose_runtime::folders::{self, FolderError};
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
+
+/// 拒否は error 種別の frame にし、文面と構造化した理由を載せる。
+fn folder_error(id: u32, kind: &'static str, error: &FolderError) -> Result<Frame> {
+    let payload = FolderErrorPayload {
+        message: error.to_string(),
+        reason: error.reason(),
+    };
+    Ok(Frame::new(id, kind, serde_json::to_value(payload)?))
+}
 
 /// 要求 root と policy root を実パスにして交差を取る。
 /// 片方が他方の内側にあるときは内側 (狭い方) を許可 root とし、含まれない組は捨てる。
@@ -58,8 +67,13 @@ pub(super) async fn run(
             let result =
                 tokio::task::spawn_blocking(move || folders::list_dir(path.as_deref(), &roots))
                     .await
-                    .context("folder task failed")??;
-            Frame::new(id, folder_kinds::LIST_RESULT, serde_json::to_value(result)?)
+                    .context("folder task failed")?;
+            match result {
+                Ok(result) => {
+                    Frame::new(id, folder_kinds::LIST_RESULT, serde_json::to_value(result)?)
+                }
+                Err(error) => folder_error(id, folder_kinds::LIST_ERROR, &error)?,
+            }
         }
         Operation::FolderCreate => {
             let request: FolderCreateRequest =
@@ -68,12 +82,15 @@ pub(super) async fn run(
             let path = PathBuf::from(request.path);
             let result = tokio::task::spawn_blocking(move || folders::create_dir(&path, &roots))
                 .await
-                .context("folder task failed")??;
-            Frame::new(
-                id,
-                folder_kinds::CREATE_RESULT,
-                serde_json::to_value(result)?,
-            )
+                .context("folder task failed")?;
+            match result {
+                Ok(result) => Frame::new(
+                    id,
+                    folder_kinds::CREATE_RESULT,
+                    serde_json::to_value(result)?,
+                ),
+                Err(error) => folder_error(id, folder_kinds::CREATE_ERROR, &error)?,
+            }
         }
         _ => bail!("not a folder operation"),
     };

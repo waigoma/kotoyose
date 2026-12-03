@@ -1,4 +1,6 @@
-use kotoyose_protocol::{FOLDERS_FEATURE, FolderCreateRequest, FolderListRequest, Frame};
+use kotoyose_protocol::{
+    FOLDERS_FEATURE, FolderCreateRequest, FolderErrorReason, FolderListRequest, Frame,
+};
 use kotoyose_server::{ChildFolderError, ChildHub, child_hub::ChildHelloInfo};
 use serde_json::json;
 use std::sync::Arc;
@@ -69,8 +71,56 @@ async fn list_folders_roundtrip_with_mock_child() {
     .unwrap();
     assert_eq!(
         call.await.unwrap().unwrap_err(),
-        ChildFolderError::Rejected("path is outside the allowed roots".into())
+        ChildFolderError::Rejected {
+            reason: None,
+            message: "path is outside the allowed roots".into(),
+        }
     );
+}
+
+#[tokio::test]
+async fn child_rejection_carries_structured_reason() {
+    let hub = Arc::new(ChildHub::default());
+    let (tx, mut child) = mpsc::channel(16);
+    hub.register_child_with_info("desktop", tx, Some(info(&[FOLDERS_FEATURE])));
+    let request = FolderListRequest {
+        path: Some("/etc".into()),
+        roots: vec!["/work".into()],
+    };
+    for (payload, expected) in [
+        (
+            json!({"message":"path is outside the allowed roots","reason":"outside_roots"}),
+            ChildFolderError::Rejected {
+                reason: Some(FolderErrorReason::OutsideRoots),
+                message: "path is outside the allowed roots".into(),
+            },
+        ),
+        (
+            json!({"message":"directory does not exist"}),
+            ChildFolderError::Rejected {
+                reason: None,
+                message: "directory does not exist".into(),
+            },
+        ),
+    ] {
+        let call = {
+            let hub = hub.clone();
+            let request = request.clone();
+            tokio::spawn(async move { hub.list_folders("desktop", request).await })
+        };
+        let sent = child.recv().await.unwrap();
+        hub.handle_incoming_frame(
+            "desktop",
+            Frame {
+                stream: sent.stream,
+                kind: "folder_list_error".into(),
+                payload,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(call.await.unwrap().unwrap_err(), expected);
+    }
 }
 
 #[tokio::test]

@@ -308,7 +308,7 @@ async fn place_without_roots_409() {
 
     let listed = send(&app, admin("GET", "/admin/places/bare/folders", None)).await;
     assert_eq!(listed.status(), StatusCode::CONFLICT);
-    assert_eq!(detail_of(listed).await, "place_has_no_roots");
+    assert_eq!(detail_of(listed).await, "Place 'bare' has no folder roots");
 
     let put = send(
         &app,
@@ -320,7 +320,7 @@ async fn place_without_roots_409() {
     )
     .await;
     assert_eq!(put.status(), StatusCode::CONFLICT);
-    assert_eq!(detail_of(put).await, "place_has_no_roots");
+    assert_eq!(detail_of(put).await, "Place 'bare' has no folder roots");
 }
 
 #[tokio::test]
@@ -342,7 +342,10 @@ async fn child_folder_list_unsupported_409() {
 
     let response = send(&app, admin("GET", "/admin/places/remote/folders", None)).await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(detail_of(response).await, "child_folders_unsupported");
+    assert_eq!(
+        detail_of(response).await,
+        "Child 'desktop' must be updated to browse folders"
+    );
 }
 
 #[tokio::test]
@@ -355,7 +358,7 @@ async fn child_offline_503() {
 
     let response = send(&app, admin("GET", "/admin/places/remote/folders", None)).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(detail_of(response).await, "child_offline");
+    assert_eq!(detail_of(response).await, "Child 'desktop' is offline");
 }
 
 #[tokio::test]
@@ -497,4 +500,245 @@ async fn router_places_folder_route_shares_one_parameter() {
             .status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
+}
+
+/// 同じ Child の一覧要求に、Child が返す error frame を流して応答を得る。
+async fn child_folder_list_error(payload: Value) -> Response<Body> {
+    let state = app_state(vec![(
+        "remote",
+        child_place("desktop", vec!["/work".into()]),
+    )]);
+    let (tx, mut child) = mpsc::channel(4);
+    state.child_hub.register_child_with_info(
+        "desktop",
+        tx,
+        Some(ChildHelloInfo {
+            features: vec![FOLDERS_FEATURE.into()],
+            ..ChildHelloInfo::default()
+        }),
+    );
+    let hub = state.child_hub.clone();
+    let app = build_router(state);
+    let call = {
+        let app = app.clone();
+        tokio::spawn(
+            async move { send(&app, admin("GET", "/admin/places/remote/folders", None)).await },
+        )
+    };
+    let sent = tokio::time::timeout(Duration::from_secs(5), child.recv())
+        .await
+        .expect("child frame within 5s")
+        .expect("child channel open");
+    hub.handle_incoming_frame(
+        "desktop",
+        Frame {
+            stream: sent.stream,
+            kind: "folder_list_error".into(),
+            payload,
+        },
+    )
+    .await
+    .unwrap();
+    call.await.unwrap()
+}
+
+#[tokio::test]
+async fn child_outside_roots_reason_is_403_with_sentence() {
+    // 文面に頼らず reason で 403 にする。Child の文面が変わっても範囲外は範囲外。
+    let response = child_folder_list_error(
+        json!({"message": "child wording that changed", "reason": "outside_roots"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        detail_of(response).await,
+        "path is outside the allowed roots"
+    );
+}
+
+#[tokio::test]
+async fn child_error_without_reason_is_422_fixed_sentence() {
+    let response =
+        child_folder_list_error(json!({"message": "some runtime text from an older child"})).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        detail_of(response).await,
+        "Child 'desktop' rejected the folder request"
+    );
+}
+
+#[tokio::test]
+async fn put_project_on_offline_child_503_says_save_needs_it_online() {
+    let state = app_state(vec![(
+        "remote",
+        child_place("desktop", vec!["/work".into()]),
+    )]);
+    let app = build_router(state);
+
+    let response = send(
+        &app,
+        admin(
+            "PUT",
+            "/admin/projects/alpha",
+            Some(project_body("remote", "/work/alpha")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        detail_of(response).await,
+        "Child 'desktop' is offline, so the project cannot be saved; save it again when the Child is online"
+    );
+}
+
+#[tokio::test]
+async fn put_project_name_must_be_a_slug_422() {
+    let root = tempfile::tempdir().unwrap();
+    let state = app_state(vec![("work", host_place(&[root.path()]))]);
+    let app = build_router(state);
+    let folder = root.path().join("x");
+
+    let response = send(
+        &app,
+        admin(
+            "PUT",
+            "/admin/projects/bad%20name",
+            Some(project_body("work", &folder.display().to_string())),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        detail_of(response).await,
+        "project name must be a non-empty slug without traversal"
+    );
+    assert!(!folder.exists());
+}
+
+#[tokio::test]
+async fn recent_folders_only_inside_current_roots_before_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let state = app_state(vec![("work", host_place(&[root.path()]))]);
+    let app = build_router(state.clone());
+
+    // 古い 10 件は root の内側、新しい 10 件は root の外 (roots 変更後の記録を想定)。
+    for i in 0..20 {
+        let key = format!("conv-{i}");
+        state
+            .sessions
+            .record_received(InteractionRecord {
+                conversation_key: Some(key.clone()),
+                prompt: "prompt".into(),
+                model: "m".into(),
+                ..InteractionRecord::default()
+            })
+            .await
+            .expect("record");
+        let cwd = if i < 10 {
+            root.path().join(format!("in{i}"))
+        } else {
+            other.path().join(format!("out{i}"))
+        };
+        let response = send(
+            &app,
+            admin(
+                "PUT",
+                "/admin/sessions/settings",
+                Some(json!({"conversation_key": key, "place": "work", "cwd": cwd.display().to_string()})),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+
+    let body = body_json(
+        send(
+            &app,
+            admin("GET", "/admin/places/work/folders/recent", None),
+        )
+        .await,
+    )
+    .await;
+    let paths: Vec<_> = body["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap().to_owned())
+        .collect();
+    // 外側の 10 件を読み飛ばしても、内側の記録で上限 8 件を埋める。
+    assert_eq!(paths.len(), 8);
+    let root_shown = root.path().display().to_string();
+    assert!(
+        paths.iter().all(|p| p.starts_with(&root_shown)),
+        "{paths:?}"
+    );
+}
+
+fn with_headers(
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    headers: &[(&str, &str)],
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(format!("http://localhost{path}"));
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    match body {
+        Some(body) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request"),
+        None => builder.body(Body::empty()).expect("request"),
+    }
+}
+
+/// 六つの経路すべてに認証と CSRF の検査が掛かることを一度に確かめる。
+#[tokio::test]
+async fn six_project_and_folder_routes_need_auth_and_csrf() {
+    let root = tempfile::tempdir().unwrap();
+    let state = app_state(vec![("work", host_place(&[root.path()]))]);
+    let app = build_router(state);
+    let folder = root.path().join("x").display().to_string();
+    let auth = basic();
+    let origin = [("origin", "http://localhost"), ("x-kotoyose-admin", "1")];
+    let with_auth = [
+        ("authorization", auth.as_str()),
+        ("origin", "http://localhost"),
+    ];
+    let routes: [(&str, &str, Option<Value>, bool); 6] = [
+        ("GET", "/admin/projects", None, false),
+        (
+            "PUT",
+            "/admin/projects/alpha",
+            Some(project_body("work", &folder)),
+            true,
+        ),
+        ("DELETE", "/admin/projects/alpha", None, true),
+        ("GET", "/admin/places/work/folders", None, false),
+        (
+            "POST",
+            "/admin/places/work/folders",
+            Some(json!({"path": folder})),
+            true,
+        ),
+        ("GET", "/admin/places/work/folders/recent", None, false),
+    ];
+    for (method, path, body, mutating) in routes {
+        let anonymous = send(&app, with_headers(method, path, body.clone(), &origin)).await;
+        assert_eq!(
+            anonymous.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
+        if mutating {
+            let no_csrf = send(&app, with_headers(method, path, body.clone(), &with_auth)).await;
+            assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN, "{method} {path}");
+        }
+    }
+    assert!(!root.path().join("x").exists());
 }

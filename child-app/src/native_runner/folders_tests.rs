@@ -16,6 +16,12 @@ fn policy(roots: &[&Path]) -> Policy {
     }
 }
 
+/// 範囲外の拒否は error 種別の frame で、理由は構造化して載る。
+fn assert_outside(frame: &Frame, error_kind: &str) {
+    assert_eq!(frame.envelope.kind, error_kind);
+    assert_eq!(frame.payload().unwrap()["reason"], "outside_roots");
+}
+
 async fn run(operation: Operation, policy: &Policy, payload: Value) -> Result<Frame, String> {
     let (tx, mut rx) = mpsc::channel(4);
     folders::run(&tx, 7, policy, operation, &payload)
@@ -74,24 +80,24 @@ async fn folder_list_intersects_policy_roots() {
 
     // 要求 root だけに入る親ディレクトリは policy 外なので拒否する。
     for path in [&base, &other] {
-        let err = run(
+        let denied = run(
             Operation::FolderList,
             &policy,
             json!({"path":path,"roots":roots}),
         )
         .await
-        .unwrap_err();
-        assert!(err.contains("outside"), "{err}");
+        .unwrap();
+        assert_outside(&denied, "folder_list_error");
     }
     // policy root にだけ入るパス (要求 root に無い) も拒否する。
-    let err = run(
+    let denied = run(
         Operation::FolderList,
         &policy,
         json!({"path":allowed,"roots":[other]}),
     )
     .await
-    .unwrap_err();
-    assert!(err.contains("outside"), "{err}");
+    .unwrap();
+    assert_outside(&denied, "folder_list_error");
 
     // 両方に入るパスは列挙でき、path 無しは交差した root 自体を返す。
     let listed = run(
@@ -112,14 +118,14 @@ async fn folder_list_intersects_policy_roots() {
     assert_eq!(top["directories"][0]["path"], json!(allowed));
 
     // 作成も同じ交差を使う。
-    let err = run(
+    let denied = run(
         Operation::FolderCreate,
         &policy,
         json!({"path":other.join("new"),"roots":roots}),
     )
     .await
-    .unwrap_err();
-    assert!(err.contains("outside"), "{err}");
+    .unwrap();
+    assert_outside(&denied, "folder_create_error");
     let created = run(
         Operation::FolderCreate,
         &policy,
