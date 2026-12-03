@@ -230,7 +230,7 @@ await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete
     await page.locator('[data-selection="model"]').click();
     const modelDialog = page.getByRole("dialog", { name: "Model" });
     await modelDialog.getByLabel("Search models").fill(chatAlias);
-    await modelDialog.getByRole("button", { name: chatAlias, exact: true }).first().click();
+    await modelDialog.getByRole("radio", { name: chatAlias, exact: true }).first().click();
 
     const messageBox = page.getByLabel("Message", { exact: true });
     const sendBtn = page.locator("button.chat-send-btn");
@@ -260,7 +260,7 @@ await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete
     await go(chatRoute);
 
     await page.locator("article.chat-msg--assistant .chat-msg-meta").first().waitFor({ timeout: chatTimeoutMs });
-    await page.locator("button.chat-send-btn", { hasText: /^Send$/ }).waitFor({ timeout: chatTimeoutMs });
+    await page.locator("button.chat-send-btn[aria-label=\"Send\"]").waitFor({ timeout: chatTimeoutMs });
     const firstBubble = page.locator("article.chat-msg--assistant .chat-msg-bubble").first();
     assert.equal(await firstBubble.locator(".error").count(), 0, "navigating away and back did not fail the turn");
     const firstText = (await firstBubble.textContent() || "").trim();
@@ -276,11 +276,11 @@ await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete
     const secondTurnRes = await secondTurnResPromise;
     assert.equal(secondTurnRes.status(), 200, "second detached turn returned HTTP 200");
 
-    const stopBtn = page.locator("button.chat-send-btn", { hasText: /^Stop$/ });
+    const stopBtn = page.locator("button.chat-send-btn[aria-label=\"Stop\"]");
     await stopBtn.waitFor({ timeout: chatTimeoutMs });
     await stopBtn.click();
 
-    await page.locator("button.chat-send-btn", { hasText: /^Send$/ }).waitFor({ timeout: chatTimeoutMs });
+    await page.locator("button.chat-send-btn[aria-label=\"Send\"]").waitFor({ timeout: chatTimeoutMs });
     const secondBubble = page.locator("article.chat-msg--assistant").nth(1).locator(".chat-msg-bubble");
     await secondBubble.waitFor();
     assert.match(await secondBubble.textContent() || "", /Stopped/, "stopped turn displays Stopped");
@@ -292,10 +292,10 @@ await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete
     );
 
     // 3. Delete the conversation and verify it stays gone after a page reload.
-    const deleteBtn = page.locator(".chat-delete-slot button");
+    await page.getByRole("button", { name: "Conversation actions" }).click();
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    const deleteBtn = page.getByRole("alertdialog").getByRole("button", { name: "Confirm delete", exact: true });
     await deleteBtn.waitFor();
-    await deleteBtn.click();
-    await page.locator(".chat-delete-slot button", { hasText: /^Confirm delete$/ }).waitFor();
     const deleteResPromise = page.waitForResponse(
       (res) => res.url().includes(`/admin/sessions/${encodeURIComponent(createdKey)}`) && res.request().method() === "DELETE",
       { timeout: chatTimeoutMs },
