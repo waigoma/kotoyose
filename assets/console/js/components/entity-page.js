@@ -102,6 +102,11 @@ export async function entityPage(main, context, options) {
     ? tagControls({ tagsByName, view, onChange: (next) => { view = next; tagViews.set(route, next); drawList(); } })
     : null;
   if (tagBar) view = tagBar.view;
+  else if (tagViews.has(route)) {
+    // No tag bar to undo a saved filter (the last tag was removed, or tags failed to load): start from the default view.
+    tagViews.delete(route);
+    view = { tags: [], group: false, sort: TAG_SORT_KEY.NAME };
+  }
   drawList();
   append(main, [
     pageHeader({ title, subtitle, actions: [...headerActions, newLink("btn btn-primary")] }),

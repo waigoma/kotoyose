@@ -712,6 +712,20 @@ test("tag_view_survives_opening_an_entry: the filter, grouping and sort come bac
   assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta", "delta", "gamma"]);
 });
 
+test("a_saved_filter_without_tags_resets: when no tags of the kind remain, the list is not left filtered with no chip to undo it", async () => {
+  api.tags = tagsAnswer({ toolset: { alpha: ["prod"], beta: [] } });
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  let main = await mount(renderToolsets, config, []);
+  await button("prod", main).fire("click");
+  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha"]);
+  api.tags = tagsAnswer({ toolset: { alpha: [], beta: [] } });
+  main = await mount(renderToolsets, config, []);
+  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta"], "with no tags left the saved filter is dropped");
+  api.tags = tagsAnswer({ toolset: { alpha: ["prod"], beta: [] } });
+  main = await mount(renderToolsets, config, []);
+  assert.equal(button("prod", main).getAttribute("aria-pressed"), "false", "the dropped filter does not come back");
+});
+
 test("alias_tags_field_saves_after_the_alias: new aliases start empty and the field follows Advanced", async () => {
   const calls = [];
   api.putAlias = async (name) => calls.push(["alias", name]);
