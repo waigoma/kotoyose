@@ -30,6 +30,7 @@ mod chat_guard;
 mod chat_headers;
 mod chat_prepare;
 mod chat_response;
+mod chat_selection;
 mod chat_settings;
 mod chat_start;
 pub(crate) mod mcp_status;

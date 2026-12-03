@@ -25,8 +25,10 @@ pub async fn client(
     principal: ApiKeyPrincipal,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<ChatCompletionRequest>,
+    Json(mut body): Json<ChatCompletionRequest>,
 ) -> Result<Response, AppError> {
+    // 組み合わせと承認の上書きは Console (管理 API) だけが使える。
+    body.selection = None;
     execute(
         state,
         Some(principal.policy),
@@ -67,7 +69,7 @@ pub(super) async fn execute(
     policy: Option<ClientPolicy>,
     owner: String,
     headers: HeaderMap,
-    body: ChatCompletionRequest,
+    mut body: ChatCompletionRequest,
     delivery: Delivery,
 ) -> Result<Response, AppError> {
     // 現行 TurnRequest に token 上限を渡す契約がないため、指定を黙って無視しない。
@@ -84,6 +86,11 @@ pub(super) async fn execute(
         ));
     }
     let mut config = state.config.read().await.clone();
+    // 管理 API の組み合わせは、保存されない一時 alias として複製した設定にだけ加える。
+    let composition = match policy {
+        None => super::chat_selection::apply(&mut config, &mut body)?,
+        Some(_) => super::chat_selection::Composition::Named,
+    };
     expand_host_alias_paths(&mut config);
     if let Some(policy) = &policy
         && config.pools.contains_key(&body.model)
@@ -101,6 +108,7 @@ pub(super) async fn execute(
         delivery,
         config,
         names,
+        composition,
     })
     .await
 }

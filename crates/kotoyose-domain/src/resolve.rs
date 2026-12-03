@@ -1,6 +1,6 @@
 use crate::{
     Alias, ApprovalMode, Compose, ConfigV2, Connection, DomainError, Driver, Engine,
-    approval::{ApprovalPolicy, DEFAULT_PRESET, PresetId},
+    approval::{ApprovalPolicy, DEFAULT_PRESET, PresetId, effort_steps},
 };
 use std::collections::BTreeMap;
 
@@ -144,6 +144,18 @@ pub fn combination_alias(
         approval: ApprovalMode::Auto,
         ..Alias::default()
     })
+}
+
+/// engine が受け付ける effort かどうか。engine に段階の指定がなければ接続 driver の既定段階を使う。
+pub fn engine_offers_effort(config: &ConfigV2, engine: &str, effort: &str) -> bool {
+    let Some(engine_def) = config.engines.get(engine) else {
+        return false;
+    };
+    if engine_def.efforts.is_empty() {
+        engine_driver(config, engine).is_some_and(|driver| effort_steps(driver).contains(&effort))
+    } else {
+        engine_def.efforts.iter().any(|offered| offered == effort)
+    }
 }
 
 /// 一時 alias 名を返す。承認プリセットの選択は名前に含めない。

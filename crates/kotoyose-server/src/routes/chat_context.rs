@@ -1,4 +1,4 @@
-use super::chat_headers::Delivery;
+use super::{chat_headers::Delivery, chat_selection::Composition};
 use crate::state::AppState;
 use axum::http::HeaderMap;
 use kotoyose_domain::{ClientPolicy, ConfigV2};
@@ -14,6 +14,7 @@ pub(super) struct ExecutionContext {
     pub delivery: Delivery,
     pub config: ConfigV2,
     pub names: Vec<String>,
+    pub composition: Composition,
 }
 
 pub(super) fn extract_prompt_text(messages: &[kotoyose_protocol::ChatMessage]) -> String {

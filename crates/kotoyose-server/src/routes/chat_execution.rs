@@ -92,6 +92,7 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
                 &execution.config,
                 &record,
                 &execution.body,
+                &execution.composition,
             )
             .await
             {
@@ -177,6 +178,7 @@ async fn admit(
         &execution.config,
         &record,
         &execution.body,
+        &execution.composition,
     )
     .await?;
     candidates.fixed_conversation = Some(conversation);

@@ -1,6 +1,6 @@
-use super::chat_candidates::Selection;
+use super::{chat_candidates::Selection, chat_selection::Composition};
 use crate::{error::AppError, state::AppState};
-use kotoyose_domain::ConfigV2;
+use kotoyose_domain::{ConfigV2, approval::PresetId};
 use kotoyose_storage::{InteractionRecord, SessionSettingsPatch};
 
 const REASONING_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -15,29 +15,64 @@ pub(super) async fn save_console_settings(
     config: &ConfigV2,
     record: &InteractionRecord,
     body: &kotoyose_protocol::ChatCompletionRequest,
+    composition: &Composition,
 ) -> Result<(), AppError> {
     if policy.is_none()
         && let Some(key) = &record.conversation_key
     {
         state
             .sessions
-            .patch_session_settings(key, &console_patch(config, body))
+            .patch_session_settings(key, &console_patch(config, body, composition))
             .await?;
     }
     Ok(())
 }
 
-/// 送られた項目だけを保存対象にする。compose alias で実行したターンは、その名前付き Place を記録する。
+/// 送られた項目だけを保存対象にする。組み合わせの形で、alias と engine・toolset・place を入れ替える。
 fn console_patch(
     config: &ConfigV2,
     body: &kotoyose_protocol::ChatCompletionRequest,
+    composition: &Composition,
 ) -> SessionSettingsPatch {
-    SessionSettingsPatch {
+    let selection = body.selection.clone().unwrap_or_default();
+    let mut patch = SessionSettingsPatch {
         cwd: body.cwd.clone().map(Some),
         reasoning_effort: body.reasoning_effort.clone().map(Some),
-        place: alias_place(config, &body.model).map(Some),
+        project: selection.project.map(Some),
+        approval: selection.approval.map(|preset| Some(preset_name(preset))),
         ..Default::default()
+    };
+    match composition {
+        Composition::Named => {
+            // alias モードでは engine・toolset を使わない。名前付き Place の記録は従来どおり。
+            if Selection::for_model(config, &body.model) == Selection::Alias {
+                patch.alias = Some(Some(body.model.clone()));
+            }
+            patch.engine = Some(None);
+            patch.toolset = Some(None);
+            patch.place = alias_place(config, &body.model).map(Some);
+        }
+        Composition::Adhoc {
+            engine,
+            toolset,
+            place,
+        } => {
+            patch.alias = Some(None);
+            patch.engine = Some(Some(engine.clone()));
+            patch.toolset = Some(toolset.clone());
+            patch.place = Some(Some(place.clone()));
+        }
     }
+    patch
+}
+
+/// 承認プリセットの保存名。設定と同じ表記 (kebab-case) を使う。
+fn preset_name(preset: PresetId) -> String {
+    serde_json::to_value(preset)
+        .expect("preset serializes")
+        .as_str()
+        .expect("preset serializes as a string")
+        .to_owned()
 }
 
 /// compose alias の名前付き Place を記録する。pool は実行候補が後で確定し、
