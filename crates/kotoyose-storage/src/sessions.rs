@@ -19,7 +19,7 @@ pub use resume_key::ResumeKey;
 mod session_delete;
 #[path = "session_settings.rs"]
 mod session_settings;
-pub use session_settings::SessionSettings;
+pub use session_settings::{SessionSettings, SessionSettingsPatch};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -102,6 +102,7 @@ pub struct SessionSummary {
     pub last_seen_at: DateTime<Utc>,
     pub total_tokens_in: i64,
     pub total_tokens_out: i64,
+    pub project: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionDetail {
@@ -561,6 +562,7 @@ impl SessionRepository {
         let last = &rows[rows.len() - 1];
         let key = first.conversation_key.clone().unwrap_or_default();
         let custom = self.get_session_title(&key).await?;
+        let project = self.get_session_settings(&key).await?.project;
         let native = rows.iter().rev().find_map(|r| {
             r.metadata
                 .get("session_title")
@@ -592,6 +594,7 @@ impl SessionRepository {
                 .iter()
                 .map(|r| i64::from(r.tokens_out.unwrap_or(0)))
                 .sum(),
+            project,
         })
     }
     /// キー指定時は集計・検索の両方をそのキーだけに限定する。None は管理用の全件一覧。

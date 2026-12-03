@@ -19,6 +19,14 @@ SELECT pg_advisory_xact_lock(hashtextextended('kotoyose-schema', 0));
                 reasoning_effort TEXT,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
+            ALTER TABLE kotoyose.session_settings
+                ADD COLUMN IF NOT EXISTS project TEXT,
+                ADD COLUMN IF NOT EXISTS alias TEXT,
+                ADD COLUMN IF NOT EXISTS engine TEXT,
+                ADD COLUMN IF NOT EXISTS toolset TEXT,
+                ADD COLUMN IF NOT EXISTS place TEXT,
+                ADD COLUMN IF NOT EXISTS approval TEXT,
+                ADD COLUMN IF NOT EXISTS approval_grants TEXT[] NOT NULL DEFAULT '{}';
             CREATE TABLE IF NOT EXISTS kotoyose.sessions (
                 conversation_key  TEXT PRIMARY KEY,
                 claude_session_id TEXT NOT NULL,

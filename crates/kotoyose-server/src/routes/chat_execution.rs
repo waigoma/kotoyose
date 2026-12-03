@@ -89,6 +89,7 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
             if let Err(error) = super::chat_settings::save_console_settings(
                 &execution.state,
                 execution.policy.as_ref(),
+                &execution.config,
                 &record,
                 &execution.body,
             )
@@ -173,6 +174,7 @@ async fn admit(
     super::chat_settings::save_console_settings(
         &execution.state,
         execution.policy.as_ref(),
+        &execution.config,
         &record,
         &execution.body,
     )

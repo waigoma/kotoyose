@@ -260,11 +260,12 @@ async fn delete_session_removes_rows() {
     }
     repo.set_session_title(&key, Some("title")).await.unwrap();
     for effort in ["low", "high"] {
-        repo.set_session_settings(
+        repo.patch_session_settings(
             &key,
-            &SessionSettings {
-                cwd: Some("/tmp".into()),
-                reasoning_effort: Some(effort.into()),
+            &SessionSettingsPatch {
+                cwd: Some(Some("/tmp".into())),
+                reasoning_effort: Some(Some(effort.into())),
+                ..Default::default()
             },
         )
         .await

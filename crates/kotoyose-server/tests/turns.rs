@@ -393,11 +393,11 @@ async fn non_detached_v1_behaviour_unchanged() {
     let app = build_router(state.clone());
     state
         .sessions
-        .set_session_settings(
+        .patch_session_settings(
             "conversation",
-            &kotoyose_storage::SessionSettings {
-                cwd: None,
-                reasoning_effort: Some("low".into()),
+            &kotoyose_storage::SessionSettingsPatch {
+                reasoning_effort: Some(Some("low".into())),
+                ..Default::default()
             },
         )
         .await
@@ -824,10 +824,9 @@ async fn settings_saved_from_console_turn() {
         request("GET", "/admin/sessions/conversation", Value::Null, None),
     )
     .await;
-    assert_eq!(
-        json_body(detail).await["settings"],
-        json!({"cwd":"/tmp","reasoning_effort":"high"})
-    );
+    let settings = json_body(detail).await["settings"].clone();
+    assert_eq!(settings["cwd"], "/tmp");
+    assert_eq!(settings["reasoning_effort"], "high");
 }
 
 #[tokio::test]

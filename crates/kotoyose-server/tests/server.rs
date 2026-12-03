@@ -871,10 +871,8 @@ async fn session_settings_put_validates_and_delete_clears_settings() {
                 true,
             )
         };
-        assert_eq!(
-            send(&app, put("max")).await.status(),
-            StatusCode::NO_CONTENT
-        );
+        let saved = body_json(send(&app, put("max")).await).await;
+        assert_eq!(saved["settings"]["reasoning_effort"], "max");
         assert_eq!(
             send(&app, put("invalid")).await.status(),
             StatusCode::BAD_REQUEST
@@ -883,7 +881,11 @@ async fn session_settings_put_validates_and_delete_clears_settings() {
         let before = body_json(send(&app, admin("GET", &path, None, false)).await).await;
         assert_eq!(
             before["settings"],
-            json!({"cwd":"/unchecked/../cwd","reasoning_effort":"max"})
+            json!({
+                "cwd":"/unchecked/../cwd","reasoning_effort":"max",
+                "project":null,"alias":null,"engine":null,"toolset":null,
+                "place":null,"approval":null,"approval_grants":[]
+            })
         );
         assert_eq!(
             send(&app, admin("DELETE", &path, None, true))
@@ -894,7 +896,11 @@ async fn session_settings_put_validates_and_delete_clears_settings() {
         let after = body_json(send(&app, admin("GET", &path, None, false)).await).await;
         assert_eq!(
             after["settings"],
-            json!({"cwd":null,"reasoning_effort":null})
+            json!({
+                "cwd":null,"reasoning_effort":null,
+                "project":null,"alias":null,"engine":null,"toolset":null,
+                "place":null,"approval":null,"approval_grants":[]
+            })
         );
         assert_eq!(after["turns"], json!([]));
     }

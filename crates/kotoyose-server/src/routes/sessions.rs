@@ -273,31 +273,37 @@ fn live_status(status: Status) -> Option<Status> {
 pub(crate) struct SettingsBody {
     conversation_key: String,
     #[serde(flatten)]
-    settings: kotoyose_storage::SessionSettings,
+    patch: kotoyose_storage::SessionSettingsPatch,
 }
 
+/// 送られた項目だけを更新し、更新後の設定全体を返す。
 pub(crate) async fn put_session_settings(
     _admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
     Json(body): Json<SettingsBody>,
-) -> Result<StatusCode, AppError> {
+) -> Result<Json<Value>, AppError> {
     if body.conversation_key.trim().is_empty() {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
             "conversation_key must not be empty",
         ));
     }
-    if super::chat_settings::invalid_effort(body.settings.reasoning_effort.as_deref()) {
+    let effort = body
+        .patch
+        .reasoning_effort
+        .as_ref()
+        .and_then(|effort| effort.as_deref());
+    if super::chat_settings::invalid_effort(effort) {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
             "invalid reasoning_effort",
         ));
     }
-    state
+    let settings = state
         .sessions
-        .set_session_settings(&body.conversation_key, &body.settings)
+        .patch_session_settings(&body.conversation_key, &body.patch)
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(json!({ "settings": settings })))
 }
 
 fn admin_conversation_key(key: Option<Path<String>>, uri: Uri) -> String {
