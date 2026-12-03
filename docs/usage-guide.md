@@ -141,6 +141,29 @@ MCP の `headers` / `env` の値には `secret:NAME` を書けます。
 実行時に Secrets から解決し、解決した値は出力から除去します。
 Console の MCPs では、接続確認 (保存前の定義も可)、名前変更 (参照している alias も更新)、選択したキーの Secrets への移行ができます。
 
+### Sources (取り込み元)
+
+Console の `Sources` (`#/sources`) で、外部の skill や plugin を Library へ取り込み、取り込み元を追跡できます。取り込んだ skill は管理型になり、Skills の一覧に取り込み元のチップが付きます。
+
+| 種類 | 指定するもの |
+| --- | --- |
+| GitHub | `owner/repo`、任意で tag・branch・commit とサブフォルダ。私有リポジトリは token の Secret 名 |
+| Claude marketplace | `.claude-plugin/marketplace.json` を持つ場所 (GitHub またはローカルフォルダ) と、その中の plugin |
+| npm | パッケージ名と任意の版 (または dist-tag)、サブフォルダ |
+| Local folder | Host から読めるフォルダ |
+
+`Add source` で種類を選び、`Preview` で内容を確認してから取り込みます。名前が既存の skill や別の取り込み元と衝突するものは、改名してから取り込みます。
+
+- **token の Secret**: 私有リポジトリは、Secrets に登録した GitHub token の名前を指定して取得します (`git` コマンドは使いません)。token は `api.github.com` にだけ送り、エラー表示やログには出しません。token が無い・誤っている場合は「repository not found or private: set a token secret」と表示します。
+- **接続先**: `api.github.com`、`codeload.github.com`、`registry.npmjs.org` だけに HTTPS で接続します。ローカルフォルダには、Library のリンク型と同じ制限 (Kotoyose のデータ領域・`/proc`・資格情報のディレクトリは不可) がかかります。
+- **取り込めるファイル**: 1 ファイル 512 KiB まで、1 skill あたり 256 ファイル、深さ 8 までの UTF-8 ファイルです。リンク・特殊ファイル・上限を超えるものはプレビューに「除外」として表示し、取り込みません。npm は tarball を取得するだけで、install script の実行も依存パッケージの導入もしません。
+- **plugin の MCP は下書き**: plugin に含まれる MCP サーバーは、MCPs に `Draft` として表示されます。どの alias にも接続されず、起動もされません。警告 (Secret に置換した `${NAME}`、置換できない `${VAR}`、`${CLAUDE_PLUGIN_ROOT}`、`npx` / `uvx` / `node` など runtime が必要なコマンド) を読んで確認し、`Enable…` で MCP として登録します。不要な下書きは破棄できます。
+- **更新の確認**: 自動では更新しません。`Check` (1 件) または `Check all for updates` を押したときだけ取得元を調べ、`Up to date` / `Update available` / `Check failed: <理由>` と確認時刻を表示します。branch や最新版を追跡する場合は新しい版、tag や commit に固定した場合は固定先の変化を確認します。`Update` は差分をプレビューしてから適用し、Library で編集済みの skill があるときは `Keep my version` か `Overwrite` を選びます。取得元から消えた skill は追跡対象から外れるだけで、Library の本文は消えません。
+- **手動登録した MCP の出所**: MCP の詳細で npm または GitHub の出所を宣言すると、同じ `Check` で更新を確認できます。宣言だけで、MCP の定義は書き換えません。
+- **取り込まないもの**: plugin の commands、agents、hooks、output styles、LSP servers、依存パッケージの導入は行いません。プレビューに対象外として表示します。
+- **忘れる**: `Forget source` は取り込み元の記録を消すだけで、取り込んだ skill や有効化した MCP は残ります (管理型の skill として使い続けられます)。
+- **保存先**: 記録は PostgreSQL の `kotoyose.library_sources` に保存します。PostgreSQL を設定していないとメモリにだけ保持され、再起動で失われます。
+
 ## Console UI とクライアント接続
 
 HTTP 接続先 (既定ポート `8000`) の `/admin/ui` を開きます。

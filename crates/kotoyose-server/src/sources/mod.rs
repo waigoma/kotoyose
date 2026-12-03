@@ -155,8 +155,15 @@ pub(crate) async fn follow_rename(state: &AppState, kind: ItemKind, old: &str, n
         Ok::<(), AppError>(())
     }
     .await;
-    if result.is_err() {
-        tracing::warn!("failed to follow source item rename");
+    if let Err(err) = result {
+        // 名前と種別だけを記録する (Secret や URL は含まれない)。
+        tracing::warn!(
+            kind = ?kind,
+            old,
+            new,
+            status = %err.status,
+            "failed to follow source item rename"
+        );
     }
 }
 

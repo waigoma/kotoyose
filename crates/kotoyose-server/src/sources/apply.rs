@@ -313,19 +313,19 @@ pub(crate) async fn update(
     }
     let mut writes = Vec::new();
     for skill in &skills {
+        let def = SkillDef {
+            path: None,
+            description: skill.candidate.description.clone(),
+        };
         if keep(skill.name) {
+            // 手元の編集は残す (Library は書かない)。保存途中で落ちて config から欠けていれば定義だけ戻す。
+            next.skills.entry(skill.name.to_owned()).or_insert(def);
             continue;
         }
         if !owned.contains(skill.name) {
             items.push(skill_item(skill));
         }
-        next.skills.insert(
-            skill.name.to_owned(),
-            SkillDef {
-                path: None,
-                description: skill.candidate.description.clone(),
-            },
-        );
+        next.skills.insert(skill.name.to_owned(), def);
         writes.push(library_write(state, skill).await?);
     }
     next.validate()?;

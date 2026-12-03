@@ -215,6 +215,28 @@ async fn update_keep_preserves_local_edit() {
 }
 
 #[tokio::test]
+async fn update_keep_restores_a_kept_skill_missing_from_config() {
+    let state = state(None);
+    let record = install(&state, &[("alpha", "v1")], vec![], &[]).await;
+    edit_locally(&state, "alpha").await;
+    // 書き込み途中で落ちた状態: レコードはあるが config にスキルが無い。
+    state.config.write().await.skills.remove("alpha");
+    update(
+        &state,
+        &record.id,
+        &[("alpha", "v2")],
+        vec![],
+        &[],
+        Some(apply::LocalChanges::Keep),
+    )
+    .await
+    .unwrap();
+    assert!(state.config.read().await.skills.contains_key("alpha"));
+    // 手元の編集は Library に残る。
+    assert_eq!(skill_text(&state, "alpha").await, "local edit");
+}
+
+#[tokio::test]
 async fn update_overwrite_replaces_local_edit() {
     let state = state(None);
     let record = install(&state, &[("alpha", "v1")], vec![], &[]).await;

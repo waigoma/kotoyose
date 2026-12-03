@@ -4,6 +4,7 @@ mod sources_common;
 
 use axum::{Router, http::StatusCode, routing::get};
 use kotoyose_domain::{ConfigV2, McpServer};
+use kotoyose_sources::model::{CheckResult, GithubSpec, SourceSpec, UpdateState};
 use kotoyose_sources::{SourceClient, policy::Endpoints};
 use kotoyose_storage::LibraryKind;
 use serde_json::{Value, json};
@@ -372,6 +373,32 @@ async fn check_all_saves_each_result_and_survives_a_failing_source() {
 }
 
 #[tokio::test]
+async fn check_all_records_a_failed_check_over_a_stale_success() {
+    let (state, app) = app();
+    // Secret が無いので確認はエラーになる。以前の成功結果が残っている。
+    let origin = SourceSpec::Github(GithubSpec {
+        repo: "o/r".into(),
+        reference: None,
+        path: None,
+        token_secret: Some("absent".into()),
+    });
+    let mut stale = record("stale", origin, vec![]);
+    stale.last_check = Some(CheckResult {
+        checked_at: chrono::Utc::now() - chrono::Duration::days(1),
+        state: UpdateState::UpToDate,
+    });
+    store(&state, &stale).await;
+
+    let (status, body) = call_empty(&app, "POST", "/admin/sources/check").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["checks"]["stale"]["state"], "unknown");
+    let saved = state.source_store.get("stale").await.unwrap().unwrap();
+    let last = &saved.record["last_check"]["state"];
+    assert_eq!(last["state"], "unknown");
+    assert!(last["reason"].as_str().is_some_and(|r| !r.is_empty()));
+}
+
+#[tokio::test]
 async fn check_of_unknown_source_is_404() {
     let (_state, app) = app();
     let (status, _) = call_empty(&app, "POST", "/admin/sources/nope/check").await;
@@ -665,4 +692,25 @@ async fn mutations_require_csrf() {
     // どれも何も変えていない。
     let (_, list) = get_json(&app, "/admin/sources").await;
     assert_eq!(list["sources"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn mutations_require_admin_login() {
+    let (state, app) = app_requiring_login();
+    for (method, path, body) in [
+        ("POST", "/admin/sources", Some(json!({}))),
+        ("POST", "/admin/sources/check", Some(json!({}))),
+        ("DELETE", "/admin/sources/x", None),
+        (
+            "PUT",
+            "/admin/mcp-origins/srv",
+            Some(json!({"origin": {"kind": "npm", "package": "pkg"}})),
+        ),
+        ("DELETE", "/admin/mcp-origins/srv", None),
+    ] {
+        // CSRF ヘッダーがあっても、ログインしていなければ 401。
+        let (status, _) = call(&app, method, path, body, true).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+    }
+    assert!(state.source_store.list().await.unwrap().is_empty());
 }

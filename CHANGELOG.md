@@ -34,6 +34,15 @@ UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 - **ツールの入出力と差分**: `TurnEvent::ToolCall` に `input`、`TurnEvent::ToolResult` に `output`（テキスト・差分・`truncated` フラグ）、`TurnEvent::Usage` に `context_tokens` / `context_window` を追加しました。全文字列は既存の `output_guard` による伏せ字処理とサイズ上限（入力・出力の各文字列 64 KiB、シリアライズ済み入力・差分それぞれの合計 256 KiB）を適用し、ライブ表示と履歴表示の両方で差分・折りたたみ付き出力を描画します。Child の上限を超えるフレームはツールの詳細を省略して実行を続けます。`timeline.js` のイベント照合キー不整合と `thinking_delta` の分割表示も修正しました。
 - **テキストブロック境界**: `TurnEvent::TextDelta` に任意フィールド `block` を追加し、拡張ストリームではブロック切替時に `event: kotoyose` の `text_block_start` フレームを配信します。`/v1/chat/completions` の標準 OpenAI チャンク形式は従来どおり変わりません。
 
+### Library の取り込み元 (Sources, v2.2 T4)
+
+- **取り込み元の追跡**: Console に `Sources` ページ (`#/sources`) を追加しました。GitHub (公開・私有リポジトリのサブフォルダ)、Claude marketplace (`.claude-plugin/marketplace.json` のプラグイン)、npm パッケージ、ローカルフォルダから skill と MCP の下書きを取り込めます。取り込んだ skill は管理型の skill になり、取り込み元の記録 (取得した版・各 skill のダイジェスト) を `kotoyose.library_sources` に保存します。Skills / MCPs の一覧には取り込み元のチップを表示し、手動で登録した MCP にも npm / GitHub の出所を宣言できます。
+- **新しいテーブル `kotoyose.library_sources`**: 取り込み元の記録を保存する PostgreSQL のテーブルです。起動時に `CREATE TABLE IF NOT EXISTS` で作成します。既存のテーブルは変更しません。PostgreSQL を設定していない場合、記録はメモリにだけ保持され、再起動で失われます (Console に警告を表示します)。`2.1.x` へ戻した場合、このテーブルは使われずに残ります。
+- **接続先**: Kotoyose が接続するのは `api.github.com`、`codeload.github.com`、`registry.npmjs.org` (いずれも HTTPS・443 番ポート、公開 IP アドレスのみ) です。リダイレクト先も同じ許可規則で検査します。GitHub の token (Secrets の名前で指定) は `api.github.com` にだけ送ります。`git` / `npm` / `node` は実行せず、取得した内容も実行しません。npm は registry から tarball を取得するだけで、install script の実行も依存パッケージの導入もしません。
+- **自動更新はしない**: 更新の有無は Console の `Check` / `Check all for updates` を押したときにだけ確認します。タイマーによる定期確認も自動適用もありません。結果 (最新 / 更新あり / 版未固定 / 確認失敗) は確認時刻とともに記録に残ります。更新は手動の `Update` で、Library で編集済みの skill がある場合は `Keep` (手元の版を残す) か `Overwrite` を選びます。
+- **plugin の MCP は下書き**: marketplace の plugin に含まれる MCP サーバーは設定へ入れず、取り込み元の記録に下書きとして保存します。Console の MCPs にも `Draft` として表示され、警告 (`${VAR}` の置換、runtime が必要なコマンドなど) を確認して `Enable` した時点で初めて MCP になります。どの alias にも接続されません。
+- **取り込まないもの**: plugin の commands / agents / hooks / output styles / LSP servers、skill 以外のファイル種別 (リンク・特殊ファイル・UTF-8 でないファイル・大きすぎる/深すぎるファイル) は取り込みません。プレビューに一覧を表示します。
+
 ## 2.1.0 (2026-12-02)
 
 隔離実行の境界をプロンプトにも正しく伝えるようにし、隔離実行の認証は Kotoyose 専用の `config_dir` を標準にしました。Child のローカル画面は Console と同じ部品で作り直しています。Linux 向けには Host のビルド済みバイナリを配布し、Host と Child を musl の静的リンクにしました。設定ファイル名が変わるため、更新前に「破壊的変更」を確認してください。

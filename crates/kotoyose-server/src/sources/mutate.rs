@@ -61,6 +61,8 @@ pub(crate) async fn update(
         .as_ref()
         .is_some_and(|origin| origin.identity() != record.origin.identity())
     {
+        // identity() は reference と token_secret を見ない。ここは取り違え防止の簡易確認で、
+        // 取得元の拘束は record.origin での取得と verify_origin が担う。厳密にしなくてよい。
         return Err(AppError::new(
             StatusCode::CONFLICT,
             "origin does not match the source",
@@ -137,18 +139,21 @@ pub(crate) async fn check(state: &AppState, id: &str) -> Result<CheckView, AppEr
     Ok(CheckView::from(&result))
 }
 
-/// 全記録を順に確認する。1 件の失敗 (取得元の消失など) は Unknown として返し、残りを続ける。
+/// 全記録を順に確認する。1 件の失敗 (取得元の消失など) は Unknown として返して記録にも残し、残りを続ける。
 pub(crate) async fn check_all(state: &AppState) -> Result<BTreeMap<String, CheckView>, AppError> {
     let mut checks = BTreeMap::new();
     for record in load_all(state).await? {
-        let outcome = match run_check(state, &record).await {
-            Ok(result) => save_check(state, &record, &result).await.map(|()| result),
-            Err(err) => Err(err),
+        let result = match run_check(state, &record).await {
+            Ok(result) => result,
+            Err(err) => CheckResult {
+                checked_at: chrono::Utc::now(),
+                state: UpdateState::Unknown { reason: err.detail },
+            },
         };
-        let result = outcome.unwrap_or_else(|err| CheckResult {
-            checked_at: chrono::Utc::now(),
-            state: UpdateState::Unknown { reason: err.detail },
-        });
+        // 保存に失敗しても (確認中に記録が変わった等) 結果は返し、残りの確認を続ける。
+        if let Err(err) = save_check(state, &record, &result).await {
+            tracing::warn!(status = %err.status, "failed to save a source check result");
+        }
         checks.insert(record.id, CheckView::from(&result));
     }
     Ok(checks)

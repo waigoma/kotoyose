@@ -1,8 +1,4 @@
 //! sources_api / sources_mutations_api で共有するテスト補助。
-#![allow(
-    dead_code,
-    reason = "each test binary uses a different subset of the helpers"
-)]
 
 use axum::{
     Router,
@@ -63,10 +59,24 @@ pub fn app_with(
     (state.clone(), build_router(state))
 }
 
+/// 管理者認証を有効にしたアプリ (認証ヘッダーの無いリクエストは通らない)。
+#[allow(dead_code, reason = "used by only one of the test binaries")]
+pub fn app_requiring_login() -> (Arc<AppState>, Router) {
+    let state = AppState::new(
+        ConfigV2::default(),
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", Some("test-token".into())),
+        None,
+    );
+    (state.clone(), build_router(state))
+}
+
 pub fn app() -> (Arc<AppState>, Router) {
     app_with(ConfigV2::default(), None, None)
 }
 
+#[allow(dead_code, reason = "used by only one of the test binaries")]
 pub fn app_against(fake: &Fake) -> (Arc<AppState>, Router) {
     let client = SourceClient::new(Endpoints::loopback(&fake.base));
     app_with(ConfigV2::default(), Some(client), None)
@@ -124,12 +134,14 @@ pub fn local(root: &Path) -> Value {
     json!({"kind": "local", "path": root.to_str().unwrap()})
 }
 
+#[allow(dead_code, reason = "used by only one of the test binaries")]
 pub fn local_spec(root: &Path) -> SourceSpec {
     SourceSpec::Local(LocalSpec {
         path: root.to_str().unwrap().into(),
     })
 }
 
+#[allow(dead_code, reason = "used by only one of the test binaries")]
 pub fn record(id: &str, origin: SourceSpec, items: Vec<ItemRef>) -> SourceRecord {
     SourceRecord {
         id: id.into(),
@@ -150,6 +162,7 @@ pub fn record(id: &str, origin: SourceSpec, items: Vec<ItemRef>) -> SourceRecord
     }
 }
 
+#[allow(dead_code, reason = "used by only one of the test binaries")]
 pub fn skill_item(name: &str, digest: Option<&str>) -> ItemRef {
     ItemRef {
         kind: ItemKind::Skill,
@@ -158,6 +171,7 @@ pub fn skill_item(name: &str, digest: Option<&str>) -> ItemRef {
     }
 }
 
+#[allow(dead_code, reason = "used by only one of the test binaries")]
 pub async fn store(state: &AppState, record: &SourceRecord) {
     state
         .source_store
@@ -184,6 +198,7 @@ pub async fn put_skill(state: &AppState, name: &str, text: &str) {
         .unwrap();
 }
 
+#[allow(dead_code, reason = "used by only one of the test binaries")]
 pub fn digest_of(text: &str) -> String {
     let mut tree = kotoyose_sources::tree::FileTree::default();
     tree.insert("SKILL.md".into(), text.as_bytes().to_vec());
