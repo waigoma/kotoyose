@@ -331,7 +331,13 @@ for (const [key, value, forks] of [
     let preview;
     let fork;
     api.handoffPreview = async (body) => { preview = body; return {}; };
-    api.continueSession = async (body) => { fork = body; return { conversation_key: "chat:forked" }; };
+    api.continueSession = () => assert.fail("Fork must stream");
+    api.chatStream = async (body) => {
+      fork = body;
+      const sse = createControlledSse();
+      sse.close();
+      return sse.response;
+    };
     await chip(key).fire("click");
     await button(value).fire("click");
     assert.equal(send().textContent, forks ? "Fork & Send" : "Send");
@@ -489,6 +495,7 @@ composerTest("folder_picker_recent_and_browse", async () => {
   await chip("folder").fire("click");
   await flush();
   assert.ok(button("C:/win/recent"));
+  assert.equal(button("Browse…").getAttribute("aria-label"), "Browse folders on win");
   await button("Browse…").fire("click");
   await flush();
   assert.deepEqual(calls, [["win", null]]);
@@ -533,13 +540,14 @@ composerTest("folder_picker_creates_folder_and_reopens_it", async () => {
   await flush();
   await button("New folder").fire("click");
   const input = main.querySelectorAll("input").find((n) => n.getAttribute("aria-label") === "New folder name");
-  input.value = "notes";
+  input.value = "..";
   await button("Create").fire("click");
   await flush();
   assert.ok(main.querySelectorAll("p").some((p) => p.textContent === "Name already exists"));
+  input.value = "notes";
   await button("Create").fire("click");
   await flush();
-  assert.deepEqual(calls, [["win", "C:\\work\\notes"], ["win", "C:\\work\\notes"]]);
+  assert.deepEqual(calls, [["win", "C:\\work\\.."], ["win", "C:\\work\\notes"]]);
   assert.ok(main.querySelectorAll("p").some((p) => p.textContent === "C:\\work\\notes"));
 }, { engine: "sol", place: "win" });
 
@@ -551,8 +559,7 @@ test("approval_card_allow_for_session", async () => {
   const card = buildApprovalCard(event, async (...args) => {
     calls.push(args);
     if (calls.length === 1) throw new Error("Session approval rejected");
-  }, { adminConsole: true });
-  assert.equal(action(buildApprovalCard(event, () => {})), undefined);
+  });
   assert.ok(action(card));
   await action(card).fire("click");
   assert.ok(card.querySelectorAll("span").some((n) => n.textContent === "Session approval rejected"));
@@ -586,7 +593,41 @@ composerTest("header_menu_keyboard_navigation_and_escape", async () => {
   await key(menu, "ArrowDown");
   await key(menu, "ArrowDown");
   assert.equal(document.activeElement, button("Move to project"));
+  await key(menu, "End");
+  assert.equal(document.activeElement, button("Delete"));
+  await key(menu, "Home");
+  assert.equal(document.activeElement, button("Rename"));
   await key(menu, "Escape");
   assert.equal(trigger.getAttribute("aria-expanded"), "false");
   assert.equal(document.activeElement, trigger);
+});
+
+composerTest("folder_picker_focuses_typed_path_without_browse", async () => {
+  const place = catalog.places[0];
+  const browse = place.browse;
+  place.browse = "none";
+  try {
+    await chip("folder").fire("click");
+    assert.equal(button("Browse…"), undefined);
+    assert.equal(document.activeElement.getAttribute("aria-label"), "Folder path");
+  } finally {
+    place.browse = browse;
+  }
+});
+
+test("header_menu_registered_move_and_outside_pointer", async () => {
+  const { mountConversation } = await load("pages/chat/conversation.js");
+  const chat = { conversationKey: "chat:selection" };
+  mountConversation(chat);
+  const trigger = chat.headerMenu.querySelector("button");
+  const move = () => chat.headerMenu.querySelectorAll("button").find((b) => b.textContent === "Move to project");
+  const calls = [];
+  chat.registerMoveToProject((key) => calls.push(key));
+  await trigger.fire("click");
+  assert.equal(move().getAttribute("aria-disabled"), null);
+  await move().fire("click");
+  assert.deepEqual(calls, ["chat:selection"]);
+  await trigger.fire("click");
+  await document.fire("pointerdown", { target: main });
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
 });

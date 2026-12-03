@@ -31,6 +31,12 @@ export function newConversationKey() {
   return `chat:${raw}`;
 }
 
+export function handoffBlockedReason(preview) {
+  return preview.policy_blocked_reason || (preview.allowed === false
+    ? preview.message || preview.detail || preview.error || ""
+    : null);
+}
+
 export function parseRoute(rest) {
   if (!rest || rest.length === 0) return { conversationKey: null, provider: null, runtimeSessionId: null };
   return {

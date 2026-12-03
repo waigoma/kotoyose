@@ -3,7 +3,7 @@ import { el } from "../../core/dom.js";
 import { mountHeaderMenu } from "./header-menu.js";
 import { confirmDialog } from "../../components/confirm.js";
 import { errorLine } from "../../components/states.js";
-import { executionsHref, replaceChatHash } from "./helpers.js";
+import { executionsHref, handoffBlockedReason, replaceChatHash } from "./helpers.js";
 import { formatBytes } from "./attachments.js";
 import { TURN_EVENTS_STATE } from "./session-events.js";
 import { renderHistoricalTurn } from "./timeline.js";
@@ -35,6 +35,13 @@ export function mountConversation(chat) {
       && (previous.mode !== mode || previous.name !== name || (mode === SELECTION_MODE.COMPOSE && previous.place !== place)));
   };
 
+  chat.handoffPreviewBody = (fields = requestFields(chat.selection)) => ({
+    source_conversation_key: chat.conversationKey,
+    source_provider: chat.sourceProvider,
+    source_runtime_session_id: chat.sourceRuntimeSessionId,
+    ...fields,
+  });
+
   chat.syncHandoffBanner = async function() {
     const rev = ++handoffRevision;
     chat.forkBlockedReason = null;
@@ -54,16 +61,12 @@ export function mountConversation(chat) {
     chat.scrollToBottomIfPinned?.();
     if (typeof api.handoffPreview !== "function") return;
     try {
-      const preview = await api.handoffPreview({
-        source_conversation_key: chat.conversationKey,
-        source_provider: chat.sourceProvider,
-        source_runtime_session_id: chat.sourceRuntimeSessionId,
-        ...requestFields(chat.selection),
-      });
+      const preview = await api.handoffPreview(chat.handoffPreviewBody());
       if (!chat.isAlive() || rev !== handoffRevision) return;
-      if (preview.policy_blocked_reason) {
-        chat.forkBlockedReason = preview.policy_blocked_reason;
-        detail.replaceChildren(errorLine(preview.policy_blocked_reason));
+      const blocked = handoffBlockedReason(preview);
+      if (blocked !== null) {
+        chat.forkBlockedReason = blocked;
+        detail.replaceChildren(errorLine(blocked));
       } else {
         detail.textContent = `${preview.handoff_turns_included}/${preview.handoff_turns_total} turns · ${formatBytes(preview.preview_bytes)}${preview.handoff_truncated ? " · truncated" : ""}`;
       }
@@ -85,11 +88,11 @@ export function mountConversation(chat) {
     try {
       await api.deleteSession(key);
       turnStore.forget(key);
+      if (chat.isAlive()) void chat.loadSessions();
       if (!chat.isAlive() || chat.conversationKey !== key) return;
       chat.deleting = false;
       replaceChatHash();
       chat.resetToNewChat();
-      void chat.loadSessions();
     } catch (err) {
       if (chat.isAlive()) chat.errorArea.replaceChildren(errorLine(err.message));
     } finally {

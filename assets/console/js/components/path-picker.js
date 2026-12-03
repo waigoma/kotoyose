@@ -9,7 +9,7 @@ import { el } from "../core/dom.js";
  * @param {(path: string) => Promise<object>} [options.loader] lists one path as `{ current, parent, entries }` (or
  *   `directories` / `files`; `truncated` adds a note). Defaults to the host's file browser.
  * @param {{ label: string, path: string }|null} [options.recover] the recovery button, or null to show the error alone
- * @param {boolean} [options.fromStart] render a standalone browse button that opens at start
+ * @param {"input"|"place"} [options.mode] layout and initial path for the browser
  * @param {(path: string) => unknown} [options.onChoose] handle selection outside the picker
  * @param {string} [options.chooseLabel] label for selecting the current directory
  * @param {(path: string, reload: (path: string) => Promise<void>|undefined) => HTMLElement} [options.folderActions]
@@ -19,15 +19,16 @@ import { el } from "../core/dom.js";
  */
 export function pathPicker(input, {
   directories = false, start = "", loader = (path) => api.browse(path),
-  onChoose = null, chooseLabel = "Choose this directory", fromStart = false, folderActions = null,
+  onChoose = null, chooseLabel = "Choose this directory", mode = "input", folderActions = null,
   recover = { label: "Go to home directory", path: "~" }, title = "Server file browser", browseWhere = "server paths",
 } = {}) {
-  const label = input.getAttribute("aria-label");
+  const label = input?.getAttribute("aria-label");
   const browse = el("button", {
     class: "btn btn-sm", type: "button", "aria-expanded": "false",
-    "aria-label": label ? `Browse ${browseWhere} for ${label}` : null,
+    "aria-label": mode === "place" ? `Browse folders on ${browseWhere}`
+      : label ? `Browse ${browseWhere} for ${label}` : null,
   }, "Browse…");
-  const location = el("p", { class: "file-path mono", "aria-label": fromStart ? "Current folder" : null });
+  const location = el("p", { class: "file-path mono", "aria-label": mode === "place" ? "Current folder" : null });
   const status = el("p", { class: "hint", role: "status" });
   const entries = el("div", { class: "path-picker-entries" });
   const panel = el("section", {
@@ -70,7 +71,7 @@ export function pathPicker(input, {
       location.textContent = current || "";
       status.textContent = items.length === 0 ? "This directory is empty." : (data.truncated ? "The list is truncated. Type a path to go further." : "");
       const controls = [
-        fromStart && current ? button("Roots", () => load(start)) : null,
+        mode === "place" && current ? button("Roots", () => load(start)) : null,
         data.parent ? button("Parent directory", () => load(data.parent)) : null,
         directories && current ? button(chooseLabel, () => choose(current)) : null,
         ...items.filter((entry) => entry.is_dir || !directories).map((entry) => entry.is_dir
@@ -106,7 +107,7 @@ export function pathPicker(input, {
     }
     panel.hidden = false;
     browse.setAttribute("aria-expanded", "true");
-    if (fromStart) return load(start);
+    if (mode === "place") return load(start);
     const typed = input.value.trim();
     const slash = typed.lastIndexOf("/");
     const parent = slash >= 0 ? typed.slice(0, slash) || "/" : "";
@@ -130,7 +131,7 @@ export function pathPicker(input, {
     buttons[Math.max(0, Math.min(next, buttons.length - 1))]?.focus();
   });
   return el("div", { class: "path-picker" },
-    fromStart ? browse : el("div", { class: "inline-form" }, input, browse), panel);
+    mode === "place" ? browse : el("div", { class: "inline-form" }, input, browse), panel);
 }
 
 export function pathField(label, input, { wide = false, hint, ...pickerOptions } = {}) {

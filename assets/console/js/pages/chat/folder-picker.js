@@ -31,10 +31,6 @@ function newFolderControl(place, current, load) {
   async function submit() {
     const name = input.value.trim();
     if (!name || create.disabled) return;
-    if (name === "." || name === ".." || /[/\\]/.test(name)) {
-      status.textContent = "Enter a folder name";
-      return;
-    }
     const separator = /\\/.test(current) ? "\\" : "/";
     const path = /[/\\]$/.test(current) ? current + name : current + separator + name;
     create.disabled = input.disabled = true;
@@ -76,17 +72,21 @@ export function folderPicker({ selection, catalog }, apply) {
   const input = el("input", { type: "text", class: "input", "aria-label": "Folder path", value: selection.folder ?? "" });
   const applyPath = () => choose(input.value);
   onEnter(input, applyPath);
-  return [
-    place && el("div", { class: "chat-selection-group" }, "Recent folders"),
-    recent, status,
-    canBrowse && pathPicker(input, {
-      directories: true, start: "", fromStart: true, recover: null,
-      loader: placeFolderLoader(place.name), title: `Folders on ${place.name}`, browseWhere: place.name,
-      chooseLabel: "Use this folder", onChoose: choose,
-      folderActions: (path, load) => newFolderControl(place.name, path, load),
-    }),
-    note && el("p", { class: "hint" }, note),
-    el("div", { class: "inline-form" }, input,
-      el("button", { type: "button", class: "btn btn-sm", onclick: applyPath }, "Apply")),
-  ];
+  const browser = canBrowse ? pathPicker(null, {
+    directories: true, mode: "place", recover: null,
+    loader: placeFolderLoader(place.name), title: `Folders on ${place.name}`, browseWhere: place.name,
+    chooseLabel: "Use this folder", onChoose: choose,
+    folderActions: (path, load) => newFolderControl(place.name, path, load),
+  }) : null;
+  return {
+    initialFocus: browser?.querySelector("button") ?? input,
+    placement: "roomiest",
+    content: [
+      place && el("div", { class: "chat-selection-group" }, "Recent folders"),
+      recent, status, browser,
+      note && el("p", { class: "hint" }, note),
+      el("div", { class: "inline-form" }, input,
+        el("button", { type: "button", class: "btn btn-sm", onclick: applyPath }, "Apply")),
+    ],
+  };
 }

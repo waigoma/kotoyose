@@ -94,7 +94,7 @@ function buildMessageInput(chat, addFiles) {
     const hasContent = Boolean(chat.textarea.value.trim() || chat.attachments.length);
     sendBtn.textContent = chat.shouldForkOnSend() ? "Fork & Send" : "Send";
     sendBtn.className = "btn btn-primary chat-send-btn";
-    sendBtn.disabled = Boolean(chat.deleting || chat.loadingSelection) || !chat.requestModel() || !reasonLine.hidden || !hasContent || blockedByImage || Boolean(chat.forkBlockedReason);
+    sendBtn.disabled = Boolean(chat.deleting || chat.loadingSelection) || !chat.requestModel() || !reasonLine.hidden || !hasContent || blockedByImage || chat.forkBlockedReason != null;
   };
 
   chat.textarea.addEventListener("input", () => {

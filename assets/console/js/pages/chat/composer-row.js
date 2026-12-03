@@ -52,13 +52,16 @@ function enginePicker(chat, apply) {
   });
   renderList();
   const steps = effortStepsFor(catalog, selection.alias ?? selection.engine);
-  return [
-    search, list,
-    hidden ? el("p", { class: "small muted" }, `${hidden === 1 ? "1 provider needs" : `${hidden} providers need`} a login on ${machine}`) : null,
-    steps.length ? el("div", { class: "chat-selection-effort", role: "radiogroup", "aria-label": "Reasoning effort" },
-      el("span", { class: "muted" }, "Effort"),
-      steps.map((step) => option(step, selection.effort === step, () => apply(chooseEffort, step)))) : null,
-  ];
+  return {
+    initialFocus: search,
+    content: [
+      search, list,
+      hidden ? el("p", { class: "small muted" }, `${hidden === 1 ? "1 provider needs" : `${hidden} providers need`} a login on ${machine}`) : null,
+      steps.length ? el("div", { class: "chat-selection-effort", role: "radiogroup", "aria-label": "Reasoning effort" },
+        el("span", { class: "muted" }, "Effort"),
+        steps.map((step) => option(step, selection.effort === step, () => apply(chooseEffort, step)))) : null,
+    ],
+  };
 }
 
 const PICKERS = {
@@ -87,7 +90,11 @@ export function mountSelectionRow(chat, onChange) {
 
   function positionPopup() {
     const { panel, slot } = active;
-    if (globalThis.matchMedia?.("(max-width: 640px)").matches) return;
+    // CSS owns the mobile breakpoint and switches the popup to a fixed bottom sheet.
+    if (globalThis.getComputedStyle?.(panel)?.position === "fixed") {
+      panel.style.removeProperty("left");
+      return;
+    }
     const anchor = slot.getBoundingClientRect?.();
     if (!anchor) return;
     const stage = row.closest(".chat-stage").getBoundingClientRect();
@@ -99,7 +106,7 @@ export function mountSelectionRow(chat, onChange) {
     panel.style.setProperty("--chat-popup-width", `${Math.max(0, rightBound - leftBound)}px`);
     panel.style.maxHeight = "";
     const { width, height } = panel.getBoundingClientRect();
-    const openBelow = (active.key === "folder" || height > above) && below > above;
+    const openBelow = (active.placement === "roomiest" || height > above) && below > above;
     const availableHeight = openBelow ? below : above;
     panel.style.maxHeight = `min(380px, 50vh, ${Math.max(0, availableHeight)}px)`;
     panel.style.top = openBelow ? "calc(100% + 8px)" : "auto";
@@ -138,8 +145,8 @@ export function mountSelectionRow(chat, onChange) {
       return onChange(next);
     };
     const options = PICKERS[key](chat, apply);
-    const content = key === "engine" || key === "folder" ? options
-      : el("div", { role: "radiogroup", "aria-label": TITLES[key] }, options);
+    const { initialFocus, placement } = options;
+    const content = options.content ?? el("div", { role: "radiogroup", "aria-label": TITLES[key] }, options);
     const panel = el("div", { class: "chat-selection-popup", role: "dialog", "aria-label": TITLES[key], tabindex: "-1" },
       el("strong", {}, TITLES[key]), content);
     panel.addEventListener("keydown", (event) => {
@@ -163,13 +170,13 @@ export function mountSelectionRow(chat, onChange) {
       if (active?.panel === panel && event.relatedTarget && !slot.contains(event.relatedTarget)) dismiss();
     });
     slot.append(panel);
-    active = { key, chip, panel, slot };
+    active = { placement, chip, panel, slot };
     positionPopup();
     document.addEventListener("pointerdown", onOutsidePointer, true);
     globalThis.addEventListener?.("resize", positionPopup);
     chip.setAttribute("aria-expanded", "true");
     const enabled = Array.from(panel.querySelectorAll("button")).filter((button) => !button.disabled);
-    ((key === "folder" ? enabled[0] : panel.querySelector("input")) ?? enabled.find((button) => button.getAttribute("aria-checked") === "true") ?? enabled[0] ?? panel).focus();
+    (initialFocus ?? panel.querySelector("input") ?? enabled.find((button) => button.getAttribute("aria-checked") === "true") ?? enabled[0] ?? panel).focus();
   }
 
   for (const key of Object.keys(TITLES)) {

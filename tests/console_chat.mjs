@@ -115,24 +115,25 @@ await flush();
 assert.deepEqual(approvalCalls, [["req-42", "allow_once"]]);
 cleanup1();
 
-// 2. Imported session opens with fork banner & submits via continueSession
+// 2. Imported session opens with fork banner & streams a fork
 api.sessionDetail = async () => ({
   title: "Imported Session",
   custom_title: null,
   turns: [{ id: 7, prompt: "Old question", response: "Old answer", model: "local-claude" }],
 });
-api.handoffPreview = async () => ({
+const forkPreviews = [];
+let forkPreview = {};
+api.handoffPreview = async (body) => (forkPreviews.push(body), {
+  handoff_summary: "Old context",
   handoff_turns_included: 1,
   handoff_turns_total: 1,
   preview_bytes: 512,
   handoff_truncated: false,
   policy_blocked_reason: null,
+  ...forkPreview,
 });
 const continueCalls = [];
-api.continueSession = async (body) => {
-  continueCalls.push(body);
-  return { conversation_key: "fork:new-1", response: "Forked reply" };
-};
+api.continueSession = async (body) => { continueCalls.push(body); };
 
 main.replaceChildren();
 const cleanup2 = await renderChat(main, { config, rest: ["import:claude:abc", "claude", "abc"] });
@@ -141,14 +142,36 @@ assert.ok(main.textContent.includes("Imported conversation"));
 const sendBtn = main.querySelectorAll("button").find((b) => b.textContent === "Fork & Send");
 assert.ok(sendBtn, "Expected Fork & Send button on imported session");
 const ta2 = main.querySelectorAll("textarea")[0];
-ta2.value = "Continue this";
-await ta2.fire("input");
-await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
-await flush();
-assert.equal(continueCalls.length, 1);
-assert.equal(continueCalls[0].source_conversation_key, "import:claude:abc");
-assert.equal(continueCalls[0].message, "Continue this");
-assert.ok(main.textContent.includes("Forked reply"));
+async function submitFork() {
+  ta2.value = "Continue this";
+  await ta2.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+}
+for (const denial of [
+  { policy_blocked_reason: "Transfer denied by policy" },
+  { allowed: false, detail: "Transfer disabled by server" },
+]) {
+  forkPreview = denial;
+  await submitFork();
+  assert.equal(continueCalls.length, 0);
+  assert.equal(streamCalls.length, 1);
+  assert.ok(main.textContent.includes(denial.policy_blocked_reason ?? denial.detail));
+}
+forkPreview = {};
+await submitFork();
+assert.equal(continueCalls.length, 0);
+assert.equal(streamCalls.length, 2);
+assert.deepEqual(forkPreviews.slice(1), Array(3).fill(forkPreviews[0]));
+assert.equal(forkPreviews[0].source_conversation_key, "import:claude:abc");
+const fork = streamCalls[1];
+assert.match(fork.opts.conversationKey, /^chat:/);
+assert.notEqual(fork.opts.conversationKey, streamCalls[0].opts.conversationKey);
+assert.equal(fork.body.messages[0].content, "Previous conversation:\nOld context\n\nContinue this");
+assert.ok(historyUrls.at(-1).endsWith(encodeURIComponent(fork.opts.conversationKey)));
+assert.ok(main.textContent.includes("Continue this"));
+assert.ok(!main.textContent.includes("Old context"));
+assert.ok(main.querySelectorAll("button").some((b) => b.textContent === "Allow for this session"));
 cleanup2();
 
 // 3. Loaded-more sessions and scroll survive navigation before and after refresh.

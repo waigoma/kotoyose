@@ -8,7 +8,6 @@ import { pathListEditor } from "../../components/path-list-editor.js";
 import { folderMenu } from "../chat/selection/folder-model.js";
 import { machineBrowsePhrase, machineFolderTitle } from "./component-model.js";
 
-export { placeFolderLoader };
 
 /**
  * @param {object} options

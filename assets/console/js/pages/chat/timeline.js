@@ -277,15 +277,13 @@ const APPROVAL_DECISION_META = Object.freeze({
 });
 const DEFAULT_DECIDED_META = Object.freeze({ className: "is-decided", label: "Decided", tone: "" });
 
-export function buildApprovalCard(ev, onDecide, { adminConsole = false } = {}) {
+export function buildApprovalCard(ev, onDecide) {
   const status = el("span", { class: "small muted", "aria-live": "polite" }, "Waiting for decision");
   const allowBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "Allow once");
   const rejectBtn = el("button", { type: "button", class: "btn btn-sm btn-quiet-danger" }, "Reject once");
   const headChip = el("span", { class: "chip chip-state" }, dot("warning"), "Approval required");
-  const sessionBtn = adminConsole
-    ? el("button", { type: "button", class: "btn btn-sm", onclick: () => decide("allow_for_session") }, "Allow for this session")
-    : null;
-  const buttons = [allowBtn, sessionBtn, rejectBtn].filter(Boolean);
+  const sessionBtn = el("button", { type: "button", class: "btn btn-sm", onclick: () => decide("allow_for_session") }, "Allow for this session");
+  const buttons = [allowBtn, sessionBtn, rejectBtn];
   const actions = el("div", { class: "chat-approval-actions" }, buttons, status);
   const card = el("div", { class: "chat-approval", role: "region", "aria-label": "Tool approval request" },
     el("div", { class: "chat-approval-head" },
