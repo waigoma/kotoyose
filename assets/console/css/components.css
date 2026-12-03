@@ -312,6 +312,22 @@
   color: var(--text);
 }
 
+/* Tag controls above an entity list (js/components/tag-controls.js): wrapping, multi-select chips. */
+.tag-controls { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.chip-toggle {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline);
+  cursor: pointer;
+}
+.chip-toggle:hover { color: var(--text); }
+.chip-toggle[aria-pressed="true"] {
+  background: var(--raised);
+  border-color: var(--text-3);
+  color: var(--text);
+}
+.tag-group .sub-title { padding: 10px 16px 0; }
+
 .table-scroll { overflow-x: auto; }
 /* ── connect & settings pages ─────────────────────── */
 

@@ -46,7 +46,7 @@ export function tagsField(kind, name, tags = [], { error = null } = {}) {
   const read = () => (error ? [...saved] : editor.read());
   const isChanged = () => !error && JSON.stringify(read()) !== JSON.stringify(saved);
   return {
-    node: fieldGroup("Tags", holder, { hint: error ? null : el("span", { class: "hint" }, "The server stores tags in its own form and shows them back here.") }),
+    node: fieldGroup("Tags", holder, { hint: error ? null : el("span", { class: "hint" }, "Saved tags are shown as the server stores them.") }),
     read,
     isChanged,
     async save(target = name) {

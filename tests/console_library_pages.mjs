@@ -708,3 +708,35 @@ test("MCP header editor offers the prefix hint and saves Bearer references", asy
   await submit();
   assert.deepEqual(puts, [["remote", { type: "http", url: "https://mcp.example/v2", headers: { Authorization: "Bearer secret:team-token" } }]]);
 });
+
+test("MCP tags field saves after the server; a rename whose tag save fails keeps the rename notice, and the retry moves to the new name", async () => {
+  reset();
+  const { ApiError } = await load("core/api.js");
+  const calls = [];
+  let failTags = true;
+  api.secrets = async () => ({ secrets: [] });
+  api.tags = async () => ({ tags: { mcp: { remote: ["a"], local: [] } } });
+  api.renameMcp = async (from, to) => { calls.push(["rename", from, to]); return { name: to, aliases: [] }; };
+  api.putMcp = async (name) => { calls.push(["put", name]); };
+  api.putTags = async (kind, name, tags) => {
+    calls.push(["tags", kind, name, tags]);
+    if (failTags) throw new ApiError(422, "tag 'x' is not allowed");
+    return { tags };
+  };
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  assert.equal(input("Tag 1").value, "a");
+  await type(input("Name"), "remote2");
+  button("+ add tag").click();
+  await type(input("Tag 2"), "x");
+  await submit();
+  assert.match(panel().textContent, /Renamed to remote2/, "the rename notice stays when the tags fail");
+  assert.match(panel().textContent, /tag 'x' is not allowed/);
+  failTags = false;
+  await submit();
+  assert.deepEqual(calls, [
+    ["rename", "remote", "remote2"],
+    ["tags", "mcp", "remote2", ["a", "x"]],
+    ["tags", "mcp", "remote2", ["a", "x"]],
+  ]);
+  assert.equal(location.hash, "#/mcps/remote2", "the retry moves to the new name");
+});

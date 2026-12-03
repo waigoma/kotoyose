@@ -312,12 +312,16 @@ function editor({ context, name, isNew, server, secrets, tags }) {
         throw failure;
       }
       // After a rename the tags follow the new name; a failed tag save keeps the server, and this panel, on `current`.
-      await tagList.save(current);
-      refreshStatus([current]);
-      if (renamed) {
-        flashes.set(current, renameMessage(renamed, current));
-        return { hash: mcpHash(current) };
+      try {
+        await tagList.save(current);
+      } catch (error) {
+        if (renamed) throw new Error(`${renameMessage(renamed, current)} ${error.message}`);
+        throw error;
       }
+      refreshStatus([current]);
+      if (renamed) flashes.set(current, renameMessage(renamed, current));
+      // The server was renamed now or by an earlier save whose tag save failed: the panel moves to the new name.
+      if (current !== name) return { hash: mcpHash(current) };
       return { refresh: SAVED };
     } catch (error) {
       controls.showValueAlert(error.cause || error);
@@ -354,6 +358,7 @@ export async function renderMcps(main, context) {
   beginPage(Object.keys(config.mcps || {}));
   loadStatus();
   const tags = await loadTagsByName("mcp");
+  if (!main.isConnected) return;
   await entityPage(main, context, {
     route: "mcps",
     title: "MCPs",

@@ -134,8 +134,7 @@ async function detailPanel({ main, context, options, name, entry, flash, present
   // Re-read the entry (file list, sizes) and its tags, then redraw the panel, opening `selectPath`.
   const reload = async (selectPath = pane.path, message = null) => {
     openFiles.set(key, selectPath);
-    const next = await api.libraryEntry(kind, name);
-    const freshTags = await loadTagsByName(options.tagKind);
+    const [next, freshTags] = await Promise.all([api.libraryEntry(kind, name), loadTagsByName(options.tagKind)]);
     if (!main.isConnected) return;
     const panel = await detailPanel({ main, context, options, name, entry: next, flash: message, present, tags: freshTags });
     if (panel) present(panel);
@@ -186,10 +185,10 @@ async function detailPanel({ main, context, options, name, entry, flash, present
         current = target;
         openFiles.delete(`${kind}/${from}`);
         openFiles.set(`${kind}/${target}`, pane.path);
-        await tagList.save(target);
-        return { hash: libraryHash(kind, target) };
       }
       await tagList.save(current);
+      // A rename (this save or an earlier one whose tag save failed) moves the panel to the new name.
+      if (current !== name) return { hash: libraryHash(kind, current) };
       openFiles.set(key, pane.path);
       if (described) return { refresh: SAVED };
       // The file list shows sizes, so redraw it after saving a file.
@@ -269,8 +268,7 @@ export async function libraryPage(main, context, options) {
   const { config } = context;
   const { kind } = options;
   const entries = config[kind] || {};
-  const status = await loadLibraryStatus(kind);
-  const tags = await loadTagsByName(options.tagKind);
+  const [status, tags] = await Promise.all([loadLibraryStatus(kind), loadTagsByName(options.tagKind)]);
   if (!main.isConnected) return;
   const storage = status?.storage || null;
   await entityPage(main, context, {

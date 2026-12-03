@@ -15,6 +15,9 @@ import { createDirtyTracker, openPeek } from "./peek.js";
 import { emptyState, errorLine, errorState, loadingState, notice } from "./states.js";
 import { tagControls } from "./tag-controls.js";
 
+// The tag view (filter, grouping, sort) of each collection page, kept while the page is redrawn.
+const tagViews = new Map();
+
 /** The notice a save passes to `refresh`; entityForm shows it next to the save button. */
 export const SAVED = "Saved.";
 
@@ -63,8 +66,9 @@ export async function entityPage(main, context, options) {
   const selected = context.rest?.[0] || null;
   const names = Object.keys(items).sort();
   const newLink = (className) => el("a", { class: className, href: entityHash(route, NEW) }, newLabel);
-  // The view the tag controls report; it lives only in this render, so a save's re-render starts unfiltered.
-  let view = { tags: [], group: false, sort: TAG_SORT_KEY.NAME };
+  // The view the tag controls report. The router redraws the page on every hash change (opening or closing an
+  // entry), so the view is kept per route and the controls restart from it.
+  let view = tagViews.get(route) ?? { tags: [], group: false, sort: TAG_SORT_KEY.NAME };
   const rowFor = (name) => listRow({
     ...row(name, items[name] || {}),
     title: name,
@@ -81,18 +85,23 @@ export async function entityPage(main, context, options) {
       el("h3", { class: "sub-title" }, group.tag),
       el("div", { class: "rows" }, group.names.map(rowFor))));
   };
+  const shownCount = () => {
+    const shown = view.tags.length ? filterByTags(names, tagsByName, view.tags).length : names.length;
+    return shown === names.length ? names.length : `${shown} of ${names.length}`;
+  };
   const listSlot = el("div", { class: "entity-list" });
   const drawList = () => listSlot.replaceChildren(card({
     title: listTitle,
-    count: names.length,
+    count: shownCount(),
     actions: listActions,
     ariaLabel: listLabel,
     flush: true,
     body: listBody(),
   }));
   const tagBar = tagKind && distinctTags(tagsByName).length
-    ? tagControls({ tagsByName, onChange: (next) => { view = next; drawList(); } })
+    ? tagControls({ tagsByName, view, onChange: (next) => { view = next; tagViews.set(route, next); drawList(); } })
     : null;
+  if (tagBar) view = tagBar.view;
   drawList();
   append(main, [
     pageHeader({ title, subtitle, actions: [...headerActions, newLink("btn btn-primary")] }),

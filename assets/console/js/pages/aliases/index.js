@@ -11,10 +11,10 @@ const DEFAULTS = { place: "local", surface: "read", approval: "auto", skills_mod
 
 export async function renderAliases(main, context) {
   const { config, refresh } = context;
-  let children = [];
-  try { children = (await api.children()).children || []; } catch { /* Local aliases remain editable. */ }
-  const { catalog, error } = await loadCatalog();
-  const tags = await loadTagsByName("alias");
+  const loadChildren = async () => {
+    try { return (await api.children()).children || []; } catch { return []; /* Local aliases remain editable. */ }
+  };
+  const [children, { catalog, error }, tags] = await Promise.all([loadChildren(), loadCatalog(), loadTagsByName("alias")]);
   if (!main.isConnected) return;
   await entityPage(main, context, {
     route: "aliases",

@@ -656,6 +656,7 @@ test("a failed tag save after a rename keeps the new name: the retry does not re
   };
   api.tags = tagsAnswer({ prompt: { notes: [] } });
   await mount(renderPrompts, { prompts: { notes: { description: "Notes" } }, skills: {}, aliases: {} }, ["notes"]);
+  location.hash = "";
   await type(control("Name"), "house-notes");
   button("+ add tag").click();
   await type(control("Tag 1"), "x");
@@ -668,4 +669,70 @@ test("a failed tag save after a rename keeps the new name: the retry does not re
     ["tags", "house-notes"],
     ["tags", "house-notes"],
   ], "the entry is renamed once; the retry saves the tags under the name it already has");
+  assert.equal(location.hash, "#/prompts/house-notes", "the retry moves the page to the new name");
+});
+
+test("tag_chips_wrap_and_multi_select: chips sit in a wrapping .chips row; only the Name/Tag sort is a seg-group", async () => {
+  api.tags = tagsAnswer({ toolset: { alpha: ["prod", "db"], beta: ["prod"] } });
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  const main = await mount(renderToolsets, config, []);
+  const row = main.querySelectorAll("div").find((node) => node.attributes["aria-label"] === "Filter by tag");
+  assert.ok(row.className.split(" ").includes("chips"), "the filter chips use the wrapping chips row");
+  assert.ok(!row.className.includes("seg-group"));
+  assert.deepEqual(row.querySelectorAll("button").map((node) => node.textContent), ["db", "prod"]);
+  const groups = main.querySelectorAll("div").filter((node) => node.className.split(" ").includes("seg-group"));
+  assert.deepEqual(groups.map((node) => node.attributes["aria-label"]), ["Sort by"], "seg-group stays for the sort only");
+  await button("prod", main).fire("click");
+  await button("db", main).fire("click");
+  assert.deepEqual(row.querySelectorAll("button").map((node) => node.getAttribute("aria-pressed")), ["true", "true"], "chips multi-select");
+  await button("prod", main).fire("click");
+  await button("db", main).fire("click");
+});
+
+test("tag_view_survives_opening_an_entry: the filter, grouping and sort come back after the page redraws", async () => {
+  api.tags = tagsAnswer({ toolset: { alpha: ["prod", "db"], beta: ["prod"], gamma: [], delta: ["db"] } });
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf(), gamma: toolsetOf(), delta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  let main = await mount(renderToolsets, config, []);
+  await button("prod", main).fire("click");
+  assert.match(main.textContent, /2 of 4/, "a filtered list says how many of the entries it shows");
+  main = await mount(renderToolsets, config, ["beta"]);
+  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta"], "the list behind the panel stays filtered");
+  assert.equal(button("prod", main).getAttribute("aria-pressed"), "true");
+  main = await mount(renderToolsets, config, []);
+  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta"], "closing the panel keeps the filter");
+  await button("Group by tag", main).fire("click");
+  await button("Tag", main).fire("click");
+  main = await mount(renderToolsets, config, ["beta"]);
+  assert.equal(button("Group by tag", main).getAttribute("aria-pressed"), "true");
+  assert.equal(button("Tag", main).getAttribute("aria-pressed"), "true");
+  await button("Group by tag", main).fire("click");
+  await button("Name", main).fire("click");
+  await button("prod", main).fire("click");
+  main = await mount(renderToolsets, config, []);
+  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta", "delta", "gamma"]);
+});
+
+test("alias_tags_field_saves_after_the_alias: new aliases start empty and the field follows Advanced", async () => {
+  const calls = [];
+  api.putAlias = async (name) => calls.push(["alias", name]);
+  api.putTags = async (kind, name, tags) => { calls.push(["tags", kind, name, tags]); return { tags }; };
+  api.tags = tagsAnswer({ alias: { plain: ["fast"], reviewer: ["slow"] } });
+  await mountAlias(aliasConfig, ["new"]);
+  assert.equal(buttonsNamed("+ add tag").length, 1);
+  assert.equal(panel().querySelectorAll("input").filter((node) => /^Tag \d/.test(node.attributes["aria-label"] || "")).length, 0, "a new alias starts without tags");
+  const text = panel().textContent;
+  assert.ok(text.indexOf("Tags") > text.indexOf("Advanced"), "Tags comes after Advanced");
+  await type(control("Name"), "fresh");
+  control("Model").value = "m";
+  button("+ add tag").click();
+  await type(control("Tag 1"), "new");
+  await submit();
+  assert.deepEqual(calls, [["alias", "fresh"], ["tags", "alias", "fresh", ["new"]]]);
+  calls.length = 0;
+  await mountAlias(aliasConfig, ["plain"]);
+  assert.equal(control("Tag 1").value, "fast", "an existing alias shows its stored tags");
+  button("+ add tag").click();
+  await type(control("Tag 2"), "x");
+  await submit();
+  assert.deepEqual(calls.at(-1), ["tags", "alias", "plain", ["fast", "x"]]);
 });
