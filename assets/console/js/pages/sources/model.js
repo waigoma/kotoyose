@@ -85,7 +85,7 @@ function validateNpmVersion(raw) {
   return { value };
 }
 
-function isValidSlug(name) {
+export function isValidSlug(name) {
   return (
     typeof name === "string" &&
     name.length > 0 &&

@@ -49,14 +49,16 @@ function metadataBlock(source) {
 
 function actionsBlock(source, { onChecked, onUpdate, onForgotten }) {
   const status = errorLine();
-  const checkBtn = el("button", { class: "btn", type: "button" }, "Check now");
+  const checkBtn = el("button", { class: "btn", type: "button", "data-source-action": "check" }, "Check now");
   const updateBtn = source.kind === "declared"
     ? null
     : el("button", { class: "btn btn-primary", type: "button" }, "Update…");
+  let forgetBtn = null;
 
   const setBusy = (busy) => {
     checkBtn.disabled = busy;
     if (updateBtn) updateBtn.disabled = busy;
+    if (forgetBtn) forgetBtn.disabled = busy;
   };
 
   checkBtn.addEventListener("click", async () => {
@@ -80,7 +82,7 @@ function actionsBlock(source, { onChecked, onUpdate, onForgotten }) {
     });
   }
 
-  const forgetBtn = confirmButton({
+  forgetBtn = confirmButton({
     label: "Forget source",
     confirmLabel: "Confirm forget",
     status,
@@ -126,12 +128,17 @@ function draftCard(source, draft, { onDraftEnabled, onDraftDiscarded }) {
   const status = errorLine();
   const summary = mcpServerSummary(draft.server);
   const warnings = Array.isArray(draft.warnings) ? draft.warnings : [];
-  const nameInput = textInput(draft.name, { "aria-label": "Enable as" });
+  const nameInput = textInput(draft.name, {
+    "aria-label": `Enable ${draft.name} as`,
+    "data-source-draft-input": draft.name,
+  });
   const enableBtn = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "Enable");
+  let discardBtn = null;
 
   const setBusy = (busy) => {
     enableBtn.disabled = busy;
     nameInput.disabled = busy;
+    if (discardBtn) discardBtn.disabled = busy;
   };
 
   enableBtn.addEventListener("click", async () => {
@@ -152,7 +159,7 @@ function draftCard(source, draft, { onDraftEnabled, onDraftDiscarded }) {
     }
   });
 
-  const discardBtn = confirmButton({
+  discardBtn = confirmButton({
     label: "Discard",
     confirmLabel: "Confirm discard",
     className: "btn btn-sm btn-quiet-danger",
