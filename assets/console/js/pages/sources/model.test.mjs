@@ -3,14 +3,24 @@ import test from "node:test";
 
 import { api } from "../../core/api.js";
 import {
+  applyCheckAllResults,
+  applyCheckResult,
+  applyDraftDiscarded,
+  applyDraftEnabled,
   buildOrigin,
   installBody,
   itemIndex,
+  itemRoute,
+  itemsSummary,
+  mcpServerSummary,
   originLabel,
   parseGithubInput,
   parseNpmInput,
   selectionConflicts,
   selectionFromPreview,
+  sortSources,
+  sourceLabel,
+  updateBadge,
   updateBody,
   updateLabel,
 } from "./model.js";
@@ -324,4 +334,87 @@ test("api Sources endpoints issue expected methods, paths, and bodies", async ()
   } finally {
     globalThis.fetch = prevFetch;
   }
+});
+
+test("itemsSummary formats singular and plural skill, MCP, and draft counts", () => {
+  assert.equal(
+    itemsSummary({
+      items: [
+        { kind: "skill", name: "a" },
+        { kind: "skill", name: "b" },
+        { kind: "mcp", name: "m1" },
+      ],
+      drafts: [{ name: "d1" }],
+    }),
+    "2 skills · 1 MCP · 1 draft",
+  );
+  assert.equal(
+    itemsSummary({
+      items: [{ kind: "skill", name: "only" }, { kind: "mcp", name: "m1" }, { kind: "mcp", name: "m2" }],
+      drafts: [{ name: "d1" }, { name: "d2" }],
+    }),
+    "1 skill · 2 MCPs · 2 drafts",
+  );
+  assert.equal(itemsSummary({ items: [], drafts: [] }), "No items");
+  assert.equal(itemsSummary(null), "No items");
+});
+
+test("mcpServerSummary formats stdio commands and http/sse URLs", () => {
+  assert.equal(mcpServerSummary({ type: "stdio", command: "npx", args: ["-y", "@mcp/fs"] }), "npx -y @mcp/fs");
+  assert.equal(mcpServerSummary({ command: "my-mcp" }), "my-mcp");
+  assert.equal(mcpServerSummary({ type: "http", url: "https://mcp.example/v1" }), "https://mcp.example/v1");
+  assert.equal(mcpServerSummary({ type: "sse", url: "https://mcp.example/sse" }), "https://mcp.example/sse");
+  assert.equal(mcpServerSummary(null), "");
+});
+
+test("updateBadge maps updateLabel tones to statusChip tones and preserves title", () => {
+  assert.deepEqual(updateBadge(null), { tone: "", label: "Not checked", title: null });
+  assert.deepEqual(updateBadge({ state: "up_to_date" }), { tone: "positive", label: "Up to date", title: null });
+  assert.deepEqual(updateBadge({ state: "available", latest: "v2.0" }), {
+    tone: "warning",
+    label: "Update available: v2.0",
+    title: null,
+  });
+  assert.deepEqual(updateBadge({ state: "unpinned", latest: "1.2.3" }), {
+    tone: "",
+    label: "Not pinned (latest 1.2.3)",
+    title: null,
+  });
+  assert.deepEqual(updateBadge({ state: "unknown", reason: "rate limited by GitHub; add a token secret" }), {
+    tone: "negative",
+    label: "Check failed: rate limited by GitHub; add a token secret",
+    title: "rate limited by GitHub; add a token secret",
+  });
+});
+
+test("itemRoute, sourceLabel, sortSources, and pure state updaters", () => {
+  assert.equal(itemRoute("skill"), "skills");
+  assert.equal(itemRoute("mcp"), "mcps");
+  assert.equal(itemRoute("other"), null);
+
+  assert.equal(sourceLabel({ id: "s1", label: "github:a/b" }), "github:a/b");
+  assert.equal(sourceLabel({ id: "s1", origin: { kind: "npm", package: "pkg" } }), "npm:pkg");
+  assert.equal(sourceLabel({ id: "s1" }), "s1");
+
+  const list = [
+    { id: "b", label: "npm:z", items: [], drafts: [{ name: "d1" }, { name: "d2" }], check: null },
+    { id: "a", label: "github:a/b", items: [], drafts: [], check: null },
+  ];
+  assert.deepEqual(sortSources(list).map((s) => s.id), ["a", "b"]);
+  assert.deepEqual(list.map((s) => s.id), ["b", "a"], "does not mutate input");
+
+  const checkedOne = applyCheckResult(list, "a", { state: "up_to_date", checked_at: "2026-12-03T00:00:00Z" });
+  assert.equal(checkedOne[1].check.state, "up_to_date");
+  assert.equal(list[1].check, null);
+
+  const checkedAll = applyCheckAllResults(list, { b: { state: "available", latest: "2.0.0" } });
+  assert.equal(checkedAll[0].check.latest, "2.0.0");
+  assert.equal(checkedAll[1].check, null);
+
+  const enabled = applyDraftEnabled(list, "b", "d1", "custom-d1");
+  assert.deepEqual(enabled[0].drafts.map((d) => d.name), ["d2"]);
+  assert.deepEqual(enabled[0].items, [{ kind: "mcp", name: "custom-d1", present: true, modified: false }]);
+
+  const discarded = applyDraftDiscarded(enabled, "b", "d2");
+  assert.deepEqual(discarded[0].drafts, []);
 });

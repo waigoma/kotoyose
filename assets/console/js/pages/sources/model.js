@@ -409,3 +409,107 @@ export function itemIndex(payload) {
     return Object.hasOwn(bucket, name) ? bucket[name] : null;
   };
 }
+
+// 表示用の色調とルート対応表。一覧・詳細ビューはこの表を通して描画する。
+const UPDATE_TONE_MAP = {
+  ok: "positive",
+  warn: "warning",
+  error: "negative",
+  muted: "",
+};
+
+const ITEM_ROUTES = {
+  skill: "skills",
+  mcp: "mcps",
+};
+
+const SERVER_SUMMARIES = {
+  stdio: (server) => [server.command, ...(server.args || [])].filter(Boolean).join(" "),
+  http: (server) => server.url || "",
+  sse: (server) => server.url || "",
+};
+
+/** 取り込み元の表示名。サーバー由来の label を優先し、無ければ origin から組み立てる。 */
+export function sourceLabel(source) {
+  if (!source || typeof source !== "object") return "";
+  return source.label || originLabel(source.origin) || source.id || "";
+}
+
+/** 取り込み元一覧を表示名順に並べ替えた新しい配列を返す。 */
+export function sortSources(sources) {
+  return [...(sources || [])].sort((a, b) => {
+    const cmp = sourceLabel(a).localeCompare(sourceLabel(b));
+    return cmp !== 0 ? cmp : String(a?.id || "").localeCompare(String(b?.id || ""));
+  });
+}
+
+/** `2 skills · 1 MCP · 1 draft` 形式の件数サマリ。 */
+export function itemsSummary(source) {
+  const items = Array.isArray(source?.items) ? source.items : [];
+  const drafts = Array.isArray(source?.drafts) ? source.drafts : [];
+  const skills = items.filter((item) => item?.kind === "skill").length;
+  const mcps = items.filter((item) => item?.kind === "mcp").length;
+  const parts = [];
+  if (skills > 0) parts.push(`${skills} ${skills === 1 ? "skill" : "skills"}`);
+  if (mcps > 0) parts.push(`${mcps} ${mcps === 1 ? "MCP" : "MCPs"}`);
+  if (drafts.length > 0) parts.push(`${drafts.length} ${drafts.length === 1 ? "draft" : "drafts"}`);
+  return parts.length ? parts.join(" · ") : "No items";
+}
+
+/** 下書き MCP サーバーの接続先 (stdio はコマンド+引数、http/sse は URL) を 1 行で返す。 */
+export function mcpServerSummary(server) {
+  if (!server || typeof server !== "object") return "";
+  const kind = server.type || (server.command ? "stdio" : server.url ? "http" : "");
+  const formatter = SERVER_SUMMARIES[kind];
+  return formatter ? formatter(server) : "";
+}
+
+/** `updateLabel` の結果を `statusChip` 向けの `{ tone, label, title }` に変換する。 */
+export function updateBadge(check) {
+  const info = updateLabel(check);
+  return {
+    tone: Object.hasOwn(UPDATE_TONE_MAP, info.tone) ? UPDATE_TONE_MAP[info.tone] : "",
+    label: info.text,
+    title: info.title || null,
+  };
+}
+
+/** アイテム種別 (`skill` / `mcp`) をコンソールのルート名 (`skills` / `mcps`) に変換する。 */
+export function itemRoute(kind) {
+  return Object.hasOwn(ITEM_ROUTES, kind) ? ITEM_ROUTES[kind] : null;
+}
+
+/** 単一チェックの結果を対象ソースへ反映した新しい配列を返す。 */
+export function applyCheckResult(sources, id, check) {
+  return (sources || []).map((source) => (source.id === id ? { ...source, check } : source));
+}
+
+/** 一括チェックの結果 (`{ [id]: CheckView }`) を反映した新しい配列を返す。 */
+export function applyCheckAllResults(sources, checks) {
+  if (!checks || typeof checks !== "object") return [...(sources || [])];
+  return (sources || []).map((source) => (
+    Object.hasOwn(checks, source.id) ? { ...source, check: checks[source.id] } : source
+  ));
+}
+
+/** 下書きを有効化したあとのソース配列 (draft 削除 + MCP アイテム追加) を返す。 */
+export function applyDraftEnabled(sources, sourceId, draftName, enabledName) {
+  return (sources || []).map((source) => {
+    if (source.id !== sourceId) return source;
+    const drafts = (source.drafts || []).filter((draft) => draft.name !== draftName);
+    const items = [...(source.items || [])];
+    if (enabledName && !items.some((item) => item.kind === "mcp" && item.name === enabledName)) {
+      items.push({ kind: "mcp", name: enabledName, present: true, modified: false });
+    }
+    return { ...source, drafts, items };
+  });
+}
+
+/** 下書きを破棄したあとのソース配列を返す。 */
+export function applyDraftDiscarded(sources, sourceId, draftName) {
+  return (sources || []).map((source) => (
+    source.id === sourceId
+      ? { ...source, drafts: (source.drafts || []).filter((draft) => draft.name !== draftName) }
+      : source
+  ));
+}
