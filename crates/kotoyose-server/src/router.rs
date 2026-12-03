@@ -7,7 +7,8 @@ use tower_http::trace::TraceLayer;
 use crate::console;
 use crate::routes::{
     admin_api, admin_components, admin_crud, admin_library, admin_login, admin_mcp,
-    admin_providers, chat, children, declaration_bump, health, sessions, sessions_continue,
+    admin_providers, chat, children, declaration_bump, folders, health, projects, sessions,
+    sessions_continue,
 };
 use crate::state::AppState;
 
@@ -174,6 +175,17 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/admin/places/{name}",
             put(admin_crud::put_place).delete(admin_crud::delete_place),
+        )
+        // 同じ位置のパラメータは `{name}` に揃える (ルータはパラメータ名の衝突を拒否する)。
+        .route(
+            "/admin/places/{name}/folders",
+            get(folders::list).post(folders::create),
+        )
+        .route("/admin/places/{name}/folders/recent", get(folders::recent))
+        .route("/admin/projects", get(projects::list))
+        .route(
+            "/admin/projects/{name}",
+            put(projects::put).delete(projects::delete),
         )
         .route("/admin/aliases", get(admin_crud::aliases))
         .route(

@@ -19,7 +19,9 @@ pub struct PoolRuntimeState {
 
 use kotoyose_domain::ConfigV2;
 use kotoyose_protocol::ProviderDeclaration;
-use kotoyose_storage::{ApiKeyStore, LibraryStore, SecretStore, SessionRepository, StoragePool};
+use kotoyose_storage::{
+    ApiKeyStore, LibraryStore, ProjectStore, SecretStore, SessionRepository, StoragePool,
+};
 use tokio::sync::RwLock;
 
 use crate::auth::{AdminAuthConfig, AdminSessionStore};
@@ -50,6 +52,8 @@ pub struct AppState {
     pub config: Arc<RwLock<ConfigV2>>,
     pub config_path: Option<PathBuf>,
     pub sessions: Arc<SessionRepository>,
+    /// プロジェクト項目。セッションと同じ接続先・同じメモリを使い、削除時の紐付け解除を揃える。
+    pub projects: Arc<ProjectStore>,
     pub api_keys: Arc<ApiKeyStore>,
     /// 管理型 Prompt / Skill の本文。PostgreSQL 未設定時はプロセス内にのみ保持する。
     pub library: Arc<LibraryStore>,
@@ -131,6 +135,7 @@ impl AppState {
         let approvals = Arc::new(ApprovalRegistry::new(Duration::from_secs(
             approval_timeout_seconds,
         )));
+        let sessions = Arc::new(SessionRepository::new(pool.clone()));
         Arc::new(Self {
             login_sessions: Default::default(),
             mcp_status: Default::default(),
@@ -148,7 +153,8 @@ impl AppState {
             turns: Arc::new(crate::turns::TurnRegistry::with_approvals(approvals)),
             config: Arc::new(RwLock::new(config)),
             config_path,
-            sessions: Arc::new(SessionRepository::new(pool.clone())),
+            projects: Arc::new(ProjectStore::new((*sessions).clone())),
+            sessions,
             library: Arc::new(LibraryStore::new(pool.clone())),
             skill_cache_dir: skill_cache_dir(),
             api_keys: Arc::new(ApiKeyStore::new(pool)),

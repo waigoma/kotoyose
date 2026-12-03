@@ -9,6 +9,8 @@ pub(crate) mod admin_library;
 pub(crate) mod admin_mcp;
 pub(crate) mod chat;
 pub(crate) mod children;
+pub(crate) mod folders;
+pub(crate) mod projects;
 pub(crate) mod sessions_continue;
 
 mod transcript;
