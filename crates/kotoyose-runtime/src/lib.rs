@@ -2,6 +2,7 @@
 pub mod approvals;
 pub mod drivers;
 pub mod error;
+pub mod folders;
 mod host_acp;
 pub mod installer;
 pub mod isolation;

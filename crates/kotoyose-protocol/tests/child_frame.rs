@@ -241,3 +241,69 @@ fn text_block_is_backward_and_forward_compatible() {
         matches!(serde_json::from_value::<Legacy>(wire).unwrap(), Legacy::TextDelta { text } if text == "new")
     );
 }
+
+#[test]
+fn folder_frames_roundtrip() {
+    use kotoyose_protocol::{
+        FOLDERS_FEATURE, FolderCreateRequest, FolderCreateResult, FolderEntry, FolderListRequest,
+        FolderListResult, folder_kinds,
+    };
+    assert_eq!(FOLDERS_FEATURE, "folders/1");
+    assert_eq!(folder_kinds::LIST, "folder_list");
+    assert_eq!(folder_kinds::LIST_RESULT, "folder_list_result");
+    assert_eq!(folder_kinds::LIST_ERROR, "folder_list_error");
+    assert_eq!(folder_kinds::LIST_CANCEL, "folder_list_cancel");
+    assert_eq!(folder_kinds::CREATE, "folder_create");
+    assert_eq!(folder_kinds::CREATE_RESULT, "folder_create_result");
+    assert_eq!(folder_kinds::CREATE_ERROR, "folder_create_error");
+    assert_eq!(folder_kinds::CREATE_CANCEL, "folder_create_cancel");
+
+    let list = FolderListRequest {
+        path: None,
+        roots: vec!["/work".into()],
+    };
+    let wire = serde_json::to_value(&list).unwrap();
+    assert_eq!(wire, json!({"roots": ["/work"]}));
+    assert_eq!(
+        serde_json::from_value::<FolderListRequest>(wire).unwrap(),
+        list
+    );
+
+    let result = FolderListResult {
+        path: Some("/work/a".into()),
+        parent: Some("/work".into()),
+        directories: vec![FolderEntry {
+            name: "b".into(),
+            path: "/work/a/b".into(),
+        }],
+        truncated: false,
+    };
+    let frame = encode_frame(
+        3,
+        folder_kinds::LIST_RESULT,
+        &serde_json::to_value(&result).unwrap(),
+    )
+    .unwrap();
+    let back: FolderListResult =
+        serde_json::from_value(decode_frame(&frame).unwrap().payload).unwrap();
+    assert_eq!(back, result);
+
+    let create = FolderCreateRequest {
+        path: "/work/new".into(),
+        roots: vec!["/work".into()],
+    };
+    assert_eq!(
+        serde_json::from_value::<FolderCreateRequest>(serde_json::to_value(&create).unwrap())
+            .unwrap(),
+        create
+    );
+    let created = FolderCreateResult {
+        path: "/work/new".into(),
+        created: true,
+    };
+    assert_eq!(
+        serde_json::from_value::<FolderCreateResult>(serde_json::to_value(&created).unwrap())
+            .unwrap(),
+        created
+    );
+}

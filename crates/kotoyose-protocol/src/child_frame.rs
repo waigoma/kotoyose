@@ -18,6 +18,10 @@ pub const MAX_SKILL_TURN_RECORD: usize = 2 * MAX_RECORD;
 /// これを広告した Child にだけ、turn の `skill_folders` (`[{name, description?, files: {path: content}}]`) と
 /// `skills_mode` (`"index"` / `"inline"`) を送る。広告しない Child には従来の `skills` (`[{name, text}]`) を送る。
 pub const SKILL_FOLDERS_FEATURE: &str = "skill-folders/1";
+/// フォルダ一覧・作成 (`folder_list` / `folder_create`) に応答できることを示す hello の機能名。
+///
+/// これを広告した Child にだけ folder 系フレームを送る。
+pub const FOLDERS_FEATURE: &str = "folders/1";
 /// `skill_folders` に使える JSON の上限。通常レコード分を他の項目に残す。
 pub const MAX_SKILL_FOLDERS_BYTES: usize = MAX_SKILL_TURN_RECORD - MAX_RECORD;
 /// stream 番号の上限。0 は制御、1 は IPC。
@@ -311,4 +315,62 @@ pub struct SessionCollectDone {
     pub redactions_count: u64,
     pub truncations_count: u64,
     pub errors: Vec<String>,
+}
+
+/// folder 系フレームの kind。
+pub mod folder_kinds {
+    pub const LIST: &str = "folder_list";
+    pub const LIST_RESULT: &str = "folder_list_result";
+    pub const LIST_ERROR: &str = "folder_list_error";
+    pub const LIST_CANCEL: &str = "folder_list_cancel";
+    pub const CREATE: &str = "folder_create";
+    pub const CREATE_RESULT: &str = "folder_create_result";
+    pub const CREATE_ERROR: &str = "folder_create_error";
+    pub const CREATE_CANCEL: &str = "folder_create_cancel";
+}
+
+/// `folder_list` の要求。`path` が無ければ `roots` 自体を返す。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderListRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub roots: Vec<String>,
+}
+
+/// 一覧の 1 ディレクトリ。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderEntry {
+    pub name: String,
+    pub path: String,
+}
+
+/// `folder_list_result`。`parent` は root の内側にあるときだけ返す。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderListResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    pub directories: Vec<FolderEntry>,
+    pub truncated: bool,
+}
+
+/// `folder_create` の要求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderCreateRequest {
+    pub path: String,
+    pub roots: Vec<String>,
+}
+
+/// `folder_create_result`。既に在れば `created` は false。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderCreateResult {
+    pub path: String,
+    pub created: bool,
+}
+
+/// `folder_list_error` / `folder_create_error` の payload。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderErrorPayload {
+    pub message: String,
 }
