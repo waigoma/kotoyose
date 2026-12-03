@@ -1,3 +1,4 @@
+import { chatHref } from "../executions/routes.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { mountHeaderMenu } from "./header-menu.js";
@@ -14,7 +15,14 @@ import { requestFields, runTargetForModel, SELECTION_MODE } from "./selection/se
 
 export function mountConversation(chat) {
   const titleNode = el("h1", { class: "chat-title" }, "New chat");
-  chat.titleWrap = el("div", { class: "chat-title-wrap" }, titleNode);
+  const parentLink = el("a", { class: "chat-parent-link small", hidden: true });
+  chat.titleWrap = el("div", { class: "chat-title-wrap" }, titleNode, parentLink);
+  chat.showDelegatedFrom = (parent) => {
+    parentLink.hidden = !parent;
+    parentLink.textContent = parent ? `Delegated from ${parent}` : "";
+    if (parent) parentLink.setAttribute("href", chatHref(parent));
+    else parentLink.removeAttribute("href");
+  };
   chat.settingsMeta = el("div", { class: "chips chat-header-settings", hidden: true });
   chat.execLink = el("a", { class: "btn btn-sm", hidden: true, href: "#/executions" }, "Executions");
   chat.deleting = false;
@@ -145,7 +153,7 @@ export function mountConversation(chat) {
     const save = el("button", { type: "submit", class: "btn btn-sm btn-primary" }, "Save");
     const cancel = el("button", { type: "button", class: "btn btn-sm" }, "Cancel");
     const form = el("form", { class: "chat-rename-form" }, input, save, cancel);
-    const restore = () => { chat.titleWrap.replaceChildren(titleNode); };
+    const restore = () => { chat.titleWrap.replaceChildren(titleNode, parentLink); };
     cancel.addEventListener("click", restore);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -164,7 +172,7 @@ export function mountConversation(chat) {
         save.disabled = cancel.disabled = input.disabled = false;
       }
     });
-    chat.titleWrap.replaceChildren(form);
+    chat.titleWrap.replaceChildren(form, parentLink);
     input.focus();
   }
 
@@ -371,6 +379,7 @@ export function mountConversation(chat) {
     chat.conversationKey = null;
     chat.sourceProvider = null;
     chat.sourceRuntimeSessionId = null;
+    chat.showDelegatedFrom(null);
     chat.sessionTitle = null;
     chat.sessionCustomTitle = null;
     chat.sessionLastModel = null;

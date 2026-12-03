@@ -159,6 +159,8 @@ export async function renderChat(main, { config, rest }) {
         ]);
         if (!chat.isAlive()) return;
         const rawTurns = (detail && detail.turns) || [];
+        chat.showDelegatedFrom(rawTurns.map((turn) => turn.metadata?.parent_conversation_key)
+          .find((key) => typeof key === "string" && key));
         // リロード直後など turnStore がまだ空で進行中ターンを含む場合、syncActiveTurns 完了を待ってから照合する。
         if (!turnStore.get(chat.conversationKey) && rawTurns.some(isInProgressInteraction)) {
           await activeTurnsPromise;

@@ -7,7 +7,7 @@ import { entityForm, entityHash, entityPage, SAVED } from "../../components/enti
 import { checkGroup, field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
 import { usedBySection } from "../../components/used-by.js";
 import { catalogNotice, loadCatalog, placeMatrixSection } from "../library-components/sections.js";
-import { composeUsers, engineBody, engineEffortSteps } from "../library-components/component-model.js";
+import { ENGINE_COST_CHOICES, composeUsers, engineBody, engineEffortSteps } from "../library-components/component-model.js";
 
 export const engineHash = (name) => entityHash("engines", name);
 
@@ -40,6 +40,7 @@ export async function renderEngines(main, context) {
       const provider = textInput(value.provider ?? "", { required: true, "aria-label": "Provider", placeholder: "e.g. claude" });
       const model = textInput(value.model ?? "", { required: true, "aria-label": "Model", placeholder: "model id as the provider names it" });
       const label = textInput(value.label ?? "", { "aria-label": "Label" }, { mono: false });
+      const cost = selectInput(value.cost ?? "", ENGINE_COST_CHOICES, { "aria-label": "Cost" });
       const description = textInput(value.description ?? "", { "aria-label": "Description" }, { mono: false });
       const effort = selectInput(value.effort ?? "", [{ value: "", label: "Default (provider decides)" }, ...steps],
         { "aria-label": "Default effort" });
@@ -54,6 +55,7 @@ export async function renderEngines(main, context) {
           field("Model", model),
           field("Label", label),
           field("Description", description),
+          field("Cost", cost),
           field("Default effort", effort, { hint: hint("Used when an alias or turn does not choose an effort.") }),
           fieldGroup("Allowed efforts", efforts.node, {
             hint: hint(steps.length ? "Leave all unticked to allow every effort the driver offers." : "Choose the effort steps after the engine is saved."),
@@ -75,6 +77,7 @@ export async function renderEngines(main, context) {
             model: model.value.trim(),
             label: label.value,
             description: description.value,
+            cost: cost.value,
             effort: effort.value,
             efforts: efforts.read(),
             context_window: readNumber(contextWindow),

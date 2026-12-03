@@ -2,6 +2,11 @@
 // place can browse); this module only reads the catalog and shapes the PUT bodies from the values the form holds.
 
 /** Where a place's machine is. Isolation is a host choice; a child place is always local to its Child. */
+export const ENGINE_COST_CHOICES = Object.freeze([{ value: "", label: "Unspecified" }, "low", "medium", "high"]);
+export const TEAM_COMPONENTS = Object.freeze([
+  ["engines", "Team engines"], ["toolsets", "Team toolsets"], ["places", "Team places"],
+]);
+
 export const ISOLATION_CHOICES = Object.freeze([
   Object.freeze({ value: "local", label: "local (this host)" }),
   Object.freeze({ value: "isolated", label: "isolated (sandboxed on this host)" }),
@@ -59,6 +64,7 @@ export function engineBody(form) {
     efforts: [...form.efforts],
     context_window: form.context_window ?? null,
     connections: [...form.connections],
+    ...(form.cost ? { cost: form.cost } : {}),
   };
 }
 
@@ -72,6 +78,7 @@ export function toolsetBody(form) {
     skills_mode: form.skills_mode,
     delegates: [...form.delegates],
     approval: orNull(form.approval),
+    ...(form.team ? { team: form.team } : {}),
   };
 }
 

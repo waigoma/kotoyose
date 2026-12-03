@@ -44,3 +44,17 @@ export function composeAliasBody({ engine, place, toolset, approval, description
 export function flatAliasBody(entries) {
   return Object.fromEntries(entries.filter(([, value]) => value !== undefined));
 }
+
+export function aliasComposePrefill(query) {
+  const raw = query?.get("compose");
+  if (!raw) return null;
+  let compose;
+  try {
+    compose = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!compose || !["engine", "place"].every((key) => typeof compose[key] === "string" && compose[key].trim())) return null;
+  if (!["toolset", "approval"].every((key) => compose[key] == null || typeof compose[key] === "string")) return null;
+  return composeRef(compose);
+}

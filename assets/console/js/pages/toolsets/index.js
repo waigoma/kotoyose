@@ -4,17 +4,39 @@
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
-import { field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
+import { checkbox, checkGroup, field, fieldGroup, formSection, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
 import { loadTagsByName, tagsField } from "../../components/tags-field.js";
 import { SKILLS_MODES, SKILLS_MODE_LABELS } from "../../core/skills-modes.js";
 import { usedBySection } from "../../components/used-by.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
-import { composeUsers, presetChoices, toolsetBody } from "../library-components/component-model.js";
+import { TEAM_COMPONENTS, composeUsers, presetChoices, toolsetBody } from "../library-components/component-model.js";
 
 export const toolsetHash = (name) => entityHash("toolsets", name);
 
 function hint(text) {
   return el("span", { class: "hint" }, text);
+}
+
+function teamEditor(team, catalog) {
+  const enabled = checkbox(Boolean(team));
+  const components = TEAM_COMPONENTS.map(([key, label]) => ({
+    key, label,
+    ...checkGroup({ options: (catalog?.[key] || []).map(({ name }) => name), value: team?.[key], names: true }),
+  }));
+  const maxApproval = selectInput(team?.max_approval ?? "", presetChoices(catalog), { "aria-label": "Maximum approval preset" });
+  const fields = el("div", { hidden: !enabled.checked },
+    ...components.map(({ label, node }) => fieldGroup(label, node)),
+    field("Maximum approval preset", maxApproval));
+  enabled.addEventListener("change", () => { fields.hidden = !enabled.checked; });
+  return {
+    node: formSection({ title: "Team frame", fields: [
+      el("label", {}, enabled, " Allow delegation by composition"), fields,
+    ] }),
+    read: () => enabled.checked ? {
+      ...Object.fromEntries(components.map(({ key, read }) => [key, read()])),
+      ...(maxApproval.value ? { max_approval: maxApproval.value } : {}),
+    } : null,
+  };
 }
 
 export async function renderToolsets(main, context) {
@@ -50,6 +72,7 @@ export async function renderToolsets(main, context) {
         SKILLS_MODES.map((mode) => ({ value: mode, label: SKILLS_MODE_LABELS[mode] ?? mode })), { "aria-label": "Skills mode" });
       const delegates = reference([...names("aliases"), ...names("pools")], value.delegates);
       const approval = selectInput(value.approval ?? "", presetChoices(catalog), { "aria-label": "Default approval preset" });
+      const team = teamEditor(value.team, catalog);
       const tagList = tagsField("toolset", isNew ? null : name, isNew ? [] : (tags.byName?.[name] ?? []), { error: tags.error });
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
@@ -61,6 +84,7 @@ export async function renderToolsets(main, context) {
           field("Skills mode", skillsMode, { hint: hint("How skills reach the agent.") }),
           fieldGroup("Delegates", delegates.shown, { hint: hint("Aliases and combos this toolset may hand work to.") }),
           field("Default approval preset", approval, { hint: hint("The preset a compose alias starts from when it does not choose one.") }),
+          team.node,
           tagList.node,
           isNew ? null : usedBySection(composeUsers(catalog, "toolset", name), { singular: "toolset", who: "compose alias" }),
         ],
@@ -77,6 +101,7 @@ export async function renderToolsets(main, context) {
             skills_mode: skillsMode.value,
             delegates: delegates.read(),
             approval: approval.value,
+            team: team.read(),
           }));
           await tagList.save(target);
           return isNew ? { hash: toolsetHash(target) } : { refresh: SAVED };
