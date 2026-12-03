@@ -42,8 +42,13 @@ test("compose_delegate_row_offers_save_as_alias_with_prefill_href", () => {
   const href = link(delegate, "Save as alias")?.getAttribute("href");
   assert.ok(href?.startsWith("#/aliases/new?"));
   assert.deepEqual(JSON.parse(new URLSearchParams(href.split("?")[1]).get("compose")), compose);
-  assert.match(delegate.textContent, /sol · — · home · high/);
-  assert.match(row({ ...progress, compose: { engine: "sol", place: "home" } }).textContent, /sol · — · homeReviewing/);
+  const spanText = (node, className) => node.querySelectorAll("span")
+    .find((span) => span.className.split(" ").includes(className))?.textContent;
+  assert.equal(spanText(delegate, "chat-activity-title"), "sol · — · home · high");
+  const withoutEffort = row({ ...progress, compose: { engine: "sol", place: "home" } });
+  assert.equal(spanText(withoutEffort, "chat-activity-title"), "sol · — · home");
+  assert.equal(spanText(withoutEffort, "chat-tool-summary-text"), "Reviewing");
+  assert.equal(spanText(withoutEffort, "state-chip"), "running");
 });
 
 async function mount(rest, detail) {

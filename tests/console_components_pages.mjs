@@ -765,19 +765,37 @@ test("toolset_editor_saves_team_frame", async () => {
   control("Maximum approval preset").value = "read-only";
   await submit();
   assert.deepEqual(puts[0][1].team, { ...team, places: ["home", "win-work"], max_approval: "read-only" });
+  const toggle = panel().querySelectorAll("label").find((label) => label.textContent.trim() === "Allow delegation by composition");
+  toggle.querySelector("input").checked = false;
+  await submit();
+  assert.equal(Object.hasOwn(puts[1][1], "team"), false);
 });
 
 test("engine_editor_saves_cost", async () => {
   const puts = [];
   api.putEngine = async (...args) => puts.push(args);
-  await mount(renderEngines, { engines: { sol: { ...engineConfig.engines.sol, cost: "medium" } } }, ["sol"]);
+  await mount(renderEngines, { engines: { sol: { ...engineConfig.engines.sol, cost: "medium" } } }, ["sol"], {
+    catalog: { ...componentCatalog, costs: ["medium", "high"] },
+  });
+  assert.deepEqual(control("Cost").children.map((option) => option.value), ["", "medium", "high"]);
   assert.equal(control("Cost").value, "medium");
-  control("Cost").value = "low";
+  control("Cost").value = "high";
   await submit();
-  assert.equal(puts[0][1].cost, "low");
+  assert.equal(puts[0][1].cost, "high");
   control("Cost").value = "";
   await submit();
   assert.equal(puts[1][1].cost, undefined);
+});
+
+test("engine_editor_offers_only_not_set_without_catalog_costs", async () => {
+  const puts = [];
+  api.putEngine = async (...args) => puts.push(args);
+  await mount(renderEngines, { engines: { sol: { ...engineConfig.engines.sol, cost: "medium" } } }, ["sol"]);
+  const cost = control("Cost");
+  assert.deepEqual(cost.children.map((option) => option.textContent), ["Not set"]);
+  assert.equal(cost.disabled, true);
+  await submit();
+  assert.equal(puts[0][1].cost, "medium");
 });
 
 test("alias_editor_prefills_compose_from_hash", async () => {

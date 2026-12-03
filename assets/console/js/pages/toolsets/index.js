@@ -4,7 +4,7 @@
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
-import { checkbox, checkGroup, field, fieldGroup, formSection, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
+import { checkbox, checkGroup, checkRow, field, fieldGroup, formSection, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
 import { loadTagsByName, tagsField } from "../../components/tags-field.js";
 import { SKILLS_MODES, SKILLS_MODE_LABELS } from "../../core/skills-modes.js";
 import { usedBySection } from "../../components/used-by.js";
@@ -30,12 +30,13 @@ function teamEditor(team, catalog) {
   enabled.addEventListener("change", () => { fields.hidden = !enabled.checked; });
   return {
     node: formSection({ title: "Team frame", fields: [
-      el("label", {}, enabled, " Allow delegation by composition"), fields,
+      checkRow(enabled, "Allow delegation by composition"), fields,
     ] }),
-    read: () => enabled.checked ? {
+    read: () => ({
+      enabled: enabled.checked,
       ...Object.fromEntries(components.map(({ key, read }) => [key, read()])),
-      ...(maxApproval.value ? { max_approval: maxApproval.value } : {}),
-    } : null,
+      max_approval: maxApproval.value,
+    }),
   };
 }
 

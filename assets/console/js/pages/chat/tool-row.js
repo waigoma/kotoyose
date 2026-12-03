@@ -1,7 +1,7 @@
 // Shared tool-row DOM rendering for both live and historical chat timelines.
 
 import { chatHref } from "../executions/routes.js";
-import { dot, statusTone } from "../../components/badge.js";
+import { dot, statusChip, statusTone } from "../../components/badge.js";
 import { renderDiff } from "../../components/diff-view.js";
 import { notice } from "../../components/states.js";
 import { el, preservingFocus } from "../../core/dom.js";
@@ -171,8 +171,11 @@ function buildSummaryChildren(entry) {
   const isDelegate = entry.kind === "subagent_progress";
   const detailNode = renderHeaderDetail(extractToolHeaderDetail(entry));
 
+  const statusBadge = statusLabel && (isDelegate
+    ? statusChip({ tone, label: statusLabel })
+    : el("span", { class: "mono small muted" }, statusLabel));
   const badges = [
-    statusLabel ? el("span", { class: isDelegate ? "place-tag" : "mono small muted" }, statusLabel) : null,
+    statusBadge,
     exitCode !== null
       ? el("span", { class: `mono small chat-tool-exit${isError || exitCode !== 0 ? " is-error" : ""}` }, `exit ${exitCode}`)
       : null,
@@ -180,7 +183,7 @@ function buildSummaryChildren(entry) {
   ].filter(Boolean);
 
   return [
-    dot(tone),
+    isDelegate && statusLabel ? null : dot(tone),
     kindBadge ? el("span", { class: "place-tag" }, kindBadge) : null,
     el("span", { class: "chat-activity-title" }, titleText),
     detailNode,
