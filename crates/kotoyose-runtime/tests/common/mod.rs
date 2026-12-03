@@ -1,11 +1,14 @@
 #![allow(dead_code)]
 use futures_util::StreamExt;
-use kotoyose_domain::{ApprovalMode, Surface};
+use kotoyose_domain::{ApprovalMode, Surface, approval::TurnApproval};
 use kotoyose_protocol::{ChatMessage, MessageContent};
 use kotoyose_runtime::{
     ApprovalDecision, ApprovalRegistry, TurnApprovals, TurnEvent, TurnRequest, TurnStream,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
+pub fn legacy(surface: Surface, approval: ApprovalMode) -> TurnApproval {
+    TurnApproval::Legacy { surface, approval }
+}
 pub fn request() -> TurnRequest {
     TurnRequest {
         conversation_key: "conversation".into(),
@@ -17,8 +20,7 @@ pub fn request() -> TurnRequest {
         }],
         cwd: None,
         reasoning_effort: None,
-        surface: Surface::Read,
-        approval: ApprovalMode::Auto,
+        approval: legacy(Surface::Read, ApprovalMode::Auto),
         timeout_seconds: 5,
         resume_session_id: None,
         system_prompt: None,
@@ -31,7 +33,7 @@ pub fn request() -> TurnRequest {
 }
 pub fn approvals(req: &mut TurnRequest) -> Arc<ApprovalRegistry> {
     let registry = Arc::new(ApprovalRegistry::new(Duration::from_secs(2)));
-    req.approval = ApprovalMode::Client;
+    req.approval = legacy(req.approval.ceiling(), ApprovalMode::Client);
     req.approvals = Some(Arc::new(TurnApprovals::new(registry.clone(), "owner")));
     registry
 }

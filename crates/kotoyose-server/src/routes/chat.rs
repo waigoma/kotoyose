@@ -114,6 +114,13 @@ pub async fn client_approval(
     Path(id): Path<String>,
     Json(body): Json<DecisionBody>,
 ) -> Result<Json<Value>, AppError> {
+    // セッション許可は Console (admin) 専用。API 経路の承認は 1 回限りに保つ。
+    if body.decision == ApprovalDecision::AllowForSession {
+        return Err(AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "allow_for_session is not available for API keys",
+        ));
+    }
     decide(&state, &principal.key.name, &id, body.decision)
 }
 pub async fn admin_approval(

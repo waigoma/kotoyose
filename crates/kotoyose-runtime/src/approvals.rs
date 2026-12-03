@@ -1,7 +1,7 @@
 use crate::RuntimeError;
-use kotoyose_domain::{ApprovalDecision, TurnEvent};
+use kotoyose_domain::{ApprovalDecision, TurnEvent, approval::ToolClass};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -145,6 +145,7 @@ pub struct TurnApprovals {
     clock: Arc<WaitClock>,
     registry: Arc<ApprovalRegistry>,
     principal: String,
+    grants: Arc<Mutex<BTreeSet<ToolClass>>>,
 }
 impl TurnApprovals {
     /// 認証済み principal を束縛する。
@@ -164,7 +165,32 @@ impl TurnApprovals {
             principal: principal.into(),
             clock: Arc::default(),
             timeout,
+            grants: Arc::default(),
         }
+    }
+
+    /// 許可済みの分類を引き継ぐ。
+    pub fn with_grants(self, grants: BTreeSet<ToolClass>) -> Self {
+        *self.grants.lock().expect("approval grants") = grants;
+        self
+    }
+
+    /// この分類をターンの残りの間許可済みかを返す。
+    pub fn granted(&self, class: ToolClass) -> bool {
+        self.grants
+            .lock()
+            .expect("approval grants")
+            .contains(&class)
+    }
+
+    /// この分類をターンの残りの間許可する。
+    pub fn grant(&self, class: ToolClass) {
+        self.grants.lock().expect("approval grants").insert(class);
+    }
+
+    /// 許可済みの分類を返す。
+    pub fn granted_classes(&self) -> BTreeSet<ToolClass> {
+        self.grants.lock().expect("approval grants").clone()
     }
 
     /// 進行中の待機を含め、承認待機に費やした時間を返す。重複する待機は一度だけ数える。

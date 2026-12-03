@@ -6,6 +6,7 @@ use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
 use kotoyose_domain::{
     ApprovalMode, AuthConfig, FileDiff, McpServer, Surface, ToolOutput, TurnEvent,
+    approval::{Rule, ToolClass, TurnApproval},
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -24,6 +25,49 @@ impl CodexDriver {
         }
     }
 }
+/// 確認を要する範囲。Codex の approvalPolicy を選ぶ行の鍵。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskScope {
+    /// read を含めて確認する。
+    IncludesRead,
+    /// read 以外の分類だけ確認する。
+    BeyondRead,
+    /// 確認しない。
+    Nothing,
+}
+
+/// 確認の範囲ごとの Codex approvalPolicy。
+const CODEX_APPROVAL_POLICY: [(AskScope, &str); 3] = [
+    (AskScope::IncludesRead, "on-request"),
+    (AskScope::BeyondRead, "untrusted"),
+    (AskScope::Nothing, "never"),
+];
+
+fn ask_scope(approval: &TurnApproval) -> AskScope {
+    match approval {
+        TurnApproval::Legacy {
+            approval: ApprovalMode::Client,
+            ..
+        } => AskScope::IncludesRead,
+        TurnApproval::Legacy { .. } => AskScope::Nothing,
+        TurnApproval::Policy(policy) if policy.rule(ToolClass::Read) == Rule::Ask => {
+            AskScope::IncludesRead
+        }
+        TurnApproval::Policy(policy) if policy.has_ask() => AskScope::BeyondRead,
+        TurnApproval::Policy(_) => AskScope::Nothing,
+    }
+}
+
+/// Codex app-server に渡す approvalPolicy。
+pub fn codex_approval_policy(approval: &TurnApproval) -> &'static str {
+    let row = match ask_scope(approval) {
+        AskScope::IncludesRead => 0,
+        AskScope::BeyondRead => 1,
+        AskScope::Nothing => 2,
+    };
+    CODEX_APPROVAL_POLICY[row].1
+}
+
 #[async_trait]
 impl AgentDriver for CodexDriver {
     async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
@@ -54,7 +98,7 @@ impl AgentDriver for CodexDriver {
                 &self.binary,
                 &["app-server".into()],
                 req.cwd.as_deref(),
-                req.surface,
+                req.approval.ceiling(),
                 auth_dir,
                 &mounts(&req),
             )?
@@ -91,12 +135,12 @@ impl AgentDriver for CodexDriver {
                     .send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))
                     .await?;
                 // 隔離時は作業ディレクトリの権限とネットワークを bwrap に委ねる。
-                let sandbox = match (req.isolated, req.surface) {
+                let sandbox = match (req.isolated, req.approval.ceiling()) {
                     (true, _) | (false, Surface::Full) => "danger-full-access",
                     (false, Surface::Read) => "read-only",
                     (false, Surface::Write) => "workspace-write",
                 };
-                let mut params = json!({"model":req.model,"cwd":req.cwd,"sandbox":sandbox,"approvalPolicy":if req.approval==ApprovalMode::Client {"on-request"}else{"never"},"developerInstructions":req.system_prompt});
+                let mut params = json!({"model":req.model,"cwd":req.cwd,"sandbox":sandbox,"approvalPolicy":codex_approval_policy(&req.approval),"developerInstructions":req.system_prompt});
                 if !mcps.is_empty() {
                     params["config"] = json!({"mcp_servers":mcps});
                 }

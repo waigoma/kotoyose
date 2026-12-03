@@ -1,5 +1,5 @@
 use crate::{
-    approval::effective_alias_ceiling,
+    approval::alias_ceiling,
     config::valid_slug,
     policy::{normalize_path, validate_placement},
     *,
@@ -78,7 +78,7 @@ pub(crate) fn validate(config: &ConfigV2) -> Result<(), DomainError> {
                 .values()
                 .filter(|c| crate::policy::client_grants_alias(c, name, config))
             {
-                if effective_alias_ceiling(alias) == Surface::Full && !client.allow_full {
+                if alias_ceiling(alias) == Surface::Full && !client.allow_full {
                     return Err(invalid("child full surface requires client allow_full"));
                 }
             }

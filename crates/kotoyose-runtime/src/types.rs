@@ -4,7 +4,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use futures_util::{Stream, StreamExt};
-use kotoyose_domain::{ApprovalMode, Connection, Driver, McpServer, Surface, TurnEvent};
+use kotoyose_domain::{Connection, Driver, McpServer, TurnEvent, approval::TurnApproval};
 use kotoyose_protocol::{ChatMessage, ProviderDeclaration};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -21,8 +21,8 @@ pub struct TurnRequest {
     pub messages: Vec<ChatMessage>,
     pub cwd: Option<String>,
     pub reasoning_effort: Option<String>,
-    pub surface: Surface,
-    pub approval: ApprovalMode,
+    /// 実行権限の上限と承認方式。旧 alias は Legacy、preset は Policy。
+    pub approval: TurnApproval,
     pub timeout_seconds: u64,
     pub resume_session_id: Option<String>,
     pub system_prompt: Option<String>,
@@ -118,7 +118,7 @@ impl RuntimeDispatcher {
                         provider,
                         declarations,
                         &req.model,
-                        req.surface,
+                        req.approval.ceiling(),
                         self.host_acp_data_dir.as_deref(),
                     )?,
                 };

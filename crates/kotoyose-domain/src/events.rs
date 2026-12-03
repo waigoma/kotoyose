@@ -101,6 +101,8 @@ fn is_false(value: &bool) -> bool {
 /// 1 回の permission request にだけ適用する承認結果。
 pub enum ApprovalDecision {
     AllowOnce,
+    /// 同じ分類の以後の要求を、このターンの間だけ許可する。
+    AllowForSession,
     RejectOnce,
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

@@ -167,8 +167,10 @@ printf '%s' "$CLAUDE_CONFIG_DIR" > "$CLAUDE_CONFIG_DIR/observed"
         messages: vec![message("user", "hello")],
         cwd: None,
         reasoning_effort: None,
-        surface: Surface::Read,
-        approval: Default::default(),
+        approval: kotoyose_domain::approval::TurnApproval::Legacy {
+            surface: Surface::Read,
+            approval: Default::default(),
+        },
         timeout_seconds: 5,
         resume_session_id: None,
         system_prompt: None,

@@ -225,9 +225,50 @@ pub fn alias_policy(alias: &Alias) -> ApprovalPolicy {
     }
 }
 
-/// Task 3 まで runtime は alias.surface で実行するため、認可と検証には両方の上限の最大値を使う。
-pub(crate) fn effective_alias_ceiling(alias: &Alias) -> Surface {
-    alias_policy(alias).ceiling.max(alias.surface)
+/// turn の承認方式。旧 alias は種別単位の判定を保ち、分類単位の方針へは変換しない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnApproval {
+    /// preset を持たない旧 alias。許可する種別は上限と承認モードだけで決まる。
+    Legacy {
+        surface: Surface,
+        approval: ApprovalMode,
+    },
+    /// preset による分類単位の方針。
+    Policy(ApprovalPolicy),
+}
+
+impl TurnApproval {
+    /// 実行権限の上限。旧 alias は surface、preset は preset の上限。
+    pub fn ceiling(self) -> Surface {
+        match self {
+            Self::Legacy { surface, .. } => surface,
+            Self::Policy(policy) => policy.ceiling,
+        }
+    }
+
+    /// 個別承認を要しうるかを返す。
+    pub fn has_ask(self) -> bool {
+        match self {
+            Self::Legacy { approval, .. } => approval == ApprovalMode::Client,
+            Self::Policy(policy) => policy.has_ask(),
+        }
+    }
+}
+
+/// alias が実行時に使う承認方式。preset がなければ旧経路のままにする。
+pub fn alias_approval(alias: &Alias) -> TurnApproval {
+    match alias.approval_preset {
+        Some(id) => TurnApproval::Policy(ApprovalPolicy::preset(id)),
+        None => TurnApproval::Legacy {
+            surface: alias.surface,
+            approval: alias.approval,
+        },
+    }
+}
+
+/// alias が実行時に持つ権限上限。認可と検証は実行経路と同じ上限を使う。
+pub fn alias_ceiling(alias: &Alias) -> Surface {
+    alias_approval(alias).ceiling()
 }
 
 /// プリセットの ceiling がクライアントの権限上限内かを返す。

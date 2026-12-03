@@ -67,7 +67,7 @@ impl AgentDriver for ClaudeDriver {
                 &self.binary,
                 &args,
                 req.cwd.as_deref(),
-                req.surface,
+                req.approval.ceiling(),
                 isolation::auth_directory(&self.auth),
                 &mcp.as_ref()
                     .map(|file| {

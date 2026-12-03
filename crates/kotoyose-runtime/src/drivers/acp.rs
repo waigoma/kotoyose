@@ -49,7 +49,7 @@ impl AgentDriver for AcpDriver {
                 binary,
                 &self.command[1..],
                 req.cwd.as_deref(),
-                req.surface,
+                req.approval.ceiling(),
                 dir,
                 &mounts(&req),
             )?

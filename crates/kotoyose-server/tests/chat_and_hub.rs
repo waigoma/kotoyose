@@ -1940,19 +1940,18 @@ async fn restricted_data_policy_strips_capabilities_on_host_turns() {
                 assert_eq!(req.cwd.is_some(), allowed);
                 assert_eq!(req.approvals.is_some(), allowed);
                 assert_eq!(
-                    req.surface,
-                    if allowed {
-                        Surface::Full
-                    } else {
-                        Surface::Read
-                    }
-                );
-                assert_eq!(
                     req.approval,
-                    if allowed {
-                        ApprovalMode::Client
-                    } else {
-                        ApprovalMode::Auto
+                    kotoyose_domain::approval::TurnApproval::Legacy {
+                        surface: if allowed {
+                            Surface::Full
+                        } else {
+                            Surface::Read
+                        },
+                        approval: if allowed {
+                            ApprovalMode::Client
+                        } else {
+                            ApprovalMode::Auto
+                        },
                     }
                 );
                 assert_eq!(

@@ -10,6 +10,7 @@ use crate::{
 use axum::http::StatusCode;
 use kotoyose_domain::{
     ApprovalMode, ClientPolicy, Driver, Placement, SkillsMode, Surface,
+    approval::{TurnApproval, alias_approval, alias_ceiling},
     policy::{path_within, validate_cwd},
 };
 use kotoyose_runtime::{TurnApprovals, TurnRequest, skills::SkillTree};
@@ -54,12 +55,17 @@ pub(super) async fn prepare_candidate(
             "cwd is not allowed by the connection data policy",
         ));
     }
-    let (surface, approval) = if restricted {
+    // 3b で TurnRequest の承認方式を server が直接組み立てる。それまでは alias の方式をそのまま渡す。
+    let approval = if restricted {
         // 個別承認は surface を超える操作を許可できるため、自動判定に固定する。
-        (Surface::Read, ApprovalMode::Auto)
+        TurnApproval::Legacy {
+            surface: Surface::Read,
+            approval: ApprovalMode::Auto,
+        }
     } else {
-        (alias.surface, alias.approval)
+        alias_approval(alias)
     };
+    let surface = approval.ceiling();
     let (declaration_sha256, capability) = if let Placement::Child(child) = &alias.place {
         child_capability(state, child, alias, &config.connections[&alias.connection]).await?
     } else {
@@ -132,7 +138,7 @@ pub(super) async fn prepare_candidate(
             std::time::Duration::from_secs(approval_timeout),
         ))
     });
-    if matches!(delivery, Delivery::Attached) && !body.stream && approval == ApprovalMode::Client {
+    if matches!(delivery, Delivery::Attached) && !body.stream && approval.has_ask() {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
             "interactive approvals require streaming",
@@ -241,7 +247,6 @@ pub(super) async fn prepare_candidate(
             .reasoning_effort
             .clone()
             .or_else(|| alias.reasoning_effort.clone()),
-        surface,
         approval,
         timeout_seconds: alias.timeout_seconds.unwrap_or(300),
         resume_session_id: state
@@ -330,7 +335,7 @@ async fn child_capability(
         .iter()
         .find(|d| Some(&d.id) == connection.provider.as_ref())
     else {
-        return if alias.surface == Surface::Full {
+        return if alias_ceiling(alias) == Surface::Full {
             Err(AppError::new(
                 StatusCode::FORBIDDEN,
                 "child has not approved unrestricted capability",
@@ -354,7 +359,7 @@ async fn child_capability(
                 })
         })
     });
-    let capability = if alias.surface == Surface::Full {
+    let capability = if alias_ceiling(alias) == Surface::Full {
         if !unrestricted {
             return Err(AppError::new(
                 StatusCode::FORBIDDEN,
@@ -362,7 +367,7 @@ async fn child_capability(
             ));
         }
         "unrestricted"
-    } else if alias.surface == Surface::Write {
+    } else if alias_ceiling(alias) == Surface::Write {
         if alias.mcps.is_empty() {
             "write"
         } else {

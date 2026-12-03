@@ -2,7 +2,7 @@ use super::{
     chat_context::{ExecutionContext, extract_prompt_text},
     chat_prepare::{PreparedCandidate, effective_skills_mode, expand_home},
 };
-use kotoyose_domain::{Driver, Placement, SkillsMode, Surface};
+use kotoyose_domain::{Driver, Placement, SkillsMode, Surface, approval::alias_ceiling};
 use kotoyose_runtime::{RuntimeError, TurnStream, skills::SkillTree};
 use serde_json::{Value, json};
 
@@ -34,7 +34,7 @@ pub(super) async fn start_candidate(
                 "cwd_allowed_roots": alias.cwd_allowed_roots, "mcp_refs": alias.mcps,
             });
             if connection.driver != Driver::Claude {
-                let surface = if alias.surface == Surface::Read {
+                let surface = if alias_ceiling(alias) == Surface::Read {
                     "read"
                 } else {
                     "write"
@@ -47,7 +47,7 @@ pub(super) async fn start_candidate(
             if let Some(effort) = &req.reasoning_effort {
                 preset["effort"] = json!(effort);
             }
-            if alias.surface == Surface::Full {
+            if alias_ceiling(alias) == Surface::Full {
                 preset["allow"] = json!({"full": true});
             }
             let mut route = json!({

@@ -40,7 +40,7 @@ emit({'jsonrpc':'2.0','method':'turn/completed','params':{'turn':{'id':'turn-id'
     let dispatcher = RuntimeDispatcher::default();
     for _ in 0..2 {
         let mut req = request();
-        req.surface = Surface::Write;
+        req.approval = legacy(Surface::Write, kotoyose_domain::ApprovalMode::Auto);
         req.reasoning_effort = Some("high".into());
         req.resolved_secret = Some("resolved-key".into());
         let registry = approvals(&mut req);
@@ -226,7 +226,7 @@ emit({{'jsonrpc':'2.0','method':'turn/completed','params':{{'turn':{{'status':'c
     };
     let mut req = request();
     req.isolated = isolated;
-    req.surface = surface;
+    req.approval = legacy(surface, kotoyose_domain::ApprovalMode::Auto);
     let events = collect(driver.run_turn(req).await.unwrap(), None).await;
     success(&events, Some("t"));
 }
