@@ -200,7 +200,8 @@ await check("Sources: no sources shows the empty state; the add flow opens and s
     assert.ok(await page.getByRole("link", { name: "Add source" }).count() >= 1, "the empty state links to the add flow");
 
     await go("#/sources/new");
-    const group = page.getByRole("group", { name: "Source kind" });
+    // The field wrapper and the segmented control are both groups named "Source kind"; use the control.
+    const group = page.locator(".seg-group[aria-label='Source kind']");
     await group.waitFor();
     for (const label of ["GitHub", "Claude marketplace", "npm", "Local folder"]) {
       await group.getByRole("button", { name: label, exact: true }).click();

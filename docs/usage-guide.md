@@ -156,9 +156,9 @@ Console の `Sources` (`#/sources`) で、外部の skill や plugin を Library
 
 - **token の Secret**: 私有リポジトリは、Secrets に登録した GitHub token の名前を指定して取得します (`git` コマンドは使いません)。token は `api.github.com` にだけ送り、エラー表示やログには出しません。token が無い・誤っている場合は「repository not found or private: set a token secret」と表示します。
 - **接続先**: `api.github.com`、`codeload.github.com`、`registry.npmjs.org` だけに HTTPS で接続します。ローカルフォルダには、Library のリンク型と同じ制限 (Kotoyose のデータ領域・`/proc`・資格情報のディレクトリは不可) がかかります。
-- **取り込めるファイル**: 1 ファイル 512 KiB まで、1 skill あたり 256 ファイル、深さ 8 までの UTF-8 ファイルです。リンク・特殊ファイル・上限を超えるものはプレビューに「除外」として表示し、取り込みません。npm は tarball を取得するだけで、install script の実行も依存パッケージの導入もしません。
+- **取り込めるファイル**: 1 ファイル 512 KiB まで、1 skill あたり 256 ファイル、深さ 8 までの UTF-8 ファイルです。リンク・特殊ファイル・上限を超えるものはプレビューの `Skipped` / `Not imported` に表示し、取り込みません。npm は tarball を取得するだけで、install script の実行も依存パッケージの導入もしません。
 - **plugin の MCP は下書き**: plugin に含まれる MCP サーバーは、MCPs に `Draft` として表示されます。どの alias にも接続されず、起動もされません。警告 (Secret に置換した `${NAME}`、置換できない `${VAR}`、`${CLAUDE_PLUGIN_ROOT}`、`npx` / `uvx` / `node` など runtime が必要なコマンド) を読んで確認し、`Enable…` で MCP として登録します。不要な下書きは破棄できます。
-- **更新の確認**: 自動では更新しません。`Check` (1 件) または `Check all for updates` を押したときだけ取得元を調べ、`Up to date` / `Update available` / `Check failed: <理由>` と確認時刻を表示します。branch や最新版を追跡する場合は新しい版、tag や commit に固定した場合は固定先の変化を確認します。`Update` は差分をプレビューしてから適用し、Library で編集済みの skill があるときは `Keep my version` か `Overwrite` を選びます。取得元から消えた skill は追跡対象から外れるだけで、Library の本文は消えません。
+- **更新の確認**: 自動では更新しません。`Check` (1 件) または `Check all for updates` を押したときだけ取得元を調べ、`Up to date` / `Update available` / `Not pinned` / `Check failed: <理由>` と確認時刻を表示します。branch を追跡する場合は branch の先頭、tag の場合はリポジトリの最新の tag、commit の場合は既定の branch の先頭、npm は `latest` の版と比べます。`Update` は差分をプレビューしてから適用し、Library で編集済みの skill があるときは `Keep my version` か `Overwrite` を選びます。取得元から消えた skill は追跡対象から外れるだけで、Library の本文は消えません。
 - **手動登録した MCP の出所**: MCP の詳細で npm または GitHub の出所を宣言すると、同じ `Check` で更新を確認できます。宣言だけで、MCP の定義は書き換えません。
 - **取り込まないもの**: plugin の commands、agents、hooks、output styles、LSP servers、依存パッケージの導入は行いません。プレビューに対象外として表示します。
 - **忘れる**: `Forget source` は取り込み元の記録を消すだけで、取り込んだ skill や有効化した MCP は残ります (管理型の skill として使い続けられます)。
