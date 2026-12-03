@@ -61,8 +61,12 @@ test("combo summaries include efforts and candidate editors are numbered in orde
   globalThis.location = { hash: "#/combos" };
   const main = document.createElement("main");
   document.body.append(main);
-  await renderCombos(main, { config: { pools: { fallback: { candidates } } }, rest: [] });
-  assert.match(main.textContent, /Opus 5.5 High → Sonnet 5.5 Medium/);
+  await renderCombos(main, { config: { pools: { fallback: { candidates, cooldown_seconds: 600 } } }, rest: [] });
+  assert.match(main.textContent, /10m cooldown/, "the cooldown says what it is");
+  assert.doesNotMatch(main.textContent, /Cooldown state/, "no card while nothing is cooling down");
+  assert.match(main.textContent, /Opus 5.5 High→Sonnet 5.5 Medium/, "the chain reads in order, the arrow muted between steps");
+  const chain = main.all("span").find((node) => node.className === "combo-chain");
+  assert.equal(chain.getAttribute("aria-label"), "Opus 5.5 High then Sonnet 5.5 Medium");
   const editor = candidatesField(candidates, catalog);
   assert.deepEqual(editor.node.all("h3").map((heading) => heading.textContent), ["Candidate 1", "Candidate 2"]);
   assert.equal(editor.node.all("div").filter((node) => node.className.split(" ").includes("combo-candidate")).length, 2);

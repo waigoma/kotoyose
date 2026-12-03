@@ -108,6 +108,7 @@
   font-size: 11px; line-height: 1.4; color: var(--text-3);
   border-top: 1px solid var(--hairline-soft); background: var(--card); flex-shrink: 0; min-width: 0;
 }
+.chat-status-bar[hidden] { display: none; }
 .chat-status-item.is-warning { color: var(--warning); }
 .chat-status-item.is-critical { color: var(--negative); }
 .chat-status-sep { white-space: pre; }

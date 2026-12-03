@@ -5,14 +5,13 @@ import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
 import { checkGroup, field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
-import { modelLabel, providerLabel } from "../../components/model-label.js";
+import { providerLabel } from "../../components/model-label.js";
 import { confirmDiscardChanges, isPeekDirty } from "../../components/peek.js";
 import { notice } from "../../components/states.js";
 import { usedBySection } from "../../components/used-by.js";
 import { catalogNotice, loadCatalog, placeMatrixSection } from "../library-components/sections.js";
 import { composeUsers, modelBody, modelEffortSteps } from "../library-components/component-model.js";
-
-const SOURCE_LABELS = { bundled: "Bundled", api: "API", config: "Config" };
+import { modelColumnsHead, modelRow } from "./model-row.js";
 
 export const modelHash = (name) => entityHash("models", name);
 
@@ -40,6 +39,7 @@ export async function renderModels(main, context) {
   });
   const items = Object.fromEntries((catalog?.models ?? configured).map((model) => [model.model_ref, model]));
   const status = el("span", { class: "hint", role: "status" }, context.notice === SAVED ? null : context.notice);
+  const withContext = Object.values(items).some((model) => Number.isFinite(model.context_window) && model.context_window > 0);
   const refreshButton = el("button", { class: "btn", type: "button", onclick: async () => {
     if (isPeekDirty() && !await confirmDiscardChanges()) return;
     refreshButton.disabled = true;
@@ -63,20 +63,17 @@ export async function renderModels(main, context) {
   await entityPage(main, context, {
     route: "models",
     title: "Models",
-    subtitle: "Models available through connected providers.",
+    subtitle: "What each provider offers and where it runs.",
     newLabel: "Add model",
     singular: "model",
     items,
     listTitle: "All models",
+    listHead: modelColumnsHead(withContext),
     emptyText: "No models available.",
     notices: [catalogNotice(error), overrides.error ? notice(`Could not load model overrides: ${overrides.error.message}`) : null, status],
     headerActions: [refreshButton],
     groupBy: (model) => providerLabel(model.provider),
-    row: (_ref, model) => ({
-      title: modelLabel(model),
-      sub: [model.model, ...(model.sources || []).map((source) => SOURCE_LABELS[source] || source),
-        ...Object.entries(model.places || {}).map(([place, cell]) => `${place}: ${cell.connection || cell.error}`)].join(" · "),
-    }),
+    row: (_ref, model) => modelRow(model, { withContext }),
     editor: ({ name, isNew, value: entry }) => {
       if (overrides.error) throw overrides.error;
       const value = overrides.models?.[name] || {};

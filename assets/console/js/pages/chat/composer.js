@@ -82,11 +82,15 @@ function buildMessageInput(chat, addFiles) {
   };
   const sendBtn = el("button", { type: "submit", class: "btn btn-primary chat-send-btn" }, "↑");
 
-  const reasonLine = el("p", { class: "chat-selection-reason error small", role: "status", hidden: true });
+  // Why Send is blocked: a small tab on the box's top edge, so the box keeps its height.
+  const reasonLine = el("p", { class: "chat-composer-tab", role: "status", hidden: true });
 
   chat.syncSendButton = function() {
-    reasonLine.textContent = validateSelection(chat.selection, chat.catalog)[0] ?? "";
-    reasonLine.hidden = chat.loadingSelection || !reasonLine.textContent;
+    const reason = validateSelection(chat.selection, chat.catalog)[0] ?? "";
+    reasonLine.textContent = reason;
+    // An open picker is where the reason gets fixed, so the tab steps aside meanwhile.
+    reasonLine.hidden = Boolean(chat.loadingSelection || !reason || chat.selectionPopupOpen);
+    reasonLine.title = reason;
     const action = chat.isStreaming?.() ? (chat.isStopping?.() ? "Stopping" : "Stop")
       : chat.shouldForkOnSend?.() ? "Fork & send" : "Send";
     sendBtn.setAttribute("aria-label", action);
@@ -109,7 +113,7 @@ function buildMessageInput(chat, addFiles) {
     const hasContent = Boolean(chat.textarea.value.trim() || chat.attachments.length);
     sendBtn.textContent = "↑";
     sendBtn.className = "btn btn-primary chat-send-btn";
-    sendBtn.disabled = Boolean(chat.deleting || chat.loadingSelection) || !chat.requestModel() || !reasonLine.hidden || !hasContent || blockedByImage || chat.forkBlockedReason != null;
+    sendBtn.disabled = Boolean(chat.deleting || chat.loadingSelection) || !chat.requestModel() || Boolean(reason) || !hasContent || blockedByImage || chat.forkBlockedReason != null;
   };
 
   chat.textarea.addEventListener("input", () => {
@@ -206,15 +210,19 @@ export function mountComposer(chat) {
   const { sendBtn, reasonLine } = buildMessageInput(chat, attachments.addFiles);
   const { top, row } = mountSelectionRow(chat, (selection) => applySelection(selection), {
     attach: attachments.button, send: sendBtn,
+    onPopup: (open) => {
+      chat.selectionPopupOpen = open;
+      chat.syncSendButton();
+    },
   });
 
   chat.composerForm = el("form", { class: "chat-composer" },
     el("div", { class: "chat-composer-box" },
+      reasonLine,
       attachments.list,
       attachments.fileInput,
       top,
       chat.textarea,
-      row,
-      reasonLine));
+      row));
   wireComposerForm(chat, attachments.addFiles, sendBtn);
 }

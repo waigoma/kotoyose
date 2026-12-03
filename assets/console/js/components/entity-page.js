@@ -25,6 +25,11 @@ export function resetTagViews() {
 /** The notice a save passes to `refresh`; entityForm shows it next to the save button. */
 export const SAVED = "Saved.";
 
+/** A list section's heading with the number of rows under it. */
+function groupHeading(label, count) {
+  return el("h3", { class: "sub-title group-title" }, label, el("span", { class: "group-count mono" }, String(count)));
+}
+
 /** `#/<route>/<name>` */
 export function entityHash(route, name) {
   return `#/${route}/${encodeSegment(name)}`;
@@ -52,7 +57,10 @@ export function entityHash(route, name) {
  * @param {Record<string, string[]>|null} [options.tagsByName] those tags by entry name (null when they did not load)
  * @param {Node|null} [options.extra] after the list
  * @param {Array<Node|null>} [options.headerActions] page header actions placed before the create link
+ * @param {string} [options.newClass] classes of the header's create link (a primary button by default)
  * @param {Array<Node|null>} [options.listActions] actions in the list card's head
+ * @param {Node|null} [options.listHead] column headings over the rows; a grouped list with one then drops the card's
+ *   own title and count (each group heading carries its count)
  * @param {object} [options.defaults] the value a new entry starts from
  * @param {(name: string, value: object) => object|Node|null} [options.badge] header badge of an existing entry's panel
  * @param {boolean} [options.showLoading] for an existing entry, show a loading panel while `editor` resolves; a
@@ -66,7 +74,7 @@ export async function entityPage(main, context, options) {
   const {
     route, title, subtitle, newLabel, singular, items = {}, listTitle, listLabel = `${title} list`, emptyText,
     emptyAction = false, row = () => ({}), notices = [], tagKind = null, tagsByName = null, extra = null, headerActions = [],
-    listActions = [], groupBy = null, defaults = {}, badge = () => null, showLoading = false, editor,
+    listActions = [], listHead = null, groupBy = null, defaults = {}, badge = () => null, showLoading = false, editor, newClass = "btn btn-primary",
   } = options;
   const selected = context.rest?.[0] || null;
   const names = Object.keys(items).sort();
@@ -93,11 +101,11 @@ export async function entityPage(main, context, options) {
         groups.get(group).push(rowFor(name));
       }
       return [...groups].map(([group, rows]) => el("section", { class: "tag-group", "aria-label": group },
-        el("h3", { class: "sub-title" }, group), el("div", { class: "rows" }, rows)));
+        groupHeading(group, rows.length), el("div", { class: "rows" }, rows)));
     }
     if (!view.group) return el("div", { class: "rows" }, visible.map(rowFor));
     return groupByTag(visible, tagsByName).map((group) => el("section", { class: "tag-group", "aria-label": group.tag },
-      el("h3", { class: "sub-title" }, group.tag),
+      groupHeading(group.tag, group.names.length),
       el("div", { class: "rows" }, group.names.map(rowFor))));
   };
   const shownCount = () => {
@@ -105,13 +113,14 @@ export async function entityPage(main, context, options) {
     return shown === names.length ? names.length : `${shown} of ${names.length}`;
   };
   const listSlot = el("div", { class: "entity-list" });
+  const bare = Boolean(listHead && groupBy);
   const drawList = () => listSlot.replaceChildren(card({
-    title: listTitle,
-    count: shownCount(),
+    title: bare ? null : listTitle,
+    count: bare ? null : shownCount(),
     actions: listActions,
     ariaLabel: listLabel,
     flush: true,
-    body: listBody(),
+    body: [names.length ? listHead : null, listBody()],
   }));
   const tagBar = tagKind && distinctTags(tagsByName).length
     ? tagControls({ tagsByName, view, onChange: (next) => { view = next; tagViews.set(route, next); drawList(); } })
@@ -124,7 +133,7 @@ export async function entityPage(main, context, options) {
   }
   drawList();
   append(main, [
-    pageHeader({ title, subtitle, actions: [...headerActions, newLink("btn btn-primary")] }),
+    pageHeader({ title, subtitle, actions: [...headerActions, newLink(newClass)] }),
     notices,
     tagBar?.node ?? null,
     listSlot,

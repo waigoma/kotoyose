@@ -3,6 +3,7 @@ import { folderChipLabel } from "./selection/folder-model.js";
 import { folderPicker } from "./folder-picker.js";
 import { modelEffortMemory } from "./selection/model-efforts.js";
 import { emptyLine, menuGroup, menuRow, searchField } from "./selection-menu.js";
+import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { effortLabel } from "../../components/model-label.js";
 import {
@@ -10,6 +11,7 @@ import {
   effortStepsFor, modelGroups, providerLabel, savedGroups,
 } from "./selection/selection-model.js";
 
+const HOVER_INTENT_MS = 120;
 const TITLES = { folder: "Folder", toolset: "Toolset", model: "Model", approval: "Approval" };
 const FLAT_ALIAS_NOTE = "Changing a part starts from the model only; this alias's own prompts and tools are not carried over.";
 
@@ -44,13 +46,13 @@ function modelPicker(chat, ui) {
 
   const settingsPanel = (ref, label) => () => ({
     label: `${label} settings`,
-    content: MODEL_SETTINGS.map((setting) => {
+    content: el("div", { class: "chat-menu-list" }, MODEL_SETTINGS.map((setting) => {
       const current = setting.current({ effortOf }, ref);
       return menuGroup(setting.title, setting.choices(catalog, ref).map(({ value, label: choice }) => menuRow({
         label: choice, checked: value === current,
         onSelect: () => pick((sel, all) => setting.choose(sel, all, ref, value)),
       }).node), { radio: true });
-    }),
+    })),
   });
 
   function modelRow({ name, label, disabled, reason }) {
@@ -71,12 +73,14 @@ function modelPicker(chat, ui) {
     const matches = (...values) => values.some((value) => value?.toLowerCase().includes(query));
     const models = modelGroups(catalog, selection.place).map(({ provider, models: items }) => menuGroup(providerLabel(provider),
       items.filter(({ name, label }) => matches(name, label, provider)).map(modelRow)));
-    const saved = savedGroups(catalog, tags).map(({ tag, items }) => menuGroup(tag, items
-      .filter(({ name }) => matches(name, tag))
-      .map(({ name }) => menuRow({
-        label: name, checked: selection.mode === "alias" && selection.alias === name,
-        onSelect: () => ui.apply(chooseAlias, name),
-      }).node), { sub: true }));
+    const tagged = savedGroups(catalog, tags);
+    const aliasRows = (items, tag) => items.filter(({ name }) => matches(name, tag)).map(({ name }) => menuRow({
+      label: name, checked: selection.mode === "alias" && selection.alias === name,
+      onSelect: () => ui.apply(chooseAlias, name),
+    }).node);
+    // Sub headings only say something when there is more than one tag.
+    const saved = tagged.length === 1 ? aliasRows(tagged[0].items, tagged[0].tag)
+      : tagged.map(({ tag, items }) => menuGroup(tag, aliasRows(items, tag), { sub: true }));
     const groups = [...models, menuGroup("Saved", saved)].filter(Boolean);
     list.replaceChildren(...(groups.length ? groups : [emptyLine("No matches")]));
   }
@@ -112,14 +116,27 @@ const PICKERS = {
   },
 };
 
-const menuItems = (pane) => [...pane.querySelectorAll("button"), ...pane.querySelectorAll("a")]
-  .filter((node) => node.getAttribute("data-menu-item") != null && !node.disabled);
+/** Whether `node` or an ancestor below `pane` is hidden. */
+function hiddenIn(node, pane) {
+  for (let at = node; at && at !== pane; at = at.parentElement) if (at.hidden) return true;
+  return false;
+}
 
-export function mountSelectionRow(chat, onChange, { attach, send }) {
+const menuItems = (pane) => [...pane.querySelectorAll("button"), ...pane.querySelectorAll("a")]
+  .filter((node) => node.getAttribute("data-menu-item") != null && !node.disabled && !hiddenIn(node, pane));
+
+/**
+ * The selection chips under the message box and their popups.
+ * @param {object} chat the chat page state
+ * @param {(selection: object) => unknown} onChange applies a new selection
+ * @param {{ attach: Node, send: Node, onPopup?: (open: boolean) => void }} parts the + and Send buttons; `onPopup`
+ *   hears when a popup opens and closes
+ */
+export function mountSelectionRow(chat, onChange, { attach, send, onPopup = () => {} }) {
   const row = el("div", { class: "chat-selection-row" });
   const top = el("div", { class: "chat-selection-top" });
   const aliasTag = el("span", { class: "chip chat-alias-tag", hidden: true });
-  const aliasLabel = el("span");
+  const aliasLabel = el("span", { class: "chat-alias-name" });
   aliasTag.append(aliasLabel, el("button", {
     type: "button", class: "chat-attach-remove", "aria-label": "Remove alias", title: "Remove alias",
     onclick: () => onChange(clearAlias(chat.selection)),
@@ -128,7 +145,12 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
   const right = el("div", { class: "chat-selection-right" });
   row.append(left, right);
   chat.modelEfforts = modelEffortMemory();
-  const recentFolders = new Map();
+  // Each place's recent folders are kept between openings of the folder popup; the Children are asked again on
+  // each opening, since they connect and drop at any time.
+  const folderCache = {
+    recentFolders: new Map(),
+    children: () => api.children().then(({ children } = {}) => children ?? [], () => []),
+  };
   const chips = {};
   let active = null;
   let sideIds = 0;
@@ -189,6 +211,7 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
     globalThis.removeEventListener?.("scroll", onPageScroll);
     panel.remove();
     chip.setAttribute("aria-expanded", "false");
+    onPopup(false);
     return chip;
   }
 
@@ -199,11 +222,24 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
   /**
    * The popup's optional side panel: beside the popup on wide screens, or in place of its list (with a Back
    * button) in the bottom sheet. Rows opt in with `attachSide`; → opens it, ← and Escape close it.
+   * Once open beside the popup it follows the pointer: another row with a panel switches it, a row without one
+   * closes it, and leaving popup and panel closes it shortly after unless focus is inside the panel.
    */
   function sidePanels(panel, main) {
     // Rows are rebuilt as the search changes; openers of dropped rows go with them.
     const openers = new WeakMap();
+    const previews = new WeakMap();
     let side = null;
+    let leaveTimer = null;
+    let intentTimer = null;
+    const cancelLeave = () => {
+      clearTimeout(leaveTimer);
+      leaveTimer = null;
+    };
+    const cancelIntent = () => {
+      clearTimeout(intentTimer);
+      intentTimer = null;
+    };
 
     function place() {
       if (!side || panel.getAttribute("data-drilled") != null) return;
@@ -211,7 +247,9 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
       const anchor = side.row.node.getBoundingClientRect?.();
       if (!box || !anchor) return;
       const viewport = document.documentElement;
-      const [minX, maxX, minY, maxY] = [8, viewport.clientWidth - 8, 8, viewport.clientHeight - 8];
+      const [minX, maxX, minY] = [8, viewport.clientWidth - 8, 8];
+      // The panel never reaches below the popup, so it leaves the composer (and Send / Stop) uncovered.
+      const maxY = Math.min(viewport.clientHeight - 8, box.bottom);
       const node = side.node;
       node.style.maxHeight = `${Math.max(0, Math.min(420, maxY - minY))}px`;
       const { width, height } = node.getBoundingClientRect();
@@ -222,6 +260,8 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
     }
 
     function closeSide(returnFocus = false) {
+      cancelLeave();
+      cancelIntent();
       if (!side) return;
       const { node, row: owner, observer } = side;
       side = null;
@@ -285,7 +325,47 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
       owner.more = more;
       owner.node.append(more);
       openers.set(owner.option, () => open(true));
+      previews.set(owner.node, () => open(false));
+      return () => open(true);
     }
+
+    /** The menu row (or footer link) under the pointer, or null over a heading, the search or a gap. */
+    function hoveredRow(target) {
+      for (let node = target; node && node !== main; node = node.parentElement) {
+        const names = String(node.className ?? "").split(" ");
+        if (names.includes("chat-menu-row") || names.includes("chat-menu-footer")) return node;
+      }
+      return null;
+    }
+
+    // Resting on a row with a panel opens it after a short pause; once one is open, the pointer moves it at once.
+    main.addEventListener("pointerover", (event) => {
+      if (side?.drill || isSheet(panel)) return;
+      const hovered = hoveredRow(event.target);
+      if (hovered === side?.row.node) return;
+      cancelIntent();
+      const preview = hovered && previews.get(hovered);
+      if (side) {
+        if (!hovered) return;
+        if (preview) preview();
+        else closeSide();
+      } else if (preview) {
+        intentTimer = setTimeout(() => {
+          intentTimer = null;
+          if (panel.isConnected) preview();
+        }, HOVER_INTENT_MS);
+      }
+    });
+    panel.addEventListener("pointerenter", cancelLeave);
+    panel.addEventListener("pointerleave", () => {
+      cancelIntent();
+      if (!side || side.drill) return;
+      cancelLeave();
+      leaveTimer = setTimeout(() => {
+        leaveTimer = null;
+        if (side && !side.node.contains(document.activeElement)) closeSide();
+      }, 200);
+    });
 
     // Typing in the list's search rebuilds its rows, so a panel opened from one of them closes.
     main.addEventListener("input", () => closeSide());
@@ -335,7 +415,7 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
     const main = el("div", { class: "chat-selection-main" });
     const panel = el("div", { class: `chat-selection-popup chat-selection-popup--${key}`, role: "dialog", "aria-label": TITLES[key], tabindex: "-1" }, main);
     const { attachSide, closeSide, syncSide } = sidePanels(panel, main);
-    const { initialFocus, placement, content } = PICKERS[key](chat, { apply, attachSide, closeSide, close }, recentFolders);
+    const { initialFocus, placement, content } = PICKERS[key](chat, { apply, attachSide, closeSide, close }, folderCache);
     main.append(...[content].flat().filter(Boolean));
     panel.addEventListener("focusout", (event) => {
       if (active?.panel === panel && event.relatedTarget && !slot.contains(event.relatedTarget)) dismiss();
@@ -347,6 +427,7 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
     globalThis.addEventListener?.("resize", onResize);
     globalThis.addEventListener?.("scroll", onPageScroll);
     chip.setAttribute("aria-expanded", "true");
+    onPopup(true);
     const enabled = menuItems(main);
     (initialFocus ?? enabled.find((item) => item.getAttribute("aria-checked") === "true") ?? enabled[0] ?? panel).focus();
   }
@@ -372,6 +453,27 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
     (key === "folder" ? top : key === "toolset" ? left : right).append(slot);
   }
   right.append(send);
+  // A phone has no room for the alias and four chips beside + and Send: one of them joins the folder on the top
+  // row there — the alias while one holds, else the toolset.
+  const narrow = globalThis.matchMedia?.("(max-width: 480px)");
+  // Nodes move only when their place changes: moving a focused chip would drop its focus.
+  const putLast = (parent, ...nodes) => {
+    const tail = [...parent.children].slice(-nodes.length);
+    if (nodes.some((node, i) => tail[i] !== node)) parent.append(...nodes);
+  };
+  const arrange = () => {
+    const toolset = chips.toolset.parentElement;
+    if (!narrow?.matches) putLast(left, aliasTag, toolset);
+    else if (chat.selection?.alias) {
+      putLast(top, aliasTag);
+      putLast(left, toolset);
+    } else putLast(top, toolset, aliasTag);
+  };
+  narrow?.addEventListener?.("change", () => {
+    close();
+    arrange();
+  });
+  arrange();
   chat.closeSelectionPopup = close;
   chat.syncSelectionRow = () => {
     close();
@@ -382,15 +484,21 @@ export function mountSelectionRow(chat, onChange, { attach, send }) {
     }
     const { alias, mode } = chat.selection;
     aliasTag.hidden = !alias;
+    arrange();
     aliasLabel.textContent = alias ? alias + (mode === "compose" ? " (changed)" : "") : "";
     chips.approval.classList.toggle("chat-approval-full", chat.selection.approval === "full");
     const labels = chipLabels(chat.selection, chat.catalog);
+    const noPlace = !chat.selection.place;
+    const folderText = noPlace ? "Choose folder"
+      : labels.folder === "No folder" ? labels.place : `${folderChipLabel(labels.folder)} · ${labels.place}`;
     for (const [key, chip] of Object.entries(chips)) {
       chip.disabled = Boolean(chat.loadingSelection || !PICKERS[key]);
-      const label = key === "folder" ? `${folderChipLabel(labels.folder)} · ${labels.place}` : labels[key];
-      chip.textContent = `${label} ▾`;
-      chip.setAttribute("aria-label", `${TITLES[key]}: ${key === "folder" ? `${labels.folder} · ${labels.place}` : labels[key]}`);
-      chip.setAttribute("title", labels[key]);
+      const label = key === "folder" ? folderText : labels[key];
+      chip.replaceChildren(el("span", { class: "chat-chip-label" }, label));
+      chip.setAttribute("aria-label", `${TITLES[key]}: ${key === "folder" ? (noPlace ? "none" : `${labels.folder} · ${labels.place}`) : labels[key]}`);
+      chip.setAttribute("title", key === "folder" && noPlace ? "Choose a folder to work in" : labels[key]);
+      // An alias fixes the model, toolset and approval: those chips step back while it holds.
+      chip.classList.toggle("is-from-alias", mode === "alias" && key !== "folder");
     }
   };
   return { top, row };
