@@ -17,6 +17,9 @@ export const NAV_GROUPS = [
   { label: "Build", items: [
     { key: "combos", label: "Combos", count: "pools" },
     { key: "aliases", label: "Aliases", count: "aliases" },
+    { key: "engines", label: "Engines", count: "engines" },
+    { key: "toolsets", label: "Toolsets", count: "toolsets" },
+    { key: "places", label: "Places", count: "places" },
   ] },
   { label: "Library", items: [
     { key: "prompts", label: "Prompts", count: "prompts" },

@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  composeUsers, engineBody, engineEffortSteps, isChildMachine, machineChoices, orNull, placeBody, toolsetBody,
+} from "./component-model.js";
+
+const catalog = {
+  effort_steps: { claude: ["low", "high"], codex: ["none", "low"], openai: [], acp: [] },
+  engines: [
+    { name: "sol", driver: "claude", efforts: ["low"] },
+    { name: "mixed", driver: null, efforts: ["none", "low"] },
+  ],
+  aliases: [
+    { name: "reviewer", form: "compose", compose: { engine: "sol", toolset: "dev", place: "win" } },
+    { name: "writer", form: "compose", compose: { engine: "sol", toolset: null, place: "home" } },
+    { name: "plain", form: "flat", compose: null },
+  ],
+};
+
+test("composeUsers lists the compose aliases that use an engine, toolset or place, sorted", () => {
+  assert.deepEqual(composeUsers(catalog, "engine", "sol"), ["reviewer", "writer"]);
+  assert.deepEqual(composeUsers(catalog, "toolset", "dev"), ["reviewer"]);
+  assert.deepEqual(composeUsers(catalog, "place", "home"), ["writer"]);
+  assert.deepEqual(composeUsers(catalog, "place", "nowhere"), []);
+  assert.deepEqual(composeUsers(null, "engine", "sol"), []);
+});
+
+test("engineEffortSteps uses the driver's steps, the effective list for a mixed engine, and none for a new engine", () => {
+  assert.deepEqual(engineEffortSteps(catalog, "sol"), ["low", "high"]);
+  assert.deepEqual(engineEffortSteps(catalog, "mixed"), ["none", "low"]);
+  assert.deepEqual(engineEffortSteps(catalog, "new-engine"), []);
+  assert.deepEqual(engineEffortSteps(null, "sol"), []);
+});
+
+test("orNull trims text and maps empty text to null", () => {
+  assert.equal(orNull("  x  "), "x");
+  assert.equal(orNull("   "), null);
+  assert.equal(orNull(undefined), null);
+});
+
+test("engineBody keeps the order of connections and efforts and nulls empty optional text", () => {
+  assert.deepEqual(engineBody({
+    provider: "claude", model: "m", label: "", description: " ", effort: "", efforts: ["high", "low"],
+    context_window: null, connections: ["b", "a"],
+  }), {
+    provider: "claude", model: "m", label: null, description: null, effort: null, efforts: ["high", "low"],
+    context_window: null, connections: ["b", "a"],
+  });
+});
+
+test("toolsetBody sends the approval preset only when one is chosen", () => {
+  const form = { description: "", prompts: ["p"], mcps: [], skills: [], skills_mode: "index", delegates: [], approval: "" };
+  assert.deepEqual(toolsetBody(form), {
+    description: null, prompts: ["p"], mcps: [], skills: [], skills_mode: "index", delegates: [], approval: null,
+  });
+  assert.equal(toolsetBody({ ...form, approval: "read-only" }).approval, "read-only");
+});
+
+test("placeBody sends isolation for the host only", () => {
+  const roots = ["/work"];
+  assert.deepEqual(placeBody({ on: "host", isolation: "isolated", cwd: "/work", roots, description: "" }), {
+    on: "host", isolation: "isolated", cwd: "/work", roots: ["/work"], description: null,
+  });
+  assert.deepEqual(placeBody({ on: "child:win", isolation: "isolated", cwd: null, roots: [], description: "Win" }), {
+    on: "child:win", cwd: null, roots: [], description: "Win",
+  });
+});
+
+test("machine helpers: child values, host and enrolled children as choices", () => {
+  assert.equal(isChildMachine("child:win"), true);
+  assert.equal(isChildMachine("host"), false);
+  assert.deepEqual(machineChoices([{ name: "win" }]).map((choice) => choice.value), ["host", "child:win"]);
+  assert.deepEqual(machineChoices(), [{ value: "host", label: "Host (this machine)" }]);
+});
