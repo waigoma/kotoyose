@@ -1,8 +1,3 @@
-#![allow(
-    dead_code,
-    reason = "Task 9b wires the mutating source use cases into the admin routes"
-)]
-
 pub(crate) mod apply;
 #[cfg(test)]
 mod apply_tests;
@@ -10,13 +5,14 @@ mod declared;
 mod drafts;
 mod error_map;
 pub(crate) mod listing;
+pub(crate) mod mutate;
 pub(crate) mod preview;
 mod transaction;
 #[cfg(test)]
 mod update_tests;
 pub(crate) mod view;
 
-pub(crate) use error_map::source_error;
+pub(crate) use error_map::{scrub, source_error};
 
 use std::path::Path;
 
@@ -26,7 +22,7 @@ use kotoyose_sources::{
     LocalReader,
     error::{SourceError, Token},
     local::read_local_tree,
-    model::{CatalogLocation, ItemKind, SourceRecord, SourceSpec},
+    model::{CatalogLocation, ItemKind, Resolved, SourceRecord, SourceSpec},
     policy::Limits,
     tree::{FileTree, Skipped},
 };
@@ -75,13 +71,6 @@ pub(crate) fn owner<'a>(
     })
 }
 
-pub(crate) async fn token_for(
-    state: &AppState,
-    origin: &SourceSpec,
-) -> Result<Option<Token>, AppError> {
-    Ok(token_secret(state, origin).await?.map(Token::new))
-}
-
 /// 取得に使う認証トークンと、エラー文から伏せる値 (解決済みの Secret) の組。
 pub(crate) async fn credential(
     state: &AppState,
@@ -89,6 +78,25 @@ pub(crate) async fn credential(
 ) -> Result<(Option<Token>, Vec<String>), AppError> {
     let secret = token_secret(state, origin).await?;
     Ok((secret.clone().map(Token::new), secret.into_iter().collect()))
+}
+
+/// 取得 (fetch) に使う認証トークンと伏せる値。マーケットプレイスのプラグインはカタログと
+/// 別の取得先 (`resolved.concrete`) に別の Secret を使うことがあるので、両方の値を伏せる。
+pub(crate) async fn fetch_credential(
+    state: &AppState,
+    origin: &SourceSpec,
+    resolved: &Resolved,
+) -> Result<(Option<Token>, Vec<String>), AppError> {
+    let first = token_secret(state, origin).await?;
+    let second = token_secret(state, &resolved.concrete).await?;
+    let mut secrets: Vec<String> = Vec::new();
+    for secret in first.iter().chain(second.iter()) {
+        if !secrets.contains(secret) {
+            secrets.push(secret.clone());
+        }
+    }
+    let token = first.or(second).map(Token::new);
+    Ok((token, secrets))
 }
 
 /// カタログの取得元に対する `credential`。

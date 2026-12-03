@@ -1,194 +1,23 @@
 //! 取り込み元の管理 API (一覧・カタログ・プレビュー・エラー対応) の検証。
 //! ネットワークは使わず、ローカルの一時ディレクトリと 127.0.0.1 のフェイク上流だけを使う。
+mod sources_common;
+
 use axum::{
     Router,
-    body::Body,
-    http::{HeaderMap, Request, StatusCode},
+    http::{HeaderMap, StatusCode},
     routing::get,
 };
-use http_body_util::BodyExt;
-use kotoyose_domain::{ConfigV2, McpServer, SkillDef};
+use kotoyose_domain::{ConfigV2, McpServer};
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
 use kotoyose_sources::{
     SourceClient,
-    model::{
-        CheckResult, ItemKind, ItemRef, LocalSpec, McpDraft, Pin, Provenance, Resolved,
-        SourceRecord, SourceSpec, UpdateState,
-    },
+    model::{CheckResult, ItemKind, ItemRef, McpDraft, Provenance, SourceRecord, UpdateState},
     policy::Endpoints,
 };
 use kotoyose_storage::{LibraryKind, SecretStore, StoragePool};
 use serde_json::{Value, json};
-use std::{path::Path, sync::Arc};
-use tokio::{net::TcpListener, task::JoinHandle};
-use tower::ServiceExt;
-use url::Url;
-
-struct Fake {
-    base: Url,
-    task: JoinHandle<()>,
-}
-
-impl Fake {
-    async fn start(router: Router) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        Self { base, task }
-    }
-}
-
-impl Drop for Fake {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-/// `source_client` の差し替えはルーターを作る前 (Arc がまだ 1 つのとき) に行う。
-fn app_with(
-    config: ConfigV2,
-    client: Option<SourceClient>,
-    secrets: Option<SecretStore>,
-) -> (Arc<AppState>, Router) {
-    let mut state = AppState::new(
-        config,
-        None,
-        StoragePool::memory(),
-        AdminAuthConfig::new("admin", None),
-        secrets,
-    );
-    if let Some(client) = client {
-        Arc::get_mut(&mut state).unwrap().source_client = Arc::new(client);
-    }
-    (state.clone(), build_router(state))
-}
-
-fn app() -> (Arc<AppState>, Router) {
-    app_with(ConfigV2::default(), None, None)
-}
-
-fn app_against(fake: &Fake) -> (Arc<AppState>, Router) {
-    let client = SourceClient::new(Endpoints::loopback(&fake.base));
-    app_with(ConfigV2::default(), Some(client), None)
-}
-
-async fn call(
-    app: &Router,
-    method: &str,
-    path: &str,
-    body: Option<Value>,
-    csrf: bool,
-) -> (StatusCode, Value) {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(format!("http://localhost{path}"))
-        .header("origin", "http://localhost");
-    if csrf {
-        req = req.header("x-kotoyose-admin", "1");
-    }
-    let req = match body {
-        Some(body) => req
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string())),
-        None => req.body(Body::empty()),
-    }
-    .unwrap();
-    let response = app.clone().oneshot(req).await.unwrap();
-    let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
-}
-
-async fn get_json(app: &Router, path: &str) -> (StatusCode, Value) {
-    call(app, "GET", path, None, false).await
-}
-
-async fn post_json(app: &Router, path: &str, body: Value) -> (StatusCode, Value) {
-    call(app, "POST", path, Some(body), true).await
-}
-
-fn write(root: &Path, path: &str, text: &str) {
-    let path = root.join(path);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-}
-
-fn skill_md(name: &str, description: &str) -> String {
-    format!("---\nname: {name}\ndescription: {description}\n---\nBody of {name}\n")
-}
-
-fn local(root: &Path) -> Value {
-    json!({"kind": "local", "path": root.to_str().unwrap()})
-}
-
-fn local_spec(root: &Path) -> SourceSpec {
-    SourceSpec::Local(LocalSpec {
-        path: root.to_str().unwrap().into(),
-    })
-}
-
-fn record(id: &str, origin: SourceSpec, items: Vec<ItemRef>) -> SourceRecord {
-    SourceRecord {
-        id: id.into(),
-        origin: origin.clone(),
-        provenance: Provenance::Imported {
-            resolved: Resolved {
-                concrete: origin,
-                pin: Pin::Content {
-                    sha256: "0123456789abcdef0123".into(),
-                },
-                catalog_pin: None,
-            },
-            installed_at: chrono::Utc::now(),
-        },
-        items,
-        drafts: vec![],
-        last_check: None,
-    }
-}
-
-fn skill_item(name: &str, digest: Option<&str>) -> ItemRef {
-    ItemRef {
-        kind: ItemKind::Skill,
-        name: name.into(),
-        digest: digest.map(Into::into),
-    }
-}
-
-async fn store(state: &AppState, record: &SourceRecord) {
-    state
-        .source_store
-        .put(&record.id, &serde_json::to_value(record).unwrap())
-        .await
-        .unwrap();
-}
-
-async fn put_skill(state: &AppState, name: &str, text: &str) {
-    state
-        .config
-        .write()
-        .await
-        .skills
-        .insert(name.into(), SkillDef::default());
-    state
-        .library
-        .replace_all(
-            LibraryKind::Skills,
-            name,
-            &[("SKILL.md".to_owned(), text.to_owned())],
-        )
-        .await
-        .unwrap();
-}
-
-fn digest_of(text: &str) -> String {
-    let mut tree = kotoyose_sources::tree::FileTree::default();
-    tree.insert("SKILL.md".into(), text.as_bytes().to_vec());
-    kotoyose_sources::skill_digest(&tree)
-}
+use sources_common::*;
+use std::path::Path;
 
 #[tokio::test]
 async fn list_is_empty_on_a_fresh_server() {
@@ -797,7 +626,7 @@ async fn token_never_in_error_body() {
         json!({"origin": github_origin(None)}),
     )
     .await;
-    assert_ne!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert!(!body.to_string().contains(TOKEN), "{body}");
 
     // 参照名にトークンと同じ文字列が入っていても、エラー本文には出さない。
@@ -830,4 +659,25 @@ async fn missing_token_secret_is_422() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body["detail"].as_str().unwrap().contains("secret"));
+}
+
+/// 8 文字未満の Secret はサーバー共通の redact では伏せられないので、応答まで通して確かめる。
+#[tokio::test]
+async fn short_token_never_in_error_body() {
+    const SHORT: &str = "tok-12";
+    let secret_dir = tempfile::tempdir().unwrap();
+    let store = SecretStore::new(secret_dir.path().join("secrets.json"), [7; 32]);
+    store.set("gh", SHORT, None).unwrap();
+    let router = Router::new().route("/github/repos/o/r", get(|| async { "{}" }));
+    let fake = Fake::start(router).await;
+    let client = SourceClient::new(Endpoints::loopback(&fake.base));
+    let (_state, app) = app_with(ConfigV2::default(), Some(client), Some(store));
+    let (status, body) = post_json(
+        &app,
+        "/admin/sources/preview",
+        json!({"origin": github_origin(Some(SHORT))}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(!body.to_string().contains(SHORT), "{body}");
 }

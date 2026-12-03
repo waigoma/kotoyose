@@ -16,6 +16,7 @@ use axum::{
     http::{StatusCode, request::Parts},
 };
 use kotoyose_domain::{ConfigV2, PromptFile, SkillDef};
+use kotoyose_sources::model::ItemKind;
 use kotoyose_storage::{LibraryKind, library::SKILL_MAIN};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -458,6 +459,9 @@ pub async fn rename(
         return Err(error);
     }
     *guard = next;
+    if matches!(kind, LibraryKind::Skills) {
+        crate::sources::follow_rename(&state, ItemKind::Skill, &name, &body.name).await;
+    }
     Ok(Json(
         json!({"status": "ok", "name": body.name, "moved_documents": moved}),
     ))

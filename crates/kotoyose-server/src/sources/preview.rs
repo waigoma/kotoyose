@@ -11,7 +11,7 @@ use kotoyose_sources::{
 use super::{
     PolicyLocalReader,
     apply::modified_skills,
-    credential, find, load_all, source_error,
+    credential, fetch_credential, find, load_all, source_error,
     transaction::library_files,
     view::{PreviewContext, PreviewView, preview_view},
 };
@@ -61,6 +61,8 @@ pub(crate) async fn preview(
         .resolve(&origin, token.as_ref(), &local)
         .await
         .map_err(|err| source_error(err, &secrets))?;
+    // マーケットプレイスのプラグインはカタログと別の Secret を使うことがあるので、取得で改めて解決する。
+    let (token, secrets) = fetch_credential(state, &origin, &resolved).await?;
     let bundle = client
         .fetch(&origin, &resolved, token.as_ref(), &local)
         .await

@@ -11,15 +11,7 @@ use kotoyose_sources::{
 };
 use serde::Deserialize;
 
-#[allow(
-    unused_imports,
-    reason = "Task 9b wires the mutating source use cases into the admin routes"
-)]
 pub(crate) use super::declared::{clear_declared_origin, set_declared_origin};
-#[allow(
-    unused_imports,
-    reason = "Task 9b wires the mutating source use cases into the admin routes"
-)]
 pub(crate) use super::drafts::{discard_draft, enable_draft};
 use super::{
     find, load_all, skill_digest,
@@ -27,11 +19,13 @@ use super::{
 };
 use crate::{error::AppError, state::AppState};
 
+#[derive(Deserialize)]
 pub(crate) struct SkillPick {
     pub source_path: String,
     pub name: String,
 }
 
+#[derive(Deserialize)]
 pub(crate) struct Selection {
     pub skills: Vec<SkillPick>,
     pub mcp_drafts: Vec<String>,

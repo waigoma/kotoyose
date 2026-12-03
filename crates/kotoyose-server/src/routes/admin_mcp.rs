@@ -8,6 +8,7 @@ use axum::{
     http::{StatusCode, request::Parts},
 };
 use kotoyose_domain::{ConfigV2, McpServer, valid_slug};
+use kotoyose_sources::model::ItemKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -147,6 +148,7 @@ pub async fn rename(
     }
     state.write_config(&next).await?;
     *guard = next;
+    crate::sources::follow_rename(&state, ItemKind::Mcp, &name, &body.name).await;
     state.mcp_status.write().await.invalidate(&name);
     state.mcp_status.write().await.invalidate(&body.name);
     state.provider_cache.write().await.clear();

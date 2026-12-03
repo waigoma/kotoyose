@@ -21,16 +21,19 @@ fn status_of(err: &SourceError) -> StatusCode {
     }
 }
 
-/// `secrets` は解決済みの認証値。エラー文に残っていれば伏せる。
+/// `secrets` は解決済みの認証値。文面に残っていれば伏せる。
 /// `redact` は短い値を伏せないので、トークンそのものは長さによらずここでも置き換える。
-pub(crate) fn source_error(err: SourceError, secrets: &[String]) -> AppError {
-    let detail = secrets
+pub(crate) fn scrub(text: &str, secrets: &[String]) -> String {
+    secrets
         .iter()
         .filter(|secret| !secret.is_empty())
-        .fold(redact(&err.to_string(), secrets), |text, secret| {
+        .fold(redact(text, secrets), |text, secret| {
             text.replace(secret.as_str(), "[redacted]")
-        });
-    AppError::new(status_of(&err), detail)
+        })
+}
+
+pub(crate) fn source_error(err: SourceError, secrets: &[String]) -> AppError {
+    AppError::new(status_of(&err), scrub(&err.to_string(), secrets))
 }
 
 #[cfg(test)]
@@ -101,5 +104,14 @@ mod tests {
         let app = source_error(err, &secrets);
         assert!(!app.detail.contains("t0ken-12345"));
         assert!(!app.detail.contains("tiny"));
+    }
+
+    #[test]
+    fn scrub_hides_short_and_long_secrets() {
+        let secrets = vec!["tok-12".to_owned(), "a-much-longer-secret".to_owned()];
+        let text = scrub("saw tok-12 and a-much-longer-secret", &secrets);
+        assert!(!text.contains("tok-12"));
+        assert!(!text.contains("longer"));
+        assert_eq!(scrub("plain", &[String::new()]), "plain");
     }
 }

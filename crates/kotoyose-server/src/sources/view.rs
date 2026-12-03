@@ -186,6 +186,23 @@ pub(crate) fn source_view(
     }
 }
 
+/// 取り込み元から切り離した項目 (名前と種別だけを返す)。
+#[derive(Debug, Serialize, PartialEq)]
+pub(crate) struct DetachedView {
+    kind: ItemKind,
+    name: String,
+}
+
+pub(crate) fn detached_view(items: &[ItemRef]) -> Vec<DetachedView> {
+    items
+        .iter()
+        .map(|item| DetachedView {
+            kind: item.kind.clone(),
+            name: item.name.clone(),
+        })
+        .collect()
+}
+
 fn item_view(record: &SourceRecord) -> ItemView {
     ItemView {
         source_id: record.id.clone(),
@@ -435,6 +452,26 @@ mod tests {
 
     fn origin() -> SourceSpec {
         SourceSpec::Local(LocalSpec { path: "/o".into() })
+    }
+
+    #[test]
+    fn detached_view_drops_digests() {
+        let items = [
+            ItemRef {
+                kind: ItemKind::Skill,
+                name: "alpha".into(),
+                digest: Some("sha".into()),
+            },
+            ItemRef {
+                kind: ItemKind::Mcp,
+                name: "srv".into(),
+                digest: None,
+            },
+        ];
+        assert_eq!(
+            to_json(&detached_view(&items)),
+            json!([{"kind": "skill", "name": "alpha"}, {"kind": "mcp", "name": "srv"}])
+        );
     }
 
     fn record(id: &str, items: Vec<ItemRef>) -> SourceRecord {

@@ -234,22 +234,19 @@ fn github_origin(secret: Option<&str>) -> SourceSpec {
 }
 
 #[tokio::test]
-async fn token_for_is_none_without_secret_name_or_for_local_origin() {
+async fn credential_is_empty_without_secret_name_or_for_local_origin() {
     let state = state(None);
-    assert!(
-        token_for(&state, &github_origin(None))
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let (token, secrets) = credential(&state, &github_origin(None)).await.unwrap();
+    assert!(token.is_none() && secrets.is_empty());
     let local = SourceSpec::Local(LocalSpec { path: "/x".into() });
-    assert!(token_for(&state, &local).await.unwrap().is_none());
+    let (token, secrets) = credential(&state, &local).await.unwrap();
+    assert!(token.is_none() && secrets.is_empty());
 }
 
 #[tokio::test]
-async fn token_for_missing_secret_is_422() {
+async fn credential_with_a_missing_secret_is_422() {
     let state = state(None);
-    let err = token_for(&state, &github_origin(Some("gh")))
+    let err = credential(&state, &github_origin(Some("gh")))
         .await
         .err()
         .unwrap();
