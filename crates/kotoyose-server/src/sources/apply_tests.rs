@@ -13,7 +13,7 @@ use kotoyose_storage::{
 };
 use std::path::PathBuf;
 
-fn state(config_path: Option<PathBuf>) -> std::sync::Arc<AppState> {
+pub(super) fn state(config_path: Option<PathBuf>) -> std::sync::Arc<AppState> {
     AppState::new(
         Default::default(),
         config_path,
@@ -146,38 +146,22 @@ async fn install_rolls_back_library_when_config_write_fails() {
     let dir = tempfile::tempdir().unwrap();
     // 置換先をディレクトリにすると root でも config の rename が失敗する。
     let state = state(Some(dir.path().to_owned()));
-    state
-        .library
-        .replace_all(
-            LibraryKind::Skills,
-            "alpha",
-            &[("SKILL.md".into(), "original".into())],
-        )
-        .await
-        .unwrap();
     let err = install_names(&state, "/origin", &["alpha", "beta"])
         .await
         .unwrap_err();
     assert_eq!(err.detail, "config write failed");
     assert!(state.config.read().await.skills.is_empty());
     assert!(load_all(&state).await.unwrap().is_empty());
-    assert_eq!(
-        state
-            .library
-            .get_all(LibraryKind::Skills, "alpha")
-            .await
-            .unwrap()[0]
-            .content,
-        "original"
-    );
-    assert!(
-        state
-            .library
-            .get_all(LibraryKind::Skills, "beta")
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    for name in ["alpha", "beta"] {
+        assert!(
+            state
+                .library
+                .get_all(LibraryKind::Skills, name)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
 
 #[tokio::test]
@@ -277,4 +261,140 @@ async fn token_for_missing_secret_is_422() {
 async fn policy_local_reader_rejects_relative_path() {
     use kotoyose_sources::LocalReader;
     assert!(PolicyLocalReader.read("relative/dir").await.is_err());
+}
+
+fn nul_bundle() -> Bundle {
+    let mut bundle = bundle();
+    // Library が拒否する内容 (NUL) を 2 件目のスキルに仕込み、ループ途中で失敗させる。
+    bundle.skills[1].files = vec![("SKILL.md".into(), "bad\0content".into())];
+    bundle
+}
+
+fn picks(names: &[&str]) -> apply::Selection {
+    apply::Selection {
+        skills: ["alpha", "beta"]
+            .into_iter()
+            .zip(names)
+            .map(|(path, name)| apply::SkillPick {
+                source_path: path.into(),
+                name: (*name).into(),
+            })
+            .collect(),
+        mcp_drafts: vec![],
+    }
+}
+
+fn local_resolved(origin: &SourceSpec) -> Resolved {
+    Resolved {
+        concrete: origin.clone(),
+        pin: Pin::Content {
+            sha256: "test".into(),
+        },
+        catalog_pin: None,
+    }
+}
+
+#[tokio::test]
+async fn install_rolls_back_when_a_library_write_fails_midway() {
+    let state = state(None);
+    let origin = SourceSpec::Local(LocalSpec { path: "/o".into() });
+    let err = apply::install(
+        &state,
+        origin.clone(),
+        local_resolved(&origin),
+        nul_bundle(),
+        picks(&["alpha", "beta"]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(state.config.read().await.skills.is_empty());
+    assert!(load_all(&state).await.unwrap().is_empty());
+    for name in ["alpha", "beta"] {
+        assert!(
+            state
+                .library
+                .get_all(LibraryKind::Skills, name)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn install_rolls_back_when_the_record_cannot_be_saved() {
+    let state = state(None);
+    let mut bundle = bundle();
+    // 直列化後 1 MiB を超える下書きでレコード保存を失敗させる。
+    bundle.mcp_drafts.push(kotoyose_sources::model::McpDraft {
+        name: "big".into(),
+        server: kotoyose_domain::McpServer::Stdio {
+            command: "x".into(),
+            args: vec![],
+            env: [("K".to_owned(), "v".repeat(1024 * 1024 + 1))].into(),
+        },
+        warnings: vec![],
+    });
+    let origin = SourceSpec::Local(LocalSpec { path: "/o".into() });
+    let mut selection = picks(&["alpha", "beta"]);
+    selection.mcp_drafts = vec!["big".into()];
+    let err = apply::install(
+        &state,
+        origin.clone(),
+        local_resolved(&origin),
+        bundle,
+        selection,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.detail, "source record too large");
+    assert!(state.config.read().await.skills.is_empty());
+    assert!(load_all(&state).await.unwrap().is_empty());
+    for name in ["alpha", "beta"] {
+        assert!(
+            state
+                .library
+                .get_all(LibraryKind::Skills, name)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn install_refuses_orphan_library_entry() {
+    let state = state(None);
+    state
+        .library
+        .replace_all(
+            LibraryKind::Skills,
+            "alpha",
+            &[("SKILL.md".into(), "orphan".into())],
+        )
+        .await
+        .unwrap();
+    let err = install_names(&state, "/origin", &["alpha", "beta"])
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::CONFLICT);
+    assert_eq!(err.detail, "skills already exist: alpha");
+    assert_eq!(
+        state
+            .library
+            .get_all(LibraryKind::Skills, "alpha")
+            .await
+            .unwrap()[0]
+            .content,
+        "orphan"
+    );
+    assert!(
+        state
+            .library
+            .get_all(LibraryKind::Skills, "beta")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

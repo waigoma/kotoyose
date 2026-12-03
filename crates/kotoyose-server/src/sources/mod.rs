@@ -6,6 +6,11 @@
 pub(crate) mod apply;
 #[cfg(test)]
 mod apply_tests;
+mod declared;
+mod drafts;
+mod transaction;
+#[cfg(test)]
+mod update_tests;
 
 use std::path::Path;
 
@@ -40,6 +45,15 @@ pub(crate) async fn save(state: &AppState, record: &SourceRecord) -> Result<(), 
     let value = serde_json::to_value(record).map_err(record_error)?;
     state.source_store.put(&record.id, &value).await?;
     Ok(())
+}
+
+pub(crate) async fn find(state: &AppState, id: &str) -> Result<SourceRecord, AppError> {
+    let row = state
+        .source_store
+        .get(id)
+        .await?
+        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "source not found"))?;
+    serde_json::from_value(row.record).map_err(record_error)
 }
 
 pub(crate) fn owner<'a>(

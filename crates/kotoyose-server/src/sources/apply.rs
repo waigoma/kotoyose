@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::StatusCode;
 use kotoyose_domain::{
@@ -9,9 +9,22 @@ use kotoyose_sources::{
     bundle::{Bundle, SkillCandidate},
     model::{ItemKind, ItemRef, McpDraft, Provenance, Resolved, SourceRecord, SourceSpec},
 };
-use kotoyose_storage::library::LibraryKind;
+use serde::Deserialize;
 
-use super::{commit_config, load_all, save, skill_digest};
+#[allow(
+    unused_imports,
+    reason = "Task 9 wires the source use cases into the admin routes"
+)]
+pub(crate) use super::declared::{clear_declared_origin, set_declared_origin};
+#[allow(
+    unused_imports,
+    reason = "Task 9 wires the source use cases into the admin routes"
+)]
+pub(crate) use super::drafts::{discard_draft, enable_draft};
+use super::{
+    find, load_all, skill_digest,
+    transaction::{Change, LibraryWrite, commit, library_files},
+};
 use crate::{error::AppError, state::AppState};
 
 pub(crate) struct SkillPick {
@@ -24,15 +37,48 @@ pub(crate) struct Selection {
     pub mcp_drafts: Vec<String>,
 }
 
+/// 手元で編集されたスキルを更新で扱う方法。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LocalChanges {
+    Keep,
+    Overwrite,
+}
+
 struct SelectedSkill<'a> {
     name: &'a str,
     candidate: &'a SkillCandidate,
 }
 
+/// 取り込み先の名前が config に無いのに Library に文書が残っている (孤児) 名前。
+/// 自分のレコードが管理する名前は上書きしてよいので除く。
+async fn orphan_names(
+    state: &AppState,
+    config: &ConfigV2,
+    picks: &[SkillPick],
+    owned: &BTreeSet<&str>,
+) -> Result<BTreeSet<String>, AppError> {
+    let mut orphans = BTreeSet::new();
+    for pick in picks {
+        let name = pick.name.as_str();
+        if valid_slug(name)
+            && !config.skills.contains_key(name)
+            && !owned.contains(name)
+            && !library_files(state, name).await?.is_empty()
+        {
+            orphans.insert(pick.name.clone());
+        }
+    }
+    Ok(orphans)
+}
+
+/// 同名の競合を検出する。`owned` は呼び出し元のレコードが管理する名前 (上書きしてよい)。
 fn select_skills<'a>(
     config: &ConfigV2,
     bundle: &'a Bundle,
     picks: &'a [SkillPick],
+    owned: &BTreeSet<&str>,
+    orphans: &BTreeSet<String>,
 ) -> Result<Vec<SelectedSkill<'a>>, AppError> {
     let mut names = BTreeSet::new();
     let mut conflicts = BTreeSet::new();
@@ -45,7 +91,10 @@ fn select_skills<'a>(
                 "invalid skill name",
             ));
         }
-        if !names.insert(name) || config.skills.contains_key(name) {
+        if !names.insert(name)
+            || (config.skills.contains_key(name) && !owned.contains(name))
+            || orphans.contains(name)
+        {
             conflicts.insert(name);
         }
         let candidate = bundle
@@ -90,6 +139,25 @@ fn select_drafts(bundle: &Bundle, names: &[String]) -> Result<Vec<McpDraft>, App
         .collect()
 }
 
+fn skill_item(skill: &SelectedSkill) -> ItemRef {
+    ItemRef {
+        kind: ItemKind::Skill,
+        name: skill.name.to_owned(),
+        digest: Some(skill_digest(&skill.candidate.files)),
+    }
+}
+
+async fn library_write(
+    state: &AppState,
+    skill: &SelectedSkill<'_>,
+) -> Result<LibraryWrite, AppError> {
+    Ok(LibraryWrite {
+        name: skill.name.to_owned(),
+        files: skill.candidate.files.clone(),
+        previous: library_files(state, skill.name).await?,
+    })
+}
+
 pub(crate) async fn install(
     state: &AppState,
     origin: SourceSpec,
@@ -109,11 +177,18 @@ pub(crate) async fn install(
         ));
     }
 
-    let skills = select_skills(&config, &bundle, &selection.skills)?;
+    let orphans = orphan_names(state, &config, &selection.skills, &BTreeSet::new()).await?;
+    let skills = select_skills(
+        &config,
+        &bundle,
+        &selection.skills,
+        &BTreeSet::new(),
+        &orphans,
+    )?;
     let drafts = select_drafts(&bundle, &selection.mcp_drafts)?;
     let mut next = config.clone();
     let mut items = Vec::with_capacity(skills.len());
-    let mut snapshots = Vec::with_capacity(skills.len());
+    let mut writes = Vec::with_capacity(skills.len());
     for skill in &skills {
         next.skills.insert(
             skill.name.to_owned(),
@@ -122,20 +197,8 @@ pub(crate) async fn install(
                 description: skill.candidate.description.clone(),
             },
         );
-        items.push(ItemRef {
-            kind: ItemKind::Skill,
-            name: skill.name.to_owned(),
-            digest: Some(skill_digest(&skill.candidate.files)),
-        });
-        snapshots.push(
-            state
-                .library
-                .get_all(LibraryKind::Skills, skill.name)
-                .await?
-                .into_iter()
-                .map(|doc| (doc.path, doc.content))
-                .collect::<Vec<_>>(),
-        );
+        items.push(skill_item(skill));
+        writes.push(library_write(state, skill).await?);
     }
     next.validate()?;
     let record = SourceRecord {
@@ -149,49 +212,144 @@ pub(crate) async fn install(
         drafts,
         last_check: None,
     };
-
-    let mut attempted = 0;
-    let mut record_attempted = false;
-    let result = async {
-        for skill in &skills {
-            attempted += 1;
-            state
-                .library
-                .replace_all(LibraryKind::Skills, skill.name, &skill.candidate.files)
-                .await?;
-        }
-        record_attempted = true;
-        save(state, &record).await?;
-        commit_config(state, &mut config, next).await
-    }
-    .await;
-
-    if let Err(error) = result {
-        for (skill, files) in skills.iter().zip(&snapshots).take(attempted).rev() {
-            if state
-                .library
-                .replace_all(LibraryKind::Skills, skill.name, files)
-                .await
-                .is_err()
-            {
-                tracing::warn!("failed to restore library documents after source install");
-            }
-        }
-        if record_attempted && state.source_store.delete(&record.id).await.is_err() {
-            tracing::warn!("failed to remove source record after source install");
-        }
-        return Err(error);
-    }
+    commit(
+        state,
+        &mut config,
+        Change {
+            writes,
+            record: record.clone(),
+            previous_record: None,
+            next,
+        },
+    )
+    .await?;
     Ok(record)
 }
 
+/// Library の現在の内容が記録した digest と異なる管理スキル。文書が無いものは守る内容がないので除く。
+async fn modified_skills(
+    state: &AppState,
+    record: &SourceRecord,
+) -> Result<BTreeSet<String>, AppError> {
+    let mut modified = BTreeSet::new();
+    for item in &record.items {
+        let (ItemKind::Skill, Some(digest)) = (&item.kind, &item.digest) else {
+            continue;
+        };
+        let files = library_files(state, &item.name).await?;
+        if !files.is_empty() && skill_digest(&files) != *digest {
+            modified.insert(item.name.clone());
+        }
+    }
+    Ok(modified)
+}
+
+/// 有効化済みの MCP と同じ内容の下書きは再登録しない。有効な MCP が編集・削除されていれば下書きを残す。
+fn refresh_drafts(config: &ConfigV2, drafts: Vec<McpDraft>) -> Vec<McpDraft> {
+    drafts
+        .into_iter()
+        .filter(|draft| config.mcps.get(&draft.name) != Some(&draft.server))
+        .collect()
+}
+
+pub(crate) async fn update(
+    state: &AppState,
+    id: &str,
+    resolved: Resolved,
+    bundle: Bundle,
+    selection: Selection,
+    local: Option<LocalChanges>,
+) -> Result<(SourceRecord, Vec<ItemRef>), AppError> {
+    let mut config = state.config.write().await;
+    let previous = find(state, id).await?;
+    if !matches!(previous.provenance, Provenance::Imported { .. }) {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            "source is not an imported source",
+        ));
+    }
+    let modified = modified_skills(state, &previous).await?;
+    if !modified.is_empty() && local.is_none() {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            format!(
+                "skills edited locally: {}; choose keep or overwrite",
+                modified.iter().cloned().collect::<Vec<_>>().join(", ")
+            ),
+        ));
+    }
+    let owned: BTreeSet<&str> = previous
+        .items
+        .iter()
+        .filter(|item| item.kind == ItemKind::Skill)
+        .map(|item| item.name.as_str())
+        .collect();
+    let orphans = orphan_names(state, &config, &selection.skills, &owned).await?;
+    let skills = select_skills(&config, &bundle, &selection.skills, &owned, &orphans)?;
+    let drafts = refresh_drafts(&config, select_drafts(&bundle, &selection.mcp_drafts)?);
+
+    let keep = |name: &str| local == Some(LocalChanges::Keep) && modified.contains(name);
+    let picked: BTreeMap<&str, &SelectedSkill> =
+        skills.iter().map(|skill| (skill.name, skill)).collect();
+    let mut next = config.clone();
+    let mut items = Vec::new();
+    let mut detached = Vec::new();
+    for item in &previous.items {
+        match (&item.kind, picked.get(item.name.as_str())) {
+            (ItemKind::Skill, None) => detached.push(item.clone()),
+            (ItemKind::Skill, Some(_)) if keep(&item.name) => items.push(item.clone()),
+            (ItemKind::Skill, Some(skill)) => items.push(skill_item(skill)),
+            _ => items.push(item.clone()),
+        }
+    }
+    let mut writes = Vec::new();
+    for skill in &skills {
+        if keep(skill.name) {
+            continue;
+        }
+        if !owned.contains(skill.name) {
+            items.push(skill_item(skill));
+        }
+        next.skills.insert(
+            skill.name.to_owned(),
+            SkillDef {
+                path: None,
+                description: skill.candidate.description.clone(),
+            },
+        );
+        writes.push(library_write(state, skill).await?);
+    }
+    next.validate()?;
+    let record = SourceRecord {
+        provenance: Provenance::Imported {
+            resolved,
+            installed_at: chrono::Utc::now(),
+        },
+        items,
+        drafts,
+        last_check: None,
+        ..previous.clone()
+    };
+    commit(
+        state,
+        &mut config,
+        Change {
+            writes,
+            record: record.clone(),
+            previous_record: Some(previous),
+            next,
+        },
+    )
+    .await?;
+    Ok((record, detached))
+}
+
 pub(crate) async fn forget(state: &AppState, id: &str) -> Result<Vec<ItemRef>, AppError> {
+    // 他の config 書き込み (install / update) と直列化するためにロックを取る。
     let _config = state.config.write().await;
-    let missing = || AppError::new(StatusCode::NOT_FOUND, "source not found");
-    let row = state.source_store.get(id).await?.ok_or_else(missing)?;
-    let record: SourceRecord = serde_json::from_value(row.record).map_err(super::record_error)?;
+    let record = find(state, id).await?;
     if !state.source_store.delete(id).await? {
-        return Err(missing());
+        return Err(AppError::new(StatusCode::NOT_FOUND, "source not found"));
     }
     Ok(record.items)
 }
