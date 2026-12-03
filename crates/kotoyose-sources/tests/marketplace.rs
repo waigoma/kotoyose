@@ -82,7 +82,7 @@ fn plugin_root_metadata_prefix() {
 #[test]
 fn github_object_source_prefers_sha() {
     let entry = plugin(
-        json!({"source":"github","repo":"other/demo","ref":"main","sha":"b".repeat(40),"path":"./plugin/"}),
+        json!({"source":"github","repo":"other/demo","ref":"main","sha":"B".repeat(40),"path":"./plugin/"}),
     );
     let SourceSpec::Github(spec) = concrete_spec(&github(), &pin(), &entry).unwrap() else {
         panic!("expected GitHub")
@@ -97,16 +97,18 @@ fn github_object_source_prefers_sha() {
 fn github_url_maps_and_other_url_unsupported() {
     for kind in ["url", "git-subdir"] {
         let entry = plugin(
-            json!({"source":kind,"url":"https://github.com/other/demo.git","path":"plugin","ref":"stable"}),
+            json!({"source":kind,"url":"https://GitHub.COM/Other/Demo.git","path":"plugin","ref":"stable"}),
         );
         let SourceSpec::Github(spec) = concrete_spec(&github(), &pin(), &entry).unwrap() else {
             panic!("expected GitHub")
         };
-        assert_eq!(spec.repo, "other/demo");
+        assert_eq!(spec.repo, "Other/Demo");
         assert_eq!(spec.reference.as_deref(), Some("stable"));
         assert_eq!(spec.path.as_deref(), Some("plugin"));
         for url in [
             "https://gitlab.com/other/demo",
+            "HTTPS://GitHub.com/other/demo",
+            "https://GitHub.com:443/other/demo",
             "https://github.com/other/demo?secret=private",
             "https://github.com/other/demo/../another",
             "https://github.com/other/%64emo",
@@ -171,7 +173,9 @@ fn invalid_paths_and_wrong_catalog_pin_are_rejected() {
 fn catalog_errors_do_not_echo_raw_json() {
     for bytes in [
         br#"{"name":"demo","plugins":42}"#.as_slice(),
-        br#"{"name":"demo","plugins":[{"name":"x","source":{"source":"github"}}]}"#,
+        br#"{"name":"demo"}"#,
+        br#"["demo",[]]"#,
+        b"not JSON",
     ] {
         assert!(
             matches!(parse_catalog(bytes), Err(SourceError::Invalid(message))
@@ -192,4 +196,98 @@ fn catalog_errors_do_not_echo_raw_json() {
             kind: "unknown".into()
         }
     );
+}
+
+#[test]
+fn malformed_plugin_entries_preserve_catalog_order() {
+    let catalog = parse_catalog(
+        br#"{"name":"demo","plugins":[
+        {"name":"broken","source":{"source":"github"}},
+        {"name":"bad metadata","description":42,"source":"./demo"},
+        {"source":"./demo"},
+        {"name":"bad source","source":42},
+        {"name":"missing kind","source":{}},
+        null,
+        {"name":"good","source":"./demo"}
+    ]}"#,
+    )
+    .unwrap();
+    assert_eq!(catalog.plugins.len(), 7);
+    for (entry, name) in catalog.plugins[..6].iter().zip([
+        "broken",
+        "bad metadata",
+        "invalid-plugin",
+        "bad source",
+        "missing kind",
+        "invalid-plugin",
+    ]) {
+        assert_eq!(entry.name, name);
+        assert_eq!(
+            entry.source,
+            PluginSource::Unsupported {
+                kind: "invalid".into()
+            }
+        );
+    }
+    assert_eq!(catalog.plugins[6].name, "good");
+    assert_eq!(
+        catalog.plugins[6].source,
+        PluginSource::Relative("./demo".into())
+    );
+}
+
+#[test]
+fn invalid_sha_uses_ref_or_marks_source_unsupported() {
+    for sha in ["".into(), "a".repeat(39), "a".repeat(41), "z".repeat(40)] {
+        let entry = plugin(json!({"source":"github","repo":"other/demo","sha":sha,"ref":"stable"}));
+        let SourceSpec::Github(spec) = concrete_spec(&github(), &pin(), &entry).unwrap() else {
+            panic!("expected GitHub")
+        };
+        assert_eq!(spec.reference.as_deref(), Some("stable"));
+        let entry = plugin(json!({"source":"github","repo":"other/demo","sha":sha}));
+        assert_eq!(
+            entry.source,
+            PluginSource::Unsupported {
+                kind: "invalid".into()
+            }
+        );
+    }
+    let entry = plugin(json!({"source":"github","repo":"other/demo","sha":"","ref":""}));
+    assert_eq!(
+        entry.source,
+        PluginSource::Unsupported {
+            kind: "invalid".into()
+        }
+    );
+}
+
+#[test]
+fn local_dot_sources_select_the_catalog_folder() {
+    let local = LocalSpec {
+        path: "/catalog".into(),
+    };
+    let at = CatalogLocation::Local(local.clone());
+    let pin = Pin::Content {
+        sha256: "digest".into(),
+    };
+    for path in [".", "./"] {
+        assert_eq!(
+            concrete_spec(&at, &pin, &plugin(json!(path))).unwrap(),
+            SourceSpec::Local(local.clone())
+        );
+    }
+}
+
+#[test]
+fn plugin_root_combines_with_github_catalog_base_path() {
+    let catalog = parse_catalog(
+        br#"{"name":"demo","metadata":{"pluginRoot":"plugins"},
+        "plugins":[{"name":"..","source":"actual"}]}"#,
+    )
+    .unwrap();
+    let SourceSpec::Github(spec) = concrete_spec(&github(), &pin(), &catalog.plugins[0]).unwrap()
+    else {
+        panic!("expected GitHub")
+    };
+    assert_eq!(spec.path.as_deref(), Some("catalog/plugins/actual"));
 }

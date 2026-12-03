@@ -326,7 +326,7 @@ fn require(valid: bool, message: &str) -> Result<(), SourceError> {
     }
 }
 
-fn valid_reference(value: &str) -> bool {
+pub(crate) fn valid_reference(value: &str) -> bool {
     (1..=255).contains(&value.chars().count())
         && !value.starts_with(['-', '/'])
         && !value.contains("..")

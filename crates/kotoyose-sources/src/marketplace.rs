@@ -3,10 +3,14 @@
 use std::path::Path;
 
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use crate::{
     error::SourceError,
-    model::{CatalogLocation, GithubSpec, LocalSpec, NpmSpec, Pin, SourceSpec, validate_path},
+    model::{
+        CatalogLocation, GithubSpec, LocalSpec, NpmSpec, Pin, SourceSpec, valid_reference,
+        validate_path,
+    },
 };
 
 /// カタログの表示名と掲載順のプラグイン一覧。
@@ -48,7 +52,7 @@ pub enum PluginSource {
 #[derive(Deserialize)]
 struct CatalogDocument {
     name: String,
-    plugins: Vec<CatalogPlugin>,
+    plugins: Vec<Value>,
     #[serde(default)]
     metadata: CatalogMetadata,
 }
@@ -63,7 +67,7 @@ struct CatalogMetadata {
 #[serde(untagged)]
 enum SourceDocument {
     Relative(String),
-    Object(serde_json::Value),
+    Object(Map<String, Value>),
 }
 
 #[derive(Deserialize)]
@@ -76,10 +80,13 @@ struct GitFields {
 
 impl GitFields {
     fn source(self, repo: String) -> PluginSource {
+        let Ok(sha) = normalize_sha(self.sha.as_deref(), self.reference.as_deref()) else {
+            return unsupported("invalid");
+        };
         PluginSource::Github {
             repo,
             reference: self.reference,
-            sha: self.sha,
+            sha,
             path: self.path,
         }
     }
@@ -114,25 +121,30 @@ fn deserialize_source<'de, D: serde::Deserializer<'de>>(
     }
 }
 
-fn parse_object(object: serde_json::Value) -> Result<PluginSource, serde_json::Error> {
-    match object.get("source").and_then(serde_json::Value::as_str) {
-        Some("github") => {
+fn parse_object(object: Map<String, Value>) -> Result<PluginSource, serde_json::Error> {
+    let object = Value::Object(object);
+    let kind = object
+        .get("source")
+        .and_then(Value::as_str)
+        .ok_or_else(|| serde::de::Error::custom("invalid plugin source kind"))?;
+    match kind {
+        "github" => {
             let doc: GithubDocument = serde_json::from_value(object)?;
             Ok(doc.fields.source(doc.repo))
         }
-        Some(kind @ ("url" | "git-subdir")) => {
+        "url" | "git-subdir" => {
             let doc: UrlDocument = UrlDocument::deserialize(&object)?;
             Ok(github_url_repo(&doc.url)
                 .map_or_else(|| unsupported(kind), |repo| doc.fields.source(repo)))
         }
-        Some("npm") => {
+        "npm" => {
             let doc: NpmDocument = serde_json::from_value(object)?;
             Ok(PluginSource::Npm {
                 package: doc.package,
                 version: doc.version,
             })
         }
-        kind => Ok(unsupported(kind.unwrap_or("unknown"))),
+        _ => Ok(unsupported(kind)),
     }
 }
 
@@ -155,9 +167,27 @@ fn safe_kind(kind: &str) -> &str {
     }
 }
 
+fn normalize_sha(
+    sha: Option<&str>,
+    reference: Option<&str>,
+) -> Result<Option<String>, SourceError> {
+    match sha {
+        Some(sha) if sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            Ok(Some(sha.to_ascii_lowercase()))
+        }
+        Some(_) if !reference.is_some_and(valid_reference) => Err(SourceError::Invalid(
+            "plugin source invalid is not supported".into(),
+        )),
+        _ => Ok(None),
+    }
+}
+
 fn github_url_repo(url: &str) -> Option<String> {
     // URL の正規化で別のパスに化けないよう、生の owner/repo を検証する。
-    let repo = url.strip_prefix("https://github.com/")?;
+    let (host, repo) = url.strip_prefix("https://")?.split_once('/')?;
+    if !host.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
     let repo = repo.strip_suffix(".git").unwrap_or(repo).to_owned();
     let spec = SourceSpec::Github(GithubSpec {
         repo: repo.clone(),
@@ -170,14 +200,16 @@ fn github_url_repo(url: &str) -> Option<String> {
 }
 
 /// JSON のカタログを読み取り、単一名の相対取得元に pluginRoot を適用する。
-/// 不正な JSON や設定はエラーとして返す。
+/// カタログ全体の形式が不正ならエラーを返し、不正なプラグイン項目は未対応として残す。
 pub fn parse_catalog(bytes: &[u8]) -> Result<Catalog, SourceError> {
     let CatalogDocument {
         name,
-        mut plugins,
+        plugins,
         metadata,
-    } = serde_json::from_slice(bytes)
+    } = serde_json::from_slice::<Map<String, Value>>(bytes)
+        .and_then(|object| serde_json::from_value(Value::Object(object)))
         .map_err(|_| SourceError::Invalid("invalid .claude-plugin/marketplace.json".into()))?;
+    let mut plugins: Vec<_> = plugins.iter().map(parse_entry).collect();
     if let Some(root) = metadata.plugin_root.as_deref() {
         let root = relative_path(root)?;
         if let Some(root) = root {
@@ -193,6 +225,25 @@ pub fn parse_catalog(bytes: &[u8]) -> Result<Catalog, SourceError> {
         }
     }
     Ok(Catalog { name, plugins })
+}
+
+fn parse_entry(entry: &Value) -> CatalogPlugin {
+    if entry.is_object()
+        && let Ok(plugin) = CatalogPlugin::deserialize(entry)
+    {
+        return plugin;
+    }
+    CatalogPlugin {
+        name: entry
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("invalid-plugin")
+            .to_owned(),
+        description: None,
+        version: None,
+        source: unsupported("invalid"),
+    }
 }
 
 fn relative_path(path: &str) -> Result<Option<&str>, SourceError> {
@@ -225,7 +276,8 @@ pub fn concrete_spec(
             };
             SourceSpec::Github(GithubSpec {
                 repo: repo.clone(),
-                reference: sha.clone().or_else(|| reference.clone()),
+                reference: normalize_sha(sha.as_deref(), reference.as_deref())?
+                    .or_else(|| reference.clone()),
                 path: path
                     .as_deref()
                     .map(relative_path)
