@@ -242,12 +242,20 @@ impl SkillsMode {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
-/// Alias または pool の候補。候補は非空で、循環参照を許可しない。
+/// Combo (設定キーは `pools`)。モデルの並びで、先頭から順に試す。候補は非空で入れ子にしない。
 pub struct Pool {
     /// 制限された候補を除外する秒数。未設定時は 30 秒。
     pub cooldown_seconds: Option<u64>,
-    pub candidates: Vec<String>,
+    pub candidates: Vec<ComboCandidate>,
     pub description: Option<String>,
+}
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+/// Combo の候補。`model` はモデル参照 (`<provider>/<model>`)、`effort` は省略時にモデルの既定。
+pub struct ComboCandidate {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]

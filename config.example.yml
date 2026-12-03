@@ -121,13 +121,15 @@ aliases:
     place: local
     surface: read
 
-# candidates は 1 個以上。alias と同じ名前は使えない。
+# combo はモデルの並び。candidates は 1 個以上で、`<provider>/<model>` と任意の effort。
+# alias と同じ名前は使えない。client の aliases には書けず、compose alias の model に指定して使う。
 pools:
   assist:
-    description: local と isolated の候補
+    description: claude と codex の候補
     candidates:
-      - host-local
-      - host-isolated
+      - model: claude/claude-sonnet-5-5
+      - model: codex/gpt-6.2-sol
+        effort: high
 
 # 空の aliases は何も許可しない。scope は sessions:export と sessions:continue だけ。
 clients:
@@ -137,7 +139,6 @@ clients:
       - host-isolated
       - openai-chat
       - local-llm
-      - assist
     places:
       - local
       - isolated

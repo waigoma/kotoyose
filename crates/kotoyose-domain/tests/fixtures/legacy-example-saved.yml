@@ -156,9 +156,10 @@ pools:
   assist:
     cooldown_seconds: null
     candidates:
-    - host-local
-    - host-isolated
-    description: local と isolated の候補
+    - model: claude/claude-sonnet-5-5
+    - model: codex/gpt-6.2-sol
+      effort: high
+    description: claude と codex の候補
 clients:
   child-win:
     aliases:
@@ -176,7 +177,6 @@ clients:
     - host-isolated
     - openai-chat
     - local-llm
-    - assist
     places:
     - local
     - isolated

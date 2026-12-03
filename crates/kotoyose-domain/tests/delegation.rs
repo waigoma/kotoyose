@@ -113,34 +113,22 @@ fn reserved_mcp_name_is_rejected() {
 #[test]
 fn named_targets_exclude_self_and_respect_client_aliases() {
     let mut config = config();
-    config.pools.insert(
-        "group".into(),
-        Pool {
-            candidates: vec!["legacy".into()],
-            ..Pool::default()
-        },
-    );
-    config.aliases.get_mut("parent").unwrap().delegates =
-        ["parent", "legacy", "group", "removed", "legacy"]
-            .map(String::from)
-            .to_vec();
+    config.aliases.get_mut("parent").unwrap().delegates = ["parent", "legacy", "removed", "legacy"]
+        .map(String::from)
+        .to_vec();
     let client = ClientPolicy {
-        aliases: vec!["group".into()],
+        aliases: vec!["legacy".into()],
         ..ClientPolicy::default()
     };
-    assert_eq!(named_targets(&config, "parent", None), ["group", "legacy"]);
-    // pool を許可された client は、その候補も子として呼べる (子のターンの認可と同じ)。
-    assert_eq!(
-        named_targets(&config, "parent", Some(&client)),
-        ["group", "legacy"]
-    );
+    assert_eq!(named_targets(&config, "parent", None), ["legacy"]);
+    assert_eq!(named_targets(&config, "parent", Some(&client)), ["legacy"]);
     let everything = ClientPolicy {
         aliases: vec!["*".into()],
         ..ClientPolicy::default()
     };
     assert_eq!(
         named_targets(&config, "parent", Some(&everything)),
-        ["group", "legacy"]
+        ["legacy"]
     );
     let nothing = ClientPolicy::default();
     assert!(named_targets(&config, "parent", Some(&nothing)).is_empty());
@@ -250,24 +238,6 @@ fn cards(config: &ConfigV2, names: &[&str]) -> serde_json::Value {
 }
 
 #[test]
-fn pool_card_omits_every_absent_field() {
-    let mut config = config();
-    config.pools.insert(
-        "group".into(),
-        Pool {
-            candidates: vec!["legacy".into()],
-            ..Pool::default()
-        },
-    );
-    assert_eq!(
-        cards(&config, &["group"]),
-        json!([{"name":"group", "kind":"pool", "tags":[], "efforts":[]}])
-    );
-    config.pools.get_mut("group").unwrap().description = Some("Pool".into());
-    assert_eq!(cards(&config, &["group"])[0]["description"], "Pool");
-}
-
-#[test]
 fn compose_alias_card_uses_compose_model_preset_and_place_wire_form() {
     // compose alias: model は compose から、承認は legacy: を付けないプリセット名。
     assert_eq!(
@@ -334,25 +304,18 @@ fn preset_names_match_the_serde_names() {
 
 #[test]
 fn client_targets_follow_the_policy_aliases() {
-    let mut config = config();
-    config.pools.insert(
-        "group".into(),
-        Pool {
-            candidates: vec!["legacy".into()],
-            ..Pool::default()
-        },
-    );
+    let config = config();
     let named = |aliases: &[&str]| ClientPolicy {
         aliases: aliases.iter().map(|name| (*name).into()).collect(),
         ..ClientPolicy::default()
     };
     assert_eq!(
-        client_targets(&config, &named(&["legacy", "missing", "group"])),
-        ["group", "legacy"]
+        client_targets(&config, &named(&["legacy", "missing"])),
+        ["legacy"]
     );
     assert_eq!(
         client_targets(&config, &named(&["*"])),
-        ["flat", "group", "legacy", "parent"]
+        ["flat", "legacy", "parent"]
     );
     assert!(client_targets(&config, &named(&[])).is_empty());
 }

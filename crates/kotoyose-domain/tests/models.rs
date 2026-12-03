@@ -289,7 +289,7 @@ fn presets_are_listed_from_strict_to_open() {
 #[test]
 fn compose_model_is_a_reference_or_an_existing_combo() {
     let flat = "aliases:\n  base: {connection: claude-cli, model: m}\n";
-    let pool = "pools:\n  fast: {candidates: [base]}\n";
+    let pool = "pools:\n  fast: {candidates: [{model: claude/m}]}\n";
     let alias =
         |model: &str| format!("{flat}  dev: {{compose: {{model: {model}, place: host}}}}\n");
     // combo を指す compose alias は展開されず、そのまま検証を通る。

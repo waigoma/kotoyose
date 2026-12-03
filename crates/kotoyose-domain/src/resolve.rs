@@ -235,6 +235,36 @@ pub fn model_offers_effort(config: &ConfigV2, model_ref: &str, effort: &str) -> 
         .any(|offered| offered == effort)
 }
 
+/// Combo の候補 1 件と、指定した場所で動かせるか。
+#[derive(Debug, PartialEq, Eq)]
+pub struct ComboMember {
+    pub model_ref: String,
+    pub effort: Option<String>,
+    /// 動かせるなら接続名、動かせないなら理由。
+    pub runnable: Result<String, DomainError>,
+}
+
+/// Combo の候補を定義順のまま返す。場所で解決できない候補も理由付きで含める。
+/// combo が無ければ空。
+pub fn combo_members(config: &ConfigV2, combo: &str, place: &str) -> Vec<ComboMember> {
+    let Some(pool) = config.pools.get(combo) else {
+        return Vec::new();
+    };
+    pool.candidates
+        .iter()
+        .map(|candidate| ComboMember {
+            runnable: resolve_connection(config, &candidate.model, place),
+            model_ref: candidate.model.clone(),
+            effort: candidate.effort.clone(),
+        })
+        .collect()
+}
+
+/// 使用上限の cooldown の鍵。combo をまたいで同じモデル・接続なら共有する。
+pub fn cooldown_key(model_ref: &str, connection: &str) -> String {
+    format!("{connection}|{model_ref}")
+}
+
 /// 一時 alias 名を返す。承認プリセットの選択は名前に含めない。
 pub fn adhoc_alias_name(selection: &Combination<'_>) -> String {
     let effort = selection

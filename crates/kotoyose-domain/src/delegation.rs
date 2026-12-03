@@ -61,24 +61,21 @@ pub fn delegate_names(
     delegates
         .iter()
         .filter(|name| name.as_str() != parent)
-        .filter(|name| config.aliases.contains_key(*name) || config.pools.contains_key(*name))
-        // 子のターンが通る認可と同じ判定 (`*` と pool 経由の候補を含む) で絞る。
-        .filter(|name| {
-            client.is_none_or(|client| crate::policy::client_grants_alias(client, name, config))
-        })
+        .filter(|name| config.aliases.contains_key(*name))
+        // 子のターンが通る認可と同じ判定 (`*` を含む) で絞る。
+        .filter(|name| client.is_none_or(|client| crate::policy::client_grants_alias(client, name)))
         .cloned()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
 }
 
-/// API キーが呼べる名前付き委譲先 (許可リストにある alias と pool)。`*` は全件。名前順。
+/// API キーが呼べる名前付き委譲先 (許可リストにある alias)。`*` は全件。名前順。
 pub fn client_targets(config: &Config, client: &ClientPolicy) -> Vec<String> {
     let all = client.aliases.iter().any(|name| name == "*");
     config
         .aliases
         .keys()
-        .chain(config.pools.keys())
         .filter(|name| all || client.aliases.contains(name))
         .cloned()
         .collect::<BTreeSet<_>>()
@@ -126,7 +123,7 @@ pub fn check_compose(
     Ok(approval)
 }
 
-/// 名前付き委譲先の公開メタデータ。pool の実行先は選択時に決まる。
+/// 名前付き委譲先の公開メタデータ。combo を指す alias の実行先は選択時に決まる。
 #[derive(Debug, Serialize)]
 pub struct AgentCard {
     name: String,
@@ -151,7 +148,6 @@ pub struct AgentCard {
 #[serde(rename_all = "lowercase")]
 enum AgentKind {
     Alias,
-    Pool,
 }
 
 /// 存在する名前のカードを入力順で返す。
@@ -164,32 +160,19 @@ pub fn agent_cards(
         .iter()
         .filter_map(|name| {
             let tags = tags.get(name).cloned().unwrap_or_default();
-            if let Some(alias) = config.aliases.get(name) {
-                let model = alias_model_ref(config, alias);
-                Some(AgentCard {
-                    name: name.clone(),
-                    kind: AgentKind::Alias,
-                    description: alias.description.clone(),
-                    tags,
-                    cost: model.as_deref().and_then(|model| model_cost(config, model)),
-                    efforts: card_efforts(config, alias, model.as_deref()),
-                    model,
-                    place: Some(alias.place.clone()),
-                    approval: Some(approval_label(alias)),
-                })
-            } else {
-                config.pools.get(name).map(|pool| AgentCard {
-                    name: name.clone(),
-                    kind: AgentKind::Pool,
-                    description: pool.description.clone(),
-                    tags,
-                    model: None,
-                    cost: None,
-                    place: None,
-                    approval: None,
-                    efforts: Vec::new(),
-                })
-            }
+            let alias = config.aliases.get(name)?;
+            let model = alias_model_ref(config, alias);
+            Some(AgentCard {
+                name: name.clone(),
+                kind: AgentKind::Alias,
+                description: alias.description.clone(),
+                tags,
+                cost: model.as_deref().and_then(|model| model_cost(config, model)),
+                efforts: card_efforts(config, alias, model.as_deref()),
+                model,
+                place: Some(alias.place.clone()),
+                approval: Some(approval_label(alias)),
+            })
         })
         .collect()
 }
