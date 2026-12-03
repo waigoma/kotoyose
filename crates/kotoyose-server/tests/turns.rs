@@ -131,10 +131,7 @@ fn config() -> ConfigV2 {
 /// `name` の alias が、`models` (`openai/<model>`) を順に試す combo を指すようにする。
 fn with_combo(config: &mut ConfigV2, name: &str, models: &[&str], cooldown: Option<u64>) {
     for model in models {
-        config
-            .models
-            .entry(format!("openai/{model}"))
-            .or_insert_with(ModelOverride::default);
+        config.models.entry(format!("openai/{model}")).or_default();
     }
     config.places.entry("host".into()).or_insert_with(|| Place {
         on: Machine::Host,
