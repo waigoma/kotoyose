@@ -33,7 +33,8 @@ export function mountConversation(chat) {
     const { mode, engine, alias, place } = chat.selection;
     const name = mode === SELECTION_MODE.ALIAS ? alias : engine;
     return Boolean(previous && chat.requestModel()
-      && (previous.mode !== mode || previous.name !== name || previous.place !== place));
+      // An alias carries its own place, so only a compose turn compares the chosen place (B26).
+      && (previous.mode !== mode || previous.name !== name || (mode === SELECTION_MODE.COMPOSE && previous.place !== place)));
   };
 
   chat.syncHandoffBanner = async function() {

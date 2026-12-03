@@ -347,6 +347,37 @@ composerTest("changing_alias_forks", async () => {
   assert.equal(send().textContent, "Fork & Send");
 }, { alias: "local-claude" }, "local-claude");
 
+composerTest("alias_place_change_keeps_conversation: an alias carries its own place, so picking a place does not fork", async () => {
+  await chip("place").fire("click");
+  await button("win").fire("click");
+  assert.equal(send().textContent, "Send");
+}, { alias: "local-claude" }, "local-claude");
+
+composerTest("engine_search_enter_does_not_send: Enter in the model search stays in the popover", async () => {
+  let sends = 0;
+  api.chatStream = async () => { sends++; };
+  await chip("engine").fire("click");
+  const search = main.querySelectorAll("input").find((node) => node.getAttribute("aria-label") === "Search models");
+  let prevented = false;
+  let stopped = false;
+  await search.fire("keydown", { key: "Enter", preventDefault() { prevented = true; }, stopPropagation() { stopped = true; } });
+  assert.ok(prevented && stopped, "the form never sees the Enter");
+  assert.equal(sends, 0);
+  assert.equal(chip("engine").getAttribute("aria-expanded"), "true");
+});
+
+composerTest("engine_popover_headings_capitalise_the_provider", async () => {
+  catalog.engines[0].provider = "codex";
+  try {
+    await chip("engine").fire("click");
+    const headings = main.querySelectorAll("div").filter((node) => node.className === "chat-selection-group").map((node) => node.textContent);
+    assert.ok(headings.includes("Codex"), `headings: ${headings}`);
+    assert.ok(!headings.includes("codex"));
+  } finally {
+    catalog.engines[0].provider = "Codex";
+  }
+});
+
 composerTest("folder_chip_applies_typed_path_without_forking", async () => {
   let patch;
   api.putSessionSettings = async (body) => { patch = body; };

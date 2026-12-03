@@ -296,6 +296,9 @@ const REQUEST_BUILDERS = {
   }),
 };
 
+/** Provider names as the chips and popover headings show them: "claude" → "Claude". */
+export const providerLabel = (provider) => (provider ? `${provider[0].toUpperCase()}${provider.slice(1)}` : provider);
+
 export function runTargetForModel(model, catalog) {
   if (!model) return null;
   if (model.startsWith(ADHOC_PREFIX)) {
@@ -317,7 +320,7 @@ const CHIP_BUILDERS = {
     const eng = byName(catalog?.engines, str(sel.engine));
     const label = str(eng?.label) || str(sel.engine) || CHIP_DEFAULTS.engine;
     const provider = str(eng?.provider);
-    const base = provider ? `${provider[0].toUpperCase()}${provider.slice(1)} ${label}` : label;
+    const base = provider ? `${providerLabel(provider)} ${label}` : label;
     const place = str(sel.place);
     return {
       engine: str(sel.engine) && str(sel.effort) ? `${base} · ${str(sel.effort)}` : base,

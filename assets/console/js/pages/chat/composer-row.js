@@ -2,7 +2,7 @@
 import { el } from "../../core/dom.js";
 import {
   SELECTION_MODE, chipLabels, chooseAlias, chooseApproval, chooseEffort, chooseEngine, chooseFolder, choosePlace, chooseToolset,
-  effortStepsFor, engineGroups, savedGroups,
+  effortStepsFor, engineGroups, providerLabel, savedGroups,
 } from "./selection/selection-model.js";
 
 const TITLES = { engine: "Engine", toolset: "Toolset", place: "Place", folder: "Folder", approval: "Approval" };
@@ -36,13 +36,19 @@ function enginePicker(chat, apply) {
       .map(({ name }) => option(name, selection.alias === name, () => apply(chooseAlias, name))))).filter(Boolean);
     list.replaceChildren(
       ...[savedSections.length && group("Saved", savedSections)].filter(Boolean),
-      ...visible.map(({ provider, engines }) => group(provider, engines
+      ...visible.map(({ provider, engines }) => group(providerLabel(provider), engines
         .filter(({ label, name }) => matches(label, name, provider))
         .map(({ name, label, reason, disabled }) => option(label, selection.engine === name,
           () => apply(chooseEngine, name), { reason, disabled })))).filter(Boolean),
     );
   }
   search.addEventListener("input", renderList);
+  // The popover sits inside the chat form: Enter in the search box must not send the message or stop a stream.
+  search.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+  });
   renderList();
   const steps = effortStepsFor(catalog, selection.alias ?? selection.engine);
   return [
