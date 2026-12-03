@@ -1,7 +1,8 @@
 // 入力欄の選択チップとポップオーバー。
+import { folderPicker } from "./folder-picker.js";
 import { el } from "../../core/dom.js";
 import {
-  SELECTION_MODE, chipLabels, chooseAlias, chooseApproval, chooseEffort, chooseEngine, chooseFolder, choosePlace, chooseToolset,
+  SELECTION_MODE, chipLabels, chooseAlias, chooseApproval, chooseEffort, chooseEngine, choosePlace, chooseToolset,
   effortStepsFor, engineGroups, providerLabel, savedGroups,
 } from "./selection/selection-model.js";
 
@@ -72,17 +73,7 @@ const PICKERS = {
   place({ catalog, selection }, apply) {
     return (catalog.places ?? []).map(({ name }) => option(name, selection.place === name, () => apply(choosePlace, name)));
   },
-  folder({ selection }, apply) {
-    const input = el("input", { type: "text", class: "input", "aria-label": "Folder path", value: selection.folder ?? "" });
-    const applyPath = () => apply(chooseFolder, input.value);
-    input.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" || event.isComposing) return;
-      event.preventDefault();
-      event.stopPropagation();
-      return applyPath();
-    });
-    return [input, el("button", { type: "button", class: "btn btn-sm", onclick: applyPath }, "Apply")];
-  },
+  folder: folderPicker,
   approval({ catalog, selection }, apply) {
     return (catalog.presets ?? []).filter(({ ceiling }) => ceiling !== "full" || catalog.allow_full === true)
       .map(({ id, label }) => option(label, selection.approval === id, () => apply(chooseApproval, id)));
@@ -96,6 +87,7 @@ export function mountSelectionRow(chat, onChange) {
 
   function positionPopup() {
     const { panel, slot } = active;
+    if (globalThis.matchMedia?.("(max-width: 640px)").matches) return;
     const anchor = slot.getBoundingClientRect?.();
     if (!anchor) return;
     const stage = row.closest(".chat-stage").getBoundingClientRect();
@@ -107,7 +99,7 @@ export function mountSelectionRow(chat, onChange) {
     panel.style.setProperty("--chat-popup-width", `${Math.max(0, rightBound - leftBound)}px`);
     panel.style.maxHeight = "";
     const { width, height } = panel.getBoundingClientRect();
-    const openBelow = height > above && below > above;
+    const openBelow = (active.key === "folder" || height > above) && below > above;
     const availableHeight = openBelow ? below : above;
     panel.style.maxHeight = `min(380px, 50vh, ${Math.max(0, availableHeight)}px)`;
     panel.style.top = openBelow ? "calc(100% + 8px)" : "auto";
@@ -171,13 +163,13 @@ export function mountSelectionRow(chat, onChange) {
       if (active?.panel === panel && event.relatedTarget && !slot.contains(event.relatedTarget)) dismiss();
     });
     slot.append(panel);
-    active = { chip, panel, slot };
+    active = { key, chip, panel, slot };
     positionPopup();
     document.addEventListener("pointerdown", onOutsidePointer, true);
     globalThis.addEventListener?.("resize", positionPopup);
     chip.setAttribute("aria-expanded", "true");
     const enabled = Array.from(panel.querySelectorAll("button")).filter((button) => !button.disabled);
-    (panel.querySelector("input") ?? enabled.find((button) => button.getAttribute("aria-checked") === "true") ?? enabled[0] ?? panel).focus();
+    ((key === "folder" ? enabled[0] : panel.querySelector("input")) ?? enabled.find((button) => button.getAttribute("aria-checked") === "true") ?? enabled[0] ?? panel).focus();
   }
 
   for (const key of Object.keys(TITLES)) {

@@ -108,8 +108,8 @@ export async function renderChat(main, { config, rest }) {
 
   const stage = el("section", { class: "card chat-stage", "aria-label": "Active conversation" },
     el("header", { class: "card-head chat-header" },
-      el("div", { class: "chat-header-left" }, chat.titleWrap, chat.settingsMeta, chat.renameBtn),
-      el("div", { class: "chat-header-right" }, chat.execLink, chat.deleteSlot)),
+      el("div", { class: "chat-header-left" }, chat.titleWrap, chat.settingsMeta),
+      el("div", { class: "chat-header-right" }, chat.execLink, chat.headerMenu)),
     tabs.tablist,
     chat.handoffBanner,
     chat.errorArea,

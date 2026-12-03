@@ -1,6 +1,7 @@
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { confirmButton } from "../../components/confirm.js";
+import { mountHeaderMenu } from "./header-menu.js";
+import { confirmDialog } from "../../components/confirm.js";
 import { errorLine } from "../../components/states.js";
 import { executionsHref, replaceChatHash } from "./helpers.js";
 import { formatBytes } from "./attachments.js";
@@ -15,11 +16,8 @@ export function mountConversation(chat) {
   const titleNode = el("h1", { class: "chat-title" }, "New chat");
   chat.titleWrap = el("div", { class: "chat-title-wrap" }, titleNode);
   chat.settingsMeta = el("div", { class: "chips chat-header-settings", hidden: true });
-  chat.renameBtn = el("button", { type: "button", class: "btn btn-sm", hidden: true }, "Rename");
   chat.execLink = el("a", { class: "btn btn-sm", hidden: true, href: "#/executions" }, "Executions");
-  chat.deleteSlot = el("span", { class: "chat-delete-slot", hidden: true });
   chat.deleting = false;
-  let deleteBtnKey = null;
 
   // Fork / Handoff banner
   chat.handoffBanner = el("div", { class: "chat-handoff-banner", hidden: true, "aria-live": "polite" });
@@ -75,51 +73,43 @@ export function mountConversation(chat) {
     }
   };
 
-  function syncDeleteButton() {
-    if (!chat.conversationKey) {
-      deleteBtnKey = null;
-      chat.deleteSlot.hidden = true;
-      chat.deleteSlot.replaceChildren();
-      return;
+  async function deleteConversation() {
+    const key = chat.conversationKey;
+    if (!key || chat.deleting) return;
+    const confirmed = await confirmDialog({ title: "Delete this conversation?", confirmLabel: "Confirm delete" });
+    if (!confirmed || !chat.isAlive() || chat.conversationKey !== key) return;
+    chat.deleting = true;
+    headerMenu.setBusy(true);
+    chat.syncSendButton();
+    chat.errorArea.replaceChildren();
+    try {
+      await api.deleteSession(key);
+      turnStore.forget(key);
+      if (!chat.isAlive() || chat.conversationKey !== key) return;
+      chat.deleting = false;
+      replaceChatHash();
+      chat.resetToNewChat();
+      void chat.loadSessions();
+    } catch (err) {
+      if (chat.isAlive()) chat.errorArea.replaceChildren(errorLine(err.message));
+    } finally {
+      chat.deleting = false;
+      headerMenu.setBusy(false);
+      if (chat.isAlive()) chat.syncSendButton();
     }
-    if (deleteBtnKey === chat.conversationKey) return;
-    deleteBtnKey = chat.conversationKey;
-    const keyToDelete = chat.conversationKey;
-    chat.deleteSlot.replaceChildren(confirmButton({
-      label: "Delete",
-      confirmLabel: "Confirm delete",
-      className: "btn btn-sm btn-quiet-danger",
-      setBusy: (busy) => {
-        if (!chat.isAlive()) return;
-        chat.deleting = busy;
-        chat.renameBtn.disabled = busy;
-        chat.syncSendButton?.();
-      },
-      onConfirm: async () => {
-        await api.deleteSession(keyToDelete);
-        turnStore.forget(keyToDelete);
-      },
-      onStatus: (message) => {
-        if (!chat.isAlive()) return;
-        if (message) chat.errorArea.replaceChildren(errorLine(message));
-        else chat.errorArea.replaceChildren();
-      },
-      after: () => {
-        if (!chat.isAlive()) return;
-        chat.deleting = false;
-        chat.renameBtn.disabled = false;
-        replaceChatHash();
-        chat.resetToNewChat();
-        void chat.loadSessions();
-      },
-    }));
-    chat.deleteSlot.hidden = false;
   }
+
+  const headerMenu = mountHeaderMenu({ onRename: renameConversation, onDelete: deleteConversation });
+  chat.headerMenu = headerMenu.node;
+  chat.registerMoveToProject = (handler) => headerMenu.registerMoveHandler(
+    handler && (() => handler(chat.conversationKey)),
+  );
 
   chat.updateHeader = function() {
     titleNode.textContent = chat.sessionTitle || (chat.conversationKey ? chat.conversationKey : "New chat");
     titleNode.className = chat.sessionTitle || !chat.conversationKey ? "chat-title" : "chat-title mono";
-    chat.renameBtn.hidden = !chat.conversationKey;
+    chat.headerMenu.hidden = !chat.conversationKey;
+    if (chat.headerMenu.hidden) headerMenu.close();
     chat.execLink.hidden = !chat.conversationKey;
     if (chat.conversationKey) {
       chat.execLink.setAttribute("href", executionsHref(chat.conversationKey, chat.sourceProvider, chat.sourceRuntimeSessionId));
@@ -134,10 +124,9 @@ export function mountConversation(chat) {
     }
     chat.settingsMeta.replaceChildren(...settingChips);
     chat.settingsMeta.hidden = settingChips.length === 0;
-    syncDeleteButton();
   };
 
-  chat.renameBtn.addEventListener("click", () => {
+  function renameConversation() {
     if (!chat.conversationKey) return;
     const input = el("input", {
       type: "text", class: "input", maxlength: 160, "aria-label": "Chat title",
@@ -167,7 +156,7 @@ export function mountConversation(chat) {
     });
     chat.titleWrap.replaceChildren(form);
     input.focus();
-  });
+  }
 
   // Messages area
   chat.errorArea = el("div", { class: "chat-error-area" });
@@ -267,6 +256,7 @@ export function mountConversation(chat) {
   };
 
   chat.conversationCleanup = function() {
+    headerMenu.close();
     cancelPendingScroll();
     globalThis.removeEventListener?.("scroll", onPageScroll);
     resizeObserver?.disconnect();

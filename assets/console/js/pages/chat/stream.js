@@ -144,7 +144,10 @@ function createTurnView(chat, conversationKey, record) {
           if (approval.decision) existingCard.syncDecision?.(approval.decision);
           continue;
         }
-        const card = buildApprovalCard(approval, (id, decision) => turnStore.decideApproval(conversationKey, id, decision));
+        // Live Console turns are started and restored through the admin-only turn routes.
+        const card = buildApprovalCard(approval,
+          (id, decision) => turnStore.decideApproval(conversationKey, id, decision),
+          { adminConsole: true });
         this.renderedApprovals.set(approval.request_id, card);
         approvalsWrap.append(card);
       }

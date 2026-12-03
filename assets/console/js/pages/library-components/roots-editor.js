@@ -2,24 +2,13 @@
 // Browse… on each row, which lists the place's folders through the folder API (the shared path picker with that
 // loader), so the path is chosen on that machine. The first root is typed; Browse… narrows within the roots it has.
 
-import { api } from "../../core/api.js";
+import { placeFolderLoader } from "../../components/place-folder-loader.js";
 import { el } from "../../core/dom.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
 import { folderMenu } from "../chat/selection/folder-model.js";
 import { machineBrowsePhrase, machineFolderTitle } from "./component-model.js";
 
-/** The picker's listing of one folder of a place: FolderListResult mapped to `{ current, parent, entries }`. */
-export function placeFolderLoader(place) {
-  return async (path) => {
-    const listing = await api.placeFolders(place, path || null);
-    return {
-      current: listing.path ?? null,
-      parent: listing.parent ?? null,
-      entries: (listing.directories || []).map((dir) => ({ name: dir.name, path: dir.path, is_dir: true })),
-      truncated: Boolean(listing.truncated),
-    };
-  };
-}
+export { placeFolderLoader };
 
 /**
  * @param {object} options

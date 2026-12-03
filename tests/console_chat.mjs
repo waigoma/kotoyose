@@ -502,16 +502,13 @@ test("delete_session_confirms_and_calls_api", async () => {
   await flush();
 
   const header = main.querySelectorAll("header")[0];
+  await header.querySelectorAll("button").find((b) => b.textContent === "⋯").fire("click");
   const delBtn = header.querySelectorAll("button").find((b) => b.textContent === "Delete");
-  assert.ok(delBtn, "Missing Delete button in conversation header");
-
-  // First click arms confirmButton without calling API
-  await delBtn.fire("click");
-  assert.equal(delBtn.textContent, "Confirm delete");
+  assert.ok(delBtn, "Missing Delete item in conversation menu");
+  const pending = delBtn.fire("click");
   assert.equal(deleted.length, 0);
-
-  // Second click executes deleteSession and resets to New chat
-  await delBtn.fire("click");
+  await document.body.querySelectorAll("button").find((b) => b.textContent === "Confirm delete").fire("click");
+  await pending;
   await flush();
   assert.deepEqual(deleted, ["chat:del-1"]);
   assert.ok(main.querySelectorAll("h1")[0].textContent.includes("New chat"));
@@ -546,6 +543,11 @@ test("reopen_with_pending_and_decided_approvals_renders_one_live_card", async ()
   assert.equal(rejectBtns.length, 1, "Only the live pending approval should render Reject once");
   assert.ok(main.textContent.includes("Old read"));
   assert.ok(main.textContent.includes("Run deploy"));
+  const callsBefore = approvalCalls.length;
+  const allowSession = main.querySelectorAll("button").find((b) => b.textContent === "Allow for this session");
+  assert.ok(allowSession);
+  await allowSession.fire("click");
+  assert.deepEqual(approvalCalls.slice(callsBefore), [["req-pending", "allow_for_session"]]);
   cleanup();
 });
 

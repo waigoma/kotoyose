@@ -82,6 +82,7 @@ function resetChatMocks() {
     pools: Object.keys(config.pools).map((name) => ({ name })),
   });
   api.tags = async () => ({});
+  api.recentFolders = async () => ({ folders: [] });
   api.sessions = async () => ({ items: [], total: 0 });
   api.sessionDetail = async () => ({ title: "Chat", turns: [] });
   api.chatTurns = async () => ({ turns: [] });
@@ -165,7 +166,7 @@ const catalog = {
     { name: "other", provider: "Offline", places: {} },
   ],
   toolsets: [{ name: "coding" }],
-  places: [{ name: "host", cwd: "/host" }, { name: "win", cwd: "C:/work" }],
+  places: [{ name: "host", browse: "host", cwd: "/host" }, { name: "win", browse: "child", cwd: "C:/work" }],
   presets: [...["read", "edit", "safe"].map((id) => ({ id, label: id, ceiling: "write" })), { id: "ask", label: "Ask", ceiling: "write" }, { id: "full", label: "Allow everything", ceiling: "full" }],
   default_preset: "ask",
 };
@@ -223,10 +224,18 @@ composerTest("saved_group_selects_alias_mode", async () => {
 });
 
 composerTest("place_change_switches_folder_options", async () => {
+  api.recentFolders = async (place) => ({ folders: [{ path: `recent-${place}` }] });
   assert.match(chip("folder")?.textContent ?? "", /\/custom/);
+  await chip("folder").fire("click");
+  await flush();
+  assert.ok(button("recent-host"));
   await chip("place").fire("click");
   await button("win").fire("click");
   assert.match(chip("folder").textContent, /C:\/work/);
+  await chip("folder").fire("click");
+  await flush();
+  assert.ok(button("recent-win"));
+  assert.equal(button("recent-host"), undefined);
 });
 
 composerTest("send_blocked_with_reason_when_invalid", async () => {
@@ -464,4 +473,120 @@ composerTest("popup_flips_and_clamps_to_stage_bounds", async () => {
     document.createElement = originalCreate;
     document.documentElement = originalViewport;
   }
+});
+
+composerTest("folder_picker_recent_and_browse", async () => {
+  const calls = [];
+  const patches = [];
+  api.putSessionSettings = async (body) => { patches.push(body); };
+  api.recentFolders = async (place) => ({ folders: [{ path: `C:/${place}/recent` }] });
+  api.placeFolders = async (...args) => {
+    calls.push(args);
+    return args[1] === null
+      ? { directories: [{ name: "Work", path: "C:/work" }] }
+      : { path: "C:/work", directories: [] };
+  };
+  await chip("folder").fire("click");
+  await flush();
+  assert.ok(button("C:/win/recent"));
+  await button("Browse…").fire("click");
+  await flush();
+  assert.deepEqual(calls, [["win", null]]);
+  await main.querySelectorAll("button").find((b) => b.textContent.startsWith("Work")).fire("click");
+  await flush();
+  assert.match(main.textContent, /C:\/work/);
+  await button("Use this folder").fire("click");
+  assert.deepEqual(patches, [{ conversation_key: "chat:selection", cwd: "C:/work" }]);
+  assert.equal(send().textContent, "Send");
+}, { engine: "sol", place: "win", cwd: "C:/old" }, "adhoc:sol/-/win");
+
+for (const [status, message] of [[409, "This place needs a root"], [403, "Path denied by server"]]) {
+  composerTest(`folder_browse_${status}_shows_server_text_and_keeps_typed_path`, async () => {
+    api.placeFolders = async () => { throw Object.assign(new Error(message), { status }); };
+    await chip("folder").fire("click");
+    await button("Browse…").fire("click");
+    await flush();
+    assert.ok(main.querySelectorAll("p").some((p) => p.textContent === message));
+    assert.equal(button("Use this folder"), undefined);
+    assert.equal(button("New folder"), undefined);
+    const input = main.querySelectorAll("input").find((n) => n.getAttribute("aria-label") === "Folder path");
+    input.value = "/typed";
+    await input.fire("keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
+    assert.match(chip("folder").textContent, /\/typed/);
+  });
+}
+
+composerTest("folder_picker_creates_folder_and_reopens_it", async () => {
+  const calls = [];
+  api.placeFolders = async (_place, path) => path === null
+    ? { directories: [{ name: "Work", path: "C:\\work" }] }
+    : { path, directories: [] };
+  api.createPlaceFolder = async (...args) => {
+    calls.push(args);
+    if (calls.length === 1) throw new Error("Name already exists");
+    return { path: args[1] };
+  };
+  await chip("folder").fire("click");
+  await button("Browse…").fire("click");
+  await flush();
+  await main.querySelectorAll("button").find((b) => b.textContent.startsWith("Work")).fire("click");
+  await flush();
+  await button("New folder").fire("click");
+  const input = main.querySelectorAll("input").find((n) => n.getAttribute("aria-label") === "New folder name");
+  input.value = "notes";
+  await button("Create").fire("click");
+  await flush();
+  assert.ok(main.querySelectorAll("p").some((p) => p.textContent === "Name already exists"));
+  await button("Create").fire("click");
+  await flush();
+  assert.deepEqual(calls, [["win", "C:\\work\\notes"], ["win", "C:\\work\\notes"]]);
+  assert.ok(main.querySelectorAll("p").some((p) => p.textContent === "C:\\work\\notes"));
+}, { engine: "sol", place: "win" });
+
+test("approval_card_allow_for_session", async () => {
+  const { buildApprovalCard } = await load("pages/chat/timeline.js");
+  const calls = [];
+  const event = { request_id: "approval-id" };
+  const action = (card) => card.querySelectorAll("button").find((b) => b.textContent === "Allow for this session");
+  const card = buildApprovalCard(event, async (...args) => {
+    calls.push(args);
+    if (calls.length === 1) throw new Error("Session approval rejected");
+  }, { adminConsole: true });
+  assert.equal(action(buildApprovalCard(event, () => {})), undefined);
+  assert.ok(action(card));
+  await action(card).fire("click");
+  assert.ok(card.querySelectorAll("span").some((n) => n.textContent === "Session approval rejected"));
+  await action(card).fire("click");
+  assert.deepEqual(calls, [["approval-id", "allow_for_session"], ["approval-id", "allow_for_session"]]);
+  assert.equal(action(card), undefined);
+});
+
+composerTest("header_menu_has_rename_move_delete", async () => {
+  const trigger = button("⋯");
+  assert.ok(trigger);
+  await trigger.fire("click");
+  const items = main.querySelectorAll("button").filter((b) => b.getAttribute("role") === "menuitem");
+  assert.deepEqual(items.map((b) => b.textContent), ["Rename", "Move to project", "Delete"]);
+  assert.equal(items[1].getAttribute("aria-disabled"), "true");
+  assert.ok(items[1].getAttribute("title"));
+  await items[0].fire("click");
+  assert.equal(document.activeElement.getAttribute("aria-label"), "Chat title");
+});
+
+composerTest("header_menu_keyboard_navigation_and_escape", async () => {
+  const trigger = button("⋯");
+  assert.ok(trigger);
+  assert.equal(trigger.getAttribute("aria-haspopup"), "menu");
+  const key = (node, key) => node.fire("keydown", { key, preventDefault() {}, stopPropagation() {} });
+  await key(trigger, "ArrowDown");
+  assert.equal(document.activeElement, button("Rename"));
+  const menu = button("Rename").parentElement;
+  await key(menu, "ArrowUp");
+  assert.equal(document.activeElement, button("Delete"));
+  await key(menu, "ArrowDown");
+  await key(menu, "ArrowDown");
+  assert.equal(document.activeElement, button("Move to project"));
+  await key(menu, "Escape");
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement, trigger);
 });

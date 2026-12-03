@@ -272,16 +272,21 @@ export function buildToolTimeline({ computeDiff = null, onActivityToggle = null 
 
 const APPROVAL_DECISION_META = Object.freeze({
   allow_once: Object.freeze({ className: "is-allowed", label: "Allowed", tone: "positive" }),
+  allow_for_session: Object.freeze({ className: "is-allowed", label: "Allowed for this session", tone: "positive" }),
   reject_once: Object.freeze({ className: "is-rejected", label: "Rejected", tone: "negative" }),
 });
 const DEFAULT_DECIDED_META = Object.freeze({ className: "is-decided", label: "Decided", tone: "" });
 
-export function buildApprovalCard(ev, onDecide) {
+export function buildApprovalCard(ev, onDecide, { adminConsole = false } = {}) {
   const status = el("span", { class: "small muted", "aria-live": "polite" }, "Waiting for decision");
   const allowBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "Allow once");
   const rejectBtn = el("button", { type: "button", class: "btn btn-sm btn-quiet-danger" }, "Reject once");
   const headChip = el("span", { class: "chip chip-state" }, dot("warning"), "Approval required");
-  const actions = el("div", { class: "chat-approval-actions" }, allowBtn, rejectBtn, status);
+  const sessionBtn = adminConsole
+    ? el("button", { type: "button", class: "btn btn-sm", onclick: () => decide("allow_for_session") }, "Allow for this session")
+    : null;
+  const buttons = [allowBtn, sessionBtn, rejectBtn].filter(Boolean);
+  const actions = el("div", { class: "chat-approval-actions" }, buttons, status);
   const card = el("div", { class: "chat-approval", role: "region", "aria-label": "Tool approval request" },
     el("div", { class: "chat-approval-head" },
       headChip,
@@ -301,18 +306,16 @@ export function buildApprovalCard(ev, onDecide) {
   }
 
   async function decide(decision) {
-    allowBtn.disabled = true;
-    rejectBtn.disabled = true;
+    for (const button of buttons) button.disabled = true;
     status.className = "small muted";
     status.textContent = "Submitting…";
     try {
       await onDecide(ev.request_id, decision);
       applyDecision(decision);
     } catch (err) {
-      allowBtn.disabled = false;
-      rejectBtn.disabled = false;
+      for (const button of buttons) button.disabled = false;
       status.className = "error";
-      status.textContent = err.message || "Could not submit approval";
+      status.textContent = err.message;
     }
   }
 
