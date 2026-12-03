@@ -48,7 +48,10 @@ pub fn delegate_names(
         .iter()
         .filter(|name| name.as_str() != parent)
         .filter(|name| config.aliases.contains_key(*name) || config.pools.contains_key(*name))
-        .filter(|name| client.is_none_or(|client| client.aliases.contains(name)))
+        // 子のターンが通る認可と同じ判定 (`*` と pool 経由の候補を含む) で絞る。
+        .filter(|name| {
+            client.is_none_or(|client| crate::policy::client_grants_alias(client, name, config))
+        })
         .cloned()
         .collect::<BTreeSet<_>>()
         .into_iter()

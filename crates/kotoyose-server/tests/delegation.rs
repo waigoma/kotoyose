@@ -110,13 +110,14 @@ aliases:
   boss: {compose: {engine: fast, toolset: coding, place: host}}
   worker: {connection: local, model: m-worker, surface: write}
   reader: {connection: local, model: m-reader}
+  idler: {connection: local, model: m-idle}
   remote: {connection: gpu, model: m-remote, place: 'child:gpu', surface: write}
   writer: {compose: {engine: fast, toolset: work, place: host}}
   looker: {compose: {engine: fast, toolset: ro, place: host}}
 pools:
   group: {candidates: [worker, reader]}
 clients:
-  caller: {aliases: [worker], places: [local], max_surface: write}
+  caller: {aliases: [worker, idler], places: [local], max_surface: write}
 ";
 
 struct Harness {
@@ -532,18 +533,18 @@ async fn api_key_runs_allowed_alias_only_and_counts_only_async_children() {
         "Unknown agent"
     );
     let listed = h.state.delegation.list(&h.state, &key).await.unwrap();
-    assert_eq!(listed["agents"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["agents"].as_array().unwrap().len(), 2);
     assert!(listed.get("team").is_none());
     for _ in 0..4 {
-        h.start(&key, named("worker", "hang")).await.unwrap();
+        h.start(&key, named("idler", "hang")).await.unwrap();
     }
     // 非同期の 4 件が埋まっていても、同期の呼び出しは数えない。
     assert_eq!(
-        h.ask(&key, named("worker", "sync")).await.unwrap()["text"],
+        h.ask(&key, named("idler", "sync")).await.unwrap()["text"],
         "ok:sync"
     );
     assert_eq!(
-        error(h.start(&key, named("worker", "hang")).await),
+        error(h.start(&key, named("idler", "hang")).await),
         "Too many agents are running at once (limit 4)."
     );
 }
@@ -635,12 +636,12 @@ async fn fifth_concurrent_child_is_refused() {
     let h = harness();
     let parent = h.parent("parent", false);
     for _ in 0..4 {
-        h.start(&parent.caller(), named("worker", "hang"))
+        h.start(&parent.caller(), named("reader", "hang"))
             .await
             .unwrap();
     }
     assert_eq!(
-        error(h.start(&parent.caller(), named("worker", "hang")).await),
+        error(h.start(&parent.caller(), named("reader", "hang")).await),
         "Too many agents are running at once (limit 4)."
     );
     assert_eq!(h.state.delegation.running(), 4);
@@ -704,7 +705,7 @@ async fn parent_end_cancels_async_children() {
         let mut ids = Vec::new();
         for _ in 0..2 {
             let started = h
-                .start(&parent.caller(), named("worker", "hang"))
+                .start(&parent.caller(), named("reader", "hang"))
                 .await
                 .unwrap();
             ids.push(started["task_id"].as_str().unwrap().to_owned());
@@ -976,4 +977,102 @@ async fn child_turn_gets_no_grant() {
     assert!(h.state.delegation.caller_for_token(&grant.token).is_none());
     assert!(Path::new(&h.dir("a")).exists());
     let _ = (Placement::Local, Surface::Read, ClientPolicy::default());
+}
+
+fn here() -> String {
+    std::fs::canonicalize(std::env::current_dir().unwrap())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[tokio::test]
+async fn writers_without_any_cwd_still_exclude_each_other_on_the_host() {
+    let h = harness();
+    let parent = h.parent("parent", false);
+    let caller = parent.caller();
+    // 読み取りの子は cwd が無くても排他しない。
+    for _ in 0..2 {
+        h.start(&caller, named("reader", "hang")).await.unwrap();
+    }
+    let first = h.start(&caller, named("worker", "hang")).await.unwrap();
+    assert_eq!(
+        error(h.start(&caller, named("worker", "hang")).await),
+        format!(
+            "Another agent that can write is already working in {}.",
+            here()
+        )
+    );
+    h.state
+        .delegation
+        .cancel(&caller, first["task_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    h.start(&caller, named("worker", "hang")).await.unwrap();
+}
+
+#[tokio::test]
+async fn writers_without_any_cwd_exclude_each_other_on_a_child() {
+    let h = harness();
+    let (outbox, _inbox) = tokio::sync::mpsc::channel(8);
+    h.state.child_hub.register_child("gpu", outbox);
+    let parent = h.parent("parent", false);
+    let caller = parent.caller();
+    h.start(&caller, named("remote", "hang")).await.unwrap();
+    assert_eq!(
+        error(h.start(&caller, named("remote", "hang")).await),
+        "Another agent that can write is already working in <child default>."
+    );
+}
+
+#[tokio::test]
+async fn the_lock_is_free_by_the_time_the_caller_gets_the_result() {
+    let h = harness();
+    let parent = h.parent("parent", false);
+    let caller = parent.caller();
+    let cwd = h.dir("a");
+    for index in 0..16 {
+        let result = h
+            .ask(&caller, at(named("writer", &format!("w{index}")), &cwd))
+            .await
+            .unwrap();
+        assert_eq!(result["text"], format!("ok:w{index}"));
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_ask_cancels_the_child_and_returns_the_slot() {
+    let h = harness();
+    let parent = h.parent("parent", false);
+    let cwd = h.dir("a");
+    // 起動前・起動中・起動後のどこで破棄しても、子は止まり枠と排他が戻る。
+    for yields in [0usize, 1, 2, 4, 8, 16] {
+        let waiting = {
+            let (state, caller) = (h.state.clone(), parent.caller());
+            let call = at(named("writer", "hang"), &cwd);
+            tokio::spawn(async move { state.delegation.ask(&state, &caller, call).await })
+        };
+        for _ in 0..yields {
+            tokio::task::yield_now().await;
+        }
+        waiting.abort();
+        let _ = waiting.await;
+        h.until_running(0).await;
+    }
+    // 起動済みの子を確かに破棄する。
+    let waiting = {
+        let (state, caller) = (h.state.clone(), parent.caller());
+        let call = at(named("writer", "hang"), &cwd);
+        tokio::spawn(async move { state.delegation.ask(&state, &caller, call).await })
+    };
+    h.until_running(1).await;
+    until(|| !h.script.requests().is_empty()).await;
+    waiting.abort();
+    let _ = waiting.await;
+    h.until_running(0).await;
+    let result = h
+        .ask(&parent.caller(), at(named("writer", "after"), &cwd))
+        .await
+        .unwrap();
+    assert_eq!(result["text"], "ok:after");
 }

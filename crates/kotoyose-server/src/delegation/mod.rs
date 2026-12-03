@@ -27,7 +27,7 @@ use crate::{
 };
 use axum::http::StatusCode;
 use kotoyose_domain::{
-    TagKind,
+    Placement, TagKind,
     delegation::{Target, agent_cards, team_card},
 };
 use kotoyose_protocol::ChatCompletionRequest;
@@ -241,6 +241,7 @@ impl Delegation {
             None => None,
         };
         let (conversation_key, existing) = self.conversation(caller, &call)?;
+        let body = child_body(&resolved, &call, cwd.clone())?;
         let guard = self.lock_workspaces(&resolved, cwd.as_deref()).await?;
         let task = self.book.lock().unwrap().admit(
             caller.scope(),
@@ -248,40 +249,14 @@ impl Delegation {
             conversation_key.clone(),
             state.turns.clone(),
         )?;
-        let from = caller.delegated_from();
-        let started = start_turn(
-            state.clone(),
-            TurnStart {
-                policy: caller.policy().cloned(),
-                owner: caller.owner().to_owned(),
-                conversation_key: conversation_key.clone(),
-                body: child_body(&resolved, &call, cwd)?,
-                approvals: caller.approvals(),
-                origin: TurnOrigin::Delegated(from),
-            },
-        )
-        .await;
-        let turn = match started {
-            Ok(turn) => turn,
-            Err(error) => {
-                self.book.lock().unwrap().remove(&task.id);
-                return Err(error.into());
-            }
+        let start = TurnStart {
+            policy: caller.policy().cloned(),
+            owner: caller.owner().to_owned(),
+            conversation_key: conversation_key.clone(),
+            body,
+            approvals: caller.approvals(),
+            origin: TurnOrigin::Delegated(caller.delegated_from()),
         };
-        if !existing {
-            self.book
-                .lock()
-                .unwrap()
-                .register_conversation(conversation_key.clone(), caller.scope());
-        }
-        // 失効と同時に起動した子も取り残さない。失効は旗を立ててから実行中の子を数えるので、
-        // どちらかが必ずこの子を見る。
-        if let Caller::Grant(grant) = caller
-            && grant.is_revoked()
-        {
-            task.cancel();
-        }
-        task.bind(turn.clone());
         let mirror = Mirror {
             parent,
             approvals: state.approvals.clone(),
@@ -290,8 +265,33 @@ impl Delegation {
             label: resolved.label,
             compose: resolved.compose,
         };
-        tokio::spawn(follow(task.clone(), turn, mirror, guard));
-        Ok(task)
+        let revoked = match caller {
+            Caller::Grant(grant) => Some(grant.clone()),
+            Caller::ApiKey { .. } => None,
+        };
+        // admit より後は、呼び出しが破棄されても最後まで進む別 task で行う。待つ側が破棄されたら
+        // 取り消しだけを立て、起動済みでも起動中でも子は止まり、枠と排他は終了時に戻る。
+        let abandoned = CancelOnDrop(Some(task.clone()));
+        let unit = tokio::spawn(run_child(RunChild {
+            service: self.clone(),
+            state: state.clone(),
+            task: task.clone(),
+            start,
+            mirror,
+            guard,
+            register: (!existing).then(|| caller.scope()),
+            revoked,
+        }));
+        let started = unit.await;
+        abandoned.disarm();
+        match started {
+            Ok(Ok(())) => Ok(task),
+            Ok(Err(error)) => Err(error),
+            Err(_) => {
+                self.book.lock().unwrap().remove(&task.id);
+                Err(ToolError("The agent could not be started".into()))
+            }
+        }
     }
 
     /// 新しい子の会話キーか、同じ主体が作った会話の継続。他の主体の会話は存在しないものとして扱う。
@@ -306,7 +306,9 @@ impl Delegation {
         }
     }
 
-    /// 書き込める子だけが、`(マシン, フォルダ)` を排他する。
+    /// 書き込める子だけが、`(マシン, 実効フォルダ)` を排他する。実効フォルダは、呼び出しの cwd、
+    /// なければ alias / place の cwd、なければ Host ならサーバーの現在のフォルダ、
+    /// 子マシンなら子の既定 (`CHILD_DEFAULT`)。
     async fn lock_workspaces(
         &self,
         resolved: &Resolved,
@@ -314,10 +316,11 @@ impl Delegation {
     ) -> Result<LockGuard, ToolError> {
         let mut keys = Vec::new();
         for workspace in resolved.workspaces.iter().filter(|w| w.writes()) {
-            let Some(dir) = cwd.or(workspace.cwd.as_deref()) else {
-                continue;
+            let dir = match cwd.or(workspace.cwd.as_deref()) {
+                Some(dir) => normalized(&workspace.placement, dir).await,
+                None => default_dir(&workspace.placement).await,
             };
-            keys.push(LockKey::new(&workspace.placement, &normalized(dir).await));
+            keys.push(LockKey::new(&workspace.placement, &dir));
         }
         self.locks.acquire(keys).map_err(|taken| {
             ToolError(format!(
@@ -328,9 +331,26 @@ impl Delegation {
     }
 }
 
-/// 字句を正規化し、Host 上で実在するフォルダは実パスにそろえる。
-async fn normalized(dir: &str) -> String {
+/// 子マシンで cwd が決まらないときの排他の鍵。
+const CHILD_DEFAULT: &str = "<child default>";
+
+/// cwd がどこにも無いときに子が動くフォルダ。Host はサーバーの現在のフォルダ。
+async fn default_dir(placement: &Placement) -> String {
+    match placement {
+        Placement::Child(_) => CHILD_DEFAULT.to_owned(),
+        Placement::Local | Placement::Isolated => match std::env::current_dir() {
+            Ok(dir) => normalized(placement, &dir.to_string_lossy()).await,
+            Err(_) => CHILD_DEFAULT.to_owned(),
+        },
+    }
+}
+
+/// 字句を正規化し、Host 上で実在するフォルダは実パスにそろえる。子マシンのパスは字句だけ。
+async fn normalized(placement: &Placement, dir: &str) -> String {
     let lexical = kotoyose_domain::policy::normalize_path(dir).unwrap_or_else(|_| dir.to_owned());
+    if matches!(placement, Placement::Child(_)) {
+        return lexical;
+    }
     tokio::fs::canonicalize(&lexical)
         .await
         .map(|path| path.to_string_lossy().into_owned())
@@ -370,17 +390,68 @@ fn child_body(
     .map_err(|_| ToolError("The task could not be sent".into()))
 }
 
+struct RunChild {
+    service: Arc<Delegation>,
+    state: Arc<AppState>,
+    task: Arc<Task>,
+    start: TurnStart,
+    mirror: Mirror,
+    guard: LockGuard,
+    register: Option<Scope>,
+    revoked: Option<Arc<Grant>>,
+}
+
+/// admit 後の起動。失敗したら task を表から外す (枠は戻り、排他は `guard` の破棄で戻る)。
+async fn run_child(run: RunChild) -> Result<(), ToolError> {
+    let RunChild {
+        service,
+        state,
+        task,
+        start,
+        mirror,
+        guard,
+        register,
+        revoked,
+    } = run;
+    let conversation_key = start.conversation_key.clone();
+    let turn = match start_turn(state, start).await {
+        Ok(turn) => turn,
+        Err(error) => {
+            service.book.lock().unwrap().remove(&task.id);
+            return Err(error.into());
+        }
+    };
+    if let Some(scope) = register {
+        service
+            .book
+            .lock()
+            .unwrap()
+            .register_conversation(conversation_key, scope);
+    }
+    // 失効と同時に起動した子も取り残さない。失効は旗を立ててから実行中の子を数えるので、
+    // どちらかが必ずこの子を見る。
+    if let Some(grant) = revoked
+        && grant.is_revoked()
+    {
+        task.cancel();
+    }
+    task.bind(turn.clone());
+    tokio::spawn(follow(task, turn, mirror, guard));
+    Ok(())
+}
+
 /// 子の終了まで進捗を映し、結果を記録する。排他は終了時にここで解放する。
 async fn follow(task: Arc<Task>, turn: Arc<LiveTurn>, mirror: Mirror, guard: LockGuard) {
     mirror.started();
     let followed = mirror.follow(&turn).await;
     let outcome = turn.wait_end().await;
+    // 結果を受け取った呼び出しがすぐ同じフォルダで書く子を起動できるよう、排他は終了の記録より先に外す。
+    drop(guard);
     task.finish(outcome);
     let status = task
         .with_ended(|ended| ended.status)
         .unwrap_or(TaskStatus::Failed);
     mirror.finished(status, &followed);
-    drop(guard);
 }
 
 /// 同期呼び出しが途中で破棄されたとき、子を取り消す。

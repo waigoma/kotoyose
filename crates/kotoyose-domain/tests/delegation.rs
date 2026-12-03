@@ -128,7 +128,21 @@ fn named_targets_exclude_self_and_respect_client_aliases() {
         ..ClientPolicy::default()
     };
     assert_eq!(named_targets(&config, "parent", None), ["group", "legacy"]);
-    assert_eq!(named_targets(&config, "parent", Some(&client)), ["group"]);
+    // pool を許可された client は、その候補も子として呼べる (子のターンの認可と同じ)。
+    assert_eq!(
+        named_targets(&config, "parent", Some(&client)),
+        ["group", "legacy"]
+    );
+    let everything = ClientPolicy {
+        aliases: vec!["*".into()],
+        ..ClientPolicy::default()
+    };
+    assert_eq!(
+        named_targets(&config, "parent", Some(&everything)),
+        ["group", "legacy"]
+    );
+    let nothing = ClientPolicy::default();
+    assert!(named_targets(&config, "parent", Some(&nothing)).is_empty());
 }
 
 #[test]
