@@ -1549,6 +1549,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "hex",
+ "kotoyose-domain",
  "regex",
  "ring",
  "rusqlite",

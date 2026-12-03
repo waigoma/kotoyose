@@ -197,3 +197,26 @@ CREATE TABLE IF NOT EXISTS kotoyose.library_documents (
 
 -- pool の実行経路は候補の確定まで未解決。
 ALTER TABLE kotoyose.interactions ALTER COLUMN provider DROP NOT NULL;
+
+CREATE TABLE IF NOT EXISTS kotoyose.projects (
+    name TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    place TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    engine TEXT,
+    toolset TEXT,
+    approval TEXT,
+    pinned BOOLEAN NOT NULL DEFAULT FALSE,
+    position INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS kotoyose.tags (
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (kind, name, tag)
+);
+
+CREATE INDEX IF NOT EXISTS session_settings_place ON kotoyose.session_settings (place);

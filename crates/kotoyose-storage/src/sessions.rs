@@ -19,7 +19,7 @@ pub use resume_key::ResumeKey;
 mod session_delete;
 #[path = "session_settings.rs"]
 mod session_settings;
-pub use session_settings::{SessionSettings, SessionSettingsPatch};
+pub use session_settings::{RecentFolder, SessionSettings, SessionSettingsPatch};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -145,6 +145,8 @@ pub struct SessionRecord {
 #[derive(Default)]
 struct Memory {
     settings: BTreeMap<String, SessionSettings>,
+    /// 設定行の最終更新時刻 (メモリ版の recent_folders 用)。PostgreSQL の updated_at に相当する。
+    settings_touched: BTreeMap<String, DateTime<Utc>>,
     interactions: Vec<InteractionRecord>,
     titles: BTreeMap<String, String>,
     sessions: BTreeMap<String, SessionRecord>,
@@ -175,6 +177,10 @@ impl SessionRepository {
             pool: pool.into(),
             ..Self::default()
         }
+    }
+    /// 同じ接続先を共有する他のリポジトリ (projects・tags) が使う。
+    pub(crate) fn storage(&self) -> &StoragePool {
+        &self.pool
     }
     async fn records(&self) -> Result<Vec<InteractionRecord>> {
         if let Some(pool) = self.pool.postgres() {

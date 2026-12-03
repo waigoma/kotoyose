@@ -1,6 +1,8 @@
 use super::SessionRepository;
 use crate::error::{Result, StorageError};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, sqlx::FromRow)]
 #[serde(default)]
@@ -14,6 +16,13 @@ pub struct SessionSettings {
     pub place: Option<String>,
     pub approval: Option<String>,
     pub approval_grants: Vec<String>,
+}
+
+/// 直近に使われた作業フォルダ。同じ path は最新の時刻の 1 件だけになる。
+#[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct RecentFolder {
+    pub path: String,
+    pub last_used_at: DateTime<Utc>,
 }
 
 /// 項目ごとに「送られていない (保持)」「null (消去)」「値 (設定)」を区別する部分更新。
@@ -162,6 +171,7 @@ impl SessionRepository {
         let current = memory.settings.get(key).cloned().unwrap_or_default();
         let next = patch.apply(current);
         memory.settings.insert(key.to_owned(), next.clone());
+        memory.settings_touched.insert(key.to_owned(), Utc::now());
         Ok(next)
     }
 
@@ -185,10 +195,75 @@ impl SessionRepository {
             .await?;
             return Ok(());
         }
-        let mut memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
+        let mut guard = self.memory.lock().map_err(|_| StorageError::Lock)?;
+        let memory = &mut *guard;
         let settings = memory.settings.entry(key.to_owned()).or_default();
         if !settings.approval_grants.iter().any(|grant| grant == class) {
             settings.approval_grants.push(class.to_owned());
+        }
+        memory.settings_touched.insert(key.to_owned(), Utc::now());
+        Ok(())
+    }
+
+    /// 指定 place の作業フォルダを、新しく使われた順に最大 limit 件返す。PostgreSQL は updated_at を使う。
+    pub async fn recent_folders(&self, place: &str, limit: usize) -> Result<Vec<RecentFolder>> {
+        if let Some(pool) = self.pool.postgres() {
+            let limit = i64::try_from(limit).map_err(|_| StorageError::Invalid("recent limit"))?;
+            return Ok(sqlx::query_as(
+                "SELECT path, last_used_at FROM (
+                   SELECT DISTINCT ON (cwd) cwd AS path, updated_at AS last_used_at
+                   FROM kotoyose.session_settings
+                   WHERE place = $1 AND cwd IS NOT NULL AND cwd <> ''
+                   ORDER BY cwd, updated_at DESC
+                 ) recent
+                 ORDER BY last_used_at DESC, path
+                 LIMIT $2",
+            )
+            .bind(place)
+            .bind(limit)
+            .fetch_all(pool)
+            .await?);
+        }
+        let memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
+        let mut latest: BTreeMap<String, DateTime<Utc>> = BTreeMap::new();
+        for (key, settings) in &memory.settings {
+            if settings.place.as_deref() != Some(place) {
+                continue;
+            }
+            let (Some(cwd), Some(touched)) = (
+                settings.cwd.as_deref().filter(|cwd| !cwd.is_empty()),
+                memory.settings_touched.get(key),
+            ) else {
+                continue;
+            };
+            let slot = latest.entry(cwd.to_owned()).or_insert(*touched);
+            if *touched > *slot {
+                *slot = *touched;
+            }
+        }
+        let mut rows: Vec<RecentFolder> = latest
+            .into_iter()
+            .map(|(path, last_used_at)| RecentFolder { path, last_used_at })
+            .collect();
+        rows.sort_by(|a, b| {
+            b.last_used_at
+                .cmp(&a.last_used_at)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        rows.truncate(limit);
+        Ok(rows)
+    }
+
+    /// メモリ上の設定から project の紐付けを外す。PostgreSQL は projects.rs の transaction 内で行う。
+    pub(crate) fn unlink_project_memory(&self, project: &str) -> Result<()> {
+        let mut guard = self.memory.lock().map_err(|_| StorageError::Lock)?;
+        let memory = &mut *guard;
+        let now = Utc::now();
+        for (key, settings) in memory.settings.iter_mut() {
+            if settings.project.as_deref() == Some(project) {
+                settings.project = None;
+                memory.settings_touched.insert(key.clone(), now);
+            }
         }
         Ok(())
     }
