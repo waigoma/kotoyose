@@ -44,13 +44,20 @@ pub async fn resolve(
         )
     };
 
-    let dist = &metadata["versions"]
+    let dist = metadata["versions"]
         .get(&version)
-        .ok_or_else(|| SourceError::NotFound("npm release not found".into()))?["dist"];
-    let integrity = dist["integrity"].as_str().ok_or(SourceError::Integrity)?;
+        .ok_or_else(|| SourceError::NotFound("npm release not found".into()))?
+        .get("dist")
+        .and_then(Value::as_object)
+        .ok_or_else(invalid_metadata)?;
+    let integrity = dist
+        .get("integrity")
+        .and_then(Value::as_str)
+        .ok_or(SourceError::Integrity)?;
     integrity_digest(integrity)?;
-    let tarball = dist["tarball"]
-        .as_str()
+    let tarball = dist
+        .get("tarball")
+        .and_then(Value::as_str)
         .and_then(|url| Url::parse(url).ok())
         .ok_or_else(|| SourceError::Invalid("invalid npm tarball URL".into()))?;
     Ok((
@@ -81,6 +88,7 @@ pub async fn download(http: &SourceHttp, release: &NpmRelease) -> Result<Bytes, 
             "application/octet-stream",
             None,
             http.limits().download_bytes,
+            "archive",
         )
         .await?;
     if Sha512::digest(&bytes)[..] != expected {
@@ -106,10 +114,19 @@ async fn packument(http: &SourceHttp, package: &str) -> Result<Value, SourceErro
     }
 
     let bytes = http
-        .get(url, PACKUMENT_ACCEPT, None, http.limits().json_bytes)
+        .get(
+            url,
+            PACKUMENT_ACCEPT,
+            None,
+            http.limits().json_bytes,
+            "npm metadata",
+        )
         .await?;
-    serde_json::from_slice(&bytes)
-        .map_err(|_| SourceError::Invalid("invalid npm registry metadata".into()))
+    serde_json::from_slice(&bytes).map_err(|_| invalid_metadata())
+}
+
+fn invalid_metadata() -> SourceError {
+    SourceError::Invalid("invalid npm registry metadata".into())
 }
 
 fn tag_version(metadata: &Value, tag: &str) -> Result<String, SourceError> {

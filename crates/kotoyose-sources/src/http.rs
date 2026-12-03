@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 
 use bytes::{Bytes, BytesMut};
 use reqwest::{Client, Response, header, redirect::Policy};
+use tokio::time::{Instant, timeout_at};
 use url::{Host, Url};
 
 use crate::{
@@ -38,17 +39,23 @@ impl SourceHttp {
         accept: &str,
         token: Option<&Token>,
         cap: u64,
+        label: &str,
     ) -> Result<Bytes, SourceError> {
+        let deadline = Instant::now() + self.limits.timeout;
         for followed in 0..=self.limits.redirects {
             let host = url.host_str().unwrap_or("<missing>");
             let rule = self
                 .endpoints
                 .rule_for(&url)
                 .ok_or_else(|| forbidden(host))?;
-            let response = self.request(&url, rule, accept, token).await?;
+            let response = timeout_at(deadline, self.request(&url, rule, accept, token))
+                .await
+                .map_err(|_| network(host))??;
             if !response.status().is_redirection() {
                 check_status(&response, host)?;
-                return read_body(response, host, cap).await;
+                return timeout_at(deadline, read_body(response, host, cap, label))
+                    .await
+                    .map_err(|_| network(host))?;
             }
 
             if followed == self.limits.redirects {
@@ -142,9 +149,14 @@ fn check_status(response: &Response, host: &str) -> Result<(), SourceError> {
     })
 }
 
-async fn read_body(mut response: Response, host: &str, cap: u64) -> Result<Bytes, SourceError> {
+async fn read_body(
+    mut response: Response,
+    host: &str,
+    cap: u64,
+    label: &str,
+) -> Result<Bytes, SourceError> {
     let too_large =
-        || SourceError::TooLarge(format!("response body exceeds {} MiB", cap / (1024 * 1024)));
+        || SourceError::TooLarge(format!("{label} exceeds {} MiB", cap.div_ceil(1024 * 1024)));
     if response.content_length().is_some_and(|length| length > cap) {
         return Err(too_large());
     }
@@ -199,7 +211,9 @@ mod tests {
                     ..Limits::DEFAULT
                 },
             );
-            let actual = http.get(url.clone(), "*/*", Some(&token), 2).await;
+            let actual = http
+                .get(url.clone(), "*/*", Some(&token), 2, "catalog")
+                .await;
             match redirects {
                 1 => assert_eq!(actual.unwrap(), "ok"),
                 _ => assert!(

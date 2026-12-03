@@ -183,7 +183,7 @@ async fn body_over_cap_is_too_large() {
     );
     assert!(matches!(
         npm::resolve(&http, &spec(None)).await,
-        Err(SourceError::TooLarge(_))
+        Err(SourceError::TooLarge(message)) if message == "npm metadata exceeds 1 MiB"
     ));
 }
 
@@ -224,4 +224,109 @@ async fn errors_never_contain_query_or_token() {
     assert!(matches!(error, SourceError::Upstream { status: 500, .. }));
     assert!(!error.to_string().contains("sekret"));
     assert!(!error.to_string().contains("/npm/"));
+}
+
+#[tokio::test]
+async fn localhost_resolves_under_loopback_rule() {
+    let upstream = FakeUpstream::start(Router::new().route(
+        "/npm/x",
+        get(|| async { axum::Json(json!({"dist-tags": {"latest": "1.0.0"}})) }),
+    ))
+    .await;
+    let mut base = upstream.base.clone();
+    base.set_host(Some("localhost")).unwrap();
+    let mut endpoints = kotoyose_sources::policy::Endpoints::loopback(&base);
+    let http = SourceHttp::new(endpoints.clone(), Limits::DEFAULT);
+    assert_eq!(
+        npm::latest_version(&http, "x", "latest").await.unwrap(),
+        "1.0.0"
+    );
+
+    for rule in &mut endpoints.rules {
+        rule.addresses = AddressRule::PublicOnly;
+    }
+    let http = SourceHttp::new(endpoints, Limits::DEFAULT);
+    assert!(matches!(
+        npm::latest_version(&http, "x", "latest").await,
+        Err(SourceError::Unsafe(message)) if message == "host is not allowed: localhost"
+    ));
+}
+
+#[tokio::test]
+async fn content_length_over_cap_is_rejected_before_body_arrives() {
+    let upstream = FakeUpstream::start(Router::new().route(
+        "/npm/x",
+        get(|| async {
+            Response::builder()
+                .header("Content-Length", "8")
+                .body(Body::from_stream(futures_util::stream::pending::<
+                    Result<&'static str, std::io::Error>,
+                >()))
+                .unwrap()
+        }),
+    ))
+    .await;
+    let http = SourceHttp::new(
+        upstream.endpoints(),
+        Limits {
+            json_bytes: 7,
+            timeout: std::time::Duration::from_secs(2),
+            ..Limits::DEFAULT
+        },
+    );
+    assert!(matches!(
+        npm::resolve(&http, &spec(None)).await,
+        Err(SourceError::TooLarge(message)) if message == "npm metadata exceeds 1 MiB"
+    ));
+}
+
+#[tokio::test]
+async fn deadline_is_shared_across_redirects() {
+    use std::time::Duration;
+
+    let upstream = FakeUpstream::start(
+        Router::new()
+            .route(
+                "/npm/x",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    Redirect::temporary("/npm/end")
+                }),
+            )
+            .route(
+                "/npm/end",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    axum::Json(json!({"dist-tags": {"latest": "1.0.0"}}))
+                }),
+            ),
+    )
+    .await;
+    let http = SourceHttp::new(
+        upstream.endpoints(),
+        Limits {
+            timeout: Duration::from_millis(650),
+            ..Limits::DEFAULT
+        },
+    );
+    assert!(matches!(
+        npm::latest_version(&http, "x", "latest").await,
+        Err(SourceError::Network { .. })
+    ));
+}
+
+#[tokio::test]
+async fn version_without_dist_object_is_invalid_metadata() {
+    for entry in [json!({}), json!({"dist": []})] {
+        let upstream = FakeUpstream::start(Router::new().route(
+            "/npm/x",
+            get(move || async move { axum::Json(json!({"versions": {"1.0.0": entry}})) }),
+        ))
+        .await;
+        let http = SourceHttp::new(upstream.endpoints(), Limits::DEFAULT);
+        assert!(matches!(
+            npm::resolve(&http, &spec(Some("1.0.0"))).await,
+            Err(SourceError::Invalid(message)) if message == "invalid npm registry metadata"
+        ));
+    }
 }
