@@ -69,7 +69,7 @@ fn console_patch(
 }
 
 /// 承認プリセットの保存名。設定と同じ表記 (kebab-case) を使う。
-fn preset_name(preset: PresetId) -> String {
+pub(super) fn preset_name(preset: PresetId) -> String {
     serde_json::to_value(preset)
         .expect("preset serializes")
         .as_str()

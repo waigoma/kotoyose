@@ -100,6 +100,10 @@ pub(super) async fn execute(
     }
     let names = candidates(&config, &body.model)?;
     // 保存済みのセッション許可は管理 API の turn だけが受け取る。
+    let requested_approval = body
+        .selection
+        .as_ref()
+        .and_then(|selection| selection.approval);
     let session_grants = match (
         &policy,
         super::chat_context::configured_conversation(
@@ -109,7 +113,8 @@ pub(super) async fn execute(
         ),
     ) {
         (None, Some(conversation)) => {
-            super::chat_context::load_session_grants(&state, &conversation).await?
+            super::chat_context::load_session_grants(&state, &conversation, requested_approval)
+                .await?
         }
         _ => Default::default(),
     };

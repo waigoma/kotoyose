@@ -275,7 +275,8 @@ async fn pending_request_id(app: &Router) -> String {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("no pending approval");
+    let listing = json_body(send(app, request("GET", "/admin/chat/turns", json!({}))).await).await;
+    panic!("no pending approval: {listing}");
 }
 
 async fn wait_idle(app: &Router) {
@@ -332,8 +333,52 @@ async fn allow_for_session_persists_grant_and_seeds_next_turn() {
 }
 
 #[tokio::test]
+async fn grants_apply_only_while_the_turn_keeps_the_saved_approval() {
+    let (_state, driver, app) = state(true);
+    let ask_all = json!({"selection": {"approval": "ask-all"}});
+    let first = send(&app, detached("ask", "tighten", ask_all.clone())).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let id = pending_request_id(&app).await;
+    let resolved = send(
+        &app,
+        request(
+            "POST",
+            &format!("/admin/chat/approvals/{id}"),
+            json!({"decision": "allow_for_session"}),
+        ),
+    )
+    .await;
+    assert_eq!(resolved.status(), StatusCode::OK);
+    wait_idle(&app).await;
+
+    // 同じプリセットのままなら、保存した許可を引き継ぐ。
+    let same = send(&app, detached("ask", "tighten", ask_all)).await;
+    assert_eq!(same.status(), StatusCode::OK);
+    wait_idle(&app).await;
+    // プリセットを変える turn では、変更前の許可を使わない。
+    let changed = json!({"selection": {"approval": "edit-auto-ask"}});
+    let tighter = send(&app, detached("ask", "tighten", changed)).await;
+    assert_eq!(tighter.status(), StatusCode::OK);
+    let _ = pending_request_id(&app).await;
+    let seen = driver.seen();
+    assert_eq!(seen[1].granted, BTreeSet::from([ToolClass::Execute]));
+    assert!(
+        seen[2].granted.is_empty(),
+        "a changed preset must not run with the old grants"
+    );
+}
+
+#[tokio::test]
 async fn session_grant_never_applies_to_a_legacy_alias() {
     let (state, driver, app) = state(false);
+    // 許可は、そのとき保存されているプリセットの下で与えられたものとして置く。
+    let patch: kotoyose_storage::SessionSettingsPatch =
+        serde_json::from_value(json!({"approval": "ask-all"})).unwrap();
+    state
+        .sessions
+        .patch_session_settings("legacy-conv", &patch)
+        .await
+        .unwrap();
     state
         .sessions
         .add_approval_grant("legacy-conv", "execute")

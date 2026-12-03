@@ -41,11 +41,20 @@ pub(super) fn configured_conversation(
 
 /// 会話に保存されたセッション許可を読む。
 /// 未知の分類名は許可として扱わない (読み込みを安全側に狭める)。
+/// 会話に保存した許可を読む。この turn が保存済みと違う承認プリセットを
+/// 選んでいるときは、変更前の許可を使わない (保存の時点で消える)。
 pub(super) async fn load_session_grants(
     state: &AppState,
     conversation: &str,
+    requested_approval: Option<kotoyose_domain::approval::PresetId>,
 ) -> Result<BTreeSet<ToolClass>, crate::error::AppError> {
     let settings = state.sessions.get_session_settings(conversation).await?;
+    if let Some(requested) = requested_approval
+        && settings.approval.as_deref()
+            != Some(super::chat_settings::preset_name(requested).as_str())
+    {
+        return Ok(BTreeSet::new());
+    }
     Ok(settings
         .approval_grants
         .iter()
