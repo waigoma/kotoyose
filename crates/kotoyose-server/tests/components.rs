@@ -216,3 +216,123 @@ async fn component_routes_build_and_list() {
         }
     }
 }
+
+#[tokio::test]
+async fn put_connection_rematerializes_compose_alias_and_expanded_view() {
+    let yaml = compose_yaml()
+        .replace(
+            "engines:",
+            "  fallback: {driver: claude, on: local, auth: {kind: subscription}}\nengines:",
+        )
+        .replace(
+            "model: original",
+            "model: original, connections: [cli, fallback]",
+        );
+    let (state, app) = setup(&yaml, None);
+    assert_eq!(state.config.read().await.aliases["dev"].connection, "cli");
+    let (status, body) = request(
+        &app,
+        "PUT",
+        "/admin/connections/cli",
+        json!({
+            "driver":"claude", "on":"isolated", "auth":{"kind":"subscription"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        state.config.read().await.aliases["dev"].connection,
+        "fallback"
+    );
+    let (status, body) = request(&app, "GET", "/admin/config", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["aliases"]["dev"]["expanded"]["connection"], "fallback");
+}
+
+#[tokio::test]
+async fn first_component_write_backs_up_unparseable_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    let original = b"version: [\n";
+    std::fs::write(&path, original).unwrap();
+    let (_, app) = setup(LEGACY, Some(path.clone()));
+    let (status, body) = request(
+        &app,
+        "PUT",
+        "/admin/engines/opus",
+        json!({"provider":"claude","model":"first"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let backup = dir.path().join("config.yml.v2.1.bak");
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert!(
+        ConfigV2::from_yaml_str(&std::fs::read_to_string(&path).unwrap())
+            .unwrap()
+            .uses_components()
+    );
+}
+
+#[tokio::test]
+async fn toolset_and_place_writes_preserve_compose_references() {
+    let (state, app) = setup(&compose_yaml(), None);
+    for (field, name, entry) in [
+        ("toolsets", "coding", json!({"description":"Coding"})),
+        ("places", "alternate", json!({"on":"host","cwd":"/work"})),
+    ] {
+        let route = format!("/admin/{field}/{name}");
+        assert_eq!(
+            request(&app, "PUT", &route, entry.clone()).await.0,
+            StatusCode::OK
+        );
+        let (_, listed) = request(&app, "GET", &format!("/admin/{field}"), Value::Null).await;
+        for (key, value) in entry.as_object().unwrap() {
+            assert_eq!(listed[field][name][key], *value);
+        }
+        assert_eq!(
+            request(&app, "DELETE", &route, Value::Null).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            request(&app, "DELETE", &route, Value::Null).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(request(&app, "PUT", &route, entry).await.0, StatusCode::OK);
+    }
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            "/admin/aliases/dev",
+            json!({
+                "compose":{"engine":"opus","toolset":"coding","place":"alternate"}
+            })
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        state.config.read().await.aliases["dev"].cwd.as_deref(),
+        Some("/work")
+    );
+    for (route, detail) in [
+        ("/admin/toolsets/coding", "unknown toolset reference"),
+        ("/admin/places/alternate", "unknown place reference"),
+    ] {
+        let (status, body) = request(&app, "DELETE", route, Value::Null).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body["detail"].as_str().unwrap().contains(detail), "{body}");
+    }
+    let config = state.config.read().await;
+    assert!(config.toolsets.contains_key("coding"));
+    assert!(config.places.contains_key("alternate"));
+}

@@ -426,11 +426,13 @@ pub async fn import(
     next.validate()?;
     let previous = snapshot(&state, kind, &name).await?;
     state.library.replace_all(kind, &name, &files).await?;
-    if let Err(error) = state.write_config(&next).await {
-        restore(&state, kind, &name, &previous).await;
-        return Err(error);
-    }
-    *guard = next;
+    *guard = match state.commit_config(next).await {
+        Ok(saved) => saved,
+        Err(error) => {
+            restore(&state, kind, &name, &previous).await;
+            return Err(error);
+        }
+    };
     Ok(Json(
         json!({"status": "ok", "mode": "managed", "files": files.len()}),
     ))
@@ -451,13 +453,15 @@ pub async fn rename(
     library::rename_entry(&mut next, kind, &name, &body.name)?;
     next.validate()?;
     let moved = state.library.rename(kind, &name, &body.name).await?;
-    if let Err(error) = state.write_config(&next).await {
-        if let Err(rollback) = state.library.rename(kind, &body.name, &name).await {
-            tracing::error!(error = %rollback, "library rename rollback failed");
+    *guard = match state.commit_config(next).await {
+        Ok(saved) => saved,
+        Err(error) => {
+            if let Err(rollback) = state.library.rename(kind, &body.name, &name).await {
+                tracing::error!(error = %rollback, "library rename rollback failed");
+            }
+            return Err(error);
         }
-        return Err(error);
-    }
-    *guard = next;
+    };
     Ok(Json(
         json!({"status": "ok", "name": body.name, "moved_documents": moved}),
     ))
@@ -534,8 +538,7 @@ async fn put_entry(
                 "content is only accepted for managed entries; use the library content API",
             ));
         }
-        state.write_config(&next).await?;
-        *guard = next;
+        *guard = state.commit_config(next).await?;
         return Ok(Json(json!({"status":"ok","name":name,"mode":"linked"})));
     }
     if let Some(content) = &content {
@@ -552,11 +555,13 @@ async fn put_entry(
                 &[(main.to_owned(), content.unwrap_or_default())],
             )
             .await?;
-        if let Err(error) = state.write_config(&next).await {
-            restore(state, kind, &name, &previous).await;
-            return Err(error);
-        }
-        *guard = next;
+        *guard = match state.commit_config(next).await {
+            Ok(saved) => saved,
+            Err(error) => {
+                restore(state, kind, &name, &previous).await;
+                return Err(error);
+            }
+        };
         return Ok(Json(json!({"status":"ok","name":name,"mode":"managed"})));
     }
     let previous = state.library.get(kind, &name, main).await?;
@@ -568,23 +573,25 @@ async fn put_entry(
     if let Some(text) = written {
         state.library.put(kind, &name, main, text).await?;
     }
-    if let Err(error) = state.write_config(&next).await {
-        if written.is_some() {
-            let rollback = match &previous {
-                Some(doc) => state
-                    .library
-                    .put(kind, &name, main, &doc.content)
-                    .await
-                    .map(drop),
-                None => state.library.delete_file(kind, &name, main).await.map(drop),
-            };
-            if let Err(rollback) = rollback {
-                tracing::error!(error = %rollback, "library rollback failed");
+    *guard = match state.commit_config(next).await {
+        Ok(saved) => saved,
+        Err(error) => {
+            if written.is_some() {
+                let rollback = match &previous {
+                    Some(doc) => state
+                        .library
+                        .put(kind, &name, main, &doc.content)
+                        .await
+                        .map(drop),
+                    None => state.library.delete_file(kind, &name, main).await.map(drop),
+                };
+                if let Err(rollback) = rollback {
+                    tracing::error!(error = %rollback, "library rollback failed");
+                }
             }
+            return Err(error);
         }
-        return Err(error);
-    }
-    *guard = next;
+    };
     Ok(Json(json!({"status":"ok","name":name,"mode":"managed"})))
 }
 
@@ -603,8 +610,7 @@ async fn delete_entry(
     if !removed {
         return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
     }
-    state.write_config(&next).await?;
-    *guard = next;
+    *guard = state.commit_config(next).await?;
     let deleted = match state.library.delete_all(kind, &name).await {
         Ok(count) => count,
         Err(error) => {

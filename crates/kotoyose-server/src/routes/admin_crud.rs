@@ -19,8 +19,7 @@ macro_rules! crud {
             let mut config=guard.clone();
             let entry=serde_json::from_value(body).map_err(|_| AppError::new(StatusCode::UNPROCESSABLE_ENTITY,"invalid configuration entry"))?;
             config.$field.insert(name.clone(),entry);
-            state.write_materialized_config(&mut config).await?;
-            *guard=config;
+            *guard = state.commit_config(config).await?;
             Ok(Json(json!({"status":"ok","name":name})))
         }
     };
@@ -33,8 +32,7 @@ macro_rules! crud {
             let mut guard=state.config.write().await;
             let mut config=guard.clone();
             if config.$field.remove(&name).is_none() { return Err(AppError::new(StatusCode::NOT_FOUND,"entry not found")); }
-            state.write_materialized_config(&mut config).await?;
-            *guard=config;
+            *guard = state.commit_config(config).await?;
             Ok(Json(json!({"status":"ok"})))
         }
     }
@@ -59,8 +57,7 @@ pub async fn delete_mcp(
     if config.mcps.remove(&name).is_none() {
         return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
     }
-    state.write_config(&config).await?;
-    *guard = config;
+    *guard = state.commit_config(config).await?;
     state.mcp_status.write().await.invalidate(&name);
     Ok(Json(json!({"status":"ok"})))
 }
@@ -84,8 +81,7 @@ pub async fn put_mcp(
     restore_masked_values(&mut entry, guard.mcps.get(&name))?;
     let mut config = guard.clone();
     config.mcps.insert(name.clone(), entry);
-    state.write_config(&config).await?;
-    *guard = config;
+    *guard = state.commit_config(config).await?;
     state.mcp_status.write().await.invalidate(&name);
     Ok(Json(json!({"status":"ok","name":name})))
 }
@@ -318,8 +314,7 @@ pub async fn delete_connection(
     {
         metadata.remove(serde_yaml_ng::Value::String(name));
     }
-    state.write_materialized_config(&mut next).await?;
-    *guard = next;
+    *guard = state.commit_config(next).await?;
     state.provider_cache.write().await.clear();
     Ok(Json(json!({"status":"ok"})))
 }

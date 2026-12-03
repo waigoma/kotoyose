@@ -566,11 +566,10 @@ async fn store_token(state: &AppState, id: &str, token: &str) -> Result<(), Stri
             serde_yaml_ng::Value::String(id.into()),
             serde_yaml_ng::Value::String(reference),
         );
-    state
-        .write_config(&next)
+    *config = state
+        .commit_config(next)
         .await
         .map_err(|_| "setup-token storage failed".to_owned())?;
-    *config = next;
     Ok(())
 }
 

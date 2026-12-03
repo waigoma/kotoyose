@@ -145,8 +145,7 @@ pub async fn rename(
             updated_aliases.push(alias_name.clone());
         }
     }
-    state.write_config(&next).await?;
-    *guard = next;
+    *guard = state.commit_config(next).await?;
     state.mcp_status.write().await.invalidate(&name);
     state.mcp_status.write().await.invalidate(&body.name);
     state.provider_cache.write().await.clear();
@@ -268,7 +267,7 @@ pub async fn move_secrets(
     .await;
     let result = match result {
         Ok(()) if moved.is_empty() => Ok(()),
-        Ok(()) => state.write_config(&next).await,
+        Ok(()) => state.commit_config(next).await.map(|saved| *guard = saved),
         Err(error) => Err(error),
     };
     if let Err(error) = result {
@@ -279,7 +278,6 @@ pub async fn move_secrets(
         return Err(error);
     }
     if !moved.is_empty() {
-        *guard = next;
         state.mcp_status.write().await.invalidate(&name);
         state.provider_cache.write().await.clear();
     }

@@ -6,7 +6,7 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use kotoyose_domain::{ClientPolicy, ConfigV2, Placement, Surface};
+use kotoyose_domain::{ClientPolicy, Placement, Surface};
 use kotoyose_protocol::{
     Capability, PlatformPin, ProviderDeclaration, bundled_declarations, parse_declaration,
 };
@@ -89,17 +89,18 @@ pub async fn put_client(
             "Invalid client name: use 1-64 lowercase letters, digits, or hyphens",
         ));
     }
-    let mut config = state.config.read().await.clone();
+    let mut guard = state.config.write().await;
+    let mut config = guard.clone();
     let previous = config.clients.get(&name).cloned();
     let created = previous.is_none();
     let policy = policy_from_body(&body, previous.as_ref())?;
     config.clients.insert(name.clone(), policy);
-    save_config(&state, config).await?;
-    let config = state.config.read().await.clone();
+    *guard = state.commit_config(config).await?;
     let saved =
-        config.clients.get(&name).cloned().ok_or_else(|| {
+        guard.clients.get(&name).cloned().ok_or_else(|| {
             AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "client was not saved")
         })?;
+    drop(guard);
     let keys = state.api_keys.list().await?;
     Ok(Json(json!({
         "status": "ok",
@@ -114,8 +115,8 @@ pub async fn delete_client(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> Result<Response, AppError> {
-    let config = state.config.read().await.clone();
-    if !config.clients.contains_key(&name) {
+    let mut guard = state.config.write().await;
+    if !guard.clients.contains_key(&name) {
         return Err(AppError::new(
             StatusCode::NOT_FOUND,
             format!("Client '{name}' not found"),
@@ -142,9 +143,9 @@ pub async fn delete_client(
         )
             .into_response());
     }
-    let mut config = config;
+    let mut config = guard.clone();
     config.clients.remove(&name);
-    save_config(&state, config).await?;
+    *guard = state.commit_config(config).await?;
     Ok(Json(json!({ "status": "ok", "name": name })).into_response())
 }
 
@@ -497,13 +498,6 @@ pub async fn machine(_admin: RequireAdmin) -> Json<Value> {
         "isolation": {"bwrap": bwrap, "landlock": landlock, "enabled": bwrap},
         "drivers": super::admin_providers::machine_drivers().await,
     }))
-}
-
-async fn save_config(state: &AppState, config: ConfigV2) -> Result<(), AppError> {
-    let mut guard = state.config.write().await;
-    state.write_config(&config).await?;
-    *guard = config;
-    Ok(())
 }
 
 pub(super) async fn secret_guard(

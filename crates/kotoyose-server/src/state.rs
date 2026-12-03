@@ -65,20 +65,14 @@ pub struct AppState {
 impl AppState {
     /// 現在の設定を検証し、設定パスがあれば同じディレクトリ内で原子的に保存する。
     pub async fn persist_config(&self) -> Result<(), AppError> {
-        let config = self.config.read().await;
-        self.write_config(&config).await
+        let mut guard = self.config.write().await;
+        *guard = self.commit_config(guard.clone()).await?;
+        Ok(())
     }
 
-    pub(crate) async fn write_config(&self, config: &ConfigV2) -> Result<(), AppError> {
-        self.write_materialized_config(&mut config.clone()).await
-    }
-
-    pub(crate) async fn write_materialized_config(
-        &self,
-        config: &mut ConfigV2,
-    ) -> Result<(), AppError> {
-        let yaml = config.to_yaml_string()?;
-        config.materialize()?;
+    /// 呼び出し元が設定の書き込みロックを保持し、成功時に戻り値を公開する。
+    pub(crate) async fn commit_config(&self, config: ConfigV2) -> Result<ConfigV2, AppError> {
+        let (config, yaml) = config.into_materialized_yaml()?;
         if let Some(path) = &self.config_path {
             let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
             let result = async {
@@ -103,7 +97,7 @@ impl AppState {
                 )
             })?;
         }
-        Ok(())
+        Ok(config)
     }
     /// メモリまたは渡された pool の上に状態を組む。Host の保存済み宣言も読み込む。
     pub fn new(
@@ -178,11 +172,19 @@ async fn write_config_file(
     #[cfg(unix)]
     options.mode(0o600);
     let mut file = options.open(path).await?;
-    if let Some(permissions) = permissions {
-        file.set_permissions(permissions).await?;
+    let result = async {
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions).await?;
+        }
+        file.write_all(bytes).await?;
+        file.sync_all().await
     }
-    file.write_all(bytes).await?;
-    file.sync_all().await
+    .await;
+    if result.is_err() {
+        drop(file);
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    result
 }
 
 async fn backup_legacy_config(path: &Path) -> std::io::Result<()> {
@@ -202,26 +204,40 @@ async fn backup_legacy_config(path: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    let legacy = std::str::from_utf8(&original)
+    let already_components = std::str::from_utf8(&original)
         .ok()
         .and_then(|yaml| ConfigV2::from_yaml_str(yaml).ok())
-        .is_some_and(|config| !config.uses_components());
-    if !legacy {
+        .is_some_and(|config| config.uses_components());
+    if already_components {
         return Ok(());
     }
 
     let temporary = backup.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let result = async {
         write_config_file(&temporary, &original, None).await?;
-        // 書き込み途中の退避ファイルを公開せず、既存の退避も上書きしない。
-        match tokio::fs::hard_link(&temporary, &backup).await {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-            result => result,
-        }
+        publish_config_backup(&temporary, &backup, &original).await
     }
     .await;
     let _ = tokio::fs::remove_file(&temporary).await;
     result
+}
+
+async fn publish_config_backup(
+    temporary: &Path,
+    backup: &Path,
+    original: &[u8],
+) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+
+    // ハードリンクを使えない場合も、排他的に作成して既存の退避を保持する。
+    match tokio::fs::hard_link(temporary, backup).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(_) => match write_config_file(backup, original, None).await {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+            result => result,
+        },
+    }
 }
 
 /// `KOTOYOSE_SKILL_CACHE_DIR` を優先し、既定は他の Host 状態と同じ `~/.local/share/kotoyose/skill-cache`。
@@ -396,5 +412,38 @@ mod tests {
         super::persist_declaration(directory.path(), &expected.id, None).unwrap();
         assert!(super::load_declarations_from(directory.path()).is_empty());
         assert!(super::load_declarations_from(&directory.path().join("missing")).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod config_backup_tests {
+    use super::publish_config_backup;
+
+    #[tokio::test]
+    async fn backup_link_collision_keeps_existing_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let temporary = dir.path().join("temporary");
+        let backup = dir.path().join("config.yml.v2.1.bak");
+        std::fs::write(&temporary, b"candidate").unwrap();
+        std::fs::write(&backup, b"existing backup").unwrap();
+        publish_config_backup(&temporary, &backup, b"candidate")
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), b"existing backup");
+    }
+
+    #[tokio::test]
+    async fn backup_uses_exclusive_copy_when_link_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let backup = dir.path().join("config.yml.v2.1.bak");
+        publish_config_backup(&missing, &backup, b"candidate")
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), b"candidate");
+        publish_config_backup(&missing, &backup, b"later candidate")
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), b"candidate");
     }
 }

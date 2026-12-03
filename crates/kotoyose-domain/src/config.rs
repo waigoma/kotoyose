@@ -332,6 +332,18 @@ impl ConfigV2 {
     /// 検証後に設定を YAML 化する。戻り値は秘密情報を含み得る。
     pub fn to_yaml_string(&self) -> Result<String, DomainError> {
         self.validate()?;
+        self.serialize_yaml()
+    }
+
+    /// 検証・展開済みの設定と、compose 形式を保持する保存用 YAML を返す。
+    /// YAML には秘密情報が含まれ得る。
+    pub fn into_materialized_yaml(self) -> Result<(Self, String), DomainError> {
+        let config = Self::validated_config(Cow::Owned(self))?.into_owned();
+        let yaml = config.serialize_yaml()?;
+        Ok((config, yaml))
+    }
+
+    fn serialize_yaml(&self) -> Result<String, DomainError> {
         serde_yaml_ng::to_string(self)
             .map_err(|_| DomainError::Validation("cannot serialize v2 configuration".into()))
     }
