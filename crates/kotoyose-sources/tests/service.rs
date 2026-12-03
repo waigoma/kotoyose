@@ -167,7 +167,7 @@ async fn npm_server() -> FakeUpstream {
     FakeUpstream::start(Router::new()
         .route("/npm/demo", get(|req: Request| async move {
             let host = req.headers()["host"].to_str().unwrap();
-            Json(json!({"dist-tags":{"latest":"2.0.0"}, "versions":{"2.0.0":{"dist":{
+            Json(json!({"dist-tags":{"latest":"2.0.0","beta":"3.0.0"}, "versions":{"2.0.0":{"dist":{
                 "integrity": format!("sha512-{}", STANDARD.encode(Sha512::digest(archive()))),
                 "tarball": format!("http://{host}/npm/archive")
             }}}}))
@@ -274,7 +274,7 @@ async fn marketplace_check_reports_catalog_move() {
 }
 
 #[tokio::test]
-async fn token_never_appears_in_errors() {
+async fn github_unauthorized_errors_exclude_response_body() {
     const SECRET: &str = "test-secret-never-echo";
     let server = FakeUpstream::start(Router::new().fallback(
         |headers: axum::http::HeaderMap| async move {
@@ -395,5 +395,209 @@ async fn github_marketplace_uses_pinned_catalog_and_checks_relative_folder() {
             .check(&record(origin, imported(resolved)), None, &reader)
             .await,
         UpdateState::UpToDate
+    );
+}
+
+#[tokio::test]
+async fn token_never_appears_in_errors() {
+    const SECRET: &str = "test-secret-from-reader";
+    struct FailingReader;
+    #[async_trait]
+    impl LocalReader for FailingReader {
+        async fn read(&self, _: &str) -> Result<(FileTree, Vec<Skipped>), SourceError> {
+            Err(SourceError::Invalid(format!("reader error: {SECRET}")))
+        }
+    }
+
+    let token = Token::new(SECRET.into());
+    let client = SourceClient::new(kotoyose_sources::policy::Endpoints::public());
+    let origin = SourceSpec::Local(local("/source"));
+    let resolved = client
+        .resolve(&origin, None, &Local::default())
+        .await
+        .unwrap();
+    let resolve = client
+        .resolve(&origin, Some(&token), &FailingReader)
+        .await
+        .unwrap_err()
+        .to_string();
+    let fetch = client
+        .fetch(&origin, &resolved, Some(&token), &FailingReader)
+        .await
+        .unwrap_err()
+        .to_string();
+    let UpdateState::Unknown { reason } = client
+        .check(
+            &record(origin, imported(resolved)),
+            Some(&token),
+            &FailingReader,
+        )
+        .await
+    else {
+        panic!("expected Unknown");
+    };
+    for error in [resolve, fetch, reason] {
+        assert_eq!(error, "reader error: [redacted]");
+    }
+}
+
+#[tokio::test]
+async fn github_fetch_reports_repository_made_private_after_preview() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let private = Arc::new(AtomicBool::new(false));
+    let visibility = private.clone();
+    let server = FakeUpstream::start(
+        Router::new()
+            .route(
+                "/github/repos/o/r",
+                get(move || {
+                    let visibility = visibility.clone();
+                    async move {
+                        if visibility.load(Ordering::Relaxed) {
+                            Err(StatusCode::NOT_FOUND)
+                        } else {
+                            Ok(Json(json!({"default_branch": "main"})))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/github/repos/o/r/git/ref/heads/main",
+                get(|| async { Json(json!({"object": {"sha": SHA}})) }),
+            ),
+    )
+    .await;
+    let client = SourceClient::new(server.endpoints());
+    let origin = SourceSpec::Github(GithubSpec {
+        reference: None,
+        ..github()
+    });
+    let reader = Local::default();
+    let resolved = client.resolve(&origin, None, &reader).await.unwrap();
+    private.store(true, Ordering::Relaxed);
+    let err = client
+        .fetch(&origin, &resolved, None, &reader)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SourceError::NotFound(text)
+        if text == "repository not found or private: set a token secret"));
+}
+
+#[tokio::test]
+async fn marketplace_fetch_rejects_changed_catalog_entry() {
+    let server = FakeUpstream::start(Router::new().route(
+        "/github/repos/o/r/contents/skill/.claude-plugin/marketplace.json",
+        get(
+            |axum::extract::RawQuery(query): axum::extract::RawQuery| async move {
+                assert_eq!(query.unwrap(), format!("ref={SHA}"));
+                Json(json!({"name":"catalog","plugins":[{"name":"plugin","source":"./new"}]}))
+            },
+        ),
+    ))
+    .await;
+    let client = SourceClient::new(server.endpoints());
+    let origin = SourceSpec::Marketplace(MarketplaceSpec {
+        catalog: CatalogLocation::Github(github()),
+        plugin: "plugin".into(),
+    });
+    let resolved = Resolved {
+        concrete: SourceSpec::Github(GithubSpec {
+            path: Some("skill/old".into()),
+            ..github()
+        }),
+        pin: Pin::Github {
+            sha: SHA.into(),
+            tracking: GithubTracking::Commit,
+        },
+        catalog_pin: Some(Pin::Github {
+            sha: SHA.into(),
+            tracking: GithubTracking::Commit,
+        }),
+    };
+    assert!(matches!(
+        client
+            .fetch(&origin, &resolved, None, &Local::default())
+            .await,
+        Err(SourceError::Mismatch)
+    ));
+}
+
+#[tokio::test]
+async fn npm_fetch_rejects_integrity_different_from_preview() {
+    let server = npm_server().await;
+    let client = SourceClient::new(server.endpoints());
+    let origin = npm(None);
+    let reader = Local::default();
+    let mut resolved = client.resolve(&origin, None, &reader).await.unwrap();
+    let Pin::Npm { integrity, .. } = &mut resolved.pin else {
+        panic!("expected npm pin");
+    };
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    *integrity = format!("sha512-{}", STANDARD.encode([0; 64]));
+    assert!(matches!(
+        client.fetch(&origin, &resolved, None, &reader).await,
+        Err(SourceError::Integrity)
+    ));
+}
+
+#[tokio::test]
+async fn imported_npm_checks_latest_or_tracked_dist_tag() {
+    let server = npm_server().await;
+    let client = SourceClient::new(server.endpoints());
+    let reader = Local::default();
+    for (selector, version, tracking, latest) in [
+        ("1.0.0", "1.0.0", NpmTracking::Exact, "2.0.0"),
+        (
+            "beta",
+            "2.0.0",
+            NpmTracking::DistTag {
+                name: "beta".into(),
+            },
+            "3.0.0",
+        ),
+    ] {
+        let origin = npm(Some(selector));
+        let resolved = Resolved {
+            concrete: origin.clone(),
+            pin: Pin::Npm {
+                version: version.into(),
+                integrity: String::new(),
+                tracking,
+            },
+            catalog_pin: None,
+        };
+        assert_eq!(
+            client
+                .check(&record(origin, imported(resolved)), None, &reader)
+                .await,
+            UpdateState::Available {
+                latest: latest.into()
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn imported_local_checks_current_digest() {
+    let client = SourceClient::new(kotoyose_sources::policy::Endpoints::public());
+    let mut reader = Local::default();
+    let origin = SourceSpec::Local(local("/source"));
+    let resolved = client.resolve(&origin, None, &reader).await.unwrap();
+    let record = record(origin.clone(), imported(resolved));
+    assert_eq!(
+        client.check(&record, None, &reader).await,
+        UpdateState::UpToDate
+    );
+    reader.0.insert("SKILL.md".into(), b"changed".to_vec());
+    let current = client.resolve(&origin, None, &reader).await.unwrap();
+    assert_eq!(
+        client.check(&record, None, &reader).await,
+        UpdateState::Available {
+            latest: current.pin.display()
+        }
     );
 }

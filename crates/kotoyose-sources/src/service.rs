@@ -25,6 +25,8 @@ const CATALOG_PATH: &str = ".claude-plugin/marketplace.json";
 const ARCHIVE_STRIP: usize = 1;
 const LATEST: &str = "latest";
 
+type FetchedTree<'a> = ((FileTree, Vec<Skipped>), &'a str);
+
 /// ローカルの読み取り権限とファイル選別を呼び出し側に委ねる。
 #[async_trait]
 pub trait LocalReader: Send + Sync {
@@ -172,9 +174,21 @@ impl SourceClient {
         token: Option<&Token>,
         local: &dyn LocalReader,
     ) -> Result<Bundle, SourceError> {
+        let hint = self.verify_origin(origin, resolved, token, local).await?;
+        let ((tree, skipped), fallback) = self.fetch_tree(resolved, token, local).await?;
+        interpret(tree, skipped, hint, fallback, self.http.limits())
+    }
+
+    async fn verify_origin(
+        &self,
+        origin: &SourceSpec,
+        resolved: &Resolved,
+        token: Option<&Token>,
+        local: &dyn LocalReader,
+    ) -> Result<LayoutHint, SourceError> {
         origin.validate()?;
         resolved.concrete.validate()?;
-        let hint = match origin {
+        match origin {
             SourceSpec::Marketplace(spec) => {
                 let pin = resolved.catalog_pin.as_ref().ok_or(SourceError::Mismatch)?;
                 let (catalog, _) = self
@@ -184,17 +198,25 @@ impl SourceClient {
                 if concrete_spec(&spec.catalog, pin, plugin)? != resolved.concrete {
                     return Err(SourceError::Mismatch);
                 }
-                LayoutHint::Plugin
+                Ok(LayoutHint::Plugin)
             }
             origin => {
                 if origin.identity() != resolved.concrete.identity() {
                     return Err(SourceError::Mismatch);
                 }
-                LayoutHint::Auto
+                Ok(LayoutHint::Auto)
             }
-        };
+        }
+    }
+
+    async fn fetch_tree<'a>(
+        &self,
+        resolved: &'a Resolved,
+        token: Option<&Token>,
+        local: &dyn LocalReader,
+    ) -> Result<FetchedTree<'a>, SourceError> {
         let limits = self.http.limits();
-        let ((tree, skipped), fallback) = match &resolved.concrete {
+        let fetched = match &resolved.concrete {
             SourceSpec::Github(GithubSpec { repo, path, .. }) => {
                 let sha = github_sha(&resolved.pin)?;
                 let bytes = github::tarball(&self.http, repo, sha, token).await?;
@@ -238,7 +260,7 @@ impl SourceClient {
             }
             SourceSpec::Marketplace(_) => return Err(SourceError::Mismatch),
         };
-        interpret(tree, skipped, hint, fallback, limits)
+        Ok(fetched)
     }
 
     /// 更新の有無を調べ、失敗時は理由を含む Unknown を返す。

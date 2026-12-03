@@ -77,7 +77,17 @@ impl fmt::Debug for Token {
 
 #[cfg(test)]
 mod tests {
-    use super::Token;
+    use super::{SourceError, Token};
+
+    #[test]
+    fn redacted_replaces_every_token_occurrence_and_preserves_variant() {
+        let token = Token::new("test-secret".into());
+        let error = SourceError::Invalid("bad test-secret / test-secret".into());
+        assert!(
+            matches!(error.redacted(Some(&token)), SourceError::Invalid(text)
+            if text == "bad [redacted] / [redacted]")
+        );
+    }
 
     #[test]
     fn internal_accessor_returns_token() {

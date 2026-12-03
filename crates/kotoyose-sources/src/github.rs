@@ -52,14 +52,16 @@ pub async fn tarball(
     token: Option<&Token>,
 ) -> Result<Bytes, SourceError> {
     let api = Repository::new(http, repo, token)?;
-    http.get(
-        api.url(&["tarball", sha])?,
-        JSON,
-        token,
-        http.limits().download_bytes,
-        "repository archive",
-    )
-    .await
+    let result = http
+        .get(
+            api.url(&["tarball", sha])?,
+            JSON,
+            token,
+            http.limits().download_bytes,
+            "repository archive",
+        )
+        .await;
+    api.confirm_repo_on_404(result).await
 }
 
 /// 指定したリポジトリ内の相対パスから、カタログのバイト上限までファイルを取得する。
