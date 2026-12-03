@@ -2,6 +2,7 @@
 mod collect;
 pub(crate) mod declarations;
 mod events;
+mod folders;
 mod instructions;
 mod login;
 pub(crate) mod official;
@@ -50,6 +51,7 @@ pub(crate) fn features(platform: &str, app_update: bool) -> Vec<&'static str> {
         "session-collect/1",
         "local-llm/1",
         kotoyose_protocol::SKILL_FOLDERS_FEATURE,
+        kotoyose_protocol::FOLDERS_FEATURE,
     ];
     if platform == "windows-x64" {
         features.push("provider-data-unrestricted/1");
@@ -113,7 +115,7 @@ pub(crate) async fn serve(
                     }
                     continue;
                 }
-                if matches!(kind, "cancel" | "turn_cancel" | "release" | "status_cancel" | "session_collect_cancel" | "login_cancel" | "quota_cancel") {
+                if matches!(kind, "cancel" | "turn_cancel" | "release" | "status_cancel" | "session_collect_cancel" | "login_cancel" | "quota_cancel" | "folder_list_cancel" | "folder_create_cancel") {
                     if let Some(stop) = cancel.remove(&id) { let _ = stop.send(()); }
                     continue;
                 }
@@ -255,6 +257,9 @@ async fn execute(
                 .map(PathBuf::from)
                 .context("user home unavailable")?;
             collect::run(sender, id, &policy, &payload, &user_home).await
+        }
+        Some(op @ (Operation::FolderList | Operation::FolderCreate)) => {
+            folders::run(sender, id, &policy, op, &payload).await
         }
         _ => bail!("operation is unavailable in the native runner"),
     }
@@ -882,6 +887,8 @@ async fn local_declaration_preview(home: &Path) -> Result<Value> {
     tokio::task::spawn_blocking(move || declarations::preview(&home)).await?
 }
 
+#[cfg(test)]
+mod folders_tests;
 #[cfg(test)]
 mod tests;
 

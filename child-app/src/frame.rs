@@ -140,6 +140,8 @@ pub enum Operation {
     Status,
     Quota,
     SessionCollect,
+    FolderList,
+    FolderCreate,
 }
 
 impl Operation {
@@ -150,6 +152,8 @@ impl Operation {
             "status" => Some(Self::Status),
             "quota" => Some(Self::Quota),
             "session_collect" => Some(Self::SessionCollect),
+            "folder_list" => Some(Self::FolderList),
+            "folder_create" => Some(Self::FolderCreate),
             _ => None,
         }
     }
@@ -161,6 +165,8 @@ impl Operation {
             Self::Status => "status_cancel",
             Self::Quota => "quota_cancel",
             Self::SessionCollect => "session_collect_cancel",
+            Self::FolderList => "folder_list_cancel",
+            Self::FolderCreate => "folder_create_cancel",
         }
     }
 
@@ -177,9 +183,9 @@ impl Operation {
             | (Self::Login, "login_exit" | "login_error")
             | (Self::Status, "status_result" | "status_error")
             | (Self::Quota, "quota_result" | "quota_error")
-            | (Self::SessionCollect, "session_collect_done" | "session_collect_error") => {
-                Some(true)
-            }
+            | (Self::SessionCollect, "session_collect_done" | "session_collect_error")
+            | (Self::FolderList, "folder_list_result" | "folder_list_error")
+            | (Self::FolderCreate, "folder_create_result" | "folder_create_error") => Some(true),
             _ => None,
         }
     }
@@ -199,6 +205,10 @@ impl Operation {
             Self::Quota => Frame::new(stream, "quota_error", json!({"message":message})),
             Self::SessionCollect => {
                 Frame::new(stream, "session_collect_error", json!({"error":message}))
+            }
+            Self::FolderList => Frame::new(stream, "folder_list_error", json!({"message":message})),
+            Self::FolderCreate => {
+                Frame::new(stream, "folder_create_error", json!({"message":message}))
             }
         }
     }

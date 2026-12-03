@@ -468,6 +468,10 @@ impl ChildHub {
                     | "quota_error"
                     | "session_collect_done"
                     | "session_collect_error"
+                    | "folder_list_result"
+                    | "folder_list_error"
+                    | "folder_create_result"
+                    | "folder_create_error"
                     | "result"
                     | "done"
                     | "error" => {

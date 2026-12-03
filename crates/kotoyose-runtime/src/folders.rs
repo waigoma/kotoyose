@@ -47,10 +47,26 @@ fn check_lexical(path: &Path) -> Result<(), FolderError> {
     Ok(())
 }
 
+/// 呼び出し側へ返す表示用パス。Windows の verbatim 接頭辞 (`\\?\`) を外す。
+/// 包含判定は実パスのまま行い、この関数は結果の文字列にだけ使う。
+fn display_path(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn shown(path: &Path) -> String {
+    display_path(&path.to_string_lossy())
+}
+
 fn entry(name: String, path: &Path) -> FolderEntry {
     FolderEntry {
         name,
-        path: path.to_string_lossy().into_owned(),
+        path: shown(path),
     }
 }
 
@@ -68,6 +84,10 @@ fn finish(mut dirs: Vec<FolderEntry>) -> (Vec<FolderEntry>, bool) {
 
 /// `path` 直下のディレクトリを返す。`None` は root 自体の一覧。
 pub fn list_dir(path: Option<&Path>, roots: &[PathBuf]) -> Result<FolderListResult, FolderError> {
+    // FS に触れる前に字句検査を終える。
+    if let Some(path) = path {
+        check_lexical(path)?;
+    }
     let roots = canonical_roots(roots);
     let Some(path) = path else {
         let dirs = roots
@@ -87,7 +107,6 @@ pub fn list_dir(path: Option<&Path>, roots: &[PathBuf]) -> Result<FolderListResu
             truncated,
         });
     };
-    check_lexical(path)?;
     let actual = path.canonicalize().map_err(|_| FolderError::NotFound)?;
     if !inside(&actual, &roots) {
         return Err(FolderError::OutsideRoots);
@@ -110,12 +129,9 @@ pub fn list_dir(path: Option<&Path>, roots: &[PathBuf]) -> Result<FolderListResu
         }
     }
     let (directories, truncated) = finish(dirs);
-    let parent = actual
-        .parent()
-        .filter(|p| inside(p, &roots))
-        .map(|p| p.to_string_lossy().into_owned());
+    let parent = actual.parent().filter(|p| inside(p, &roots)).map(shown);
     Ok(FolderListResult {
-        path: Some(actual.to_string_lossy().into_owned()),
+        path: Some(shown(&actual)),
         parent,
         directories,
         truncated,
@@ -123,6 +139,11 @@ pub fn list_dir(path: Option<&Path>, roots: &[PathBuf]) -> Result<FolderListResu
 }
 
 /// root 内にディレクトリを作る。存在すれば `created: false`。
+///
+/// 既知の受容事項: 祖先の検査から `create_dir_all` までの間に、root 内に書き込める
+/// ローカルの主体が最初の未作成成分へ symlink を差し込むと root 外へ作れてしまう
+/// (check-then-create の競合)。std だけでは成分ごとの no-follow 作成ができず、
+/// 攻撃にはローカルの書き込み権限が要るため受け入れる。
 pub fn create_dir(path: &Path, roots: &[PathBuf]) -> Result<FolderCreateResult, FolderError> {
     check_lexical(path)?;
     let roots = canonical_roots(roots);
@@ -148,7 +169,7 @@ pub fn create_dir(path: &Path, roots: &[PathBuf]) -> Result<FolderCreateResult, 
         actual
     };
     Ok(FolderCreateResult {
-        path: target.to_string_lossy().into_owned(),
+        path: shown(&target),
         created,
     })
 }
@@ -299,5 +320,45 @@ mod tests {
             create_dir(&file, &roots(tmp.path())),
             Err(FolderError::NotDirectory)
         ));
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefix() {
+        for (raw, shown) in [
+            (r"\\?\C:\x\y", r"C:\x\y"),
+            (r"\\?\UNC\server\share\x", r"\\server\share\x"),
+            (r"C:\plain", r"C:\plain"),
+            ("/unix/path", "/unix/path"),
+            (r"\\server\share", r"\\server\share"),
+        ] {
+            assert_eq!(display_path(raw), shown);
+        }
+    }
+
+    #[test]
+    fn lexical_rejection_precedes_any_filesystem_access() {
+        let missing_root = vec![PathBuf::from("/definitely/missing/root")];
+        assert_eq!(
+            list_dir(Some(Path::new("/a/../b")), &missing_root).unwrap_err(),
+            FolderError::ParentSegment
+        );
+        assert_eq!(
+            list_dir(Some(Path::new("rel")), &missing_root).unwrap_err(),
+            FolderError::NotAbsolute
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_rejects_dangling_symlink_at_first_missing_component() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let target = outside.path().join("not-yet");
+        std::os::unix::fs::symlink(&target, root.join("dangling")).unwrap();
+        assert!(create_dir(&root.join("dangling/child"), &roots(&root)).is_err());
+        assert!(create_dir(&root.join("dangling"), &roots(&root)).is_err());
+        assert!(!target.exists());
     }
 }

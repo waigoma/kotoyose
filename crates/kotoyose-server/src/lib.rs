@@ -5,6 +5,7 @@
 
 mod auth;
 pub mod child_hub;
+mod child_hub_folders;
 pub mod child_mtls;
 pub mod child_registry;
 mod child_update;
@@ -20,6 +21,7 @@ pub mod turns;
 
 pub use auth::AdminAuthConfig;
 pub use child_hub::ChildHub;
+pub use child_hub_folders::ChildFolderError;
 pub use console::console_version;
 pub use router::build_router;
 pub use routes::admin_providers::warm_provider_cache;

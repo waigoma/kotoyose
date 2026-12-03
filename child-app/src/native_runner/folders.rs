@@ -1,0 +1,81 @@
+//! フォルダ一覧・作成。許可 root は「要求の roots」と「policy の workspace_roots」の交差だけ。
+use super::emit;
+use crate::{
+    frame::{Frame, Operation},
+    runner::Event,
+    state::Policy,
+};
+use anyhow::{Context, Result, bail, ensure};
+use kotoyose_protocol::{FolderCreateRequest, FolderListRequest, folder_kinds};
+use kotoyose_runtime::folders;
+use std::path::{Path, PathBuf};
+use tokio::sync::mpsc;
+
+/// 要求 root と policy root を実パスにして交差を取る。
+/// 片方が他方の内側にあるときは内側 (狭い方) を許可 root とし、含まれない組は捨てる。
+/// パスの実際の包含判定は runtime の folders が行う。
+fn effective_roots(requested: &[String], policy: &Policy) -> Result<Vec<PathBuf>> {
+    let mut roots = Vec::new();
+    for raw in requested {
+        let path = Path::new(raw);
+        ensure!(path.is_absolute(), "roots must be absolute paths");
+        let Ok(request_root) = path.canonicalize() else {
+            continue;
+        };
+        for policy_root in &policy.workspace_roots {
+            let Ok(policy_root) = policy_root.canonicalize() else {
+                continue;
+            };
+            let narrower = if request_root.starts_with(&policy_root) {
+                request_root.clone()
+            } else if policy_root.starts_with(&request_root) {
+                policy_root
+            } else {
+                continue;
+            };
+            if !roots.contains(&narrower) {
+                roots.push(narrower);
+            }
+        }
+    }
+    Ok(roots)
+}
+
+pub(super) async fn run(
+    sender: &mpsc::Sender<Event>,
+    id: u32,
+    policy: &Policy,
+    operation: Operation,
+    payload: &serde_json::Value,
+) -> Result<()> {
+    let frame = match operation {
+        Operation::FolderList => {
+            let request: FolderListRequest =
+                serde_json::from_value(payload.clone()).context("invalid folder_list request")?;
+            let roots = effective_roots(&request.roots, policy)?;
+            let path = request.path.map(PathBuf::from);
+            // 同期 FS 走査は async executor を塞がないよう blocking pool で行う。
+            let result =
+                tokio::task::spawn_blocking(move || folders::list_dir(path.as_deref(), &roots))
+                    .await
+                    .context("folder task failed")??;
+            Frame::new(id, folder_kinds::LIST_RESULT, serde_json::to_value(result)?)
+        }
+        Operation::FolderCreate => {
+            let request: FolderCreateRequest =
+                serde_json::from_value(payload.clone()).context("invalid folder_create request")?;
+            let roots = effective_roots(&request.roots, policy)?;
+            let path = PathBuf::from(request.path);
+            let result = tokio::task::spawn_blocking(move || folders::create_dir(&path, &roots))
+                .await
+                .context("folder task failed")??;
+            Frame::new(
+                id,
+                folder_kinds::CREATE_RESULT,
+                serde_json::to_value(result)?,
+            )
+        }
+        _ => bail!("not a folder operation"),
+    };
+    emit(sender, frame).await
+}
