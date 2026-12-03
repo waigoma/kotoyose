@@ -9,6 +9,7 @@ import { SAVED, entityForm, entityHash, entityPage } from "../../components/enti
 import { checkGroup, field, fieldGroup, formSection, selectInput, textInput } from "../../components/form.js";
 import { CREDENTIAL_KEYS, kvEditor, looksSecret } from "../../components/kv-editor.js";
 import { listEditor } from "../../components/list-editor.js";
+import { loadTagsByName, tagsField } from "../../components/tags-field.js";
 import { pathText } from "../../components/list.js";
 import { errorLine, notice } from "../../components/states.js";
 import { usageSection } from "../../components/used-by.js";
@@ -270,9 +271,10 @@ function renameMessage(result, name) {
     : `Renamed to ${name}. No alias referred to it.`;
 }
 
-/** The editor panel of one server (or a new one). */
-function editor({ context, name, isNew, server, secrets }) {
+/** The editor panel of one server (or a new one). `tags` is the loaded tag list of the kind (loadTagsByName). */
+function editor({ context, name, isNew, server, secrets, tags }) {
   const { config, refresh } = context;
+  const tagList = tagsField("mcp", isNew ? null : name, isNew ? [] : (tags.byName?.[name] ?? []), { error: tags.error });
   const flash = flashes.get(name) || null;
   flashes.delete(name);
   // The saved name; it changes when a rename succeeded but saving the rest did not.
@@ -288,6 +290,7 @@ function editor({ context, name, isNew, server, secrets }) {
       if (isNew) {
         await api.putMcp(target, body);
         refreshStatus([target]);
+        await tagList.save(target);
         return { hash: mcpHash(target) };
       }
       // Rename first (it also rewrites the aliases that use the server), then save the rest under the new name.
@@ -308,11 +311,17 @@ function editor({ context, name, isNew, server, secrets }) {
         failure.cause = error;
         throw failure;
       }
-      refreshStatus([current]);
-      if (renamed) {
-        flashes.set(current, renameMessage(renamed, current));
-        return { hash: mcpHash(current) };
+      // After a rename the tags follow the new name; a failed tag save keeps the server, and this panel, on `current`.
+      try {
+        await tagList.save(current);
+      } catch (error) {
+        if (renamed) throw new Error(`${renameMessage(renamed, current)} ${error.message}`);
+        throw error;
       }
+      refreshStatus([current]);
+      if (renamed) flashes.set(current, renameMessage(renamed, current));
+      // The server was renamed now or by an earlier save whose tag save failed: the panel moves to the new name.
+      if (current !== name) return { hash: mcpHash(current) };
       return { refresh: SAVED };
     } catch (error) {
       controls.showValueAlert(error.cause || error);
@@ -330,6 +339,7 @@ function editor({ context, name, isNew, server, secrets }) {
     requireChanges: true,
     sections: [
       controls.groups,
+      tagList.node,
       checkSection(controls, () => current),
       isNew ? null : secretsSection({ name, config, secrets, isDirty: () => isDirty(), refresh }),
       isNew ? null : usageSection(config, "mcps", name, { singular: "server" }),
@@ -347,6 +357,8 @@ export async function renderMcps(main, context) {
   const { config } = context;
   beginPage(Object.keys(config.mcps || {}));
   loadStatus();
+  const tags = await loadTagsByName("mcp");
+  if (!main.isConnected) return;
   await entityPage(main, context, {
     route: "mcps",
     title: "MCPs",
@@ -358,6 +370,8 @@ export async function renderMcps(main, context) {
     listLabel: "MCP servers list",
     emptyText: "No MCP servers yet.",
     emptyAction: true,
+    tagKind: "mcp",
+    tagsByName: tags.byName,
     defaults: { type: "stdio" },
     headerActions: [checkAllSlot()],
     listActions: [lastCheckedSlot()],
@@ -368,7 +382,7 @@ export async function renderMcps(main, context) {
     badge: (name, server) => el("span", { class: "row-status" }, transportChip(server), chipSlot(name)),
     editor: async ({ name, isNew, value }) => {
       const secrets = await loadSecrets();
-      return editor({ context, name, isNew, server: value, secrets });
+      return editor({ context, name, isNew, server: value, secrets, tags });
     },
   });
 }

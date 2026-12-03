@@ -278,3 +278,12 @@ test("buildToolRow shows path once on edit with output.diffs, strips shell wrapp
   await moreBtn.fire("click");
   assert.ok(!outPre.textContent.includes("out line 25"), "Clicking Show less must collapse back to 20 lines");
 });
+
+test("execute_row_shows_cwd_and_joined_array_command", () => {
+  installFakeDom();
+  const row = buildToolRow({ id: "exec", toolKind: "execute", input: {
+    cwd: "/work here", command: ["printf", "", "can't", "$HOME"],
+  } }, { isOpen: true });
+  assert.match(row.textContent, /\/work here/);
+  assert.ok(row.textContent.includes("$ printf '' 'can'\\''t' '$HOME'"));
+});

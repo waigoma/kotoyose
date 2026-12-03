@@ -140,6 +140,7 @@ export async function renderSkills(main, context) {
     singular: "skill",
     emptyText: "No skills yet.",
     put: api.putSkill,
+    tagKind: "skill",
     remove: api.deleteSkill,
     mainPath: SKILL_MAIN,
     namePlaceholder: "e.g. git-conventions",

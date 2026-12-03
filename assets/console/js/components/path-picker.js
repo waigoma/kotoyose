@@ -1,18 +1,39 @@
 import { api } from "../core/api.js";
 import { el } from "../core/dom.js";
 
-export function pathPicker(input, { directories = false, start = "" } = {}) {
-  const label = input.getAttribute("aria-label");
+/**
+ * @param {HTMLInputElement} input
+ * @param {object} [options]
+ * @param {boolean} [options.directories] choose directories (and show only them) rather than files
+ * @param {string} [options.start] the path listed when the input is empty
+ * @param {(path: string) => Promise<object>} [options.loader] lists one path as `{ current, parent, entries }` (or
+ *   `directories` / `files`; `truncated` adds a note). Defaults to the host's file browser.
+ * @param {{ label: string, path: string }|null} [options.recover] the recovery button, or null to show the error alone
+ * @param {"input"|"place"} [options.mode] layout and initial path for the browser
+ * @param {(path: string) => unknown} [options.onChoose] handle selection outside the picker
+ * @param {string} [options.chooseLabel] label for selecting the current directory
+ * @param {(path: string, reload: (path: string) => Promise<void>|undefined) => HTMLElement} [options.folderActions]
+ *   controls for the current directory; reload applies only while that listing is current
+ * @param {string} [options.title] the panel's accessible name, which says whose folders it lists
+ * @param {string} [options.browseWhere] where the folders are, for the button's name: "Browse <browseWhere> for <label>"
+ */
+export function pathPicker(input, {
+  directories = false, start = "", loader = (path) => api.browse(path),
+  onChoose = null, chooseLabel = "Choose this directory", mode = "input", folderActions = null,
+  recover = { label: "Go to home directory", path: "~" }, title = "Server file browser", browseWhere = "server paths",
+} = {}) {
+  const label = input?.getAttribute("aria-label");
   const browse = el("button", {
     class: "btn btn-sm", type: "button", "aria-expanded": "false",
-    "aria-label": label ? `Browse server paths for ${label}` : null,
+    "aria-label": mode === "place" ? `Browse folders on ${browseWhere}`
+      : label ? `Browse ${browseWhere} for ${label}` : null,
   }, "Browse…");
-  const location = el("p", { class: "file-path mono" });
+  const location = el("p", { class: "file-path mono", "aria-label": mode === "place" ? "Current folder" : null });
   const status = el("p", { class: "hint", role: "status" });
   const entries = el("div", { class: "path-picker-entries" });
   const panel = el("section", {
     class: "card card-body stack path-picker-panel", hidden: true,
-    "aria-label": "Server file browser", tabindex: "-1",
+    "aria-label": title, tabindex: "-1",
   }, location, status, entries);
 
   let generation = 0;
@@ -23,6 +44,7 @@ export function pathPicker(input, { directories = false, start = "" } = {}) {
   }
 
   function choose(path) {
+    if (onChoose) return onChoose(path);
     input.value = path;
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
@@ -40,22 +62,26 @@ export function pathPicker(input, { directories = false, start = "" } = {}) {
     location.textContent = "";
     status.textContent = "Loading…";
     entries.replaceChildren();
-    panel.focus();
+    if (panel.isConnected) panel.focus();
     try {
-      const data = await api.browse(path);
+      const data = await loader(path);
       if (run !== generation) return;
       const current = data.current || data.path;
       const items = data.entries || [...(data.directories || []), ...(data.files || [])];
-      location.textContent = current;
-      status.textContent = items.length === 0 ? "This directory is empty." : "";
+      location.textContent = current || "";
+      status.textContent = items.length === 0 ? "This directory is empty." : (data.truncated ? "The list is truncated. Type a path to go further." : "");
       const controls = [
+        mode === "place" && current ? button("Roots", () => load(start)) : null,
         data.parent ? button("Parent directory", () => load(data.parent)) : null,
-        directories ? button("Choose this directory", () => choose(current)) : null,
+        directories && current ? button(chooseLabel, () => choose(current)) : null,
         ...items.filter((entry) => entry.is_dir || !directories).map((entry) => entry.is_dir
           ? button(entry.name, () => load(entry.path), "Directory")
           : button(entry.name, () => choose(entry.path), "File")),
       ].filter(Boolean);
-      entries.replaceChildren(...controls);
+      const actions = current && folderActions?.(current, (path) => {
+        if (run === generation && panel.isConnected) return load(path);
+      });
+      entries.replaceChildren(...controls, ...(actions ? [actions] : []));
       if (document.activeElement === panel) controls[0]?.focus();
     } catch (error) {
       if (run !== generation) return;
@@ -63,8 +89,12 @@ export function pathPicker(input, { directories = false, start = "" } = {}) {
         await load(fallback, fallback ? "" : undefined);
         return;
       }
+      if (!recover) {
+        status.textContent = error.message;
+        return;
+      }
       status.textContent = `Could not browse: ${error.message}`;
-      const home = button("Go to home directory", () => load("~"));
+      const home = button(recover.label, () => load(recover.path));
       entries.replaceChildren(home);
       if (document.activeElement === panel) home.focus();
     }
@@ -77,6 +107,7 @@ export function pathPicker(input, { directories = false, start = "" } = {}) {
     }
     panel.hidden = false;
     browse.setAttribute("aria-expanded", "true");
+    if (mode === "place") return load(start);
     const typed = input.value.trim();
     const slash = typed.lastIndexOf("/");
     const parent = slash >= 0 ? typed.slice(0, slash) || "/" : "";
@@ -91,14 +122,16 @@ export function pathPicker(input, { directories = false, start = "" } = {}) {
       browse.focus();
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const buttons = [...entries.querySelectorAll("button")];
+    if (event.target?.tagName === "INPUT") return;
+    event.stopPropagation?.();
+    const buttons = [...entries.querySelectorAll("button")].filter((button) => !button.disabled && !button.closest?.("[hidden]"));
     const index = buttons.indexOf(document.activeElement);
     event.preventDefault();
     const next = event.key === "ArrowDown" ? index + 1 : (index < 0 ? buttons.length - 1 : index - 1);
     buttons[Math.max(0, Math.min(next, buttons.length - 1))]?.focus();
   });
   return el("div", { class: "path-picker" },
-    el("div", { class: "inline-form" }, input, browse), panel);
+    mode === "place" ? browse : el("div", { class: "inline-form" }, input, browse), panel);
 }
 
 export function pathField(label, input, { wide = false, hint, ...pickerOptions } = {}) {

@@ -196,9 +196,8 @@ await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete
   let createdKey = null;
   try {
     await go("#/chat");
-    const modelSelect = page.getByLabel("Model", { exact: true });
-    await modelSelect.waitFor();
-    await modelSelect.selectOption(chatAlias);
+    await page.locator('[data-selection="engine"]').click();
+    await page.getByRole("dialog", { name: "Engine" }).getByRole("button", { name: chatAlias, exact: true }).first().click();
 
     const messageBox = page.getByLabel("Message", { exact: true });
     const sendBtn = page.locator("button.chat-send-btn");

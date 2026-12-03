@@ -1,0 +1,104 @@
+// Engines, Toolsets and Places: DOM-free data for their forms. The server owns the rules (names, reasons, what a
+// place can browse); this module only reads the catalog and shapes the PUT bodies from the values the form holds.
+
+/** Where a place's machine is. Isolation is a host choice; a child place is always local to its Child. */
+export const ISOLATION_CHOICES = Object.freeze([
+  Object.freeze({ value: "local", label: "local (this host)" }),
+  Object.freeze({ value: "isolated", label: "isolated (sandboxed on this host)" }),
+]);
+
+/** Trimmed text, or null when empty (the API stores absent optional text as null). */
+export function orNull(text) {
+  const value = String(text ?? "").trim();
+  return value === "" ? null : value;
+}
+
+/** Compose aliases whose `compose[field]` is `name` (`field` is "engine", "toolset" or "place"), sorted by name. */
+export function composeUsers(catalog, field, name) {
+  return (catalog?.aliases || [])
+    .filter((alias) => alias.form === "compose" && alias.compose?.[field] === name)
+    .map((alias) => alias.name)
+    .sort();
+}
+
+/**
+ * Effort steps an engine's form offers. A known engine uses its driver's steps from the catalog; an engine whose
+ * driver is mixed (no single driver) uses the effective list the catalog gives. A new engine has no driver yet, so
+ * it offers none until it is saved.
+ */
+export function engineEffortSteps(catalog, name) {
+  const entry = (catalog?.engines || []).find((engine) => engine.name === name);
+  if (!entry) return [];
+  return entry.driver ? (catalog.effort_steps?.[entry.driver] || []) : (entry.efforts || []);
+}
+
+/** The machine value a place stores: "host" or "child:<name>". */
+export function isChildMachine(on) {
+  return String(on ?? "").startsWith("child:");
+}
+
+/** Machine choices: the host, then every enrolled Child (`/admin/children`). */
+export function machineChoices(children = []) {
+  return [
+    { value: "host", label: "Host (this machine)" },
+    ...children.map((child) => ({ value: `child:${child.name}`, label: `Child · ${child.name}` })),
+  ];
+}
+
+/**
+ * PUT body of an engine. `form` holds the values as the controls show them; empty text becomes null and the lists
+ * keep the order given.
+ */
+export function engineBody(form) {
+  return {
+    provider: form.provider,
+    model: form.model,
+    label: orNull(form.label),
+    description: orNull(form.description),
+    effort: orNull(form.effort),
+    efforts: [...form.efforts],
+    context_window: form.context_window ?? null,
+    connections: [...form.connections],
+  };
+}
+
+/** PUT body of a toolset. */
+export function toolsetBody(form) {
+  return {
+    description: orNull(form.description),
+    prompts: [...form.prompts],
+    mcps: [...form.mcps],
+    skills: [...form.skills],
+    skills_mode: form.skills_mode,
+    delegates: [...form.delegates],
+    approval: orNull(form.approval),
+  };
+}
+
+/** PUT body of a place. `isolation` is sent for the host only; a child place keeps the default (local). */
+export function placeBody(form) {
+  const body = { on: form.on };
+  if (!isChildMachine(form.on)) body.isolation = form.isolation;
+  return { ...body, cwd: orNull(form.cwd), roots: [...form.roots], description: orNull(form.description) };
+}
+
+/**
+ * Approval preset choices from the catalog: the empty "Default" choice first (it names the catalog's default), then
+ * every preset. A null catalog (it failed to load) leaves only the default.
+ */
+export function presetChoices(catalog) {
+  return [
+    { value: "", label: `Default (${catalog?.default_preset ?? "the server's default"})` },
+    ...(catalog?.presets || []).map((preset) => ({ value: preset.id, label: preset.label })),
+  ];
+}
+
+/** Where a folder button's folders are, for its name ("Browse server paths for …", "Browse folders on win for …"). */
+export function machineBrowsePhrase(on) {
+  return isChildMachine(on) ? `folders on ${String(on).slice("child:".length)}` : "server paths";
+}
+
+/** Heading of a place's folder picker: the machine its folders are on ("host" or "child:<name>"). */
+export function machineFolderTitle(on) {
+  return isChildMachine(on) ? `Folders on ${String(on).slice("child:".length)}` : "Folders on this machine";
+}

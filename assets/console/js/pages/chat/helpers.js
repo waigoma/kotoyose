@@ -31,6 +31,12 @@ export function newConversationKey() {
   return `chat:${raw}`;
 }
 
+export function handoffBlockedReason(preview) {
+  return preview.policy_blocked_reason || (preview.allowed === false
+    ? preview.message || preview.detail || preview.error || ""
+    : null);
+}
+
 export function parseRoute(rest) {
   if (!rest || rest.length === 0) return { conversationKey: null, provider: null, runtimeSessionId: null };
   return {
@@ -64,23 +70,20 @@ export function aliasInfo(config, name) {
   };
 }
 
-export function availableModels(config) {
-  const models = Object.keys(config?.aliases || {}).sort();
-  const pools = Object.keys(config?.pools || {}).sort();
-  return { models, pools, all: [...models, ...pools] };
+export function preferredModel() {
+  try {
+    return globalThis.sessionStorage?.getItem(STORAGE_MODEL_KEY) ?? null;
+  } catch {
+    return null;
+  }
 }
 
-export function pickInitialModel(config, turns = []) {
-  const { all } = availableModels(config);
-  const lastModel = [...turns].reverse().find((t) => t.model && all.includes(t.model))?.model;
-  if (lastModel) return lastModel;
-  try {
-    const saved = globalThis.sessionStorage?.getItem(STORAGE_MODEL_KEY);
-    if (saved && all.includes(saved)) return saved;
-  } catch {
-    // Ignore storage errors.
-  }
-  return all[0] || "";
+export function selectionInfo({ config, selection, catalog }) {
+  const engine = catalog.engines?.find(({ name }) => name === selection.engine);
+  const alias = catalog.aliases?.find(({ name }) => name === selection.alias);
+  const info = aliasInfo(config, selection.alias);
+  const driver = engine?.driver ?? alias?.driver ?? info.driver;
+  return { ...info, driver, supportsImages: !IMAGE_UNSUPPORTED_DRIVERS.has(driver) };
 }
 
 export function savePreferredModel(name) {

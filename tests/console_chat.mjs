@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
+import { withChatCatalog } from "./support/chat-catalog.mjs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { installFakeDom } from "./support/fake-dom.mjs";
@@ -31,6 +32,7 @@ const config = {
   },
   pools: { "combo-1": { candidates: ["local-claude"] } },
 };
+const test = withChatCatalog(nodeTest, api, config);
 
 // Mock sessions & streaming SSE with tool event + permission_request + text delta
 api.sessions = async () => ({
@@ -82,17 +84,6 @@ assert.ok(attachBtn, "Missing accessible Attach files button");
 assert.equal(attachBtn.getAttribute("aria-label"), "Attach files");
 assert.equal(attachBtn.querySelectorAll("svg").length, 1);
 assert.equal(attachBtn.getAttribute("title"), "Attach files");
-assert.ok(composer.querySelectorAll("select").some((n) => n.className.includes("chat-model-select")));
-assert.equal(main.querySelectorAll("header")[0].querySelectorAll("select").length, 0);
-const optionsToggle = composer.querySelectorAll("button").find((n) => n.textContent === "Options");
-const options = composer.children[0];
-assert.equal(options.hidden, true);
-await optionsToggle.fire("click");
-assert.equal(options.hidden, false);
-assert.equal(optionsToggle.getAttribute("aria-expanded"), "true");
-await optionsToggle.fire("click");
-assert.equal(options.hidden, true);
-
 const textarea = main.querySelectorAll("textarea")[0];
 assert.ok(textarea, "Missing chat textarea");
 textarea.value = "Test prompt";
@@ -124,24 +115,25 @@ await flush();
 assert.deepEqual(approvalCalls, [["req-42", "allow_once"]]);
 cleanup1();
 
-// 2. Imported session opens with fork banner & submits via continueSession
+// 2. Imported session opens with fork banner & streams a fork
 api.sessionDetail = async () => ({
   title: "Imported Session",
   custom_title: null,
   turns: [{ id: 7, prompt: "Old question", response: "Old answer", model: "local-claude" }],
 });
-api.handoffPreview = async () => ({
+const forkPreviews = [];
+let forkPreview = {};
+api.handoffPreview = async (body) => (forkPreviews.push(body), {
+  handoff_summary: "Old context",
   handoff_turns_included: 1,
   handoff_turns_total: 1,
   preview_bytes: 512,
   handoff_truncated: false,
   policy_blocked_reason: null,
+  ...forkPreview,
 });
 const continueCalls = [];
-api.continueSession = async (body) => {
-  continueCalls.push(body);
-  return { conversation_key: "fork:new-1", response: "Forked reply" };
-};
+api.continueSession = async (body) => { continueCalls.push(body); };
 
 main.replaceChildren();
 const cleanup2 = await renderChat(main, { config, rest: ["import:claude:abc", "claude", "abc"] });
@@ -150,14 +142,36 @@ assert.ok(main.textContent.includes("Imported conversation"));
 const sendBtn = main.querySelectorAll("button").find((b) => b.textContent === "Fork & Send");
 assert.ok(sendBtn, "Expected Fork & Send button on imported session");
 const ta2 = main.querySelectorAll("textarea")[0];
-ta2.value = "Continue this";
-await ta2.fire("input");
-await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
-await flush();
-assert.equal(continueCalls.length, 1);
-assert.equal(continueCalls[0].source_conversation_key, "import:claude:abc");
-assert.equal(continueCalls[0].message, "Continue this");
-assert.ok(main.textContent.includes("Forked reply"));
+async function submitFork() {
+  ta2.value = "Continue this";
+  await ta2.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+}
+for (const denial of [
+  { policy_blocked_reason: "Transfer denied by policy" },
+  { allowed: false, detail: "Transfer disabled by server" },
+]) {
+  forkPreview = denial;
+  await submitFork();
+  assert.equal(continueCalls.length, 0);
+  assert.equal(streamCalls.length, 1);
+  assert.ok(main.textContent.includes(denial.policy_blocked_reason ?? denial.detail));
+}
+forkPreview = {};
+await submitFork();
+assert.equal(continueCalls.length, 0);
+assert.equal(streamCalls.length, 2);
+assert.deepEqual(forkPreviews.slice(1), Array(3).fill(forkPreviews[0]));
+assert.equal(forkPreviews[0].source_conversation_key, "import:claude:abc");
+const fork = streamCalls[1];
+assert.match(fork.opts.conversationKey, /^chat:/);
+assert.notEqual(fork.opts.conversationKey, streamCalls[0].opts.conversationKey);
+assert.equal(fork.body.messages[0].content, "Previous conversation:\nOld context\n\nContinue this");
+assert.ok(historyUrls.at(-1).endsWith(encodeURIComponent(fork.opts.conversationKey)));
+assert.ok(main.textContent.includes("Continue this"));
+assert.ok(!main.textContent.includes("Old context"));
+assert.ok(main.querySelectorAll("button").some((b) => b.textContent === "Allow for this session"));
 cleanup2();
 
 // 3. Loaded-more sessions and scroll survive navigation before and after refresh.
@@ -174,10 +188,10 @@ const sidebarList = () => main.querySelectorAll("div").find((n) => n.className =
 const cleanup3 = await renderChat(main, { config, rest: ["chat:scroll-0"] });
 const loadMore = main.querySelectorAll("button").find((n) => n.textContent.startsWith("Load more"));
 await loadMore.fire("click");
-assert.equal(sidebarList().children.length, 75);
+assert.equal(sidebarList().querySelectorAll("a").length, 75);
 sidebarList().scrollTop = 640;
 await sidebarList().fire("scroll");
-await sidebarList().children[60].fire("click");
+await sidebarList().querySelectorAll("a")[60].fire("click");
 cleanup3();
 
 let resolveSessions;
@@ -188,7 +202,7 @@ api.sessions = (limit, offset) => {
 const frames = [];
 globalThis.requestAnimationFrame = (callback) => { frames.push(callback); };
 const navigating = renderChat(main, { config, rest: ["chat:scroll-60"] });
-assert.equal(sidebarList().children.length, 75, "Cached list must render before refresh resolves");
+assert.equal(sidebarList().querySelectorAll("a").length, 75, "Cached list must render before refresh resolves");
 assert.equal(sidebarList().scrollTop, 640, "Navigation must immediately restore sidebar scroll");
 assert.deepEqual(sessionRequests.at(-1), [75, 0], "Refresh must retain loaded-more sessions");
 frames.splice(0).forEach((callback) => callback());
@@ -200,7 +214,7 @@ await sidebarList().fire("scroll");
 resolveSessions({ items: sessionItems, total: 75 });
 const cleanup4 = await navigating;
 assert.equal(sidebarList().scrollTop, 700, "Background refresh must preserve current scroll");
-assert.equal(sidebarList().children.length, 75);
+assert.equal(sidebarList().querySelectorAll("a").length, 75);
 cleanup4();
 delete globalThis.requestAnimationFrame;
 
@@ -511,64 +525,16 @@ test("delete_session_confirms_and_calls_api", async () => {
   await flush();
 
   const header = main.querySelectorAll("header")[0];
+  await header.querySelectorAll("button").find((b) => b.textContent === "⋯").fire("click");
   const delBtn = header.querySelectorAll("button").find((b) => b.textContent === "Delete");
-  assert.ok(delBtn, "Missing Delete button in conversation header");
-
-  // First click arms confirmButton without calling API
-  await delBtn.fire("click");
-  assert.equal(delBtn.textContent, "Confirm delete");
+  assert.ok(delBtn, "Missing Delete item in conversation menu");
+  const pending = delBtn.fire("click");
   assert.equal(deleted.length, 0);
-
-  // Second click executes deleteSession and resets to New chat
-  await delBtn.fire("click");
+  await document.body.querySelectorAll("button").find((b) => b.textContent === "Confirm delete").fire("click");
+  await pending;
   await flush();
   assert.deepEqual(deleted, ["chat:del-1"]);
   assert.ok(main.querySelectorAll("h1")[0].textContent.includes("New chat"));
-  cleanup();
-});
-
-test("two_sends_in_fresh_chat_preserve_first_turn", async () => {
-  resetChatMocks();
-  let turnNum = 0;
-  api.chatStream = async (body, opts) => {
-    const n = ++turnNum;
-    const sse = createControlledSse(new Map([["x-kotoyose-turn-id", `t-multi-${n}`]]));
-    sse.push(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "turn_started", turn_id: `t-multi-${n}`, interaction_id: 200 + n, conversation_key: opts.conversationKey })}\n\n`);
-    sse.push(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: `Reply ${n}` } }] })}\n\n`);
-    sse.push("id: 2\ndata: [DONE]\n\n");
-    sse.close();
-    return sse.response;
-  };
-
-  const cleanup = await renderChat(main, { config, rest: [] });
-  await flush();
-
-  const ta = main.querySelectorAll("textarea")[0];
-  ta.value = "First prompt";
-  await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
-  await flush();
-
-  assert.ok(main.textContent.includes("First prompt"));
-  assert.ok(main.textContent.includes("Reply 1"));
-
-  ta.value = "Second prompt";
-  await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
-  await flush();
-
-  assert.ok(main.textContent.includes("First prompt"), "First user prompt must stay on screen");
-  assert.ok(main.textContent.includes("Reply 1"), "First assistant reply must stay on screen");
-  assert.ok(main.textContent.includes("Second prompt"), "Second user prompt must appear");
-  assert.ok(main.textContent.includes("Reply 2"), "Second assistant reply must appear");
-
-  // Switching models after Turn 1/2 must trigger shouldForkOnSend -> "Fork & Send"
-  const modelSelect = main.querySelectorAll("select").find((s) => s.className.includes("chat-model-select"));
-  modelSelect.value = "win-cursor";
-  await modelSelect.fire("change");
-  await flush();
-  const forkBtn = main.querySelectorAll("button").find((b) => b.className.includes("chat-send-btn"));
-  assert.equal(forkBtn.textContent, "Fork & Send");
   cleanup();
 });
 
@@ -600,44 +566,11 @@ test("reopen_with_pending_and_decided_approvals_renders_one_live_card", async ()
   assert.equal(rejectBtns.length, 1, "Only the live pending approval should render Reject once");
   assert.ok(main.textContent.includes("Old read"));
   assert.ok(main.textContent.includes("Run deploy"));
-  cleanup();
-});
-
-test("browse_cwd_updates_header_and_surfaces_save_errors", async () => {
-  resetChatMocks();
-  api.sessionDetail = async () => ({ title: "Cwd Chat", turns: [], settings: { cwd: "/old", reasoning_effort: "" } });
-  api.browse = async () => ({ current: "/new/repo", parent: "/new", directories: [], files: [], entries: [] });
-  const savedSettings = [];
-  let failSave = false;
-  api.putSessionSettings = async (body) => {
-    if (failSave) throw new Error("Invalid directory");
-    savedSettings.push(body);
-    return body;
-  };
-
-  const cleanup = await renderChat(main, { config, rest: ["chat:cwd-1"] });
-  await flush();
-
-  const optionsToggle = main.querySelectorAll("button").find((b) => b.textContent === "Options");
-  await optionsToggle.fire("click");
-  const browseBtn = main.querySelectorAll("button").find((b) => b.textContent === "Browse…");
-  await browseBtn.fire("click");
-  await flush();
-  const chooseBtn = main.querySelectorAll("button").find((b) => b.textContent === "Choose this directory");
-  await chooseBtn.fire("click");
-  await flush();
-
-  const header = main.querySelectorAll("header")[0];
-  assert.ok(header.textContent.includes("/new/repo"), "Header must update when Browse picks cwd");
-  assert.equal(savedSettings.length, 1);
-  assert.equal(savedSettings[0].cwd, "/new/repo");
-
-  failSave = true;
-  const effortSelect = main.querySelectorAll("select").find((s) => s.getAttribute("aria-label") === "Reasoning effort");
-  effortSelect.value = "high";
-  await effortSelect.fire("change");
-  await flush();
-  assert.ok(main.textContent.includes("Invalid directory"), "Save error must be surfaced in errorArea");
+  const callsBefore = approvalCalls.length;
+  const allowSession = main.querySelectorAll("button").find((b) => b.textContent === "Allow for this session");
+  assert.ok(allowSession);
+  await allowSession.fire("click");
+  assert.deepEqual(approvalCalls.slice(callsBefore), [["req-pending", "allow_for_session"]]);
   cleanup();
 });
 

@@ -338,6 +338,15 @@ async fn toolset_and_place_writes_preserve_compose_references() {
 }
 
 #[tokio::test]
+async fn catalog_lists_the_surface_and_approval_choices() {
+    let (_, app) = setup(&compose_yaml(), None);
+    let (status, body) = request(&app, "GET", "/admin/components/catalog", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["surfaces"], json!(["read", "write", "full"]));
+    assert_eq!(body["approval_modes"], json!(["auto", "client"]));
+}
+
+#[tokio::test]
 async fn catalog_lists_presets_effort_steps_and_matrix() {
     let yaml = compose_yaml().replace(
         "host: {on: host}",

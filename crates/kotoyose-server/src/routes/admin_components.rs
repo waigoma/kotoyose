@@ -1,7 +1,7 @@
 use crate::{auth::RequireAdmin, child_hub::ChildHub, state::AppState};
 use axum::{Json, extract::State};
 use kotoyose_domain::{
-    ConfigV2, Machine, Place,
+    ApprovalMode, ConfigV2, Machine, Place, Surface,
     approval::{DEFAULT_PRESET, EFFORT_STEPS, PRESETS, ToolClass, effort_steps},
     resolve::{engine_driver, engine_place_matrix},
 };
@@ -106,6 +106,9 @@ fn catalog_view(config: &ConfigV2, hub: &ChildHub) -> Value {
         "default_preset": DEFAULT_PRESET,
         // Console は管理者で、client の上限を持たない。承認のプリセットは全て選べる。
         "allow_full": true,
+        // 従来の alias のフォームで選べる Surface と Approval。`ALL` の順に並べる。
+        "surfaces": Surface::ALL,
+        "approval_modes": ApprovalMode::ALL,
         "tool_classes": ToolClass::ALL,
         "effort_steps": EFFORT_STEPS.into_iter().map(|(driver, steps)| {
             (json!(driver).as_str().expect("driver serializes as a string").to_owned(), steps)

@@ -2,7 +2,8 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
+import { withChatCatalog } from "./support/chat-catalog.mjs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { installFakeDom, flush } from "./support/fake-dom.mjs";
@@ -41,6 +42,7 @@ const config = {
   },
   pools: {},
 };
+const test = withChatCatalog(nodeTest, api, config);
 
 function resetMocks() {
   globalThis.sessionStorage.clear();
@@ -486,12 +488,16 @@ test("G6_header_renders_identically_live_and_after_reload", async () => {
 
   const stream = createControlledStream("t-g6-hdr");
   api.chatStream = async () => stream.response;
+  api.componentsCatalog = async () => ({
+    aliases: [{ name: "local-claude", driver: "claude.agent-sdk" }],
+    effort_steps: { "claude.agent-sdk": ["low", "high"] },
+  });
   const cleanupLive = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const effortSelect = main.querySelectorAll("select").find((s) => s.getAttribute("aria-label") === "Reasoning effort");
-  effortSelect.value = "high";
-  await effortSelect.fire("change");
+  const engine = main.querySelectorAll("button").find((b) => b.getAttribute("data-selection") === "engine");
+  await engine.fire("click");
+  await main.querySelectorAll("button").find((b) => b.textContent === "high").fire("click");
   const ta = main.querySelectorAll("textarea")[0];
   ta.value = longPrompt;
   await ta.fire("input");

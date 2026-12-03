@@ -5,6 +5,7 @@
 
 import { encodeSegment } from "../core/api.js";
 import { append, el } from "../core/dom.js";
+import { distinctTags, filterByTags, groupByTag, sortNames, TAG_SORT_KEY } from "../core/tag-view.js";
 import { card } from "./card.js";
 import { deleteControl } from "./confirm.js";
 import { NEW, field, textInput, validateName } from "./form.js";
@@ -12,6 +13,10 @@ import { listRow } from "./list.js";
 import { pageHeader } from "./page.js";
 import { createDirtyTracker, openPeek } from "./peek.js";
 import { emptyState, errorLine, errorState, loadingState, notice } from "./states.js";
+import { tagControls } from "./tag-controls.js";
+
+// The tag view (filter, grouping, sort) of each collection page, kept while the page is redrawn.
+const tagViews = new Map();
 
 /** The notice a save passes to `refresh`; entityForm shows it next to the save button. */
 export const SAVED = "Saved.";
@@ -38,6 +43,8 @@ export function entityHash(route, name) {
  * @param {boolean} [options.emptyAction] offer the create link in the empty state
  * @param {(name: string, value: object) => object} [options.row] listRow options besides title, href and selected
  * @param {Array<Node|null>} [options.notices] between the header and the list
+ * @param {string|null} [options.tagKind] the entries carry tags of this kind: tag controls go above the list
+ * @param {Record<string, string[]>|null} [options.tagsByName] those tags by entry name (null when they did not load)
  * @param {Node|null} [options.extra] after the list
  * @param {Array<Node|null>} [options.headerActions] page header actions placed before the create link
  * @param {Array<Node|null>} [options.listActions] actions in the list card's head
@@ -53,30 +60,59 @@ export function entityHash(route, name) {
 export async function entityPage(main, context, options) {
   const {
     route, title, subtitle, newLabel, singular, items = {}, listTitle, listLabel = `${title} list`, emptyText,
-    emptyAction = false, row = () => ({}), notices = [], extra = null, headerActions = [], listActions = [], defaults = {}, badge = () => null,
-    showLoading = false, editor,
+    emptyAction = false, row = () => ({}), notices = [], tagKind = null, tagsByName = null, extra = null, headerActions = [],
+    listActions = [], defaults = {}, badge = () => null, showLoading = false, editor,
   } = options;
   const selected = context.rest?.[0] || null;
   const names = Object.keys(items).sort();
   const newLink = (className) => el("a", { class: className, href: entityHash(route, NEW) }, newLabel);
+  // The view the tag controls report. The router redraws the page on every hash change (opening or closing an
+  // entry), so the view is kept per route and the controls restart from it.
+  let view = tagViews.get(route) ?? { tags: [], group: false, sort: TAG_SORT_KEY.NAME };
+  const rowFor = (name) => listRow({
+    ...row(name, items[name] || {}),
+    title: name,
+    href: entityHash(route, name),
+    selected: name === selected,
+  });
+  // The configured entries as the view arranges them: filtered by every chosen tag, sorted, optionally by tag.
+  const listBody = () => {
+    if (names.length === 0) return emptyState(emptyText, emptyAction ? newLink("btn btn-sm") : null);
+    const visible = sortNames(filterByTags(names, tagsByName, view.tags), view.sort, tagsByName);
+    if (visible.length === 0) return emptyState("No entries have all the selected tags.");
+    if (!view.group) return el("div", { class: "rows" }, visible.map(rowFor));
+    return groupByTag(visible, tagsByName).map((group) => el("section", { class: "tag-group", "aria-label": group.tag },
+      el("h3", { class: "sub-title" }, group.tag),
+      el("div", { class: "rows" }, group.names.map(rowFor))));
+  };
+  const shownCount = () => {
+    const shown = view.tags.length ? filterByTags(names, tagsByName, view.tags).length : names.length;
+    return shown === names.length ? names.length : `${shown} of ${names.length}`;
+  };
+  const listSlot = el("div", { class: "entity-list" });
+  const drawList = () => listSlot.replaceChildren(card({
+    title: listTitle,
+    count: shownCount(),
+    actions: listActions,
+    ariaLabel: listLabel,
+    flush: true,
+    body: listBody(),
+  }));
+  const tagBar = tagKind && distinctTags(tagsByName).length
+    ? tagControls({ tagsByName, view, onChange: (next) => { view = next; tagViews.set(route, next); drawList(); } })
+    : null;
+  if (tagBar) view = tagBar.view;
+  else if (tagViews.has(route)) {
+    // No tag bar to undo a saved filter (the last tag was removed, or tags failed to load): start from the default view.
+    tagViews.delete(route);
+    view = { tags: [], group: false, sort: TAG_SORT_KEY.NAME };
+  }
+  drawList();
   append(main, [
     pageHeader({ title, subtitle, actions: [...headerActions, newLink("btn btn-primary")] }),
     notices,
-    card({
-      title: listTitle,
-      count: names.length,
-      actions: listActions,
-      ariaLabel: listLabel,
-      flush: true,
-      body: names.length === 0
-        ? emptyState(emptyText, emptyAction ? newLink("btn btn-sm") : null)
-        : el("div", { class: "rows" }, names.map((name) => listRow({
-          ...row(name, items[name] || {}),
-          title: name,
-          href: entityHash(route, name),
-          selected: name === selected,
-        }))),
-    }),
+    tagBar?.node ?? null,
+    listSlot,
     extra,
   ]);
   if (!selected) return;
