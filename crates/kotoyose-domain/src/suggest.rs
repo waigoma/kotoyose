@@ -16,6 +16,9 @@ pub struct Suggestion {
     pub places: BTreeMap<String, Place>,
     /// 元の alias 名ごとのコンポーネント参照。
     pub compose: BTreeMap<String, Compose>,
+    /// 移行案に入れなかった alias とその理由。空なら出力しない。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// 接続参照が検証済みの設定から、alias 名順に移行案を作る。
@@ -38,6 +41,7 @@ pub fn suggest_components(config: &ConfigV2) -> Suggestion {
                 Isolation::Local,
             ),
         };
+        let places_before = suggestion.places.clone();
         let place = insert_distinct(
             &mut suggestion.places,
             base,
@@ -60,6 +64,20 @@ pub fn suggest_components(config: &ConfigV2) -> Suggestion {
             })
             .count();
         if candidates > 1 {
+            let pinned = suggestion
+                .models
+                .get(&model)
+                .map(|over| &over.connections)
+                .filter(|pinned| !pinned.is_empty());
+            // 同じモデル参照を別の接続に固定する alias は、黙って先の接続へ移さずフラットのまま残す。
+            if pinned.is_some_and(|pinned| !pinned.contains(&alias.connection)) {
+                suggestion.places = places_before;
+                suggestion.warnings.push(format!(
+                    "alias '{name}' stays flat: model '{model}' is already pinned to another connection, and '{}' would need a different one",
+                    alias.connection
+                ));
+                continue;
+            }
             let over = suggestion.models.entry(model.clone()).or_default();
             if !over.connections.contains(&alias.connection) {
                 over.connections.push(alias.connection.clone());

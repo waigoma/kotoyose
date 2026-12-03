@@ -96,7 +96,9 @@ pub fn check_compose(
         ("place", Some(request.place.as_str()), &frame.places),
     ] {
         if let Some(name) = name
-            && !members.iter().any(|member| member == name)
+            && !members
+                .iter()
+                .any(|member| same_member(field == "model", member, name))
         {
             return Err(format!("{field} {name:?} is outside the team frame"));
         }
@@ -121,6 +123,20 @@ pub fn check_compose(
         ));
     }
     Ok(approval)
+}
+
+/// フレームの要素と指定が同じか。モデル参照は provider の別名を正規名にして比べ、combo 名はそのまま。
+fn same_member(is_model: bool, member: &str, name: &str) -> bool {
+    if member == name {
+        return true;
+    }
+    if !is_model || is_combo_name(member) || is_combo_name(name) {
+        return false;
+    }
+    matches!(
+        (ModelRef::parse(member), ModelRef::parse(name)),
+        (Ok(a), Ok(b)) if a.canonical() == b.canonical()
+    )
 }
 
 /// 名前付き委譲先の公開メタデータ。combo を指す alias の実行先は選択時に決まる。

@@ -21,7 +21,11 @@ impl ModelRef {
     pub fn parse(input: &str) -> Result<Self, DomainError> {
         input
             .split_once('/')
-            .filter(|(provider, model)| !provider.trim().is_empty() && !model.trim().is_empty())
+            .filter(|(provider, model)| {
+                [provider, model]
+                    .iter()
+                    .all(|part| !part.is_empty() && part.trim() == **part)
+            })
             .map(|(provider, model)| Self {
                 provider: provider.into(),
                 model: model.into(),

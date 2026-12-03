@@ -363,7 +363,10 @@ fn effort_requires_a_resolvable_driver() {
             .unwrap_err();
     assert_eq!(
         error,
-        DomainError::Validation("model effort requires connections with a shared driver".into())
+        DomainError::Validation(
+            "models.\"other/claude-opus-5-5\": effort needs a connection for provider \"other\""
+                .into()
+        )
     );
 }
 

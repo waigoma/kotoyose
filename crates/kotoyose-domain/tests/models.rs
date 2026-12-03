@@ -303,3 +303,147 @@ fn compose_model_is_a_reference_or_an_existing_combo() {
     let message = ConfigV2::from_yaml_str(&old).unwrap_err().to_string();
     assert!(message.contains("`models`"), "{message}");
 }
+
+#[test]
+fn model_ref_rejects_surrounding_whitespace() {
+    for bad in [
+        " claude/x",
+        "claude /x",
+        "claude/ x",
+        "claude/x ",
+        "claude/x\n",
+    ] {
+        assert!(ModelRef::parse(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn provider_aliases_match_connections_and_override_keys() {
+    let source = "
+version: 2
+connections:
+  anth: {driver: claude, provider: anthropic, auth: {kind: subscription}}
+places:
+  host: {on: host}
+models:
+  anthropic/x: {label: Aliased, effort: low}
+";
+    let config = ConfigV2::from_yaml_str(source).unwrap();
+    assert_eq!(
+        resolve_connection(&config, "claude/x", "host").unwrap(),
+        "anth"
+    );
+    let listed = available_models(&config, &no_api());
+    let x = find(&listed, "claude/x");
+    assert_eq!(x.label, "Aliased");
+    assert_eq!(x.effort.as_deref(), Some("low"));
+    // 別名違いの同じモデルを 2 つ書くと、どちらが効くか決まらないので弾く。
+    let twice = format!("{source}  claude/x: {{label: Again}}\n");
+    let message = ConfigV2::from_yaml_str(&twice).unwrap_err().to_string();
+    assert!(message.contains("duplicates"), "{message}");
+}
+
+#[test]
+fn team_models_must_be_refs_or_known_combos() {
+    let team = |model: &str| {
+        format!(
+            "{BASE}pools:\n  fast: {{candidates: [{{model: claude/m}}]}}\ntoolsets:\n  t: {{team: {{models: [{model}], toolsets: [], places: [host]}}}}\n"
+        )
+    };
+    assert!(ConfigV2::from_yaml_str(&team("fast")).is_ok());
+    assert!(ConfigV2::from_yaml_str(&team("claude/m")).is_ok());
+    for bad in ["unknown", "claude/", "' claude/m'"] {
+        let message = ConfigV2::from_yaml_str(&team(bad)).unwrap_err().to_string();
+        assert!(message.contains("team.models"), "{bad}: {message}");
+    }
+}
+
+#[test]
+fn same_provider_connections_on_different_machines_are_not_ambiguous() {
+    let source = "
+version: 2
+connections:
+  local-claude: {driver: claude, provider: claude, on: local, auth: {kind: subscription}}
+  win-claude: {driver: claude, provider: claude, on: 'child:win', auth: {kind: subscription}}
+places:
+  host: {on: host}
+  win: {on: 'child:win'}
+";
+    let config = ConfigV2::from_yaml_str(source).unwrap();
+    assert_eq!(
+        resolve_connection(&config, "claude/claude-opus-5-5", "host").unwrap(),
+        "local-claude"
+    );
+    assert_eq!(
+        resolve_connection(&config, "claude/claude-opus-5-5", "win").unwrap(),
+        "win-claude"
+    );
+}
+
+#[test]
+fn default_effort_prefers_the_override_then_the_request_then_nothing() {
+    // カタログに無いモデルで、上書きの既定 → 明示指定 → 何も無し、の順を確かめる。
+    let config = config("models:\n  claude/claude-future-9: {effort: medium}\n");
+    let alias = |model: &str, effort: Option<&str>| {
+        combination_alias(
+            &config,
+            &Combination {
+                model,
+                effort,
+                toolset: None,
+                place: "host",
+                approval: None,
+            },
+        )
+        .unwrap()
+        .reasoning_effort
+    };
+    assert_eq!(
+        alias("claude/claude-future-9", None).as_deref(),
+        Some("medium")
+    );
+    assert_eq!(
+        alias("claude/claude-future-9", Some("high")).as_deref(),
+        Some("high")
+    );
+    assert_eq!(alias("claude/claude-future-8", None), None);
+}
+
+#[test]
+fn override_effort_errors_name_the_problem() {
+    let message = ConfigV2::from_yaml_str(&format!("{BASE}models:\n  codex/x: {{effort: high}}\n"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("needs a connection for provider \"codex\""),
+        "{message}"
+    );
+    let message = ConfigV2::from_yaml_str(&format!(
+        "{BASE}models:\n  claude/x: {{effort: low, efforts: [high, max]}}\n"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(message.contains("one of its efforts"), "{message}");
+    assert!(
+        ConfigV2::from_yaml_str(&format!(
+            "{BASE}models:\n  claude/x: {{effort: high, efforts: [high, max]}}\n"
+        ))
+        .is_ok()
+    );
+}
+
+#[test]
+fn team_frame_matches_models_by_canonical_provider() {
+    let config =
+        config("toolsets:\n  t: {team: {models: [anthropic/x], toolsets: [t], places: [host]}}\n");
+    let frame = config.toolsets["t"].team.as_ref().unwrap();
+    let request = |model: &str| delegation::ComposeRequest {
+        model: model.into(),
+        effort: None,
+        toolset: Some("t".into()),
+        place: "host".into(),
+        approval: None,
+    };
+    assert!(delegation::check_compose(&config, frame, &request("claude/x")).is_ok());
+    assert!(delegation::check_compose(&config, frame, &request("claude/y")).is_err());
+}

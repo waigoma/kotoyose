@@ -284,8 +284,14 @@ pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> 
     {
         return Err(invalid("adhoc alias prefix is reserved"));
     }
+    let mut seen_models = BTreeSet::new();
     for (key, over) in &config.models {
         let model = ModelRef::parse(key)?;
+        if !seen_models.insert(model.canonical()) {
+            return Err(invalid(&format!(
+                "models.{key:?}: duplicates another key for the same model (provider aliases are the same provider)"
+            )));
+        }
         if over.context_window == Some(0) {
             return Err(invalid("model context_window must be positive"));
         }
@@ -303,8 +309,32 @@ pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> 
         if over.effort.is_none() && over.efforts.is_empty() {
             continue;
         }
-        let driver = driver
-            .ok_or_else(|| invalid("model effort requires connections with a shared driver"))?;
+        let provider = model.canonical().provider;
+        if !over.efforts.is_empty()
+            && over
+                .effort
+                .as_ref()
+                .is_some_and(|effort| !over.efforts.contains(effort))
+        {
+            return Err(invalid(&format!(
+                "models.{key:?}: effort must be one of its efforts"
+            )));
+        }
+        let driver = driver.ok_or_else(|| {
+            if config
+                .connections
+                .values()
+                .any(|connection| resolve::provider_key(connection) == provider)
+            {
+                invalid(&format!(
+                    "models.{key:?}: effort requires connections of provider {provider:?} to share one driver"
+                ))
+            } else {
+                invalid(&format!(
+                    "models.{key:?}: effort needs a connection for provider {provider:?}"
+                ))
+            }
+        })?;
         let steps = approval::effort_steps(driver);
         if over
             .effort
