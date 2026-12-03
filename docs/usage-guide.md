@@ -101,8 +101,8 @@ alias の中身を、独立に選べる 3 つの部品に分けて書けます�
 
 | セクション | 主なキー |
 | --- | --- |
-| `engines` | `provider`、`model` (必須)。`label`、`description`、`effort` (既定の推論 effort)、`efforts` (選べる段階を絞る)、`context_window`、`connections` (候補の接続名を優先順に) |
-| `toolsets` | `prompts`、`mcps`、`skills`、`skills_mode` (`index` / `inline`)、`delegates`、`approval` (既定の承認プリセット)、`description` |
+| `engines` | `provider`、`model` (必須)。`label`、`description`、`effort` (既定の推論 effort)、`efforts` (選べる段階を絞る)、`context_window`、`cost` (`low` / `medium` / `high`。委譲先を選ぶ相対的な目安)、`connections` (候補の接続名を優先順に) |
+| `toolsets` | `prompts`、`mcps`、`skills`、`skills_mode` (`index` / `inline`)、`delegates`、`team` (組み立てて委譲できる範囲。後述)、`approval` (既定の承認プリセット)、`description` |
 | `places` | `on` (`host` または `child:<name>`、必須)、`isolation` (`local` / `isolated`。`isolated` は `host` だけ)、`cwd`、`roots`、`description` |
 
 ```yaml
@@ -194,6 +194,7 @@ Console で client に対応する Client API key を発行し、外部 API に 
 | `GET /v1/sessions` | 会話一覧 |
 | `GET /v1/sessions/export` | `sessions:export` scope による読み出し |
 | `POST /v1/sessions/continue` | `sessions:continue` scope による会話継続 |
+| `POST /v1/mcp` | 委譲の MCP。Client API キーで直接つなげる (「委譲 (v2.2)」) |
 
 v1 の実行 API (`/v1/executions` と `/v1/capabilities`) は v2.0.0 では公開していません。
 クライアント向け ACP エージェントは [提供状況](acp-agent.md) を確認してください。
@@ -289,10 +290,79 @@ Chat ヘッダーの `Delete` → `Confirm delete`（`DELETE /admin/sessions/{co
 
 Console の Library に `Engines`、`Toolsets`、`Places` のページがあります。それぞれ `config.yml` の同名のセクションを編集します。保存はファイル全体を書き直し、コメントは残りません。
 
-- **Engines**: provider、モデル、既定の effort、選べる effort、context window、候補の接続。effort は接続の driver が持つ段階の中から選びます (claude は `low` `medium` `high` `xhigh` `max`、codex は `none` `minimal` `low` `medium` `high` `xhigh`、openai は `none` `minimal` `low` `medium` `high`。acp は段階を持ちません)。
-- **Toolsets**: prompt、MCP、skill、skill の渡し方、委譲先、既定の承認プリセット。MCP、prompt、skill を改名すると、`toolsets` の参照も同じ書き込みで更新します。
+- **Engines**: provider、モデル、既定の effort、選べる effort、context window、コスト (`low` / `medium` / `high`)、候補の接続。effort は接続の driver が持つ段階の中から選びます (claude は `low` `medium` `high` `xhigh` `max`、codex は `none` `minimal` `low` `medium` `high` `xhigh`、openai は `none` `minimal` `low` `medium` `high`。acp は段階を持ちません)。
+- **Toolsets**: prompt、MCP、skill、skill の渡し方、委譲先、チームの枠 (`Team frame`)、既定の承認プリセット。MCP、prompt、skill を改名すると、`toolsets` の参照も同じ書き込みで更新します。
 - **Places**: 機械 (Host または Child)、隔離の有無、既定の `cwd`、`roots`。`Browse…` は、すでにある `roots` の内側だけをたどれます。最初の `roots` はパスを入力します。
 - **タグ**: MCP、prompt、skill、toolset、alias に自由なタグを付けられます。1 件は 1〜32 文字で、カンマと制御文字は使えません。1 項目に 16 件まで付けられ、大文字小文字を区別せず重複を除きます。各一覧でタグによる絞り込みとグループ分けができます。タグは `config.yml` ではなくデータベースに保存するため、`config.yml` のバックアップには含まれません。`config.yml` を手で編集して alias 名を変えると、タグは付け直しになります。
+
+### 委譲 (v2.2)
+
+orchestrator (親) のエージェントは、別のエージェント (子) に作業を頼めます。道具は `list_agents`、`ask_agent` (待つ)、`start_agent` (待たない)、`agent_status`、`cancel_agent` です。使い方は `kotoyose-delegation` の skill にもあります。
+
+**頼める相手**
+
+- **名前で頼む**: 親の alias (または toolset) の `delegates` に書いた alias と pool です。親自身は除きます。`delegates` から外すと、すぐ効きます。
+- **組み立てて頼む**: 親に `team` (チームの枠) があると、engine・toolset・place の組み合わせをその場で作って頼めます。名前付きの `delegates` は、枠の制限を受けません。
+
+**チームの枠 (`team`)**
+
+toolset または flat な alias に書きます (`compose` の alias は toolset のものを引き継ぎます)。
+
+```yaml
+toolsets:
+  lead:
+    delegates: [reviewer]
+    team:
+      engines: [sonnet, haiku]
+      toolsets: [coding, research]
+      places: [host]
+      max_approval: edit-auto-ask
+```
+
+- 各一覧は名前で書きます。`"*"` と未知の名前は検証が拒否します。
+- `max_approval` の既定は `edit-auto-ask` です。組み立てる子の承認は、これと同じか、道具の分類ごとに同じか厳しい必要があります。たとえば `ask-all` の枠は `edit-auto-ask` を断り、`edit-auto-ask` の枠は `edit-auto` を通します。
+- 組み立てられるのは、管理者の turn で動く親だけです。Client の turn の親と、API キーで直接つないだ呼び出しは、名前付きの相手だけを頼めます。
+- Console の Toolsets に `Team frame` の編集があります。
+
+**エンジンのコスト**
+
+engine の `cost` (`low` / `medium` / `high`) は、`list_agents` に出る相対的な目安です。金額ではありません。得意分野は、alias の `tags` と `description` に書きます。
+
+**起動と組み込み**
+
+alias に `delegates` か `team` があると、デタッチ実行 (Console の Chat) の turn に、サーバーが `kotoyose` という MCP を自動で足します。`mcp_refs` に書く必要はなく、`config.mcps` に `kotoyose` を定義することはできません (予約された名前です)。足さない場合は次のとおりです。
+
+- 接続したままの `/v1/chat/completions` の turn には、`kotoyose` の MCP は付きません。エラーにはならず、通常のチャットとして動きます。
+- Child の place の orchestrator は対象外です (v2.3 で扱います)。
+- 子に渡さないので、孫への委譲はありません。
+- URL は `http://127.0.0.1:<PORT>/v1/mcp` です。サーバーが `0.0.0.0`・`::`・ループバックに bind しているときは `127.0.0.1` を使います。`[::1]` だけに bind すると、この URL には届かないので、IPv4 のループバックも待ち受けてください。
+
+**作業フォルダと 1 書き手の規則**
+
+- 委譲に `cwd` を渡せます。相手の place の `roots` の内側に限り、`roots` の無い place は `cwd` を受け付けません。
+- 書き込める子 (承認の上限が write 以上) は、そのマシンのそのフォルダを動いているあいだ独占します。同じフォルダで 2 人目の書き込める子を始めると、`Another agent that can write is already working in <cwd>.` で断られます。読み取りだけの子は、何人でも並べられます。
+
+**上限と取り消し**
+
+- 親の turn ごとに、同時 4 件、1 時間に 32 件までです。API キーで直接つなぐ場合は、非同期の子が同時 4 件までです。
+- 親の turn が終わる、または取り消されると、子はすべて取り消されます。結果は終了から 1 時間で捨てます。
+
+**Console での見え方**
+
+- 委譲した子は、親のチャットの中に入れ子の行で出ます。子のセッションはサイドバーには出ず、親の行から開きます。子の本文と道具の出力は親には写りません。
+- 子の承認は、親のチャットで答えます。承認カードの題は `writer: Bash` のように子の名前で始まります。
+- 親が使う委譲の道具 (`kotoyose` MCP) は、親の承認プリセットに関係なく確認なしで使えます。子の実行は委譲先・枠・上限と、子の側の承認で守ります。
+- 組み立てた子の行にある `Save as alias` で、その組み合わせを Aliases の編集に引き継ぎ、alias として保存できます。MCP の道具は設定を書きません。
+
+**Claude Code から使う**
+
+Client API キー (`kys_`) で、Claude Code などの外部のエージェントから `/v1/mcp` に直接つなげます。
+
+```sh
+claude mcp add --transport http kotoyose http://<host>:<port>/v1/mcp --header "Authorization: Bearer kys_…"
+```
+
+この場合に呼べるのは、Client の `aliases` で許可された名前付きの alias と pool だけです。チームの枠と組み立て (`compose`) はなく、`list_agents` に `team` は付きません。管理セッションと管理の Basic 認証では、この入口を呼べません。
 
 ### 2.1 へ戻すとき (ロールバック)
 

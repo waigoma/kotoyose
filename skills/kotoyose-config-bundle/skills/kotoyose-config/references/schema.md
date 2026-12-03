@@ -100,7 +100,8 @@ aliases:
 | `mcps` | 名前の一覧 | `[]` | `claude` / `codex` / `acp` に渡す。`openai` は使わない |
 | `prompts` | 名前の一覧 | `[]` | 本文を順に連結して system prompt にする |
 | `skills` | 名前の一覧 | `[]` | 本文を system prompt に追加する。子機には本文を渡す |
-| `delegates` | alias / pool 名の一覧 | `[]` | 参照と循環を検証する。v2 の Host に委譲の実行機能はない |
+| `delegates` | alias / pool 名の一覧 | `[]` | 参照と循環を検証する。委譲先になる (2.2 以降)。`delegates` か `team` があると、デタッチ実行の Host の turn に `kotoyose` の MCP が自動で付く |
+| `team` | `{engines, toolsets, places, max_approval}` | なし | 組み立てて委譲できる範囲 (flat の alias のみ。compose の alias は toolset から引き継ぐ)。3a の表を参照 |
 | `fixed_conversation_key` | 文字列 | なし | `X-Conversation-Key` がないリクエストの会話キー。保存先は呼び出し元ごとに分かれる |
 | `bare` | bool | `false` | `child:<slug>` の実行に渡す。Host の driver は参照しない |
 | `skills_mode` | `index` / `inline` | `index` | skill の渡し方。`index` は名前・説明・`SKILL.md` のパスだけを渡す |
@@ -162,11 +163,13 @@ compose の alias はメモリ上で平たい alias に展開され、保存時�
 | | `effort` | 文字列 | 既定の推論 effort。接続の driver の段階に含まれること |
 | | `efforts` | 文字列の一覧 | 選べる段階を絞る。省略時は driver の段階 |
 | | `context_window` | 正の整数 | `0` は不可 |
+| | `cost` | `low` / `medium` / `high` | 委譲先を選ぶ相対的な目安 (`list_agents` に出る) |
 | | `connections` | `connections` の名前の一覧 | 優先順。すべて同じ driver |
 | `toolsets` | `description` | 文字列 | |
 | | `prompts`, `mcps`, `skills`, `delegates` | 名前の一覧 | alias の同名キーと同じ参照規則 |
 | | `skills_mode` | `index` / `inline` | 既定 `index` |
 | | `approval` | プリセット | この toolset の既定の承認プリセット |
+| | `team` | 下の表 | 組み立てて委譲できる範囲。alias の `team` と同じ形 |
 | `places` | `on` | `host` / `child:<slug>` | 必須 |
 | | `isolation` | `local` / `isolated` | 既定 `local`。`child:<slug>` では `isolated` 不可 |
 | | `cwd` | 絶対パス | `roots` があるとき、いずれかの内側 |
@@ -174,6 +177,15 @@ compose の alias はメモリ上で平たい alias に展開され、保存時�
 | | `description` | 文字列 | |
 
 driver ごとの effort の段階は、claude が `low` `medium` `high` `xhigh` `max`、codex が `none` `minimal` `low` `medium` `high` `xhigh`、openai が `none` `minimal` `low` `medium` `high` で、acp には段階がありません。
+
+`team` (toolset と flat の alias) のキーです。`deny_unknown_fields` で、未知のキーは拒否します。
+
+| キー | 型 | 備考 |
+| --- | --- | --- |
+| `engines` / `toolsets` / `places` | 名前の一覧 | 明示した名前だけ。`"*"` と未知の名前は検証が拒否する |
+| `max_approval` | プリセット | 既定 `edit-auto-ask`。組み立てた子の承認は、これと同じか、道具の分類ごとに同じか厳しい必要がある |
+
+MCP の名前 `kotoyose` は予約されています。`mcps` に定義すると検証が `"kotoyose" is a reserved MCP name` で拒否します。サーバーが委譲用に自動で足す MCP がこの名前を使います。
 
 承認プリセットは固定の 5 行です (read / edit / execute / other の順。上限 `ceiling` は read・write・full)。
 

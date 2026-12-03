@@ -5,6 +5,7 @@ export const TEAM_COMPONENTS = Object.freeze([
   ["engines", "Team engines"], ["toolsets", "Team toolsets"], ["places", "Team places"],
 ]);
 
+/** Where a place's machine is. Isolation is a host choice; a child place is always local to its Child. */
 export const ISOLATION_CHOICES = Object.freeze([
   Object.freeze({ value: "local", label: "local (this host)" }),
   Object.freeze({ value: "isolated", label: "isolated (sandboxed on this host)" }),

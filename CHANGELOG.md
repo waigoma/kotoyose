@@ -2,7 +2,7 @@
 
 ## 2.2.0 (unreleased)
 
-Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から切り離して画面移動後も実行を継続できるようにしました。ツールの入出力と差分・思考内容・トークン内訳の可視化、セッション設定と会話全体の削除、承認待機タイムアウト設定を追加しています。さらに v2.2 T2 として、alias の中身を engine・toolset・place の部品に分けて独立に選べるようにし、承認を 5 つのプリセットで決める形にしました。Console の入力欄の下に選択の列を置き、プロジェクト、タグ、Child のフォルダ参照を追加しています。`2.1.x` へダウングレードする場合は「アップグレード / ロールバック時の注意」を確認してください。
+Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から切り離して画面移動後も実行を継続できるようにしました。ツールの入出力と差分・思考内容・トークン内訳の可視化、セッション設定と会話全体の削除、承認待機タイムアウト設定を追加しています。さらに v2.2 T2 として、alias の中身を engine・toolset・place の部品に分けて独立に選べるようにし、承認を 5 つのプリセットで決める形にしました。Console の入力欄の下に選択の列を置き、プロジェクト、タグ、Child のフォルダ参照を追加しています。v2.2 T3 では、委譲を Host の組み込み機能にしました。orchestrator が `/v1/mcp` の道具で別の alias や、チームの枠内で組み立てた組み合わせに作業を頼め、子の進捗と承認は親のチャットで扱えます。`2.1.x` へダウングレードする場合は「アップグレード / ロールバック時の注意」を確認してください。
 
 ### 破壊的変更・挙動の変更
 
@@ -18,6 +18,9 @@ Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から�
 - **context window の補完**: provider が `context_window` を報告しないとき、provider キー (`connection.provider`、なければ driver 名) とモデルが `engines` の定義と一致する alias の使用率は、engine の `context_window` で補います。複数の engine が一致する場合は最小の値を使います。
 - **旧形式の alias の承認は変わりません**: `approval_preset` を持たない alias は、従来どおり `surface` と `approval` で判定します。道具の種別 (`think`、`delete`、`move` など) の扱いも以前と同じです。新しい分類表は、`approval_preset` を使う alias と Console の組み合わせにだけ適用します。
 
+- **`kotoyose` は予約された MCP 名になりました**: `config.mcps` に `kotoyose` を定義すると、検証が `"kotoyose" is a reserved MCP name` で拒否します。該当する MCP は、更新前に改名してください。サーバーが委譲用に自動で足す MCP がこの名前を使います。
+- **v1 の委譲の設定は不要になりました**: 親 alias の `mcp_refs: [kotoyose]` は要りません。alias に `delegates` か `team` があり、条件を満たすデタッチ実行の turn には、サーバーが `kotoyose` の MCP を自動で足します。詳細は「委譲 (v2.2 T3)」を参照してください。
+
 ### アップグレード / ロールバック時の注意
 
 - **ロールバック前の SQL 実行**: 本版のスキーマ変更により `kotoyose.interactions.provider` が NULL 許容になりました。`2.1.x` へダウングレードする前に、PostgreSQL 上で次の SQL を参考に、NULL の行に適切な provider を設定してください。例の `claude` は仮の値です。pool によっては `codex` や `agy` の行も含まれます。
@@ -25,7 +28,7 @@ Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から�
 ```sql
 UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 ```
-- **2.1 が読めなくなる設定**: `config.yml` に `engines`、`toolsets`、`places` のいずれか、`compose` 形式の alias、または alias の `approval_preset` があると、2.1.x は未知のキーとして設定を拒否し、起動しません。2.2 の管理 API (Console を含む) は、こうした設定を初めて書く前に、元の `config.yml` を同じディレクトリの `config.yml.v2.1.bak` (権限 `0600`) へ一度だけ複製します。既にあるときは上書きしません。ロールバックでは `config.yml.v2.1.bak` を `config.yml` に戻してから 2.1.x を起動してください。退避後に行った設定変更は失われます。`config.yml` を手で編集して部品を追加した場合は退避が作られないため、自分で複製してください。
+- **2.1 が読めなくなる設定**: `config.yml` に `engines`、`toolsets`、`places` のいずれか、`compose` 形式の alias、または alias の `approval_preset` があると、2.1.x は未知のキーとして設定を拒否し、起動しません。`engines` の `cost`、`toolsets` と alias の `team` も同じで、2.1.x は拒否します。2.2 の管理 API (Console を含む) は、こうした設定を初めて書く前に、元の `config.yml` を同じディレクトリの `config.yml.v2.1.bak` (権限 `0600`) へ一度だけ複製します。既にあるときは上書きしません。ロールバックでは `config.yml.v2.1.bak` を `config.yml` に戻してから 2.1.x を起動してください。退避後に行った設定変更は失われます。`config.yml` を手で編集して部品を追加した場合は退避が作られないため、自分で複製してください。
 - **データベース**: 2.2 の追加はすべて `IF NOT EXISTS` による追加で、プロジェクト、タグ、最近使ったフォルダの各テーブルと、セッション設定の列 (`project`、`alias`、`engine`、`toolset`、`place`、`approval`、`approval_grants`) です。2.1.x は読まないため、ロールバックで削除する必要はありません。上の `provider` の SQL は引き続き必要です。
 - **v2.1 の設定から部品へ移す補助**: `kotoyose-cli suggest-components <config.yml>` は、既存の alias から engine・place・toolset と、alias ごとの `compose` の案を YAML で標準出力へ出します。ファイルは書き換えません。名前は機械的に付けるため、必要に応じて手で直してください。alias を `compose` 形式へ書き換えなくても、既存の alias はそのまま動きます。
 
@@ -61,6 +64,20 @@ UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 - **タグ**: MCP、prompt、skill、toolset、alias に自由なタグを付けられ、一覧の絞り込みと並べ替えに使えます (`GET /admin/tags`、`PUT /admin/tags/{kind}/{name}`)。1 件 1〜32 文字、カンマと制御文字は不可、1 項目 16 件まで、大文字小文字を区別せず重複を除きます。項目の削除と MCP・prompt・skill の改名にはタグが追従します。`config.yml` を手で編集して alias 名を変えた場合は、タグが残らず付け直しになります。
 - **MCP・prompt・skill の改名**: toolset が参照している名前を改名しても、同じ設定の書き込みで `toolsets` の参照を書き換えるため、拒否されません。
 - **設定の書き込み**: すべての設定の書き込みは、展開、検証、バックアップ、保存を 1 つの経路で行います。`GET /admin/config` は `compose` の alias に、展開後の平たい形を読み取り専用の `expanded` で付けます。
+
+### 委譲 (v2.2 T3)
+
+- **`POST /v1/mcp`**: 委譲の道具 `list_agents`、`ask_agent`、`start_agent`、`agent_status`、`cancel_agent` を、MCP (Streamable HTTP、JSON 応答のみ、protocolVersion `2025-06-18`) で公開します。認証は、親の turn のためにサーバーが発行する `kyd_` の grant か、Client API キー (`kys_`) です。管理セッションは受け付けません。`GET` は 405、道具の失敗は `isError: true` の結果に 1 文で返します。
+- **自動の組み込み**: alias に `delegates` か `team` があり、デタッチ実行で、Host (`local` / `isolated`) の turn には、サーバーが `kotoyose` の MCP を足します。URL は `http://127.0.0.1:<PORT>/v1/mcp` で、全アドレスとループバックに bind したときは `127.0.0.1` に固定します。委譲された子には渡しません (深さ 1)。`[::1]` だけに bind したサーバーには、この URL は届きません。接続したままの `/v1/chat/completions` の turn と、Child の place の orchestrator (v2.3) には渡しません。
+- **チームの枠 (`team`)**: toolset または flat な alias に `team: {engines, toolsets, places, max_approval}` を書くと、orchestrator はその範囲内で `compose: {engine, toolset?, place, approval?}` を組み立てて頼めます。`max_approval` の既定は `edit-auto-ask` で、組み立ての承認はこれと同じか厳しい必要があります (比較は道具の分類ごと)。`"*"` と未知の名前は検証が拒否します。`delegates` の名前付きの対象は枠で制限しません。組み立ては管理者の turn だけです。Console の Toolsets に「Team frame」の編集があります。
+- **engine の `cost`**: `engines.<名前>.cost` に `low` / `medium` / `high` を書けます。`list_agents` のカードとチームの一覧に出て、選ぶときの相対的な目安になります。得意分野は `tags` と `description` で表します。Console の Engines で編集できます。
+- **委譲の道具は承認の対象外**: 組み込みの `kotoyose` MCP の道具は、親の承認プリセット (`read-only` を含む) に関係なく確認なしで使えます。Claude と ACP は道具名で、Codex は MCP の承認モードで許可します。子の実行は委譲先・枠・上限と子の側の承認で守ります。
+- **委譲ごとの effort**: `ask_agent` / `start_agent` の `effort` で、子の推論の強さを選べます。値は `list_agents` の `efforts` にあるものだけです。
+- **作業フォルダと排他**: `cwd` は相手の place の `roots` の内側に限ります。書き込める子は、そのマシンのそのフォルダを独占し (1 フォルダ 1 書き手)、読み取りだけの子は独占しません。
+- **上限**: 親の turn ごとに同時 4 件・1 時間に 32 件、API キーごとに非同期 4 件です。親の turn が終わると、その子はすべて取り消されます。
+- **Console**: 委譲した子は、親のチャットの中に入れ子の行で出ます。道具の題と状態だけを表示し、子のセッションはサイドバーに出ず、親の行から開きます。子の承認は親のチャットで答え、承認カードの題は `<子の名前>: <道具>` で始まります。組み立てた子の行の `Save as alias` で、その組み合わせを alias として保存できます。
+- **伏せ字**: `kyd_` の grant の token を、出力の伏せ字の対象に加えました。
+- **Claude Code から使う**: `claude mcp add --transport http kotoyose http://<host>:<port>/v1/mcp --header "Authorization: Bearer kys_…"` で、Client API キーで `/v1/mcp` に直接つなげます (名前付きの対象だけ)。`kotoyose-delegation` の skill を v2 の道具に合わせて書き直しました。
 
 ### Child
 
