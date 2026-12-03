@@ -1,4 +1,4 @@
-use crate::DomainError;
+use crate::{DomainError, approval::PresetId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -178,6 +178,9 @@ pub struct Alias {
     pub place: Placement,
     pub surface: Surface,
     pub approval: ApprovalMode,
+    /// 明示時は旧 surface と approval より優先する。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_preset: Option<PresetId>,
     pub cwd: Option<String>,
     pub allow_cwd_override: bool,
     pub cwd_allowed_roots: Vec<String>,

@@ -1,0 +1,248 @@
+//! 承認プリセット、ツール分類、driver 別の effort 段階。
+use crate::{Alias, ApprovalMode, ClientPolicy, Driver, Surface};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// 承認ルールとセッション許可の単位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolClass {
+    Read,
+    Edit,
+    Execute,
+    Other,
+}
+
+/// ツール呼び出しの承認判断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rule {
+    Allow,
+    Ask,
+    Deny,
+}
+
+/// ツール分類ごとの承認ルール。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolRules {
+    pub read: Rule,
+    pub edit: Rule,
+    pub execute: Rule,
+    pub other: Rule,
+}
+
+impl ToolRules {
+    fn rule_mut(&mut self, class: ToolClass) -> &mut Rule {
+        match class {
+            ToolClass::Read => &mut self.read,
+            ToolClass::Edit => &mut self.edit,
+            ToolClass::Execute => &mut self.execute,
+            ToolClass::Other => &mut self.other,
+        }
+    }
+}
+
+/// 実行権限の上限と、上限内での承認判断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalPolicy {
+    pub ceiling: Surface,
+    pub rules: ToolRules,
+}
+
+/// 設定に保存する固定プリセットの識別子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PresetId {
+    ReadOnly,
+    EditAuto,
+    EditAutoAsk,
+    AskAll,
+    Full,
+}
+
+/// 一覧に表示するプリセットと対応するポリシー。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Preset {
+    pub id: PresetId,
+    pub label: &'static str,
+    pub policy: ApprovalPolicy,
+}
+
+const fn preset_row(
+    id: PresetId,
+    label: &'static str,
+    ceiling: Surface,
+    [read, edit, execute, other]: [Rule; 4],
+) -> Preset {
+    Preset {
+        id,
+        label,
+        policy: ApprovalPolicy {
+            ceiling,
+            rules: ToolRules {
+                read,
+                edit,
+                execute,
+                other,
+            },
+        },
+    }
+}
+
+/// 表示順のプリセット一覧。各行のルールは read、edit、execute、other の順。
+pub const PRESETS: [Preset; 5] = {
+    use PresetId::*;
+    use Rule::*;
+    [
+        preset_row(
+            ReadOnly,
+            "Read only",
+            Surface::Read,
+            [Allow, Deny, Deny, Deny],
+        ),
+        preset_row(
+            EditAuto,
+            "Auto edit, no commands",
+            Surface::Write,
+            [Allow, Allow, Deny, Deny],
+        ),
+        preset_row(
+            EditAutoAsk,
+            "Auto edit, ask for the rest",
+            Surface::Write,
+            [Allow, Allow, Ask, Ask],
+        ),
+        preset_row(
+            AskAll,
+            "Ask for everything but reads",
+            Surface::Write,
+            [Allow, Ask, Ask, Ask],
+        ),
+        preset_row(Full, "Allow everything", Surface::Full, [Allow; 4]),
+    ]
+};
+
+/// コンポーネントからポリシーを選ぶ際の既定値。
+pub const DEFAULT_PRESET: PresetId = PresetId::EditAutoAsk;
+
+/// プリセットで使用するツール種別の分類表。
+pub const TOOL_KIND_CLASSES: &[(&str, ToolClass)] = {
+    use ToolClass::*;
+    &[
+        ("read", Read),
+        ("search", Read),
+        ("think", Read),
+        ("edit", Edit),
+        ("write", Edit),
+        ("delete", Edit),
+        ("move", Edit),
+        ("execute", Execute),
+    ]
+};
+
+impl ToolClass {
+    /// 種別を完全一致で分類する。分類表にない種別は Other として扱う。
+    pub fn of_kind(kind: &str) -> Self {
+        TOOL_KIND_CLASSES
+            .iter()
+            .find(|(known, _)| *known == kind)
+            .map_or(Self::Other, |(_, class)| *class)
+    }
+}
+
+impl ApprovalPolicy {
+    /// 固定プリセットを展開する。
+    pub fn preset(id: PresetId) -> Self {
+        PRESETS
+            .iter()
+            .find(|row| row.id == id)
+            .expect("every preset id has a row")
+            .policy
+    }
+
+    /// 旧設定を上限と分類単位の方針に変換する。旧実行経路では既存の種別単位の判定を使う。
+    pub fn from_legacy(surface: Surface, approval: ApprovalMode) -> Self {
+        match (surface, approval) {
+            (Surface::Read, ApprovalMode::Auto) => Self::preset(PresetId::ReadOnly),
+            (Surface::Write, ApprovalMode::Auto) => Self::preset(PresetId::EditAuto),
+            (Surface::Full, ApprovalMode::Auto) => Self::preset(PresetId::Full),
+            (ceiling, ApprovalMode::Client) => Self {
+                ceiling,
+                rules: ToolRules {
+                    read: Rule::Ask,
+                    edit: Rule::Ask,
+                    execute: Rule::Ask,
+                    other: Rule::Ask,
+                },
+            },
+        }
+    }
+
+    /// 指定された分類のルールを返す。
+    pub fn rule(self, class: ToolClass) -> Rule {
+        match class {
+            ToolClass::Read => self.rules.read,
+            ToolClass::Edit => self.rules.edit,
+            ToolClass::Execute => self.rules.execute,
+            ToolClass::Other => self.rules.other,
+        }
+    }
+
+    /// 個別承認を要する分類があるかを返す。
+    pub fn has_ask(self) -> bool {
+        [
+            self.rules.read,
+            self.rules.edit,
+            self.rules.execute,
+            self.rules.other,
+        ]
+        .contains(&Rule::Ask)
+    }
+
+    /// セッションで許可した分類の Ask を Allow に変更する。上限と Deny は維持する。
+    pub fn with_grants(mut self, grants: &BTreeSet<ToolClass>) -> Self {
+        for &class in grants {
+            let rule = self.rules.rule_mut(class);
+            if *rule == Rule::Ask {
+                *rule = Rule::Allow;
+            }
+        }
+        self
+    }
+}
+
+/// 明示されたプリセットを優先し、省略時は旧設定の方針を返す。
+pub fn alias_policy(alias: &Alias) -> ApprovalPolicy {
+    match alias.approval_preset {
+        Some(id) => ApprovalPolicy::preset(id),
+        None => ApprovalPolicy::from_legacy(alias.surface, alias.approval),
+    }
+}
+
+/// プリセットの ceiling がクライアントの権限上限内かを返す。
+pub fn preset_allowed(client: &ClientPolicy, id: PresetId) -> bool {
+    crate::policy::ceiling_allowed(client, ApprovalPolicy::preset(id).ceiling)
+}
+
+/// driver ごとの effort 段階。ACP には共通の段階がない。
+pub const EFFORT_STEPS: [(Driver, &[&str]); 4] = [
+    (Driver::Claude, &["low", "medium", "high", "xhigh", "max"]),
+    (
+        Driver::Codex,
+        &["none", "minimal", "low", "medium", "high", "xhigh"],
+    ),
+    (
+        Driver::Openai,
+        &["none", "minimal", "low", "medium", "high"],
+    ),
+    (Driver::Acp, &[]),
+];
+
+/// driver の effort 段階を表示順で返す。
+pub fn effort_steps(driver: Driver) -> &'static [&'static str] {
+    EFFORT_STEPS
+        .iter()
+        .find(|(known, _)| *known == driver)
+        .expect("every driver has an effort row")
+        .1
+}

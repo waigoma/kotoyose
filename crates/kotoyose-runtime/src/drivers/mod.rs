@@ -230,3 +230,6 @@ mod audit_tests {
         assert_eq!(tool_kind("Grep"), "search");
     }
 }
+
+#[cfg(test)]
+mod legacy_approval_tests;

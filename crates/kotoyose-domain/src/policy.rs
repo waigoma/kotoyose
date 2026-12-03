@@ -1,4 +1,6 @@
-use crate::{Alias, ClientPolicy, ConfigV2, DomainError, Placement, Surface};
+use crate::{
+    Alias, ClientPolicy, ConfigV2, DomainError, Placement, Surface, approval::alias_policy,
+};
 
 /// Unix・Windows・UNC・~/ を字句的に正規化する。環境変数や HOME は読まない。
 /// Windows は ASCII の大小文字を同一視する。相対パス・root 外への遡行は拒否する。
@@ -110,14 +112,16 @@ pub fn authorize_alias<'a>(
         .ok_or_else(|| DomainError::NotFound("alias".into()))?;
     if !client_grants_alias(client, alias_name, config)
         || !client.places.contains(&alias.place)
-        || alias.surface > client.max_surface
-        || (alias.surface == Surface::Full && !client.allow_full)
+        || !ceiling_allowed(client, alias_policy(alias).ceiling)
     {
         return Err(DomainError::PermissionDenied(
             "alias exceeds client policy".into(),
         ));
     }
     Ok(alias)
+}
+pub(crate) fn ceiling_allowed(client: &ClientPolicy, ceiling: Surface) -> bool {
+    ceiling <= client.max_surface && (ceiling != Surface::Full || client.allow_full)
 }
 /// Scope は完全一致で確認する。空リストや未知の scope に暗黙の権限は与えない。
 pub fn authorize_scope(client: &ClientPolicy, scope: &str) -> Result<(), DomainError> {
