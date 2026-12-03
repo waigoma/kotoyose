@@ -264,3 +264,108 @@ fn scan_cap_includes_pax_metadata() {
         Err(SourceError::TooLarge(message)) if message == "archive expands beyond 256 MiB"
     ));
 }
+
+#[test]
+fn git_archive_metadata_and_root_are_omitted() {
+    let bytes = gzip(|tar| {
+        member(
+            tar,
+            b"pax_global_header",
+            EntryType::XGlobalHeader,
+            b"15 comment=abc\n",
+        );
+        member(tar, b"repo/", EntryType::Directory, b"");
+        member(tar, b"repo/SKILL.md", EntryType::Regular, b"skill");
+        member(tar, b"repo/notes.md", EntryType::Regular, b"notes");
+    });
+    let (tree, skipped) = extract_tar_gz(&bytes, 1, "", &Limits::DEFAULT).unwrap();
+    assert_eq!(tree.paths().collect::<Vec<_>>(), ["SKILL.md", "notes.md"]);
+    assert!(skipped.is_empty(), "{skipped:?}");
+}
+
+#[test]
+fn non_utf8_paths_are_filtered_before_reporting() {
+    let bytes = gzip(|tar| {
+        member(tar, b"repo/inside/bad\xff", EntryType::Regular, b"");
+        member(tar, b"repo/outside/bad\xff", EntryType::Regular, b"");
+    });
+    let (tree, skipped) = extract_tar_gz(&bytes, 1, "inside", &Limits::DEFAULT).unwrap();
+    assert_eq!(tree.paths().count(), 0);
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].path, "bad�");
+    assert_eq!(skipped[0].reason, SkipReason::NotUtf8);
+}
+
+#[test]
+fn pax_parent_segments_are_fatal_even_outside_selection() {
+    let bytes = gzip(|tar| {
+        tar.append_pax_extensions([("path", b"outside/../file".as_slice())])
+            .unwrap();
+        member(tar, b"placeholder", EntryType::Regular, b"");
+    });
+    assert!(matches!(
+        extract_tar_gz(&bytes, 0, "inside", &Limits::DEFAULT),
+        Err(SourceError::Unsafe(_))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn local_absolute_symlink_target_is_never_read() {
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", dir.path().join("link")).unwrap();
+    let limits = Limits {
+        scanned_bytes: 0,
+        ..Limits::DEFAULT
+    };
+    let (tree, skipped) = read_local_tree(dir.path(), &limits).unwrap();
+    assert_eq!(tree.paths().count(), 0);
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].path, "link");
+    assert_eq!(skipped[0].reason, SkipReason::Link);
+}
+
+#[test]
+fn invalid_archive_paths_are_skipped_and_diagnostics_are_bounded() {
+    let long = format!("{}éx", "a".repeat(511));
+    let bytes = gzip(|tar| {
+        tar.append_pax_extensions([("path", long.as_bytes())])
+            .unwrap();
+        member(tar, b"placeholder", EntryType::Regular, b"");
+        member(tar, b" spaced", EntryType::Regular, b"");
+        member(tar, b"valid", EntryType::Regular, b"");
+    });
+    let (tree, skipped) = extract_tar_gz(&bytes, 0, "", &Limits::DEFAULT).unwrap();
+    assert_eq!(tree.paths().collect::<Vec<_>>(), ["valid"]);
+    assert_eq!(skipped.len(), 2);
+    assert_eq!(skipped[0].reason, SkipReason::InvalidPath);
+    assert_eq!(skipped[0].path, format!("{}…", "a".repeat(511)));
+    assert_eq!(skipped[1].reason, SkipReason::InvalidPath);
+    assert_eq!(skipped[1].path, " spaced");
+
+    let unsafe_name = format!("{}/..", "a".repeat(512));
+    let bytes = gzip(|tar| {
+        tar.append_pax_extensions([("path", unsafe_name.as_bytes())])
+            .unwrap();
+        member(tar, b"placeholder", EntryType::Regular, b"");
+    });
+    let Err(SourceError::Unsafe(message)) = extract_tar_gz(&bytes, 0, "", &Limits::DEFAULT) else {
+        panic!("expected Unsafe");
+    };
+    assert_eq!(
+        message,
+        format!("archive entry escapes its folder: {}…", "a".repeat(512))
+    );
+}
+
+#[test]
+fn local_invalid_relative_path_is_reported_and_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(" spaced"), b"skip").unwrap();
+    fs::write(dir.path().join("valid"), b"keep").unwrap();
+    let (tree, skipped) = read_local_tree(dir.path(), &Limits::DEFAULT).unwrap();
+    assert_eq!(tree.paths().collect::<Vec<_>>(), ["valid"]);
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].reason, SkipReason::InvalidPath);
+    assert_eq!(skipped[0].path, " spaced");
+}

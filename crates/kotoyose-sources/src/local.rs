@@ -1,10 +1,12 @@
 //! ローカルディレクトリからファイルを読み取る。
 
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::archive::{charge_kept, check_members, file_skip_reason, skip, valid_relative_path};
+use crate::accounting::{charge_kept, check_members, file_skip_reason, skip, valid_relative_path};
 use crate::error::SourceError;
 use crate::policy::Limits;
 use crate::tree::{FileTree, SkipReason, Skipped};
@@ -71,17 +73,16 @@ impl LocalWalk<'_> {
             if metadata.is_dir() && IGNORED_DIRECTORIES.contains(&name) {
                 continue;
             }
-            if !valid_relative_path(&relative) {
-                return Err(SourceError::Unsafe("invalid local relative path".into()));
-            }
-            if metadata.is_dir() {
+            if metadata.is_file() {
+                self.read_file(&path, relative, &metadata)?;
+            } else if !valid_relative_path(&relative) {
+                skip(&mut self.skipped, &relative, SkipReason::InvalidPath);
+            } else if metadata.is_dir() {
                 if relative.split('/').count() < self.limits.depth {
                     self.read_directory(&path, &format!("{relative}/"))?;
                 } else {
                     skip(&mut self.skipped, &relative, SkipReason::TooDeep);
                 }
-            } else if metadata.is_file() {
-                self.read_file(&path, relative, metadata.len())?;
             } else {
                 skip(&mut self.skipped, &relative, SkipReason::Special);
             }
@@ -89,22 +90,38 @@ impl LocalWalk<'_> {
         Ok(())
     }
 
-    fn read_file(&mut self, path: &Path, relative: String, size: u64) -> Result<(), SourceError> {
+    fn read_file(
+        &mut self,
+        path: &Path,
+        relative: String,
+        metadata: &Metadata,
+    ) -> Result<(), SourceError> {
+        let size = metadata.len();
         if size > self.limits.scanned_bytes - self.scanned {
             return Err(SourceError::TooLarge(
                 "local folder exceeds scan limit".into(),
             ));
         }
         self.scanned += size;
+        if !valid_relative_path(&relative) {
+            skip(&mut self.skipped, &relative, SkipReason::InvalidPath);
+            return Ok(());
+        }
         if let Some(reason) = file_skip_reason(&relative, size, self.limits) {
             skip(&mut self.skipped, &relative, reason);
             return Ok(());
         }
         charge_kept(&mut self.kept, size as usize, self.limits)?;
         let mut content = Vec::new();
-        File::open(path)
-            .map_err(local_error)?
-            .take(size.saturating_add(1))
+        let file = File::open(path).map_err(local_error)?;
+        #[cfg(unix)]
+        {
+            let opened = file.metadata().map_err(local_error)?;
+            if (opened.dev(), opened.ino()) != (metadata.dev(), metadata.ino()) {
+                return Err(SourceError::Changed);
+            }
+        }
+        file.take(size.saturating_add(1))
             .read_to_end(&mut content)
             .map_err(local_error)?;
         if content.len() as u64 != size {
@@ -120,4 +137,32 @@ fn local_error(error: io::Error) -> SourceError {
         return SourceError::NotFound("local source not found".into());
     }
     SourceError::Invalid("cannot read local source".into())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_size_replacement_is_detected_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        fs::write(&path, b"original").unwrap();
+        let metadata = fs::symlink_metadata(&path).unwrap();
+        fs::rename(&path, dir.path().join("original")).unwrap();
+        fs::write(&path, b"replaced").unwrap();
+        let mut walk = LocalWalk {
+            limits: &Limits::DEFAULT,
+            tree: FileTree::default(),
+            skipped: Vec::new(),
+            members: 0,
+            scanned: 0,
+            kept: 0,
+        };
+        assert!(matches!(
+            walk.read_file(&path, "file".into(), &metadata),
+            Err(SourceError::Changed)
+        ));
+        assert_eq!(walk.tree.paths().count(), 0);
+    }
 }

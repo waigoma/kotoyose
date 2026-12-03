@@ -6,12 +6,14 @@ use std::io::{self, Read};
 use flate2::read::MultiGzDecoder;
 use tar::{Archive, EntryType};
 
+use crate::accounting::{
+    charge_kept, check_members, file_skip_reason, printable, skip, unsafe_char, valid_relative_path,
+};
 use crate::error::SourceError;
 use crate::policy::Limits;
 use crate::tree::{FileTree, SkipReason, Skipped};
 
 const SCAN_LIMIT: &str = "archive expands beyond 256 MiB";
-const MAX_PATH_BYTES: usize = 512;
 
 /// 先頭の `strip` 階層を除き、`select` 配下のファイルをそのフォルダーからの相対パスで返す。
 /// `select` が空なら全体を選ぶ。危険なパスや展開量・件数の上限超過はエラーになる。
@@ -75,6 +77,16 @@ fn collect_members(
     for (index, entry) in archive.entries().map_err(invalid_archive)?.enumerate() {
         check_members(index, limits)?;
         let mut entry = entry.map_err(invalid_archive)?;
+        let kind = entry.header().entry_type();
+        if matches!(
+            kind,
+            EntryType::XGlobalHeader
+                | EntryType::XHeader
+                | EntryType::GNULongName
+                | EntryType::GNULongLink
+        ) {
+            continue;
+        }
         let raw_path = entry.path_bytes();
         if raw_path.starts_with(b"/")
             || raw_path
@@ -83,44 +95,46 @@ fn collect_members(
         {
             return Err(unsafe_path(&String::from_utf8_lossy(&raw_path)));
         }
-        let Ok(original) = std::str::from_utf8(&raw_path) else {
-            skip(
-                &mut skipped,
-                &String::from_utf8_lossy(&raw_path),
-                SkipReason::NotUtf8,
-            );
-            continue;
-        };
-        let mut stripped = String::new();
-        for component in original
-            .split('/')
-            .filter(|part| !matches!(*part, "" | "."))
+        let mut stripped = Vec::new();
+        for component in raw_path
+            .split(|byte| *byte == b'/')
+            .filter(|part| !matches!(*part, b"" | b"."))
             .skip(strip)
         {
             if !stripped.is_empty() {
-                stripped.push('/');
+                stripped.push(b'/');
             }
-            stripped.push_str(component);
+            stripped.extend_from_slice(component);
         }
         let selected = if selection.is_empty() {
-            stripped.as_str()
-        } else if stripped == selection {
-            ""
-        } else if let Some(relative) = stripped.strip_prefix(&prefix) {
+            stripped.as_slice()
+        } else if let Some(relative) = stripped.strip_prefix(prefix.as_bytes()) {
             relative
         } else {
             continue;
         };
-        if original.chars().any(unsafe_char)
-            || (!selected.is_empty() && !valid_relative_path(selected))
-        {
-            return Err(unsafe_path(original));
+        if selected.is_empty() {
+            continue;
         }
-        let reason = match entry.header().entry_type() {
-            EntryType::Regular if !selected.is_empty() => {
-                file_skip_reason(selected, entry.size(), limits)
-            }
-            EntryType::Regular | EntryType::Directory => continue,
+        let original = String::from_utf8_lossy(&raw_path);
+        if original.chars().any(unsafe_char) {
+            return Err(unsafe_path(&original));
+        }
+        let Ok(selected) = std::str::from_utf8(selected) else {
+            skip(
+                &mut skipped,
+                &String::from_utf8_lossy(selected),
+                SkipReason::NotUtf8,
+            );
+            continue;
+        };
+        if !valid_relative_path(selected) {
+            skip(&mut skipped, selected, SkipReason::InvalidPath);
+            continue;
+        }
+        let reason = match kind {
+            EntryType::Regular => file_skip_reason(selected, entry.size(), limits),
+            EntryType::Directory => continue,
             EntryType::Symlink | EntryType::Link => Some(SkipReason::Link),
             _ => Some(SkipReason::Special),
         };
@@ -151,63 +165,4 @@ fn unsafe_path(path: &str) -> SourceError {
         "archive entry escapes its folder: {}",
         printable(path)
     ))
-}
-
-fn unsafe_char(c: char) -> bool {
-    matches!(c, '\\' | ':') || c.is_control()
-}
-
-fn printable(path: &str) -> String {
-    path.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
-}
-
-// ストレージ層に依存せず、格納時の相対パス制約に合わせる。
-pub(crate) fn valid_relative_path(path: &str) -> bool {
-    path.len() <= MAX_PATH_BYTES
-        && !path.chars().any(unsafe_char)
-        && path
-            .split('/')
-            .all(|part| !matches!(part, "" | "." | "..") && part.trim() == part)
-}
-
-pub(crate) fn file_skip_reason(path: &str, size: u64, limits: &Limits) -> Option<SkipReason> {
-    if path.split('/').count() > limits.depth {
-        return Some(SkipReason::TooDeep);
-    }
-    if size > limits.file_bytes as u64 {
-        return Some(SkipReason::TooLarge);
-    }
-    None
-}
-
-pub(crate) fn skip(skipped: &mut Vec<Skipped>, path: &str, reason: SkipReason) {
-    skipped.push(Skipped {
-        path: printable(path),
-        reason,
-    });
-}
-
-pub(crate) fn charge_kept(
-    kept: &mut usize,
-    size: usize,
-    limits: &Limits,
-) -> Result<(), SourceError> {
-    if size > limits.kept_bytes - *kept {
-        return Err(SourceError::TooLarge(
-            "selected folder exceeds 16 MiB".into(),
-        ));
-    }
-    *kept += size;
-    Ok(())
-}
-
-pub(crate) fn check_members(index: usize, limits: &Limits) -> Result<(), SourceError> {
-    if index >= limits.members {
-        return Err(SourceError::TooLarge(
-            "source contains too many members".into(),
-        ));
-    }
-    Ok(())
 }
