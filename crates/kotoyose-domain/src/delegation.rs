@@ -73,8 +73,7 @@ pub fn check_compose(
         .transpose()?
         .flatten();
     let approval = effective_preset(request.approval, toolset_approval);
-    if ApprovalPolicy::preset(approval).ceiling > ApprovalPolicy::preset(frame.max_approval).ceiling
-    {
+    if !ApprovalPolicy::preset(approval).within(ApprovalPolicy::preset(frame.max_approval)) {
         return Err(format!(
             "approval {:?} is above the team limit {:?}",
             preset_name(approval),

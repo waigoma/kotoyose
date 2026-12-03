@@ -174,6 +174,27 @@ fn check_compose_rejects_approval_above_frame() {
     );
 }
 
+#[test]
+fn check_compose_rejects_auto_preset_under_ask_limit() {
+    // 同じ ceiling でも、上限が確認する分類を自動で許すプリセットは選べない。
+    let config = config();
+    let mut frame = config.toolsets["coding"].team.clone().unwrap();
+    frame.max_approval = PresetId::AskAll;
+    let mut request = request();
+    request.approval = Some(PresetId::EditAutoAsk);
+    assert_eq!(
+        check_compose(&config, &frame, &request),
+        Err("approval \"edit-auto-ask\" is above the team limit \"ask-all\"".into())
+    );
+    // edit-auto はコマンドを拒否するので、edit-auto-ask の上限に収まる。
+    frame.max_approval = PresetId::EditAutoAsk;
+    request.approval = Some(PresetId::EditAuto);
+    assert_eq!(
+        check_compose(&config, &frame, &request),
+        Ok(PresetId::EditAuto)
+    );
+}
+
 fn legacy_card(config: &ConfigV2) -> serde_json::Value {
     let tags = BTreeMap::from([("legacy".into(), vec!["coding".into()])]);
     serde_json::to_value(agent_cards(config, &["legacy".into()], &tags)).unwrap()

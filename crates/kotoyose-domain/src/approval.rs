@@ -199,6 +199,15 @@ impl ApprovalPolicy {
         }
     }
 
+    /// 上限 `limit` より寛容でないかを返す。ceiling が上限以下で、
+    /// どの分類のルールも上限と同じかより厳しい (Allow < Ask < Deny) ときだけ真。
+    pub fn within(self, limit: Self) -> bool {
+        self.ceiling <= limit.ceiling
+            && ToolClass::ALL
+                .into_iter()
+                .all(|class| self.rule(class) >= limit.rule(class))
+    }
+
     /// 指定された分類のルールを返す。
     pub fn rule(self, class: ToolClass) -> Rule {
         match class {
