@@ -1,5 +1,6 @@
 //! スキルと MCP のインポート元を扱う。
 
+mod accounting;
 pub mod archive;
 pub mod bundle;
 pub mod error;

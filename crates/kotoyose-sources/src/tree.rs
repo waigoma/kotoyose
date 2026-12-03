@@ -85,6 +85,7 @@ pub enum SkipReason {
     Link,
     Special,
     NotUtf8,
+    InvalidPath,
     TooLarge,
     TooDeep,
 }
@@ -95,6 +96,7 @@ impl SkipReason {
         match self {
             Self::Link => "Link",
             Self::Special => "Special file",
+            Self::InvalidPath => "Invalid relative path",
             Self::NotUtf8 => "Invalid UTF-8",
             Self::TooLarge => "File too large",
             Self::TooDeep => "Path too deep",
