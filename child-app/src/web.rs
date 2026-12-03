@@ -344,6 +344,7 @@ fn router(web: Web) -> Router {
                         include_str!("../../assets/console/css/pages/chat.css"),
                         include_str!("../../assets/console/css/pages/chat-panels.css"),
                         include_str!("../../assets/console/css/pages/library.css"),
+                        include_str!("../../assets/console/css/pages/sources.css"),
                     ),
                 )
             }),

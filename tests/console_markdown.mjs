@@ -34,16 +34,16 @@ const sample = [
 ].join("\n");
 
 const root = renderMarkdown(sample);
-assert.equal(root.querySelectorAll("h3").length, 1);
-assert.equal(root.querySelectorAll("strong").length, 2);
-assert.equal(root.querySelectorAll("em").length, 1);
-assert.equal(root.querySelectorAll("del").length, 1);
-assert.equal(root.querySelectorAll("blockquote").length, 1);
-assert.equal(root.querySelectorAll("ul").length, 1);
-assert.equal(root.querySelectorAll("ol").length, 1);
-assert.equal(root.querySelectorAll("table").length, 1);
-assert.equal(root.querySelectorAll("pre").length, 1);
-assert.equal(root.querySelectorAll("script").length, 0);
+assert.equal(root.all("h3").length, 1);
+assert.equal(root.all("strong").length, 2);
+assert.equal(root.all("em").length, 1);
+assert.equal(root.all("del").length, 1);
+assert.equal(root.all("blockquote").length, 1);
+assert.equal(root.all("ul").length, 1);
+assert.equal(root.all("ol").length, 1);
+assert.equal(root.all("table").length, 1);
+assert.equal(root.all("pre").length, 1);
+assert.equal(root.all("script").length, 0);
 
 // Copy button copies exact code text
 let copied = null;
@@ -51,25 +51,25 @@ Object.defineProperty(globalThis, "navigator", {
   value: { clipboard: { writeText: async (v) => { copied = v; } } },
   configurable: true,
 });
-const copyBtn = root.querySelectorAll("button").find((b) => b.textContent === "Copy");
+const copyBtn = root.all("button").find((b) => b.textContent === "Copy");
 assert.ok(copyBtn);
 await copyBtn.listeners.click[0]();
 assert.equal(copied, "print('<script>alert(1)</script>')");
 
 // Only https link is clickable; javascript: link stays plain text
-const links = root.querySelectorAll("a");
+const links = root.all("a");
 assert.equal(links.length, 1);
 assert.equal(links[0].getAttribute("href"), "https://example.com/a");
 assert.equal(links[0].getAttribute("rel"), "noopener noreferrer");
 
 // 2. Unclosed code fence mid-stream still renders cleanly
 const partial = renderMarkdown("```js\nconst x = 1;");
-assert.equal(partial.querySelectorAll("pre").length, 1);
+assert.equal(partial.all("pre").length, 1);
 assert.ok(partial.textContent.includes("const x = 1;"));
 
 // 3. Raw HTML stays escaped as text nodes
 const xss = renderMarkdown("<img src=x onerror=alert(1)>");
-assert.equal(xss.querySelectorAll("img").length, 0);
+assert.equal(xss.all("img").length, 0);
 assert.ok(xss.textContent.includes("<img src=x onerror=alert(1)>"));
 
 console.log("Console markdown tests passed");

@@ -76,15 +76,15 @@ api.chatStream = async (body, opts) => {
 const cleanup1 = await renderChat(main, { config, rest: [] });
 await flush();
 
-const composer = main.querySelectorAll("form").find((n) => n.className === "chat-composer");
-const attachBtn = composer.querySelectorAll("button").find((n) => n.getAttribute("aria-label") === "Attach files");
+const composer = main.all("form").find((n) => n.className === "chat-composer");
+const attachBtn = composer.all("button").find((n) => n.getAttribute("aria-label") === "Attach files");
 assert.ok(attachBtn, "Missing accessible Attach files button");
 assert.equal(attachBtn.getAttribute("aria-label"), "Attach files");
-assert.equal(attachBtn.querySelectorAll("svg").length, 1);
+assert.equal(attachBtn.all("svg").length, 1);
 assert.equal(attachBtn.getAttribute("title"), "Attach files");
-assert.ok(composer.querySelectorAll("select").some((n) => n.className.includes("chat-model-select")));
-assert.equal(main.querySelectorAll("header")[0].querySelectorAll("select").length, 0);
-const optionsToggle = composer.querySelectorAll("button").find((n) => n.textContent === "Options");
+assert.ok(composer.all("select").some((n) => n.className.includes("chat-model-select")));
+assert.equal(main.all("header")[0].all("select").length, 0);
+const optionsToggle = composer.all("button").find((n) => n.textContent === "Options");
 const options = composer.children[0];
 assert.equal(options.hidden, true);
 await optionsToggle.fire("click");
@@ -93,7 +93,7 @@ assert.equal(optionsToggle.getAttribute("aria-expanded"), "true");
 await optionsToggle.fire("click");
 assert.equal(options.hidden, true);
 
-const textarea = main.querySelectorAll("textarea")[0];
+const textarea = main.all("textarea")[0];
 assert.ok(textarea, "Missing chat textarea");
 textarea.value = "Test prompt";
 await textarea.fire("input");
@@ -113,11 +113,11 @@ assert.ok(historyUrls.some((u) => u.startsWith("#/chat/chat%3A")));
 
 // Verify markdown rendered + tool timeline + approval button works
 assert.ok(main.textContent.includes("Hello world!"));
-assert.ok(main.querySelectorAll("strong").some((n) => n.textContent === "world"));
+assert.ok(main.all("strong").some((n) => n.textContent === "world"));
 assert.ok(main.textContent.includes("read README.md"));
 assert.ok(main.textContent.includes("Native progress"));
 assert.match(main.textContent, /3.*5/s);
-const allowBtn = main.querySelectorAll("button").find((b) => b.textContent === "Allow once");
+const allowBtn = main.all("button").find((b) => b.textContent === "Allow once");
 assert.ok(allowBtn, "Missing Allow once button");
 await allowBtn.fire("click");
 await flush();
@@ -147,12 +147,12 @@ main.replaceChildren();
 const cleanup2 = await renderChat(main, { config, rest: ["import:claude:abc", "claude", "abc"] });
 await flush();
 assert.ok(main.textContent.includes("Imported conversation"));
-const sendBtn = main.querySelectorAll("button").find((b) => b.textContent === "Fork & Send");
+const sendBtn = main.all("button").find((b) => b.textContent === "Fork & Send");
 assert.ok(sendBtn, "Expected Fork & Send button on imported session");
-const ta2 = main.querySelectorAll("textarea")[0];
+const ta2 = main.all("textarea")[0];
 ta2.value = "Continue this";
 await ta2.fire("input");
-await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+await main.all("form").at(-1).fire("submit", { preventDefault() {} });
 await flush();
 assert.equal(continueCalls.length, 1);
 assert.equal(continueCalls[0].source_conversation_key, "import:claude:abc");
@@ -170,9 +170,9 @@ api.sessions = async (limit, offset) => {
   return { items: sessionItems.slice(offset, offset + limit), total: sessionItems.length };
 };
 api.sessionDetail = async () => ({ title: "Scroll chat", turns: [] });
-const sidebarList = () => main.querySelectorAll("div").find((n) => n.className === "chat-sidebar-list");
+const sidebarList = () => main.all("div").find((n) => n.className === "chat-sidebar-list");
 const cleanup3 = await renderChat(main, { config, rest: ["chat:scroll-0"] });
-const loadMore = main.querySelectorAll("button").find((n) => n.textContent.startsWith("Load more"));
+const loadMore = main.all("button").find((n) => n.textContent.startsWith("Load more"));
 await loadMore.fire("click");
 assert.equal(sidebarList().children.length, 75);
 sidebarList().scrollTop = 640;
@@ -269,10 +269,10 @@ test("navigation_does_not_abort_running_turn", async () => {
   const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "Nav prompt";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
   sse.push(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "turn_started", turn_id: "turn-nav-1", interaction_id: 901, conversation_key: capturedKey })}\n\n`);
@@ -313,10 +313,10 @@ test("two_conversations_stream_in_parallel", async () => {
   await flush();
 
   // Start stream A
-  const ta1 = main.querySelectorAll("textarea")[0];
+  const ta1 = main.all("textarea")[0];
   ta1.value = "Prompt A";
   await ta1.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
   const convA = [...streams.keys()][0];
   streams.get(convA).push(`id: 0\ndata: ${JSON.stringify({ choices: [{ delta: { content: "Alpha-1" } }] })}\n\n`);
@@ -324,17 +324,17 @@ test("two_conversations_stream_in_parallel", async () => {
   assert.ok(main.textContent.includes("Alpha-1"));
 
   // Click "+ New chat" without aborting stream A, then start stream B
-  const newChatBtn = main.querySelectorAll("button").find((b) => b.textContent === "+ New chat");
+  const newChatBtn = main.all("button").find((b) => b.textContent === "+ New chat");
   assert.ok(newChatBtn, "Missing + New chat button");
   globalThis.location.hash = "#/chat";
   await newChatBtn.fire("click");
   await flush();
   assert.equal(signals[0]?.aborted, false, "+ New chat must not abort stream A");
 
-  const ta2 = main.querySelectorAll("textarea")[0];
+  const ta2 = main.all("textarea")[0];
   ta2.value = "Prompt B";
   await ta2.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
   const convB = [...streams.keys()].find((k) => k !== convA);
   assert.ok(convB, "Expected a second conversation key for stream B");
@@ -405,7 +405,7 @@ test("reopen_attaches_from_last_seq", async () => {
   ]);
   assert.ok(main.textContent.includes("First Second Third"), `Unexpected text: ${main.textContent}`);
   assert.ok(!main.textContent.includes("Second Second"), "Duplicate seq must be ignored");
-  const header = main.querySelectorAll("header")[0];
+  const header = main.all("header")[0];
   assert.ok(header.textContent.includes("/repo"), "Header must show saved cwd");
   assert.ok(header.textContent.includes("high"), "Header must show saved effort");
   cleanup();
@@ -428,15 +428,15 @@ test("stop_calls_cancel_endpoint", async () => {
   const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "Stoppable";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
-  const stopBtn = main.querySelectorAll("button").find((b) => b.textContent === "Stop");
+  const stopBtn = main.all("button").find((b) => b.textContent === "Stop");
   assert.ok(stopBtn, "Expected Stop button while streaming");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
   assert.deepEqual(cancelled, ["t-stop"]);
@@ -472,9 +472,9 @@ test("sidebar_shows_running_and_approval_status", async () => {
   await flush();
 
   const findRowDotClass = (key) => {
-    const links = main.querySelectorAll("a").filter((a) => a.className === "chat-session-item");
+    const links = main.all("a").filter((a) => a.className === "chat-session-item");
     const row = links.find((a) => a.getAttribute("href")?.includes(encodeURIComponent(key)));
-    const dotEl = row?.querySelectorAll("span").find((s) => s.className.startsWith("dot"));
+    const dotEl = row?.all("span").find((s) => s.className.startsWith("dot"));
     return dotEl?.className || null;
   };
 
@@ -510,8 +510,8 @@ test("delete_session_confirms_and_calls_api", async () => {
   const cleanup = await renderChat(main, { config, rest: ["chat:del-1"] });
   await flush();
 
-  const header = main.querySelectorAll("header")[0];
-  const delBtn = header.querySelectorAll("button").find((b) => b.textContent === "Delete");
+  const header = main.all("header")[0];
+  const delBtn = header.all("button").find((b) => b.textContent === "Delete");
   assert.ok(delBtn, "Missing Delete button in conversation header");
 
   // First click arms confirmButton without calling API
@@ -523,7 +523,7 @@ test("delete_session_confirms_and_calls_api", async () => {
   await delBtn.fire("click");
   await flush();
   assert.deepEqual(deleted, ["chat:del-1"]);
-  assert.ok(main.querySelectorAll("h1")[0].textContent.includes("New chat"));
+  assert.ok(main.all("h1")[0].textContent.includes("New chat"));
   cleanup();
 });
 
@@ -543,10 +543,10 @@ test("two_sends_in_fresh_chat_preserve_first_turn", async () => {
   const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "First prompt";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
   assert.ok(main.textContent.includes("First prompt"));
@@ -554,7 +554,7 @@ test("two_sends_in_fresh_chat_preserve_first_turn", async () => {
 
   ta.value = "Second prompt";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
   assert.ok(main.textContent.includes("First prompt"), "First user prompt must stay on screen");
@@ -563,11 +563,11 @@ test("two_sends_in_fresh_chat_preserve_first_turn", async () => {
   assert.ok(main.textContent.includes("Reply 2"), "Second assistant reply must appear");
 
   // Switching models after Turn 1/2 must trigger shouldForkOnSend -> "Fork & Send"
-  const modelSelect = main.querySelectorAll("select").find((s) => s.className.includes("chat-model-select"));
+  const modelSelect = main.all("select").find((s) => s.className.includes("chat-model-select"));
   modelSelect.value = "win-cursor";
   await modelSelect.fire("change");
   await flush();
-  const forkBtn = main.querySelectorAll("button").find((b) => b.className.includes("chat-send-btn"));
+  const forkBtn = main.all("button").find((b) => b.className.includes("chat-send-btn"));
   assert.equal(forkBtn.textContent, "Fork & Send");
   cleanup();
 });
@@ -594,8 +594,8 @@ test("reopen_with_pending_and_decided_approvals_renders_one_live_card", async ()
   const cleanup = await renderChat(main, { config, rest: ["chat:app-reopen"] });
   await flush();
 
-  const allowBtns = main.querySelectorAll("button").filter((b) => b.textContent === "Allow once");
-  const rejectBtns = main.querySelectorAll("button").filter((b) => b.textContent === "Reject once");
+  const allowBtns = main.all("button").filter((b) => b.textContent === "Allow once");
+  const rejectBtns = main.all("button").filter((b) => b.textContent === "Reject once");
   assert.equal(allowBtns.length, 1, "Only the live pending approval should render Allow once");
   assert.equal(rejectBtns.length, 1, "Only the live pending approval should render Reject once");
   assert.ok(main.textContent.includes("Old read"));
@@ -618,22 +618,22 @@ test("browse_cwd_updates_header_and_surfaces_save_errors", async () => {
   const cleanup = await renderChat(main, { config, rest: ["chat:cwd-1"] });
   await flush();
 
-  const optionsToggle = main.querySelectorAll("button").find((b) => b.textContent === "Options");
+  const optionsToggle = main.all("button").find((b) => b.textContent === "Options");
   await optionsToggle.fire("click");
-  const browseBtn = main.querySelectorAll("button").find((b) => b.textContent === "Browse…");
+  const browseBtn = main.all("button").find((b) => b.textContent === "Browse…");
   await browseBtn.fire("click");
   await flush();
-  const chooseBtn = main.querySelectorAll("button").find((b) => b.textContent === "Choose this directory");
+  const chooseBtn = main.all("button").find((b) => b.textContent === "Choose this directory");
   await chooseBtn.fire("click");
   await flush();
 
-  const header = main.querySelectorAll("header")[0];
+  const header = main.all("header")[0];
   assert.ok(header.textContent.includes("/new/repo"), "Header must update when Browse picks cwd");
   assert.equal(savedSettings.length, 1);
   assert.equal(savedSettings[0].cwd, "/new/repo");
 
   failSave = true;
-  const effortSelect = main.querySelectorAll("select").find((s) => s.getAttribute("aria-label") === "Reasoning effort");
+  const effortSelect = main.all("select").find((s) => s.getAttribute("aria-label") === "Reasoning effort");
   effortSelect.value = "high";
   await effortSelect.fire("change");
   await flush();
@@ -655,14 +655,14 @@ test("stop_shows_stopping_state_prevents_duplicates_and_renders_calm_stopped", a
   const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "Cancel me";
   await ta.fire("input");
-  const form = main.querySelectorAll("form").at(-1);
+  const form = main.all("form").at(-1);
   await form.fire("submit", { preventDefault() {} });
   await flush();
 
-  const sendBtn = form.querySelectorAll("button").find((b) => b.className.includes("chat-send-btn"));
+  const sendBtn = form.all("button").find((b) => b.className.includes("chat-send-btn"));
   assert.equal(sendBtn.textContent, "Stop");
   assert.equal(sendBtn.disabled, false);
 
@@ -683,7 +683,7 @@ test("stop_shows_stopping_state_prevents_duplicates_and_renders_calm_stopped", a
   await flush();
 
   assert.ok(main.textContent.includes("Stopped"), "Cancelled turn should display calm Stopped text");
-  assert.equal(main.querySelectorAll("p").filter((p) => p.className === "error").length, 0, "Cancelled turn must not render red error");
+  assert.equal(main.all("p").filter((p) => p.className === "error").length, 0, "Cancelled turn must not render red error");
   cleanup();
 });
 
@@ -705,11 +705,11 @@ test("sidebar_clears_stale_active_dot_preserves_focus_and_exposes_sr_status", as
   const cleanup = await renderChat(main, { config, rest: ["chat:sb-1"] });
   await flush();
 
-  const row1Running = main.querySelectorAll("a").find((a) => a.getAttribute("href")?.includes("chat%3Asb-1"));
+  const row1Running = main.all("a").find((a) => a.getAttribute("href")?.includes("chat%3Asb-1"));
   assert.ok(row1Running.textContent.includes("Running"), "Sidebar row must expose Running status text");
 
-  const row2 = main.querySelectorAll("a").find((a) => a.getAttribute("href")?.includes("chat%3Asb-2"));
-  assert.equal(row2.querySelectorAll("span").find((s) => s.className.startsWith("dot")), undefined, "Non-badge live_status completed must not render dot");
+  const row2 = main.all("a").find((a) => a.getAttribute("href")?.includes("chat%3Asb-2"));
+  assert.equal(row2.all("span").find((s) => s.className.startsWith("dot")), undefined, "Non-badge live_status completed must not render dot");
   row2.focus();
   assert.equal(document.activeElement, row2);
 
@@ -719,10 +719,10 @@ test("sidebar_clears_stale_active_dot_preserves_focus_and_exposes_sr_status", as
   sse.close();
   await flush();
 
-  const row1 = main.querySelectorAll("a").find((a) => a.getAttribute("href")?.includes("chat%3Asb-1"));
-  const row1Dot = row1.querySelectorAll("span").find((s) => s.className.startsWith("dot"));
+  const row1 = main.all("a").find((a) => a.getAttribute("href")?.includes("chat%3Asb-1"));
+  const row1Dot = row1.all("span").find((s) => s.className.startsWith("dot"));
   assert.equal(row1Dot, undefined, "Completed open chat must not keep stale is_active dot");
-  const focusedRow2 = main.querySelectorAll("a").find((a) => a.getAttribute("href")?.includes("chat%3Asb-2"));
+  const focusedRow2 = main.all("a").find((a) => a.getAttribute("href")?.includes("chat%3Asb-2"));
   assert.equal(document.activeElement, focusedRow2, "Sidebar re-render must preserve keyboard focus");
   cleanup();
 });
@@ -740,10 +740,10 @@ test("subsequent_live_approval_after_chat_switch_renders_live_card", async () =>
 
   const cleanup1 = await renderChat(main, { config, rest: [] });
   await flush();
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "Approval flow";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
   sse.push(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "permission_request", request_id: "req-1", tool_call_id: "tc-1", title: "Step 1 tool", tool_kind: "execute" })}\n\n`);
@@ -767,7 +767,7 @@ test("subsequent_live_approval_after_chat_switch_renders_live_card", async () =>
   await flush();
 
   // Decide req-1 via UI button
-  const allow1 = main.querySelectorAll("button").find((b) => b.textContent === "Allow once");
+  const allow1 = main.all("button").find((b) => b.textContent === "Allow once");
   assert.ok(allow1, "Expected Allow once button for req-1");
   await allow1.fire("click");
   await flush();
@@ -778,8 +778,8 @@ test("subsequent_live_approval_after_chat_switch_renders_live_card", async () =>
   await flush();
 
   assert.equal(turnStore.get(capturedKey).status, "awaiting_approval");
-  const allowBtns = main.querySelectorAll("button").filter((b) => b.textContent === "Allow once");
-  const rejectBtns = main.querySelectorAll("button").filter((b) => b.textContent === "Reject once");
+  const allowBtns = main.all("button").filter((b) => b.textContent === "Allow once");
+  const rejectBtns = main.all("button").filter((b) => b.textContent === "Reject once");
   assert.equal(allowBtns.length, 1, "New req-2 must render live Allow once button");
   assert.equal(rejectBtns.length, 1, "New req-2 must render live Reject once button");
   assert.ok(main.textContent.includes("Step 2 tool"));
@@ -828,8 +828,8 @@ test("reopen_awaiting_approval_replay_no_notifications_preserves_status_and_card
 
     assert.equal(shown.length, 0, "Replaying [delta, req-old, delta, req-live] must emit zero notifications");
     assert.equal(turnStore.get("chat:reopen-aw").status, "awaiting_approval");
-    assert.equal(main.querySelectorAll("button").filter((b) => b.textContent === "Allow once").length, 1);
-    assert.equal(main.querySelectorAll("button").filter((b) => b.textContent === "Reject once").length, 1);
+    assert.equal(main.all("button").filter((b) => b.textContent === "Allow once").length, 1);
+    assert.equal(main.all("button").filter((b) => b.textContent === "Reject once").length, 1);
     assert.ok(main.textContent.includes("Part A Part B"));
     cleanup();
   } finally {
@@ -850,20 +850,20 @@ test("historical_stopped_turn_renders_stopped_note_and_attachment_only_passes_ti
   const cleanup1 = await renderChat(main, { config, rest: ["chat:hist-stop"] });
   await flush();
 
-  const stoppedNotes = main.querySelectorAll("p").filter((p) => p.className.includes("chat-stopped-note"));
+  const stoppedNotes = main.all("p").filter((p) => p.className.includes("chat-stopped-note"));
   assert.equal(stoppedNotes.length, 1, "Historical stopped turn with partial text must render .chat-stopped-note");
   assert.equal(stoppedNotes[0].textContent, "Stopped");
 
   const sse = createControlledSse(new Map([["x-kotoyose-turn-id", "t-att-title"]]));
   api.chatStream = async () => sse.response;
   // Simulate attachment-only send on existing session with title
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "";
-  const fileInput = main.querySelectorAll("input").find((i) => i.getAttribute("type") === "file");
+  const fileInput = main.all("input").find((i) => i.getAttribute("type") === "file");
   fileInput.files = [{ name: "notes.txt", type: "text/plain", size: 5, text: async () => "hello" }];
   await fileInput.fire("change");
   await flush();
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
   assert.equal(turnStore.get("chat:hist-stop").title, "Saved Attachment Chat", "Attachment-only send must pass chat.sessionTitle to turnStore.start");
@@ -881,10 +881,10 @@ async function runStreamFrames(frames, promptText = "Run") {
   api.chatStream = async () => sse.response;
   const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = promptText;
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
   frames.forEach((f, idx) => sse.push(`id: ${idx}\ndata: ${typeof f === "string" ? f : JSON.stringify(f)}\n\n`));
   sse.push(`id: ${frames.length}\ndata: [DONE]\n\n`);
@@ -902,14 +902,14 @@ test("tool_update_merges_into_call_row", async () => {
     { choices: [{ delta: { content: "All done." } }] },
   ], "Run checks and edit");
 
-  const rows = main.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item"));
+  const rows = main.all("li").filter((li) => li.className.includes("chat-activity-item"));
   assert.equal(rows.length, 2, "tool_call_update must merge into its tool_call row keyed by id");
-  assert.equal(rows.flatMap((li) => li.querySelectorAll("details")).length, 2, "Each tool row must be collapsible");
+  assert.equal(rows.flatMap((li) => li.all("details")).length, 2, "Each tool row must be collapsible");
   assert.ok(rows[0].textContent.includes("$ cargo test --workspace"), "Execute input must render as shell line");
-  assert.ok(rows[0].querySelectorAll("pre").some((p) => p.textContent.includes("test result: ok")), "Output text must render in <pre>");
+  assert.ok(rows[0].all("pre").some((p) => p.textContent.includes("test result: ok")), "Output text must render in <pre>");
   assert.ok(rows[0].textContent.includes("exit 0"), "Exit code must render when present");
-  assert.ok(rows[1].querySelectorAll("div").some((d) => d.className.includes("diff-line--remove") && d.textContent.includes("old_line()")));
-  assert.ok(rows[1].querySelectorAll("div").some((d) => d.className.includes("diff-line--add") && d.textContent.includes("new_line()")));
+  assert.ok(rows[1].all("div").some((d) => d.className.includes("diff-line--remove") && d.textContent.includes("old_line()")));
+  assert.ok(rows[1].all("div").some((d) => d.className.includes("diff-line--add") && d.textContent.includes("new_line()")));
   cleanup();
 
   // Also verify historical path via GET /admin/interactions/{id}/events uses the same row builder
@@ -923,12 +923,12 @@ test("tool_update_merges_into_call_row", async () => {
   });
   const cleanupHist = await renderChat(main, { config, rest: ["chat:hist-tools"] });
   await flush();
-  await main.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle")).fire("click");
+  await main.all("button").find((b) => b.className.includes("chat-events-toggle")).fire("click");
   await flush();
-  const histRows = main.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item"));
+  const histRows = main.all("li").filter((li) => li.className.includes("chat-activity-item"));
   assert.equal(histRows.length, 1, "Historical tool_result must merge into tool_call by payload.id");
   assert.ok(histRows[0].textContent.includes('"path": "Cargo.toml"'), "Non-execute/edit input must render pretty JSON");
-  assert.ok(histRows[0].querySelectorAll("pre").some((p) => p.textContent.includes("[package]")));
+  assert.ok(histRows[0].all("pre").some((p) => p.textContent.includes("[package]")));
   cleanupHist();
   turnStore._resetForTest();
 });
@@ -940,11 +940,11 @@ test("thinking_is_single_block", async () => {
     { choices: [{ delta: { content: "Final answer" } }] },
   ], "Think first");
 
-  const thinkingBlocks = main.querySelectorAll("details").filter((d) => d.className.includes("chat-thinking"));
+  const thinkingBlocks = main.all("details").filter((d) => d.className.includes("chat-thinking"));
   assert.equal(thinkingBlocks.length, 1, "Thinking must render as one collapsible block per turn");
   assert.equal(thinkingBlocks[0].querySelector("summary")?.textContent, "Thinking");
   assert.ok(thinkingBlocks[0].textContent.includes("First thought. Second thought."));
-  assert.equal(main.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item")).length, 0);
+  assert.equal(main.all("li").filter((li) => li.className.includes("chat-activity-item")).length, 0);
   cleanup();
 
   // Also verify historical thinking_delta events collapse into a single Thinking block
@@ -958,13 +958,13 @@ test("thinking_is_single_block", async () => {
   });
   const cleanupHist = await renderChat(main, { config, rest: ["chat:hist-think"] });
   await flush();
-  await main.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle")).fire("click");
+  await main.all("button").find((b) => b.className.includes("chat-events-toggle")).fire("click");
   await flush();
-  const histThinking = main.querySelectorAll("details").filter((d) => d.className.includes("chat-thinking") && !d.hidden);
+  const histThinking = main.all("details").filter((d) => d.className.includes("chat-thinking") && !d.hidden);
   assert.equal(histThinking.length, 1, "Historical thinking_delta events must render as one collapsible block");
   assert.equal(histThinking[0].querySelector("summary")?.textContent, "Thinking");
   assert.ok(histThinking[0].textContent.includes("Hist A Hist B"));
-  assert.equal(main.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item")).length, 0);
+  assert.equal(main.all("li").filter((li) => li.className.includes("chat-activity-item")).length, 0);
   cleanupHist();
   turnStore._resetForTest();
 });
@@ -975,10 +975,10 @@ test("truncated_output_notice", async () => {
     { object: "kotoyose.event", kind: "tool_call_update", id: "tc-trunc", ok: true, summary: "Completed", output: { text: "partial output...", exit_code: 0, truncated: true } },
   ], "Truncate output");
 
-  const rows = main.querySelectorAll("li").filter((li) => li.className.includes("chat-activity-item"));
+  const rows = main.all("li").filter((li) => li.className.includes("chat-activity-item"));
   assert.equal(rows.length, 1);
   assert.match(rows[0].textContent, /truncated/i, "Truncated output must display a truncated notice");
-  assert.ok(rows[0].querySelectorAll("div").some((d) => d.className.includes("notice")), "Truncated notice must use notice helper");
+  assert.ok(rows[0].all("div").some((d) => d.className.includes("notice")), "Truncated notice must use notice helper");
   cleanup();
   turnStore._resetForTest();
 });

@@ -10,7 +10,7 @@ const { el } = await load("core/dom.js");
 const main = el("main");
 document.body.append(main);
 const button = (label, root = main) => {
-  const result = root.querySelectorAll("button").find((item) => item.textContent === label);
+  const result = root.all("button").find((item) => item.textContent === label);
   assert.ok(result, `Missing button: ${label}`);
   return result;
 };
@@ -65,14 +65,14 @@ const cases = {
     const context = { config, rest: [], query: new URLSearchParams(), refresh: async () => {}, counts: {} };
     await renderProviders(main, { ...context, rest: ["connection", "disconnected"] });
     for (const [id, , label] of entries) {
-      const row = main.querySelectorAll("a").find((a) => a.className === "connection-row" &&
+      const row = main.all("a").find((a) => a.className === "connection-row" &&
         a.getAttribute("href").includes(`/connection/${id}`));
-      const chip = row?.querySelectorAll("span").find((item) => item.className?.includes("state-chip"));
+      const chip = row?.all("span").find((item) => item.className?.includes("state-chip"));
       assert.ok(chip?.textContent.startsWith(label), `${id} should show ${label}`);
     }
     assert.match(main.textContent, /last seen 7m ago/);
     assert.match(main.textContent, /child login status timed out/);
-    const detail = document.body.querySelectorAll("aside")[0];
+    const detail = document.body.all("aside")[0];
     assert.match(detail.textContent, /Disconnected · last seen 7m ago/);
     for (const text of ["Workspace folders", ...roots, "Codex sandbox limit", "read-only"]) {
       assert.ok(detail.textContent.includes(text));
@@ -80,7 +80,7 @@ const cases = {
     destroyPeek();
     main.replaceChildren();
     await renderProviders(main, { ...context, rest: ["connection", "waiting"] });
-    assert.ok(document.body.querySelectorAll("aside")[0].textContent.includes(oldVersion));
+    assert.ok(document.body.all("aside")[0].textContent.includes(oldVersion));
     destroyPeek();
 
     for (const render of [renderChildren, renderDashboard]) {
@@ -94,18 +94,18 @@ const cases = {
         // Workspace policy and warnings are part of the child's detail panel.
         main.replaceChildren();
         await render(main, { ...context, rest: ["disconnected"] });
-        const childPanel = document.body.querySelectorAll("aside")[0];
+        const childPanel = document.body.all("aside")[0];
         for (const text of ["Workspace folders", ...roots, "Codex sandbox limit", "read-only", folderWarning, sandboxWarning]) {
           assert.ok(childPanel.textContent.includes(text), text);
         }
         destroyPeek();
         main.replaceChildren();
         await render(main, { ...context, rest: ["child-a"] });
-        for (const text of [oldVersion]) assert.ok(document.body.querySelectorAll("aside")[0].textContent.includes(text));
+        for (const text of [oldVersion]) assert.ok(document.body.all("aside")[0].textContent.includes(text));
         destroyPeek();
         main.replaceChildren();
         await render(main, { ...context, rest: ["child-d"] });
-        assert.ok(document.body.querySelectorAll("aside")[0].textContent.includes("No workspace folders configured"));
+        assert.ok(document.body.all("aside")[0].textContent.includes("No workspace folders configured"));
         destroyPeek();
       }
       if (render === renderDashboard) assert.match(main.textContent, /Quota not shared/);
@@ -156,7 +156,7 @@ const cases = {
     assert.equal(browse.getAttribute("aria-expanded"), "true");
     assert.equal(document.activeElement, button("subDirectory"));
     await document.activeElement.fire("click");
-    const panel = picker.querySelectorAll("section")[0];
+    const panel = picker.all("section")[0];
     assert.equal(document.activeElement, button("Parent directory"));
     await panel.fire("keydown", key("ArrowDown"));
     assert.equal(document.activeElement, button("prompt.mdFile"));
@@ -207,7 +207,7 @@ const cases = {
     };
     api.secrets = async () => ({});
     await renderSecrets(main, { config: {}, refresh: async () => {} });
-    const inputs = main.querySelectorAll("input");
+    const inputs = main.all("input");
     const token = inputs.find((input) => input.getAttribute("aria-label") === "Anthropic auth token");
     const baseUrl = inputs.find((input) => input.getAttribute("aria-label") === "Anthropic base URL");
     assert.equal(token.getAttribute("type"), "password");
@@ -220,7 +220,7 @@ const cases = {
     await button("Clear token").fire("click");
     assert.deepEqual(writes, [{ anthropic_auth_token: "" }]);
     baseUrl.value = "https://new.fixture.invalid";
-    const form = main.querySelectorAll("form")[0];
+    const form = main.all("form")[0];
     await form.fire("submit", { preventDefault() {} });
     assert.deepEqual(writes[1], { anthropic_base_url: "https://new.fixture.invalid" });
     token.value = "fixture-replacement";

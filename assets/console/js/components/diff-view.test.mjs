@@ -52,7 +52,7 @@ test("renders_added_and_removed_lines", () => {
   });
 
   assert.ok(node.textContent.includes("src/<app>.js"));
-  const lines = node.querySelectorAll("div").filter(isDiffLine);
+  const lines = node.all("div").filter(isDiffLine);
   const removed = lines.filter((el) => el.className.includes("diff-line--remove"));
   const added = lines.filter((el) => el.className.includes("diff-line--add"));
   const context = lines.filter((el) => el.className.includes("diff-line--context"));
@@ -64,14 +64,14 @@ test("renders_added_and_removed_lines", () => {
   assert.ok(removed.some((el) => el.textContent.includes("<script>alert(1)</script>")));
   assert.ok(added.some((el) => el.textContent.includes("+") && el.textContent.includes("const b = 3;")));
   assert.ok(added.some((el) => el.textContent.includes("+") && el.textContent.includes("const c = 4;")));
-  assert.ok(removed.every((el) => el.querySelectorAll("span").some((s) => s.className.includes("sr-only") && s.textContent.includes("Removed"))));
-  assert.ok(added.every((el) => el.querySelectorAll("span").some((s) => s.className.includes("sr-only") && s.textContent.includes("Added"))));
+  assert.ok(removed.every((el) => el.all("span").some((s) => s.className.includes("sr-only") && s.textContent.includes("Removed"))));
+  assert.ok(added.every((el) => el.all("span").some((s) => s.className.includes("sr-only") && s.textContent.includes("Added"))));
   assert.equal(
-    lines[0].querySelectorAll("span").filter((s) => s.className.includes("diff-ln")).length,
+    lines[0].all("span").filter((s) => s.className.includes("diff-ln")).length,
     0,
     "Snippet old_text/new_text without file offsets must omit misleading hunk-relative line numbers",
   );
-  assert.equal(node.querySelectorAll("script").length, 0, "Untrusted text must stay textContent");
+  assert.equal(node.all("script").length, 0, "Untrusted text must stay textContent");
 });
 
 test("computeLineDiff collapses unchanged runs > 7 lines keeping 3 context lines", () => {
@@ -93,7 +93,7 @@ test("computeLineDiff collapses unchanged runs > 7 lines keeping 3 context lines
 
   installFakeDom();
   const node = renderDiff({ old_text: oldLines.join("\n"), new_text: newLines.join("\n") });
-  const sepNodes = node.querySelectorAll("div").filter((el) => el.className.includes("diff-line--separator"));
+  const sepNodes = node.all("div").filter((el) => el.className.includes("diff-line--separator"));
   assert.equal(sepNodes.length, 2);
   assert.ok(sepNodes[0].textContent.includes("… 11 unchanged lines"));
 });
@@ -127,9 +127,9 @@ test("falls_back_for_huge_input", () => {
   const hugeNew = Array.from({ length: 2005 }, (_, i) => `new line ${i}`).join("\n");
   const node = renderDiff({ path: "big.txt", old_text: hugeOld, new_text: hugeNew });
 
-  const lineRows = node.querySelectorAll("div").filter(isDiffLine);
+  const lineRows = node.all("div").filter(isDiffLine);
   assert.equal(lineRows.length, 0, "Huge diff must not compute line-by-line LCS rows");
-  const pres = node.querySelectorAll("pre");
+  const pres = node.all("pre");
   assert.equal(pres.length, 2, "Fallback must render separate old and new blocks");
   assert.ok(node.textContent.includes("Old"));
   assert.ok(node.textContent.includes("New"));
@@ -143,15 +143,15 @@ test("renderDiff renders unified diff as-is with colouring and omits absent path
     unified: "@@ -1 +1 @@\n-before\n+after",
   });
 
-  const pathHeaders = node.querySelectorAll("div").filter((el) => el.className.includes("diff-head"));
+  const pathHeaders = node.all("div").filter((el) => el.className.includes("diff-head"));
   assert.equal(pathHeaders.length, 0, "Absent path must not invent a placeholder header");
-  const lines = node.querySelectorAll("div").filter(isDiffLine);
+  const lines = node.all("div").filter(isDiffLine);
   assert.equal(lines.length, 3);
   assert.ok(lines[0].className.includes("diff-line--hunk"));
   assert.ok(lines[1].className.includes("diff-line--remove"));
   assert.ok(lines[2].className.includes("diff-line--add"));
-  assert.equal(lines[1].querySelectorAll("span").find((s) => s.className.includes("diff-code"))?.textContent, "-before");
-  assert.equal(lines[2].querySelectorAll("span").find((s) => s.className.includes("diff-code"))?.textContent, "+after");
+  assert.equal(lines[1].all("span").find((s) => s.className.includes("diff-code"))?.textContent, "-before");
+  assert.equal(lines[2].all("span").find((s) => s.className.includes("diff-code"))?.textContent, "+after");
 });
 
 test("diff-view drops trailing empty line from trailing newline and uses real file line numbers from unified hunks", () => {
@@ -173,10 +173,10 @@ test("diff-view drops trailing empty line from trailing newline and uses real fi
     path: "notes.txt",
     unified: "@@ -3,2 +3,2 @@\n-line three\n+line three (edited)\n reviewed\n",
   });
-  const diffLines = node.querySelectorAll("div").filter(isDiffLine);
+  const diffLines = node.all("div").filter(isDiffLine);
   assert.equal(diffLines.length, 4);
-  const removeOldLn = diffLines[1].querySelectorAll("span").find((s) => s.className.includes("diff-ln--old"));
-  const addNewLn = diffLines[2].querySelectorAll("span").find((s) => s.className.includes("diff-ln--new"));
+  const removeOldLn = diffLines[1].all("span").find((s) => s.className.includes("diff-ln--old"));
+  const addNewLn = diffLines[2].all("span").find((s) => s.className.includes("diff-ln--new"));
   assert.equal(removeOldLn?.textContent, "3");
   assert.equal(addNewLn?.textContent, "3");
 });

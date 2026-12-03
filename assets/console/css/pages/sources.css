@@ -1,0 +1,224 @@
+/* Sources page: js/pages/sources/ */
+
+.sources-notice-slot:empty,
+.sources-list-slot:empty { display: none; }
+
+.sources-list .row-status {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.source-checked { white-space: nowrap; }
+
+.source-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.source-detail-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.source-check-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.source-items-box {
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  overflow: hidden;
+  min-width: 0;
+}
+.source-item-muted { opacity: 0.65; }
+.source-item-removed { color: var(--text-3); }
+
+.source-drafts {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.source-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--page);
+  min-width: 0;
+}
+.source-draft-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.source-draft-summary {
+  margin: 0;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.source-draft-warnings {
+  margin: 0;
+  padding-inline-start: 18px;
+  color: var(--warning);
+  overflow-wrap: anywhere;
+}
+.source-draft-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.source-draft-controls .field { flex: 1 1 180px; }
+.source-draft-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.source-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.source-flow-config,
+.source-flow-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.source-flow-preview:empty,
+.source-catalog-slot:empty,
+.source-skill-conflict:empty,
+.source-conflict-summary:empty { display: none; }
+
+.source-catalog-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--page);
+}
+.source-catalog-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.source-plugin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.source-plugin-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline-soft);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.source-plugin-row.is-disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.source-plugin-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.source-plugin-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.source-preview-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  min-width: 0;
+}
+.source-preview-table { min-width: 440px; }
+.source-col-check { width: 44px; text-align: center; }
+.source-col-name {
+  min-width: 170px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.source-skill-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.source-note-list {
+  margin: 0;
+  padding-inline-start: 18px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.source-local-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.source-flow-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+/* Skills / MCPs 連携バッジ・Installed from・MCP 下書き行 (js/pages/sources/badges.js) */
+.source-chip-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.source-chip {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.source-installed-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.source-installed-label {
+  overflow-wrap: anywhere;
+}
+.source-origin-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.source-origin-link-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.source-origin-link-slot:empty,
+.mcp-drafts-slot:empty { display: none; }
+.mcp-drafts-card .row-status {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}

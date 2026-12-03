@@ -108,11 +108,11 @@ test("buildToolRow renders only present fields, uses div for empty rows, and kee
     input: undefined,
     output: undefined,
   });
-  assert.equal(minimalRow.querySelectorAll("details").length, 0, "Empty row must not render interactive <details>");
-  assert.equal(minimalRow.querySelectorAll("summary").length, 0, "Empty row must not render <summary>");
-  assert.ok(minimalRow.querySelectorAll("div").some((d) => d.className.includes("chat-tool-row") && d.className.includes("is-empty")));
+  assert.equal(minimalRow.all("details").length, 0, "Empty row must not render interactive <details>");
+  assert.equal(minimalRow.all("summary").length, 0, "Empty row must not render <summary>");
+  assert.ok(minimalRow.all("div").some((d) => d.className.includes("chat-tool-row") && d.className.includes("is-empty")));
   assert.ok(minimalRow.textContent.includes("Ping <server>"));
-  assert.equal(minimalRow.querySelectorAll("pre").length, 0, "Absent input/output must not invent blocks");
+  assert.equal(minimalRow.all("pre").length, 0, "Absent input/output must not invent blocks");
   assert.ok(!minimalRow.textContent.includes("exit"), "Absent exit_code must not invent exit label");
 
   const execRow = buildToolRow({
@@ -126,11 +126,11 @@ test("buildToolRow renders only present fields, uses div for empty rows, and kee
     input: { command: "echo '<script>'" },
     output: { text: "<img onerror=alert(1)>", exit_code: 0 },
   });
-  assert.equal(execRow.querySelectorAll("details").length, 1);
+  assert.equal(execRow.all("details").length, 1);
   assert.ok(execRow.textContent.includes("$ echo '<script>'"));
   assert.ok(execRow.textContent.includes("<img onerror=alert(1)>"));
-  assert.equal(execRow.querySelectorAll("img").length, 0);
-  assert.equal(execRow.querySelectorAll("script").length, 0);
+  assert.equal(execRow.all("img").length, 0);
+  assert.equal(execRow.all("script").length, 0);
 });
 
 test("buildToolRow avoids duplicate diff on edit/write when output.diffs is present and labels Changes", () => {
@@ -146,7 +146,7 @@ test("buildToolRow avoids duplicate diff on edit/write when output.diffs is pres
     output: undefined,
   });
   assert.equal(
-    previewRow.querySelectorAll("div").filter((d) => d.className.split(/\s+/).includes("diff-view")).length,
+    previewRow.all("div").filter((d) => d.className.split(/\s+/).includes("diff-view")).length,
     1,
     "Preview before output.diffs must render input diff",
   );
@@ -163,7 +163,7 @@ test("buildToolRow avoids duplicate diff on edit/write when output.diffs is pres
     output: { diffs: [{ path: "src/app.js", old_text: "a = 1", new_text: "a = 2" }] },
   });
   assert.equal(
-    completedRow.querySelectorAll("div").filter((d) => d.className.split(/\s+/).includes("diff-view")).length,
+    completedRow.all("div").filter((d) => d.className.split(/\s+/).includes("diff-view")).length,
     1,
     "Completed edit row with output.diffs must render diff once, not twice",
   );
@@ -194,11 +194,11 @@ test("buildToolRow clamps summary, drops summary matching output.text, and style
     "Header must show input command summary",
   );
   assert.equal(
-    matchingSummaryRow.querySelectorAll("span").filter((s) => s.className.includes("place-tag")).length,
+    matchingSummaryRow.all("span").filter((s) => s.className.includes("place-tag")).length,
     0,
     "kindBadge must not duplicate title when toolKind and title are absent",
   );
-  const runningDot = matchingSummaryRow.querySelectorAll("span").find((s) => s.className.split(/\s+/).includes("dot"));
+  const runningDot = matchingSummaryRow.all("span").find((s) => s.className.split(/\s+/).includes("dot"));
   assert.ok(runningDot.className.includes("ring-positive"), "in_progress must use ring-positive dot");
 
   const longSummary = "word ".repeat(60);
@@ -213,12 +213,12 @@ test("buildToolRow clamps summary, drops summary matching output.text, and style
     input: { path: "a.txt" },
     output: { text: "ok", exit_code: 2 },
   });
-  const summarySpan = longRow.querySelectorAll("span").find((s) => s.className.includes("chat-tool-summary-text"));
+  const summarySpan = longRow.all("span").find((s) => s.className.includes("chat-tool-summary-text"));
   assert.ok(summarySpan && summarySpan.textContent.length < longSummary.length, "Long header summary must be clamped");
-  const unknownDot = longRow.querySelectorAll("span").find((s) => s.className.split(/\s+/).includes("dot"));
+  const unknownDot = longRow.all("span").find((s) => s.className.split(/\s+/).includes("dot"));
   assert.equal(unknownDot.className.trim(), "dot", "Unknown status must use neutral dot, not warning");
   assert.ok(
-    longRow.querySelectorAll("details").some((d) => d.className.includes("is-error")),
+    longRow.all("details").some((d) => d.className.includes("is-error")),
     "Non-zero exit_code must mark row with is-error",
   );
 });
@@ -236,9 +236,9 @@ test("buildToolRow shows path once on edit with output.diffs, strips shell wrapp
     output: { text: "hello" },
   });
   const readSummary = readRow.querySelector("summary");
-  assert.equal(readSummary.querySelectorAll("span").filter((s) => s.className.includes("place-tag")).length, 0, "Case-equal kind badge 'read' for 'Read' must be dropped");
-  assert.ok(readSummary.querySelectorAll("span").some((s) => s.className.includes("chat-tool-path-name") && s.textContent === "notes.txt"));
-  assert.ok(readSummary.querySelectorAll("span").some((s) => s.className.includes("chat-tool-path-dir") && s.textContent === "/tmp/work/"));
+  assert.equal(readSummary.all("span").filter((s) => s.className.includes("place-tag")).length, 0, "Case-equal kind badge 'read' for 'Read' must be dropped");
+  assert.ok(readSummary.all("span").some((s) => s.className.includes("chat-tool-path-name") && s.textContent === "notes.txt"));
+  assert.ok(readSummary.all("span").some((s) => s.className.includes("chat-tool-path-dir") && s.textContent === "/tmp/work/"));
 
   const editRow = buildToolRow({
     id: "e-1",
@@ -250,9 +250,9 @@ test("buildToolRow shows path once on edit with output.diffs, strips shell wrapp
     input: { file_path: "/tmp/work/notes.txt", old_string: "a\n", new_string: "b\n" },
     output: { text: "Updated.", diffs: [{ path: "/tmp/work/notes.txt", old_text: "a\n", new_text: "b\n" }] },
   });
-  const body = editRow.querySelectorAll("div").find((d) => d.className.includes("chat-tool-body"));
-  assert.equal(body.querySelectorAll("div").filter((d) => d.className.includes("chat-tool-path")).length, 0, "Must not repeat path in Input when Changes diff-head shows it");
-  assert.equal(body.querySelectorAll("span").filter((s) => s.className.includes("diff-path")).length, 1);
+  const body = editRow.all("div").find((d) => d.className.includes("chat-tool-body"));
+  assert.equal(body.all("div").filter((d) => d.className.includes("chat-tool-path")).length, 0, "Must not repeat path in Input when Changes diff-head shows it");
+  assert.equal(body.all("span").filter((s) => s.className.includes("diff-path")).length, 1);
 
   const codexRow = buildToolRow({
     id: "c-1",
@@ -268,9 +268,9 @@ test("buildToolRow shows path once on edit with output.diffs, strips shell wrapp
   assert.ok(!codexSummary.textContent.includes("/usr/bin/zsh -lc"), "Header must strip shell wrapper");
   assert.ok(codexSummary.textContent.includes("cat /tmp/work/missing.txt"));
 
-  const moreBtn = codexRow.querySelectorAll("button").find((b) => b.className.includes("chat-tool-more"));
+  const moreBtn = codexRow.all("button").find((b) => b.className.includes("chat-tool-more"));
   assert.ok(moreBtn, "Long output (>20 lines) must render Show more toggle");
-  const outPre = codexRow.querySelectorAll("pre").find((p) => p.className.includes("chat-tool-pre"));
+  const outPre = codexRow.all("pre").find((p) => p.className.includes("chat-tool-pre"));
   assert.ok(!outPre.textContent.includes("out line 25"), "Initial preview must cap at 20 lines");
   await moreBtn.fire("click");
   assert.ok(outPre.textContent.includes("out line 25"), "Clicking Show more must reveal full output");
