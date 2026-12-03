@@ -92,26 +92,13 @@ pub(crate) fn validate(config: &ConfigV2) -> Result<(), DomainError> {
         if alias.timeout_seconds == Some(0) {
             return Err(invalid("timeout must be positive"));
         }
-        for reference in &alias.mcps {
-            if !config.mcps.contains_key(reference) {
-                return Err(invalid("unknown MCP reference"));
-            }
-        }
-        for reference in &alias.prompts {
-            if !config.prompts.contains_key(reference) {
-                return Err(invalid("unknown prompt reference"));
-            }
-        }
-        for reference in &alias.skills {
-            if !config.skills.contains_key(reference) {
-                return Err(invalid("unknown skill reference"));
-            }
-        }
-        for reference in &alias.delegates {
-            if !config.aliases.contains_key(reference) && !config.pools.contains_key(reference) {
-                return Err(invalid("unknown delegate"));
-            }
-        }
+        validate_tool_references(
+            config,
+            &alias.mcps,
+            &alias.prompts,
+            &alias.skills,
+            &alias.delegates,
+        )?;
     }
     for pool in config.pools.values() {
         if pool.candidates.is_empty() {
@@ -191,6 +178,114 @@ fn visit<'a>(
     }
     visiting.remove(name);
     visited.insert(name);
+    Ok(())
+}
+
+fn validate_tool_references(
+    config: &ConfigV2,
+    mcps: &[String],
+    prompts: &[String],
+    skills: &[String],
+    delegates: &[String],
+) -> Result<(), DomainError> {
+    for reference in mcps {
+        if !config.mcps.contains_key(reference) {
+            return Err(invalid("unknown MCP reference"));
+        }
+    }
+    for reference in prompts {
+        if !config.prompts.contains_key(reference) {
+            return Err(invalid("unknown prompt reference"));
+        }
+    }
+    for reference in skills {
+        if !config.skills.contains_key(reference) {
+            return Err(invalid("unknown skill reference"));
+        }
+    }
+    for reference in delegates {
+        if !config.aliases.contains_key(reference) && !config.pools.contains_key(reference) {
+            return Err(invalid("unknown delegate"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> {
+    use crate::resolve::{ADHOC_PREFIX, engine_driver};
+
+    if config
+        .engines
+        .keys()
+        .chain(config.toolsets.keys())
+        .chain(config.places.keys())
+        .any(|name| !valid_slug(name))
+    {
+        return Err(invalid("component names must be slugs"));
+    }
+    if config
+        .aliases
+        .keys()
+        .chain(config.pools.keys())
+        .any(|name| name.starts_with(ADHOC_PREFIX) || name.starts_with("adhoc."))
+    {
+        return Err(invalid("adhoc alias prefix is reserved"));
+    }
+    for (name, engine) in &config.engines {
+        if engine.model.trim().is_empty() || engine.provider.trim().is_empty() {
+            return Err(invalid("engine model and provider cannot be empty"));
+        }
+        if engine.context_window == Some(0) {
+            return Err(invalid("engine context_window must be positive"));
+        }
+        if engine
+            .connections
+            .iter()
+            .any(|name| !config.connections.contains_key(name))
+        {
+            return Err(invalid("unknown engine connection reference"));
+        }
+        let driver = engine_driver(config, name);
+        if !engine.connections.is_empty() && driver.is_none() {
+            return Err(invalid("engine connections must share one driver"));
+        }
+        let steps = driver.map(approval::effort_steps).unwrap_or_default();
+        if engine
+            .effort
+            .iter()
+            .chain(&engine.efforts)
+            .any(|effort| !steps.contains(&effort.as_str()))
+        {
+            return Err(invalid("engine effort must be in driver steps"));
+        }
+    }
+    for toolset in config.toolsets.values() {
+        validate_tool_references(
+            config,
+            &toolset.mcps,
+            &toolset.prompts,
+            &toolset.skills,
+            &toolset.delegates,
+        )?;
+    }
+    for place in config.places.values() {
+        validate_placement(&place.placement())?;
+        if matches!(place.on, Machine::Child(_)) && place.isolation == Isolation::Isolated {
+            return Err(invalid("child place cannot be isolated"));
+        }
+        for path in place.cwd.iter().chain(&place.roots) {
+            normalize_path(path)?;
+        }
+        if let Some(cwd) = &place.cwd
+            && !place.roots.is_empty()
+            && !place
+                .roots
+                .iter()
+                .any(|root| matches!(policy::path_within(cwd, root), Ok(true)))
+        {
+            return Err(invalid("place cwd outside roots"));
+        }
+    }
     Ok(())
 }
 

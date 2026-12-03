@@ -1,9 +1,13 @@
+mod alias_serde;
 pub mod approval;
+pub mod components;
 pub mod config;
 pub mod error;
 pub mod events;
 pub mod policy;
+pub mod resolve;
 mod validation;
+pub use components::*;
 pub use config::*;
 pub use error::DomainError;
 pub use events::*;

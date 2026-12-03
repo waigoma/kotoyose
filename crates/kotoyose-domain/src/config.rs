@@ -1,4 +1,8 @@
-use crate::{DomainError, approval::PresetId};
+use crate::{
+    DomainError,
+    approval::PresetId,
+    components::{Compose, Engine, Place, Toolset},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -14,6 +18,12 @@ pub struct ConfigV2 {
     pub connections: BTreeMap<String, Connection>,
     #[serde(default)]
     pub aliases: BTreeMap<String, Alias>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub engines: BTreeMap<String, Engine>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub toolsets: BTreeMap<String, Toolset>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub places: BTreeMap<String, Place>,
     #[serde(default)]
     pub pools: BTreeMap<String, Pool>,
     #[serde(default)]
@@ -34,6 +44,9 @@ impl Default for ConfigV2 {
             version: 2,
             connections: BTreeMap::new(),
             aliases: BTreeMap::new(),
+            engines: BTreeMap::new(),
+            toolsets: BTreeMap::new(),
+            places: BTreeMap::new(),
             pools: BTreeMap::new(),
             clients: BTreeMap::new(),
             mcps: BTreeMap::new(),
@@ -169,9 +182,12 @@ pub struct Connection {
     pub show_quota: bool,
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(remote = "Self", default, deny_unknown_fields)]
 /// 公開する model と実行ポリシー。cwd の上書きは明示許可と roots の両方が必要。
 pub struct Alias {
+    /// 保存時に使うコンポーネント参照。展開後も保持する。
+    #[serde(skip)]
+    pub compose: Option<Compose>,
     pub connection: String,
     pub model: String,
     pub description: Option<String>,
@@ -297,9 +313,18 @@ impl ConfigV2 {
 
     /// YAML を解析して不変条件も検証する。エラーには入力値を含めない。
     pub fn from_yaml_str(input: &str) -> Result<Self, DomainError> {
-        let config: Self = serde_yaml_ng::from_str(input)
-            .map_err(|_| DomainError::Validation("invalid v2 YAML schema".into()))?;
-        config.validate()?;
+        let mut config: Self = serde_yaml_ng::from_str(input).map_err(|error| {
+            let message = if error.to_string().contains(crate::alias_serde::MIXED_FIELDS) {
+                crate::alias_serde::MIXED_FIELDS
+            } else {
+                "invalid v2 YAML schema"
+            };
+            DomainError::Validation(message.into())
+        })?;
+        crate::validation::validate_components(&config)?;
+        config.materialize()?;
+        config.approval_timeout_seconds()?;
+        crate::validation::validate(&config)?;
         Ok(config)
     }
     /// 検証後に設定を YAML 化する。戻り値は秘密情報を含み得る。
@@ -315,6 +340,12 @@ impl ConfigV2 {
     /// バージョン・参照・循環・実行場所・権限・字句パスを I/O なしで検証する。
     pub fn validate(&self) -> Result<(), DomainError> {
         self.approval_timeout_seconds()?;
+        crate::validation::validate_components(self)?;
+        if self.aliases.values().any(|alias| alias.compose.is_some()) {
+            let mut expanded = self.clone();
+            expanded.materialize()?;
+            return crate::validation::validate(&expanded);
+        }
         crate::validation::validate(self)
     }
 }
