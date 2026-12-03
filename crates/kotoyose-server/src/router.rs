@@ -6,8 +6,8 @@ use tower_http::trace::TraceLayer;
 
 use crate::console;
 use crate::routes::{
-    admin_api, admin_crud, admin_library, admin_login, admin_mcp, admin_providers, chat, children,
-    declaration_bump, health, sessions, sessions_continue,
+    admin_api, admin_crud, admin_library, admin_login, admin_mcp, admin_providers, admin_sources,
+    chat, children, declaration_bump, health, sessions, sessions_continue,
 };
 use crate::state::AppState;
 
@@ -169,6 +169,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/admin/pools/{name}",
             put(admin_crud::put_pool).delete(admin_crud::delete_pool),
         )
+        .route("/admin/sources", get(admin_sources::list))
+        .route("/admin/sources/catalog", post(admin_sources::catalog))
+        .route("/admin/sources/preview", post(admin_sources::preview))
         .route("/admin/mcps", get(admin_mcp::list))
         .route(
             "/admin/mcps/status",

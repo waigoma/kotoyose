@@ -392,6 +392,94 @@ async fn update_rolls_back_when_config_write_fails() {
 }
 
 #[tokio::test]
+async fn update_does_not_resurrect_a_draft_enabled_under_another_name() {
+    let state = state(None);
+    let record = install(
+        &state,
+        &[("alpha", "v1")],
+        vec![draft("srv", "one")],
+        &["srv"],
+    )
+    .await;
+    let name = apply::enable_draft(&state, &record.id, "srv", Some("renamed".into()))
+        .await
+        .unwrap();
+    assert_eq!(name, "renamed");
+
+    // 同じ内容の下書きは別名で有効化済みなので、更新しても下書きに戻らない。
+    let (updated, _) = update(
+        &state,
+        &record.id,
+        &[("alpha", "v2")],
+        vec![draft("srv", "one")],
+        &["srv"],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(updated.drafts.is_empty());
+}
+
+#[tokio::test]
+async fn update_keeps_a_draft_when_the_same_named_mcp_is_not_managed_by_the_source() {
+    let state = state(None);
+    let record = install(&state, &[("alpha", "v1")], vec![], &[]).await;
+    // 利用者が同名・同内容の MCP を自分で登録した。取り込み元の管理下ではないので下書きは消さない。
+    state
+        .config
+        .write()
+        .await
+        .mcps
+        .insert("srv".into(), stdio("one"));
+    let (updated, _) = update(
+        &state,
+        &record.id,
+        &[("alpha", "v2")],
+        vec![draft("srv", "one")],
+        &["srv"],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.drafts.len(), 1);
+}
+
+#[tokio::test]
+async fn update_rolls_back_when_a_library_write_fails_midway() {
+    let state = state(None);
+    let record = install(&state, &[("alpha", "v1"), ("beta", "v1")], vec![], &[]).await;
+    let mut bundle = bundle_of(&[("alpha", "v2"), ("beta", "v2")], vec![]);
+    // Library が拒否する内容 (NUL) を 2 件目に仕込み、ループ途中で失敗させる。
+    bundle.skills[1].files = vec![("SKILL.md".into(), "bad\0content".into())];
+    let err = apply::update(
+        &state,
+        &record.id,
+        resolved(&origin()),
+        bundle,
+        selection(&["alpha", "beta"], &[]),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(skill_text(&state, "alpha").await.contains("v1"));
+    assert!(skill_text(&state, "beta").await.contains("v1"));
+    assert_eq!(load_all(&state).await.unwrap(), vec![record]);
+}
+
+#[tokio::test]
+async fn update_restores_a_missing_non_kept_skill_to_config() {
+    let state = state(None);
+    let record = install(&state, &[("alpha", "v1")], vec![], &[]).await;
+    // 書き込み途中で落ちた状態: レコードはあるが config にスキルが無い。
+    state.config.write().await.skills.remove("alpha");
+    update(&state, &record.id, &[("alpha", "v2")], vec![], &[], None)
+        .await
+        .unwrap();
+    assert!(state.config.read().await.skills.contains_key("alpha"));
+}
+
+#[tokio::test]
 async fn enable_draft_adds_mcp_and_item() {
     let state = state(None);
     let record = install(&state, &[], vec![draft("srv", "one")], &["srv"]).await;

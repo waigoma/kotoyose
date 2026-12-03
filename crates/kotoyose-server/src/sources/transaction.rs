@@ -4,7 +4,8 @@
 //! `commit_config` だけが行う。レコード保存後から config 反映までの間にプロセスが
 //! 落ちると、config に無いスキルを指すレコードが残る。読み出し側は config との
 //! 突き合わせを前提にせず (load_all / owner / forget / update はそのまま動く)、
-//! 更新は欠けたスキルを config へ戻し、forget でレコードごと消せる。
+//! 更新は選び直したスキルを config へ戻す。ただし手元の編集を残す (Keep) スキルは
+//! 書き込みを省くので、config に無ければ戻らない。その場合は forget でレコードごと消せる。
 
 use kotoyose_domain::ConfigV2;
 use kotoyose_sources::model::SourceRecord;

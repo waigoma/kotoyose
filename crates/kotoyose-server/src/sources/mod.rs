@@ -1,6 +1,6 @@
 #![allow(
     dead_code,
-    reason = "Task 9 wires the source use cases into the admin routes"
+    reason = "Task 9b wires the mutating source use cases into the admin routes"
 )]
 
 pub(crate) mod apply;
@@ -8,9 +8,15 @@ pub(crate) mod apply;
 mod apply_tests;
 mod declared;
 mod drafts;
+mod error_map;
+pub(crate) mod listing;
+pub(crate) mod preview;
 mod transaction;
 #[cfg(test)]
 mod update_tests;
+pub(crate) mod view;
+
+pub(crate) use error_map::source_error;
 
 use std::path::Path;
 
@@ -74,6 +80,27 @@ pub(crate) async fn token_for(
     origin: &SourceSpec,
 ) -> Result<Option<Token>, AppError> {
     Ok(token_secret(state, origin).await?.map(Token::new))
+}
+
+/// 取得に使う認証トークンと、エラー文から伏せる値 (解決済みの Secret) の組。
+pub(crate) async fn credential(
+    state: &AppState,
+    origin: &SourceSpec,
+) -> Result<(Option<Token>, Vec<String>), AppError> {
+    let secret = token_secret(state, origin).await?;
+    Ok((secret.clone().map(Token::new), secret.into_iter().collect()))
+}
+
+/// カタログの取得元に対する `credential`。
+pub(crate) async fn catalog_credential(
+    state: &AppState,
+    at: &CatalogLocation,
+) -> Result<(Option<Token>, Vec<String>), AppError> {
+    let origin = match at {
+        CatalogLocation::Github(spec) => SourceSpec::Github(spec.clone()),
+        CatalogLocation::Local(spec) => SourceSpec::Local(spec.clone()),
+    };
+    credential(state, &origin).await
 }
 
 pub(crate) async fn token_secret(

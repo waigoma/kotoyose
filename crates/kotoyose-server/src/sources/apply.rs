@@ -13,12 +13,12 @@ use serde::Deserialize;
 
 #[allow(
     unused_imports,
-    reason = "Task 9 wires the source use cases into the admin routes"
+    reason = "Task 9b wires the mutating source use cases into the admin routes"
 )]
 pub(crate) use super::declared::{clear_declared_origin, set_declared_origin};
 #[allow(
     unused_imports,
-    reason = "Task 9 wires the source use cases into the admin routes"
+    reason = "Task 9b wires the mutating source use cases into the admin routes"
 )]
 pub(crate) use super::drafts::{discard_draft, enable_draft};
 use super::{
@@ -227,7 +227,7 @@ pub(crate) async fn install(
 }
 
 /// Library の現在の内容が記録した digest と異なる管理スキル。文書が無いものは守る内容がないので除く。
-async fn modified_skills(
+pub(crate) async fn modified_skills(
     state: &AppState,
     record: &SourceRecord,
 ) -> Result<BTreeSet<String>, AppError> {
@@ -244,11 +244,22 @@ async fn modified_skills(
     Ok(modified)
 }
 
-/// 有効化済みの MCP と同じ内容の下書きは再登録しない。有効な MCP が編集・削除されていれば下書きを残す。
-fn refresh_drafts(config: &ConfigV2, drafts: Vec<McpDraft>) -> Vec<McpDraft> {
+/// このレコードが有効化した MCP (別名で有効化したものを含む) と同じ内容の下書きは再登録しない。
+/// 有効な MCP が編集・削除されていれば下書きを残す。レコードの管理外の同名 MCP は見ない。
+fn refresh_drafts(
+    config: &ConfigV2,
+    record: &SourceRecord,
+    drafts: Vec<McpDraft>,
+) -> Vec<McpDraft> {
+    let enabled: Vec<_> = record
+        .items
+        .iter()
+        .filter(|item| item.kind == ItemKind::Mcp)
+        .filter_map(|item| config.mcps.get(&item.name))
+        .collect();
     drafts
         .into_iter()
-        .filter(|draft| config.mcps.get(&draft.name) != Some(&draft.server))
+        .filter(|draft| !enabled.contains(&&draft.server))
         .collect()
 }
 
@@ -286,7 +297,11 @@ pub(crate) async fn update(
         .collect();
     let orphans = orphan_names(state, &config, &selection.skills, &owned).await?;
     let skills = select_skills(&config, &bundle, &selection.skills, &owned, &orphans)?;
-    let drafts = refresh_drafts(&config, select_drafts(&bundle, &selection.mcp_drafts)?);
+    let drafts = refresh_drafts(
+        &config,
+        &previous,
+        select_drafts(&bundle, &selection.mcp_drafts)?,
+    );
 
     let keep = |name: &str| local == Some(LocalChanges::Keep) && modified.contains(name);
     let picked: BTreeMap<&str, &SelectedSkill> =
