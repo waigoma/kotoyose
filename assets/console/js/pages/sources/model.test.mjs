@@ -7,7 +7,11 @@ import {
   applyCheckResult,
   applyDraftDiscarded,
   applyDraftEnabled,
+  buildDeclaredOrigin,
   buildOrigin,
+  collectMcpDrafts,
+  DECLARED_ORIGIN_KINDS,
+  declaredOriginFields,
   installBody,
   itemIndex,
   itemRoute,
@@ -20,6 +24,8 @@ import {
   selectionConflicts,
   selectionFromPreview,
   sortSources,
+  sourceById,
+  sourceChipInfo,
   sourceLabel,
   updateBadge,
   updateBody,
@@ -425,4 +431,96 @@ test("itemRoute, sourceLabel, sortSources, and pure state updaters", () => {
 
   const discarded = applyDraftDiscarded(enabled, "b", "d2");
   assert.deepEqual(discarded[0].drafts, []);
+});
+
+test("sourceChipInfo formats kind, version, and update availability", () => {
+  assert.equal(sourceChipInfo(null), null);
+  assert.deepEqual(
+    sourceChipInfo({ source_id: "s1", label: "github:acme/kit/skills@v1.2", version: "v1.2 @ abc1234", update: "available" }),
+    { text: "GitHub · v1.2 @ abc1234", title: "github:acme/kit/skills@v1.2", updateAvailable: true },
+  );
+  assert.deepEqual(
+    sourceChipInfo({ source_id: "s2", label: "npm:@mcp/fs@1.0.0", version: "1.0.0", update: "up_to_date" }),
+    { text: "npm · 1.0.0", title: "npm:@mcp/fs@1.0.0", updateAvailable: false },
+  );
+  assert.deepEqual(
+    sourceChipInfo({ source_id: "s3", label: "local:/opt/skills", version: "sha256:abcd1234", update: null }),
+    { text: "Local · sha256:abcd1234", title: "local:/opt/skills", updateAvailable: false },
+  );
+  assert.deepEqual(
+    sourceChipInfo({ source_id: "s4", label: "marketplace:github:o/cat › tools", version: null, update: "unpinned" }),
+    { text: "Marketplace", title: "marketplace:github:o/cat › tools", updateAvailable: false },
+  );
+});
+
+test("sourceById and collectMcpDrafts extract source metadata and flattened sorted drafts", () => {
+  const sources = [
+    {
+      id: "s2",
+      label: "github:z/repo",
+      drafts: [{ name: "beta", server: { type: "http", url: "https://b.example/mcp" }, warnings: [] }],
+    },
+    {
+      id: "s1",
+      label: "github:a/repo",
+      drafts: [
+        { name: "zeta", server: { type: "stdio", command: "npx", args: ["-y", "z"] }, warnings: ["Needs secret X"] },
+        { name: "alpha", server: { type: "stdio", command: "node", args: ["a.js"] }, warnings: [] },
+      ],
+    },
+  ];
+  assert.equal(sourceById(sources, "s1")?.label, "github:a/repo");
+  assert.equal(sourceById(sources, "missing"), null);
+
+  const drafts = collectMcpDrafts(sources);
+  assert.deepEqual(drafts.map((entry) => [entry.source.id, entry.draft.name, entry.transport, entry.summary]), [
+    ["s1", "alpha", "stdio", "node a.js"],
+    ["s2", "beta", "http", "https://b.example/mcp"],
+    ["s1", "zeta", "stdio", "npx -y z"],
+  ]);
+  assert.deepEqual(collectMcpDrafts(null), []);
+});
+
+test("declaredOriginFields and buildDeclaredOrigin support npm and github origins", () => {
+  assert.deepEqual(DECLARED_ORIGIN_KINDS.map((item) => item.value), ["npm", "github"]);
+
+  assert.deepEqual(declaredOriginFields(null), {
+    kind: "npm",
+    package: "",
+    repo: "",
+    version: "",
+    token_secret: "",
+  });
+  assert.deepEqual(declaredOriginFields({ kind: "npm", package: "@mcp/fs", version: "1.2.3" }), {
+    kind: "npm",
+    package: "@mcp/fs",
+    repo: "",
+    version: "1.2.3",
+    token_secret: "",
+  });
+  assert.deepEqual(
+    declaredOriginFields({ kind: "github", repo: "acme/mcp", reference: "v2.0", token_secret: "gh-tok" }),
+    {
+      kind: "github",
+      package: "",
+      repo: "acme/mcp",
+      version: "v2.0",
+      token_secret: "gh-tok",
+    },
+  );
+
+  assert.deepEqual(
+    buildDeclaredOrigin("npm", { package: "@mcp/fs", version: "1.2.3" }),
+    { kind: "npm", package: "@mcp/fs", version: "1.2.3" },
+  );
+  assert.deepEqual(
+    buildDeclaredOrigin("npm", { package: "@mcp/fs@2.0.0", version: "" }),
+    { kind: "npm", package: "@mcp/fs", version: "2.0.0" },
+  );
+  assert.deepEqual(
+    buildDeclaredOrigin("github", { repo: "https://github.com/acme/mcp", version: "v1.0", token_secret: "gh-tok" }),
+    { kind: "github", repo: "acme/mcp", reference: "v1.0", token_secret: "gh-tok" },
+  );
+  assert.equal(typeof buildDeclaredOrigin("github", { repo: "bad" }).error, "string");
+  assert.equal(typeof buildDeclaredOrigin("local", { path: "/tmp" }).error, "string");
 });

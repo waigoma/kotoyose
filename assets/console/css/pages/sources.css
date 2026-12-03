@@ -181,3 +181,44 @@
   gap: 8px;
   padding-top: 8px;
 }
+
+/* Skills / MCPs 連携バッジ・Installed from・MCP 下書き行 (js/pages/sources/badges.js) */
+.source-chip-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.source-chip {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.source-installed-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.source-installed-label {
+  overflow-wrap: anywhere;
+}
+.source-origin-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.source-origin-link-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.source-origin-link-slot:empty,
+.mcp-drafts-slot:empty { display: none; }
+.mcp-drafts-card .row-status {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}

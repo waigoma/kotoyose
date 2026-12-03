@@ -124,7 +124,8 @@ function itemsSection(source) {
   return formSection({ title: "Items", fields: content });
 }
 
-function draftCard(source, draft, { onDraftEnabled, onDraftDiscarded }) {
+/** 1 件の MCP 下書きカード (Sources 詳細・MCPs ページの有効化フロー共用)。 */
+export function draftCard(source, draft, { onDraftEnabled, onDraftDiscarded }) {
   const status = errorLine();
   const summary = mcpServerSummary(draft.server);
   const warnings = Array.isArray(draft.warnings) ? draft.warnings : [];

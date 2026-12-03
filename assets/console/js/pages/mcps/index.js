@@ -12,6 +12,7 @@ import { listEditor } from "../../components/list-editor.js";
 import { pathText } from "../../components/list.js";
 import { errorLine, notice } from "../../components/states.js";
 import { usageSection } from "../../components/used-by.js";
+import { createMcpDraftsSlot, installedFromSection, loadSourcesData, sourceChip } from "../sources/badges.js";
 import { beginPage, checkAllSlot, chipSlot, errorSlot, lastCheckedSlot, loadStatus, refreshStatus, rowRefreshSlot } from "./status.js";
 
 export const mcpHash = (name) => entityHash("mcps", name);
@@ -271,7 +272,7 @@ function renameMessage(result, name) {
 }
 
 /** The editor panel of one server (or a new one). */
-function editor({ context, name, isNew, server, secrets }) {
+function editor({ context, name, isNew, server, secrets, sourcesData }) {
   const { config, refresh } = context;
   const flash = flashes.get(name) || null;
   flashes.delete(name);
@@ -319,6 +320,16 @@ function editor({ context, name, isNew, server, secrets }) {
       throw error;
     }
   };
+  const sourceView = !isNew && sourcesData ? sourcesData.lookup("mcps", name) : null;
+  const installedFrom = !isNew && sourcesData
+    ? installedFromSection({
+      name,
+      view: sourceView,
+      source: sourceView ? sourcesData.sourceFor(sourceView) : null,
+      secrets,
+      onSaved: () => refresh(),
+    })
+    : null;
   const editorForm = entityForm({
     name: isNew ? null : name,
     renamable: true,
@@ -332,6 +343,7 @@ function editor({ context, name, isNew, server, secrets }) {
       controls.groups,
       checkSection(controls, () => current),
       isNew ? null : secretsSection({ name, config, secrets, isDirty: () => isDirty(), refresh }),
+      installedFrom,
       isNew ? null : usageSection(config, "mcps", name, { singular: "server" }),
     ],
     back: "#/mcps",
@@ -345,8 +357,13 @@ function editor({ context, name, isNew, server, secrets }) {
 
 export async function renderMcps(main, context) {
   const { config } = context;
+  const sourcesData = await loadSourcesData();
+  if (!main.isConnected) return;
   beginPage(Object.keys(config.mcps || {}));
   loadStatus();
+  const draftsSlot = sourcesData
+    ? createMcpDraftsSlot({ initialSources: sourcesData.sources, refresh: context.refresh, main })
+    : null;
   await entityPage(main, context, {
     route: "mcps",
     title: "MCPs",
@@ -361,14 +378,21 @@ export async function renderMcps(main, context) {
     defaults: { type: "stdio" },
     headerActions: [checkAllSlot()],
     listActions: [lastCheckedSlot()],
+    extra: draftsSlot,
     row: (name, server) => ({
       sub: el("span", { class: "mcp-sub" }, pathText(target(server)), errorSlot(name)),
-      meta: [transportChip(server), secretsChip(valueViews(config, name)), chipSlot(name), rowRefreshSlot(name)],
+      meta: [
+        sourceChip(sourcesData?.lookup("mcps", name) || null),
+        transportChip(server),
+        secretsChip(valueViews(config, name)),
+        chipSlot(name),
+        rowRefreshSlot(name),
+      ],
     }),
     badge: (name, server) => el("span", { class: "row-status" }, transportChip(server), chipSlot(name)),
     editor: async ({ name, isNew, value }) => {
       const secrets = await loadSecrets();
-      return editor({ context, name, isNew, server: value, secrets });
+      return editor({ context, name, isNew, server: value, secrets, sourcesData });
     },
   });
 }

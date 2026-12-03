@@ -531,3 +531,118 @@ export function applyDraftDiscarded(sources, sourceId, draftName) {
       : source
   ));
 }
+
+const SOURCE_KIND_LABELS = {
+  github: "GitHub",
+  marketplace: "Marketplace",
+  npm: "npm",
+  local: "Local",
+};
+
+/** Skills / MCPs 一覧のソースチップ表示データを `ItemView` から組み立てる。 */
+export function sourceChipInfo(view) {
+  if (!view || typeof view !== "object") return null;
+  const label = trimText(view.label);
+  const colon = label.indexOf(":");
+  const rawKind = colon > 0 ? label.slice(0, colon) : "";
+  const kindText = Object.hasOwn(SOURCE_KIND_LABELS, rawKind)
+    ? SOURCE_KIND_LABELS[rawKind]
+    : (rawKind || "Source");
+  const version = trimText(view.version);
+  return {
+    text: version ? `${kindText} · ${version}` : kindText,
+    title: label || kindText,
+    updateAvailable: view.update === "available",
+  };
+}
+
+/** ソース一覧から ID に一致する `SourceView` を返す。見つからなければ null。 */
+export function sourceById(sources, id) {
+  if (!id || !Array.isArray(sources)) return null;
+  return sources.find((source) => source?.id === id) || null;
+}
+
+/** 全ソースの MCP 下書きをフラットに集め、名前順で返す (MCPs ページの下書き行用)。 */
+export function collectMcpDrafts(sources) {
+  if (!Array.isArray(sources)) return [];
+  const entries = [];
+  for (const source of sources) {
+    if (!source || !Array.isArray(source.drafts)) continue;
+    const fromLabel = sourceLabel(source);
+    for (const draft of source.drafts) {
+      if (!draft || !draft.name) continue;
+      entries.push({
+        source,
+        draft,
+        sourceLabel: fromLabel,
+        summary: mcpServerSummary(draft.server),
+        transport: draft.server?.type || "stdio",
+      });
+    }
+  }
+  return entries.sort((a, b) => (
+    a.draft.name.localeCompare(b.draft.name)
+    || a.sourceLabel.localeCompare(b.sourceLabel)
+    || String(a.source?.id || "").localeCompare(String(b.source?.id || ""))
+  ));
+}
+
+export const DECLARED_ORIGIN_KINDS = [
+  { value: "npm", label: "npm" },
+  { value: "github", label: "GitHub" },
+];
+
+const EMPTY_DECLARED_FIELDS = {
+  kind: "npm",
+  package: "",
+  repo: "",
+  version: "",
+  token_secret: "",
+};
+
+const DECLARED_FIELD_READERS = {
+  npm: (origin) => ({
+    ...EMPTY_DECLARED_FIELDS,
+    kind: "npm",
+    package: origin.package || "",
+    version: origin.version || "",
+  }),
+  github: (origin) => ({
+    ...EMPTY_DECLARED_FIELDS,
+    kind: "github",
+    repo: origin.repo || "",
+    version: origin.reference || "",
+    token_secret: origin.token_secret || "",
+  }),
+};
+
+/** 宣言済み MCP オリジン (`npm` / `github`) をフォーム初期値へ変換する。 */
+export function declaredOriginFields(origin) {
+  if (!origin || typeof origin !== "object") return { ...EMPTY_DECLARED_FIELDS };
+  const reader = DECLARED_FIELD_READERS[origin.kind];
+  return reader ? reader(origin) : { ...EMPTY_DECLARED_FIELDS };
+}
+
+const DECLARED_ORIGIN_BUILDERS = {
+  npm: (fields) => buildOrigin("npm", {
+    package: fields?.package,
+    version: fields?.version,
+  }),
+  github: (fields) => {
+    const spec = buildOrigin("github", {
+      repo: fields?.repo,
+      reference: fields?.version,
+      token_secret: fields?.token_secret,
+    });
+    if (spec.error) return spec;
+    if (spec.path) return { error: "Declared MCP origins cannot include a folder path." };
+    return spec;
+  },
+};
+
+/** 宣言済み MCP オリジン (`PUT /admin/mcp-origins/{name}`) の `origin` を検証・組み立てる。 */
+export function buildDeclaredOrigin(kind, fields) {
+  const builder = DECLARED_ORIGIN_BUILDERS[kind];
+  if (!builder) return { error: "Declared origin must be npm or GitHub." };
+  return builder(fields || {});
+}
