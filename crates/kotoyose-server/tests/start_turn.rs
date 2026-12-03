@@ -191,7 +191,8 @@ async fn start_turn_compose_requires_admin_policy() {
     request.policy = Some(policy);
     request.owner = "caller".into();
     request.body.selection = Some(TurnSelection::from(ComposeRequest {
-        engine: "opus".into(),
+        model: "claude/claude-opus-5-5".into(),
+        effort: None,
         toolset: None,
         place: "host".into(),
         approval: None,

@@ -57,7 +57,7 @@ async fn check_running_events(pool: StoragePool) {
                 assert_eq!(response.status(), StatusCode::OK);
                 let body = json_body(response).await;
                 let events = body["events"].as_array().unwrap();
-                if events.len() >= 29 {
+                if events.len() >= 30 {
                     break (row.id, events.clone());
                 }
             }
@@ -72,7 +72,7 @@ async fn check_running_events(pool: StoragePool) {
             .iter()
             .map(|event| event["seq"].as_i64().unwrap())
             .collect::<Vec<_>>(),
-        (1..30).collect::<Vec<_>>()
+        (1..31).collect::<Vec<_>>()
     );
 
     reader.abort();

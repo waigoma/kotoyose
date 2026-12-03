@@ -1,4 +1,4 @@
-//! pool の turn でも、セッション許可の読み込みと保存は同じ会話キー (設定上の先頭候補のもの) を使う。
+//! combo の turn でも、セッション許可の読み込みと保存は同じ会話キー (combo を指す alias の固定キー) を使う。
 use async_trait::async_trait;
 use axum::{
     Router,
@@ -8,8 +8,8 @@ use axum::{
 use http_body_util::BodyExt;
 use kotoyose_domain::approval::{PresetId, ToolClass};
 use kotoyose_domain::{
-    Alias, ApprovalDecision, AuthConfig, ConfigV2, Connection, DataPolicy, Driver, Placement, Pool,
-    TurnEvent,
+    Alias, ApprovalDecision, AuthConfig, ComboCandidate, Compose, ConfigV2, Connection, DataPolicy,
+    Driver, Machine, ModelOverride, Place, Placement, Pool, TurnEvent,
 };
 use kotoyose_runtime::{AgentDriver, RuntimeError, TurnRequest, TurnStream};
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
@@ -67,25 +67,45 @@ fn config() -> ConfigV2 {
             show_quota: false,
         },
     );
-    // 候補ごとに別の固定会話キーを持つ pool。
-    for (name, key) in [("ask-a", "key-a"), ("ask-b", "key-b")] {
-        config.aliases.insert(
-            name.into(),
-            Alias {
-                connection: "local".into(),
-                model: name.into(),
-                fixed_conversation_key: Some(key.into()),
-                approval_preset: Some(PresetId::AskAll),
-                ..Alias::default()
-            },
-        );
+    for model in ["claude/ask-a", "claude/ask-b"] {
+        config.models.insert(model.into(), ModelOverride::default());
     }
+    config.places.insert(
+        "host".into(),
+        Place {
+            on: Machine::Host,
+            isolation: Default::default(),
+            cwd: None,
+            roots: Vec::new(),
+            description: None,
+        },
+    );
     config.pools.insert(
         "askpool".into(),
         Pool {
             cooldown_seconds: None,
-            candidates: vec!["ask-a".into(), "ask-b".into()],
+            candidates: ["claude/ask-a", "claude/ask-b"]
+                .map(|model| ComboCandidate {
+                    model: model.into(),
+                    effort: None,
+                })
+                .into(),
             description: None,
+        },
+    );
+    // 候補は combo を指す alias の固定会話キーと承認方針を共有する。
+    config.aliases.insert(
+        "asker".into(),
+        Alias {
+            compose: Some(Compose {
+                model: "askpool".into(),
+                effort: None,
+                toolset: None,
+                place: "host".into(),
+                approval: Some(PresetId::AskAll),
+            }),
+            fixed_conversation_key: Some("key-a".into()),
+            ..Alias::default()
         },
     );
     config.validate().expect("fixture config");
@@ -160,7 +180,8 @@ async fn wait_idle(app: &Router) {
 }
 
 #[tokio::test]
-async fn pool_grants_load_and_save_under_the_first_configured_key_even_when_it_is_cooled_down() {
+async fn combo_grants_load_and_save_under_the_alias_key_even_when_the_first_member_is_cooled_down()
+{
     let driver = Arc::new(Asker {
         seen: Mutex::default(),
     });
@@ -175,19 +196,19 @@ async fn pool_grants_load_and_save_under_the_first_configured_key_even_when_it_i
         drivers,
     );
     let app = build_router(state.clone());
-    // 先頭の候補は cooldown 中。実際に走るのは 2 番目の候補だが、会話キーは先頭のもの。
+    // 先頭の候補は cooldown 中。実際に走るのは 2 番目の候補だが、会話キーは alias のもの。
     state
         .pool_state
         .write()
         .await
-        .entry("askpool/ask-a".into())
+        .entry("local|claude/ask-a".into())
         .or_default()
         .cooldown_until = Some(chrono::Utc::now() + chrono::Duration::seconds(60));
     let turn = || {
         request(
             "POST",
             "/admin/chat/completions",
-            json!({"model":"askpool","stream":true,"messages":[{"role":"user","content":"hi"}]}),
+            json!({"model":"asker","stream":true,"messages":[{"role":"user","content":"hi"}]}),
         )
     };
 
@@ -216,7 +237,7 @@ async fn pool_grants_load_and_save_under_the_first_configured_key_even_when_it_i
         }
     };
     assert_eq!(saved("key-a").await, vec!["execute".to_owned()]);
-    assert!(saved("key-b").await.is_empty());
+    assert!(saved("adhoc:claude/ask-b/-/host").await.is_empty());
 
     // 次の turn は同じキーから読み、同じ操作を再度尋ねない。
     start(&app, turn()).await;

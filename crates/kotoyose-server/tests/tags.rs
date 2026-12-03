@@ -21,8 +21,8 @@ const FIXTURE: &str = "
 version: 2
 connections:
   cli: {driver: claude, on: local, auth: {kind: subscription}}
-engines:
-  opus: {provider: claude, model: original}
+models:
+  claude/original: {}
 places:
   host: {on: host}
 mcps:
@@ -37,7 +37,7 @@ toolsets:
   coding: {mcps: [github], prompts: [review], skills: [git]}
   spare: {}
 aliases:
-  dev: {compose: {engine: opus, place: host, toolset: coding}}
+  dev: {compose: {model: claude/original, place: host, toolset: coding}}
 ";
 
 fn new_state() -> Arc<AppState> {

@@ -94,8 +94,8 @@ version: 2
 connections:
   local: {driver: openai, auth: {kind: local_llm, base_url: 'http://localhost:9'}}
   gpu: {driver: openai, auth: {kind: local_llm, base_url: 'http://localhost:9'}, on: 'child:gpu'}
-engines:
-  fast: {provider: openai, model: m-fast, cost: low, efforts: [low, high]}
+models:
+  openai/m-fast: {cost: low, efforts: [low, high]}
 places:
   host: {on: host, cwd: ROOT/a, roots: [ROOT]}
   cloud: {on: 'child:gpu', roots: [/srv]}
@@ -103,19 +103,20 @@ toolsets:
   coding:
     approval: edit-auto-ask
     delegates: [worker, reader, group, remote, writer, looker]
-    team: {engines: [fast], toolsets: [coding, ro], places: [host], max_approval: edit-auto-ask}
+    team: {models: [openai/m-fast], toolsets: [coding, ro], places: [host], max_approval: edit-auto-ask}
   ro: {approval: read-only}
   work: {approval: edit-auto-ask}
 aliases:
-  boss: {compose: {engine: fast, toolset: coding, place: host}}
+  boss: {compose: {model: openai/m-fast, toolset: coding, place: host}}
   worker: {connection: local, model: m-worker, surface: write}
   reader: {connection: local, model: m-reader}
   idler: {connection: local, model: m-idle}
   remote: {connection: gpu, model: m-remote, place: 'child:gpu', surface: write}
-  writer: {compose: {engine: fast, toolset: work, place: host}}
-  looker: {compose: {engine: fast, toolset: ro, place: host}}
+  writer: {compose: {model: openai/m-fast, toolset: work, place: host}}
+  looker: {compose: {model: openai/m-fast, toolset: ro, place: host}}
+  group: {compose: {model: grp, toolset: work, place: host}}
 pools:
-  group: {candidates: [worker, reader]}
+  grp: {candidates: [{model: openai/m-fast}]}
 clients:
   caller: {aliases: [worker, idler], places: [local], max_surface: write}
 ";
@@ -247,7 +248,8 @@ fn named(name: &str, task: &str) -> AgentCall {
 
 fn compose(toolset: Option<&str>, approval: Option<kotoyose_domain::approval::PresetId>) -> Target {
     Target::Compose(ComposeRequest {
-        engine: "fast".into(),
+        model: "openai/m-fast".into(),
+        effort: None,
         toolset: toolset.map(Into::into),
         place: "host".into(),
         approval,
@@ -411,9 +413,9 @@ async fn list_shows_cards_with_efforts_and_the_team_frame() {
         json!(["none", "minimal", "low", "medium", "high"])
     );
     assert_eq!(listed["team"]["max_approval"], "edit-auto-ask");
-    assert_eq!(listed["team"]["engines"][0]["name"], "fast");
+    assert_eq!(listed["team"]["models"][0]["model_ref"], "openai/m-fast");
     assert_eq!(
-        listed["team"]["engines"][0]["efforts"],
+        listed["team"]["models"][0]["efforts"],
         json!(["low", "high"])
     );
     assert_eq!(
@@ -433,15 +435,16 @@ async fn compose_within_frame_runs_adhoc_child_and_mirrors_compose() {
     let result = h.ask(&parent.caller(), call).await.unwrap();
     assert_eq!(result["text"], "ok:compose me");
     let request = &h.script.requests()[0];
-    assert_eq!(request.alias_name, "adhoc:fast/ro/host");
+    assert_eq!(request.alias_name, "adhoc:openai/m-fast/ro/host");
     let events = events_of(&parent.turn).await;
     match &events[0] {
         TurnEvent::SubagentProgress { alias, compose, .. } => {
-            assert_eq!(alias, "fast");
+            assert_eq!(alias, "openai/m-fast");
             assert_eq!(
                 compose.as_ref().unwrap(),
                 &ComposeRequest {
-                    engine: "fast".into(),
+                    model: "openai/m-fast".into(),
+                    effort: None,
                     toolset: Some("ro".into()),
                     place: "host".into(),
                     approval: Some(kotoyose_domain::approval::PresetId::ReadOnly),
@@ -453,7 +456,8 @@ async fn compose_within_frame_runs_adhoc_child_and_mirrors_compose() {
     // 枠の外と、枠より緩い承認は断る。
     let outside = AgentCall {
         target: Target::Compose(ComposeRequest {
-            engine: "fast".into(),
+            model: "openai/m-fast".into(),
+            effort: None,
             toolset: None,
             place: "cloud".into(),
             approval: None,
@@ -778,14 +782,10 @@ async fn cwd_outside_place_roots_is_refused() {
     // `..` で root の外へ出る指定も、正規化したうえで断る。
     let up = at(named("writer", "x"), &format!("{}/../..", h.dir("a")));
     assert!(error(h.ask(&caller, up).await).ends_with("is outside the place roots"));
-    // Place を持たない旧 alias や pool は cwd を受け付けない。
+    // Place を持たない旧 alias は cwd を受け付ける場所が無い。
     assert_eq!(
         error(h.ask(&caller, at(named("worker", "x"), &h.dir("a"))).await),
         "worker has no place with folder roots; cwd is not accepted"
-    );
-    assert_eq!(
-        error(h.ask(&caller, at(named("group", "x"), &h.dir("a"))).await),
-        "group has no place with folder roots; cwd is not accepted"
     );
     // roots の内側なら通り、子には正規化した cwd が渡る。
     h.ask(&caller, at(named("writer", "in"), &h.dir("b")))
@@ -816,7 +816,7 @@ async fn effort_is_checked_against_the_target_and_passed_on() {
     };
     assert_eq!(
         error(h.ask(&caller, with(composed, "max")).await),
-        "effort \"max\" is not offered by fast; choose one of: low, high"
+        "effort \"max\" is not offered by openai/m-fast; choose one of: low, high"
     );
     assert_eq!(
         error(h.ask(&caller, with(named("group", "x"), "low")).await),

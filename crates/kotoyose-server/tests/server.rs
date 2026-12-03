@@ -121,11 +121,46 @@ fn fixture() -> ConfigV2 {
             ..Alias::default()
         },
     );
+    // combo は client の aliases に書けず、alias 経由でだけ呼べる。
+    for model in ["openai/fast-model", "openai/slow-model"] {
+        config
+            .models
+            .insert(model.into(), kotoyose_domain::ModelOverride::default());
+    }
+    config.places.insert(
+        "host".into(),
+        kotoyose_domain::Place {
+            on: kotoyose_domain::Machine::Host,
+            isolation: Default::default(),
+            cwd: None,
+            roots: Vec::new(),
+            description: None,
+        },
+    );
     config.pools.insert(
-        "bundle".into(),
+        "bundle-combo".into(),
         Pool {
-            candidates: vec!["fast".into(), "slow".into()],
+            candidates: ["openai/fast-model", "openai/slow-model"]
+                .map(|model| kotoyose_domain::ComboCandidate {
+                    model: model.into(),
+                    effort: None,
+                })
+                .into(),
             ..Pool::default()
+        },
+    );
+    config.aliases.insert(
+        "bundle".into(),
+        Alias {
+            compose: Some(kotoyose_domain::Compose {
+                model: "bundle-combo".into(),
+                effort: None,
+                toolset: None,
+                place: "host".into(),
+                // client の上限は Read。既定の編集系 preset では一覧に出ない。
+                approval: Some(kotoyose_domain::approval::PresetId::ReadOnly),
+            }),
+            ..Alias::default()
         },
     );
     config.validate().expect("fixture config");
@@ -381,7 +416,7 @@ async fn client_api_key_scopes_models_and_sessions() {
         admin(
             "PUT",
             "/admin/clients/wide",
-            Some(client_body(&["bundle"], &[])),
+            Some(client_body(&["bundle", "fast", "slow"], &[])),
             true,
         ),
     )
@@ -429,6 +464,29 @@ async fn client_api_key_scopes_models_and_sessions() {
         model_ids(&wide_models),
         BTreeSet::from(["bundle".into(), "fast".into(), "slow".into()])
     );
+    // combo の名前そのものは呼べず、client の aliases にも書けない。
+    let direct = Request::builder()
+        .method("POST")
+        .uri("http://localhost/v1/chat/completions")
+        .header("authorization", format!("Bearer {wide_token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"model": "bundle-combo", "messages": [{"role": "user", "content": "hi"}]})
+                .to_string(),
+        ))
+        .expect("request");
+    assert_eq!(send(&app, direct).await.status(), StatusCode::NOT_FOUND);
+    let listed = send(
+        &app,
+        admin(
+            "PUT",
+            "/admin/clients/combo",
+            Some(client_body(&["bundle-combo"], &[])),
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(listed.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     seed(&state, "narrow-key", "conv-narrow", "only-narrow").await;
     seed(&state, "wide-key", "conv-wide", "only-wide").await;
@@ -884,7 +942,7 @@ async fn session_settings_put_validates_and_delete_clears_settings() {
             before["settings"],
             json!({
                 "cwd":"/unchecked/../cwd","reasoning_effort":"max",
-                "project":null,"alias":null,"engine":null,"toolset":null,
+                "project":null,"alias":null,"model":null,"toolset":null,
                 "place":null,"approval":null,"approval_grants":[]
             })
         );
@@ -899,7 +957,7 @@ async fn session_settings_put_validates_and_delete_clears_settings() {
             after["settings"],
             json!({
                 "cwd":null,"reasoning_effort":null,
-                "project":null,"alias":null,"engine":null,"toolset":null,
+                "project":null,"alias":null,"model":null,"toolset":null,
                 "place":null,"approval":null,"approval_grants":[]
             })
         );

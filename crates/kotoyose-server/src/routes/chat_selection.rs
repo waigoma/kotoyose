@@ -7,7 +7,9 @@ use axum::http::StatusCode;
 use kotoyose_domain::{
     ConfigV2,
     delegation::ComposeRequest,
-    resolve::{Combination, adhoc_alias_name, combination_alias, is_combo_name},
+    resolve::{
+        Combination, adhoc_alias_name, combination_alias, is_combo_name, model_offers_effort,
+    },
 };
 use kotoyose_protocol::{ChatCompletionRequest, TurnSelection};
 
@@ -114,6 +116,13 @@ fn compose(
         return Ok((name, composition));
     }
     let effort = selection.effort.as_deref().or(reasoning_effort);
+    if let Some(effort) = effort
+        && !model_offers_effort(config, model, effort)
+    {
+        return Err(unprocessable(format!(
+            "effort '{effort}' is not offered by model '{model}'"
+        )));
+    }
     let combination = Combination {
         model,
         effort,
