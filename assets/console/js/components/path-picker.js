@@ -9,7 +9,6 @@ import { el } from "../core/dom.js";
  * @param {(path: string) => Promise<object>} [options.loader] lists one path as `{ current, parent, entries }` (or
  *   `directories` / `files`; `truncated` adds a note). Defaults to the host's file browser.
  * @param {{ label: string, path: string }|null} [options.recover] the recovery button, or null to show the error alone
- * @param {"input"|"place"} [options.mode] layout and initial path for the browser
  * @param {(path: string) => unknown} [options.onChoose] handle selection outside the picker
  * @param {string} [options.chooseLabel] label for selecting the current directory
  * @param {(path: string, reload: (path: string) => Promise<void>|undefined) => HTMLElement} [options.folderActions]
@@ -17,7 +16,16 @@ import { el } from "../core/dom.js";
  * @param {string} [options.title] the panel's accessible name, which says whose folders it lists
  * @param {string} [options.browseWhere] where the folders are, for the button's name: "Browse <browseWhere> for <label>"
  */
-export function pathPicker(input, {
+export function pathPicker(input, options) {
+  return createPathPicker(input, { ...options, mode: "input" });
+}
+
+export function placePathPicker({ onChoose, ...options } = {}) {
+  if (typeof onChoose !== "function") throw new TypeError("placePathPicker requires onChoose to be a function");
+  return createPathPicker(null, { ...options, directories: true, mode: "place", onChoose });
+}
+
+function createPathPicker(input, {
   directories = false, start = "", loader = (path) => api.browse(path),
   onChoose = null, chooseLabel = "Choose this directory", mode = "input", folderActions = null,
   recover = { label: "Go to home directory", path: "~" }, title = "Server file browser", browseWhere = "server paths",

@@ -18,6 +18,10 @@ import { tagControls } from "./tag-controls.js";
 // The tag view (filter, grouping, sort) of each collection page, kept while the page is redrawn.
 const tagViews = new Map();
 
+export function resetTagViews() {
+  tagViews.clear();
+}
+
 /** The notice a save passes to `refresh`; entityForm shows it next to the save button. */
 export const SAVED = "Saved.";
 

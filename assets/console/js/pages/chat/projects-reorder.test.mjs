@@ -11,3 +11,14 @@ test("pinned moves reserve positions for their neighbors in either direction", (
   assert.deepEqual(positions(0, -1), []);
   assert.deepEqual(positions(2, 1), [[2, 4]]);
 });
+
+test("pinned moves with duplicate positions swap exactly one neighbor", () => {
+  const projects = ["a", "b", "c"].map((name) => ({ name, position: 0 }));
+  for (const [index, direction, expected] of [[0, 1, "bac"], [2, -1, "acb"], [1, -1, "bac"]]) {
+    const positions = new Map(model.pinnedPositionChanges(projects, index, direction)
+      .map(({ project, position }) => [project, position]));
+    const order = [...projects].sort((a, b) => (positions.get(a) ?? a.position) - (positions.get(b) ?? b.position)
+      || a.name.localeCompare(b.name));
+    assert.equal(order.map(({ name }) => name).join(""), expected);
+  }
+});

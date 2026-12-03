@@ -29,7 +29,7 @@ const projectPosition = (project) => (
 
 /**
  * セッション一覧をプロジェクト単位にまとめる。
- * 順序: ピン留め済みプロジェクト (position 昇順) → その他プロジェクト (最新セッション時刻降順) → "No project"。
+ * ピン留めは position 昇順、その他は最新セッション時刻の降順で、末尾に "No project" を置く。
  */
 export function groupSessions(sessions = [], projects = []) {
   const projectList = Array.isArray(projects) ? projects.filter((p) => p && str(p.name)) : [];
@@ -67,17 +67,18 @@ export function groupSessions(sessions = [], projects = []) {
     || compareText(a.project.name, b.project.name)
   ));
 
-  const groups = [...pinned, ...others].map(({ project, sessions: list }) => ({
+  const toGroup = ({ project, sessions: list }) => ({
     project,
     title: str(project.label) || project.name,
     subtitle: projectSubtitle(project),
     sessions: list,
-  }));
+  });
+  const unpinned = others.map(toGroup);
 
   if (unassigned.length > 0) {
-    groups.push({ project: null, title: NO_PROJECT_TITLE, subtitle: null, sessions: unassigned });
+    unpinned.push({ project: null, title: NO_PROJECT_TITLE, subtitle: null, sessions: unassigned });
   }
-  return groups;
+  return { pinned: pinned.map(toGroup), unpinned };
 }
 
 /** プロジェクトの既定値から新規チャット用の Partial<Selection> を組み立てる。 */

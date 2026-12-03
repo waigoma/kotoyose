@@ -91,6 +91,7 @@ async function runForkTurn(chat, rawText) {
     chat.sessionLastModel = fields.model;
     const { mode, alias, engine, place } = selection;
     chat.lastRunTarget = { mode, name: alias ?? engine, place };
+    savePreferredModel(alias ?? engine);
     chat.resetSettingsBaseline(selection);
     chat.sessionTitle = title;
     chat.sessionCustomTitle = null;

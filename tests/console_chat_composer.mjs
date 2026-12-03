@@ -680,7 +680,14 @@ composerTest("fork preview preserves edits to the next draft", async () => {
   await ta.fire("input");
   await attach("next.txt");
   resolvePreview({ handoff_summary: "Context" });
-  await sending;
+  const savedModels = [];
+  globalThis.sessionStorage = { setItem: (_key, name) => savedModels.push(name) };
+  try {
+    await sending;
+    assert.deepEqual(savedModels, ["fast"]);
+  } finally {
+    delete globalThis.sessionStorage;
+  }
   assert.equal(ta.value, "Next draft");
   assert.match(sent, /sent\.txt/);
   assert.doesNotMatch(sent, /next\.txt|Next draft/);
@@ -711,3 +718,33 @@ composerTest("folder chip shows its basename and keeps the accessible path", asy
   const input = main.querySelectorAll("input").find((node) => node.getAttribute("aria-label") === "Folder path");
   assert.equal(input.getAttribute("placeholder"), "Type a path");
 }, { engine: "sol", place: "win", cwd: "C:/parent/old" }, "adhoc:sol/-/win");
+
+composerTest("page scroll dismisses the desktop selection popup and removes its listener", async () => {
+  const page = new EventTarget();
+  let sheet = false;
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => sheet ? "1" : "" });
+  const remove = [];
+  globalThis.addEventListener = page.addEventListener.bind(page);
+  globalThis.removeEventListener = (...args) => {
+    remove.push(args[0]);
+    page.removeEventListener(...args);
+  };
+  try {
+    const trigger = chip("engine");
+    await trigger.click();
+    page.dispatchEvent(new Event("scroll"));
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    assert.equal(document.activeElement, trigger);
+    assert.ok(remove.includes("scroll"));
+
+    sheet = true;
+    await trigger.click();
+    page.dispatchEvent(new Event("scroll"));
+    assert.equal(trigger.getAttribute("aria-expanded"), "true");
+    await trigger.click();
+  } finally {
+    delete globalThis.getComputedStyle;
+    delete globalThis.addEventListener;
+    delete globalThis.removeEventListener;
+  }
+});

@@ -65,22 +65,27 @@ function enginePicker(chat, apply) {
   };
 }
 
+function radioPicker(title, options) {
+  return { content: el("div", { role: "radiogroup", "aria-label": title }, options) };
+}
+
 const PICKERS = {
   engine: enginePicker,
   toolset({ catalog, selection }, apply) {
     if (selection.mode === SELECTION_MODE.ALIAS) {
-      return [option(chipLabels(selection, catalog).toolset, true, null, { disabled: true })];
+      return radioPicker(TITLES.toolset, [option(chipLabels(selection, catalog).toolset, true, null, { disabled: true })]);
     }
-    return [option("No toolset", !selection.toolset, () => apply(chooseToolset, null)),
-      ...(catalog.toolsets ?? []).map(({ name }) => option(name, selection.toolset === name, () => apply(chooseToolset, name)))];
+    return radioPicker(TITLES.toolset, [option("No toolset", !selection.toolset, () => apply(chooseToolset, null)),
+      ...(catalog.toolsets ?? []).map(({ name }) => option(name, selection.toolset === name, () => apply(chooseToolset, name)))]);
   },
   place({ catalog, selection }, apply) {
-    return (catalog.places ?? []).map(({ name }) => option(name, selection.place === name, () => apply(choosePlace, name)));
+    return radioPicker(TITLES.place, (catalog.places ?? [])
+      .map(({ name }) => option(name, selection.place === name, () => apply(choosePlace, name))));
   },
   folder: folderPicker,
   approval({ catalog, selection }, apply) {
-    return allowedPresets(catalog)
-      .map(({ id, label }) => option(label, selection.approval === id, () => apply(chooseApproval, id)));
+    return radioPicker(TITLES.approval, allowedPresets(catalog)
+      .map(({ id, label }) => option(label, selection.approval === id, () => apply(chooseApproval, id))));
   },
 };
 
@@ -90,10 +95,18 @@ export function mountSelectionRow(chat, onChange) {
   const chips = {};
   let active = null;
 
+  function isSheet(panel) {
+    return globalThis.getComputedStyle?.(panel)?.getPropertyValue("--chat-popup-sheet").trim() === "1";
+  }
+
+  function onPageScroll() {
+    if (active && !isSheet(active.panel)) close();
+  }
+
   function positionPopup() {
     const { panel, slot } = active;
     // CSS owns the mobile breakpoint and switches the popup to a fixed bottom sheet.
-    if (globalThis.getComputedStyle?.(panel)?.getPropertyValue("--chat-popup-sheet").trim() === "1") {
+    if (isSheet(panel)) {
       panel.style.removeProperty("left");
       return;
     }
@@ -127,6 +140,7 @@ export function mountSelectionRow(chat, onChange) {
     active = null;
     document.removeEventListener("pointerdown", onOutsidePointer, true);
     globalThis.removeEventListener?.("resize", positionPopup);
+    globalThis.removeEventListener?.("scroll", onPageScroll);
     panel.remove();
     chip.setAttribute("aria-expanded", "false");
     return chip;
@@ -146,9 +160,7 @@ export function mountSelectionRow(chat, onChange) {
       close();
       return onChange(next);
     };
-    const options = PICKERS[key](chat, apply);
-    const { initialFocus, placement } = options;
-    const content = options.content ?? el("div", { role: "radiogroup", "aria-label": TITLES[key] }, options);
+    const { initialFocus, placement, content } = PICKERS[key](chat, apply);
     const panel = el("div", { class: "chat-selection-popup", role: "dialog", "aria-label": TITLES[key], tabindex: "-1" },
       el("strong", {}, TITLES[key]), content);
     panel.addEventListener("keydown", (event) => {
@@ -177,6 +189,7 @@ export function mountSelectionRow(chat, onChange) {
     positionPopup();
     document.addEventListener("pointerdown", onOutsidePointer, true);
     globalThis.addEventListener?.("resize", positionPopup);
+    globalThis.addEventListener?.("scroll", onPageScroll);
     chip.setAttribute("aria-expanded", "true");
     const enabled = Array.from(panel.querySelectorAll("button")).filter((button) => !button.disabled);
     (initialFocus ?? panel.querySelector("input") ?? enabled.find((button) => button.getAttribute("aria-checked") === "true") ?? enabled[0] ?? panel).focus();

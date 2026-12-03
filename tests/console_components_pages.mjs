@@ -2,7 +2,7 @@
 // the toolset save, and the place form that hides isolation for a child machine.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { test } from "node:test";
+import { beforeEach, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { flush, installFakeDom } from "./support/fake-dom.mjs";
 
@@ -14,6 +14,8 @@ const root = process.argv[2] || join(process.cwd(), "assets/console");
 const load = (module) => import(pathToFileURL(join(root, "js", module)));
 const { api, ApiError } = await load("core/api.js");
 const { el } = await load("core/dom.js");
+const { resetTagViews } = await load("components/entity-page.js");
+beforeEach(resetTagViews);
 const { destroyPeek } = await load("components/peek.js");
 const { NAV_GROUPS, renderSidebar } = await load("components/nav.js");
 const { renderEngines } = await load("pages/engines/index.js");
@@ -685,8 +687,6 @@ test("tag_chips_wrap_and_multi_select: chips sit in a wrapping .chips row; only 
   await button("prod", main).fire("click");
   await button("db", main).fire("click");
   assert.deepEqual(row.querySelectorAll("button").map((node) => node.getAttribute("aria-pressed")), ["true", "true"], "chips multi-select");
-  await button("prod", main).fire("click");
-  await button("db", main).fire("click");
 });
 
 test("tag_view_survives_opening_an_entry: the filter, grouping and sort come back after the page redraws", async () => {

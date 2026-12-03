@@ -4,6 +4,7 @@ import { installFakeDom, flush } from "./support/fake-dom.mjs";
 import { api } from "../assets/console/js/core/api.js";
 import { el } from "../assets/console/js/core/dom.js";
 import { renderChat } from "../assets/console/js/pages/chat/index.js";
+import { mountSidebar } from "../assets/console/js/pages/chat/sidebar.js";
 
 installFakeDom();
 globalThis.location = { hash: "#/chat" };
@@ -100,6 +101,12 @@ test("move_session_to_project_patches_settings", async (t) => {
 test("drawer closes with Escape, close control and backdrop and returns focus", async (t) => {
   const main = await setup(t);
   const toggle = button(main, "Chats");
+  const stage = byClass(main, "section", "chat-stage");
+  const header = el("header");
+  const alreadyInert = el("section");
+  alreadyInert.inert = true;
+  document.body.append(header, alreadyInert);
+  t.after(() => { header.remove(); alreadyInert.remove(); });
   for (const dismiss of [
     () => document.fire("keydown", { key: "Escape", preventDefault() {} }),
     () => button(main, "Close chats")?.click(),
@@ -107,7 +114,13 @@ test("drawer closes with Escape, close control and backdrop and returns focus", 
   ]) {
     await toggle.click();
     assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    assert.equal(stage.inert, true);
+    assert.equal(header.inert, true);
+    assert.ok(!main.querySelector("aside").inert);
     await dismiss();
+    assert.equal(stage.inert, false);
+    assert.equal(header.inert, false);
+    assert.equal(alreadyInert.inert, true);
     assert.equal(toggle.getAttribute("aria-expanded"), "false");
     assert.equal(document.activeElement, toggle);
   }
@@ -156,4 +169,17 @@ test("Escape in a project dialog keeps the drawer open and new chat focuses the 
   await button(main, "+ New chat").click();
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
   assert.equal(document.activeElement, main.querySelector("textarea"));
+});
+
+test("moving a chat during loading shows a standard inline error", () => {
+  const errorArea = el("div");
+  const sidebar = mountSidebar({ loadingSelection: true, errorArea });
+  try {
+    sidebar.moveSession("session");
+    const alert = errorArea.querySelector("p");
+    assert.equal(alert?.getAttribute("role"), "alert");
+    assert.match(alert.textContent, /Wait for the chat to finish loading/);
+  } finally {
+    sidebar.cleanup();
+  }
 });

@@ -1,7 +1,7 @@
 import { api } from "../../core/api.js";
 import { dot } from "../../components/badge.js";
 import { el, preservingFocus } from "../../core/dom.js";
-import { emptyState } from "../../components/states.js";
+import { emptyState, errorLine } from "../../components/states.js";
 import { count, timeLabel } from "../../core/format.js";
 import { chatHash, enc, replaceChatHash } from "./helpers.js";
 import { mergeProvisionalSessions } from "./session-events.js";
@@ -200,14 +200,13 @@ export function mountSidebar(chat) {
         });
         return link;
       }
-      const groups = groupSessions(displaySessions, projects);
-      const pinnedGroups = groups.filter(({ project }) => project?.pinned);
+      const { pinned: pinnedGroups, unpinned } = groupSessions(displaySessions, projects);
       const pinned = pinnedGroups.map(({ project }) => project);
       const renderGroup = (group) => section(group, pinned, renderSession);
       listWrap.replaceChildren(
         ...(pinned.length ? [el("section", { "aria-label": "Pinned" },
           el("h3", { class: "chat-project-pinned" }, "Pinned"), pinnedGroups.map(renderGroup))] : []),
-        ...groups.slice(pinned.length).map(renderGroup),
+        ...unpinned.map(renderGroup),
       );
     });
     if (focusedProject) {
@@ -328,7 +327,7 @@ export function mountSidebar(chat) {
 
   function moveSession(key) {
     if (!key || chat.loadingSelection) {
-      chat.errorArea.textContent = "Wait for the chat to finish loading before moving it.";
+      chat.errorArea.replaceChildren(errorLine("Wait for the chat to finish loading before moving it."));
       return;
     }
     closeDialog?.();

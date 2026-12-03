@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { groupSessions, projectSelection } from "./projects-model.js";
 
-test("groups_pinned_first_then_activity_then_no_project", () => {
+test("groups_partition_pinned_and_unpinned_with_independent_sorting", () => {
   const projects = [
     { name: "alpha", label: "Alpha", place: "host", folder: "/work/alpha", pinned: false, position: 0 },
     { name: "pin-second", label: "Pinned Second", place: "win", folder: "C:\\proj\\b", pinned: true, position: 2 },
@@ -19,7 +19,10 @@ test("groups_pinned_first_then_activity_then_no_project", () => {
     { conversation_key: "s-alpha-mid", project: "alpha", last_seen_at: "2026-12-02T10:00:00Z" },
   ];
 
-  const groups = groupSessions(sessions, projects);
+  const { pinned, unpinned } = groupSessions(sessions, projects);
+  assert.deepEqual(pinned.map((g) => g.project.name), ["pin-first", "pin-second"]);
+  assert.deepEqual(unpinned.map((g) => g.project?.name ?? null), ["beta", "alpha", "idle", null]);
+  const groups = [...pinned, ...unpinned];
   assert.deepEqual(
     groups.map((g) => ({
       name: g.project?.name ?? null,
@@ -44,7 +47,7 @@ test("groups_pinned_first_then_activity_then_no_project", () => {
 test("groupSessions omits No project when all sessions belong to projects", () => {
   const projects = [{ name: "web", label: "Web", place: "host", folder: "/work/web", pinned: false, position: 0 }];
   const sessions = [{ conversation_key: "s1", project: "web", last_seen_at: "2026-12-03T10:00:00Z" }];
-  const groups = groupSessions(sessions, projects);
+  const { unpinned: groups } = groupSessions(sessions, projects);
   assert.equal(groups.length, 1);
   assert.equal(groups[0].title, "Web");
   assert.equal(groups[0].subtitle, "host · /work/web");

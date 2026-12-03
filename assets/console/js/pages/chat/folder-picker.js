@@ -1,4 +1,4 @@
-import { pathPicker } from "../../components/path-picker.js";
+import { placePathPicker } from "../../components/path-picker.js";
 import { placeFolderLoader } from "../../components/place-folder-loader.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
@@ -72,8 +72,8 @@ export function folderPicker({ selection, catalog }, apply) {
   const input = el("input", { type: "text", class: "input", "aria-label": "Folder path", placeholder: "Type a path", value: selection.folder ?? "" });
   const applyPath = () => choose(input.value);
   onEnter(input, applyPath);
-  const browser = canBrowse ? pathPicker(null, {
-    directories: true, mode: "place", recover: null,
+  const browser = canBrowse ? placePathPicker({
+    recover: null,
     loader: placeFolderLoader(place.name), title: `Folders on ${place.name}`, browseWhere: place.name,
     chooseLabel: "Use this folder", onChoose: choose,
     folderActions: (path, load) => newFolderControl(place.name, path, load),

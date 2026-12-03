@@ -315,6 +315,7 @@
 /* Tag controls above an entity list (js/components/tag-controls.js): wrapping, multi-select chips. */
 .tag-controls { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 .chip-toggle {
+  background: var(--page);
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--hairline);

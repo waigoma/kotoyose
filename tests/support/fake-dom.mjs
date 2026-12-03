@@ -26,6 +26,14 @@ function classList() {
   };
 }
 
+function listenerKey(name, options) {
+  return (typeof options === "boolean" ? options : options?.capture) ? `capture:${name}` : name;
+}
+
+function removeListener(listeners, key, callback) {
+  if (listeners[key]) listeners[key] = listeners[key].filter((item) => item !== callback);
+}
+
 export class FakeElement {
   constructor(tag) {
     this.tag = tag;
@@ -104,12 +112,12 @@ export class FakeElement {
 
   focus() { globalThis.document.activeElement = this; }
   click() { return this.fire("click"); }
-  addEventListener(name, callback, capture = false) {
-    (this.listeners[capture ? `capture:${name}` : name] ??= []).push(callback);
+  addEventListener(name, callback, options) {
+    (this.listeners[listenerKey(name, options)] ??= []).push(callback);
   }
 
-  removeEventListener(name, callback) {
-    if (this.listeners[name]) this.listeners[name] = this.listeners[name].filter((item) => item !== callback);
+  removeEventListener(name, callback, options) {
+    removeListener(this.listeners, listenerKey(name, options), callback);
   }
 
   dispatchEvent(event) { return this.fire(event.type, event); }
@@ -120,7 +128,7 @@ export class FakeElement {
     const run = (node, key) => Promise.all((node.listeners[key] || []).slice().map((callback) => callback(event)));
     const stopped = () => event.stopped || event.cancelBubble;
     for (const node of [...path].reverse()) {
-      for (const callback of node.listeners[`capture:${name}`] ?? []) callback(event);
+      for (const callback of (node.listeners[`capture:${name}`] ?? []).slice()) await callback(event);
       if (stopped()) return;
     }
     for (const node of path) {
@@ -160,12 +168,12 @@ export function installFakeDom({ window = {} } = {}) {
     createElement: (tag) => new FakeElement(tag),
     createElementNS: (_ns, tag) => new FakeElement(tag),
     createTextNode: (text) => textNode(text),
-    addEventListener: (name, callback) => { (listeners[name] ??= []).push(callback); },
-    removeEventListener: (name, callback) => {
-      if (listeners[name]) listeners[name] = listeners[name].filter((item) => item !== callback);
-    },
+    addEventListener: (name, callback, options) => { (listeners[listenerKey(name, options)] ??= []).push(callback); },
+    removeEventListener: (name, callback, options) => removeListener(listeners, listenerKey(name, options), callback),
     /** Run the document-level listeners (Esc on the side peek, …). */
     fire: async (name, event = {}) => {
+      for (const callback of (listeners[`capture:${name}`] ?? []).slice()) await callback(event);
+      if (event.stopped || event.cancelBubble) return;
       await Promise.all((listeners[name] || []).slice().map((callback) => callback(event)));
     },
     querySelector: () => null,
