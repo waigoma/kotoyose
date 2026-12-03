@@ -59,6 +59,9 @@ struct PendingApproval {
     tool_call_id: String,
     title: String,
     tool_kind: String,
+    /// 子 turn の承認を映した項目。回答先の判定には使わない (持ち主は子の turn)。
+    #[serde(skip)]
+    mirrored: bool,
 }
 
 /// 一覧で返すターンの状態と再開位置。
@@ -99,13 +102,82 @@ impl TextBlocks {
     }
 }
 
+/// ターンの使用量。`Usage` イベントの全項目を保つ。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TurnUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cache_read_tokens: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub input_includes_cache: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cache_read_unknown: bool,
+    pub cache_write_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+}
+
+/// 終端イベントが無いまま購読が終わったときの理由。
+pub const MISSING_TERMINAL: &str = "turn ended without a terminal event";
+
 /// 終了したターンの結果。`wait_end` が返す。
 #[derive(Debug)]
 pub struct TurnOutcome {
     pub text: String,
-    pub usage: Option<kotoyose_protocol::Usage>,
+    pub usage: Option<TurnUsage>,
     pub status: Status,
     pub error: Option<String>,
+}
+
+impl TurnOutcome {
+    /// イベント列から結果を集める。終端イベントが無ければ、黙って既定値にせず失敗として理由を残す。
+    pub fn from_events(events: impl IntoIterator<Item = TurnEvent>) -> Self {
+        let mut text = String::new();
+        let mut usage = None;
+        let mut end = None;
+        for event in events {
+            match event {
+                TurnEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
+                TurnEvent::Usage {
+                    prompt_tokens,
+                    completion_tokens,
+                    cache_read_tokens,
+                    input_includes_cache,
+                    cache_read_unknown,
+                    cache_write_tokens,
+                    cost_usd,
+                    context_tokens,
+                    context_window,
+                } => {
+                    usage = Some(TurnUsage {
+                        prompt_tokens,
+                        completion_tokens,
+                        cache_read_tokens,
+                        input_includes_cache,
+                        cache_read_unknown,
+                        cache_write_tokens,
+                        cost_usd,
+                        context_tokens,
+                        context_window,
+                    });
+                }
+                TurnEvent::Done { .. } => end = Some((Status::Completed, None)),
+                TurnEvent::Error { message, .. } => end = Some((Status::Failed, Some(message))),
+                _ => {}
+            }
+        }
+        let (status, error) = end.unwrap_or((Status::Failed, Some(MISSING_TERMINAL.into())));
+        Self {
+            text,
+            usage,
+            status,
+            error,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -150,7 +222,7 @@ impl LiveTurn {
 
     fn publish(&self, event: TurnEvent, lease: &mut Option<ConversationLease>) {
         let mut progress = self.progress.lock().unwrap();
-        Self::track(&mut progress, &event);
+        Self::track(&mut progress, &event, false);
         if progress.terminal.is_some() {
             progress.approvals.clear();
             // 終了イベントを公開する時点で、次のターンを開始可能にする。
@@ -169,53 +241,43 @@ impl LiveTurn {
         if progress.terminal.is_some() {
             return false;
         }
-        Self::track(&mut progress, &event);
+        Self::track(&mut progress, &event, true);
         self.append(&mut progress, event);
         true
     }
 
     /// 終端イベントまで購読し、本文・使用量・状態を集めて返す。
     pub async fn wait_end(&self) -> TurnOutcome {
-        let mut outcome = TurnOutcome {
-            text: String::new(),
-            usage: None,
-            status: Status::Failed,
-            error: None,
-        };
-        let events = self.subscribe(-1);
-        futures_util::pin_mut!(events);
-        while let Some((_, event)) = events.next().await {
-            match event {
-                TurnEvent::TextDelta { text, .. } => outcome.text.push_str(&text),
-                TurnEvent::Usage {
-                    prompt_tokens,
-                    completion_tokens,
-                    cache_read_tokens,
-                    cache_write_tokens,
-                    cost_usd,
-                    ..
-                } => {
-                    outcome.usage = Some(kotoyose_protocol::Usage {
-                        prompt_tokens,
-                        completion_tokens,
-                        cache_read_tokens,
-                        cache_write_tokens,
-                        cost_usd,
-                    });
-                }
-                TurnEvent::Done { .. } => outcome.status = Status::Completed,
-                TurnEvent::Error { message, .. } => {
-                    outcome.status = Status::Failed;
-                    outcome.error = Some(message);
-                }
-                _ => {}
-            }
-        }
-        outcome
+        let events = self
+            .subscribe(-1)
+            .map(|(_, event)| event)
+            .collect::<Vec<_>>();
+        TurnOutcome::from_events(events.await)
+    }
+
+    /// 回答待ちとして一覧に残っている承認要求の ID。
+    pub fn pending_approval_ids(&self) -> Vec<String> {
+        self.progress
+            .lock()
+            .unwrap()
+            .approvals
+            .iter()
+            .map(|pending| pending.request_id.clone())
+            .collect()
+    }
+
+    /// 映した承認要求を、子が答えた・終了した時点で一覧から外す。外した要求があれば true。
+    pub fn forget_approval(&self, request_id: &str) -> bool {
+        let mut progress = self.progress.lock().unwrap();
+        let before = progress.approvals.len();
+        progress
+            .approvals
+            .retain(|pending| pending.request_id != request_id);
+        progress.approvals.len() != before
     }
 
     /// 承認待ちと終端状態を履歴に反映する。
-    fn track(progress: &mut Progress, event: &TurnEvent) {
+    fn track(progress: &mut Progress, event: &TurnEvent, mirrored: bool) {
         match event {
             TurnEvent::PermissionRequest {
                 request_id,
@@ -228,6 +290,7 @@ impl LiveTurn {
                     tool_call_id: tool_call_id.clone(),
                     title: title.clone(),
                     tool_kind: tool_kind.clone(),
+                    mirrored,
                 });
             }
             TurnEvent::Done { .. } => progress.terminal = Some(Status::Completed),
@@ -472,7 +535,7 @@ impl TurnRegistry {
             progress
                 .approvals
                 .iter()
-                .find(|pending| pending.request_id == request_id)
+                .find(|pending| pending.request_id == request_id && !pending.mirrored)
                 .map(|pending| AwaitedApproval {
                     conversation_key: turn.meta.conversation_key.clone(),
                     tool_kind: pending.tool_kind.clone(),
@@ -694,6 +757,34 @@ mod tests {
         assert_eq!(registry.list("admin").len(), 1);
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert!(registry.list("admin").is_empty());
+    }
+
+    #[tokio::test]
+    async fn mirrored_approval_is_listed_but_never_an_answer_target() {
+        let registry = TurnRegistry::default();
+        let turn = start(
+            &registry,
+            meta("admin"),
+            Box::pin(futures_util::stream::pending()),
+        );
+        let request = |id: &str| TurnEvent::PermissionRequest {
+            request_id: id.into(),
+            tool_call_id: "tool".into(),
+            title: "Run".into(),
+            tool_kind: "execute".into(),
+        };
+        assert!(turn.inject(request("child-request")));
+        assert_eq!(turn.pending_approval_ids(), ["child-request"]);
+        // 子の承認の持ち主は子の turn なので、親の会話へセッション許可を保存しない。
+        assert!(
+            registry
+                .awaiting_approval("admin", "child-request")
+                .is_none()
+        );
+        assert!(turn.forget_approval("child-request"));
+        assert!(!turn.forget_approval("child-request"));
+        assert!(turn.pending_approval_ids().is_empty());
+        assert!(registry.cancel(&turn.turn_id));
     }
 
     #[tokio::test]

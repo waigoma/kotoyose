@@ -24,7 +24,7 @@ pub(crate) mod probe_cache;
 
 pub(crate) mod admin_login;
 
-mod chat_candidates;
+pub(crate) mod chat_candidates;
 mod chat_context;
 mod chat_execution;
 mod chat_guard;

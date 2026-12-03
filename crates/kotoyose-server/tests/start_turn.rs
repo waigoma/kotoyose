@@ -10,7 +10,7 @@ use kotoyose_runtime::{AgentDriver, RuntimeError, TurnRequest, TurnStream};
 use kotoyose_server::{
     AdminAuthConfig, AppState,
     turn_start::{DelegatedFrom, TurnOrigin, TurnStart, start_turn},
-    turns::{FIRST_EVENT_SEQ, Status, TurnMeta},
+    turns::{FIRST_EVENT_SEQ, MISSING_TERMINAL, Status, TurnMeta, TurnOutcome},
 };
 use kotoyose_storage::StoragePool;
 use serde_json::json;
@@ -145,20 +145,25 @@ async fn start_turn_delegated_records_subagent_metadata_and_hides_from_sidebar()
     tokio::time::timeout(Duration::from_secs(5), turn.wait_end())
         .await
         .unwrap();
-    let detail = loop {
-        let detail = state
-            .sessions
-            .get_session_detail("delegate-abc", None, None, Some("admin"))
-            .await
-            .unwrap();
-        if detail
-            .as_ref()
-            .is_some_and(|d| d.interactions.iter().all(|r| r.completed_at.is_some()))
-        {
-            break detail.unwrap();
+    // 記録が終わるまで待つ。退行したときに止まらず失敗するよう、期限を付ける。
+    let detail = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let detail = state
+                .sessions
+                .get_session_detail("delegate-abc", None, None, Some("admin"))
+                .await
+                .unwrap();
+            if detail
+                .as_ref()
+                .is_some_and(|d| d.interactions.iter().all(|r| r.completed_at.is_some()))
+            {
+                break detail.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    })
+    .await
+    .expect("the interaction was recorded");
     let metadata = &detail.interactions[0].metadata;
     assert_eq!(metadata["agent_origin"], "subagent");
     assert_eq!(metadata["parent_conversation_key"], "parent-key");
@@ -257,4 +262,88 @@ async fn inject_appends_progress_with_next_seq_and_refuses_terminal() {
     assert_eq!(outcome.error.as_deref(), Some("turn cancelled"));
     // 終了後の注入は受け付けない。
     assert!(!turn.inject(progress("late")));
+}
+
+#[tokio::test]
+async fn start_turn_busy_conversation_is_409() {
+    let state = state();
+    let held = pending_turn(&state, "busy-key");
+    let error = start_turn(state.clone(), start("busy-key", TurnOrigin::Direct))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.status.as_u16(), 409);
+    assert_eq!(
+        error.detail,
+        "A turn is already running in this conversation."
+    );
+    assert!(state.turns.cancel(&held.turn_id));
+}
+
+#[tokio::test]
+async fn start_turn_empty_key_is_422() {
+    let error = start_turn(state(), start("", TurnOrigin::Direct))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.status.as_u16(), 422);
+    assert_eq!(error.detail, "conversation_key is required");
+}
+
+#[tokio::test]
+async fn start_turn_alias_outside_the_policy_is_403() {
+    let state = state();
+    let policy = ClientPolicy {
+        aliases: vec!["other".into()],
+        places: vec![Placement::Local],
+        ..Default::default()
+    };
+    let mut request = start("denied", TurnOrigin::Direct);
+    request.policy = Some(policy);
+    request.owner = "caller".into();
+    let error = start_turn(state, request).await.err().unwrap();
+    assert_eq!(error.status.as_u16(), 403);
+}
+
+#[test]
+fn outcome_keeps_every_usage_field() {
+    let outcome = TurnOutcome::from_events([
+        TurnEvent::Usage {
+            prompt_tokens: 10,
+            completion_tokens: 4,
+            cache_read_tokens: 6,
+            input_includes_cache: true,
+            cache_read_unknown: true,
+            cache_write_tokens: 2,
+            cost_usd: Some(0.5),
+            context_tokens: Some(100),
+            context_window: Some(1000),
+        },
+        TurnEvent::Done {
+            runtime_session_id: None,
+            finish_reason: "stop".into(),
+        },
+    ]);
+    assert!(matches!(outcome.status, Status::Completed));
+    assert_eq!(
+        serde_json::to_value(outcome.usage.unwrap()).unwrap(),
+        json!({
+            "prompt_tokens": 10, "completion_tokens": 4, "cache_read_tokens": 6,
+            "input_includes_cache": true, "cache_read_unknown": true,
+            "cache_write_tokens": 2, "cost_usd": 0.5,
+            "context_tokens": 100, "context_window": 1000
+        })
+    );
+}
+
+#[test]
+fn outcome_reports_a_missing_terminal_event_explicitly() {
+    let outcome = TurnOutcome::from_events([TurnEvent::TextDelta {
+        text: "partial".into(),
+        block: None,
+    }]);
+    assert_eq!(outcome.text, "partial");
+    assert!(matches!(outcome.status, Status::Failed));
+    assert_eq!(outcome.error.as_deref(), Some(MISSING_TERMINAL));
+    assert_eq!(MISSING_TERMINAL, "turn ended without a terminal event");
 }

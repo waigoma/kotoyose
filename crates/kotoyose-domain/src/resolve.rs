@@ -144,16 +144,33 @@ pub fn combination_alias(
     })
 }
 
-/// engine が受け付ける effort かどうか。engine に段階の指定がなければ接続 driver の既定段階を使う。
-pub fn engine_offers_effort(config: &ConfigV2, engine: &str, effort: &str) -> bool {
+/// engine が受け付ける effort の一覧。engine に段階の指定がなければ接続 driver の既定段階を返す。
+pub fn effort_choices(config: &ConfigV2, engine: &str) -> Vec<String> {
     let Some(engine_def) = config.engines.get(engine) else {
-        return false;
+        return Vec::new();
     };
     if engine_def.efforts.is_empty() {
-        engine_driver(config, engine).is_some_and(|driver| effort_steps(driver).contains(&effort))
+        engine_driver(config, engine)
+            .map(driver_effort_choices)
+            .unwrap_or_default()
     } else {
-        engine_def.efforts.iter().any(|offered| offered == effort)
+        engine_def.efforts.clone()
     }
+}
+
+/// driver の既定の effort 段階を所有する一覧で返す。
+pub fn driver_effort_choices(driver: Driver) -> Vec<String> {
+    effort_steps(driver)
+        .iter()
+        .map(|step| (*step).into())
+        .collect()
+}
+
+/// engine が受け付ける effort かどうか。
+pub fn engine_offers_effort(config: &ConfigV2, engine: &str, effort: &str) -> bool {
+    effort_choices(config, engine)
+        .iter()
+        .any(|offered| offered == effort)
 }
 
 /// 一時 alias 名を返す。承認プリセットの選択は名前に含めない。

@@ -60,6 +60,19 @@ pub enum PresetId {
     Full,
 }
 
+impl PresetId {
+    /// 設定・API と同じ kebab-case の名前。serde の名前と一致する (テストで固定)。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::EditAuto => "edit-auto",
+            Self::EditAutoAsk => "edit-auto-ask",
+            Self::AskAll => "ask-all",
+            Self::Full => "full",
+        }
+    }
+}
+
 /// 一覧に表示するプリセットと対応するポリシー。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Preset {

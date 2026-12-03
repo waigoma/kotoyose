@@ -49,6 +49,8 @@ pub struct AppState {
     pub drivers: HashMap<String, Arc<dyn AgentDriver>>,
     /// ブラウザー接続から独立したターンを保持する。
     pub turns: Arc<crate::turns::TurnRegistry>,
+    /// 委譲の grant・子 turn・作業フォルダの排他。
+    pub delegation: Arc<crate::delegation::Delegation>,
     pub config: Arc<RwLock<ConfigV2>>,
     pub config_path: Option<PathBuf>,
     pub sessions: Arc<SessionRepository>,
@@ -153,6 +155,7 @@ impl AppState {
             pool_state: Arc::new(RwLock::new(HashMap::new())),
             drivers,
             turns: Arc::new(crate::turns::TurnRegistry::with_approvals(approvals)),
+            delegation: Arc::default(),
             config: Arc::new(RwLock::new(config)),
             config_path,
             projects: Arc::new(ProjectStore::new((*sessions).clone())),

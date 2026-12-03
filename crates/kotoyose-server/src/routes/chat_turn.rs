@@ -27,7 +27,7 @@ pub struct DelegatedFrom {
 }
 
 impl TurnOrigin {
-    pub(super) fn is_child(&self) -> bool {
+    pub(crate) fn is_child(&self) -> bool {
         matches!(self, Self::Delegated(_))
     }
 

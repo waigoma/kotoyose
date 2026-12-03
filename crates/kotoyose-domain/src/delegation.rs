@@ -2,7 +2,7 @@ use crate::{
     Alias, ApprovalMode, ClientPolicy, ConfigV2 as Config, Cost, Engine, Machine, Placement,
     Surface, TeamFrame,
     approval::{ApprovalPolicy, PresetId},
-    resolve::{effective_preset, provider_key},
+    resolve::{driver_effort_choices, effective_preset, effort_choices, provider_key},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,11 +32,37 @@ pub fn named_targets(config: &Config, parent: &str, client: Option<&ClientPolicy
     config
         .aliases
         .get(parent)
-        .into_iter()
-        .flat_map(|alias| &alias.delegates)
+        .map(|alias| delegate_names(config, &alias.delegates, parent, client))
+        .unwrap_or_default()
+}
+
+/// 親の `delegates` から、実在し、親自身でなく、client の許可内の委譲先を名前順で返す。
+/// 保存されていない親 (一時的な組み合わせ) も、呼び出し側が引いた `delegates` で同じ規則を使える。
+pub fn delegate_names(
+    config: &Config,
+    delegates: &[String],
+    parent: &str,
+    client: Option<&ClientPolicy>,
+) -> Vec<String> {
+    delegates
+        .iter()
         .filter(|name| name.as_str() != parent)
         .filter(|name| config.aliases.contains_key(*name) || config.pools.contains_key(*name))
         .filter(|name| client.is_none_or(|client| client.aliases.contains(name)))
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// API キーが呼べる名前付き委譲先 (許可リストにある alias と pool)。`*` は全件。名前順。
+pub fn client_targets(config: &Config, client: &ClientPolicy) -> Vec<String> {
+    let all = client.aliases.iter().any(|name| name == "*");
+    config
+        .aliases
+        .keys()
+        .chain(config.pools.keys())
+        .filter(|name| all || client.aliases.contains(name))
         .cloned()
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -76,8 +102,8 @@ pub fn check_compose(
     if !ApprovalPolicy::preset(approval).within(ApprovalPolicy::preset(frame.max_approval)) {
         return Err(format!(
             "approval {:?} is above the team limit {:?}",
-            preset_name(approval),
-            preset_name(frame.max_approval)
+            approval.as_str(),
+            frame.max_approval.as_str()
         ));
     }
     Ok(approval)
@@ -88,15 +114,21 @@ pub fn check_compose(
 pub struct AgentCard {
     name: String,
     kind: AgentKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
     tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     engine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cost: Option<Cost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     place: Option<Placement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     approval: Option<String>,
+    /// 選べる effort。選べない対象は空。
+    efforts: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -128,6 +160,7 @@ pub fn agent_cards(
                     cost: engine.and_then(|(_, engine)| engine.cost),
                     place: Some(alias.place.clone()),
                     approval: Some(approval_label(alias)),
+                    efforts: card_efforts(config, alias, engine.map(|(name, _)| name)),
                 })
             } else {
                 config.pools.get(name).map(|pool| AgentCard {
@@ -140,6 +173,7 @@ pub fn agent_cards(
                     cost: None,
                     place: None,
                     approval: None,
+                    efforts: Vec::new(),
                 })
             }
         })
@@ -163,19 +197,26 @@ fn card_engine<'a>(config: &'a Config, alias: &Alias) -> Option<(&'a str, &'a En
     matches.next().is_none().then_some((name.as_str(), engine))
 }
 
-fn preset_name(preset: PresetId) -> &'static str {
-    match preset {
-        PresetId::ReadOnly => "read-only",
-        PresetId::EditAuto => "edit-auto",
-        PresetId::EditAutoAsk => "edit-auto-ask",
-        PresetId::AskAll => "ask-all",
-        PresetId::Full => "full",
+/// alias の effort の選択肢。engine が分かればその段階、無ければ接続 driver の既定段階。
+pub fn alias_effort_choices(config: &Config, alias: &Alias) -> Vec<String> {
+    let engine = card_engine(config, alias).map(|(name, _)| name);
+    card_efforts(config, alias, engine)
+}
+
+fn card_efforts(config: &Config, alias: &Alias, engine: Option<&str>) -> Vec<String> {
+    match engine {
+        Some(engine) => effort_choices(config, engine),
+        None => config
+            .connections
+            .get(&alias.connection)
+            .map(|connection| driver_effort_choices(connection.driver))
+            .unwrap_or_default(),
     }
 }
 
 fn approval_label(alias: &Alias) -> String {
     if let Some(preset) = alias.approval_preset {
-        return preset_name(preset).into();
+        return preset.as_str().into();
     }
     let surface = match alias.surface {
         Surface::Read => "read",
@@ -202,13 +243,17 @@ pub struct TeamCard {
 struct TeamEngine {
     name: String,
     model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     cost: Option<Cost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
+    efforts: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
 struct TeamToolset {
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
 }
 
@@ -230,6 +275,7 @@ pub fn team_card(config: &Config, frame: &TeamFrame) -> TeamCard {
                     model: engine.model.clone(),
                     cost: engine.cost,
                     description: engine.description.clone(),
+                    efforts: effort_choices(config, name),
                 })
             })
             .collect(),

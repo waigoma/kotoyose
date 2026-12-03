@@ -1,4 +1,4 @@
-use kotoyose_domain::{approval::PresetId, delegation::*, *};
+use kotoyose_domain::{approval::PresetId, delegation::*, resolve::effort_choices, *};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -22,6 +22,8 @@ aliases:
     model: example
     team: {engines: [fast], toolsets: [coding], places: [local]}
 ";
+
+const CODEX_EFFORTS: [&str; 6] = ["none", "minimal", "low", "medium", "high", "xhigh"];
 
 fn config() -> ConfigV2 {
     ConfigV2::from_yaml_str(BASE).unwrap()
@@ -65,8 +67,9 @@ fn toolset_team_round_trips_and_compose_copies_it() {
     assert_eq!(
         serde_json::to_value(team_card(&config, &team)).unwrap(),
         json!({
-            "engines": [{"name":"fast", "model":"example", "cost":"low", "description":null}],
-            "toolsets": [{"name":"coding", "description":null}],
+            "engines": [{"name":"fast", "model":"example", "cost":"low",
+                "efforts":["none","minimal","low","medium","high","xhigh"]}],
+            "toolsets": [{"name":"coding"}],
             "places": [{"name":"local", "on":"host"}],
             "max_approval":"edit-auto-ask"
         })
@@ -207,7 +210,7 @@ fn agent_card_fills_engine_and_cost_for_legacy_alias_with_one_match() {
         json!([{
             "name":"legacy", "kind":"alias", "description":"Legacy", "tags":["coding"],
             "engine":"fast", "model":"example", "cost":"low", "place":"local",
-            "approval":"legacy:read/auto"
+            "approval":"legacy:read/auto", "efforts":CODEX_EFFORTS
         }])
     );
 }
@@ -222,7 +225,121 @@ fn agent_card_omits_engine_when_two_engines_match() {
         legacy_card(&config),
         json!([{
             "name":"legacy", "kind":"alias", "description":"Legacy", "tags":["coding"],
-            "model":"example", "place":"local", "approval":"legacy:read/auto"
+            "model":"example", "place":"local", "approval":"legacy:read/auto",
+            "efforts":CODEX_EFFORTS
         }])
     );
+}
+
+fn cards(config: &ConfigV2, names: &[&str]) -> serde_json::Value {
+    let names: Vec<String> = names.iter().map(|name| (*name).into()).collect();
+    serde_json::to_value(agent_cards(config, &names, &BTreeMap::new())).unwrap()
+}
+
+#[test]
+fn pool_card_omits_every_absent_field() {
+    let mut config = config();
+    config.pools.insert(
+        "group".into(),
+        Pool {
+            candidates: vec!["legacy".into()],
+            ..Pool::default()
+        },
+    );
+    assert_eq!(
+        cards(&config, &["group"]),
+        json!([{"name":"group", "kind":"pool", "tags":[], "efforts":[]}])
+    );
+    config.pools.get_mut("group").unwrap().description = Some("Pool".into());
+    assert_eq!(cards(&config, &["group"])[0]["description"], "Pool");
+}
+
+#[test]
+fn compose_alias_card_uses_compose_engine_preset_and_place_wire_form() {
+    // compose alias: engine は compose から、承認は legacy: を付けないプリセット名。
+    assert_eq!(
+        cards(&config(), &["parent"]),
+        json!([{
+            "name":"parent", "kind":"alias", "tags":[], "engine":"fast",
+            "model":"example", "cost":"low", "place":"local",
+            "approval":"read-only", "efforts":CODEX_EFFORTS
+        }])
+    );
+    // place の表記は Placement と同じ (`local` / `isolated` / `child:<slug>`)。
+    let mut config = config();
+    config.aliases.get_mut("legacy").unwrap().place = Placement::Child("gpu".into());
+    assert_eq!(cards(&config, &["legacy"])[0]["place"], "child:gpu");
+    config.aliases.get_mut("legacy").unwrap().place = Placement::Isolated;
+    assert_eq!(cards(&config, &["legacy"])[0]["place"], "isolated");
+}
+
+#[test]
+fn engine_efforts_come_from_the_engine_before_the_driver() {
+    let source = BASE.replace("cost: low}", "cost: low, efforts: [high, low]}");
+    let config = ConfigV2::from_yaml_str(&source).unwrap();
+    assert_eq!(
+        cards(&config, &["parent"])[0]["efforts"],
+        json!(["high", "low"])
+    );
+    let frame = config.toolsets["coding"].team.as_ref().unwrap();
+    assert_eq!(
+        serde_json::to_value(team_card(&config, frame)).unwrap()["engines"][0]["efforts"],
+        json!(["high", "low"])
+    );
+    assert_eq!(effort_choices(&config, "fast"), ["high", "low"]);
+    assert!(effort_choices(&config, "missing").is_empty());
+}
+
+#[test]
+fn check_compose_accepts_a_request_at_the_frame_limit() {
+    let config = config();
+    let mut frame = config.toolsets["coding"].team.clone().unwrap();
+    let mut request = request();
+    for preset in [PresetId::EditAutoAsk, PresetId::AskAll, PresetId::ReadOnly] {
+        frame.max_approval = preset;
+        request.approval = Some(preset);
+        assert_eq!(check_compose(&config, &frame, &request), Ok(preset));
+    }
+    // 同じ ceiling でも、上限より多くの分類を自動で許すプリセットは選べない。
+    frame.max_approval = PresetId::AskAll;
+    request.approval = Some(PresetId::EditAutoAsk);
+    assert!(check_compose(&config, &frame, &request).is_err());
+}
+
+#[test]
+fn preset_names_match_the_serde_names() {
+    for preset in [
+        PresetId::ReadOnly,
+        PresetId::EditAuto,
+        PresetId::EditAutoAsk,
+        PresetId::AskAll,
+        PresetId::Full,
+    ] {
+        assert_eq!(serde_json::to_value(preset).unwrap(), preset.as_str());
+    }
+}
+
+#[test]
+fn client_targets_follow_the_policy_aliases() {
+    let mut config = config();
+    config.pools.insert(
+        "group".into(),
+        Pool {
+            candidates: vec!["legacy".into()],
+            ..Pool::default()
+        },
+    );
+    let named = |aliases: &[&str]| ClientPolicy {
+        aliases: aliases.iter().map(|name| (*name).into()).collect(),
+        ..ClientPolicy::default()
+    };
+    assert_eq!(
+        client_targets(&config, &named(&["legacy", "missing", "group"])),
+        ["group", "legacy"]
+    );
+    assert_eq!(
+        client_targets(&config, &named(&["*"])),
+        ["flat", "group", "legacy", "parent"]
+    );
+    assert!(client_targets(&config, &named(&[])).is_empty());
 }

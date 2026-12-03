@@ -11,6 +11,7 @@ pub mod child_registry;
 mod child_relay;
 mod child_update;
 mod console;
+pub mod delegation;
 pub mod error;
 mod library;
 mod linked_paths;

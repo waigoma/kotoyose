@@ -205,6 +205,31 @@ pub async fn create(
     ))
 }
 
+/// `path` が Place の roots の内側かを調べ、字句を正規化した絶対パスを返す。
+/// Host は実パス (symlink 解決後) で、Child は字句だけで比べる。roots の無い Place は cwd を受け付けない。
+pub(crate) fn inside_roots(place: &Place, path: &str) -> Result<PathBuf, String> {
+    if place.roots.is_empty() {
+        return Err("The place has no folder roots; cwd is not accepted".into());
+    }
+    let normalized = kotoyose_domain::policy::normalize_path(path)
+        .map_err(|_| format!("cwd {path:?} must be an absolute path without '..'"))?;
+    let inside = match &place.on {
+        Machine::Host => {
+            let roots: Vec<PathBuf> = place.roots.iter().map(PathBuf::from).collect();
+            contains(FsPath::new(&normalized), &roots)
+        }
+        Machine::Child(_) => place
+            .roots
+            .iter()
+            .any(|root| kotoyose_domain::policy::path_within(&normalized, root).unwrap_or(false)),
+    };
+    if inside {
+        Ok(PathBuf::from(normalized))
+    } else {
+        Err(format!("cwd {path:?} is outside the place roots"))
+    }
+}
+
 /// 最近使われたフォルダ。Host の Place は現在の roots の内側だけを返す。
 /// Child の Place は Host から Child のファイルシステムを確かめられないため絞らず、Child 側が使うときに範囲を見る。
 pub async fn recent(
