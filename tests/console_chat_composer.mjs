@@ -1,0 +1,311 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { installFakeDom } from "./support/fake-dom.mjs";
+
+installFakeDom();
+globalThis.location = { hash: "#/chat", pathname: "/admin/ui", search: "", assign() {} };
+const historyUrls = [];
+globalThis.history = { replaceState(_s, _t, url) { historyUrls.push(url); } };
+
+const consoleDir = process.argv[2] || join(process.cwd(), "assets/console");
+const load = (mod) => import(pathToFileURL(join(consoleDir, "js", mod)));
+const { api } = await load("core/api.js");
+const { el } = await load("core/dom.js");
+const { renderChat } = await load("pages/chat/index.js");
+const { turnStore } = await load("pages/chat/turn-store.js");
+
+const flush = () => new Promise((r) => setImmediate(r));
+const main = el("main");
+document.body.append(main);
+
+const config = {
+  aliases: {
+    "local-claude": { connection: "r-claude", place: "local", cwd: "/tmp/ws" },
+    "win-cursor": { connection: "r-cursor", place: "child:win", cwd_allowed_roots: ["D:\\Programming\\ai\\tmp"] },
+  },
+  connections: {
+    "r-claude": { driver: "claude.agent-sdk" },
+    "r-cursor": { driver: "cli.acp" },
+  },
+  pools: { "combo-1": { candidates: ["local-claude"] } },
+};
+
+function createControlledSse(headers = new Map()) {
+  const encoder = new TextEncoder();
+  const queue = [];
+  let waiting = null;
+  let closed = false;
+  const push = (text) => {
+    if (closed) return;
+    const bytes = encoder.encode(text);
+    if (waiting) {
+      const resolve = waiting;
+      waiting = null;
+      resolve({ done: false, value: bytes });
+    } else {
+      queue.push(bytes);
+    }
+  };
+  const close = () => {
+    closed = true;
+    if (waiting) {
+      const resolve = waiting;
+      waiting = null;
+      resolve({ done: true, value: undefined });
+    }
+  };
+  const response = {
+    headers,
+    body: {
+      getReader() {
+        return {
+          async read() {
+            if (queue.length) return { done: false, value: queue.shift() };
+            if (closed) return { done: true, value: undefined };
+            return new Promise((resolve) => { waiting = resolve; });
+          },
+        };
+      },
+    },
+  };
+  return { response, push, close };
+}
+
+function resetChatMocks() {
+  turnStore._resetForTest();
+  api.componentsCatalog = async () => ({
+    aliases: Object.keys(config.aliases).sort().map((name) => ({ name })),
+    pools: Object.keys(config.pools).map((name) => ({ name })),
+  });
+  api.tags = async () => ({});
+  api.sessions = async () => ({ items: [], total: 0 });
+  api.sessionDetail = async () => ({ title: "Chat", turns: [] });
+  api.chatTurns = async () => ({ turns: [] });
+  api.attachTurn = async () => createControlledSse().response;
+  api.cancelTurn = async () => ({ cancelled: true });
+  api.deleteSession = async () => null;
+  api.putSessionSettings = async () => ({});
+  api.handoffPreview = async () => ({ handoff_turns_included: 0, handoff_turns_total: 0, preview_bytes: 0, handoff_truncated: false });
+}
+
+test("engine_popup_keyboard_and_header_placement", async () => {
+  resetChatMocks();
+  const cleanup = await renderChat(main, { config, rest: [] });
+  try {
+    assert.equal(main.querySelectorAll("header")[0].querySelectorAll("select").length, 0);
+    const trigger = chip("engine");
+    await trigger.fire("click");
+    const dialog = main.querySelectorAll("div").find((node) => node.getAttribute("role") === "dialog");
+    assert.equal(trigger.getAttribute("aria-expanded"), "true");
+    assert.equal(document.activeElement.getAttribute("aria-label"), "Search models");
+    await dialog.fire("keydown", { key: "ArrowDown", preventDefault() {} });
+    assert.equal(document.activeElement.textContent, "local-claude");
+    await dialog.fire("keydown", { key: "Escape", preventDefault() {} });
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    assert.equal(document.activeElement, trigger);
+  } finally {
+    cleanup();
+  }
+});
+
+test("two_sends_in_fresh_chat_preserve_first_turn", async () => {
+  resetChatMocks();
+  let turnNum = 0;
+  api.chatStream = async (body, opts) => {
+    const n = ++turnNum;
+    const sse = createControlledSse(new Map([["x-kotoyose-turn-id", `t-multi-${n}`]]));
+    sse.push(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "turn_started", turn_id: `t-multi-${n}`, interaction_id: 200 + n, conversation_key: opts.conversationKey })}\n\n`);
+    sse.push(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: `Reply ${n}` } }] })}\n\n`);
+    sse.push("id: 2\ndata: [DONE]\n\n");
+    sse.close();
+    return sse.response;
+  };
+
+  const cleanup = await renderChat(main, { config, rest: [] });
+  await flush();
+
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = "First prompt";
+  await ta.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+
+  assert.ok(main.textContent.includes("First prompt"));
+  assert.ok(main.textContent.includes("Reply 1"));
+
+  ta.value = "Second prompt";
+  await ta.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+
+  assert.ok(main.textContent.includes("First prompt"), "First user prompt must stay on screen");
+  assert.ok(main.textContent.includes("Reply 1"), "First assistant reply must stay on screen");
+  assert.ok(main.textContent.includes("Second prompt"), "Second user prompt must appear");
+  assert.ok(main.textContent.includes("Reply 2"), "Second assistant reply must appear");
+
+  // Switching models after Turn 1/2 must trigger shouldForkOnSend -> "Fork & Send"
+  await chip("engine").fire("click");
+  await button("win-cursor").fire("click");
+  await flush();
+  const forkBtn = main.querySelectorAll("button").find((b) => b.className.includes("chat-send-btn"));
+  assert.equal(forkBtn.textContent, "Fork & Send");
+  cleanup();
+});
+
+const catalog = {
+  allow_full: false,
+  aliases: [{ name: "local-claude" }],
+  engines: [
+    { name: "sol", provider: "Codex", effort: "low", efforts: ["low", "high"], places: { host: { connection: "c" }, win: { connection: "w" } } },
+    { name: "mini", provider: "Codex", places: { host: { error: "Server says no connection" } } },
+    { name: "other", provider: "Offline", places: {} },
+  ],
+  toolsets: [{ name: "coding" }],
+  places: [{ name: "host", cwd: "/host" }, { name: "win", cwd: "C:/work" }],
+  presets: [{ id: "ask", label: "Ask", ceiling: "write" }, { id: "full", label: "Allow everything", ceiling: "full" }],
+  default_preset: "ask",
+};
+
+const chip = (name) => main.querySelectorAll("button").find((b) => b.getAttribute("data-selection") === name);
+const button = (label) => main.querySelectorAll("button").find((b) => b.textContent === label);
+const send = () => main.querySelectorAll("button").find((b) => b.className.includes("chat-send-btn"));
+
+function composerTest(name, run, settings = { engine: "sol", place: "host", cwd: "/custom" }) {
+  test(name, async () => {
+    resetChatMocks();
+    api.componentsCatalog = async () => catalog;
+    api.tags = async () => ({ tags: { alias: { "local-claude": ["daily"] } } });
+    api.sessionDetail = async () => ({ turns: [], settings });
+    const cleanup = await renderChat(main, { config, rest: ["chat:selection"] });
+    try {
+      await run();
+    } finally {
+      cleanup();
+    }
+  });
+}
+
+composerTest("selection_row_renders_five_chips_and_send", async () => {
+  assert.deepEqual(main.querySelectorAll("button").map((b) => b.getAttribute("data-selection")).filter(Boolean),
+    ["engine", "toolset", "place", "folder", "approval"]);
+  assert.equal(send().textContent, "Send");
+  await chip("approval").fire("click");
+  assert.ok(button("Ask"));
+  assert.equal(button("Allow everything"), undefined);
+});
+
+composerTest("engine_popover_groups_by_provider_with_effort_segment", async () => {
+  assert.ok(chip("engine"), "Engine chip exists");
+  await chip("engine").fire("click");
+  assert.match(main.textContent, /Codex/);
+  assert.match(main.textContent, /1 providers need a login on host/);
+  assert.match(main.textContent, /Server says no connection/);
+  assert.equal(main.querySelectorAll("button").find((b) => b.textContent.startsWith("mini")).disabled, true);
+  assert.equal(button("low").getAttribute("aria-pressed"), "true");
+  assert.ok(button("high"));
+});
+
+composerTest("saved_group_selects_alias_mode", async () => {
+  assert.ok(chip("engine"), "Engine chip exists");
+  await chip("engine").fire("click");
+  assert.match(main.textContent, /Saved.*daily/);
+  const patches = [];
+  api.putSessionSettings = async (body) => { patches.push(body); };
+  await button("local-claude").fire("click");
+  await flush();
+  assert.equal(patches[0].alias, "local-claude");
+  assert.equal(patches[0].engine, null);
+});
+
+composerTest("place_change_switches_folder_options", async () => {
+  assert.match(chip("folder")?.textContent ?? "", /\/custom/);
+  await chip("place").fire("click");
+  await button("win").fire("click");
+  assert.match(chip("folder").textContent, /C:\/work/);
+});
+
+composerTest("send_blocked_with_reason_when_invalid", async () => {
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = "Invalid";
+  await ta.fire("input");
+  assert.match(main.textContent, /Server says no connection/);
+  assert.equal(send().disabled, true);
+  let sends = 0;
+  api.chatStream = async () => { sends++; };
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+  assert.equal(sends, 0);
+}, { engine: "mini", place: "host" });
+
+composerTest("send_body_contains_selection", async () => {
+  let body;
+  api.chatStream = async (payload) => {
+    body = payload;
+    const sse = createControlledSse();
+    sse.close();
+    return sse.response;
+  };
+  const ta = main.querySelectorAll("textarea")[0];
+  ta.value = "Run";
+  await ta.fire("input");
+  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+  assert.deepEqual(body?.selection, { engine: "sol", toolset: "coding", place: "host", approval: "ask", project: null });
+  assert.equal(body.model, "adhoc:sol/coding/host");
+  assert.equal(body.cwd, "/custom");
+  assert.equal(body.reasoning_effort, "low");
+}, { engine: "sol", toolset: "coding", place: "host", cwd: "/custom" });
+
+composerTest("selection_saved_as_merge_patch", async () => {
+  const patches = [];
+  api.putSessionSettings = async (body) => { patches.push(body); };
+  assert.ok(chip("toolset"), "Toolset chip exists");
+  await chip("toolset").fire("click");
+  await button("coding").fire("click");
+  await flush();
+  await chip("toolset").fire("click");
+  await button("coding").fire("click");
+  assert.deepEqual(patches, [{
+    conversation_key: "chat:selection", alias: null, engine: "sol", toolset: "coding",
+    place: "host", cwd: "/custom", reasoning_effort: "low", approval: "ask", project: null,
+  }]);
+});
+
+composerTest("persisted_folder_renders_in_header_and_selection_save_errors_surface", async () => {
+  assert.match(main.querySelectorAll("header")[0].textContent, /\/custom/);
+  api.putSessionSettings = async () => { throw new Error("Invalid directory"); };
+  await chip("engine").fire("click");
+  await button("high").fire("click");
+  assert.match(main.textContent, /Invalid directory/);
+});
+
+test("first_send_reuses_the_key_of_a_saved_draft_selection", async () => {
+  resetChatMocks();
+  api.componentsCatalog = async () => ({ ...catalog, allow_full: true });
+  const patches = [];
+  let conversationKey;
+  api.putSessionSettings = async (body) => { patches.push(body); };
+  api.chatStream = async (_body, opts) => {
+    conversationKey = opts.conversationKey;
+    const sse = createControlledSse();
+    sse.close();
+    return sse.response;
+  };
+  const cleanup = await renderChat(main, { config, rest: [] });
+  try {
+    await chip("approval").fire("click");
+    await button("Allow everything").fire("click");
+    const ta = main.querySelectorAll("textarea")[0];
+    ta.value = "Start";
+    await ta.fire("input");
+    await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+    await flush();
+    assert.equal(patches.length, 1);
+    assert.equal(patches[0].approval, "full");
+    assert.equal(patches[0].conversation_key, conversationKey);
+  } finally {
+    cleanup();
+  }
+});

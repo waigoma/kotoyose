@@ -7,14 +7,8 @@ import { renderMarkdown } from "../../components/markdown.js";
 import { derivePromptTitle, newConversationKey, replaceChatHash } from "./helpers.js";
 import { composeOutgoingContent } from "./attachments.js";
 import { buildToolTimeline, buildApprovalCard } from "./timeline.js";
+import { requestFields, validateSelection } from "./selection/selection-model.js";
 import { turnStore, TURN_STATUS, isLiveTurnStatus } from "./turn-store.js";
-
-/** Optional cwd / reasoning effort that every request carries. */
-function applyRunOptions(chat, payload) {
-  if (chat.cwdValue.trim()) payload.cwd = chat.cwdValue.trim();
-  if (chat.effortValue) payload.reasoning_effort = chat.effortValue;
-  return payload;
-}
 
 /** Clear the composer after a message is taken from it. */
 function clearComposer(chat, { resetHeight = false } = {}) {
@@ -46,10 +40,10 @@ function turnMetaRow({ model, resolvedModel, usage, elapsed, sessionEvent }) {
 async function runForkTurn(chat, rawText) {
   const outgoing = composeOutgoingContent(rawText, chat.attachments.slice());
   const promptText = typeof outgoing === "string" ? outgoing : rawText;
-  const model = chat.modelSelect.value;
+  const model = chat.requestModel();
 
   clearComposer(chat);
-  chat.closeOptions?.();
+  chat.closeSelectionPopup?.();
   chat.forking = true;
   chat.syncSendButton();
   chat.errorArea.replaceChildren();
@@ -62,13 +56,13 @@ async function runForkTurn(chat, rawText) {
   chat.scrollToBottom(true);
 
   try {
-    const data = await api.continueSession(applyRunOptions(chat, {
+    const data = await api.continueSession({
+      ...requestFields(chat.selection),
       source_conversation_key: chat.conversationKey,
       source_provider: chat.sourceProvider,
       source_runtime_session_id: chat.sourceRuntimeSessionId,
-      model,
       message: promptText,
-    }));
+    });
     if (!chat.isAlive()) return;
     chat.conversationKey = data.conversation_key;
     chat.sourceProvider = null;
@@ -344,19 +338,19 @@ export function mountStream(chat) {
   };
 
   chat.submitMessage = async function() {
-    if (chat.isStreaming()) return;
+    if (chat.loadingSelection || chat.isStreaming()) return;
     const rawText = chat.textarea.value.trim();
     if (!rawText && !chat.attachments.length) return;
-    if (!chat.modelSelect.value) return;
+    if (!chat.requestModel() || validateSelection(chat.selection, chat.catalog).length) return;
     if (chat.shouldForkOnSend()) {
       await runForkTurn(chat, rawText);
       return;
     }
     const currentAttachments = chat.attachments.slice();
     const content = composeOutgoingContent(rawText, currentAttachments);
-    const model = chat.modelSelect.value;
     if (!chat.conversationKey) {
-      chat.conversationKey = newConversationKey();
+      chat.conversationKey = chat.draftConversationKey ?? newConversationKey();
+      chat.draftConversationKey = null;
       chat.sessionTitle = derivePromptTitle(rawText) || chat.conversationKey;
       replaceChatHash(chat.conversationKey);
     }
@@ -365,13 +359,13 @@ export function mountStream(chat) {
     if (!chat.turns.length) chat.messagesEl.replaceChildren();
 
     clearComposer(chat, { resetHeight: true });
-    chat.closeOptions?.();
+    chat.closeSelectionPopup?.();
     chat.errorArea.replaceChildren();
 
     // Bind subscription BEFORE turnStore.start() so start() emits directly into one TurnView (no duplicate view).
     chat.bindLiveTurn(chat.conversationKey);
 
-    const payload = applyRunOptions(chat, { model, stream: true, messages: [{ role: "user", content }] });
+    const payload = { ...requestFields(chat.selection), stream: true, messages: [{ role: "user", content }] };
     turnStore.start({
       conversationKey: chat.conversationKey,
       body: payload,

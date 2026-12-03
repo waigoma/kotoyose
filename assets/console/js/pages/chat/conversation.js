@@ -27,7 +27,7 @@ export function mountConversation(chat) {
   chat.shouldForkOnSend = function() {
     if (!chat.conversationKey || !chat.turns.length) return false;
     if (chat.conversationKey.startsWith("import:")) return true;
-    return Boolean(chat.sessionLastModel && chat.modelSelect.value && chat.sessionLastModel !== chat.modelSelect.value);
+    return Boolean(chat.sessionLastModel && chat.requestModel() && chat.sessionLastModel !== chat.requestModel());
   };
 
   chat.syncHandoffBanner = async function() {
@@ -41,8 +41,8 @@ export function mountConversation(chat) {
     }
     const isImport = chat.conversationKey.startsWith("import:");
     const summary = el("span", { class: "small" }, isImport
-      ? `Imported conversation — sending will fork context onto ${chat.modelSelect.value}.`
-      : `Model switched (${chat.sessionLastModel} → ${chat.modelSelect.value}) — sending will fork context into a new conversation.`);
+      ? `Imported conversation — sending will fork context onto ${chat.requestModel()}.`
+      : `Model switched (${chat.sessionLastModel} → ${chat.requestModel()}) — sending will fork context into a new conversation.`);
     const detail = el("span", { class: "small muted mono" }, "Checking handoff…");
     chat.handoffBanner.replaceChildren(summary, detail);
     chat.handoffBanner.hidden = false;
@@ -53,7 +53,7 @@ export function mountConversation(chat) {
         source_conversation_key: chat.conversationKey,
         source_provider: chat.sourceProvider,
         source_runtime_session_id: chat.sourceRuntimeSessionId,
-        model: chat.modelSelect.value,
+        model: chat.requestModel(),
       });
       if (!chat.isAlive() || rev !== handoffRevision) return;
       if (preview.policy_blocked_reason) {
@@ -118,12 +118,12 @@ export function mountConversation(chat) {
       chat.execLink.setAttribute("href", executionsHref(chat.conversationKey, chat.sourceProvider, chat.sourceRuntimeSessionId));
     }
     const settingChips = [];
-    const cwd = chat.cwdValue.trim();
+    const cwd = chat.selection.folder;
     if (chat.conversationKey && cwd) {
       settingChips.push(el("span", { class: "chip chat-cwd-chip", title: cwd }, `cwd: ${cwd}`));
     }
-    if (chat.conversationKey && chat.effortValue) {
-      settingChips.push(el("span", { class: "chip" }, `effort: ${chat.effortValue}`));
+    if (chat.conversationKey && chat.selection.effort) {
+      settingChips.push(el("span", { class: "chip" }, `effort: ${chat.selection.effort}`));
     }
     chat.settingsMeta.replaceChildren(...settingChips);
     chat.settingsMeta.hidden = settingChips.length === 0;
@@ -362,6 +362,7 @@ export function mountConversation(chat) {
 
   chat.resetToNewChat = function() {
     chat.conversationKey = null;
+    chat.draftConversationKey = null;
     chat.sourceProvider = null;
     chat.sourceRuntimeSessionId = null;
     chat.sessionTitle = null;
@@ -369,15 +370,13 @@ export function mountConversation(chat) {
     chat.sessionLastModel = null;
     chat.turns = [];
     chat.attachments = [];
-    chat.cwdValue = "";
-    chat.effortValue = "";
+    chat.selection = chat.initialSelection();
     turnStore.setOpenConversation(null);
     chat.bindLiveTurn?.(null);
     chat.resetPanels?.();
     chat.errorArea.replaceChildren();
     chat.renderAttachments();
-    chat.syncCwdControls?.();
-    chat.syncEffortControl?.();
+    chat.syncSelectionRow();
     chat.updateHeader();
     chat.renderWelcome();
     void chat.syncHandoffBanner();

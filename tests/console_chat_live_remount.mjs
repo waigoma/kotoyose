@@ -104,9 +104,9 @@ test("G7_remount_during_live_turn_renders_exactly_one_assistant_bubble_live_and_
   // 1. Start a detached turn on a new conversation using a non-default alias
   const cleanup1 = await renderChat(main, { config, rest: [] });
   await flush();
-  const modelSelect = main.querySelectorAll("select").find((s) => s.className.includes("chat-model-select"));
-  modelSelect.value = "harness-oneshot";
-  await modelSelect.fire("change");
+  const engine = () => main.querySelectorAll("button").find((b) => b.getAttribute("data-selection") === "engine");
+  await engine().fire("click");
+  await main.querySelectorAll("button").find((b) => b.textContent === "harness-oneshot").fire("click");
   const ta = main.querySelectorAll("textarea")[0];
   ta.value = "Count from 1 to 20 and end with SMOKE-STREAM-OK.";
   await ta.fire("input");
@@ -168,8 +168,7 @@ test("G7_remount_during_live_turn_renders_exactly_one_assistant_bubble_live_and_
   );
   assert.equal(fetchedEventIds.includes(43), false, "Must not fetch incomplete events for a still-live interaction");
 
-  const remountedModelSelect = main.querySelectorAll("select").find((s) => s.className.includes("chat-model-select"));
-  assert.equal(remountedModelSelect.value, "harness-oneshot", "Selected model must be preserved on remount");
+  assert.match(engine().textContent, /^harness-oneshot /, "Selected model must be preserved on remount");
 
   // 4. Turn continues streaming and completes
   stream.push({ choices: [{ delta: { content: "…SMOKE-STREAM-OK" } }] }, 2);

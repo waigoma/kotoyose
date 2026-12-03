@@ -410,7 +410,7 @@ function createControlledStream(turnId) {
   };
 }
 
-test("three_sends_in_one_conversation_no_duplicate_bubbles_and_options_closes_on_send_and_provisional_sidebar", async () => {
+test("three_sends_in_one_conversation_no_duplicate_bubbles_and_picker_closes_on_send_and_provisional_sidebar", async () => {
   resetMocks();
   let turnSeq = 0;
   let currentStream = null;
@@ -423,11 +423,9 @@ test("three_sends_in_one_conversation_no_duplicate_bubbles_and_options_closes_on
   const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
-  // Open Options panel (D3) before first send
-  const optionsBtn = main.querySelectorAll("button").find((b) => b.textContent === "Options");
-  const optionsBar = main.querySelectorAll("div").find((d) => d.className.includes("chat-options"));
-  await optionsBtn.fire("click");
-  assert.equal(optionsBar.hidden, false);
+  const engine = main.querySelectorAll("button").find((b) => b.getAttribute("data-selection") === "engine");
+  await engine.fire("click");
+  assert.equal(engine.getAttribute("aria-expanded"), "true");
 
   const ta = main.querySelectorAll("textarea")[0];
   const form = main.querySelectorAll("form").at(-1);
@@ -438,9 +436,7 @@ test("three_sends_in_one_conversation_no_duplicate_bubbles_and_options_closes_on
     await form.fire("submit", { preventDefault() {} });
     await flush();
 
-    // D3: Options panel must close on send
-    assert.equal(optionsBar.hidden, true, "Options panel must close on send");
-    assert.equal(optionsBtn.getAttribute("aria-expanded"), "false");
+    assert.equal(engine.getAttribute("aria-expanded"), "false");
 
     // C5: Provisional entry appears in sidebar while first turn runs
     if (i === 1) {
@@ -620,8 +616,9 @@ test("E1_E2_pool_turn_resolved_from_chunk_and_context_panel_not_available_wordin
   const cleanup = await renderChat(main, { config: poolConfig, rest: [] });
   await flush();
 
-  const modelSelect = main.querySelectorAll("select").find((s) => s.className.includes("chat-model-select"));
-  modelSelect.value = "my-pool";
+  const engine = main.querySelectorAll("button").find((b) => b.getAttribute("data-selection") === "engine");
+  await engine.fire("click");
+  await main.querySelectorAll("button").find((b) => b.textContent === "my-pool").fire("click");
   const ta = main.querySelectorAll("textarea")[0];
   ta.value = "Use pool";
   await ta.fire("input");

@@ -82,17 +82,6 @@ assert.ok(attachBtn, "Missing accessible Attach files button");
 assert.equal(attachBtn.getAttribute("aria-label"), "Attach files");
 assert.equal(attachBtn.querySelectorAll("svg").length, 1);
 assert.equal(attachBtn.getAttribute("title"), "Attach files");
-assert.ok(composer.querySelectorAll("select").some((n) => n.className.includes("chat-model-select")));
-assert.equal(main.querySelectorAll("header")[0].querySelectorAll("select").length, 0);
-const optionsToggle = composer.querySelectorAll("button").find((n) => n.textContent === "Options");
-const options = composer.children[0];
-assert.equal(options.hidden, true);
-await optionsToggle.fire("click");
-assert.equal(options.hidden, false);
-assert.equal(optionsToggle.getAttribute("aria-expanded"), "true");
-await optionsToggle.fire("click");
-assert.equal(options.hidden, true);
-
 const textarea = main.querySelectorAll("textarea")[0];
 assert.ok(textarea, "Missing chat textarea");
 textarea.value = "Test prompt";
@@ -527,51 +516,6 @@ test("delete_session_confirms_and_calls_api", async () => {
   cleanup();
 });
 
-test("two_sends_in_fresh_chat_preserve_first_turn", async () => {
-  resetChatMocks();
-  let turnNum = 0;
-  api.chatStream = async (body, opts) => {
-    const n = ++turnNum;
-    const sse = createControlledSse(new Map([["x-kotoyose-turn-id", `t-multi-${n}`]]));
-    sse.push(`id: 0\ndata: ${JSON.stringify({ object: "kotoyose.event", kind: "turn_started", turn_id: `t-multi-${n}`, interaction_id: 200 + n, conversation_key: opts.conversationKey })}\n\n`);
-    sse.push(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: `Reply ${n}` } }] })}\n\n`);
-    sse.push("id: 2\ndata: [DONE]\n\n");
-    sse.close();
-    return sse.response;
-  };
-
-  const cleanup = await renderChat(main, { config, rest: [] });
-  await flush();
-
-  const ta = main.querySelectorAll("textarea")[0];
-  ta.value = "First prompt";
-  await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
-  await flush();
-
-  assert.ok(main.textContent.includes("First prompt"));
-  assert.ok(main.textContent.includes("Reply 1"));
-
-  ta.value = "Second prompt";
-  await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
-  await flush();
-
-  assert.ok(main.textContent.includes("First prompt"), "First user prompt must stay on screen");
-  assert.ok(main.textContent.includes("Reply 1"), "First assistant reply must stay on screen");
-  assert.ok(main.textContent.includes("Second prompt"), "Second user prompt must appear");
-  assert.ok(main.textContent.includes("Reply 2"), "Second assistant reply must appear");
-
-  // Switching models after Turn 1/2 must trigger shouldForkOnSend -> "Fork & Send"
-  const modelSelect = main.querySelectorAll("select").find((s) => s.className.includes("chat-model-select"));
-  modelSelect.value = "win-cursor";
-  await modelSelect.fire("change");
-  await flush();
-  const forkBtn = main.querySelectorAll("button").find((b) => b.className.includes("chat-send-btn"));
-  assert.equal(forkBtn.textContent, "Fork & Send");
-  cleanup();
-});
-
 test("reopen_with_pending_and_decided_approvals_renders_one_live_card", async () => {
   resetChatMocks();
   api.sessionDetail = async () => ({ title: "Approval Reopen", turns: [] });
@@ -600,44 +544,6 @@ test("reopen_with_pending_and_decided_approvals_renders_one_live_card", async ()
   assert.equal(rejectBtns.length, 1, "Only the live pending approval should render Reject once");
   assert.ok(main.textContent.includes("Old read"));
   assert.ok(main.textContent.includes("Run deploy"));
-  cleanup();
-});
-
-test("browse_cwd_updates_header_and_surfaces_save_errors", async () => {
-  resetChatMocks();
-  api.sessionDetail = async () => ({ title: "Cwd Chat", turns: [], settings: { cwd: "/old", reasoning_effort: "" } });
-  api.browse = async () => ({ current: "/new/repo", parent: "/new", directories: [], files: [], entries: [] });
-  const savedSettings = [];
-  let failSave = false;
-  api.putSessionSettings = async (body) => {
-    if (failSave) throw new Error("Invalid directory");
-    savedSettings.push(body);
-    return body;
-  };
-
-  const cleanup = await renderChat(main, { config, rest: ["chat:cwd-1"] });
-  await flush();
-
-  const optionsToggle = main.querySelectorAll("button").find((b) => b.textContent === "Options");
-  await optionsToggle.fire("click");
-  const browseBtn = main.querySelectorAll("button").find((b) => b.textContent === "Browse…");
-  await browseBtn.fire("click");
-  await flush();
-  const chooseBtn = main.querySelectorAll("button").find((b) => b.textContent === "Choose this directory");
-  await chooseBtn.fire("click");
-  await flush();
-
-  const header = main.querySelectorAll("header")[0];
-  assert.ok(header.textContent.includes("/new/repo"), "Header must update when Browse picks cwd");
-  assert.equal(savedSettings.length, 1);
-  assert.equal(savedSettings[0].cwd, "/new/repo");
-
-  failSave = true;
-  const effortSelect = main.querySelectorAll("select").find((s) => s.getAttribute("aria-label") === "Reasoning effort");
-  effortSelect.value = "high";
-  await effortSelect.fire("change");
-  await flush();
-  assert.ok(main.textContent.includes("Invalid directory"), "Save error must be surfaced in errorArea");
   cleanup();
 });
 
