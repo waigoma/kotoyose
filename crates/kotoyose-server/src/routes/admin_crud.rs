@@ -19,7 +19,7 @@ macro_rules! crud {
             let mut config=guard.clone();
             let entry=serde_json::from_value(body).map_err(|_| AppError::new(StatusCode::UNPROCESSABLE_ENTITY,"invalid configuration entry"))?;
             config.$field.insert(name.clone(),entry);
-            state.write_config(&config).await?;
+            state.write_materialized_config(&mut config).await?;
             *guard=config;
             Ok(Json(json!({"status":"ok","name":name})))
         }
@@ -33,7 +33,7 @@ macro_rules! crud {
             let mut guard=state.config.write().await;
             let mut config=guard.clone();
             if config.$field.remove(&name).is_none() { return Err(AppError::new(StatusCode::NOT_FOUND,"entry not found")); }
-            state.write_config(&config).await?;
+            state.write_materialized_config(&mut config).await?;
             *guard=config;
             Ok(Json(json!({"status":"ok"})))
         }
@@ -42,6 +42,9 @@ macro_rules! crud {
 
 crud!(aliases, put_alias, delete_alias, aliases);
 crud!(pools, put_pool, delete_pool, pools);
+crud!(engines, put_engine, delete_engine, engines);
+crud!(toolsets, put_toolset, delete_toolset, toolsets);
+crud!(places, put_place, delete_place, places);
 
 /// MCP の削除。一覧は `admin_mcp::list` (伏せ字付き)。
 pub async fn delete_mcp(
@@ -315,7 +318,7 @@ pub async fn delete_connection(
     {
         metadata.remove(serde_yaml_ng::Value::String(name));
     }
-    state.write_config(&next).await?;
+    state.write_materialized_config(&mut next).await?;
     *guard = next;
     state.provider_cache.write().await.clear();
     Ok(Json(json!({"status":"ok"})))

@@ -2,7 +2,7 @@ use crate::{child_hub::ChildHub, error::AppError};
 use kotoyose_runtime::{AgentDriver, ApprovalRegistry, RuntimeDispatcher};
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -70,21 +70,26 @@ impl AppState {
     }
 
     pub(crate) async fn write_config(&self, config: &ConfigV2) -> Result<(), AppError> {
+        self.write_materialized_config(&mut config.clone()).await
+    }
+
+    pub(crate) async fn write_materialized_config(
+        &self,
+        config: &mut ConfigV2,
+    ) -> Result<(), AppError> {
         let yaml = config.to_yaml_string()?;
+        config.materialize()?;
         if let Some(path) = &self.config_path {
             let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
             let result = async {
-                use tokio::io::AsyncWriteExt;
-                let mut options = tokio::fs::OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                options.mode(0o600);
-                let mut file = options.open(&temporary).await?;
-                if let Ok(metadata) = tokio::fs::metadata(path).await {
-                    file.set_permissions(metadata.permissions()).await?;
+                let permissions = tokio::fs::metadata(path)
+                    .await
+                    .ok()
+                    .map(|m| m.permissions());
+                write_config_file(&temporary, yaml.as_bytes(), permissions).await?;
+                if config.uses_components() {
+                    backup_legacy_config(path).await?;
                 }
-                file.write_all(yaml.as_bytes()).await?;
-                file.sync_all().await?;
                 tokio::fs::rename(&temporary, path).await
             }
             .await;
@@ -160,6 +165,63 @@ impl AppState {
             declarations_dir,
         })
     }
+}
+
+async fn write_config_file(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<std::fs::Permissions>,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(path).await?;
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions).await?;
+    }
+    file.write_all(bytes).await?;
+    file.sync_all().await
+}
+
+async fn backup_legacy_config(path: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+
+    let mut backup = path.as_os_str().to_owned();
+    backup.push(".v2.1.bak");
+    let backup = PathBuf::from(backup);
+    match tokio::fs::symlink_metadata(&backup).await {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    let original = match tokio::fs::read(path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let legacy = std::str::from_utf8(&original)
+        .ok()
+        .and_then(|yaml| ConfigV2::from_yaml_str(yaml).ok())
+        .is_some_and(|config| !config.uses_components());
+    if !legacy {
+        return Ok(());
+    }
+
+    let temporary = backup.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let result = async {
+        write_config_file(&temporary, &original, None).await?;
+        // 書き込み途中の退避ファイルを公開せず、既存の退避も上書きしない。
+        match tokio::fs::hard_link(&temporary, &backup).await {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+            result => result,
+        }
+    }
+    .await;
+    let _ = tokio::fs::remove_file(&temporary).await;
+    result
 }
 
 /// `KOTOYOSE_SKILL_CACHE_DIR` を優先し、既定は他の Host 状態と同じ `~/.local/share/kotoyose/skill-cache`。

@@ -1,0 +1,218 @@
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use kotoyose_domain::ConfigV2;
+use kotoyose_server::{AdminAuthConfig, AppState, build_router};
+use kotoyose_storage::StoragePool;
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::Arc};
+use tower::ServiceExt;
+
+const LEGACY: &str = "
+version: 2
+connections:
+  cli: {driver: claude, on: local, auth: {kind: subscription}}
+";
+const COMPONENTS: &str = "
+engines:
+  opus: {provider: claude, model: original}
+places:
+  host: {on: host}
+aliases:
+  dev: {compose: {engine: opus, place: host}}
+clients:
+  test: {aliases: [dev], places: [local], max_surface: write}
+";
+
+fn compose_yaml() -> String {
+    format!("{LEGACY}{COMPONENTS}")
+}
+
+fn setup(yaml: &str, path: Option<PathBuf>) -> (Arc<AppState>, Router) {
+    let state = AppState::new(
+        ConfigV2::from_yaml_str(yaml).unwrap(),
+        path,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", Some("test-token".into())),
+        None,
+    );
+    (state.clone(), build_router(state))
+}
+
+async fn request(app: &Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    send(app, method, path, "Basic YWRtaW46dGVzdC10b2tlbg==", body).await
+}
+
+async fn send(
+    app: &Router,
+    method: &str,
+    path: &str,
+    auth: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(format!("http://localhost{path}"))
+                .header("authorization", auth)
+                .header("origin", "http://localhost")
+                .header("x-kotoyose-admin", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn put_engine_rematerializes_compose_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    std::fs::write(&path, compose_yaml()).unwrap();
+    let (state, app) = setup(&compose_yaml(), Some(path.clone()));
+    let (status, body) = request(
+        &app,
+        "PUT",
+        "/admin/engines/opus",
+        json!({"provider":"claude","model":"updated"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(state.config.read().await.aliases["dev"].model, "updated");
+    let yaml: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        yaml["aliases"]["dev"]["compose"]["engine"].as_str(),
+        Some("opus")
+    );
+    assert!(yaml["aliases"]["dev"].get("model").is_none());
+    assert!(!dir.path().join("config.yml.v2.1.bak").exists());
+}
+
+#[tokio::test]
+async fn delete_engine_used_by_compose_alias_is_422() {
+    let (state, app) = setup(&compose_yaml(), None);
+    let (status, body) = request(&app, "DELETE", "/admin/engines/opus", Value::Null).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap()
+            .contains("unknown engine reference")
+    );
+    assert_eq!(state.config.read().await.engines["opus"].model, "original");
+}
+
+#[tokio::test]
+async fn first_component_write_backs_up_v21_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    let backup = dir.path().join("config.yml.v2.1.bak");
+    std::fs::write(&path, LEGACY).unwrap();
+    let (_, app) = setup(LEGACY, Some(path.clone()));
+    for model in ["first", "second"] {
+        let (status, body) = request(
+            &app,
+            "PUT",
+            "/admin/engines/opus",
+            json!({"provider":"claude","model":model}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(std::fs::read(&backup).unwrap(), LEGACY.as_bytes());
+        // 次回保存でも、既存の退避先が優先される。
+        std::fs::write(&path, LEGACY.replace("version:", "# edited\nversion:")).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[tokio::test]
+async fn reload_materializes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    std::fs::write(&path, compose_yaml()).unwrap();
+    let (state, app) = setup(LEGACY, Some(path));
+    assert_eq!(
+        request(&app, "POST", "/admin/reload", Value::Null).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(state.config.read().await.aliases["dev"].model, "original");
+}
+
+#[tokio::test]
+async fn v1_models_lists_compose_alias() {
+    let (_, app) = setup(&compose_yaml(), None);
+    let (status, key) = request(
+        &app,
+        "POST",
+        "/admin/api-keys",
+        json!({"name":"test-key","client":"test"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{key}");
+    let auth = format!("Bearer {}", key["key"].as_str().unwrap());
+    let (status, models) = send(&app, "GET", "/v1/models", &auth, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(models["data"][0]["id"], "dev");
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/v1/chat/approvals/test",
+        &auth,
+        json!({"decision":"allow_for_session"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn admin_config_exposes_read_only_expansion() {
+    let (_, app) = setup(&compose_yaml(), None);
+    let (status, body) = request(&app, "GET", "/admin/config", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let alias = &body["aliases"]["dev"];
+    assert_eq!(alias["compose"]["engine"], "opus");
+    assert_eq!(alias["expanded"]["model"], "original");
+    assert_eq!(alias["expanded"]["connection"], "cli");
+    assert!(alias["expanded"].get("compose").is_none());
+    assert_eq!(
+        request(&app, "PUT", "/admin/aliases/dev", alias.clone())
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}
+
+#[tokio::test]
+async fn component_routes_build_and_list() {
+    let (_, app) = setup(&compose_yaml(), None);
+    for (field, expected) in [("engines", "opus"), ("places", "host"), ("toolsets", "")] {
+        let (status, body) = request(&app, "GET", &format!("/admin/{field}"), Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        let map = body[field].as_object().unwrap();
+        if expected.is_empty() {
+            assert!(map.is_empty());
+        } else {
+            assert!(map.contains_key(expected));
+        }
+    }
+}

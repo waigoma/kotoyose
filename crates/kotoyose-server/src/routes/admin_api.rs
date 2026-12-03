@@ -52,6 +52,14 @@ pub async fn get_config(
     super::admin_providers::mask_inline_secrets(&mut mcps);
     object.insert("mcps".into(), mcps);
     object.insert("mcp_values".into(), crate::mcp::value_views(&config.mcps));
+    for (name, alias) in &config.aliases {
+        if alias.compose.is_some() {
+            let mut expanded = alias.clone();
+            expanded.compose = None;
+            value["aliases"][name]["expanded"] =
+                serde_json::to_value(expanded).map_err(encode_error)?;
+        }
+    }
     Ok(Json(value))
 }
 

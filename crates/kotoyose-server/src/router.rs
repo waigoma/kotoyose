@@ -159,6 +159,21 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/admin/settings/provider-order",
             put(admin_providers::put_settings),
         )
+        .route("/admin/engines", get(admin_crud::engines))
+        .route(
+            "/admin/engines/{name}",
+            put(admin_crud::put_engine).delete(admin_crud::delete_engine),
+        )
+        .route("/admin/toolsets", get(admin_crud::toolsets))
+        .route(
+            "/admin/toolsets/{name}",
+            put(admin_crud::put_toolset).delete(admin_crud::delete_toolset),
+        )
+        .route("/admin/places", get(admin_crud::places))
+        .route(
+            "/admin/places/{name}",
+            put(admin_crud::put_place).delete(admin_crud::delete_place),
+        )
         .route("/admin/aliases", get(admin_crud::aliases))
         .route(
             "/admin/aliases/{name}",
