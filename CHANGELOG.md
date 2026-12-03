@@ -26,7 +26,7 @@ Console の Chat 基盤 (v2.2 T1) を刷新し、ターンを HTTP 接続から�
 UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 ```
 - **2.1 が読めなくなる設定**: `config.yml` に `engines`、`toolsets`、`places` のいずれか、`compose` 形式の alias、または alias の `approval_preset` があると、2.1.x は未知のキーとして設定を拒否し、起動しません。2.2 の管理 API (Console を含む) は、こうした設定を初めて書く前に、元の `config.yml` を同じディレクトリの `config.yml.v2.1.bak` (権限 `0600`) へ一度だけ複製します。既にあるときは上書きしません。ロールバックでは `config.yml.v2.1.bak` を `config.yml` に戻してから 2.1.x を起動してください。退避後に行った設定変更は失われます。`config.yml` を手で編集して部品を追加した場合は退避が作られないため、自分で複製してください。
-- **データベース**: 2.2 の追加はすべて `IF NOT EXISTS` による追加で、プロジェクト、タグ、最近使ったフォルダの各テーブルと、セッション設定の列 (`project`、`alias`、`engine`、`toolset`、`place`、`approval`、`approval_grants`) です。2.1.x は読まないため、ロールバックで削除する必要はありません。上の `provider` の SQL は引き続き必要です。
+- **データベース**: 2.2 の追加はすべて `IF NOT EXISTS` による追加で、プロジェクト、タグ、最近使ったフォルダ、取り込み元 (`library_sources`) の各テーブルと、セッション設定の列 (`project`、`alias`、`engine`、`toolset`、`place`、`approval`、`approval_grants`) です。2.1.x は読まないため、ロールバックで削除する必要はありません。上の `provider` の SQL は引き続き必要です。
 - **v2.1 の設定から部品へ移す補助**: `kotoyose-cli suggest-components <config.yml>` は、既存の alias から engine・place・toolset と、alias ごとの `compose` の案を YAML で標準出力へ出します。ファイルは書き換えません。名前は機械的に付けるため、必要に応じて手で直してください。alias を `compose` 形式へ書き換えなくても、既存の alias はそのまま動きます。
 
 ### Console Chat とデタッチ実行
