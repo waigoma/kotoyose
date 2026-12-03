@@ -199,10 +199,7 @@ pub fn context_window_for(config: &ConfigV2, connection: &str, model: &str) -> O
         .engines
         .values()
         .filter(|engine| engine.model == model)
-        .filter(|engine| {
-            engine_accepts(engine, connection, connection_def)
-                || engine.provider == provider_key(connection_def)
-        })
+        .filter(|engine| engine_accepts(engine, connection, connection_def))
         .filter_map(|engine| engine.context_window)
         .min()
 }

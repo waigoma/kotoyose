@@ -100,6 +100,7 @@ pub fn validate_cwd(
     ))
 }
 /// 具体的な alias を認可する。pool 経由の許可・place・surface を照合する。
+/// compose alias は事前に展開する。YAML から読み込む際は展開済みの設定が返る。
 /// alias 設定の cwd は管理者の決定として信頼し、client workspace_roots では制限しない (v1 と同じ)。
 /// リクエストで指定された cwd は別途 validate_cwd と client workspace_roots の両方で検証する。
 pub fn authorize_alias<'a>(
@@ -111,6 +112,11 @@ pub fn authorize_alias<'a>(
         .aliases
         .get(alias_name)
         .ok_or_else(|| DomainError::NotFound("alias".into()))?;
+    if alias.compose.is_some() && alias.connection.is_empty() {
+        return Err(DomainError::Validation(
+            "alias compose must be materialized before authorization".into(),
+        ));
+    }
     if !client_grants_alias(client, alias_name, config)
         || !client.places.contains(&alias.place)
         || !ceiling_allowed(client, effective_alias_ceiling(alias))

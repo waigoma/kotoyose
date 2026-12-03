@@ -4,7 +4,7 @@ use crate::{
     components::{Compose, Engine, Place, Toolset},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 /// 拡張設定を YAML 値のまま保持する。秘密値を含み得るためログへ出力しない。
 pub type Settings = BTreeMap<String, serde_yaml_ng::Value>;
@@ -220,6 +220,12 @@ pub enum SkillsMode {
     Index,
     Inline,
 }
+impl SkillsMode {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 /// Alias または pool の候補。候補は非空で、循環参照を許可しない。
@@ -313,7 +319,7 @@ impl ConfigV2 {
 
     /// YAML を解析して不変条件も検証する。エラーには入力値を含めない。
     pub fn from_yaml_str(input: &str) -> Result<Self, DomainError> {
-        let mut config: Self = serde_yaml_ng::from_str(input).map_err(|error| {
+        let config = serde_yaml_ng::from_str(input).map_err(|error| {
             let message = if error.to_string().contains(crate::alias_serde::MIXED_FIELDS) {
                 crate::alias_serde::MIXED_FIELDS
             } else {
@@ -321,11 +327,7 @@ impl ConfigV2 {
             };
             DomainError::Validation(message.into())
         })?;
-        crate::validation::validate_components(&config)?;
-        config.materialize()?;
-        config.approval_timeout_seconds()?;
-        crate::validation::validate(&config)?;
-        Ok(config)
+        Ok(Self::validated_config(Cow::Owned(config))?.into_owned())
     }
     /// 検証後に設定を YAML 化する。戻り値は秘密情報を含み得る。
     pub fn to_yaml_string(&self) -> Result<String, DomainError> {
@@ -339,14 +341,17 @@ impl ConfigV2 {
     }
     /// バージョン・参照・循環・実行場所・権限・字句パスを I/O なしで検証する。
     pub fn validate(&self) -> Result<(), DomainError> {
-        self.approval_timeout_seconds()?;
-        crate::validation::validate_components(self)?;
-        if self.aliases.values().any(|alias| alias.compose.is_some()) {
-            let mut expanded = self.clone();
-            expanded.materialize()?;
-            return crate::validation::validate(&expanded);
+        Self::validated_config(Cow::Borrowed(self)).map(|_| ())
+    }
+
+    fn validated_config(mut config: Cow<'_, Self>) -> Result<Cow<'_, Self>, DomainError> {
+        config.approval_timeout_seconds()?;
+        crate::validation::validate_components(&config)?;
+        if config.aliases.values().any(|alias| alias.compose.is_some()) {
+            config.to_mut().materialize()?;
         }
-        crate::validation::validate(self)
+        crate::validation::validate(&config)?;
+        Ok(config)
     }
 }
 

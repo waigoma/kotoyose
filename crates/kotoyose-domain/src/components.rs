@@ -113,12 +113,6 @@ impl Isolation {
     }
 }
 
-impl SkillsMode {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 impl Place {
     pub(crate) fn placement(&self) -> Placement {
         match (&self.on, self.isolation) {
@@ -129,9 +123,12 @@ impl Place {
     }
 
     pub(crate) fn matches_connection(&self, on: &Placement) -> bool {
-        match (&self.on, on) {
-            (Machine::Host, Placement::Local | Placement::Isolated) => true,
-            (Machine::Child(machine), Placement::Child(connection)) => machine == connection,
+        match (&self.on, self.isolation, on) {
+            (Machine::Host, Isolation::Local, Placement::Local)
+            | (Machine::Host, Isolation::Isolated, Placement::Isolated) => true,
+            (Machine::Child(machine), Isolation::Local, Placement::Child(connection)) => {
+                machine == connection
+            }
             _ => false,
         }
     }

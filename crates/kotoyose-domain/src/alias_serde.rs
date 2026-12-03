@@ -92,11 +92,12 @@ impl<'de, M: MapAccess<'de>> MapAccess<'de> for AliasFields<M> {
                     return seed.deserialize(key.into_deserializer()).map(Some);
                 }
                 _ => {
+                    let field = seed.deserialize(key.into_deserializer())?;
                     if self.compose.is_some() {
                         return Err(M::Error::custom(MIXED_FIELDS));
                     }
                     self.has_flat_field = true;
-                    return seed.deserialize(key.into_deserializer()).map(Some);
+                    return Ok(Some(field));
                 }
             }
         }

@@ -16,17 +16,21 @@ prompts:
 const ALIAS: &str = "aliases:\n  dev: {compose: {engine: opus, toolset: coding, place: host}}\n";
 
 #[test]
-fn existing_config_roundtrips_unchanged() {
+fn legacy_example_roundtrip_preserves_config_values() {
     let input = include_str!("../../../config.example.yml");
-    let output = ConfigV2::from_yaml_str(input)
-        .unwrap()
-        .to_yaml_string()
-        .unwrap();
-    let parse = |s| serde_yaml_ng::from_str::<serde_yaml_ng::Value>(s).unwrap();
-    assert_eq!(parse(input), parse(&output));
-    for key in ["engines:", "toolsets:", "places:\n", "compose:"] {
-        assert!(!output.lines().any(|line| line.starts_with(key)));
-    }
+    let config = ConfigV2::from_yaml_str(input).unwrap();
+    let saved = config.to_yaml_string().unwrap();
+    assert_eq!(ConfigV2::from_yaml_str(&saved).unwrap(), config);
+}
+
+#[test]
+fn legacy_saved_yaml_is_byte_identical() {
+    let saved = include_str!("fixtures/legacy-example-saved.yml");
+    let config = ConfigV2::from_yaml_str(saved).unwrap();
+    assert_eq!(
+        config.to_yaml_string().unwrap().as_bytes(),
+        saved.as_bytes()
+    );
 }
 
 #[test]
@@ -60,6 +64,20 @@ fn compose_mixed_with_flat_fields_rejected() {
             error
                 .to_string()
                 .contains("alias compose cannot be mixed with flat fields")
+        );
+    }
+}
+
+#[test]
+fn compose_unknown_key_errors_as_schema_error() {
+    for alias in [
+        "compose: {engine: opus, place: host}, conection: cli",
+        "conection: cli, compose: {engine: opus, place: host}",
+    ] {
+        let source = format!("{BASE}aliases:\n  dev: {{{alias}}}");
+        assert_eq!(
+            ConfigV2::from_yaml_str(&source).unwrap_err(),
+            DomainError::Validation("invalid v2 YAML schema".into())
         );
     }
 }
@@ -174,7 +192,7 @@ fn compose_alias_respects_client_cap() {
 }
 
 #[test]
-fn explicit_connections_use_first_matching_machine() {
+fn explicit_connections_skip_earlier_incompatible_placement() {
     let input = BASE
         .replace(
             "  claude-cli:",
@@ -182,7 +200,7 @@ fn explicit_connections_use_first_matching_machine() {
         )
         .replace(
             "effort: high",
-            "effort: high, connections: [first, claude-cli]",
+            "effort: high, connections: [claude-cli, first]",
         )
         .replace("on: host,", "on: host, isolation: isolated,");
     let config = ConfigV2::from_yaml_str(&format!("{input}{ALIAS}")).unwrap();
@@ -262,4 +280,102 @@ fn flat_approval_preset_requires_new_config_format() {
     assert!(!ConfigV2::from_yaml_str(&flat).unwrap().uses_components());
     let preset = flat.replace("model: opus", "model: opus, approval_preset: read-only");
     assert!(ConfigV2::from_yaml_str(&preset).unwrap().uses_components());
+}
+
+#[test]
+fn host_isolation_requires_matching_connection_in_both_directions() {
+    let input = BASE.replace(
+        "places:",
+        "places:\n  sandbox: {on: host, isolation: isolated}",
+    );
+    for (on, matches, mismatch) in [
+        ("local", "host", "sandbox"),
+        ("isolated", "sandbox", "host"),
+    ] {
+        for connections in ["", ", connections: [claude-cli]"] {
+            let source = input
+                .replace("on: local", &format!("on: {on}"))
+                .replace("effort: high", &format!("effort: high{connections}"));
+            let config = ConfigV2::from_yaml_str(&source).unwrap();
+            let matrix = engine_place_matrix(&config);
+            assert_eq!(matrix["opus"][matches], Ok("claude-cli".into()));
+            let reason = format!("no connection for engine 'opus' on place '{mismatch}'");
+            assert_eq!(matrix["opus"][mismatch], Err(reason.clone()));
+            assert_eq!(
+                resolve_connection(&config, "opus", mismatch),
+                Err(DomainError::Validation(reason))
+            );
+        }
+    }
+    let source = input.replace(
+        "connections:\n",
+        "connections:\n  sandbox-cli: {driver: claude, on: isolated, auth: {kind: subscription}}\n",
+    );
+    let config = ConfigV2::from_yaml_str(&source).unwrap();
+    assert_eq!(
+        resolve_connection(&config, "opus", "host").unwrap(),
+        "claude-cli"
+    );
+    assert_eq!(
+        resolve_connection(&config, "opus", "sandbox").unwrap(),
+        "sandbox-cli"
+    );
+}
+
+#[test]
+fn explicit_connections_restrict_context_window_matching() {
+    let input = BASE
+        .replace(
+            "connections:\n",
+            "connections:\n  another: {driver: claude, auth: {kind: subscription}}\n",
+        )
+        .replace("effort: high", "effort: high, connections: [claude-cli]");
+    let config = ConfigV2::from_yaml_str(&input).unwrap();
+    assert_eq!(
+        context_window_for(&config, "claude-cli", "claude-opus-5-5"),
+        Some(200000)
+    );
+    assert_eq!(
+        context_window_for(&config, "another", "claude-opus-5-5"),
+        None
+    );
+}
+
+#[test]
+fn effort_requires_a_resolvable_driver() {
+    let error = ConfigV2::from_yaml_str(
+        &BASE.replace("provider: claude, model:", "provider: other, model:"),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        DomainError::Validation("engine effort requires connections with a shared driver".into())
+    );
+}
+
+#[test]
+fn authorize_alias_rejects_unmaterialized_compose() {
+    let input = ALIAS.replace("place: host", "place: host, approval: full");
+    let mut config: ConfigV2 = serde_yaml_ng::from_str(&format!("{BASE}{input}")).unwrap();
+    let client = ClientPolicy {
+        aliases: vec!["dev".into()],
+        places: vec![Placement::Local],
+        max_surface: Surface::Read,
+        ..Default::default()
+    };
+    assert!(matches!(
+        authorize_alias(&client, "dev", &config),
+        Err(DomainError::Validation(_))
+    ));
+    config.materialize().unwrap();
+    assert!(matches!(
+        authorize_alias(&client, "dev", &config),
+        Err(DomainError::PermissionDenied(_))
+    ));
+    let client = ClientPolicy {
+        max_surface: Surface::Full,
+        allow_full: true,
+        ..client
+    };
+    assert!(authorize_alias(&client, "dev", &config).is_ok());
 }

@@ -249,7 +249,12 @@ pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> 
         if !engine.connections.is_empty() && driver.is_none() {
             return Err(invalid("engine connections must share one driver"));
         }
-        let steps = driver.map(approval::effort_steps).unwrap_or_default();
+        if engine.effort.is_none() && engine.efforts.is_empty() {
+            continue;
+        }
+        let driver = driver
+            .ok_or_else(|| invalid("engine effort requires connections with a shared driver"))?;
+        let steps = approval::effort_steps(driver);
         if engine
             .effort
             .iter()

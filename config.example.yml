@@ -20,7 +20,6 @@ connections:
       kind: subscription
       # 公式 CLI の設定ディレクトリ。Kotoyose はこの中のログインファイルを読まない。
       config_dir: ~/kotoyose/claude
-      home: null
     on: local
     provider: claude
     data_policy: no_training
@@ -30,21 +29,16 @@ connections:
     auth:
       kind: subscription
       home: ~/kotoyose/codex
-      config_dir: null
     on: isolated
     provider: codex
     data_policy: no_training
-    show_quota: true
   acp-win:
     driver: acp
     auth:
       kind: subscription
-      config_dir: null
-      home: null
     on: "child:win"
     provider: example-acp
     data_policy: no_training
-    show_quota: true
   openai-api:
     driver: openai
     auth:
@@ -52,7 +46,6 @@ connections:
       # 生の鍵ではなく store の名前。環境変数にするときは secret を消して env だけを書く。
       secret: example-openai-key
       base_url: https://example.invalid/v1
-      env: null
     on: local
     provider: openai
     # 学習利用が不明な API は unknown。Host (local / isolated) の実行では、
@@ -96,8 +89,6 @@ aliases:
     delegates:
       - openai-chat
     bare: false
-    fixed_conversation_key: null
-    skills_mode: index
   host-isolated:
     connection: codex-sub
     model: example-codex
@@ -106,17 +97,6 @@ aliases:
     surface: read
     approval: auto
     bare: true
-    cwd: null
-    allow_cwd_override: false
-    cwd_allowed_roots: []
-    reasoning_effort: null
-    timeout_seconds: null
-    fixed_conversation_key: null
-    mcps: []
-    prompts: []
-    skills: []
-    skills_mode: index
-    delegates: []
   child-win:
     connection: acp-win
     model: example-acp
@@ -126,18 +106,6 @@ aliases:
     approval: client
     # surface: full にするときは、この alias を許可する client すべてに allow_full: true が必要。
     # aliases: ["*"] もその client がこの alias を許可したことになる。
-    cwd: null
-    allow_cwd_override: false
-    cwd_allowed_roots: []
-    reasoning_effort: null
-    timeout_seconds: null
-    fixed_conversation_key: null
-    mcps: []
-    prompts: []
-    skills: []
-    skills_mode: index
-    delegates: []
-    bare: false
   openai-chat:
     connection: openai-api
     model: example-openai
@@ -146,36 +114,12 @@ aliases:
     surface: read
     approval: auto
     fixed_conversation_key: example-thread
-    cwd: null
-    allow_cwd_override: false
-    cwd_allowed_roots: []
-    reasoning_effort: null
-    timeout_seconds: null
-    mcps: []
-    prompts: []
-    skills: []
-    skills_mode: index
-    delegates: []
-    bare: false
   local-llm:
     connection: local-llm
     model: example-local
     description: base_url だけを持つ local_llm
     place: local
     surface: read
-    approval: auto
-    cwd: null
-    allow_cwd_override: false
-    cwd_allowed_roots: []
-    reasoning_effort: null
-    timeout_seconds: null
-    fixed_conversation_key: null
-    mcps: []
-    prompts: []
-    skills: []
-    skills_mode: index
-    delegates: []
-    bare: false
 
 # candidates は 1 個以上。alias と同じ名前は使えない。
 pools:
@@ -184,7 +128,6 @@ pools:
     candidates:
       - host-local
       - host-isolated
-    cooldown_seconds: null
 
 # 空の aliases は何も許可しない。scope は sessions:export と sessions:continue だけ。
 clients:
@@ -234,7 +177,6 @@ mcps:
   example-sse:
     type: sse
     url: https://example.invalid/sse
-    headers: {}
 
 prompts:
   example-prompt:
