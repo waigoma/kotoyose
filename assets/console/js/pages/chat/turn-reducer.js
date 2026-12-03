@@ -36,6 +36,7 @@ export function createTurnRecord({
   status = TURN_STATUS.RUNNING,
   lastSeq = -1,
   model = null,
+  project = null,
   title = null,
   prompt = null,
   attachments = [],
@@ -50,6 +51,9 @@ export function createTurnRecord({
     lastSeq,
     text: "",
     textBlock: createTextBlockState(),
+    hasExplicitTextBlocks: false,
+    afterToolCall: false,
+    project,
     thinking: "",
     events: [],
     eventLog: [],
@@ -224,6 +228,7 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
       }
       return;
     case "text_block_start":
+      record.hasExplicitTextBlocks = true;
       record.textBlock = markTextBlockStart(record.textBlock);
       return;
     case "thinking_delta":
@@ -247,6 +252,7 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
       applyPermissionRequest(entry, parsed, frameSeq, effects);
       return;
     default:
+      if (kind === "tool_call" || kind === "tool_call_update") record.afterToolCall = true;
       record.events.push(parsed);
       recordEventLog(entry, parsed, frameSeq);
       record.insightsVersion += 1;
@@ -318,7 +324,12 @@ export function applyTurnFrame(entry, frame) {
     if (record.firstTokenAt === null) {
       record.firstTokenAt = Date.now();
     }
-    record.textBlock = appendTextDelta(record.textBlock, delta);
+    const block = parsed.choices[0].delta.block ?? parsed.choices[0].delta.block_id;
+    if (!block && !record.hasExplicitTextBlocks && record.afterToolCall && !record.textBlock.lastBlockId) {
+      record.textBlock = markTextBlockStart(record.textBlock);
+    }
+    record.afterToolCall = false;
+    record.textBlock = appendTextDelta(record.textBlock, delta, block);
     record.text = record.textBlock.text;
     if (record.status === TURN_STATUS.AWAITING_APPROVAL && !isReplayedFrame(entry, frame.id)) {
       record.status = TURN_STATUS.RUNNING;

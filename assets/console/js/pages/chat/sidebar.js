@@ -3,10 +3,13 @@ import { dot } from "../../components/badge.js";
 import { el, preservingFocus } from "../../core/dom.js";
 import { emptyState } from "../../components/states.js";
 import { count, timeLabel } from "../../core/format.js";
-import { chatHash, enc } from "./helpers.js";
+import { chatHash, enc, replaceChatHash } from "./helpers.js";
 import { mergeProvisionalSessions } from "./session-events.js";
 import { normalizeSessionLiveStatus } from "./turn-status.js";
 import { turnStore, TURN_STATUS, TURN_STATUS_META } from "./turn-store.js";
+
+import { groupSessions, projectSelection } from "./projects-model.js";
+import { openMoveProjectDialog, openProjectDialog } from "./project-dialog.js";
 
 const SESSION_LIMIT = 50;
 const SEARCH_DEBOUNCE_MS = 200;
@@ -22,6 +25,120 @@ function chatHref(session) {
 }
 
 export function mountSidebar(chat) {
+  let projects = [];
+  let closeDialog;
+  let openMenu = null;
+  let projectWritePending = false;
+  const projectStatus = el("p", { class: "hint chat-project-status", role: "status" });
+  const drawerToggle = el("button", {
+    class: "btn btn-sm chat-drawer-toggle", type: "button",
+    "aria-controls": "chat-sidebar", "aria-expanded": "false", "aria-label": "Toggle chats",
+    onclick: () => setDrawer(!drawerOpen, true),
+  }, "Chats");
+  let drawerOpen = false;
+  function setDrawer(open, focus = false) {
+    drawerOpen = open;
+    if (open) sidebar.setAttribute("data-drawer-open", "");
+    else sidebar.removeAttribute("data-drawer-open");
+    drawerToggle.setAttribute("aria-expanded", String(open));
+    if (focus) (open ? searchInput : drawerToggle).focus();
+  }
+  function escapeDrawer(event) {
+    if (event.key !== "Escape" || event.defaultPrevented || !drawerOpen) return;
+    event.preventDefault();
+    setDrawer(false, true);
+  }
+
+  function updateProject(project) {
+    if (!chat.isAlive()) return;
+    projects = [...projects.filter(({ name }) => name !== project.name), project];
+    chat.renderSessionList();
+  }
+
+  function editProject(project, trigger) {
+    closeDialog?.();
+    closeDialog = openProjectDialog(chat.main, {
+      catalog: chat.catalog, project, trigger, onSave: updateProject,
+    });
+  }
+
+  async function putProject(project, changes) {
+    const { name, ...fields } = project;
+    const result = await api.putProject(name, { ...fields, ...changes });
+    updateProject(result.project);
+  }
+
+  async function reorder(pinned, index, direction) {
+    const neighbor = pinned[index + direction];
+    const beyond = pinned[index + 2 * direction];
+    const position = (neighbor.position ?? 0) + direction;
+    if (beyond && direction * position >= direction * (beyond.position ?? 0)) {
+      const start = direction > 0 ? pinned.length - 1 : 0;
+      for (let i = start; direction * i >= direction * (index + 2 * direction); i -= direction) {
+        const next = position + i - (index + 2 * direction) + direction;
+        await putProject(pinned[i], { position: next });
+      }
+    }
+    await putProject(pinned[index], { position });
+  }
+
+  function newProjectChat(project) {
+    setDrawer(false);
+    if (location.hash !== chatHash()) replaceChatHash();
+    chat.resetToNewChat(projectSelection(project));
+  }
+
+  function section(group, pinned, renderSession) {
+    const { project, title, subtitle } = group;
+    const heading = [title, subtitle].filter(Boolean).join(" · ");
+    const index = pinned.indexOf(project);
+    const actions = project && el("details", { class: "chat-project-menu" });
+    const trigger = actions && el("summary", { "aria-label": `Actions for ${title}` }, "⋯");
+    if (actions) {
+      const action = (label, run, disabled = false) => el("button", {
+        class: "chat-selection-option", type: "button", disabled,
+        onclick: async () => {
+          if (projectWritePending) return;
+          projectWritePending = true;
+          actions.open = false;
+          trigger.focus();
+          projectStatus.textContent = "";
+          try { await run(); }
+          catch (err) { projectStatus.textContent = err.message; }
+          finally { projectWritePending = false; }
+        },
+      }, label);
+      trigger.addEventListener("click", () => {
+        if (openMenu !== actions) {
+          if (openMenu) openMenu.open = false;
+          openMenu = actions;
+        }
+      });
+      actions.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape" || !actions.open) return;
+        event.preventDefault();
+        actions.open = false;
+        trigger.focus();
+      });
+      actions.append(trigger, el("div", { class: "chat-project-menu-items" },
+        action("Edit", () => editProject(project, trigger)),
+        action(project.pinned ? "Unpin" : "Pin", () => putProject(project, {
+          pinned: !project.pinned,
+          ...(!project.pinned && { position: Math.max(-1, ...pinned.map((p) => p.position ?? 0)) + 1 }),
+        })),
+        action("Move up", () => reorder(pinned, index, -1), index <= 0),
+        action("Move down", () => reorder(pinned, index, 1), index < 0 || index >= pinned.length - 1)));
+    }
+    return el("section", { class: "chat-project-group", "aria-label": heading },
+      el("div", { class: "chat-project-head" },
+        el("h3", { title: heading }, heading),
+        project && el("button", {
+          class: "btn btn-sm", type: "button", "aria-label": `New chat in ${title}`,
+          onclick: () => newProjectChat(project),
+        }, "+"), actions),
+      group.sessions.map(renderSession));
+  }
+
   let loadingMore = false;
   let sessionsTotal = 0;
   let sessions = [];
@@ -46,14 +163,14 @@ export function mountSidebar(chat) {
     listFooter.replaceChildren();
     listFooter.hidden = true;
     const displaySessions = mergeProvisionalSessions(sessions, turnStore.provisionalSessions(), sidebarQuery);
-    if (!displaySessions.length) {
+    if (!displaySessions.length && !projects.length) {
       listWrap.replaceChildren(emptyState(
         sidebarQuery.trim() ? `No matches for "${sidebarQuery.trim()}".` : "No conversations yet."));
       return;
     }
     const statuses = turnStore.statuses();
     preservingFocus(listWrap, () => {
-      listWrap.replaceChildren(...displaySessions.map((item) => {
+      function renderSession(item) {
         const selected = Boolean(chat.conversationKey && item.conversation_key === chat.conversationKey
           && (!chat.sourceRuntimeSessionId || item.runtime_session_id === chat.sourceRuntimeSessionId));
         const hasStoreRecord = Boolean(item.conversation_key && turnStore.get(item.conversation_key));
@@ -85,9 +202,18 @@ export function mountSidebar(chat) {
         el("div", { class: "chat-session-meta small muted" },
           item.model || "—",
           item.last_seen_at ? ` · ${timeLabel(item.last_seen_at)}` : ""));
-        link.addEventListener("click", () => { cachedSidebarScrollTop = listWrap.scrollTop; });
+        link.addEventListener("click", () => {
+          cachedSidebarScrollTop = listWrap.scrollTop;
+          if (drawerOpen) setDrawer(false, true);
+        });
         return link;
-      }));
+      }
+      const groups = groupSessions(displaySessions, projects);
+      const pinned = groups.filter(({ project }) => project?.pinned);
+      listWrap.replaceChildren(
+        ...(pinned.length ? [el("h3", { class: "chat-project-pinned" }, "Pinned")] : []),
+        ...groups.map((group) => section(group, pinned.map(({ project }) => project), renderSession)),
+      );
     });
     if (sessions.length < sessionsTotal) {
       const btn = el("button", { type: "button", class: "btn btn-sm", disabled: loadingMore },
@@ -142,6 +268,7 @@ export function mountSidebar(chat) {
   });
 
   newChatBtn.addEventListener("click", () => {
+    setDrawer(false);
     const baseHash = chatHash();
     if (location.hash === baseHash) {
       chat.resetToNewChat();
@@ -154,13 +281,16 @@ export function mountSidebar(chat) {
     if (chat.isAlive()) chat.renderSessionList();
   });
 
-  const sidebar = el("aside", { class: "card chat-sidebar", "aria-label": "Conversations" },
+  const newProject = el("button", {
+    class: "btn btn-sm", type: "button", disabled: true, onclick: () => editProject(null, newProject),
+  }, "New project");
+  const sidebar = el("aside", { id: "chat-sidebar", class: "card chat-sidebar", "aria-label": "Conversations" },
     el("div", { class: "card-head chat-sidebar-head" },
       el("h2", { class: "card-title" }, "Chats"),
-      newChatBtn),
+      el("div", { class: "inline-form" }, newProject, newChatBtn)),
     el("div", { class: "chat-sidebar-search" }, searchInput),
-    listWrap,
-    listFooter);
+    projectStatus, listWrap, listFooter);
+  document.addEventListener("keydown", escapeDrawer);
 
   function restore() {
     if (cachedSessions.length && cachedSidebarQuery === sidebarQuery) {
@@ -181,6 +311,40 @@ export function mountSidebar(chat) {
     cachedSidebarScrollTop = listWrap.scrollTop;
     if (searchTimer) clearTimeout(searchTimer);
     unsubscribeStatuses();
+    document.removeEventListener("keydown", escapeDrawer);
+    closeDialog?.();
   }
-  return { node: sidebar, restore, cleanup };
+  async function loadProjects() {
+    if (!chat.isAlive()) return;
+    newProject.disabled = false;
+    try {
+      const result = await api.projects();
+      if (!chat.isAlive()) return;
+      projects = result.projects ?? [];
+      chat.renderSessionList();
+    } catch (err) {
+      if (chat.isAlive()) projectStatus.textContent = err.message;
+    }
+  }
+
+  function moveSession(key) {
+    if (!key || chat.loadingSelection) return;
+    closeDialog?.();
+    closeDialog = openMoveProjectDialog(chat.main, {
+      projects, project: chat.selection.project,
+      onMove: async (project) => {
+        if (chat.conversationKey !== key) return false;
+        if (!await chat.moveToProject(project)) return false;
+        if (chat.isAlive()) {
+          sessions = sessions.map((item) => item.conversation_key === key ? { ...item, project } : item);
+          cachedSessions = sessions;
+          chat.renderSessionList();
+          void chat.loadSessions();
+        }
+        return true;
+      },
+    });
+  }
+
+  return { node: sidebar, drawerToggle, loadProjects, moveSession, restore, cleanup };
 }

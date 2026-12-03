@@ -35,16 +35,18 @@ function renderJsonInput(input) {
   return el("pre", { class: "chat-tool-pre mono" }, formatted);
 }
 
+function shellWord(value) {
+  const word = String(value);
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : "'" + word.replaceAll("'", "'\\''") + "'";
+}
+
 function renderExecuteInput(input) {
-  const command = typeof input === "string"
-    ? input
-    : (input && typeof input === "object" && typeof input.command === "string"
-      ? input.command
-      : (input && typeof input === "object" && typeof input.cmd === "string" ? input.cmd : null));
-  if (command !== null) {
-    return el("pre", { class: "chat-tool-shell mono" }, `$ ${command}`);
-  }
-  return renderJsonInput(input);
+  const command = typeof input === "string" ? input : input.command ?? input.cmd;
+  const shell = Array.isArray(command) ? command.map(shellWord).join(" ") : command;
+  return [
+    typeof input.cwd === "string" && input.cwd && el("div", { class: "chat-tool-path mono" }, input.cwd),
+    typeof shell === "string" ? el("pre", { class: "chat-tool-shell mono" }, `$ ${shell}`) : renderJsonInput(input),
+  ];
 }
 
 function renderEditInput(input, entry, renderDiffFn) {

@@ -53,6 +53,7 @@ export async function renderChat(main, { config, rest }) {
   const sidebar = mountSidebar(chat);
   mountComposer(chat);
   mountConversation(chat);
+  chat.registerMoveToProject(sidebar.moveSession);
   mountStream(chat);
 
   const trajectory = mountTrajectory();
@@ -108,7 +109,7 @@ export async function renderChat(main, { config, rest }) {
 
   const stage = el("section", { class: "card chat-stage", "aria-label": "Active conversation" },
     el("header", { class: "card-head chat-header" },
-      el("div", { class: "chat-header-left" }, chat.titleWrap, chat.settingsMeta),
+      el("div", { class: "chat-header-left" }, sidebar.drawerToggle, chat.titleWrap, chat.settingsMeta),
       el("div", { class: "chat-header-right" }, chat.execLink, chat.headerMenu)),
     tabs.tablist,
     chat.handoffBanner,
@@ -143,6 +144,7 @@ export async function renderChat(main, { config, rest }) {
   const tasks = [
     catalogReady,
     sessionsPromise,
+    catalogReady.then(() => sidebar.loadProjects()),
     activeTurnsPromise,
   ];
   if (chat.conversationKey) {

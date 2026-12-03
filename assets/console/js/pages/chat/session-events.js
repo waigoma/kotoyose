@@ -260,6 +260,7 @@ export function mergeProvisionalSessions(serverSessions = [], provisionalRecords
       conversation_key: key,
       title,
       model: rec.model || null,
+      ...(rec.project && { project: rec.project }),
       last_seen_at: rec.last_seen_at || null,
       live_status: rec.live_status || null,
       is_active: Boolean(rec.is_active ?? isLiveTurnStatus(rec.live_status)),

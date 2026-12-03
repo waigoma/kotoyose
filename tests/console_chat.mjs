@@ -188,10 +188,10 @@ const sidebarList = () => main.querySelectorAll("div").find((n) => n.className =
 const cleanup3 = await renderChat(main, { config, rest: ["chat:scroll-0"] });
 const loadMore = main.querySelectorAll("button").find((n) => n.textContent.startsWith("Load more"));
 await loadMore.fire("click");
-assert.equal(sidebarList().children.length, 75);
+assert.equal(sidebarList().querySelectorAll("a").length, 75);
 sidebarList().scrollTop = 640;
 await sidebarList().fire("scroll");
-await sidebarList().children[60].fire("click");
+await sidebarList().querySelectorAll("a")[60].fire("click");
 cleanup3();
 
 let resolveSessions;
@@ -202,7 +202,7 @@ api.sessions = (limit, offset) => {
 const frames = [];
 globalThis.requestAnimationFrame = (callback) => { frames.push(callback); };
 const navigating = renderChat(main, { config, rest: ["chat:scroll-60"] });
-assert.equal(sidebarList().children.length, 75, "Cached list must render before refresh resolves");
+assert.equal(sidebarList().querySelectorAll("a").length, 75, "Cached list must render before refresh resolves");
 assert.equal(sidebarList().scrollTop, 640, "Navigation must immediately restore sidebar scroll");
 assert.deepEqual(sessionRequests.at(-1), [75, 0], "Refresh must retain loaded-more sessions");
 frames.splice(0).forEach((callback) => callback());
@@ -214,7 +214,7 @@ await sidebarList().fire("scroll");
 resolveSessions({ items: sessionItems, total: 75 });
 const cleanup4 = await navigating;
 assert.equal(sidebarList().scrollTop, 700, "Background refresh must preserve current scroll");
-assert.equal(sidebarList().children.length, 75);
+assert.equal(sidebarList().querySelectorAll("a").length, 75);
 cleanup4();
 delete globalThis.requestAnimationFrame;
 

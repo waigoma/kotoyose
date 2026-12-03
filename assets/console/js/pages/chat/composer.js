@@ -144,10 +144,10 @@ export function mountComposer(chat) {
   let settingsSaveError = null;
   let savedSettings;
   chat.resetSettingsBaseline = (selection = chat.selection) => { savedSettings = settingsPatch(selection); };
-  const row = mountSelectionRow(chat, (selection) => {
+  function applySelection(selection, onlyField = null) {
     const fields = settingsPatch(selection);
     const current = settingsPatch(chat.selection);
-    if (Object.keys(fields).every((key) => fields[key] === current[key])) return;
+    if (!onlyField && Object.keys(fields).every((key) => fields[key] === current[key])) return;
     const key = chat.conversationKey;
     const baseline = savedSettings ??= current;
     chat.selection = selection;
@@ -160,25 +160,37 @@ export function mountComposer(chat) {
 
     if (!key) return;
     const revision = ++saveRevision;
-    pendingSave = pendingSave.then(async () => {
+    const save = pendingSave.then(async () => {
       try {
-        const changes = Object.fromEntries(Object.entries(fields).filter(([field, value]) => baseline[field] !== value));
-        if (!Object.keys(changes).length) return;
+        const changes = Object.fromEntries(Object.entries(fields).filter(([field, value]) => (!onlyField || field === onlyField) && baseline[field] !== value));
+        if (!Object.keys(changes).length) return true;
         await api.putSessionSettings({ conversation_key: key, ...changes });
         Object.assign(baseline, changes);
         if (settingsSaveError && chat.isAlive() && chat.conversationKey === key && revision === saveRevision) {
           settingsSaveError.remove();
           settingsSaveError = null;
         }
+        return true;
       } catch (err) {
+        if (onlyField) {
+          if (chat.isAlive() && chat.conversationKey === key && revision === saveRevision) {
+            chat.selection = { ...chat.selection, [onlyField]: baseline[onlyField] };
+            chat.syncSelectionRow();
+          }
+          throw err;
+        }
         if (!chat.isAlive() || chat.conversationKey !== key || revision !== saveRevision) return;
         settingsSaveError?.remove();
         settingsSaveError = errorLine(err.message);
         chat.errorArea.append(settingsSaveError);
+        return false;
       }
     });
-    return pendingSave;
-  });
+    pendingSave = save.catch(() => {});
+    return save;
+  }
+  chat.moveToProject = (project) => applySelection({ ...chat.selection, project }, "project");
+  const row = mountSelectionRow(chat, (selection) => applySelection(selection));
   const attachments = buildAttachments(chat);
   const { sendBtn, reasonLine } = buildMessageInput(chat, attachments.addFiles);
 

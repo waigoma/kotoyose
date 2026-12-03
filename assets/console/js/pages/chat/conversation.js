@@ -360,7 +360,7 @@ export function mountConversation(chat) {
     chat.refreshInsights?.();
   };
 
-  chat.resetToNewChat = function() {
+  chat.resetToNewChat = function(settings) {
     chat.conversationKey = null;
     chat.sourceProvider = null;
     chat.sourceRuntimeSessionId = null;
@@ -370,7 +370,7 @@ export function mountConversation(chat) {
     chat.lastRunTarget = null;
     chat.turns = [];
     chat.attachments = [];
-    chat.selection = chat.initialSelection();
+    chat.selection = chat.initialSelection(settings);
     chat.resetSettingsBaseline();
     turnStore.setOpenConversation(null);
     chat.bindLiveTurn?.(null);

@@ -284,3 +284,16 @@ test("G1 & G2: live eventLog and historical interaction_events share row-kind po
     isError: false,
   }]);
 });
+
+test("acp_text_after_tool_starts_new_block", () => {
+  for (const kind of ["tool_call", "tool_call_update"]) {
+    const entry = makeEntry();
+    const frame = (payload) => applyTurnFrame(entry, { data: JSON.stringify(payload) });
+    const text = (content) => frame({ choices: [{ delta: { content } }] });
+    text("Before");
+    frame({ object: "kotoyose.event", kind, id: "tool" });
+    text("After");
+    text(" continued");
+    assert.equal(entry.record.text, "Before\n\nAfter continued");
+  }
+});

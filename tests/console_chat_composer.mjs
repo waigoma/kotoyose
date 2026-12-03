@@ -574,8 +574,7 @@ composerTest("header_menu_has_rename_move_delete", async () => {
   await trigger.fire("click");
   const items = main.querySelectorAll("button").filter((b) => b.getAttribute("role") === "menuitem");
   assert.deepEqual(items.map((b) => b.textContent), ["Rename", "Move to project", "Delete"]);
-  assert.equal(items[1].getAttribute("aria-disabled"), "true");
-  assert.ok(items[1].getAttribute("title"));
+  assert.equal(items[1].getAttribute("aria-disabled"), null);
   await items[0].fire("click");
   assert.equal(document.activeElement.getAttribute("aria-label"), "Chat title");
 });
