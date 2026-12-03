@@ -9,10 +9,11 @@ import { el } from "../core/dom.js";
  * @param {(path: string) => Promise<object>} [options.loader] lists one path as `{ current, parent, entries }` (or
  *   `directories` / `files`; `truncated` adds a note). Defaults to the host's file browser.
  * @param {{ label: string, path: string }} [options.recover] the button offered when a listing fails
+ * @param {string} [options.title] the panel's accessible name, which says whose folders it lists
  */
 export function pathPicker(input, {
   directories = false, start = "", loader = (path) => api.browse(path),
-  recover = { label: "Go to home directory", path: "~" },
+  recover = { label: "Go to home directory", path: "~" }, title = "Server file browser",
 } = {}) {
   const label = input.getAttribute("aria-label");
   const browse = el("button", {
@@ -24,7 +25,7 @@ export function pathPicker(input, {
   const entries = el("div", { class: "path-picker-entries" });
   const panel = el("section", {
     class: "card card-body stack path-picker-panel", hidden: true,
-    "aria-label": "Server file browser", tabindex: "-1",
+    "aria-label": title, tabindex: "-1",
   }, location, status, entries);
 
   let generation = 0;

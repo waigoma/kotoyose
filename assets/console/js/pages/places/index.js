@@ -58,7 +58,7 @@ export async function renderPlaces(main, context) {
       syncIsolation();
       const cwd = textInput(value.cwd ?? "", { "aria-label": "Working directory", placeholder: "/path/to/folder" });
       const catalogPlace = isNew ? null : catalogPlaces.get(name) || null;
-      const roots = rootsEditor({ place: isNew ? null : name, browse: catalogPlace?.browse ?? null, value: value.roots || [] });
+      const roots = rootsEditor({ place: isNew ? null : name, browse: catalogPlace?.browse ?? null, on: value.on, value: value.roots || [] });
       const description = textInput(value.description ?? "", { "aria-label": "Description" }, { mono: false });
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,

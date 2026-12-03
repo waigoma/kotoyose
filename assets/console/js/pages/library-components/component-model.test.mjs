@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  composeUsers, engineBody, engineEffortSteps, isChildMachine, machineChoices, orNull, placeBody, toolsetBody,
+  composeUsers, engineBody, engineEffortSteps, isChildMachine, machineChoices, machineFolderTitle, orNull, placeBody, presetChoices, toolsetBody,
 } from "./component-model.js";
 
 const catalog = {
@@ -71,4 +71,20 @@ test("machine helpers: child values, host and enrolled children as choices", () 
   assert.equal(isChildMachine("host"), false);
   assert.deepEqual(machineChoices([{ name: "win" }]).map((choice) => choice.value), ["host", "child:win"]);
   assert.deepEqual(machineChoices(), [{ value: "host", label: "Host (this machine)" }]);
+});
+
+test("presetChoices lists the catalog presets, with the default first as the empty choice", () => {
+  const presets = { presets: [{ id: "read-only", label: "Read only" }, { id: "edit-auto", label: "Auto edit" }], default_preset: "edit-auto" };
+  assert.deepEqual(presetChoices(presets), [
+    { value: "", label: "Default (edit-auto)" },
+    { value: "read-only", label: "Read only" },
+    { value: "edit-auto", label: "Auto edit" },
+  ]);
+  assert.deepEqual(presetChoices(null), [{ value: "", label: "Default (the server's default)" }]);
+});
+
+test("machineFolderTitle names the machine a place's folders are on", () => {
+  assert.equal(machineFolderTitle("host"), "Folders on this machine");
+  assert.equal(machineFolderTitle("child:win"), "Folders on win");
+  assert.equal(machineFolderTitle(undefined), "Folders on this machine");
 });

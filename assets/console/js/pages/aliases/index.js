@@ -2,7 +2,8 @@
 
 import { api } from "../../core/api.js";
 import { SAVED, entityForm, entityHash, entityPage } from "../../components/entity-page.js";
-import { aliasControls } from "./form.js";
+import { catalogNotice, loadCatalog } from "../library-components/sections.js";
+import { aliasForm } from "./form.js";
 
 export const aliasHash = (name) => entityHash("aliases", name);
 const DEFAULTS = { place: "local", surface: "read", approval: "auto", skills_mode: "index" };
@@ -11,6 +12,7 @@ export async function renderAliases(main, context) {
   const { config, refresh } = context;
   let children = [];
   try { children = (await api.children()).children || []; } catch { /* Local aliases remain editable. */ }
+  const { catalog, error } = await loadCatalog();
   if (!main.isConnected) return;
   await entityPage(main, context, {
     route: "aliases",
@@ -22,12 +24,13 @@ export async function renderAliases(main, context) {
     listTitle: "All aliases",
     emptyText: "No aliases yet. Create one to give a model a name clients can call.",
     defaults: DEFAULTS,
+    notices: [catalogNotice(error)],
     row: (_name, alias) => ({
       sub: [alias.model, alias.description].filter(Boolean).join(" · ") || null,
       chips: [alias.connection, alias.place || "local"].filter(Boolean),
     }),
     editor: ({ name, isNew, value }) => {
-      const { sections, controls } = aliasControls(value, config, children);
+      const { sections, body } = aliasForm(value, { config, children, catalog });
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
         sections,
@@ -36,7 +39,7 @@ export async function renderAliases(main, context) {
         refresh,
         remove: () => api.deleteAlias(name),
         save: async (target) => {
-          await api.putAlias(target, Object.fromEntries(controls.map((control) => [control.key, control.read()])));
+          await api.putAlias(target, body());
           return isNew ? { hash: aliasHash(target) } : { refresh: SAVED };
         },
       });

@@ -19,6 +19,8 @@ const { NAV_GROUPS, renderSidebar } = await load("components/nav.js");
 const { renderEngines } = await load("pages/engines/index.js");
 const { renderToolsets } = await load("pages/toolsets/index.js");
 const { renderPlaces } = await load("pages/places/index.js");
+const { renderAliases } = await load("pages/aliases/index.js");
+const { usageByRef } = await load("core/references.js");
 
 const panel = () => document.body.querySelectorAll("aside")[0];
 const button = (label, rootNode = panel()) => {
@@ -332,4 +334,142 @@ test("used by: the compose aliases link to their editors through the shared rend
   await mount(renderPlaces, { places: { "win-work": { on: "child:win", roots: [] } } }, ["win-work"]);
   assert.match(panel().textContent, /Used by/);
   assert.ok(panel().querySelectorAll("a").some((link) => link.attributes.href === "#/aliases/reviewer"));
+});
+
+// The catalog the alias form reads: presets, surfaces and approval modes, the effort steps by driver, and the names a
+// compose alias picks from.
+const aliasCatalog = {
+  ...componentCatalog,
+  surfaces: ["read", "write", "full"],
+  approval_modes: ["auto", "client"],
+  toolsets: [{ name: "dev" }],
+  places: [{ name: "home", on: "host" }, { name: "win-work", on: "child:win" }],
+  effort_steps: { claude: ["low", "medium", "high", "max"] },
+};
+const aliasConfig = {
+  connections: { "claude-cli": { driver: "claude", provider: "claude" } },
+  engines: engineConfig.engines,
+  toolsets: { dev: {} },
+  places: placeConfig.places,
+  prompts: {},
+  skills: {},
+  mcps: {},
+  pools: {},
+  aliases: {
+    plain: { connection: "claude-cli", model: "m", place: "local" },
+    reviewer: { compose: { engine: "sol", toolset: "dev", place: "win-work" }, description: "Reviews", timeout_seconds: 90 },
+  },
+};
+async function mountAlias(config, rest, { catalog = aliasCatalog, children = [] } = {}) {
+  destroyPeek();
+  api.componentsCatalog = async () => catalog;
+  api.children = async () => ({ children });
+  const main = el("main");
+  document.body.replaceChildren(main);
+  await renderAliases(main, { config, rest, refresh: async () => {}, notice: null });
+  return main;
+}
+
+test("alias_form_compose_mode_saves_compose_only: Compose from parts saves the reference and the shared fields", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias(aliasConfig, ["new"]);
+  button("Compose from parts").click();
+  await flush();
+  assert.equal(button("Compose from parts").getAttribute("aria-pressed"), "true");
+  assert.equal(control("Model").parent.hidden, true, "flat-only controls are hidden in Compose mode");
+  await type(control("Name"), "lead");
+  await type(control("Engine"), "sol");
+  control("Engine").value = "sol";
+  control("Named place").value = "win-work";
+  control("Toolset").value = "dev";
+  await type(control("Description"), "Lead reviewer");
+  await type(control("Timeout (seconds)"), "45");
+  await submit();
+  assert.deepEqual(writes, [["lead", {
+    compose: { engine: "sol", place: "win-work", toolset: "dev" },
+    description: "Lead reviewer",
+    timeout_seconds: 45,
+    fixed_conversation_key: null,
+  }]]);
+});
+
+test("alias_form_flat_mode_saves_the_flat_body_with_the_catalog_preset", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias(aliasConfig, ["plain"]);
+  assert.equal(button("Flat").getAttribute("aria-pressed"), "true");
+  const preset = control("Approval preset");
+  assert.deepEqual(preset.children.map((option) => option.textContent), ["Default (edit-auto)", "Read only", "Auto edit, no commands", "Ask for everything but reads"]);
+  assert.deepEqual(control("Surface").children.map((option) => option.value), ["read", "write", "full"], "surface choices come from the catalog");
+  preset.value = "read-only";
+  await submit();
+  assert.deepEqual(writes, [["plain", {
+    connection: "claude-cli",
+    model: "m",
+    description: null,
+    reasoning_effort: null,
+    place: "local",
+    surface: "read",
+    approval: "auto",
+    approval_preset: "read-only",
+    cwd: null,
+    allow_cwd_override: false,
+    cwd_allowed_roots: [],
+    prompts: [],
+    skills: [],
+    skills_mode: "index",
+    mcps: [],
+    delegates: [],
+    timeout_seconds: null,
+    fixed_conversation_key: null,
+    bare: false,
+  }]]);
+});
+
+test("alias_form_opens_a_compose_alias_in_compose_mode", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias(aliasConfig, ["reviewer"]);
+  assert.equal(button("Compose from parts").getAttribute("aria-pressed"), "true");
+  assert.equal(control("Engine").value, "sol");
+  assert.equal(control("Toolset").value, "dev");
+  assert.equal(control("Named place").value, "win-work");
+  await submit();
+  assert.deepEqual(writes, [["reviewer", { compose: { engine: "sol", place: "win-work", toolset: "dev" }, description: "Reviews", timeout_seconds: 90, fixed_conversation_key: null }]]);
+});
+
+test("alias_form_drops_a_stale_catalog_choice_only_when_the_user_changes_it", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  destroyPeek();
+  api.componentsCatalog = async () => { throw new Error("catalog down: 500"); };
+  api.children = async () => ({ children: [] });
+  const main = el("main");
+  document.body.replaceChildren(main);
+  await renderAliases(main, { config: aliasConfig, rest: ["plain"], refresh: async () => {}, notice: null });
+  assert.match(document.body.textContent, /Could not load the component catalog: catalog down: 500/);
+  await submit();
+  assert.equal(writes.at(-1)[1].surface, "read", "the saved surface survives without the catalog");
+});
+
+test("place roots: the folder picker is titled after the place's machine and the roots keep their heading", async () => {
+  api.placeFolders = folderTree([]);
+  const config = { places: { "win-work": { on: "child:win", cwd: "C:/work", roots: ["C:/work"] } } };
+  const catalog = { ...componentCatalog, places: [{ name: "win-work", on: "child:win", cwd: "C:/work", roots: ["C:/work"], browse: "child" }] };
+  await mount(renderPlaces, config, ["win-work"], { catalog });
+  assert.ok(panel().querySelectorAll("section").some((node) => node.attributes["aria-label"] === "Folders on win"), "the picker names the Child");
+  assert.doesNotMatch(panel().textContent, /Server file browser/);
+  assert.match(panel().textContent, /Folders this place may use/);
+});
+
+test("used by: a compose alias counts for prompts through its expanded flat view", () => {
+  const config = {
+    aliases: {
+      plain: { prompts: ["house"] },
+      reviewer: { compose: { engine: "sol", place: "home" }, expanded: { prompts: ["house", "tone"] } },
+    },
+  };
+  assert.deepEqual(usageByRef(config, "prompts").get("house").models, ["plain", "reviewer"]);
+  assert.deepEqual(usageByRef(config, "prompts").get("tone").models, ["reviewer"]);
 });

@@ -1,15 +1,18 @@
-// Aliases: the editor controls, grouped in sections. Each control is `{ key, node, read, omit? }`; `read()` gives the
-// value saved under `key`.
+// Aliases: the editor in two forms. Flat sets the connection, model and execution directly; Compose from parts picks an
+// engine, a toolset and a named place from the library. Each control is `{ key, node, read, modes }`; `modes` says the
+// forms it shows in. The choices come from the catalog; a value the catalog does not list stays selectable.
 
 import { el } from "../../core/dom.js";
-import { checkbox, field, formSection, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
+import { checkbox, field, fieldGroup, formSection, orderedCheckGroup, segmentedControl, selectInput, textInput } from "../../components/form.js";
 import { pathField } from "../../components/path-picker.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
-
-import { REASONING_EFFORTS } from "../../core/reasoning-effort.js";
 import { SKILLS_MODES, SKILLS_MODE_LABELS } from "../../core/skills-modes.js";
-export const SURFACES = ["read", "write", "full"];
-export const APPROVALS = ["auto", "client"];
+import { presetChoices } from "../library-components/component-model.js";
+import { ALIAS_FORMS, aliasFormOf, composeAliasBody, flatAliasBody } from "./alias-model.js";
+
+const FLAT = Object.freeze(["flat"]);
+const COMPOSE = Object.freeze(["compose"]);
+const BOTH = Object.freeze(["flat", "compose"]);
 
 const LABELS = {
   "": "Default (provider decides)",
@@ -27,10 +30,20 @@ function hint(text) {
   return el("span", { class: "hint" }, text);
 }
 
+function withModes(modes, control) {
+  return { ...control, modes };
+}
+
 function selectControl(key, title, value, choices, helpText, { nullable = false } = {}) {
   const options = choices.map((item) => ({ value: item, label: LABELS[item] ?? item }));
   const input = selectInput(value, options, { "aria-label": title });
   return { key, node: field(title, input, { hint: helpText ? hint(helpText) : null }), read: () => (nullable && !input.value ? null : input.value) };
+}
+
+/** A select of `{ value, label }` choices. Its "Default" choice (empty) reads as `undefined`: the key is not saved. */
+function presetControl(key, title, aria, value, catalog, helpText) {
+  const input = selectInput(value ?? "", presetChoices(catalog), { "aria-label": aria });
+  return { key, node: field(title, input, { hint: hint(helpText) }), read: () => input.value || undefined };
 }
 
 function textControl(key, title, value, { required = false, nullable = false, number = false, helpText = null, placeholder = null } = {}) {
@@ -68,52 +81,108 @@ function referenceControl(key, title, value, names, helpText) {
     el("span", { class: "field-label" }, title), body, hint(helpText)), read: input.read };
 }
 
-function section(title, description, controls) {
-  return [
-    { key: `_${title}`, omit: () => true, read: () => null, node: formSection({ title, description, fields: controls.map((control) => control.node) }) },
-    ...controls,
-  ];
-}
-
 /**
- * Sections: Model & connection / Execution / Library / Advanced. The returned list holds one wrapper control per
- * section (`omit`ted when saving) followed by the real controls, so the caller can append wrappers only.
- * @returns {{ sections: Node[], controls: object[] }}
+ * The editor for an alias: the form switch, then the sections of each form. Sections show only the controls of the
+ * form in use; the controls shared by both forms keep their values when the form changes.
+ * @param {object} value the saved alias (`{}` for a new one)
+ * @param {object} options
+ * @param {object} [options.config] the configuration payload (connections, prompts, skills, mcps, aliases, pools)
+ * @param {Array<{name: string}>} [options.children] enrolled Children, for the flat form's place choices
+ * @param {object|null} [options.catalog] the component catalog; null when it failed to load
+ * @returns {{ sections: Node[], body: () => object }} `body()` is the PUT body of the form in use
  */
-export function aliasControls(value, config, children = []) {
+export function aliasForm(value, { config = {}, children = [], catalog = null } = {}) {
   const connections = Object.keys(config.connections || {});
   const places = ["local", "isolated", ...children.map((child) => `child:${child.name}`)];
   const names = (key) => Object.keys(config[key] || {});
+  const driver = config.connections?.[value.connection || connections[0]]?.driver;
+  const efforts = ["", ...(catalog?.effort_steps?.[driver] || [])];
+  const compose = value.compose || {};
+  const engines = (catalog?.engines || []).map((engine) => ({ value: engine.name, label: engine.label || engine.name }));
+  const toolsetChoices = [{ value: "", label: "None" }, ...(catalog?.toolsets || []).map((toolset) => toolset.name)];
+  const namedPlaces = (catalog?.places || []).map((place) => place.name);
+
+  let current = aliasFormOf(value);
+  const connectionValue = value.connection || connections[0] || "";
+  const engineInput = selectInput(compose.engine, engines, { "aria-label": "Engine" });
+  const toolsetInput = selectInput(compose.toolset ?? "", toolsetChoices, { "aria-label": "Toolset" });
+  const placeInput = selectInput(compose.place, namedPlaces, { "aria-label": "Named place" });
+  const composeApprovalInput = selectInput(compose.approval ?? "", presetChoices(catalog), { "aria-label": "Compose approval preset" });
+  const composeRows = [
+    withModes(COMPOSE, { key: "engine", node: field("Engine", engineInput, { hint: hint("The engine that answers: model, provider and efforts.") }), read: () => engineInput.value }),
+    withModes(COMPOSE, { key: "toolset", node: field("Toolset", toolsetInput, { hint: hint("Prompts, tools and skills this alias brings. None brings nothing.") }), read: () => toolsetInput.value }),
+    withModes(COMPOSE, { key: "named_place", node: field("Place", placeInput, { hint: hint("A named place from Places: where the work runs and which folders it may use.") }), read: () => placeInput.value }),
+    withModes(COMPOSE, { key: "compose_approval", node: field("Approval preset", composeApprovalInput, { hint: hint("Empty uses the toolset's preset, or the server's default.") }), read: () => composeApprovalInput.value || null }),
+  ];
+
   const groups = [
+    ["Details", "Shown in lists and model pickers.", [
+      withModes(BOTH, textControl("description", "Description", value.description, { nullable: true })),
+    ]],
+    ["Compose from parts", "An engine, a toolset and a named place from the library.", composeRows],
     ["Model & connection", "Which model answers, and through which connection.", [
-      selectControl("connection", "Connection", value.connection || connections[0] || "", connections, "Credentials and provider used for requests."),
-      textControl("model", "Model", value.model, { required: true, helpText: "Model id as the provider names it." }),
-      textControl("description", "Description", value.description, { nullable: true, helpText: "Shown in lists and model pickers." }),
-      selectControl("reasoning_effort", "Reasoning effort", value.reasoning_effort || "", ["", ...REASONING_EFFORTS], "How much the model thinks before answering. Providers that do not support it ignore it.",
-        { nullable: true }),
+      withModes(FLAT, selectControl("connection", "Connection", connectionValue, connections, "Credentials and provider used for requests.")),
+      withModes(FLAT, textControl("model", "Model", value.model, { required: true, helpText: "Model id as the provider names it." })),
+      withModes(FLAT, selectControl("reasoning_effort", "Reasoning effort", value.reasoning_effort || "", efforts, "How much the model thinks before answering. Providers that do not support it ignore it.",
+        { nullable: true })),
     ]],
     ["Execution", "Where the agent runs and what it may touch.", [
-      selectControl("place", "Place", value.place || "local", places, "local runs on this host, isolated in a sandbox, child:<name> on an enrolled child."),
-      selectControl("surface", "Surface", value.surface || "read", SURFACES, "The most the agent may do: read, write files, or use every tool."),
-      selectControl("approval", "Approval", value.approval || "auto", APPROVALS, "client asks the caller before each action."),
-      pathControl("cwd", "Working directory", value.cwd, "Default folder for the agent. Empty uses the place's default."),
-      toggleControl("allow_cwd_override", "Allow callers to choose the working directory", value.allow_cwd_override, "When on, a request may set its own folder within the allowed roots."),
-      pathListControl("cwd_allowed_roots", "Allowed roots", value.cwd_allowed_roots, "Callers may only pick a working directory under these folders."),
+      withModes(FLAT, selectControl("place", "Place", value.place || "local", places, "local runs on this host, isolated in a sandbox, child:<name> on an enrolled child.")),
+      withModes(FLAT, selectControl("surface", "Surface", value.surface || "read", catalog?.surfaces || [], "The most the agent may do: read, write files, or use every tool.")),
+      withModes(FLAT, selectControl("approval", "Approval", value.approval || "auto", catalog?.approval_modes || [], "client asks the caller before each action.")),
+      withModes(FLAT, presetControl("approval_preset", "Approval preset", "Approval preset", value.approval_preset, catalog,
+        "When set, the preset replaces Surface and Approval.")),
+      withModes(FLAT, pathControl("cwd", "Working directory", value.cwd, "Default folder for the agent. Empty uses the place's default.")),
+      withModes(FLAT, toggleControl("allow_cwd_override", "Allow callers to choose the working directory", value.allow_cwd_override, "When on, a request may set its own folder within the allowed roots.")),
+      withModes(FLAT, pathListControl("cwd_allowed_roots", "Allowed roots", value.cwd_allowed_roots, "Callers may only pick a working directory under these folders.")),
     ]],
     ["Library", "Prompts, skills, tools and helpers attached to this alias.", [
-      referenceControl("prompts", "Prompts", value.prompts, names("prompts"), "Appended to the system prompt in this order. Use ↑ ↓ to change it."),
-      referenceControl("skills", "Skills", value.skills, names("skills"), "Skills the agent can use."),
-      selectControl("skills_mode", "Skills mode", value.skills_mode || "index", SKILLS_MODES,
-        "How skills reach the agent. Index lists them and lets the agent read what it needs; Inline puts every SKILL.md in the prompt. Drivers that cannot read files always use Inline."),
-      referenceControl("mcps", "MCP servers", value.mcps, names("mcps"), "Tools exposed to the agent through MCP."),
-      referenceControl("delegates", "Delegates", value.delegates, [...names("aliases"), ...names("pools")], "Aliases and combos this agent may hand work to."),
+      withModes(FLAT, referenceControl("prompts", "Prompts", value.prompts, names("prompts"), "Appended to the system prompt in this order. Use ↑ ↓ to change it.")),
+      withModes(FLAT, referenceControl("skills", "Skills", value.skills, names("skills"), "Skills the agent can use.")),
+      withModes(FLAT, selectControl("skills_mode", "Skills mode", value.skills_mode || "index", SKILLS_MODES,
+        "How skills reach the agent. Index lists them and lets the agent read what it needs; Inline puts every SKILL.md in the prompt. Drivers that cannot read files always use Inline.")),
+      withModes(FLAT, referenceControl("mcps", "MCP servers", value.mcps, names("mcps"), "Tools exposed to the agent through MCP.")),
+      withModes(FLAT, referenceControl("delegates", "Delegates", value.delegates, [...names("aliases"), ...names("pools")], "Aliases and combos this agent may hand work to.")),
     ]],
     ["Advanced", "Limits and special behaviour.", [
-      textControl("timeout_seconds", "Timeout (seconds)", value.timeout_seconds, { number: true, nullable: true, helpText: "Empty uses the default limit." }),
-      textControl("fixed_conversation_key", "Fixed conversation key", value.fixed_conversation_key, { nullable: true, helpText: "Reuse one conversation for every request to this alias." }),
-      toggleControl("bare", "Bare mode", value.bare, "Skip the CLI's own configuration and instructions."),
+      withModes(BOTH, textControl("timeout_seconds", "Timeout (seconds)", value.timeout_seconds, { number: true, nullable: true, helpText: "Empty uses the default limit." })),
+      withModes(BOTH, textControl("fixed_conversation_key", "Fixed conversation key", value.fixed_conversation_key, { nullable: true, helpText: "Reuse one conversation for every request to this alias." })),
+      withModes(FLAT, toggleControl("bare", "Bare mode", value.bare, "Skip the CLI's own configuration and instructions.")),
     ]],
   ];
-  const all = groups.flatMap(([title, description, controls]) => section(title, description, controls));
-  return { sections: all.filter((control) => control.omit).map((control) => control.node), controls: all.filter((control) => !control.omit) };
+
+  const sections = groups.map(([title, description, controls]) => ({
+    node: formSection({ title, description, fields: controls.map((control) => control.node) }),
+    controls,
+  }));
+  const controls = groups.flatMap(([, , group]) => group);
+  const byKey = (key) => controls.find((control) => control.key === key);
+
+  const showForm = (mode) => {
+    for (const control of controls) control.node.hidden = !control.modes.includes(mode);
+    for (const section of sections) section.node.hidden = !section.controls.some((control) => control.modes.includes(mode));
+  };
+  const formSwitch = segmentedControl({
+    label: "Alias form", options: ALIAS_FORMS, value: current,
+    onChange: (mode) => { current = mode; showForm(mode); },
+  });
+  showForm(current);
+
+  const body = () => {
+    if (current === "compose") {
+      return composeAliasBody({
+        engine: engineInput.value,
+        place: placeInput.value,
+        toolset: toolsetInput.value,
+        approval: composeApprovalInput.value || null,
+        description: byKey("description").read(),
+        timeout_seconds: byKey("timeout_seconds").read(),
+        fixed_conversation_key: byKey("fixed_conversation_key").read(),
+      });
+    }
+    return flatAliasBody(controls.filter((control) => control.modes.includes("flat")).map((control) => [control.key, control.read()]));
+  };
+
+  const switchField = fieldGroup("Form", formSwitch, { hint: hint("Flat sets the connection and model directly. Compose from parts uses the library.") });
+  return { sections: [switchField, ...sections.map((section) => section.node)], body };
 }

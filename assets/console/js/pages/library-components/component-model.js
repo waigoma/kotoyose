@@ -81,3 +81,19 @@ export function placeBody(form) {
   if (!isChildMachine(form.on)) body.isolation = form.isolation;
   return { ...body, cwd: orNull(form.cwd), roots: [...form.roots], description: orNull(form.description) };
 }
+
+/**
+ * Approval preset choices from the catalog: the empty "Default" choice first (it names the catalog's default), then
+ * every preset. A null catalog (it failed to load) leaves only the default.
+ */
+export function presetChoices(catalog) {
+  return [
+    { value: "", label: `Default (${catalog?.default_preset ?? "the server's default"})` },
+    ...(catalog?.presets || []).map((preset) => ({ value: preset.id, label: preset.label })),
+  ];
+}
+
+/** Heading of a place's folder picker: the machine its folders are on ("host" or "child:<name>"). */
+export function machineFolderTitle(on) {
+  return isChildMachine(on) ? `Folders on ${String(on).slice("child:".length)}` : "Folders on this machine";
+}

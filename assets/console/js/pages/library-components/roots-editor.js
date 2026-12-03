@@ -6,6 +6,7 @@ import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
 import { folderMenu } from "../chat/selection/folder-model.js";
+import { machineFolderTitle } from "./component-model.js";
 
 /** The picker's listing of one folder of a place: FolderListResult mapped to `{ current, parent, entries }`. */
 export function placeFolderLoader(place) {
@@ -24,10 +25,11 @@ export function placeFolderLoader(place) {
  * @param {object} options
  * @param {string|null} options.place the saved place's name; null for a new place (nothing to browse yet)
  * @param {string|null} options.browse the catalog's `browse` for the place
+ * @param {string} [options.on] the place's machine ("host" or "child:<name>"), which names the folder picker
  * @param {string[]} [options.value]
  * @returns {{ node: HTMLElement, read: () => string[] }} `read()` drops empty rows and keeps the order
  */
-export function rootsEditor({ place = null, browse = null, value = [] }) {
+export function rootsEditor({ place = null, browse = null, on = "host", value = [] }) {
   const menu = folderMenu({ place: { browse } });
   const browsable = Boolean(place) && menu.canBrowse;
   const editor = pathListEditor({
@@ -38,9 +40,10 @@ export function rootsEditor({ place = null, browse = null, value = [] }) {
     emptyText: "No roots yet. A place with roots limits the folders a session may use.",
     browse: browsable,
     pickerOptions: browsable
-      ? { loader: placeFolderLoader(place), recover: { label: "Show the place's folders", path: "" } }
-      : {},
+      ? { title: machineFolderTitle(on), loader: placeFolderLoader(place), recover: { label: "Show the place's folders", path: "" } }
+      : { title: machineFolderTitle(on) },
   });
   const note = !browsable && menu.note ? el("p", { class: "hint" }, menu.note) : null;
-  return { node: el("div", { class: "stack" }, editor.node, note), read: editor.read };
+  const heading = el("span", { class: "field-label" }, "Folders this place may use");
+  return { node: el("div", { class: "stack" }, heading, editor.node, note), read: editor.read };
 }

@@ -8,7 +8,7 @@ import { field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "..
 import { SKILLS_MODES, SKILLS_MODE_LABELS } from "../../core/skills-modes.js";
 import { usedBySection } from "../../components/used-by.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
-import { composeUsers, toolsetBody } from "../library-components/component-model.js";
+import { composeUsers, presetChoices, toolsetBody } from "../library-components/component-model.js";
 
 export const toolsetHash = (name) => entityHash("toolsets", name);
 
@@ -45,11 +45,7 @@ export async function renderToolsets(main, context) {
       const skillsMode = selectInput(value.skills_mode ?? "index",
         SKILLS_MODES.map((mode) => ({ value: mode, label: SKILLS_MODE_LABELS[mode] ?? mode })), { "aria-label": "Skills mode" });
       const delegates = reference([...names("aliases"), ...names("pools")], value.delegates);
-      const presets = (catalog?.presets || []).map((preset) => ({ value: preset.id, label: preset.label }));
-      const approval = selectInput(value.approval ?? "", [
-        { value: "", label: `Default (${catalog?.default_preset ?? "the server's default"})` },
-        ...presets,
-      ], { "aria-label": "Default approval preset" });
+      const approval = selectInput(value.approval ?? "", presetChoices(catalog), { "aria-label": "Default approval preset" });
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
         sections: [
