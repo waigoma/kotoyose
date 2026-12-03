@@ -2,7 +2,7 @@ use crate::{
     Alias, ApprovalMode, Compose, ConfigV2, Connection, DomainError, Driver, ModelOverride,
     ModelRef,
     approval::{ApprovalPolicy, DEFAULT_PRESET, PresetId, effort_steps},
-    models::{available_models, catalog_entry, normalize_provider},
+    models::{available_models, catalog_entry, discovered_entry, normalize_provider},
 };
 use std::collections::BTreeMap;
 
@@ -204,6 +204,10 @@ pub(crate) fn model_effort_choices(config: &ConfigV2, model: &ModelRef) -> Vec<S
     let over = find_override(config, model);
     if let Some(over) = over.filter(|over| !over.efforts.is_empty()) {
         return over.efforts.clone();
+    }
+    // agent が報告した値は、そのまま agent へ渡せる唯一の値なので同梱カタログより先に使う。
+    if let Some(entry) = discovered_entry(config, model).filter(|entry| !entry.efforts.is_empty()) {
+        return entry.efforts.clone();
     }
     if let Some(entry) = catalog_entry(model).filter(|entry| !entry.efforts.is_empty()) {
         return entry.efforts.clone();

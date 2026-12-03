@@ -100,12 +100,40 @@ pub(crate) fn catalog_entry(model: &ModelRef) -> Option<&'static CatalogModel> {
         .find(|entry| normalize_provider(&entry.provider) == provider && entry.model == model.model)
 }
 
+/// 接続先の agent (ACP) が自分で報告した model。`efforts` は agent が受け付ける値そのもの。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredModel {
+    pub id: String,
+    pub label: Option<String>,
+    pub efforts: Vec<String>,
+}
+
+/// provider (正規名) → agent が報告した model。
+pub type DiscoveredModels = BTreeMap<String, Vec<DiscoveredModel>>;
+
+/// 参照に対応する agent 報告の model。
+pub(crate) fn discovered_entry<'a>(
+    config: &'a ConfigV2,
+    model: &ModelRef,
+) -> Option<&'a DiscoveredModel> {
+    let provider = normalize_provider(&model.provider);
+    config
+        .discovered
+        .iter()
+        .find(|(known, _)| normalize_provider(known) == provider)?
+        .1
+        .iter()
+        .find(|entry| entry.id == model.model)
+}
+
 /// モデルの出どころ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ModelSource {
     Bundled,
     Api,
+    /// 接続先の agent が `session/new` で報告したもの。
+    Agent,
     Config,
 }
 
@@ -145,6 +173,11 @@ pub fn available_models(
     for (provider, ids) in api_models {
         for id in ids {
             add(provider, id, ModelSource::Api);
+        }
+    }
+    for (provider, models) in &config.discovered {
+        for model in models {
+            add(provider, &model.id, ModelSource::Agent);
         }
     }
     for key in config.models.keys() {
@@ -209,6 +242,7 @@ pub(crate) fn model_label(config: &ConfigV2, model: &ModelRef) -> String {
     crate::resolve::find_override(config, model)
         .and_then(|over| over.label.clone())
         .or_else(|| catalog_entry(model).and_then(|entry| entry.label.clone()))
+        .or_else(|| discovered_entry(config, model).and_then(|entry| entry.label.clone()))
         .unwrap_or_else(|| display_label(&model.model))
 }
 

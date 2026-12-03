@@ -37,6 +37,9 @@ pub struct ConfigV2 {
     pub skills: BTreeMap<String, SkillDef>,
     #[serde(default)]
     pub settings: Settings,
+    /// 接続先の agent が報告した model と effort。保存せず、サーバが取得結果から差し込む。
+    #[serde(skip)]
+    pub discovered: crate::models::DiscoveredModels,
 }
 
 impl Default for ConfigV2 {
@@ -54,6 +57,7 @@ impl Default for ConfigV2 {
             prompts: BTreeMap::new(),
             skills: BTreeMap::new(),
             settings: BTreeMap::new(),
+            discovered: BTreeMap::new(),
         }
     }
 }

@@ -3,6 +3,7 @@
 //! 管理コンソール、管理 API、API キーで絞った読み取りを提供する。
 //! Runtime と ChildHub を通じたチャット、承認、セッション継続を提供する。
 
+mod agent_listing;
 mod auth;
 pub mod child_hub;
 mod child_hub_folders;

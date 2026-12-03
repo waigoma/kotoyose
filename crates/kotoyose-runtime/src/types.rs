@@ -1,6 +1,9 @@
 use crate::{
     RuntimeError, TurnApprovals,
-    drivers::{acp::AcpDriver, claude::ClaudeDriver, codex::CodexDriver, openai::OpenAiDriver},
+    drivers::{
+        acp::AcpDriver, acp_discovery::AgentCatalog, claude::ClaudeDriver, codex::CodexDriver,
+        openai::OpenAiDriver,
+    },
 };
 use async_trait::async_trait;
 use futures_util::{Stream, StreamExt};
@@ -40,6 +43,13 @@ pub type TurnStream = Pin<Box<dyn Stream<Item = TurnEvent> + Send>>;
 #[async_trait]
 pub trait AgentDriver: Send + Sync {
     async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError>;
+    /// prompt を送らずに、agent が報告する model と thought level を読む。
+    /// 対応しない driver は ProviderError を返す。
+    async fn discover(&self, _isolated: bool) -> Result<AgentCatalog, RuntimeError> {
+        Err(RuntimeError::ProviderError(
+            "model discovery is not supported".into(),
+        ))
+    }
 }
 /// 会話キーに対応する再開 ID を保持する。永続化は呼び出し側の責務。
 #[derive(Default)]
@@ -126,6 +136,43 @@ impl RuntimeDispatcher {
             }
         };
         self.run_with_driver(driver.as_ref(), req).await
+    }
+    /// ACP の Host 接続について、agent が報告する model と thought level を読む。
+    /// 宣言の argv が `{model}` を含む agent のため、`model_hint` に起動できる model を渡す。
+    /// child 接続は専用 executor が要るため対象外 (ProviderError)。prompt は送らない。
+    pub async fn discover_with_declarations(
+        &self,
+        connection: &Connection,
+        model_hint: &str,
+        declarations: &[ProviderDeclaration],
+    ) -> Result<AgentCatalog, RuntimeError> {
+        if connection.driver != Driver::Acp {
+            return Err(RuntimeError::ProviderError(
+                "model discovery needs an ACP connection".into(),
+            ));
+        }
+        if !matches!(
+            connection.on,
+            kotoyose_domain::Placement::Local | kotoyose_domain::Placement::Isolated
+        ) {
+            return Err(RuntimeError::IsolationError(
+                "discovery needs a host connection".into(),
+            ));
+        }
+        let provider = connection.provider.as_deref().unwrap_or_default();
+        let command = match self.acp_commands.get(provider) {
+            Some(command) => command.clone(),
+            None => crate::host_acp::resolve_command(
+                provider,
+                declarations,
+                model_hint,
+                kotoyose_domain::Surface::Read,
+                self.host_acp_data_dir.as_deref(),
+            )?,
+        };
+        AcpDriver::with_auth(command, connection.auth.clone())
+            .discover(connection.on == kotoyose_domain::Placement::Isolated)
+            .await
     }
     /// 注入した driver で実行し、Done を消費した時点で再開 ID を保存する。
     pub async fn run_with_driver(

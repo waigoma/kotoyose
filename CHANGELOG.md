@@ -65,6 +65,8 @@ UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 - **Console の組み合わせ**: `POST /admin/chat/completions` の `selection` (`model`、`effort`、`toolset`、`place`、`approval`、`project`) で、保存していない組み合わせをそのターンだけ実行できます。サーバーは `adhoc:<モデル参照>/<toolset または ->/<place>` という一時 alias をそのリクエストの設定にだけ作り、保存も client への公開もしません。モデル、toolset、place を変えると同じ会話でも新しいランタイムセッションになります。`model` を指定せずに `approval` だけ送ると、選んだ alias (combo を指す alias を含む) の承認プリセットを上書きします。`/v1/chat/completions` は `selection` を無視します。解決できない組み合わせは、理由を付けた `422` を返します。
 - **コンポーネントの管理 API**: `GET /admin/components/catalog` (プリセット表、道具の分類、effort の段階、モデル × place の解決結果、タグの上限)、`/admin/models`、`/admin/toolsets`、`/admin/places` の一覧と `PUT` / `DELETE`。
 
+- **ACP エージェントのモデルと effort の発見 (v2.2 T8)**: `driver: acp` の Host 接続 (antigravity、cursor、grok の CLI) は、CLI を `session/new` まで起動して、agent が報告するモデルと thought level を一覧に足します (`sources: ["agent"]`、prompt は送りません)。報告された thought level はそのモデルの effort の選択肢になり、Chat・プロジェクト・combo の検証もその値を使います。ACP の turn は、選んだ effort を agent の `thought_level` の選択へ渡します。成功は 1 時間、失敗は 5 分キャッシュし、catalog は待たずに裏で取得、`POST /admin/models/refresh` は取り直しを待ちます。`child:` の接続は対象外です。
+
 ### Console の入力欄・プロジェクト・タグ
 
 - **入力欄の選択列**: 入力欄は Cursor 風の配置にしました。左上に `フォルダ · 場所` のチップ、左下に `+` (添付)・alias の札・Toolset、右下にモデル + effort のチップ・Approval のチップ・`↑` 送信 (実行中は `■` 停止) を置きます。選択が解決できないときは理由を表示して送信を止めます。ログインのない provider は一覧に出さず、「N providers need a login on <machine>」の 1 行だけを表示します。狭い画面ではチップを横にスクロールし、サイドバーはドロワーになります。ヘッダーの `⋯` メニューに `Rename`、`Move to project`、`Delete` をまとめました。

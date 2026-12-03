@@ -97,7 +97,9 @@ impl AppState {
 
     /// 呼び出し元が設定の書き込みロックを保持し、成功時に戻り値を公開する。
     pub(crate) async fn commit_config(&self, config: ConfigV2) -> Result<ConfigV2, AppError> {
-        let (config, yaml) = config.into_materialized_yaml()?;
+        let (mut config, yaml) = config.into_materialized_yaml()?;
+        // 保存しない取得結果は、設定を差し替えても消さない。
+        config.discovered = self.model_listing.agents.discovered();
         if let Some(path) = &self.config_path {
             let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
             let result = async {

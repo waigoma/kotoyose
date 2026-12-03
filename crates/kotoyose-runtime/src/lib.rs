@@ -14,7 +14,13 @@ pub mod secure_files;
 pub mod skills;
 pub mod types;
 pub use approvals::{ApprovalRegistry, TurnApprovals};
-pub use drivers::{acp::AcpDriver, claude::ClaudeDriver, codex::CodexDriver, openai::OpenAiDriver};
+pub use drivers::{
+    acp::AcpDriver,
+    acp_discovery::{AgentCatalog, AgentChoice, DISCOVERY_TIMEOUT},
+    claude::ClaudeDriver,
+    codex::CodexDriver,
+    openai::OpenAiDriver,
+};
 pub use error::RuntimeError;
 pub use kotoyose_domain::{ApprovalDecision, TurnEvent};
 pub use types::{AgentDriver, RuntimeDispatcher, SessionStateCache, TurnRequest, TurnStream};

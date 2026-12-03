@@ -1,4 +1,5 @@
 pub mod acp;
+pub mod acp_discovery;
 pub mod claude;
 pub mod codex;
 pub mod openai;

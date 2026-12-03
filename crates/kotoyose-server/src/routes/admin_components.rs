@@ -12,6 +12,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub async fn catalog(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
     // API のモデル一覧はキャッシュだけを使い、無ければ裏で取りに行く。待たせない。
+    crate::agent_listing::sync(&state).await;
     let api_models = crate::model_listing::cached_api_models(&state).await;
     let config = state.config.read().await;
     Json(catalog_view(&config, &state.child_hub, &api_models))

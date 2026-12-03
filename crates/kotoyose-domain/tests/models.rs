@@ -447,3 +447,62 @@ fn team_frame_matches_models_by_canonical_provider() {
     assert!(delegation::check_compose(&config, frame, &request("claude/x")).is_ok());
     assert!(delegation::check_compose(&config, frame, &request("claude/y")).is_err());
 }
+
+fn with_agent(levels: &[&str]) -> ConfigV2 {
+    let mut config = ConfigV2::from_yaml_str(
+        "version: 2\nconnections:\n  agy: {driver: acp, provider: agy, on: local, auth: {kind: subscription}}\nplaces:\n  host: {on: host}\n",
+    )
+    .expect("config");
+    config.discovered.insert(
+        "antigravity".into(),
+        vec![DiscoveredModel {
+            id: "gemini-4-hydrogen".into(),
+            label: Some("Gemini 4 Hydrogen".into()),
+            efforts: levels.iter().map(|l| (*l).into()).collect(),
+        }],
+    );
+    config
+}
+
+#[test]
+fn agent_reported_models_are_listed_with_their_own_efforts_and_keep_bundled_ones() {
+    let config = with_agent(&["low", "high"]);
+    let models = available_models(&config, &no_api());
+    let found = find(&models, "antigravity/gemini-4-hydrogen");
+    assert_eq!(found.sources, [ModelSource::Agent]);
+    assert_eq!(found.label, "Gemini 4 Hydrogen");
+    assert_eq!(found.efforts, ["low", "high"]);
+    assert_eq!(found.driver, Some(Driver::Acp));
+    // 同梱の項目は agent が報告しなくても残る。
+    assert!(
+        find(&models, "antigravity/gemini-4-hydrogen-high")
+            .sources
+            .contains(&ModelSource::Bundled)
+    );
+    assert_eq!(
+        serde_json::to_value(ModelSource::Agent).unwrap(),
+        serde_json::json!("agent")
+    );
+}
+
+#[test]
+fn acp_effort_is_accepted_only_when_the_agent_reported_it() {
+    let config = with_agent(&["low", "high"]);
+    let model = "agy/gemini-4-hydrogen";
+    assert_eq!(effort_choices(&config, model), ["low", "high"]);
+    assert!(model_offers_effort(&config, model, "high"));
+    assert!(!model_offers_effort(&config, model, "ultra"));
+    // 報告が無ければ ACP に共通の段階は無い。
+    assert!(effort_choices(&with_agent(&[]), model).is_empty());
+
+    let selection = |effort| Combination {
+        model: "antigravity/gemini-4-hydrogen",
+        effort: Some(effort),
+        toolset: None,
+        place: "host",
+        approval: None,
+    };
+    let alias = combination_alias(&config, &selection("high")).expect("reported effort");
+    assert_eq!(alias.reasoning_effort.as_deref(), Some("high"));
+    assert!(combination_alias(&config, &selection("ultra")).is_err());
+}
