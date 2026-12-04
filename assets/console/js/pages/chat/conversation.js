@@ -37,15 +37,22 @@ export function mountConversation(chat) {
     const alias = chooseAlias({}, chat.catalog, target.name);
     return { name: alias.model ?? target.name, place: alias.place ?? target.place ?? null };
   }
-  const previousTarget = () => effectiveTarget(chat.lastRunTarget ?? runTargetForModel(chat.sessionLastModel, chat.catalog));
-  const selectedTarget = () => effectiveTarget(runTarget(chat.selection, chat.catalog));
-  // A CLI session cannot continue under another account, so another connection counts like another model. Only a
-  // connection this page ran with is known; a reopened conversation's is not.
-  const connectionChanged = (previous, selected) =>
-    Boolean(previous?.connection && selected?.connection && previous.connection !== selected.connection);
+  const previousTarget = () => {
+    if (chat.lastRunTarget) return effectiveTarget(chat.lastRunTarget);
+    const target = runTargetForModel(chat.sessionLastModel, chat.catalog);
+    // A reopened conversation's settings keep the connection its last turn asked for.
+    if (target?.mode !== SELECTION_MODE.COMPOSE || chat.sessionConnection === undefined) return effectiveTarget(target);
+    return { ...target, connection: chat.sessionConnection };
+  };
+  const selectedTarget = () => effectiveTarget(runTarget(chat.selection));
+  // The connection asked for is part of the CLI session's resume key (a session cannot continue under another
+  // account), so another one counts like another model. Null is the server's default; undefined is not known
+  // (an alias brings its own).
+  const connectionChanged = (previous, selected) => previous?.connection !== undefined && selected?.connection !== undefined
+    && previous.connection !== selected.connection;
   const targetLabel = (target, withConnection = false) => {
     const label = runTargetLabel({ model_ref: target?.name }, chat.catalog) ?? "previous model";
-    return withConnection && target?.connection ? `${label} · ${target.connection}` : label;
+    return withConnection ? `${label} · ${target?.connection ?? "default"}` : label;
   };
 
   chat.shouldForkOnSend = function() {
@@ -398,6 +405,7 @@ export function mountConversation(chat) {
     chat.sessionTitle = null;
     chat.sessionCustomTitle = null;
     chat.sessionLastModel = null;
+    chat.sessionConnection = undefined;
     chat.lastRunTarget = null;
     chat.turns = [];
     chat.attachments = [];

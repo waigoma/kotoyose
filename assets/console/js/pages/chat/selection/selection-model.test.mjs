@@ -4,7 +4,7 @@ import {
   allowedPresets, initialSelection, lastCompletedTurnModel, chooseModel, chooseModelEffort, chooseEffort,
   chooseToolset, choosePlace, chooseFolder, chooseAlias, modelGroups, savedGroups,
   effortStepsFor, validateSelection, requestFields, chipLabels, settingsPatch, runTargetForModel,
-  chooseModelConnection, connectionsAt, effectiveConnection, runTarget,
+  chooseModelConnection, connectionsAt, effectiveConnection, runTarget, storedConnection,
 } from "./selection-model.js";
 
 const opus = "claude/claude-opus-5-5";
@@ -152,7 +152,8 @@ test("a chosen connection is sent, shown on the chip and dropped where it cannot
   const api = chooseModelConnection(start, twoWays, opus, "claude-apikey");
   assert.equal(requestFields(api).selection.connection, "claude-apikey");
   assert.equal(chipLabels(api, twoWays).billing, "API");
-  assert.deepEqual(runTarget(api, twoWays), { mode: "compose", name: opus, place: "host", connection: "claude-apikey" });
+  assert.deepEqual(runTarget(api), { mode: "compose", name: opus, place: "host", connection: "claude-apikey" });
+  assert.equal(runTarget(start).connection, null, "the default is asked for by sending none");
   assert.equal(chooseModelConnection(start, twoWays, opus, "unknown").connection, null);
   assert.equal(choosePlace(api, twoWays, "win").connection, null, "the API key does not run at win");
   assert.equal(chooseEffort(api, twoWays, "high").connection, "claude-apikey", "another part keeps it");
@@ -162,4 +163,24 @@ test("a chosen connection is sent, shown on the chip and dropped where it cannot
   const lead = chooseAlias(api, twoWays, "lead");
   assert.equal(effectiveConnection(lead, twoWays), null, "an alias brings its own");
   assert.equal(requestFields(lead).selection.connection, undefined);
+});
+
+test("a conversation reopens on its stored connection, a new chat on the remembered one", () => {
+  const remembered = () => "claude-token";
+  const reopened = (connection) => initialSelection({ catalog: twoWays, rememberedConnection: remembered,
+    sessionSettings: { model: opus, place: "host", connection } });
+  assert.equal(reopened("claude-apikey").connection, "claude-apikey");
+  assert.equal(reopened(null).connection, null, "it ran without one, so it keeps sending none");
+  assert.equal(initialSelection({ catalog: twoWays, rememberedConnection: remembered, sessionSettings: { model: opus } }).connection,
+    "claude-token", "a project's defaults store no connection");
+  assert.equal(storedConnection({ connection: null }), null);
+  assert.equal(storedConnection({}), undefined);
+  assert.equal(storedConnection(null), undefined);
+});
+
+test("a run's alias name may end in the connection it asked for", () => {
+  assert.deepEqual(runTargetForModel(`adhoc:${opus}/-/host@high#claude-apikey`, catalog),
+    { mode: "compose", name: opus, place: "host", connection: "claude-apikey" });
+  assert.deepEqual(runTargetForModel(`adhoc:${opus}/coding/host#claude-apikey`, catalog),
+    { mode: "compose", name: opus, place: "host", connection: "claude-apikey" });
 });

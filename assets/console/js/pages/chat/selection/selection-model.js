@@ -22,6 +22,14 @@ export function connectionsAt(catalog, ref, place) {
   return (findModel(catalog, ref)?.connections ?? []).filter(({ places }) => places?.includes(place));
 }
 
+/**
+ * The connection a conversation's settings store (null: it ran without choosing one), or undefined when the
+ * settings say nothing about it (a new chat's defaults).
+ */
+export function storedConnection(settings) {
+  return settings && Object.hasOwn(settings, "connection") ? settings.connection ?? null : undefined;
+}
+
 /** `connection` when it can run `model` at `place`, else null (the server's default then runs it). */
 const offeredConnection = (catalog, model, place, connection) =>
   connectionsAt(catalog, model, place).some(({ name }) => name === connection) ? connection : null;
@@ -70,8 +78,9 @@ export function chooseAlias(sel, catalog, name) {
 }
 
 /**
- * The selection a chat opens with. `rememberedConnection(ref)` gives the connection last chosen for a model; the
- * conversation does not store one.
+ * The selection a chat opens with. A conversation reopens on the connection it stored for its model (none included:
+ * the connection sent is part of the CLI session's resume key); a new chat starts from `rememberedConnection(ref)`,
+ * the connection last chosen for the model in this browser.
  */
 export function initialSelection({
   catalog, sessionSettings: settings, project, lastCompletedModel, turns, preferred, rememberedConnection = () => null,
@@ -96,7 +105,8 @@ export function initialSelection({
   return compose(catalog, {
     ...fields, model,
     effort: settings?.model === model ? settings?.reasoning_effort ?? settings?.effort : project?.effort,
-    connection: rememberedConnection(model),
+    connection: storedConnection(settings) !== undefined && settings.model === model
+      ? storedConnection(settings) : rememberedConnection(model),
   });
 }
 
@@ -205,19 +215,25 @@ export function requestFields(sel) {
   };
 }
 
-/** What a send runs: the alias, or the model at its place with the connection that will run it. */
-export function runTarget(sel, catalog) {
-  const { mode, alias, model, place } = sel;
-  return { mode, name: mode === SELECTION_MODE.ALIAS ? alias : model, place, connection: effectiveConnection(sel, catalog)?.name ?? null };
+/**
+ * What a send runs: the alias, or the model at its place with the connection it asks for (null: the server's
+ * default). The connection asked for, not the one that runs, is what the CLI session resumes by.
+ */
+export function runTarget(sel) {
+  const { mode, alias, model, place, connection } = sel;
+  const named = mode === SELECTION_MODE.ALIAS;
+  return { mode, name: named ? alias : model, place, connection: named ? null : connection ?? null };
 }
 
 export function runTargetForModel(model, catalog) {
   if (!model) return null;
   if (model.startsWith("adhoc:")) {
     const parts = model.slice(6).split("/");
-    const place = parts.pop()?.split("@")[0];
+    // The last part is `<place>[@<effort>][#<connection>]`; the server adds the connection when one was asked for.
+    const [last, connection] = (parts.pop() ?? "").split("#");
     parts.pop();
-    return { mode: SELECTION_MODE.COMPOSE, name: parts.join("/"), place };
+    return { mode: SELECTION_MODE.COMPOSE, name: parts.join("/"), place: last.split("@")[0],
+      ...(connection ? { connection } : {}) };
   }
   return { mode: SELECTION_MODE.ALIAS, name: model, place: byName(catalog?.aliases, model)?.place ?? null };
 }
