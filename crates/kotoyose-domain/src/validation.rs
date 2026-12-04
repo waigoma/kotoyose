@@ -305,6 +305,15 @@ pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> 
         {
             return Err(invalid("unknown model connection reference"));
         }
+        if over.connections.iter().any(|name| {
+            config.connections.get(name).is_some_and(|connection| {
+                resolve::provider_key(connection) != model.canonical().provider
+            })
+        }) {
+            return Err(invalid(&format!(
+                "models.{key:?}: connections must serve the model's provider"
+            )));
+        }
         let driver = model_driver_for(config, &model, Some(over));
         if !over.connections.is_empty() && driver.is_none() {
             return Err(invalid("model connections must share one driver"));

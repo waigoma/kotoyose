@@ -254,7 +254,8 @@ pub fn available_models(
                 latest_in_family: false,
                 released: catalog
                     .and_then(|c| c.released.clone())
-                    .or_else(|| listed_price.and_then(|p| p.released.clone())),
+                    .or_else(|| listed_price.and_then(|p| p.released.clone()))
+                    .or_else(|| crate::pricing::model_date(&model_ref.model)),
                 connections: model_connection_options(config, &model_ref.to_string()),
                 sources: sources.into_iter().collect(),
                 version,
