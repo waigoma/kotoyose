@@ -1,33 +1,81 @@
+import { chatHref } from "../executions/routes.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { confirmButton } from "../../components/confirm.js";
+import { mountHeaderMenu } from "./header-menu.js";
+import { confirmDialog } from "../../components/confirm.js";
 import { errorLine } from "../../components/states.js";
-import { executionsHref, replaceChatHash } from "./helpers.js";
+import { runTargetLabel, executionsHref, handoffBlockedReason, replaceChatHash } from "./helpers.js";
 import { formatBytes } from "./attachments.js";
 import { TURN_EVENTS_STATE } from "./session-events.js";
 import { renderHistoricalTurn } from "./timeline.js";
 import { isCancelledTurn, partitionHistoryTurns } from "./turn-status.js";
 import { turnStore } from "./turn-store.js";
 
+import { chooseAlias, requestFields, runTarget, runTargetForModel, SELECTION_MODE } from "./selection/selection-model.js";
+
 export function mountConversation(chat) {
   const titleNode = el("h1", { class: "chat-title" }, "New chat");
-  chat.titleWrap = el("div", { class: "chat-title-wrap" }, titleNode);
+  const parentLink = el("a", { class: "chat-parent-link small", hidden: true });
+  chat.titleWrap = el("div", { class: "chat-title-wrap" }, titleNode, parentLink);
+  chat.showDelegatedFrom = (parent) => {
+    parentLink.hidden = !parent;
+    parentLink.textContent = parent ? `Delegated from ${parent}` : "";
+    if (parent) parentLink.setAttribute("href", chatHref(parent));
+    else parentLink.removeAttribute("href");
+  };
   chat.settingsMeta = el("div", { class: "chips chat-header-settings", hidden: true });
-  chat.renameBtn = el("button", { type: "button", class: "btn btn-sm", hidden: true }, "Rename");
   chat.execLink = el("a", { class: "btn btn-sm", hidden: true, href: "#/executions" }, "Executions");
-  chat.deleteSlot = el("span", { class: "chat-delete-slot", hidden: true });
   chat.deleting = false;
-  let deleteBtnKey = null;
 
   // Fork / Handoff banner
   chat.handoffBanner = el("div", { class: "chat-handoff-banner", hidden: true, "aria-live": "polite" });
   chat.forkBlockedReason = null;
   let handoffRevision = 0;
 
+  function effectiveTarget(target) {
+    if (target?.mode !== SELECTION_MODE.ALIAS) return target;
+    const alias = chooseAlias({}, chat.catalog, target.name);
+    return { name: alias.model ?? target.name, place: alias.place ?? target.place ?? null };
+  }
+  const previousTarget = () => {
+    if (chat.lastRunTarget) return effectiveTarget(chat.lastRunTarget);
+    const target = runTargetForModel(chat.sessionLastModel, chat.catalog);
+    // A reopened conversation's settings keep the connection its last turn asked for.
+    if (target?.mode !== SELECTION_MODE.COMPOSE || chat.sessionConnection === undefined) return effectiveTarget(target);
+    return { ...target, connection: chat.sessionConnection };
+  };
+  const selectedTarget = () => effectiveTarget(runTarget(chat.selection));
+  // The connection asked for is part of the CLI session's resume key (a session cannot continue under another
+  // account), so another one counts like another model. Null is the server's default; undefined is not known
+  // (an alias brings its own).
+  const connectionChanged = (previous, selected) => previous?.connection !== undefined && selected?.connection !== undefined
+    && previous.connection !== selected.connection;
+  const targetLabel = (target, withConnection = false) => {
+    const label = runTargetLabel({ model_ref: target?.name }, chat.catalog) ?? "previous model";
+    return withConnection ? `${label} · ${target?.connection ?? "default"}` : label;
+  };
+
   chat.shouldForkOnSend = function() {
     if (!chat.conversationKey || !chat.turns.length) return false;
     if (chat.conversationKey.startsWith("import:")) return true;
-    return Boolean(chat.sessionLastModel && chat.modelSelect.value && chat.sessionLastModel !== chat.modelSelect.value);
+    const previous = previousTarget();
+    const selected = selectedTarget();
+    return Boolean(previous && chat.requestModel()
+      && (previous.name !== selected.name || previous.place !== selected.place || connectionChanged(previous, selected)));
+  };
+
+  chat.handoffPreviewBody = (fields = requestFields(chat.selection)) => ({
+    source_conversation_key: chat.conversationKey,
+    source_provider: chat.sourceProvider,
+    source_runtime_session_id: chat.sourceRuntimeSessionId,
+    ...fields,
+  });
+
+  chat.blockHandoff = (reason) => {
+    handoffRevision += 1;
+    chat.forkBlockedReason = reason;
+    chat.handoffBanner.replaceChildren(errorLine(reason));
+    chat.syncSendButton();
   };
 
   chat.syncHandoffBanner = async function() {
@@ -40,25 +88,23 @@ export function mountConversation(chat) {
       return;
     }
     const isImport = chat.conversationKey.startsWith("import:");
+    const [previous, selected] = [previousTarget(), selectedTarget()];
+    const byConnection = connectionChanged(previous, selected);
     const summary = el("span", { class: "small" }, isImport
-      ? `Imported conversation — sending will fork context onto ${chat.modelSelect.value}.`
-      : `Model switched (${chat.sessionLastModel} → ${chat.modelSelect.value}) — sending will fork context into a new conversation.`);
+      ? `Imported conversation — sending will fork context onto ${targetLabel(selected)}.`
+      : `Run target changed (${targetLabel(previous, byConnection)} → ${targetLabel(selected, byConnection)}) — sending will fork context into a new conversation.`);
     const detail = el("span", { class: "small muted mono" }, "Checking handoff…");
     chat.handoffBanner.replaceChildren(summary, detail);
     chat.handoffBanner.hidden = false;
     chat.scrollToBottomIfPinned?.();
     if (typeof api.handoffPreview !== "function") return;
     try {
-      const preview = await api.handoffPreview({
-        source_conversation_key: chat.conversationKey,
-        source_provider: chat.sourceProvider,
-        source_runtime_session_id: chat.sourceRuntimeSessionId,
-        model: chat.modelSelect.value,
-      });
+      const preview = await api.handoffPreview(chat.handoffPreviewBody());
       if (!chat.isAlive() || rev !== handoffRevision) return;
-      if (preview.policy_blocked_reason) {
-        chat.forkBlockedReason = preview.policy_blocked_reason;
-        detail.replaceChildren(errorLine(preview.policy_blocked_reason));
+      const blocked = handoffBlockedReason(preview);
+      if (blocked !== null) {
+        chat.forkBlockedReason = blocked;
+        detail.replaceChildren(errorLine(blocked));
       } else {
         detail.textContent = `${preview.handoff_turns_included}/${preview.handoff_turns_total} turns · ${formatBytes(preview.preview_bytes)}${preview.handoff_truncated ? " · truncated" : ""}`;
       }
@@ -68,69 +114,60 @@ export function mountConversation(chat) {
     }
   };
 
-  function syncDeleteButton() {
-    if (!chat.conversationKey) {
-      deleteBtnKey = null;
-      chat.deleteSlot.hidden = true;
-      chat.deleteSlot.replaceChildren();
-      return;
+  async function deleteConversation() {
+    const key = chat.conversationKey;
+    if (!key || chat.deleting) return;
+    const confirmed = await confirmDialog({ title: "Delete this conversation?", confirmLabel: "Confirm delete" });
+    if (!confirmed || !chat.isAlive() || chat.conversationKey !== key) return;
+    chat.deleting = true;
+    headerMenu.setBusy(true);
+    chat.syncSendButton();
+    chat.errorArea.replaceChildren();
+    try {
+      await api.deleteSession(key);
+      turnStore.forget(key);
+      if (chat.isAlive()) void chat.loadSessions();
+      if (!chat.isAlive() || chat.conversationKey !== key) return;
+      chat.deleting = false;
+      replaceChatHash();
+      chat.resetToNewChat();
+    } catch (err) {
+      if (chat.isAlive()) chat.errorArea.replaceChildren(errorLine(err.message));
+    } finally {
+      chat.deleting = false;
+      headerMenu.setBusy(false);
+      if (chat.isAlive()) chat.syncSendButton();
     }
-    if (deleteBtnKey === chat.conversationKey) return;
-    deleteBtnKey = chat.conversationKey;
-    const keyToDelete = chat.conversationKey;
-    chat.deleteSlot.replaceChildren(confirmButton({
-      label: "Delete",
-      confirmLabel: "Confirm delete",
-      className: "btn btn-sm btn-quiet-danger",
-      setBusy: (busy) => {
-        if (!chat.isAlive()) return;
-        chat.deleting = busy;
-        chat.renameBtn.disabled = busy;
-        chat.syncSendButton?.();
-      },
-      onConfirm: async () => {
-        await api.deleteSession(keyToDelete);
-        turnStore.forget(keyToDelete);
-      },
-      onStatus: (message) => {
-        if (!chat.isAlive()) return;
-        if (message) chat.errorArea.replaceChildren(errorLine(message));
-        else chat.errorArea.replaceChildren();
-      },
-      after: () => {
-        if (!chat.isAlive()) return;
-        chat.deleting = false;
-        chat.renameBtn.disabled = false;
-        replaceChatHash();
-        chat.resetToNewChat();
-        void chat.loadSessions();
-      },
-    }));
-    chat.deleteSlot.hidden = false;
   }
+
+  const headerMenu = mountHeaderMenu({ onRename: renameConversation, onDelete: deleteConversation });
+  chat.headerMenu = headerMenu.node;
+  chat.registerMoveToProject = (handler) => headerMenu.registerMoveHandler(
+    handler && (() => handler(chat.conversationKey)),
+  );
 
   chat.updateHeader = function() {
     titleNode.textContent = chat.sessionTitle || (chat.conversationKey ? chat.conversationKey : "New chat");
     titleNode.className = chat.sessionTitle || !chat.conversationKey ? "chat-title" : "chat-title mono";
-    chat.renameBtn.hidden = !chat.conversationKey;
+    chat.headerMenu.hidden = !chat.conversationKey;
+    if (chat.headerMenu.hidden) headerMenu.close();
     chat.execLink.hidden = !chat.conversationKey;
     if (chat.conversationKey) {
       chat.execLink.setAttribute("href", executionsHref(chat.conversationKey, chat.sourceProvider, chat.sourceRuntimeSessionId));
     }
     const settingChips = [];
-    const cwd = chat.cwdValue.trim();
+    const cwd = chat.selection.folder;
     if (chat.conversationKey && cwd) {
       settingChips.push(el("span", { class: "chip chat-cwd-chip", title: cwd }, `cwd: ${cwd}`));
     }
-    if (chat.conversationKey && chat.effortValue) {
-      settingChips.push(el("span", { class: "chip" }, `effort: ${chat.effortValue}`));
+    if (chat.conversationKey && chat.selection.effort) {
+      settingChips.push(el("span", { class: "chip" }, `effort: ${chat.selection.effort}`));
     }
     chat.settingsMeta.replaceChildren(...settingChips);
     chat.settingsMeta.hidden = settingChips.length === 0;
-    syncDeleteButton();
   };
 
-  chat.renameBtn.addEventListener("click", () => {
+  function renameConversation() {
     if (!chat.conversationKey) return;
     const input = el("input", {
       type: "text", class: "input", maxlength: 160, "aria-label": "Chat title",
@@ -139,7 +176,7 @@ export function mountConversation(chat) {
     const save = el("button", { type: "submit", class: "btn btn-sm btn-primary" }, "Save");
     const cancel = el("button", { type: "button", class: "btn btn-sm" }, "Cancel");
     const form = el("form", { class: "chat-rename-form" }, input, save, cancel);
-    const restore = () => { chat.titleWrap.replaceChildren(titleNode); };
+    const restore = () => { chat.titleWrap.replaceChildren(titleNode, parentLink); };
     cancel.addEventListener("click", restore);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -158,9 +195,9 @@ export function mountConversation(chat) {
         save.disabled = cancel.disabled = input.disabled = false;
       }
     });
-    chat.titleWrap.replaceChildren(form);
+    chat.titleWrap.replaceChildren(form, parentLink);
     input.focus();
-  });
+  }
 
   // Messages area
   chat.errorArea = el("div", { class: "chat-error-area" });
@@ -260,6 +297,7 @@ export function mountConversation(chat) {
   };
 
   chat.conversationCleanup = function() {
+    headerMenu.close();
     cancelPendingScroll();
     globalThis.removeEventListener?.("scroll", onPageScroll);
     resizeObserver?.disconnect();
@@ -268,8 +306,7 @@ export function mountConversation(chat) {
 
   chat.renderWelcome = function() {
     chat.messagesEl.replaceChildren(el("div", { class: "chat-empty" },
-      el("h2", { class: "chat-empty-title" }, "Start a conversation"),
-      el("p", { class: "muted" }, "Choose an alias or combo below, set an optional working directory in Options, and send a message.")));
+      el("h2", { class: "chat-empty-title" }, "Start a conversation")));
     chat.refreshInsights?.();
   };
 
@@ -346,7 +383,7 @@ export function mountConversation(chat) {
       if (isCancelledTurn(turn, initialEvents) && chat.conversationKey) {
         turnStore.reconcileStopped(chat.conversationKey, turn.id);
       }
-      const rendered = renderHistoricalTurn(turn, { initialEvents, loadEvents });
+      const rendered = renderHistoricalTurn(turn, { initialEvents, loadEvents, catalog: chat.catalog });
       const assistantNode = rendered[rendered.length - 1];
       historicalEntries.push({ turn, nodes: rendered, assistantNode });
       if (turn.id != null && assistantNode?.hydrateEvents) {
@@ -360,24 +397,26 @@ export function mountConversation(chat) {
     chat.refreshInsights?.();
   };
 
-  chat.resetToNewChat = function() {
+  chat.resetToNewChat = function(settings) {
     chat.conversationKey = null;
     chat.sourceProvider = null;
     chat.sourceRuntimeSessionId = null;
+    chat.showDelegatedFrom(null);
     chat.sessionTitle = null;
     chat.sessionCustomTitle = null;
     chat.sessionLastModel = null;
+    chat.sessionConnection = undefined;
+    chat.lastRunTarget = null;
     chat.turns = [];
     chat.attachments = [];
-    chat.cwdValue = "";
-    chat.effortValue = "";
+    chat.selection = chat.initialSelection(settings);
+    chat.resetSettingsBaseline();
     turnStore.setOpenConversation(null);
     chat.bindLiveTurn?.(null);
     chat.resetPanels?.();
     chat.errorArea.replaceChildren();
     chat.renderAttachments();
-    chat.syncCwdControls?.();
-    chat.syncEffortControl?.();
+    chat.syncSelectionRow();
     chat.updateHeader();
     chat.renderWelcome();
     void chat.syncHandoffBanner();

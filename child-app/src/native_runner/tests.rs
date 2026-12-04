@@ -387,6 +387,7 @@ async fn native_hello_and_runner_work_without_a_python_bundle() {
                 "session-collect/1",
                 "local-llm/1",
                 "skill-folders/1",
+                "skill-cache/1",
             ] {
                 assert!(
                     payload["features"]
@@ -619,6 +620,7 @@ fn windows_native_features_include_update_and_unrestricted() {
         "session-collect/1",
         "local-llm/1",
         "skill-folders/1",
+        "skill-cache/1",
     ] {
         assert!(features.contains(&expected));
     }

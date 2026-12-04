@@ -3,13 +3,15 @@ use super::{
     chat_headers::{Delivery, flag},
 };
 use crate::{
+    delegation::GrantSpec,
     error::AppError,
     state::AppState,
     turns::{ContextBreakdown, context_breakdown},
 };
 use axum::http::StatusCode;
 use kotoyose_domain::{
-    ApprovalMode, ClientPolicy, Driver, Placement, SkillsMode, Surface,
+    ClientPolicy, Driver, Placement, SkillsMode, Surface,
+    approval::{TurnApproval, alias_approval, alias_ceiling, restricted_approval},
     policy::{path_within, validate_cwd},
 };
 use kotoyose_runtime::{TurnApprovals, TurnRequest, skills::SkillTree};
@@ -25,11 +27,14 @@ pub(super) struct PreparedCandidate {
     pub capability: Option<String>,
     pub declaration_sha256: Option<String>,
     pub output_secrets: Vec<String>,
+    /// この候補のために発行した委譲の grant。候補が起動に失敗したら失効させる。
+    pub grant: Option<std::sync::Arc<crate::delegation::Grant>>,
 }
 
 pub(super) async fn prepare_candidate(
     execution: &ExecutionContext,
     name: &str,
+    conversation: &str,
     cache_key: &str,
     existing: Option<&SessionDetail>,
     policy: Option<&ClientPolicy>,
@@ -41,6 +46,7 @@ pub(super) async fn prepare_candidate(
         headers,
         delivery,
         owner,
+        session_grants,
         ..
     } = execution;
     let alias = &config.aliases[name];
@@ -54,12 +60,13 @@ pub(super) async fn prepare_candidate(
             "cwd is not allowed by the connection data policy",
         ));
     }
-    let (surface, approval) = if restricted {
-        // 個別承認は surface を超える操作を許可できるため、自動判定に固定する。
-        (Surface::Read, ApprovalMode::Auto)
+    // 制限時は個別承認が surface を超える操作を許可できないよう、承認なしの読み取り専用に固定する。
+    let approval = if restricted {
+        restricted_approval(alias)
     } else {
-        (alias.surface, alias.approval)
+        alias_approval(alias)
     };
+    let surface = approval.ceiling();
     let (declaration_sha256, capability) = if let Placement::Child(child) = &alias.place {
         child_capability(state, child, alias, &config.connections[&alias.connection]).await?
     } else {
@@ -126,13 +133,19 @@ pub(super) async fn prepare_candidate(
         .map_err(|error| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
         .unwrap_or(crate::state::DEFAULT_APPROVAL_TIMEOUT_SECONDS);
     let approvals = (!restricted && flag(headers, "x-kotoyose-approvals")).then(|| {
-        Arc::new(TurnApprovals::with_timeout(
+        let turn = TurnApprovals::with_timeout(
             state.approvals.clone(),
             owner.to_owned(),
             std::time::Duration::from_secs(approval_timeout),
-        ))
+        );
+        // 保存済みのセッション許可は分類方式の turn だけが受け取る。
+        // 旧 alias は従来の種別単位の判定で、許可が上書きなしに承認を省く経路を作らない。
+        Arc::new(match approval {
+            TurnApproval::Legacy { .. } => turn.without_session_grants(),
+            TurnApproval::Policy(_) => turn.with_grants(session_grants.clone()),
+        })
     });
-    if matches!(delivery, Delivery::Attached) && !body.stream && approval == ApprovalMode::Client {
+    if matches!(delivery, Delivery::Attached) && !body.stream && approval.has_ask() {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
             "interactive approvals require streaming",
@@ -159,6 +172,7 @@ pub(super) async fn prepare_candidate(
             effective_skills_mode(connection.driver, alias.skills_mode),
             connection.driver != Driver::Openai,
             isolated,
+            config.skill_limits(),
         )
         .await?
     };
@@ -187,9 +201,43 @@ pub(super) async fn prepare_candidate(
     if !on_child {
         output_secrets.extend(crate::mcp::resolve_all(state, &mut mcps).await?);
     }
+    let mut issued = None;
+    // orchestrator には、この turn 1 件に限る grant を持つ `kotoyose` MCP を渡す。
+    // token は CLI が設定を表示しても出力に残らないよう、伏せ字の対象にも加える。
+    if let Some(url) = state.self_url()
+        && super::chat_delegation::orchestrates(alias, &execution.origin, *delivery, restricted)
+        && let Some(grant) = execution.grants.issue(GrantSpec {
+            owner: owner.clone(),
+            policy: execution.policy.clone(),
+            parent_alias: name.to_owned(),
+            parent_conversation_key: conversation.to_owned(),
+            approvals: approvals.is_some(),
+            parent_compose: super::chat_delegation::parent_compose(execution, name),
+            origin: execution.origin.clone(),
+        })
+    {
+        let (key, server) = super::chat_delegation::mcp_entry(url, &grant);
+        mcps.insert(key, server);
+        output_secrets.push(grant.token.clone());
+        issued = Some(grant);
+    }
+    // Child の skill は向こうで展開されるため、Host では展開せずに prompt の大きさだけ見積もる。
+    let child_skill_blocks = if on_child && !skill_trees.is_empty() {
+        kotoyose_runtime::skills::estimated_blocks(
+            &skill_trees,
+            effective_skills_mode(connection.driver, alias.skills_mode),
+            connection.driver != Driver::Openai,
+        )
+    } else {
+        Vec::new()
+    };
     let context = context_breakdown(
         &system,
-        &host_skills.blocks,
+        if on_child {
+            &child_skill_blocks
+        } else {
+            &host_skills.blocks
+        },
         sandbox.as_deref(),
         mcps.keys(),
     );
@@ -241,7 +289,6 @@ pub(super) async fn prepare_candidate(
             .reasoning_effort
             .clone()
             .or_else(|| alias.reasoning_effort.clone()),
-        surface,
         approval,
         timeout_seconds: alias.timeout_seconds.unwrap_or(300),
         resume_session_id: state
@@ -271,6 +318,7 @@ pub(super) async fn prepare_candidate(
         capability,
         declaration_sha256,
         output_secrets,
+        grant: issued,
     })
 }
 /// ファイルを読めない driver (openai) は index の指定に関わらず inline にする。
@@ -290,10 +338,11 @@ async fn prepare_host_skills(
     mode: SkillsMode,
     file_access: bool,
     isolated: bool,
+    limits: kotoyose_domain::SkillLimits,
 ) -> Result<kotoyose_runtime::skills::PreparedSkills, AppError> {
     let prepared = tokio::task::spawn_blocking(move || {
         let prepared =
-            kotoyose_runtime::skills::prepare(&root, &trees, mode, file_access, isolated);
+            kotoyose_runtime::skills::prepare(&root, &trees, mode, file_access, isolated, &limits);
         if file_access {
             kotoyose_runtime::skills::gc_if_due(&root);
         }
@@ -325,12 +374,13 @@ async fn child_capability(
     if connection.driver != Driver::Acp {
         return Ok((None, None));
     }
+    let ceiling = alias_ceiling(alias);
     let declarations = state.declarations.read().await;
     let Some(decl) = declarations
         .iter()
         .find(|d| Some(&d.id) == connection.provider.as_ref())
     else {
-        return if alias.surface == Surface::Full {
+        return if ceiling == Surface::Full {
             Err(AppError::new(
                 StatusCode::FORBIDDEN,
                 "child has not approved unrestricted capability",
@@ -354,7 +404,7 @@ async fn child_capability(
                 })
         })
     });
-    let capability = if alias.surface == Surface::Full {
+    let capability = if ceiling == Surface::Full {
         if !unrestricted {
             return Err(AppError::new(
                 StatusCode::FORBIDDEN,
@@ -362,7 +412,7 @@ async fn child_capability(
             ));
         }
         "unrestricted"
-    } else if alias.surface == Surface::Write {
+    } else if ceiling == Surface::Write {
         if alias.mcps.is_empty() {
             "write"
         } else {

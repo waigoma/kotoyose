@@ -183,22 +183,54 @@ await check("MCP peek renders its editor, check, Secrets and Used by sections", 
   await peek.getByRole("button", { name: "Create" }).waitFor();
 });
 
+await check("Sources: no sources shows the empty state; the add flow opens and switches all four kinds", async () => {
+  const errors = [];
+  const onConsole = (message) => { if (message.type() === "error") errors.push(message.text()); };
+  const isList = (url) => url.pathname === "/admin/sources";
+  // Answer the list locally so the check does not depend on what the server has imported.
+  const listHandler = (route) => (route.request().method() === "GET"
+    ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ storage: "postgres", sources: [], items: { skills: {}, mcps: {} } }) })
+    : route.fallback());
+  await page.route(isList, listHandler);
+  page.on("console", onConsole);
+  try {
+    await go("#/sources");
+    await page.getByRole("heading", { name: "Sources", exact: true }).waitFor();
+    await page.getByText("No sources imported yet.").waitFor();
+    assert.ok(await page.getByRole("link", { name: "Add source" }).count() >= 1, "the empty state links to the add flow");
+
+    await go("#/sources/new");
+    // The field wrapper and the segmented control are both groups named "Source kind"; use the control.
+    const group = page.locator(".seg-group[aria-label='Source kind']");
+    await group.waitFor();
+    for (const label of ["GitHub", "Claude marketplace", "npm", "Local folder"]) {
+      await group.getByRole("button", { name: label, exact: true }).click();
+      await page.waitForTimeout(150);
+      assert.equal(await group.getByRole("button", { name: label, exact: true }).getAttribute("aria-pressed"), "true", `${label} is selected`);
+    }
+    assert.deepEqual(errors, [], "no console errors on the Sources pages");
+  } finally {
+    page.off("console", onConsole);
+    await page.unroute(isList, listHandler);
+  }
+});
+
 // Chat scenario runs real detached turns on a temporary conversation and deletes it afterward.
 await page.unroute(/\/admin\//);
 
 await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete removes conversation after reload", async () => {
   const configuredAliases = Object.keys(config.aliases || {});
-  const configuredPools = Object.keys(config.pools || {});
-  const chatAlias = chatAliasArg || process.env.KOTOYOSE_SMOKE_CHAT_ALIAS || configuredAliases[0] || configuredPools[0];
-  assert.ok(chatAlias, "the server needs at least one alias or combo (or pass --chat-alias / KOTOYOSE_SMOKE_CHAT_ALIAS)");
-  assert.ok(config.aliases?.[chatAlias] || config.pools?.[chatAlias], `alias or combo '${chatAlias}' not found on server`);
+  const chatAlias = chatAliasArg || process.env.KOTOYOSE_SMOKE_CHAT_ALIAS || configuredAliases[0];
+  assert.ok(chatAlias, "the server needs at least one alias (or pass --chat-alias / KOTOYOSE_SMOKE_CHAT_ALIAS)");
+  assert.ok(config.aliases?.[chatAlias], `alias '${chatAlias}' not found on server`);
 
   let createdKey = null;
   try {
     await go("#/chat");
-    const modelSelect = page.getByLabel("Model", { exact: true });
-    await modelSelect.waitFor();
-    await modelSelect.selectOption(chatAlias);
+    await page.locator('[data-selection="model"]').click();
+    const modelDialog = page.getByRole("dialog", { name: "Model" });
+    await modelDialog.getByLabel("Search models").fill(chatAlias);
+    await modelDialog.getByRole("radio", { name: chatAlias, exact: true }).first().click();
 
     const messageBox = page.getByLabel("Message", { exact: true });
     const sendBtn = page.locator("button.chat-send-btn");
@@ -228,7 +260,7 @@ await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete
     await go(chatRoute);
 
     await page.locator("article.chat-msg--assistant .chat-msg-meta").first().waitFor({ timeout: chatTimeoutMs });
-    await page.locator("button.chat-send-btn", { hasText: /^Send$/ }).waitFor({ timeout: chatTimeoutMs });
+    await page.locator("button.chat-send-btn[aria-label=\"Send\"]").waitFor({ timeout: chatTimeoutMs });
     const firstBubble = page.locator("article.chat-msg--assistant .chat-msg-bubble").first();
     assert.equal(await firstBubble.locator(".error").count(), 0, "navigating away and back did not fail the turn");
     const firstText = (await firstBubble.textContent() || "").trim();
@@ -244,11 +276,11 @@ await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete
     const secondTurnRes = await secondTurnResPromise;
     assert.equal(secondTurnRes.status(), 200, "second detached turn returned HTTP 200");
 
-    const stopBtn = page.locator("button.chat-send-btn", { hasText: /^Stop$/ });
+    const stopBtn = page.locator("button.chat-send-btn[aria-label=\"Stop\"]");
     await stopBtn.waitFor({ timeout: chatTimeoutMs });
     await stopBtn.click();
 
-    await page.locator("button.chat-send-btn", { hasText: /^Send$/ }).waitFor({ timeout: chatTimeoutMs });
+    await page.locator("button.chat-send-btn[aria-label=\"Send\"]").waitFor({ timeout: chatTimeoutMs });
     const secondBubble = page.locator("article.chat-msg--assistant").nth(1).locator(".chat-msg-bubble");
     await secondBubble.waitFor();
     assert.match(await secondBubble.textContent() || "", /Stopped/, "stopped turn displays Stopped");
@@ -260,10 +292,10 @@ await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete
     );
 
     // 3. Delete the conversation and verify it stays gone after a page reload.
-    const deleteBtn = page.locator(".chat-delete-slot button");
+    await page.getByRole("button", { name: "Conversation actions" }).click();
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    const deleteBtn = page.getByRole("alertdialog").getByRole("button", { name: "Confirm delete", exact: true });
     await deleteBtn.waitFor();
-    await deleteBtn.click();
-    await page.locator(".chat-delete-slot button", { hasText: /^Confirm delete$/ }).waitFor();
     const deleteResPromise = page.waitForResponse(
       (res) => res.url().includes(`/admin/sessions/${encodeURIComponent(createdKey)}`) && res.request().method() === "DELETE",
       { timeout: chatTimeoutMs },

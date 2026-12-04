@@ -1,6 +1,7 @@
 // Shared tool-row DOM rendering for both live and historical chat timelines.
 
-import { dot, statusTone } from "../../components/badge.js";
+import { chatHref } from "../executions/routes.js";
+import { dot, statusChip, statusTone } from "../../components/badge.js";
 import { renderDiff } from "../../components/diff-view.js";
 import { notice } from "../../components/states.js";
 import { el, preservingFocus } from "../../core/dom.js";
@@ -35,16 +36,18 @@ function renderJsonInput(input) {
   return el("pre", { class: "chat-tool-pre mono" }, formatted);
 }
 
+function shellWord(value) {
+  const word = String(value);
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : "'" + word.replaceAll("'", "'\\''") + "'";
+}
+
 function renderExecuteInput(input) {
-  const command = typeof input === "string"
-    ? input
-    : (input && typeof input === "object" && typeof input.command === "string"
-      ? input.command
-      : (input && typeof input === "object" && typeof input.cmd === "string" ? input.cmd : null));
-  if (command !== null) {
-    return el("pre", { class: "chat-tool-shell mono" }, `$ ${command}`);
-  }
-  return renderJsonInput(input);
+  const command = typeof input === "string" ? input : input.command ?? input.cmd;
+  const shell = Array.isArray(command) ? command.map(shellWord).join(" ") : command;
+  return [
+    typeof input.cwd === "string" && input.cwd && el("div", { class: "chat-tool-path mono" }, input.cwd),
+    typeof shell === "string" ? el("pre", { class: "chat-tool-shell mono" }, `$ ${shell}`) : renderJsonInput(input),
+  ];
 }
 
 function renderEditInput(input, entry, renderDiffFn) {
@@ -146,6 +149,16 @@ function renderHeaderDetail(detail) {
   return el("span", { class: "small muted chat-tool-summary-text" }, detail.text);
 }
 
+function delegateLinks({ conversationKey, compose }) {
+  return [
+    conversationKey ? el("a", { class: "btn btn-sm", href: chatHref(conversationKey) }, "Open") : null,
+    compose ? el("a", {
+      class: "btn btn-sm",
+      href: `#/aliases/new?compose=${encodeURIComponent(JSON.stringify(compose))}`,
+    }, "Save as alias") : null,
+  ].filter(Boolean);
+}
+
 function buildSummaryChildren(entry) {
   const isError = isEntryFailed(entry);
   const tone = statusTone(entry.status) || (entry.status === "pending" ? "ring-warning" : "");
@@ -155,10 +168,14 @@ function buildSummaryChildren(entry) {
   const rawBadge = entry.toolKind || entry.toolName || (entry.kind === "subagent_progress" ? "subagent" : null);
   const kindBadge = shouldShowKindBadge(rawBadge, titleText) ? rawBadge : null;
   const statusLabel = formatToolStatus(entry.status);
+  const isDelegate = entry.kind === "subagent_progress";
   const detailNode = renderHeaderDetail(extractToolHeaderDetail(entry));
 
+  const statusBadge = statusLabel && (isDelegate
+    ? statusChip({ tone, label: statusLabel })
+    : el("span", { class: "mono small muted" }, statusLabel));
   const badges = [
-    statusLabel ? el("span", { class: "mono small muted" }, statusLabel) : null,
+    statusBadge,
     exitCode !== null
       ? el("span", { class: `mono small chat-tool-exit${isError || exitCode !== 0 ? " is-error" : ""}` }, `exit ${exitCode}`)
       : null,
@@ -166,11 +183,12 @@ function buildSummaryChildren(entry) {
   ].filter(Boolean);
 
   return [
-    dot(tone),
+    isDelegate && statusLabel ? null : dot(tone),
     kindBadge ? el("span", { class: "place-tag" }, kindBadge) : null,
     el("span", { class: "chat-activity-title" }, titleText),
     detailNode,
     badges.length ? el("span", { class: "chat-tool-badges" }, badges) : null,
+    ...(isDelegate ? delegateLinks(entry) : []),
   ].filter(Boolean);
 }
 
@@ -224,7 +242,7 @@ export function renderToolDetail(entry, { computeDiff = null } = {}) {
 export function buildToolRow(entry, { isOpen = false, onToggle = null, computeDiff = null } = {}) {
   const renderDiffFn = makeRenderDiff({ computeDiff });
   const bodyNode = buildBodyNode(entry, renderDiffFn);
-  return el("li", { class: "chat-activity-item" },
+  return el("li", { class: entry.kind === "subagent_progress" ? "chat-activity-item chat-delegate-item" : "chat-activity-item" },
     buildRowInner(entry, { isOpen, onToggle, bodyNode }));
 }
 
@@ -246,7 +264,7 @@ export function patchToolRow(li, prevEntry, nextEntry, { isOpen = false, onToggl
   if (!bodyChanged && rowEl) {
     const summaryEl = rowEl.children[0];
     rowEl.className = `chat-tool-row${isDetails ? "" : " is-empty"}${isError ? " is-error" : ""}`;
-    if (summaryEl) summaryEl.replaceChildren(...summaryChildren);
+    if (summaryEl) preservingFocus(summaryEl, () => summaryEl.replaceChildren(...summaryChildren));
     if (isDetails) {
       rowEl.open = Boolean(isOpen);
     }

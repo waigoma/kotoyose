@@ -11,6 +11,7 @@ import {
   finalizeToolEntryForTurnStatus,
   formatActivitySummary,
   formatHeaderSummary,
+  formatToolTitle,
   formatToolLabel,
   formatToolStatus,
   isEntryActive,
@@ -222,14 +223,14 @@ test("F1: text block helpers and reconstructTextFromEvents agree across live tex
   ]);
   assert.equal(sameBlock, "No such file or directory.");
 
-  // History path: absent block -> no break (old data stays as it was; never guess on tool events)
+  // History path: a tool call separates implicit text blocks.
   const legacyNoBlock = reconstructTextFromEvents([
     { kind: "text_delta", payload: { type: "text_delta", text: "First." } },
     { kind: "tool_call", payload: { type: "tool_call", id: "c1", name: "Bash" } },
     { kind: "tool_result", payload: { type: "tool_result", id: "c1", ok: true } },
     { kind: "text_delta", payload: { type: "text_delta", text: "Second." } },
   ]);
-  assert.equal(legacyNoBlock, "First.Second.");
+  assert.equal(legacyNoBlock, "First.\n\nSecond.");
 });
 
 test("F2: finalizeToolEntryForTurnStatus marks still-open tools as stopped on stopped/failed turns", () => {
@@ -310,4 +311,22 @@ test("formatActivitySummary formats step counts, tool names, and failures", () =
     ]),
     "2 steps · Bash, Bash · 2 failed",
   );
+});
+
+test("delegate_progress_merges_by_id_and_keeps_latest_summary", () => {
+  const first = normalizeToolEvent({
+    kind: "subagent_progress", id: "delegate:child", alias: "reviewer",
+    summary: "Starting", status: "in_progress", conversation_key: "child",
+    compose: { model: "claude/sol", effort: "high", place: "home" },
+  });
+  const latest = normalizeToolEvent({
+    kind: "subagent_progress", payload: { id: first.id, summary: "Reviewed", status: "completed" },
+  });
+  const row = mergeToolEntry(mergeToolEntry({}, first), latest);
+  assert.equal(row.id, "delegate:child");
+  assert.equal(row.summary, "Reviewed");
+  assert.equal(row.status, "completed");
+  assert.equal(row.conversationKey, "child");
+  assert.equal(formatToolTitle(row, { models: [{ model_ref: "claude/sol", label: "Sonnet" }] }), "Sonnet · — · home · high");
+  assert.deepEqual(row.compose, { model: "claude/sol", effort: "high", place: "home" });
 });

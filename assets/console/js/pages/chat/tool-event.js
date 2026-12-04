@@ -2,12 +2,14 @@
 // and header/activity summary formatting (no DOM).
 
 import { TURN_STATUS } from "./turn-status.js";
+import { latestComponentCatalog } from "../../core/api.js";
+import { findModel, modelLabel } from "../../components/model-label.js";
 
 export const SUMMARY_MAX_CHARS = 120;
 export const OUTPUT_PREVIEW_LINES = 20;
 const ACTIVITY_SUMMARY_MAX_TOOLS = 6;
 
-const NON_ROW_EVENT_KINDS = new Set([
+const NON_ROW_EVENT_KINDS = new Set(["run_target",
   "text_delta",
   "text_block_start",
   "usage",
@@ -187,6 +189,7 @@ export function normalizeToolEvent(raw) {
       : (typeof payload.is_error === "boolean" ? !payload.is_error : null);
     return {
       eventKind,
+      ...delegateFields(eventKind, payload),
       id,
       toolKind,
       toolName: payload.name || raw.tool_name || null,
@@ -208,6 +211,7 @@ export function normalizeToolEvent(raw) {
     : (typeof raw.is_error === "boolean" ? !raw.is_error : null);
   return {
     eventKind,
+    ...delegateFields(eventKind, raw),
     id,
     toolKind: raw.tool_kind || null,
     toolName: raw.name || raw.tool_name || null,
@@ -220,6 +224,11 @@ export function normalizeToolEvent(raw) {
     text: raw.text ?? null,
     block: raw.block ?? null,
   };
+}
+
+function delegateFields(kind, event) {
+  if (kind !== "subagent_progress") return {};
+  return { conversationKey: event.conversation_key, compose: event.compose };
 }
 
 function resolveStatus(prevStatus, ev) {
@@ -260,7 +269,11 @@ export function mergeToolEntry(prev = {}, ev) {
     toolName: ev.toolName || prev.toolName || null,
     title,
     status,
-    summary: nextSummary,
+    summary: nextKind === "subagent_progress" ? (ev.summary ?? prev.summary ?? null) : nextSummary,
+    ...delegateFields(nextKind, {
+      conversation_key: ev.conversationKey ?? prev.conversationKey,
+      compose: ev.compose ?? prev.compose,
+    }),
     input: ev.input !== undefined ? ev.input : prev.input,
     output: nextOutput,
   };
@@ -312,7 +325,11 @@ export function hasOutputDiffs(entry) {
 }
 
 /** Clean display title for a tool row (strips shell wrapper if driver used raw command as title). */
-export function formatToolTitle(entry) {
+export function formatToolTitle(entry, catalog = latestComponentCatalog) {
+  if (entry?.kind === "subagent_progress" && entry.compose) {
+    const { model, toolset, place, effort } = entry.compose;
+    return [modelLabel(findModel(catalog, model) || { model_ref: model }), toolset || "—", place, effort].filter(Boolean).join(" · ");
+  }
   const rawTitle = entry?.title || entry?.toolName || entry?.kind || "event";
   if (resolveToolKind(entry) === "execute") {
     const cleaned = stripShellWrapper(rawTitle);
@@ -357,6 +374,10 @@ function isSameAsTitle(rawCandidate, displayTitle, toolKind) {
  * - `{ type: "text", text }` (pattern / query / summary fallback)
  */
 export function extractToolHeaderDetail(entry) {
+  if (entry?.kind === "subagent_progress") {
+    const text = formatHeaderSummary(entry);
+    return text ? { type: "text", text } : null;
+  }
   const input = entry?.input;
   const toolKind = resolveToolKind(entry);
   const displayTitle = formatToolTitle(entry);
@@ -462,6 +483,13 @@ export function appendTextDelta(state, delta, block = null) {
   };
 }
 
+export function appendConversationText(state, delta, block, { afterToolCall, hasExplicitTextBlocks }) {
+  if (!block && !hasExplicitTextBlocks && afterToolCall && !state.lastBlockId) {
+    state = markTextBlockStart(state);
+  }
+  return appendTextDelta(state, delta, block);
+}
+
 /**
  * Reconstruct assistant text from historical `interaction_events`, sharing the exact same
  * block-boundary rules as the live turn reducer. Returns null if no text_delta exists.
@@ -470,13 +498,19 @@ export function reconstructTextFromEvents(events) {
   if (!Array.isArray(events) || !events.length) return null;
   let state = createTextBlockState();
   let hasText = false;
+  let hasExplicitTextBlocks = false;
+  let afterToolCall = false;
   for (const raw of events) {
     const ev = normalizeToolEvent(raw);
     if (ev.eventKind === "text_block_start") {
+      hasExplicitTextBlocks = true;
       state = markTextBlockStart(state);
+    } else if (ev.eventKind === "tool_call" || ev.eventKind === "tool_call_update") {
+      afterToolCall = true;
     } else if (ev.eventKind === "text_delta" && typeof ev.text === "string" && ev.text) {
       hasText = true;
-      state = appendTextDelta(state, ev.text, ev.block);
+      state = appendConversationText(state, ev.text, ev.block, { afterToolCall, hasExplicitTextBlocks });
+      afterToolCall = false;
     }
   }
   return hasText ? state.text : null;

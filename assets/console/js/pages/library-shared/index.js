@@ -11,10 +11,12 @@ import { SAVED, entityForm, entityHash, entityPage } from "../../components/enti
 import { field, textInput } from "../../components/form.js";
 import { pathField } from "../../components/path-picker.js";
 import { statusChip } from "../../components/badge.js";
+import { loadTagsByName, tagsField } from "../../components/tags-field.js";
 import { pathText } from "../../components/list.js";
 import { createSettingsDisclosure } from "../../components/peek.js";
 import { errorLine, notice } from "../../components/states.js";
 import { usageSection } from "../../components/used-by.js";
+import { loadSourcesData, skillInstalledFromSection, sourceChip } from "../sources/badges.js";
 import { contentPane } from "./content-pane.js";
 
 /** `#/<kind>/<name>` */
@@ -50,8 +52,8 @@ export async function loadLibraryStatus(kind) {
   }
 }
 
-/** Right-hand marks of a list row: file count (skills), problems, then Managed / Linked. */
-export function libraryRowMeta(entry, item) {
+/** Right-hand marks of a list row: file count (skills), problems, source chip, then Managed / Linked. */
+export function libraryRowMeta(entry, item, sourceView = null) {
   const mode = item?.mode ? (item.mode === "linked" ? "Linked" : "Managed") : modeLabel(entry);
   const files = typeof item?.file_count === "number"
     ? el("span", { class: "mono small muted" }, `${item.file_count} ${item.file_count === 1 ? "file" : "files"}`)
@@ -60,6 +62,7 @@ export function libraryRowMeta(entry, item) {
     files,
     item?.mode === "linked" && item.exists === false ? statusChip({ tone: "negative", label: "Missing file" }) : null,
     item?.missing_content ? statusChip({ tone: "warning", label: "No content" }) : null,
+    sourceChip(sourceView),
     el("span", { class: "chip" }, mode),
   ];
 }
@@ -108,9 +111,10 @@ function detailNotices(entry, options) {
 
 /**
  * The detail panel of a loaded entry.
+ * @param {{ byName: Record<string, string[]>|null, error: string|null }} tags the kind's tags (loadTagsByName)
  * @returns {Promise<{ body: Node, isDirty: () => boolean }|null>} null when the page went away meanwhile
  */
-async function detailPanel({ main, context, options, name, entry, flash, present }) {
+async function detailPanel({ main, context, options, name, entry, sourceView = null, source = null, flash, present, tags }) {
   const { config, refresh } = context;
   const { kind, put, remove } = options;
   const configured = config[kind]?.[name] || {};
@@ -124,14 +128,17 @@ async function detailPanel({ main, context, options, name, entry, flash, present
 
   const description = textInput(entry.description ?? "", { "aria-label": "Description" }, { mono: false });
   const describeChanged = () => description.value !== (entry.description ?? "");
+  const tagList = tagsField(options.tagKind, name, tags.byName?.[name] ?? [], { error: tags.error });
+  // The saved name: a rename that succeeded moves it, so a retry after a failed tag save does not rename again.
+  let current = name;
   let isDirty = () => false;
 
-  // Re-read the entry (file list, sizes) and redraw the panel, opening `selectPath`.
+  // Re-read the entry (file list, sizes) and its tags, then redraw the panel, opening `selectPath`.
   const reload = async (selectPath = pane.path, message = null) => {
     openFiles.set(key, selectPath);
-    const next = await api.libraryEntry(kind, name);
+    const [next, freshTags] = await Promise.all([api.libraryEntry(kind, name), loadTagsByName(options.tagKind)]);
     if (!main.isConnected) return;
-    const panel = await detailPanel({ main, context, options, name, entry: next, flash: message, present });
+    const panel = await detailPanel({ main, context, options, name, entry: next, sourceView, source, flash: message, present, tags: freshTags });
     if (panel) present(panel);
   };
   const files = options.filesSection?.({
@@ -152,9 +159,11 @@ async function detailPanel({ main, context, options, name, entry, flash, present
     lead: detailNotices(entry, options),
     notice: flash,
     requireChanges: true,
-    isChanged: () => describeChanged() || pane.isDirty(),
+    isChanged: () => describeChanged() || pane.isDirty() || tagList.isChanged(),
     sections: [
       entry.mode === "linked" ? linkedBlock({ kind, name, entry, options, isDirty: () => isDirty(), refresh }) : null,
+      tagList.node,
+      sourceView || source ? skillInstalledFromSection(sourceView, source) : null,
       files,
       pane.node,
       usageSection(config, kind, name, options),
@@ -162,7 +171,7 @@ async function detailPanel({ main, context, options, name, entry, flash, present
     back: `#/${kind}`,
     refresh,
     remove: async () => {
-      await remove(name);
+      await remove(current);
       openFiles.delete(key);
     },
     save: async (target) => {
@@ -170,15 +179,19 @@ async function detailPanel({ main, context, options, name, entry, flash, present
       const described = describeChanged();
       if (described) {
         const text = description.value.trim();
-        await put(name, configured.path ? { path: configured.path, description: text || null } : { description: text || null });
+        await put(current, configured.path ? { path: configured.path, description: text || null } : { description: text || null });
         entry.description = description.value;
       }
-      if (target !== name) {
-        await api.renameLibraryEntry(kind, name, target);
-        openFiles.delete(key);
+      if (target !== current) {
+        const from = current;
+        await api.renameLibraryEntry(kind, from, target);
+        current = target;
+        openFiles.delete(`${kind}/${from}`);
         openFiles.set(`${kind}/${target}`, pane.path);
-        return { hash: libraryHash(kind, target) };
       }
+      await tagList.save(current);
+      // A rename (this save or an earlier one whose tag save failed) moves the panel to the new name.
+      if (current !== name) return { hash: libraryHash(kind, current) };
       openFiles.set(key, pane.path);
       if (described) return { refresh: SAVED };
       // The file list shows sizes, so redraw it after saving a file.
@@ -194,8 +207,9 @@ async function detailPanel({ main, context, options, name, entry, flash, present
   return { body: editorForm.form, isDirty: editorForm.isDirty, badge: modeChip(configured) };
 }
 
-function newEntryPanel({ context, options, storage }) {
+function newEntryPanel({ context, options, storage, tags }) {
   const { kind } = options;
+  const tagList = tagsField(options.tagKind, null, [], { error: tags.error });
   const description = textInput("", { "aria-label": "Description" }, { mono: false });
   const content = codeEditor({ value: "", language: "markdown", ariaLabel: "Content", rows: 12 });
   if (options.contentPlaceholder) content.node.setAttribute("placeholder", options.contentPlaceholder);
@@ -214,7 +228,7 @@ function newEntryPanel({ context, options, storage }) {
     namePlaceholder: options.namePlaceholder,
     beside: [field("Description", description, { wide: true })],
     lead: [storage === "memory" ? notice(MEMORY_PAGE_WARNING) : null],
-    sections: [contentField, link.details],
+    sections: [contentField, tagList.node, link.details],
     back: `#/${kind}`,
     refresh: context.refresh,
     save: async (target) => {
@@ -222,6 +236,7 @@ function newEntryPanel({ context, options, storage }) {
       await options.put(target, linked()
         ? { path: path.value.trim(), description: text }
         : { description: text, content: content.read() });
+      await tagList.save(target);
       return { hash: libraryHash(kind, target) };
     },
   });
@@ -242,6 +257,7 @@ function newEntryPanel({ context, options, storage }) {
  * @param {string} options.emptyText
  * @param {(name: string, body: object) => Promise<unknown>} options.put the configuration CRUD write
  * @param {(name: string) => Promise<unknown>} options.remove
+ * @param {string} options.tagKind the tag kind of these entries: "prompt" or "skill"
  * @param {string|null} [options.mainPath] file name of the main document (skills: "SKILL.md")
  * @param {string} options.linkLabel new-form disclosure title, e.g. "Link an existing file instead"
  * @param {string} options.linkedLabel label of the path, e.g. "Linked file"
@@ -255,7 +271,11 @@ export async function libraryPage(main, context, options) {
   const { config } = context;
   const { kind } = options;
   const entries = config[kind] || {};
-  const status = await loadLibraryStatus(kind);
+  const [status, tags, sourcesData] = await Promise.all([
+    loadLibraryStatus(kind),
+    loadTagsByName(options.tagKind),
+    kind === "skills" ? loadSourcesData() : Promise.resolve(null),
+  ]);
   if (!main.isConnected) return;
   const storage = status?.storage || null;
   await entityPage(main, context, {
@@ -269,17 +289,31 @@ export async function libraryPage(main, context, options) {
     emptyText: options.emptyText,
     emptyAction: true,
     notices: [storage === "memory" ? notice(MEMORY_PAGE_WARNING) : null],
+    tagKind: options.tagKind,
+    tagsByName: tags.byName,
     row: (name, entry) => ({
       sub: entry.description || (entry.path ? pathText(entry.path) : null),
-      meta: libraryRowMeta(entry, status?.items?.[name]),
+      meta: libraryRowMeta(entry, status?.items?.[name], sourcesData?.lookup(kind, name) || null),
     }),
     badge: (_name, entry) => modeChip(entry),
     showLoading: true,
     editor: async ({ name, isNew, present }) => {
-      if (isNew) return newEntryPanel({ context, options, storage });
+      if (isNew) return newEntryPanel({ context, options, storage, tags });
       const entry = await api.libraryEntry(kind, name);
       if (!main.isConnected) return null;
-      return detailPanel({ main, context, options, name, entry, flash: context.notice, present });
+      const sourceView = sourcesData?.lookup(kind, name) || null;
+      return detailPanel({
+        main,
+        context,
+        options,
+        name,
+        entry,
+        sourceView,
+        source: sourceView ? sourcesData.sourceFor(sourceView) : null,
+        flash: context.notice,
+        present,
+        tags,
+      });
     },
   });
 }

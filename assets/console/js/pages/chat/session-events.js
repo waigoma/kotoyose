@@ -6,7 +6,7 @@
 
 import { api } from "../../core/api.js";
 import { computeSessionMetrics, mergeUsage } from "./chat-metrics.js";
-import { isLiveTurnStatus, isTurnOwnedByLiveRecord } from "./turn-status.js";
+import { TURN_STATUS, isLiveTurnStatus, isTurnOwnedByLiveRecord, normalizeSessionLiveStatus } from "./turn-status.js";
 import { turnStore } from "./turn-store.js";
 
 /** Maximum concurrent GET /admin/interactions/{id}/events requests per session. */
@@ -260,6 +260,7 @@ export function mergeProvisionalSessions(serverSessions = [], provisionalRecords
       conversation_key: key,
       title,
       model: rec.model || null,
+      ...(rec.project && { project: rec.project }),
       last_seen_at: rec.last_seen_at || null,
       live_status: rec.live_status || null,
       is_active: Boolean(rec.is_active ?? isLiveTurnStatus(rec.live_status)),
@@ -268,4 +269,18 @@ export function mergeProvisionalSessions(serverSessions = [], provisionalRecords
     existingKeys.add(key);
   }
   return additions.length ? [...additions, ...persisted] : persisted;
+}
+
+export function sidebarLiveStatuses(sessions, statuses, getRecord) {
+  const seen = new Set();
+  const result = new Map();
+  for (const item of sessions) {
+    const key = item.conversation_key;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const stored = statuses.get(key);
+    const raw = stored || (getRecord(key) ? null : item.live_status || (item.is_active ? TURN_STATUS.RUNNING : null));
+    result.set(item, normalizeSessionLiveStatus(raw, item));
+  }
+  return result;
 }

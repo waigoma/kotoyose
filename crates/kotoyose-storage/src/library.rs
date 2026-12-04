@@ -7,6 +7,7 @@ use crate::{
     error::{Result, StorageError},
 };
 use chrono::{DateTime, Utc};
+use kotoyose_domain::{SkillContent, SkillLimits};
 use serde::Serialize;
 use sqlx::Row;
 use std::{
@@ -29,8 +30,8 @@ fn reject_path_conflicts<'a>(path: &str, others: impl Iterator<Item = &'a str>) 
     Ok(())
 }
 
-/// 1 ファイルの上限 (バイト)。
-pub const MAX_FILE_BYTES: usize = 512 * 1024;
+/// 1 ファイルの既定の上限 (バイト)。設定 `skill_limits` で変えられる。
+pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// 1 つの Skill が持てるファイル数の上限。
 pub const MAX_FILES_PER_ENTRY: usize = 256;
 /// Skill 内の相対パスの最大階層数。
@@ -76,6 +77,8 @@ impl LibraryKind {
 pub struct LibraryFile {
     pub path: String,
     pub size: u64,
+    /// バイナリ (UTF-8 テキストでない) ファイルなら true。
+    pub binary: bool,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -83,7 +86,7 @@ pub struct LibraryFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryDocument {
     pub path: String,
-    pub content: String,
+    pub content: SkillContent,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -122,20 +125,49 @@ pub fn validate_relative_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_content(content: &str) -> Result<()> {
-    if content.contains('\0') {
+fn validate_content(content: &SkillContent, limits: &SkillLimits) -> Result<()> {
+    if content.as_text().is_some_and(|text| text.contains('\0')) {
         return Err(StorageError::Invalid(
             "content must not contain NUL characters",
         ));
     }
-    if content.len() > MAX_FILE_BYTES {
+    if content.len() > limits.file_bytes {
         return Err(StorageError::Invalid("file too large"));
     }
     Ok(())
 }
 
+fn check_total(total: u64, limits: &SkillLimits) -> Result<()> {
+    if total > limits.skill_bytes as u64 {
+        return Err(StorageError::Invalid("skill too large"));
+    }
+    Ok(())
+}
+
 type Key = (LibraryKind, String, String);
-type MemoryRows = BTreeMap<Key, (String, DateTime<Utc>)>;
+type MemoryRows = BTreeMap<Key, (SkillContent, DateTime<Utc>)>;
+
+const DOCUMENT_COLUMNS: &str = "path, content, content_bytes, updated_at";
+
+fn document_from_row(row: &sqlx::postgres::PgRow) -> Result<LibraryDocument> {
+    let bytes: Option<Vec<u8>> = row.try_get("content_bytes")?;
+    Ok(LibraryDocument {
+        path: row.try_get("path")?,
+        content: match bytes {
+            Some(bytes) => SkillContent::Binary(bytes),
+            None => SkillContent::Text(row.try_get("content")?),
+        },
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
+/// テキストは `content` 列、バイナリは `content_bytes` 列 (`content` は空文字) に保存する。
+fn binds(content: &SkillContent) -> (&str, Option<&[u8]>) {
+    match content {
+        SkillContent::Text(text) => (text, None),
+        SkillContent::Binary(bytes) => ("", Some(bytes)),
+    }
+}
 
 #[derive(Clone, Default)]
 /// 管理型の本文ストア。clone 間でメモリデータを共有する。
@@ -169,22 +201,14 @@ impl LibraryStore {
     ) -> Result<Option<LibraryDocument>> {
         if let Some(pool) = self.pool.postgres() {
             let row = sqlx::query(
-                "SELECT path, content, updated_at FROM kotoyose.library_documents WHERE kind=$1 AND name=$2 AND path=$3",
+                &format!("SELECT {DOCUMENT_COLUMNS} FROM kotoyose.library_documents WHERE kind=$1 AND name=$2 AND path=$3"),
             )
             .bind(kind.as_str())
             .bind(name)
             .bind(path)
             .fetch_optional(pool)
             .await?;
-            return row
-                .map(|row| {
-                    Ok(LibraryDocument {
-                        path: row.try_get("path")?,
-                        content: row.try_get("content")?,
-                        updated_at: row.try_get("updated_at")?,
-                    })
-                })
-                .transpose();
+            return row.as_ref().map(document_from_row).transpose();
         }
         let rows = self.rows.lock().map_err(|_| StorageError::Lock)?;
         Ok(rows
@@ -200,22 +224,13 @@ impl LibraryStore {
     pub async fn get_all(&self, kind: LibraryKind, name: &str) -> Result<Vec<LibraryDocument>> {
         if let Some(pool) = self.pool.postgres() {
             let rows = sqlx::query(
-                "SELECT path, content, updated_at FROM kotoyose.library_documents WHERE kind=$1 AND name=$2 ORDER BY path",
+                &format!("SELECT {DOCUMENT_COLUMNS} FROM kotoyose.library_documents WHERE kind=$1 AND name=$2 ORDER BY path COLLATE \"C\""),
             )
             .bind(kind.as_str())
             .bind(name)
             .fetch_all(pool)
             .await?;
-            return rows
-                .iter()
-                .map(|row| {
-                    Ok(LibraryDocument {
-                        path: row.try_get("path")?,
-                        content: row.try_get("content")?,
-                        updated_at: row.try_get("updated_at")?,
-                    })
-                })
-                .collect();
+            return rows.iter().map(document_from_row).collect();
         }
         let rows = self.rows.lock().map_err(|_| StorageError::Lock)?;
         Ok(rows
@@ -269,7 +284,7 @@ impl LibraryStore {
     pub async fn list_files(&self, kind: LibraryKind, name: &str) -> Result<Vec<LibraryFile>> {
         if let Some(pool) = self.pool.postgres() {
             let rows = sqlx::query(
-                "SELECT path, octet_length(content)::bigint AS size, updated_at FROM kotoyose.library_documents WHERE kind=$1 AND name=$2 ORDER BY path",
+                "SELECT path, COALESCE(octet_length(content_bytes), octet_length(content))::bigint AS size, (content_bytes IS NOT NULL) AS binary, updated_at FROM kotoyose.library_documents WHERE kind=$1 AND name=$2 ORDER BY path COLLATE \"C\"",
             )
             .bind(kind.as_str())
             .bind(name)
@@ -281,6 +296,7 @@ impl LibraryStore {
                     Ok(LibraryFile {
                         path: row.try_get("path")?,
                         size: u64::try_from(row.try_get::<i64, _>("size")?).unwrap_or(0),
+                        binary: row.try_get("binary")?,
                         updated_at: row.try_get("updated_at")?,
                     })
                 })
@@ -293,12 +309,13 @@ impl LibraryStore {
             .map(|((_, _, path), (content, updated_at))| LibraryFile {
                 path: path.clone(),
                 size: content.len() as u64,
+                binary: content.is_binary(),
                 updated_at: *updated_at,
             })
             .collect())
     }
 
-    /// 文書を作成または上書きする。パス・サイズ・ファイル数の上限を検証する。
+    /// テキスト文書を既定の上限で作成または上書きする。
     pub async fn put(
         &self,
         kind: LibraryKind,
@@ -306,9 +323,25 @@ impl LibraryStore {
         path: &str,
         content: &str,
     ) -> Result<LibraryFile> {
+        self.put_with(kind, name, path, &content.into(), &SkillLimits::DEFAULT)
+            .await
+    }
+
+    /// 文書を作成または上書きする。パス・サイズ・ファイル数の上限を検証する。
+    /// Skill は 1 ファイルの上限に加えて、全ファイル合計の上限も検証する。
+    pub async fn put_with(
+        &self,
+        kind: LibraryKind,
+        name: &str,
+        path: &str,
+        content: &SkillContent,
+        limits: &SkillLimits,
+    ) -> Result<LibraryFile> {
         validate_name(name)?;
         validate_document_path(kind, path)?;
-        validate_content(content)?;
+        validate_content(content, limits)?;
+        let size = content.len() as u64;
+        let total_applies = kind == LibraryKind::Skills;
         if let Some(pool) = self.pool.postgres() {
             let mut tx = pool.begin().await?;
             lock_entry(&mut tx, kind, name).await?;
@@ -320,8 +353,9 @@ impl LibraryStore {
             .fetch_all(&mut *tx)
             .await?;
             reject_path_conflicts(path, paths.iter().map(String::as_str))?;
-            let others: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM kotoyose.library_documents WHERE kind=$1 AND name=$2 AND path<>$3",
+            let (others, others_bytes): (i64, i64) = sqlx::query_as(
+                "SELECT count(*), COALESCE(sum(COALESCE(octet_length(content_bytes), octet_length(content))), 0)::bigint
+                 FROM kotoyose.library_documents WHERE kind=$1 AND name=$2 AND path<>$3",
             )
             .bind(kind.as_str())
             .bind(name)
@@ -331,21 +365,27 @@ impl LibraryStore {
             if usize::try_from(others).unwrap_or(usize::MAX) >= MAX_FILES_PER_ENTRY {
                 return Err(StorageError::Invalid("too many files"));
             }
+            if total_applies {
+                check_total(u64::try_from(others_bytes).unwrap_or(0) + size, limits)?;
+            }
+            let (text, bytes) = binds(content);
             let updated_at: DateTime<Utc> = sqlx::query_scalar(
-                "INSERT INTO kotoyose.library_documents (kind, name, path, content, updated_at) VALUES ($1,$2,$3,$4,now())
-                 ON CONFLICT (kind, name, path) DO UPDATE SET content=EXCLUDED.content, updated_at=EXCLUDED.updated_at
+                "INSERT INTO kotoyose.library_documents (kind, name, path, content, content_bytes, updated_at) VALUES ($1,$2,$3,$4,$5,now())
+                 ON CONFLICT (kind, name, path) DO UPDATE SET content=EXCLUDED.content, content_bytes=EXCLUDED.content_bytes, updated_at=EXCLUDED.updated_at
                  RETURNING updated_at",
             )
             .bind(kind.as_str())
             .bind(name)
             .bind(path)
-            .bind(content)
+            .bind(text)
+            .bind(bytes)
             .fetch_one(&mut *tx)
             .await?;
             tx.commit().await?;
             return Ok(LibraryFile {
                 path: path.to_owned(),
-                size: content.len() as u64,
+                size,
+                binary: content.is_binary(),
                 updated_at,
             });
         }
@@ -356,31 +396,49 @@ impl LibraryStore {
                 .filter(|(k, n, _)| *k == kind && n == name)
                 .map(|(_, _, p)| p.as_str()),
         )?;
-        let others = rows
-            .keys()
-            .filter(|(k, n, p)| *k == kind && n == name && p != path)
-            .count();
+        let (others, others_bytes) = rows
+            .iter()
+            .filter(|((k, n, p), _)| *k == kind && n == name && p != path)
+            .fold((0usize, 0u64), |(count, bytes), (_, (content, _))| {
+                (count + 1, bytes + content.len() as u64)
+            });
         if others >= MAX_FILES_PER_ENTRY {
             return Err(StorageError::Invalid("too many files"));
+        }
+        if total_applies {
+            check_total(others_bytes + size, limits)?;
         }
         let updated_at = Utc::now();
         rows.insert(
             (kind, name.to_owned(), path.to_owned()),
-            (content.to_owned(), updated_at),
+            (content.clone(), updated_at),
         );
         Ok(LibraryFile {
             path: path.to_owned(),
-            size: content.len() as u64,
+            size,
+            binary: content.is_binary(),
             updated_at,
         })
     }
 
-    /// 既存の文書をすべて置き換える。検証に失敗した場合は何も変更しない。
+    /// 既存の文書をすべて既定の上限で置き換える。
     pub async fn replace_all(
         &self,
         kind: LibraryKind,
         name: &str,
-        files: &[(String, String)],
+        files: &[(String, SkillContent)],
+    ) -> Result<()> {
+        self.replace_all_with(kind, name, files, &SkillLimits::DEFAULT)
+            .await
+    }
+
+    /// 既存の文書をすべて置き換える。検証に失敗した場合は何も変更しない。
+    pub async fn replace_all_with(
+        &self,
+        kind: LibraryKind,
+        name: &str,
+        files: &[(String, SkillContent)],
+        limits: &SkillLimits,
     ) -> Result<()> {
         validate_name(name)?;
         if files.len() > MAX_FILES_PER_ENTRY {
@@ -388,7 +446,13 @@ impl LibraryStore {
         }
         for (path, content) in files {
             validate_document_path(kind, path)?;
-            validate_content(content)?;
+            validate_content(content, limits)?;
+        }
+        if kind == LibraryKind::Skills {
+            check_total(
+                files.iter().map(|(_, content)| content.len() as u64).sum(),
+                limits,
+            )?;
         }
         for (path, _) in files {
             reject_path_conflicts(path, files.iter().map(|(p, _)| p.as_str()))?;
@@ -406,13 +470,15 @@ impl LibraryStore {
                 .execute(&mut *tx)
                 .await?;
             for (path, content) in files {
+                let (text, bytes) = binds(content);
                 sqlx::query(
-                    "INSERT INTO kotoyose.library_documents (kind, name, path, content, updated_at) VALUES ($1,$2,$3,$4,now())",
+                    "INSERT INTO kotoyose.library_documents (kind, name, path, content, content_bytes, updated_at) VALUES ($1,$2,$3,$4,$5,now())",
                 )
                 .bind(kind.as_str())
                 .bind(name)
                 .bind(path)
-                .bind(content)
+                .bind(text)
+                .bind(bytes)
                 .execute(&mut *tx)
                 .await?;
             }

@@ -5,7 +5,7 @@ import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { errorLine, loadingState } from "../../components/states.js";
 import { mountContextPanel } from "./context-panel.js";
-import { parseRoute, pickInitialModel } from "./helpers.js";
+import { parseRoute, preferredModel } from "./helpers.js";
 import { mountSidebar } from "./sidebar.js";
 import { mountComposer } from "./composer.js";
 import { mountConversation } from "./conversation.js";
@@ -15,6 +15,7 @@ import { mountStream } from "./stream.js";
 import { mountTabs } from "./tabs.js";
 import { mountTrajectory } from "./trajectory.js";
 import { isInProgressInteraction, partitionHistoryTurns } from "./turn-status.js";
+import { initialSelection, requestFields, storedConnection } from "./selection/selection-model.js";
 import { turnStore } from "./turn-store.js";
 
 export async function renderChat(main, { config, rest }) {
@@ -33,14 +34,26 @@ export async function renderChat(main, { config, rest }) {
   chat.turns = [];
   chat.sessionLastModel = null;
   chat.attachments = [];
-  chat.cwdValue = "";
-  chat.effortValue = "";
   chat.isAlive = () => !disposed && main.isConnected;
   chat.sessionEvents = createSessionEventsStore();
+
+  const selectionData = Promise.allSettled([api.componentsCatalog(), api.tags()]);
+  // カタログの取得中も既存の会話とサイドバーを表示する。
+  chat.catalog = {
+    aliases: Object.keys(config?.aliases ?? {}).sort().map((name) => ({ name })),
+  };
+  chat.initialSelection = (settings, turns) => initialSelection({
+    catalog: chat.catalog, sessionSettings: settings, turns, preferred: preferredModel(),
+    rememberedConnection: (ref) => chat.modelConnections?.get(ref) ?? null,
+  });
+  chat.selection = chat.initialSelection();
+  chat.loadingSelection = true;
+  chat.requestModel = () => requestFields(chat.selection).model;
 
   const sidebar = mountSidebar(chat);
   mountComposer(chat);
   mountConversation(chat);
+  chat.registerMoveToProject(sidebar.moveSession);
   mountStream(chat);
 
   const trajectory = mountTrajectory();
@@ -96,8 +109,8 @@ export async function renderChat(main, { config, rest }) {
 
   const stage = el("section", { class: "card chat-stage", "aria-label": "Active conversation" },
     el("header", { class: "card-head chat-header" },
-      el("div", { class: "chat-header-left" }, chat.titleWrap, chat.settingsMeta, chat.renameBtn),
-      el("div", { class: "chat-header-right" }, chat.execLink, chat.deleteSlot)),
+      el("div", { class: "chat-header-left" }, sidebar.drawerToggle, chat.titleWrap, chat.settingsMeta),
+      el("div", { class: "chat-header-right" }, chat.execLink, chat.headerMenu)),
     tabs.tablist,
     chat.handoffBanner,
     chat.errorArea,
@@ -105,11 +118,10 @@ export async function renderChat(main, { config, rest }) {
     chat.composerForm,
     statusBar.node);
 
-  main.replaceChildren(el("div", { class: "chat-layout" }, sidebar.node, stage));
+  main.replaceChildren(el("div", { class: "chat-layout" }, sidebar.backdrop, sidebar.node, stage));
   turnStore.setOpenConversation(chat.conversationKey);
   tabs.restore(chat.conversationKey);
-  chat.syncCwdControls();
-  chat.syncEffortControl();
+  chat.syncSelectionRow();
   chat.updateHeader();
   chat.syncSendButton();
   chat.refreshInsights();
@@ -117,20 +129,38 @@ export async function renderChat(main, { config, rest }) {
   sidebar.restore();
   const sessionsPromise = chat.loadSessions();
   const activeTurnsPromise = turnStore.syncActiveTurns();
+  const catalogReady = selectionData.then(([catalogResult, tagsResult]) => {
+    if (!chat.isAlive()) return;
+    if (catalogResult.status === "fulfilled") chat.catalog = catalogResult.value;
+    else chat.errorArea.append(errorLine(`Could not load selection catalog: ${catalogResult.reason.message}`));
+    chat.tags = tagsResult.status === "fulfilled" ? tagsResult.value : null;
+    if (initialRoute.conversationKey) return;
+    chat.selection = chat.initialSelection();
+    chat.loadingSelection = false;
+    chat.syncSelectionRow();
+    chat.renderAttachments();
+    chat.syncSendButton();
+  });
   const tasks = [
+    catalogReady,
     sessionsPromise,
+    catalogReady.then(() => sidebar.loadProjects()),
     activeTurnsPromise,
   ];
   if (chat.conversationKey) {
     chat.messagesEl.replaceChildren(loadingState("Loading conversation…"));
     tasks.push((async () => {
       try {
-        const detail = await api.sessionDetail(chat.conversationKey, {
-          provider: chat.sourceProvider,
-          runtimeSessionId: chat.sourceRuntimeSessionId,
-        });
+        const [detail] = await Promise.all([
+          api.sessionDetail(chat.conversationKey, {
+            provider: chat.sourceProvider, runtimeSessionId: chat.sourceRuntimeSessionId,
+          }),
+          catalogReady,
+        ]);
         if (!chat.isAlive()) return;
         const rawTurns = (detail && detail.turns) || [];
+        chat.showDelegatedFrom(rawTurns.map((turn) => turn.metadata?.parent_conversation_key)
+          .find((key) => typeof key === "string" && key));
         // リロード直後など turnStore がまだ空で進行中ターンを含む場合、syncActiveTurns 完了を待ってから照合する。
         if (!turnStore.get(chat.conversationKey) && rawTurns.some(isInProgressInteraction)) {
           await activeTurnsPromise;
@@ -146,15 +176,21 @@ export async function renderChat(main, { config, rest }) {
         chat.sessionEvents.setTurns(chat.turns);
         chat.sessionTitle = detail?.title || null;
         chat.sessionCustomTitle = detail?.custom_title || null;
-        chat.cwdValue = detail?.settings?.cwd || "";
-        chat.effortValue = detail?.settings?.reasoning_effort || "";
         chat.sessionLastModel = [...rawTurns].reverse().find((t) => t.model)?.model
           || liveRecord?.model
           || null;
-        const picked = pickInitialModel(config, rawTurns);
-        if (picked) chat.modelSelect.value = picked;
-        chat.syncCwdControls();
-        chat.syncEffortControl();
+        const settings = detail?.settings;
+        chat.sessionConnection = storedConnection(settings);
+        const liveAlias = liveRecord?.model;
+        chat.selection = chat.initialSelection(
+          liveAlias && !settings?.alias && !settings?.model && chat.catalog.aliases?.some(({ name }) => name === liveAlias)
+            ? { ...settings, alias: liveAlias } : settings,
+          rawTurns,
+        );
+        chat.resetSettingsBaseline();
+        chat.loadingSelection = false;
+        chat.syncSelectionRow();
+        chat.renderAttachments();
         chat.updateHeader();
         chat.renderTurns();
         chat.bindLiveTurn(chat.conversationKey);
@@ -164,7 +200,13 @@ export async function renderChat(main, { config, rest }) {
         chat.renderSessionList();
         chat.syncSendButton();
       } catch (err) {
+        await catalogReady;
         if (chat.isAlive()) {
+          chat.selection = chat.initialSelection();
+          chat.loadingSelection = false;
+          chat.syncSelectionRow();
+          chat.renderAttachments();
+          chat.syncSendButton();
           chat.messagesEl.replaceChildren(errorLine(`Could not load conversation: ${err.message}`));
           chat.bindLiveTurn(chat.conversationKey);
           chat.refreshInsights();
@@ -180,7 +222,7 @@ export async function renderChat(main, { config, rest }) {
     unsubscribeSessionEvents();
     sidebar.cleanup();
     chat.conversationCleanup?.();
-    chat.composerCleanup?.();
+    chat.closeSelectionPopup?.();
     chat.streamCleanup?.();
     turnStore.setOpenConversation(null);
     disposed = true;

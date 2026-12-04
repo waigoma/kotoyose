@@ -1,6 +1,6 @@
 use super::{
-    cap_tool_input, cap_tool_output, mounts, permission, prompt, text, tool_kind,
-    transport::JsonProcess, usage,
+    cap_tool_input, cap_tool_output, claude_mcp_tool, is_reserved_delegation_tool, mounts,
+    permission, prompt, text, tool_kind, transport::JsonProcess, usage,
 };
 use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
@@ -67,7 +67,7 @@ impl AgentDriver for ClaudeDriver {
                 &self.binary,
                 &args,
                 req.cwd.as_deref(),
-                req.surface,
+                req.approval.ceiling(),
                 isolation::auth_directory(&self.auth),
                 &mcp.as_ref()
                     .map(|file| {
@@ -143,14 +143,7 @@ impl AgentDriver for ClaudeDriver {
                             }
                             let allowed = if r["subtype"] == "can_use_tool" {
                                 let name = text(r, "tool_name");
-                                permission(
-                                    &req,
-                                    &tx,
-                                    &text(r, "tool_use_id"),
-                                    &name,
-                                    tool_kind(&name),
-                                )
-                                .await?
+                                claude_permission(&req, &tx, &text(r, "tool_use_id"), &name).await?
                             } else {
                                 false
                             };
@@ -234,11 +227,13 @@ impl AgentDriver for ClaudeDriver {
                                 if let TurnEvent::Usage {
                                     cost_usd,
                                     context_tokens,
+                                    context_window,
                                     ..
                                 } = &mut e
                                 {
                                     *cost_usd = v["total_cost_usd"].as_f64();
                                     *context_tokens = latest_context_tokens;
+                                    *context_window = result_context_window(&v, &req.model);
                                 }
                                 let _ = tx.send(e).await;
                             }
@@ -398,6 +393,21 @@ async fn emit_block(
     Ok(())
 }
 
+/// CLI の result が `modelUsage` に載せるコンテキスト上限を返す。
+/// 選んだモデルの項目を優先し、無ければ項目が 1 つだけのときにその値を使う。
+fn result_context_window(result: &Value, model: &str) -> Option<u64> {
+    let usage = result["modelUsage"].as_object()?;
+    let window = |entry: &Value| entry["contextWindow"].as_u64().filter(|w| *w > 0);
+    usage
+        .iter()
+        .find(|(key, entry)| *key == model || entry["canonicalModel"] == model)
+        .and_then(|(_, entry)| window(entry))
+        .or_else(|| match usage.values().collect::<Vec<_>>().as_slice() {
+            [only] => window(only),
+            _ => None,
+        })
+}
+
 fn assistant_context_tokens(message: &Value) -> Option<u64> {
     if message["type"] != "assistant" || !message["parent_tool_use_id"].is_null() {
         return None;
@@ -501,6 +511,21 @@ fn edit_diff(path: &str, input: &Value) -> Option<FileDiff> {
         new_text: Some(input["new_string"].as_str()?.into()),
         ..Default::default()
     })
+}
+
+/// 予約 MCP のツールは preset を見ずに許可し、それ以外は共通の判定に任せる。
+pub(super) async fn claude_permission(
+    req: &TurnRequest,
+    tx: &tokio::sync::mpsc::Sender<TurnEvent>,
+    id: &str,
+    name: &str,
+) -> Result<bool, RuntimeError> {
+    if claude_mcp_tool(name)
+        .is_some_and(|(server, tool)| is_reserved_delegation_tool(req, server, tool))
+    {
+        return Ok(true);
+    }
+    permission(req, tx, id, name, tool_kind(name)).await
 }
 
 #[cfg(test)]
@@ -644,6 +669,26 @@ mod tests {
             assert_eq!(output.text.as_deref(), Some("failed"));
             assert!(tools.is_empty());
         }
+    }
+
+    #[test]
+    fn result_context_window_reads_the_chosen_model() {
+        let result = json!({"modelUsage":{
+            "claude-haiku-5-5":{"contextWindow":200000},
+            "claude-opus-5-5":{"contextWindow":1000000}
+        }});
+        assert_eq!(
+            result_context_window(&result, "claude-opus-5-5"),
+            Some(1_000_000)
+        );
+        let alias = json!({"modelUsage":{"claude-opus-5-5[1m]":{"contextWindow":1000000,"canonicalModel":"opus"}}});
+        assert_eq!(result_context_window(&alias, "opus"), Some(1_000_000));
+        let single = json!({"modelUsage":{"claude-sonnet-5-5":{"contextWindow":1000000}}});
+        assert_eq!(result_context_window(&single, "sonnet"), Some(1_000_000));
+        assert_eq!(result_context_window(&result, "sonnet"), None);
+        assert_eq!(result_context_window(&json!({}), "sonnet"), None);
+        let zero = json!({"modelUsage":{"x":{"contextWindow":0}}});
+        assert_eq!(result_context_window(&zero, "x"), None);
     }
 
     #[test]

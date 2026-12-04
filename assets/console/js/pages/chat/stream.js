@@ -4,23 +4,17 @@ import { errorLine } from "../../components/states.js";
 import { rowMeta } from "../../components/list.js";
 import { durationLabel, tokenPair } from "../../core/format.js";
 import { renderMarkdown } from "../../components/markdown.js";
-import { derivePromptTitle, newConversationKey, replaceChatHash } from "./helpers.js";
+import { runTargetLabel, derivePromptTitle, handoffBlockedReason, newConversationKey, replaceChatHash, savePreferredModel } from "./helpers.js";
 import { composeOutgoingContent } from "./attachments.js";
 import { buildToolTimeline, buildApprovalCard } from "./timeline.js";
+import { requestFields, runTarget, validateSelection } from "./selection/selection-model.js";
 import { turnStore, TURN_STATUS, isLiveTurnStatus } from "./turn-store.js";
 
-/** Optional cwd / reasoning effort that every request carries. */
-function applyRunOptions(chat, payload) {
-  if (chat.cwdValue.trim()) payload.cwd = chat.cwdValue.trim();
-  if (chat.effortValue) payload.reasoning_effort = chat.effortValue;
-  return payload;
-}
-
 /** Clear the composer after a message is taken from it. */
-function clearComposer(chat, { resetHeight = false } = {}) {
+function clearComposer(chat) {
   chat.attachments = [];
   chat.textarea.value = "";
-  if (resetHeight && chat.textarea.style) chat.textarea.style.height = "";
+  chat.fitTextarea?.();
   chat.renderAttachments();
 }
 
@@ -36,58 +30,82 @@ function userMessage(rawText, attachments = []) {
 
 function turnMetaRow({ model, resolvedModel, usage, elapsed, sessionEvent }) {
   return rowMeta([
-    resolvedModel && resolvedModel !== model ? `${model} → ${resolvedModel}` : model,
+    [model, resolvedModel].filter((name, index, all) => name && !name.startsWith("adhoc:") && all.indexOf(name) === index).join(" → ") || null,
     usage ? el("span", { class: "mono" }, tokenPair(usage.prompt_tokens, usage.completion_tokens)) : null,
     el("span", { class: "mono" }, durationLabel(elapsed)),
     sessionEvent ? el("span", { class: "place-tag" }, sessionEvent) : null,
   ]);
 }
 
-async function runForkTurn(chat, rawText) {
-  const outgoing = composeOutgoingContent(rawText, chat.attachments.slice());
-  const promptText = typeof outgoing === "string" ? outgoing : rawText;
-  const model = chat.modelSelect.value;
+function startTurn(conversationKey, fields, content, prompt, attachments, title) {
+  turnStore.start({
+    conversationKey,
+    body: { ...fields, stream: true, messages: [{ role: "user", content }] },
+    prompt,
+    attachments,
+    title,
+  });
+}
 
-  clearComposer(chat);
-  chat.closeOptions?.();
+async function runForkTurn(chat, rawText) {
+  const selection = chat.selection;
+  const sourceKey = chat.conversationKey;
+  const fields = requestFields(selection);
+  const previewBody = chat.handoffPreviewBody(fields);
+  const attachments = chat.attachments.slice();
+  const draft = chat.textarea.value;
+
+  chat.closeSelectionPopup?.();
   chat.forking = true;
   chat.syncSendButton();
   chat.errorArea.replaceChildren();
 
-  const pendingBody = el("div", { class: "chat-msg-bubble muted" }, "Forking conversation…");
-  chat.messagesEl.append(
-    el("article", { class: "chat-msg chat-msg--user" },
-      el("div", { class: "chat-msg-bubble" }, el("div", { class: "chat-msg-text" }, rawText))),
-    el("article", { class: "chat-msg chat-msg--assistant" }, pendingBody));
-  chat.scrollToBottom(true);
-
+  const stillOnSource = () => chat.isAlive() && chat.conversationKey === sourceKey;
   try {
-    const data = await api.continueSession(applyRunOptions(chat, {
-      source_conversation_key: chat.conversationKey,
-      source_provider: chat.sourceProvider,
-      source_runtime_session_id: chat.sourceRuntimeSessionId,
-      model,
-      message: promptText,
-    }));
-    if (!chat.isAlive()) return;
-    chat.conversationKey = data.conversation_key;
+    const preview = await api.handoffPreview(previewBody);
+    if (!stillOnSource()) return;
+    const blocked = handoffBlockedReason(preview);
+    if (blocked !== null) {
+      if (chat.selection === selection) chat.blockHandoff(blocked);
+      return;
+    }
+
+    const key = newConversationKey();
+    const prefix = `Previous conversation:\n${preview.handoff_summary}\n\n`;
+    const outgoing = composeOutgoingContent(rawText, attachments);
+    const content = typeof outgoing === "string" ? prefix + outgoing
+      : [{ type: "text", text: prefix }, ...outgoing];
+    const title = derivePromptTitle(rawText) || key;
+    chat.attachments = chat.attachments.filter((item) => !attachments.includes(item));
+    if (chat.textarea.value === draft) {
+      chat.textarea.value = "";
+      chat.fitTextarea?.();
+    }
+    chat.renderAttachments();
+    turnStore.setOpenConversation(key);
+    startTurn(key, fields, content, rawText, attachments, title);
+
+    chat.conversationKey = key;
     chat.sourceProvider = null;
     chat.sourceRuntimeSessionId = null;
-    chat.sessionLastModel = model;
-    chat.sessionTitle = null;
+    chat.sessionLastModel = fields.model;
+    chat.lastRunTarget = runTarget(selection);
+    savePreferredModel(chat.lastRunTarget.name);
+    chat.resetSettingsBaseline(selection);
+    chat.sessionTitle = title;
     chat.sessionCustomTitle = null;
-    chat.turns = [{ id: data.interaction_id ?? null, prompt: rawText, response: data.response || "", model }];
+    chat.turns = [];
     chat.sessionEvents?.setTurns(chat.turns);
-    turnStore.setOpenConversation(chat.conversationKey);
-    replaceChatHash(chat.conversationKey);
-    pendingBody.className = "chat-msg-bubble";
-    pendingBody.replaceChildren(renderMarkdown(data.response || ""));
+    chat.messagesEl.replaceChildren();
+    replaceChatHash(key);
     chat.updateHeader();
-    chat.refreshInsights?.();
+    chat.bindLiveTurn(key);
+    chat.renderSessionList?.();
+    chat.scrollToBottom(true);
     void chat.syncHandoffBanner();
-    await chat.loadSessions();
+    void chat.loadSessions();
   } catch (err) {
-    if (chat.isAlive()) pendingBody.replaceChildren(errorLine(err.message || "Fork failed"));
+    if (stillOnSource()) chat.errorArea.replaceChildren(errorLine(err.message));
   } finally {
     chat.forking = false;
     if (chat.isAlive()) {
@@ -102,8 +120,9 @@ function createTurnView(chat, conversationKey, record) {
   const approvalsWrap = el("div", { class: "chat-approvals-wrap" });
   const bodyWrap = el("div", { class: "chat-msg-bubble" });
   const metaWrap = el("div", { class: "chat-msg-meta" });
+  const target = el("div", { class: "chat-run-target small muted", hidden: true });
   const assistantNode = el("article", { class: "chat-msg chat-msg--assistant" },
-    timeline.node, approvalsWrap, bodyWrap, metaWrap);
+    target, timeline.node, approvalsWrap, bodyWrap, metaWrap);
   const userNode = record.prompt || record.attachments?.length
     ? userMessage(record.prompt || "", record.attachments || [])
     : null;
@@ -125,6 +144,9 @@ function createTurnView(chat, conversationKey, record) {
     wasLive: isLiveTurnStatus(record.status),
     finalized: false,
     sync(nextRecord) {
+      const label = runTargetLabel(nextRecord.runTarget, chat.catalog);
+      target.textContent = label ?? "";
+      target.hidden = !label;
       if ((nextRecord.thinking || "") !== this.renderedThinking) {
         this.renderedThinking = nextRecord.thinking || "";
         timeline.setThinking(this.renderedThinking);
@@ -145,7 +167,9 @@ function createTurnView(chat, conversationKey, record) {
           if (approval.decision) existingCard.syncDecision?.(approval.decision);
           continue;
         }
-        const card = buildApprovalCard(approval, (id, decision) => turnStore.decideApproval(conversationKey, id, decision));
+        // Live Console turns are started and restored through the admin-only turn routes.
+        const card = buildApprovalCard(approval,
+          (id, decision) => turnStore.decideApproval(conversationKey, id, decision));
         this.renderedApprovals.set(approval.request_id, card);
         approvalsWrap.append(card);
       }
@@ -193,8 +217,8 @@ function createTurnView(chat, conversationKey, record) {
         const endMs = typeof nextRecord.finishedAt === "number" ? nextRecord.finishedAt : Date.now();
         const elapsed = Math.max(0, endMs - startMs);
         const meta = turnMetaRow({
-          model: nextRecord.model,
-          resolvedModel: nextRecord.resolvedModel,
+          model: label ? null : nextRecord.model,
+          resolvedModel: label ? null : nextRecord.resolvedModel,
           usage: nextRecord.usage,
           elapsed,
           sessionEvent: nextRecord.sessionEvent,
@@ -248,13 +272,8 @@ export function mountStream(chat) {
   chat.isStopping = () => Boolean(chat.conversationKey && turnStore.get(chat.conversationKey)?.cancelling);
   chat.stopStream = async () => {
     if (!chat.conversationKey || chat.forking) return;
-    try {
-      await turnStore.stop(chat.conversationKey);
-    } catch (err) {
-      if (chat.isAlive()) {
-        chat.errorArea.replaceChildren(errorLine(err.message || "Could not stop turn"));
-      }
-    }
+    // The store reports cancellation failures through the conversation subscription.
+    await turnStore.stop(chat.conversationKey).catch(() => {});
   };
 
   function maybeRefreshInsights(record, force = false) {
@@ -271,17 +290,18 @@ export function mountStream(chat) {
     }
   }
 
-  let cancelErrorShown = false;
+  let cancelErrorLine = null;
+
+  function renderCancelError(message) {
+    if (message && cancelErrorLine && chat.errorArea.contains(cancelErrorLine) && cancelErrorLine.textContent === message) return;
+    cancelErrorLine?.remove();
+    cancelErrorLine = message ? errorLine(message) : null;
+    if (cancelErrorLine) chat.errorArea.append(cancelErrorLine);
+  }
 
   function renderRecord(conversationKey, record) {
     if (!chat.isAlive() || chat.conversationKey !== conversationKey || !record) return;
-    if (record.cancelError) {
-      chat.errorArea.replaceChildren(errorLine(record.cancelError));
-      cancelErrorShown = true;
-    } else if (cancelErrorShown) {
-      chat.errorArea.replaceChildren();
-      cancelErrorShown = false;
-    }
+    renderCancelError(record.cancelError);
     chat.reconcileLiveTurn?.(record);
     if (isAlreadyInHistory(chat, record)) {
       maybeRefreshInsights(record);
@@ -319,6 +339,7 @@ export function mountStream(chat) {
     if (!keepView) {
       activeView = null;
     }
+    if (!existing) renderCancelError(null);
     if (!conversationKey) {
       lastInsightsRecord = null;
       lastInsightsVersion = null;
@@ -333,6 +354,7 @@ export function mountStream(chat) {
   };
 
   chat.streamCleanup = function() {
+    renderCancelError(null);
     if (unsubscribe) {
       unsubscribe();
       unsubscribe = null;
@@ -344,19 +366,22 @@ export function mountStream(chat) {
   };
 
   chat.submitMessage = async function() {
-    if (chat.isStreaming()) return;
+    if (chat.loadingSelection || chat.isStreaming() || chat.forkBlockedReason != null) return;
     const rawText = chat.textarea.value.trim();
     if (!rawText && !chat.attachments.length) return;
-    if (!chat.modelSelect.value) return;
+    if (!chat.requestModel() || validateSelection(chat.selection, chat.catalog).length) return;
     if (chat.shouldForkOnSend()) {
       await runForkTurn(chat, rawText);
       return;
     }
     const currentAttachments = chat.attachments.slice();
     const content = composeOutgoingContent(rawText, currentAttachments);
-    const model = chat.modelSelect.value;
+    // What this send asks for: a later change of model, place or connection forks from it.
+    chat.lastRunTarget = runTarget(chat.selection);
     if (!chat.conversationKey) {
       chat.conversationKey = newConversationKey();
+      chat.resetSettingsBaseline();
+      savePreferredModel(chat.lastRunTarget.name);
       chat.sessionTitle = derivePromptTitle(rawText) || chat.conversationKey;
       replaceChatHash(chat.conversationKey);
     }
@@ -364,21 +389,15 @@ export function mountStream(chat) {
     chat.updateHeader();
     if (!chat.turns.length) chat.messagesEl.replaceChildren();
 
-    clearComposer(chat, { resetHeight: true });
-    chat.closeOptions?.();
+    clearComposer(chat);
+    chat.closeSelectionPopup?.();
     chat.errorArea.replaceChildren();
 
     // Bind subscription BEFORE turnStore.start() so start() emits directly into one TurnView (no duplicate view).
     chat.bindLiveTurn(chat.conversationKey);
 
-    const payload = applyRunOptions(chat, { model, stream: true, messages: [{ role: "user", content }] });
-    turnStore.start({
-      conversationKey: chat.conversationKey,
-      body: payload,
-      prompt: rawText,
-      attachments: currentAttachments,
-      title: chat.sessionTitle,
-    });
+    startTurn(chat.conversationKey, requestFields(chat.selection), content, rawText,
+      currentAttachments, chat.sessionTitle);
     chat.renderSessionList?.();
     chat.scrollToBottom(true);
     chat.syncSendButton();

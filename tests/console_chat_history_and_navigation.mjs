@@ -2,7 +2,8 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
+import { withChatCatalog } from "./support/chat-catalog.mjs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { installFakeDom, flush } from "./support/fake-dom.mjs";
@@ -41,6 +42,7 @@ const config = {
   },
   pools: {},
 };
+const test = withChatCatalog(nodeTest, api, config);
 
 function resetMocks() {
   globalThis.sessionStorage.clear();
@@ -53,11 +55,11 @@ function resetMocks() {
 }
 
 function findTabs(root) {
-  return root.querySelectorAll("button").filter((b) => b.getAttribute("role") === "tab");
+  return root.all("button").filter((b) => b.getAttribute("role") === "tab");
 }
 
 function findPanels(root) {
-  return root.querySelectorAll("div").filter((d) => d.getAttribute("role") === "tabpanel");
+  return root.all("div").filter((d) => d.getAttribute("role") === "tabpanel");
 }
 
 function makeSseResponse(chunks, headers = new Map()) {
@@ -123,19 +125,19 @@ test("G1_G2_trajectory_stopped_turn_is_calm_and_live_matches_history_rows", asyn
   await flush();
 
   const trajPanel1 = findPanels(main)[1];
-  const rows1 = trajPanel1.querySelectorAll("button").filter((b) => b.className.includes("chat-traj-row"));
+  const rows1 = trajPanel1.all("button").filter((b) => b.className.includes("chat-traj-row"));
   assert.equal(rows1.length, 2);
   const stoppedRow = rows1[1];
   assert.equal(stoppedRow.className.includes("is-error"), false, "Stopped trajectory row must NOT have red is-error class");
   assert.ok(stoppedRow.textContent.includes("stopped"), `Expected 'stopped' kind in '${stoppedRow.textContent}'`);
   assert.ok(stoppedRow.textContent.includes("Stopped"), `Expected 'Stopped' title in '${stoppedRow.textContent}'`);
   assert.equal(stoppedRow.textContent.includes("turn cancelled"), false, "Cancelled error must map to Stopped, not raw 'turn cancelled'");
-  assert.equal(stoppedRow.querySelectorAll("span").some((s) => s.className.includes("negative")), false, "Stopped row must not have a red dot");
+  assert.equal(stoppedRow.all("span").some((s) => s.className.includes("negative")), false, "Stopped row must not have a red dot");
 
   await stoppedRow.fire("click");
   await flush();
-  const inspector1 = trajPanel1.querySelectorAll("aside")[0];
-  assert.equal(inspector1.querySelectorAll("p").some((p) => p.className.includes("error")), false, "Stopped inspector must not render red error line");
+  const inspector1 = trajPanel1.all("aside")[0];
+  assert.equal(inspector1.all("p").some((p) => p.className.includes("error")), false, "Stopped inspector must not render red error line");
   cleanup1();
 
   // G2: same event sequence gives identical Trajectory rows live vs history
@@ -144,10 +146,10 @@ test("G1_G2_trajectory_stopped_turn_is_calm_and_live_matches_history_rows", asyn
   api.chatStream = async () => stream.response;
   const cleanup2 = await renderChat(main, { config, rest: [] });
   await flush();
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "Compare live and history";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
   stream.push({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-g2-eq", interaction_id: 602, context_breakdown: { system_prompt_tokens: 50 } }, 0);
   stream.push({ object: "kotoyose.event", kind: "tool_call", id: "eq-1", name: "Read", tool_kind: "read", title: "Read", input: { file_path: "notes.txt" } }, 1);
@@ -161,7 +163,7 @@ test("G1_G2_trajectory_stopped_turn_is_calm_and_live_matches_history_rows", asyn
   await findTabs(main)[1].fire("click");
   await flush();
   const liveRowTexts = findPanels(main)[1]
-    .querySelectorAll("button")
+    .all("button")
     .filter((b) => b.className.includes("chat-traj-row"))
     .map((b) => b.textContent);
   cleanup2();
@@ -185,7 +187,7 @@ test("G1_G2_trajectory_stopped_turn_is_calm_and_live_matches_history_rows", asyn
   await findTabs(main)[1].fire("click");
   await flush();
   const histRowTexts = findPanels(main)[1]
-    .querySelectorAll("button")
+    .all("button")
     .filter((b) => b.className.includes("chat-traj-row"))
     .map((b) => b.textContent);
   assert.deepEqual(liveRowTexts, histRowTexts, "Live and history Trajectory rows must be identical");
@@ -342,7 +344,7 @@ test("G4_turn_finished_while_open_and_visible_persists_read_state_across_reload"
   assert.equal(turnStore.statuses().get("chat:b"), TURN_STATUS.DONE_UNREAD, "Turn finished in background must remain Unread after reload");
   assert.equal(turnStore.statuses().has("chat:c"), false, "Turn marked read before reload must NOT become Unread after reload");
 
-  const linkFor = (label) => main.querySelectorAll("a")
+  const linkFor = (label) => main.all("a")
     .find((a) => a.className.includes("chat-session-item") && a.textContent.includes(label));
   assert.equal(linkFor("Reply with just: ok")?.textContent.includes("Unread"), false);
   assert.equal(linkFor("Background chat")?.textContent.includes("Unread"), true);
@@ -378,8 +380,8 @@ test("G5_reopened_conversation_scrolls_to_bottom_after_lazy_summaries_settle", a
     const cleanup = await renderChat(main, { config, rest: ["chat:g5-scroll"] });
     await flush();
 
-    const messagesEl = main.querySelectorAll("div").find((d) => d.className.includes("chat-messages"));
-    const composerForm = main.querySelectorAll("form").find((f) => f.className.includes("chat-composer"));
+    const messagesEl = main.all("div").find((d) => d.className.includes("chat-messages"));
+    const composerForm = main.all("form").find((f) => f.className.includes("chat-composer"));
     assert.ok(messagesEl);
     assert.ok(observed.includes(messagesEl) && observed.includes(composerForm), "ResizeObserver must watch both messages list and composer");
 
@@ -455,7 +457,7 @@ test("R1_page_scroll_layout_only_follows_when_the_page_is_at_the_bottom", async 
     api.sessionDetail = async () => ({ title: "Phone", turns: [{ id: 801, prompt: "Hi", response: "Yo", model: "local-claude" }] });
     const cleanup = await renderChat(main, { config, rest: ["chat:r1-page"] });
     await flush();
-    const messagesEl = main.querySelectorAll("div").find((d) => d.className.includes("chat-messages"));
+    const messagesEl = main.all("div").find((d) => d.className.includes("chat-messages"));
     const last = messagesEl.children.at(-1);
     let scrolls = 0;
     last.scrollIntoView = () => { scrolls++; };
@@ -486,24 +488,30 @@ test("G6_header_renders_identically_live_and_after_reload", async () => {
 
   const stream = createControlledStream("t-g6-hdr");
   api.chatStream = async () => stream.response;
+  api.componentsCatalog = async () => ({
+    models: [{ model_ref: "claude/opus", provider: "claude", driver: "claude.agent-sdk", places: { local: { connection: "r-claude" } } }],
+    places: [{ name: "local" }],
+    effort_steps: { "claude.agent-sdk": ["low", "high"] },
+  });
   const cleanupLive = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const effortSelect = main.querySelectorAll("select").find((s) => s.getAttribute("aria-label") === "Reasoning effort");
-  effortSelect.value = "high";
-  await effortSelect.fire("change");
-  const ta = main.querySelectorAll("textarea")[0];
+  const engine = main.all("button").find((b) => b.getAttribute("data-selection") === "model");
+  await engine.fire("click");
+  await main.all("button").find((b) => b.getAttribute("aria-label") === "claude/opus settings").fire("click");
+  await main.all("button").find((b) => b.textContent === "High").fire("click");
+  const ta = main.all("textarea")[0];
   ta.value = longPrompt;
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
   const snapshotHeader = () => {
-    const header = main.querySelectorAll("header").find((h) => h.className.includes("chat-header"));
-    const title = header.querySelectorAll("h1")[0];
-    const left = header.querySelectorAll("div").find((d) => d.className.includes("chat-header-left"));
-    const right = header.querySelectorAll("div").find((d) => d.className.includes("chat-header-right"));
-    const chips = header.querySelectorAll("span").filter((s) => s.className.includes("chip")).map((s) => s.textContent);
+    const header = main.all("header").find((h) => h.className.includes("chat-header"));
+    const title = header.all("h1")[0];
+    const left = header.all("div").find((d) => d.className.includes("chat-header-left"));
+    const right = header.all("div").find((d) => d.className.includes("chat-header-right"));
+    const chips = header.all("span").filter((s) => s.className.includes("chip")).map((s) => s.textContent);
     return {
       titleText: title.textContent,
       titleClass: title.className,
@@ -521,7 +529,7 @@ test("G6_header_renders_identically_live_and_after_reload", async () => {
   resetMocks();
   api.sessionDetail = async () => ({
     title: longPrompt.slice(0, 120),
-    settings: { reasoning_effort: "high" },
+    settings: { model: "claude/opus", reasoning_effort: "high" },
     turns: [{ id: 801, prompt: longPrompt, response: "ok", model: "local-claude" }],
   });
   const cleanupReload = await renderChat(main, { config, rest: ["chat:g6-reload"] });

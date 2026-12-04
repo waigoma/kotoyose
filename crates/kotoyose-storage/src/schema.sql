@@ -19,6 +19,16 @@ SELECT pg_advisory_xact_lock(hashtextextended('kotoyose-schema', 0));
                 reasoning_effort TEXT,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
+            ALTER TABLE kotoyose.session_settings
+                ADD COLUMN IF NOT EXISTS project TEXT,
+                ADD COLUMN IF NOT EXISTS alias TEXT,
+                ADD COLUMN IF NOT EXISTS model TEXT,
+                ADD COLUMN IF NOT EXISTS toolset TEXT,
+                ADD COLUMN IF NOT EXISTS place TEXT,
+                ADD COLUMN IF NOT EXISTS approval TEXT,
+                ADD COLUMN IF NOT EXISTS approval_grants TEXT[] NOT NULL DEFAULT '{}',
+                ADD COLUMN IF NOT EXISTS cwd_used_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS connection TEXT;
             CREATE TABLE IF NOT EXISTS kotoyose.sessions (
                 conversation_key  TEXT PRIMARY KEY,
                 claude_session_id TEXT NOT NULL,
@@ -186,6 +196,41 @@ CREATE TABLE IF NOT EXISTS kotoyose.library_documents (
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (kind, name, path)
 );
+-- バイナリのファイルは content_bytes に生のバイトで保存する (content は空文字)。
+ALTER TABLE kotoyose.library_documents ADD COLUMN IF NOT EXISTS content_bytes bytea;
 
 -- pool の実行経路は候補の確定まで未解決。
 ALTER TABLE kotoyose.interactions ALTER COLUMN provider DROP NOT NULL;
+
+CREATE TABLE IF NOT EXISTS kotoyose.projects (
+    name TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    place TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    engine TEXT,
+    toolset TEXT,
+    approval TEXT,
+    pinned BOOLEAN NOT NULL DEFAULT FALSE,
+    position INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+-- engine 列は 2.2 で廃止 (読まない)。モデル参照は model 列に持つ。
+ALTER TABLE kotoyose.projects
+    ADD COLUMN IF NOT EXISTS model TEXT,
+    ADD COLUMN IF NOT EXISTS effort TEXT;
+
+CREATE TABLE IF NOT EXISTS kotoyose.tags (
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (kind, name, tag)
+);
+
+CREATE INDEX IF NOT EXISTS session_settings_place ON kotoyose.session_settings (place);
+
+CREATE TABLE IF NOT EXISTS kotoyose.library_sources (
+    id text PRIMARY KEY,
+    record jsonb NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);

@@ -140,6 +140,10 @@ pub enum Operation {
     Status,
     Quota,
     SessionCollect,
+    FolderList,
+    FolderCreate,
+    SkillHave,
+    SkillPut,
 }
 
 impl Operation {
@@ -150,6 +154,10 @@ impl Operation {
             "status" => Some(Self::Status),
             "quota" => Some(Self::Quota),
             "session_collect" => Some(Self::SessionCollect),
+            "folder_list" => Some(Self::FolderList),
+            "folder_create" => Some(Self::FolderCreate),
+            "skill_have" => Some(Self::SkillHave),
+            "skill_put" => Some(Self::SkillPut),
             _ => None,
         }
     }
@@ -161,6 +169,10 @@ impl Operation {
             Self::Status => "status_cancel",
             Self::Quota => "quota_cancel",
             Self::SessionCollect => "session_collect_cancel",
+            Self::FolderList => "folder_list_cancel",
+            Self::FolderCreate => "folder_create_cancel",
+            Self::SkillHave => "skill_have_cancel",
+            Self::SkillPut => "skill_put_cancel",
         }
     }
 
@@ -177,9 +189,11 @@ impl Operation {
             | (Self::Login, "login_exit" | "login_error")
             | (Self::Status, "status_result" | "status_error")
             | (Self::Quota, "quota_result" | "quota_error")
-            | (Self::SessionCollect, "session_collect_done" | "session_collect_error") => {
-                Some(true)
-            }
+            | (Self::SessionCollect, "session_collect_done" | "session_collect_error")
+            | (Self::FolderList, "folder_list_result" | "folder_list_error")
+            | (Self::FolderCreate, "folder_create_result" | "folder_create_error")
+            | (Self::SkillHave, "skill_have_result" | "skill_have_error")
+            | (Self::SkillPut, "skill_put_result" | "skill_put_error") => Some(true),
             _ => None,
         }
     }
@@ -200,6 +214,12 @@ impl Operation {
             Self::SessionCollect => {
                 Frame::new(stream, "session_collect_error", json!({"error":message}))
             }
+            Self::FolderList => Frame::new(stream, "folder_list_error", json!({"message":message})),
+            Self::FolderCreate => {
+                Frame::new(stream, "folder_create_error", json!({"message":message}))
+            }
+            Self::SkillHave => Frame::new(stream, "skill_have_error", json!({"message":message})),
+            Self::SkillPut => Frame::new(stream, "skill_put_error", json!({"message":message})),
         }
     }
 }
@@ -238,6 +258,37 @@ mod tests {
         let mut record = Vec::new();
         write_record(&mut record, &frame.body).await.unwrap();
         assert_eq!(&record[4..], frame.body.as_bytes());
+    }
+
+    #[test]
+    fn skill_cache_requests_are_operations_with_their_own_cancel_and_terminals() {
+        for (start, op, cancel, result, error) in [
+            (
+                "skill_have",
+                Operation::SkillHave,
+                "skill_have_cancel",
+                "skill_have_result",
+                "skill_have_error",
+            ),
+            (
+                "skill_put",
+                Operation::SkillPut,
+                "skill_put_cancel",
+                "skill_put_result",
+                "skill_put_error",
+            ),
+        ] {
+            assert_eq!(Operation::start(start), Some(op));
+            assert_eq!(op.cancel(), cancel);
+            assert_eq!(op.output(result), Some(true));
+            assert_eq!(op.output(error), Some(true));
+            assert_eq!(op.error(3, "no", "").envelope.kind, error);
+            assert_eq!(op.output("delta"), None);
+        }
+        // 1 チャンクは通常レコードに収まる。
+        let data = "A".repeat(kotoyose_protocol::SKILL_PUT_CHUNK_BYTES.div_ceil(3) * 4);
+        let payload = json!({"digest":"0".repeat(32),"seq":0,"last":false,"data":data});
+        assert!(Frame::try_new(3, "skill_put", payload).is_ok());
     }
 
     #[derive(Deserialize)]

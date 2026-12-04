@@ -1,7 +1,7 @@
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { pathField } from "../../components/path-picker.js";
-import { field, textInput, validateName, selectInput } from "../../components/form.js";
+import { field, textInput, validateName, selectInput, setSelectChoices } from "../../components/form.js";
 import { deleteControl } from "../../components/confirm.js";
 import { providersHash, connectionHash } from "../../components/provider-connections.js";
 import { NEW_CONNECTION } from "./helpers.js";
@@ -19,6 +19,24 @@ export function suggestConnectionId(provider, kind, claudeAuthMode, connections)
   return `${id}-${n}`;
 }
 
+// Where a connection runs: this machine (shared or isolated login) or an enrolled Child.
+const HOST_MACHINES = [
+  { value: "local", label: "This machine" },
+  { value: "isolated", label: "This machine · isolated login" },
+];
+
+const machineLabel = (on) => (on.startsWith("child:") ? `${on.slice("child:".length)} (not enrolled)` : on);
+
+/** Adds the enrolled Children to the machine choices; revoked ones are left out, offline ones stay (marked). */
+export async function loadMachineChoices(select, loadChildren = () => api.children()) {
+  let children = [];
+  try { children = (await loadChildren()).children || []; } catch { return; /* This machine stays choosable. */ }
+  const childChoices = children.filter((child) => !child.revoked).map((child) => ({
+    value: `child:${child.name}`, label: child.connected === false ? `${child.name} · offline` : child.name,
+  }));
+  setSelectChoices(select, [...HOST_MACHINES, ...childChoices], { staleLabel: machineLabel });
+}
+
 export function connectionForm(conn, isNew, secretNames, connections, refresh, tracker, { onError = null, defaultProvider = "", filterState = {} } = {}) {
   const start = conn || {};
   const auth = start.auth || { kind: "subscription" };
@@ -26,7 +44,9 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
   const id = textInput(isNew ? suggestConnectionId(provider, auth.kind, "config_dir", connections) : start.id, { required: true, disabled: !isNew, "aria-label": "Connection ID" });
   const driver = selectInput(start.driver || ({ claude: "claude", codex: "codex", openai: "openai", openai_compat: "openai" }[provider] || "acp"), ["claude", "codex", "acp", "openai"]);
   const profile = textInput(provider, { "aria-label": "Provider declaration" });
-  const placement = textInput(start.on || "local", { required: true, placeholder: "local, isolated, or child:<name>", "aria-label": "Place" });
+  const placement = selectInput(start.on || "local", HOST_MACHINES, { required: true, "aria-label": "Machine" },
+    { staleLabel: machineLabel });
+  loadMachineChoices(placement);
   const kind = selectInput(auth.kind, ["subscription", "api_key", "local_llm"]);
   const configDir = textInput(auth.config_dir || "");
   const home = textInput(auth.home || "");
@@ -60,6 +80,7 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
   id.addEventListener("input", syncConfigDir);
   driver.addEventListener("change", syncConfigDir);
   placement.addEventListener("input", syncConfigDir);
+  placement.addEventListener("change", syncConfigDir);
   kind.addEventListener("change", () => {
     sync();
     syncConfigDir();
@@ -75,7 +96,7 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
     const target = validateName(id.value, isNew);
     const fail = (message) => { status.textContent = message; onError?.(); };
     if (target.error || target.name === NEW_CONNECTION) { fail(target.error || '"new" is reserved.'); return; }
-    if (!/^(local|isolated|child:[A-Za-z0-9_.-]+)$/.test(placement.value.trim())) { fail("Choose local, isolated, or child:<name>."); return; }
+    if (!/^(local|isolated|child:[A-Za-z0-9_.-]+)$/.test(placement.value.trim())) { fail("Choose a machine."); return; }
     const optional = (input) => input.value.trim() || null;
     const authBody = kind.value === "subscription" ? { kind: "subscription", config_dir: optional(configDir), home: optional(home) }
       : kind.value === "api_key" ? { kind: "api_key", secret: optional(secret), env: optional(env), base_url: optional(baseUrl) }
@@ -89,7 +110,7 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
       else await refresh();
     } catch (error) { fail(error.message); }
     finally { save.disabled = false; }
-  } }, el("div", { class: "form-grid" }, field("Connection ID", id), field("Driver", driver), field("Provider declaration", profile), field("Place", placement), field("Authentication", kind), ...subscriptionFields, ...keyFields, endpointField, field("Data policy", dataPolicy), field("Show quota on Dashboard", showQuota)),
+  } }, el("div", { class: "form-grid" }, field("Connection ID", id), field("Driver", driver), field("Provider declaration", profile), field("Machine", placement), field("Authentication", kind), ...subscriptionFields, ...keyFields, endpointField, field("Data policy", dataPolicy), field("Show quota on Dashboard", showQuota)),
     el("datalist", { id: "connection-secret-names" }, secretNames.map((name) => el("option", { value: name }))),
     status, el("div", { class: "form-actions" }, remove, save));
   tracker.attach(form);

@@ -22,14 +22,19 @@ import { renderChildren } from "./pages/children/index.js";
 import { renderCombos } from "./pages/combos/index.js";
 import { renderDashboard } from "./pages/dashboard/index.js";
 import { renderEndpoint } from "./pages/endpoint/index.js";
+import { renderModels } from "./pages/models/index.js";
 import { renderExecutions } from "./pages/executions/index.js";
 import { renderImports } from "./pages/imports/index.js";
+import { renderLimits } from "./pages/limits/index.js";
 import { renderMachine } from "./pages/machine/index.js";
 import { renderMcps } from "./pages/mcps/index.js";
+import { renderPlaces } from "./pages/places/index.js";
 import { renderPrompts } from "./pages/prompts/index.js";
 import { renderProviders } from "./pages/providers/index.js";
 import { renderSecrets } from "./pages/secrets/index.js";
 import { renderSkills } from "./pages/skills/index.js";
+import { renderToolsets } from "./pages/toolsets/index.js";
+import { renderSources } from "./pages/sources/index.js";
 import { renderUsage } from "./pages/usage/index.js";
 
 const PAGES = {
@@ -40,14 +45,20 @@ const PAGES = {
   children: renderChildren,
   combos: renderCombos,
   aliases: renderAliases,
+  models: renderModels,
+  engines: () => { location.replace("#/models"); },
+  toolsets: renderToolsets,
+  places: renderPlaces,
   prompts: renderPrompts,
   skills: renderSkills,
   mcps: renderMcps,
+  sources: renderSources,
   usage: renderUsage,
   imports: renderImports,
   executions: renderExecutions,
   machine: renderMachine,
   secrets: renderSecrets,
+  limits: renderLimits,
 };
 
 async function handleSignOut() {

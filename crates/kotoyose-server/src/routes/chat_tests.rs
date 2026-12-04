@@ -6,7 +6,9 @@ use crate::routes::{
 };
 use futures_util::StreamExt;
 use kotoyose_domain::TurnEvent;
+use kotoyose_domain::{Driver, SkillsMode};
 use kotoyose_protocol::{ChatMessage, MessageContent};
+use kotoyose_runtime::skills::SkillTree;
 use serde_json::json;
 fn message(role: &str, text: &str) -> ChatMessage {
     ChatMessage {
@@ -66,7 +68,7 @@ fn child_skill_payload_respects_feature_mode_and_transfer_limit() {
     let tree = |content: &str| SkillTree {
         name: "demo".into(),
         description: Some("desc".into()),
-        files: [("SKILL.md".to_owned(), content.to_owned())].into(),
+        files: [("SKILL.md".to_owned(), content.into())].into(),
     };
     let trees = [tree("body")];
     let (skills, folders, extra) = child_skills(&trees, false, SkillsMode::Index);
@@ -93,7 +95,9 @@ fn child_skill_payload_respects_feature_mode_and_transfer_limit() {
     let big = "x".repeat(400 * 1024);
     let mut large = tree("body");
     for index in 0..3 {
-        large.files.insert(format!("f{index}.md"), big.clone());
+        large
+            .files
+            .insert(format!("f{index}.md"), big.clone().into());
     }
     let (skills, folders, _) = child_skills(&[large], true, SkillsMode::Index);
     assert_eq!(skills, Some(json!([{"name":"demo","text":"body"}])));
@@ -167,8 +171,10 @@ printf '%s' "$CLAUDE_CONFIG_DIR" > "$CLAUDE_CONFIG_DIR/observed"
         messages: vec![message("user", "hello")],
         cwd: None,
         reasoning_effort: None,
-        surface: Surface::Read,
-        approval: Default::default(),
+        approval: kotoyose_domain::approval::TurnApproval::Legacy {
+            surface: Surface::Read,
+            approval: Default::default(),
+        },
         timeout_seconds: 5,
         resume_session_id: None,
         system_prompt: None,
@@ -252,4 +258,187 @@ fn tilde_expansion_leaves_child_paths_untouched() {
     let remote = &config.aliases["remote"];
     assert_eq!(remote.cwd.as_deref(), Some("~/ws"));
     assert_eq!(remote.cwd_allowed_roots[0], "~");
+}
+
+#[test]
+fn child_skill_folders_leave_out_binary_files_for_older_children() {
+    let mut tree = SkillTree {
+        name: "demo".into(),
+        description: None,
+        files: [("SKILL.md".to_owned(), "body".into())].into(),
+    };
+    tree.files.insert(
+        "logo.png".into(),
+        kotoyose_domain::SkillContent::Binary(vec![0x89, 0xff]),
+    );
+    let (_, folders, _) = child_skills(&[tree], true, SkillsMode::Index);
+    assert_eq!(
+        folders.unwrap(),
+        [json!({"name": "demo", "files": {"SKILL.md": "body"}})]
+    );
+}
+
+#[test]
+fn the_binary_file_warning_is_reported_once_per_skill_and_content() {
+    use crate::routes::chat_start::first_report;
+    assert!(first_report("warn-once-demo", "digest-a"));
+    assert!(!first_report("warn-once-demo", "digest-a"));
+    // 内容が変わった、または別の skill なら、もう一度だけ報告する。
+    assert!(first_report("warn-once-demo", "digest-b"));
+    assert!(first_report("warn-once-other", "digest-a"));
+    assert!(!first_report("warn-once-other", "digest-a"));
+}
+
+/// 接続中の偽の Child。`skill_have` に `answer` を返し、`skill_put` には `put_ok` に応じて答える。
+async fn fake_child(
+    hub: &std::sync::Arc<crate::child_hub::ChildHub>,
+    features: &[&str],
+    put_ok: bool,
+) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    use kotoyose_protocol::Frame;
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Frame>(16);
+    hub.register_child_with_info(
+        "desk",
+        tx,
+        Some(crate::child_hub::ChildHelloInfo {
+            features: features.iter().map(|f| (*f).into()).collect(),
+            ..Default::default()
+        }),
+    );
+    let puts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = puts.clone();
+    let hub = hub.clone();
+    tokio::spawn(async move {
+        while let Some(frame) = rx.recv().await {
+            let (kind, payload) = match frame.kind.as_str() {
+                "skill_have" => (
+                    "skill_have_result",
+                    json!({"missing": frame.payload["digests"]}),
+                ),
+                _ => {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let digest = frame.payload["digest"].clone();
+                    if put_ok {
+                        (
+                            "skill_put_result",
+                            json!({"digest":digest,"ok":true,"seq":frame.payload["seq"],"complete":frame.payload["last"]}),
+                        )
+                    } else {
+                        ("skill_put_error", json!({"message":"cache is full"}))
+                    }
+                }
+            };
+            hub.handle_incoming_frame(
+                "desk",
+                Frame {
+                    stream: frame.stream,
+                    kind: kind.into(),
+                    payload,
+                },
+            )
+            .await
+            .unwrap();
+        }
+    });
+    puts
+}
+
+fn demo_tree(text: &str) -> SkillTree {
+    SkillTree {
+        name: "demo".into(),
+        description: None,
+        files: [("SKILL.md".to_owned(), text.into())].into(),
+    }
+}
+
+#[tokio::test]
+async fn skill_cache_children_get_refs_and_everything_else_gets_the_old_payload() {
+    use crate::routes::chat_start::child_skill_payload;
+    use kotoyose_protocol::{SKILL_CACHE_FEATURE, SKILL_FOLDERS_FEATURE};
+    let hub = std::sync::Arc::new(crate::child_hub::ChildHub::default());
+    let tree = demo_tree("body");
+    // skill_cache を広告した Child: skill_refs と skills_mode だけで、ツリーも本文も載せない。
+    fake_child(&hub, &[SKILL_CACHE_FEATURE, SKILL_FOLDERS_FEATURE], true).await;
+    let (skills, folders, extra) = child_skill_payload(
+        &hub,
+        "desk",
+        Driver::Claude,
+        std::slice::from_ref(&tree),
+        SkillsMode::Index,
+    )
+    .await;
+    assert!(skills.is_none() && folders.is_none());
+    assert_eq!(extra["skills_mode"], "index");
+    assert_eq!(
+        extra["skill_refs"],
+        json!([{"name":"demo","digest":tree.content_hash()}])
+    );
+    // ファイルを読まない openai driver は従来の経路 (ここでは skill_folders)。
+    let (_, folders, extra) = child_skill_payload(
+        &hub,
+        "desk",
+        Driver::Openai,
+        std::slice::from_ref(&tree),
+        SkillsMode::Inline,
+    )
+    .await;
+    assert!(folders.is_some() && !extra.contains_key("skill_refs"));
+    // skill が無ければ何も送らない。
+    let (skills, _, extra) =
+        child_skill_payload(&hub, "desk", Driver::Claude, &[], SkillsMode::Index).await;
+    assert_eq!(skills, Some(json!([])));
+    assert!(extra.is_empty());
+
+    // 旧 Child (skill_cache 無し): skill_folders と、広告が無ければ SKILL.md 本文。
+    let hub = std::sync::Arc::new(crate::child_hub::ChildHub::default());
+    let puts = fake_child(&hub, &[SKILL_FOLDERS_FEATURE], true).await;
+    let (skills, folders, extra) = child_skill_payload(
+        &hub,
+        "desk",
+        Driver::Claude,
+        std::slice::from_ref(&tree),
+        SkillsMode::Index,
+    )
+    .await;
+    assert!(skills.is_none() && folders.is_some());
+    assert!(!extra.contains_key("skill_refs"));
+    fake_child(&hub, &[], true).await;
+    let (skills, folders, _) = child_skill_payload(
+        &hub,
+        "desk",
+        Driver::Claude,
+        std::slice::from_ref(&tree),
+        SkillsMode::Index,
+    )
+    .await;
+    assert_eq!(skills, Some(json!([{"name":"demo","text":"body"}])));
+    assert!(folders.is_none());
+    assert_eq!(puts.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_failed_cache_transfer_falls_back_to_the_old_payload_for_that_turn() {
+    use crate::routes::chat_start::child_skill_payload;
+    use kotoyose_protocol::{SKILL_CACHE_FEATURE, SKILL_FOLDERS_FEATURE};
+    let hub = std::sync::Arc::new(crate::child_hub::ChildHub::default());
+    let puts = fake_child(&hub, &[SKILL_CACHE_FEATURE, SKILL_FOLDERS_FEATURE], false).await;
+    let tree = demo_tree("body");
+    let (skills, folders, extra) =
+        child_skill_payload(&hub, "desk", Driver::Claude, &[tree], SkillsMode::Index).await;
+    assert_eq!(puts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(skills.is_none() && !extra.contains_key("skill_refs"));
+    assert_eq!(folders.unwrap()[0]["name"], "demo");
+    assert_eq!(extra["skills_mode"], "index");
+
+    // 大きすぎて skill_folders にも載らないときは、従来どおり SKILL.md の本文だけになる。
+    let mut large = demo_tree("body");
+    for index in 0..3 {
+        large
+            .files
+            .insert(format!("f{index}.md"), "x".repeat(400 * 1024).into());
+    }
+    let (skills, folders, _) =
+        child_skill_payload(&hub, "desk", Driver::Claude, &[large], SkillsMode::Index).await;
+    assert_eq!(skills, Some(json!([{"name":"demo","text":"body"}])));
+    assert!(folders.is_none());
 }

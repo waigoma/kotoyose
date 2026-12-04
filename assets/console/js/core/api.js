@@ -1,5 +1,8 @@
 // Thin wrapper over the existing admin API. Sends same-origin session cookies and CSRF header.
 
+// Event views may render without a page context, so keep the most recently loaded catalog.
+export let latestComponentCatalog = null;
+
 export class ApiError extends Error {
   constructor(status, message, data = null) {
     super(message);
@@ -126,6 +129,8 @@ export const api = {
     request("POST", asyncMode ? "/admin/connections/refresh?async=1" : "/admin/connections/refresh", {}),
   browse: (path) => request("GET", path ? `/admin/browse?path=${enc(path)}` : "/admin/browse"),
   saveSettings: (body) => request("PUT", "/admin/settings", body),
+  skillLimits: () => request("GET", "/admin/settings/skill-limits"),
+  saveSkillLimits: (limits) => request("PUT", "/admin/settings/skill-limits", limits),
   saveProviderOrder: (providerOrder) => request("PUT", "/admin/settings/provider-order", { provider_order: providerOrder }),
   connections: ({ cached = false } = {}) =>
     request("GET", cached ? "/admin/connections?cached=1" : "/admin/connections"),
@@ -134,6 +139,30 @@ export const api = {
   aliases: () => request("GET", "/admin/aliases"),
   putAlias: (name, body) => request("PUT", `/admin/aliases/${enc(name)}`, body),
   deleteAlias: (name) => request("DELETE", `/admin/aliases/${enc(name)}`),
+  componentsCatalog: async () => {
+    const catalog = await request("GET", "/admin/components/catalog");
+    latestComponentCatalog = catalog;
+    return catalog;
+  },
+  models: () => request("GET", "/admin/models"),
+  putModel: (ref, body) => request("PUT", `/admin/models/${enc(ref)}`, body),
+  deleteModel: (ref) => request("DELETE", `/admin/models/${enc(ref)}`),
+  refreshModels: () => request("POST", "/admin/models/refresh"),
+  toolsets: () => request("GET", "/admin/toolsets"),
+  putToolset: (name, body) => request("PUT", `/admin/toolsets/${enc(name)}`, body),
+  deleteToolset: (name) => request("DELETE", `/admin/toolsets/${enc(name)}`),
+  places: () => request("GET", "/admin/places"),
+  putPlace: (name, body) => request("PUT", `/admin/places/${enc(name)}`, body),
+  deletePlace: (name) => request("DELETE", `/admin/places/${enc(name)}`),
+  projects: () => request("GET", "/admin/projects"),
+  putProject: (name, body) => request("PUT", `/admin/projects/${enc(name)}`, body),
+  deleteProject: (name) => request("DELETE", `/admin/projects/${enc(name)}`),
+  tags: () => request("GET", "/admin/tags"),
+  putTags: (kind, name, tags) => request("PUT", `/admin/tags/${enc(kind)}/${enc(name)}`, { tags }),
+  placeFolders: (place, path = null) =>
+    request("GET", path ? `/admin/places/${enc(place)}/folders?path=${enc(path)}` : `/admin/places/${enc(place)}/folders`),
+  createPlaceFolder: (place, path) => request("POST", `/admin/places/${enc(place)}/folders`, { path }),
+  recentFolders: (place) => request("GET", `/admin/places/${enc(place)}/folders/recent`),
   pools: () => request("GET", "/admin/pools"),
   putPool: (name, body) => request("PUT", `/admin/pools/${enc(name)}`, body),
   deletePool: (name) => request("DELETE", `/admin/pools/${enc(name)}`),
@@ -223,4 +252,19 @@ export const api = {
     if (approvals) headers["X-Kotoyose-Approvals"] = "1";
     return streamRequest("POST", "/admin/chat/completions", { headers, body, signal });
   },
+  // Sources: imported skills, plugins, MCP drafts, and declared MCP origins.
+  sources: () => request("GET", "/admin/sources"),
+  sourceCatalog: (location) => request("POST", "/admin/sources/catalog", { location }),
+  previewSource: (origin, sourceId = null) =>
+    request("POST", "/admin/sources/preview", sourceId ? { origin, source_id: sourceId } : { origin }),
+  installSource: (body) => request("POST", "/admin/sources", body),
+  updateSource: (id, body) => request("POST", `/admin/sources/${enc(id)}/update`, body),
+  checkSource: (id) => request("POST", `/admin/sources/${enc(id)}/check`, {}),
+  checkAllSources: () => request("POST", "/admin/sources/check", {}),
+  forgetSource: (id) => request("DELETE", `/admin/sources/${enc(id)}`),
+  enableMcpDraft: (id, draft, name = null) =>
+    request("POST", `/admin/sources/${enc(id)}/drafts/${enc(draft)}/enable`, name ? { name } : {}),
+  discardMcpDraft: (id, draft) => request("DELETE", `/admin/sources/${enc(id)}/drafts/${enc(draft)}`),
+  putMcpOrigin: (name, origin) => request("PUT", `/admin/mcp-origins/${enc(name)}`, { origin }),
+  deleteMcpOrigin: (name) => request("DELETE", `/admin/mcp-origins/${enc(name)}`),
 };

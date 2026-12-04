@@ -4,21 +4,30 @@ use super::{
     chat_guard::guarded_cancellable_stream,
     chat_headers::{Delivery, EventFrames},
     chat_prepare::{PreparedCandidate, policy_for_place, prepare_candidate},
+    chat_selection::Composition,
     chat_start::start_candidate,
+    chat_window::fill_context_window,
     transcript::recorded_stream,
-    turns::{Admission, Selected},
+    turns::{Admission, Launched, Selected},
 };
-use crate::{error::AppError, state::AppState};
+use crate::{delegation::Grant, error::AppError, state::AppState};
 use axum::{http::StatusCode, response::Response};
 use futures_util::StreamExt;
-use kotoyose_domain::{ClientPolicy, TurnEvent, policy::authorize_alias};
+use kotoyose_domain::{
+    ClientPolicy, TurnEvent, alias_model_ref, policy::authorize_alias, resolve::context_window_for,
+};
 use kotoyose_runtime::{RuntimeError, TurnStream};
 use kotoyose_storage::{InteractionRecord, SessionDetail};
 use serde_json::json;
+use std::sync::Arc;
 
 struct Candidates {
     names: std::vec::IntoIter<String>,
     selection: Selection,
+    /// 動かせず、または cooldown で外した候補とその理由。候補が尽きたときの 503 に並べる。
+    skipped: Vec<String>,
+    /// client の turn。503 に候補の手掛かりを載せない。
+    for_client: bool,
     fixed_conversation: Option<String>,
     admitted_interaction: Option<i64>,
     /// デタッチ実行時のキャンセル通知。ガードが保留テキストを流してから終了するために渡す。
@@ -27,7 +36,8 @@ struct Candidates {
 
 struct Candidate {
     name: String,
-    pool_key: String,
+    /// combo の候補だけが持つ。combo をまたいで cooldown を共有する鍵。
+    cooldown_key: Option<String>,
     policy: Option<ClientPolicy>,
 }
 
@@ -58,7 +68,19 @@ impl From<AppError> for CandidateFailure {
     }
 }
 
-pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, AppError> {
+/// デタッチ開始の失敗。busy は HTTP では 409 の本文付き応答になる。
+pub(super) enum StartFailure {
+    Busy,
+    Http(AppError),
+}
+
+impl From<AppError> for StartFailure {
+    fn from(error: AppError) -> Self {
+        Self::Http(error)
+    }
+}
+
+fn check_effort(execution: &ExecutionContext) -> Result<(), AppError> {
     if execution.policy.is_none()
         && super::chat_settings::invalid_effort(execution.body.reasoning_effort.as_deref())
     {
@@ -67,14 +89,41 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
             "invalid reasoning_effort",
         ));
     }
+    Ok(())
+}
+
+impl Candidates {
+    fn new(execution: &mut ExecutionContext) -> Self {
+        let names = std::mem::take(&mut execution.names);
+        Self {
+            names: names.into_iter(),
+            selection: Selection::for_model(&execution.config, &execution.body.model),
+            skipped: execution
+                .combo
+                .as_ref()
+                .map(|run| run.skipped.clone())
+                .unwrap_or_default(),
+            for_client: execution.policy.is_some(),
+            fixed_conversation: None,
+            admitted_interaction: None,
+            cancel: None,
+        }
+    }
+}
+
+/// 接続から切り離して実行する turn を開始する。`start_turn` と HTTP の detached が共有する。
+pub(super) async fn start_detached(
+    mut execution: ExecutionContext,
+) -> Result<Launched, StartFailure> {
+    check_effort(&execution)?;
+    let candidates = Candidates::new(&mut execution);
+    admit(execution, candidates).await
+}
+
+pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, AppError> {
+    check_effort(&execution)?;
     let events = EventFrames::from_headers(&execution.headers);
-    let mut candidates = Candidates {
-        names: std::mem::take(&mut execution.names).into_iter(),
-        selection: Selection::for_model(&execution.config, &execution.body.model),
-        fixed_conversation: None,
-        admitted_interaction: None,
-        cancel: None,
-    };
+    let mut candidates = Candidates::new(&mut execution);
     match execution.delivery {
         Delivery::Attached => {
             let Selected {
@@ -89,8 +138,10 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
             if let Err(error) = super::chat_settings::save_console_settings(
                 &execution.state,
                 execution.policy.as_ref(),
+                &execution.config,
                 &record,
                 &execution.body,
+                &execution.composition,
             )
             .await
             {
@@ -113,29 +164,27 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
             );
             Ok(response)
         }
-        Delivery::Detached => admit(execution, candidates, events).await,
+        Delivery::Detached => match admit(execution, candidates).await {
+            Ok(launched) => Ok(launched.into_response(events)),
+            Err(StartFailure::Busy) => Ok(super::turns::busy()),
+            Err(StartFailure::Http(error)) => Err(error),
+        },
     }
 }
 
 async fn admit(
     execution: ExecutionContext,
     mut candidates: Candidates,
-    events: EventFrames,
-) -> Result<Response, AppError> {
-    let first_configured = candidates.names.as_slice().first().cloned();
+) -> Result<Launched, StartFailure> {
     let first = candidates.next(&execution).await?;
-    let conversation = execution.conversation(
-        first
-            .as_ref()
-            .filter(|candidate| Some(&candidate.name) == first_configured.as_ref())
-            .map(|candidate| candidate.name.as_str()),
-    );
+    // 先頭の候補が cooldown で外れても、会話キーは設定上の先頭候補のものに保つ。
+    let conversation = execution.conversation();
     let Ok(lease) = execution
         .state
         .turns
         .reserve(&execution.owner, &conversation)
     else {
-        return Ok(super::turns::busy());
+        return Err(StartFailure::Busy);
     };
     let session = execution.session(&conversation, first.as_ref()).await?;
     let session_event = session.event();
@@ -144,7 +193,7 @@ async fn admit(
         if let Err(error) = &prepared
             && error.status.is_client_error()
         {
-            return Err(AppError::new(error.status, &error.detail));
+            return Err(AppError::new(error.status, &error.detail).into());
         }
         Some(Pending {
             candidate,
@@ -173,8 +222,10 @@ async fn admit(
     super::chat_settings::save_console_settings(
         &execution.state,
         execution.policy.as_ref(),
+        &execution.config,
         &record,
         &execution.body,
+        &execution.composition,
     )
     .await?;
     candidates.fixed_conversation = Some(conversation);
@@ -184,6 +235,8 @@ async fn admit(
         lease,
         session_event,
         resolved_alias: alias,
+        origin_child: execution.origin.is_child(),
+        grants: execution.grants.clone(),
     };
     super::turns::launch(
         execution.state.clone(),
@@ -201,9 +254,9 @@ async fn admit(
                         .unwrap_or_else(|| super::turns::preflight_error(failure.http))
                 })
         },
-        events,
     )
     .await
+    .map_err(StartFailure::from)
 }
 
 struct Pending {
@@ -215,29 +268,42 @@ struct Pending {
 impl Candidates {
     async fn next(&mut self, execution: &ExecutionContext) -> Result<Option<Candidate>, AppError> {
         for name in self.names.by_ref() {
+            let target = execution
+                .combo
+                .as_ref()
+                .and_then(|run| run.targets.get(&name));
+            // combo の候補は一時 alias だが、client の認可は combo を指す alias 自身で行う。
             let policy = execution
                 .policy
                 .as_ref()
                 .map(|policy| policy_for_place(policy, &execution.config.aliases[&name].place));
             if let Some(policy) = &policy {
-                authorize_alias(policy, &name, &execution.config)?;
+                let authorized = target.map_or(name.as_str(), |_| execution.body.model.as_str());
+                authorize_alias(policy, authorized, &execution.config)?;
             }
-            let pool_key = format!("{}/{name}", execution.body.model);
-            if self.selection == Selection::Pool
-                && execution
+            let cooldown_key = target.map(|target| target.cooldown_key.clone());
+            if let (Selection::Pool, Some(key)) = (self.selection, &cooldown_key)
+                && let Some(until) = execution
                     .state
                     .pool_state
                     .read()
                     .await
-                    .get(&pool_key)
+                    .get(key)
                     .and_then(|state| state.cooldown_until)
-                    .is_some_and(|until| until > chrono::Utc::now())
+                    .filter(|until| *until > chrono::Utc::now())
             {
+                let model_ref = target
+                    .map(|target| target.model_ref.as_str())
+                    .unwrap_or_default();
+                self.skipped.push(format!(
+                    "{model_ref}: cooling down until {}",
+                    until.to_rfc3339()
+                ));
                 continue;
             }
             return Ok(Some(Candidate {
                 name,
-                pool_key,
+                cooldown_key,
                 policy,
             }));
         }
@@ -264,7 +330,7 @@ impl Candidates {
                     let conversation = self
                         .fixed_conversation
                         .clone()
-                        .unwrap_or_else(|| execution.conversation(Some(&candidate.name)));
+                        .unwrap_or_else(|| execution.conversation());
                     let mut session = execution.session(&conversation, Some(&candidate)).await?;
                     if let Some(id) = self.admitted_interaction
                         && let Some(detail) = &mut session.existing
@@ -302,6 +368,17 @@ impl Candidates {
                         session.conversation,
                         session_event,
                     );
+                    // 実行する候補が決まった時点で 1 回だけ知らせる。以降の購読と付け直しでも同じ位置で再生される。
+                    let stream: TurnStream = if execution.policy.is_none() {
+                        Box::pin(
+                            futures_util::stream::once(std::future::ready(
+                                execution.run_target(&candidate.name),
+                            ))
+                            .chain(stream),
+                        )
+                    } else {
+                        stream
+                    };
                     return Ok(Selected {
                         record,
                         cache_key: session.cache_key,
@@ -311,9 +388,35 @@ impl Candidates {
                 }
             }
         }
+        // client には、候補の upstream のエラー文もイベントも返さない。
+        if self.for_client && self.selection == Selection::Pool {
+            return Err(super::chat_combo::generic_no_members().into());
+        }
         Err(last_error.unwrap_or_else(|| {
-            AppError::new(StatusCode::SERVICE_UNAVAILABLE, "no available pool members").into()
+            // client には、候補のモデルや cooldown の手掛かりを返さない。
+            if self.for_client {
+                super::chat_combo::generic_no_members().into()
+            } else {
+                super::chat_combo::no_members(&self.skipped).into()
+            }
         }))
+    }
+}
+
+/// 候補が選ばれずに終わったとき、その候補向けの grant を失効させる。
+struct UnusedGrant(Option<(Arc<AppState>, Arc<Grant>)>);
+
+impl UnusedGrant {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for UnusedGrant {
+    fn drop(&mut self) {
+        if let Some((state, grant)) = self.0.take() {
+            state.delegation.revoke(&grant.token);
+        }
     }
 }
 
@@ -331,6 +434,7 @@ impl Candidate {
         prepare_candidate(
             execution,
             &self.name,
+            &session.conversation,
             &session.cache_key,
             session.existing.as_ref(),
             self.policy.as_ref(),
@@ -348,14 +452,18 @@ impl Candidate {
         let state = &execution.state;
         let timeout = std::time::Duration::from_secs(prepared.request.timeout_seconds);
         let secrets = std::mem::take(&mut prepared.output_secrets);
+        // 起動に失敗した (または別の候補へ移る) 候補の grant は、親 turn を待たずに失効させる。
+        let unused_grant = UnusedGrant(prepared.grant.take().map(|grant| (state.clone(), grant)));
         let cooldown_seconds = execution
-            .config
-            .pools
-            .get(&execution.body.model)
-            .and_then(|pool| pool.cooldown_seconds)
-            .unwrap_or(30);
+            .combo
+            .as_ref()
+            .map_or(30, |run| run.cooldown_seconds);
         let mut stream = match start_candidate(execution, &self.name, prepared).await {
-            Ok(stream) => guarded_cancellable_stream(stream, secrets, cancel),
+            Ok(stream) => {
+                let alias = &execution.config.aliases[&self.name];
+                let window = context_window_for(&execution.config, &alias.connection, &alias.model);
+                fill_context_window(guarded_cancellable_stream(stream, secrets, cancel), window)
+            }
             Err(error) => {
                 let message = kotoyose_runtime::redact::redact(&error.to_string(), &secrets);
                 let status = if matches!(error, RuntimeError::ChildUnavailable(_)) {
@@ -371,10 +479,11 @@ impl Candidate {
                     if let RuntimeError::RateLimited {
                         retry_after_secs, ..
                     } = error
+                        && let Some(key) = &self.cooldown_key
                     {
                         cooldown(
                             state,
-                            &self.pool_key,
+                            key,
                             &message,
                             retry_after_secs.unwrap_or(cooldown_seconds),
                         )
@@ -397,21 +506,27 @@ impl Candidate {
                 "capacity_exhausted" | "child_unavailable" | "authentication_failed"
             )
         {
-            if code == "rate_limited" {
-                cooldown(state, &self.pool_key, message, cooldown_seconds).await;
+            // 最初のイベントの Error は retry_after を持たないので、combo の cooldown_seconds を使う。
+            if code == "rate_limited"
+                && let Some(key) = &self.cooldown_key
+            {
+                cooldown(state, key, message, cooldown_seconds).await;
             }
             return Ok(Attempt::Retry(CandidateFailure {
                 http: AppError::new(StatusCode::SERVICE_UNAVAILABLE, message),
                 event: first.map(Box::new),
             }));
         }
-        state
-            .pool_state
-            .write()
-            .await
-            .entry(self.pool_key.clone())
-            .or_default()
-            .last_used = Some(chrono::Utc::now());
+        if let Some(key) = &self.cooldown_key {
+            state
+                .pool_state
+                .write()
+                .await
+                .entry(key.clone())
+                .or_default()
+                .last_used = Some(chrono::Utc::now());
+        }
+        unused_grant.keep();
         Ok(Attempt::Selected(Box::pin(
             futures_util::stream::iter(buffered.into_iter().chain(first)).chain(stream),
         )))
@@ -419,20 +534,11 @@ impl Candidate {
 }
 
 impl ExecutionContext {
-    fn conversation(&self, alias: Option<&str>) -> String {
-        self.headers
-            .get("x-conversation-key")
-            .and_then(|header| header.to_str().ok())
-            .filter(|key| !key.is_empty())
-            .or_else(|| {
-                alias
-                    .and_then(|name| self.config.aliases[name].fixed_conversation_key.as_deref())
-                    .filter(|key| !key.is_empty())
-            })
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                fallback_conversation(&self.owner, &self.body.model, &self.body.messages)
-            })
+    /// turn の会話キー。呼び出し側が決めたキーを使い、無いときだけ履歴から導く。
+    fn conversation(&self) -> String {
+        self.configured_conversation.clone().unwrap_or_else(|| {
+            fallback_conversation(&self.owner, &self.body.model, &self.body.messages)
+        })
     }
 
     async fn session(
@@ -457,6 +563,40 @@ impl ExecutionContext {
         })
     }
 
+    /// 実行する alias の `run_target` イベント。combo の候補はその候補のモデル参照、
+    /// 一時的な組み合わせは選んだモデル参照、保存済みの alias はその接続と model から作る。
+    fn run_target(&self, name: &str) -> TurnEvent {
+        let alias = &self.config.aliases[name];
+        let combo = self.combo.as_ref();
+        let model_ref = match (
+            combo.and_then(|run| run.targets.get(name)),
+            &self.composition,
+        ) {
+            (Some(target), _) => target.model_ref.clone(),
+            (None, Composition::Adhoc { model, .. }) => model.clone(),
+            (None, Composition::Named) => {
+                alias_model_ref(&self.config, alias).unwrap_or_else(|| alias.model.clone())
+            }
+        };
+        TurnEvent::RunTarget {
+            model_ref,
+            connection: alias.connection.clone(),
+            combo: combo.map(|run| run.combo.clone()),
+        }
+    }
+
+    /// 会話本文に加え、委譲された子 turn は親の情報を残す。
+    fn record_metadata(&self) -> serde_json::Value {
+        let mut metadata = json!({"messages": &self.body.messages});
+        if let Some(origin) = self.origin.metadata() {
+            metadata
+                .as_object_mut()
+                .expect("object")
+                .extend(origin.as_object().expect("object").clone());
+        }
+        metadata
+    }
+
     fn record(
         &self,
         model: &str,
@@ -479,7 +619,7 @@ impl ExecutionContext {
             prompt: extract_prompt_text(&self.body.messages),
             streamed: self.body.stream || matches!(self.delivery, Delivery::Detached),
             session_event: Some(session_event.into()),
-            metadata: json!({"messages": &self.body.messages}),
+            metadata: self.record_metadata(),
             ..Default::default()
         }
     }
@@ -496,6 +636,20 @@ fn retryable_start_error(error: &RuntimeError) -> bool {
 
 async fn cooldown(state: &AppState, key: &str, message: &str, seconds: u64) {
     let mut states = state.pool_state.write().await;
+    // 期限切れの cooldown は外し、1 日以上使われていない候補の行は捨てる。
+    let now = chrono::Utc::now();
+    for entry in states.values_mut() {
+        if entry.cooldown_until.is_some_and(|until| until <= now) {
+            entry.cooldown_until = None;
+            entry.last_error = None;
+        }
+    }
+    states.retain(|_, entry| {
+        entry.cooldown_until.is_some()
+            || entry
+                .last_used
+                .is_some_and(|used| now - used < chrono::Duration::days(1))
+    });
     let entry = states.entry(key.into()).or_default();
     entry.cooldown_until = Some(
         chrono::Duration::try_seconds(i64::try_from(seconds).unwrap_or(i64::MAX))

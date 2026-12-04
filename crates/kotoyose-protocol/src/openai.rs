@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kotoyose_domain::TurnEvent;
+use kotoyose_domain::{TurnEvent, approval::PresetId};
 use regex::Regex;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -196,6 +196,44 @@ pub struct ChatCompletionRequest {
     pub tool_choice: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
+    /// Console が組み合わせを指定する項目。`/v1` では受け付けず、無視される。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<TurnSelection>,
+}
+
+/// Console のターンで選ぶ組み合わせ。model を指定すると place が必要になる。
+/// `model` はモデル参照 (`<provider>/<model>`) か combo 名。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TurnSelection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<PresetId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// 実行に使う接続の名前。モデルを受け付け、選んだ place で動くものに限る。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+}
+
+impl From<kotoyose_domain::delegation::ComposeRequest> for TurnSelection {
+    fn from(request: kotoyose_domain::delegation::ComposeRequest) -> Self {
+        Self {
+            model: Some(request.model),
+            effort: request.effort,
+            toolset: request.toolset,
+            place: Some(request.place),
+            approval: request.approval,
+            project: None,
+            connection: None,
+        }
+    }
 }
 
 /// 非ストリームの choice。
@@ -392,13 +430,36 @@ pub fn turn_event_to_sse(
             alias,
             status,
             summary,
+            conversation_key,
+            compose,
+        } => {
+            let mut frame = json!({
+                "object": "kotoyose.event",
+                "kind": "subagent_progress",
+                "id": id,
+                "alias": alias,
+                "status": status,
+                "summary": summary,
+            });
+            // 付かない進捗は従来のフレームのまま出す。
+            if let Some(key) = conversation_key {
+                frame["conversation_key"] = json!(key);
+            }
+            if let Some(compose) = compose {
+                frame["compose"] = json!(compose);
+            }
+            frame
+        }
+        TurnEvent::RunTarget {
+            model_ref,
+            connection,
+            combo,
         } => json!({
             "object": "kotoyose.event",
-            "kind": "subagent_progress",
-            "id": id,
-            "alias": alias,
-            "status": status,
-            "summary": summary,
+            "kind": "run_target",
+            "model_ref": model_ref,
+            "connection": connection,
+            "combo": combo,
         }),
         TurnEvent::Usage {
             prompt_tokens,

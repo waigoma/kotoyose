@@ -1,7 +1,7 @@
 #![cfg(unix)]
 mod common;
 use common::*;
-use kotoyose_domain::{AuthConfig, McpServer};
+use kotoyose_domain::{AuthConfig, McpServer, Surface};
 use kotoyose_runtime::{AgentDriver, ClaudeDriver, TurnEvent};
 
 #[tokio::test]
@@ -133,7 +133,7 @@ emit({'type':'result','is_error':False,'session_id':'s'})
         Duration::from_millis(10),
     ));
     let mut req = request();
-    req.approval = kotoyose_domain::ApprovalMode::Client;
+    req.approval = legacy(Surface::Read, kotoyose_domain::ApprovalMode::Client);
     req.approvals = Some(Arc::new(kotoyose_runtime::TurnApprovals::new(
         registry, "owner",
     )));

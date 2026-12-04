@@ -64,7 +64,7 @@ connections:
 
 # place: local / isolated / child:<slug>。surface は read < write < full。
 # approval は auto（既定）か client。cwd の上書きは allow_cwd_override と
-# cwd_allowed_roots の両方が必要。delegates と pool は循環できない。
+# cwd_allowed_roots の両方が必要。delegates は循環できない。
 aliases:
   host-local:
     connection: claude-sub
@@ -120,14 +120,45 @@ aliases:
     description: base_url だけを持つ local_llm
     place: local
     surface: read
+  # compose の alias。`model` が `/` を含まなければ combo 名で、上限に当たると次のモデルへ進む。
+  # description・timeout_seconds・fixed_conversation_key 以外の平たい項目とは同居できない。
+  coding-assist:
+    compose:
+      model: assist
+      toolset: coding
+      place: host
+    description: claude が使用上限のとき codex へ回る
 
-# candidates は 1 個以上。alias と同じ名前は使えない。
+# モデルは `<provider>/<model>` で指す。同梱カタログと API の一覧にあるモデルは書かなくても使え、
+# `models:` には上書きしたい項目 (label・effort・efforts・context_window・cost・connections) だけを書く。
+# 同じ provider の接続が 1 つの place に複数あるときは、`connections` で優先順を決める。
+models:
+  claude/claude-sonnet-5-5:
+    effort: medium
+    cost: medium
+
+# place は alias の `compose` と Chat の選択が使う実行場所。toolset は prompt・MCP・skill と既定の承認。
+places:
+  host:
+    on: host
+    cwd: ~/workspaces/example
+    roots:
+      - ~/workspaces
+toolsets:
+  coding:
+    prompts:
+      - example-prompt
+    approval: edit-auto-ask
+
+# combo はモデルの並び。candidates は 1 個以上で、`<provider>/<model>` と任意の effort。
+# alias と同じ名前は使えない。client の aliases には書けず、compose alias の model に指定して使う。
 pools:
   assist:
-    description: local と isolated の候補
+    description: claude と codex の候補
     candidates:
-      - host-local
-      - host-isolated
+      - model: claude/claude-sonnet-5-5
+      - model: codex/gpt-6.2-sol
+        effort: high
 
 # 空の aliases は何も許可しない。scope は sessions:export と sessions:continue だけ。
 clients:
@@ -137,7 +168,6 @@ clients:
       - host-isolated
       - openai-chat
       - local-llm
-      - assist
     places:
       - local
       - isolated

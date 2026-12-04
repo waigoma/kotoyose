@@ -1,3 +1,4 @@
+import { findModel, modelLabel } from "../../components/model-label.js";
 import { encodeSegment } from "../../core/api.js";
 const IMAGE_UNSUPPORTED_DRIVERS = new Set(["acp", "cli.acp", "cli.print", "openai.chat"]);
 const STORAGE_MODEL_KEY = "kotoyose.chat.model";
@@ -31,6 +32,12 @@ export function newConversationKey() {
   return `chat:${raw}`;
 }
 
+export function handoffBlockedReason(preview) {
+  return preview.policy_blocked_reason || (preview.allowed === false
+    ? preview.message || preview.detail || preview.error || ""
+    : null);
+}
+
 export function parseRoute(rest) {
   if (!rest || rest.length === 0) return { conversationKey: null, provider: null, runtimeSessionId: null };
   return {
@@ -48,9 +55,6 @@ export function executionsHref(conversationKey, provider, runtimeSessionId) {
 
 export function aliasInfo(config, name) {
   if (!config || !name) return { kind: "unknown", driver: null, on: "local", supportsImages: true, preset: null };
-  if (config.pools && config.pools[name]) {
-    return { kind: "pool", driver: "pool", on: "combo", supportsImages: true, preset: config.pools[name] };
-  }
   const preset = config.aliases && config.aliases[name];
   if (!preset) return { kind: "unknown", driver: null, on: "local", supportsImages: true, preset: null };
   const driver = config.connections?.[preset.connection]?.driver || null;
@@ -64,29 +68,35 @@ export function aliasInfo(config, name) {
   };
 }
 
-export function availableModels(config) {
-  const models = Object.keys(config?.aliases || {}).sort();
-  const pools = Object.keys(config?.pools || {}).sort();
-  return { models, pools, all: [...models, ...pools] };
+export function preferredModel() {
+  try {
+    return globalThis.localStorage?.getItem(STORAGE_MODEL_KEY) ?? globalThis.sessionStorage?.getItem(STORAGE_MODEL_KEY) ?? null;
+  } catch {
+    return null;
+  }
 }
 
-export function pickInitialModel(config, turns = []) {
-  const { all } = availableModels(config);
-  const lastModel = [...turns].reverse().find((t) => t.model && all.includes(t.model))?.model;
-  if (lastModel) return lastModel;
-  try {
-    const saved = globalThis.sessionStorage?.getItem(STORAGE_MODEL_KEY);
-    if (saved && all.includes(saved)) return saved;
-  } catch {
-    // Ignore storage errors.
-  }
-  return all[0] || "";
+export function selectionInfo({ config, selection, catalog }) {
+  const model = findModel(catalog, selection.model);
+  const aliasName = selection.mode === "alias" ? selection.alias : null;
+  const alias = catalog.aliases?.find(({ name }) => name === aliasName);
+  const info = aliasInfo(config, aliasName);
+  const driver = model?.driver ?? alias?.driver ?? info.driver;
+  return { ...info, driver, supportsImages: !IMAGE_UNSUPPORTED_DRIVERS.has(driver) };
 }
 
 export function savePreferredModel(name) {
   try {
-    if (name) globalThis.sessionStorage?.setItem(STORAGE_MODEL_KEY, name);
+    if (name) (globalThis.localStorage ?? globalThis.sessionStorage)?.setItem(STORAGE_MODEL_KEY, name);
   } catch {
     // Ignore storage errors.
   }
+}
+
+
+export function runTargetLabel(target, catalog) {
+  if (!target?.model_ref) return null;
+  const model = findModel(catalog, target.model_ref);
+  const label = model ? modelLabel(model) : target.model_ref;
+  return target.combo ? `${target.combo} → ${label}` : label;
 }

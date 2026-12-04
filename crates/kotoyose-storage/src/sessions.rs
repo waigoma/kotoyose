@@ -19,7 +19,7 @@ pub use resume_key::ResumeKey;
 mod session_delete;
 #[path = "session_settings.rs"]
 mod session_settings;
-pub use session_settings::SessionSettings;
+pub use session_settings::{RecentFolder, SessionSettings, SessionSettingsPatch};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -102,6 +102,7 @@ pub struct SessionSummary {
     pub last_seen_at: DateTime<Utc>,
     pub total_tokens_in: i64,
     pub total_tokens_out: i64,
+    pub project: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionDetail {
@@ -144,6 +145,8 @@ pub struct SessionRecord {
 #[derive(Default)]
 struct Memory {
     settings: BTreeMap<String, SessionSettings>,
+    /// 会話ごとの cwd が最後に変わった時刻 (メモリ版の recent_folders 用)。PostgreSQL の cwd_used_at に相当し、設定行と同時に削除する。
+    cwd_changed_at: BTreeMap<String, DateTime<Utc>>,
     interactions: Vec<InteractionRecord>,
     titles: BTreeMap<String, String>,
     sessions: BTreeMap<String, SessionRecord>,
@@ -174,6 +177,10 @@ impl SessionRepository {
             pool: pool.into(),
             ..Self::default()
         }
+    }
+    /// 同じ接続先を共有する他のリポジトリ (projects・tags) が使う。
+    pub(crate) fn storage(&self) -> &StoragePool {
+        &self.pool
     }
     async fn records(&self) -> Result<Vec<InteractionRecord>> {
         if let Some(pool) = self.pool.postgres() {
@@ -561,6 +568,7 @@ impl SessionRepository {
         let last = &rows[rows.len() - 1];
         let key = first.conversation_key.clone().unwrap_or_default();
         let custom = self.get_session_title(&key).await?;
+        let project = self.get_session_settings(&key).await?.project;
         let native = rows.iter().rev().find_map(|r| {
             r.metadata
                 .get("session_title")
@@ -592,6 +600,7 @@ impl SessionRepository {
                 .iter()
                 .map(|r| i64::from(r.tokens_out.unwrap_or(0)))
                 .sum(),
+            project,
         })
     }
     /// キー指定時は集計・検索の両方をそのキーだけに限定する。None は管理用の全件一覧。

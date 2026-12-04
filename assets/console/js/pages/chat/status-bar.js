@@ -109,6 +109,8 @@ export function mountStatusBar() {
   });
 
   function update(metrics) {
+    // A new chat has nothing to count yet: the bar appears with the first turn.
+    node.hidden = !metrics.turnCount;
     const items = buildStatusItems(metrics);
     const children = [];
     items.forEach((item, index) => {

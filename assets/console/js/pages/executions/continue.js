@@ -9,11 +9,10 @@ import { conversationHref } from "./routes.js";
 function modelChoices(config) {
   return [...new Set([
     ...Object.keys((config && config.aliases) || {}),
-    ...Object.keys((config && config.pools) || {}),
   ])].sort();
 }
 
-/** `null` when the config has no alias or pool to continue on. */
+/** `null` when the config has no alias to continue on. */
 export function continuePanel(source, config, isAlive) {
   const models = modelChoices(config);
   if (!models.length) return null;

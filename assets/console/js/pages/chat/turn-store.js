@@ -311,6 +311,7 @@ export const turnStore = {
     const record = createTurnRecord({
       conversationKey,
       model: body?.model || null,
+      project: body?.selection?.project ?? null,
       title,
       prompt,
       attachments,
@@ -400,6 +401,7 @@ export const turnStore = {
         conversation_key: key,
         title: rec.title || fallbackTitle,
         model: rec.resolvedModel || rec.model || null,
+        ...(rec.project && { project: rec.project }),
         last_seen_at: typeof rec.startedAt === "number" ? new Date(rec.startedAt).toISOString() : null,
         live_status: live ? rec.status : null,
         is_active: live,

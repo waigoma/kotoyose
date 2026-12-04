@@ -1,0 +1,974 @@
+// Library component pages (Models, Toolsets, Places): the Build nav order, the model list and its exact PUT body,
+// the toolset save, and the place form that hides isolation for a child machine.
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { beforeEach, test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { flush, installFakeDom } from "./support/fake-dom.mjs";
+
+installFakeDom();
+globalThis.requestAnimationFrame = (callback) => callback();
+globalThis.location = { hash: "", replace(hash) { this.hash = hash; } };
+
+const root = process.argv[2] || join(process.cwd(), "assets/console");
+const load = (module) => import(pathToFileURL(join(root, "js", module)));
+const { api, ApiError } = await load("core/api.js");
+const { el } = await load("core/dom.js");
+const { resetTagViews } = await load("components/entity-page.js");
+beforeEach(resetTagViews);
+const { destroyPeek } = await load("components/peek.js");
+const { NAV_GROUPS, renderSidebar } = await load("components/nav.js");
+const { renderModels } = await load("pages/models/index.js");
+const { renderToolsets } = await load("pages/toolsets/index.js");
+const { renderPlaces } = await load("pages/places/index.js");
+const { renderAliases } = await load("pages/aliases/index.js");
+const { renderPrompts } = await load("pages/prompts/index.js");
+const { usageByRef } = await load("core/references.js");
+
+const panel = () => document.body.all("aside")[0];
+const button = (label, rootNode = panel()) => {
+  const found = rootNode.all("button").find((node) => node.textContent === label);
+  assert.ok(found, `Missing button: ${label}`);
+  return found;
+};
+const control = (label, rootNode = panel()) => {
+  const found = [...rootNode.all("input"), ...rootNode.all("textarea"), ...rootNode.all("select")]
+    .find((node) => node.attributes["aria-label"] === label);
+  assert.ok(found, `Missing control: ${label}`);
+  return found;
+};
+const composeModel = () => panel().all("select").find((node) => node.getAttribute("aria-label") === "Model");
+const buttonsNamed = (label, rootNode = panel()) => rootNode.all("button").filter((node) => node.textContent === label);
+const type = async (node, value) => {
+  node.value = value;
+  await node.fire("input", { bubbles: true });
+};
+const submit = () => panel().all("form")[0].fire("submit", { preventDefault() {} });
+
+async function mount(render, config, rest, { catalog = componentCatalog, children = [], query, refresh = async () => {} } = {}) {
+  destroyPeek();
+  api.componentsCatalog = async () => catalog;
+  api.children = async () => ({ children });
+  api.models = async () => ({ models: config.models || {} });
+  const main = el("main");
+  document.body.replaceChildren(main);
+  await render(main, { config, rest, query, refresh, notice: null });
+  return main;
+}
+
+// What GET /admin/components/catalog returns for the fixtures below (only the fields these pages read).
+const componentCatalog = {
+  presets: [
+    { id: "read-only", label: "Read only" },
+    { id: "edit-auto", label: "Auto edit, no commands" },
+    { id: "ask-all", label: "Ask for everything but reads" },
+  ],
+  default_preset: "edit-auto",
+  effort_steps: { claude: ["low", "medium", "high", "max"], codex: ["none", "low", "high"], openai: [], acp: [] },
+  models: [
+    {
+      model_ref: "openrouter/openai/gpt-x", label: "Sol", provider: "openrouter", description: null, driver: "claude", model: "openai/gpt-x", sources: ["bundled", "api", "config"],
+      effort: "medium", efforts: ["low", "high"], context_window: 200000,
+      places: { local: { connection: "claude-cli" }, win: { error: "no connection for model 'sol' on place 'win'" } },
+    },
+  ],
+  toolsets: [],
+  places: [
+    { name: "home", on: "host", isolation: "isolated", cwd: "/work", roots: ["/work"], browse: "host" },
+    { name: "win-work", on: "child:win", cwd: "C:/work", roots: [], browse: "none" },
+  ],
+  aliases: [
+    { name: "reviewer", form: "compose", compose: { model: "openrouter/openai/gpt-x", toolset: "dev", place: "win-work" }, approval_preset: null },
+    { name: "plain", form: "flat", compose: null, place: "local" },
+  ],
+};
+
+const modelConfig = {
+  connections: { "claude-cli": { driver: "claude", provider: "claude" } },
+  models: {
+    "openrouter/openai/gpt-x": { label: "openrouter/openai/gpt-x", effort: "medium", efforts: ["low", "high"], context_window: 200000, connections: ["claude-cli"] },
+  },
+};
+
+test("sidebar follows the regrouped menu order", () => {
+  assert.deepEqual(NAV_GROUPS.map(({ label, items }) => [label, items.map(({ label }) => label)]), [
+    [undefined, ["Dashboard", "Chat"]],
+    ["Models", ["Providers", "Models", "Combos"]],
+    ["Agents", ["Aliases", "Toolsets"]],
+    ["Library", ["Prompts", "Skills", "MCPs", "Sources"]],
+    ["Machines", ["Host", "Children", "Places"]],
+    ["Monitor", ["Usage", "Imports", "Executions"]],
+    ["Settings", ["Endpoint", "Secrets", "Limits"]],
+  ]);
+  const sidebar = renderSidebar({ current: "machine", config: modelConfig, counts: {} });
+  assert.equal(sidebar.all("a").find((link) => link.getAttribute("data-nav") === "models").textContent, "Models");
+  assert.equal(sidebar.all("a").find((link) => link.textContent === "Host").getAttribute("href"), "#/machine");
+});
+
+test("the legacy engines route redirects to models", async () => {
+  const app = el("div", { id: "app" });
+  document.body.replaceChildren(app);
+  globalThis.location.hash = "#/engines";
+  const previous = window.addEventListener;
+  window.addEventListener = () => {};
+  api.config = async () => ({});
+  api.session = async () => ({});
+  await load("main.js");
+  await flush();
+  window.addEventListener = previous;
+  assert.equal(globalThis.location.hash, "#/models");
+});
+
+test("models_page_lists_and_saves: the list shows each model and the PUT body is exact", async () => {
+  const puts = [];
+  const refreshes = [];
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, modelConfig, [], { refresh: async (options) => refreshes.push(options) });
+  const row = document.body.all("a").find((node) => node.className === "row model-row");
+  assert.equal(row.all("span").find((node) => node.className === "row-title").textContent, "Sol");
+  assert.equal(row.all("span").find((node) => node.className === "mono model-id").textContent, "openai/gpt-x");
+
+  await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { refresh: async (options) => refreshes.push(options) });
+  await type(control("Label"), "Sol");
+  await type(control("Context window"), "300000");
+  control("Default effort").value = "high";
+  await submit();
+  assert.deepEqual(puts, [["openrouter/openai/gpt-x", {
+    label: "Sol",
+    description: null,
+    effort: "high",
+    efforts: ["low", "high"],
+    context_window: 300000,
+    connections: ["claude-cli"],
+  }]]);
+  assert.deepEqual(refreshes, [{ notice: "Saved." }]);
+});
+
+test("models page: providers are headings with a count and each row lines up its facts in small marks", async () => {
+  // The server's order (newest of each family first, by price) stands: Opus before Haiku, not by name.
+  const catalog = { ...componentCatalog, models: [
+    { model_ref: "claude/opus", label: "Opus 5.5", provider: "claude", model: "claude-opus-5-5", sources: ["bundled"],
+      efforts: ["low", "medium", "high"], effort: "medium", cost: 4, price: { input: 4, output: 20 }, context_window: 1000000, places: {} },
+    { model_ref: "claude/haiku", label: "Haiku 5.5", provider: "claude", model: "claude-haiku-5-5", sources: ["api"],
+      cost: 1, price: { input: 0.1, output: 0.5 }, places: { local: { connection: "claude-cli" } } },
+    ...componentCatalog.models,
+  ] };
+  const main = await mount(renderModels, modelConfig, [], { catalog });
+  const sections = main.all("section").filter((node) => node.className === "tag-group");
+  assert.deepEqual(sections.map((node) => node.all("h3")[0].textContent), ["Claude2", "Openrouter1"]);
+  assert.equal(sections[0].all("span").find((node) => node.className === "group-count mono").textContent, "2");
+  const rows = main.all("a").filter((node) => node.className === "row model-row");
+  const cell = (row, name) => row.all("span").find((node) => node.className === `model-cell model-${name}`);
+  const [opus, haiku, sol] = rows;
+  assert.deepEqual(rows.map((row) => row.all("span")[1].textContent), ["Opus 5.5", "Haiku 5.5", "Sol"]);
+  assert.deepEqual(cell(opus, "efforts").all("span").map((node) => [node.textContent, node.className]),
+    [["low–high", "effort-range"], ["med", "effort-default"]], "the steps as one run, the default after it");
+  assert.equal(cell(sol, "efforts").textContent, "low · high", "two steps are named, not ranged");
+  assert.equal(cell(opus, "efforts").getAttribute("title"), "Efforts: Low, Medium (default), High");
+  assert.equal(cell(opus, "context").textContent, "1M");
+  assert.equal(cell(sol, "context").textContent, "200k");
+  assert.equal(cell(haiku, "context").textContent, "", "an unknown window leaves the column empty");
+  const costPart = (row, name) => cell(row, "cost").all("span").find((node) => node.className === name);
+  assert.equal(costPart(opus, "cost-on").textContent, "$$$$");
+  assert.equal(costPart(opus, "cost-off").textContent, "$", "four of five steps lit");
+  assert.equal(costPart(opus, "cost-tier").getAttribute("title"), "Cost: 4 of 5");
+  assert.equal(costPart(opus, "cost-price").textContent, "$4 / $20");
+  assert.equal(costPart(opus, "cost-price").getAttribute("title"), "per 1M tokens, input / output");
+  assert.equal(costPart(haiku, "cost-price").textContent, "$0.10 / $0.50");
+  assert.equal(costPart(haiku, "cost-on").textContent, "$");
+  assert.equal(cell(sol, "cost").textContent, "", "no tier and no price leave the column empty");
+  assert.deepEqual(cell(sol, "sources").all("span").map((node) => node.textContent), ["Bundled", "API", "Config"]);
+  assert.equal(cell(sol, "sources").all("span")[2].className, "source-badge is-config");
+  const places = cell(sol, "places").all("span").filter((node) => node.className === "place-state");
+  assert.deepEqual(places.map((node) => node.getAttribute("title")), ["local: via claude-cli", "win: no connection for model 'sol' on place 'win'"]);
+  assert.deepEqual(places.map((node) => node.all("span")[0].className), ["dot positive", "dot negative"]);
+  assert.equal(cell(opus, "places").textContent, "No place");
+  assert.equal(main.all("a").find((node) => node.textContent === "Add model").className, "btn btn-primary", "like New alias");
+  assert.equal(button("Refresh list", main).className, "btn");
+  const head = main.all("div").find((node) => node.className === "model-row model-head");
+  assert.deepEqual(head.children.map((node) => node.textContent), ["Model", "Efforts", "Context", "Cost", "Source", "Runs on"],
+    "one heading row on the rows' columns");
+  assert.equal(main.all("h2").find((node) => node.textContent === "All models"), undefined, "the groups carry the counts");
+});
+
+test("models page: without any context window the column goes", async () => {
+  const catalog = { ...componentCatalog, models: componentCatalog.models.map(({ context_window: _, ...model }) => model) };
+  const main = await mount(renderModels, modelConfig, [], { catalog });
+  const head = main.all("div").find((node) => node.className === "model-row no-context model-head");
+  assert.deepEqual(head.children.map((node) => node.textContent), ["Model", "Efforts", "Cost", "Source", "Runs on"]);
+  const rows = main.all("a").filter((node) => node.className === "row model-row no-context");
+  assert.ok(rows.length);
+  assert.ok(rows.every((row) => !row.all("span").some((node) => node.className === "model-cell model-context")));
+});
+
+test("toolset_form_saves_its_fields", async () => {
+  const puts = [];
+  api.putToolset = async (...args) => puts.push(args);
+  const config = {
+    prompts: { house: { description: "House" } },
+    mcps: { git: { type: "stdio", command: "git" } },
+    skills: {},
+    aliases: {},
+    toolsets: {
+      dev: { description: "Dev tools", prompts: ["house"], mcps: ["git"], skills: [], skills_mode: "inline", delegates: [], approval: "ask-all" },
+    },
+  };
+  await mount(renderToolsets, config, ["dev"]);
+  const delegation = panel().all("details").find((node) => node.all("summary")[0].textContent === "Lets this toolset hand work to other aliases");
+  assert.ok(delegation);
+  assert.equal(delegation.getAttribute("open"), null);
+  await type(control("Description"), "Dev tools v2");
+  control("Default approval preset").value = "read-only";
+  await submit();
+  assert.deepEqual(puts, [["dev", {
+    description: "Dev tools v2",
+    prompts: ["house"],
+    mcps: ["git"],
+    skills: [],
+    skills_mode: "inline",
+    delegates: [],
+    approval: "read-only",
+  }]]);
+});
+
+test("place_form_child_hides_isolation: isolation is offered for the host only", async () => {
+  const puts = [];
+  api.putPlace = async (...args) => puts.push(args);
+  const config = {
+    places: {
+      "win-work": { on: "child:win", cwd: "C:/work", roots: [] },
+      home: { on: "host", isolation: "isolated", cwd: "/work", roots: ["/work"] },
+    },
+  };
+  const children = [{ name: "win" }];
+
+  await mount(renderPlaces, config, ["win-work"], { children });
+  const machine = control("Machine");
+  assert.equal(machine.value, "child:win");
+  const isolation = control("Isolation");
+  assert.equal(isolation.parent.hidden, true, "a child machine has no isolation choice");
+  await submit();
+  assert.deepEqual(puts.at(-1), ["win-work", { on: "child:win", cwd: "C:/work", roots: [], description: null }],
+    "a child place saves without isolation");
+
+  await mount(renderPlaces, config, ["home"], { children });
+  assert.equal(control("Isolation").parent.hidden, false);
+  assert.equal(control("Isolation").value, "isolated");
+  control("Machine").value = "child:win";
+  await control("Machine").fire("change", {});
+  assert.equal(control("Isolation").parent.hidden, true, "switching to a child hides isolation again");
+  control("Machine").value = "host";
+  await control("Machine").fire("change", {});
+  assert.equal(control("Isolation").parent.hidden, false, "switching back to the host shows it");
+});
+
+const keydown = (name) => ({ key: name, preventDefault() {}, stopPropagation() {} });
+const withClass = (rootNode, name) => {
+  const found = [];
+  const walk = (node) => {
+    if (String(node.className ?? "").split(" ").includes(name)) found.push(node);
+    node.children.forEach(walk);
+  };
+  walk(rootNode);
+  return found;
+};
+const placeConfig = {
+  places: {
+    home: { on: "host", isolation: "isolated", cwd: "/work", roots: ["/work"] },
+    "win-work": { on: "child:win", cwd: "C:/work", roots: [] },
+  },
+};
+const folderTree = (calls) => async (place, path = null) => {
+  calls.push([place, path]);
+  if (path === null) return { path: null, parent: null, directories: [{ name: "work", path: "/work" }], truncated: false };
+  if (path === "/work") return { path: "/work", parent: null, directories: [{ name: "api", path: "/work/api" }], truncated: false };
+  return { path, parent: "/work", directories: [], truncated: false };
+};
+
+test("place roots: Browse… narrows a root through the place's folder API", async () => {
+  const puts = [];
+  const calls = [];
+  api.putPlace = async (...args) => puts.push(args);
+  api.placeFolders = folderTree(calls);
+
+  await mount(renderPlaces, placeConfig, ["home"]);
+  assert.equal(buttonsNamed("Browse…").length, 1, "the host place can browse");
+  buttonsNamed("Browse…")[0].click();
+  await flush();
+  buttonsNamed("apiDirectory")[0].click();
+  await flush();
+  button("Choose this directory").click();
+  await flush();
+  button("+ add").click();
+  await submit();
+  assert.deepEqual(calls, [["home", "/work"], ["home", "/work/api"]], "the picker opens at the typed root");
+  assert.deepEqual(puts.at(-1), ["home", { on: "host", isolation: "isolated", cwd: "/work", roots: ["/work/api"], description: null }],
+    "the chosen folder replaces the root and the empty row is dropped");
+});
+
+test("place roots: the folder picker keeps the shared picker's keyboard, status and layout", async () => {
+  const calls = [];
+  api.placeFolders = async (place, path = null) => {
+    calls.push([place, path]);
+    if (path === "/work") return { path, parent: null, directories: [{ name: "api", path: "/work/api" }, { name: "web", path: "/work/web" }], truncated: true };
+    return { path, parent: "/work", directories: [], truncated: false };
+  };
+  const main = await mount(renderPlaces, placeConfig, ["home"]);
+  const browse = buttonsNamed("Browse…")[0];
+  assert.equal(browse.getAttribute("aria-label"), "Browse server paths for Root 1", "the host's Browse names where the folders are");
+  const row = withClass(panel(), "path-picker-row")[0];
+  assert.equal(row.children.length, 2, "a row keeps the two-column grid: picker and Remove");
+  assert.equal(row.children[1].textContent, "Remove");
+
+  let pending;
+  const gate = new Promise((resolve) => { pending = resolve; });
+  const original = api.placeFolders;
+  api.placeFolders = async (...args) => { await gate; return original(...args); };
+  await browse.fire("click");
+  assert.equal(browse.getAttribute("aria-expanded"), "true");
+  assert.match(panel().textContent, /Loading…/);
+  pending();
+  await flush();
+  assert.equal(document.activeElement, button("Choose this directory"), "focus moves into the list");
+  assert.match(panel().textContent, /truncated/i, "a truncated listing says so");
+  const section = panel().all("section")[0];
+  await section.fire("keydown", keydown("ArrowDown"));
+  assert.equal(document.activeElement, buttonsNamed("apiDirectory")[0]);
+  await section.fire("keydown", keydown("ArrowDown"));
+  assert.equal(document.activeElement, buttonsNamed("webDirectory")[0]);
+  await buttonsNamed("webDirectory")[0].fire("click");
+  await flush();
+  assert.match(panel().textContent, /This directory is empty\./);
+  await section.fire("keydown", keydown("Escape"));
+  assert.equal(section.hidden, true);
+  assert.equal(browse.getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement, browse);
+  await browse.fire("click");
+  await flush();
+  await browse.fire("click");
+  assert.equal(section.hidden, true, "Browse… toggles the panel");
+  assert.ok(main.isConnected);
+});
+
+test("place roots: a child place with browse child offers Browse…, one that cannot browse says why", async () => {
+  api.placeFolders = folderTree([]);
+  const withBrowse = (browse) => ({
+    ...componentCatalog,
+    places: [{ name: "win-work", on: "child:win", cwd: "C:/work", roots: ["C:/work"], browse }],
+  });
+  const config = { places: { "win-work": { on: "child:win", cwd: "C:/work", roots: ["C:/work"] } } };
+  await mount(renderPlaces, config, ["win-work"], { catalog: withBrowse("child") });
+  assert.equal(buttonsNamed("Browse…").length, 1, "a child that can list folders offers Browse…");
+
+  await mount(renderPlaces, config, ["win-work"], { catalog: withBrowse("child_offline") });
+  assert.equal(buttonsNamed("Browse…").length, 0);
+  assert.match(panel().textContent, /Child is offline/, "the reason is shown as a hint");
+  assert.equal(buttonsNamed("+ add").length, 1);
+
+  await mount(renderPlaces, placeConfig, ["win-work"]);
+  assert.equal(buttonsNamed("Browse…").length, 0, "a place that cannot browse offers no folder picker");
+  assert.equal(buttonsNamed("+ add").length, 1);
+});
+
+test("places page: a failed children request is shown with the server's text and the form stays usable", async () => {
+  const puts = [];
+  api.putPlace = async (...args) => puts.push(args);
+  await mount(renderPlaces, placeConfig, ["home"]);
+  api.children = async () => { throw new Error("children are unavailable: 503"); };
+  const main = el("main");
+  document.body.replaceChildren(main);
+  destroyPeek();
+  await renderPlaces(main, { config: placeConfig, rest: ["home"], refresh: async () => {}, notice: null });
+  assert.match(document.body.textContent, /children are unavailable: 503/);
+  assert.equal(control("Machine").value, "host", "the machine choice still offers Host");
+  await submit();
+  assert.equal(puts.length, 1);
+});
+
+test("component pages: a catalog failure shows the notice and keeps the form usable", async () => {
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  destroyPeek();
+  api.componentsCatalog = async () => { throw new Error("catalog down: 500"); };
+  api.models = async () => ({ models: modelConfig.models });
+  api.children = async () => ({ children: [] });
+  const main = el("main");
+  document.body.replaceChildren(main);
+  await renderModels(main, { config: modelConfig, rest: ["openrouter/openai/gpt-x"], refresh: async () => {}, notice: null });
+  assert.match(document.body.textContent, /Could not load the component catalog: catalog down: 500/);
+  await type(control("Label"), "Sol 2");
+  await submit();
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0][1].effort, "medium", "the saved effort survives without catalog steps");
+  assert.deepEqual(puts[0][1].efforts, ["low", "high"]);
+});
+
+test("model places matrix: the server's reason is shown verbatim", async () => {
+  await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"]);
+  assert.match(panel().textContent, /no connection for model 'sol' on place 'win'/);
+  assert.match(panel().textContent, /via claude-cli/);
+});
+
+test("toolset form: empty collections say Nothing defined yet and the skills modes read like the alias form", async () => {
+  await mount(renderToolsets, { toolsets: { dev: {} } }, ["dev"]);
+  assert.equal(panel().textContent.split("Nothing defined yet.").length - 1, 4, "prompts, MCPs, skills and delegates are empty");
+  const modes = control("Skills mode").children.map((option) => option.textContent);
+  assert.deepEqual(modes, ["Index (name, description, path; agent reads on demand)", "Inline (inject SKILL.md body)"]);
+});
+
+test("used by: the compose aliases link to their editors through the shared renderer", async () => {
+  await mount(renderPlaces, { places: { "win-work": { on: "child:win", roots: [] } } }, ["win-work"]);
+  assert.match(panel().textContent, /Used by/);
+  assert.ok(panel().all("a").some((link) => link.attributes.href === "#/aliases/reviewer"));
+});
+
+// The catalog the alias form reads: presets, surfaces and approval modes, the effort steps by driver, and the names a
+// compose alias picks from.
+const aliasCatalog = {
+  ...componentCatalog,
+  surfaces: ["read", "write", "full"],
+  approval_modes: ["auto", "client"],
+  toolsets: [{ name: "dev" }],
+  places: [{ name: "home", on: "host" }, { name: "win-work", on: "child:win" }],
+  effort_steps: { claude: ["low", "medium", "high", "max"] },
+};
+const aliasConfig = {
+  connections: { "claude-cli": { driver: "claude", provider: "claude" } },
+  models: modelConfig.models,
+  toolsets: { dev: {} },
+  places: placeConfig.places,
+  prompts: {},
+  skills: {},
+  mcps: {},
+  pools: {},
+  aliases: {
+    plain: { connection: "claude-cli", model: "m", place: "local" },
+    reviewer: { compose: { model: "openrouter/openai/gpt-x", toolset: "dev", place: "win-work" }, description: "Reviews", timeout_seconds: 90 },
+  },
+};
+async function mountAlias(config, rest, { catalog = aliasCatalog, children = [] } = {}) {
+  destroyPeek();
+  api.componentsCatalog = async () => catalog;
+  api.children = async () => ({ children });
+  api.models = async () => ({ models: config.models || {} });
+  const main = el("main");
+  document.body.replaceChildren(main);
+  await renderAliases(main, { config, rest, refresh: async () => {}, notice: null });
+  return main;
+}
+
+test("alias_form_compose_mode_saves_compose_only: Compose from parts saves the reference and the shared fields", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias(aliasConfig, ["new"]);
+  button("Compose from parts").click();
+  await flush();
+  assert.equal(button("Compose from parts").getAttribute("aria-pressed"), "true");
+  assert.equal(control("Model").parent.hidden, true, "flat-only controls are hidden in Compose mode");
+  await type(control("Name"), "lead");
+  composeModel().value = "openrouter/openai/gpt-x";
+  control("Named place").value = "win-work";
+  control("Toolset").value = "dev";
+  await type(control("Description"), "Lead reviewer");
+  await type(control("Timeout (seconds)"), "45");
+  await submit();
+  assert.deepEqual(writes, [["lead", {
+    compose: { model: "openrouter/openai/gpt-x", place: "win-work", toolset: "dev" },
+    description: "Lead reviewer",
+    timeout_seconds: 45,
+    fixed_conversation_key: null,
+  }]]);
+});
+
+test("alias_form_flat_mode_saves_the_flat_body_with_the_catalog_preset", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias(aliasConfig, ["plain"]);
+  assert.equal(button("Flat").getAttribute("aria-pressed"), "true");
+  const preset = control("Approval preset");
+  assert.deepEqual(preset.children.map((option) => option.textContent), ["Default (edit-auto)", "Read only", "Auto edit, no commands", "Ask for everything but reads"]);
+  assert.deepEqual(control("Surface").children.map((option) => option.value), ["read", "write", "full"], "surface choices come from the catalog");
+  preset.value = "read-only";
+  await submit();
+  assert.deepEqual(writes, [["plain", {
+    connection: "claude-cli",
+    model: "m",
+    description: null,
+    reasoning_effort: null,
+    place: "local",
+    surface: "read",
+    approval: "auto",
+    approval_preset: "read-only",
+    cwd: null,
+    allow_cwd_override: false,
+    cwd_allowed_roots: [],
+    prompts: [],
+    skills: [],
+    skills_mode: "index",
+    mcps: [],
+    delegates: [],
+    timeout_seconds: null,
+    fixed_conversation_key: null,
+    bare: false,
+  }]]);
+});
+
+test("alias_form_opens_a_compose_alias_in_compose_mode", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias(aliasConfig, ["reviewer"]);
+  assert.equal(button("Compose from parts").getAttribute("aria-pressed"), "true");
+  assert.equal(composeModel().value, "openrouter/openai/gpt-x");
+  assert.equal(control("Toolset").value, "dev");
+  assert.equal(control("Named place").value, "win-work");
+  await submit();
+  assert.deepEqual(writes, [["reviewer", { compose: { model: "openrouter/openai/gpt-x", place: "win-work", toolset: "dev" }, description: "Reviews", timeout_seconds: 90, fixed_conversation_key: null }]]);
+});
+
+test("alias_form_keeps_the_saved_choices_when_the_catalog_fails_to_load", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  destroyPeek();
+  api.componentsCatalog = async () => { throw new Error("catalog down: 500"); };
+  api.models = async () => ({ models: modelConfig.models });
+  api.children = async () => ({ children: [] });
+  const main = el("main");
+  document.body.replaceChildren(main);
+  await renderAliases(main, { config: aliasConfig, rest: ["plain"], refresh: async () => {}, notice: null });
+  assert.match(document.body.textContent, /Could not load the component catalog: catalog down: 500/);
+  await submit();
+  assert.equal(writes.at(-1)[1].surface, "read", "the saved surface survives without the catalog");
+});
+
+const hiddenWithin = (node) => { for (let n = node; n; n = n.parent) if (n.hidden) return true; return false; };
+const formControls = () => ["input", "select", "textarea"].flatMap((tag) => panel().all(tag));
+
+test("alias_form_required_follows_the_mode: a hidden control is never required", async () => {
+  await mountAlias(aliasConfig, ["new"]);
+  assert.notEqual(control("Model").getAttribute("required"), null, "Flat requires Model");
+  button("Compose from parts").click();
+  await flush();
+  const hiddenRequired = formControls().filter((node) => hiddenWithin(node) && node.getAttribute("required") !== null);
+  assert.deepEqual(hiddenRequired, [], "the browser would refuse to submit over a hidden required control");
+  assert.equal(control("Model").getAttribute("required"), null);
+  button("Flat").click();
+  await flush();
+  assert.notEqual(control("Model").getAttribute("required"), null, "Model is required again in Flat");
+});
+
+test("alias_form_flat_compose_flat_keeps_typed_values and a new alias saves in Flat mode", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias(aliasConfig, ["new"]);
+  await type(control("Name"), "fresh");
+  await type(control("Model"), "claude-x");
+  await type(control("Description"), "Typed");
+  button("Compose from parts").click();
+  await flush();
+  button("Flat").click();
+  await flush();
+  assert.equal(control("Model").value, "claude-x");
+  assert.equal(control("Description").value, "Typed");
+  await submit();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][0], "fresh");
+  assert.equal(writes[0][1].model, "claude-x");
+  assert.equal(writes[0][1].description, "Typed");
+  assert.equal(writes[0][1].compose, undefined, "a Flat body carries no compose reference");
+});
+
+test("alias_form_effort_choices_follow_the_selected_connection", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const config = {
+    ...aliasConfig,
+    connections: { "claude-cli": { driver: "claude", provider: "claude" }, "codex-cli": { driver: "codex", provider: "codex" } },
+    aliases: { plain: { connection: "claude-cli", model: "m", place: "local", reasoning_effort: "max" } },
+  };
+  const catalog = { ...aliasCatalog, effort_steps: { claude: ["low", "medium", "high", "max"], codex: ["none", "low", "high"] } };
+  await mountAlias(config, ["plain"], { catalog });
+  const effort = control("Reasoning effort");
+  assert.deepEqual(effort.children.map((option) => option.value), ["", "low", "medium", "high", "max"]);
+  control("Connection").value = "codex-cli";
+  await control("Connection").fire("change");
+  assert.deepEqual(effort.children.map((option) => option.value), ["max", "", "none", "low", "high"],
+    "the new driver's steps are offered; the saved value the driver lacks stays visible so the user changes it");
+  assert.equal(effort.children[0].textContent, "max (not offered by codex)", "the stale choice says which driver lacks it");
+  effort.value = "high";
+  await control("Connection").fire("change");
+  assert.deepEqual(effort.children.map((option) => option.value), ["", "none", "low", "high"], "a value the driver offers is not a stale choice");
+  assert.equal(effort.value, "high");
+  await submit();
+  assert.equal(writes.at(-1)[1].reasoning_effort, "high");
+});
+
+test("place roots: the folder picker is titled after the place's machine and the roots keep their heading", async () => {
+  api.placeFolders = folderTree([]);
+  const config = { places: { "win-work": { on: "child:win", cwd: "C:/work", roots: ["C:/work"] } } };
+  const catalog = { ...componentCatalog, places: [{ name: "win-work", on: "child:win", cwd: "C:/work", roots: ["C:/work"], browse: "child" }] };
+  await mount(renderPlaces, config, ["win-work"], { catalog });
+  assert.ok(panel().all("section").some((node) => node.attributes["aria-label"] === "Folders on win"), "the picker names the Child");
+  assert.equal(buttonsNamed("Browse…")[0].getAttribute("aria-label"), "Browse folders on win for Root 1", "a Child's Browse names its machine");
+  assert.doesNotMatch(panel().textContent, /Server file browser/);
+  assert.match(panel().textContent, /Folders this place may use/);
+});
+
+test("used by: a compose alias counts for prompts through its expanded flat view", () => {
+  const config = {
+    aliases: {
+      plain: { prompts: ["house"] },
+      reviewer: { compose: { model: "openrouter/openai/gpt-x", place: "home" }, expanded: { prompts: ["house", "tone"] } },
+    },
+  };
+  assert.deepEqual(usageByRef(config, "prompts").get("house").models, ["plain", "reviewer"]);
+  assert.deepEqual(usageByRef(config, "prompts").get("tone").models, ["reviewer"]);
+});
+
+// Tags: GET /admin/tags answers `{ tags: { <kind>: { <name>: [tag] } } }`; PUT /admin/tags/{kind}/{name} answers the
+// normalized list the server stored, which the field shows as it comes back (no tag rules in the Console).
+const tagsAnswer = (tags) => async () => ({ tags });
+const toolsetOf = (extra = {}) => ({ description: "Dev", prompts: [], mcps: [], skills: [], skills_mode: "index", delegates: [], approval: "", ...extra });
+const rowHrefs = (rootNode, prefix) => rootNode.all("a")
+  .map((link) => link.attributes.href || "")
+  .filter((href) => href.startsWith(prefix) && href !== `${prefix}new`)
+  .map((href) => href.slice(prefix.length));
+
+test("tags_field_saves_via_put_tags: the entity is saved first, then its tags go through PUT /admin/tags/{kind}/{name}", async () => {
+  const saves = [];
+  const refreshes = [];
+  api.putToolset = async (name) => saves.push(["toolset", name]);
+  api.putTags = async (kind, name, tags) => {
+    saves.push(["tags", kind, name, tags]);
+    return { tags: tags.map((tag) => tag.toLowerCase()) };
+  };
+  api.tags = tagsAnswer({ toolset: { dev: ["prod"] } });
+  const config = { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  await mount(renderToolsets, config, ["dev"], { refresh: async (options) => refreshes.push(options) });
+  assert.equal(control("Tag 1").value, "prod", "the field starts from the server's tags");
+  button("+ add tag").click();
+  await type(control("Tag 2"), "DB");
+  await submit();
+  assert.deepEqual(saves, [["toolset", "dev"], ["tags", "toolset", "dev", ["prod", "DB"]]]);
+  assert.deepEqual(refreshes, [{ notice: "Saved." }]);
+  assert.equal(control("Tag 2").value, "db", "the field shows the tags the server stored, not what was typed");
+});
+
+test("tags_unavailable_never_clears_tags: when the tag list failed to load the field is read-only and no tag save is sent", async () => {
+  const puts = [];
+  api.putToolset = async () => {};
+  api.putTags = async (...args) => puts.push(args);
+  api.tags = async () => { throw new ApiError(0, "Could not reach the server."); };
+  await mount(renderToolsets, { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} }, ["dev"]);
+  assert.match(panel().textContent, /Tags could not be loaded: Could not reach the server\./);
+  assert.equal(buttonsNamed("+ add tag").length, 0, "no tag can be added while the list is unknown");
+  await submit();
+  assert.deepEqual(puts, [], "saving the toolset must not send an empty tag list over the stored one");
+});
+
+test("entity_list_filters_and_groups_by_tag: filter chips narrow the rows, Group by tag and the Tag sort rearrange them", async () => {
+  api.tags = tagsAnswer({ toolset: { alpha: ["prod", "db"], beta: ["prod"], gamma: [], delta: ["db"] } });
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf(), gamma: toolsetOf(), delta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  const main = await mount(renderToolsets, config, []);
+  const rows = () => rowHrefs(main, "#/toolsets/");
+  assert.deepEqual(rows(), ["alpha", "beta", "delta", "gamma"], "the list starts by name");
+
+  await button("prod", main).fire("click");
+  assert.deepEqual(rows(), ["alpha", "beta"], "a chip keeps the entries with that tag");
+  await button("db", main).fire("click");
+  assert.deepEqual(rows(), ["alpha"], "chips combine: every selected tag must be present");
+  await button("db", main).fire("click");
+  await button("prod", main).fire("click");
+  assert.deepEqual(rows(), ["alpha", "beta", "delta", "gamma"], "unselecting every chip shows the whole list");
+
+  await button("Group by tag", main).fire("click");
+  const groups = main.all("section").filter((node) => node.className === "tag-group");
+  assert.deepEqual(groups.map((node) => node.attributes["aria-label"]), ["db", "prod", "Untagged"], "one group per tag, untagged last");
+  assert.deepEqual(rowHrefs(groups[0], "#/toolsets/"), ["alpha", "delta"]);
+  assert.deepEqual(rowHrefs(groups[2], "#/toolsets/"), ["gamma"]);
+
+  await button("Group by tag", main).fire("click");
+  await button("Tag", main).fire("click");
+  assert.deepEqual(rows(), ["alpha", "delta", "beta", "gamma"], "the Tag sort orders by each entry's first tag; untagged last");
+  await button("Name", main).fire("click");
+  assert.deepEqual(rows(), ["alpha", "beta", "delta", "gamma"], "the Name sort goes back to the names");
+});
+
+test("tag_save_failure_shows_the_server_text_and_keeps_the_entity_saved", async () => {
+  const saves = [];
+  const refreshes = [];
+  api.putToolset = async (name) => saves.push(name);
+  api.putTags = async () => { throw new ApiError(422, "tag 'bad tag' is not allowed"); };
+  api.tags = tagsAnswer({ toolset: {} });
+  await mount(renderToolsets, { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} }, ["dev"],
+    { refresh: async (options) => refreshes.push(options) });
+  button("+ add tag").click();
+  await type(control("Tag 1"), "bad tag");
+  await submit();
+  assert.deepEqual(saves, ["dev"], "the toolset itself was saved");
+  assert.match(panel().textContent, /tag 'bad tag' is not allowed/, "the server's text is shown");
+  assert.deepEqual(refreshes, [], "the page is not re-rendered, so the tags can be corrected and saved again");
+});
+
+test("tags follow a library rename: the entry is renamed first, then its tags are saved under the new name", async () => {
+  const calls = [];
+  api.libraryList = async () => ({ storage: "postgres", items: {} });
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "managed", description: "Notes", storage: "postgres", exists: true, content: "x" });
+  api.putPrompt = async () => {};
+  api.renameLibraryEntry = async (kind, from, to) => { calls.push(["rename", kind, from, to]); };
+  api.putTags = async (kind, name, tags) => { calls.push(["tags", kind, name, tags]); return { tags }; };
+  api.tags = tagsAnswer({ prompt: { notes: ["house"] } });
+  await mount(renderPrompts, { prompts: { notes: { description: "Notes" } }, skills: {}, aliases: {} }, ["notes"]);
+  await type(control("Name"), "house-notes");
+  button("+ add tag").click();
+  await type(control("Tag 2"), "review");
+  await submit();
+  assert.deepEqual(calls, [
+    ["rename", "prompts", "notes", "house-notes"],
+    ["tags", "prompt", "house-notes", ["house", "review"]],
+  ]);
+  assert.equal(location.hash, "#/prompts/house-notes");
+});
+
+test("a failed tag save after a rename keeps the new name: the retry does not rename again", async () => {
+  const calls = [];
+  let failTags = true;
+  api.libraryList = async () => ({ storage: "postgres", items: {} });
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "managed", description: "Notes", storage: "postgres", exists: true, content: "x" });
+  api.putPrompt = async (name) => { calls.push(["put", name]); };
+  api.renameLibraryEntry = async (kind, from, to) => { calls.push(["rename", from, to]); };
+  api.putTags = async (kind, name) => {
+    calls.push(["tags", name]);
+    if (failTags) throw new ApiError(422, "tag 'x' is not allowed");
+    return { tags: [] };
+  };
+  api.tags = tagsAnswer({ prompt: { notes: [] } });
+  await mount(renderPrompts, { prompts: { notes: { description: "Notes" } }, skills: {}, aliases: {} }, ["notes"]);
+  location.hash = "";
+  await type(control("Name"), "house-notes");
+  button("+ add tag").click();
+  await type(control("Tag 1"), "x");
+  await submit();
+  assert.match(panel().textContent, /tag 'x' is not allowed/);
+  failTags = false;
+  await submit();
+  assert.deepEqual(calls, [
+    ["rename", "notes", "house-notes"],
+    ["tags", "house-notes"],
+    ["tags", "house-notes"],
+  ], "the entry is renamed once; the retry saves the tags under the name it already has");
+  assert.equal(location.hash, "#/prompts/house-notes", "the retry moves the page to the new name");
+});
+
+test("tag_chips_wrap_and_multi_select: chips sit in a wrapping .chips row; only the Name/Tag sort is a seg-group", async () => {
+  api.tags = tagsAnswer({ toolset: { alpha: ["prod", "db"], beta: ["prod"] } });
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  const main = await mount(renderToolsets, config, []);
+  const row = main.all("div").find((node) => node.attributes["aria-label"] === "Filter by tag");
+  assert.ok(row.className.split(" ").includes("chips"), "the filter chips use the wrapping chips row");
+  assert.ok(!row.className.includes("seg-group"));
+  assert.deepEqual(row.all("button").map((node) => node.textContent), ["db", "prod"]);
+  const groups = main.all("div").filter((node) => node.className.split(" ").includes("seg-group"));
+  assert.deepEqual(groups.map((node) => node.attributes["aria-label"]), ["Sort by"], "seg-group stays for the sort only");
+  await button("prod", main).fire("click");
+  await button("db", main).fire("click");
+  assert.deepEqual(row.all("button").map((node) => node.getAttribute("aria-pressed")), ["true", "true"], "chips multi-select");
+});
+
+test("tag_view_survives_opening_an_entry: the filter, grouping and sort come back after the page redraws", async () => {
+  api.tags = tagsAnswer({ toolset: { alpha: ["prod", "db"], beta: ["prod"], gamma: [], delta: ["db"] } });
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf(), gamma: toolsetOf(), delta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  let main = await mount(renderToolsets, config, []);
+  await button("prod", main).fire("click");
+  assert.match(main.textContent, /2 of 4/, "a filtered list says how many of the entries it shows");
+  main = await mount(renderToolsets, config, ["beta"]);
+  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta"], "the list behind the panel stays filtered");
+  assert.equal(button("prod", main).getAttribute("aria-pressed"), "true");
+  main = await mount(renderToolsets, config, []);
+  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta"], "closing the panel keeps the filter");
+  await button("Group by tag", main).fire("click");
+  await button("Tag", main).fire("click");
+  main = await mount(renderToolsets, config, ["beta"]);
+  assert.equal(button("Group by tag", main).getAttribute("aria-pressed"), "true");
+  assert.equal(button("Tag", main).getAttribute("aria-pressed"), "true");
+  await button("Group by tag", main).fire("click");
+  await button("Name", main).fire("click");
+  await button("prod", main).fire("click");
+  main = await mount(renderToolsets, config, []);
+  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta", "delta", "gamma"]);
+});
+
+test("a_saved_filter_without_tags_resets: when no tags of the kind remain, the list is not left filtered with no chip to undo it", async () => {
+  api.tags = tagsAnswer({ toolset: { alpha: ["prod"], beta: [] } });
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  let main = await mount(renderToolsets, config, []);
+  await button("prod", main).fire("click");
+  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha"]);
+  api.tags = tagsAnswer({ toolset: { alpha: [], beta: [] } });
+  main = await mount(renderToolsets, config, []);
+  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta"], "with no tags left the saved filter is dropped");
+  api.tags = tagsAnswer({ toolset: { alpha: ["prod"], beta: [] } });
+  main = await mount(renderToolsets, config, []);
+  assert.equal(button("prod", main).getAttribute("aria-pressed"), "false", "the dropped filter does not come back");
+});
+
+test("alias_tags_field_saves_after_the_alias: new aliases start empty and the field follows Advanced", async () => {
+  const calls = [];
+  api.putAlias = async (name) => calls.push(["alias", name]);
+  api.putTags = async (kind, name, tags) => { calls.push(["tags", kind, name, tags]); return { tags }; };
+  api.tags = tagsAnswer({ alias: { plain: ["fast"], reviewer: ["slow"] } });
+  await mountAlias(aliasConfig, ["new"]);
+  assert.equal(buttonsNamed("+ add tag").length, 1);
+  assert.equal(panel().all("input").filter((node) => /^Tag \d/.test(node.attributes["aria-label"] || "")).length, 0, "a new alias starts without tags");
+  const text = panel().textContent;
+  assert.ok(text.indexOf("Tags") > text.indexOf("Advanced"), "Tags comes after Advanced");
+  await type(control("Name"), "fresh");
+  control("Model").value = "m";
+  button("+ add tag").click();
+  await type(control("Tag 1"), "new");
+  await submit();
+  assert.deepEqual(calls, [["alias", "fresh"], ["tags", "alias", "fresh", ["new"]]]);
+  calls.length = 0;
+  await mountAlias(aliasConfig, ["plain"]);
+  assert.equal(control("Tag 1").value, "fast", "an existing alias shows its stored tags");
+  button("+ add tag").click();
+  await type(control("Tag 2"), "x");
+  await submit();
+  assert.deepEqual(calls.at(-1), ["tags", "alias", "plain", ["fast", "x"]]);
+});
+
+test("toolset_editor_saves_team_frame", async () => {
+  const team = { models: ["openrouter/openai/gpt-x"], toolsets: ["dev"], places: ["home"], max_approval: "ask-all" };
+  const puts = [];
+  api.putToolset = async (...args) => puts.push(args);
+  await mount(renderToolsets, { toolsets: { dev: { team } } }, ["dev"], {
+    catalog: { ...componentCatalog, toolsets: [{ name: "dev" }] },
+  });
+  assert.ok(panel().all("div").some((node) => node.getAttribute("role") === "group" && node.getAttribute("aria-label") === "Team frame"));
+  assert.ok(![...panel().all("h2"), ...panel().all("h3")].some((node) => node.textContent === "Team frame"));
+  const model = panel().all("input").find((input) => input.value === "openrouter/openai/gpt-x");
+  assert.ok(model?.checked);
+  const place = panel().all("input").find((input) => input.value === "win-work");
+  place.checked = true;
+  control("Maximum approval preset").value = "read-only";
+  await submit();
+  assert.deepEqual(puts[0][1].team, { ...team, places: ["home", "win-work"], max_approval: "read-only" });
+  const toggle = panel().all("label").find((label) => label.textContent.trim() === "Allow delegation by composition");
+  toggle.querySelector("input").checked = false;
+  await submit();
+  assert.equal(Object.hasOwn(puts[1][1], "team"), false);
+});
+
+test("model_editor_saves_cost", async () => {
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, { models: { ["openrouter/openai/gpt-x"]: { ...modelConfig.models["openrouter/openai/gpt-x"], cost: "medium" } } }, ["openrouter/openai/gpt-x"], {
+    catalog: { ...componentCatalog, costs: [1, 2, 3, 4, 5] },
+  });
+  assert.deepEqual(control("Cost").children.map((option) => option.value), ["", "1", "2", "3", "4", "5"]);
+  assert.deepEqual(control("Cost").children.map((option) => option.textContent).slice(1, 3), ["1 · cheapest", "2"]);
+  assert.equal(control("Cost").children.at(-1).textContent, "5 · most expensive");
+  assert.equal(control("Cost").value, "3", "a saved legacy word shows as its tier");
+  control("Cost").value = "5";
+  await submit();
+  assert.equal(puts[0][1].cost, 5);
+  control("Cost").value = "";
+  await submit();
+  assert.equal(puts[1][1].cost, undefined);
+});
+
+test("model_editor_saves_both_prices_or_neither", async () => {
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  const catalog = { ...componentCatalog, costs: [1, 2, 3, 4, 5], models: componentCatalog.models.map((model) => ({ ...model, price: { input: 2, output: 10 } })) };
+  await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { catalog });
+  assert.equal(control("Input price").getAttribute("placeholder"), "2", "the price in effect shows through");
+  assert.equal(control("Output price").getAttribute("placeholder"), "10");
+  await submit();
+  assert.equal(Object.hasOwn(puts[0][1], "price"), false);
+  control("Input price").value = "1.5";
+  await submit();
+  assert.equal(puts.length, 1, "one price without the other is not saved");
+  assert.match(panel().textContent, /Set both the input and the output price/);
+  control("Output price").value = "7.5";
+  await submit();
+  assert.deepEqual(puts[1][1].price, { input: 1.5, output: 7.5 });
+});
+
+test("model_editor_offers_only_not_set_without_catalog_costs", async () => {
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, { models: { ["openrouter/openai/gpt-x"]: { ...modelConfig.models["openrouter/openai/gpt-x"], cost: "medium" } } }, ["openrouter/openai/gpt-x"]);
+  const cost = control("Cost");
+  assert.deepEqual(cost.children.map((option) => option.textContent), ["Not set"]);
+  assert.equal(cost.disabled, true);
+  await submit();
+  assert.equal(puts[0][1].cost, "medium");
+});
+
+test("alias_editor_prefills_compose_from_hash", async () => {
+  const compose = { model: "openrouter/openai/gpt-x", toolset: "dev", place: "win-work", approval: "ask-all" };
+  const puts = [];
+  api.putAlias = async (...args) => puts.push(args);
+  await mount(renderAliases, {}, ["new"], { query: new URLSearchParams({ compose: JSON.stringify({ ...compose, effort: "high" }) }) });
+  assert.equal(composeModel().value, "openrouter/openai/gpt-x");
+  assert.equal(control("Toolset").value, "dev");
+  assert.equal(control("Named place").value, "win-work");
+  assert.equal(control("Compose approval preset").value, "ask-all");
+  assert.equal(control("Named place").closest("label").hidden, false);
+  await type(control("Name"), "delegated-reviewer");
+  await submit();
+  assert.deepEqual(puts.map(([name, body]) => [name, body.compose]), [["delegated-reviewer", { ...compose, effort: "high" }]]);
+});
+
+test("add model uses a connected provider and accepts a model ID containing a slash", async () => {
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, {
+    connections: { router: { provider: "openrouter" }, native: { driver: "claude" } },
+  }, ["new"]);
+  const provider = control("Provider");
+  assert.deepEqual(provider.children.map((option) => option.value), ["openrouter"]);
+  provider.value = "openrouter";
+  await type(control("Model ID"), "openai/new-model");
+  await submit();
+  assert.equal(puts[0][0], "openrouter/openai/new-model");
+  assert.equal(location.hash, "#/models/openrouter%2Fopenai%2Fnew-model");
+});
+
+test("Refresh list handles an unavailable endpoint as a status", async () => {
+  api.refreshModels = async () => { throw new ApiError(404, "missing"); };
+  const main = await mount(renderModels, modelConfig, []);
+  await button("Refresh list", main).fire("click");
+  assert.match(main.textContent, /missing/);
+  assert.equal(button("Refresh list", main).disabled, false);
+});
+
+
+test("refresh reports counts and per-connection errors after redrawing Models", async () => {
+  api.refreshModels = async () => ({ providers: { claude: 4 }, errors: { secondary: "timed out" } });
+  const main = await mount(renderModels, modelConfig, [], {
+    refresh: async ({ notice }) => {
+      main.replaceChildren();
+      await renderModels(main, { config: modelConfig, rest: [], notice });
+    },
+  });
+  await button("Refresh list", main).fire("click");
+  assert.match(main.textContent, /List refreshed · Claude: 4 · secondary: timed out/);
+});
+
+test("model editor offers reset for catalog models and delete for config-only models", async () => {
+  const ref = "openrouter/openai/gpt-x";
+  await mount(renderModels, modelConfig, [ref]);
+  const reset = button("Reset overrides");
+  await reset.fire("click");
+  assert.equal(reset.textContent, "Confirm reset overrides");
+  const catalog = { ...componentCatalog, models: [{ ...componentCatalog.models[0], sources: ["config"] }] };
+  await mount(renderModels, modelConfig, [ref], { catalog });
+  assert.ok(button("Delete"));
+});
+
+test("alias summary includes its compose effort", async () => {
+  const reviewer = aliasConfig.aliases.reviewer;
+  await mountAlias({ ...aliasConfig, aliases: { reviewer: { ...reviewer, compose: { ...reviewer.compose, effort: "high" } } } }, []);
+  assert.match(document.body.textContent, /Sol High · Reviews/);
+});

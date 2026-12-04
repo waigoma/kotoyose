@@ -234,7 +234,7 @@ pub async fn list_admin_sessions(
             None,
         )
         .await?;
-    let live: HashMap<_, _> = state
+    let mut live: HashMap<_, _> = state
         .turns
         .list(ADMIN_OWNER)
         .into_iter()
@@ -243,7 +243,8 @@ pub async fn list_admin_sessions(
     let items = items
         .into_iter()
         .map(|summary| {
-            let live_status = live.get(&summary.conversation_key).copied();
+            // 一覧は新しい順なので、会話の最初の行だけに実行状態を付ける。
+            let live_status = live.remove(&summary.conversation_key);
             AdminSessionItem {
                 summary,
                 is_active: live_status.is_some(),
@@ -267,37 +268,6 @@ fn live_status(status: Status) -> Option<Status> {
         Status::Running | Status::AwaitingApproval => Some(status),
         Status::Completed | Status::Failed => None,
     }
-}
-
-#[derive(Deserialize)]
-pub(crate) struct SettingsBody {
-    conversation_key: String,
-    #[serde(flatten)]
-    settings: kotoyose_storage::SessionSettings,
-}
-
-pub(crate) async fn put_session_settings(
-    _admin: RequireAdmin,
-    State(state): State<Arc<AppState>>,
-    Json(body): Json<SettingsBody>,
-) -> Result<StatusCode, AppError> {
-    if body.conversation_key.trim().is_empty() {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "conversation_key must not be empty",
-        ));
-    }
-    if super::chat_settings::invalid_effort(body.settings.reasoning_effort.as_deref()) {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid reasoning_effort",
-        ));
-    }
-    state
-        .sessions
-        .set_session_settings(&body.conversation_key, &body.settings)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 fn admin_conversation_key(key: Option<Path<String>>, uri: Uri) -> String {

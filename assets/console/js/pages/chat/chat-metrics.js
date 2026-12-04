@@ -209,16 +209,22 @@ export function extractTurnSummary(turn, rawEvents = null, { eventsKnown = true 
 
 /**
  * Compute completion throughput (tok/s) for a turn.
- * Returns null when completion tokens or timestamps are unknown, or elapsed < 0.5 s.
+ * Measures from the first streamed token. When that span is unknown or shorter than 0.5 s
+ * (providers that send the answer in one chunk at the end, e.g. ACP agents), falls back to the
+ * whole turn from `startedAt`, like the Usage page does.
+ * Returns null when completion tokens or timestamps are unknown, or every span is under 0.5 s.
  */
-export function computeTokensPerSecond({ completionTokens, firstTokenAt, finishedAt }) {
+export function computeTokensPerSecond({ completionTokens, firstTokenAt, finishedAt, startedAt = null }) {
   const completion = finiteNumber(completionTokens);
-  const firstMs = toEpochMs(firstTokenAt);
   const endMs = toEpochMs(finishedAt);
-  if (completion === null || completion < 0 || firstMs === null || endMs === null) return null;
-  const elapsedMs = endMs - firstMs;
-  if (elapsedMs < MIN_TOK_PER_SEC_ELAPSED_MS) return null;
-  return completion / (elapsedMs / 1000);
+  if (completion === null || completion < 0 || endMs === null) return null;
+  for (const from of [firstTokenAt, startedAt]) {
+    const fromMs = toEpochMs(from);
+    if (fromMs === null) continue;
+    const elapsedMs = endMs - fromMs;
+    if (elapsedMs >= MIN_TOK_PER_SEC_ELAPSED_MS) return completion / (elapsedMs / 1000);
+  }
+  return null;
 }
 
 /**
@@ -373,6 +379,7 @@ export function computeSessionMetrics(turns = [], eventsByTurnId = null, { memo 
       completionTokens: lastTurn.usage?.completion_tokens ?? null,
       firstTokenAt: lastTurn.firstTokenAt,
       finishedAt: lastTurn.finishedAt,
+      startedAt: lastTurn.startedAt,
     })
     : null;
 

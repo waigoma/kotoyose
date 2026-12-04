@@ -212,6 +212,12 @@ pub(super) fn record_stream(
     live: Option<Arc<crate::turns::LiveTurn>>,
 ) -> TurnStream {
     let owner = record.api_key_name.clone();
+    // 委譲の進捗など、実行系の外から注入されたイベント。同じ seq で保存して流す。
+    // ストリームが最初に poll される前の注入も取りこぼさないよう、ここで結び付ける。
+    let (inject, mut injected) = mpsc::unbounded_channel();
+    if let Some(turn) = &live {
+        turn.set_recorder(inject);
+    }
     let (send, queue) = mpsc::unbounded_channel();
     let writer_state = state.clone();
     // 受信側が順序と最終状態を管理する。body の破棄時は送信側が閉じ、残りを保存する。
@@ -228,11 +234,18 @@ pub(super) fn record_stream(
         let mut text = String::new();
         let mut tokens = (None, None);
         let mut stream = AssertUnwindSafe(stream).catch_unwind();
-        while let Some(next) = stream.next().await {
-            let event = next.unwrap_or_else(|_| {
-                tracing::error!("turn execution panicked");
-                crate::turns::internal_error()
-            });
+        loop {
+            let event = tokio::select! {
+                biased;
+                Some(event) = injected.recv() => event,
+                next = stream.next() => match next {
+                    Some(next) => next.unwrap_or_else(|_| {
+                        tracing::error!("turn execution panicked");
+                        crate::turns::internal_error()
+                    }),
+                    None => break,
+                },
+            };
             if let TurnEvent::PermissionRequest { request_id, .. } = &event
                 && let Some(owner) = &owner
             {
@@ -271,7 +284,7 @@ pub(super) fn record_stream(
                 TurnEvent::Error { code, message, .. } => {
                     let stopped_at = live.as_ref().and_then(|turn| turn.stopped_at.get().copied());
                     let finished_at = match code.as_str() {
-                        "cancelled" => stopped_at.unwrap_or_else(chrono::Utc::now),
+                        crate::turns::CANCELLED_CODE => stopped_at.unwrap_or_else(chrono::Utc::now),
                         _ => chrono::Utc::now(),
                     };
                     Some(Outcome::Failed(message.clone(), finished_at))
@@ -303,6 +316,7 @@ pub(super) fn record_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::Stream;
     use kotoyose_storage::StoragePool;
 
     #[tokio::test]
@@ -363,5 +377,171 @@ mod tests {
         let rows = sessions.list_events(id).await.unwrap();
         assert_eq!(rows.iter().map(|row| row.seq).collect::<Vec<_>>(), [0, 1]);
         assert!(rows.iter().all(|row| row.interaction_id == id));
+    }
+
+    async fn next(live: &mut (impl Stream<Item = (i64, TurnEvent)> + Unpin)) -> TurnEvent {
+        tokio::time::timeout(Duration::from_secs(10), live.next())
+            .await
+            .expect("an event arrives")
+            .expect("the turn is still open")
+            .1
+    }
+
+    fn progress(id: &str, status: &str) -> TurnEvent {
+        TurnEvent::SubagentProgress {
+            id: id.into(),
+            alias: "helper".into(),
+            status: status.into(),
+            summary: None,
+            conversation_key: Some("child-key".into()),
+            compose: None,
+        }
+    }
+
+    /// `owner` は承認の所有者の記録 (`api_key_name`) になる。
+    async fn recorded_parent(
+        state: &Arc<AppState>,
+        owner: Option<&str>,
+    ) -> (
+        i64,
+        Arc<crate::turns::LiveTurn>,
+        mpsc::UnboundedSender<TurnEvent>,
+    ) {
+        let mut record = InteractionRecord::default();
+        record.api_key_name = owner.map(str::to_owned);
+        record.id = state
+            .sessions
+            .record_received(record.clone())
+            .await
+            .unwrap();
+        let id = record.id;
+        let (feed, source) = mpsc::unbounded_channel::<TurnEvent>();
+        let lease = state.turns.reserve("admin", "parent").unwrap();
+        let meta = crate::turns::TurnMeta {
+            owner: "admin".into(),
+            conversation_key: "parent".into(),
+            interaction_id: id,
+            model: "m".into(),
+            request_id: "r".into(),
+            context_breakdown: None,
+            requested_pool: None,
+            origin_child: false,
+        };
+        let turn = state.turns.start_reserved(meta, lease, {
+            let state = state.clone();
+            move |_, live| {
+                let stream = Box::pin(async_stream::stream! {
+                    let mut source = source;
+                    while let Some(event) = source.recv().await {
+                        yield event;
+                    }
+                });
+                record_stream(state, stream, record, String::new(), None, Some(live))
+            }
+        });
+        // build は生成した task で走るので、記録側の結び付けを待つ。
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !turn.is_recording() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the recorder is bound");
+        (id, turn, feed)
+    }
+
+    #[tokio::test]
+    async fn injected_progress_is_stored_in_order_with_the_parents_own_events() {
+        let state = AppState::new(
+            Default::default(),
+            None,
+            StoragePool::memory(),
+            crate::AdminAuthConfig::new("admin", None),
+            None,
+        );
+        let (id, turn, feed) = recorded_parent(&state, None).await;
+        let mut live = Box::pin(turn.subscribe(-1));
+        feed.send(TurnEvent::TextDelta {
+            text: "a".into(),
+            block: None,
+        })
+        .unwrap();
+        // 記録側が流すまで待つ。注入は親の自前のイベントの後ろに並ぶ。
+        assert!(matches!(next(&mut live).await, TurnEvent::TextDelta { .. }));
+        assert!(turn.inject(progress("delegate:child-key", "in_progress")));
+        assert!(matches!(
+            next(&mut live).await,
+            TurnEvent::SubagentProgress { .. }
+        ));
+        assert!(turn.inject(progress("delegate:child-key", "completed")));
+        assert!(matches!(
+            next(&mut live).await,
+            TurnEvent::SubagentProgress { .. }
+        ));
+        feed.send(TurnEvent::Done {
+            runtime_session_id: None,
+            finish_reason: "stop".into(),
+        })
+        .unwrap();
+        turn.wait_end().await;
+        let rows = state.sessions.list_events(id).await.unwrap();
+        let kinds: Vec<_> = rows.iter().map(|row| row.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "text_delta",
+                "subagent_progress",
+                "subagent_progress",
+                "done"
+            ]
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.seq).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        let payload = rows[2].payload.as_ref().unwrap();
+        assert_eq!(payload["status"], "completed");
+        assert_eq!(payload["conversation_key"], "child-key");
+    }
+
+    #[tokio::test]
+    async fn mirrored_permission_requests_are_not_stored_for_the_parent() {
+        let state = AppState::new(
+            Default::default(),
+            None,
+            StoragePool::memory(),
+            crate::AdminAuthConfig::new("admin", None),
+            None,
+        );
+        let (id, turn, feed) = recorded_parent(&state, Some("key")).await;
+        let mut live = Box::pin(turn.subscribe(-1));
+        assert!(turn.inject(TurnEvent::PermissionRequest {
+            request_id: "child-request".into(),
+            tool_call_id: "t".into(),
+            title: "helper: Run".into(),
+            tool_kind: "execute".into(),
+        }));
+        assert!(turn.inject(progress("delegate:child-key", "in_progress")));
+        // 両方が流れ終わるまで待つ (承認要求は直接、進捗は記録側を通る)。
+        let mut seen = [next(&mut live).await, next(&mut live).await];
+        seen.sort_by_key(|event| matches!(event, TurnEvent::SubagentProgress { .. }));
+        assert!(matches!(seen[0], TurnEvent::PermissionRequest { .. }));
+        assert!(matches!(seen[1], TurnEvent::SubagentProgress { .. }));
+        // 所有者の付いた記録でも、混ぜた承認要求は承認の所有者に登録されない (記録側を通っていない)。
+        assert!(state.approval_owners.lock().unwrap().is_empty());
+        feed.send(TurnEvent::Done {
+            runtime_session_id: None,
+            finish_reason: "stop".into(),
+        })
+        .unwrap();
+        turn.wait_end().await;
+        let rows = state.sessions.list_events(id).await.unwrap();
+        assert!(rows.iter().all(|row| row.kind != "permission_request"));
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.kind == "subagent_progress")
+                .count(),
+            1
+        );
     }
 }

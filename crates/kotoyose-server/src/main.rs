@@ -14,6 +14,21 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some("mcp-bridge".as_ref()) {
+        return kotoyose_server::mcp_bridge::run_from_env().await;
+    }
+    let executable = std::env::current_exe()?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("server executable path is not valid UTF-8"))?;
+    // 実行中に同じパスへ再ビルドすると、Linux の current_exe は末尾に " (deleted)" が付く。
+    // 置き換わった新しいバイナリも mcp-bridge を持つので、元のパスを使う。
+    let executable = executable
+        .strip_suffix(" (deleted)")
+        .map(str::to_owned)
+        .unwrap_or(executable);
+    kotoyose_runtime::mcp_bridge::set_bridge_command(vec![executable, "mcp-bridge".into()])
+        .map_err(|_| anyhow::anyhow!("MCP bridge command already configured"))?;
     let started_at = Utc::now();
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -24,6 +39,7 @@ async fn main() -> anyhow::Result<()> {
     let instance = uuid::Uuid::new_v4();
     let state = bootstrap(started_at).await?;
     tokio::spawn(kotoyose_server::warm_provider_cache(state.clone()));
+    tokio::spawn(kotoyose_server::warm_agent_models(state.clone()));
     let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
     validate_bind(&host, &state.auth)?;
     let port: u16 = std::env::var("PORT")
@@ -31,6 +47,7 @@ async fn main() -> anyhow::Result<()> {
         .parse()
         .context("PORT must be a number")?;
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
+    state.set_self_url(listener.local_addr()?);
     tracing::info!(%instance, %host, port, "kotoyose server listening");
     let child_home = kotoyose_server::child_mtls::child_home();
     kotoyose_server::child_mtls::initialize(&child_home, &state)?;

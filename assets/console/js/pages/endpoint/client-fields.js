@@ -9,10 +9,10 @@ function enrollmentWarning(places) {
   return places.length ? el("span", { class: "hint" }, `No enrolled child for ${places.join(", ")}.`) : null;
 }
 
-/** "All models" plus one checkbox per configured alias / pool; the alias boxes are disabled while "All models" is on. */
+/** "All models" plus one checkbox per configured alias; the alias boxes are disabled while "All models" is on. */
 export function modelsField(config, selected, onChange) {
   const chosen = selected || [];
-  const configured = [...Object.keys(config.aliases || {}), ...Object.keys(config.pools || {})];
+  const configured = Object.keys(config.aliases || {});
   const extra = chosen.filter((name) => name !== "*" && !configured.includes(name));
   const choices = [...new Set([...configured, ...extra])].sort();
 

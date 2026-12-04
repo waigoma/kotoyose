@@ -1,10 +1,10 @@
 use super::{
-    cap_tool_input, cap_tool_output, mounts, permission, prompt, text, transport::JsonProcess,
-    usage,
+    acp_mcp_tool, cap_tool_input, cap_tool_output, is_reserved_delegation_tool, mounts, permission,
+    prompt, text, transport::JsonProcess, usage,
 };
 use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
-use kotoyose_domain::{AuthConfig, FileDiff, ToolOutput, TurnEvent};
+use kotoyose_domain::{AuthConfig, FileDiff, McpServer, ToolOutput, TurnEvent};
 use serde_json::{Value, json};
 
 /// ACP v1 CLI。command は managed_command の結果も受理する。
@@ -23,38 +23,30 @@ impl AcpDriver {
         }
     }
 
-    /// executable と固定引数を受け取る。空の command は実行時に拒否する。
-    pub fn new(command: Vec<String>) -> Self {
-        Self {
-            command,
-            auth: None,
-            home_auth_methods: vec!["cursor_login".into()],
-        }
-    }
-}
-#[async_trait]
-impl AgentDriver for AcpDriver {
-    async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
-        let input = match &req.system_prompt {
-            Some(system) => format!("system: {system}\n\n{}", prompt(&req)?),
-            None => prompt(&req)?,
-        };
+    /// 起動コマンド。隔離・認証保存先・ブラウザー抑止の扱いは turn と discovery で共通にする。
+    pub(super) fn build_command(
+        &self,
+        cwd: Option<&str>,
+        isolated: bool,
+        surface: kotoyose_domain::Surface,
+        mounts: &[(&std::path::Path, &std::path::Path)],
+    ) -> Result<tokio::process::Command, RuntimeError> {
         let binary = self
             .command
             .first()
             .ok_or_else(|| RuntimeError::ProcessFailed("empty ACP command".into()))?;
         let dir = self.auth.as_ref().and_then(isolation::auth_directory);
-        let mut cmd = if req.isolated {
+        let mut cmd = if isolated {
             isolation::isolated_command_with_mounts(
                 binary,
                 &self.command[1..],
-                req.cwd.as_deref(),
-                req.surface,
+                cwd,
+                surface,
                 dir,
-                &mounts(&req),
+                mounts,
             )?
         } else {
-            isolation::command(binary, &self.command[1..], req.cwd.as_deref())
+            isolation::command(binary, &self.command[1..], cwd)
         };
         if let Some(dir) = dir {
             let path = std::path::Path::new(dir);
@@ -67,6 +59,92 @@ impl AgentDriver for AcpDriver {
         if self.home_auth_methods.iter().any(|m| m == "cursor_login") {
             cmd.env("NO_OPEN_BROWSER", "1");
         }
+        Ok(cmd)
+    }
+
+    /// executable と固定引数を受け取る。空の command は実行時に拒否する。
+    pub fn new(command: Vec<String>) -> Self {
+        Self {
+            command,
+            auth: None,
+            home_auth_methods: vec!["cursor_login".into()],
+        }
+    }
+}
+fn acp_mcp_server(
+    name: &str,
+    server: &McpServer,
+    capabilities: &Value,
+    bridge: Option<&[String]>,
+    isolated: bool,
+) -> Result<Value, RuntimeError> {
+    let mut value = serde_json::to_value(server)?;
+    if let Some(transport @ ("http" | "sse")) = value["type"].as_str()
+        && capabilities[transport] != true
+    {
+        if let McpServer::Http { url, headers } = server
+            && !isolated
+            && let Some((command, args)) = bridge.and_then(|argv| argv.split_first())
+        {
+            return Ok(json!({
+                "name": name, "command": command, "args": args,
+                "env": [
+                    {"name": crate::mcp_bridge::URL_ENV, "value": url},
+                    {"name": crate::mcp_bridge::HEADERS_ENV, "value": serde_json::to_string(headers)?}
+                ]
+            }));
+        }
+        let support = if capabilities["http"] != true && capabilities["sse"] != true {
+            "the agent supports only stdio MCP".to_owned()
+        } else {
+            format!("the agent does not advertise {transport} MCP support")
+        };
+        let isolation = if isolated && transport == "http" {
+            " (the HTTP bridge is unavailable in isolated runs)"
+        } else {
+            ""
+        };
+        return Err(RuntimeError::ProtocolError(format!(
+            "unsupported MCP transport {transport} for {name}: {support}{isolation}"
+        )));
+    }
+
+    value["name"] = json!(name);
+    for field in ["env", "headers"] {
+        if let Some(entries) = value[field].as_object() {
+            value[field] = Value::Array(
+                entries
+                    .iter()
+                    .map(|(name, value)| json!({"name": name, "value": value}))
+                    .collect(),
+            );
+        }
+    }
+    if value["type"] == "stdio" {
+        value.as_object_mut().expect("MCP object").remove("type");
+    }
+    Ok(value)
+}
+
+#[async_trait]
+impl AgentDriver for AcpDriver {
+    async fn discover(
+        &self,
+        isolated: bool,
+    ) -> Result<super::acp_discovery::AgentCatalog, RuntimeError> {
+        AcpDriver::discover(self, isolated).await
+    }
+    async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
+        let input = match &req.system_prompt {
+            Some(system) => format!("system: {system}\n\n{}", prompt(&req)?),
+            None => prompt(&req)?,
+        };
+        let cmd = self.build_command(
+            req.cwd.as_deref(),
+            req.isolated,
+            req.approval.ceiling(),
+            &mounts(&req),
+        )?;
         let mut process = JsonProcess::spawn(cmd)?;
         let methods = self.home_auth_methods.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(64);
@@ -106,39 +184,19 @@ impl AgentDriver for AcpDriver {
                         "ACP cwd must be absolute".into(),
                     ));
                 }
-                let mut mcps = Vec::new();
-                for (name, server) in &req.mcps {
-                    let mut value = serde_json::to_value(server)?;
-                    value["name"] = json!(name);
-                    if let Some(env) = value["env"].as_object() {
-                        value["env"] = json!(
-                            env.iter()
-                                .map(|(name, value)| json!({"name":name,"value":value}))
-                                .collect::<Vec<_>>()
-                        );
-                    }
-                    if matches!(value["type"].as_str(), Some("http" | "sse"))
-                        && init["agentCapabilities"]["mcpCapabilities"]
-                            [value["type"].as_str().unwrap()]
-                            != true
-                    {
-                        return Err(RuntimeError::ProtocolError(
-                            "unsupported MCP transport".into(),
-                        ));
-                    }
-                    if let Some(headers) = value["headers"].as_object() {
-                        value["headers"] = json!(
-                            headers
-                                .iter()
-                                .map(|(name, value)| json!({"name":name,"value":value}))
-                                .collect::<Vec<_>>()
-                        );
-                    }
-                    if value["type"] == "stdio" {
-                        value.as_object_mut().expect("MCP object").remove("type");
-                    }
-                    mcps.push(value);
-                }
+                let bridge = if req.isolated {
+                    None
+                } else {
+                    crate::mcp_bridge::bridge_command()
+                };
+                let capabilities = &init["agentCapabilities"]["mcpCapabilities"];
+                let mcps = req
+                    .mcps
+                    .iter()
+                    .map(|(name, server)| {
+                        acp_mcp_server(name, server, capabilities, bridge, req.isolated)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
                 let mut params = json!({"cwd":cwd,"mcpServers":mcps});
                 if resumed {
                     params["sessionId"] = json!(req.resume_session_id);
@@ -171,6 +229,10 @@ impl AgentDriver for AcpDriver {
                     || result.get("configOptions").is_some()
                 {
                     select_model(&mut process, &result, &session, &req.model).await?;
+                    if let Some(effort) = req.reasoning_effort.as_deref() {
+                        select_thought_level(&mut process, &result, &session, &req.model, effort)
+                            .await?;
+                    }
                 }
                 let prompt_id = process
                     .start(
@@ -199,15 +261,7 @@ impl AgentDriver for AcpDriver {
                     if v.get("id").is_some() && v.get("method").is_some() {
                         if v["method"] == "session/request_permission" {
                             let tool = &p["toolCall"];
-                            let allow = matches
-                                && permission(
-                                    &req,
-                                    &tx,
-                                    &text(tool, "toolCallId"),
-                                    &text(tool, "title"),
-                                    &text(tool, "kind"),
-                                )
-                                .await?;
+                            let allow = matches && acp_permission(&req, &tx, tool).await?;
                             let kind = if allow { "allow_once" } else { "reject_once" };
                             let option = p["options"]
                                 .as_array()
@@ -382,7 +436,7 @@ fn token_usage(totals: &Value, context: ContextUsage) -> Option<TurnEvent> {
     Some(event)
 }
 
-fn choices<'a>(options: &'a Value, out: &mut Vec<(&'a str, &'a str)>, key: &str) {
+pub(super) fn choices<'a>(options: &'a Value, out: &mut Vec<(&'a str, &'a str)>, key: &str) {
     if let Some(a) = options.as_array() {
         for v in a {
             if v.get("group").is_some() {
@@ -496,6 +550,43 @@ async fn select_model(
     Err(RuntimeError::UnsupportedModel)
 }
 
+/// effort を `thought_level` の select に当てる。best-effort で、select が無い・値が無い・model ID が
+/// すでに `-<effort>` を含むときは何もしない (旧来の挙動)。Console の組み合わせの厳密な検証は turn の前に済んでいる。
+async fn select_thought_level(
+    p: &mut JsonProcess,
+    result: &Value,
+    sid: &str,
+    model: &str,
+    effort: &str,
+) -> Result<(), RuntimeError> {
+    if model.ends_with(&format!("-{effort}")) {
+        return Ok(());
+    }
+    let option = result["configOptions"].as_array().and_then(|a| {
+        a.iter()
+            .find(|v| v["type"] == "select" && v["category"] == "thought_level")
+    });
+    let Some(option) = option else {
+        tracing::debug!("agent reports no thought_level option; effort ignored");
+        return Ok(());
+    };
+    let mut values = Vec::new();
+    choices(&option["options"], &mut values, "value");
+    if !values.iter().any(|(id, _)| *id == effort) {
+        tracing::debug!("effort is not a thought_level value of the agent; ignored");
+        return Ok(());
+    }
+    // model の切り替え後は現在値が変わりうるため、古い currentValue を根拠に省略しない。
+    let mut stale = option.clone();
+    if let Some(object) = stale.as_object_mut() {
+        object.remove("currentValue");
+    }
+    let options = [stale];
+    set_config(p, sid, &options, &option["id"], effort)
+        .await
+        .map(|_| ())
+}
+
 async fn set_config(
     p: &mut JsonProcess,
     sid: &str,
@@ -523,6 +614,25 @@ async fn set_config(
     } else {
         Err(RuntimeError::UnsupportedModel)
     }
+}
+
+/// 予約 MCP のツールは preset を見ずに許可し、それ以外は共通の判定に任せる。
+pub(super) async fn acp_permission(
+    req: &TurnRequest,
+    tx: &tokio::sync::mpsc::Sender<TurnEvent>,
+    tool: &Value,
+) -> Result<bool, RuntimeError> {
+    let title = text(tool, "title");
+    let kind = text(tool, "kind");
+    // ACP は MCP の出所を title でしか示さない。title は表示用なので、名前の完全一致に加え、
+    // 実行・編集などの分類を持つ道具は対象にしない (偽の title で承認を省かせない)。
+    if matches!(kind.as_str(), "" | "other")
+        && acp_mcp_tool(&title)
+            .is_some_and(|(server, name)| is_reserved_delegation_tool(req, server, name))
+    {
+        return Ok(true);
+    }
+    permission(req, tx, &text(tool, "toolCallId"), &title, &kind).await
 }
 
 #[cfg(test)]
@@ -573,5 +683,77 @@ mod tests {
             )
             .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod mcp_transport_tests {
+    use super::*;
+
+    #[test]
+    fn http_bridge_is_used_only_as_a_host_fallback() {
+        let url = "http://127.0.0.1:12345/v1/mcp";
+        let headers = [("Authorization".into(), "Bearer test-secret".into())].into();
+        let server = McpServer::Http {
+            url: url.into(),
+            headers,
+        };
+        let argv = ["/test/kotoyose-server".into(), "mcp-bridge".into()];
+        let stdio = acp_mcp_server("kotoyose", &server, &Value::Null, Some(&argv), false).unwrap();
+        assert_eq!(
+            stdio,
+            json!({
+                "name": "kotoyose", "command": "/test/kotoyose-server", "args": ["mcp-bridge"],
+                "env": [
+                    {"name": "KOTOYOSE_MCP_BRIDGE_URL", "value": url},
+                    {"name": "KOTOYOSE_MCP_BRIDGE_HEADERS", "value": "{\"Authorization\":\"Bearer test-secret\"}"}
+                ]
+            })
+        );
+
+        let http = acp_mcp_server(
+            "kotoyose",
+            &server,
+            &json!({"http": true}),
+            Some(&argv),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            http,
+            json!({
+                "type": "http", "name": "kotoyose", "url": url,
+                "headers": [{"name": "Authorization", "value": "Bearer test-secret"}]
+            })
+        );
+        for (bridge, isolated, reason) in [
+            (None, false, "supports only stdio MCP"),
+            (Some(argv.as_slice()), true, "unavailable in isolated runs"),
+        ] {
+            let error = acp_mcp_server(
+                "kotoyose",
+                &server,
+                &json!({"http": false}),
+                bridge,
+                isolated,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("kotoyose") && error.contains(reason));
+            assert!(!error.contains("test-secret"));
+        }
+    }
+
+    #[test]
+    fn sse_requires_native_support_even_with_a_bridge_command() {
+        let server = McpServer::Sse {
+            url: "http://localhost/sse".into(),
+            headers: Default::default(),
+        };
+        let argv = ["kotoyose-server".into(), "mcp-bridge".into()];
+        assert!(acp_mcp_server("feed", &server, &Value::Null, Some(&argv), false).is_err());
+        let sse =
+            acp_mcp_server("feed", &server, &json!({"sse": true}), Some(&argv), false).unwrap();
+        assert_eq!(sse["type"], "sse");
     }
 }

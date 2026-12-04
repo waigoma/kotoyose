@@ -1,11 +1,15 @@
 pub mod acp;
+pub mod acp_discovery;
 pub mod claude;
 pub mod codex;
 pub mod openai;
 mod transport;
 
 use crate::{RuntimeError, TurnApprovals, TurnRequest};
-use kotoyose_domain::{ApprovalDecision, ApprovalMode, Surface, ToolOutput, TurnEvent};
+use kotoyose_domain::{
+    ApprovalDecision, ApprovalMode, Surface, ToolOutput, TurnEvent,
+    approval::{Rule, ToolClass, TurnApproval},
+};
 use kotoyose_protocol::{ContentPart, MessageContent};
 use serde_json::Value;
 use std::{future::Future, time::Duration};
@@ -83,6 +87,59 @@ fn prompt(req: &TurnRequest) -> Result<String, RuntimeError> {
     }
     Ok(out.join("\n\n"))
 }
+/// 承認を要求する応答の宛先。承認チャネルがなければ判断を保留せず拒否する。
+async fn ask(
+    req: &TurnRequest,
+    tx: &mpsc::Sender<TurnEvent>,
+    id: &str,
+    title: &str,
+    kind: &str,
+) -> Result<Option<ApprovalDecision>, RuntimeError> {
+    let Some(approvals) = &req.approvals else {
+        return Ok(None);
+    };
+    let (event, pending) = approvals.request(id, title, kind)?;
+    tx.send(event).await.map_err(|_| RuntimeError::Cancelled)?;
+    Ok(Some(pending.wait().await?))
+}
+
+/// 旧 alias の種別単位の判定。上限ごとに自動で許可する種別を表で持つ。
+const LEGACY_AUTO_ALLOWED: [(Surface, &[&str]); 2] = [
+    (Surface::Read, &["read", "search"]),
+    (Surface::Write, &["read", "search", "edit", "write"]),
+];
+
+fn legacy_auto_allows(surface: Surface, kind: &str) -> bool {
+    match surface {
+        Surface::Full => true,
+        surface => LEGACY_AUTO_ALLOWED
+            .iter()
+            .any(|(row, kinds)| *row == surface && kinds.contains(&kind)),
+    }
+}
+
+/// server が注入した予約 MCP のツールか。予約名は利用者が設定できない (検証で拒否)。
+pub(crate) fn is_reserved_delegation_tool(req: &TurnRequest, server: &str, tool: &str) -> bool {
+    use kotoyose_domain::delegation::{DELEGATION_TOOLS, RESERVED_MCP};
+    // 利用者は予約名の MCP を定義できないので、この名前の MCP があればサーバーが足したもの。
+    // 道具名は公開している 5 つに完全一致したときだけ許可する。
+    server == RESERVED_MCP
+        && req.mcps.contains_key(RESERVED_MCP)
+        && DELEGATION_TOOLS.contains(&tool)
+}
+
+/// Claude のツール名 `mcp__<server>__<tool>` を分解する。
+fn claude_mcp_tool(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix("mcp__")?.split_once("__")
+}
+
+/// ACP の title `<tool> (<server> MCP Server)` を分解する。
+fn acp_mcp_tool(title: &str) -> Option<(&str, &str)> {
+    let (tool, rest) = title.split_once(" (")?;
+    let server = rest.strip_suffix(" MCP Server)")?;
+    Some((server, tool))
+}
+
 async fn permission(
     req: &TurnRequest,
     tx: &mpsc::Sender<TurnEvent>,
@@ -90,19 +147,38 @@ async fn permission(
     title: &str,
     kind: &str,
 ) -> Result<bool, RuntimeError> {
-    if req.approval == ApprovalMode::Client {
-        let Some(approvals) = &req.approvals else {
-            return Ok(false);
-        };
-        let (event, pending) = approvals.request(id, title, kind)?;
-        tx.send(event).await.map_err(|_| RuntimeError::Cancelled)?;
-        return Ok(pending.wait().await? == ApprovalDecision::AllowOnce);
+    match req.approval {
+        // 旧 alias は分類へ変換せず、従来の種別単位の判定を保つ。
+        TurnApproval::Legacy {
+            approval: ApprovalMode::Client,
+            ..
+        } => Ok(matches!(
+            ask(req, tx, id, title, kind).await?,
+            Some(ApprovalDecision::AllowOnce | ApprovalDecision::AllowForSession)
+        )),
+        TurnApproval::Legacy {
+            surface,
+            approval: ApprovalMode::Auto,
+        } => Ok(legacy_auto_allows(surface, kind)),
+        TurnApproval::Policy(policy) => {
+            let class = ToolClass::of_kind(kind);
+            match policy.rule(class) {
+                Rule::Allow => Ok(true),
+                Rule::Deny => Ok(false),
+                Rule::Ask if req.approvals.as_ref().is_some_and(|a| a.granted(class)) => Ok(true),
+                Rule::Ask => Ok(match ask(req, tx, id, title, kind).await? {
+                    Some(ApprovalDecision::AllowOnce) => true,
+                    Some(ApprovalDecision::AllowForSession) => {
+                        if let Some(approvals) = &req.approvals {
+                            approvals.grant(class);
+                        }
+                        true
+                    }
+                    Some(ApprovalDecision::RejectOnce) | None => false,
+                }),
+            }
+        }
     }
-    Ok(match req.surface {
-        Surface::Full => true,
-        Surface::Write => matches!(kind, "read" | "search" | "edit" | "write"),
-        Surface::Read => matches!(kind, "read" | "search"),
-    })
 }
 fn tool_kind(name: &str) -> &'static str {
     match name.to_ascii_lowercase().as_str() {
@@ -230,3 +306,9 @@ mod audit_tests {
         assert_eq!(tool_kind("Grep"), "search");
     }
 }
+
+#[cfg(test)]
+mod legacy_approval_tests;
+
+#[cfg(test)]
+mod reserved_tool_tests;

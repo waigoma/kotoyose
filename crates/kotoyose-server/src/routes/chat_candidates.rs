@@ -1,38 +1,29 @@
 use crate::error::AppError;
 use axum::http::StatusCode;
-use std::collections::BTreeSet;
 
-pub(super) fn candidates(
+/// 実行する alias 名。combo は呼び出し側 (`chat_combo::expand`) が候補ごとの一時 alias に展開済みで、
+/// ここで引くのは保存済みまたは一時的な alias だけ。combo 名そのものは alias ではないので 404 になる。
+pub(crate) fn candidates(
     config: &kotoyose_domain::ConfigV2,
     model: &str,
 ) -> Result<Vec<String>, AppError> {
-    let mut pending = vec![model.to_owned()];
-    let mut visited = BTreeSet::new();
-    let mut aliases = Vec::new();
-    while let Some(name) = pending.pop() {
-        if !visited.insert(name.clone()) {
-            continue;
-        }
-        if let Some(pool) = config.pools.get(&name) {
-            pending.extend(pool.candidates.iter().rev().cloned());
-        } else if config.aliases.contains_key(&name) {
-            aliases.push(name);
-        } else {
-            return Err(AppError::new(StatusCode::NOT_FOUND, "model not found"));
-        }
+    if config.aliases.contains_key(model) {
+        Ok(vec![model.to_owned()])
+    } else {
+        Err(AppError::new(StatusCode::NOT_FOUND, "model not found"))
     }
-    Ok(aliases)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Selection {
     Alias,
+    /// combo。使用上限に当たった候補は次へ回す。
     Pool,
 }
 
 impl Selection {
     pub(super) fn for_model(config: &kotoyose_domain::ConfigV2, model: &str) -> Self {
-        if config.pools.contains_key(model) {
+        if super::chat_combo::is_combo_alias(config, model) {
             Self::Pool
         } else {
             Self::Alias
@@ -82,4 +73,70 @@ pub(super) async fn preflight(
         }
     };
     Ok((buffered, first))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+    use kotoyose_domain::TurnEvent;
+    use std::time::Duration;
+
+    fn thinking() -> TurnEvent {
+        TurnEvent::ThinkingDelta { text: "t".into() }
+    }
+
+    fn text(text: &str) -> TurnEvent {
+        TurnEvent::TextDelta {
+            text: text.into(),
+            block: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn preflight_holds_back_thinking_and_usage_until_the_first_real_event() {
+        let mut stream: kotoyose_runtime::TurnStream = Box::pin(futures_util::stream::iter([
+            thinking(),
+            thinking(),
+            text("hello"),
+            text("world"),
+        ]));
+        let (buffered, first) = preflight(&mut stream, Duration::from_secs(1), Selection::Alias)
+            .await
+            .unwrap();
+        assert_eq!(buffered.len(), 2);
+        assert!(matches!(first, Some(TurnEvent::TextDelta { ref text, .. }) if text == "hello"));
+        // 呼び出し側は buffered と first を前に付けて再生する。残りは取りこぼさない。
+        let rest = stream.collect::<Vec<_>>().await;
+        assert!(matches!(&rest[..], [TurnEvent::TextDelta { text, .. }] if text == "world"));
+    }
+
+    #[tokio::test]
+    async fn preflight_stops_buffering_at_the_prefix_limit() {
+        let mut stream: kotoyose_runtime::TurnStream = Box::pin(futures_util::stream::iter(
+            (0..200).map(|_| thinking()).chain([text("late")]),
+        ));
+        let (buffered, first) = preflight(&mut stream, Duration::from_secs(1), Selection::Alias)
+            .await
+            .unwrap();
+        assert_eq!(buffered.len(), 128);
+        assert!(first.is_none());
+        assert_eq!(stream.collect::<Vec<_>>().await.len(), 200 - 128 + 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_start_is_a_504_for_an_alias_and_a_retryable_event_for_a_pool() {
+        let silent =
+            || -> kotoyose_runtime::TurnStream { Box::pin(futures_util::stream::pending()) };
+        let alias = preflight(&mut silent(), Duration::from_secs(5), Selection::Alias).await;
+        assert!(matches!(alias, Err(error) if error.status == StatusCode::GATEWAY_TIMEOUT));
+        let (buffered, first) = preflight(&mut silent(), Duration::from_secs(5), Selection::Pool)
+            .await
+            .unwrap();
+        assert!(buffered.is_empty());
+        assert!(matches!(
+            first,
+            Some(TurnEvent::Error { code, retryable: true, .. }) if code == "timeout"
+        ));
+    }
 }

@@ -1,5 +1,6 @@
 // Tool timeline, approval card, and historical turn view components (pure view — never calls fetch directly).
 
+import { runTargetLabel } from "./helpers.js";
 import { dot } from "../../components/badge.js";
 import { el } from "../../core/dom.js";
 import { errorLine } from "../../components/states.js";
@@ -272,6 +273,7 @@ export function buildToolTimeline({ computeDiff = null, onActivityToggle = null 
 
 const APPROVAL_DECISION_META = Object.freeze({
   allow_once: Object.freeze({ className: "is-allowed", label: "Allowed", tone: "positive" }),
+  allow_for_session: Object.freeze({ className: "is-allowed", label: "Allowed for this session", tone: "positive" }),
   reject_once: Object.freeze({ className: "is-rejected", label: "Rejected", tone: "negative" }),
 });
 const DEFAULT_DECIDED_META = Object.freeze({ className: "is-decided", label: "Decided", tone: "" });
@@ -281,7 +283,9 @@ export function buildApprovalCard(ev, onDecide) {
   const allowBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "Allow once");
   const rejectBtn = el("button", { type: "button", class: "btn btn-sm btn-quiet-danger" }, "Reject once");
   const headChip = el("span", { class: "chip chip-state" }, dot("warning"), "Approval required");
-  const actions = el("div", { class: "chat-approval-actions" }, allowBtn, rejectBtn, status);
+  const sessionBtn = el("button", { type: "button", class: "btn btn-sm", onclick: () => decide("allow_for_session") }, "Allow for this session");
+  const buttons = [allowBtn, sessionBtn, rejectBtn];
+  const actions = el("div", { class: "chat-approval-actions" }, buttons, status);
   const card = el("div", { class: "chat-approval", role: "region", "aria-label": "Tool approval request" },
     el("div", { class: "chat-approval-head" },
       headChip,
@@ -301,18 +305,16 @@ export function buildApprovalCard(ev, onDecide) {
   }
 
   async function decide(decision) {
-    allowBtn.disabled = true;
-    rejectBtn.disabled = true;
+    for (const button of buttons) button.disabled = true;
     status.className = "small muted";
     status.textContent = "Submitting…";
     try {
       await onDecide(ev.request_id, decision);
       applyDecision(decision);
     } catch (err) {
-      allowBtn.disabled = false;
-      rejectBtn.disabled = false;
+      for (const button of buttons) button.disabled = false;
       status.className = "error";
-      status.textContent = err.message || "Could not submit approval";
+      status.textContent = err.message;
     }
   }
 
@@ -345,7 +347,7 @@ function renderBubbleContent(turn, events) {
   return [renderMarkdown(responseText)];
 }
 
-export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = null } = {}) {
+export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = null, catalog = null } = {}) {
   const nodes = [];
   if (turn.prompt) {
     nodes.push(el("article", { class: "chat-msg chat-msg--user" },
@@ -381,7 +383,17 @@ export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = 
     }
   }
 
+  const target = el("div", { class: "chat-run-target small muted", hidden: true });
+  const modelMeta = turn.model && !turn.model.startsWith("adhoc:") ? el("span", {}, turn.model) : null;
+  function showTarget(label) {
+    target.textContent = label ?? "";
+    target.hidden = !label;
+    if (modelMeta) modelMeta.hidden = Boolean(label);
+  }
   function applyLoadedEvents(list, { expand = false } = {}) {
+    const event = (list ?? []).findLast((item) => (item.kind ?? item.payload?.type) === "run_target");
+    const label = runTargetLabel(event?.payload ?? event ?? turn._turnRecord?.runTarget, catalog);
+    showTarget(label);
     loadedEvents = true;
     bubble.replaceChildren(...renderBubbleContent(turn, list));
     if (list.length) {
@@ -438,6 +450,8 @@ export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = 
     });
   }
 
+  const liveTarget = runTargetLabel(turn._turnRecord?.runTarget, catalog);
+  showTarget(liveTarget);
   bubble.replaceChildren(...renderBubbleContent(turn, initialEvents));
   if (Array.isArray(initialEvents)) {
     applyLoadedEvents(initialEvents, { expand: false });
@@ -446,14 +460,14 @@ export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = 
   }
 
   const metaParts = [
-    turn.model || null,
+    modelMeta,
     turn.tokens_in != null || turn.tokens_out != null ? el("span", { class: "mono" }, tokenPair(turn.tokens_in, turn.tokens_out)) : null,
     turn.latency_ms != null ? el("span", { class: "mono" }, durationLabel(turn.latency_ms)) : null,
     turn.received_at ? el("span", { class: "mono" }, timeLabel(turn.received_at)) : null,
   ];
 
   const assistantNode = el("article", { class: "chat-msg chat-msg--assistant" },
-    timeline.node,
+    target, timeline.node,
     bubble,
     el("div", { class: "chat-msg-meta" }, rowMeta(metaParts), eventsBtn));
 

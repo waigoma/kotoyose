@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use kotoyose_domain::ConfigV2;
+use kotoyose_domain::{ConfigV2, suggest_components};
 use std::{fs, path::PathBuf};
 
 #[derive(Parser)]
@@ -18,6 +18,9 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
+    SuggestComponents {
+        path: PathBuf,
+    },
     Version,
 }
 fn main() -> Result<()> {
@@ -30,6 +33,15 @@ fn main() -> Result<()> {
                 eprintln!("warning: {warning}");
             }
             println!("Configuration valid");
+        }
+        Command::SuggestComponents { path } => {
+            let config = ConfigV2::from_yaml_str(
+                &fs::read_to_string(path).context("cannot read configuration")?,
+            )?;
+            print!(
+                "{}",
+                serde_yaml_ng::to_string(&suggest_components(&config))?
+            );
         }
         Command::Version => println!("kotoyose {}", env!("CARGO_PKG_VERSION")),
     }

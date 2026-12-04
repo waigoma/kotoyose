@@ -3,9 +3,9 @@
 import { TURN_STATUS, isCancelledError } from "./turn-status.js";
 import { mergeUsage } from "./chat-metrics.js";
 import {
-  appendTextDelta,
   createTextBlockState,
   markTextBlockStart,
+  appendConversationText,
   trajectoryRowCategory,
 } from "./tool-event.js";
 
@@ -36,6 +36,7 @@ export function createTurnRecord({
   status = TURN_STATUS.RUNNING,
   lastSeq = -1,
   model = null,
+  project = null,
   title = null,
   prompt = null,
   attachments = [],
@@ -50,6 +51,9 @@ export function createTurnRecord({
     lastSeq,
     text: "",
     textBlock: createTextBlockState(),
+    hasExplicitTextBlocks: false,
+    afterToolCall: false,
+    project,
     thinking: "",
     events: [],
     eventLog: [],
@@ -147,13 +151,6 @@ function isReplayedFrame(entry, frameSeq) {
   return Boolean(entry.unseenPendingIds && entry.unseenPendingIds.size > 0);
 }
 
-function isHistoricalApprovalReplay(entry, requestId, frameSeq) {
-  if (!entry.authoritativePendingIds || entry.authoritativePendingIds.has(requestId)) {
-    return false;
-  }
-  return isReplayedFrame(entry, frameSeq);
-}
-
 function applyPermissionRequest(entry, parsed, frameSeq, effects) {
   if (!parsed.request_id) return;
   const record = entry.record;
@@ -162,7 +159,8 @@ function applyPermissionRequest(entry, parsed, frameSeq, effects) {
   const existing = record.approvals.find((item) => item.request_id === parsed.request_id);
   let newlyAddedPending = false;
   if (!existing) {
-    const decision = isHistoricalApprovalReplay(entry, parsed.request_id, frameSeq) ? "decided" : null;
+    // Snapshot pending requests are already in the list. An unseen replayed request has been decided.
+    const decision = entry.authoritativePendingIds && isReplayedFrame(entry, frameSeq) ? "decided" : null;
     record.approvals.push({ ...parsed, decision });
     newlyAddedPending = decision === null;
   }
@@ -204,6 +202,9 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
   const record = entry.record;
   const kind = parsed.kind || parsed.type || "";
   switch (kind) {
+    case "run_target":
+      record.runTarget = parsed;
+      return;
     case "turn_started":
       if (parsed.turn_id && !record.turnId) record.turnId = parsed.turn_id;
       if (parsed.interaction_id !== undefined && parsed.interaction_id !== null) {
@@ -224,6 +225,7 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
       }
       return;
     case "text_block_start":
+      record.hasExplicitTextBlocks = true;
       record.textBlock = markTextBlockStart(record.textBlock);
       return;
     case "thinking_delta":
@@ -247,6 +249,7 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
       applyPermissionRequest(entry, parsed, frameSeq, effects);
       return;
     default:
+      if (kind === "tool_call" || kind === "tool_call_update") record.afterToolCall = true;
       record.events.push(parsed);
       recordEventLog(entry, parsed, frameSeq);
       record.insightsVersion += 1;
@@ -318,7 +321,9 @@ export function applyTurnFrame(entry, frame) {
     if (record.firstTokenAt === null) {
       record.firstTokenAt = Date.now();
     }
-    record.textBlock = appendTextDelta(record.textBlock, delta);
+    const block = parsed.choices[0].delta.block ?? parsed.choices[0].delta.block_id;
+    record.textBlock = appendConversationText(record.textBlock, delta, block, record);
+    record.afterToolCall = false;
     record.text = record.textBlock.text;
     if (record.status === TURN_STATUS.AWAITING_APPROVAL && !isReplayedFrame(entry, frame.id)) {
       record.status = TURN_STATUS.RUNNING;

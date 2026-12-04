@@ -141,7 +141,7 @@ async fn managed_prompt_and_skill_lifecycle_through_crud_and_library_api() {
     let (status, _) = put(
         &app,
         "/admin/library/prompts/butler/content",
-        json!({"content":"x".repeat(512 * 1024 + 1)}),
+        json!({"content":"x".repeat(kotoyose_storage::library::MAX_FILE_BYTES + 1)}),
     )
     .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
@@ -493,7 +493,8 @@ async fn import_copies_tree_and_is_all_or_nothing() {
     let broken = dir.path().join("broken");
     std::fs::create_dir(&broken).unwrap();
     std::fs::write(broken.join("SKILL.md"), "main").unwrap();
-    std::fs::write(broken.join("binary.bin"), [0xff, 0xfe, 0x00]).unwrap();
+    // 上限を超えるファイルは取り込めない (バイナリそのものは取り込める)。
+    std::fs::write(broken.join("huge.bin"), vec![0xff; 3 * 1024 * 1024]).unwrap();
     let prompt = dir.path().join("prompt.md");
     std::fs::write(&prompt, "prompt body").unwrap();
     let mut config = ConfigV2::default();

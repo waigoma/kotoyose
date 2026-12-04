@@ -6,6 +6,7 @@ use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
 use kotoyose_domain::{
     ApprovalMode, AuthConfig, FileDiff, McpServer, Surface, ToolOutput, TurnEvent,
+    approval::{Rule, ToolClass, TurnApproval},
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -24,25 +25,86 @@ impl CodexDriver {
         }
     }
 }
+/// 判断を runtime へ集める範囲。Codex の approvalPolicy を選ぶ行の鍵。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskScope {
+    /// read を含めて確認する。
+    IncludesRead,
+    /// read 以外の分類に Ask か Deny があり、その要求を runtime が判断する。
+    BeyondRead,
+    /// すべて Allow で、判断する要求がない。
+    Nothing,
+}
+
+/// 確認の範囲ごとの Codex approvalPolicy。
+const CODEX_APPROVAL_POLICY: [(AskScope, &str); 3] = [
+    (AskScope::IncludesRead, "on-request"),
+    (AskScope::BeyondRead, "untrusted"),
+    (AskScope::Nothing, "never"),
+];
+
+fn ask_scope(approval: &TurnApproval) -> AskScope {
+    match approval {
+        TurnApproval::Legacy {
+            approval: ApprovalMode::Client,
+            ..
+        } => AskScope::IncludesRead,
+        TurnApproval::Legacy { .. } => AskScope::Nothing,
+        TurnApproval::Policy(policy) if policy.rule(ToolClass::Read) == Rule::Ask => {
+            AskScope::IncludesRead
+        }
+        // Deny も never では Codex が要求を出さず強制できないため、Allow 以外は untrusted にする。
+        TurnApproval::Policy(policy)
+            if ToolClass::ALL
+                .iter()
+                .any(|&class| policy.rule(class) != Rule::Allow) =>
+        {
+            AskScope::BeyondRead
+        }
+        TurnApproval::Policy(_) => AskScope::Nothing,
+    }
+}
+
+/// Codex app-server に渡す approvalPolicy。
+pub fn codex_approval_policy(approval: &TurnApproval) -> &'static str {
+    let scope = ask_scope(approval);
+    CODEX_APPROVAL_POLICY
+        .iter()
+        .find(|(row, _)| *row == scope)
+        .map(|(_, policy)| *policy)
+        .expect("every ask scope has a policy row")
+}
+
+/// Codex の `mcp_servers` 設定。予約 MCP は承認モードを approve にし、確認を出させない。
+pub(super) fn codex_mcp_servers(
+    req: &TurnRequest,
+) -> Result<serde_json::Map<String, Value>, RuntimeError> {
+    let mut mcps = serde_json::Map::new();
+    for (name, server) in &req.mcps {
+        let mut value = match server {
+            McpServer::Stdio { command, args, env } => {
+                json!({"command":command,"args":args,"env":env})
+            }
+            McpServer::Http { url, headers } => json!({"url":url,"http_headers":headers}),
+            McpServer::Sse { .. } => {
+                return Err(RuntimeError::ProtocolError(
+                    "Codex does not support legacy SSE MCP transport".into(),
+                ));
+            }
+        };
+        if name == kotoyose_domain::delegation::RESERVED_MCP {
+            value["default_tools_approval_mode"] = json!("approve");
+        }
+        mcps.insert(name.clone(), value);
+    }
+    Ok(mcps)
+}
+
 #[async_trait]
 impl AgentDriver for CodexDriver {
     async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
         let input = prompt(&req)?;
-        let mut mcps = serde_json::Map::new();
-        for (name, server) in &req.mcps {
-            let value = match server {
-                McpServer::Stdio { command, args, env } => {
-                    json!({"command":command,"args":args,"env":env})
-                }
-                McpServer::Http { url, headers } => json!({"url":url,"http_headers":headers}),
-                McpServer::Sse { .. } => {
-                    return Err(RuntimeError::ProtocolError(
-                        "Codex does not support legacy SSE MCP transport".into(),
-                    ));
-                }
-            };
-            mcps.insert(name.clone(), value);
-        }
+        let mcps = codex_mcp_servers(&req)?;
         let auth_dir = match &self.auth {
             AuthConfig::Subscription { home, config_dir } => {
                 home.as_deref().or(config_dir.as_deref())
@@ -54,7 +116,7 @@ impl AgentDriver for CodexDriver {
                 &self.binary,
                 &["app-server".into()],
                 req.cwd.as_deref(),
-                req.surface,
+                req.approval.ceiling(),
                 auth_dir,
                 &mounts(&req),
             )?
@@ -91,12 +153,12 @@ impl AgentDriver for CodexDriver {
                     .send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))
                     .await?;
                 // 隔離時は作業ディレクトリの権限とネットワークを bwrap に委ねる。
-                let sandbox = match (req.isolated, req.surface) {
+                let sandbox = match (req.isolated, req.approval.ceiling()) {
                     (true, _) | (false, Surface::Full) => "danger-full-access",
                     (false, Surface::Read) => "read-only",
                     (false, Surface::Write) => "workspace-write",
                 };
-                let mut params = json!({"model":req.model,"cwd":req.cwd,"sandbox":sandbox,"approvalPolicy":if req.approval==ApprovalMode::Client {"on-request"}else{"never"},"developerInstructions":req.system_prompt});
+                let mut params = json!({"model":req.model,"cwd":req.cwd,"sandbox":sandbox,"approvalPolicy":codex_approval_policy(&req.approval),"developerInstructions":req.system_prompt});
                 if !mcps.is_empty() {
                     params["config"] = json!({"mcp_servers":mcps});
                 }

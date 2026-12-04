@@ -121,11 +121,46 @@ fn fixture() -> ConfigV2 {
             ..Alias::default()
         },
     );
+    // combo は client の aliases に書けず、alias 経由でだけ呼べる。
+    for model in ["openai/fast-model", "openai/slow-model"] {
+        config
+            .models
+            .insert(model.into(), kotoyose_domain::ModelOverride::default());
+    }
+    config.places.insert(
+        "host".into(),
+        kotoyose_domain::Place {
+            on: kotoyose_domain::Machine::Host,
+            isolation: Default::default(),
+            cwd: None,
+            roots: Vec::new(),
+            description: None,
+        },
+    );
     config.pools.insert(
-        "bundle".into(),
+        "bundle-combo".into(),
         Pool {
-            candidates: vec!["fast".into(), "slow".into()],
+            candidates: ["openai/fast-model", "openai/slow-model"]
+                .map(|model| kotoyose_domain::ComboCandidate {
+                    model: model.into(),
+                    effort: None,
+                })
+                .into(),
             ..Pool::default()
+        },
+    );
+    config.aliases.insert(
+        "bundle".into(),
+        Alias {
+            compose: Some(kotoyose_domain::Compose {
+                model: "bundle-combo".into(),
+                effort: None,
+                toolset: None,
+                place: "host".into(),
+                // client の上限は Read。既定の編集系 preset では一覧に出ない。
+                approval: Some(kotoyose_domain::approval::PresetId::ReadOnly),
+            }),
+            ..Alias::default()
         },
     );
     config.validate().expect("fixture config");
@@ -381,7 +416,7 @@ async fn client_api_key_scopes_models_and_sessions() {
         admin(
             "PUT",
             "/admin/clients/wide",
-            Some(client_body(&["bundle"], &[])),
+            Some(client_body(&["bundle", "fast", "slow"], &[])),
             true,
         ),
     )
@@ -429,6 +464,29 @@ async fn client_api_key_scopes_models_and_sessions() {
         model_ids(&wide_models),
         BTreeSet::from(["bundle".into(), "fast".into(), "slow".into()])
     );
+    // combo の名前そのものは呼べず、client の aliases にも書けない。
+    let direct = Request::builder()
+        .method("POST")
+        .uri("http://localhost/v1/chat/completions")
+        .header("authorization", format!("Bearer {wide_token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"model": "bundle-combo", "messages": [{"role": "user", "content": "hi"}]})
+                .to_string(),
+        ))
+        .expect("request");
+    assert_eq!(send(&app, direct).await.status(), StatusCode::NOT_FOUND);
+    let listed = send(
+        &app,
+        admin(
+            "PUT",
+            "/admin/clients/combo",
+            Some(client_body(&["bundle-combo"], &[])),
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(listed.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     seed(&state, "narrow-key", "conv-narrow", "only-narrow").await;
     seed(&state, "wide-key", "conv-wide", "only-wide").await;
@@ -788,6 +846,7 @@ async fn live_session(state: &AppState, key: &str) -> Arc<kotoyose_server::turns
             request_id: "request".into(),
             context_breakdown: Default::default(),
             requested_pool: None,
+            origin_child: false,
         },
         lease,
         |_, _| Box::pin(futures_util::stream::pending()),
@@ -834,20 +893,40 @@ async fn delete_live_session_conflicts() {
 #[tokio::test]
 async fn session_list_reports_live_status() {
     let state = app_state(fixture(), None);
+    for runtime in ["old", "new"] {
+        let id = state
+            .sessions
+            .record_received(InteractionRecord {
+                conversation_key: Some("live".into()),
+                api_key_name: Some("admin".into()),
+                model: "fast-model".into(),
+                ..InteractionRecord::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            state
+                .sessions
+                .record_completed_with_runtime(id, "done", None, None, Some(runtime))
+                .await
+                .unwrap()
+        );
+    }
     live_session(&state, "live").await;
     seed(&state, "admin", "idle", "prompt").await;
     let app = router(state);
     let response = send(&app, admin("GET", "/admin/sessions", None, false)).await;
     let body = body_json(response).await;
-    for (key, active, status) in [
-        ("live", true, json!("running")),
-        ("idle", false, Value::Null),
+    for (key, runtime, active, status) in [
+        ("live", json!("new"), true, json!("running")),
+        ("live", json!("old"), false, Value::Null),
+        ("idle", Value::Null, false, Value::Null),
     ] {
         let row = body["items"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|row| row["conversation_key"] == key)
+            .find(|row| row["conversation_key"] == key && row["runtime_session_id"] == runtime)
             .unwrap();
         assert_eq!(row["is_active"], active);
         assert_eq!(row["live_status"], status);
@@ -871,10 +950,8 @@ async fn session_settings_put_validates_and_delete_clears_settings() {
                 true,
             )
         };
-        assert_eq!(
-            send(&app, put("max")).await.status(),
-            StatusCode::NO_CONTENT
-        );
+        let saved = body_json(send(&app, put("max")).await).await;
+        assert_eq!(saved["settings"]["reasoning_effort"], "max");
         assert_eq!(
             send(&app, put("invalid")).await.status(),
             StatusCode::BAD_REQUEST
@@ -883,7 +960,11 @@ async fn session_settings_put_validates_and_delete_clears_settings() {
         let before = body_json(send(&app, admin("GET", &path, None, false)).await).await;
         assert_eq!(
             before["settings"],
-            json!({"cwd":"/unchecked/../cwd","reasoning_effort":"max"})
+            json!({
+                "cwd":"/unchecked/../cwd","reasoning_effort":"max",
+                "project":null,"alias":null,"model":null,"toolset":null,"connection":null,
+                "place":null,"approval":null,"approval_grants":[]
+            })
         );
         assert_eq!(
             send(&app, admin("DELETE", &path, None, true))
@@ -894,7 +975,11 @@ async fn session_settings_put_validates_and_delete_clears_settings() {
         let after = body_json(send(&app, admin("GET", &path, None, false)).await).await;
         assert_eq!(
             after["settings"],
-            json!({"cwd":null,"reasoning_effort":null})
+            json!({
+                "cwd":null,"reasoning_effort":null,
+                "project":null,"alias":null,"model":null,"toolset":null,"connection":null,
+                "place":null,"approval":null,"approval_grants":[]
+            })
         );
         assert_eq!(after["turns"], json!([]));
     }

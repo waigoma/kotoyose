@@ -68,3 +68,41 @@ fn isolated_subscription_warns_on_stderr_in_both_spellings() {
         );
     }
 }
+
+#[test]
+fn suggest_components_prints_yaml_and_never_writes_the_input() {
+    let temp = std::env::temp_dir().join(format!("kotoyose-cli-suggest-{}", std::process::id()));
+    fs::create_dir_all(&temp).unwrap();
+    let path = temp.join("config.yml");
+    let source = "version: 2\nconnections:\n  cli: {driver: claude, provider: example, auth: {kind: subscription}}\naliases:\n  fast: {connection: cli, model: Vendor/Model-1}\n";
+    fs::write(&path, source).unwrap();
+    let output = cli().arg("suggest-components").arg(&path).output().unwrap();
+    let after = fs::read_to_string(&path).unwrap();
+    let invalid = temp.join("invalid.yml");
+    fs::write(&invalid, "version: 2\nunknown_key: true\n").unwrap();
+    let rejected = cli()
+        .arg("suggest-components")
+        .arg(&invalid)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(&temp).unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // 入力ファイルは読むだけで、書き換えない。
+    assert_eq!(after, source);
+    let printed: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        printed["compose"]["fast"]["model"],
+        "example/Vendor/Model-1"
+    );
+    assert_eq!(printed["compose"]["fast"]["place"], "host");
+    // 接続が一意なので上書きは要らない。
+    assert!(printed["models"].as_mapping().unwrap().is_empty());
+    // 不正な設定は何も出さずに失敗する。
+    assert!(!rejected.status.success());
+    assert!(rejected.stdout.is_empty());
+}

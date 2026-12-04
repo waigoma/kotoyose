@@ -57,15 +57,20 @@ fn missing_references_and_cycle_detection() {
     c.pools.insert(
         "p".into(),
         Pool {
-            candidates: vec!["absent".into()],
+            candidates: vec![ComboCandidate {
+                model: "absent".into(),
+                effort: None,
+            }],
             ..Pool::default()
         },
     );
     assert!(c.validate().is_err());
-    c.pools.get_mut("p").unwrap().candidates = vec!["p".into()];
-    assert!(c.validate().is_err());
-    c.pools.get_mut("p").unwrap().candidates = vec!["agent".into()];
+    c.pools.get_mut("p").unwrap().candidates[0].model = "claude/sonnet".into();
+    assert!(c.validate().is_ok());
+    // combo は委譲先に使えない (alias 経由でだけ呼べる)。
     c.aliases.get_mut("agent").unwrap().delegates = vec!["p".into()];
+    assert!(c.validate().is_err());
+    c.aliases.get_mut("agent").unwrap().delegates = vec!["agent".into()];
     assert!(c.validate().is_err());
     c.aliases.get_mut("agent").unwrap().delegates.clear();
     assert!(c.validate().is_ok());
@@ -237,6 +242,8 @@ fn event_serialization_roundtrip() {
             alias: "agent".into(),
             status: "done".into(),
             summary: None,
+            conversation_key: None,
+            compose: None,
         },
         TurnEvent::Usage {
             prompt_tokens: 1,
@@ -266,45 +273,6 @@ fn event_serialization_roundtrip() {
             event
         );
     }
-}
-
-#[test]
-fn pool_permissions_and_handoff_apply_to_every_member() {
-    let mut c = config();
-    c.aliases.get_mut("agent").unwrap().place = Placement::Child("win".into());
-    c.connections.get_mut("account").unwrap().on = Placement::Child("win".into());
-    c.aliases.get_mut("agent").unwrap().surface = Surface::Full;
-    c.pools.insert(
-        "inner".into(),
-        Pool {
-            candidates: vec!["agent".into()],
-            ..Pool::default()
-        },
-    );
-    c.pools.insert(
-        "outer".into(),
-        Pool {
-            candidates: vec!["inner".into()],
-            ..Pool::default()
-        },
-    );
-    let mut client = ClientPolicy {
-        aliases: vec!["outer".into()],
-        places: vec![Placement::Child("win".into())],
-        max_surface: Surface::Full,
-        ..ClientPolicy::default()
-    };
-    c.clients.insert("test".into(), client.clone());
-    assert!(c.validate().is_err());
-    client.allow_full = true;
-    c.clients.insert("test".into(), client.clone());
-    assert!(c.validate().is_ok());
-    assert!(authorize_alias(&client, "agent", &c).is_ok());
-    assert!(check_handoff_data_policy(&c, "outer", Some("work")).is_ok());
-    c.connections.get_mut("account").unwrap().data_policy = DataPolicy::Unknown;
-    assert!(check_handoff_data_policy(&c, "outer", Some("work")).is_err());
-    c.pools.get_mut("inner").unwrap().candidates = vec!["outer".into()];
-    assert!(check_handoff_data_policy(&c, "outer", Some("public")).is_err());
 }
 
 #[test]

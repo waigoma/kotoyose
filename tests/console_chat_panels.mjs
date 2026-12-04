@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
+import { withChatCatalog } from "./support/chat-catalog.mjs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { installFakeDom, flush } from "./support/fake-dom.mjs";
@@ -38,6 +39,7 @@ const config = {
   },
   pools: {},
 };
+const test = withChatCatalog(nodeTest, api, config);
 
 function resetMocks() {
   globalThis.sessionStorage.clear();
@@ -50,15 +52,15 @@ function resetMocks() {
 }
 
 function findTabs(root) {
-  return root.querySelectorAll("button").filter((b) => b.getAttribute("role") === "tab");
+  return root.all("button").filter((b) => b.getAttribute("role") === "tab");
 }
 
 function findPanels(root) {
-  return root.querySelectorAll("div").filter((d) => d.getAttribute("role") === "tabpanel");
+  return root.all("div").filter((d) => d.getAttribute("role") === "tabpanel");
 }
 
 function findStatusBar(root) {
-  return root.querySelectorAll("div").find((d) => d.className.includes("chat-status-bar"));
+  return root.all("div").find((d) => d.className.includes("chat-status-bar"));
 }
 
 test("tabs_switch_views", async () => {
@@ -71,7 +73,7 @@ test("tabs_switch_views", async () => {
   const cleanup1 = await renderChat(main, { config, rest: ["chat:tabs-1"] });
   await flush();
 
-  const tablist = main.querySelectorAll("div").find((d) => d.getAttribute("role") === "tablist");
+  const tablist = main.all("div").find((d) => d.getAttribute("role") === "tablist");
   assert.ok(tablist, "Expected role=tablist");
 
   const tabs = findTabs(main);
@@ -227,7 +229,7 @@ test("context_unknown_shows_dash", async () => {
   await findTabs(main)[2].fire("click");
   await flush();
   const contextPanel = findPanels(main)[2];
-  const primary = contextPanel.querySelectorAll("div").find((d) => d.className.includes("chat-context-numbers"));
+  const primary = contextPanel.all("div").find((d) => d.className.includes("chat-context-numbers"));
   assert.equal(primary?.textContent, "200 / —", "Context numbers must show known context_tokens / — when window is unknown");
   assert.match(contextPanel.textContent, /window unknown/i, "Must explain context window is unknown");
   // Conversation and CLI internals is still computed when context_tokens is known: 200 - (80+0+10) = 110
@@ -295,7 +297,7 @@ test("trajectory_inspector_shows_diff", async () => {
   assert.ok(trajPanel.textContent.includes("local-claude"), "Turn header must show model");
   assert.ok(trajPanel.textContent.includes("2.1s"), "Turn header must show duration");
 
-  const rows = trajPanel.querySelectorAll("button").filter((b) => b.className.includes("chat-traj-row"));
+  const rows = trajPanel.all("button").filter((b) => b.className.includes("chat-traj-row"));
   assert.equal(rows.length, 1, "Trajectory must merge tool_call and tool_result with the same id into one row");
   assert.ok(rows[0].textContent.includes("completed"), "Merged trajectory row must show status");
   assert.ok(!rows[0].textContent.includes("1.0s"), "Gap-derived duration from arrival timestamps must be omitted");
@@ -305,15 +307,15 @@ test("trajectory_inspector_shows_diff", async () => {
   await flush();
   assert.equal(rows[0].getAttribute("aria-pressed"), "true");
 
-  const inspector = trajPanel.querySelectorAll("aside")[0];
+  const inspector = trajPanel.all("aside")[0];
   assert.ok(inspector && !inspector.hidden, "Selecting a row must open the inspector");
-  assert.ok(inspector.querySelectorAll("div").some((d) => d.className.includes("diff-line--remove") && d.textContent.includes("old_fn()")));
-  assert.ok(inspector.querySelectorAll("div").some((d) => d.className.includes("diff-line--add") && d.textContent.includes("new_fn()")));
+  assert.ok(inspector.all("div").some((d) => d.className.includes("diff-line--remove") && d.textContent.includes("old_fn()")));
+  assert.ok(inspector.all("div").some((d) => d.className.includes("diff-line--add") && d.textContent.includes("new_fn()")));
   assert.ok(inspector.textContent.includes("src/main.rs"));
   assert.ok(inspector.textContent.includes("120 → 60"), "Inspector must show usage");
 
   // Closing the inspector hides it and clears aria-pressed
-  const closeBtn = inspector.querySelectorAll("button").find((b) => b.getAttribute("aria-label") === "Close inspector");
+  const closeBtn = inspector.all("button").find((b) => b.getAttribute("aria-label") === "Close inspector");
   assert.ok(closeBtn);
   await closeBtn.fire("click");
   await flush();
@@ -358,10 +360,10 @@ test("live_turn_merges_usage_context_and_updates_status_and_trajectory", async (
   const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "Check directory";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
   const bar = findStatusBar(main);
@@ -382,14 +384,14 @@ test("live_turn_merges_usage_context_and_updates_status_and_trajectory", async (
   await findTabs(main)[1].fire("click");
   await flush();
   const trajPanel = findPanels(main)[1];
-  const rows = trajPanel.querySelectorAll("button").filter((b) => b.className.includes("chat-traj-row"));
+  const rows = trajPanel.all("button").filter((b) => b.className.includes("chat-traj-row"));
   const thinkRows = rows.filter((r) => r.textContent.includes("thinking"));
   assert.equal(thinkRows.length, 1, "Adjacent thinking_delta frames must coalesce into one thinking row");
   const execRow = rows.find((r) => r.textContent.includes("Run ls"));
   assert.ok(execRow);
   await execRow.fire("click");
   await flush();
-  const inspector = trajPanel.querySelectorAll("aside")[0];
+  const inspector = trajPanel.all("aside")[0];
   assert.ok(inspector.textContent.includes("$ ls -la"), "Inspector must reuse Task 10 execute renderer");
   cleanup();
 });
@@ -410,7 +412,7 @@ function createControlledStream(turnId) {
   };
 }
 
-test("three_sends_in_one_conversation_no_duplicate_bubbles_and_options_closes_on_send_and_provisional_sidebar", async () => {
+test("three_sends_in_one_conversation_no_duplicate_bubbles_and_picker_closes_on_send_and_provisional_sidebar", async () => {
   resetMocks();
   let turnSeq = 0;
   let currentStream = null;
@@ -423,14 +425,12 @@ test("three_sends_in_one_conversation_no_duplicate_bubbles_and_options_closes_on
   const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
-  // Open Options panel (D3) before first send
-  const optionsBtn = main.querySelectorAll("button").find((b) => b.textContent === "Options");
-  const optionsBar = main.querySelectorAll("div").find((d) => d.className.includes("chat-options"));
-  await optionsBtn.fire("click");
-  assert.equal(optionsBar.hidden, false);
+  const engine = main.all("button").find((b) => b.getAttribute("data-selection") === "model");
+  await engine.fire("click");
+  assert.equal(engine.getAttribute("aria-expanded"), "true");
 
-  const ta = main.querySelectorAll("textarea")[0];
-  const form = main.querySelectorAll("form").at(-1);
+  const ta = main.all("textarea")[0];
+  const form = main.all("form").at(-1);
 
   for (let i = 1; i <= 3; i += 1) {
     ta.value = `Message ${i}`;
@@ -438,13 +438,11 @@ test("three_sends_in_one_conversation_no_duplicate_bubbles_and_options_closes_on
     await form.fire("submit", { preventDefault() {} });
     await flush();
 
-    // D3: Options panel must close on send
-    assert.equal(optionsBar.hidden, true, "Options panel must close on send");
-    assert.equal(optionsBtn.getAttribute("aria-expanded"), "false");
+    assert.equal(engine.getAttribute("aria-expanded"), "false");
 
     // C5: Provisional entry appears in sidebar while first turn runs
     if (i === 1) {
-      const sidebarLinks = main.querySelectorAll("a").filter((a) => a.className.includes("chat-session-item"));
+      const sidebarLinks = main.all("a").filter((a) => a.className.includes("chat-session-item"));
       assert.equal(sidebarLinks.length, 1, "New conversation must appear provisionally in sidebar while running");
       assert.ok(sidebarLinks[0].textContent.includes("Message 1"));
     }
@@ -461,8 +459,8 @@ test("three_sends_in_one_conversation_no_duplicate_bubbles_and_options_closes_on
   }
 
   // A1: Exactly 3 user bubbles and 3 assistant bubbles, none stuck in "Thinking…"
-  const userMsgs = main.querySelectorAll("article").filter((a) => a.className.includes("chat-msg--user"));
-  const assistantMsgs = main.querySelectorAll("article").filter((a) => a.className.includes("chat-msg--assistant"));
+  const userMsgs = main.all("article").filter((a) => a.className.includes("chat-msg--user"));
+  const assistantMsgs = main.all("article").filter((a) => a.className.includes("chat-msg--assistant"));
   assert.equal(userMsgs.length, 3, "Three sends must produce exactly 3 user bubbles");
   assert.equal(assistantMsgs.length, 3, "Three sends must produce exactly 3 assistant bubbles");
   assert.ok(
@@ -471,7 +469,7 @@ test("three_sends_in_one_conversation_no_duplicate_bubbles_and_options_closes_on
   );
 
   // F1: Live text separated by explicit text_block_start renders two paragraphs
-  assert.equal(assistantMsgs[0].querySelectorAll("p").length, 2, "Text after text_block_start must start a new paragraph");
+  assert.equal(assistantMsgs[0].all("p").length, 2, "Text after text_block_start must start a new paragraph");
   cleanup();
 });
 
@@ -501,7 +499,7 @@ test("historical_events_fetched_once_shows_dash_steps_until_loaded_and_surfaces_
   await flush();
 
   // B1: Each turn fetched at most once (even after opening Activity on turn 201)
-  const toggleBtn = main.querySelectorAll("button").find((b) => b.className.includes("chat-events-toggle"));
+  const toggleBtn = main.all("button").find((b) => b.className.includes("chat-events-toggle"));
   if (toggleBtn) {
     await toggleBtn.fire("click");
     await flush();
@@ -512,7 +510,7 @@ test("historical_events_fetched_once_shows_dash_steps_until_loaded_and_surfaces_
   const bar = findStatusBar(main);
   assert.ok(bar.textContent.includes("— steps"), `Expected '— steps' when events failed; got '${bar.textContent}'`);
   assert.ok(bar.textContent.includes("488k cached"), `Expected cached token summary; got '${bar.textContent}'`);
-  const errorEl = main.querySelectorAll("p").find((p) => p.className.includes("error"));
+  const errorEl = main.all("p").find((p) => p.className.includes("error"));
   assert.ok(errorEl && errorEl.textContent.includes("Events endpoint failed"), "Event fetch error must be surfaced");
 
   // C7 / E2: Historical turn with absent context_breakdown shows "not available" wording and "—" for remainder
@@ -521,7 +519,7 @@ test("historical_events_fetched_once_shows_dash_steps_until_loaded_and_surfaces_
   const ctxPanel = findPanels(main)[2];
   assert.match(ctxPanel.textContent, /not available/i);
   assert.ok(!ctxPanel.textContent.includes("appears once a turn starts"));
-  const remainderRow = ctxPanel.querySelectorAll("div").find((d) => d.className.includes("chat-context-row--remainder"));
+  const remainderRow = ctxPanel.all("div").find((d) => d.className.includes("chat-context-row--remainder"));
   assert.ok(remainderRow?.textContent.includes("—"), "Remainder must be '—' when breakdown is absent");
   cleanup();
 });
@@ -534,10 +532,10 @@ test("trajectory_incremental_update_preserves_row_nodes_focus_and_scroll_during_
   const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "Stream test";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
   await findTabs(main)[1].fire("click");
@@ -547,8 +545,8 @@ test("trajectory_incremental_update_preserves_row_nodes_focus_and_scroll_during_
   await flush();
 
   const trajPanel = findPanels(main)[1];
-  const listPane = trajPanel.querySelectorAll("div").find((d) => d.className.includes("chat-traj-list"));
-  const firstRowBtn = trajPanel.querySelectorAll("button").find((b) => b.className.includes("chat-traj-row"));
+  const listPane = trajPanel.all("div").find((d) => d.className.includes("chat-traj-list"));
+  const firstRowBtn = trajPanel.all("button").find((b) => b.className.includes("chat-traj-row"));
   assert.ok(firstRowBtn);
   firstRowBtn.focus();
   listPane.scrollTop = 120;
@@ -559,7 +557,7 @@ test("trajectory_incremental_update_preserves_row_nodes_focus_and_scroll_during_
   }
   await flush();
 
-  const afterRowBtn = trajPanel.querySelectorAll("button").find((b) => b.className.includes("chat-traj-row"));
+  const afterRowBtn = trajPanel.all("button").find((b) => b.className.includes("chat-traj-row"));
   assert.equal(afterRowBtn, firstRowBtn, "Trajectory row DOM node must be preserved incrementally");
   assert.equal(document.activeElement, firstRowBtn, "Focus on Trajectory row must survive streaming");
   assert.equal(listPane.scrollTop, 120, "Trajectory scrollTop must not reset during streaming");
@@ -569,7 +567,7 @@ test("trajectory_incremental_update_preserves_row_nodes_focus_and_scroll_during_
   stream.push("[DONE]", 12);
   stream.close();
   await flush();
-  assert.equal(trajPanel.querySelectorAll("button").find((b) => b.className.includes("chat-traj-row")), firstRowBtn);
+  assert.equal(trajPanel.all("button").find((b) => b.className.includes("chat-traj-row")), firstRowBtn);
   cleanup();
 });
 
@@ -599,41 +597,52 @@ test("stopped_turn_after_reload_shows_calm_stopped_and_no_failed_sidebar_badge",
   const cleanup = await renderChat(main, { config, rest: ["chat:stopped-1"] });
   await flush();
 
-  const sidebarLink = main.querySelectorAll("a").find((a) => a.className.includes("chat-session-item"));
+  const sidebarLink = main.all("a").find((a) => a.className.includes("chat-session-item"));
   assert.ok(sidebarLink);
   assert.ok(!sidebarLink.textContent.includes("Failed"), "Stopped turn must not show Failed badge in sidebar");
-  const assistant = main.querySelectorAll("article").find((a) => a.className.includes("chat-msg--assistant"));
+  const assistant = main.all("article").find((a) => a.className.includes("chat-msg--assistant"));
   assert.ok(assistant.textContent.includes("Stopped"), "Stopped turn history must show calm Stopped");
-  assert.equal(assistant.querySelectorAll("p").filter((p) => p.className.includes("error")).length, 0);
+  assert.equal(assistant.all("p").filter((p) => p.className.includes("error")).length, 0);
   cleanup();
 });
 
-test("E1_E2_pool_turn_resolved_from_chunk_and_context_panel_not_available_wording", async () => {
+test("combo run target labels the turn without adding activity", async () => {
   resetMocks();
-  const poolConfig = {
-    ...config,
-    pools: { "my-pool": { members: ["local-claude"] } },
-  };
   const stream = createControlledStream("t-pool-live");
-  api.chatStream = async () => stream.response;
+  let request;
+  api.chatStream = async (body) => { request = body; return stream.response; };
 
-  const cleanup = await renderChat(main, { config: poolConfig, rest: [] });
+  const loadCatalog = api.componentsCatalog;
+  api.componentsCatalog = async () => ({
+    ...await loadCatalog(),
+    combos: [{ name: "my-pool" }],
+    places: [{ name: "local" }],
+    models: [{ model_ref: "claude/opus", provider: "claude", label: "Opus 5.5", places: { local: { connection: "cli" } } }],
+  });
+  const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const modelSelect = main.querySelectorAll("select").find((s) => s.className.includes("chat-model-select"));
-  modelSelect.value = "my-pool";
-  const ta = main.querySelectorAll("textarea")[0];
+  const engine = main.all("button").find((b) => b.getAttribute("data-selection") === "model");
+  await engine.fire("click");
+  await main.all("button").find((b) => b.textContent === "my-pool").fire("click");
+  const ta = main.all("textarea")[0];
   ta.value = "Use pool";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
-  // Frame 0: turn_started with requested = pool name, no context_breakdown
-  stream.push({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-pool-live", requested: "my-pool" }, 0);
+  assert.equal(request.selection.model, "my-pool");
+  assert.equal(Object.hasOwn(request.selection, "effort"), false);
+  stream.push({ object: "kotoyose.event", kind: "run_target", model_ref: "claude/opus", connection: "cli", combo: "my-pool" }, 0);
+  await flush();
+  assert.equal(main.all("article").filter((node) => node.className.includes("chat-msg--assistant")).length, 1);
+  assert.equal(main.all("div").find((node) => node.className.includes("chat-run-target")).textContent, "my-pool → Opus 5.5");
+  // Frame 1: turn_started with requested = pool name, no context_breakdown
+  stream.push({ object: "kotoyose.event", kind: "turn_started", turn_id: "t-pool-live", requested: "my-pool" }, 1);
   // Frame 1: role chunk with requested name
-  stream.push({ model: "my-pool", choices: [{ delta: { role: "assistant" } }] }, 1);
+  stream.push({ model: "my-pool", choices: [{ delta: { role: "assistant" } }] }, 2);
   // Frame 2: content chunk with resolved alias
-  stream.push({ model: "local-claude", choices: [{ delta: { content: "Pool reply." } }] }, 2);
+  stream.push({ model: "local-claude", choices: [{ delta: { content: "Pool reply." } }] }, 3);
   await flush();
 
   // E2: Context tab for pool turn shows "not available" wording, NOT "appears once a turn starts"
@@ -644,14 +653,14 @@ test("E1_E2_pool_turn_resolved_from_chunk_and_context_panel_not_available_wordin
   assert.ok(!ctxPanel.textContent.includes("appears once a turn starts"));
 
   // Complete turn and verify pool -> alias meta row + Trajectory model
-  stream.push("[DONE]", 3);
+  stream.push("[DONE]", 4);
   stream.close();
   await flush();
 
   await findTabs(main)[0].fire("click");
   await flush();
-  const metaEl = main.querySelectorAll("div").find((d) => d.className.includes("chat-msg-meta"));
-  assert.ok(metaEl?.textContent.includes("my-pool → local-claude"), `Expected 'my-pool → local-claude' in '${metaEl?.textContent}'`);
+  const metaEl = main.all("div").find((d) => d.className.includes("chat-run-target"));
+  assert.ok(metaEl?.textContent.includes("my-pool → Opus 5.5"), `Expected 'my-pool → local-claude' in '${metaEl?.textContent}'`);
 
   await findTabs(main)[1].fire("click");
   await flush();
@@ -691,16 +700,16 @@ test("F4_sidebar_keeps_provisional_entry_until_reloaded_list_arrives", async () 
   const cleanup = await renderChat(main, { config, rest: [] });
   await flush();
 
-  const sidebarList = main.querySelectorAll("div").find((d) => d.className.includes("chat-sidebar-list"));
+  const sidebarList = main.all("div").find((d) => d.className.includes("chat-sidebar-list"));
   assert.ok(sidebarList.textContent.includes("No conversations yet."));
 
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "Only conversation";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
 
-  assert.equal(sidebarList.querySelectorAll("a").length, 1);
+  assert.equal(sidebarList.all("a").length, 1);
   assert.ok(!sidebarList.textContent.includes("No conversations yet."));
 
   // Complete the turn BEFORE the reloaded api.sessions() resolves
@@ -710,13 +719,13 @@ test("F4_sidebar_keeps_provisional_entry_until_reloaded_list_arrives", async () 
   await flush();
 
   // F4: Provisional entry must remain rendered while reload is in flight (no flash of "No conversations yet.")
-  assert.equal(sidebarList.querySelectorAll("a").length, 1, "Provisional entry must stay visible until reloaded list arrives");
+  assert.equal(sidebarList.all("a").length, 1, "Provisional entry must stay visible until reloaded list arrives");
   assert.ok(!sidebarList.textContent.includes("No conversations yet."), "Sidebar must not flash empty state on turn end");
 
   // Once reloaded list arrives, it replaces the provisional entry cleanly with no duplicates
   resolveReload();
   await flush();
-  assert.equal(sidebarList.querySelectorAll("a").length, 1);
+  assert.equal(sidebarList.all("a").length, 1);
   assert.ok(sidebarList.textContent.includes("Only conversation"));
   cleanup();
 });
@@ -764,7 +773,7 @@ test("F5_trajectory_omits_fake_sub_threshold_and_single_event_durations_and_mark
   await flush();
 
   const trajPanel = findPanels(main)[1];
-  const rows = trajPanel.querySelectorAll("button").filter((b) => b.className.includes("chat-traj-row"));
+  const rows = trajPanel.all("button").filter((b) => b.className.includes("chat-traj-row"));
   assert.equal(rows.length, 6);
 
   // Row 0: 1ms burst -> must NOT show "1ms"
@@ -821,7 +830,7 @@ test("F5_trajectory_renders_explicit_driver_duration_ms_and_omits_gap_derived_du
   await flush();
 
   const trajPanel = findPanels(main)[1];
-  const rows = trajPanel.querySelectorAll("button").filter((b) => b.className.includes("chat-traj-row"));
+  const rows = trajPanel.all("button").filter((b) => b.className.includes("chat-traj-row"));
   assert.equal(rows.length, 5);
   assert.ok(!rows[0].textContent.includes("61ms"), `61ms gap-derived duration must be omitted; got '${rows[0].textContent}'`);
   assert.ok(!rows[1].textContent.includes("4.2s"), `4.2s gap-derived duration must be omitted; got '${rows[1].textContent}'`);
@@ -858,10 +867,10 @@ test("F4_sidebar_reload_race_preserves_provisional_unless_in_list_or_ended_befor
   assert.equal(reloadCalls, 1);
 
   // Finish an initial turn so stream.js triggers reload2 (sessionsCalls === 2, stays pending)
-  const ta = main.querySelectorAll("textarea")[0];
+  const ta = main.all("textarea")[0];
   ta.value = "First conv";
   await ta.fire("input");
-  await main.querySelectorAll("form").at(-1).fire("submit", { preventDefault() {} });
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
   await flush();
   streams[0].push({ choices: [{ delta: { content: "Ok" } }] }, 0);
   streams[0].push("[DONE]", 1);
@@ -882,7 +891,7 @@ test("F4_sidebar_reload_race_preserves_provisional_unless_in_list_or_ended_befor
   streams[1].close();
   await flush();
 
-  const sidebarList = main.querySelectorAll("div").find((d) => d.className.includes("chat-sidebar-list"));
+  const sidebarList = main.all("div").find((d) => d.className.includes("chat-sidebar-list"));
   assert.ok(sidebarList.textContent.includes("Bg race"));
 
   // reload2 resolves WITHOUT chat:race-bg -> must NOT clear chat:race-bg because it ended AFTER reload2 started
@@ -895,7 +904,21 @@ test("F4_sidebar_reload_race_preserves_provisional_unless_in_list_or_ended_befor
   const cleanup2 = await renderChat(main, { config, rest: [] });
   await flush();
   assert.equal(reloadCalls, 3);
-  const sidebarList2 = main.querySelectorAll("div").find((d) => d.className.includes("chat-sidebar-list"));
+  const sidebarList2 = main.all("div").find((d) => d.className.includes("chat-sidebar-list"));
   assert.ok(!sidebarList2.textContent.includes("Bg race"), "Provisional entry that ended before reload started must clear when omitted from newer reload");
   cleanup2();
+});
+
+test("a stored run target hydrates the historical turn without creating an activity row", async () => {
+  const { renderHistoricalTurn } = await load("pages/chat/timeline.js");
+  const [assistant] = renderHistoricalTurn({ id: 42, response: "Answer", model: "adhoc:fallback/-/local" }, {
+    catalog: { models: [{ model_ref: "claude/opus", label: "Opus 5.5" }] },
+    loadEvents: async () => [],
+  });
+  assert.doesNotMatch(assistant.textContent, /adhoc:/);
+  assert.equal(assistant.hydrateEvents([
+    { kind: "run_target", payload: { type: "run_target", model_ref: "claude/opus", combo: "fallback" } },
+  ]), true);
+  assert.equal(assistant.all("div").find((d) => d.className.includes("chat-run-target")).textContent, "fallback → Opus 5.5");
+  assert.equal(assistant.all("button").find((b) => b.className.includes("chat-events-toggle")).textContent, "No activity");
 });

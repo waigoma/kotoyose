@@ -40,6 +40,19 @@ pub enum TurnEvent {
         alias: String,
         status: String,
         summary: Option<String>,
+        /// 委譲した子会話のキー。委譲以外の進捗では付かない。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation_key: Option<String>,
+        /// 子が一時的な組み合わせで動いたときの指定。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compose: Option<crate::delegation::ComposeRequest>,
+    },
+    /// 実際に動かす候補が決まった時点で 1 回出る。combo のときは `combo` に combo 名が入る。
+    RunTarget {
+        model_ref: String,
+        connection: String,
+        #[serde(default)]
+        combo: Option<String>,
     },
     Usage {
         prompt_tokens: u64,
@@ -101,6 +114,8 @@ fn is_false(value: &bool) -> bool {
 /// 1 回の permission request にだけ適用する承認結果。
 pub enum ApprovalDecision {
     AllowOnce,
+    /// 同じ分類の以後の要求を、このターンの間だけ許可する。
+    AllowForSession,
     RejectOnce,
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

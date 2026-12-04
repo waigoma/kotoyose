@@ -59,6 +59,39 @@ impl SessionRepository {
         }
         memory.titles.remove(key);
         memory.settings.remove(key);
+        memory.cwd_changed_at.remove(key);
         Ok(keys)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SessionSettingsPatch, StoragePool};
+
+    /// メモリ版の cwd 時刻は設定行と一緒に消え、削除後に残らない。
+    #[tokio::test]
+    async fn deleting_a_session_prunes_its_cwd_time() {
+        let sessions = SessionRepository::new(StoragePool::memory());
+        sessions
+            .patch_session_settings(
+                "gone",
+                &SessionSettingsPatch {
+                    cwd: Some(Some("/a".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            sessions
+                .memory
+                .lock()
+                .unwrap()
+                .cwd_changed_at
+                .contains_key("gone")
+        );
+        sessions.delete_session("gone").await.unwrap();
+        assert!(sessions.memory.lock().unwrap().cwd_changed_at.is_empty());
     }
 }

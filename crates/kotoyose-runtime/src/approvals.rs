@@ -1,7 +1,7 @@
 use crate::RuntimeError;
-use kotoyose_domain::{ApprovalDecision, TurnEvent};
+use kotoyose_domain::{ApprovalDecision, TurnEvent, approval::ToolClass};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -52,6 +52,8 @@ impl Drop for WaitGuard<'_> {
 /// principal ごとに未回答の承認を管理する。
 pub struct ApprovalRegistry {
     pending: Mutex<Pending>,
+    /// セッション許可を受け付けない要求の id。旧 alias の turn が登録する。
+    one_shot_only: Mutex<HashSet<String>>,
     timeout: Duration,
 }
 impl Default for ApprovalRegistry {
@@ -64,6 +66,7 @@ impl ApprovalRegistry {
     pub fn new(timeout: Duration) -> Self {
         Self {
             pending: Mutex::new(HashMap::new()),
+            one_shot_only: Mutex::new(HashSet::new()),
             timeout,
         }
     }
@@ -81,10 +84,25 @@ impl ApprovalRegistry {
             .is_some_and(|requests| requests.contains_key(request_id))
     }
 
+    /// 要求がセッション許可を受け付けるかを返す。旧 alias の turn の要求は 1 回限りだけ。
+    pub fn allows_session_grant(&self, request_id: &str) -> bool {
+        !self
+            .one_shot_only
+            .lock()
+            .expect("approval one-shot set")
+            .contains(request_id)
+    }
+
     /// 所有 principal と一致する未回答の要求に一度だけ回答する。
     pub fn decide(&self, principal: &str, request_id: &str, decision: ApprovalDecision) -> bool {
         let mut map = self.pending.lock().expect("approval mutex");
         let sender = map.get_mut(principal).and_then(|p| p.remove(request_id));
+        if sender.is_some() {
+            self.one_shot_only
+                .lock()
+                .expect("approval one-shot set")
+                .remove(request_id);
+        }
         if map.get(principal).is_some_and(HashMap::is_empty) {
             map.remove(principal);
         }
@@ -95,6 +113,7 @@ impl ApprovalRegistry {
         principal: &str,
         clock: Arc<WaitClock>,
         timeout: Duration,
+        session_grants: bool,
     ) -> Result<PendingApproval, RuntimeError> {
         let mut map = self.pending.lock().expect("approval mutex");
         let requests = map.entry(principal.into()).or_default();
@@ -104,6 +123,12 @@ impl ApprovalRegistry {
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         requests.insert(id.clone(), tx);
+        if !session_grants {
+            self.one_shot_only
+                .lock()
+                .expect("approval one-shot set")
+                .insert(id.clone());
+        }
         Ok(PendingApproval {
             registry: self.clone(),
             clock,
@@ -145,6 +170,8 @@ pub struct TurnApprovals {
     clock: Arc<WaitClock>,
     registry: Arc<ApprovalRegistry>,
     principal: String,
+    grants: Arc<Mutex<BTreeSet<ToolClass>>>,
+    session_grants: bool,
 }
 impl TurnApprovals {
     /// 認証済み principal を束縛する。
@@ -164,7 +191,39 @@ impl TurnApprovals {
             principal: principal.into(),
             clock: Arc::default(),
             timeout,
+            grants: Arc::default(),
+            session_grants: true,
         }
+    }
+
+    /// この turn の要求でセッション許可を受け付けない。旧 alias は 1 回限りの承認だけにする。
+    pub fn without_session_grants(mut self) -> Self {
+        self.session_grants = false;
+        self
+    }
+
+    /// 許可済みの分類を引き継ぐ。
+    pub fn with_grants(self, grants: BTreeSet<ToolClass>) -> Self {
+        *self.grants.lock().expect("approval grants") = grants;
+        self
+    }
+
+    /// この分類をターンの残りの間許可済みかを返す。
+    pub fn granted(&self, class: ToolClass) -> bool {
+        self.grants
+            .lock()
+            .expect("approval grants")
+            .contains(&class)
+    }
+
+    /// この分類をターンの残りの間許可する。
+    pub fn grant(&self, class: ToolClass) {
+        self.grants.lock().expect("approval grants").insert(class);
+    }
+
+    /// 許可済みの分類を返す。
+    pub fn granted_classes(&self) -> BTreeSet<ToolClass> {
+        self.grants.lock().expect("approval grants").clone()
     }
 
     /// 進行中の待機を含め、承認待機に費やした時間を返す。重複する待機は一度だけ数える。
@@ -195,9 +254,12 @@ impl TurnApprovals {
         title: &str,
         kind: &str,
     ) -> Result<(TurnEvent, PendingApproval), RuntimeError> {
-        let pending = self
-            .registry
-            .register(&self.principal, self.clock.clone(), self.timeout)?;
+        let pending = self.registry.register(
+            &self.principal,
+            self.clock.clone(),
+            self.timeout,
+            self.session_grants,
+        )?;
         Ok((
             TurnEvent::PermissionRequest {
                 request_id: pending.id.clone(),
