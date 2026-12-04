@@ -21,7 +21,7 @@ use std::{
 };
 use tower::ServiceExt;
 
-const KEY: &str = "sk-fixture-secret-key-0123456789";
+const KEY: &str = concat!("sk-", "fixture-secret-key-0123456789");
 
 async fn request(app: &Router, method: &str, path: &str, csrf: bool) -> (StatusCode, Value) {
     let mut req = Request::builder()

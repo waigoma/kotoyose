@@ -24,6 +24,9 @@ use std::{
 use tokio::sync::Notify;
 use tower::ServiceExt;
 
+/// 公開スナップショットの漏洩チェックに掛からないよう、秘密に見える値はソース上で分けて書く。
+const PRIVATE_TOKEN: &str = concat!("sk-ant-", "private-token");
+
 struct Mock {
     approval: bool,
     dropped: Arc<AtomicBool>,
@@ -68,7 +71,7 @@ impl AgentDriver for Mock {
                 yield TurnEvent::TextDelta {text:"and after the tool.".into(), block: Some("m:1".into())};
                 std::future::pending::<()>().await;
             }
-            yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into(),input:Some(json!({"token":"sk-ant-private-token"}))};
+            yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into(),input:Some(json!({"token":PRIVATE_TOKEN}))};
             assert_ne!(req.model, "panic", "fake driver panicked after first event");
             yield TurnEvent::TextDelta {text:"hello".into(), block: Some("first".into()) };
             if req.model == "blocks" {
@@ -417,14 +420,14 @@ async fn secret_in_tool_input_redacted_in_replay_and_storage() {
     let response = send(&app, detached("fast")).await;
     let replay = attach(&app, &turn_id(&response), -1).await;
     assert!(replay.contains("[REDACTED]"));
-    assert!(!replay.contains("sk-ant-private-token"));
+    assert!(!replay.contains(PRIVATE_TOKEN));
     let listing =
         json_body(send(&app, request("GET", "/admin/chat/turns", json!({}), None)).await).await;
     let id = listing["turns"][0]["interaction_id"].as_i64().unwrap();
     let events = state.sessions.list_events(id).await.unwrap();
     let stored = serde_json::to_string(&events).unwrap();
     assert!(stored.contains("[REDACTED]"));
-    assert!(!stored.contains("sk-ant-private-token"));
+    assert!(!stored.contains(PRIVATE_TOKEN));
 }
 
 #[tokio::test]

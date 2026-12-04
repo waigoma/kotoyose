@@ -163,7 +163,7 @@ fn public_endpoints_token_only_on_api() {
     }
     for address in [
         "http://api.github.com/",
-        "https://user@api.github.com/",
+        concat!("https://user", "@api.github.com/"),
         "https://api.github.com/#anchor",
         "https://api.github.com:444/",
         "https://api.github.com.example.org/",

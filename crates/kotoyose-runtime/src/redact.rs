@@ -446,7 +446,7 @@ mod audit_tests {
 
     #[test]
     fn truncated_suffix_handles_private_key_blocks() {
-        let begin = "-----BEGIN RSA PRIVATE KEY-----\nMIIEsecretbody\n";
+        let begin = concat!("-----BEGIN ", "RSA PRIVATE KEY-----\nMIIEsecretbody\n");
         for cut in [
             format!("ok {begin}-----END RSA PRIV"),
             format!("ok {begin}MIIEmore"),

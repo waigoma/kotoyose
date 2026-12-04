@@ -84,22 +84,22 @@ test("folder machines: this machine first, then the Children, with each machine'
 test("placeForFolder: the deepest root on the same machine holds the folder", async () => {
   const { placeForFolder } = await import("./folder-model.js");
   const places = [
-    { name: "home", on: "host", roots: ["/home/me"] },
-    { name: "proj", on: "host", roots: ["/home/me/proj/"] },
+    { name: "home", on: "host", roots: ["/srv/me"] },
+    { name: "proj", on: "host", roots: ["/srv/me/proj/"] },
     { name: "bare", on: "host", roots: [] },
     { name: "win", on: "child:win", roots: ["C:\\Work"] },
   ];
-  assert.equal(placeForFolder(places, "host", "/home/me/proj/src")?.name, "proj");
-  assert.equal(placeForFolder(places, "host", "/home/me/projects")?.name, "home", "a sibling with the same prefix is not inside");
-  assert.equal(placeForFolder(places, "host", "/home/me")?.name, "home");
+  assert.equal(placeForFolder(places, "host", "/srv/me/proj/src")?.name, "proj");
+  assert.equal(placeForFolder(places, "host", "/srv/me/projects")?.name, "home", "a sibling with the same prefix is not inside");
+  assert.equal(placeForFolder(places, "host", "/srv/me")?.name, "home");
   assert.equal(placeForFolder(places, "host", "/srv"), null);
   assert.equal(placeForFolder(places, "child:win", "c:/work/app")?.name, "win", "drive paths compare case-folded across separators");
-  assert.equal(placeForFolder(places, "child:win", "/home/me"), null, "another machine's roots never hold it");
+  assert.equal(placeForFolder(places, "child:win", "/srv/me"), null, "another machine's roots never hold it");
 });
 
 test("placeNameFor: a slug of the folder's name, unique among the places", async () => {
   const { placeNameFor } = await import("./folder-model.js");
-  assert.equal(placeNameFor("/home/me/My Project", []), "my-project");
+  assert.equal(placeNameFor("/srv/me/My Project", []), "my-project");
   assert.equal(placeNameFor("D:\\Programming\\Café_v2.0", []), "cafe_v2.0");
   assert.equal(placeNameFor("/work/app", ["app", "app-2"]), "app-3");
   assert.equal(placeNameFor("C:\\", []), "c");
@@ -110,8 +110,8 @@ test("placeNameFor: a slug of the folder's name, unique among the places", async
 
 test("folderDetail: where a recent folder sits under its place's root", async () => {
   const { folderDetail } = await import("./folder-model.js");
-  assert.equal(folderDetail({ name: "lab", roots: ["/home/me/lab/"] }, "/home/me/lab/src/App"), "src/App");
-  assert.equal(folderDetail({ name: "lab", roots: ["/home/me/lab"] }, "/home/me/lab"), "lab", "the root itself is the place");
+  assert.equal(folderDetail({ name: "lab", roots: ["/srv/me/lab/"] }, "/srv/me/lab/src/App"), "src/App");
+  assert.equal(folderDetail({ name: "lab", roots: ["/srv/me/lab"] }, "/srv/me/lab"), "lab", "the root itself is the place");
   assert.equal(folderDetail({ name: "w", roots: ["C:\\Work"] }, "c:\\work\\My App"), "My App");
   assert.equal(folderDetail({ name: "w", cwd: "/x" }, "/x/y"), "y", "a place without roots counts from its cwd");
   assert.equal(folderDetail({ name: "w", roots: ["/x"] }, "/a/very/long/path/that/no/root/of/this/place/holds"), "/a/very/lon…/of/this/place/holds");

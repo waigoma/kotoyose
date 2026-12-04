@@ -1269,7 +1269,7 @@ test("opening a folder outside every place adds a place for it, reloads the cata
       requests.push({ url, ...init });
       return { ok: true, status: 200, text: async () => JSON.stringify({ status: "ok", name: "proj" }) };
     };
-    api.browse = async () => ({ current: "/home/me/proj", parent: "/home/me", directories: [] });
+    api.browse = async () => ({ current: "/srv/me/proj", parent: "/srv/me", directories: [] });
     try {
       await chip("folder").fire("click");
       await more("Folders on this machine").fire("click");
@@ -1282,7 +1282,7 @@ test("opening a folder outside every place adds a place for it, reloads the cata
       assert.equal(requests.length, 0, "nothing is created before Add");
       setCatalog({
         ...catalog,
-        places: [{ name: "proj", on: "host", browse: "host", isolation: "local", cwd: "/home/me/proj", roots: ["/home/me/proj"] }],
+        places: [{ name: "proj", on: "host", browse: "host", isolation: "local", cwd: "/srv/me/proj", roots: ["/srv/me/proj"] }],
         models: catalog.models.map((model) => ({ ...model, places: { proj: { connection: "c" } } })),
       });
       const before = calls.catalogs;
@@ -1295,11 +1295,11 @@ test("opening a folder outside every place adds a place for it, reloads the cata
       assert.equal(request.headers["X-Kotoyose-Admin"], "1");
       assert.equal(request.headers["Content-Type"], "application/json");
       assert.deepEqual(JSON.parse(request.body),
-        { on: "host", isolation: "local", cwd: "/home/me/proj", roots: ["/home/me/proj"], description: null });
+        { on: "host", isolation: "local", cwd: "/srv/me/proj", roots: ["/srv/me/proj"], description: null });
       assert.equal(calls.catalogs, before + 1, "the catalog is reloaded once");
       assert.equal(popup(), undefined);
       assert.equal(chip("folder").textContent, "proj · proj");
-      assert.deepEqual(calls.patches, [{ conversation_key: "chat:selection", place: "proj", cwd: "/home/me/proj" }]);
+      assert.deepEqual(calls.patches, [{ conversation_key: "chat:selection", place: "proj", cwd: "/srv/me/proj" }]);
       assert.equal(tab().hidden, true, "the place unblocks Send");
     } finally {
       globalThis.fetch = previousFetch;
@@ -1402,7 +1402,7 @@ composerTest("the folder popup lists five recent folders over a fixed row of mac
 });
 
 composerTest("Open folder turns the machine panel into the folder browser, and Places turns it back", async () => {
-  api.browse = async () => ({ current: "/home/me", parent: "/home", directories: [{ name: "proj", path: "/home/me/proj", is_dir: true }] });
+  api.browse = async () => ({ current: "/srv/me", parent: "/srv", directories: [{ name: "proj", path: "/srv/me/proj", is_dir: true }] });
   await chip("folder").fire("click");
   await more("Folders on this machine").fire("click");
   const view = side().all("div").find((node) => node.className === "chat-folder-panel");
@@ -1417,7 +1417,7 @@ composerTest("Open folder turns the machine panel into the folder browser, and P
   const tools = view.all("div").find((node) => node.className === "path-picker-tools");
   assert.deepEqual(tools.all("button").map((b) => b.textContent), ["Home", "Parent directory", "Add"]);
   assert.ok(button("projDirectory"), "the folders follow the toolbar");
-  assert.equal(pathField().value, "/home/me");
+  assert.equal(pathField().value, "/srv/me");
   await back.fire("click");
   assert.equal(view.getAttribute("data-browsing"), null);
   assert.equal(list.hidden, false);
@@ -1427,7 +1427,7 @@ composerTest("Open folder turns the machine panel into the folder browser, and P
 
 composerTest("the folder browser's path is a field: Enter opens a typed path, one that fails says so in place", async () => {
   const listings = {
-    "": { current: "/home/me", parent: "/home", directories: [{ name: "proj", path: "/home/me/proj", is_dir: true }] },
+    "": { current: "/srv/me", parent: "/srv", directories: [{ name: "proj", path: "/srv/me/proj", is_dir: true }] },
     "/host/app": { current: "/host/app", parent: "/host", directories: [] },
   };
   const browsed = [];
