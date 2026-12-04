@@ -127,7 +127,7 @@ async fn skill_text(state: &AppState, name: &str) -> String {
         .unwrap()
         .into_iter()
         .find(|doc| doc.path == "SKILL.md")
-        .map(|doc| doc.content)
+        .and_then(|doc| doc.content.as_text().map(str::to_owned))
         .unwrap_or_default()
 }
 

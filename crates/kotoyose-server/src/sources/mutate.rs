@@ -10,7 +10,6 @@ use kotoyose_sources::{
 };
 
 use super::{
-    PolicyLocalReader,
     apply::{self, LocalChanges, Selection},
     fetch_credential, find, listing, load_all, save, scrub, source_error,
     view::{CheckView, SourceView},
@@ -24,9 +23,9 @@ async fn fetch_bundle(
     resolved: &Resolved,
 ) -> Result<Bundle, AppError> {
     let (token, secrets) = fetch_credential(state, origin, resolved).await?;
-    let client = state.source_client.clone();
+    let (client, local) = super::limited_tools(state).await;
     client
-        .fetch(origin, resolved, token.as_ref(), &PolicyLocalReader)
+        .fetch(origin, resolved, token.as_ref(), &local)
         .await
         .map_err(|err| source_error(err, &secrets))
 }
@@ -97,11 +96,8 @@ async fn record_credential(
 /// 更新の有無を調べる。結果は返すだけで保存しない。
 async fn run_check(state: &AppState, record: &SourceRecord) -> Result<CheckResult, AppError> {
     let (token, secrets) = record_credential(state, record).await?;
-    let client = state.source_client.clone();
-    let result = match client
-        .check(record, token.as_ref(), &PolicyLocalReader)
-        .await
-    {
+    let (client, local) = super::limited_tools(state).await;
+    let result = match client.check(record, token.as_ref(), &local).await {
         UpdateState::Unknown { reason } => UpdateState::Unknown {
             reason: scrub(&reason, &secrets),
         },

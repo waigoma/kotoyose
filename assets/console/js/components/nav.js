@@ -37,6 +37,7 @@ export const NAV_GROUPS = [
   { label: "Settings", items: [
     { key: "endpoint", label: "Endpoint" },
     { key: "secrets", label: "Secrets" },
+    { key: "limits", label: "Limits" },
   ] },
 ];
 

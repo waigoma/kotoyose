@@ -7,13 +7,12 @@ use flate2::read::MultiGzDecoder;
 use tar::{Archive, EntryType};
 
 use crate::accounting::{
-    charge_kept, check_members, file_skip_reason, printable, skip, unsafe_char, valid_relative_path,
+    charge_kept, check_members, file_skip_reason, printable, size_label, skip, unsafe_char,
+    valid_relative_path,
 };
 use crate::error::SourceError;
 use crate::policy::Limits;
 use crate::tree::{FileTree, SkipReason, Skipped};
-
-const SCAN_LIMIT: &str = "archive expands beyond 256 MiB";
 
 /// 先頭の `strip` 階層を除き、`select` 配下のファイルをそのフォルダーからの相対パスで返す。
 /// `select` が空なら全体を選ぶ。危険なパスや展開量・件数の上限超過はエラーになる。
@@ -24,10 +23,15 @@ pub fn extract_tar_gz(
     limits: &Limits,
 ) -> Result<(FileTree, Vec<Skipped>), SourceError> {
     let exceeded = Cell::new(false);
+    let scan_limit = format!(
+        "archive expands beyond {}",
+        size_label(limits.scanned_bytes)
+    );
     let reader = ScanReader {
         inner: MultiGzDecoder::new(bytes),
         remaining: limits.scanned_bytes,
         exceeded: &exceeded,
+        message: &scan_limit,
     };
     let mut archive = Archive::new(reader);
     let result = collect_members(&mut archive, strip, select, limits).and_then(|result| {
@@ -36,7 +40,7 @@ pub fn extract_tar_gz(
         Ok(result)
     });
     if exceeded.get() {
-        return Err(SourceError::TooLarge(SCAN_LIMIT.into()));
+        return Err(SourceError::TooLarge(scan_limit));
     }
     result
 }
@@ -45,6 +49,7 @@ struct ScanReader<'a, R> {
     inner: R,
     remaining: u64,
     exceeded: &'a Cell<bool>,
+    message: &'a str,
 }
 
 impl<R: Read> Read for ScanReader<'_, R> {
@@ -54,7 +59,7 @@ impl<R: Read> Read for ScanReader<'_, R> {
                 return Ok(0);
             }
             self.exceeded.set(true);
-            return Err(io::Error::other(SCAN_LIMIT));
+            return Err(io::Error::other(self.message.to_owned()));
         }
         let len = (buffer.len() as u64).min(self.remaining) as usize;
         let read = self.inner.read(&mut buffer[..len])?;

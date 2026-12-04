@@ -26,6 +26,7 @@ pub struct Fake {
 }
 
 impl Fake {
+    #[allow(dead_code, reason = "used by only some of the test binaries")]
     pub async fn start(router: Router) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
@@ -180,6 +181,7 @@ pub async fn store(state: &AppState, record: &SourceRecord) {
         .unwrap();
 }
 
+#[allow(dead_code, reason = "used by only some of the test binaries")]
 pub async fn put_skill(state: &AppState, name: &str, text: &str) {
     state
         .config
@@ -192,7 +194,7 @@ pub async fn put_skill(state: &AppState, name: &str, text: &str) {
         .replace_all(
             LibraryKind::Skills,
             name,
-            &[("SKILL.md".to_owned(), text.to_owned())],
+            &[("SKILL.md".to_owned(), text.into())],
         )
         .await
         .unwrap();

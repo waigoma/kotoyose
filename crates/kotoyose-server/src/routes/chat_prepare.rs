@@ -172,6 +172,7 @@ pub(super) async fn prepare_candidate(
             effective_skills_mode(connection.driver, alias.skills_mode),
             connection.driver != Driver::Openai,
             isolated,
+            config.skill_limits(),
         )
         .await?
     };
@@ -323,10 +324,11 @@ async fn prepare_host_skills(
     mode: SkillsMode,
     file_access: bool,
     isolated: bool,
+    limits: kotoyose_domain::SkillLimits,
 ) -> Result<kotoyose_runtime::skills::PreparedSkills, AppError> {
     let prepared = tokio::task::spawn_blocking(move || {
         let prepared =
-            kotoyose_runtime::skills::prepare(&root, &trees, mode, file_access, isolated);
+            kotoyose_runtime::skills::prepare(&root, &trees, mode, file_access, isolated, &limits);
         if file_access {
             kotoyose_runtime::skills::gc_if_due(&root);
         }

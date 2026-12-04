@@ -2,6 +2,7 @@
 
 use std::{net::IpAddr, time::Duration};
 
+use kotoyose_domain::SkillLimits;
 use url::Url;
 
 /// 許可する URL スキーム。
@@ -144,15 +145,32 @@ impl Limits {
         json_bytes: 16 * 1024 * 1024,
         catalog_bytes: 1024 * 1024,
         scanned_bytes: 256 * 1024 * 1024,
-        kept_bytes: 16 * 1024 * 1024,
+        kept_bytes: SkillLimits::DEFAULT.skill_bytes,
         members: 20_000,
-        // Library と実行時の skill の 1 ファイル上限 (kotoyose_storage::MAX_FILE_BYTES) と同じ値。
-        file_bytes: 2 * 1024 * 1024,
+        // Library と実行時の skill の 1 ファイルの既定上限 (SkillLimits::DEFAULT) と同じ値。
+        file_bytes: SkillLimits::DEFAULT.file_bytes,
         files_per_skill: 256,
         depth: 8,
         redirects: 5,
         timeout: Duration::from_secs(60),
     };
+
+    /// 設定の Skill 上限を適用した値。ダウンロード量と走査量は、保持できる量の 2 倍を下限にする。
+    pub fn with_skill_limits(skill: SkillLimits) -> Self {
+        Self::DEFAULT.applying(skill)
+    }
+
+    /// この上限に Skill 上限を重ねる。ダウンロード量と走査量は現在値を下回らない。
+    pub fn applying(self, skill: SkillLimits) -> Self {
+        let kept = skill.skill_bytes as u64;
+        Self {
+            download_bytes: self.download_bytes.max(2 * kept),
+            scanned_bytes: self.scanned_bytes.max(2 * kept),
+            kept_bytes: skill.skill_bytes,
+            file_bytes: skill.file_bytes,
+            ..self
+        }
+    }
 }
 
 /// 宣言アーティファクト取得と同じ基準で公開 IP アドレスを判定する。

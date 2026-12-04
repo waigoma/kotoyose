@@ -319,8 +319,8 @@ async fn sandbox_binds_only_the_turn_skill_directories_read_only() {
         name: "demo".into(),
         description: None,
         files: [
-            ("SKILL.md".to_owned(), "skill body".to_owned()),
-            ("references/a.md".to_owned(), "ref".to_owned()),
+            ("SKILL.md".to_owned(), "skill body".into()),
+            ("references/a.md".to_owned(), "ref".into()),
         ]
         .into(),
     };
@@ -328,7 +328,7 @@ async fn sandbox_binds_only_the_turn_skill_directories_read_only() {
     let other = SkillTree {
         name: "other".into(),
         description: None,
-        files: [("SKILL.md".to_owned(), "other body".to_owned())].into(),
+        files: [("SKILL.md".to_owned(), "other body".into())].into(),
     };
     let other_dir = kotoyose_runtime::skills::materialize(cache.path(), &other).unwrap();
     let prepared = prepare(
@@ -337,6 +337,7 @@ async fn sandbox_binds_only_the_turn_skill_directories_read_only() {
         SkillsMode::Index,
         true,
         true,
+        &kotoyose_domain::SkillLimits::DEFAULT,
     )
     .unwrap();
     assert_eq!(prepared.mounts.len(), 1);

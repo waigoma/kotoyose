@@ -196,6 +196,8 @@ CREATE TABLE IF NOT EXISTS kotoyose.library_documents (
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (kind, name, path)
 );
+-- バイナリのファイルは content_bytes に生のバイトで保存する (content は空文字)。
+ALTER TABLE kotoyose.library_documents ADD COLUMN IF NOT EXISTS content_bytes bytea;
 
 -- pool の実行経路は候補の確定まで未解決。
 ALTER TABLE kotoyose.interactions ALTER COLUMN provider DROP NOT NULL;

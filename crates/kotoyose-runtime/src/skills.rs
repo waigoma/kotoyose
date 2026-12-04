@@ -6,7 +6,7 @@
 //! ディレクトリを再利用する。CLI の自動探索パスや作業ディレクトリには書き込まない。
 //!
 //! Host と Child の両方が同じ処理を使う。Child が受け取ったツリーは信頼せず、ここで再検証する。
-use kotoyose_domain::SkillsMode;
+use kotoyose_domain::{SkillContent, SkillLimits, SkillsMode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,7 +17,7 @@ use std::{
 
 /// Skill の主文書。
 pub const SKILL_MAIN: &str = "SKILL.md";
-/// 1 ファイルの上限 (バイト)。Library ストアと同じ値。
+/// 1 ファイルの既定の上限 (バイト)。設定 `skill_limits` で変えられる。Library ストアと同じ値。
 pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// 1 つの skill が持てるファイル数の上限。Library ストアと同じ値。
 pub const MAX_FILES: usize = 256;
@@ -46,7 +46,7 @@ pub struct SkillTree {
     /// 設定上の説明。あれば `SKILL.md` の frontmatter より優先する。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    pub files: BTreeMap<String, String>,
+    pub files: BTreeMap<String, SkillContent>,
 }
 
 /// 展開・検証の失敗。パスや本文は含めない。
@@ -76,17 +76,30 @@ pub struct PreparedSkills {
 impl SkillTree {
     /// `SKILL.md` の本文。検証済みのツリーでは常に存在する。
     pub fn main_text(&self) -> &str {
-        self.files.get(SKILL_MAIN).map_or("", String::as_str)
+        self.files
+            .get(SKILL_MAIN)
+            .and_then(SkillContent::as_text)
+            .unwrap_or_default()
     }
 
-    /// 名前・パス・件数・サイズを検証する。
-    pub fn validate(&self) -> Result<(), SkillError> {
+    /// 名前・パス・件数・サイズを検証する。`SKILL.md` は UTF-8 テキストでなければならない。
+    pub fn validate(&self, limits: &SkillLimits) -> Result<(), SkillError> {
         if !valid_skill_name(&self.name) {
             return Err(SkillError::Invalid("invalid skill name".into()));
         }
         if !self.files.contains_key(SKILL_MAIN) {
             return Err(SkillError::Invalid(format!(
                 "'{}' has no SKILL.md",
+                self.name
+            )));
+        }
+        if self
+            .files
+            .get(SKILL_MAIN)
+            .is_none_or(SkillContent::is_binary)
+        {
+            return Err(SkillError::Invalid(format!(
+                "'{}' has a SKILL.md that is not UTF-8 text",
                 self.name
             )));
         }
@@ -103,12 +116,19 @@ impl SkillTree {
                     self.name
                 )));
             }
-            if content.len() > MAX_FILE_BYTES {
+            if content.len() > limits.file_bytes {
                 return Err(SkillError::Invalid(format!(
-                    "'{}' has a file larger than {MAX_FILE_BYTES} bytes",
-                    self.name
+                    "'{}' has a file larger than {} bytes",
+                    self.name, limits.file_bytes
                 )));
             }
+        }
+        let total: usize = self.files.values().map(SkillContent::len).sum();
+        if total > limits.skill_bytes {
+            return Err(SkillError::Invalid(format!(
+                "'{}' is larger than {} bytes in total",
+                self.name, limits.skill_bytes
+            )));
         }
         // ファイルとディレクトリが同じ名前を取り合うツリー (`a` と `a/b`) は展開できない。
         for path in self.files.keys() {
@@ -231,8 +251,9 @@ fn one_line(text: &str) -> String {
 /// rename で置き換え、ファイルは 0444、ディレクトリは 0555 (Windows はファイルの読み取り専用属性) にする。
 /// ルート、hash ディレクトリ、利用時刻マーカーの symlink は拒否する。
 /// 展開済みツリーの不整合 (symlink を含む) は辿らず隔離し、再生成する。
+/// 構造の安全性は `SkillLimits::CEILING` で検証する。設定した上限は `prepare` が適用する。
 pub fn materialize(root: &Path, tree: &SkillTree) -> Result<PathBuf, SkillError> {
-    tree.validate()?;
+    tree.validate(&SkillLimits::CEILING)?;
     if std::fs::symlink_metadata(root).is_ok_and(|m| crate::secure_files::is_link(&m)) {
         return Err(SkillError::Invalid("skill cache root is a link".into()));
     }
@@ -547,17 +568,19 @@ pub fn gc_if_due(root: &Path) -> usize {
 ///
 /// `file_access` が偽 (ファイルを読めない driver) なら展開せず、`SKILL.md` 本文だけを inline で渡す。
 /// `sandbox` が真なら、プロンプトには sandbox 内のパスを書き、対応する bind を返す。
+/// `limits` を超えるツリーはエラーにする。
 pub fn prepare(
     root: &Path,
     trees: &[SkillTree],
     mode: SkillsMode,
     file_access: bool,
     sandbox: bool,
+    limits: &SkillLimits,
 ) -> Result<PreparedSkills, SkillError> {
     let mut prepared = PreparedSkills::default();
     let mut index = Vec::new();
     for tree in trees {
-        tree.validate()?;
+        tree.validate(limits)?;
         let directory = if file_access {
             let source = materialize(root, tree)?;
             Some(if sandbox {
@@ -628,7 +651,7 @@ mod tests {
             description: None,
             files: files
                 .iter()
-                .map(|(p, c)| ((*p).to_owned(), (*c).to_owned()))
+                .map(|(p, c)| ((*p).to_owned(), (*c).into()))
                 .collect(),
         }
     }
@@ -651,7 +674,8 @@ mod tests {
 
     #[test]
     fn validation_rejects_unsafe_trees() {
-        assert!(tree("ok", &[("SKILL.md", "")]).validate().is_ok());
+        let limits = SkillLimits::DEFAULT;
+        assert!(tree("ok", &[("SKILL.md", "")]).validate(&limits).is_ok());
         for bad in [
             tree("../x", &[("SKILL.md", "")]),
             tree("a/b", &[("SKILL.md", "")]),
@@ -663,10 +687,10 @@ mod tests {
             tree("ok", &[("SKILL.md", ""), ("a/./b", "")]),
             tree("ok", &[("SKILL.md", ""), ("a", ""), ("a/b", "")]),
         ] {
-            assert!(bad.validate().is_err(), "{bad:?}");
+            assert!(bad.validate(&limits).is_err(), "{bad:?}");
         }
         let big = "x".repeat(MAX_FILE_BYTES + 1);
-        assert!(tree("ok", &[("SKILL.md", &big)]).validate().is_err());
+        assert!(tree("ok", &[("SKILL.md", &big)]).validate(&limits).is_err());
     }
 
     #[test]
@@ -872,7 +896,15 @@ mod tests {
             ),
             tree("plain", &[("SKILL.md", "Just text")]),
         ];
-        let index = prepare(root.path(), &trees, SkillsMode::Index, true, false).unwrap();
+        let index = prepare(
+            root.path(),
+            &trees,
+            SkillsMode::Index,
+            true,
+            false,
+            &SkillLimits::DEFAULT,
+        )
+        .unwrap();
         let review = materialize(root.path(), &trees[0]).unwrap();
         let plain = materialize(root.path(), &trees[1]).unwrap();
         assert_eq!(
@@ -885,7 +917,15 @@ mod tests {
         );
         assert!(index.mounts.is_empty());
 
-        let inline = prepare(root.path(), &trees, SkillsMode::Inline, true, false).unwrap();
+        let inline = prepare(
+            root.path(),
+            &trees,
+            SkillsMode::Inline,
+            true,
+            false,
+            &SkillLimits::DEFAULT,
+        )
+        .unwrap();
         assert_eq!(
             inline.blocks,
             [
@@ -899,7 +939,15 @@ mod tests {
 
         // ファイルを読めない driver は index を指定しても inline で、展開もしない。
         let empty = tempfile::tempdir().unwrap();
-        let no_files = prepare(empty.path(), &trees, SkillsMode::Index, false, true).unwrap();
+        let no_files = prepare(
+            empty.path(),
+            &trees,
+            SkillsMode::Index,
+            false,
+            true,
+            &SkillLimits::DEFAULT,
+        )
+        .unwrap();
         assert_eq!(
             no_files.blocks,
             [
@@ -911,7 +959,15 @@ mod tests {
         assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
 
         // 隔離実行では sandbox 内のパスを書き、該当 skill だけを bind する。
-        let sandboxed = prepare(root.path(), &trees, SkillsMode::Index, true, true).unwrap();
+        let sandboxed = prepare(
+            root.path(),
+            &trees,
+            SkillsMode::Index,
+            true,
+            true,
+            &SkillLimits::DEFAULT,
+        )
+        .unwrap();
         assert!(
             sandboxed.blocks[0]
                 .contains("- review: Review code — /run/kotoyose/skills/review/SKILL.md")
@@ -929,5 +985,78 @@ mod tests {
                 },
             ]
         );
+    }
+    #[test]
+    fn binary_files_are_written_byte_for_byte_and_text_hashes_are_unchanged() {
+        let png = vec![0x89, b'P', b'N', b'G', 0, 0xff, 0xfe, 0];
+        let mut t = tree("demo", &[("SKILL.md", "main")]);
+        t.files
+            .insert("assets/logo.png".into(), SkillContent::Binary(png.clone()));
+        let root = tempfile::tempdir().unwrap();
+        let _cleanup = Cleanup(root.path().to_owned());
+        let target = materialize(root.path(), &t).unwrap();
+        assert_eq!(std::fs::read(target.join("assets/logo.png")).unwrap(), png);
+        assert_eq!(std::fs::read(target.join("SKILL.md")).unwrap(), b"main");
+        // 展開済みの再利用でも内容を検証する。
+        assert_eq!(materialize(root.path(), &t).unwrap(), target);
+        // テキストだけのツリーのハッシュは従来の定義 (パスと生のバイト) のまま。
+        let text = tree("a", &[("SKILL.md", "main"), ("references/x.md", "x")]);
+        let mut hasher = Sha256::new();
+        hasher.update(b"kotoyose-skill-tree/1\0");
+        for (path, content) in [("SKILL.md", "main"), ("references/x.md", "x")] {
+            hasher.update((path.len() as u64).to_be_bytes());
+            hasher.update(path.as_bytes());
+            hasher.update((content.len() as u64).to_be_bytes());
+            hasher.update(content.as_bytes());
+        }
+        assert_eq!(text.content_hash(), hex::encode(hasher.finalize())[..32]);
+    }
+
+    #[test]
+    fn configured_limits_apply_per_file_and_per_skill() {
+        let limits = SkillLimits {
+            file_bytes: SkillLimits::MIN_FILE_BYTES,
+            skill_bytes: 2 * SkillLimits::MIN_FILE_BYTES,
+        };
+        let block = |len: usize| SkillContent::Binary(vec![1; len]);
+        let mut t = tree("demo", &[("SKILL.md", "main")]);
+        t.files.insert("a.bin".into(), block(limits.file_bytes));
+        assert!(t.validate(&limits).is_ok());
+        t.files.insert("b.bin".into(), block(limits.file_bytes));
+        let error = t.validate(&limits).unwrap_err().to_string();
+        assert!(error.contains("total"), "{error}");
+        t.files.remove("b.bin");
+        t.files.insert("a.bin".into(), block(limits.file_bytes + 1));
+        assert!(t.validate(&limits).is_err());
+        // 既定より大きい上限なら通る。
+        let wide = SkillLimits {
+            file_bytes: 3 * 1024 * 1024,
+            skill_bytes: 8 * 1024 * 1024,
+        };
+        t.files.insert("a.bin".into(), block(3 * 1024 * 1024));
+        assert!(t.validate(&SkillLimits::DEFAULT).is_err());
+        assert!(t.validate(&wide).is_ok());
+        let root = tempfile::tempdir().unwrap();
+        let _cleanup = Cleanup(root.path().to_owned());
+        assert!(
+            prepare(
+                root.path(),
+                &[t.clone()],
+                SkillsMode::Index,
+                true,
+                false,
+                &SkillLimits::DEFAULT
+            )
+            .is_err()
+        );
+        assert!(prepare(root.path(), &[t], SkillsMode::Index, true, false, &wide).is_ok());
+    }
+
+    #[test]
+    fn skill_markdown_must_be_text() {
+        let mut t = tree("demo", &[("SKILL.md", "main")]);
+        t.files
+            .insert("SKILL.md".into(), SkillContent::Binary(vec![0xff]));
+        assert!(t.validate(&SkillLimits::DEFAULT).is_err());
     }
 }

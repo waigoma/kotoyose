@@ -129,6 +129,8 @@ export const api = {
     request("POST", asyncMode ? "/admin/connections/refresh?async=1" : "/admin/connections/refresh", {}),
   browse: (path) => request("GET", path ? `/admin/browse?path=${enc(path)}` : "/admin/browse"),
   saveSettings: (body) => request("PUT", "/admin/settings", body),
+  skillLimits: () => request("GET", "/admin/settings/skill-limits"),
+  saveSkillLimits: (limits) => request("PUT", "/admin/settings/skill-limits", limits),
   saveProviderOrder: (providerOrder) => request("PUT", "/admin/settings/provider-order", { provider_order: providerOrder }),
   connections: ({ cached = false } = {}) =>
     request("GET", cached ? "/admin/connections?cached=1" : "/admin/connections"),

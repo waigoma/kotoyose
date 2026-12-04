@@ -142,7 +142,7 @@ pub(super) fn child_skills(
     serde_json::Map<String, Value>,
 ) {
     if supports_folders && !trees.is_empty() {
-        let folders: Vec<Value> = trees.iter().map(|t| json!(t)).collect();
+        let folders: Vec<Value> = trees.iter().map(text_only_folder).collect();
         let size = serde_json::to_vec(&folders).map_or(usize::MAX, |v| v.len());
         if size <= kotoyose_protocol::MAX_SKILL_FOLDERS_BYTES {
             let mut extra = serde_json::Map::new();
@@ -159,6 +159,22 @@ pub(super) fn child_skills(
         .map(|t| json!({"name": t.name, "text": t.main_text()}))
         .collect();
     (Some(Value::Array(skills)), None, Default::default())
+}
+
+/// 従来の子機は `files` の値を文字列としてだけ受け取るため、バイナリのファイルは送らない。
+fn text_only_folder(tree: &SkillTree) -> Value {
+    let omitted = tree.files.values().filter(|c| c.is_binary()).count();
+    if omitted == 0 {
+        return json!(tree);
+    }
+    tracing::warn!(
+        skill = %tree.name,
+        omitted,
+        "binary skill files are not sent to the child over skill_folders"
+    );
+    let mut text = tree.clone();
+    text.files.retain(|_, content| !content.is_binary());
+    json!(text)
 }
 
 pub(crate) fn expand_host_auth_paths(auth: &mut kotoyose_domain::AuthConfig) {

@@ -39,7 +39,15 @@ pub(super) fn system_prompt(
             Some(_) => bail!("invalid skills mode"),
         };
         let root = skill_cache_dir(home);
-        let prepared = skills::prepare(&root, &trees, mode, file_access, false)
+        let prepared = // Child の上限は Host の設定と無関係に固定する (Host 側が設定の上限を適用済み)。
+        skills::prepare(
+            &root,
+            &trees,
+            mode,
+            file_access,
+            false,
+            &kotoyose_domain::SkillLimits::CEILING,
+        )
             .context("skill materialization failed")?;
         if file_access {
             skills::gc_if_due(&root);

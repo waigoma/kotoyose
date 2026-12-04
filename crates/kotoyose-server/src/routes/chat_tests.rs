@@ -66,7 +66,7 @@ fn child_skill_payload_respects_feature_mode_and_transfer_limit() {
     let tree = |content: &str| SkillTree {
         name: "demo".into(),
         description: Some("desc".into()),
-        files: [("SKILL.md".to_owned(), content.to_owned())].into(),
+        files: [("SKILL.md".to_owned(), content.into())].into(),
     };
     let trees = [tree("body")];
     let (skills, folders, extra) = child_skills(&trees, false, SkillsMode::Index);
@@ -93,7 +93,9 @@ fn child_skill_payload_respects_feature_mode_and_transfer_limit() {
     let big = "x".repeat(400 * 1024);
     let mut large = tree("body");
     for index in 0..3 {
-        large.files.insert(format!("f{index}.md"), big.clone());
+        large
+            .files
+            .insert(format!("f{index}.md"), big.clone().into());
     }
     let (skills, folders, _) = child_skills(&[large], true, SkillsMode::Index);
     assert_eq!(skills, Some(json!([{"name":"demo","text":"body"}])));
@@ -254,4 +256,22 @@ fn tilde_expansion_leaves_child_paths_untouched() {
     let remote = &config.aliases["remote"];
     assert_eq!(remote.cwd.as_deref(), Some("~/ws"));
     assert_eq!(remote.cwd_allowed_roots[0], "~");
+}
+
+#[test]
+fn child_skill_folders_leave_out_binary_files_for_older_children() {
+    let mut tree = SkillTree {
+        name: "demo".into(),
+        description: None,
+        files: [("SKILL.md".to_owned(), "body".into())].into(),
+    };
+    tree.files.insert(
+        "logo.png".into(),
+        kotoyose_domain::SkillContent::Binary(vec![0x89, 0xff]),
+    );
+    let (_, folders, _) = child_skills(&[tree], true, SkillsMode::Index);
+    assert_eq!(
+        folders.unwrap(),
+        [json!({"name": "demo", "files": {"SKILL.md": "body"}})]
+    );
 }

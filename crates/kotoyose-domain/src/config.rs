@@ -408,6 +408,7 @@ impl ConfigV2 {
 
     fn validated_config(mut config: Cow<'_, Self>) -> Result<Cow<'_, Self>, DomainError> {
         config.approval_timeout_seconds()?;
+        config.try_skill_limits()?;
         crate::validation::validate_components(&config)?;
         if config.aliases.values().any(|alias| alias.compose.is_some()) {
             config.to_mut().materialize()?;
