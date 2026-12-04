@@ -326,9 +326,12 @@ fn display_order(left: &AvailableModel, right: &AvailableModel) -> Ordering {
             if left.latest_in_family {
                 price_desc(input(left), input(right))
             } else {
-                right.released.cmp(&left.released)
+                Ordering::Equal
             }
         })
+        // 同じ価格なら新しい版から。
+        .then_with(|| right.version.cmp(&left.version))
+        .then_with(|| right.released.cmp(&left.released))
         .then_with(|| left.model.cmp(&right.model))
 }
 
@@ -380,9 +383,12 @@ pub fn alias_model_ref(config: &ConfigV2, alias: &Alias) -> Option<String> {
 /// model ID から表示名を作る。`claude-opus-5-5` → `Opus 5.5`、`gpt-6.2-sol` → `GPT-6.2 Sol`。
 /// 規則に乗らない ID はそのまま返す。
 pub fn display_label(model: &str) -> String {
-    claude_label(model)
-        .or_else(|| versioned_label(model, "gpt-", "GPT-", ""))
-        .or_else(|| versioned_label(model, "gemini-", "Gemini", " "))
+    // 日付サフィックスは表示名に含めない。規則に乗らない ID は元の ID のまま返す。
+    let stripped = crate::pricing::strip_date(model);
+    let shaped = stripped.as_deref().unwrap_or(model);
+    claude_label(shaped)
+        .or_else(|| versioned_label(shaped, "gpt-", "GPT-", ""))
+        .or_else(|| versioned_label(shaped, "gemini-", "Gemini", " "))
         .unwrap_or_else(|| model.into())
 }
 

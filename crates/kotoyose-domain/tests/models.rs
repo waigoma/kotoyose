@@ -785,3 +785,54 @@ fn date_suffixed_ids_keep_their_version_and_only_the_dated_one_is_latest() {
         .collect();
     assert_eq!(latest, ["claude-zeta-1-20250929"]);
 }
+
+#[test]
+fn equal_priced_older_models_read_newest_first_and_dated_ids_get_prices_and_labels() {
+    let listed = available_models(
+        &config(""),
+        &api(
+            "claude",
+            &[
+                "claude-opus-4-6",
+                "claude-opus-4-7",
+                "claude-opus-4-8",
+                "claude-opus-5",
+                "claude-opus-4-5-20251101",
+                "claude-haiku-4-5-20251001",
+            ],
+        ),
+    );
+    let older: Vec<_> = listed
+        .iter()
+        .filter(|m| m.family == "claude-opus" && !m.latest_in_family)
+        .map(|m| m.model.as_str())
+        .collect();
+    assert_eq!(
+        older,
+        [
+            "claude-opus-5",
+            "claude-opus-4-8",
+            "claude-opus-4-7",
+            "claude-opus-4-6",
+            "claude-opus-4-5-20251101"
+        ]
+    );
+    let opus = find(&listed, "claude/claude-opus-4-5-20251101");
+    assert_eq!(
+        opus.price,
+        Some(ModelPrice {
+            input: 5.0,
+            output: 25.0
+        })
+    );
+    assert_eq!(opus.label, "Opus 4.5");
+    let haiku = find(&listed, "claude/claude-haiku-4-5-20251001");
+    assert_eq!(
+        haiku.price,
+        Some(ModelPrice {
+            input: 1.0,
+            output: 5.0
+        })
+    );
+    assert_eq!(haiku.label, "Haiku 4.5");
+}
