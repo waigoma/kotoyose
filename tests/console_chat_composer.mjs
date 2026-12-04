@@ -1045,6 +1045,82 @@ test("each model remembers its last effort, and a stale one falls back to Defaul
   }
 });
 
+test("a model run by two connections at the place offers them under Effort, sends the choice and forks on a change", async () => {
+  resetChatMocks();
+  const connections = [
+    { name: "claude-token", auth: "subscription", places: ["host", "win"] },
+    { name: "claude-apikey", auth: "api_key", places: ["host"] },
+  ];
+  api.componentsCatalog = async () => ({ ...catalog, models: [
+    { ...catalog.models[0], latest_in_family: true, connections },
+    { ...catalog.models[1], latest_in_family: true },
+    { model_ref: "codex/sol-old", label: "sol old", provider: "Codex", latest_in_family: false, places: { host: { connection: "c" } } },
+    ...catalog.models.slice(2),
+  ] });
+  api.sessionDetail = async () => ({ turns: [{ model: "adhoc:codex/sol/-/host", status: "completed", prompt: "Previous" }], settings: { model: "codex/sol", place: "host" } });
+  const bodies = [];
+  let preview;
+  api.handoffPreview = async (body) => { preview = body; return {}; };
+  api.chatStream = async (body) => {
+    bodies.push(body);
+    const sse = createControlledSse();
+    sse.close();
+    return sse.response;
+  };
+  const stored = new Map([["kotoyose.chat.modelConnections", JSON.stringify({ "codex/sol": "claude-apikey", "gone/model": "x" })]]);
+  const previous = globalThis.localStorage;
+  globalThis.localStorage = { getItem: (name) => stored.get(name) ?? null, setItem: (name, value) => stored.set(name, value) };
+  const sendText = async (text) => {
+    const ta = main.querySelector("textarea");
+    ta.value = text;
+    await ta.fire("input");
+    await main.all("form").at(-1).fire("submit", { preventDefault() {} });
+    await flush();
+  };
+  const cleanup = await renderChat(main, { config, rest: ["chat:selection"] });
+  try {
+    assert.deepEqual(JSON.parse(stored.get("kotoyose.chat.modelConnections")), { "codex/sol": "claude-apikey" }, "pruned after the catalog loads");
+    assert.equal(chip("model").textContent, "sol· API", "the remembered API key connection shows on the chip");
+    assert.equal(chip("model").all("span")[1].className, "chat-chip-note");
+    assert.equal(chip("model").getAttribute("aria-label"), "Model: sol · API");
+
+    await chip("model").fire("click");
+    const items = popup().all("div").find((node) => node.className === "chat-menu-items" && node.textContent.includes("sol old"));
+    assert.deepEqual(items.children.map((node) => node.className === "chat-menu-divider" ? `-${node.textContent}-` : node.all("button")[0].children[0].textContent),
+      ["sol", "fast", "mini", "-Older-", "sol old"], "older models follow a divider");
+    await more("sol settings").fire("click");
+    assert.deepEqual(side().all("div").filter((n) => n.className === "chat-selection-group").map((n) => n.textContent), ["Effort", "Connection"]);
+    assert.equal(button("API key · claude-apikey").getAttribute("aria-checked"), "true");
+    await button("Subscription · claude-token").fire("click");
+    assert.equal(chip("model").textContent, "sol");
+    assert.deepEqual(JSON.parse(stored.get("kotoyose.chat.modelConnections")), { "codex/sol": "claude-token" });
+
+    await sendText("Run");
+    assert.equal(bodies[0].selection.connection, "claude-token");
+    assert.equal(preview, undefined, "an unknown earlier connection does not fork");
+
+    await chip("model").fire("click");
+    await more("sol settings").fire("click");
+    await button("API key · claude-apikey").fire("click");
+    assert.equal(preview?.selection.connection, "claude-apikey", "a connection change forks like a model change");
+    assert.match(main.textContent, /sol · claude-token → sol · claude-apikey/);
+    await sendText("Again");
+    assert.equal(bodies.at(-1).selection.connection, "claude-apikey");
+
+    await chip("folder").fire("click");
+    await more("Folders on win").fire("click");
+    await row("win").fire("click");
+    assert.equal(chip("model").textContent, "sol", "at win only the subscription runs sol");
+    await chip("model").fire("click");
+    await more("sol settings").fire("click");
+    assert.deepEqual(side().all("div").filter((n) => n.className === "chat-selection-group").map((n) => n.textContent), ["Effort"],
+      "one connection is no choice");
+  } finally {
+    cleanup();
+    globalThis.localStorage = previous;
+  }
+});
+
 composerTest("the message box grows with its text up to 40% of the window and resets after send", async () => {
   api.chatStream = async () => {
     const sse = createControlledSse();

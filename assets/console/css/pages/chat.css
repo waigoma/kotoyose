@@ -1042,7 +1042,8 @@ details.chat-tool-row > .chat-tool-summary:hover {
   background: var(--card);
   box-shadow: 0 12px 32px rgb(0 0 0 / 32%);
 }
-.chat-selection-popup--model .chat-selection-side { width: 150px; }
+/* A model's settings: Effort fits 150px; the panel grows to name connections ("Subscription · claude-token"). */
+.chat-selection-popup--model .chat-selection-side { width: max-content; min-width: 150px; max-width: min(260px, calc(100vw - 16px)); }
 .chat-selection-popup--folder .chat-selection-side { width: 340px; }
 /* Search and buttons stay put; only the list (or the folder browser's entries) scrolls. */
 .chat-folder-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
@@ -1296,6 +1297,7 @@ details.chat-tool-row > .chat-tool-summary:hover {
     position: static;
     flex: 1 1 auto;
     width: auto;
+    min-width: 0;
     max-width: none;
     min-height: 0;
     border: 0;
@@ -1435,3 +1437,8 @@ details.chat-tool-row > .chat-tool-summary:hover {
 .chat-alias-tag[hidden] { display: none; }
 .chat-selection-chip.chat-approval-full { color: var(--warning, #d29922); }
 .chat-run-target { overflow-wrap: anywhere; }
+
+/* Model picker: a family's older models follow its current ones under a small divider; the chip notes API billing. */
+.chat-menu-divider { display: flex; align-items: center; gap: 8px; padding: 6px 8px 2px; color: var(--text-3); font-size: 11px; }
+.chat-menu-divider::after { content: ""; flex: 1; border-top: 1px solid var(--hairline-soft); }
+.chat-chip-note { flex: none; color: var(--text-3); }

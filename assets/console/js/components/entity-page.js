@@ -46,6 +46,7 @@ export function entityHash(route, name) {
  * @param {string} options.newLabel create action and the new-entry panel title
  * @param {string} options.singular what one entry is called ("prompt"), for "No prompt named …"
  * @param {Record<string, object>} options.items the configuration collection
+ * @param {boolean} [options.ordered] keep the order of `items` (the server's) instead of sorting by name
  * @param {string} options.listTitle list card heading
  * @param {string} [options.listLabel] accessible name of the list card
  * @param {(value: object) => string} [options.groupBy] section label for each list entry
@@ -73,11 +74,11 @@ export function entityHash(route, name) {
 export async function entityPage(main, context, options) {
   const {
     route, title, subtitle, newLabel, singular, items = {}, listTitle, listLabel = `${title} list`, emptyText,
-    emptyAction = false, row = () => ({}), notices = [], tagKind = null, tagsByName = null, extra = null, headerActions = [],
+    emptyAction = false, ordered = false, row = () => ({}), notices = [], tagKind = null, tagsByName = null, extra = null, headerActions = [],
     listActions = [], listHead = null, groupBy = null, defaults = {}, badge = () => null, showLoading = false, editor, newClass = "btn btn-primary",
   } = options;
   const selected = context.rest?.[0] || null;
-  const names = Object.keys(items).sort();
+  const names = ordered ? Object.keys(items) : Object.keys(items).sort();
   const newLink = (className) => el("a", { class: className, href: entityHash(route, NEW) }, newLabel);
   // The view the tag controls report. The router redraws the page on every hash change (opening or closing an
   // entry), so the view is kept per route and the controls restart from it.
@@ -91,7 +92,8 @@ export async function entityPage(main, context, options) {
   // The configured entries as the view arranges them: filtered by every chosen tag, sorted, optionally by tag.
   const listBody = () => {
     if (names.length === 0) return emptyState(emptyText, emptyAction ? newLink("btn btn-sm") : null);
-    const visible = sortNames(filterByTags(names, tagsByName, view.tags), view.sort, tagsByName);
+    const filtered = filterByTags(names, tagsByName, view.tags);
+    const visible = ordered ? filtered : sortNames(filtered, view.sort, tagsByName);
     if (visible.length === 0) return emptyState("No entries have all the selected tags.");
     if (groupBy) {
       const groups = new Map();

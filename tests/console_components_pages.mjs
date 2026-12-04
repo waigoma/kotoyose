@@ -145,12 +145,13 @@ test("models_page_lists_and_saves: the list shows each model and the PUT body is
 });
 
 test("models page: providers are headings with a count and each row lines up its facts in small marks", async () => {
+  // The server's order (newest of each family first, by price) stands: Opus before Haiku, not by name.
   const catalog = { ...componentCatalog, models: [
-    ...componentCatalog.models,
     { model_ref: "claude/opus", label: "Opus 5.5", provider: "claude", model: "claude-opus-5-5", sources: ["bundled"],
-      efforts: ["low", "medium", "high"], effort: "medium", cost: "high", context_window: 1000000, places: {} },
+      efforts: ["low", "medium", "high"], effort: "medium", cost: 4, price: { input: 4, output: 20 }, context_window: 1000000, places: {} },
     { model_ref: "claude/haiku", label: "Haiku 5.5", provider: "claude", model: "claude-haiku-5-5", sources: ["api"],
-      cost: "low", places: { local: { connection: "claude-cli" } } },
+      cost: 1, price: { input: 0.1, output: 0.5 }, places: { local: { connection: "claude-cli" } } },
+    ...componentCatalog.models,
   ] };
   const main = await mount(renderModels, modelConfig, [], { catalog });
   const sections = main.all("section").filter((node) => node.className === "tag-group");
@@ -158,8 +159,8 @@ test("models page: providers are headings with a count and each row lines up its
   assert.equal(sections[0].all("span").find((node) => node.className === "group-count mono").textContent, "2");
   const rows = main.all("a").filter((node) => node.className === "row model-row");
   const cell = (row, name) => row.all("span").find((node) => node.className === `model-cell model-${name}`);
-  const [haiku, opus, sol] = rows;
-  assert.deepEqual(rows.map((row) => row.all("span")[1].textContent), ["Haiku 5.5", "Opus 5.5", "Sol"]);
+  const [opus, haiku, sol] = rows;
+  assert.deepEqual(rows.map((row) => row.all("span")[1].textContent), ["Opus 5.5", "Haiku 5.5", "Sol"]);
   assert.deepEqual(cell(opus, "efforts").all("span").map((node) => [node.textContent, node.className]),
     [["low–high", "effort-range"], ["med", "effort-default"]], "the steps as one run, the default after it");
   assert.equal(cell(sol, "efforts").textContent, "low · high", "two steps are named, not ranged");
@@ -167,9 +168,15 @@ test("models page: providers are headings with a count and each row lines up its
   assert.equal(cell(opus, "context").textContent, "1M");
   assert.equal(cell(sol, "context").textContent, "200k");
   assert.equal(cell(haiku, "context").textContent, "", "an unknown window leaves the column empty");
-  assert.equal(cell(opus, "cost").textContent, "$$$");
-  assert.equal(cell(haiku, "cost").all("span")[0].textContent, "$", "one of three steps lit");
-  assert.equal(cell(haiku, "cost").getAttribute("title"), "Cost: low");
+  const costPart = (row, name) => cell(row, "cost").all("span").find((node) => node.className === name);
+  assert.equal(costPart(opus, "cost-on").textContent, "$$$$");
+  assert.equal(costPart(opus, "cost-off").textContent, "$", "four of five steps lit");
+  assert.equal(costPart(opus, "cost-tier").getAttribute("title"), "Cost: 4 of 5");
+  assert.equal(costPart(opus, "cost-price").textContent, "$4 / $20");
+  assert.equal(costPart(opus, "cost-price").getAttribute("title"), "per 1M tokens, input / output");
+  assert.equal(costPart(haiku, "cost-price").textContent, "$0.10 / $0.50");
+  assert.equal(costPart(haiku, "cost-on").textContent, "$");
+  assert.equal(cell(sol, "cost").textContent, "", "no tier and no price leave the column empty");
   assert.deepEqual(cell(sol, "sources").all("span").map((node) => node.textContent), ["Bundled", "API", "Config"]);
   assert.equal(cell(sol, "sources").all("span")[2].className, "source-badge is-config");
   const places = cell(sol, "places").all("span").filter((node) => node.className === "place-state");
@@ -855,16 +862,36 @@ test("model_editor_saves_cost", async () => {
   const puts = [];
   api.putModel = async (...args) => puts.push(args);
   await mount(renderModels, { models: { ["openrouter/openai/gpt-x"]: { ...modelConfig.models["openrouter/openai/gpt-x"], cost: "medium" } } }, ["openrouter/openai/gpt-x"], {
-    catalog: { ...componentCatalog, costs: ["medium", "high"] },
+    catalog: { ...componentCatalog, costs: [1, 2, 3, 4, 5] },
   });
-  assert.deepEqual(control("Cost").children.map((option) => option.value), ["", "medium", "high"]);
-  assert.equal(control("Cost").value, "medium");
-  control("Cost").value = "high";
+  assert.deepEqual(control("Cost").children.map((option) => option.value), ["", "1", "2", "3", "4", "5"]);
+  assert.deepEqual(control("Cost").children.map((option) => option.textContent).slice(1, 3), ["1 · cheapest", "2"]);
+  assert.equal(control("Cost").children.at(-1).textContent, "5 · most expensive");
+  assert.equal(control("Cost").value, "3", "a saved legacy word shows as its tier");
+  control("Cost").value = "5";
   await submit();
-  assert.equal(puts[0][1].cost, "high");
+  assert.equal(puts[0][1].cost, 5);
   control("Cost").value = "";
   await submit();
   assert.equal(puts[1][1].cost, undefined);
+});
+
+test("model_editor_saves_both_prices_or_neither", async () => {
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  const catalog = { ...componentCatalog, costs: [1, 2, 3, 4, 5], models: componentCatalog.models.map((model) => ({ ...model, price: { input: 2, output: 10 } })) };
+  await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { catalog });
+  assert.equal(control("Input price").getAttribute("placeholder"), "2", "the price in effect shows through");
+  assert.equal(control("Output price").getAttribute("placeholder"), "10");
+  await submit();
+  assert.equal(Object.hasOwn(puts[0][1], "price"), false);
+  control("Input price").value = "1.5";
+  await submit();
+  assert.equal(puts.length, 1, "one price without the other is not saved");
+  assert.match(panel().textContent, /Set both the input and the output price/);
+  control("Output price").value = "7.5";
+  await submit();
+  assert.deepEqual(puts[1][1].price, { input: 1.5, output: 7.5 });
 });
 
 test("model_editor_offers_only_not_set_without_catalog_costs", async () => {

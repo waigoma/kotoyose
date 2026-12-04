@@ -13,6 +13,26 @@ export function lastCompletedTurnModel(turns) {
   return turns?.findLast((turn) => ["completed", "done_unread"].includes(turn.status?.trim().toLowerCase()) && turn.model)?.model ?? null;
 }
 
+/**
+ * The connections that can run `ref` at `place`, in the server's order of preference (the first is its default).
+ * None without a place.
+ */
+export function connectionsAt(catalog, ref, place) {
+  if (!place) return [];
+  return (findModel(catalog, ref)?.connections ?? []).filter(({ places }) => places?.includes(place));
+}
+
+/** `connection` when it can run `model` at `place`, else null (the server's default then runs it). */
+const offeredConnection = (catalog, model, place, connection) =>
+  connectionsAt(catalog, model, place).some(({ name }) => name === connection) ? connection : null;
+
+/** The connection that will run a model selection: the chosen one, else the server's default. Null for an alias. */
+export function effectiveConnection(sel, catalog) {
+  if (sel?.mode === SELECTION_MODE.ALIAS) return null;
+  const offered = connectionsAt(catalog, sel?.model, sel?.place);
+  return offered.find(({ name }) => name === sel.connection) ?? offered[0] ?? null;
+}
+
 export function effortStepsFor(catalog, name) {
   const model = findModel(catalog, name);
   return model?.efforts ?? catalog?.effort_steps?.[model?.driver] ?? [];
@@ -20,10 +40,12 @@ export function effortStepsFor(catalog, name) {
 
 function compose(catalog, fields) {
   const toolset = fields.toolset ?? null;
+  const place = fields.place ?? firstPlace(catalog);
   return {
     mode: SELECTION_MODE.COMPOSE, alias: null, model: fields.model ?? null,
     effort: effortStepsFor(catalog, fields.model).includes(fields.effort) ? fields.effort : null,
-    toolset, place: fields.place ?? firstPlace(catalog), folder: fields.cwd ?? fields.folder ?? null,
+    connection: offeredConnection(catalog, fields.model, place, fields.connection),
+    toolset, place, folder: fields.cwd ?? fields.folder ?? null,
     approval: fields.approval ?? byName(catalog?.toolsets, toolset)?.approval ?? catalog?.default_preset ?? null,
     project: fields.project ?? null,
   };
@@ -47,7 +69,13 @@ export function chooseAlias(sel, catalog, name) {
   };
 }
 
-export function initialSelection({ catalog, sessionSettings: settings, project, lastCompletedModel, turns, preferred } = {}) {
+/**
+ * The selection a chat opens with. `rememberedConnection(ref)` gives the connection last chosen for a model; the
+ * conversation does not store one.
+ */
+export function initialSelection({
+  catalog, sessionSettings: settings, project, lastCompletedModel, turns, preferred, rememberedConnection = () => null,
+} = {}) {
   const projectName = settings?.project ?? project?.name ?? null;
   const preferredModel = findModel(catalog, preferred);
   const preferredPlace = catalog?.places?.find(({ name }) => usable(preferredModel, name))?.name;
@@ -68,6 +96,7 @@ export function initialSelection({ catalog, sessionSettings: settings, project, 
   return compose(catalog, {
     ...fields, model,
     effort: settings?.model === model ? settings?.reasoning_effort ?? settings?.effort : project?.effort,
+    connection: rememberedConnection(model),
   });
 }
 
@@ -78,19 +107,37 @@ function edit(sel, fields) {
 
 const supportedEffort = (catalog, model, effort) => effortStepsFor(catalog, model).includes(effort) ? effort : null;
 
-/** Select a model; a different model starts from `remembered` (its last effort), or Default when that is no longer offered. */
-export function chooseModel(sel, catalog, model, remembered = null) {
+/** The fields of a selection of `model`: the current model keeps its own, a different one starts from `remembered`. */
+function modelFields(sel, catalog, model, remembered = {}) {
+  const place = sel.place ?? firstPlace(catalog);
+  const same = model === sel.model;
+  return {
+    model, place,
+    effort: same ? sel.effort : supportedEffort(catalog, model, remembered.effort),
+    connection: offeredConnection(catalog, model, place, same ? sel.connection : remembered.connection),
+  };
+}
+
+/**
+ * Select a model; a different model starts from `remembered` (its last effort) and `rememberedConnection`, each
+ * falling back to the default when no longer offered.
+ */
+export function chooseModel(sel, catalog, model, remembered = null, rememberedConnection = null) {
   if (!known(catalog, model)) return sel;
-  return edit(sel, {
-    model, place: sel.place ?? firstPlace(catalog),
-    effort: model === sel.model ? sel.effort : supportedEffort(catalog, model, remembered),
-  });
+  return edit(sel, modelFields(sel, catalog, model, { effort: remembered, connection: rememberedConnection }));
 }
 
 /** Select a model together with one of its efforts (null is Default). */
-export function chooseModelEffort(sel, catalog, model, effort) {
+export function chooseModelEffort(sel, catalog, model, effort, rememberedConnection = null) {
   if (!known(catalog, model)) return sel;
-  return edit(sel, { model, place: sel.place ?? firstPlace(catalog), effort: supportedEffort(catalog, model, effort) });
+  return edit(sel, { ...modelFields(sel, catalog, model, { connection: rememberedConnection }), effort: supportedEffort(catalog, model, effort) });
+}
+
+/** Select a model together with the connection that runs it at the selected place. */
+export function chooseModelConnection(sel, catalog, model, connection, rememberedEffort = null) {
+  if (!known(catalog, model)) return sel;
+  const fields = modelFields(sel, catalog, model, { effort: rememberedEffort });
+  return edit(sel, { ...fields, connection: offeredConnection(catalog, model, fields.place, connection) });
 }
 
 export const chooseEffort = (sel, catalog, effort) => edit(sel, { effort: supportedEffort(catalog, sel.model, effort) });
@@ -103,7 +150,11 @@ export function choosePlace(sel, catalog, place) {
   if (sel.place === place) return sel;
   const model = combo(catalog, sel.model) || usable(findModel(catalog, sel.model), place)
     ? sel.model : catalog.models?.find((item) => usable(item, place))?.model_ref ?? null;
-  return edit(sel, { place, folder: null, model, effort: model === sel.model ? sel.effort : null });
+  const same = model === sel.model;
+  return edit(sel, {
+    place, folder: null, model, effort: same ? sel.effort : null,
+    connection: same ? offeredConnection(catalog, model, place, sel.connection) : null,
+  });
 }
 
 export function modelGroups(catalog, place) {
@@ -114,6 +165,8 @@ export function modelGroups(catalog, place) {
     groups.get(provider).push({
       name: model.model_ref, label: modelLabel(model),
       disabled: Boolean(place && !usable(model, place)), reason: model.places?.[place]?.error,
+      // The server lists each family's newest models first; the rest come after them.
+      older: model.latest_in_family === false,
     });
   }
   if (catalog.combos?.length) groups.set("Combos", catalog.combos.map(({ name }) => ({ name, label: name })));
@@ -138,15 +191,24 @@ export function validateSelection(sel, catalog) {
 }
 
 export function requestFields(sel) {
-  const { approval, project, alias, model, toolset, place, folder, effort } = sel ?? {};
+  const { approval, project, alias, model, toolset, place, folder, effort, connection } = sel ?? {};
   if (sel?.mode === SELECTION_MODE.ALIAS) return { model: alias ?? "", selection: { approval, project }, cwd: folder };
   if (!model) return { model: "", selection: { approval, project }, cwd: folder };
   const selectedEffort = model.includes("/") ? effort : null;
   return {
     model: model && place ? `adhoc:${model}/${toolset || "-"}/${place}${selectedEffort ? `@${selectedEffort}` : ""}` : "",
-    selection: { model, toolset, place, approval, project, ...(selectedEffort ? { effort: selectedEffort } : {}) },
+    selection: {
+      model, toolset, place, approval, project,
+      ...(selectedEffort ? { effort: selectedEffort } : {}), ...(connection ? { connection } : {}),
+    },
     cwd: folder,
   };
+}
+
+/** What a send runs: the alias, or the model at its place with the connection that will run it. */
+export function runTarget(sel, catalog) {
+  const { mode, alias, model, place } = sel;
+  return { mode, name: mode === SELECTION_MODE.ALIAS ? alias : model, place, connection: effectiveConnection(sel, catalog)?.name ?? null };
 }
 
 export function runTargetForModel(model, catalog) {
@@ -171,6 +233,8 @@ export function chipLabels(sel, catalog) {
   const approval = sel?.approval ?? catalog?.default_preset;
   return {
     model: [label, effortLabel(sel?.effort)].filter(Boolean).join(" "),
+    // A model run with an API key is billed per token: the chip says so.
+    billing: effectiveConnection(sel, catalog)?.auth === "api_key" ? "API" : null,
     toolset: sel?.toolset ?? "No toolset",
     place: sel?.place ?? "Choose place",
     folder: sel?.folder ?? byName(catalog?.places, sel?.place)?.cwd ?? "No folder",

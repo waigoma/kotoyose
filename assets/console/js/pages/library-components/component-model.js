@@ -62,6 +62,7 @@ export function modelBody(form) {
     context_window: form.context_window ?? null,
     connections: [...form.connections],
     ...(form.cost ? { cost: form.cost } : {}),
+    ...(form.price ? { price: { ...form.price } } : {}),
   };
 }
 
