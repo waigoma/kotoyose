@@ -163,7 +163,8 @@ export function mountComposer(chat) {
   function applySelection(selection, onlyField = null) {
     const fields = settingsPatch(selection);
     const current = settingsPatch(chat.selection);
-    // The connection is not a conversation setting (the model's choice is remembered in this browser), so it is compared apart.
+    // The connection is not saved with the settings here: the server stores the one each turn asks for, so a reopened
+    // conversation resumes on what it ran with. It is compared apart.
     if (!onlyField && selection.alias === chat.selection.alias && selection.connection === chat.selection.connection
       && Object.keys(fields).every((key) => fields[key] === current[key])) return;
     const key = chat.conversationKey;

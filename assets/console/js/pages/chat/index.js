@@ -15,7 +15,7 @@ import { mountStream } from "./stream.js";
 import { mountTabs } from "./tabs.js";
 import { mountTrajectory } from "./trajectory.js";
 import { isInProgressInteraction, partitionHistoryTurns } from "./turn-status.js";
-import { initialSelection, requestFields } from "./selection/selection-model.js";
+import { initialSelection, requestFields, storedConnection } from "./selection/selection-model.js";
 import { turnStore } from "./turn-store.js";
 
 export async function renderChat(main, { config, rest }) {
@@ -180,6 +180,7 @@ export async function renderChat(main, { config, rest }) {
           || liveRecord?.model
           || null;
         const settings = detail?.settings;
+        chat.sessionConnection = storedConnection(settings);
         const liveAlias = liveRecord?.model;
         chat.selection = chat.initialSelection(
           liveAlias && !settings?.alias && !settings?.model && chat.catalog.aliases?.some(({ name }) => name === liveAlias)

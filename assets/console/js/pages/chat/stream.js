@@ -89,7 +89,7 @@ async function runForkTurn(chat, rawText) {
     chat.sourceProvider = null;
     chat.sourceRuntimeSessionId = null;
     chat.sessionLastModel = fields.model;
-    chat.lastRunTarget = runTarget(selection, chat.catalog);
+    chat.lastRunTarget = runTarget(selection);
     savePreferredModel(chat.lastRunTarget.name);
     chat.resetSettingsBaseline(selection);
     chat.sessionTitle = title;
@@ -376,8 +376,8 @@ export function mountStream(chat) {
     }
     const currentAttachments = chat.attachments.slice();
     const content = composeOutgoingContent(rawText, currentAttachments);
-    // Kept on every send: a reopened conversation does not say which connection ran it, this send does.
-    chat.lastRunTarget = runTarget(chat.selection, chat.catalog);
+    // What this send asks for: a later change of model, place or connection forks from it.
+    chat.lastRunTarget = runTarget(chat.selection);
     if (!chat.conversationKey) {
       chat.conversationKey = newConversationKey();
       chat.resetSettingsBaseline();
