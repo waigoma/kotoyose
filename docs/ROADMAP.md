@@ -81,7 +81,7 @@ Console と同じ表示部品と作法に Child のローカル UI を揃える�
 
 Console の Chat を、普段の開発で使える道具にする。すべてのモデルを同じ操作で扱い、オーケストレーターから別の alias に仕事を頼み、Host と Child をまたいで作業できるようにする。
 
-実装は T1〜T11 まで v2.2 ブランチに入り、ローカルの Host で動かしている。残りはオーナーのまとめテスト (docs/acceptance/v2.2.md)、2.2.0 への版上げ、main へのマージ。
+2.2.0 として 2026-12-04 に main へマージした (T1〜T11)。
 
 - [x] T1 チャット基盤: 道具の引数・結果・差分・thinking・usage の取得 (claude / codex / acp / openai)、ターンを接続から切り離して付け直せる形、並列チャット、Chat / Trajectory / Context の 3 タブと下のステータス、セッションの削除、承認待ちの通知。
 - [x] T2 3 軸と部品: エンジン・ツールセット・場所を独立した部品にし、接続を provider と機械から自動で選ぶ。承認プリセット、プロジェクト、タグ、入力欄の選択の列、Child のフォルダ参照。既存の alias は今の書き方のまま動く。
@@ -90,7 +90,7 @@ Console の Chat を、普段の開発で使える道具にする。すべての
 - [x] T5 文書と受入: 利用ガイド、E2E、受入シナリオ。
 - [x] T6〜T10 本番で触ったうえでの改修: Cursor 型の入力欄とピッカー、メニューの再編、ACP のモデル・effort の探索、マシン単位の Workspaces、モデルの並び (ファミリーの最新 → 値段順) と API 単価からの cost 1〜5、チャットでの接続 (subscription / API key) の選択、フォルダのパス入力と 1 ステップの追加、接続の Machine をプルダウンに。
 - [x] T11 skill のサイズ上限を Settings > Limits に、skill のバイナリファイル対応、1 MiB を超える skill の Child へのキャッシュ転送。あわせて Context の上限表示 (Claude)、Child の会話の再開 (Chats の行が増える件)、ACP の agent への委譲 MCP の stdio 中継を直した。
-- [ ] まとめテスト (docs/acceptance/v2.2.md) と 2.2.0 のリリース。
+- [x] オーナーのまとめテストと 2.2.0 のリリース。
 
 ### v2.3 以降の候補
 

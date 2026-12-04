@@ -41,11 +41,11 @@ Linux で隔離実行 (`place: isolated`) を使う場合は `bwrap` が必要�
 PostgreSQL は任意です。未設定の場合、Host はインメモリで動作します。
 
 公開リポジトリの GitHub Releases から `kotoyose-<版>-linux-x64.tar.gz` と対応する `.sha256` を同じディレクトリにダウンロードします。
-以下の `2.1.0` は、ダウンロードした版に置き換えてください。
+以下の `2.2.0` は、ダウンロードした版に置き換えてください。
 SHA-256 の照合に成功すると展開に進みます。
 
 ```sh
-version=2.1.0
+version=2.2.0
 archive="kotoyose-${version}-linux-x64.tar.gz"
 sha256sum -c "${archive}.sha256" && tar -xzf "$archive" && cd "kotoyose-${version}"
 ```
@@ -576,7 +576,7 @@ Child probe は mTLS 経由です。
 
 ## Windows / Linux Child
 
-`kotoyose-child-app` v2.0.0 は Pure Rust の子機です。
+`kotoyose-child-app` v2.2.0 は Pure Rust の子機です。
 Windows インストーラーは 14 MB で、Python の同梱はありません。
 Host に `KOTOYOSE_CHILD_PORT=8443` を設定すると、`:8443` の mTLS WebSocket リスナーが有効になります。
 必要に応じて `KOTOYOSE_CHILD_BIND` で bind 先を制限します。
