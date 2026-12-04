@@ -558,6 +558,44 @@ test("add_github_flow_previews_and_installs", async () => {
   destroyPeek();
 });
 
+test("select_all_and_clear_all_toggle_every_skill", async () => {
+  reset();
+  api.sources = async () => sampleSourcesPayload();
+  api.secrets = async () => ({ secrets: [] });
+  const preview = samplePreviewPayload({
+    skills: ["a", "b", "c"].map((name) => ({ source_path: `skills/${name}`, name, description: "", files: 1, bytes: 10, conflict: null, modified: false })),
+  });
+  api.previewSource = async () => preview;
+  const installCalls = [];
+  api.installSource = async (body) => {
+    installCalls.push(body);
+    return { source: { id: "src-bulk", origin: preview.origin, items: [], drafts: [] } };
+  };
+  await mount(["new"]);
+  await flush();
+  await type(input("Repository"), "acme/skills");
+  await button("Preview").fire("click");
+  await flush();
+
+  const clearAll = buttons(panel()).find((node) => node.attributes["aria-label"] === "Clear all skills");
+  const selectAll = buttons(panel()).find((node) => node.attributes["aria-label"] === "Select all skills");
+  assert.equal(selectAll.disabled, true, "everything is already selected");
+  assert.match(panel().textContent, /3 \/ 3 selected/);
+  await clearAll.fire("click");
+  assert.deepEqual(["a", "b", "c"].map((name) => input(`Include skill skills/${name}`).checked), [false, false, false]);
+  assert.equal(clearAll.disabled, true);
+  assert.match(panel().textContent, /0 \/ 3 selected/);
+  await selectAll.fire("click");
+  assert.deepEqual(["a", "b", "c"].map((name) => input(`Include skill skills/${name}`).checked), [true, true, true]);
+  await setChecked(input("Include skill skills/b"), false);
+  assert.match(panel().textContent, /2 \/ 3 selected/);
+  assert.equal(selectAll.disabled, false);
+  await button("Install").fire("click");
+  await flush();
+  assert.deepEqual(installCalls[0].skills.map((skill) => skill.source_path), ["skills/a", "skills/c"]);
+  destroyPeek();
+});
+
 test("conflicting_skill_name_blocks_install_until_renamed", async () => {
   reset();
   api.sources = async () => sampleSourcesPayload();

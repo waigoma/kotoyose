@@ -222,3 +222,15 @@
   flex-wrap: wrap;
   justify-content: flex-end;
 }
+
+.source-bulk-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.source-bulk-toggle > span {
+  margin-inline-end: auto;
+}

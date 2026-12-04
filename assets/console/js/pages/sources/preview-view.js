@@ -30,28 +30,62 @@ function noteListSection(title, items) {
   });
 }
 
+/**
+ * "Select all / Clear all" for a list of include checkboxes. `toggle(key, include)` updates the flow state;
+ * buttons hide when every box already has that value. Returns the toolbar node and a `sync()` to refresh it.
+ */
+function bulkToggle(boxes, toggle, registerDisable, label) {
+  const setAll = (include) => {
+    for (const [key, box] of boxes) {
+      if (box.disabled || box.checked === include) continue;
+      box.checked = include;
+      toggle(key, include);
+    }
+  };
+  const selectAll = el("button", { type: "button", class: "btn btn-sm", "aria-label": `Select all ${label}`, onclick: () => setAll(true) }, "Select all");
+  const clearAll = el("button", { type: "button", class: "btn btn-sm", "aria-label": `Clear all ${label}`, onclick: () => setAll(false) }, "Clear all");
+  const count = el("span", { class: "small muted" });
+  registerDisable(selectAll);
+  registerDisable(clearAll);
+  const node = el("div", { class: "source-bulk-toggle" }, count, selectAll, clearAll);
+  const sync = (submitting = false) => {
+    const values = [...boxes.values()].map((box) => box.checked);
+    const on = values.filter(Boolean).length;
+    count.textContent = `${on} / ${values.length} selected`;
+    selectAll.disabled = submitting || on === values.length;
+    clearAll.disabled = submitting || on === 0;
+  };
+  node.hidden = boxes.size < 2;
+  return { node, sync };
+}
+
 function draftsPreviewSection(drafts, selection, onDraftToggle, registerDisable) {
   if (!drafts.length) return null;
-  return formSection({
+  const boxes = new Map();
+  const rows = drafts.map((draft) => {
+    const current = selection.drafts.find((item) => item.name === draft.name);
+    const includeBox = checkbox(current.include, { "aria-label": `Include MCP draft ${draft.name}` });
+    includeBox.addEventListener("change", () => onDraftToggle(draft.name, includeBox.checked));
+    registerDisable(includeBox);
+    boxes.set(draft.name, includeBox);
+    const summary = mcpServerSummary(draft.server);
+    const warnings = Array.isArray(draft.warnings) ? draft.warnings : [];
+    return el("div", { class: "source-draft" },
+      el("div", { class: "source-draft-head" },
+        checkRow(includeBox, el("span", { class: "item-name mono" }, draft.name)),
+        draft.server?.type ? el("span", { class: "chip" }, draft.server.type) : null),
+      summary ? el("p", { class: "source-draft-summary mono small" }, summary) : null,
+      warnings.length
+        ? el("ul", { class: "source-draft-warnings small" }, warnings.map((text) => el("li", {}, text)))
+        : null);
+  });
+  const bulk = bulkToggle(boxes, onDraftToggle, registerDisable, "MCP drafts");
+  const section = formSection({
     title: "MCP drafts",
     description: DRAFTS_COPY,
-    fields: el("div", { class: "source-drafts" }, drafts.map((draft) => {
-      const current = selection.drafts.find((item) => item.name === draft.name);
-      const includeBox = checkbox(current.include, { "aria-label": `Include MCP draft ${draft.name}` });
-      includeBox.addEventListener("change", () => onDraftToggle(draft.name, includeBox.checked));
-      registerDisable(includeBox);
-      const summary = mcpServerSummary(draft.server);
-      const warnings = Array.isArray(draft.warnings) ? draft.warnings : [];
-      return el("div", { class: "source-draft" },
-        el("div", { class: "source-draft-head" },
-          checkRow(includeBox, el("span", { class: "item-name mono" }, draft.name)),
-          draft.server?.type ? el("span", { class: "chip" }, draft.server.type) : null),
-        summary ? el("p", { class: "source-draft-summary mono small" }, summary) : null,
-        warnings.length
-          ? el("ul", { class: "source-draft-warnings small" }, warnings.map((text) => el("li", {}, text)))
-          : null);
-    })),
+    fields: [bulk.node, el("div", { class: "source-drafts" }, rows)],
   });
+  return { section, sync: bulk.sync };
 }
 
 function localChangesSection(state, onLocalChange, registerDisable) {
@@ -92,6 +126,7 @@ export function renderPreviewView(initialState, { onSkillToggle, onSkillRename, 
   const submitBtn = el("button", { class: "btn btn-primary", type: "button", onclick: onSubmit }, copy.submitLabel);
 
   const skills = preview.skills || [];
+  const skillBoxes = new Map();
   const skillRows = skills.map((orig) => {
     const current = initialState.selection.skills.find((item) => item.source_path === orig.source_path);
     const includeBox = checkbox(current.include, { "aria-label": `Include skill ${orig.source_path || orig.name}` });
@@ -101,6 +136,7 @@ export function renderPreviewView(initialState, { onSkillToggle, onSkillRename, 
     includeBox.addEventListener("change", () => onSkillToggle(orig.source_path, includeBox.checked));
     nameInput.addEventListener("input", () => onSkillRename(orig.source_path, nameInput.value));
     registerDisable(includeBox);
+    skillBoxes.set(orig.source_path, includeBox);
     rowRefs.set(orig.source_path, { nameInput, conflictSlot });
 
     return el("tr", {},
@@ -133,6 +169,8 @@ export function renderPreviewView(initialState, { onSkillToggle, onSkillRename, 
     })
     : null;
 
+  const skillBulk = bulkToggle(skillBoxes, onSkillToggle, registerDisable, "skills");
+  const draftsRef = draftsPreviewSection(preview.mcp_drafts || [], initialState.selection, onDraftToggle, registerDisable);
   const localChangesRef = localChangesSection(initialState, onLocalChange, registerDisable);
 
   const nodes = [
@@ -147,8 +185,8 @@ export function renderPreviewView(initialState, { onSkillToggle, onSkillRename, 
           el("dd", {}, preview.layout ? el("span", { class: "chip" }, layoutLabel(preview.layout)) : "—")),
       ],
     }),
-    formSection({ title: "Skills", fields: [skillsContent, conflictSummary] }),
-    draftsPreviewSection(preview.mcp_drafts || [], initialState.selection, onDraftToggle, registerDisable),
+    formSection({ title: "Skills", fields: [skillBulk.node, skillsContent, conflictSummary] }),
+    draftsRef?.section || null,
     noteListSection("Not imported", preview.ignored),
     noteListSection("Skipped", preview.skipped),
     localChangesRef?.section || null,
@@ -158,6 +196,8 @@ export function renderPreviewView(initialState, { onSkillToggle, onSkillRename, 
   const sync = (state) => {
     const reasons = skillConflictReasons(state.selection, preview);
     for (const control of busyControls) control.disabled = state.submitting;
+    skillBulk.sync(state.submitting);
+    draftsRef?.sync(state.submitting);
     for (const skill of state.selection.skills) {
       const ref = rowRefs.get(skill.source_path);
       if (!ref) continue;
