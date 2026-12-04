@@ -465,44 +465,64 @@ async fn child_dispatch_roundtrip() {
     let (state, _) = state(c, false);
     let (_, token) = state.api_keys.create("key", Some("caller")).await.unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    state.child_hub.register_child("child", tx);
+    state
+        .child_hub
+        .register_child_with_info("child", tx, Some(Default::default()));
     let hub = state.child_hub.clone();
     let task = tokio::spawn(async move {
-        let frame = rx.recv().await.unwrap();
-        assert_eq!(frame.kind, "turn");
-        assert_eq!(frame.payload["alias"], "remote");
-        hub.handle_incoming_frame(
-            "child",
-            kotoyose_protocol::Frame {
-                stream: frame.stream,
-                kind: "delta".into(),
-                payload: json!({"text":"remote hello"}),
-            },
-        )
-        .await
-        .unwrap();
-        hub.handle_incoming_frame(
-            "child",
-            kotoyose_protocol::Frame {
-                stream: frame.stream,
-                kind: "result".into(),
-                payload: json!({"text":"remote hello","finish_reason":"stop"}),
-            },
-        )
-        .await
-        .unwrap();
+        for expected in [None, Some(json!("child-session"))] {
+            let frame = loop {
+                let frame = rx.recv().await.unwrap();
+                if frame.kind != "cancel" {
+                    break frame;
+                }
+            };
+            assert_eq!(frame.kind, "turn");
+            assert_eq!(frame.payload["alias"], "remote");
+            assert_eq!(frame.payload.get("resume_session_id"), expected.as_ref());
+            hub.handle_incoming_frame(
+                "child",
+                kotoyose_protocol::Frame {
+                    stream: frame.stream,
+                    kind: "delta".into(),
+                    payload: json!({"text":"remote hello"}),
+                },
+            )
+            .await
+            .unwrap();
+            hub.handle_incoming_frame(
+                "child",
+                kotoyose_protocol::Frame {
+                    stream: frame.stream,
+                    kind: "result".into(),
+                    payload: json!({
+                        "text": "remote hello",
+                        "finish_reason": "stop",
+                        "runtime_session_id": "child-session",
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        }
     });
     let app = build_router(state);
-    let response = send(
-        &app,
-        chat("/v1/chat/completions", "remote", false, Some(&token)),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        json_body(response).await["choices"][0]["message"]["content"],
-        "remote hello"
-    );
+    for _ in 0..2 {
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            send(
+                &app,
+                chat("/v1/chat/completions", "remote", false, Some(&token)),
+            ),
+        )
+        .await
+        .expect("Child turn completes");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            json_body(response).await["choices"][0]["message"]["content"],
+            "remote hello"
+        );
+    }
     task.await.unwrap();
 }
 #[tokio::test]

@@ -4,9 +4,8 @@ import { el, preservingFocus } from "../../core/dom.js";
 import { emptyState, errorLine } from "../../components/states.js";
 import { count, timeLabel } from "../../core/format.js";
 import { chatHash, enc, replaceChatHash } from "./helpers.js";
-import { mergeProvisionalSessions } from "./session-events.js";
-import { normalizeSessionLiveStatus } from "./turn-status.js";
-import { turnStore, TURN_STATUS, TURN_STATUS_META } from "./turn-store.js";
+import { mergeProvisionalSessions, sidebarLiveStatuses } from "./session-events.js";
+import { turnStore, TURN_STATUS_META } from "./turn-store.js";
 
 import { groupSessions, pinnedPositionChanges, projectSelection } from "./projects-model.js";
 import { openMoveProjectDialog, openProjectDialog } from "./project-dialog.js";
@@ -159,17 +158,13 @@ export function mountSidebar(chat) {
         sidebarQuery.trim() ? `No matches for "${sidebarQuery.trim()}".` : "No conversations yet."));
       return;
     }
-    const statuses = turnStore.statuses();
+    const liveStatuses = sidebarLiveStatuses(displaySessions, turnStore.statuses(), (key) => turnStore.get(key));
     const focusedProject = document.activeElement?.getAttribute("data-project");
     preservingFocus(listWrap, () => {
       function renderSession(item) {
         const selected = Boolean(chat.conversationKey && item.conversation_key === chat.conversationKey
           && (!chat.sourceRuntimeSessionId || item.runtime_session_id === chat.sourceRuntimeSessionId));
-        const hasStoreRecord = Boolean(item.conversation_key && turnStore.get(item.conversation_key));
-        const rawStatus = hasStoreRecord
-          ? (statuses.get(item.conversation_key) || null)
-          : (statuses.get(item.conversation_key) || item.live_status || (item.is_active ? TURN_STATUS.RUNNING : null));
-        const liveStatus = normalizeSessionLiveStatus(rawStatus, item);
+        const liveStatus = liveStatuses.get(item);
         const statusMeta = liveStatus ? TURN_STATUS_META[liveStatus] : null;
         const showStatus = Boolean(statusMeta?.badge);
         const statusDot = showStatus ? dot(statusMeta.tone) : null;

@@ -234,7 +234,7 @@ pub async fn list_admin_sessions(
             None,
         )
         .await?;
-    let live: HashMap<_, _> = state
+    let mut live: HashMap<_, _> = state
         .turns
         .list(ADMIN_OWNER)
         .into_iter()
@@ -243,7 +243,8 @@ pub async fn list_admin_sessions(
     let items = items
         .into_iter()
         .map(|summary| {
-            let live_status = live.get(&summary.conversation_key).copied();
+            // 一覧は新しい順なので、会話の最初の行だけに実行状態を付ける。
+            let live_status = live.remove(&summary.conversation_key);
             AdminSessionItem {
                 summary,
                 is_active: live_status.is_some(),

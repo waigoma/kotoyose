@@ -893,20 +893,40 @@ async fn delete_live_session_conflicts() {
 #[tokio::test]
 async fn session_list_reports_live_status() {
     let state = app_state(fixture(), None);
+    for runtime in ["old", "new"] {
+        let id = state
+            .sessions
+            .record_received(InteractionRecord {
+                conversation_key: Some("live".into()),
+                api_key_name: Some("admin".into()),
+                model: "fast-model".into(),
+                ..InteractionRecord::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            state
+                .sessions
+                .record_completed_with_runtime(id, "done", None, None, Some(runtime))
+                .await
+                .unwrap()
+        );
+    }
     live_session(&state, "live").await;
     seed(&state, "admin", "idle", "prompt").await;
     let app = router(state);
     let response = send(&app, admin("GET", "/admin/sessions", None, false)).await;
     let body = body_json(response).await;
-    for (key, active, status) in [
-        ("live", true, json!("running")),
-        ("idle", false, Value::Null),
+    for (key, runtime, active, status) in [
+        ("live", json!("new"), true, json!("running")),
+        ("live", json!("old"), false, Value::Null),
+        ("idle", Value::Null, false, Value::Null),
     ] {
         let row = body["items"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|row| row["conversation_key"] == key)
+            .find(|row| row["conversation_key"] == key && row["runtime_session_id"] == runtime)
             .unwrap();
         assert_eq!(row["is_active"], active);
         assert_eq!(row["live_status"], status);

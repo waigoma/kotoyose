@@ -96,6 +96,7 @@ pub(super) async fn start_candidate(
             let start = kotoyose_protocol::TurnStartRequest {
                 alias: name.to_owned(),
                 conversation_key: Some(req.conversation_key.clone()),
+                resume_session_id: req.resume_session_id.clone(),
                 cwd: req.cwd.clone(),
                 prompt: child_prompt(&req.messages),
                 preset: Some(preset),

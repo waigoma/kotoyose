@@ -81,9 +81,10 @@ fn typed_child_payloads_round_trip() {
     assert_eq!(value["protocol"], 2);
     assert_eq!(serde_json::from_value::<ChildHello>(value).unwrap(), hello);
 
-    let start = TurnStartRequest {
+    let mut start = TurnStartRequest {
         alias: "cursor".into(),
         conversation_key: Some("c1".into()),
+        resume_session_id: None,
         cwd: Some("/work".into()),
         prompt: json!({"text": "hi"}),
         preset: None,
@@ -98,6 +99,16 @@ fn typed_child_payloads_round_trip() {
     };
     assert_eq!(
         serde_json::from_value::<TurnStartRequest>(serde_json::to_value(&start).unwrap()).unwrap(),
+        start
+    );
+
+    let encoded = serde_json::to_value(&start).unwrap();
+    assert!(encoded.get("resume_session_id").is_none());
+    start.resume_session_id = Some("resume-id".into());
+    let encoded = serde_json::to_value(&start).unwrap();
+    assert_eq!(encoded["resume_session_id"], "resume-id");
+    assert_eq!(
+        serde_json::from_value::<TurnStartRequest>(encoded).unwrap(),
         start
     );
 

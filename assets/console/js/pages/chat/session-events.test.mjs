@@ -5,6 +5,7 @@ import {
   TURN_EVENTS_STATE,
   createSessionEventsStore,
   mergeProvisionalSessions,
+  sidebarLiveStatuses,
 } from "./session-events.js";
 import { TURN_STATUS } from "./turn-status.js";
 
@@ -173,4 +174,15 @@ test("mergeProvisionalSessions prepends active new conversations and deduplicate
   // Respects search query filter
   const filtered = mergeProvisionalSessions(serverSessions, liveRecords, "Old");
   assert.deepEqual(filtered.map((s) => s.conversation_key), ["chat:old"]);
+});
+
+test("sidebar live status belongs to the newest row for each conversation", () => {
+  const newest = { conversation_key: "chat", runtime_session_id: "new" };
+  const older = { conversation_key: "chat", runtime_session_id: "old", is_active: true };
+  const other = { conversation_key: "other", live_status: "awaiting_approval" };
+  const rows = [newest, other, older];
+  const statuses = sidebarLiveStatuses(rows, new Map([["chat", "running"]]), (key) => key === "chat");
+  assert.equal(statuses.get(newest), "running");
+  assert.equal(statuses.get(other), "awaiting_approval");
+  assert.equal(statuses.get(older), undefined);
 });

@@ -174,6 +174,8 @@ pub struct TurnStartRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub prompt: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
