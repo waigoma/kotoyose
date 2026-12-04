@@ -15,6 +15,7 @@ pub struct SessionSettings {
     pub toolset: Option<String>,
     pub place: Option<String>,
     pub approval: Option<String>,
+    pub connection: Option<String>,
     pub approval_grants: Vec<String>,
 }
 
@@ -52,6 +53,9 @@ pub struct SessionSettingsPatch {
     #[serde(default, deserialize_with = "present_or_null")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present_or_null")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<Option<String>>,
 }
 
 /// キーが存在すれば内側の Option (null を含む) を残す。省略時は外側が None になる。
@@ -94,6 +98,9 @@ impl SessionSettingsPatch {
         if let Some(value) = &self.approval {
             next.approval.clone_from(value);
         }
+        if let Some(value) = &self.connection {
+            next.connection.clone_from(value);
+        }
         if approval_changed {
             next.approval_grants.clear();
         }
@@ -105,7 +112,7 @@ impl SessionRepository {
     pub async fn get_session_settings(&self, key: &str) -> Result<SessionSettings> {
         if let Some(pool) = self.pool.postgres() {
             return Ok(sqlx::query_as(
-                "SELECT cwd, reasoning_effort, project, alias, model, toolset, place, approval, approval_grants
+                "SELECT cwd, reasoning_effort, project, alias, model, toolset, place, approval, connection, approval_grants
                  FROM kotoyose.session_settings WHERE conversation_key=$1",
             )
             .bind(key)
@@ -139,7 +146,7 @@ impl SessionRepository {
             .execute(&mut *tx)
             .await?;
             let current: SessionSettings = sqlx::query_as(
-                "SELECT cwd, reasoning_effort, project, alias, model, toolset, place, approval, approval_grants
+                "SELECT cwd, reasoning_effort, project, alias, model, toolset, place, approval, connection, approval_grants
                  FROM kotoyose.session_settings WHERE conversation_key=$1 FOR UPDATE",
             )
             .bind(key)
@@ -149,7 +156,7 @@ impl SessionRepository {
             sqlx::query(
                 "UPDATE kotoyose.session_settings
                  SET cwd=$2, reasoning_effort=$3, project=$4, alias=$5, model=$6, toolset=$7,
-                     place=$8, approval=$9, approval_grants=$10, updated_at=NOW(),
+                     place=$8, approval=$9, approval_grants=$10, connection=$11, updated_at=NOW(),
                      cwd_used_at = CASE WHEN cwd IS DISTINCT FROM $2 THEN NOW() ELSE cwd_used_at END
                  WHERE conversation_key=$1",
             )
@@ -163,6 +170,7 @@ impl SessionRepository {
             .bind(&next.place)
             .bind(&next.approval)
             .bind(&next.approval_grants)
+            .bind(&next.connection)
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;

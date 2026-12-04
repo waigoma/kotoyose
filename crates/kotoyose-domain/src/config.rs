@@ -96,6 +96,25 @@ pub enum AuthConfig {
     },
 }
 
+/// 接続の認証の種類。モデルの接続選択の表示に使う (秘密は含まない)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthKind {
+    Subscription,
+    ApiKey,
+    Other,
+}
+
+impl AuthConfig {
+    pub fn kind(&self) -> AuthKind {
+        match self {
+            Self::Subscription { .. } => AuthKind::Subscription,
+            Self::ApiKey { .. } => AuthKind::ApiKey,
+            Self::LocalLlm { .. } => AuthKind::Other,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 /// 学習利用リスク。省略時は NoTraining とし、移行時の不明な API 接続は Unknown とする。

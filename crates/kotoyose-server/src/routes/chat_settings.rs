@@ -52,6 +52,7 @@ fn console_patch(
             patch.alias = Some(Some(body.model.clone()));
             patch.model = Some(None);
             patch.toolset = Some(None);
+            patch.connection = Some(None);
             // 名前付き Place を持たない alias では、前の Place を残さず消す。
             patch.place = Some(alias_place(config, &body.model));
         }
@@ -59,8 +60,10 @@ fn console_patch(
             model,
             toolset,
             place,
+            connection,
         } => {
             patch.alias = Some(None);
+            patch.connection = Some(connection.clone());
             patch.model = Some(Some(model.clone()));
             patch.toolset = Some(toolset.clone());
             patch.place = Some(Some(place.clone()));

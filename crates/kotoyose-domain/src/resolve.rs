@@ -1,6 +1,6 @@
 use crate::{
-    Alias, ApprovalMode, Compose, ConfigV2, Connection, DomainError, Driver, ModelOverride,
-    ModelRef,
+    Alias, ApprovalMode, AuthKind, Compose, ConfigV2, Connection, DomainError, Driver,
+    ModelOverride, ModelRef,
     approval::{ApprovalPolicy, DEFAULT_PRESET, PresetId, effort_steps},
     models::{available_models, catalog_entry, discovered_entry, normalize_provider},
 };
@@ -17,6 +17,8 @@ pub struct Combination<'a> {
     pub toolset: Option<&'a str>,
     pub place: &'a str,
     pub approval: Option<PresetId>,
+    /// 実行に使う接続。省略時は既定の優先順で選ぶ。
+    pub connection: Option<&'a str>,
 }
 
 impl<'a> From<&'a Compose> for Combination<'a> {
@@ -27,6 +29,7 @@ impl<'a> From<&'a Compose> for Combination<'a> {
             toolset: compose.toolset.as_deref(),
             place: &compose.place,
             approval: compose.approval,
+            connection: None,
         }
     }
 }
@@ -111,11 +114,74 @@ pub fn model_driver(config: &ConfigV2, model_ref: &str) -> Option<Driver> {
     model_driver_for(config, &model, find_override(config, &model))
 }
 
-/// モデルと同じマシンで使える接続が一意に定まる場合、その名前を返す。
+/// モデルを動かせる接続を既定の優先順で返す。`models.<ref>.connections` があればその順、
+/// なければ subscription → api_key → その他、同じ種類は名前順。
+fn ordered_connections<'a>(
+    config: &'a ConfigV2,
+    model: &'a ModelRef,
+    over: Option<&'a ModelOverride>,
+) -> Vec<(&'a String, &'a Connection)> {
+    if let Some(over) = over.filter(|over| !over.connections.is_empty()) {
+        return over
+            .connections
+            .iter()
+            .filter_map(|name| config.connections.get_key_value(name))
+            .collect();
+    }
+    let mut found: Vec<_> = model_connections(config, model, over).collect();
+    found.sort_by(|(left_name, left), (right_name, right)| {
+        left.auth
+            .kind()
+            .cmp(&right.auth.kind())
+            .then_with(|| left_name.cmp(right_name))
+    });
+    found
+}
+
+/// モデルを動かせる接続 1 件と、それが動く place。秘密・パス・コマンドは含めない。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ModelConnection {
+    pub name: String,
+    pub auth: AuthKind,
+    pub places: Vec<String>,
+}
+
+/// モデルを動かせる接続を既定の優先順で返す。どの place でも動かせない接続も含む (places が空)。
+pub fn model_connection_options(config: &ConfigV2, model_ref: &str) -> Vec<ModelConnection> {
+    let Ok(model) = ModelRef::parse(model_ref) else {
+        return Vec::new();
+    };
+    let over = find_override(config, &model);
+    ordered_connections(config, &model, over)
+        .into_iter()
+        .map(|(name, connection)| ModelConnection {
+            name: name.clone(),
+            auth: connection.auth.kind(),
+            places: config
+                .places
+                .iter()
+                .filter(|(_, place)| place.matches_connection(&connection.on))
+                .map(|(place, _)| place.clone())
+                .collect(),
+        })
+        .collect()
+}
+
+/// モデルを place で動かす接続を、既定の優先順で選ぶ。
 pub fn resolve_connection(
     config: &ConfigV2,
     model_ref: &str,
     place: &str,
+) -> Result<String, DomainError> {
+    resolve_connection_as(config, model_ref, place, None)
+}
+
+/// `wanted` を指定すると、その接続がモデルを受け付け place で動くことを確かめる。
+pub fn resolve_connection_as(
+    config: &ConfigV2,
+    model_ref: &str,
+    place: &str,
+    wanted: Option<&str>,
 ) -> Result<String, DomainError> {
     let model = ModelRef::parse(model_ref)?;
     let over = find_override(config, &model);
@@ -123,31 +189,30 @@ pub fn resolve_connection(
         .places
         .get(place)
         .ok_or_else(|| invalid("unknown place reference"))?;
-    if let Some(over) = over.filter(|over| !over.connections.is_empty()) {
-        return over
-            .connections
+    let ordered = ordered_connections(config, &model, over);
+    if let Some(wanted) = wanted {
+        let (name, connection) = ordered
             .iter()
-            .find(|name| {
-                config
-                    .connections
-                    .get(*name)
-                    .is_some_and(|connection| place_def.matches_connection(&connection.on))
-            })
-            .cloned()
-            .ok_or_else(|| no_connection(model_ref, place));
+            .find(|(name, _)| name.as_str() == wanted)
+            .ok_or_else(|| {
+                DomainError::Validation(format!(
+                    "connection '{wanted}' does not serve model '{model_ref}'"
+                ))
+            })?;
+        return place_def
+            .matches_connection(&connection.on)
+            .then(|| (*name).clone())
+            .ok_or_else(|| {
+                DomainError::Validation(format!(
+                    "connection '{wanted}' cannot run model '{model_ref}' on place '{place}'"
+                ))
+            });
     }
-    let names: Vec<_> = model_connections(config, &model, over)
-        .filter(|(_, connection)| place_def.matches_connection(&connection.on))
-        .map(|(name, _)| name.as_str())
-        .collect();
-    match names.as_slice() {
-        [] => Err(no_connection(model_ref, place)),
-        [name] => Ok((*name).into()),
-        _ => Err(DomainError::Validation(format!(
-            "ambiguous connection for model '{model_ref}' on place '{place}': {}; set models.{model_ref}.connections",
-            names.join(", ")
-        ))),
-    }
+    ordered
+        .into_iter()
+        .find(|(_, connection)| place_def.matches_connection(&connection.on))
+        .map(|(name, _)| name.clone())
+        .ok_or_else(|| no_connection(model_ref, place))
 }
 
 /// 指定した組み合わせを実行用の flat alias に展開する。
@@ -156,7 +221,12 @@ pub fn combination_alias(
     selection: &Combination<'_>,
 ) -> Result<Alias, DomainError> {
     let model = ModelRef::parse(selection.model)?;
-    let connection = resolve_connection(config, selection.model, selection.place)?;
+    let connection = resolve_connection_as(
+        config,
+        selection.model,
+        selection.place,
+        selection.connection,
+    )?;
     let place = &config.places[selection.place];
     let reasoning_effort = match selection.effort {
         Some(effort) if model_offers_effort(config, selection.model, effort) => Some(effort.into()),
@@ -296,8 +366,13 @@ pub fn adhoc_alias_name(selection: &Combination<'_>) -> String {
         .effort
         .map(|effort| format!("@{effort}"))
         .unwrap_or_default();
+    // 接続を選んだ場合だけ名前に含める。別の接続では再開用の鍵が分かれ、別の会話として始まる。
+    let connection = selection
+        .connection
+        .map(|connection| format!("#{connection}"))
+        .unwrap_or_default();
     format!(
-        "{ADHOC_PREFIX}{}/{}/{}{effort}",
+        "{ADHOC_PREFIX}{}/{}/{}{effort}{connection}",
         selection.model,
         selection.toolset.unwrap_or("-"),
         selection.place

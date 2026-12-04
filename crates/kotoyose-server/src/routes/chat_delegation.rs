@@ -57,6 +57,7 @@ pub(super) fn parent_compose(execution: &ExecutionContext, name: &str) -> Option
             model,
             toolset,
             place,
+            ..
         } => Some(ComposeRequest {
             model: model.clone(),
             effort: execution

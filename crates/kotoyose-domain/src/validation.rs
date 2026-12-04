@@ -295,6 +295,9 @@ pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> 
         if over.context_window == Some(0) {
             return Err(invalid("model context_window must be positive"));
         }
+        if over.price.is_some_and(|price| !price.is_valid()) {
+            return Err(invalid("model price must be finite and not negative"));
+        }
         if over
             .connections
             .iter()

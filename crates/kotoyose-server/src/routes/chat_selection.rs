@@ -5,7 +5,7 @@ use super::chat_combo::insert_combo_alias;
 use crate::error::AppError;
 use axum::http::StatusCode;
 use kotoyose_domain::{
-    ConfigV2,
+    ConfigV2, DomainError,
     delegation::ComposeRequest,
     resolve::{
         Combination, adhoc_alias_name, combination_alias, is_combo_name, model_offers_effort,
@@ -24,6 +24,8 @@ pub(super) enum Composition {
         model: String,
         toolset: Option<String>,
         place: String,
+        /// 選択された接続。省略時は既定の優先順で決まる。
+        connection: Option<String>,
     },
 }
 
@@ -97,11 +99,17 @@ fn compose(
         model: model.into(),
         toolset: selection.toolset.clone(),
         place: place.into(),
+        connection: selection.connection.clone(),
     };
     if is_combo_name(model) {
         // combo の候補は effort を自分で持つので、選択の effort は受け付けない。
         if selection.effort.is_some() {
             return Err(unprocessable("a combo takes no effort; set it per member"));
+        }
+        if selection.connection.is_some() {
+            return Err(unprocessable(
+                "a combo takes no connection; each member picks its own",
+            ));
         }
         let name = insert_combo_alias(
             config,
@@ -129,8 +137,15 @@ fn compose(
         toolset: selection.toolset.as_deref(),
         place,
         approval: selection.approval,
+        connection: selection.connection.as_deref(),
     };
-    let alias = combination_alias(config, &combination)?;
+    let alias = combination_alias(config, &combination).map_err(|error| match error {
+        // 選んだ接続が使えない場合は、他の入力の誤りと同じく 422 にする。
+        DomainError::Validation(message) if selection.connection.is_some() => {
+            unprocessable(message)
+        }
+        other => other.into(),
+    })?;
     let name = adhoc_alias_name(&combination);
     config.aliases.insert(name.clone(), alias);
     Ok((name, composition))

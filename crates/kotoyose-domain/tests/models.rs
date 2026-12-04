@@ -143,7 +143,7 @@ models:
     assert_eq!(custom.sources, [ModelSource::Config]);
     assert_eq!(custom.label, "custom-1");
     assert_eq!(custom.effort.as_deref(), Some("high"));
-    assert_eq!(custom.cost, Some(Cost::Low));
+    assert_eq!(custom.cost, Cost::new(1));
     assert!(models.iter().all(|m| m.model != "not-connected"));
 }
 
@@ -163,33 +163,234 @@ fn nested_model_ids_resolve_and_round_trip() {
     assert_eq!(ConfigV2::from_yaml_str(&saved).unwrap(), config);
 }
 
-#[test]
-fn two_connections_of_one_provider_need_an_explicit_choice() {
-    let two = "
+const THREE: &str = "
 version: 2
 connections:
-  claude-cli: {driver: claude, provider: claude, auth: {kind: subscription}}
-  win-claude: {driver: claude, provider: claude, auth: {kind: subscription}}
+  claude-cli: {driver: claude, provider: claude, on: local, auth: {kind: subscription}}
+  claude-token: {driver: claude, provider: claude, on: local, auth: {kind: subscription}}
+  claude-apikey: {driver: claude, provider: claude, on: local, auth: {kind: api_key, env: K}}
+  win-claude: {driver: claude, provider: claude, on: 'child:win', auth: {kind: subscription}}
 places:
   host: {on: host}
+  win: {on: 'child:win'}
 ";
-    let config = ConfigV2::from_yaml_str(two).unwrap();
-    let message = resolve_connection(&config, "claude/claude-opus-5-5", "host")
-        .unwrap_err()
-        .to_string();
-    assert!(message.contains("claude-cli, win-claude"), "{message}");
-    assert!(
-        message.contains("models.claude/claude-opus-5-5.connections"),
-        "{message}"
-    );
-    let chosen = ConfigV2::from_yaml_str(&format!(
-        "{two}models:\n  claude/claude-opus-5-5: {{connections: [win-claude, claude-cli]}}\n"
-    ))
-    .unwrap();
+
+#[test]
+fn several_connections_default_to_subscription_then_api_key_then_name() {
+    let config = ConfigV2::from_yaml_str(THREE).unwrap();
+    let model = "claude/claude-opus-5-5";
     assert_eq!(
-        resolve_connection(&chosen, "claude/claude-opus-5-5", "host").unwrap(),
+        resolve_connection(&config, model, "host").unwrap(),
+        "claude-cli"
+    );
+    assert_eq!(
+        resolve_connection(&config, model, "win").unwrap(),
         "win-claude"
     );
+    let options = model_connection_options(&config, model);
+    let names: Vec<_> = options.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["claude-cli", "claude-token", "win-claude", "claude-apikey"]
+    );
+    let apikey = options.iter().find(|o| o.name == "claude-apikey").unwrap();
+    assert_eq!(apikey.auth, AuthKind::ApiKey);
+    assert_eq!(apikey.places, ["host"]);
+    assert_eq!(
+        serde_json::to_value(&options[0]).unwrap(),
+        serde_json::json!({"name": "claude-cli", "auth": "subscription", "places": ["host"]})
+    );
+}
+
+#[test]
+fn configured_connection_order_wins_and_a_choice_must_serve_the_place() {
+    let config = ConfigV2::from_yaml_str(&format!(
+        "{THREE}models:\n  claude/claude-opus-5-5: {{connections: [claude-apikey, claude-cli]}}\n"
+    ))
+    .unwrap();
+    let model = "claude/claude-opus-5-5";
+    assert_eq!(
+        resolve_connection(&config, model, "host").unwrap(),
+        "claude-apikey"
+    );
+    assert_eq!(
+        resolve_connection_as(&config, model, "host", Some("claude-cli")).unwrap(),
+        "claude-cli"
+    );
+    let off_place = resolve_connection_as(&config, model, "win", Some("claude-cli"))
+        .unwrap_err()
+        .to_string();
+    assert!(off_place.contains("cannot run"), "{off_place}");
+    let unlisted = resolve_connection_as(&config, model, "host", Some("claude-token"))
+        .unwrap_err()
+        .to_string();
+    assert!(unlisted.contains("does not serve"), "{unlisted}");
+}
+
+#[test]
+fn a_chosen_connection_gives_its_own_adhoc_name() {
+    let selection = |connection| Combination {
+        model: "claude/claude-opus-5-5",
+        effort: None,
+        toolset: None,
+        place: "host",
+        approval: None,
+        connection,
+    };
+    assert_eq!(
+        adhoc_alias_name(&selection(None)),
+        "adhoc:claude/claude-opus-5-5/-/host"
+    );
+    assert_eq!(
+        adhoc_alias_name(&selection(Some("claude-apikey"))),
+        "adhoc:claude/claude-opus-5-5/-/host#claude-apikey"
+    );
+}
+
+#[test]
+fn family_and_version_come_from_the_model_id() {
+    for (id, family, version) in [
+        ("claude-opus-5-5", "claude-opus", vec![5, 5]),
+        ("gpt-6.2-sol", "gpt-sol", vec![6, 2]),
+        ("grok-4.7-build-fast", "grok-build-fast", vec![4, 7]),
+        ("gemini-4-hydrogen", "gemini-hydrogen", vec![4]),
+        ("auto", "auto", vec![]),
+    ] {
+        assert_eq!(family_and_version(id), (family.to_owned(), version), "{id}");
+    }
+}
+
+#[test]
+fn cost_tiers_follow_the_output_price() {
+    for (output, tier) in [
+        (0.5, 1),
+        (1.0, 1),
+        (5.0, 2),
+        (10.0, 3),
+        (15.0, 3),
+        (20.0, 4),
+        (30.0, 4),
+        (40.0, 5),
+    ] {
+        assert_eq!(
+            Cost::from_output_price(output),
+            Cost::new(tier).unwrap(),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn cost_accepts_numbers_and_legacy_words_and_saves_numbers() {
+    let parse = |text: &str| serde_json::from_str::<Cost>(text);
+    assert_eq!(parse("3").unwrap().tier(), 3);
+    assert_eq!(parse("\"low\"").unwrap().tier(), 1);
+    assert_eq!(parse("\"medium\"").unwrap().tier(), 3);
+    assert_eq!(parse("\"high\"").unwrap().tier(), 5);
+    assert!(parse("0").is_err() && parse("6").is_err() && parse("\"huge\"").is_err());
+    assert_eq!(serde_json::to_string(&Cost::new(4).unwrap()).unwrap(), "4");
+    assert_eq!(Cost::ALL.map(Cost::tier), [1, 2, 3, 4, 5]);
+}
+
+fn api(provider: &str, ids: &[&str]) -> BTreeMap<String, Vec<String>> {
+    BTreeMap::from([(provider.into(), ids.iter().map(|id| (*id).into()).collect())])
+}
+
+#[test]
+fn models_are_ordered_by_family_recency_then_price() {
+    let config = config("");
+    let listed = available_models(
+        &config,
+        &api(
+            "claude",
+            &[
+                "claude-fable-5",
+                "claude-opus-4-8",
+                "claude-sonnet-4-6",
+                "claude-mystery-9",
+            ],
+        ),
+    );
+    let order: Vec<_> = listed
+        .iter()
+        .filter(|m| m.provider == "claude")
+        .map(|m| (m.model.as_str(), m.latest_in_family))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("claude-fable-5-2", true),
+            ("claude-opus-5-5", true),
+            ("claude-sonnet-5-5", true),
+            ("claude-haiku-5-5", true),
+            // 価格不明の最新は最新群の末尾。
+            ("claude-mystery-9", true),
+            ("claude-fable-5", false),
+            ("claude-opus-4-8", false),
+            ("claude-sonnet-4-6", false),
+        ]
+    );
+}
+
+#[test]
+fn price_and_cost_come_from_the_bundled_table_and_config_overrides() {
+    let config = config(
+        "models:\n  claude/claude-haiku-5-5: {cost: 4}\n  claude/custom-1: {price: {input: 1, output: 31}}\n",
+    );
+    let listed = available_models(&config, &api("claude", &["custom-1"]));
+    let opus = find(&listed, "claude/claude-opus-5-5");
+    assert_eq!(
+        opus.price,
+        Some(ModelPrice {
+            input: 4.0,
+            output: 20.0
+        })
+    );
+    assert_eq!(opus.cost, Cost::new(4));
+    assert_eq!(opus.family, "claude-opus");
+    assert_eq!(opus.released, None);
+    assert_eq!(
+        find(&listed, "claude/claude-haiku-5-5").cost,
+        Cost::new(4),
+        "config cost wins"
+    );
+    assert_eq!(
+        find(&listed, "claude/custom-1").cost,
+        Cost::new(5),
+        "config price sets the tier"
+    );
+    let unpriced = find(
+        &available_models(&config, &api("claude", &["mystery"])),
+        "claude/mystery",
+    )
+    .clone();
+    assert_eq!((unpriced.price, unpriced.cost), (None, None));
+}
+
+#[test]
+fn a_price_alone_does_not_list_a_model_and_other_providers_share_the_id_lookup() {
+    let config = config("");
+    let listed = available_models(&config, &BTreeMap::new());
+    assert!(listed.iter().all(|m| m.model != "claude-opus-4-8"));
+    let cursor = ConfigV2::from_yaml_str(
+        "version: 2\nconnections:\n  cur: {driver: acp, provider: cursor, auth: {kind: subscription}}\n",
+    );
+    // cursor/grok-4.7 は model ID だけの照合で価格を得る。
+    let listed = available_models(&cursor.unwrap(), &BTreeMap::new());
+    assert_eq!(
+        find(&listed, "cursor/grok-4.7").price,
+        Some(ModelPrice {
+            input: 2.0,
+            output: 6.0
+        })
+    );
+    assert_eq!(find(&listed, "cursor/auto").price, None);
+}
+
+#[test]
+fn invalid_prices_are_rejected() {
+    let source = format!("{BASE}models:\n  claude/x: {{price: {{input: -1, output: 1}}}}\n");
+    assert!(ConfigV2::from_yaml_str(&source).is_err());
 }
 
 #[test]
@@ -235,6 +436,7 @@ fn combination_alias_takes_model_and_effort() {
                 toolset: None,
                 place: "host",
                 approval: None,
+                connection: None,
             },
         )
     };
@@ -252,7 +454,8 @@ fn combination_alias_takes_model_and_effort() {
             effort: Some("low"),
             toolset: Some("coding"),
             place: "host",
-            approval: None
+            approval: None,
+            connection: None
         }),
         "adhoc:openrouter/openai/gpt-x/coding/host@low"
     );
@@ -393,6 +596,7 @@ fn default_effort_prefers_the_override_then_the_request_then_nothing() {
                 toolset: None,
                 place: "host",
                 approval: None,
+                connection: None,
             },
         )
         .unwrap()
@@ -501,6 +705,7 @@ fn acp_effort_is_accepted_only_when_the_agent_reported_it() {
         toolset: None,
         place: "host",
         approval: None,
+        connection: None,
     };
     let alias = combination_alias(&config, &selection("high")).expect("reported effort");
     assert_eq!(alias.reasoning_effort.as_deref(), Some("high"));

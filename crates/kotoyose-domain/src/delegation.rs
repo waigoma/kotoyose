@@ -2,7 +2,7 @@ use crate::{
     Alias, ApprovalMode, ClientPolicy, ConfigV2 as Config, Cost, Machine, ModelRef, Placement,
     Surface, TeamFrame,
     approval::{ApprovalPolicy, PresetId},
-    models::{alias_model_ref, catalog_entry, model_label},
+    models::{alias_model_ref, model_label},
     resolve::{
         driver_effort_choices, effective_preset, effort_choices, find_override, is_combo_name,
     },
@@ -193,12 +193,10 @@ pub fn agent_cards(
         .collect()
 }
 
-/// 上書き → 同梱カタログの順のコスト。
+/// 上書き → 価格 → 同梱カタログの順のコスト。
 fn model_cost(config: &Config, model_ref: &str) -> Option<Cost> {
     let model = ModelRef::parse(model_ref).ok()?;
-    find_override(config, &model)
-        .and_then(|over| over.cost)
-        .or_else(|| catalog_entry(&model).and_then(|entry| entry.cost))
+    crate::models::model_cost(config, &model)
 }
 
 /// alias の effort の選択肢。モデルが分かればその段階、無ければ接続 driver の既定段階。

@@ -217,6 +217,9 @@ pub struct TurnSelection {
     pub approval: Option<PresetId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// 実行に使う接続の名前。モデルを受け付け、選んだ place で動くものに限る。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
 }
 
 impl From<kotoyose_domain::delegation::ComposeRequest> for TurnSelection {
@@ -228,6 +231,7 @@ impl From<kotoyose_domain::delegation::ComposeRequest> for TurnSelection {
             place: Some(request.place),
             approval: request.approval,
             project: None,
+            connection: None,
         }
     }
 }
