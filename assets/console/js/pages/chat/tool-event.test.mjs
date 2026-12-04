@@ -282,7 +282,7 @@ test("F3: Codex item types map to human labels and duplicate long commands are d
   );
 
   // Long command (> SUMMARY_MAX_CHARS) matching title (even with shell wrapper or clamped summary) must return null
-  const longCmd = "ls /tmp/claude-1000/-home-user-programming-agent-harness-server/2ce0a969-0549-48ba-8cc5-ef6cd93c6202/scratchpad/t1-visual/round2/work";
+  const longCmd = "ls /tmp/agent-workspace/example-project-harness-server/0123abcd-4567-89ef-0123-456789abcdef/scratchpad/visual-check/round2/work";
   assert.ok(longCmd.length > SUMMARY_MAX_CHARS);
   const codexRow = {
     toolKind: "execute",
