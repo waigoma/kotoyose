@@ -96,6 +96,7 @@ Console の Chat を、普段の開発で使える道具にする。すべての
 - [ ] 途中でモデルを変えたときの引き継ぎをシームレスにする。まずはチャットに貼られる引き継ぎ文を「A → B に引き継ぎ」の区切りにして中身を折りたたむ。次に、会話としてではなく背景情報 (例: Claude の `--append-system-prompt`) として渡す方法を CLI ごとに検討する。
 - [ ] 生成速度の計測を細かくする: 最初の token までの時間 (TTFT) と、ツール時間を除いた tok/s を、保存済みのイベント時刻から出す。t3code の実装 (CLI のイベントからの token 取得) を読んで参考にする。ACP 系は token 数を返さない provider があるので、出せる範囲を整理する。
 - [ ] 接続フォームの Config / Home directory の「Browse…」を、Machine が Child のときは Child のフォルダを開くようにする。
+- [ ] skill の画像などバイナリファイルを取り込めるようにする (今は UTF-8 のテキストだけ)。あわせて、1 MiB を超える skill を Child へ送れるようにする (今は Child へ送る skill の合計が 1 MiB を超えると SKILL.md の本文だけになる)。
 - [ ] 共有タスクボードと子同士のメッセージ (agent teams の拡張)。
 - [ ] デスクトップ版 (Tauri で Console を包む)。
 - [ ] `openai` driver に道具と自前のループを持たせる。

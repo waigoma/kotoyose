@@ -68,3 +68,18 @@ pub(crate) fn check_members(index: usize, limits: &Limits) -> Result<(), SourceE
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_one_megabyte_script_is_kept_and_a_larger_than_two_megabyte_file_is_skipped() {
+        let limits = Limits::DEFAULT;
+        assert_eq!(file_skip_reason("scripts/diff.py", 996_456, &limits), None);
+        assert_eq!(
+            file_skip_reason("scripts/diff.py", 2 * 1024 * 1024 + 1, &limits),
+            Some(SkipReason::TooLarge)
+        );
+    }
+}

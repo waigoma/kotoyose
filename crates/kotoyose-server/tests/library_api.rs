@@ -141,7 +141,7 @@ async fn managed_prompt_and_skill_lifecycle_through_crud_and_library_api() {
     let (status, _) = put(
         &app,
         "/admin/library/prompts/butler/content",
-        json!({"content":"x".repeat(512 * 1024 + 1)}),
+        json!({"content":"x".repeat(kotoyose_storage::library::MAX_FILE_BYTES + 1)}),
     )
     .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);

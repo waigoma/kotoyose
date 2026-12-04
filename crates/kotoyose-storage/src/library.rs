@@ -30,7 +30,7 @@ fn reject_path_conflicts<'a>(path: &str, others: impl Iterator<Item = &'a str>) 
 }
 
 /// 1 ファイルの上限 (バイト)。
-pub const MAX_FILE_BYTES: usize = 512 * 1024;
+pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// 1 つの Skill が持てるファイル数の上限。
 pub const MAX_FILES_PER_ENTRY: usize = 256;
 /// Skill 内の相対パスの最大階層数。

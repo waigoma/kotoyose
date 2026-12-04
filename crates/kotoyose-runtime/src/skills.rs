@@ -18,7 +18,7 @@ use std::{
 /// Skill の主文書。
 pub const SKILL_MAIN: &str = "SKILL.md";
 /// 1 ファイルの上限 (バイト)。Library ストアと同じ値。
-pub const MAX_FILE_BYTES: usize = 512 * 1024;
+pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// 1 つの skill が持てるファイル数の上限。Library ストアと同じ値。
 pub const MAX_FILES: usize = 256;
 /// 相対パスの最大階層数。Library ストアと同じ値。

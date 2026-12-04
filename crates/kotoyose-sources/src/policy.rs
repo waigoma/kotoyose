@@ -146,7 +146,8 @@ impl Limits {
         scanned_bytes: 256 * 1024 * 1024,
         kept_bytes: 16 * 1024 * 1024,
         members: 20_000,
-        file_bytes: 512 * 1024,
+        // Library と実行時の skill の 1 ファイル上限 (kotoyose_storage::MAX_FILE_BYTES) と同じ値。
+        file_bytes: 2 * 1024 * 1024,
         files_per_skill: 256,
         depth: 8,
         redirects: 5,
