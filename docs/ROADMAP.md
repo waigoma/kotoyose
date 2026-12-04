@@ -81,7 +81,7 @@ Console と同じ表示部品と作法に Child のローカル UI を揃える�
 
 Console の Chat を、普段の開発で使える道具にする。すべてのモデルを同じ操作で扱い、オーケストレーターから別の alias に仕事を頼み、Host と Child をまたいで作業できるようにする。
 
-実装は T1〜T10 まで v2.2 ブランチに入り、ローカルの Host で動かしている。残りはオーナーのまとめテスト (docs/acceptance/v2.2.md)、2.2.0 への版上げ、main へのマージ。
+実装は T1〜T11 まで v2.2 ブランチに入り、ローカルの Host で動かしている。残りはオーナーのまとめテスト (docs/acceptance/v2.2.md)、2.2.0 への版上げ、main へのマージ。
 
 - [x] T1 チャット基盤: 道具の引数・結果・差分・thinking・usage の取得 (claude / codex / acp / openai)、ターンを接続から切り離して付け直せる形、並列チャット、Chat / Trajectory / Context の 3 タブと下のステータス、セッションの削除、承認待ちの通知。
 - [x] T2 3 軸と部品: エンジン・ツールセット・場所を独立した部品にし、接続を provider と機械から自動で選ぶ。承認プリセット、プロジェクト、タグ、入力欄の選択の列、Child のフォルダ参照。既存の alias は今の書き方のまま動く。
@@ -89,6 +89,7 @@ Console の Chat を、普段の開発で使える道具にする。すべての
 - [x] T4 取り込み元の追跡: skill と plugin を GitHub・marketplace 形式・ローカル・npm から取り込み、版と更新の有無を表示する。plugin の MCP は下書きとして登録する。
 - [x] T5 文書と受入: 利用ガイド、E2E、受入シナリオ。
 - [x] T6〜T10 本番で触ったうえでの改修: Cursor 型の入力欄とピッカー、メニューの再編、ACP のモデル・effort の探索、マシン単位の Workspaces、モデルの並び (ファミリーの最新 → 値段順) と API 単価からの cost 1〜5、チャットでの接続 (subscription / API key) の選択、フォルダのパス入力と 1 ステップの追加、接続の Machine をプルダウンに。
+- [x] T11 skill のサイズ上限を Settings > Limits に、skill のバイナリファイル対応、1 MiB を超える skill の Child へのキャッシュ転送。あわせて Context の上限表示 (Claude)、Child の会話の再開 (Chats の行が増える件)、ACP の agent への委譲 MCP の stdio 中継を直した。
 - [ ] まとめテスト (docs/acceptance/v2.2.md) と 2.2.0 のリリース。
 
 ### v2.3 以降の候補
@@ -96,11 +97,11 @@ Console の Chat を、普段の開発で使える道具にする。すべての
 - [ ] 途中でモデルを変えたときの引き継ぎをシームレスにする。まずはチャットに貼られる引き継ぎ文を「A → B に引き継ぎ」の区切りにして中身を折りたたむ。次に、会話としてではなく背景情報 (例: Claude の `--append-system-prompt`) として渡す方法を CLI ごとに検討する。
 - [ ] 生成速度の計測を細かくする: 最初の token までの時間 (TTFT) と、ツール時間を除いた tok/s を、保存済みのイベント時刻から出す。t3code の実装 (CLI のイベントからの token 取得) を読んで参考にする。ACP 系は token 数を返さない provider があるので、出せる範囲を整理する。 いまは Chat の tok/s が、実行中は最初の token から、画面を移動したあとはターン全体の時間で割るため、移動すると値が変わる (サーバーが最初の token の時刻を保存していない)。同じ計算に揃える。
 - [ ] 接続フォームの Config / Home directory の「Browse…」を、Machine が Child のときは Child のフォルダを開くようにする。
-- [ ] skill の画像などバイナリファイルを取り込めるようにする (今は UTF-8 のテキストだけ)。あわせて、1 MiB を超える skill を Child へ送れるようにする (今は Child へ送る skill の合計が 1 MiB を超えると SKILL.md の本文だけになる)。
 - [ ] 共有タスクボードと子同士のメッセージ (agent teams の拡張)。
 - [ ] デスクトップ版 (Tauri で Console を包む)。
 - [ ] `openai` driver に道具と自前のループを持たせる。
 - [ ] 委譲時の worktree の自動作成。
+- [ ] 委譲のチームの枠を設定しやすくする: `team.places` を空にしたときは親と同じ place を既定にするなど、モデルだけ書けば組み立てて頼めるようにする。`list_agents` に使える place が無いときの案内も出す (今はモデルが `local` などを推測して `outside the team frame` で失敗する)。
 
 ## リリース後の確認対象
 
