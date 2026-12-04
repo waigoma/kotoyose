@@ -14,6 +14,21 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some("mcp-bridge".as_ref()) {
+        return kotoyose_server::mcp_bridge::run_from_env().await;
+    }
+    let executable = std::env::current_exe()?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("server executable path is not valid UTF-8"))?;
+    // 実行中に同じパスへ再ビルドすると、Linux の current_exe は末尾に " (deleted)" が付く。
+    // 置き換わった新しいバイナリも mcp-bridge を持つので、元のパスを使う。
+    let executable = executable
+        .strip_suffix(" (deleted)")
+        .map(str::to_owned)
+        .unwrap_or(executable);
+    kotoyose_runtime::mcp_bridge::set_bridge_command(vec![executable, "mcp-bridge".into()])
+        .map_err(|_| anyhow::anyhow!("MCP bridge command already configured"))?;
     let started_at = Utc::now();
     tracing_subscriber::fmt()
         .with_env_filter(

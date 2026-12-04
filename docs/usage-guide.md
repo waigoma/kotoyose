@@ -511,6 +511,8 @@ toolsets:
 
 **起動と組み込み**
 
+HTTP MCP に対応していない ACP エージェントは、ホスト実行 (`place: host`) で組み込みの stdio ブリッジを通じて委譲 MCP に接続します。隔離実行では HTTP MCP 対応が必要です。
+
 alias に `delegates` か `team` があると、デタッチ実行 (Console の Chat) の turn に、サーバーが `kotoyose` という MCP を自動で足します。`mcp_refs` に書く必要はなく、`config.mcps` に `kotoyose` を定義することはできません (予約された名前です)。足さない場合は次のとおりです。
 
 - 接続したままの `/v1/chat/completions` の turn には、`kotoyose` の MCP は付きません。エラーにはならず、通常のチャットとして動きます。

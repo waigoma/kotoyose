@@ -17,7 +17,7 @@ kotoyose-domain = { path = "../kotoyose-domain" }
 kotoyose-protocol = { path = "../kotoyose-protocol" }
 kotoyose-storage = { path = "../kotoyose-storage" }
 axum = { workspace = true, features = ["ws"] }
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
 tower.workspace = true
 url.workspace = true
 tower-http.workspace = true

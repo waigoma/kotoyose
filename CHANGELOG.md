@@ -85,6 +85,8 @@ UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 
 ### 委譲 (v2.2 T3)
 
+- **ACP の stdio ブリッジ**: ホスト実行では、HTTP MCP に対応していない ACP エージェントも委譲 MCP を利用できます。
+
 - **`POST /v1/mcp`**: 委譲の道具 `list_agents`、`ask_agent`、`start_agent`、`agent_status`、`cancel_agent` を、MCP (Streamable HTTP、JSON 応答のみ、protocolVersion `2025-06-18`) で公開します。認証は、親の turn のためにサーバーが発行する `kyd_` の grant か、Client API キー (`kys_`) です。管理セッションは受け付けません。`GET` は 405、道具の失敗は `isError: true` の結果に 1 文で返します。
 - **自動の組み込み**: alias に `delegates` か `team` があり、デタッチ実行で、Host (`local` / `isolated`) の turn には、サーバーが `kotoyose` の MCP を足します。URL は `http://127.0.0.1:<PORT>/v1/mcp` で、全アドレスとループバックに bind したときは `127.0.0.1` に固定します。委譲された子には渡しません (深さ 1)。`[::1]` だけに bind したサーバーには、この URL は届きません。接続したままの `/v1/chat/completions` の turn と、Child の place の orchestrator (v2.3) には渡しません。
 - **チームの枠 (`team`)**: toolset または flat な alias に `team: {models, toolsets, places, max_approval}` を書くと、orchestrator はその範囲内で `compose: {model, effort?, toolset?, place, approval?}` を組み立てて頼めます。`max_approval` の既定は `edit-auto-ask` で、組み立ての承認はこれと同じか厳しい必要があります (比較は道具の分類ごと)。`"*"` と未知の名前は検証が拒否します。`delegates` の名前付きの対象は枠で制限しません。組み立ては管理者の turn だけです。Console の Toolsets に「Team frame」の編集があります。

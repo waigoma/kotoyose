@@ -7,6 +7,7 @@ mod host_acp;
 pub mod installer;
 pub mod isolation;
 pub mod login;
+pub mod mcp_bridge;
 pub mod quota;
 pub mod redact;
 pub mod sandbox_prompt;
