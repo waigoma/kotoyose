@@ -9,8 +9,11 @@ import { el } from "../core/dom.js";
  * @param {(path: string) => Promise<object>} [options.loader] lists one path as `{ current, parent, entries }` (or
  *   `directories` / `files`; `truncated` adds a note). Defaults to the host's file browser.
  * @param {{ label: string, path: string }|null} [options.recover] the recovery button, or null to show the error alone
- * @param {(path: string) => unknown} [options.onChoose] handle selection outside the picker
- * @param {string} [options.chooseLabel] label for selecting the current directory
+ * @param {(path: string) => unknown} [options.onChoose] handle selection outside the picker; in the place picker a
+ *   rejected promise shows its message under the toolbar
+ * @param {string|((path: string) => string)} [options.chooseLabel] label for selecting the current directory
+ * @param {(path: string) => string|null} [options.chooseNote] the place picker's muted note after that button (also
+ *   its title), e.g. the place a folder would become
  * @param {(path: string, reload: (path: string) => Promise<void>|undefined) => HTMLElement} [options.folderActions]
  *   controls for the current directory; reload applies only while that listing is current
  * @param {string} [options.title] the panel's accessible name, which says whose folders it lists
@@ -24,7 +27,9 @@ export function pathPicker(input, options) {
 }
 
 /**
- * Browse a place's directories without binding the selection to an input.
+ * Browse a place's directories without binding the selection to an input. The current folder is a path field: a
+ * typed or pasted path is opened with Enter or →, and one that cannot be opened says so in the same line. A folder
+ * clicked in the list becomes the current one; the toolbar's primary button chooses it.
  * @param {NonNullable<Parameters<typeof pathPicker>[1]> & {onChoose: (path: string) => unknown}} options
  *   The caller applies the chosen path in the required onChoose callback.
  * @returns {HTMLElement} The browse button and its expandable directory panel.
@@ -37,7 +42,7 @@ export function placePathPicker({ onChoose, ...options } = {}) {
 
 function createPathPicker(input, {
   directories = false, start = "", loader = (path) => api.browse(path),
-  onChoose = null, chooseLabel = "Choose this directory", mode = "input", folderActions = null,
+  onChoose = null, chooseLabel = "Choose this directory", chooseNote = () => null, mode = "input", folderActions = null,
   recover = { label: "Go to home directory", path: "~" }, title = "Server file browser", browseWhere = "server paths", buttonLabel = "Browse…", startLabel = "Roots",
   pathLabel = (path) => path,
 } = {}) {
@@ -47,8 +52,19 @@ function createPathPicker(input, {
     "aria-label": mode === "place" ? `Browse folders on ${browseWhere}`
       : label ? `Browse ${browseWhere} for ${label}` : null,
   }, buttonLabel);
-  const location = el("p", { class: "file-path mono", "aria-label": mode === "place" ? "Current folder" : null });
+  const placeMode = mode === "place";
+  const pathInput = placeMode ? el("input", {
+    type: "text", class: "input input-mono path-picker-input", "aria-label": "Current folder", placeholder: "Type a path",
+    autocomplete: "off", spellcheck: "false",
+  }) : null;
+  // A path that cannot be opened is reported over the end of the field, so nothing below it moves.
+  const pathError = placeMode ? el("span", { class: "path-picker-error", role: "alert" }) : null;
+  const location = placeMode
+    ? el("div", { class: "path-picker-location" }, pathInput, pathError,
+      el("button", { type: "button", class: "path-picker-go", "aria-label": "Open this path", title: "Open this path", onclick: () => goTyped() }, "→"))
+    : el("p", { class: "file-path mono" });
   const status = el("p", { class: "hint", role: "status" });
+  let shown = "";
   const entries = el("div", { class: "path-picker-entries" });
   const panel = el("section", {
     class: "card card-body stack path-picker-panel", hidden: true,
@@ -76,26 +92,78 @@ function createPathPicker(input, {
       label, kind ? el("span", { class: "place-tag" }, kind) : null);
   }
 
-  async function load(path, fallback) {
+  function showPathError(message) {
+    pathError.textContent = message;
+    pathInput.setAttribute("aria-invalid", "true");
+    pathInput.setAttribute("title", message);
+  }
+
+  function clearPathError() {
+    if (!pathError?.textContent) return;
+    pathError.textContent = "";
+    pathInput.removeAttribute("aria-invalid");
+    pathInput.removeAttribute("title");
+  }
+
+  /** Open the typed path; the listing stays until it loads. */
+  function goTyped() {
+    const typed = pathInput.value.trim();
+    if (!typed || typed === shown) return;
+    return load(typed, undefined, { typed: true });
+  }
+
+  /** The toolbar's choose button; in the place picker its label and note follow the folder. */
+  function chooseButton(current) {
+    if (!placeMode) return button(chooseLabel, () => choose(current), null, "path-choose");
+    const note = chooseNote(current);
+    const action = el("button", { class: "btn btn-sm path-entry path-choose", type: "button", title: note }, typeof chooseLabel === "function" ? chooseLabel(current) : chooseLabel);
+    action.addEventListener("click", async () => {
+      if (action.disabled) return;
+      action.disabled = true;
+      status.textContent = "";
+      status.classList.remove("is-error");
+      try {
+        await choose(current);
+      } catch (error) {
+        status.textContent = error.message;
+        status.classList.add("is-error");
+      } finally {
+        action.disabled = false;
+      }
+    });
+    return [note ? el("span", { class: "path-choose-note" }, note) : null, action];
+  }
+
+  async function load(path, fallback, { typed = false } = {}) {
     const run = ++generation;
-    location.textContent = "";
-    status.textContent = "Loading…";
-    entries.replaceChildren();
-    if (panel.isConnected) panel.focus();
+    if (!typed) {
+      if (!placeMode) location.textContent = "";
+      status.textContent = "Loading…";
+      entries.replaceChildren();
+      if (panel.isConnected) panel.focus();
+    }
+    clearPathError();
     try {
       const data = await loader(path);
       if (run !== generation) return;
       const current = data.current || data.path;
       const items = data.entries || [...(data.directories || []), ...(data.files || [])];
-      location.textContent = current ? pathLabel(current) : "";
-      location.setAttribute("title", current || "");
+      shown = current || "";
+      if (placeMode) {
+        pathInput.value = shown;
+        pathInput.scrollLeft = pathInput.scrollWidth;
+      } else {
+        location.textContent = current ? pathLabel(current) : "";
+        location.setAttribute("title", current || "");
+      }
+      status.classList.remove("is-error");
       status.textContent = items.length === 0 ? "This directory is empty." : (data.truncated ? "The list is truncated. Type a path to go further." : "");
       // Moving and choosing lead the list in a row of their own (laid out inline outside the chat's side panel).
       const tools = [
-        mode === "place" && current ? button(startLabel, () => load(start), null, "path-nav") : null,
+        placeMode && current ? button(startLabel, () => load(start), null, "path-nav") : null,
         data.parent ? button("Parent directory", () => load(data.parent), null, "path-nav") : null,
-        directories && current ? button(chooseLabel, () => choose(current), null, "path-choose") : null,
-      ].filter(Boolean);
+        directories && current ? chooseButton(current) : null,
+      ].flat().filter(Boolean);
       const folders = items.filter((entry) => entry.is_dir || !directories).map((entry) => entry.is_dir
         ? button(entry.name, () => load(entry.path), "Directory", "path-dir")
         : button(entry.name, () => choose(entry.path), "File"));
@@ -108,6 +176,10 @@ function createPathPicker(input, {
       if (document.activeElement === panel) controls[0]?.focus();
     } catch (error) {
       if (run !== generation) return;
+      if (typed) {
+        showPathError(error.message);
+        return;
+      }
       if (fallback !== undefined && (error.status === 400 || error.status === 403)) {
         await load(fallback, fallback ? "" : undefined);
         return;
@@ -130,12 +202,20 @@ function createPathPicker(input, {
     }
     panel.hidden = false;
     browse.setAttribute("aria-expanded", "true");
-    if (mode === "place") return load(start);
+    if (placeMode) return load(start);
     const typed = input.value.trim();
     const slash = typed.lastIndexOf("/");
     const parent = slash >= 0 ? typed.slice(0, slash) || "/" : "";
     const initial = directories || typed.endsWith("/") ? typed : parent;
     load(initial || start, initial && initial !== parent ? parent : "");
+  });
+  pathInput?.addEventListener("input", clearPathError);
+  pathInput?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    // The picker can sit inside a form (the chat composer): Enter opens the path, it never submits.
+    event.preventDefault();
+    event.stopPropagation?.();
+    return goTyped();
   });
   panel.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
@@ -154,7 +234,7 @@ function createPathPicker(input, {
     buttons[Math.max(0, Math.min(next, buttons.length - 1))]?.focus();
   });
   return el("div", { class: "path-picker" },
-    mode === "place" ? browse : el("div", { class: "inline-form" }, input, browse), panel);
+    placeMode ? browse : el("div", { class: "inline-form" }, input, browse), panel);
 }
 
 export function pathField(label, input, { wide = false, hint, ...pickerOptions } = {}) {

@@ -2,6 +2,7 @@ import { placePathPicker } from "../../components/path-picker.js";
 import { placeFolderLoader } from "../../components/place-folder-loader.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
+import { errorLine } from "../../components/states.js";
 import { placeBody } from "../library-components/component-model.js";
 import {
   HOST, folderChipLabel, folderDetail, folderMachines, folderMenu, looksLikePath, machineOf, placeForFolder, placeNameFor,
@@ -59,15 +60,39 @@ function newFolderControl(place, current, load) {
   return el("div", { class: "stack" }, toggle, fields);
 }
 
-/** "Open folder…" for a machine without a folder browser: it reveals a path field and uses what is typed. */
-function typedFolderControl(machine, onPick) {
+/**
+ * "Open folder…" for a machine without a folder browser: it reveals a path field and opens what is typed with one
+ * button, Use inside a place or Add outside every place (`action(path)` says which).
+ */
+function typedFolderControl(machine, action, onPick) {
   const input = el("input", {
     type: "text", class: "input", "aria-label": `Folder path on ${machineWords(machine)}`, placeholder: "Absolute path",
     autocomplete: "off", spellcheck: "false",
   });
-  const use = () => { if (looksLikePath(input.value)) onPick(input.value.trim()); };
-  const fields = el("div", { class: "inline-form", hidden: true }, input,
-    el("button", { type: "button", class: "btn btn-sm", onclick: use }, "Use"));
+  const status = errorLine();
+  const button = el("button", { type: "button", class: "btn btn-sm" }, "Use");
+  const sync = () => {
+    const typed = input.value.trim();
+    const { label, note } = looksLikePath(typed) ? action(typed) : { label: "Use", note: null };
+    button.textContent = label;
+    if (note) button.setAttribute("title", note);
+    else button.removeAttribute("title");
+    status.textContent = "";
+  };
+  const use = async () => {
+    if (!looksLikePath(input.value) || button.disabled) return;
+    button.disabled = true;
+    try {
+      await onPick(input.value.trim());
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  button.addEventListener("click", use);
+  input.addEventListener("input", sync);
+  const fields = el("div", { hidden: true }, el("div", { class: "inline-form" }, input, button), status);
   const toggle = el("button", {
     type: "button", class: "btn btn-sm", "aria-expanded": "false", "data-menu-item": "",
     onclick: () => {
@@ -82,9 +107,10 @@ function typedFolderControl(machine, onPick) {
 
 /**
  * The folder popup. A search, the recent folders of every place, then one row per machine (this machine, then each
- * Child). A machine's › panel lists its places and their recent folders and ends with "Open folder…". A folder that
- * no place on that machine holds is offered as a new place first: "Add place <name> — <path>", Add / Cancel.
- * A search that reads as an absolute path offers "Use <path>" on the current place's machine (the Host by default).
+ * Child). A machine's › panel lists its places and their recent folders and ends with "Open folder…". A folder
+ * inside one of the machine's places is used at once ("Use"); one outside every place is added as a new place in
+ * the same step ("Add"), named after the folder. A search that reads as an absolute path offers that action on the
+ * current place's machine (the Host by default).
  * @param {object} chat the chat page state; `chat.catalog` is reloaded after a place is added
  * @param {object} ui the popup's apply / attachSide / close
  * @param {{ recentFolders?: Map<string, Promise<string[]>>, children?: () => Promise<object[]> }} [cache] requests
@@ -100,48 +126,51 @@ export function folderPicker(chat, ui, { recentFolders = new Map(), children = a
   const isCurrent = (place, path) => selection.place === place && selection.folder === path;
   const currentMachine = machineOf(places.find(({ name }) => name === selection.place));
 
-  function addPlaceConfirm(machine, path, slot) {
-    const name = placeNameFor(path, places.map((place) => place.name));
-    const status = el("span", { class: "chat-place-confirm-status", role: "status" });
-    const add = el("button", { type: "button", class: "chat-place-confirm-btn is-primary", "data-menu-item": "" }, "Add");
-    const cancel = el("button", { type: "button", class: "chat-place-confirm-btn", "data-menu-item": "" }, "Cancel");
-    add.addEventListener("click", async () => {
-      if (add.disabled) return;
-      add.disabled = true;
-      status.textContent = "";
-      try {
-        await api.putPlace(name, placeBody({ on: machine, isolation: "local", cwd: path, roots: [path], description: "" }));
-        chat.catalog = await api.componentsCatalog();
-      } catch (err) {
-        status.textContent = err.message;
-        add.disabled = false;
-        return;
-      }
-      choose(name, path);
-    });
-    cancel.addEventListener("click", () => fill(slot, null));
-    // The path is cut by CSS alone (its end is the place's name anyway); the title has it in full.
-    return el("div", { class: "chat-place-confirm", role: "group", "aria-label": "Add place" },
-      el("span", { class: "chat-place-confirm-text", title: `${name} — ${path}` },
-        "Add place ", el("strong", {}, name), el("span", { class: "chat-place-confirm-path" }, ` — ${path}`)),
-      add, cancel, status);
+  /** The place a folder outside every place would become: named after it, unique among the places. */
+  const newPlaceName = (path) => placeNameFor(path, places.map((place) => place.name));
+
+  /** What opening `path` on `machine` does: Use inside a place, Add outside every place (with the new place's name). */
+  function folderAction(machine, path) {
+    const place = placeForFolder(places, machine, path);
+    return place ? { label: "Use", note: `In ${place.name}` } : { label: "Add", note: `New place ${newPlaceName(path)}` };
   }
 
-  /** Use `path` on `machine`: inside one of its places it is selected at once, otherwise the Add place line asks. */
-  function openFolder(machine, path, slot) {
+  /**
+   * Use `path` on `machine`: inside one of its places it is selected; outside every place it is added as a new place
+   * first (the catalog is reloaded), then selected. A refused place rejects with the server's reason.
+   */
+  async function openFolder(machine, path) {
     const place = placeForFolder(places, machine, path);
     if (place) return choose(place.name, path);
-    fill(slot, addPlaceConfirm(machine, path, slot));
-    slot.scrollIntoView?.({ block: "nearest" });
-    slot.querySelector("button")?.focus();
+    const name = newPlaceName(path);
+    await api.putPlace(name, placeBody({ on: machine, isolation: "local", cwd: path, roots: [path], description: "" }));
+    chat.catalog = await api.componentsCatalog();
+    choose(name, path);
   }
 
-  const useRow = (machine, path, slot) => looksLikePath(path)
-    ? menuRow({
-      label: `Use ${path}`, title: `${path} on ${machineWords(machines.find(({ id }) => id === machine) ?? { id: HOST })}`,
-      icon: "folder", action: true, onSelect: () => openFolder(machine, path, slot),
-    }).node
-    : null;
+  /** The search's row for a typed absolute path: Use or Add it in one step; a refusal shows under the row. */
+  function useRow(machine, path) {
+    if (!looksLikePath(path)) return null;
+    const { label, note } = folderAction(machine, path);
+    const status = errorLine();
+    const row = menuRow({
+      label: `${label} ${path}`, detail: label === "Add" ? note : null,
+      title: `${path} on ${machineWords(machines.find(({ id }) => id === machine) ?? { id: HOST })}`,
+      icon: "folder", action: true,
+      onSelect: async () => {
+        if (row.option.disabled) return;
+        row.option.disabled = true;
+        status.textContent = "";
+        try {
+          await openFolder(machine, path);
+        } catch (error) {
+          status.textContent = error.message;
+          row.option.disabled = false;
+        }
+      },
+    });
+    return el("div", { class: "chat-folder-use" }, row.node, status);
+  }
 
   /** The recent folders of a machine's places, with the current folder first when no list has it yet. */
   function machineFolders(machine) {
@@ -153,12 +182,18 @@ export function folderPicker(chat, ui, { recentFolders = new Map(), children = a
     return entries;
   }
 
+  /** The browser's one primary action on the current folder: Use or Add, with what it would do as its note. */
+  const chooser = (machine) => ({
+    chooseLabel: (path) => folderAction(machine, path).label,
+    chooseNote: (path) => folderAction(machine, path).note,
+  });
+
   function openFolderControl(machine, onPick) {
     const words = machineWords(machine);
     if (machine.id === HOST) {
       return placePathPicker({
-        recover: null, buttonLabel: "Open folder…", startLabel: "Home", pathLabel: (path) => shortenPath(path, 44),
-        title: `Folders on ${words}`, browseWhere: words, chooseLabel: "Use this folder", onChoose: onPick,
+        recover: null, buttonLabel: "Open folder…", startLabel: "Home",
+        title: `Folders on ${words}`, browseWhere: words, ...chooser(HOST), onChoose: onPick,
         folderActions: (path, load) => {
           const place = placeForFolder(places, HOST, path);
           return place && folderMenu({ place }).canBrowse ? newFolderControl(place.name, path, load) : null;
@@ -167,20 +202,24 @@ export function folderPicker(chat, ui, { recentFolders = new Map(), children = a
     }
     const browsable = machine.places.filter((place) => folderMenu({ place }).canBrowse);
     const place = browsable.find(({ name }) => name === selection.place) ?? browsable[0];
-    if (!place) return typedFolderControl(machine, onPick);
+    if (!place) return typedFolderControl(machine, (path) => folderAction(machine.id, path), onPick);
     return placePathPicker({
-      recover: null, buttonLabel: "Open folder…", pathLabel: (path) => shortenPath(path, 44),
+      recover: null, buttonLabel: "Open folder…",
       loader: placeFolderLoader(place.name), title: `Folders on ${words}`, browseWhere: words,
-      chooseLabel: "Use this folder", onChoose: onPick,
+      ...chooser(machine.id), onChoose: onPick,
       folderActions: (path, load) => newFolderControl(place.name, path, load),
     });
   }
 
   function machinePanel(machine) {
     const words = machineWords(machine);
-    const confirmSlot = el("div", { class: "chat-place-confirm-slot" });
-    const pick = (path) => openFolder(machine.id, path, confirmSlot);
-    const own = searchField(`Search ${words}`, (typed) => { if (looksLikePath(typed)) pick(typed); });
+    const pick = (path) => openFolder(machine.id, path);
+    const own = searchField(`Search ${words}`, (typed) => {
+      if (!looksLikePath(typed)) return;
+      render();
+      useSlot.querySelector("button")?.click();
+    });
+    const useSlot = el("div");
     const items = el("div", { class: "chat-menu-list", role: "radiogroup", "aria-label": `Folders on ${words}` });
     const render = () => {
       const typed = own.input.value.trim();
@@ -196,7 +235,8 @@ export function folderPicker(chat, ui, { recentFolders = new Map(), children = a
         label: folderChipLabel(path), detail: folderDetail(machine.places.find(({ name }) => name === place), path),
         title: path, icon: "folder", checked: isCurrent(place, path), onSelect: () => choose(place, path),
       }).node);
-      const groups = [useRow(machine.id, typed, confirmSlot), menuGroup("Places", placeRows), menuGroup("Recent", folderRows)].filter(Boolean);
+      fill(useSlot, useRow(machine.id, typed));
+      const groups = [useSlot.children.length ? useSlot : null, menuGroup("Places", placeRows), menuGroup("Recent", folderRows)].filter(Boolean);
       items.replaceChildren(...(groups.length ? groups : [emptyLine(typed ? "No matches" : "No folders opened here yet")]));
     };
     own.input.addEventListener("input", render);
@@ -225,11 +265,15 @@ export function folderPicker(chat, ui, { recentFolders = new Map(), children = a
     };
     browsing(false);
     toggle?.addEventListener("click", () => browsing(toggle.getAttribute("aria-expanded") === "true"));
-    view.append(back, own.node, items, opener, confirmSlot);
+    view.append(back, own.node, items, opener);
     return { label: `Folders on ${words}`, initialFocus: own.input, content: view };
   }
 
-  const search = searchField("Search folders", (typed) => { if (looksLikePath(typed)) openFolder(currentMachine, typed, useSlot); });
+  const search = searchField("Search folders", (typed) => {
+    if (!looksLikePath(typed)) return;
+    render();
+    useSlot.querySelector("button")?.click();
+  });
   const query = () => search.input.value.trim();
   const matches = (...values) => values.some((value) => value?.toLowerCase().includes(query().toLowerCase()));
   const useSlot = el("div");
@@ -273,8 +317,8 @@ export function folderPicker(chat, ui, { recentFolders = new Map(), children = a
   }
 
   function render() {
-    // Typing again drops an Add place line for the earlier path.
-    fill(useSlot, useRow(currentMachine, query(), useSlot));
+    // Typing again drops a refusal for the earlier path.
+    fill(useSlot, useRow(currentMachine, query()));
     renderRecent();
     renderMachines();
   }

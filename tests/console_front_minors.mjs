@@ -47,6 +47,19 @@ test("combo choices distinguish combos and chat capitalizes XHigh", async () => 
   assert.equal(chipLabels({ model: "claude/opus", effort: "xhigh" }, catalog).model, "Opus 5.5 XHigh");
 });
 
+test("model labels drop an 8-digit release date from the id", async () => {
+  const { modelLabel } = await import("../assets/console/js/components/model-label.js");
+  assert.equal(modelLabel({ model_ref: "claude/claude-opus-4-5-20251101" }), "Opus 4.5");
+  assert.equal(modelLabel({ model_ref: "claude/claude-haiku-4-5-20251001", model: "claude-haiku-4-5-20251001" }), "Haiku 4.5");
+  assert.equal(modelLabel({ model_ref: "claude/claude-haiku-4-5-20251001", label: "claude-haiku-4-5-20251001" }), "Haiku 4.5",
+    "the server's label for a dated id is the id itself");
+  assert.equal(modelLabel({ model_ref: "codex/sol", label: "sol" }), "sol");
+  assert.equal(modelLabel({ model_ref: "claude/claude-sonnet-4-20250514" }), "Sonnet 4");
+  assert.equal(modelLabel({ model_ref: "claude/claude-opus-5-5", label: "Opus 5.5" }), "Opus 5.5");
+  assert.equal(modelLabel({ model_ref: "codex/gpt-9-20260101-mini" }), "codex/gpt-9-mini", "other ids lose the date too");
+  assert.equal(modelLabel({ model_ref: "codex/gpt-9", model: "gpt-9" }), "gpt-9");
+});
+
 test("combo summaries include efforts and candidate editors are numbered in order", async () => {
   installFakeDom();
   const { api } = await import("../assets/console/js/core/api.js");

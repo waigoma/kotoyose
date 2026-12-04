@@ -1,11 +1,20 @@
 import { selectInput, setSelectChoices } from "./form.js";
 
+// A release date in an id ("claude-opus-4-5-20251101") says nothing a label needs.
+const DATE_TOKEN = /-\d{8}(?=-|$)/g;
+
+/**
+ * A model's name for people: its label, or one read from its id ("Opus 4.5" for claude-opus-4-5-20251101). The
+ * server labels a dated id with the id itself, so that label counts as none. The id stays searchable in the pickers.
+ */
 export function modelLabel(catalogModel) {
-  if (catalogModel.label) return catalogModel.label;
   const ref = catalogModel.model_ref ?? "";
   const id = catalogModel.model ?? ref.slice(ref.indexOf("/") + 1);
-  const claude = /^claude-(opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-\d{8})?$/.exec(id);
-  if (!claude) return catalogModel.model ?? catalogModel.model_ref;
+  const { label } = catalogModel;
+  if (label && !(label === id && id.match(DATE_TOKEN))) return label;
+  const undated = id.replace(DATE_TOKEN, "");
+  const claude = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?$/.exec(undated);
+  if (!claude) return (catalogModel.model ?? catalogModel.model_ref ?? "").replace(DATE_TOKEN, "");
   const [, family, major, minor] = claude;
   return `${family[0].toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ""}`;
 }
