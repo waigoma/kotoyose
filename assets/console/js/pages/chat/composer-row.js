@@ -198,8 +198,10 @@ export function mountSelectionRow(chat, onChange, { attach, send, onPopup = () =
   }
 
   function onResize() {
-    active?.syncSide();
+    if (!active) return;
     positionPopup();
+    // A side panel may move the popup left again to keep its room on the right.
+    active.syncSide();
   }
 
   function positionPopup() {
@@ -252,8 +254,8 @@ export function mountSelectionRow(chat, onChange, { attach, send, onPopup = () =
   }
 
   /**
-   * The popup's optional side panel: beside the popup on wide screens, or in place of its list (with a Back
-   * button) in the bottom sheet. Rows opt in with `attachSide`; → opens it, ← and Escape close it.
+   * The popup's optional side panel: on the popup's right on wide screens (the popup moves left when the window has
+   * no room there, as Cursor's do), or in place of its list (with a Back button) in the bottom sheet. Rows opt in with `attachSide`; → opens it, ← and Escape close it.
    * Once open beside the popup it follows the pointer: another row with a panel switches it, a row without one
    * closes it, and leaving popup and panel closes it shortly after unless focus is inside the panel.
    */
@@ -275,7 +277,7 @@ export function mountSelectionRow(chat, onChange, { attach, send, onPopup = () =
 
     function place() {
       if (!side || panel.getAttribute("data-drilled") != null) return;
-      const box = panel.getBoundingClientRect?.();
+      let box = panel.getBoundingClientRect?.();
       const anchor = side.row.node.getBoundingClientRect?.();
       if (!box || !anchor) return;
       const viewport = document.documentElement;
@@ -285,9 +287,13 @@ export function mountSelectionRow(chat, onChange, { attach, send, onPopup = () =
       const node = side.node;
       node.style.maxHeight = `${Math.max(0, Math.min(420, maxY - minY))}px`;
       const { width, height } = node.getBoundingClientRect();
-      const fitsRight = box.right + 4 + width <= maxX;
-      const leftEdge = fitsRight || box.left - 4 - width < minX ? Math.min(box.right + 4, maxX - width) : box.left - 4 - width;
-      node.style.left = `${Math.max(minX, leftEdge)}px`;
+      // Always on the right: a popup too close to the window's edge moves left to make room (and stays there).
+      const shift = Math.min(box.right + 4 + width - maxX, box.left - minX);
+      if (shift > 0) {
+        panel.style.left = `${box.left - shift}px`;
+        box = { left: box.left - shift, right: box.right - shift };
+      }
+      node.style.left = `${Math.max(minX, Math.min(box.right + 4, maxX - width))}px`;
       node.style.top = `${Math.max(minY, Math.min(anchor.top - 5, maxY - height))}px`;
     }
 

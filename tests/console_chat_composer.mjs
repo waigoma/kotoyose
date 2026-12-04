@@ -186,6 +186,7 @@ const popup = () => main.all("div").find((node) => node.getAttribute("role") ===
 const side = () => main.all("div").find((node) => node.className === "chat-selection-side");
 /** A machine row of the folder popup ("This machine", a Child), by its label. */
 const machine = (label) => main.all("button").find((b) => b.className === "chat-selection-option" && b.getAttribute("role") === null && b.children[0]?.textContent === label);
+const pathField = () => main.all("input").find((n) => n.getAttribute("aria-label") === "Current folder");
 const hover = (node) => node.fire("pointerover", { target: node, bubbles: true });
 const key = (node, name) => node.fire("keydown", { key: name, target: node, bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; } });
 
@@ -709,8 +710,9 @@ composerTest("folder_picker_recent_and_browse", async () => {
   assert.deepEqual(calls, [["win", null]]);
   await main.all("button").find((b) => b.textContent.startsWith("Work")).fire("click");
   await flush();
-  assert.match(main.textContent, /C:\/work/);
-  await button("Use this folder").fire("click");
+  assert.equal(pathField().value, "C:/work", "a clicked folder becomes the current one");
+  assert.equal(button("Use").getAttribute("title"), "In win", "inside a place it is used, not added");
+  await button("Use").fire("click");
   assert.deepEqual(patches, [{ conversation_key: "chat:selection", cwd: "C:/work" }]);
   assert.equal(send().getAttribute("aria-label"), "Send");
 }, { model: "codex/sol", place: "win", cwd: "C:/old" }, "adhoc:codex/sol/-/win");
@@ -726,7 +728,8 @@ for (const [status, message] of [[409, "This place needs a root"], [403, "Path d
     await flush();
     assert.deepEqual(browsed, [""], "this machine browses the Host from its home folder");
     assert.ok(main.all("p").some((p) => p.textContent === message));
-    assert.equal(button("Use this folder"), undefined);
+    assert.equal(button("Use"), undefined);
+    assert.equal(button("Add"), undefined);
     assert.equal(button("New folder"), undefined);
     const input = main.all("input").find((n) => n.getAttribute("aria-label") === "Search this machine");
     input.value = "/host/typed";
@@ -761,7 +764,7 @@ composerTest("folder_picker_creates_folder_and_reopens_it", async () => {
   await button("Create").fire("click");
   await flush();
   assert.deepEqual(calls, [["win", "C:\\work\\.."], ["win", "C:\\work\\notes"]]);
-  assert.ok(main.all("p").some((p) => p.textContent === "C:\\work\\notes"));
+  assert.equal(pathField().value, "C:\\work\\notes");
 }, { model: "codex/sol", place: "win" });
 
 test("approval_card_allow_for_session", async () => {
@@ -814,12 +817,12 @@ composerTest("header_menu_keyboard_navigation_and_escape", async () => {
   assert.equal(document.activeElement, trigger);
 });
 
-composerTest("a Child without a folder browser opens a typed folder, and a new one asks to add a place", async () => {
+composerTest("a Child without a folder browser opens a typed folder, adding a place for a new one in one step", async () => {
   const place = catalog.places[1];
   const browse = place.browse;
   place.browse = "child_unsupported";
   const puts = [];
-  api.putPlace = async (...args) => { puts.push(args); };
+  api.putPlace = async (...args) => { puts.push(args); throw new Error("Place roots must exist"); };
   try {
     await chip("folder").fire("click");
     assert.equal(document.activeElement.getAttribute("aria-label"), "Search folders");
@@ -830,13 +833,16 @@ composerTest("a Child without a folder browser opens a typed folder, and a new o
     const input = main.all("input").find((n) => n.getAttribute("aria-label") === "Folder path on win");
     assert.equal(document.activeElement, input);
     input.value = "D:/Programming/My App";
-    await button("Use").fire("click");
-    const confirm = side().all("div").find((node) => node.getAttribute("aria-label") === "Add place");
-    assert.match(confirm.textContent, /^Add place my-app — D:\/Programming\/My App/);
-    assert.equal(document.activeElement, button("Add"));
-    await button("Cancel").fire("click");
-    assert.equal(side().all("div").find((node) => node.getAttribute("aria-label") === "Add place"), undefined);
-    assert.deepEqual(puts, []);
+    await input.fire("input");
+    assert.equal(button("Add").getAttribute("title"), "New place my-app", "outside every place it is added");
+    await button("Add").fire("click");
+    await flush();
+    assert.deepEqual(puts.map(([name, body]) => [name, body.on, body.roots]), [["my-app", "child:win", ["D:/Programming/My App"]]]);
+    assert.match(side().textContent, /Place roots must exist/, "a refused place says why in the panel");
+    input.value = "C:/win/sub";
+    await input.fire("input");
+    assert.equal(button("Use").getAttribute("title"), "In win");
+    assert.doesNotMatch(side().textContent, /Place roots must exist/, "typing again drops it");
   } finally {
     place.browse = browse;
   }
@@ -1270,10 +1276,9 @@ test("opening a folder outside every place adds a place for it, reloads the cata
       await button("Open folder…").fire("click");
       await flush();
       assert.ok(button("Home"), "the Host browser starts from home");
-      await button("Use this folder").fire("click");
-      const confirm = side().all("div").find((node) => node.getAttribute("aria-label") === "Add place");
-      assert.equal(confirm.children[0].textContent, "Add place proj — /home/me/proj");
-      assert.equal(document.activeElement, button("Add"));
+      assert.equal(button("Use"), undefined, "one action only");
+      assert.equal(button("Add").getAttribute("title"), "New place proj");
+      assert.ok(side().all("span").some((node) => node.className === "path-choose-note" && node.textContent === "New place proj"));
       assert.equal(requests.length, 0, "nothing is created before Add");
       setCatalog({
         ...catalog,
@@ -1302,25 +1307,24 @@ test("opening a folder outside every place adds a place for it, reloads the cata
   });
 });
 
-composerTest("Use <path> outside every place asks to add one, named after the folder and unique", async () => {
+composerTest("a typed path outside every place adds it in one step, named after the folder and unique", async () => {
   const puts = [];
   api.putPlace = async (...args) => { puts.push(args); throw new Error("Place roots must exist"); };
   await chip("folder").fire("click");
   const input = main.all("input").find((node) => node.getAttribute("aria-label") === "Search folders");
   input.value = "/srv/Host";
   await input.fire("input");
-  await button("Use /srv/Host").fire("click");
-  const confirm = popup().all("div").find((node) => node.getAttribute("aria-label") === "Add place");
-  assert.match(confirm.textContent, /^Add place host-2 — \/srv\/Host/, "host is taken, so the new place is host-2");
-  assert.equal(button("Use /srv/Host"), undefined, "the confirm takes the Use row's place");
-  await button("Add").fire("click");
+  const add = row("Add /srv/Host") ?? main.all("button").find((b) => b.children[0]?.textContent === "Add /srv/Host");
+  assert.equal(add.children[1].textContent, "New place host-2", "host is taken, so the new place is host-2");
+  await add.fire("click");
   await flush();
   assert.deepEqual(puts.map(([name, body]) => [name, body.on, body.roots]), [["host-2", "host", ["/srv/Host"]]]);
-  assert.match(confirm.textContent, /Place roots must exist/, "a refused place says why and stays open");
-  assert.equal(button("Add").disabled, false);
-  input.value = "/srv/other";
+  assert.match(popup().textContent, /Place roots must exist/, "a refused place says why and stays open");
+  assert.equal(add.disabled, false);
+  input.value = "/host/inside";
   await input.fire("input");
-  assert.equal(popup().all("div").find((node) => node.getAttribute("aria-label") === "Add place"), undefined, "typing again drops it");
+  assert.doesNotMatch(popup().textContent, /Place roots must exist/, "typing again drops it");
+  assert.ok(main.all("button").find((b) => b.children[0]?.textContent === "Use /host/inside"), "inside a place it is used");
 });
 
 composerTest("the model side panel follows the pointer and closes on rows without settings", async () => {
@@ -1411,13 +1415,51 @@ composerTest("Open folder turns the machine panel into the folder browser, and P
   assert.equal(list.hidden, true);
   assert.equal(back.hidden, false);
   const tools = view.all("div").find((node) => node.className === "path-picker-tools");
-  assert.deepEqual(tools.all("button").map((b) => b.textContent), ["Home", "Parent directory", "Use this folder"]);
+  assert.deepEqual(tools.all("button").map((b) => b.textContent), ["Home", "Parent directory", "Add"]);
   assert.ok(button("projDirectory"), "the folders follow the toolbar");
+  assert.equal(pathField().value, "/home/me");
   await back.fire("click");
   assert.equal(view.getAttribute("data-browsing"), null);
   assert.equal(list.hidden, false);
   assert.equal(button("Open folder…").getAttribute("aria-expanded"), "false");
   assert.equal(document.activeElement.getAttribute("aria-label"), "Search this machine");
+});
+
+composerTest("the folder browser's path is a field: Enter opens a typed path, one that fails says so in place", async () => {
+  const listings = {
+    "": { current: "/home/me", parent: "/home", directories: [{ name: "proj", path: "/home/me/proj", is_dir: true }] },
+    "/host/app": { current: "/host/app", parent: "/host", directories: [] },
+  };
+  const browsed = [];
+  api.browse = async (path) => {
+    browsed.push(path);
+    if (listings[path]) return listings[path];
+    throw Object.assign(new Error("No such folder"), { status: 404 });
+  };
+  await chip("folder").fire("click");
+  await more("Folders on this machine").fire("click");
+  await button("Open folder…").fire("click");
+  await flush();
+  const field = pathField();
+  const error = side().all("span").find((node) => node.className === "path-picker-error");
+  field.value = "/nowhere";
+  await key(field, "Enter");
+  await flush();
+  assert.equal(error.textContent, "No such folder");
+  assert.equal(field.getAttribute("aria-invalid"), "true");
+  assert.ok(button("projDirectory"), "the listing stays while the typed path fails");
+  await field.fire("input");
+  assert.equal(error.textContent, "", "typing clears it");
+  field.value = "/host/app";
+  await key(field, "Enter");
+  await flush();
+  assert.deepEqual(browsed, ["", "/nowhere", "/host/app"]);
+  assert.equal(field.value, "/host/app");
+  assert.equal(button("projDirectory"), undefined);
+  assert.equal(button("Use").getAttribute("title"), "In host", "inside a place the action is Use");
+  await button("Use").fire("click");
+  assert.equal(popup(), undefined);
+  assert.match(chip("folder").textContent, /app · host/);
 });
 
 test("a lone untagged Saved group lists its aliases without a No tag heading", async () => {
@@ -1463,6 +1505,30 @@ composerTest("a side panel ends level with the popup, never over the composer be
     assert.equal(side().style.maxHeight, "420px");
     assert.equal(side().style.top, "480px", "pulled up so its bottom meets the popup's (600), not the row's top");
     assert.equal(side().style.left, "584px");
+  } finally {
+    document.createElement = originalCreate;
+    document.documentElement = originalViewport;
+  }
+});
+
+composerTest("a side panel without room on the right moves the popup left instead of flipping", async () => {
+  const originalCreate = document.createElement;
+  const originalViewport = document.documentElement;
+  document.documentElement = { clientWidth: 1000, clientHeight: 800 };
+  try {
+    await chip("model").fire("click");
+    popup().style.left = "700px";
+    popup().getBoundingClientRect = () => ({ left: 700, right: 948, top: 300, bottom: 600, width: 248, height: 300 });
+    row("sol").parentElement.getBoundingClientRect = () => ({ left: 704, right: 944, top: 400, bottom: 426 });
+    document.createElement = (tag) => {
+      const node = originalCreate(tag);
+      node.getBoundingClientRect = () => ({ width: 200, height: 120 });
+      return node;
+    };
+    await more("sol settings").fire("click");
+    // 948 + 4 + 200 overflows 992 by 160: the popup moves to 540 and the panel opens at its right edge (788 + 4).
+    assert.equal(popup().style.left, "540px");
+    assert.equal(side().style.left, "792px");
   } finally {
     document.createElement = originalCreate;
     document.documentElement = originalViewport;

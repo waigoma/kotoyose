@@ -859,7 +859,8 @@ details.chat-tool-row > .chat-tool-summary:hover {
   box-shadow: 0 12px 32px rgb(0 0 0 / 32%);
   font-size: 13px;
 }
-.chat-selection-popup--model,
+/* The model popup is narrow: its side panel (Effort / Connection) opens on its right. */
+.chat-selection-popup--model { width: min(248px, var(--chat-popup-width, 90vw)); }
 .chat-selection-popup--folder { width: min(280px, var(--chat-popup-width, 90vw)); }
 .chat-selection-main { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .chat-selection-popup[data-drilled] > .chat-selection-main { display: none; }
@@ -905,7 +906,7 @@ details.chat-tool-row > .chat-tool-summary:hover {
 /* The folder popup's machines: a footer under the recent folders that scroll. */
 .chat-folder-machines { flex: none; }
 .chat-folder-machines:empty { display: none; }
-.chat-selection-main > .chat-menu-list:not(:has(.chat-menu-row, .chat-place-confirm)) { display: none; }
+.chat-selection-main > .chat-menu-list:not(:has(.chat-menu-row)) { display: none; }
 .chat-selection-main > .chat-menu-list + .chat-folder-machines { margin-top: 2px; padding-top: 2px; border-top: 1px solid var(--hairline-soft); }
 .chat-menu-items .chat-selection-subgroup { padding-top: 6px; }
 
@@ -987,44 +988,11 @@ details.chat-tool-row > .chat-tool-summary:hover {
 .chat-menu-note { flex: none; margin: 0 8px 4px; color: var(--text-3); font-size: 12px; }
 .chat-menu-empty { margin: 0; padding: 8px; color: var(--text-3); font-size: 12px; }
 
-/* "Add place <name> — <path>" with Add / Cancel: one line under the list that asked for it. */
-.chat-place-confirm-slot:empty { display: none; }
-.chat-place-confirm {
-  display: flex;
-  flex-wrap: wrap; /* only the error line wraps: the text gives way to the buttons */
-  align-items: center;
-  gap: 4px 6px;
-  margin-top: 4px;
-  padding: 6px 4px 4px 8px;
-  border-top: 1px solid var(--hairline-soft);
-  color: var(--text-2);
-  font-size: 12px;
-}
-.chat-menu-list > div > .chat-place-confirm:first-child { margin-top: 0; border-top: 0; }
-/* One line where it fits; in the narrow main list the buttons wrap under the text. */
-.chat-place-confirm-text { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-place-confirm-text strong { color: var(--text); font-weight: 500; }
-.chat-place-confirm-path { color: var(--text-3); }
-.chat-place-confirm-btn {
-  flex: none;
-  height: 24px;
-  padding: 0 9px;
-  border: 1px solid var(--hairline);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-2);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.chat-place-confirm-btn:hover,
-.chat-place-confirm-btn:focus-visible { color: var(--text); border-color: rgba(238, 240, 245, 0.2); outline: none; }
-.chat-place-confirm-btn.is-primary { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: 500; }
-.chat-place-confirm-btn.is-primary:hover,
-.chat-place-confirm-btn.is-primary:focus-visible { background: #6fd3c3; border-color: #6fd3c3; color: var(--accent-ink); }
-.chat-place-confirm-btn:disabled { opacity: .55; cursor: default; }
-.chat-place-confirm-status { flex-basis: 100%; color: var(--negative); }
-.chat-place-confirm-status:empty { display: none; }
+/* A typed path's Use / Add row; a refused place says why under it. */
+.chat-folder-use > .error { margin: 0 8px 4px; font-size: 12px; }
+.chat-folder-use > .error:empty,
+.chat-selection-side .path-picker .error:empty { display: none; }
+.chat-selection-side .path-picker .error { margin: 2px 0 0; font-size: 12px; }
 .chat-selection-side .path-picker .inline-form { margin: 4px 0 2px; }
 
 .chat-selection-side {
@@ -1132,7 +1100,43 @@ details.chat-tool-row > .chat-tool-summary:hover {
   border-radius: 0;
   background: transparent;
 }
-.chat-selection-side .path-picker-panel > .file-path { flex: none; padding: 2px 8px; font-size: 11px; }
+/* The current folder as a field: type or paste a path, Enter or → opens it; a failure shows over its end. */
+.chat-selection-side .path-picker-location { flex: none; position: relative; display: flex; gap: 4px; padding: 2px 8px 4px; }
+.chat-selection-side .path-picker-input { flex: 1 1 auto; min-width: 0; height: 26px; padding: 0 8px; font-size: 11.5px; }
+.chat-selection-side .path-picker-input[aria-invalid="true"] { border-color: var(--negative); }
+.chat-selection-side .path-picker-error {
+  position: absolute;
+  top: 3px;
+  right: 39px;
+  max-width: 60%;
+  height: 24px;
+  padding: 0 6px 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: linear-gradient(to right, transparent, var(--page) 8px);
+  color: var(--negative);
+  font-size: 11px;
+  line-height: 24px;
+  pointer-events: none;
+}
+.chat-selection-side .path-picker-error:empty { display: none; }
+.chat-selection-side .path-picker-go {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.chat-selection-side .path-picker-go:hover,
+.chat-selection-side .path-picker-go:focus-visible { color: var(--text); border-color: rgba(238, 240, 245, 0.2); outline: none; }
+.chat-selection-side .path-picker-panel > .hint.is-error { color: var(--negative); }
 .chat-selection-side .path-picker-entries {
   display: flex;
   flex-direction: column;
@@ -1143,13 +1147,12 @@ details.chat-tool-row > .chat-tool-summary:hover {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-/* Home / Parent / Use this folder: a compact toolbar that stays at the top while the folders scroll. */
+/* Home / Parent, then Use or Add on the right: a compact toolbar that stays at the top while the folders scroll. */
 .chat-selection-side .path-picker-tools {
   position: sticky;
   top: 0;
   z-index: 1;
   display: flex;
-  flex-wrap: wrap;
   gap: 4px;
   padding: 2px 8px 6px;
   background: var(--card);
@@ -1177,7 +1180,13 @@ details.chat-tool-row > .chat-tool-summary:hover {
   color: var(--text-2);
   font-size: 12px;
 }
-.chat-selection-side .path-entry.path-choose { border-color: var(--accent); color: var(--accent); }
+/* The one primary action (Use / Add), then what it does in muted text. */
+.chat-selection-side .path-entry.path-choose { margin-inline-start: auto; border-color: var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: 500; }
+.chat-selection-side .path-entry.path-choose:hover,
+.chat-selection-side .path-entry.path-choose:focus-visible { background: #6fd3c3; border-color: #6fd3c3; color: var(--accent-ink); }
+.chat-selection-side .path-entry.path-choose:disabled { opacity: .55; }
+.chat-selection-side .path-choose-note { flex: 0 1 auto; align-self: center; min-width: 0; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 11.5px; }
+.chat-selection-side .path-choose-note + .path-choose { margin-inline-start: 0; }
 .chat-selection-side .path-entry.path-dir {
   position: relative;
 }
