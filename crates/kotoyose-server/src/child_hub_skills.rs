@@ -15,6 +15,8 @@ use std::{sync::Arc, time::Duration};
 const HAVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// チャンク 1 つの待ち時間 (Child は書き込みと、最後だけ検証・展開をする)。
 const PUT_TIMEOUT: Duration = Duration::from_secs(120);
+/// 最後のチャンクの待ち時間。Child は全体の読み直し・ダイジェスト検証・展開をするので長めに取る。
+const LAST_PUT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// 転送の失敗。文面はログ用で、利用者へは返さない。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -106,12 +108,17 @@ impl ChildHub {
         tree: &SkillTree,
     ) -> Result<(), ChildSkillError> {
         // 同じ Child へ同じ内容を同時に送らない。待たされた側は、先の転送が終わっていれば何も送らない。
-        let lock = self.skill_transfer_lock(child, digest);
-        let _held = lock.lock().await;
-        let result = self.transfer_locked(child, digest, tree).await;
-        drop(_held);
-        self.release_skill_transfer_lock(child, digest, lock);
-        result
+        // 途中で future が捨てられても、鍵の表の項目は guard が片付ける。
+        let guard = TransferLock {
+            hub: self,
+            child,
+            digest,
+            lock: Some(self.skill_transfer_lock(child, digest)),
+            held: None,
+        };
+        let mut guard = guard;
+        guard.acquire().await;
+        self.transfer_locked(child, digest, tree).await
     }
 
     async fn transfer_locked(
@@ -139,16 +146,29 @@ impl ChildHub {
         for chunk in chunks {
             let (seq, last) = (chunk.seq, chunk.last);
             let payload = serde_json::to_value(&chunk).map_err(|e| fail(e.to_string()))?;
-            let (kind, reply) = self
+            let reply = self
                 .request_control_typed(
                     child,
                     skill_kinds::PUT,
                     payload,
-                    PUT_TIMEOUT,
+                    if last { LAST_PUT_TIMEOUT } else { PUT_TIMEOUT },
                     Some(skill_kinds::PUT_CANCEL),
                 )
-                .await
-                .map_err(|e| fail(format!("skill_put failed: {e}")))?;
+                .await;
+            let (kind, reply) = match reply {
+                Ok(reply) => reply,
+                // 最後のチャンクの応答が来なかっただけで、Child は保存まで終えたかもしれない。確かめてから失敗にする。
+                Err(_)
+                    if last
+                        && self
+                            .skill_missing(child, &[digest.to_owned()])
+                            .await
+                            .is_ok_and(|m| m.is_empty()) =>
+                {
+                    return Ok(());
+                }
+                Err(e) => return Err(fail(format!("skill_put failed: {e}"))),
+            };
             if kind != skill_kinds::PUT_RESULT {
                 return Err(fail(format!("skill_put was refused: {}", message(&reply))));
             }
@@ -165,6 +185,33 @@ impl ChildHub {
             }
         }
         Ok(())
+    }
+}
+
+/// 同じ (Child, 内容) の転送を直列化する鍵。drop で、待ち手がいなければ表から外す。
+struct TransferLock<'a> {
+    hub: &'a Arc<ChildHub>,
+    child: &'a str,
+    digest: &'a str,
+    lock: Option<Arc<tokio::sync::Mutex<()>>>,
+    held: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl TransferLock<'_> {
+    async fn acquire(&mut self) {
+        let lock = self.lock.clone().expect("lock present until drop");
+        self.held = Some(lock.lock_owned().await);
+    }
+}
+
+impl Drop for TransferLock<'_> {
+    fn drop(&mut self) {
+        // 先に鍵を手放してから、待ち手がいるかを数える。
+        self.held = None;
+        if let Some(lock) = self.lock.take() {
+            self.hub
+                .release_skill_transfer_lock(self.child, self.digest, lock);
+        }
     }
 }
 

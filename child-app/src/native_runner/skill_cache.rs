@@ -20,7 +20,11 @@ use std::{
     collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
 
@@ -28,13 +32,67 @@ use tokio::sync::mpsc;
 pub(crate) const CACHE_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 /// 同時に受け付ける転送の数。一時ファイルで使えるディスクを抑える。
 const MAX_TRANSFERS: usize = 4;
+/// この時間チャンクが来ない転送は、Host が諦めたものとして新しい転送の邪魔をさせない。
+const STALE_AFTER: Duration = Duration::from_secs(120);
 
 #[derive(Default)]
-pub(super) struct Transfers(Mutex<HashMap<String, Progress>>);
+pub(super) struct Transfers {
+    active: Mutex<HashMap<String, Progress>>,
+    generation: AtomicU64,
+}
 
 struct Progress {
+    /// この転送の持ち主を表す番号。自分の状態と一時ファイルだけを消すために使う。
+    generation: u64,
     next: u32,
     bytes: usize,
+    touched: Instant,
+}
+
+impl Transfers {
+    /// 転送 `generation` の状態と一時ファイルを消す。同じダイジェストの新しい転送には触れない。
+    fn remove(&self, root: &Path, digest: &str, generation: u64) {
+        let mut active = self.active.lock().expect("transfers");
+        if active
+            .get(digest)
+            .is_some_and(|p| p.generation == generation)
+        {
+            active.remove(digest);
+        }
+        drop(active);
+        let _ = std::fs::remove_file(part_path(root, digest, generation));
+    }
+}
+
+/// `put` が途中で捨てられた (Host の取り消し) ときに、動いているチャンクの転送を片付けるための共有状態。
+#[derive(Default)]
+struct CancelState {
+    cancelled: bool,
+    finished: bool,
+    owned: Option<(String, u64)>,
+}
+
+struct CancelGuard {
+    state: Arc<Mutex<CancelState>>,
+    root: PathBuf,
+    transfers: Arc<Transfers>,
+    armed: bool,
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = self.state.lock().expect("cancel state");
+        state.cancelled = true;
+        // チャンクがもう終わっているなら今ここで片付ける。走っているなら、そのチャンクが終わるときに片付ける。
+        if state.finished
+            && let Some((digest, generation)) = state.owned.take()
+        {
+            self.transfers.remove(&self.root, &digest, generation);
+        }
+    }
 }
 
 pub(super) async fn have(
@@ -80,9 +138,21 @@ pub(super) async fn put(
     let root = skill_cache_dir(home);
     let digest = request.digest.clone();
     let seq = request.seq;
-    let outcome = tokio::task::spawn_blocking(move || put_chunk(&root, &transfers, &request))
-        .await
-        .context("skill transfer task failed")?;
+    let state = Arc::new(Mutex::new(CancelState::default()));
+    let mut guard = CancelGuard {
+        state: state.clone(),
+        root: root.clone(),
+        transfers: transfers.clone(),
+        armed: true,
+    };
+    let outcome = tokio::task::spawn_blocking(move || {
+        let (outcome, owned) = put_chunk_owned(&root, &transfers, &request, Instant::now());
+        finish_chunk(&state, &root, &transfers, owned);
+        outcome
+    })
+    .await
+    .context("skill transfer task failed")?;
+    guard.armed = false;
     let result = match outcome {
         Ok(complete) => SkillPutResult {
             digest,
@@ -106,63 +176,130 @@ pub(super) async fn put(
     .await
 }
 
-fn part_path(root: &Path, digest: &str) -> PathBuf {
-    root.join(INCOMING_DIR).join(format!("{digest}.part"))
+/// チャンクの処理が終わったことを記録する。処理中に取り消されていたなら、その転送をここで片付ける。
+fn finish_chunk(
+    state: &Mutex<CancelState>,
+    root: &Path,
+    transfers: &Transfers,
+    owned: Option<(String, u64)>,
+) {
+    let mut state = state.lock().expect("cancel state");
+    state.finished = true;
+    if state.cancelled {
+        if let Some((digest, generation)) = owned {
+            transfers.remove(root, &digest, generation);
+        }
+    } else {
+        state.owned = owned;
+    }
+}
+
+fn part_path(root: &Path, digest: &str, generation: u64) -> PathBuf {
+    root.join(INCOMING_DIR)
+        .join(format!("{digest}.{generation}.part"))
 }
 
 /// 1 チャンクを受け取る。最後のチャンクで全体を検証して保存し、true を返す。失敗した転送の一時ファイルは消す。
+#[cfg(test)]
 pub(super) fn put_chunk(
     root: &Path,
     transfers: &Transfers,
     request: &SkillPutRequest,
 ) -> Result<bool> {
-    let result = append(root, transfers, request);
-    if (result.is_err() || request.last) && valid_skill_digest(&request.digest) {
-        transfers
-            .0
-            .lock()
-            .expect("transfers")
-            .remove(&request.digest);
-        let _ = std::fs::remove_file(part_path(root, &request.digest));
-    }
-    result
+    put_chunk_owned(root, transfers, request, Instant::now()).0
 }
 
-fn append(root: &Path, transfers: &Transfers, request: &SkillPutRequest) -> Result<bool> {
+/// `put_chunk` と、このチャンクが属する転送 (ダイジェストと番号)。転送の持ち主が決まる前に失敗したら None。
+/// 失敗か最後のチャンクなら、持ち主の状態はここで片付けて None を返す。
+fn put_chunk_owned(
+    root: &Path,
+    transfers: &Transfers,
+    request: &SkillPutRequest,
+    now: Instant,
+) -> (Result<bool>, Option<(String, u64)>) {
+    let mut owner = None;
+    let result = append(root, transfers, request, now, &mut owner);
+    match owner {
+        Some(generation) if result.is_err() || request.last => {
+            transfers.remove(root, &request.digest, generation);
+            (result, None)
+        }
+        Some(generation) => (result, Some((request.digest.clone(), generation))),
+        None => (result, None),
+    }
+}
+
+fn append(
+    root: &Path,
+    transfers: &Transfers,
+    request: &SkillPutRequest,
+    now: Instant,
+    owner: &mut Option<u64>,
+) -> Result<bool> {
+    ensure!(valid_skill_digest(&request.digest), "invalid skill digest");
     let bytes = request.decode()?;
     ensure_plain_dir(root)?;
     let incoming = root.join(INCOMING_DIR);
     ensure_plain_dir(&incoming)?;
-    let part = part_path(root, &request.digest);
-    {
-        let mut transfers = transfers.0.lock().expect("transfers");
+    let part = {
+        let mut active = transfers.active.lock().expect("transfers");
         if request.seq == 0 {
+            // Host が諦めたまま残った転送を先に片付けてから、空きがあるか数える。
+            let stale: Vec<(String, u64)> = active
+                .iter()
+                .filter(|(_, p)| now.saturating_duration_since(p.touched) > STALE_AFTER)
+                .map(|(digest, p)| (digest.clone(), p.generation))
+                .collect();
+            for (digest, generation) in stale {
+                active.remove(&digest);
+                let _ = std::fs::remove_file(part_path(root, &digest, generation));
+            }
             ensure!(
-                transfers.contains_key(&request.digest) || transfers.len() < MAX_TRANSFERS,
+                active.contains_key(&request.digest) || active.len() < MAX_TRANSFERS,
                 "too many skill transfers in progress"
             );
-            transfers.insert(request.digest.clone(), Progress { next: 0, bytes: 0 });
-            let _ = std::fs::remove_file(&part);
+            let generation = transfers.generation.fetch_add(1, Ordering::Relaxed) + 1;
+            // 切れた接続が同じ番号で残した一時ファイルがあれば消す。
+            let _ = std::fs::remove_file(part_path(root, &request.digest, generation));
+            // 同じダイジェストをやり直すときは、前の転送の一時ファイルを置き換える。
+            if let Some(previous) = active.insert(
+                request.digest.clone(),
+                Progress {
+                    generation,
+                    next: 0,
+                    bytes: 0,
+                    touched: now,
+                },
+            ) {
+                let _ = std::fs::remove_file(part_path(root, &request.digest, previous.generation));
+            }
         }
-        let progress = transfers
+        // 持ち主を確かめる前の失敗 (順序の違い、開始なし) は、状態を変えない。別の転送の状態かもしれない。
+        let progress = active
             .get_mut(&request.digest)
             .context("skill transfer was not started")?;
+        if request.seq == 0 {
+            *owner = Some(progress.generation);
+        }
         ensure!(progress.next == request.seq, "skill chunk is out of order");
+        *owner = Some(progress.generation);
         ensure!(
             progress.bytes + bytes.len() <= MAX_SKILL_TRANSFER_BYTES,
             "skill transfer is too large"
         );
-        let mut file = std::fs::OpenOptions::new()
-            .create(request.seq == 0)
-            .create_new(request.seq == 0)
-            .append(true)
-            .open(&part)
-            .context("cannot write the skill transfer")?;
-        file.write_all(&bytes)?;
-        file.flush()?;
+        progress.touched = now;
         progress.next += 1;
         progress.bytes += bytes.len();
-    }
+        part_path(root, &request.digest, progress.generation)
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .create(request.seq == 0)
+        .create_new(request.seq == 0)
+        .append(true)
+        .open(&part)
+        .context("cannot write the skill transfer")?;
+    file.write_all(&bytes)?;
+    file.flush()?;
     if !request.last {
         return Ok(false);
     }
@@ -239,6 +376,12 @@ mod tests {
         std::fs::read_dir(root.join(INCOMING_DIR))
             .map(|mut d| d.next().is_none())
             .unwrap_or(true)
+    }
+
+    fn part_files(root: &Path) -> usize {
+        std::fs::read_dir(root.join(INCOMING_DIR))
+            .map(|d| d.count())
+            .unwrap_or(0)
     }
 
     #[test]
@@ -345,11 +488,12 @@ mod tests {
         let transfers = Transfers::default();
         // 先頭を飛ばした転送。
         assert!(put_chunk(&root, &transfers, &parts[1]).is_err());
-        // 順序の入れ替えは転送ごと破棄する。
+        // 順序の違うチャンクは断る。別の転送の状態かもしれないので、進行中の転送は壊さない。
         put_chunk(&root, &transfers, &parts[0]).unwrap();
         assert!(put_chunk(&root, &transfers, &parts[2]).is_err());
-        assert!(put_chunk(&root, &transfers, &parts[1]).is_err());
-        assert!(no_part_left(&root));
+        // 最初からやり直せば、前の一時ファイルは置き換わる。
+        put_chunk(&root, &transfers, &parts[0]).unwrap();
+        assert_eq!(part_files(&root), 1);
         // 壊れた base64 と不正なダイジェスト。
         let mut bad = parts[0].clone();
         bad.data = "***".into();
@@ -395,6 +539,113 @@ mod tests {
         }
         let extra = demo(&[("a.bin", &blob), ("zz", b"x")]);
         assert!(put_chunk(&root, &transfers, &chunks(&extra)[0]).is_err());
+    }
+
+    #[test]
+    fn abandoned_transfers_are_evicted_once_idle_so_new_ones_can_start() {
+        let cache = Cache(tempfile::tempdir().unwrap());
+        let root = cache.root();
+        let transfers = Transfers::default();
+        let blob = vec![1u8; 700_000];
+        let start = Instant::now();
+        for i in 0..MAX_TRANSFERS {
+            let tree = demo(&[("a.bin", &blob), (&format!("n{i}"), b"x")]);
+            put_chunk_owned(&root, &transfers, &chunks(&tree)[0], start)
+                .0
+                .unwrap();
+        }
+        let extra = demo(&[("a.bin", &blob), ("zz", b"x")]);
+        let first = chunks(&extra);
+        // まだ新しい転送が 4 件あるうちは断る。
+        let soon = start + STALE_AFTER;
+        assert!(
+            put_chunk_owned(&root, &transfers, &first[0], soon)
+                .0
+                .is_err()
+        );
+        // 120 秒を超えて止まっているなら、片付けて受け付ける。
+        let later = start + STALE_AFTER + Duration::from_secs(1);
+        assert!(
+            put_chunk_owned(&root, &transfers, &first[0], later)
+                .0
+                .is_ok()
+        );
+        assert_eq!(part_files(&root), 1);
+        assert_eq!(transfers.active.lock().unwrap().len(), 1);
+        for part in &first[1..] {
+            assert!(put_chunk_owned(&root, &transfers, part, later).0.is_ok());
+        }
+        assert!(skills::is_cached(&root, &extra.content_hash()));
+    }
+
+    #[test]
+    fn a_late_cleanup_of_an_abandoned_transfer_leaves_the_newer_one_alone() {
+        let cache = Cache(tempfile::tempdir().unwrap());
+        let root = cache.root();
+        let transfers = Transfers::default();
+        let tree = demo(&[("a.bin", &vec![3u8; 1_200_000])]);
+        let parts = chunks(&tree);
+        let now = Instant::now();
+        let (_, old) = put_chunk_owned(&root, &transfers, &parts[0], now);
+        let (digest, old_generation) = old.unwrap();
+        // 同じ内容を最初から送り直した新しい転送。
+        let (_, new) = put_chunk_owned(&root, &transfers, &parts[0], now);
+        assert_ne!(new.unwrap().1, old_generation);
+        // 古い転送の後始末が遅れて届いても、新しい転送の状態と一時ファイルは消えない。
+        transfers.remove(&root, &digest, old_generation);
+        assert_eq!(part_files(&root), 1);
+        for part in &parts[1..] {
+            put_chunk(&root, &transfers, part).unwrap();
+        }
+        assert!(skills::is_cached(&root, &digest));
+        assert!(no_part_left(&root));
+    }
+
+    #[test]
+    fn cancelling_a_chunk_drops_its_transfer_whether_it_finished_first_or_not() {
+        let cache = Cache(tempfile::tempdir().unwrap());
+        let root = cache.root();
+        let transfers = Arc::new(Transfers::default());
+        let tree = demo(&[("a.bin", &vec![4u8; 1_200_000])]);
+        let parts = chunks(&tree);
+        // チャンクが終わった後の取り消し: guard が片付ける。
+        let (_, owned) = put_chunk_owned(&root, &transfers, &parts[0], Instant::now());
+        let state = Arc::new(Mutex::new(CancelState {
+            finished: true,
+            owned,
+            ..Default::default()
+        }));
+        drop(CancelGuard {
+            state,
+            root: root.clone(),
+            transfers: transfers.clone(),
+            armed: true,
+        });
+        assert!(transfers.active.lock().unwrap().is_empty());
+        assert!(no_part_left(&root));
+        // 取り消しが先に来た場合は、チャンクの完了側が片付ける。
+        let state = Arc::new(Mutex::new(CancelState::default()));
+        drop(CancelGuard {
+            state: state.clone(),
+            root: root.clone(),
+            transfers: transfers.clone(),
+            armed: true,
+        });
+        let (_, owned) = put_chunk_owned(&root, &transfers, &parts[0], Instant::now());
+        assert_eq!(part_files(&root), 1);
+        finish_chunk(&state, &root, &transfers, owned);
+        assert!(transfers.active.lock().unwrap().is_empty());
+        assert!(no_part_left(&root));
+        // 取り消しされなかった (armed=false) 転送は残る。
+        let (_, owned) = put_chunk_owned(&root, &transfers, &parts[0], Instant::now());
+        assert!(owned.is_some());
+        drop(CancelGuard {
+            state: Arc::default(),
+            root: root.clone(),
+            transfers: transfers.clone(),
+            armed: false,
+        });
+        assert_eq!(part_files(&root), 1);
     }
 
     #[tokio::test]

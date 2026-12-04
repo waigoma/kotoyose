@@ -16,6 +16,10 @@ enum Behavior {
     RejectSecondChunk,
     /// 別のチャンクを受け取ったと答える。
     WrongSeq,
+    /// 最後のチャンクを保存するが、応答を返さない (検証と展開が長引く Child)。
+    SilentAfterStoring,
+    /// 最後のチャンクを保存せず、応答も返さない。
+    SilentWithoutStoring,
 }
 
 #[derive(Default)]
@@ -72,18 +76,31 @@ fn connect(hub: &Arc<ChildHub>, features: &[&str], behavior: Behavior) -> Arc<Mu
                             result = json!({"digest": digest, "ok": false, "seq": 1, "error": "skill is too large"});
                         } else if matches!(behavior, Behavior::WrongSeq) {
                             result["seq"] = json!(request.seq + 1);
-                        } else if request.last {
+                        } else if request.last
+                            && !matches!(behavior, Behavior::SilentWithoutStoring)
+                        {
                             let buffer = child.partial.remove(&digest).unwrap();
                             let tree: SkillTree = serde_json::from_slice(&buffer).unwrap();
                             assert_eq!(tree.content_hash(), digest);
-                            child.cached.insert(digest);
+                            child.cached.insert(digest.clone());
                             child.stored.push(tree);
                         }
-                        ("skill_put_result", result)
+                        if request.last && matches!(behavior, Behavior::SilentWithoutStoring) {
+                            child.partial.remove(&digest);
+                            ("", result)
+                        } else if request.last && matches!(behavior, Behavior::SilentAfterStoring) {
+                            ("", result)
+                        } else {
+                            ("skill_put_result", result)
+                        }
                     }
+                    "skill_put_cancel" => ("", json!({})),
                     other => panic!("unexpected frame {other}"),
                 }
             };
+            if kind.is_empty() {
+                continue;
+            }
             hub.handle_incoming_frame(
                 "desk",
                 Frame {
@@ -228,4 +245,44 @@ async fn children_without_the_feature_or_offline_are_refused() {
             .is_err()
     );
     assert!(!hub.supports_skill_cache("nobody"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_final_step_is_confirmed_with_skill_have_instead_of_resending() {
+    let hub = Arc::new(ChildHub::default());
+    let child = connect(&hub, &[SKILL_CACHE_FEATURE], Behavior::SilentAfterStoring);
+    let tree = big_skill();
+    let refs = hub
+        .cache_skills("desk", std::slice::from_ref(&tree))
+        .await
+        .unwrap();
+    assert_eq!(refs[0].digest, tree.content_hash());
+    assert_eq!(child.lock().unwrap().stored.len(), 1);
+    // 保存されていたので、次の turn は have だけで済む。
+    let puts = child.lock().unwrap().puts;
+    hub.cache_skills("desk", std::slice::from_ref(&tree))
+        .await
+        .unwrap();
+    assert_eq!(child.lock().unwrap().puts, puts);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_step_that_never_finishes_still_fails_the_transfer() {
+    let hub = Arc::new(ChildHub::default());
+    let child = connect(&hub, &[SKILL_CACHE_FEATURE], Behavior::SilentWithoutStoring);
+    let error = hub.cache_skills("desk", &[big_skill()]).await.unwrap_err();
+    assert!(error.0.contains("skill_put failed"), "{error}");
+    assert!(child.lock().unwrap().stored.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_a_transfer_midway_releases_its_lock_entry() {
+    let hub = Arc::new(ChildHub::default());
+    connect(&hub, &[SKILL_CACHE_FEATURE], Behavior::SilentWithoutStoring);
+    let tree = big_skill();
+    tokio::select! {
+        _ = hub.cache_skills("desk", std::slice::from_ref(&tree)) => panic!("must still be waiting"),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+    }
+    assert_eq!(hub.skill_transfer_count(), 0);
 }
