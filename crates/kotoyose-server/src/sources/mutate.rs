@@ -195,6 +195,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn token_secret_reads_a_postgres_backed_store() {
+        let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        let store = SecretStore::new_postgres(pool, [7; 32]);
+        store.ensure_schema().await.unwrap();
+        let name = format!("source-pat-{}", uuid::Uuid::new_v4());
+        store.set_async(&name, "pat-123", None).await.unwrap();
+        let state = state(None);
+        *state.secrets.write().await = Some(store);
+        let origin = SourceSpec::Marketplace(MarketplaceSpec {
+            catalog: kotoyose_sources::model::CatalogLocation::Github(github(&name)),
+            plugin: "demo".into(),
+        });
+        let token = super::super::token_secret(&state, &origin).await.unwrap();
+        assert_eq!(token.as_deref(), Some("pat-123"));
+        let store = state.secrets.read().await;
+        store.as_ref().unwrap().delete_async(&name).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn fetch_credential_hides_the_catalog_and_the_plugin_secret() {
         let dir = tempfile::tempdir().unwrap();
         let store = SecretStore::new(dir.path().join("secrets.json"), [7; 32]);

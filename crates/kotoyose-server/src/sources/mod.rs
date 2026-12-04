@@ -128,7 +128,7 @@ pub(crate) async fn token_secret(
     };
     let store = state.secrets.read().await;
     let value = match store.as_ref() {
-        Some(store) => store.get(name)?,
+        Some(store) => store.get_async(name).await?,
         None => None,
     };
     value.map(Some).ok_or_else(|| {
