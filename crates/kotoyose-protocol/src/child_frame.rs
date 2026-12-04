@@ -24,6 +24,19 @@ pub const SKILL_FOLDERS_FEATURE: &str = "skill-folders/1";
 pub const FOLDERS_FEATURE: &str = "folders/1";
 /// `skill_folders` に使える JSON の上限。通常レコード分を他の項目に残す。
 pub const MAX_SKILL_FOLDERS_BYTES: usize = MAX_SKILL_TURN_RECORD - MAX_RECORD;
+/// skill をダイジェスト指定で Child のキャッシュへ送り、turn では `skill_refs` で参照できることを示す hello の機能名。
+///
+/// これを広告した Child にだけ `skill_have` / `skill_put` を送り、turn に `skill_folders` ではなく
+/// `skill_refs` (`[{name, digest, description?}]`) と `skills_mode` を付ける。
+pub const SKILL_CACHE_FEATURE: &str = "skill-cache/1";
+/// `skill_put` 1 フレームが運ぶ生バイト数の上限。base64 で約 683 KiB になり、通常レコード (1 MiB) に収まる。
+pub const SKILL_PUT_CHUNK_BYTES: usize = 512 * 1024;
+/// 1 回の転送のチャンク数の上限。Child はこれを超える seq を拒否する。
+pub const MAX_SKILL_PUT_CHUNKS: u32 = 1024;
+/// 1 回の転送 (直列化した skill ツリー JSON) の上限バイト数。
+pub const MAX_SKILL_TRANSFER_BYTES: usize = SKILL_PUT_CHUNK_BYTES * MAX_SKILL_PUT_CHUNKS as usize;
+/// `skill_have` 1 回に載せられるダイジェスト数の上限。
+pub const MAX_SKILL_HAVE_DIGESTS: usize = 64;
 /// stream 番号の上限。0 は制御、1 は IPC。
 pub const MAX_STREAM: u64 = 1_000_000_000;
 /// child-app の IPC stream。
@@ -384,4 +397,137 @@ pub struct FolderErrorPayload {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<FolderErrorReason>,
+}
+
+/// skill キャッシュ系フレームの kind。
+pub mod skill_kinds {
+    pub const HAVE: &str = "skill_have";
+    pub const HAVE_RESULT: &str = "skill_have_result";
+    pub const HAVE_ERROR: &str = "skill_have_error";
+    pub const HAVE_CANCEL: &str = "skill_have_cancel";
+    pub const PUT: &str = "skill_put";
+    pub const PUT_RESULT: &str = "skill_put_result";
+    pub const PUT_ERROR: &str = "skill_put_error";
+    pub const PUT_CANCEL: &str = "skill_put_cancel";
+}
+
+/// skill のダイジェスト (内容ハッシュ) の形。小文字 16 進 32 桁。
+pub fn valid_skill_digest(digest: &str) -> bool {
+    digest.len() == 32
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// turn が参照する、Child のキャッシュ済み skill。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillRef {
+    pub name: String,
+    pub digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// `skill_have` の要求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillHaveRequest {
+    pub digests: Vec<String>,
+}
+
+/// `skill_have_result`。キャッシュに無いダイジェストだけを返す。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillHaveResult {
+    pub missing: Vec<String>,
+}
+
+/// `skill_put` の拒否理由。文面にパスや内容は含めない。
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SkillPutError {
+    #[error("invalid skill digest")]
+    Digest,
+    #[error("skill chunk sequence is out of range")]
+    Sequence,
+    #[error("skill chunk is not valid base64")]
+    Encoding,
+    #[error("skill chunk is empty or larger than the chunk limit")]
+    Size,
+    #[error("skill transfer is larger than the transfer limit")]
+    Transfer,
+}
+
+/// 直列化した skill ツリー JSON の 1 チャンク。同じ stream の 1 要求につき 1 チャンクを送り、Child が 1 件ずつ応答する。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillPutRequest {
+    pub digest: String,
+    /// 0 から連続するチャンク番号。
+    pub seq: u32,
+    /// 最後のチャンクなら true。
+    pub last: bool,
+    /// 生バイトの標準 base64。
+    pub data: String,
+}
+
+impl SkillPutRequest {
+    /// 形を検証して生バイトを返す。Child が受信時に必ず通す。
+    pub fn decode(&self) -> Result<Vec<u8>, SkillPutError> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        if !valid_skill_digest(&self.digest) {
+            return Err(SkillPutError::Digest);
+        }
+        if self.seq >= MAX_SKILL_PUT_CHUNKS {
+            return Err(SkillPutError::Sequence);
+        }
+        // 復号前に長さで弾き、巨大な文字列から大きな確保をしない。
+        if self.data.is_empty() || self.data.len() > SKILL_PUT_CHUNK_BYTES.div_ceil(3) * 4 {
+            return Err(SkillPutError::Size);
+        }
+        let bytes = STANDARD
+            .decode(&self.data)
+            .map_err(|_| SkillPutError::Encoding)?;
+        if bytes.is_empty() || bytes.len() > SKILL_PUT_CHUNK_BYTES {
+            return Err(SkillPutError::Size);
+        }
+        Ok(bytes)
+    }
+}
+
+/// 直列化した skill ツリーを `skill_put` のチャンクに分ける。空・上限超過は拒否する。
+pub fn split_skill_transfer(
+    digest: &str,
+    bytes: &[u8],
+) -> Result<Vec<SkillPutRequest>, SkillPutError> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    if !valid_skill_digest(digest) {
+        return Err(SkillPutError::Digest);
+    }
+    if bytes.is_empty() {
+        return Err(SkillPutError::Size);
+    }
+    if bytes.len() > MAX_SKILL_TRANSFER_BYTES {
+        return Err(SkillPutError::Transfer);
+    }
+    let chunks = bytes.chunks(SKILL_PUT_CHUNK_BYTES);
+    let count = chunks.len();
+    Ok(chunks
+        .enumerate()
+        .map(|(seq, chunk)| SkillPutRequest {
+            digest: digest.to_owned(),
+            seq: seq as u32,
+            last: seq + 1 == count,
+            data: STANDARD.encode(chunk),
+        })
+        .collect())
+}
+
+/// `skill_put_result`。`complete` はツリー全体を検証してキャッシュへ保存し終えたときだけ true。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillPutResult {
+    pub digest: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u32>,
+    #[serde(default)]
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }

@@ -6,6 +6,7 @@ mod folders;
 mod instructions;
 mod login;
 pub(crate) mod official;
+mod skill_cache;
 mod turn_request;
 #[cfg(any(windows, test))]
 mod windows;
@@ -51,6 +52,7 @@ pub(crate) fn features(platform: &str, app_update: bool) -> Vec<&'static str> {
         "session-collect/1",
         "local-llm/1",
         kotoyose_protocol::SKILL_FOLDERS_FEATURE,
+        kotoyose_protocol::SKILL_CACHE_FEATURE,
         kotoyose_protocol::FOLDERS_FEATURE,
     ];
     if platform == "windows-x64" {
@@ -82,6 +84,7 @@ pub(crate) async fn serve(
     let mut tasks = JoinSet::new();
     let mut cancel = HashMap::<u32, oneshot::Sender<()>>::new();
     let mut login_inputs = HashMap::<u32, mpsc::Sender<String>>::new();
+    let transfers = Arc::new(skill_cache::Transfers::default());
     if emit(
         &sender,
         Frame::new(0, "runner_ready", json!({"ipc": IPC,"version":VERSION})),
@@ -115,7 +118,7 @@ pub(crate) async fn serve(
                     }
                     continue;
                 }
-                if matches!(kind, "cancel" | "turn_cancel" | "release" | "status_cancel" | "session_collect_cancel" | "login_cancel" | "quota_cancel" | "folder_list_cancel" | "folder_create_cancel") {
+                if matches!(kind, "cancel" | "turn_cancel" | "release" | "status_cancel" | "session_collect_cancel" | "login_cancel" | "quota_cancel" | "folder_list_cancel" | "folder_create_cancel" | "skill_have_cancel" | "skill_put_cancel") {
                     if let Some(stop) = cancel.remove(&id) { let _ = stop.send(()); }
                     continue;
                 }
@@ -137,8 +140,9 @@ pub(crate) async fn serve(
                 let fingerprint = fingerprint.clone();
                 let registry = registry.clone();
                 let runtime = runtime.clone();
+                let transfers = transfers.clone();
                 tasks.spawn_local(async move {
-                    let work = execute(&home, &fingerprint, &frame, &sender, registry, runtime, inputs);
+                    let work = execute(&home, &fingerprint, &frame, &sender, registry, runtime, transfers, inputs);
                     let result = tokio::select! {
                         _ = stopped => {
                             if operation == Operation::Login {
@@ -185,6 +189,7 @@ fn turn_approvals(
     Ok(TurnApprovals::with_timeout(registry, principal, timeout))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute(
     home: &Path,
     fingerprint: &str,
@@ -192,6 +197,7 @@ async fn execute(
     sender: &mpsc::Sender<Event>,
     registry: Arc<ApprovalRegistry>,
     runtime: Arc<RuntimeDispatcher>,
+    transfers: Arc<skill_cache::Transfers>,
     inputs: mpsc::Receiver<String>,
 ) -> Result<()> {
     let policy = policy(home)?;
@@ -258,6 +264,8 @@ async fn execute(
                 .context("user home unavailable")?;
             collect::run(sender, id, &policy, &payload, &user_home).await
         }
+        Some(Operation::SkillHave) => skill_cache::have(sender, id, home, &payload).await,
+        Some(Operation::SkillPut) => skill_cache::put(sender, id, home, transfers, &payload).await,
         Some(op @ (Operation::FolderList | Operation::FolderCreate)) => {
             folders::run(sender, id, &policy, op, &payload).await
         }

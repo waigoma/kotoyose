@@ -19,6 +19,8 @@ const NO_CHANNEL_APPROVAL: TurnApproval = TurnApproval::Legacy {
     approval: ApprovalMode::Client,
 };
 
+type SkillLocks = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
+
 struct Control {
     reply: oneshot::Sender<(String, Value)>,
     batches: Vec<Value>,
@@ -127,6 +129,8 @@ pub struct ChildHub {
     next: std::sync::atomic::AtomicU64,
     controls: Mutex<HashMap<(String, u64), Control>>,
     logins: Mutex<HashMap<(String, u64), mpsc::Sender<Frame>>>,
+    /// Child ごと・ダイジェストごとの skill 転送の直列化用。
+    pub(crate) skill_transfers: Mutex<SkillLocks>,
 }
 impl ChildHub {
     /// 同名接続を置き換え、古い接続の切断から守る世代 ID を返す。
@@ -164,6 +168,37 @@ impl ChildHub {
             .retain(|(child, _), _| child != name);
         drop(children);
         id
+    }
+    pub(crate) fn skill_transfer_lock(
+        &self,
+        child: &str,
+        digest: &str,
+    ) -> Arc<tokio::sync::Mutex<()>> {
+        self.skill_transfers
+            .lock()
+            .expect("skill transfers")
+            .entry((child.into(), digest.into()))
+            .or_default()
+            .clone()
+    }
+
+    /// 残っている転送の鍵の数。解放漏れの確認用。
+    pub fn skill_transfer_count(&self) -> usize {
+        self.skill_transfers.lock().expect("skill transfers").len()
+    }
+
+    /// 誰も待っていなければ、転送の鍵を表から外す。
+    pub(crate) fn release_skill_transfer_lock(
+        &self,
+        child: &str,
+        digest: &str,
+        lock: Arc<tokio::sync::Mutex<()>>,
+    ) {
+        let mut locks = self.skill_transfers.lock().expect("skill transfers");
+        // 表と手元の 2 つだけなら、待ち手はいない。
+        if Arc::strong_count(&lock) <= 2 {
+            locks.remove(&(child.to_owned(), digest.to_owned()));
+        }
     }
     /// 接続中の Child の hello 情報を返す。未接続・未通知は None。
     pub fn child_info(&self, name: &str) -> Option<ChildHelloInfo> {
@@ -512,6 +547,10 @@ impl ChildHub {
                     | "folder_list_error"
                     | "folder_create_result"
                     | "folder_create_error"
+                    | "skill_have_result"
+                    | "skill_have_error"
+                    | "skill_put_result"
+                    | "skill_put_error"
                     | "result"
                     | "done"
                     | "error" => {

@@ -85,16 +85,14 @@ pub(super) async fn start_candidate(
                 route["profile"] = json!(profile);
                 child_connection["profile"] = json!(profile);
             }
-            let supports_folders = state.child_hub.child_info(child).is_some_and(|info| {
-                info.features
-                    .iter()
-                    .any(|f| f == kotoyose_protocol::SKILL_FOLDERS_FEATURE)
-            });
-            let (skills, skill_folders, extra) = child_skills(
+            let (skills, skill_folders, extra) = child_skill_payload(
+                &state.child_hub,
+                child,
+                connection.driver,
                 &skill_trees,
-                supports_folders,
                 effective_skills_mode(connection.driver, alias.skills_mode),
-            );
+            )
+            .await;
             let start = kotoyose_protocol::TurnStartRequest {
                 alias: name.to_owned(),
                 conversation_key: Some(req.conversation_key.clone()),
@@ -130,6 +128,45 @@ pub(super) async fn start_candidate(
         }
     }
 }
+/// turn に載せる skill の項目 (`skills`, `skill_folders`, 追加の項目)。
+type ChildSkillPayload = (
+    Option<Value>,
+    Option<Vec<Value>>,
+    serde_json::Map<String, Value>,
+);
+
+/// `skill-cache/1` の Child には skill を先にキャッシュへ送り、turn には `skill_refs` だけを載せる。
+/// ファイルを読まない openai driver、キャッシュを使えない Child、転送の失敗では、その turn に限り
+/// `child_skills` の従来の経路へ戻す。
+pub(super) async fn child_skill_payload(
+    hub: &std::sync::Arc<crate::child_hub::ChildHub>,
+    child: &str,
+    driver: Driver,
+    trees: &[SkillTree],
+    mode: SkillsMode,
+) -> ChildSkillPayload {
+    if driver != Driver::Openai && !trees.is_empty() && hub.supports_skill_cache(child) {
+        match hub.cache_skills(child, trees).await {
+            Ok(refs) => {
+                let mut extra = serde_json::Map::new();
+                extra.insert("skills_mode".into(), json!(mode));
+                extra.insert("skill_refs".into(), json!(refs));
+                return (None, None, extra);
+            }
+            Err(error) => tracing::warn!(
+                %error, child = %child,
+                "skill cache transfer failed; sending the skills with the turn instead"
+            ),
+        }
+    }
+    let supports_folders = hub.child_info(child).is_some_and(|info| {
+        info.features
+            .iter()
+            .any(|f| f == kotoyose_protocol::SKILL_FOLDERS_FEATURE)
+    });
+    child_skills(trees, supports_folders, mode)
+}
+
 /// 子機へ送る skill。`skill-folders/1` を広告した子機にはツリーと注入方式を送り、子機側で展開させる。
 /// それ以外の子機、またはツリーが転送上限を超える場合は、従来どおり `SKILL.md` の本文だけを送る。
 pub(super) fn child_skills(
@@ -162,19 +199,35 @@ pub(super) fn child_skills(
 }
 
 /// 従来の子機は `files` の値を文字列としてだけ受け取るため、バイナリのファイルは送らない。
+/// 警告は同じ skill について 1 回だけ出す。
 fn text_only_folder(tree: &SkillTree) -> Value {
     let omitted = tree.files.values().filter(|c| c.is_binary()).count();
     if omitted == 0 {
         return json!(tree);
     }
-    tracing::warn!(
-        skill = %tree.name,
-        omitted,
-        "binary skill files are not sent to the child over skill_folders"
-    );
+    if first_report(&tree.name, &tree.content_hash()) {
+        tracing::warn!(
+            skill = %tree.name,
+            omitted,
+            "binary skill files are not sent to a child without skill caching; update the child to send them"
+        );
+    }
     let mut text = tree.clone();
     text.files.retain(|_, content| !content.is_binary());
     json!(text)
+}
+
+/// (skill 名, 内容ダイジェスト) ごとに 1 回だけ true を返す。毎 turn の同じ警告でログを埋めないため。
+/// 記憶する件数には上限があり、超えたら忘れて数え直す。
+pub(super) fn first_report(name: &str, digest: &str) -> bool {
+    use std::{collections::HashSet, sync::Mutex};
+    static REPORTED: Mutex<Option<HashSet<(String, String)>>> = Mutex::new(None);
+    let mut guard = REPORTED.lock().expect("reported skills");
+    let reported = guard.get_or_insert_default();
+    if reported.len() >= 1024 {
+        reported.clear();
+    }
+    reported.insert((name.to_owned(), digest.to_owned()))
 }
 
 pub(crate) fn expand_host_auth_paths(auth: &mut kotoyose_domain::AuthConfig) {

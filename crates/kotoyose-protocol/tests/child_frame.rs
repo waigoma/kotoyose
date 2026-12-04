@@ -336,3 +336,105 @@ fn folder_error_reason_is_additive() {
         json!({"message": "boom"})
     );
 }
+
+#[test]
+fn skill_transfer_splits_into_bounded_chunks_that_fit_one_record() {
+    use kotoyose_protocol::{
+        MAX_SKILL_PUT_CHUNKS, MAX_SKILL_TRANSFER_BYTES, SKILL_PUT_CHUNK_BYTES, SkillPutError,
+        skill_kinds, split_skill_transfer,
+    };
+    let digest = "0123456789abcdef0123456789abcdef";
+    let bytes: Vec<u8> = (0..SKILL_PUT_CHUNK_BYTES * 2 + 5)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let chunks = split_skill_transfer(digest, &bytes).unwrap();
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(
+        chunks.iter().map(|c| (c.seq, c.last)).collect::<Vec<_>>(),
+        [(0, false), (1, false), (2, true)]
+    );
+    let mut joined = Vec::new();
+    for chunk in &chunks {
+        // フルサイズのチャンクでも、通常レコードの上限に収まる。
+        let payload = serde_json::to_value(chunk).unwrap();
+        assert!(encode_frame(9, skill_kinds::PUT, &payload).is_ok());
+        joined.extend(chunk.decode().unwrap());
+    }
+    assert_eq!(joined, bytes);
+
+    assert_eq!(
+        split_skill_transfer("nope", &bytes).unwrap_err(),
+        SkillPutError::Digest
+    );
+    assert_eq!(
+        split_skill_transfer(digest, &[]).unwrap_err(),
+        SkillPutError::Size
+    );
+    assert_eq!(
+        split_skill_transfer(digest, &vec![0; MAX_SKILL_TRANSFER_BYTES + 1]).unwrap_err(),
+        SkillPutError::Transfer
+    );
+    assert_eq!(
+        split_skill_transfer(digest, &vec![0; MAX_SKILL_TRANSFER_BYTES])
+            .unwrap()
+            .len(),
+        MAX_SKILL_PUT_CHUNKS as usize
+    );
+}
+
+#[test]
+fn skill_put_decode_rejects_hostile_chunks() {
+    use kotoyose_protocol::{
+        MAX_SKILL_PUT_CHUNKS, SKILL_PUT_CHUNK_BYTES, SkillPutError, SkillPutRequest,
+    };
+    let ok = SkillPutRequest {
+        digest: "0123456789abcdef0123456789abcdef".into(),
+        seq: 0,
+        last: true,
+        data: "aGVsbG8=".into(),
+    };
+    assert_eq!(ok.decode().unwrap(), b"hello");
+    let with = |edit: &dyn Fn(&mut SkillPutRequest)| {
+        let mut request = ok.clone();
+        edit(&mut request);
+        request.decode().unwrap_err()
+    };
+    assert_eq!(with(&|r| r.digest = "ABC".into()), SkillPutError::Digest);
+    assert_eq!(
+        with(&|r| r.digest = "0123456789ABCDEF0123456789ABCDEF".into()),
+        SkillPutError::Digest
+    );
+    assert_eq!(
+        with(&|r| r.seq = MAX_SKILL_PUT_CHUNKS),
+        SkillPutError::Sequence
+    );
+    assert_eq!(with(&|r| r.data = "!!".into()), SkillPutError::Encoding);
+    assert_eq!(with(&|r| r.data = String::new()), SkillPutError::Size);
+    assert_eq!(
+        with(&|r| r.data = "A".repeat(SKILL_PUT_CHUNK_BYTES * 2)),
+        SkillPutError::Size
+    );
+    // 長さは上限内でも、復号後に上限を超えるチャンクは拒否する。
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let over = STANDARD.encode(vec![1u8; SKILL_PUT_CHUNK_BYTES + 1]);
+    assert_eq!(with(&|r| r.data = over.clone()), SkillPutError::Size);
+}
+
+#[test]
+fn skill_cache_payloads_round_trip() {
+    use kotoyose_protocol::{SkillHaveResult, SkillPutResult, SkillRef};
+    let reference = SkillRef {
+        name: "demo".into(),
+        digest: "0123456789abcdef0123456789abcdef".into(),
+        description: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&reference).unwrap(),
+        json!({"name":"demo","digest":"0123456789abcdef0123456789abcdef"})
+    );
+    let result: SkillPutResult =
+        serde_json::from_value(json!({"digest":"d","ok":false,"error":"bad"})).unwrap();
+    assert!(!result.ok && !result.complete && result.seq.is_none());
+    let have: SkillHaveResult = serde_json::from_value(json!({"missing":["a"]})).unwrap();
+    assert_eq!(have.missing, ["a"]);
+}
