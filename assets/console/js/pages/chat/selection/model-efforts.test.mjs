@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { modelEffortMemory } from "./model-efforts.js";
+import { modelConnectionMemory, modelEffortMemory } from "./model-efforts.js";
 
 const KEY = "kotoyose.chat.modelEfforts";
 const storage = (initial) => {
@@ -53,4 +53,16 @@ test("prune forgets models the catalog no longer lists", () => {
   memory.prune(["claude/opus", "codex/sol"]);
   assert.deepEqual(JSON.parse(store.values.get(KEY)), { "claude/opus": "high" });
   assert.equal(memory.get("old/model"), null);
+});
+
+test("connections are remembered per model under their own key, apart from efforts", () => {
+  const store = storage();
+  const connections = modelConnectionMemory(store);
+  modelEffortMemory(store).remember("claude/opus", "high");
+  connections.remember("claude/opus", "claude-apikey");
+  assert.deepEqual(JSON.parse(store.values.get("kotoyose.chat.modelConnections")), { "claude/opus": "claude-apikey" });
+  assert.deepEqual(JSON.parse(store.values.get(KEY)), { "claude/opus": "high" });
+  connections.prune(["codex/sol"]);
+  assert.equal(modelConnectionMemory(store).get("claude/opus"), null);
+  assert.equal(modelEffortMemory(store).get("claude/opus"), "high");
 });

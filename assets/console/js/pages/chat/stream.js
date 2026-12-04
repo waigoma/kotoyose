@@ -7,7 +7,7 @@ import { renderMarkdown } from "../../components/markdown.js";
 import { runTargetLabel, derivePromptTitle, handoffBlockedReason, newConversationKey, replaceChatHash, savePreferredModel } from "./helpers.js";
 import { composeOutgoingContent } from "./attachments.js";
 import { buildToolTimeline, buildApprovalCard } from "./timeline.js";
-import { requestFields, validateSelection } from "./selection/selection-model.js";
+import { requestFields, runTarget, validateSelection } from "./selection/selection-model.js";
 import { turnStore, TURN_STATUS, isLiveTurnStatus } from "./turn-store.js";
 
 /** Clear the composer after a message is taken from it. */
@@ -89,9 +89,8 @@ async function runForkTurn(chat, rawText) {
     chat.sourceProvider = null;
     chat.sourceRuntimeSessionId = null;
     chat.sessionLastModel = fields.model;
-    const { mode, alias, model, place } = selection;
-    chat.lastRunTarget = { mode, name: mode === "alias" ? alias : model, place };
-    savePreferredModel(mode === "alias" ? alias : model);
+    chat.lastRunTarget = runTarget(selection, chat.catalog);
+    savePreferredModel(chat.lastRunTarget.name);
     chat.resetSettingsBaseline(selection);
     chat.sessionTitle = title;
     chat.sessionCustomTitle = null;
@@ -377,12 +376,12 @@ export function mountStream(chat) {
     }
     const currentAttachments = chat.attachments.slice();
     const content = composeOutgoingContent(rawText, currentAttachments);
+    // Kept on every send: a reopened conversation does not say which connection ran it, this send does.
+    chat.lastRunTarget = runTarget(chat.selection, chat.catalog);
     if (!chat.conversationKey) {
       chat.conversationKey = newConversationKey();
       chat.resetSettingsBaseline();
-      const { mode, alias, model, place } = chat.selection;
-      chat.lastRunTarget = { mode, name: mode === "alias" ? alias : model, place };
-      savePreferredModel(mode === "alias" ? alias : model);
+      savePreferredModel(chat.lastRunTarget.name);
       chat.sessionTitle = derivePromptTitle(rawText) || chat.conversationKey;
       replaceChatHash(chat.conversationKey);
     }

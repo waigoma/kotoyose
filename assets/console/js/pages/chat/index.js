@@ -44,6 +44,7 @@ export async function renderChat(main, { config, rest }) {
   };
   chat.initialSelection = (settings, turns) => initialSelection({
     catalog: chat.catalog, sessionSettings: settings, turns, preferred: preferredModel(),
+    rememberedConnection: (ref) => chat.modelConnections?.get(ref) ?? null,
   });
   chat.selection = chat.initialSelection();
   chat.loadingSelection = true;

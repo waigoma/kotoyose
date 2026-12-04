@@ -11,7 +11,7 @@ import { renderHistoricalTurn } from "./timeline.js";
 import { isCancelledTurn, partitionHistoryTurns } from "./turn-status.js";
 import { turnStore } from "./turn-store.js";
 
-import { chooseAlias, requestFields, runTargetForModel, SELECTION_MODE } from "./selection/selection-model.js";
+import { chooseAlias, requestFields, runTarget, runTargetForModel, SELECTION_MODE } from "./selection/selection-model.js";
 
 export function mountConversation(chat) {
   const titleNode = el("h1", { class: "chat-title" }, "New chat");
@@ -38,11 +38,15 @@ export function mountConversation(chat) {
     return { name: alias.model ?? target.name, place: alias.place ?? target.place ?? null };
   }
   const previousTarget = () => effectiveTarget(chat.lastRunTarget ?? runTargetForModel(chat.sessionLastModel, chat.catalog));
-  const selectedTarget = () => {
-    const { mode, model, alias, place } = chat.selection;
-    return effectiveTarget({ mode, name: mode === SELECTION_MODE.ALIAS ? alias : model, place });
+  const selectedTarget = () => effectiveTarget(runTarget(chat.selection, chat.catalog));
+  // A CLI session cannot continue under another account, so another connection counts like another model. Only a
+  // connection this page ran with is known; a reopened conversation's is not.
+  const connectionChanged = (previous, selected) =>
+    Boolean(previous?.connection && selected?.connection && previous.connection !== selected.connection);
+  const targetLabel = (target, withConnection = false) => {
+    const label = runTargetLabel({ model_ref: target?.name }, chat.catalog) ?? "previous model";
+    return withConnection && target?.connection ? `${label} · ${target.connection}` : label;
   };
-  const targetLabel = (target) => runTargetLabel({ model_ref: target?.name }, chat.catalog) ?? "previous model";
 
   chat.shouldForkOnSend = function() {
     if (!chat.conversationKey || !chat.turns.length) return false;
@@ -50,7 +54,7 @@ export function mountConversation(chat) {
     const previous = previousTarget();
     const selected = selectedTarget();
     return Boolean(previous && chat.requestModel()
-      && (previous.name !== selected.name || previous.place !== selected.place));
+      && (previous.name !== selected.name || previous.place !== selected.place || connectionChanged(previous, selected)));
   };
 
   chat.handoffPreviewBody = (fields = requestFields(chat.selection)) => ({
@@ -77,9 +81,11 @@ export function mountConversation(chat) {
       return;
     }
     const isImport = chat.conversationKey.startsWith("import:");
+    const [previous, selected] = [previousTarget(), selectedTarget()];
+    const byConnection = connectionChanged(previous, selected);
     const summary = el("span", { class: "small" }, isImport
-      ? `Imported conversation — sending will fork context onto ${targetLabel(selectedTarget())}.`
-      : `Run target changed (${targetLabel(previousTarget())} → ${targetLabel(selectedTarget())}) — sending will fork context into a new conversation.`);
+      ? `Imported conversation — sending will fork context onto ${targetLabel(selected)}.`
+      : `Run target changed (${targetLabel(previous, byConnection)} → ${targetLabel(selected, byConnection)}) — sending will fork context into a new conversation.`);
     const detail = el("span", { class: "small muted mono" }, "Checking handoff…");
     chat.handoffBanner.replaceChildren(summary, detail);
     chat.handoffBanner.hidden = false;

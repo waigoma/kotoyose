@@ -11,7 +11,7 @@ import { notice } from "../../components/states.js";
 import { usedBySection } from "../../components/used-by.js";
 import { catalogNotice, loadCatalog, placeMatrixSection } from "../library-components/sections.js";
 import { composeUsers, modelBody, modelEffortSteps } from "../library-components/component-model.js";
-import { modelColumnsHead, modelRow } from "./model-row.js";
+import { COST_TIERS, costTier, modelColumnsHead, modelRow } from "./model-row.js";
 
 export const modelHash = (name) => entityHash("models", name);
 
@@ -22,6 +22,23 @@ function hint(text) {
 function readNumber(input) {
   const raw = input.value.trim();
   return raw === "" ? null : Number(raw);
+}
+
+/** "1 · cheapest" … "5 · most expensive" for the tiers the server accepts. */
+function costChoices(costs) {
+  return costs.map((cost) => {
+    const tier = costTier(cost);
+    const note = tier === 1 ? " · cheapest" : tier === COST_TIERS ? " · most expensive" : "";
+    return { value: String(cost), label: `${cost}${note}` };
+  });
+}
+
+/** Both prices, or null when both are empty; one without the other is an error. */
+function readPrice(input, output) {
+  const price = { input: readNumber(input), output: readNumber(output) };
+  if (price.input === null && price.output === null) return null;
+  if (price.input === null || price.output === null) throw new Error("Set both the input and the output price, or neither.");
+  return price;
 }
 
 export async function renderModels(main, context) {
@@ -73,6 +90,8 @@ export async function renderModels(main, context) {
     notices: [catalogNotice(error), overrides.error ? notice(`Could not load model overrides: ${overrides.error.message}`) : null, status],
     headerActions: [refreshButton],
     groupBy: (model) => providerLabel(model.provider),
+    // The server orders the catalog: provider, then each family's newest model, by price.
+    ordered: Boolean(catalog?.models),
     row: (_ref, model) => modelRow(model, { withContext }),
     editor: ({ name, isNew, value: entry }) => {
       if (overrides.error) throw overrides.error;
@@ -81,8 +100,16 @@ export async function renderModels(main, context) {
       const provider = selectInput(undefined, providers, { required: true, "aria-label": "Provider" });
       const label = textInput(value.label ?? "", { "aria-label": "Label" }, { mono: false });
       const costs = catalog?.costs;
-      const cost = selectInput(costs ? (value.cost ?? "") : "",
-        [{ value: "", label: "Not set" }, ...(costs ?? [])], { "aria-label": "Cost", disabled: !costs });
+      const savedCost = costTier(value.cost);
+      const cost = selectInput(costs && savedCost ? String(savedCost) : "",
+        [{ value: "", label: "Not set" }, ...costChoices(costs ?? [])], { "aria-label": "Cost", disabled: !costs });
+      // The price in effect (bundled or saved) shows through empty fields.
+      const shownPrice = value.price ?? entry?.price ?? null;
+      const priceInput = (key, label) => textInput(value.price?.[key] ?? "", {
+        "aria-label": label, type: "number", min: 0, step: "any", placeholder: shownPrice?.[key] ?? "",
+      });
+      const inputPrice = priceInput("input", "Input price");
+      const outputPrice = priceInput("output", "Output price");
       const description = textInput(value.description ?? "", { "aria-label": "Description" }, { mono: false });
       const effort = selectInput(value.effort ?? "", [{ value: "", label: "Default (provider decides)" }, ...steps],
         { "aria-label": "Default effort" });
@@ -102,7 +129,10 @@ export async function renderModels(main, context) {
             hint: hint(steps.length ? "Untick any effort to restrict the choices. An empty list uses the defaults." : "Choose the effort steps after the model is saved."),
           }),
           field("Context window", contextWindow, { hint: hint("Tokens. Empty leaves it to the provider.") }),
-          field("Cost", cost),
+          field("Cost", cost, { hint: hint("Empty derives it from the output price.") }),
+          fieldGroup("Price, USD per 1M tokens", el("div", { class: "form-grid" }, field("Input", inputPrice), field("Output", outputPrice)), {
+            hint: hint("Empty uses the bundled price."),
+          }),
           fieldGroup("Preferred connections, in order", connectionNames.length || (value.connections || []).length ? connections.node : hint("Nothing defined yet."), {
             hint: hint("Tried top to bottom on each place. Empty uses the connections of the provider."),
           }),
@@ -121,7 +151,8 @@ export async function renderModels(main, context) {
           await api.putModel(ref, modelBody({
             label: label.value,
             description: description.value,
-            cost: costs ? cost.value : value.cost,
+            cost: costs ? (cost.value ? Number(cost.value) : null) : value.cost,
+            price: readPrice(inputPrice, outputPrice),
             effort: effort.value,
             efforts: selectedEfforts.length === steps.length && !value.efforts?.length ? [] : selectedEfforts,
             context_window: readNumber(contextWindow),

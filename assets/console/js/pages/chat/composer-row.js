@@ -1,23 +1,26 @@
 // 入力欄の選択チップとポップオーバー。
 import { folderChipLabel } from "./selection/folder-model.js";
 import { folderPicker } from "./folder-picker.js";
-import { modelEffortMemory } from "./selection/model-efforts.js";
+import { modelConnectionMemory, modelEffortMemory } from "./selection/model-efforts.js";
 import { emptyLine, menuGroup, menuRow, searchField } from "./selection-menu.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { effortLabel } from "../../components/model-label.js";
 import {
-  clearAlias, allowedPresets, chipLabels, chooseAlias, chooseApproval, chooseModel, chooseModelEffort, chooseToolset,
-  effortStepsFor, modelGroups, providerLabel, savedGroups,
+  clearAlias, allowedPresets, chipLabels, chooseAlias, chooseApproval, chooseModel, chooseModelConnection, chooseModelEffort,
+  chooseToolset, connectionsAt, effectiveConnection, effortStepsFor, modelGroups, providerLabel, savedGroups,
 } from "./selection/selection-model.js";
 
 const HOVER_INTENT_MS = 120;
 const TITLES = { folder: "Folder", toolset: "Toolset", model: "Model", approval: "Approval" };
 const FLAT_ALIAS_NOTE = "Changing a part starts from the model only; this alias's own prompts and tools are not carried over.";
 
+const AUTH_LABELS = { subscription: "Subscription", api_key: "API key" };
+
 /**
- * What a model row's side panel offers, one group per setting. Each lists its choices for one model ref
- * (none: the setting does not apply) and applies one of them as a selection change.
+ * What a model row's side panel offers, one group per setting. Each lists its choices for one model ref at the
+ * selected place (none: the setting does not apply there), names the current one and applies a choice as a
+ * selection change. Efforts are remembered on every pick; a connection only when chosen here.
  */
 const MODEL_SETTINGS = [{
   title: "Effort",
@@ -26,7 +29,19 @@ const MODEL_SETTINGS = [{
     return steps.length ? [null, ...steps].map((value) => ({ value, label: value ? effortLabel(value) : "Default" })) : [];
   },
   current: ({ effortOf }, ref) => effortOf(ref),
-  choose: chooseModelEffort,
+  choose: (sel, catalog, ref, value, chat) => chooseModelEffort(sel, catalog, ref, value, chat.modelConnections.get(ref)),
+}, {
+  // Only a real choice is offered: two or more connections that can run the model at the folder's place.
+  title: "Connection",
+  choices(catalog, ref, place) {
+    const offered = connectionsAt(catalog, ref, place);
+    return offered.length > 1 ? offered.map(({ name, auth }) => ({
+      value: name, label: AUTH_LABELS[auth] ? `${AUTH_LABELS[auth]} · ${name}` : name,
+    })) : [];
+  },
+  current: ({ connectionOf }, ref) => connectionOf(ref),
+  choose: (sel, catalog, ref, value, chat) => chooseModelConnection(sel, catalog, ref, value, chat.modelEfforts.get(ref)),
+  remember: (chat, ref, value) => chat.modelConnections.remember(ref, value),
 }];
 
 function modelPicker(chat, ui) {
@@ -35,6 +50,10 @@ function modelPicker(chat, ui) {
     const effort = ref === selection.model ? selection.effort : chat.modelEfforts.get(ref);
     return effortStepsFor(catalog, ref).includes(effort) ? effort : null;
   };
+  const connectionOf = (ref) => effectiveConnection({
+    mode: "compose", model: ref, place: selection.place,
+    connection: ref === selection.model ? selection.connection : chat.modelConnections.get(ref),
+  }, catalog)?.name ?? null;
   const search = searchField("Search models");
   const list = el("div", { class: "chat-menu-list", role: "radiogroup", "aria-label": "Models" });
   // Picking a model (or a model's effort) here is what counts as using that effort.
@@ -47,10 +66,13 @@ function modelPicker(chat, ui) {
   const settingsPanel = (ref, label) => () => ({
     label: `${label} settings`,
     content: el("div", { class: "chat-menu-list" }, MODEL_SETTINGS.map((setting) => {
-      const current = setting.current({ effortOf }, ref);
-      return menuGroup(setting.title, setting.choices(catalog, ref).map(({ value, label: choice }) => menuRow({
-        label: choice, checked: value === current,
-        onSelect: () => pick((sel, all) => setting.choose(sel, all, ref, value)),
+      const current = setting.current({ effortOf, connectionOf }, ref);
+      return menuGroup(setting.title, setting.choices(catalog, ref, selection.place).map(({ value, label: choice }) => menuRow({
+        label: choice, title: choice, checked: value === current,
+        onSelect: () => {
+          setting.remember?.(chat, ref, value);
+          pick((sel, all) => setting.choose(sel, all, ref, value, chat));
+        },
       }).node), { radio: true });
     })),
   });
@@ -60,9 +82,9 @@ function modelPicker(chat, ui) {
     const row = menuRow({
       label, detail: reason ?? (effort && effortLabel(effort)), title: reason ?? name, disabled,
       checked: selection.mode !== "alias" && selection.model === name,
-      onSelect: () => pick((sel, all) => chooseModel(sel, all, name, chat.modelEfforts.get(name))),
+      onSelect: () => pick((sel, all) => chooseModel(sel, all, name, chat.modelEfforts.get(name), chat.modelConnections.get(name))),
     });
-    if (!disabled && MODEL_SETTINGS.some((setting) => setting.choices(catalog, name).length)) {
+    if (!disabled && MODEL_SETTINGS.some((setting) => setting.choices(catalog, name, selection.place).length)) {
       ui.attachSide(row, settingsPanel(name, label), `${label} settings`);
     }
     return row.node;
@@ -71,8 +93,17 @@ function modelPicker(chat, ui) {
   function render() {
     const query = search.input.value.trim().toLowerCase();
     const matches = (...values) => values.some((value) => value?.toLowerCase().includes(query));
-    const models = modelGroups(catalog, selection.place).map(({ provider, models: items }) => menuGroup(providerLabel(provider),
-      items.filter(({ name, label }) => matches(name, label, provider)).map(modelRow)));
+    const models = modelGroups(catalog, selection.place).map(({ provider, models: items }) => {
+      const shown = items.filter(({ name, label }) => matches(name, label, provider));
+      const latest = shown.filter((item) => !item.older);
+      const older = shown.filter((item) => item.older);
+      // Older models of a family follow the current ones under a small divider.
+      return menuGroup(providerLabel(provider), [
+        ...latest.map(modelRow),
+        latest.length && older.length ? el("div", { class: "chat-menu-divider", role: "separator" }, "Older") : null,
+        ...older.map(modelRow),
+      ]);
+    });
     const tagged = savedGroups(catalog, tags);
     const aliasRows = (items, tag) => items.filter(({ name }) => matches(name, tag)).map(({ name }) => menuRow({
       label: name, checked: selection.mode === "alias" && selection.alias === name,
@@ -145,6 +176,7 @@ export function mountSelectionRow(chat, onChange, { attach, send, onPopup = () =
   const right = el("div", { class: "chat-selection-right" });
   row.append(left, right);
   chat.modelEfforts = modelEffortMemory();
+  chat.modelConnections = modelConnectionMemory();
   // Each place's recent folders are kept between openings of the folder popup; the Children are asked again on
   // each opening, since they connect and drop at any time.
   const folderCache = {
@@ -477,10 +509,12 @@ export function mountSelectionRow(chat, onChange, { attach, send, onPopup = () =
   chat.closeSelectionPopup = close;
   chat.syncSelectionRow = () => {
     close();
-    // Once the catalog is in, forget efforts of models it no longer lists.
+    // Once the catalog is in, forget efforts and connections of models it no longer lists.
     if (!pruned && !chat.loadingSelection && chat.catalog.models?.length) {
       pruned = true;
-      chat.modelEfforts.prune(chat.catalog.models.map(({ model_ref: ref }) => ref));
+      const refs = chat.catalog.models.map(({ model_ref: ref }) => ref);
+      chat.modelEfforts.prune(refs);
+      chat.modelConnections.prune(refs);
     }
     const { alias, mode } = chat.selection;
     aliasTag.hidden = !alias;
@@ -494,9 +528,11 @@ export function mountSelectionRow(chat, onChange, { attach, send, onPopup = () =
     for (const [key, chip] of Object.entries(chips)) {
       chip.disabled = Boolean(chat.loadingSelection || !PICKERS[key]);
       const label = key === "folder" ? folderText : labels[key];
-      chip.replaceChildren(el("span", { class: "chat-chip-label" }, label));
-      chip.setAttribute("aria-label", `${TITLES[key]}: ${key === "folder" ? (noPlace ? "none" : `${labels.folder} · ${labels.place}`) : labels[key]}`);
-      chip.setAttribute("title", key === "folder" && noPlace ? "Choose a folder to work in" : labels[key]);
+      const billing = key === "model" ? labels.billing : null;
+      chip.replaceChildren(...[el("span", { class: "chat-chip-label" }, label), billing && el("span", { class: "chat-chip-note" }, `· ${billing}`)].filter(Boolean));
+      const full = billing ? `${labels[key]} · ${billing}` : labels[key];
+      chip.setAttribute("aria-label", `${TITLES[key]}: ${key === "folder" ? (noPlace ? "none" : `${labels.folder} · ${labels.place}`) : full}`);
+      chip.setAttribute("title", key === "folder" && noPlace ? "Choose a folder to work in" : full);
       // An alias fixes the model, toolset and approval: those chips step back while it holds.
       chip.classList.toggle("is-from-alias", mode === "alias" && key !== "folder");
     }

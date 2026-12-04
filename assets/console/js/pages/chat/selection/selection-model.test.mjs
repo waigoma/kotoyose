@@ -4,6 +4,7 @@ import {
   allowedPresets, initialSelection, lastCompletedTurnModel, chooseModel, chooseModelEffort, chooseEffort,
   chooseToolset, choosePlace, chooseFolder, chooseAlias, modelGroups, savedGroups,
   effortStepsFor, validateSelection, requestFields, chipLabels, settingsPatch, runTargetForModel,
+  chooseModelConnection, connectionsAt, effectiveConnection, runTarget,
 } from "./selection-model.js";
 
 const opus = "claude/claude-opus-5-5";
@@ -90,7 +91,7 @@ test("changing place clears its folder and resolves the fallback model at the ne
 test("models group by provider and combos, and saved aliases group by tag", () => {
   const groups = modelGroups(catalog, "win");
   assert.deepEqual(groups.map((group) => group.provider), ["claude", "openrouter", "Combos"]);
-  assert.deepEqual(groups[0].models[0], { name: opus, label: "Opus 5.5", disabled: true, reason: "No Claude login" });
+  assert.deepEqual(groups[0].models[0], { name: opus, label: "Opus 5.5", disabled: true, reason: "No Claude login", older: false });
   assert.deepEqual(savedGroups(catalog).map(({ tag }) => tag), ["work", "No tag"]);
 });
 
@@ -125,4 +126,40 @@ test("an effort chosen beside another model selects that model with it", () => {
   assert.equal(chooseModelEffort(initial(), catalog, opus, "max").effort, null);
   const current = initial();
   assert.equal(chooseModelEffort(current, catalog, "gone", "low"), current, "an unknown model changes nothing");
+});
+
+const token = { name: "claude-token", auth: "subscription", places: ["host", "win"] };
+const key = { name: "claude-apikey", auth: "api_key", places: ["host"] };
+const twoWays = { ...catalog, models: [
+  { ...catalog.models[0], connections: [token, key], places: { host: { connection: "claude-token" }, win: { connection: "claude-token" } } },
+  { ...catalog.models[1], latest_in_family: false },
+] };
+
+test("the connections of a model are those that run it at the place, in the server's order", () => {
+  assert.deepEqual(connectionsAt(twoWays, opus, "host"), [token, key]);
+  assert.deepEqual(connectionsAt(twoWays, opus, "win"), [token]);
+  assert.deepEqual(connectionsAt(twoWays, opus, null), [], "no place, no choice");
+  assert.deepEqual(connectionsAt(twoWays, other, "win"), []);
+  assert.equal(modelGroups(twoWays, "host")[1].models[0].older, true);
+});
+
+test("a chosen connection is sent, shown on the chip and dropped where it cannot run the model", () => {
+  const start = initialSelection({ catalog: twoWays });
+  assert.equal(start.connection, null);
+  assert.equal(effectiveConnection(start, twoWays), token, "the server's default runs it");
+  assert.equal(requestFields(start).selection.connection, undefined);
+  assert.equal(chipLabels(start, twoWays).billing, null);
+  const api = chooseModelConnection(start, twoWays, opus, "claude-apikey");
+  assert.equal(requestFields(api).selection.connection, "claude-apikey");
+  assert.equal(chipLabels(api, twoWays).billing, "API");
+  assert.deepEqual(runTarget(api, twoWays), { mode: "compose", name: opus, place: "host", connection: "claude-apikey" });
+  assert.equal(chooseModelConnection(start, twoWays, opus, "unknown").connection, null);
+  assert.equal(choosePlace(api, twoWays, "win").connection, null, "the API key does not run at win");
+  assert.equal(chooseEffort(api, twoWays, "high").connection, "claude-apikey", "another part keeps it");
+  assert.equal(chooseModel(chooseModel(api, twoWays, "fallback"), twoWays, opus, null, "claude-apikey").connection, "claude-apikey",
+    "a model chosen again starts from its remembered connection");
+  assert.equal(initialSelection({ catalog: twoWays, rememberedConnection: () => "claude-apikey" }).connection, "claude-apikey");
+  const lead = chooseAlias(api, twoWays, "lead");
+  assert.equal(effectiveConnection(lead, twoWays), null, "an alias brings its own");
+  assert.equal(requestFields(lead).selection.connection, undefined);
 });

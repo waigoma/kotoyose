@@ -43,8 +43,9 @@ test("modelBody keeps the order of connections and efforts and nulls empty optio
     provider: "claude", model: "m", label: "", description: " ", effort: "", efforts: ["high", "low"],
     context_window: null, connections: ["b", "a"],
   };
-  assert.equal(modelBody({ ...form, cost: "medium" }).cost, "medium");
-  assert.deepEqual(modelBody({ ...form, cost: "" }), {
+  assert.equal(modelBody({ ...form, cost: 3 }).cost, 3);
+  assert.deepEqual(modelBody({ ...form, price: { input: 4, output: 20 } }).price, { input: 4, output: 20 });
+  assert.deepEqual(modelBody({ ...form, cost: null, price: null }), {
     label: null, description: null, effort: null, efforts: ["high", "low"],
     context_window: null, connections: ["b", "a"],
   });
