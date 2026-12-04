@@ -64,6 +64,15 @@ test("computeTokensPerSecond enforces 0.5 s floor and handles unknown cases", ()
   assert.equal(computeTokensPerSecond({ completionTokens: 50, firstTokenAt: 1000, finishedAt: null }), null);
 });
 
+test("computeTokensPerSecond falls back to the whole turn when the answer arrives in one chunk", () => {
+  // ACP agents may stream thoughts and send the answer at the very end.
+  assert.equal(computeTokensPerSecond({ completionTokens: 100, firstTokenAt: 3900, finishedAt: 4000, startedAt: 2000 }), 50);
+  assert.equal(computeTokensPerSecond({ completionTokens: 100, firstTokenAt: null, finishedAt: 4000, startedAt: 2000 }), 50);
+  // The first-token span wins whenever it is long enough.
+  assert.equal(computeTokensPerSecond({ completionTokens: 120, firstTokenAt: 1000, finishedAt: 4000, startedAt: 0 }), 40);
+  assert.equal(computeTokensPerSecond({ completionTokens: 100, firstTokenAt: null, finishedAt: 4000, startedAt: 3800 }), null);
+});
+
 test("computeCacheHit computes ratio and hides when denominator is 0 or cache_read unknown", () => {
   const hit = computeCacheHit({ promptSum: 110, cacheReadSum: 200, cacheWriteSum: 100 });
   assert.equal(hit.percent, 49);

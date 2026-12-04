@@ -501,8 +501,11 @@ pub fn kill_tree(pid: Option<u32>) {
         }
         #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
+            // GUI の Child から console プログラムを起動すると、窓を付けない限りコンソールが一瞬開く。
             let _ = std::process::Command::new("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(0x08000000)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
