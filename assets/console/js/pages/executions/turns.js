@@ -5,7 +5,7 @@ import { dot, statusTone } from "../../components/badge.js";
 import { rowMeta } from "../../components/list.js";
 import { errorLine } from "../../components/states.js";
 import { el } from "../../core/dom.js";
-import { clockLabel, durationLabel, shortId, throughputLabel, timeLabel, tokenPair } from "../../core/format.js";
+import { clockLabel, durationLabel, outputRate, shortId, throughputLabel, timeLabel, tokenPair } from "../../core/format.js";
 import { turnSessionId } from "./routes.js";
 
 const COLLAPSE_CHAR_LIMIT = 420;
@@ -89,7 +89,7 @@ function turnMeta(turn) {
     turn.completed_at ? `completed ${timeLabel(turn.completed_at)}` : null,
     `duration ${turnDurationText(turn)}`,
     `tokens ${tokenPair(turn.tokens_in, turn.tokens_out, turn.tokens_source)}`,
-    turn.output_tokens_per_second != null ? throughputLabel(turn) : null,
+    outputRate(turn) !== null ? throughputLabel(turn) : null,
     turn.source ? `source ${turn.source}` : null,
   );
 }
