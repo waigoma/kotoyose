@@ -110,14 +110,20 @@ impl AgentDriver for OpenAiDriver {
                     if let Some(choices) = value["choices"].as_array() {
                         for choice in choices {
                             if let Some(text) = choice["delta"]["content"].as_str() {
-                                yield TurnEvent::TextDelta { text: text.into() };
+                                yield TurnEvent::TextDelta { text: text.into(), block: None };
                             }
                             if let Some(reason) = choice["finish_reason"].as_str() {
                                 finish = reason.into();
                             }
                         }
                     }
-                    if value["usage"].is_object() { yield super::usage(&value["usage"]); }
+                    if value["usage"].is_object() {
+                        let mut usage = super::usage(&value["usage"]);
+                        if let TurnEvent::Usage { input_includes_cache, .. } = &mut usage {
+                            *input_includes_cache = true;
+                        }
+                        yield usage;
+                    }
                 }
                 if done { break; }
             }

@@ -179,6 +179,10 @@ impl<'a> Mux<'a> {
                 | "quota_cancel"
                 | "status_cancel"
                 | "session_collect_cancel"
+                | "folder_list_cancel"
+                | "folder_create_cancel"
+                | "skill_have_cancel"
+                | "skill_put_cancel"
         ) {
             let release = kind == "release";
             if let Some(work) = self.work.get(&id) {

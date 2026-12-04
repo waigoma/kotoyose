@@ -6,7 +6,7 @@
 //! ディレクトリを再利用する。CLI の自動探索パスや作業ディレクトリには書き込まない。
 //!
 //! Host と Child の両方が同じ処理を使う。Child が受け取ったツリーは信頼せず、ここで再検証する。
-use kotoyose_domain::SkillsMode;
+use kotoyose_domain::{SkillContent, SkillLimits, SkillsMode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,8 +17,8 @@ use std::{
 
 /// Skill の主文書。
 pub const SKILL_MAIN: &str = "SKILL.md";
-/// 1 ファイルの上限 (バイト)。Library ストアと同じ値。
-pub const MAX_FILE_BYTES: usize = 512 * 1024;
+/// 1 ファイルの既定の上限 (バイト)。設定 `skill_limits` で変えられる。Library ストアと同じ値。
+pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// 1 つの skill が持てるファイル数の上限。Library ストアと同じ値。
 pub const MAX_FILES: usize = 256;
 /// 相対パスの最大階層数。Library ストアと同じ値。
@@ -34,6 +34,8 @@ pub const INDEX_HEADER: &str = "# Skills\nThe following skills are available. Re
 
 const LAST_USED: &str = ".last-used";
 const GC_MARKER: &str = ".gc";
+/// 転送途中のファイルを置く、キャッシュ直下のディレクトリ名。完成したツリーはここには置かない。
+pub const INCOMING_DIR: &str = ".incoming";
 const STAGING_PREFIX: &str = ".tmp-";
 const GC_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const STAGING_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -46,7 +48,7 @@ pub struct SkillTree {
     /// 設定上の説明。あれば `SKILL.md` の frontmatter より優先する。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    pub files: BTreeMap<String, String>,
+    pub files: BTreeMap<String, SkillContent>,
 }
 
 /// 展開・検証の失敗。パスや本文は含めない。
@@ -76,17 +78,30 @@ pub struct PreparedSkills {
 impl SkillTree {
     /// `SKILL.md` の本文。検証済みのツリーでは常に存在する。
     pub fn main_text(&self) -> &str {
-        self.files.get(SKILL_MAIN).map_or("", String::as_str)
+        self.files
+            .get(SKILL_MAIN)
+            .and_then(SkillContent::as_text)
+            .unwrap_or_default()
     }
 
-    /// 名前・パス・件数・サイズを検証する。
-    pub fn validate(&self) -> Result<(), SkillError> {
+    /// 名前・パス・件数・サイズを検証する。`SKILL.md` は UTF-8 テキストでなければならない。
+    pub fn validate(&self, limits: &SkillLimits) -> Result<(), SkillError> {
         if !valid_skill_name(&self.name) {
             return Err(SkillError::Invalid("invalid skill name".into()));
         }
         if !self.files.contains_key(SKILL_MAIN) {
             return Err(SkillError::Invalid(format!(
                 "'{}' has no SKILL.md",
+                self.name
+            )));
+        }
+        if self
+            .files
+            .get(SKILL_MAIN)
+            .is_none_or(SkillContent::is_binary)
+        {
+            return Err(SkillError::Invalid(format!(
+                "'{}' has a SKILL.md that is not UTF-8 text",
                 self.name
             )));
         }
@@ -103,12 +118,19 @@ impl SkillTree {
                     self.name
                 )));
             }
-            if content.len() > MAX_FILE_BYTES {
+            if content.len() > limits.file_bytes {
                 return Err(SkillError::Invalid(format!(
-                    "'{}' has a file larger than {MAX_FILE_BYTES} bytes",
-                    self.name
+                    "'{}' has a file larger than {} bytes",
+                    self.name, limits.file_bytes
                 )));
             }
+        }
+        let total: usize = self.files.values().map(SkillContent::len).sum();
+        if total > limits.skill_bytes {
+            return Err(SkillError::Invalid(format!(
+                "'{}' is larger than {} bytes in total",
+                self.name, limits.skill_bytes
+            )));
         }
         // ファイルとディレクトリが同じ名前を取り合うツリー (`a` と `a/b`) は展開できない。
         for path in self.files.keys() {
@@ -231,8 +253,9 @@ fn one_line(text: &str) -> String {
 /// rename で置き換え、ファイルは 0444、ディレクトリは 0555 (Windows はファイルの読み取り専用属性) にする。
 /// ルート、hash ディレクトリ、利用時刻マーカーの symlink は拒否する。
 /// 展開済みツリーの不整合 (symlink を含む) は辿らず隔離し、再生成する。
+/// 構造の安全性は `SkillLimits::CEILING` で検証する。設定した上限は `prepare` が適用する。
 pub fn materialize(root: &Path, tree: &SkillTree) -> Result<PathBuf, SkillError> {
-    tree.validate()?;
+    tree.validate(&SkillLimits::CEILING)?;
     if std::fs::symlink_metadata(root).is_ok_and(|m| crate::secure_files::is_link(&m)) {
         return Err(SkillError::Invalid("skill cache root is a link".into()));
     }
@@ -485,6 +508,7 @@ pub fn gc(root: &Path, max_age: Duration) -> usize {
         return 0;
     };
     let now = SystemTime::now();
+    remove_stale_incoming(root, now);
     let mut removed = 0;
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
@@ -524,6 +548,203 @@ pub fn gc(root: &Path, max_age: Duration) -> usize {
     removed
 }
 
+/// 中断した転送の一時ファイルのうち、古いものを消す。
+fn remove_stale_incoming(root: &Path, now: SystemTime) {
+    let dir = root.join(INCOMING_DIR);
+    if !cache_root_is_directory(&dir) {
+        return;
+    }
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if age(&entry.path(), now).is_some_and(|age| age > STAGING_MAX_AGE) {
+            let _ = remove_tree(&entry.path());
+        }
+    }
+}
+
+fn bucket_dir(root: &Path, digest: &str) -> Option<PathBuf> {
+    if digest.len() != 32
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || !cache_root_is_directory(root)
+    {
+        return None;
+    }
+    let bucket = root.join(digest);
+    std::fs::symlink_metadata(&bucket)
+        .is_ok_and(|m| m.is_dir() && !crate::secure_files::is_link(&m))
+        .then_some(bucket)
+}
+
+/// 展開済みの skill 名のディレクトリ (`<root>/<digest>/<name>`)。無ければ空。
+fn cached_names(bucket: &Path) -> Vec<String> {
+    std::fs::read_dir(bucket)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            !name.starts_with('.')
+                && std::fs::symlink_metadata(e.path())
+                    .is_ok_and(|m| m.is_dir() && !crate::secure_files::is_link(&m))
+        })
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// そのダイジェストの skill が展開済みなら true。あれば利用時刻を更新し、GC に消されにくくする。
+pub fn is_cached(root: &Path, digest: &str) -> bool {
+    let Some(bucket) = bucket_dir(root, digest) else {
+        return false;
+    };
+    if cached_names(&bucket).is_empty() {
+        return false;
+    }
+    touch(&bucket.join(LAST_USED)).is_ok()
+}
+
+/// 展開済みの skill を読み、ダイジェストと構造を再検証してツリーに戻す。
+///
+/// 同じ内容を別の名前で展開済みなら、その内容を読んで `name` でも展開する。
+/// 読む量は `SkillLimits::CEILING` で抑え、symlink は拒否する。
+pub fn load_cached(
+    root: &Path,
+    digest: &str,
+    name: &str,
+    description: Option<String>,
+) -> Result<SkillTree, SkillError> {
+    let missing = || SkillError::Invalid("skill is not in the cache".into());
+    let bucket = bucket_dir(root, digest).ok_or_else(missing)?;
+    if !valid_skill_name(name) {
+        return Err(SkillError::Invalid("invalid skill name".into()));
+    }
+    let names = cached_names(&bucket);
+    let (source, same_name) = if names.iter().any(|n| n == name) {
+        (name.to_owned(), true)
+    } else {
+        (names.into_iter().min().ok_or_else(missing)?, false)
+    };
+    let mut files = BTreeMap::new();
+    let mut total = 0usize;
+    read_tree_dir(
+        &bucket.join(&source),
+        &bucket.join(&source),
+        &mut files,
+        &mut total,
+    )?;
+    let tree = SkillTree {
+        name: name.to_owned(),
+        description,
+        files,
+    };
+    tree.validate(&SkillLimits::CEILING)?;
+    if tree.content_hash() != digest {
+        return Err(SkillError::Invalid(
+            "cached skill does not match its digest".into(),
+        ));
+    }
+    if same_name {
+        touch(&bucket.join(LAST_USED))?;
+    } else {
+        materialize(root, &tree)?;
+    }
+    Ok(tree)
+}
+
+fn read_tree_dir(
+    base: &Path,
+    directory: &Path,
+    files: &mut BTreeMap<String, SkillContent>,
+    total: &mut usize,
+) -> Result<(), SkillError> {
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        let metadata = std::fs::symlink_metadata(&path)?;
+        if crate::secure_files::is_link(&metadata) {
+            return Err(SkillError::Invalid("skill cache contains a link".into()));
+        }
+        if metadata.is_dir() {
+            read_tree_dir(base, &path, files, total)?;
+        } else if metadata.is_file() {
+            let size = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
+            *total = total.saturating_add(size);
+            if files.len() >= MAX_FILES
+                || size > SkillLimits::CEILING.file_bytes
+                || *total > SkillLimits::CEILING.skill_bytes
+            {
+                return Err(SkillError::Invalid("cached skill is too large".into()));
+            }
+            let relative = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            files.insert(relative, SkillContent::from_bytes(std::fs::read(&path)?));
+        } else {
+            return Err(SkillError::Invalid(
+                "skill cache contains a special file".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn tree_size(path: &Path) -> u64 {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if metadata.is_dir() && !crate::secure_files::is_link(&metadata) {
+        std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| tree_size(&e.path()))
+            .sum()
+    } else {
+        metadata.len()
+    }
+}
+
+/// 展開済みの合計が `max_bytes` を超える間、利用時刻の古い項目から消す。`keep` のダイジェストは消さない。
+/// 消した項目数を返す。
+pub fn enforce_cache_cap(root: &Path, max_bytes: u64, keep: &[&str]) -> usize {
+    if !cache_root_is_directory(root) {
+        return 0;
+    }
+    let now = SystemTime::now();
+    let mut entries: Vec<(Duration, PathBuf, u64, bool)> = Vec::new();
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        if bucket_dir(root, &name).is_none() {
+            continue;
+        }
+        let used = age(&path.join(LAST_USED), now)
+            .or_else(|| age(&path, now))
+            .unwrap_or_default();
+        entries.push((
+            used,
+            path,
+            tree_size(&entry.path()),
+            keep.contains(&name.as_str()),
+        ));
+    }
+    let mut total: u64 = entries.iter().map(|e| e.2).sum();
+    // 長く使われていない項目 (age が大きい) から消す。
+    entries.sort_by_key(|e| std::cmp::Reverse(e.0));
+    let mut removed = 0;
+    for (_, path, size, keep) in entries {
+        if total <= max_bytes {
+            break;
+        }
+        if !keep && remove_tree(&path).is_ok() {
+            total = total.saturating_sub(size);
+            removed += 1;
+        }
+    }
+    removed
+}
+
 fn cache_root_is_directory(root: &Path) -> bool {
     std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir() && !crate::secure_files::is_link(&m))
 }
@@ -547,17 +768,19 @@ pub fn gc_if_due(root: &Path) -> usize {
 ///
 /// `file_access` が偽 (ファイルを読めない driver) なら展開せず、`SKILL.md` 本文だけを inline で渡す。
 /// `sandbox` が真なら、プロンプトには sandbox 内のパスを書き、対応する bind を返す。
+/// `limits` を超えるツリーはエラーにする。
 pub fn prepare(
     root: &Path,
     trees: &[SkillTree],
     mode: SkillsMode,
     file_access: bool,
     sandbox: bool,
+    limits: &SkillLimits,
 ) -> Result<PreparedSkills, SkillError> {
     let mut prepared = PreparedSkills::default();
-    let mut index = Vec::new();
+    let mut placed = Vec::with_capacity(trees.len());
     for tree in trees {
-        tree.validate()?;
+        tree.validate(limits)?;
         let directory = if file_access {
             let source = materialize(root, tree)?;
             Some(if sandbox {
@@ -573,6 +796,31 @@ pub fn prepare(
         } else {
             None
         };
+        placed.push((tree, directory));
+    }
+    prepared.blocks = prompt_blocks(placed, mode);
+    Ok(prepared)
+}
+
+/// 展開せずに、prompt へ入る段落の見込みを作る (Child へ送る skill の大きさの見積もり用)。
+/// 展開先は Child 側で決まるため、`skills/<name>` を仮の場所として使う。
+pub fn estimated_blocks(trees: &[SkillTree], mode: SkillsMode, file_access: bool) -> Vec<String> {
+    prompt_blocks(
+        trees.iter().map(|tree| {
+            let directory = file_access.then(|| Path::new("skills").join(&tree.name));
+            (tree, directory)
+        }),
+        mode,
+    )
+}
+
+fn prompt_blocks<'a>(
+    placed: impl IntoIterator<Item = (&'a SkillTree, Option<PathBuf>)>,
+    mode: SkillsMode,
+) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut index = Vec::new();
+    for (tree, directory) in placed {
         match (mode, directory) {
             (SkillsMode::Index, Some(directory)) => {
                 let description = tree.description();
@@ -583,7 +831,7 @@ pub fn prepare(
                     format!("- {}: {description} — {}", tree.name, main.display())
                 });
             }
-            (_, directory) => prepared.blocks.push(inline_block(
+            (_, directory) => blocks.push(inline_block(
                 &tree.name,
                 tree.main_text(),
                 directory.filter(|_| tree.files.len() > 1).as_deref(),
@@ -591,11 +839,9 @@ pub fn prepare(
         }
     }
     if !index.is_empty() {
-        prepared
-            .blocks
-            .push(format!("{INDEX_HEADER}\n{}", index.join("\n")));
+        blocks.push(format!("{INDEX_HEADER}\n{}", index.join("\n")));
     }
-    Ok(prepared)
+    blocks
 }
 
 /// 従来の inline 形式。付属ファイルがあれば展開先を 1 行添える。
@@ -628,9 +874,24 @@ mod tests {
             description: None,
             files: files
                 .iter()
-                .map(|(p, c)| ((*p).to_owned(), (*c).to_owned()))
+                .map(|(p, c)| ((*p).to_owned(), (*c).into()))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn estimated_blocks_match_the_shape_of_prepared_blocks() {
+        let trees = [
+            tree("a", &[("SKILL.md", "---\ndescription: does a\n---\nmain")]),
+            tree("b", &[("SKILL.md", "body b"), ("x.md", "x")]),
+        ];
+        let index = estimated_blocks(&trees, SkillsMode::Index, true);
+        assert_eq!(index.len(), 1);
+        assert!(index[0].contains("- a: does a — skills/a/SKILL.md"));
+        let inline = estimated_blocks(&trees, SkillsMode::Inline, false);
+        assert_eq!(inline.len(), 2);
+        assert!(inline[1].starts_with("# Skill: b\n\nbody b"));
+        assert!(!inline[1].contains("Files referenced"));
     }
 
     #[test]
@@ -651,7 +912,8 @@ mod tests {
 
     #[test]
     fn validation_rejects_unsafe_trees() {
-        assert!(tree("ok", &[("SKILL.md", "")]).validate().is_ok());
+        let limits = SkillLimits::DEFAULT;
+        assert!(tree("ok", &[("SKILL.md", "")]).validate(&limits).is_ok());
         for bad in [
             tree("../x", &[("SKILL.md", "")]),
             tree("a/b", &[("SKILL.md", "")]),
@@ -663,10 +925,10 @@ mod tests {
             tree("ok", &[("SKILL.md", ""), ("a/./b", "")]),
             tree("ok", &[("SKILL.md", ""), ("a", ""), ("a/b", "")]),
         ] {
-            assert!(bad.validate().is_err(), "{bad:?}");
+            assert!(bad.validate(&limits).is_err(), "{bad:?}");
         }
         let big = "x".repeat(MAX_FILE_BYTES + 1);
-        assert!(tree("ok", &[("SKILL.md", &big)]).validate().is_err());
+        assert!(tree("ok", &[("SKILL.md", &big)]).validate(&limits).is_err());
     }
 
     #[test]
@@ -872,7 +1134,15 @@ mod tests {
             ),
             tree("plain", &[("SKILL.md", "Just text")]),
         ];
-        let index = prepare(root.path(), &trees, SkillsMode::Index, true, false).unwrap();
+        let index = prepare(
+            root.path(),
+            &trees,
+            SkillsMode::Index,
+            true,
+            false,
+            &SkillLimits::DEFAULT,
+        )
+        .unwrap();
         let review = materialize(root.path(), &trees[0]).unwrap();
         let plain = materialize(root.path(), &trees[1]).unwrap();
         assert_eq!(
@@ -885,7 +1155,15 @@ mod tests {
         );
         assert!(index.mounts.is_empty());
 
-        let inline = prepare(root.path(), &trees, SkillsMode::Inline, true, false).unwrap();
+        let inline = prepare(
+            root.path(),
+            &trees,
+            SkillsMode::Inline,
+            true,
+            false,
+            &SkillLimits::DEFAULT,
+        )
+        .unwrap();
         assert_eq!(
             inline.blocks,
             [
@@ -899,7 +1177,15 @@ mod tests {
 
         // ファイルを読めない driver は index を指定しても inline で、展開もしない。
         let empty = tempfile::tempdir().unwrap();
-        let no_files = prepare(empty.path(), &trees, SkillsMode::Index, false, true).unwrap();
+        let no_files = prepare(
+            empty.path(),
+            &trees,
+            SkillsMode::Index,
+            false,
+            true,
+            &SkillLimits::DEFAULT,
+        )
+        .unwrap();
         assert_eq!(
             no_files.blocks,
             [
@@ -911,7 +1197,15 @@ mod tests {
         assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
 
         // 隔離実行では sandbox 内のパスを書き、該当 skill だけを bind する。
-        let sandboxed = prepare(root.path(), &trees, SkillsMode::Index, true, true).unwrap();
+        let sandboxed = prepare(
+            root.path(),
+            &trees,
+            SkillsMode::Index,
+            true,
+            true,
+            &SkillLimits::DEFAULT,
+        )
+        .unwrap();
         assert!(
             sandboxed.blocks[0]
                 .contains("- review: Review code — /run/kotoyose/skills/review/SKILL.md")
@@ -929,5 +1223,166 @@ mod tests {
                 },
             ]
         );
+    }
+    #[test]
+    fn binary_files_are_written_byte_for_byte_and_text_hashes_are_unchanged() {
+        let png = vec![0x89, b'P', b'N', b'G', 0, 0xff, 0xfe, 0];
+        let mut t = tree("demo", &[("SKILL.md", "main")]);
+        t.files
+            .insert("assets/logo.png".into(), SkillContent::Binary(png.clone()));
+        let root = tempfile::tempdir().unwrap();
+        let _cleanup = Cleanup(root.path().to_owned());
+        let target = materialize(root.path(), &t).unwrap();
+        assert_eq!(std::fs::read(target.join("assets/logo.png")).unwrap(), png);
+        assert_eq!(std::fs::read(target.join("SKILL.md")).unwrap(), b"main");
+        // 展開済みの再利用でも内容を検証する。
+        assert_eq!(materialize(root.path(), &t).unwrap(), target);
+        // テキストだけのツリーのハッシュは従来の定義 (パスと生のバイト) のまま。
+        let text = tree("a", &[("SKILL.md", "main"), ("references/x.md", "x")]);
+        let mut hasher = Sha256::new();
+        hasher.update(b"kotoyose-skill-tree/1\0");
+        for (path, content) in [("SKILL.md", "main"), ("references/x.md", "x")] {
+            hasher.update((path.len() as u64).to_be_bytes());
+            hasher.update(path.as_bytes());
+            hasher.update((content.len() as u64).to_be_bytes());
+            hasher.update(content.as_bytes());
+        }
+        assert_eq!(text.content_hash(), hex::encode(hasher.finalize())[..32]);
+    }
+
+    #[test]
+    fn configured_limits_apply_per_file_and_per_skill() {
+        let limits = SkillLimits {
+            file_bytes: SkillLimits::MIN_FILE_BYTES,
+            skill_bytes: 2 * SkillLimits::MIN_FILE_BYTES,
+        };
+        let block = |len: usize| SkillContent::Binary(vec![1; len]);
+        let mut t = tree("demo", &[("SKILL.md", "main")]);
+        t.files.insert("a.bin".into(), block(limits.file_bytes));
+        assert!(t.validate(&limits).is_ok());
+        t.files.insert("b.bin".into(), block(limits.file_bytes));
+        let error = t.validate(&limits).unwrap_err().to_string();
+        assert!(error.contains("total"), "{error}");
+        t.files.remove("b.bin");
+        t.files.insert("a.bin".into(), block(limits.file_bytes + 1));
+        assert!(t.validate(&limits).is_err());
+        // 既定より大きい上限なら通る。
+        let wide = SkillLimits {
+            file_bytes: 3 * 1024 * 1024,
+            skill_bytes: 8 * 1024 * 1024,
+        };
+        t.files.insert("a.bin".into(), block(3 * 1024 * 1024));
+        assert!(t.validate(&SkillLimits::DEFAULT).is_err());
+        assert!(t.validate(&wide).is_ok());
+        let root = tempfile::tempdir().unwrap();
+        let _cleanup = Cleanup(root.path().to_owned());
+        assert!(
+            prepare(
+                root.path(),
+                &[t.clone()],
+                SkillsMode::Index,
+                true,
+                false,
+                &SkillLimits::DEFAULT
+            )
+            .is_err()
+        );
+        assert!(prepare(root.path(), &[t], SkillsMode::Index, true, false, &wide).is_ok());
+    }
+
+    #[test]
+    fn skill_markdown_must_be_text() {
+        let mut t = tree("demo", &[("SKILL.md", "main")]);
+        t.files
+            .insert("SKILL.md".into(), SkillContent::Binary(vec![0xff]));
+        assert!(t.validate(&SkillLimits::DEFAULT).is_err());
+    }
+
+    #[test]
+    fn cached_skills_are_found_reloaded_and_renamed_by_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cache");
+        let _cleanup = Cleanup(root.clone());
+        let mut original = tree("demo", &[("SKILL.md", "main"), ("a/b.bin", "x")]);
+        original
+            .files
+            .insert("logo.png".into(), SkillContent::Binary(vec![0x89, 0xff, 0]));
+        let digest = original.content_hash();
+        assert!(!is_cached(&root, &digest));
+        materialize(&root, &original).unwrap();
+        assert!(is_cached(&root, &digest));
+        assert!(!is_cached(&root, "not-a-digest"));
+        let loaded = load_cached(&root, &digest, "demo", Some("d".into())).unwrap();
+        assert_eq!(loaded.files, original.files);
+        assert_eq!(loaded.description.as_deref(), Some("d"));
+        // 同じ内容を別の名前で呼ぶと、その名前でも展開される。
+        let renamed = load_cached(&root, &digest, "other", None).unwrap();
+        assert_eq!(renamed.name, "other");
+        assert!(root.join(&digest).join("other/SKILL.md").is_file());
+        // 未知のダイジェストと不正な名前。
+        assert!(load_cached(&root, &"0".repeat(32), "demo", None).is_err());
+        assert!(load_cached(&root, &digest, "../x", None).is_err());
+    }
+
+    #[test]
+    fn a_cached_entry_that_no_longer_matches_its_digest_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cache");
+        let _cleanup = Cleanup(root.clone());
+        let original = tree("demo", &[("SKILL.md", "main")]);
+        let digest = original.content_hash();
+        materialize(&root, &original).unwrap();
+        let file = root.join(&digest).join("demo/SKILL.md");
+        set_writable(&file, false).unwrap();
+        std::fs::write(&file, "tampered").unwrap();
+        assert!(load_cached(&root, &digest, "demo", None).is_err());
+    }
+
+    #[test]
+    fn the_cache_cap_evicts_the_least_recently_used_entries_and_keeps_the_pinned_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cache");
+        let _cleanup = Cleanup(root.clone());
+        let big = "x".repeat(10_000);
+        let trees: Vec<_> = (0..3)
+            .map(|i| tree("demo", &[("SKILL.md", &format!("{big}{i}"))]))
+            .collect();
+        for (i, t) in trees.iter().enumerate() {
+            materialize(&root, t).unwrap();
+            let marker = root.join(t.content_hash()).join(LAST_USED);
+            let old = SystemTime::now() - Duration::from_secs(1000 * (3 - i as u64));
+            std::fs::File::options()
+                .write(true)
+                .open(&marker)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        let digests: Vec<_> = trees.iter().map(SkillTree::content_hash).collect();
+        // 3 件で約 30 KB。20 KB に収めると最も古い 1 件だけが消える。
+        assert_eq!(enforce_cache_cap(&root, 25_000, &[]), 1);
+        assert!(!root.join(&digests[0]).exists());
+        assert!(root.join(&digests[1]).exists() && root.join(&digests[2]).exists());
+        // 固定した項目は上限を超えていても消さない。
+        assert_eq!(enforce_cache_cap(&root, 0, &[&digests[1], &digests[2]]), 0);
+    }
+
+    #[test]
+    fn gc_removes_stale_incoming_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cache");
+        std::fs::create_dir_all(root.join(INCOMING_DIR)).unwrap();
+        let stale = root.join(INCOMING_DIR).join("old.part");
+        let fresh = root.join(INCOMING_DIR).join("new.part");
+        std::fs::write(&stale, b"x").unwrap();
+        std::fs::write(&fresh, b"x").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3 * 24 * 3600))
+            .unwrap();
+        gc(&root, CACHE_MAX_AGE);
+        assert!(!stale.exists() && fresh.exists());
     }
 }

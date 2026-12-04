@@ -7,6 +7,22 @@
 // It returns a promise, so tests can `await node.fire("click")` and see async handlers finish.
 // Queries match tag names only: `querySelectorAll("button")`, `closest("a, button")`.
 
+/** ブラウザの NodeList 互換オブジェクト。Array 専用メソッド (.find / .filter / .map 等) は持たない。 */
+export class FakeNodeList {
+  constructor(items) {
+    this._items = items;
+    this.length = items.length;
+    for (let i = 0; i < items.length; i += 1) this[i] = items[i];
+  }
+
+  item(index) { return this._items[index] ?? null; }
+  forEach(callback, thisArg) { this._items.forEach(callback, thisArg); }
+  entries() { return this._items.entries(); }
+  keys() { return this._items.keys(); }
+  values() { return this._items.values(); }
+  [Symbol.iterator]() { return this._items[Symbol.iterator](); }
+}
+
 /** A text node: an element with tag "#text" whose `text` is its content. */
 function textNode(text) {
   return Object.assign(new FakeElement("#text"), { text: String(text) });
@@ -26,9 +42,18 @@ function classList() {
   };
 }
 
+function listenerKey(name, options) {
+  return (typeof options === "boolean" ? options : options?.capture) ? `capture:${name}` : name;
+}
+
+function removeListener(listeners, key, callback) {
+  if (listeners[key]) listeners[key] = listeners[key].filter((item) => item !== callback);
+}
+
 export class FakeElement {
   constructor(tag) {
     this.tag = tag;
+    this.tagName = String(tag).toUpperCase();
     this.attributes = {};
     this.children = [];
     this.listeners = {};
@@ -103,27 +128,41 @@ export class FakeElement {
 
   focus() { globalThis.document.activeElement = this; }
   click() { return this.fire("click"); }
-  addEventListener(name, callback) { (this.listeners[name] ??= []).push(callback); }
+  addEventListener(name, callback, options) {
+    (this.listeners[listenerKey(name, options)] ??= []).push(callback);
+  }
 
-  removeEventListener(name, callback) {
-    if (this.listeners[name]) this.listeners[name] = this.listeners[name].filter((item) => item !== callback);
+  removeEventListener(name, callback, options) {
+    removeListener(this.listeners, listenerKey(name, options), callback);
   }
 
   dispatchEvent(event) { return this.fire(event.type, event); }
 
   async fire(name, event = {}) {
-    await Promise.all((this.listeners[name] || []).slice().map((callback) => callback(event)));
-    if (event.bubbles && !event.stopped && !event.cancelBubble) await this.parent?.fire(name, event);
+    const path = [this];
+    for (let parent = this.parent; parent; parent = parent.parent) path.push(parent);
+    const run = (node, key) => Promise.all((node.listeners[key] || []).slice().map((callback) => callback(event)));
+    const stopped = () => event.stopped || event.cancelBubble;
+    for (const node of [...path].reverse()) {
+      for (const callback of (node.listeners[`capture:${name}`] ?? []).slice()) await callback(event);
+      if (stopped()) return;
+    }
+    for (const node of path) {
+      await run(node, name);
+      if (stopped() || !event.bubbles) return;
+    }
+  }
+
+  /** テスト用の配列返却ヘルパ。本番コードが使う querySelectorAll は NodeList 互換を返す。 */
+  all(tag) {
+    return this.children.flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.all(tag)]);
   }
 
   querySelectorAll(tag) {
-    return this.children.flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag)]);
+    return new FakeNodeList(this.all(tag));
   }
 
-  querySelector(tag) { return this.querySelectorAll(tag)[0] ?? null; }
-
-  /** Same as querySelectorAll (a shorter name some tests use). */
-  all(tag) { return this.querySelectorAll(tag); }
+  querySelector(tag) { return this.all(tag)[0] ?? null; }
 
   closest(selector) {
     const tags = selector.split(",").map((part) => part.trim());
@@ -147,12 +186,12 @@ export function installFakeDom({ window = {} } = {}) {
     createElement: (tag) => new FakeElement(tag),
     createElementNS: (_ns, tag) => new FakeElement(tag),
     createTextNode: (text) => textNode(text),
-    addEventListener: (name, callback) => { (listeners[name] ??= []).push(callback); },
-    removeEventListener: (name, callback) => {
-      if (listeners[name]) listeners[name] = listeners[name].filter((item) => item !== callback);
-    },
+    addEventListener: (name, callback, options) => { (listeners[listenerKey(name, options)] ??= []).push(callback); },
+    removeEventListener: (name, callback, options) => removeListener(listeners, listenerKey(name, options), callback),
     /** Run the document-level listeners (Esc on the side peek, …). */
     fire: async (name, event = {}) => {
+      for (const callback of (listeners[`capture:${name}`] ?? []).slice()) await callback(event);
+      if (event.stopped || event.cancelBubble) return;
       await Promise.all((listeners[name] || []).slice().map((callback) => callback(event)));
     },
     querySelector: () => null,

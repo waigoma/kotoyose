@@ -1,13 +1,15 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::routing::{delete, get, post, put};
+use axum::extract::DefaultBodyLimit;
+use axum::routing::{MethodRouter, delete, get, post, put};
 use tower_http::trace::TraceLayer;
 
 use crate::console;
 use crate::routes::{
-    admin_api, admin_crud, admin_library, admin_login, admin_mcp, admin_providers, chat, children,
-    declaration_bump, health, sessions, sessions_continue,
+    admin_api, admin_components, admin_crud, admin_library, admin_login, admin_mcp,
+    admin_providers, admin_skill_limits, admin_sources, chat, children, declaration_bump, folders,
+    health, mcp_server, projects, session_settings, sessions, sessions_continue, tags,
 };
 use crate::state::AppState;
 
@@ -34,12 +36,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/admin/ui/console/{version}/{*path}",
             get(console::console_asset),
         )
-        .route("/admin/sessions/title", put(sessions::put_session_title))
-        .route("/admin/sessions", get(sessions::list_admin_sessions))
         .route(
-            "/admin/sessions/{*conversation_key}",
-            get(sessions::admin_session_detail),
+            "/admin/sessions/settings",
+            admin_session().put(session_settings::put_session_settings),
         )
+        .route(
+            "/admin/sessions/title",
+            admin_session().put(sessions::put_session_title),
+        )
+        .route("/admin/sessions", get(sessions::list_admin_sessions))
+        .route("/admin/sessions/{*conversation_key}", admin_session())
         .route("/admin/interactions", get(sessions::list_interactions))
         .route(
             "/admin/interactions/{id}",
@@ -81,15 +87,31 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             delete(admin_api::delete_declaration),
         )
         .route("/admin/machine", get(admin_api::machine))
+        .route(
+            "/v1/mcp",
+            post(mcp_server::post).get(mcp_server::method_not_allowed),
+        )
         .route("/v1/chat/completions", post(chat::client))
         .route("/admin/chat/completions", post(chat::admin))
+        .route("/admin/chat/turns", get(crate::routes::turns::list))
+        .route(
+            "/admin/chat/turns/{turn_id}/events",
+            get(crate::routes::turns::events),
+        )
+        .route(
+            "/admin/chat/turns/{turn_id}/cancel",
+            post(crate::routes::turns::cancel),
+        )
         .route("/v1/chat/approvals/{id}", post(chat::client_approval))
         .route("/admin/chat/approvals/{id}", post(chat::admin_approval))
         .route("/v1/sessions/continue", post(sessions_continue::client))
-        .route("/admin/sessions/continue", post(sessions_continue::admin))
+        .route(
+            "/admin/sessions/continue",
+            admin_session().post(sessions_continue::admin),
+        )
         .route(
             "/admin/sessions/handoff-preview",
-            post(sessions_continue::preview),
+            admin_session().post(sessions_continue::preview),
         )
         .route("/child/ws", get(children::websocket))
         .route("/admin/children", get(children::list))
@@ -140,8 +162,44 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(admin_providers::settings).put(admin_providers::put_settings),
         )
         .route(
+            "/admin/settings/skill-limits",
+            get(admin_skill_limits::get).put(admin_skill_limits::put),
+        )
+        .route(
             "/admin/settings/provider-order",
             put(admin_providers::put_settings),
+        )
+        .route("/admin/models", get(admin_crud::models))
+        .route("/admin/models/refresh", post(crate::model_listing::refresh))
+        .route(
+            "/admin/models/{model_ref}",
+            get(admin_crud::get_model)
+                .put(admin_crud::put_model)
+                .delete(admin_crud::delete_model),
+        )
+        .route("/admin/toolsets", get(admin_crud::toolsets))
+        .route(
+            "/admin/toolsets/{name}",
+            put(admin_crud::put_toolset).delete(admin_crud::delete_toolset),
+        )
+        .route("/admin/components/catalog", get(admin_components::catalog))
+        .route("/admin/places", get(admin_crud::places))
+        .route(
+            "/admin/places/{name}",
+            put(admin_crud::put_place).delete(admin_crud::delete_place),
+        )
+        // 同じ位置のパラメータは `{name}` に揃える (ルータはパラメータ名の衝突を拒否する)。
+        .route(
+            "/admin/places/{name}/folders",
+            get(folders::list).post(folders::create),
+        )
+        .route("/admin/places/{name}/folders/recent", get(folders::recent))
+        .route("/admin/tags", get(tags::list))
+        .route("/admin/tags/{kind}/{name}", put(tags::put))
+        .route("/admin/projects", get(projects::list))
+        .route(
+            "/admin/projects/{name}",
+            put(projects::put).delete(projects::delete),
         )
         .route("/admin/aliases", get(admin_crud::aliases))
         .route(
@@ -152,6 +210,28 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/admin/pools/{name}",
             put(admin_crud::put_pool).delete(admin_crud::delete_pool),
+        )
+        .route(
+            "/admin/sources",
+            get(admin_sources::list).post(admin_sources::install),
+        )
+        .route("/admin/sources/catalog", post(admin_sources::catalog))
+        .route("/admin/sources/preview", post(admin_sources::preview))
+        .route("/admin/sources/check", post(admin_sources::check_all))
+        .route("/admin/sources/{id}", delete(admin_sources::forget))
+        .route("/admin/sources/{id}/update", post(admin_sources::update))
+        .route("/admin/sources/{id}/check", post(admin_sources::check))
+        .route(
+            "/admin/sources/{id}/drafts/{draft}/enable",
+            post(admin_sources::enable_draft),
+        )
+        .route(
+            "/admin/sources/{id}/drafts/{draft}",
+            delete(admin_sources::discard_draft),
+        )
+        .route(
+            "/admin/mcp-origins/{name}",
+            put(admin_sources::put_origin).delete(admin_sources::delete_origin),
         )
         .route("/admin/mcps", get(admin_mcp::list))
         .route(
@@ -176,12 +256,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/admin/prompts", get(admin_library::prompts))
         .route(
             "/admin/prompts/{name}",
-            put(admin_library::put_prompt).delete(admin_library::delete_prompt),
+            put(admin_library::put_prompt)
+                .delete(admin_library::delete_prompt)
+                .layer(library_body_limit()),
         )
         .route("/admin/skills", get(admin_library::skills))
         .route(
             "/admin/skills/{name}",
-            put(admin_library::put_skill).delete(admin_library::delete_skill),
+            put(admin_library::put_skill)
+                .delete(admin_library::delete_skill)
+                .layer(library_body_limit()),
         )
         .route("/admin/library/{kind}", get(admin_library::list))
         .route(
@@ -190,7 +274,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/admin/library/{kind}/{name}/content",
-            put(admin_library::put_content),
+            put(admin_library::put_content).layer(library_body_limit()),
         )
         .route(
             "/admin/library/{kind}/{name}/import",
@@ -204,8 +288,19 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/admin/library/skills/{name}/files/{*path}",
             get(admin_library::get_file)
                 .put(admin_library::put_file)
-                .delete(admin_library::delete_file),
+                .delete(admin_library::delete_file)
+                .layer(library_body_limit()),
         )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// Library の本文・ファイルを書く API の本文上限。設定で上げられる 1 ファイルの最大値に合わせる。
+/// 実際の上限は設定値で検証し、これは JSON のエスケープ分も含めて受け取れるようにするためのもの。
+fn library_body_limit() -> DefaultBodyLimit {
+    DefaultBodyLimit::max(2 * kotoyose_domain::SkillLimits::MAX_FILE_BYTES + 64 * 1024)
+}
+
+fn admin_session() -> MethodRouter<Arc<AppState>> {
+    get(sessions::admin_session_detail).delete(sessions::delete_admin_session)
 }

@@ -61,7 +61,6 @@ export function confirmButton({
 export function deleteControl({ label, onDelete, setBusy, status, backHash, onDeleted = null }) {
   return confirmButton({
     label,
-    confirmLabel: "Confirm delete",
     status,
     setBusy,
     onConfirm: async () => {

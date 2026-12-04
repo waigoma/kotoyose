@@ -1,94 +1,10 @@
+import { api } from "../../core/api.js";
 import { el, svgEl } from "../../core/dom.js";
 import { errorLine } from "../../components/states.js";
-import { pathPicker } from "../../components/path-picker.js";
-import { aliasInfo, pickInitialModel, savePreferredModel, availableModels } from "./helpers.js";
+import { mountSelectionRow } from "./composer-row.js";
+import { selectionInfo, savePreferredModel } from "./helpers.js";
 import { formatBytes, readAttachments } from "./attachments.js";
-
-const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
-
-function buildModelSelect(chat) {
-  const { config } = chat;
-  const { models, pools, all } = availableModels(config);
-  const select = el("select", { class: "input chat-model-select", "aria-label": "Model" });
-  if (models.length) {
-    const group = el("optgroup", { label: "Aliases" });
-    for (const name of models) {
-      const info = aliasInfo(config, name);
-      const suffix = [info.driver, info.on && info.on !== "local" ? info.on : null].filter(Boolean).join(" · ");
-      group.append(el("option", { value: name }, suffix ? `${name} (${suffix})` : name));
-    }
-    select.append(group);
-  }
-  if (pools.length) {
-    const group = el("optgroup", { label: "Combos" });
-    for (const name of pools) {
-      group.append(el("option", { value: name }, `${name} (combo)`));
-    }
-    select.append(group);
-  }
-  if (!all.length) {
-    select.append(el("option", { value: "" }, "No aliases configured"));
-    select.disabled = true;
-  } else {
-    select.value = pickInitialModel(config, chat.turns);
-  }
-  return select;
-}
-
-/** The Options toggle and the bar it reveals (cwd, reasoning effort); installs `chat.syncCwdControls`. */
-function buildOptions(chat) {
-  const { config } = chat;
-  const toggle = el("button", {
-    type: "button", class: "btn btn-sm", "aria-expanded": "false", "aria-controls": "chat-options-bar",
-  }, "Options");
-  const cwdSlot = el("div", { class: "chat-cwd-slot" });
-  const effortSelect = el("select", { class: "input", "aria-label": "Reasoning effort" },
-    el("option", { value: "" }, "Default effort"),
-    ...EFFORT_LEVELS.map((lvl) => el("option", { value: lvl }, lvl)));
-  effortSelect.addEventListener("change", () => { chat.effortValue = effortSelect.value; });
-
-  const bar = el("div", { class: "chat-options", id: "chat-options-bar", hidden: true },
-    el("label", { class: "field chat-opt-cwd" }, el("span", { class: "field-label" }, "Working directory (cwd)"), cwdSlot),
-    el("label", { class: "field chat-opt-effort" }, el("span", { class: "field-label" }, "Reasoning effort"), effortSelect));
-
-  toggle.addEventListener("click", () => {
-    bar.hidden = !bar.hidden;
-    toggle.setAttribute("aria-expanded", String(!bar.hidden));
-  });
-
-  chat.syncCwdControls = function() {
-    const info = aliasInfo(config, chat.modelSelect.value);
-    const preset = info.preset;
-    const isChild = typeof info.on === "string" && info.on.startsWith("child:");
-    const roots = Array.isArray(preset?.cwd_allowed_roots) ? preset.cwd_allowed_roots : [];
-    const input = el("input", {
-      class: "input input-mono",
-      type: "text",
-      value: chat.cwdValue,
-      placeholder: isChild ? (roots[0] || "Child workspace path…") : (preset?.cwd || "Default working directory"),
-      "aria-label": "Working directory",
-    });
-    input.addEventListener("input", () => { chat.cwdValue = input.value; });
-    const chips = roots.length
-      ? el("div", { class: "chips chat-root-chips" }, roots.map((root) => {
-        const chip = el("button", { type: "button", class: "btn btn-sm" }, root);
-        chip.addEventListener("click", () => {
-          chat.cwdValue = root;
-          input.value = root;
-        });
-        return chip;
-      }))
-      : null;
-    const control = !isChild && info.kind === "model"
-      ? pathPicker(input, { directories: true, start: preset?.cwd || "" })
-      : input;
-    const note = preset && preset.allow_cwd_override === false
-      ? el("span", { class: "hint" }, "cwd override is disabled on this alias.")
-      : null;
-    cwdSlot.replaceChildren(...[control, chips, note].filter(Boolean));
-  };
-  return { toggle, bar };
-}
+import { settingsPatch, validateSelection } from "./selection/selection-model.js";
 
 function attachmentChip(chat, item, idx) {
   const remove = el("button", {
@@ -108,7 +24,6 @@ function attachmentChip(chat, item, idx) {
 
 /** The attach button, the file input, the attachment list; installs `chat.renderAttachments` and returns `addFiles` for paste / drop. */
 function buildAttachments(chat) {
-  const { config } = chat;
   const list = el("div", { class: "chat-attachments", hidden: true });
   const fileInput = el("input", { type: "file", multiple: true, hidden: true, "aria-label": "Attach files" });
   const button = el("button", { type: "button", class: "btn btn-sm chat-attach-btn", "aria-label": "Attach files", title: "Attach files" },
@@ -123,7 +38,7 @@ function buildAttachments(chat) {
       list.replaceChildren();
       return;
     }
-    const info = aliasInfo(config, chat.modelSelect.value);
+    const info = selectionInfo(chat);
     const hasUnsupportedImage = !info.supportsImages && chat.attachments.some((item) => item.kind === "image");
     const chips = chat.attachments.map((item, idx) => attachmentChip(chat, item, idx));
     const warn = hasUnsupportedImage
@@ -148,36 +63,62 @@ function buildAttachments(chat) {
 
 /** The message box and Send / Stop button; installs `chat.textarea` and `chat.syncSendButton`. */
 function buildMessageInput(chat, addFiles) {
-  const { config } = chat;
   chat.textarea = el("textarea", {
     class: "input chat-input",
     rows: 2,
-    placeholder: "Message… (Enter to send, Shift+Enter for newline)",
+    placeholder: "Message…",
+    title: "Enter to send, Shift+Enter for a new line",
     "aria-label": "Message",
   });
-  const sendBtn = el("button", { type: "submit", class: "btn btn-primary chat-send-btn" }, "Send");
+  // The box grows with its text up to 40% of the window, then scrolls; an empty box returns to its CSS height.
+  chat.fitTextarea = () => {
+    const { style } = chat.textarea;
+    if (!style) return;
+    style.height = "";
+    if (!chat.textarea.value) return;
+    style.height = "auto";
+    const limit = Math.round((globalThis.innerHeight || 800) * 0.4);
+    if (chat.textarea.scrollHeight) style.height = `${Math.min(chat.textarea.scrollHeight, limit)}px`;
+  };
+  const sendBtn = el("button", { type: "submit", class: "btn btn-primary chat-send-btn" }, "↑");
+
+  // Why Send is blocked: a small tab on the box's top edge, so the box keeps its height.
+  const reasonLine = el("p", { class: "chat-composer-tab", role: "status", hidden: true });
 
   chat.syncSendButton = function() {
-    if (chat.streaming) {
-      sendBtn.textContent = "Stop";
-      sendBtn.className = "btn btn-quiet-danger chat-send-btn";
-      sendBtn.disabled = false;
+    const reason = validateSelection(chat.selection, chat.catalog)[0] ?? "";
+    reasonLine.textContent = reason;
+    // An open picker is where the reason gets fixed, so the tab steps aside meanwhile.
+    reasonLine.hidden = Boolean(chat.loadingSelection || !reason || chat.selectionPopupOpen);
+    reasonLine.title = reason;
+    const action = chat.isStreaming?.() ? (chat.isStopping?.() ? "Stopping" : "Stop")
+      : chat.shouldForkOnSend?.() ? "Fork & send" : "Send";
+    sendBtn.setAttribute("aria-label", action);
+    sendBtn.setAttribute("title", action);
+    if (chat.forking) {
+      sendBtn.textContent = "↑";
+      sendBtn.className = "btn btn-primary chat-send-btn";
+      sendBtn.disabled = true;
       return;
     }
-    const info = aliasInfo(config, chat.modelSelect.value);
+    if (chat.isStreaming?.()) {
+      const stopping = Boolean(chat.isStopping?.());
+      sendBtn.textContent = "■";
+      sendBtn.className = "btn btn-danger chat-send-btn";
+      sendBtn.disabled = stopping;
+      return;
+    }
+    const info = selectionInfo(chat);
     const blockedByImage = !info.supportsImages && chat.attachments.some((item) => item.kind === "image");
     const hasContent = Boolean(chat.textarea.value.trim() || chat.attachments.length);
-    sendBtn.textContent = chat.shouldForkOnSend() ? "Fork & Send" : "Send";
+    sendBtn.textContent = "↑";
     sendBtn.className = "btn btn-primary chat-send-btn";
-    sendBtn.disabled = !chat.modelSelect.value || !hasContent || blockedByImage || Boolean(chat.forkBlockedReason);
+    sendBtn.disabled = Boolean(chat.deleting || chat.loadingSelection) || !chat.requestModel() || Boolean(reason) || !hasContent || blockedByImage || chat.forkBlockedReason != null;
   };
 
   chat.textarea.addEventListener("input", () => {
     chat.syncSendButton();
-    if (chat.textarea.style) {
-      chat.textarea.style.height = "auto";
-      if (chat.textarea.scrollHeight) chat.textarea.style.height = `${Math.min(chat.textarea.scrollHeight, 220)}px`;
-    }
+    chat.fitTextarea();
   });
 
   chat.textarea.addEventListener("paste", (event) => {
@@ -191,13 +132,13 @@ function buildMessageInput(chat, addFiles) {
   chat.textarea.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      if (!chat.streaming && !sendBtn.disabled) void chat.submitMessage();
+      if (!chat.isStreaming?.() && !sendBtn.disabled) void chat.submitMessage();
     }
   });
-  return sendBtn;
+  return { sendBtn, reasonLine };
 }
 
-function wireComposerForm(chat, addFiles) {
+function wireComposerForm(chat, addFiles, sendBtn) {
   chat.composerForm.addEventListener("dragover", (event) => { event.preventDefault(); });
   chat.composerForm.addEventListener("drop", (event) => {
     event.preventDefault();
@@ -205,35 +146,86 @@ function wireComposerForm(chat, addFiles) {
   });
   chat.composerForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (chat.streaming) {
-      chat.activeAbort?.abort();
+    if (chat.isStreaming?.()) {
+      if (!chat.isStopping?.() && !chat.forking) void chat.stopStream?.();
       return;
     }
-    void chat.submitMessage();
-  });
-  chat.modelSelect.addEventListener("change", () => {
-    savePreferredModel(chat.modelSelect.value);
-    chat.syncCwdControls();
-    chat.renderAttachments();
-    void chat.syncHandoffBanner();
-    chat.syncSendButton();
+    if (!sendBtn.disabled) void chat.submitMessage();
   });
 }
 
 export function mountComposer(chat) {
-  chat.modelSelect = buildModelSelect(chat);
-  const options = buildOptions(chat);
+  let pendingSave = Promise.resolve();
+  let saveRevision = 0;
+  let settingsSaveError = null;
+  let savedSettings;
+  chat.resetSettingsBaseline = (selection = chat.selection) => { savedSettings = settingsPatch(selection); };
+  function applySelection(selection, onlyField = null) {
+    const fields = settingsPatch(selection);
+    const current = settingsPatch(chat.selection);
+    // The connection is not saved with the settings here: the server stores the one each turn asks for, so a reopened
+    // conversation resumes on what it ran with. It is compared apart.
+    if (!onlyField && selection.alias === chat.selection.alias && selection.connection === chat.selection.connection
+      && Object.keys(fields).every((key) => fields[key] === current[key])) return;
+    const key = chat.conversationKey;
+    const baseline = savedSettings ??= current;
+    chat.selection = selection;
+    if (key) savePreferredModel(selection.mode === "alias" ? selection.alias : selection.model);
+    chat.syncSelectionRow();
+    chat.updateHeader();
+    chat.renderAttachments();
+    void chat.syncHandoffBanner();
+    chat.syncSendButton();
+
+    if (!key) return;
+    const revision = ++saveRevision;
+    const save = pendingSave.then(async () => {
+      try {
+        const changes = Object.fromEntries(Object.entries(fields).filter(([field, value]) => (!onlyField || field === onlyField) && baseline[field] !== value));
+        if (!Object.keys(changes).length) return true;
+        await api.putSessionSettings({ conversation_key: key, ...changes });
+        Object.assign(baseline, changes);
+        if (settingsSaveError && chat.isAlive() && chat.conversationKey === key && revision === saveRevision) {
+          settingsSaveError.remove();
+          settingsSaveError = null;
+        }
+        return true;
+      } catch (err) {
+        if (onlyField) {
+          if (chat.isAlive() && chat.conversationKey === key && revision === saveRevision) {
+            chat.selection = { ...chat.selection, [onlyField]: baseline[onlyField] };
+            chat.syncSelectionRow();
+          }
+          throw err;
+        }
+        if (!chat.isAlive() || chat.conversationKey !== key || revision !== saveRevision) return;
+        settingsSaveError?.remove();
+        settingsSaveError = errorLine(err.message);
+        chat.errorArea.append(settingsSaveError);
+        return false;
+      }
+    });
+    pendingSave = save.catch(() => {});
+    return save;
+  }
+  chat.moveToProject = (project) => applySelection({ ...chat.selection, project }, "project");
   const attachments = buildAttachments(chat);
-  const sendBtn = buildMessageInput(chat, attachments.addFiles);
+  const { sendBtn, reasonLine } = buildMessageInput(chat, attachments.addFiles);
+  const { top, row } = mountSelectionRow(chat, (selection) => applySelection(selection), {
+    attach: attachments.button, send: sendBtn,
+    onPopup: (open) => {
+      chat.selectionPopupOpen = open;
+      chat.syncSendButton();
+    },
+  });
 
   chat.composerForm = el("form", { class: "chat-composer" },
-    options.bar,
     el("div", { class: "chat-composer-box" },
+      reasonLine,
       attachments.list,
       attachments.fileInput,
+      top,
       chat.textarea,
-      el("div", { class: "chat-composer-bar" },
-        el("div", { class: "chat-composer-tools" }, attachments.button, chat.modelSelect, options.toggle),
-        sendBtn)));
-  wireComposerForm(chat, attachments.addFiles);
+      row));
+  wireComposerForm(chat, attachments.addFiles, sendBtn);
 }

@@ -9,9 +9,11 @@ import { SAVED, entityForm, entityHash, entityPage } from "../../components/enti
 import { checkGroup, field, fieldGroup, formSection, selectInput, textInput } from "../../components/form.js";
 import { CREDENTIAL_KEYS, kvEditor, looksSecret } from "../../components/kv-editor.js";
 import { listEditor } from "../../components/list-editor.js";
+import { loadTagsByName, tagsField } from "../../components/tags-field.js";
 import { pathText } from "../../components/list.js";
 import { errorLine, notice } from "../../components/states.js";
 import { usageSection } from "../../components/used-by.js";
+import { createMcpDraftsSlot, installedFromSection, loadSourcesData, sourceChip } from "../sources/badges.js";
 import { beginPage, checkAllSlot, chipSlot, errorSlot, lastCheckedSlot, loadStatus, refreshStatus, rowRefreshSlot } from "./status.js";
 
 export const mcpHash = (name) => entityHash("mcps", name);
@@ -270,9 +272,10 @@ function renameMessage(result, name) {
     : `Renamed to ${name}. No alias referred to it.`;
 }
 
-/** The editor panel of one server (or a new one). */
-function editor({ context, name, isNew, server, secrets }) {
+/** The editor panel of one server (or a new one). `tags` is the loaded tag list of the kind (loadTagsByName). */
+function editor({ main, context, name, isNew, server, secrets, tags, getSourcesData, sourcesPromise }) {
   const { config, refresh } = context;
+  const tagList = tagsField("mcp", isNew ? null : name, isNew ? [] : (tags.byName?.[name] ?? []), { error: tags.error });
   const flash = flashes.get(name) || null;
   flashes.delete(name);
   // The saved name; it changes when a rename succeeded but saving the rest did not.
@@ -288,6 +291,7 @@ function editor({ context, name, isNew, server, secrets }) {
       if (isNew) {
         await api.putMcp(target, body);
         refreshStatus([target]);
+        await tagList.save(target);
         return { hash: mcpHash(target) };
       }
       // Rename first (it also rewrites the aliases that use the server), then save the rest under the new name.
@@ -308,17 +312,46 @@ function editor({ context, name, isNew, server, secrets }) {
         failure.cause = error;
         throw failure;
       }
-      refreshStatus([current]);
-      if (renamed) {
-        flashes.set(current, renameMessage(renamed, current));
-        return { hash: mcpHash(current) };
+      // After a rename the tags follow the new name; a failed tag save keeps the server, and this panel, on `current`.
+      try {
+        await tagList.save(current);
+      } catch (error) {
+        if (renamed) throw new Error(`${renameMessage(renamed, current)} ${error.message}`);
+        throw error;
       }
+      refreshStatus([current]);
+      if (renamed) flashes.set(current, renameMessage(renamed, current));
+      // The server was renamed now or by an earlier save whose tag save failed: the panel moves to the new name.
+      if (current !== name) return { hash: mcpHash(current) };
       return { refresh: SAVED };
     } catch (error) {
       controls.showValueAlert(error.cause || error);
       throw error;
     }
   };
+  const installedFromSlot = isNew ? null : el("div", { class: "mcp-slot" });
+  const renderInstalledFrom = (data) => {
+    if (!installedFromSlot || !data) return;
+    const sourceView = data.lookup("mcps", name);
+    installedFromSlot.replaceChildren(installedFromSection({
+      name,
+      view: sourceView,
+      source: sourceView ? data.sourceFor(sourceView) : null,
+      secrets,
+      onSaved: () => refresh(),
+    }));
+  };
+  if (installedFromSlot) {
+    const initial = getSourcesData();
+    if (initial.loaded) {
+      renderInstalledFrom(initial.data);
+    } else {
+      sourcesPromise.then((data) => {
+        if (!main.isConnected) return;
+        renderInstalledFrom(data);
+      });
+    }
+  }
   const editorForm = entityForm({
     name: isNew ? null : name,
     renamable: true,
@@ -330,8 +363,10 @@ function editor({ context, name, isNew, server, secrets }) {
     requireChanges: true,
     sections: [
       controls.groups,
+      tagList.node,
       checkSection(controls, () => current),
       isNew ? null : secretsSection({ name, config, secrets, isDirty: () => isDirty(), refresh }),
+      installedFromSlot,
       isNew ? null : usageSection(config, "mcps", name, { singular: "server" }),
     ],
     back: "#/mcps",
@@ -347,6 +382,32 @@ export async function renderMcps(main, context) {
   const { config } = context;
   beginPage(Object.keys(config.mcps || {}));
   loadStatus();
+  const tags = await loadTagsByName("mcp");
+  if (!main.isConnected) return;
+  const sourceSlots = new Map();
+  const draftsSlot = createMcpDraftsSlot({ initialSources: [], refresh: context.refresh, main });
+  let sourcesLoaded = false;
+  let sourcesData = null;
+  const sourcesPromise = loadSourcesData().then((data) => {
+    sourcesLoaded = true;
+    sourcesData = data;
+    if (!main.isConnected || !data) return data;
+    for (const [name, slot] of sourceSlots) {
+      const chip = sourceChip(data.lookup("mcps", name));
+      slot.replaceChildren(...(chip ? [chip] : []));
+    }
+    draftsSlot.setSources(data.sources);
+    return data;
+  });
+  const sourceChipSlot = (name) => {
+    const slot = el("span", { class: "mcp-slot" });
+    sourceSlots.set(name, slot);
+    if (sourcesLoaded && sourcesData) {
+      const chip = sourceChip(sourcesData.lookup("mcps", name));
+      if (chip) slot.replaceChildren(chip);
+    }
+    return slot;
+  };
   await entityPage(main, context, {
     route: "mcps",
     title: "MCPs",
@@ -358,17 +419,36 @@ export async function renderMcps(main, context) {
     listLabel: "MCP servers list",
     emptyText: "No MCP servers yet.",
     emptyAction: true,
+    tagKind: "mcp",
+    tagsByName: tags.byName,
     defaults: { type: "stdio" },
     headerActions: [checkAllSlot()],
     listActions: [lastCheckedSlot()],
+    extra: draftsSlot.node,
     row: (name, server) => ({
       sub: el("span", { class: "mcp-sub" }, pathText(target(server)), errorSlot(name)),
-      meta: [transportChip(server), secretsChip(valueViews(config, name)), chipSlot(name), rowRefreshSlot(name)],
+      meta: [
+        sourceChipSlot(name),
+        transportChip(server),
+        secretsChip(valueViews(config, name)),
+        chipSlot(name),
+        rowRefreshSlot(name),
+      ],
     }),
     badge: (name, server) => el("span", { class: "row-status" }, transportChip(server), chipSlot(name)),
     editor: async ({ name, isNew, value }) => {
       const secrets = await loadSecrets();
-      return editor({ context, name, isNew, server: value, secrets });
+      return editor({
+        main,
+        context,
+        name,
+        isNew,
+        server: value,
+        secrets,
+        tags,
+        getSourcesData: () => ({ loaded: sourcesLoaded, data: sourcesData }),
+        sourcesPromise,
+      });
     },
   });
 }

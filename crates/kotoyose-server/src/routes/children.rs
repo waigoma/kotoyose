@@ -274,7 +274,7 @@ async fn ingest_batches(
             }
             let id = state.sessions.record_received(kotoyose_storage::InteractionRecord {
                 conversation_key: Some(key), runtime_session_id: Some(turn.session_id),
-                provider: turn.source_kind, model: turn.model, source: Some(format!("child:{child}")),
+                provider: Some(turn.source_kind), model: turn.model, source: Some(format!("child:{child}")),
                 prompt, received_at: turn.received_at,
                 metadata: json!({"session_title":turn.session_title,"is_subagent":turn.is_subagent,"completed_at":turn.completed_at}),
                 ..Default::default()

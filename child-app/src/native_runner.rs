@@ -1,9 +1,13 @@
 //! mTLS の既存 mux に接続する、プロセスを持たない Rust runner。
 mod collect;
 pub(crate) mod declarations;
+mod events;
+mod folders;
 mod instructions;
 mod login;
 pub(crate) mod official;
+mod skill_cache;
+mod turn_request;
 #[cfg(any(windows, test))]
 mod windows;
 
@@ -15,13 +19,10 @@ use crate::{
     state::{self, InstallSource, Policy, Settings},
 };
 use anyhow::{Context, Result, bail, ensure};
+use events::event_frame;
 use futures_util::StreamExt;
-use kotoyose_domain::{ApprovalMode, AuthConfig, Surface, TurnEvent};
 use kotoyose_protocol::{ProviderDeclaration, StatusOperation, parse_declaration};
-use kotoyose_runtime::{
-    AcpDriver, AgentDriver, ApprovalRegistry, ClaudeDriver, CodexDriver, OpenAiDriver,
-    RuntimeDispatcher, TurnApprovals, TurnRequest, installer, isolation,
-};
+use kotoyose_runtime::{ApprovalRegistry, RuntimeDispatcher, TurnApprovals, installer, isolation};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -33,6 +34,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     task::JoinSet,
 };
+use turn_request::resolve_turn;
 
 pub(crate) fn is_default() -> bool {
     true
@@ -50,6 +52,8 @@ pub(crate) fn features(platform: &str, app_update: bool) -> Vec<&'static str> {
         "session-collect/1",
         "local-llm/1",
         kotoyose_protocol::SKILL_FOLDERS_FEATURE,
+        kotoyose_protocol::SKILL_CACHE_FEATURE,
+        kotoyose_protocol::FOLDERS_FEATURE,
     ];
     if platform == "windows-x64" {
         features.push("provider-data-unrestricted/1");
@@ -80,6 +84,7 @@ pub(crate) async fn serve(
     let mut tasks = JoinSet::new();
     let mut cancel = HashMap::<u32, oneshot::Sender<()>>::new();
     let mut login_inputs = HashMap::<u32, mpsc::Sender<String>>::new();
+    let transfers = Arc::new(skill_cache::Transfers::default());
     if emit(
         &sender,
         Frame::new(0, "runner_ready", json!({"ipc": IPC,"version":VERSION})),
@@ -113,7 +118,7 @@ pub(crate) async fn serve(
                     }
                     continue;
                 }
-                if matches!(kind, "cancel" | "turn_cancel" | "release" | "status_cancel" | "session_collect_cancel" | "login_cancel" | "quota_cancel") {
+                if matches!(kind, "cancel" | "turn_cancel" | "release" | "status_cancel" | "session_collect_cancel" | "login_cancel" | "quota_cancel" | "folder_list_cancel" | "folder_create_cancel" | "skill_have_cancel" | "skill_put_cancel") {
                     if let Some(stop) = cancel.remove(&id) { let _ = stop.send(()); }
                     continue;
                 }
@@ -135,8 +140,9 @@ pub(crate) async fn serve(
                 let fingerprint = fingerprint.clone();
                 let registry = registry.clone();
                 let runtime = runtime.clone();
+                let transfers = transfers.clone();
                 tasks.spawn_local(async move {
-                    let work = execute(&home, &fingerprint, &frame, &sender, registry, runtime, inputs);
+                    let work = execute(&home, &fingerprint, &frame, &sender, registry, runtime, transfers, inputs);
                     let result = tokio::select! {
                         _ = stopped => {
                             if operation == Operation::Login {
@@ -166,6 +172,24 @@ fn policy(home: &Path) -> Result<Policy> {
     Ok(policy)
 }
 
+fn turn_approvals(
+    registry: Arc<ApprovalRegistry>,
+    principal: String,
+    preset: &Value,
+) -> Result<TurnApprovals> {
+    let timeout = match preset.get("approval_timeout_seconds") {
+        Some(value) => Duration::from_secs(
+            value
+                .as_u64()
+                .filter(|&seconds| seconds > 0)
+                .context("approval_timeout_seconds must be a positive integer")?,
+        ),
+        None => registry.timeout(),
+    };
+    Ok(TurnApprovals::with_timeout(registry, principal, timeout))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn execute(
     home: &Path,
     fingerprint: &str,
@@ -173,6 +197,7 @@ async fn execute(
     sender: &mpsc::Sender<Event>,
     registry: Arc<ApprovalRegistry>,
     runtime: Arc<RuntimeDispatcher>,
+    transfers: Arc<skill_cache::Transfers>,
     inputs: mpsc::Receiver<String>,
 ) -> Result<()> {
     let policy = policy(home)?;
@@ -191,10 +216,11 @@ async fn execute(
                 request.conversation_key = format!("{fingerprint}:stream:{id}");
                 runtime.sessions.remove(&request.conversation_key);
             }
-            request.approvals = Some(Arc::new(TurnApprovals::new(
+            request.approvals = Some(Arc::new(turn_approvals(
                 registry,
                 format!("{fingerprint}:{id}"),
-            )));
+                &payload["preset"],
+            )?));
             let mut stream = runtime.run_with_driver(driver.as_ref(), request).await?;
             let mut terminal = false;
             let mut text = String::new();
@@ -206,7 +232,7 @@ async fn execute(
                     kind
                 };
                 terminal = matches!(kind, "result" | "error" | "done");
-                emit(sender, Frame::try_new(id, kind, body)?).await?;
+                emit(sender, events::bounded_frame(id, kind, body)?).await?;
                 if terminal {
                     break;
                 }
@@ -238,6 +264,11 @@ async fn execute(
                 .context("user home unavailable")?;
             collect::run(sender, id, &policy, &payload, &user_home).await
         }
+        Some(Operation::SkillHave) => skill_cache::have(sender, id, home, &payload).await,
+        Some(Operation::SkillPut) => skill_cache::put(sender, id, home, transfers, &payload).await,
+        Some(op @ (Operation::FolderList | Operation::FolderCreate)) => {
+            folders::run(sender, id, &policy, op, &payload).await
+        }
         _ => bail!("operation is unavailable in the native runner"),
     }
 }
@@ -249,38 +280,9 @@ fn string<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
         .context("missing request field")
 }
 
-fn validate_cwd(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
-    #[cfg(windows)]
-    return windows::validate_cwd(path, roots);
-    #[cfg(not(windows))]
-    Ok(isolation::validate_cwd(path, roots)?)
-}
-
 #[cfg(windows)]
 pub(crate) fn launch_acp(args: &[std::ffi::OsString]) -> Result<i32> {
     windows::launch(args)
-}
-
-fn cwd(policy: &Policy, payload: &Value) -> Result<String> {
-    // 未指定でも許可 root を使い、プロセス自身の cwd への暗黙フォールバックを防ぐ。
-    let requested = payload["cwd"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| policy.workspace_roots.first().cloned())
-        .context("cwd requires an allowed workspace root")?;
-    let resolved = validate_cwd(&requested, &policy.workspace_roots)?;
-    if let Some(roots) = payload["preset"]["cwd_allowed_roots"]
-        .as_array()
-        .filter(|r| !r.is_empty())
-    {
-        let roots = roots
-            .iter()
-            .map(|v| v.as_str().map(PathBuf::from).context("invalid cwd root"))
-            .collect::<Result<Vec<_>>>()?;
-        validate_cwd(&resolved, &roots)?;
-    }
-    Ok(resolved.to_string_lossy().into_owned())
 }
 
 fn allowed(policy: &Policy, names: &[&str]) -> Result<()> {
@@ -398,274 +400,6 @@ fn approved_declaration(
 
 fn artifact_root(home: &Path) -> PathBuf {
     home.join("tools/provider-data-v2")
-}
-
-fn resolve_turn(
-    home: &Path,
-    fingerprint: &str,
-    policy: &Policy,
-    payload: &Value,
-) -> Result<(Box<dyn AgentDriver>, TurnRequest)> {
-    let route = &payload["route"];
-    let preset = &payload["preset"];
-    let driver = string(route, "driver")?;
-    let model = route["model"]
-        .as_str()
-        .or(preset["model"].as_str())
-        .or(payload["model"].as_str())
-        .context("missing model")?
-        .to_owned();
-    let cwd = if matches!(driver, "openai" | "openai.chat")
-        && payload["cwd"].as_str().is_none_or(str::is_empty)
-        && policy.workspace_roots.is_empty()
-    {
-        None
-    } else {
-        Some(cwd(policy, payload)?)
-    };
-    let surface: Surface = serde_json::from_value(
-        preset["agent"]["surface"]
-            .as_str()
-            .map(|s| json!(s))
-            .unwrap_or(json!("read")),
-    )?;
-    let approval: ApprovalMode = serde_json::from_value(
-        preset["approval"]
-            .as_str()
-            .map(|s| json!(s))
-            .unwrap_or(json!("client")),
-    )?;
-    let mut mcps = BTreeMap::new();
-    if let Some(refs) = preset["mcp_refs"].as_array() {
-        for name in refs {
-            let name = name.as_str().context("invalid MCP reference")?;
-            let key = name.strip_prefix("child:").unwrap_or(name);
-            let spec = policy
-                .mcp
-                .get(key)
-                .context("MCP is not allowed by child policy")?;
-            mcps.insert(key.to_owned(), serde_json::from_value(spec.clone())?);
-        }
-    }
-    ensure!(
-        payload.get("host_mcps").is_none(),
-        "host MCP relay is unavailable in native runner"
-    );
-    let auth = AuthConfig::Subscription {
-        config_dir: None,
-        home: None,
-    };
-    let resolved: Box<dyn AgentDriver> = match driver {
-        "claude" | "claude.agent" | "claude.agent-sdk" => {
-            allowed(policy, &["claude", "claude.agent", "claude.agent-sdk"])?;
-            ensure!(
-                payload.get("declaration_sha256").is_none(),
-                "unexpected declaration"
-            );
-            let mut driver = ClaudeDriver::new(auth);
-            driver.binary = official::resolve_native_cli(home, "claude", "claude")
-                .to_string_lossy()
-                .into_owned();
-            Box::new(driver)
-        }
-        "codex" | "codex.app_server" | "codex.app-server" => {
-            allowed(policy, &["codex", "codex.app_server", "codex.app-server"])?;
-            ensure!(
-                payload.get("declaration_sha256").is_none(),
-                "unexpected declaration"
-            );
-            ensure!(
-                surface != Surface::Full
-                    || matches!(
-                        policy.codex_sandbox_max,
-                        state::CodexSandbox::DangerFullAccess
-                    ),
-                "surface exceeds child sandbox policy"
-            );
-            ensure!(
-                surface == Surface::Read
-                    || !matches!(policy.codex_sandbox_max, state::CodexSandbox::ReadOnly),
-                "surface exceeds child sandbox policy"
-            );
-            let mut driver = CodexDriver::new(auth);
-            driver.binary = official::resolve_native_cli(home, "codex", "codex")
-                .to_string_lossy()
-                .into_owned();
-            Box::new(driver)
-        }
-        "acp" | "cli.acp" => {
-            let id = route["provider"]
-                .as_str()
-                .or(route["profile"].as_str())
-                .or(payload["connection"]["provider"].as_str())
-                .context("missing provider")?;
-            let sha = string(payload, "declaration_sha256")?;
-            ensure!(
-                surface != Surface::Read || mcps.is_empty(),
-                "data provider MCP requires write surface"
-            );
-            let capability = if payload["capability"] == "unrestricted" || surface == Surface::Full
-            {
-                ensure!(
-                    preset["allow"]["full"] == true
-                        && matches!(surface, Surface::Write | Surface::Full),
-                    "unrestricted requires explicit full approval and write surface"
-                );
-                ensure!(
-                    preset.get("tools").is_none()
-                        && preset["deny"].as_array().is_none_or(Vec::is_empty),
-                    "unrestricted cannot enforce tools or deny"
-                );
-                "unrestricted"
-            } else if !mcps.is_empty() {
-                "mcp"
-            } else if surface == Surface::Write {
-                "write"
-            } else {
-                "read"
-            };
-            ensure!(
-                payload["capability"]
-                    .as_str()
-                    .is_none_or(|c| c == capability),
-                "capability does not match surface"
-            );
-            let row = declaration(home, fingerprint, id, Some(sha), capability)?;
-            let mut names = vec![row.id.as_str(), row.profile_id.as_str()];
-            names.extend(row.aliases.iter().map(String::as_str));
-            allowed(policy, &names)?;
-            // runtime ACP は宣言の private-home / Landlock を強制できないため、安全側で拒否する。
-            ensure!(
-                row.isolation.is_none() || (cfg!(windows) && capability == "unrestricted"),
-                "provider isolation is not supported by the native ACP driver"
-            );
-            let acp = row.acp.as_ref().context("provider is not ACP")?;
-            let args = match if capability == "unrestricted" {
-                Surface::Full
-            } else {
-                surface
-            } {
-                Surface::Read => &acp.read_argv,
-                Surface::Write => &acp.write_argv,
-                Surface::Full => &acp.unrestricted_argv,
-            }
-            .as_ref()
-            .context("surface has no declared ACP arguments")?;
-            let settings = Settings::load(home).unwrap_or_default();
-            let mut command = official::resolve_declaration_command(home, &row, &settings)?.argv;
-            command.extend(args.iter().map(|a| a.replace("{model}", &model)));
-            #[cfg(windows)]
-            let command = windows::wrap(command)?;
-            let mut driver = AcpDriver::new(command);
-            driver.home_auth_methods = acp.home_auth_methods.clone();
-            Box::new(driver)
-        }
-        "openai" | "openai.chat" => {
-            let name = payload["connection"]["local_llm"]
-                .as_str()
-                .or(payload["connection"]["id"].as_str())
-                .or(payload["connection"]["name"].as_str())
-                .or(preset["connection"].as_str())
-                .context("missing local_llm connection ID")?;
-            let entry = policy
-                .local_llm
-                .get(name)
-                .context("local_llm connection is not allowed")?;
-            ensure!(
-                entry.models.contains(&model),
-                "local_llm model is not allowed"
-            );
-            ensure!(
-                mcps.is_empty() && surface == Surface::Read,
-                "local_llm requires read surface without MCP"
-            );
-            Box::new(OpenAiDriver::new(AuthConfig::LocalLlm {
-                base_url: entry.url.clone(),
-            }))
-        }
-        _ => bail!("unsupported native driver"),
-    };
-    let messages = if let Some(messages) = payload
-        .get("messages")
-        .or(payload["prompt"].get("messages"))
-    {
-        serde_json::from_value(messages.clone())?
-    } else if let Some(parts) = payload["prompt"]["parts"].as_array() {
-        let content = parts.iter().map(|part| match part["type"].as_str() {
-            Some("image") => json!({"type":"image_url","image_url":{"url":part["url"],"detail":part["detail"]}}),
-            _ => json!({"type":"text","text":part["text"]}),
-        }).collect::<Vec<_>>();
-        serde_json::from_value(json!([{"role":"user","content":content}]))?
-    } else {
-        let text = payload["prompt"]["text"]
-            .as_str()
-            .or(payload["prompt"].as_str())
-            .or(payload["text"].as_str())
-            .context("missing prompt")?;
-        serde_json::from_value(json!([{"role":"user","content":text}]))?
-    };
-    Ok((
-        resolved,
-        TurnRequest {
-            conversation_key: format!(
-                "{fingerprint}:{driver}:{}:{}:{}:{}",
-                payload["alias"].as_str().unwrap_or(""),
-                cwd.as_deref().unwrap_or(""),
-                route["profile"].as_str().unwrap_or(""),
-                payload["conversation_key"].as_str().unwrap_or("")
-            ),
-            alias_name: payload["alias"].as_str().unwrap_or("").into(),
-            model,
-            messages,
-            cwd,
-            reasoning_effort: preset["effort"]
-                .as_str()
-                .or(preset["reasoning_effort"].as_str())
-                .map(str::to_owned),
-            surface,
-            approval,
-            timeout_seconds: preset["timeout_seconds"]
-                .as_u64()
-                .unwrap_or(300)
-                .clamp(1, 3600),
-            resume_session_id: payload["resume_session_id"].as_str().map(str::to_owned),
-            system_prompt: instructions::system_prompt(
-                home,
-                payload,
-                !matches!(driver, "openai" | "openai.chat"),
-            )?,
-            mcps,
-            resolved_secret: None,
-            approvals: None,
-            isolated: false,
-            read_only_mounts: Vec::new(),
-        },
-    ))
-}
-
-fn event_frame(event: TurnEvent, text: &mut String) -> Result<(&'static str, Value)> {
-    let body = serde_json::to_value(&event)?;
-    Ok(match event {
-        TurnEvent::TextDelta { text: delta } => {
-            ensure!(
-                text.len() + delta.len() <= crate::frame::MAX_RECORD / 2,
-                "turn text exceeds result capacity"
-            );
-            text.push_str(&delta);
-            ("delta", json!({"text":delta}))
-        }
-        TurnEvent::ToolCall { .. } => ("tool_call", body),
-        TurnEvent::PermissionRequest { .. } => ("permission_request", body),
-        TurnEvent::Done {
-            runtime_session_id,
-            finish_reason,
-        } => (
-            "result",
-            json!({"text":text,"runtime_session_id":runtime_session_id,"finish_reason":finish_reason}),
-        ),
-        TurnEvent::Error { .. } => ("error", body),
-        _ => ("turn_event", body),
-    })
 }
 
 /// PATH と Windows の既定保存先を探す。未検出時は元のコマンド名を返す。
@@ -1162,7 +896,11 @@ async fn local_declaration_preview(home: &Path) -> Result<Value> {
 }
 
 #[cfg(test)]
+mod folders_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod turn_request_tests;
 
 pub(crate) fn installed_providers(home: &Path) -> Vec<Value> {
     declarations::advertised(home)

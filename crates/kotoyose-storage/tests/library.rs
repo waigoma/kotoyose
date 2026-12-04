@@ -1,5 +1,6 @@
 //! 管理型 Library のメモリ実装を検証する。PostgreSQL 版は KOTOYOSE_TEST_DATABASE_URL を
 //! 明示した使い捨て DB でのみ同じ手順を実行する。
+use kotoyose_domain::{SkillContent, SkillLimits};
 use kotoyose_storage::{
     LibraryKind, LibraryStore, StoragePool,
     library::{MAX_FILE_BYTES, MAX_FILES_PER_ENTRY, validate_relative_path},
@@ -39,7 +40,7 @@ async fn lifecycle(store: &LibraryStore, prefix: &str) {
     let all = store.get_all(s, &skill).await.unwrap();
     assert_eq!(
         all.iter()
-            .map(|d| (d.path.as_str(), d.content.as_str()))
+            .map(|d| (d.path.as_str(), d.content.as_text().unwrap()))
             .collect::<Vec<_>>(),
         [("SKILL.md", "# skill"), ("references/a.md", "reference")]
     );
@@ -107,15 +108,15 @@ async fn lifecycle(store: &LibraryStore, prefix: &str) {
     );
 
     // replace_all は検証に失敗すると既存の文書を残す。
-    let invalid = vec![
-        ("SKILL.md".to_owned(), "new".to_owned()),
-        ("../bad".to_owned(), "x".to_owned()),
+    let invalid: Vec<(String, SkillContent)> = vec![
+        ("SKILL.md".to_owned(), "new".into()),
+        ("../bad".to_owned(), "x".into()),
     ];
     assert!(store.replace_all(s, &renamed, &invalid).await.is_err());
     assert_eq!(store.list_files(s, &renamed).await.unwrap().len(), 1);
-    let valid = vec![
-        ("SKILL.md".to_owned(), "new".to_owned()),
-        ("scripts/run.sh".to_owned(), "echo".to_owned()),
+    let valid: Vec<(String, SkillContent)> = vec![
+        ("SKILL.md".to_owned(), "new".into()),
+        ("scripts/run.sh".to_owned(), "echo".into()),
     ];
     store.replace_all(s, &renamed, &valid).await.unwrap();
     assert_eq!(store.list_files(s, &renamed).await.unwrap().len(), 2);
@@ -125,11 +126,133 @@ async fn lifecycle(store: &LibraryStore, prefix: &str) {
     assert_eq!(store.delete_all(p, &prompt).await.unwrap(), 1);
 }
 
+/// バイナリの保存・列挙・読み出しと、設定した上限の適用を確かめる。
+async fn binary_and_configured_limits(store: &LibraryStore, prefix: &str) {
+    let s = LibraryKind::Skills;
+    let name = format!("{prefix}binary");
+    let png = vec![0x89, b'P', b'N', b'G', 0, 0xff, 0xfe, 0x00];
+    let limits = SkillLimits::DEFAULT;
+    store
+        .put_with(s, &name, "SKILL.md", &"# skill".into(), &limits)
+        .await
+        .unwrap();
+    let file = store
+        .put_with(
+            s,
+            &name,
+            "assets/logo.png",
+            &SkillContent::Binary(png.clone()),
+            &limits,
+        )
+        .await
+        .unwrap();
+    assert!(file.binary);
+    assert_eq!(file.size, png.len() as u64);
+    let doc = store
+        .get(s, &name, "assets/logo.png")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(doc.content, SkillContent::Binary(png.clone()));
+    let listed = store.list_files(s, &name).await.unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|f| (f.path.as_str(), f.size, f.binary))
+            .collect::<Vec<_>>(),
+        [
+            ("SKILL.md", 7, false),
+            ("assets/logo.png", png.len() as u64, true)
+        ]
+    );
+    // 上書きでテキストへ戻せる。
+    store
+        .put_with(s, &name, "assets/logo.png", &"text".into(), &limits)
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .list_files(s, &name)
+            .await
+            .unwrap()
+            .iter()
+            .any(|f| f.binary)
+    );
+    // replace_all もバイナリを保つ。
+    let files: Vec<(String, SkillContent)> = vec![
+        ("SKILL.md".into(), "# skill".into()),
+        ("logo.png".into(), SkillContent::Binary(png.clone())),
+    ];
+    store.replace_all(s, &name, &files).await.unwrap();
+    let all = store.get_all(s, &name).await.unwrap();
+    assert_eq!(all[1].content, SkillContent::Binary(png.clone()));
+
+    // 1 ファイルの上限は設定に従う。
+    let small = SkillLimits {
+        file_bytes: SkillLimits::MIN_FILE_BYTES,
+        skill_bytes: 3 * SkillLimits::MIN_FILE_BYTES,
+    };
+    let big = SkillContent::Binary(vec![1; small.file_bytes + 1]);
+    assert!(
+        store
+            .put_with(s, &name, "big.bin", &big, &small)
+            .await
+            .is_err()
+    );
+    let wide = SkillLimits {
+        file_bytes: 3 * 1024 * 1024,
+        skill_bytes: 16 * 1024 * 1024,
+    };
+    let three = SkillContent::Binary(vec![1; 3 * 1024 * 1024]);
+    store
+        .put_with(s, &name, "three.bin", &three, &wide)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .put_with(s, &name, "three.bin", &three, &limits)
+            .await
+            .is_err()
+    );
+    // 1 skill の合計の上限。上書き分は差し引いて数える。
+    let exact = SkillContent::Binary(vec![1; small.file_bytes]);
+    let total = format!("{prefix}total");
+    for index in 0..3 {
+        store
+            .put_with(s, &total, &format!("f{index}.bin"), &exact, &small)
+            .await
+            .unwrap();
+    }
+    assert!(
+        store
+            .put_with(s, &total, "f3.bin", &SkillContent::Binary(vec![1]), &small)
+            .await
+            .is_err()
+    );
+    store
+        .put_with(s, &total, "f0.bin", &exact, &small)
+        .await
+        .unwrap();
+    let over: Vec<(String, SkillContent)> = (0..4)
+        .map(|i| (format!("f{i}.bin"), exact.clone()))
+        .collect();
+    assert!(
+        store
+            .replace_all_with(s, &total, &over, &small)
+            .await
+            .is_err()
+    );
+    assert_eq!(store.list_files(s, &total).await.unwrap().len(), 3);
+    store.delete_all(s, &name).await.unwrap();
+    store.delete_all(s, &total).await.unwrap();
+}
+
 #[tokio::test]
 async fn memory_library_lifecycle_and_limits() {
     let store = LibraryStore::new(StoragePool::memory());
     assert_eq!(store.backend(), "memory");
     lifecycle(&store, "").await;
+    binary_and_configured_limits(&store, "").await;
     // clone はメモリデータを共有する。
     let clone = store.clone();
     store
@@ -171,6 +294,8 @@ async fn postgres_library_lifecycle() {
     kotoyose_storage::init_schema(&pool).await.unwrap();
     let store = LibraryStore::new(pool.clone());
     assert_eq!(store.backend(), "postgres");
-    lifecycle(&store, &format!("test-{}-", uuid::Uuid::new_v4())).await;
+    let prefix = format!("test-{}-", uuid::Uuid::new_v4());
+    lifecycle(&store, &prefix).await;
+    binary_and_configured_limits(&store, &prefix).await;
     pool.close().await;
 }

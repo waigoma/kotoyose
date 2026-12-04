@@ -47,6 +47,7 @@
 
 .error { margin: 0; color: var(--negative); font-size: 13px; }
 .hint { margin: 0; color: var(--text-3); font-size: 12px; }
+.hint:empty { display: none; }
 
 /* ── buttons, fields, switch ─────────────────────── */
 
@@ -68,6 +69,8 @@
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 500; }
 .btn-primary:hover { background: #6fd3c3; border-color: #6fd3c3; color: var(--accent-ink); }
 .btn-danger { color: var(--negative); }
+.btn-quiet { background: transparent; border-color: transparent; color: var(--text-2); }
+.btn-quiet:hover:not(:disabled) { border-color: var(--hairline); color: var(--text); }
 .btn-quiet-danger { background: transparent; border-color: transparent; color: var(--text-3); }
 .btn-quiet-danger:hover:not(:disabled) { border-color: transparent; color: var(--negative); }
 
@@ -310,6 +313,42 @@
 .seg-btn[aria-pressed="true"] {
   background: var(--raised);
   color: var(--text);
+}
+
+/* Tag controls above an entity list (js/components/tag-controls.js): wrapping, multi-select chips. */
+.tag-controls { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.chip-toggle {
+  background: var(--page);
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline);
+  cursor: pointer;
+}
+.chip-toggle:hover { color: var(--text); }
+.chip-toggle[aria-pressed="true"] {
+  background: var(--raised);
+  border-color: var(--text-3);
+  color: var(--text);
+}
+.tag-group .sub-title { padding: 10px 16px 0; }
+.tag-group .group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 6px;
+  border-top: 1px solid var(--hairline-soft);
+  font-size: 13px;
+  font-weight: 600;
+}
+.tag-group:first-child .group-title { border-top: 0; }
+.group-count {
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
 }
 
 .table-scroll { overflow-x: auto; }
@@ -960,6 +999,8 @@ p.card-body.muted {
 .path-picker-panel {
   margin-top: 8px;
 }
+/* Outside the chat's side panel the toolbar's buttons sit in the entry grid like any entry. */
+.path-picker-tools { display: contents; }
 
 .path-picker-entries {
   display: grid;
@@ -1235,3 +1276,10 @@ p.card-body.muted {
 
 .path-list { display: flex; flex-direction: column; gap: 8px; }
 .path-list:empty { display: none; }
+
+.combo-candidate + .combo-candidate {
+  border-top: 1px solid var(--hairline);
+  padding-top: 12px;
+}
+
+.combo-candidate > h3 { margin: 0 0 8px; }

@@ -1,30 +1,43 @@
 use super::chat::require_admin_csrf;
+use super::tags::warn_tag_failure;
 use crate::{auth::RequireAdmin, error::AppError, state::AppState};
 use axum::{
     Json,
     extract::{Path, Query, State},
     http::{StatusCode, request::Parts},
 };
-use kotoyose_domain::McpServer;
+use kotoyose_domain::{McpServer, ModelOverride, ModelRef, TagKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
+/// 項目の削除後に、その項目のタグも消す。タグを持てない種類 (combo・place) は `None`。
+/// 設定の削除は済んでいるので、タグの失敗は記録だけして削除の成功を返す。
+async fn cascade_tags(state: &AppState, kind: Option<TagKind>, name: &str) {
+    if let Some(kind) = kind {
+        warn_tag_failure(
+            state.tags.delete_entity(kind, name).await,
+            "delete",
+            kind,
+            name,
+        );
+    }
+}
+
 macro_rules! crud {
-    ($list:ident, $put:ident, $delete:ident, $field:ident) => {
-        crud!($list, $delete, $field);
+    ($list:ident, $put:ident, $delete:ident, $field:ident, $tags:expr) => {
+        crud!($list, $delete, $field, $tags);
         pub async fn $put(_admin:RequireAdmin, State(state):State<Arc<AppState>>, Path(name):Path<String>, parts:Parts, Json(body):Json<Value>) -> Result<Json<Value>,AppError> {
             require_admin_csrf(&parts)?;
             let mut guard=state.config.write().await;
             let mut config=guard.clone();
             let entry=serde_json::from_value(body).map_err(|_| AppError::new(StatusCode::UNPROCESSABLE_ENTITY,"invalid configuration entry"))?;
             config.$field.insert(name.clone(),entry);
-            state.write_config(&config).await?;
-            *guard=config;
+            *guard = state.commit_config(config).await?;
             Ok(Json(json!({"status":"ok","name":name})))
         }
     };
-    ($list:ident, $delete:ident, $field:ident) => {
+    ($list:ident, $delete:ident, $field:ident, $tags:expr) => {
         pub async fn $list(_admin:RequireAdmin, State(state):State<Arc<AppState>>) -> Json<Value> {
             Json(json!({stringify!($field): state.config.read().await.$field}))
         }
@@ -33,15 +46,29 @@ macro_rules! crud {
             let mut guard=state.config.write().await;
             let mut config=guard.clone();
             if config.$field.remove(&name).is_none() { return Err(AppError::new(StatusCode::NOT_FOUND,"entry not found")); }
-            state.write_config(&config).await?;
-            *guard=config;
+            *guard = state.commit_config(config).await?;
+            cascade_tags(&state, $tags, &name).await;
             Ok(Json(json!({"status":"ok"})))
         }
     }
 }
 
-crud!(aliases, put_alias, delete_alias, aliases);
-crud!(pools, put_pool, delete_pool, pools);
+crud!(
+    aliases,
+    put_alias,
+    delete_alias,
+    aliases,
+    Some(TagKind::Alias)
+);
+crud!(pools, put_pool, delete_pool, pools, None);
+crud!(
+    toolsets,
+    put_toolset,
+    delete_toolset,
+    toolsets,
+    Some(TagKind::Toolset)
+);
+crud!(places, put_place, delete_place, places, None);
 
 /// MCP の削除。一覧は `admin_mcp::list` (伏せ字付き)。
 pub async fn delete_mcp(
@@ -56,9 +83,9 @@ pub async fn delete_mcp(
     if config.mcps.remove(&name).is_none() {
         return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
     }
-    state.write_config(&config).await?;
-    *guard = config;
+    *guard = state.commit_config(config).await?;
     state.mcp_status.write().await.invalidate(&name);
+    cascade_tags(&state, Some(TagKind::Mcp), &name).await;
     Ok(Json(json!({"status":"ok"})))
 }
 
@@ -81,8 +108,7 @@ pub async fn put_mcp(
     restore_masked_values(&mut entry, guard.mcps.get(&name))?;
     let mut config = guard.clone();
     config.mcps.insert(name.clone(), entry);
-    state.write_config(&config).await?;
-    *guard = config;
+    *guard = state.commit_config(config).await?;
     state.mcp_status.write().await.invalidate(&name);
     Ok(Json(json!({"status":"ok","name":name})))
 }
@@ -157,8 +183,78 @@ pub(super) fn restore_masked_values(
     Ok(())
 }
 
+/// combo の cooldown 状態。鍵は `{connection}|{model_ref}` で、同じモデルなら combo をまたいで共有する。
 pub async fn pool_state(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({"pools":*state.pool_state.read().await}))
+}
+
+fn model_ref_of(raw: &str) -> Result<String, AppError> {
+    ModelRef::parse(raw).map_err(|_| {
+        AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "model reference must be <provider>/<model>",
+        )
+    })?;
+    Ok(raw.to_owned())
+}
+
+/// モデルごとの上書きの一覧 (キーはモデル参照)。モデルの一覧そのものは `/admin/components/catalog`。
+pub async fn models(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({"models": state.config.read().await.models}))
+}
+
+/// 1 件の上書き。`model_ref` は URL エンコードされた `<provider>/<model>`。
+pub async fn get_model(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(model_ref): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let model_ref = model_ref_of(&model_ref)?;
+    let config = state.config.read().await;
+    let over = config
+        .models
+        .get(&model_ref)
+        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "entry not found"))?;
+    Ok(Json(json!({"model_ref": model_ref, "override": over})))
+}
+
+pub async fn put_model(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(model_ref): Path<String>,
+    parts: Parts,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, AppError> {
+    require_admin_csrf(&parts)?;
+    let model_ref = model_ref_of(&model_ref)?;
+    let entry: ModelOverride = serde_json::from_value(body).map_err(|_| {
+        AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid configuration entry",
+        )
+    })?;
+    let mut guard = state.config.write().await;
+    let mut config = guard.clone();
+    config.models.insert(model_ref.clone(), entry);
+    *guard = state.commit_config(config).await?;
+    Ok(Json(json!({"status":"ok","model_ref":model_ref})))
+}
+
+pub async fn delete_model(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(model_ref): Path<String>,
+    parts: Parts,
+) -> Result<Json<Value>, AppError> {
+    require_admin_csrf(&parts)?;
+    let model_ref = model_ref_of(&model_ref)?;
+    let mut guard = state.config.write().await;
+    let mut config = guard.clone();
+    if config.models.remove(&model_ref).is_none() {
+        return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
+    }
+    *guard = state.commit_config(config).await?;
+    Ok(Json(json!({"status":"ok"})))
 }
 pub async fn reload(
     _admin: RequireAdmin,
@@ -280,7 +376,7 @@ pub async fn imports(
     let count = turns.len();
     for turn in turns {
         let id=state.sessions.record_received(kotoyose_storage::InteractionRecord {
-            conversation_key:Some(turn.session_id.clone()), runtime_session_id:Some(turn.session_id), provider:turn.source_kind, model:turn.model,
+            conversation_key:Some(turn.session_id.clone()), runtime_session_id:Some(turn.session_id), provider:Some(turn.source_kind), model:turn.model,
             source:Some("import".into()), prompt:turn.prompt, received_at:turn.received_at, metadata:json!({"session_title":turn.session_title,"is_subagent":turn.is_subagent}), ..Default::default()
         }).await?;
         state
@@ -315,8 +411,7 @@ pub async fn delete_connection(
     {
         metadata.remove(serde_yaml_ng::Value::String(name));
     }
-    state.write_config(&next).await?;
-    *guard = next;
+    *guard = state.commit_config(next).await?;
     state.provider_cache.write().await.clear();
     Ok(Json(json!({"status":"ok"})))
 }

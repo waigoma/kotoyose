@@ -1,0 +1,215 @@
+version: 2
+connections:
+  acp-win:
+    driver: acp
+    auth:
+      kind: subscription
+      config_dir: null
+      home: null
+    on: child:win
+    provider: example-acp
+    data_policy: no_training
+    show_quota: true
+  claude-sub:
+    driver: claude
+    auth:
+      kind: subscription
+      config_dir: ~/kotoyose/claude
+      home: null
+    on: local
+    provider: claude
+    data_policy: no_training
+    show_quota: true
+  codex-sub:
+    driver: codex
+    auth:
+      kind: subscription
+      config_dir: null
+      home: ~/kotoyose/codex
+    on: isolated
+    provider: codex
+    data_policy: no_training
+    show_quota: true
+  local-llm:
+    driver: openai
+    auth:
+      kind: local_llm
+      base_url: https://example.invalid/v1
+    on: local
+    provider: local
+    data_policy: no_training
+    show_quota: false
+  openai-api:
+    driver: openai
+    auth:
+      kind: api_key
+      secret: example-openai-key
+      env: null
+      base_url: https://example.invalid/v1
+    on: local
+    provider: openai
+    data_policy: unknown
+    show_quota: true
+aliases:
+  child-win:
+    connection: acp-win
+    model: example-acp
+    description: 子機 win で実行する。connection.on と同じ place が必要
+    place: child:win
+    surface: write
+    approval: client
+    cwd: null
+    allow_cwd_override: false
+    cwd_allowed_roots: []
+    reasoning_effort: null
+    timeout_seconds: null
+    fixed_conversation_key: null
+    mcps: []
+    prompts: []
+    skills: []
+    skills_mode: index
+    delegates: []
+    bare: false
+  host-isolated:
+    connection: codex-sub
+    model: example-codex
+    description: ホスト上の isolated 実行
+    place: isolated
+    surface: read
+    approval: auto
+    cwd: null
+    allow_cwd_override: false
+    cwd_allowed_roots: []
+    reasoning_effort: null
+    timeout_seconds: null
+    fixed_conversation_key: null
+    mcps: []
+    prompts: []
+    skills: []
+    skills_mode: index
+    delegates: []
+    bare: true
+  host-local:
+    connection: claude-sub
+    model: example-claude
+    description: ホスト上の local 実行
+    place: local
+    surface: write
+    approval: client
+    cwd: ~/workspaces/example
+    allow_cwd_override: true
+    cwd_allowed_roots:
+    - ~/workspaces
+    reasoning_effort: medium
+    timeout_seconds: 120
+    fixed_conversation_key: null
+    mcps:
+    - example-stdio
+    - example-http
+    prompts:
+    - example-prompt
+    skills:
+    - hello-kotoyose
+    skills_mode: index
+    delegates:
+    - openai-chat
+    bare: false
+  local-llm:
+    connection: local-llm
+    model: example-local
+    description: base_url だけを持つ local_llm
+    place: local
+    surface: read
+    approval: auto
+    cwd: null
+    allow_cwd_override: false
+    cwd_allowed_roots: []
+    reasoning_effort: null
+    timeout_seconds: null
+    fixed_conversation_key: null
+    mcps: []
+    prompts: []
+    skills: []
+    skills_mode: index
+    delegates: []
+    bare: false
+  openai-chat:
+    connection: openai-api
+    model: example-openai
+    description: API key の openai 互換エンドポイント
+    place: local
+    surface: read
+    approval: auto
+    cwd: null
+    allow_cwd_override: false
+    cwd_allowed_roots: []
+    reasoning_effort: null
+    timeout_seconds: null
+    fixed_conversation_key: example-thread
+    mcps: []
+    prompts: []
+    skills: []
+    skills_mode: index
+    delegates: []
+    bare: false
+pools:
+  assist:
+    cooldown_seconds: null
+    candidates:
+    - model: claude/claude-sonnet-5-5
+    - model: codex/gpt-6.2-sol
+      effort: high
+    description: claude と codex の候補
+clients:
+  child-win:
+    aliases:
+    - child-win
+    places:
+    - child:win
+    max_surface: write
+    allow_full: false
+    scopes: []
+    workspace_roots:
+    - ~/workspaces
+  console:
+    aliases:
+    - host-local
+    - host-isolated
+    - openai-chat
+    - local-llm
+    places:
+    - local
+    - isolated
+    max_surface: write
+    allow_full: false
+    scopes:
+    - sessions:export
+    - sessions:continue
+    workspace_roots:
+    - ~/workspaces
+mcps:
+  example-http:
+    type: http
+    url: https://example.invalid/mcp
+    headers:
+      Authorization: Bearer <set-in-your-environment>
+  example-sse:
+    type: sse
+    url: https://example.invalid/sse
+    headers: {}
+  example-stdio:
+    type: stdio
+    command: example-mcp
+    args:
+    - --stdio
+    env:
+      EXAMPLE_MCP_TOKEN: <set-in-your-environment>
+prompts:
+  example-prompt:
+    path: docs/example-prompt.md
+    description: system prompt へ追記する見本。ファイルの実在は検証しない
+skills:
+  hello-kotoyose:
+    path: skills/example-bundle/skills/hello-kotoyose/SKILL.md
+    description: skill 配線の見本。本文は起動時に読まない
+settings: {}

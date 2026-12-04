@@ -17,19 +17,12 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 const BACKGROUND_PROBE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) fn provider(conn: &Connection) -> &str {
-    match conn.provider.as_deref().unwrap_or(match conn.driver {
+    kotoyose_domain::normalize_provider(conn.provider.as_deref().unwrap_or(match conn.driver {
         Driver::Claude => "claude",
         Driver::Codex => "codex",
         Driver::Openai => "openai",
         Driver::Acp => "acp",
-    }) {
-        "anthropic" => "claude",
-        "agy" | "agy-cli" | "antigravity" | "antigravity-cli" => "antigravity",
-        "cursor" | "cursor-cli" => "cursor",
-        "grok" | "grok-cli" | "grok-build" => "grok",
-        "local" | "openai" => "openai",
-        other => other,
-    }
+    }))
 }
 
 // v2 の省略時 local と明示 local は区別できないため、alias が一意な場合だけ補う。
@@ -808,9 +801,8 @@ pub async fn put_connection(
         {
             metadata.remove(serde_yaml_ng::Value::String(name.clone()));
         }
-        state.write_config(&next).await?;
-        *guard = next.clone();
-        next
+        *guard = state.commit_config(next).await?;
+        guard.clone()
     };
     state.provider_cache.write().await.clear();
     Ok(Json(
@@ -936,147 +928,18 @@ pub async fn put_settings(
             next.settings.insert(key, value);
         }
     }
-    state.write_config(&next).await?;
-    *guard = next;
+    *guard = state.commit_config(next).await?;
     Ok(Json(
         json!({"status":"ok","settings":mask_settings(&guard.settings),"provider_order":guard.settings.get("provider_order")}),
     ))
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::{os::unix::fs::PermissionsExt, time::Instant};
+mod tests;
 
-    fn executable(dir: &std::path::Path, script: &str) -> PathBuf {
-        let path = dir.join(format!("fake-cli-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    }
-
-    #[tokio::test]
-    async fn cursor_checks_exact_boolean_in_the_selected_config_home_and_reports_version() {
-        let dir = tempfile::tempdir().unwrap();
-        let conn: Connection = serde_json::from_value(json!({"driver":"acp","provider":"cursor-cli","auth":{"kind":"subscription","config_dir":dir.path()}})).unwrap();
-        for (value, expected) in [
-            ("true", "ok"),
-            ("false", "logged_out"),
-            ("\"true\"", "logged_out"),
-        ] {
-            let script = format!(
-                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo cursor-test-1; else\n[ \"$CURSOR_CONFIG_DIR\" = \"$HOME\" ] || exit 1\nprintf '%s' '{{\"isAuthenticated\":{value}}}'\nfi\n"
-            );
-            let bin = executable(dir.path(), &script);
-            let result = subscription(&conn, &bin).await;
-            assert_eq!(result["auth"], expected);
-            assert_eq!(result["cli_version"], "cursor-test-1");
-        }
-        std::fs::write(dir.path().join("auth.json"), b"nonempty").unwrap();
-        let result = subscription(&conn, &dir.path().join("unavailable")).await;
-        assert_eq!(result["auth"], "ok");
-        assert!(result["cli_version"].is_null());
-    }
-
-    #[tokio::test]
-    async fn unavailable_codex_uses_file_fallback() {
-        let dir = tempfile::tempdir().unwrap();
-        let conn: Connection = serde_json::from_value(
-            json!({"driver":"codex","auth":{"kind":"subscription","config_dir":dir.path()}}),
-        )
-        .unwrap();
-        let bin = dir.path().join("unavailable");
-        std::fs::write(dir.path().join("auth.json"), "{}").unwrap();
-        let result = subscription(&conn, &bin).await;
-        assert_eq!(result["auth"], "ok");
-        assert_eq!(result["quota"], json!([]));
-        std::fs::remove_file(dir.path().join("auth.json")).unwrap();
-        assert_eq!(subscription(&conn, &bin).await["auth"], "logged_out");
-    }
-
-    #[tokio::test]
-    async fn cli_probe_times_out_and_failed_version_is_not_installed() {
-        let dir = tempfile::tempdir().unwrap();
-        let bin = executable(dir.path(), "#!/bin/sh\nexec sleep 30\n");
-        let start = Instant::now();
-        assert!(version(&bin).await.is_none());
-        assert!(start.elapsed() < Duration::from_secs(6));
-        let bin = executable(dir.path(), "#!/bin/sh\necho fake-version\nexit 1\n");
-        assert!(version(&bin).await.is_none());
-    }
-}
-
-pub(crate) fn mask_inline_secrets(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for (key, value) in map {
-                let key = key.to_ascii_lowercase();
-                if (key == "authorization"
-                    || key == "proxy-authorization"
-                    || key.contains("key")
-                    || key.contains("token")
-                    || key.contains("secret")
-                    || key.contains("password"))
-                    && let Some(text) = value.as_str()
-                    && !text.is_empty()
-                    && crate::mcp::secret_reference("headers", text).is_none()
-                {
-                    *value = json!("***");
-                } else {
-                    mask_inline_secrets(value);
-                }
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(mask_inline_secrets),
-        _ => {}
-    }
-}
-
-fn mask_setting_values(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for (key, value) in map {
-                let key = key.to_ascii_lowercase();
-                if ["token", "secret", "password", "api_key", "authorization"]
-                    .iter()
-                    .any(|part| key.contains(part))
-                    && !value.is_object()
-                    && !value.is_array()
-                {
-                    *value = match value.as_str().filter(|s| !s.is_empty()) {
-                        Some(s) if s.starts_with("secret:") => {
-                            json!({"set":true,"hint":s,"secret":s.strip_prefix("secret:").unwrap()})
-                        }
-                        Some(s) => {
-                            json!({"set":true,"hint":format!("…{}",s.chars().skip(s.chars().count().saturating_sub(4)).collect::<String>())})
-                        }
-                        None => json!({"set":false}),
-                    };
-                } else {
-                    mask_setting_values(value);
-                }
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(mask_setting_values),
-        _ => {}
-    }
-}
+mod masking;
+pub(crate) use masking::mask_inline_secrets;
+use masking::mask_setting_values;
 
 #[cfg(test)]
-mod audit_mask_tests {
-    use super::*;
-    #[test]
-    fn masks_nested_settings_and_mcp_secrets() {
-        let mut value = json!({"mcp":{"env":{"API_KEY":"inline","TOKEN":"secret:ref","EMPTY_TOKEN":""},"headers":{"Authorization":"Bearer inline"}},"array":[{"password":"private"}]});
-        mask_inline_secrets(&mut value);
-        assert_eq!(value["mcp"]["env"]["API_KEY"], "***");
-        assert_eq!(value["mcp"]["env"]["TOKEN"], "secret:ref");
-        assert_eq!(value["mcp"]["env"]["EMPTY_TOKEN"], "");
-        assert_eq!(value["mcp"]["headers"]["Authorization"], "***");
-        assert_eq!(value["array"][0]["password"], "***");
-        let mut settings = json!({"nested":{"API_KEY":"inline"}});
-        mask_setting_values(&mut settings);
-        assert_eq!(settings["nested"]["API_KEY"]["set"], true);
-        assert!(!settings.to_string().contains("inline"));
-    }
-}
+mod audit_mask_tests;

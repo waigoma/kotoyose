@@ -70,7 +70,40 @@ Console や管理 API からの保存は、設定ファイル全体を書き直�
 client の経路では `max_surface: full` と `allow_full: true` の両方が必要です。
 子機で実行する場合は、子機側でも unrestricted の承認が必要です。
 
-## 10. `delegates` を書いても委譲は始まらない
+## 10. `delegates` を書いても委譲が始まらないことがある
 
-v2 の Host は委譲先の参照と循環を検証しますが、委譲を実行する機能を提供していません。
-v1 の移行で組み込みの委譲 MCP を使っていた場合は、移行の警告が出ます。
+`delegates` か `team` を書くと、サーバーは `kotoyose` の MCP を自動で足します (`mcp_refs` は要りません)。ただし次の turn には足しません。
+
+- 接続したままの `/v1/chat/completions` の turn (デタッチ実行ではないもの)。
+- Child の place で動く alias (v2.3 で扱います)。
+- 接続の `data_policy` が capability を許さない alias。
+- 委譲された子の turn (孫は作れません)。
+
+`mcps` に `kotoyose` を書くと、予約された名前として検証が拒否します。
+`team` の `models` / `toolsets` / `places` には `"*"` も未知の名前も書けません。
+組み立て (`compose`) は、管理者の turn で動く、`team` を持つ親だけが使えます。
+
+**対処**: Console の Chat (デタッチ実行) で試します。外部のクライアントから使うなら、Client API キーで `/v1/mcp` に直接つなぎます。
+
+## 11. 部品を使うと 2.1 に戻せない
+
+`models`、`toolsets`、`places`、`compose` の alias、alias の `approval_preset` のいずれかがあると、2.1.x は設定を拒否します。
+2.2 の管理 API は、初めて部品を書くときに元の `config.yml` を `config.yml.v2.1.bak` へ一度だけ複製します。
+手で編集して部品を足した場合は複製されません。
+
+**対処**: 手で編集する前に `config.yml` を複製します。戻すときは `config.yml.v2.1.bak` を `config.yml` に戻します。
+
+## 12. compose の接続が決まらない
+
+モデル参照の provider が同じで place の機械に合う接続が複数あると (例: 同じ機械に claude の接続が 2 つ)、黙って片方を選ばず、検証が候補名を挙げて失敗します。
+0 件のときは接続が無い旨のエラーになります。
+
+**対処**: `models.<参照>.connections` に接続を優先順で書きます。`child:<slug>` の place には `on: child:<slug>` の接続が必要です。
+
+## 13. 承認プリセットは旧形式の alias と判定が違う
+
+`approval_preset` を持つ alias と Console の組み合わせは、道具を read / edit / execute / other に分けて判定します (`delete` と `move` は edit、`think` は read)。
+`approval_preset` のない alias は従来の種別単位の判定のままです。
+Codex の `workspace-write` では、承認したコマンドがネットワークを使えません。
+
+**対処**: ネットワークが必要な作業には `full` を使います。

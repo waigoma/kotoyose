@@ -6,8 +6,9 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use kotoyose_domain::{
-    Alias, ApprovalMode, AuthConfig, ClientPolicy, ConfigV2, Connection, DataPolicy, Driver,
-    McpServer, Placement, Pool, PromptFile, SkillDef, SkillsMode, Surface, TurnEvent,
+    Alias, ApprovalMode, AuthConfig, ClientPolicy, ComboCandidate, Compose, ConfigV2, Connection,
+    DataPolicy, Driver, Machine, McpServer, ModelOverride, Place, Placement, Pool, PromptFile,
+    SkillDef, SkillsMode, Surface, TurnEvent,
 };
 use kotoyose_runtime::{AgentDriver, RuntimeError, TurnRequest, TurnStream};
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
@@ -40,9 +41,11 @@ impl AgentDriver for Mock {
             return Ok(Box::pin(futures_util::stream::iter([
                 TurnEvent::TextDelta {
                     text: "sk-ant-".into(),
+                    block: None,
                 },
                 TurnEvent::TextDelta {
                     text: "private-token".into(),
+                    block: None,
                 },
                 TurnEvent::Done {
                     runtime_session_id: None,
@@ -80,12 +83,40 @@ impl AgentDriver for Mock {
                 yield event;
                 assert_eq!(pending.wait().await.unwrap(),kotoyose_domain::ApprovalDecision::AllowOnce);
             }
-            yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into()};
-            yield TurnEvent::TextDelta {text:"hello".into()};
+            yield TurnEvent::ToolCall {id:"internal".into(),name:"Read".into(),kind:"read".into(),title:"read".into(),status:"completed".into(),input:None};
+            if req.model=="batch-hang" {
+                for _ in 0..29 {
+                    yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,input_includes_cache: false,cache_read_unknown: false,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
+                }
+                std::future::pending::<()>().await;
+            }
+            yield TurnEvent::TextDelta {text:"hello".into(), block: None };
             if req.model=="hang" { std::future::pending::<()>().await; }
-            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,cache_write_tokens:0,cost_usd:None};
+            yield TurnEvent::Usage {prompt_tokens:3,completion_tokens:2,cache_read_tokens:0,input_includes_cache: false,cache_read_unknown: false,cache_write_tokens:0,cost_usd:None,context_tokens:None,context_window:None};
             yield TurnEvent::Done {runtime_session_id:Some("native-id".into()),finish_reason:"stop".into()};
         }))
+    }
+}
+fn combo_candidates(models: &[&str]) -> Vec<ComboCandidate> {
+    models
+        .iter()
+        .map(|model| ComboCandidate {
+            model: (*model).into(),
+            effort: None,
+        })
+        .collect()
+}
+fn combo_alias(combo: &str, place: &str) -> Alias {
+    Alias {
+        compose: Some(Compose {
+            model: combo.into(),
+            effort: None,
+            toolset: None,
+            place: place.into(),
+            // client は Read までなので、既定の編集系 preset では許可されない。
+            approval: Some(kotoyose_domain::approval::PresetId::ReadOnly),
+        }),
+        ..Default::default()
     }
 }
 fn config() -> ConfigV2 {
@@ -113,13 +144,30 @@ fn config() -> ConfigV2 {
             },
         );
     }
+    // combo は alias 経由でだけ呼べる。候補は先頭が使用上限に当たる (`limited`)。
+    for model in ["limited", "ok"] {
+        c.models
+            .insert(format!("openai/{model}"), ModelOverride::default());
+    }
+    c.places.insert(
+        "host".into(),
+        Place {
+            on: Machine::Host,
+            isolation: Default::default(),
+            cwd: None,
+            roots: Vec::new(),
+            description: None,
+        },
+    );
     c.pools.insert(
-        "pool".into(),
+        "pool-combo".into(),
         Pool {
-            candidates: vec!["primary".into(), "fast".into()],
+            candidates: combo_candidates(&["openai/limited", "openai/ok"]),
             ..Default::default()
         },
     );
+    c.aliases
+        .insert("pool".into(), combo_alias("pool-combo", "host"));
     c.clients.insert(
         "caller".into(),
         ClientPolicy {
@@ -260,25 +308,33 @@ async fn completions_and_sse_persist_for_admin_and_client() {
         for r in detail.interactions {
             assert_eq!(r.status, "completed");
             assert_eq!(r.runtime_session_id.as_deref(), Some("native-id"));
-            assert_eq!(state.sessions.list_events(r.id).await.unwrap().len(), 4);
+            // 管理 API の turn は、実行先を示す run_target を先頭に記録する。
+            let expected = if admin { 5 } else { 4 };
+            assert_eq!(
+                state.sessions.list_events(r.id).await.unwrap().len(),
+                expected
+            );
         }
     }
 }
 #[tokio::test]
 async fn pool_failover_commits_secondary_headers_and_cooldown() {
     let mut config = config();
-    config.pools.get_mut("pool").unwrap().cooldown_seconds = Some(75);
+    config.pools.get_mut("pool-combo").unwrap().cooldown_seconds = Some(75);
     let (state, _) = state(config, false);
     let app = build_router(state.clone());
     let response = send(&app, chat("/admin/chat/completions", "pool", true, None)).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["x-resolved-model"], "fast");
+    assert_eq!(
+        response.headers()["x-resolved-model"],
+        "adhoc:openai/ok/-/host"
+    );
     assert!(
-        state.pool_state.read().await["pool/primary"]
+        state.pool_state.read().await["local|openai/limited"]
             .cooldown_until
             .is_some()
     );
-    let remaining = state.pool_state.read().await["pool/primary"]
+    let remaining = state.pool_state.read().await["local|openai/limited"]
         .cooldown_until
         .unwrap()
         - chrono::Utc::now();
@@ -289,13 +345,21 @@ async fn pool_failover_commits_secondary_headers_and_cooldown() {
 #[tokio::test]
 async fn typed_rate_limit_uses_retry_after_and_next_candidate() {
     let mut config = config();
-    config.aliases.get_mut("primary").unwrap().model = "typed-limit".into();
+    config
+        .models
+        .insert("openai/typed-limit".into(), ModelOverride::default());
+    config.pools.get_mut("pool-combo").unwrap().candidates =
+        combo_candidates(&["openai/typed-limit", "openai/ok"]);
     let (state, _) = state(config, false);
     let app = build_router(state.clone());
-    let response = send(&app, chat("/admin/chat/completions", "pool", false, None)).await;
+    // combo を指す alias は承認方針を持つので、対話的な承認のためにストリームで呼ぶ。
+    let response = send(&app, chat("/admin/chat/completions", "pool", true, None)).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["x-resolved-model"], "fast");
-    let remaining = state.pool_state.read().await["pool/primary"]
+    assert_eq!(
+        response.headers()["x-resolved-model"],
+        "adhoc:openai/ok/-/host"
+    );
+    let remaining = state.pool_state.read().await["local|openai/typed-limit"]
         .cooldown_until
         .unwrap()
         - chrono::Utc::now();
@@ -323,20 +387,23 @@ async fn approval_roundtrip_and_cross_client_isolation() {
         let mut body = response.into_body();
         let role = body.frame().await.unwrap().unwrap().into_data().unwrap();
         assert!(String::from_utf8_lossy(&role).contains("assistant"));
-        let data = tokio::time::timeout(Duration::from_secs(2), body.frame())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap()
-            .into_data()
-            .unwrap();
-        let event: Value = serde_json::from_str(
-            String::from_utf8_lossy(&data)
-                .lines()
-                .find_map(|s| s.strip_prefix("data: "))
-                .unwrap(),
-        )
-        .unwrap();
+        // 管理 API の turn は先頭に run_target があるので、承認要求の frame が来るまで読む。
+        let event: Value = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
+                let text = String::from_utf8_lossy(&data).into_owned();
+                let found = text
+                    .lines()
+                    .filter_map(|s| s.strip_prefix("data: "))
+                    .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+                    .find(|event| event.get("request_id").is_some());
+                if let Some(event) = found {
+                    break event;
+                }
+            }
+        })
+        .await
+        .expect("approval frame");
         let id = event["request_id"].as_str().unwrap();
         let cross = send(
             &app,
@@ -398,44 +465,64 @@ async fn child_dispatch_roundtrip() {
     let (state, _) = state(c, false);
     let (_, token) = state.api_keys.create("key", Some("caller")).await.unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    state.child_hub.register_child("child", tx);
+    state
+        .child_hub
+        .register_child_with_info("child", tx, Some(Default::default()));
     let hub = state.child_hub.clone();
     let task = tokio::spawn(async move {
-        let frame = rx.recv().await.unwrap();
-        assert_eq!(frame.kind, "turn");
-        assert_eq!(frame.payload["alias"], "remote");
-        hub.handle_incoming_frame(
-            "child",
-            kotoyose_protocol::Frame {
-                stream: frame.stream,
-                kind: "delta".into(),
-                payload: json!({"text":"remote hello"}),
-            },
-        )
-        .await
-        .unwrap();
-        hub.handle_incoming_frame(
-            "child",
-            kotoyose_protocol::Frame {
-                stream: frame.stream,
-                kind: "result".into(),
-                payload: json!({"text":"remote hello","finish_reason":"stop"}),
-            },
-        )
-        .await
-        .unwrap();
+        for expected in [None, Some(json!("child-session"))] {
+            let frame = loop {
+                let frame = rx.recv().await.unwrap();
+                if frame.kind != "cancel" {
+                    break frame;
+                }
+            };
+            assert_eq!(frame.kind, "turn");
+            assert_eq!(frame.payload["alias"], "remote");
+            assert_eq!(frame.payload.get("resume_session_id"), expected.as_ref());
+            hub.handle_incoming_frame(
+                "child",
+                kotoyose_protocol::Frame {
+                    stream: frame.stream,
+                    kind: "delta".into(),
+                    payload: json!({"text":"remote hello"}),
+                },
+            )
+            .await
+            .unwrap();
+            hub.handle_incoming_frame(
+                "child",
+                kotoyose_protocol::Frame {
+                    stream: frame.stream,
+                    kind: "result".into(),
+                    payload: json!({
+                        "text": "remote hello",
+                        "finish_reason": "stop",
+                        "runtime_session_id": "child-session",
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        }
     });
     let app = build_router(state);
-    let response = send(
-        &app,
-        chat("/v1/chat/completions", "remote", false, Some(&token)),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        json_body(response).await["choices"][0]["message"]["content"],
-        "remote hello"
-    );
+    for _ in 0..2 {
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            send(
+                &app,
+                chat("/v1/chat/completions", "remote", false, Some(&token)),
+            ),
+        )
+        .await
+        .expect("Child turn completes");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            json_body(response).await["choices"][0]["message"]["content"],
+            "remote hello"
+        );
+    }
     task.await.unwrap();
 }
 #[tokio::test]
@@ -533,7 +620,6 @@ async fn crud_validates_references_csrf_and_persists_atomically() {
             json!({"driver":"openai","auth":{"kind":"local_llm","base_url":"http://localhost:9"}}),
         ),
         ("aliases", "fast", json!({"connection":"local","model":"m"})),
-        ("pools", "pool", json!({"candidates":["fast"]})),
         ("mcps", "mcp", json!({"type":"stdio","command":"true"})),
     ] {
         let path = format!("/admin/{kind}/{name}");
@@ -563,6 +649,17 @@ async fn crud_validates_references_csrf_and_persists_atomically() {
             assert!(payload[kind][name].is_object());
         }
     }
+    // combo は既知のモデルの並びで、モデル参照は `/` を含むので URL エンコードして送る。
+    let model = request("PUT", "/admin/models/openai%2Fm", json!({}), None);
+    assert_eq!(send(&app, model).await.status(), StatusCode::OK);
+    let combo = json!({"candidates":[{"model":"openai/m"}]});
+    let mut req = request("PUT", "/admin/pools/pool", combo.clone(), None);
+    req.headers_mut().remove("x-kotoyose-admin");
+    assert_eq!(send(&app, req).await.status(), StatusCode::FORBIDDEN);
+    let put = request("PUT", "/admin/pools/pool", combo, None);
+    assert_eq!(send(&app, put).await.status(), StatusCode::OK);
+    let listed = json_body(send(&app, request("GET", "/admin/pools", json!({}), None)).await).await;
+    assert!(listed["pools"]["pool"].is_object());
     assert!(ConfigV2::from_yaml_str(&tokio::fs::read_to_string(&path).await.unwrap()).is_ok());
     assert_eq!(
         send(
@@ -586,6 +683,7 @@ async fn crud_validates_references_csrf_and_persists_atomically() {
     }
     for path in [
         "/admin/pools/pool",
+        "/admin/models/openai%2Fm",
         "/admin/aliases/fast",
         "/admin/connections/local",
         "/admin/mcps/mcp",
@@ -597,7 +695,8 @@ async fn crud_validates_references_csrf_and_persists_atomically() {
             StatusCode::OK
         );
     }
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    // 設定ファイルと、v2.1 から初めて部品を書いたときの退避ファイル。
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 #[tokio::test]
 async fn enrollment_is_single_use_and_expires() {
@@ -622,7 +721,15 @@ async fn child_approval_is_remapped_and_forwarded() {
     ));
     let mut stream = state
         .child_hub
-        .dispatch_turn_with_approvals("child", request, Some(approvals))
+        .dispatch_turn_with_approvals(
+            "child",
+            request,
+            Some(approvals),
+            kotoyose_domain::approval::TurnApproval::Legacy {
+                surface: Surface::Read,
+                approval: ApprovalMode::Client,
+            },
+        )
         .await
         .unwrap();
     let start = rx.recv().await.unwrap();
@@ -1092,6 +1199,14 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
             },
         );
         let (state, _) = state(c, false);
+        if effort.is_some() {
+            state
+                .config
+                .write()
+                .await
+                .settings
+                .insert("approval_timeout_seconds".into(), 321.into());
+        }
         let decl = kotoyose_protocol::bundled_declarations()
             .into_iter()
             .find(|d| d.id == provider.unwrap_or("grok-build"))
@@ -1119,6 +1234,7 @@ async fn child_turn_uses_legacy_route_declaration_and_windows_cwd() {
             assert_eq!(p["route"]["model"], "remote-model");
             let mut expected_preset = json!({
                 "route":"child", "on":"child:child", "bare":true,
+                "approval_timeout_seconds":if effort.is_some() { 321 } else { 1800 },
                 "allow_cwd_override":true,"cwd_allowed_roots":["C:\\work"],"mcp_refs":[],
             });
             if driver != Driver::Claude {
@@ -1546,13 +1662,16 @@ async fn pool_retries_setup_and_timeouts_without_rate_limit_cooldown() {
         "auth-error",
     ] {
         let mut config = config();
-        let alias = config.aliases.get_mut("primary").unwrap();
-        alias.model = model.into();
-        alias.timeout_seconds = Some(1);
+        config
+            .models
+            .insert(format!("openai/{model}"), ModelOverride::default());
+        config.pools.get_mut("pool-combo").unwrap().candidates =
+            combo_candidates(&[&format!("openai/{model}"), "openai/ok"]);
+        config.aliases.get_mut("pool").unwrap().timeout_seconds = Some(1);
         let (state, _) = state(config, false);
         let response = send(
             &build_router(state.clone()),
-            chat("/admin/chat/completions", "pool", false, None),
+            chat("/admin/chat/completions", "pool", true, None),
         )
         .await;
         assert_eq!(
@@ -1569,7 +1688,7 @@ async fn pool_retries_setup_and_timeouts_without_rate_limit_cooldown() {
                 .pool_state
                 .read()
                 .await
-                .get("pool/primary")
+                .get(&format!("local|openai/{model}"))
                 .is_none_or(|s| s.cooldown_until.is_none())
         );
     }
@@ -1827,10 +1946,9 @@ async fn client_roots_limit_only_request_cwd_not_alias_cwd() {
 #[tokio::test]
 async fn fixed_conversation_key_applies_only_without_request_key() {
     let mut config = config();
-    for name in ["fast", "primary"] {
+    for name in ["fast", "pool"] {
         config.aliases.get_mut(name).unwrap().fixed_conversation_key = Some(format!("{name}-key"));
     }
-    config.pools.get_mut("pool").unwrap().candidates = vec!["primary".into()];
     let (state, capture) = capture_state(config);
     let app = build_router(state.clone());
     for (model, header, expected, event) in [
@@ -1838,10 +1956,11 @@ async fn fixed_conversation_key_applies_only_without_request_key() {
         ("fast", None, "fast-key", "resumed"),
         ("fast", Some(""), "fast-key", "resumed"),
         ("fast", Some("explicit"), "explicit", "created"),
-        // pool では選ばれた候補の固定キーを使う。
-        ("pool", None, "primary-key", "created"),
+        // combo の候補は、combo を指す alias の固定キーを共有する。
+        ("pool", None, "pool-key", "created"),
     ] {
-        let mut r = chat("/admin/chat/completions", model, false, None);
+        // combo を指す alias は承認方針を持つので、ストリームで呼ぶ。
+        let mut r = chat("/admin/chat/completions", model, model == "pool", None);
         match header {
             Some(value) => {
                 r.headers_mut()
@@ -1862,7 +1981,7 @@ async fn fixed_conversation_key_applies_only_without_request_key() {
                 .contains(&format!(":{expected}:"))
         );
     }
-    for (key, turns) in [("fast-key", 3), ("explicit", 1), ("primary-key", 1)] {
+    for (key, turns) in [("fast-key", 3), ("explicit", 1), ("pool-key", 1)] {
         let detail = state
             .sessions
             .get_session_detail(key, None, None, Some("admin"))
@@ -1923,19 +2042,18 @@ async fn restricted_data_policy_strips_capabilities_on_host_turns() {
                 assert_eq!(req.cwd.is_some(), allowed);
                 assert_eq!(req.approvals.is_some(), allowed);
                 assert_eq!(
-                    req.surface,
-                    if allowed {
-                        Surface::Full
-                    } else {
-                        Surface::Read
-                    }
-                );
-                assert_eq!(
                     req.approval,
-                    if allowed {
-                        ApprovalMode::Client
-                    } else {
-                        ApprovalMode::Auto
+                    kotoyose_domain::approval::TurnApproval::Legacy {
+                        surface: if allowed {
+                            Surface::Full
+                        } else {
+                            Surface::Read
+                        },
+                        approval: if allowed {
+                            ApprovalMode::Client
+                        } else {
+                            ApprovalMode::Auto
+                        },
                     }
                 );
                 assert_eq!(
@@ -2267,6 +2385,7 @@ async fn resolved_mcp_secrets_are_masked_in_output() {
             Ok(Box::pin(futures_util::stream::iter([
                 TurnEvent::TextDelta {
                     text: format!("value={leaked}; header={header_token}"),
+                    block: None,
                 },
                 TurnEvent::Done {
                     runtime_session_id: None,
@@ -2487,9 +2606,36 @@ async fn cwd_errors_distinguish_missing_alias_from_request_cwd_denials() {
 
 #[tokio::test]
 async fn offline_child_returns_503_and_preserves_pool_capacity_failover_policy() {
-    for model in ["primary", "pool"] {
+    for model in ["primary", "pool-win"] {
         let mut config = config();
         config.aliases.get_mut("primary").unwrap().place = Placement::Child("win".into());
+        // combo の候補は、場所 win で動かせる接続へ解決される。
+        config.connections.insert(
+            "win-conn".into(),
+            Connection {
+                driver: Driver::Openai,
+                auth: AuthConfig::LocalLlm {
+                    base_url: "http://localhost:9".into(),
+                },
+                on: Placement::Child("win".into()),
+                provider: None,
+                data_policy: DataPolicy::NoTraining,
+                show_quota: false,
+            },
+        );
+        config.places.insert(
+            "win".into(),
+            Place {
+                on: Machine::Child("win".into()),
+                isolation: Default::default(),
+                cwd: None,
+                roots: Vec::new(),
+                description: None,
+            },
+        );
+        config
+            .aliases
+            .insert("pool-win".into(), combo_alias("pool-combo", "win"));
         config
             .clients
             .get_mut("caller")
@@ -2500,19 +2646,24 @@ async fn offline_child_returns_503_and_preserves_pool_capacity_failover_policy()
         let (_, token) = state.api_keys.create("key", Some("caller")).await.unwrap();
         let response = send(
             &build_router(state.clone()),
-            chat("/v1/chat/completions", model, false, Some(&token)),
+            chat("/v1/chat/completions", model, true, Some(&token)),
         )
         .await;
-        assert_eq!(
-            response.status(),
-            StatusCode::SERVICE_UNAVAILABLE,
-            "{model}"
-        );
-        assert_eq!(
-            json_body(response).await,
-            json!({"detail":"child 'win' is not connected"})
-        );
+        let status = response.status();
+        let body = json_body(response).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{model}: {body}");
+        assert_eq!(body, json!({"detail":"child 'win' is not connected"}));
         // CapacityExhausted has always stopped pool selection at this candidate.
-        assert!(state.pool_state.read().await.get("pool/fast").is_none());
+        assert!(
+            state
+                .pool_state
+                .read()
+                .await
+                .get("win-conn|openai/ok")
+                .is_none()
+        );
     }
 }
+
+#[path = "chat_and_hub/incremental_events.rs"]
+mod incremental_events;

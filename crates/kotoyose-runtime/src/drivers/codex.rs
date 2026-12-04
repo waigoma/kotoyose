@@ -1,7 +1,13 @@
-use super::{mounts, permission, prompt, text, tool_kind, transport::JsonProcess, usage};
+use super::{
+    cap_tool_input, cap_tool_output, mounts, permission, prompt, text, tool_kind,
+    transport::JsonProcess, usage,
+};
 use crate::{AgentDriver, RuntimeError, TurnRequest, TurnStream, isolation};
 use async_trait::async_trait;
-use kotoyose_domain::{ApprovalMode, AuthConfig, McpServer, Surface, TurnEvent};
+use kotoyose_domain::{
+    ApprovalMode, AuthConfig, FileDiff, McpServer, Surface, ToolOutput, TurnEvent,
+    approval::{Rule, ToolClass, TurnApproval},
+};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -19,25 +25,86 @@ impl CodexDriver {
         }
     }
 }
+/// 判断を runtime へ集める範囲。Codex の approvalPolicy を選ぶ行の鍵。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskScope {
+    /// read を含めて確認する。
+    IncludesRead,
+    /// read 以外の分類に Ask か Deny があり、その要求を runtime が判断する。
+    BeyondRead,
+    /// すべて Allow で、判断する要求がない。
+    Nothing,
+}
+
+/// 確認の範囲ごとの Codex approvalPolicy。
+const CODEX_APPROVAL_POLICY: [(AskScope, &str); 3] = [
+    (AskScope::IncludesRead, "on-request"),
+    (AskScope::BeyondRead, "untrusted"),
+    (AskScope::Nothing, "never"),
+];
+
+fn ask_scope(approval: &TurnApproval) -> AskScope {
+    match approval {
+        TurnApproval::Legacy {
+            approval: ApprovalMode::Client,
+            ..
+        } => AskScope::IncludesRead,
+        TurnApproval::Legacy { .. } => AskScope::Nothing,
+        TurnApproval::Policy(policy) if policy.rule(ToolClass::Read) == Rule::Ask => {
+            AskScope::IncludesRead
+        }
+        // Deny も never では Codex が要求を出さず強制できないため、Allow 以外は untrusted にする。
+        TurnApproval::Policy(policy)
+            if ToolClass::ALL
+                .iter()
+                .any(|&class| policy.rule(class) != Rule::Allow) =>
+        {
+            AskScope::BeyondRead
+        }
+        TurnApproval::Policy(_) => AskScope::Nothing,
+    }
+}
+
+/// Codex app-server に渡す approvalPolicy。
+pub fn codex_approval_policy(approval: &TurnApproval) -> &'static str {
+    let scope = ask_scope(approval);
+    CODEX_APPROVAL_POLICY
+        .iter()
+        .find(|(row, _)| *row == scope)
+        .map(|(_, policy)| *policy)
+        .expect("every ask scope has a policy row")
+}
+
+/// Codex の `mcp_servers` 設定。予約 MCP は承認モードを approve にし、確認を出させない。
+pub(super) fn codex_mcp_servers(
+    req: &TurnRequest,
+) -> Result<serde_json::Map<String, Value>, RuntimeError> {
+    let mut mcps = serde_json::Map::new();
+    for (name, server) in &req.mcps {
+        let mut value = match server {
+            McpServer::Stdio { command, args, env } => {
+                json!({"command":command,"args":args,"env":env})
+            }
+            McpServer::Http { url, headers } => json!({"url":url,"http_headers":headers}),
+            McpServer::Sse { .. } => {
+                return Err(RuntimeError::ProtocolError(
+                    "Codex does not support legacy SSE MCP transport".into(),
+                ));
+            }
+        };
+        if name == kotoyose_domain::delegation::RESERVED_MCP {
+            value["default_tools_approval_mode"] = json!("approve");
+        }
+        mcps.insert(name.clone(), value);
+    }
+    Ok(mcps)
+}
+
 #[async_trait]
 impl AgentDriver for CodexDriver {
     async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
         let input = prompt(&req)?;
-        let mut mcps = serde_json::Map::new();
-        for (name, server) in &req.mcps {
-            let value = match server {
-                McpServer::Stdio { command, args, env } => {
-                    json!({"command":command,"args":args,"env":env})
-                }
-                McpServer::Http { url, headers } => json!({"url":url,"http_headers":headers}),
-                McpServer::Sse { .. } => {
-                    return Err(RuntimeError::ProtocolError(
-                        "Codex does not support legacy SSE MCP transport".into(),
-                    ));
-                }
-            };
-            mcps.insert(name.clone(), value);
-        }
+        let mcps = codex_mcp_servers(&req)?;
         let auth_dir = match &self.auth {
             AuthConfig::Subscription { home, config_dir } => {
                 home.as_deref().or(config_dir.as_deref())
@@ -49,7 +116,7 @@ impl AgentDriver for CodexDriver {
                 &self.binary,
                 &["app-server".into()],
                 req.cwd.as_deref(),
-                req.surface,
+                req.approval.ceiling(),
                 auth_dir,
                 &mounts(&req),
             )?
@@ -86,12 +153,12 @@ impl AgentDriver for CodexDriver {
                     .send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))
                     .await?;
                 // 隔離時は作業ディレクトリの権限とネットワークを bwrap に委ねる。
-                let sandbox = match (req.isolated, req.surface) {
+                let sandbox = match (req.isolated, req.approval.ceiling()) {
                     (true, _) | (false, Surface::Full) => "danger-full-access",
                     (false, Surface::Read) => "read-only",
                     (false, Surface::Write) => "workspace-write",
                 };
-                let mut params = json!({"model":req.model,"cwd":req.cwd,"sandbox":sandbox,"approvalPolicy":if req.approval==ApprovalMode::Client {"on-request"}else{"never"},"developerInstructions":req.system_prompt});
+                let mut params = json!({"model":req.model,"cwd":req.cwd,"sandbox":sandbox,"approvalPolicy":codex_approval_policy(&req.approval),"developerInstructions":req.system_prompt});
                 if !mcps.is_empty() {
                     params["config"] = json!({"mcp_servers":mcps});
                 }
@@ -179,6 +246,10 @@ impl AgentDriver for CodexDriver {
                             streamed_items.insert(text(p, "itemId"));
                             Some(TurnEvent::TextDelta {
                                 text: text(p, "delta"),
+                                block: p["itemId"]
+                                    .as_str()
+                                    .filter(|id| !id.is_empty())
+                                    .map(str::to_owned),
                             })
                         }
                         "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" => {
@@ -198,18 +269,16 @@ impl AgentDriver for CodexDriver {
                             } else {
                                 Some(TurnEvent::TextDelta {
                                     text: text(&p["item"], "text"),
+                                    block: p["item"]["id"]
+                                        .as_str()
+                                        .filter(|id| !id.is_empty())
+                                        .map(str::to_owned),
                                 })
                             }
                         }
-                        "item/started" | "item/completed" => {
-                            item_event(&p["item"], method == "item/completed")
-                        }
-                        "thread/tokenUsage/updated" => Some(usage(
-                            p["tokenUsage"]
-                                .get("total")
-                                .filter(|v| v.is_object())
-                                .unwrap_or(&p["tokenUsage"]["last"]),
-                        )),
+                        "item/started" => tool_call(&p["item"]),
+                        "item/completed" => tool_result(&p["item"]),
+                        "thread/tokenUsage/updated" => token_usage(&p["tokenUsage"]),
                         "error" => {
                             return Err(RuntimeError::classify_provider(p));
                         }
@@ -235,7 +304,7 @@ impl AgentDriver for CodexDriver {
                     }
                 }
             };
-            let result = tokio::select! {_=tx.closed()=>Err(RuntimeError::Cancelled),r=tokio::time::timeout(std::time::Duration::from_secs(req.timeout_seconds),work)=>r.unwrap_or(Err(RuntimeError::Timeout))};
+            let result = tokio::select! {_=tx.closed()=>Err(RuntimeError::Cancelled),r=super::run_with_turn_deadline(work,std::time::Duration::from_secs(req.timeout_seconds),req.approvals.as_deref())=>r.flatten()};
             if let Err(e) = result {
                 let _ = process
                     .start(
@@ -255,27 +324,112 @@ impl AgentDriver for CodexDriver {
         Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)))
     }
 }
-fn item_event(item: &Value, completed: bool) -> Option<TurnEvent> {
-    let name = text(item, "type");
-    if !matches!(
-        name.as_str(),
-        "commandExecution" | "fileChange" | "mcpToolCall" | "webSearch" | "dynamicToolCall"
-    ) {
-        return None;
+fn tool_item_type(item: &Value) -> Option<&str> {
+    match item["type"].as_str()? {
+        name @ ("commandExecution" | "fileChange" | "mcpToolCall" | "webSearch"
+        | "dynamicToolCall") => Some(name),
+        _ => None,
     }
-    if completed {
-        Some(TurnEvent::ToolResult {
-            id: text(item, "id"),
-            is_error: item["status"] == "failed",
-            summary: item["aggregatedOutput"].as_str().unwrap_or_default().into(),
+}
+
+fn tool_call(item: &Value) -> Option<TurnEvent> {
+    let name = tool_item_type(item)?;
+    let input = match name {
+        "commandExecution" => {
+            let fields: serde_json::Map<String, Value> = ["command", "cwd"]
+                .into_iter()
+                .filter_map(|key| {
+                    Some((
+                        key.to_owned(),
+                        Value::String(item[key].as_str()?.to_owned()),
+                    ))
+                })
+                .collect();
+            (!fields.is_empty()).then_some(Value::Object(fields))
+        }
+        "mcpToolCall" => item.get("arguments").cloned(),
+        _ => None,
+    };
+    Some(TurnEvent::ToolCall {
+        id: text(item, "id"),
+        kind: tool_kind(name).into(),
+        title: item["command"].as_str().unwrap_or(name).into(),
+        name: name.into(),
+        status: "in_progress".into(),
+        input: input.map(cap_tool_input),
+    })
+}
+
+fn tool_result(item: &Value) -> Option<TurnEvent> {
+    let name = tool_item_type(item)?;
+    let status = item["status"].as_str();
+    let aggregated_output = item["aggregatedOutput"].as_str();
+    let output = match name {
+        "commandExecution" | "fileChange" => ToolOutput {
+            text: aggregated_output.map(str::to_owned),
+            exit_code: item["exitCode"].as_i64(),
+            diffs: match (name, status) {
+                // 適用が確認できた変更だけを表示する。
+                ("fileChange", Some("completed")) => file_diffs(item),
+                _ => Vec::new(),
+            },
+            ..Default::default()
+        },
+        "mcpToolCall" => ToolOutput {
+            text: match &item["result"] {
+                Value::Null => None,
+                Value::String(result) => Some(result.clone()),
+                result => Some(result.to_string()),
+            },
+            ..Default::default()
+        },
+        _ => ToolOutput::default(),
+    };
+    let output = (output != ToolOutput::default()).then(|| cap_tool_output(output));
+    Some(TurnEvent::ToolResult {
+        id: text(item, "id"),
+        is_error: status == Some("failed"),
+        summary: aggregated_output.unwrap_or_default().into(),
+        output,
+    })
+}
+
+fn file_diffs(item: &Value) -> Vec<FileDiff> {
+    item["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|change| {
+            Some(FileDiff {
+                path: change["path"].as_str()?.to_owned(),
+                unified: Some(change["diff"].as_str()?.to_owned()),
+                ..Default::default()
+            })
         })
-    } else {
-        Some(TurnEvent::ToolCall {
-            id: text(item, "id"),
-            kind: tool_kind(&name).into(),
-            title: item["command"].as_str().unwrap_or(&name).into(),
-            name,
-            status: "in_progress".into(),
-        })
+        .collect()
+}
+
+fn token_usage(token_usage: &Value) -> Option<TurnEvent> {
+    let last = &token_usage["last"];
+    let totals = token_usage
+        .get("total")
+        .filter(|total| total.is_object())
+        .unwrap_or(last);
+    totals["inputTokens"].as_u64()?;
+    totals["outputTokens"].as_u64()?;
+
+    let mut event = usage(totals);
+    if let TurnEvent::Usage {
+        input_includes_cache,
+        context_tokens,
+        context_window,
+        ..
+    } = &mut event
+    {
+        // inputTokens はキャッシュ済みの入力トークンを含む。
+        *input_includes_cache = true;
+        *context_tokens = last["inputTokens"].as_u64();
+        *context_window = token_usage["modelContextWindow"].as_u64();
     }
+    Some(event)
 }

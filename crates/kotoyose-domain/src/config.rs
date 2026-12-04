@@ -1,6 +1,10 @@
-use crate::DomainError;
+use crate::{
+    DomainError,
+    approval::PresetId,
+    components::{Compose, ModelOverride, Place, TeamFrame, Toolset},
+};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 /// 拡張設定を YAML 値のまま保持する。秘密値を含み得るためログへ出力しない。
 pub type Settings = BTreeMap<String, serde_yaml_ng::Value>;
@@ -14,6 +18,13 @@ pub struct ConfigV2 {
     pub connections: BTreeMap<String, Connection>,
     #[serde(default)]
     pub aliases: BTreeMap<String, Alias>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// モデル参照 (`<provider>/<model>`) をキーにした上書き。
+    pub models: BTreeMap<String, ModelOverride>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub toolsets: BTreeMap<String, Toolset>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub places: BTreeMap<String, Place>,
     #[serde(default)]
     pub pools: BTreeMap<String, Pool>,
     #[serde(default)]
@@ -26,6 +37,9 @@ pub struct ConfigV2 {
     pub skills: BTreeMap<String, SkillDef>,
     #[serde(default)]
     pub settings: Settings,
+    /// 接続先の agent が報告した model と effort。保存せず、サーバが取得結果から差し込む。
+    #[serde(skip)]
+    pub discovered: crate::models::DiscoveredModels,
 }
 
 impl Default for ConfigV2 {
@@ -34,12 +48,16 @@ impl Default for ConfigV2 {
             version: 2,
             connections: BTreeMap::new(),
             aliases: BTreeMap::new(),
+            models: BTreeMap::new(),
+            toolsets: BTreeMap::new(),
+            places: BTreeMap::new(),
             pools: BTreeMap::new(),
             clients: BTreeMap::new(),
             mcps: BTreeMap::new(),
             prompts: BTreeMap::new(),
             skills: BTreeMap::new(),
             settings: BTreeMap::new(),
+            discovered: BTreeMap::new(),
         }
     }
 }
@@ -76,6 +94,25 @@ pub enum AuthConfig {
     LocalLlm {
         base_url: String,
     },
+}
+
+/// 接続の認証の種類。モデルの接続選択の表示に使う (秘密は含まない)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthKind {
+    Subscription,
+    ApiKey,
+    Other,
+}
+
+impl AuthConfig {
+    pub fn kind(&self) -> AuthKind {
+        match self {
+            Self::Subscription { .. } => AuthKind::Subscription,
+            Self::ApiKey { .. } => AuthKind::ApiKey,
+            Self::LocalLlm { .. } => AuthKind::Other,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -141,6 +178,11 @@ pub enum Surface {
     Write,
     Full,
 }
+
+impl Surface {
+    /// 権限の弱い順に並べた全種別。
+    pub const ALL: [Self; 3] = [Self::Read, Self::Write, Self::Full];
+}
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 /// Auto は自動判断、Client は呼び出し元による個別承認を要求する。
@@ -148,6 +190,11 @@ pub enum ApprovalMode {
     #[default]
     Auto,
     Client,
+}
+
+impl ApprovalMode {
+    /// 宣言順に並べた全種別。
+    pub const ALL: [Self; 2] = [Self::Auto, Self::Client];
 }
 fn yes() -> bool {
     true
@@ -169,15 +216,21 @@ pub struct Connection {
     pub show_quota: bool,
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(remote = "Self", default, deny_unknown_fields)]
 /// 公開する model と実行ポリシー。cwd の上書きは明示許可と roots の両方が必要。
 pub struct Alias {
+    /// 保存時に使うコンポーネント参照。展開後も保持する。
+    #[serde(skip)]
+    pub compose: Option<Compose>,
     pub connection: String,
     pub model: String,
     pub description: Option<String>,
     pub place: Placement,
     pub surface: Surface,
     pub approval: ApprovalMode,
+    /// 明示時は旧 surface と approval より優先する。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_preset: Option<PresetId>,
     pub cwd: Option<String>,
     pub allow_cwd_override: bool,
     pub cwd_allowed_roots: Vec<String>,
@@ -190,6 +243,9 @@ pub struct Alias {
     /// skill をシステムプロンプトへ渡す方式。省略時は index。
     pub skills_mode: SkillsMode,
     pub delegates: Vec<String>,
+    /// flat alias の委譲範囲。compose alias は toolset から引き継ぐ。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<TeamFrame>,
     pub bare: bool,
 }
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -201,14 +257,28 @@ pub enum SkillsMode {
     Index,
     Inline,
 }
+impl SkillsMode {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
-/// Alias または pool の候補。候補は非空で、循環参照を許可しない。
+/// Combo (設定キーは `pools`)。モデルの並びで、先頭から順に試す。候補は非空で入れ子にしない。
 pub struct Pool {
     /// 制限された候補を除外する秒数。未設定時は 30 秒。
     pub cooldown_seconds: Option<u64>,
-    pub candidates: Vec<String>,
+    pub candidates: Vec<ComboCandidate>,
     pub description: Option<String>,
+}
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+/// Combo の候補。`model` はモデル参照 (`<provider>/<model>`)、`effort` は省略時にモデルの既定。
+pub struct ComboCandidate {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -274,17 +344,56 @@ pub fn valid_slug(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
 }
 
+const ENGINES_REPLACED: &str = "`engines` was replaced by `models` in 2.2: reference models as \"<provider>/<model>\" and put overrides under `models:`";
+
 impl ConfigV2 {
+    /// 正の整数で指定された承認待機上限を秒で返す。省略時は None を返す。
+    pub fn approval_timeout_seconds(&self) -> Result<Option<u64>, DomainError> {
+        self.settings
+            .get("approval_timeout_seconds")
+            .map(|value| {
+                value
+                    .as_u64()
+                    .filter(|&seconds| seconds > 0)
+                    .ok_or_else(|| {
+                        DomainError::Validation(
+                            "approval_timeout_seconds must be a positive integer".into(),
+                        )
+                    })
+            })
+            .transpose()
+    }
+
     /// YAML を解析して不変条件も検証する。エラーには入力値を含めない。
     pub fn from_yaml_str(input: &str) -> Result<Self, DomainError> {
-        let config: Self = serde_yaml_ng::from_str(input)
-            .map_err(|_| DomainError::Validation("invalid v2 YAML schema".into()))?;
-        config.validate()?;
-        Ok(config)
+        let config = serde_yaml_ng::from_str(input).map_err(|error| {
+            let text = error.to_string();
+            let message = if text.contains(crate::alias_serde::MIXED_FIELDS) {
+                crate::alias_serde::MIXED_FIELDS
+            } else if text.contains("unknown field `engine") {
+                ENGINES_REPLACED
+            } else {
+                "invalid v2 YAML schema"
+            };
+            DomainError::Validation(message.into())
+        })?;
+        Ok(Self::validated_config(Cow::Owned(config))?.into_owned())
     }
     /// 検証後に設定を YAML 化する。戻り値は秘密情報を含み得る。
     pub fn to_yaml_string(&self) -> Result<String, DomainError> {
         self.validate()?;
+        self.serialize_yaml()
+    }
+
+    /// 検証・展開済みの設定と、compose 形式を保持する保存用 YAML を返す。
+    /// YAML には秘密情報が含まれ得る。
+    pub fn into_materialized_yaml(self) -> Result<(Self, String), DomainError> {
+        let config = Self::validated_config(Cow::Owned(self))?.into_owned();
+        let yaml = config.serialize_yaml()?;
+        Ok((config, yaml))
+    }
+
+    fn serialize_yaml(&self) -> Result<String, DomainError> {
         serde_yaml_ng::to_string(self)
             .map_err(|_| DomainError::Validation("cannot serialize v2 configuration".into()))
     }
@@ -294,7 +403,18 @@ impl ConfigV2 {
     }
     /// バージョン・参照・循環・実行場所・権限・字句パスを I/O なしで検証する。
     pub fn validate(&self) -> Result<(), DomainError> {
-        crate::validation::validate(self)
+        Self::validated_config(Cow::Borrowed(self)).map(|_| ())
+    }
+
+    fn validated_config(mut config: Cow<'_, Self>) -> Result<Cow<'_, Self>, DomainError> {
+        config.approval_timeout_seconds()?;
+        config.try_skill_limits()?;
+        crate::validation::validate_components(&config)?;
+        if config.aliases.values().any(|alias| alias.compose.is_some()) {
+            config.to_mut().materialize()?;
+        }
+        crate::validation::validate(&config)?;
+        Ok(config)
     }
 }
 

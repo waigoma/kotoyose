@@ -89,6 +89,7 @@ fn projects_every_turn_event_into_sse() {
     let cases = [
         TurnEvent::TextDelta {
             text: "hello".into(),
+            block: None,
         },
         TurnEvent::ThinkingDelta { text: "hmm".into() },
         TurnEvent::ToolCall {
@@ -97,11 +98,13 @@ fn projects_every_turn_event_into_sse() {
             kind: "function".into(),
             title: "Read file".into(),
             status: "running".into(),
+            input: None,
         },
         TurnEvent::ToolResult {
             id: "call-1".into(),
             is_error: false,
             summary: "ok".into(),
+            output: None,
         },
         TurnEvent::PermissionRequest {
             request_id: "req-1".into(),
@@ -114,13 +117,24 @@ fn projects_every_turn_event_into_sse() {
             alias: "researcher".into(),
             status: "running".into(),
             summary: None,
+            conversation_key: None,
+            compose: None,
+        },
+        TurnEvent::RunTarget {
+            model_ref: "claude/claude-haiku-5-5".into(),
+            connection: "cli".into(),
+            combo: Some("fast".into()),
         },
         TurnEvent::Usage {
             prompt_tokens: 3,
             completion_tokens: 4,
             cache_read_tokens: 1,
+            input_includes_cache: false,
+            cache_read_unknown: false,
             cache_write_tokens: 2,
             cost_usd: None,
+            context_tokens: None,
+            context_window: None,
         },
         TurnEvent::Done {
             runtime_session_id: Some("sess".into()),
@@ -166,6 +180,13 @@ fn projects_every_turn_event_into_sse() {
             }
             TurnEvent::SubagentProgress { .. } => {
                 assert_eq!(data_json(&sse)["kind"], "subagent_progress");
+            }
+            TurnEvent::RunTarget { .. } => {
+                let body = data_json(&sse);
+                assert_eq!(body["kind"], "run_target");
+                assert_eq!(body["model_ref"], "claude/claude-haiku-5-5");
+                assert_eq!(body["connection"], "cli");
+                assert_eq!(body["combo"], "fast");
             }
             TurnEvent::ThinkingDelta { .. } => {
                 let body = data_json(&sse);
@@ -224,4 +245,121 @@ fn stream_usage_option_defaults_and_roundtrips() {
             serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
         assert_eq!(roundtrip, request);
     }
+}
+
+#[test]
+fn tool_frames_carry_input_and_output() {
+    for (input, output) in [
+        (None, None),
+        (
+            Some(json!({"command":"ls"})),
+            Some(kotoyose_domain::ToolOutput {
+                exit_code: Some(2),
+                ..Default::default()
+            }),
+        ),
+    ] {
+        let call = TurnEvent::ToolCall {
+            id: "a".into(),
+            name: "Bash".into(),
+            kind: "execute".into(),
+            title: "ls".into(),
+            status: "pending".into(),
+            input: input.clone(),
+        };
+        let result = TurnEvent::ToolResult {
+            id: "a".into(),
+            is_error: true,
+            summary: "failed".into(),
+            output: output.clone(),
+        };
+        let call = data_json(&turn_event_to_sse("id", 1, "model", &call).unwrap());
+        let result = data_json(&turn_event_to_sse("id", 1, "model", &result).unwrap());
+        assert_eq!(call.get("input"), input.as_ref());
+        assert_eq!(
+            result.get("output").cloned(),
+            output.map(|_| json!({"exit_code":2}))
+        );
+        assert!(call.get("output").is_none());
+        assert!(result.get("input").is_none());
+    }
+}
+
+#[test]
+fn usage_frame_context_fields_optional() {
+    for (context_tokens, context_window) in [(None, None), (Some(123), Some(200000))] {
+        let event = TurnEvent::Usage {
+            prompt_tokens: 1,
+            completion_tokens: 2,
+            cache_read_tokens: 0,
+            input_includes_cache: false,
+            cache_read_unknown: false,
+            cache_write_tokens: 0,
+            cost_usd: None,
+            context_tokens,
+            context_window,
+        };
+        let frame = data_json(&turn_event_to_sse("id", 1, "model", &event).unwrap());
+        assert_eq!(
+            frame.get("context_tokens").cloned(),
+            context_tokens.map(|n| json!(n))
+        );
+        assert_eq!(
+            frame.get("context_window").cloned(),
+            context_window.map(|n| json!(n))
+        );
+    }
+}
+
+#[test]
+fn text_block_does_not_change_openai_chunk_bytes() {
+    let make = |block| TurnEvent::TextDelta {
+        text: "hello".into(),
+        block,
+    };
+    let render = |event: TurnEvent| turn_event_to_sse("id", 1, "model", &event).unwrap();
+    let plain = render(make(None));
+    assert_eq!(plain, render(make(Some("message:0".into()))));
+    assert_eq!(
+        plain,
+        concat!(
+            r#"data: {"id":"id","object":"chat.completion.chunk","created":1,"model":"model","choices":[{"index":0,"delta":{"content":"hello"}}]}"#,
+            "\n\n",
+        )
+    );
+}
+
+#[test]
+fn subagent_progress_frame_carries_conversation_key_and_compose() {
+    use kotoyose_domain::delegation::ComposeRequest;
+    let event = TurnEvent::SubagentProgress {
+        id: "delegate:delegate-1".into(),
+        alias: "worker".into(),
+        status: "in_progress".into(),
+        summary: None,
+        conversation_key: Some("delegate-1".into()),
+        compose: Some(ComposeRequest {
+            model: "claude/claude-opus-5-5".into(),
+            effort: Some("high".into()),
+            toolset: Some("dev".into()),
+            place: "host".into(),
+            approval: None,
+        }),
+    };
+    let body = data_json(&turn_event_to_sse("id", 0, "m", &event).unwrap());
+    assert_eq!(body["conversation_key"], "delegate-1");
+    assert_eq!(body["compose"]["model"], "claude/claude-opus-5-5");
+    assert_eq!(body["compose"]["place"], "host");
+    // 付かないときはキー自体を出さず、既存のフレームを変えない。
+    let plain = TurnEvent::SubagentProgress {
+        id: "s".into(),
+        alias: "a".into(),
+        status: "completed".into(),
+        summary: None,
+        conversation_key: None,
+        compose: None,
+    };
+    let body = data_json(&turn_event_to_sse("id", 0, "m", &plain).unwrap());
+    assert!(body.get("conversation_key").is_none());
+    assert!(body.get("compose").is_none());
 }

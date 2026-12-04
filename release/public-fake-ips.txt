@@ -1,1 +1,3 @@
 # One exact fixture path and synthetic IPv4 address per line.
+crates/kotoyose-sources/src/policy.rs 10.0.0.1
+crates/kotoyose-sources/src/policy.rs 100.64.0.1

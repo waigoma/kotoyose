@@ -1,21 +1,39 @@
 // Headless-browser smoke test of the admin console against a running server (not part of `node --test`).
-// Every write the console sends (any non-GET under /admin/ except the login) is intercepted and answered with 200,
-// so the server's configuration is never changed.
+// Config-editor checks intercept every non-GET under /admin/ and answer with 200 so server configuration is untouched.
+// The Chat detached-turn check runs real turns on a temporary conversation and deletes it afterward.
 //
-//   KOTOYOSE_SMOKE_PASSWORD=<admin password> node tests/smoke/console-smoke.mjs [base-url]
+//   KOTOYOSE_SMOKE_PASSWORD=<admin password> node tests/smoke/console-smoke.mjs [base-url] [--chat-alias <alias>]
 //
 // Environment: KOTOYOSE_SMOKE_URL (default http://127.0.0.1:8099), KOTOYOSE_SMOKE_USER (default kotoyose-service),
-// KOTOYOSE_SMOKE_PASSWORD (required), PLAYWRIGHT_NODE_MODULES (directory that holds `playwright`; default
-// `npm root -g`), CHROME_PATH (default /usr/bin/google-chrome). Exits 1 when a check fails or the page throws.
+// KOTOYOSE_SMOKE_PASSWORD (required), KOTOYOSE_SMOKE_CHAT_ALIAS (optional; defaults to first configured alias),
+// KOTOYOSE_SMOKE_CHAT_TIMEOUT_MS (default 120000), PLAYWRIGHT_NODE_MODULES (directory that holds `playwright`;
+// default `npm root -g`), CHROME_PATH (default /usr/bin/google-chrome). Exits 1 when a check fails or the page throws.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
-const base = (process.argv[2] || process.env.KOTOYOSE_SMOKE_URL || "http://127.0.0.1:8099").replace(/\/$/, "");
+const args = process.argv.slice(2);
+let baseArg = null;
+let chatAliasArg = null;
+for (let i = 0; i < args.length; i += 1) {
+  const arg = args[i];
+  if (arg === "--chat-alias") {
+    chatAliasArg = args[++i] || "";
+  } else if (arg.startsWith("--chat-alias=")) {
+    chatAliasArg = arg.slice("--chat-alias=".length);
+  } else if (!arg.startsWith("--") && !baseArg) {
+    baseArg = arg;
+  }
+}
+
+const base = (baseArg || process.env.KOTOYOSE_SMOKE_URL || "http://127.0.0.1:8099").replace(/\/$/, "");
 const user = process.env.KOTOYOSE_SMOKE_USER || "kotoyose-service";
 const password = process.env.KOTOYOSE_SMOKE_PASSWORD;
+const chatTimeoutMs = Number(process.env.KOTOYOSE_SMOKE_CHAT_TIMEOUT_MS || 120_000);
+const CLEANUP_DELETE_MAX_ATTEMPTS = 5;
+const CLEANUP_DELETE_RETRY_DELAY_MS = 500;
 if (!password) {
   console.error("Set KOTOYOSE_SMOKE_PASSWORD to the admin password of the server under test.");
   process.exit(2);
@@ -163,6 +181,185 @@ await check("MCP peek renders its editor, check, Secrets and Used by sections", 
   assert.equal(await peek.getByRole("button", { name: "Save changes" }).isDisabled(), true, "nothing to save yet");
   await go("#/mcps/new");
   await peek.getByRole("button", { name: "Create" }).waitFor();
+});
+
+await check("Sources: no sources shows the empty state; the add flow opens and switches all four kinds", async () => {
+  const errors = [];
+  const onConsole = (message) => { if (message.type() === "error") errors.push(message.text()); };
+  const isList = (url) => url.pathname === "/admin/sources";
+  // Answer the list locally so the check does not depend on what the server has imported.
+  const listHandler = (route) => (route.request().method() === "GET"
+    ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ storage: "postgres", sources: [], items: { skills: {}, mcps: {} } }) })
+    : route.fallback());
+  await page.route(isList, listHandler);
+  page.on("console", onConsole);
+  try {
+    await go("#/sources");
+    await page.getByRole("heading", { name: "Sources", exact: true }).waitFor();
+    await page.getByText("No sources imported yet.").waitFor();
+    assert.ok(await page.getByRole("link", { name: "Add source" }).count() >= 1, "the empty state links to the add flow");
+
+    await go("#/sources/new");
+    // The field wrapper and the segmented control are both groups named "Source kind"; use the control.
+    const group = page.locator(".seg-group[aria-label='Source kind']");
+    await group.waitFor();
+    for (const label of ["GitHub", "Claude marketplace", "npm", "Local folder"]) {
+      await group.getByRole("button", { name: label, exact: true }).click();
+      await page.waitForTimeout(150);
+      assert.equal(await group.getByRole("button", { name: label, exact: true }).getAttribute("aria-pressed"), "true", `${label} is selected`);
+    }
+    assert.deepEqual(errors, [], "no console errors on the Sources pages");
+  } finally {
+    page.off("console", onConsole);
+    await page.unroute(isList, listHandler);
+  }
+});
+
+// Chat scenario runs real detached turns on a temporary conversation and deletes it afterward.
+await page.unroute(/\/admin\//);
+
+await check("Chat: detached turn survives navigation, Stop shows Stopped, Delete removes conversation after reload", async () => {
+  const configuredAliases = Object.keys(config.aliases || {});
+  const chatAlias = chatAliasArg || process.env.KOTOYOSE_SMOKE_CHAT_ALIAS || configuredAliases[0];
+  assert.ok(chatAlias, "the server needs at least one alias (or pass --chat-alias / KOTOYOSE_SMOKE_CHAT_ALIAS)");
+  assert.ok(config.aliases?.[chatAlias], `alias '${chatAlias}' not found on server`);
+
+  let createdKey = null;
+  try {
+    await go("#/chat");
+    await page.locator('[data-selection="model"]').click();
+    const modelDialog = page.getByRole("dialog", { name: "Model" });
+    await modelDialog.getByLabel("Search models").fill(chatAlias);
+    await modelDialog.getByRole("radio", { name: chatAlias, exact: true }).first().click();
+
+    const messageBox = page.getByLabel("Message", { exact: true });
+    const sendBtn = page.locator("button.chat-send-btn");
+
+    // 1. Start a streaming turn, navigate to another Console page and back while it streams, and verify it completes.
+    await messageBox.fill("Count from 1 to 20, one number per line, and end with SMOKE-STREAM-OK.");
+    const firstTurnResPromise = page.waitForResponse(
+      (res) => res.url().includes("/admin/chat/completions") && res.request().method() === "POST",
+      { timeout: chatTimeoutMs },
+    );
+    await sendBtn.click();
+    let chatRoute = "";
+    const [firstTurnRes] = await Promise.all([
+      firstTurnResPromise,
+      page.waitForFunction(() => /^#\/chat\/.+/.test(location.hash), undefined, { timeout: chatTimeoutMs }).then(async () => {
+        chatRoute = await hash();
+        assert.match(chatRoute, /^#\/chat\/.+/, "hash switched to the new conversation");
+        createdKey = decodeURIComponent(chatRoute.slice("#/chat/".length).split("/")[0]);
+      }),
+    ]);
+    assert.equal(firstTurnRes.status(), 200, "first detached turn returned HTTP 200");
+    assert.ok(firstTurnRes.headers()["x-kotoyose-turn-id"], "detached turn returned x-kotoyose-turn-id");
+
+    await go("#/usage");
+    await page.getByRole("heading", { name: "Usage" }).waitFor();
+    await page.waitForTimeout(400);
+    await go(chatRoute);
+
+    await page.locator("article.chat-msg--assistant .chat-msg-meta").first().waitFor({ timeout: chatTimeoutMs });
+    await page.locator("button.chat-send-btn[aria-label=\"Send\"]").waitFor({ timeout: chatTimeoutMs });
+    const firstBubble = page.locator("article.chat-msg--assistant .chat-msg-bubble").first();
+    assert.equal(await firstBubble.locator(".error").count(), 0, "navigating away and back did not fail the turn");
+    const firstText = (await firstBubble.textContent() || "").trim();
+    assert.ok(firstText && firstText !== "Stopped" && firstText !== "(empty response)", `expected completed reply, got ${JSON.stringify(firstText.slice(0, 120))}`);
+
+    // 2. Start a second turn and Stop it; verify it renders "Stopped" (not failed).
+    await messageBox.fill("Write a detailed 600-word explanation of how prime numbers are distributed, with 15 numbered paragraphs.");
+    const secondTurnResPromise = page.waitForResponse(
+      (res) => res.url().includes("/admin/chat/completions") && res.request().method() === "POST",
+      { timeout: chatTimeoutMs },
+    );
+    await sendBtn.click();
+    const secondTurnRes = await secondTurnResPromise;
+    assert.equal(secondTurnRes.status(), 200, "second detached turn returned HTTP 200");
+
+    const stopBtn = page.locator("button.chat-send-btn[aria-label=\"Stop\"]");
+    await stopBtn.waitFor({ timeout: chatTimeoutMs });
+    await stopBtn.click();
+
+    await page.locator("button.chat-send-btn[aria-label=\"Send\"]").waitFor({ timeout: chatTimeoutMs });
+    const secondBubble = page.locator("article.chat-msg--assistant").nth(1).locator(".chat-msg-bubble");
+    await secondBubble.waitFor();
+    assert.match(await secondBubble.textContent() || "", /Stopped/, "stopped turn displays Stopped");
+    assert.equal(await secondBubble.locator(".error").count(), 0, "stopped turn does not render an error");
+    assert.equal(
+      await page.locator("a.chat-session-item[aria-current='true'] .chat-session-status.is-negative").count(),
+      0,
+      "stopped turn does not mark the sidebar item as Failed",
+    );
+
+    // 3. Delete the conversation and verify it stays gone after a page reload.
+    await page.getByRole("button", { name: "Conversation actions" }).click();
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    const deleteBtn = page.getByRole("alertdialog").getByRole("button", { name: "Confirm delete", exact: true });
+    await deleteBtn.waitFor();
+    const deleteResPromise = page.waitForResponse(
+      (res) => res.url().includes(`/admin/sessions/${encodeURIComponent(createdKey)}`) && res.request().method() === "DELETE",
+      { timeout: chatTimeoutMs },
+    );
+    await deleteBtn.click();
+    const deleteRes = await deleteResPromise;
+    assert.equal(deleteRes.status(), 204, "DELETE /admin/sessions/{key} returned 204");
+
+    await page.getByRole("heading", { name: "Start a conversation" }).waitFor();
+    await page.reload({ waitUntil: "networkidle" });
+    await go("#/chat");
+    await page.locator(".chat-sidebar-list").waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(
+      await page.locator(`a.chat-session-item[href*="${encodeURIComponent(createdKey)}"]`).count(),
+      0,
+      "deleted conversation is absent from sidebar after reload",
+    );
+    const remainingTurns = await page.evaluate(async (key) => {
+      const res = await fetch(`/admin/sessions/${encodeURIComponent(key)}`, { headers: { "X-Kotoyose-Admin": "1" } });
+      return (await res.json())?.turns?.length ?? 0;
+    }, createdKey);
+    assert.equal(remainingTurns, 0, "deleted conversation has no turns on server after reload");
+    createdKey = null;
+  } finally {
+    if (createdKey) {
+      const cleanup = await page.evaluate(
+        async ({ key, maxAttempts, retryDelayMs }) => {
+          try {
+            const turnsRes = await fetch("/admin/chat/turns", { headers: { "X-Kotoyose-Admin": "1" } });
+            if (turnsRes.ok) {
+              const { turns = [] } = await turnsRes.json();
+              for (const turn of turns) {
+                if (turn.conversation_key === key && (turn.status === "running" || turn.status === "awaiting_approval")) {
+                  await fetch(`/admin/chat/turns/${encodeURIComponent(turn.turn_id)}/cancel`, {
+                    method: "POST",
+                    headers: { "X-Kotoyose-Admin": "1" },
+                  });
+                }
+              }
+            }
+            let lastStatus = null;
+            for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+              const delRes = await fetch(`/admin/sessions/${encodeURIComponent(key)}`, {
+                method: "DELETE",
+                headers: { "X-Kotoyose-Admin": "1" },
+              });
+              lastStatus = delRes.status;
+              if (delRes.ok || delRes.status === 404) return { ok: true, status: delRes.status };
+              if (delRes.status !== 409 || attempt === maxAttempts) break;
+              await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+            }
+            return { ok: false, status: lastStatus };
+          } catch {
+            return { ok: false, status: "request-error" };
+          }
+        },
+        { key: createdKey, maxAttempts: CLEANUP_DELETE_MAX_ATTEMPTS, retryDelayMs: CLEANUP_DELETE_RETRY_DELAY_MS },
+      ).catch(() => ({ ok: false, status: "evaluate-error" }));
+      if (!cleanup?.ok) {
+        console.warn(`WARN  cleanup DELETE failed for conversation ${createdKey} (status=${cleanup?.status ?? "unknown"})`);
+      }
+    }
+  }
 });
 
 await browser.close();

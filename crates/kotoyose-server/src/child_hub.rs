@@ -1,4 +1,6 @@
-use kotoyose_domain::TurnEvent;
+use crate::child_relay::RelayStep;
+use kotoyose_domain::{ApprovalDecision, TurnEvent};
+use kotoyose_domain::{ApprovalMode, Surface, approval::TurnApproval};
 use kotoyose_protocol::{
     DataDriver, Frame, ProviderDeclaration, TurnDonePayload, TurnStartRequest,
 };
@@ -10,6 +12,15 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot};
+/// 承認チャネルを持たない turn の承認方式。全要求がユーザーへ出る旧方式のまま、
+/// チャネルが無いので Host は常に拒否する（Read 上限）。
+const NO_CHANNEL_APPROVAL: TurnApproval = TurnApproval::Legacy {
+    surface: Surface::Read,
+    approval: ApprovalMode::Client,
+};
+
+type SkillLocks = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
+
 struct Control {
     reply: oneshot::Sender<(String, Value)>,
     batches: Vec<Value>,
@@ -27,6 +38,13 @@ pub struct ChildHelloInfo {
     pub features: Vec<String>,
     pub providers: Vec<Value>,
     pub workspace_roots: Vec<String>,
+}
+/// Child の feature 宣言の状況。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildFeature {
+    Offline,
+    Unsupported,
+    Supported,
 }
 struct Child {
     info: Option<ChildHelloInfo>,
@@ -111,6 +129,8 @@ pub struct ChildHub {
     next: std::sync::atomic::AtomicU64,
     controls: Mutex<HashMap<(String, u64), Control>>,
     logins: Mutex<HashMap<(String, u64), mpsc::Sender<Frame>>>,
+    /// Child ごと・ダイジェストごとの skill 転送の直列化用。
+    pub(crate) skill_transfers: Mutex<SkillLocks>,
 }
 impl ChildHub {
     /// 同名接続を置き換え、古い接続の切断から守る世代 ID を返す。
@@ -149,6 +169,37 @@ impl ChildHub {
         drop(children);
         id
     }
+    pub(crate) fn skill_transfer_lock(
+        &self,
+        child: &str,
+        digest: &str,
+    ) -> Arc<tokio::sync::Mutex<()>> {
+        self.skill_transfers
+            .lock()
+            .expect("skill transfers")
+            .entry((child.into(), digest.into()))
+            .or_default()
+            .clone()
+    }
+
+    /// 残っている転送の鍵の数。解放漏れの確認用。
+    pub fn skill_transfer_count(&self) -> usize {
+        self.skill_transfers.lock().expect("skill transfers").len()
+    }
+
+    /// 誰も待っていなければ、転送の鍵を表から外す。
+    pub(crate) fn release_skill_transfer_lock(
+        &self,
+        child: &str,
+        digest: &str,
+        lock: Arc<tokio::sync::Mutex<()>>,
+    ) {
+        let mut locks = self.skill_transfers.lock().expect("skill transfers");
+        // 表と手元の 2 つだけなら、待ち手はいない。
+        if Arc::strong_count(&lock) <= 2 {
+            locks.remove(&(child.to_owned(), digest.to_owned()));
+        }
+    }
     /// 接続中の Child の hello 情報を返す。未接続・未通知は None。
     pub fn child_info(&self, name: &str) -> Option<ChildHelloInfo> {
         self.children
@@ -156,6 +207,23 @@ impl ChildHub {
             .expect("children")
             .get(name)
             .and_then(|child| child.info.clone())
+    }
+
+    /// Child が feature を宣言しているかを 1 回のロックで判定する。
+    /// 未接続は Offline、接続済みで hello が未通知・未宣言なら Unsupported。
+    pub fn child_feature(&self, name: &str, feature: &str) -> ChildFeature {
+        match self.children.lock().expect("children").get(name) {
+            None => ChildFeature::Offline,
+            Some(child)
+                if child
+                    .info
+                    .as_ref()
+                    .is_some_and(|info| info.features.iter().any(|f| f == feature)) =>
+            {
+                ChildFeature::Supported
+            }
+            Some(_) => ChildFeature::Unsupported,
+        }
     }
 
     /// 古い WebSocket から新しい接続の turn に書き込めないよう世代を確認する。
@@ -374,16 +442,19 @@ impl ChildHub {
         name: &str,
         request: TurnStartRequest,
     ) -> Result<TurnStream, RuntimeError> {
-        self.dispatch_turn_with_approvals(name, request, None).await
+        self.dispatch_turn_with_approvals(name, request, None, NO_CHANNEL_APPROVAL)
+            .await
     }
 
-    /// Child の承認 ID を所有者に束縛した registry の ID に置き換える。
     /// turn を開始する。返された stream の破棄で Child に cancel を送る。
+    /// Child の承認 ID を所有者に束縛した registry の ID に置き換える。
+    /// `approval` の Allow / Deny のセルは Host が答え、Ask のセルだけをユーザーへ出す。
     pub async fn dispatch_turn_with_approvals(
         self: &Arc<Self>,
         name: &str,
         request: TurnStartRequest,
         approvals: Option<Arc<TurnApprovals>>,
+        approval: TurnApproval,
     ) -> Result<TurnStream, RuntimeError> {
         let stream = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 2;
         if stream > kotoyose_protocol::MAX_STREAM {
@@ -416,15 +487,19 @@ impl ChildHub {
             while let Some(event) = rx.recv().await {
                 let done = matches!(event, TurnEvent::Done {..} | TurnEvent::Error {..});
                 if let TurnEvent::PermissionRequest { request_id, tool_call_id, title, tool_kind } = &event {
-                    let decision = if let Some(approvals) = &approvals {
-                        match approvals.request(tool_call_id, title, tool_kind) {
-                            Ok((local_event, pending)) => {
-                                yield local_event;
-                                pending.wait().await.unwrap_or(kotoyose_domain::ApprovalDecision::RejectOnce)
-                            }
-                            Err(_) => kotoyose_domain::ApprovalDecision::RejectOnce,
+                    let decision = match crate::child_relay::plan(approval, approvals.as_deref(), tool_kind) {
+                        RelayStep::Answer(decision) => decision,
+                        RelayStep::Surface(class) => {
+                            let decision = match crate::child_relay::surface(approvals.as_deref(), tool_call_id, title, tool_kind) {
+                                Some((local_event, pending)) => {
+                                    yield local_event;
+                                    pending.wait().await.unwrap_or(ApprovalDecision::RejectOnce)
+                                }
+                                None => ApprovalDecision::RejectOnce,
+                            };
+                            crate::child_relay::child_decision(class, approvals.as_deref(), decision)
                         }
-                    } else { kotoyose_domain::ApprovalDecision::RejectOnce };
+                    };
                     if guard.hub.send(&guard.name, Frame { stream, kind: "permission_response".into(), payload: serde_json::json!({"request_id":request_id,"decision":decision}) }).await.is_err() { break; }
                 } else { yield event; }
                 if done { break; }
@@ -468,6 +543,14 @@ impl ChildHub {
                     | "quota_error"
                     | "session_collect_done"
                     | "session_collect_error"
+                    | "folder_list_result"
+                    | "folder_list_error"
+                    | "folder_create_result"
+                    | "folder_create_error"
+                    | "skill_have_result"
+                    | "skill_have_error"
+                    | "skill_put_result"
+                    | "skill_put_error"
                     | "result"
                     | "done"
                     | "error" => {
@@ -559,11 +642,13 @@ impl ChildHub {
                             kind: text("tool_kind"),
                             title: text("summary"),
                             status: "running".into(),
+                            input: None,
                         },
                         Some("tool_result") => TurnEvent::ToolResult {
                             id: tool_id(),
                             is_error: p["payload"]["is_error"].as_bool().unwrap_or(false),
                             summary: text("summary"),
+                            output: None,
                         },
                         _ => return Ok(None),
                     }
@@ -572,6 +657,7 @@ impl ChildHub {
                     serde_json::from_value(frame.payload)?
                 }
                 "delta" => TurnEvent::TextDelta {
+                    block: frame.payload["block"].as_str().map(str::to_owned),
                     text: frame.payload["text"]
                         .as_str()
                         .ok_or_else(|| RuntimeError::ProtocolError("missing delta text".into()))?
@@ -580,17 +666,28 @@ impl ChildHub {
                 "result" => {
                     let result: TurnDonePayload = serde_json::from_value(frame.payload)?;
                     if !has_text && !result.text.is_empty() {
-                        tx.send(TurnEvent::TextDelta { text: result.text })
-                            .await
-                            .map_err(|_| RuntimeError::Cancelled)?;
+                        tx.send(TurnEvent::TextDelta {
+                            text: result.text,
+                            block: None,
+                        })
+                        .await
+                        .map_err(|_| RuntimeError::Cancelled)?;
                     }
                     if let Some(usage) = result.usage {
                         tx.send(TurnEvent::Usage {
                             prompt_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
                             completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
+                            cache_read_unknown: usage["cache_read_unknown"]
+                                .as_bool()
+                                .unwrap_or_else(|| usage["cache_read_tokens"].as_u64().is_none()),
+                            input_includes_cache: usage["input_includes_cache"]
+                                .as_bool()
+                                .unwrap_or(false),
                             cache_read_tokens: usage["cache_read_tokens"].as_u64().unwrap_or(0),
                             cache_write_tokens: usage["cache_write_tokens"].as_u64().unwrap_or(0),
                             cost_usd: usage["cost_usd"].as_f64(),
+                            context_tokens: None,
+                            context_window: None,
                         })
                         .await
                         .map_err(|_| RuntimeError::Cancelled)?;
@@ -614,7 +711,7 @@ impl ChildHub {
             Ok(Some(event))
         }
         .await;
-        let event = match parsed {
+        let mut event = match parsed {
             Ok(Some(event)) => event,
             Ok(None) => return Ok(()),
             Err(error) => TurnEvent::Error {
@@ -624,6 +721,7 @@ impl ChildHub {
             },
         };
         // 終了済み stream の送信失敗も接続全体へ伝播させない。
+        kotoyose_runtime::drivers::cap_tool_event(&mut event);
         let _ = tx.send(event).await;
 
         Ok(())

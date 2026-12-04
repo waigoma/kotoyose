@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use kotoyose_domain::SkillsMode;
+use kotoyose_protocol::{MAX_SKILL_HAVE_DIGESTS, SkillRef, valid_skill_digest};
 use kotoyose_runtime::skills::{self, SkillTree};
 use serde_json::Value;
 use std::path::Path;
@@ -11,6 +12,7 @@ pub(super) fn skill_cache_dir(home: &Path) -> std::path::PathBuf {
 
 /// prompts と skill からシステムプロンプトを作る。
 ///
+/// `skill_refs` (`skill-cache/1`) があればキャッシュ済みのツリーを読み、無ければ
 /// `skill_folders` (`skill-folders/1`) があればツリーを Child のデータ領域へ展開し、`skills_mode` に従って
 /// index または inline の段落にする。`file_access` が偽 (openai) なら展開せず inline にする。
 /// 無ければ従来の `skills` (`[{name, text}]`) を inline で使う。
@@ -30,16 +32,42 @@ pub(super) fn system_prompt(
             .map(str::to_owned)
             .collect()
     };
-    if let Some(folders) = payload.get("skill_folders").filter(|v| !v.is_null()) {
-        let trees: Vec<SkillTree> =
-            serde_json::from_value(folders.clone()).context("invalid skill folders")?;
+    let root = skill_cache_dir(home);
+    let trees: Option<Vec<SkillTree>> =
+        if let Some(refs) = payload.get("skill_refs").filter(|v| !v.is_null()) {
+            // `skill_cache` で先に送られた skill。キャッシュから読み直し、ダイジェストを再検証する。
+            let refs: Vec<SkillRef> =
+                serde_json::from_value(refs.clone()).context("invalid skill refs")?;
+            ensure!(refs.len() <= MAX_SKILL_HAVE_DIGESTS, "too many skill refs");
+            Some(
+                refs.into_iter()
+                    .map(|r| {
+                        ensure!(valid_skill_digest(&r.digest), "invalid skill digest");
+                        skills::load_cached(&root, &r.digest, &r.name, r.description)
+                            .map_err(|e| anyhow::anyhow!("skill cache lookup failed: {e}"))
+                    })
+                    .collect::<Result<_>>()?,
+            )
+        } else if let Some(folders) = payload.get("skill_folders").filter(|v| !v.is_null()) {
+            Some(serde_json::from_value(folders.clone()).context("invalid skill folders")?)
+        } else {
+            None
+        };
+    if let Some(trees) = trees {
         let mode = match payload["skills_mode"].as_str() {
             None | Some("index") => SkillsMode::Index,
             Some("inline") => SkillsMode::Inline,
             Some(_) => bail!("invalid skills mode"),
         };
-        let root = skill_cache_dir(home);
-        let prepared = skills::prepare(&root, &trees, mode, file_access, false)
+        let prepared = // Child の上限は Host の設定と無関係に固定する (Host 側が設定の上限を適用済み)。
+        skills::prepare(
+            &root,
+            &trees,
+            mode,
+            file_access,
+            false,
+            &kotoyose_domain::SkillLimits::CEILING,
+        )
             .context("skill materialization failed")?;
         if file_access {
             skills::gc_if_due(&root);
@@ -165,6 +193,54 @@ mod tests {
             json!([{"name":"x"}]),
         ] {
             assert!(system_prompt(home, &json!({"skill_folders":bad}), true).is_err());
+        }
+    }
+
+    #[test]
+    fn skill_refs_are_loaded_from_the_cache_and_a_missing_entry_fails_the_turn() {
+        let guard = Home(tempfile::tempdir().unwrap());
+        let home = guard.0.path();
+        let tree = SkillTree {
+            name: "review".into(),
+            description: Some("Configured".into()),
+            files: [
+                ("SKILL.md".to_owned(), "Steps".into()),
+                (
+                    "assets/logo.png".to_owned(),
+                    kotoyose_domain::SkillContent::Binary(vec![0x89, 0, 255]),
+                ),
+            ]
+            .into(),
+        };
+        let digest = tree.content_hash();
+        let payload = json!({
+            "prompts":["system"], "skills_mode":"index",
+            "skill_refs":[{"name":"review","digest":digest,"description":"Configured"}]
+        });
+        // キャッシュに無ければ、SKILL.md の本文だけに黙って落とさずエラーにする。
+        assert!(system_prompt(home, &payload, true).is_err());
+        let root = skill_cache_dir(home);
+        skills::materialize(&root, &tree).unwrap();
+        let text = system_prompt(home, &payload, true).unwrap().unwrap();
+        let dir = root.join(&digest).join("review");
+        assert_eq!(
+            text,
+            format!(
+                "system\n\n{}\n- review: Configured — {}",
+                skills::INDEX_HEADER,
+                dir.join("SKILL.md").display()
+            )
+        );
+        assert_eq!(
+            std::fs::read(dir.join("assets/logo.png")).unwrap(),
+            [0x89, 0, 255]
+        );
+        for bad in [
+            json!([{"name":"review","digest":"zz"}]),
+            json!([{"name":"../x","digest":digest}]),
+            json!("x"),
+        ] {
+            assert!(system_prompt(home, &json!({"skill_refs":bad}), true).is_err());
         }
     }
 }

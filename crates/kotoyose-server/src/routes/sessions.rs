@@ -1,11 +1,18 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
+
+use super::turns::busy;
+use crate::ADMIN_OWNER;
+use crate::turns::Status;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use kotoyose_storage::{HourlyBucket, InteractionRecord};
-use serde::Deserialize;
+use kotoyose_storage::{
+    HourlyBucket, InteractionRecord, SessionScope, SessionSelection, SessionSubagents,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::auth::{ApiKeyPrincipal, RequireAdmin};
@@ -26,6 +33,29 @@ pub(crate) struct DetailQuery {
     runtime_session_id: Option<String>,
     provider: Option<String>,
     claude_session_id: Option<String>,
+    include_subagents: Option<bool>,
+}
+
+impl DetailQuery {
+    fn selection<'a>(&'a self, scope: SessionScope<'a>) -> SessionSelection<'a> {
+        let runtime = self
+            .runtime_session_id
+            .as_deref()
+            .or(self.claude_session_id.as_deref());
+        let provider = self.provider.as_deref();
+        let subagents = match self.include_subagents {
+            Some(true) => SessionSubagents::Include,
+            Some(false) => SessionSubagents::Exclude,
+            None if runtime.is_none() && provider.is_none() => SessionSubagents::Include,
+            None => SessionSubagents::Exclude,
+        };
+        SessionSelection {
+            runtime,
+            provider,
+            scope,
+            subagents,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -160,17 +190,11 @@ pub async fn client_session_detail(
     Path(conversation_key): Path<String>,
     Query(query): Query<DetailQuery>,
 ) -> Result<Json<Value>, AppError> {
-    let runtime = query
-        .runtime_session_id
-        .clone()
-        .or(query.claude_session_id.clone());
     let detail = state
         .sessions
-        .get_session_detail(
+        .session_detail(
             &conversation_key,
-            runtime.as_deref(),
-            query.provider.as_deref(),
-            Some(principal.key.name.as_str()),
+            query.selection(SessionScope::Owner(Some(principal.key.name.as_str()))),
         )
         .await?;
     // ターンが無いときはタイトルを付けない。別キーの custom title を漏らさない。
@@ -210,7 +234,78 @@ pub async fn list_admin_sessions(
             None,
         )
         .await?;
+    let mut live: HashMap<_, _> = state
+        .turns
+        .list(ADMIN_OWNER)
+        .into_iter()
+        .filter_map(|turn| live_status(turn.status).map(|status| (turn.conversation_key, status)))
+        .collect();
+    let items = items
+        .into_iter()
+        .map(|summary| {
+            // 一覧は新しい順なので、会話の最初の行だけに実行状態を付ける。
+            let live_status = live.remove(&summary.conversation_key);
+            AdminSessionItem {
+                summary,
+                is_active: live_status.is_some(),
+                live_status,
+            }
+        })
+        .collect();
     Ok(Json(page_value(items, limit, offset)))
+}
+
+#[derive(Serialize)]
+struct AdminSessionItem {
+    #[serde(flatten)]
+    summary: kotoyose_storage::SessionSummary,
+    is_active: bool,
+    live_status: Option<Status>,
+}
+
+fn live_status(status: Status) -> Option<Status> {
+    match status {
+        Status::Running | Status::AwaitingApproval => Some(status),
+        Status::Completed | Status::Failed => None,
+    }
+}
+
+fn admin_conversation_key(key: Option<Path<String>>, uri: Uri) -> String {
+    // 静的ルートと同名の会話も GET / DELETE で扱う。
+    key.map_or_else(
+        || uri.path().rsplit('/').next().unwrap().to_owned(),
+        |Path(key)| key,
+    )
+}
+
+pub(crate) async fn delete_admin_session(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    key: Option<Path<String>>,
+    uri: Uri,
+    Query(query): Query<DetailQuery>,
+) -> Result<Response, AppError> {
+    let conversation_key = admin_conversation_key(key, uri);
+    let Ok(_lease) = state.turns.reserve(ADMIN_OWNER, &conversation_key) else {
+        return Ok(busy());
+    };
+    let selection = query.selection(SessionScope::All);
+    if selection.runtime.is_some()
+        || selection.provider.is_some()
+        || query.include_subagents.is_some()
+    {
+        state
+            .sessions
+            .delete_session_selection(&conversation_key, selection)
+            .await?;
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    for key in state.sessions.delete_session(&conversation_key).await? {
+        state.runtime.sessions.remove(&key);
+    }
+    // 削除した会話の保持中ターンを残すと、Console が存在しない interaction を取得しに行く。
+    state.turns.forget_finished(ADMIN_OWNER, &conversation_key);
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 pub async fn put_session_title(
@@ -237,20 +332,21 @@ pub async fn put_session_title(
 pub async fn admin_session_detail(
     _admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
-    Path(conversation_key): Path<String>,
+    key: Option<Path<String>>,
+    uri: Uri,
     Query(query): Query<DetailQuery>,
 ) -> Result<Json<Value>, AppError> {
-    let runtime = query
-        .runtime_session_id
-        .clone()
-        .or(query.claude_session_id.clone());
-    let turns = admin_turns(
-        &state,
-        &conversation_key,
-        runtime.as_deref(),
-        query.provider.as_deref(),
-    )
-    .await?;
+    let conversation_key = admin_conversation_key(key, uri);
+    let turns = state
+        .sessions
+        .session_detail(&conversation_key, query.selection(SessionScope::All))
+        .await?
+        .map(|detail| detail.interactions)
+        .unwrap_or_default();
+    let settings = state
+        .sessions
+        .get_session_settings(&conversation_key)
+        .await?;
     let custom_title = state.sessions.get_session_title(&conversation_key).await?;
     let title = custom_title
         .clone()
@@ -264,6 +360,7 @@ pub async fn admin_session_detail(
         "provider": query.provider,
         "claude_session_id": query.claude_session_id,
         "turns": turns,
+        "settings": settings,
     })))
 }
 
@@ -280,8 +377,8 @@ pub async fn list_interactions(
         .into_iter()
         .map(|key| key.name)
         .collect();
-    if !owners.iter().any(|name| name == "admin") {
-        owners.push("admin".into());
+    if !owners.iter().any(|name| name == ADMIN_OWNER) {
+        owners.push(ADMIN_OWNER.into());
     }
     let filter = kotoyose_storage::InteractionListFilter {
         owners,
@@ -456,43 +553,6 @@ fn prompt_title(turns: &[InteractionRecord]) -> Option<String> {
             .find(|line| !line.trim().is_empty())
             .map(|line| line.trim().chars().take(120).collect())
     })
-}
-
-async fn admin_turns(
-    state: &AppState,
-    key: &str,
-    runtime: Option<&str>,
-    provider: Option<&str>,
-) -> Result<Vec<InteractionRecord>, AppError> {
-    let mut turns = Vec::new();
-    if let Some(detail) = state
-        .sessions
-        .get_session_detail(key, runtime, provider, None)
-        .await?
-    {
-        turns.extend(detail.interactions);
-    }
-    if let Some(detail) = state
-        .sessions
-        .get_session_detail(key, runtime, provider, Some("admin"))
-        .await?
-    {
-        turns.extend(detail.interactions);
-    }
-    for api_key in state.api_keys.list().await? {
-        if api_key.name == "admin" {
-            continue;
-        }
-        if let Some(detail) = state
-            .sessions
-            .get_session_detail(key, runtime, provider, Some(api_key.name.as_str()))
-            .await?
-        {
-            turns.extend(detail.interactions);
-        }
-    }
-    turns.sort_by_key(|row| (row.received_at, row.id));
-    Ok(turns)
 }
 
 fn stats_bucket(rows: &[HourlyBucket]) -> Value {

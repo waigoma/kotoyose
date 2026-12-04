@@ -5,6 +5,7 @@
 
 import { encodeSegment } from "../core/api.js";
 import { append, el } from "../core/dom.js";
+import { distinctTags, filterByTags, groupByTag, sortNames, TAG_SORT_KEY } from "../core/tag-view.js";
 import { card } from "./card.js";
 import { deleteControl } from "./confirm.js";
 import { NEW, field, textInput, validateName } from "./form.js";
@@ -12,9 +13,22 @@ import { listRow } from "./list.js";
 import { pageHeader } from "./page.js";
 import { createDirtyTracker, openPeek } from "./peek.js";
 import { emptyState, errorLine, errorState, loadingState, notice } from "./states.js";
+import { tagControls } from "./tag-controls.js";
+
+// The tag view (filter, grouping, sort) of each collection page, kept while the page is redrawn.
+const tagViews = new Map();
+
+export function resetTagViews() {
+  tagViews.clear();
+}
 
 /** The notice a save passes to `refresh`; entityForm shows it next to the save button. */
 export const SAVED = "Saved.";
+
+/** A list section's heading with the number of rows under it. */
+function groupHeading(label, count) {
+  return el("h3", { class: "sub-title group-title" }, label, el("span", { class: "group-count mono" }, String(count)));
+}
 
 /** `#/<route>/<name>` */
 export function entityHash(route, name) {
@@ -32,15 +46,22 @@ export function entityHash(route, name) {
  * @param {string} options.newLabel create action and the new-entry panel title
  * @param {string} options.singular what one entry is called ("prompt"), for "No prompt named …"
  * @param {Record<string, object>} options.items the configuration collection
+ * @param {boolean} [options.ordered] keep the order of `items` (the server's) instead of sorting by name
  * @param {string} options.listTitle list card heading
  * @param {string} [options.listLabel] accessible name of the list card
+ * @param {(value: object) => string} [options.groupBy] section label for each list entry
  * @param {string} options.emptyText
  * @param {boolean} [options.emptyAction] offer the create link in the empty state
  * @param {(name: string, value: object) => object} [options.row] listRow options besides title, href and selected
  * @param {Array<Node|null>} [options.notices] between the header and the list
+ * @param {string|null} [options.tagKind] the entries carry tags of this kind: tag controls go above the list
+ * @param {Record<string, string[]>|null} [options.tagsByName] those tags by entry name (null when they did not load)
  * @param {Node|null} [options.extra] after the list
  * @param {Array<Node|null>} [options.headerActions] page header actions placed before the create link
+ * @param {string} [options.newClass] classes of the header's create link (a primary button by default)
  * @param {Array<Node|null>} [options.listActions] actions in the list card's head
+ * @param {Node|null} [options.listHead] column headings over the rows; a grouped list with one then drops the card's
+ *   own title and count (each group heading carries its count)
  * @param {object} [options.defaults] the value a new entry starts from
  * @param {(name: string, value: object) => object|Node|null} [options.badge] header badge of an existing entry's panel
  * @param {boolean} [options.showLoading] for an existing entry, show a loading panel while `editor` resolves; a
@@ -53,30 +74,71 @@ export function entityHash(route, name) {
 export async function entityPage(main, context, options) {
   const {
     route, title, subtitle, newLabel, singular, items = {}, listTitle, listLabel = `${title} list`, emptyText,
-    emptyAction = false, row = () => ({}), notices = [], extra = null, headerActions = [], listActions = [], defaults = {}, badge = () => null,
-    showLoading = false, editor,
+    emptyAction = false, ordered = false, row = () => ({}), notices = [], tagKind = null, tagsByName = null, extra = null, headerActions = [],
+    listActions = [], listHead = null, groupBy = null, defaults = {}, badge = () => null, showLoading = false, editor, newClass = "btn btn-primary",
   } = options;
   const selected = context.rest?.[0] || null;
-  const names = Object.keys(items).sort();
+  const names = ordered ? Object.keys(items) : Object.keys(items).sort();
   const newLink = (className) => el("a", { class: className, href: entityHash(route, NEW) }, newLabel);
+  // The view the tag controls report. The router redraws the page on every hash change (opening or closing an
+  // entry), so the view is kept per route and the controls restart from it.
+  let view = tagViews.get(route) ?? { tags: [], group: false, sort: TAG_SORT_KEY.NAME };
+  const rowFor = (name) => listRow({
+    title: name,
+    ...row(name, items[name] || {}),
+    href: entityHash(route, name),
+    selected: name === selected,
+  });
+  // The configured entries as the view arranges them: filtered by every chosen tag, sorted, optionally by tag.
+  const listBody = () => {
+    if (names.length === 0) return emptyState(emptyText, emptyAction ? newLink("btn btn-sm") : null);
+    const filtered = filterByTags(names, tagsByName, view.tags);
+    const visible = ordered ? filtered : sortNames(filtered, view.sort, tagsByName);
+    if (visible.length === 0) return emptyState("No entries have all the selected tags.");
+    if (groupBy) {
+      const groups = new Map();
+      for (const name of visible) {
+        const group = groupBy(items[name]);
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group).push(rowFor(name));
+      }
+      return [...groups].map(([group, rows]) => el("section", { class: "tag-group", "aria-label": group },
+        groupHeading(group, rows.length), el("div", { class: "rows" }, rows)));
+    }
+    if (!view.group) return el("div", { class: "rows" }, visible.map(rowFor));
+    return groupByTag(visible, tagsByName).map((group) => el("section", { class: "tag-group", "aria-label": group.tag },
+      groupHeading(group.tag, group.names.length),
+      el("div", { class: "rows" }, group.names.map(rowFor))));
+  };
+  const shownCount = () => {
+    const shown = view.tags.length ? filterByTags(names, tagsByName, view.tags).length : names.length;
+    return shown === names.length ? names.length : `${shown} of ${names.length}`;
+  };
+  const listSlot = el("div", { class: "entity-list" });
+  const bare = Boolean(listHead && groupBy);
+  const drawList = () => listSlot.replaceChildren(card({
+    title: bare ? null : listTitle,
+    count: bare ? null : shownCount(),
+    actions: listActions,
+    ariaLabel: listLabel,
+    flush: true,
+    body: [names.length ? listHead : null, listBody()],
+  }));
+  const tagBar = tagKind && distinctTags(tagsByName).length
+    ? tagControls({ tagsByName, view, onChange: (next) => { view = next; tagViews.set(route, next); drawList(); } })
+    : null;
+  if (tagBar) view = tagBar.view;
+  else if (tagViews.has(route)) {
+    // No tag bar to undo a saved filter (the last tag was removed, or tags failed to load): start from the default view.
+    tagViews.delete(route);
+    view = { tags: [], group: false, sort: TAG_SORT_KEY.NAME };
+  }
+  drawList();
   append(main, [
-    pageHeader({ title, subtitle, actions: [...headerActions, newLink("btn btn-primary")] }),
+    pageHeader({ title, subtitle, actions: [...headerActions, newLink(newClass)] }),
     notices,
-    card({
-      title: listTitle,
-      count: names.length,
-      actions: listActions,
-      ariaLabel: listLabel,
-      flush: true,
-      body: names.length === 0
-        ? emptyState(emptyText, emptyAction ? newLink("btn btn-sm") : null)
-        : el("div", { class: "rows" }, names.map((name) => listRow({
-          ...row(name, items[name] || {}),
-          title: name,
-          href: entityHash(route, name),
-          selected: name === selected,
-        }))),
-    }),
+    tagBar?.node ?? null,
+    listSlot,
     extra,
   ]);
   if (!selected) return;
@@ -118,6 +180,8 @@ export async function entityPage(main, context, options) {
  * navigates or a delete releases it first, so leaving does not ask to discard.
  * @param {object} options
  * @param {string|null} options.name the saved name; null for a new entry
+ * @param {string} [options.nameLabel] label for the entity identifier
+ * @param {typeof validateName} [options.validate] validator for the entity identifier
  * @param {boolean} [options.renamable] an existing entry's Name can be edited (rename on save)
  * @param {string} [options.namePlaceholder]
  * @param {string|null} [options.nameHint]
@@ -141,14 +205,14 @@ export async function entityPage(main, context, options) {
  *   status: HTMLElement, nameInput: HTMLInputElement, sync: () => void }}
  */
 export function entityForm({
-  name, renamable = false, namePlaceholder = null, nameHint = null, beside = [], sections, lead = [], notice: flash = null,
-  requireChanges = false, isChanged = null, save, remove = null, back, refresh = async () => {}, className = "",
+  name, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = null, nameHint = null, beside = [], sections, lead = [], notice: flash = null,
+  requireChanges = false, isChanged = null, save, remove = null, removeLabel = "Delete", back, refresh = async () => {}, className = "",
 }) {
   const isNew = name === null;
   const nameInput = textInput(isNew ? "" : name, {
-    required: true, disabled: !isNew && !renamable, "aria-label": "Name", placeholder: namePlaceholder,
+    required: true, disabled: !isNew && !renamable, "aria-label": nameLabel, placeholder: namePlaceholder,
   });
-  const nameField = field("Name", nameInput, { hint: nameHint ? el("span", { class: "hint" }, nameHint) : null });
+  const nameField = field(nameLabel, nameInput, { hint: nameHint ? el("span", { class: "hint" }, nameHint) : null });
   const nameChanged = () => !isNew && nameInput.value.trim() !== name;
   const tracker = createDirtyTracker(null, { isChanged: isChanged ? () => nameChanged() || isChanged() : null });
   const status = errorLine();
@@ -161,7 +225,7 @@ export function entityForm({
   };
   tracker.onChange(sync);
   const deletion = isNew || !remove ? null : deleteControl({
-    label: "Delete",
+    label: removeLabel,
     onDelete: remove,
     status,
     backHash: back,
@@ -171,7 +235,7 @@ export function entityForm({
   const form = el("form", { class: className ? `form ${className}` : "form", onsubmit: async (event) => {
     event.preventDefault();
     if (button.disabled) return;
-    const target = validateName(nameInput.value, isNew || nameChanged());
+    const target = validate(nameInput.value, isNew || nameChanged());
     if (target.error) {
       status.textContent = target.error;
       return;

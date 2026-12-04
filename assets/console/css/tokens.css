@@ -10,7 +10,7 @@
   --hairline-soft: rgba(238, 240, 245, 0.06);
   --text: #eef0f5;
   --text-2: #a3a9b8;
-  --text-3: #7a8296;
+  --text-3: #8b94a8; /* 5.5:1 on --raised */
   --accent: #3fb9a6;
   --accent-ink: #07080d;
   --positive: #4cc38a;

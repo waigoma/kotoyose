@@ -75,13 +75,18 @@ async fn bearer_stream_and_usage() {
     let events = collect(driver.run_turn(req).await.unwrap(), None).await;
     success(&events, None);
     assert!(events.contains(&TurnEvent::TextDelta {
-        text: "日本語".into()
+        text: "日本語".into(),
+        block: None
     }));
     assert!(events.iter().any(|e| matches!(
         e,
         TurnEvent::Usage {
             prompt_tokens: 3,
+            input_includes_cache: true,
+            cache_read_unknown: true,
             completion_tokens: 4,
+            context_tokens: None,
+            context_window: None,
             ..
         }
     )));

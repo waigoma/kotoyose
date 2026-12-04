@@ -4,6 +4,7 @@ members = [
     "crates/kotoyose-domain",
     "crates/kotoyose-protocol",
     "crates/kotoyose-storage",
+    "crates/kotoyose-sources",
     "crates/kotoyose-runtime",
     "crates/kotoyose-server",
     "crates/kotoyose-cli",
@@ -11,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"

@@ -1,4 +1,5 @@
-/* Library pages: js/pages/library-shared, pages/prompts, pages/skills, pages/mcps */
+/* Library pages: js/pages/library-shared, pages/prompts, pages/skills, pages/mcps; and the list rows of
+   pages/models, pages/combos and pages/aliases. */
 
 .library-detail .file-path { font-size: 12.5px; color: var(--text-2); }
 .linked-path {
@@ -46,3 +47,65 @@
 .btn-icon { min-width: 28px; justify-content: center; padding: 0 6px; }
 .kv-reference { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 8px; min-width: 0; }
 .kv-reference[hidden] { display: none; }
+
+/* ── models list (pages/models/model-row.js): fixed columns so each fact lines up down the list ── */
+
+.model-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) 112px 52px 128px 132px minmax(96px, .7fr);
+  align-items: center;
+  gap: 4px 14px;
+  padding: 8px 16px;
+}
+.model-row.no-context { grid-template-columns: minmax(160px, 1fr) 112px 128px 132px minmax(96px, .7fr); }
+/* The column headings: same grid, small and muted, above the first group. */
+.model-head { padding-block: 10px 6px; border-bottom: 1px solid var(--hairline-soft); color: var(--text-3); font-size: 11px; }
+.model-head > .model-cell { color: inherit; font-size: inherit; font-family: var(--font-ui); }
+.model-head + .tag-group .group-title { border-top: 0; }
+.model-row > .row-main { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.model-row .row-title { font-size: 13.5px; }
+.model-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-3); }
+.model-row > .row-status { display: contents; }
+.model-cell { display: flex; align-items: center; gap: 4px; min-width: 0; color: var(--text-2); font-size: 12px; }
+.model-context { justify-content: flex-end; font-family: var(--font-mono); font-size: 11.5px; color: var(--text-2); }
+/* Cost: the tier as five $ (the rest dimmed), then the price per 1M tokens, muted. */
+.model-cost { gap: 8px; font-family: var(--font-mono); font-size: 11.5px; white-space: nowrap; }
+.cost-tier { letter-spacing: -0.5px; }
+.cost-price { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: 11px; }
+.cost-on { color: var(--text-2); }
+.cost-off { color: rgba(238, 240, 245, 0.3); }
+.model-places { flex-wrap: wrap; gap: 2px 10px; }
+
+/* Efforts as one short run ("low–max"), the default after it in full text colour. */
+.model-efforts { gap: 6px; font-family: var(--font-mono); font-size: 11.5px; white-space: nowrap; }
+.effort-range { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
+.effort-default { color: var(--text); }
+.source-badge {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--hairline);
+  border-radius: 4px;
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+.source-badge.is-config { border-color: rgba(63, 185, 166, 0.35); color: var(--accent); }
+
+.place-state { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.place-state .dot { width: 6px; height: 6px; }
+.place-state-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (max-width: 900px) {
+  .model-head { display: none; }
+  .row.model-row { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+  .model-row > .row-main { flex: 1 1 100%; }
+  .model-cell:empty { display: none; }
+}
+
+/* ── combos and aliases list rows ── */
+
+.combo-chain { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+.combo-step { color: var(--text-2); }
+.combo-step-effort { color: var(--text-3); }
+.combo-arrow { color: var(--text-3); font-size: 11px; }
+.row-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; }

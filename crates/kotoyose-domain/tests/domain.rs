@@ -57,15 +57,20 @@ fn missing_references_and_cycle_detection() {
     c.pools.insert(
         "p".into(),
         Pool {
-            candidates: vec!["absent".into()],
+            candidates: vec![ComboCandidate {
+                model: "absent".into(),
+                effort: None,
+            }],
             ..Pool::default()
         },
     );
     assert!(c.validate().is_err());
-    c.pools.get_mut("p").unwrap().candidates = vec!["p".into()];
-    assert!(c.validate().is_err());
-    c.pools.get_mut("p").unwrap().candidates = vec!["agent".into()];
+    c.pools.get_mut("p").unwrap().candidates[0].model = "claude/sonnet".into();
+    assert!(c.validate().is_ok());
+    // combo は委譲先に使えない (alias 経由でだけ呼べる)。
     c.aliases.get_mut("agent").unwrap().delegates = vec!["p".into()];
+    assert!(c.validate().is_err());
+    c.aliases.get_mut("agent").unwrap().delegates = vec!["agent".into()];
     assert!(c.validate().is_err());
     c.aliases.get_mut("agent").unwrap().delegates.clear();
     assert!(c.validate().is_ok());
@@ -207,6 +212,7 @@ fn event_serialization_roundtrip() {
     let events = [
         TurnEvent::TextDelta {
             text: "hello".into(),
+            block: None,
         },
         TurnEvent::ThinkingDelta {
             text: "reason".into(),
@@ -217,11 +223,13 @@ fn event_serialization_roundtrip() {
             kind: "read".into(),
             title: "Read".into(),
             status: "running".into(),
+            input: None,
         },
         TurnEvent::ToolResult {
             id: "1".into(),
             is_error: false,
             summary: "ok".into(),
+            output: None,
         },
         TurnEvent::PermissionRequest {
             request_id: "r".into(),
@@ -234,13 +242,19 @@ fn event_serialization_roundtrip() {
             alias: "agent".into(),
             status: "done".into(),
             summary: None,
+            conversation_key: None,
+            compose: None,
         },
         TurnEvent::Usage {
             prompt_tokens: 1,
             completion_tokens: 2,
             cache_read_tokens: 3,
+            input_includes_cache: false,
+            cache_read_unknown: false,
             cache_write_tokens: 4,
             cost_usd: Some(0.1),
+            context_tokens: None,
+            context_window: None,
         },
         TurnEvent::Done {
             runtime_session_id: Some("session".into()),
@@ -259,45 +273,6 @@ fn event_serialization_roundtrip() {
             event
         );
     }
-}
-
-#[test]
-fn pool_permissions_and_handoff_apply_to_every_member() {
-    let mut c = config();
-    c.aliases.get_mut("agent").unwrap().place = Placement::Child("win".into());
-    c.connections.get_mut("account").unwrap().on = Placement::Child("win".into());
-    c.aliases.get_mut("agent").unwrap().surface = Surface::Full;
-    c.pools.insert(
-        "inner".into(),
-        Pool {
-            candidates: vec!["agent".into()],
-            ..Pool::default()
-        },
-    );
-    c.pools.insert(
-        "outer".into(),
-        Pool {
-            candidates: vec!["inner".into()],
-            ..Pool::default()
-        },
-    );
-    let mut client = ClientPolicy {
-        aliases: vec!["outer".into()],
-        places: vec![Placement::Child("win".into())],
-        max_surface: Surface::Full,
-        ..ClientPolicy::default()
-    };
-    c.clients.insert("test".into(), client.clone());
-    assert!(c.validate().is_err());
-    client.allow_full = true;
-    c.clients.insert("test".into(), client.clone());
-    assert!(c.validate().is_ok());
-    assert!(authorize_alias(&client, "agent", &c).is_ok());
-    assert!(check_handoff_data_policy(&c, "outer", Some("work")).is_ok());
-    c.connections.get_mut("account").unwrap().data_policy = DataPolicy::Unknown;
-    assert!(check_handoff_data_policy(&c, "outer", Some("work")).is_err());
-    c.pools.get_mut("inner").unwrap().candidates = vec!["outer".into()];
-    assert!(check_handoff_data_policy(&c, "outer", Some("public")).is_err());
 }
 
 #[test]
@@ -351,4 +326,63 @@ fn skills_mode_defaults_to_index_and_accepts_inline() {
     let written = c.to_yaml_string().unwrap();
     assert!(ConfigV2::from_yaml_str(&written).unwrap() == c);
     assert!(ConfigV2::from_yaml_str(&yaml.replace("inline", "eager")).is_err());
+}
+
+#[test]
+fn old_tool_call_json_deserializes_without_input() {
+    let event: TurnEvent = serde_json::from_str(
+        r#"{"type":"tool_call","id":"a","name":"Bash","kind":"execute","title":"ls","status":"pending"}"#,
+    ).unwrap();
+    assert!(matches!(event, TurnEvent::ToolCall { input: None, .. }));
+    assert!(serde_json::to_value(event).unwrap().get("input").is_none());
+}
+
+#[test]
+fn tool_result_output_roundtrip() {
+    let event = TurnEvent::ToolResult {
+        id: "a".into(),
+        is_error: false,
+        summary: "edited".into(),
+        output: Some(ToolOutput {
+            diffs: vec![FileDiff {
+                path: "a.rs".into(),
+                old_text: Some("x".into()),
+                new_text: Some("y".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    };
+    let encoded = serde_json::to_value(&event).unwrap();
+    assert_eq!(
+        encoded["output"],
+        serde_json::json!({
+            "diffs": [{"path": "a.rs", "old_text": "x", "new_text": "y"}]
+        })
+    );
+    assert_eq!(serde_json::from_value::<TurnEvent>(encoded).unwrap(), event);
+}
+
+#[test]
+fn approval_timeout_must_be_a_positive_integer() {
+    for invalid in ["0", "-1", "1.5", "\"42\"", "null", "true"] {
+        let config: ConfigV2 = serde_yaml_ng::from_str(&format!(
+            "version: 2\nsettings:\n  approval_timeout_seconds: {invalid}\n"
+        ))
+        .unwrap();
+        assert!(config.validate().is_err(), "{invalid}");
+        assert!(config.to_yaml_string().is_err(), "{invalid}");
+    }
+    assert!(
+        ConfigV2::from_yaml_str(
+            "version: 2\nsettings:\n  approval_timeout_seconds: 18446744073709551616"
+        )
+        .is_err()
+    );
+    for valid in [
+        "version: 2",
+        "version: 2\nsettings:\n  approval_timeout_seconds: 42",
+    ] {
+        assert!(ConfigV2::from_yaml_str(valid).is_ok(), "{valid}");
+    }
 }

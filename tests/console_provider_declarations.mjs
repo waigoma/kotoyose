@@ -10,7 +10,7 @@ const { el } = await load("core/dom.js");
 const main = el("main");
 document.body.append(main);
 const button = (label, root = main) => {
-  const result = root.querySelectorAll("button").find((item) => item.textContent === label);
+  const result = root.all("button").find((item) => item.textContent === label);
   assert.ok(result, `Missing button: ${label}`);
   return result;
 };
@@ -36,7 +36,7 @@ api.installBundledProviderDeclaration = async (id) => {
 main.append(mountDeclarationCatalog(main, catalog));
 assert.ok(main.textContent.includes(preset.display_name));
 assert.ok(main.textContent.includes("linux-x64 · mcp"));
-assert.equal(main.querySelectorAll("img").length, 0);
+assert.equal(main.all("img").length, 0);
 await button("Offer to children").fire("click");
 assert.deepEqual(installed, ["grok-build"]);
 assert.ok(main.textContent.includes("Offered"));
@@ -46,9 +46,9 @@ assert.equal(byClass(main, "card").length, 1);
 const state = byClass(main, "state-chip")[0];
 assert.equal(state.textContent, "Offered");
 assert.equal(byClass(state, "positive").length, 1);
-assert.equal(main.querySelectorAll("script").length, 0);
+assert.equal(main.all("script").length, 0);
 await button("Edit").fire("click");
-const editor = main.querySelectorAll("textarea").find((n) => n.getAttribute("aria-label") === "Declaration JSON");
+const editor = main.all("textarea").find((n) => n.getAttribute("aria-label") === "Declaration JSON");
 assert.equal(editor.value, documentText);
 assert.equal(byClass(main, "decl-builder")[0].hidden, false);
 assert.equal(button("Form builder").getAttribute("aria-pressed"), "true");
@@ -68,10 +68,10 @@ await button("+ Custom provider").fire("click");
 await button("JSON editor").fire("click");
 assert.equal(button("JSON editor").getAttribute("aria-pressed"), "true");
 assert.equal(button("Form builder").getAttribute("aria-pressed"), "false");
-const emptyJsonEditor = main.querySelectorAll("textarea").find((n) => n.getAttribute("aria-label") === "Declaration JSON");
+const emptyJsonEditor = main.all("textarea").find((n) => n.getAttribute("aria-label") === "Declaration JSON");
 assert.equal(emptyJsonEditor.parent.hidden, false);
 await button("Form builder").fire("click");
-const input = (name, root = main) => [...root.querySelectorAll("input"), ...root.querySelectorAll("select"), ...root.querySelectorAll("textarea")]
+const input = (name, root = main) => [...root.all("input"), ...root.all("select"), ...root.all("textarea")]
   .find((n) => n.getAttribute("name") === name);
 assert.equal(input("print_argv").parentNode.hidden, true);
 input("driver").value = "cli.print";
@@ -87,13 +87,13 @@ assert.equal(input("member").parentNode.hidden, false);
 input("format").value = "raw";
 await input("format").fire("change");
 assert.equal(input("member").parentNode.hidden, true);
-for (const node of [...main.querySelectorAll("input"), ...main.querySelectorAll("select"), ...main.querySelectorAll("textarea")]) {
+for (const node of [...main.all("input"), ...main.all("select"), ...main.all("textarea")]) {
   assert.ok(hasClass(node, "input"));
   if (node.getAttribute("type") === "file") { assert.equal(node.hidden, true); continue; }
   if (node.tag === "textarea") assert.ok(hasClass(node, "input-mono") && hasClass(node, "textarea"));
 }
-for (const label of main.querySelectorAll("label")) assert.ok(hasClass(label.children[0], "field-label"));
-assert.equal(main.querySelectorAll("fieldset").length, 0);
+for (const label of main.all("label")) assert.ok(hasClass(label.children[0], "field-label"));
+assert.equal(main.all("fieldset").length, 0);
 input("id").value = "example-cli";
 input("display_name").value = "<b>Example</b>";
 input("publisher").value = "Example";
@@ -102,7 +102,7 @@ input("binary").value = "example-cli";
 input("urls").value = "https://example.com/cli";
 input("sha256").value = "ab".repeat(32);
 await button("Preview JSON").fire("click");
-const jsonEditor = main.querySelectorAll("textarea").find((n) => n.getAttribute("aria-label") === "Declaration JSON");
+const jsonEditor = main.all("textarea").find((n) => n.getAttribute("aria-label") === "Declaration JSON");
 const generated = JSON.parse(jsonEditor.value);
 assert.deepEqual(generated.network.download_hosts, ["example.com"]);
 assert.equal(generated.schema, "kotoyose.provider-data/1");
@@ -148,9 +148,9 @@ await removeButton.fire("click");
 assert.deepEqual(removed, [], "first click only arms the confirmation");
 await button("Confirm remove", invalidRow).fire("click");
 assert.deepEqual(removed, ["broken.json"]);
-assert.equal(standalone.querySelectorAll("script").length, 0);
+assert.equal(standalone.all("script").length, 0);
 assert.ok(byClass(main, "success-note").length);
-assert.equal(main.querySelectorAll("b").length, 0);
+assert.equal(main.all("b").length, 0);
 // Preset selection must retain archive layouts and operation/ACP arguments.
 const archivePreset = (id, directory) => {
   const doc = JSON.parse(documentText);
@@ -172,7 +172,7 @@ const multiple = { bundled: [preset, agy, cursor], declarations: [preset, cursor
   { ...agy, id: "custom-cli", display_name: "Custom CLI" }, { id: "invalid", status: "invalid" }] };
 main.replaceChildren(mountDeclarationCatalog(main, multiple));
 assert.equal(byClass(main, "decl-item").length, 5);
-assert.equal(main.querySelectorAll("button").filter((n) => n.textContent === "Bump version").length, 4);
+assert.equal(main.all("button").filter((n) => n.textContent === "Bump version").length, 4);
 const pinnedRow = byClass(main, "decl-item")[2];
 assert.ok(button("Bump version", byClass(pinnedRow, "candidate-actions")[0]));
 assert.equal(byClass(pinnedRow, "decl-bump")[0].parentNode, byClass(pinnedRow, "decl-main")[0]);
@@ -189,7 +189,7 @@ for (const template of [cursor, agy]) {
   assert.equal(input("directory").parentNode.hidden, !directory);
   assert.equal(input("member").parentNode.hidden, directory);
   await button("Preview JSON").fire("click");
-  const result = JSON.parse(main.querySelectorAll("textarea").find((n) => n.getAttribute("aria-label") === "Declaration JSON").value);
+  const result = JSON.parse(main.all("textarea").find((n) => n.getAttribute("aria-label") === "Declaration JSON").value);
   const original = JSON.parse(template.document);
   assert.deepEqual(result.platforms, original.platforms);
   assert.deepEqual(result.acp, original.acp);
@@ -206,7 +206,7 @@ assert.equal(input("directory").parentNode.hidden, true);
 assert.equal(input("archive_layout").parentNode.hidden, true);
 input("acp_argv").value = "acp --model {model}";
 await button("Preview JSON").fire("click");
-const currentEditor = () => main.querySelectorAll("textarea").find((n) => n.getAttribute("aria-label") === "Declaration JSON");
+const currentEditor = () => main.all("textarea").find((n) => n.getAttribute("aria-label") === "Declaration JSON");
 assert.deepEqual(JSON.parse(currentEditor().value).acp, { argv: ["acp", "--model", "{model}"], placeholders: ["model"] });
 assert.equal("member" in JSON.parse(currentEditor().value).platforms["linux-x64"].install, false);
 
@@ -261,7 +261,7 @@ const cursorRow = byClass(main, "decl-item")[2];
 await button("Bump version", cursorRow).fire("click");
 const drawer = byClass(cursorRow, "decl-bump")[0];
 assert.equal(drawer.hidden, false);
-const versionInput = drawer.querySelectorAll("input")[0];
+const versionInput = drawer.all("input")[0];
 assert.equal(versionInput.value, cursor.version);
 versionInput.value = "2.0.0";
 const pending = button("Fetch & preview JSON", drawer).fire("click");
@@ -295,9 +295,9 @@ for (const id of ["claude-cli", "codex-cli"]) {
   main.replaceChildren(mountDeclarationCatalog(main, { bundled: [], declarations: [row] }));
   await button("Edit").fire("click");
   await button("Form builder").fire("click");
-  assert.ok(input("login").querySelectorAll("option").some((option) => option.value === "auth login --claudeai"));
-  assert.ok(input("status").querySelectorAll("option").some((option) => option.value === "auth status --json"));
-  assert.equal(main.querySelectorAll("button").some((node) => node.textContent === "Bump version"), false);
+  assert.ok(input("login").all("option").some((option) => option.value === "auth login --claudeai"));
+  assert.ok(input("status").all("option").some((option) => option.value === "auth status --json"));
+  assert.equal(main.all("button").some((node) => node.textContent === "Bump version"), false);
   for (const [driver, block, unused] of [["cli.acp", "acp", "print"], ["cli.print", "print", "acp"]]) {
     input("driver").value = driver;
     await button("Preview JSON").fire("click");
@@ -334,7 +334,7 @@ main.replaceChildren(mountDeclarationCatalog(main, { bundled: [...bundled, pinne
 assert.equal(byClass(main, "decl-details").length, 5);
 for (const row of byClass(main, "decl-item").slice(0, bundled.length)) {
   const actions = byClass(row, "candidate-actions")[0];
-  assert.equal(actions.querySelectorAll("button").some((node) => node.textContent.startsWith("Bump ")), false);
+  assert.equal(actions.all("button").some((node) => node.textContent.startsWith("Bump ")), false);
 }
 const hybridRow = byClass(main, "decl-item")[bundled.indexOf(grokTemplate)];
 const hybridDetails = byClass(hybridRow, "decl-details")[0];
@@ -343,10 +343,10 @@ const hybridDrawer = byClass(hybridDetails, "decl-bump")[0];
 assert.equal(hybridDrawer.hidden, true);
 await button("Bump pinned version", hybridDetails).fire("click");
 assert.equal(hybridDrawer.hidden, false);
-assert.equal(main.querySelectorAll("button").filter((node) => node.textContent === "Bump pinned version").length, 1);
+assert.equal(main.all("button").filter((node) => node.textContent === "Bump pinned version").length, 1);
 const officialPlatformPreset = { ...preset, platforms: [{ ...preset.platforms[0], has_official: true }] };
 const officialPlatformRow = renderDeclarationCatalog({ bundled: [officialPlatformPreset], declarations: [preset] }, { onBump() {} });
-assert.equal(officialPlatformRow.querySelectorAll("button").some((node) => node.textContent === "Bump version"), false);
+assert.equal(officialPlatformRow.all("button").some((node) => node.textContent === "Bump version"), false);
 assert.ok(button("Bump pinned version", byClass(officialPlatformRow, "decl-details")[0]));
 const templateOptions = byClass(main, "decl-template-select")[0];
 const preview = (root) => byClass(root, "mono").find((node) => node.getAttribute("aria-label") === "Installer command preview");
@@ -358,7 +358,7 @@ for (const [index, template] of bundled.entries()) {
   assert.ok(byClass(main, "decl-item")[index].textContent.includes(label));
   assert.equal(templateOptions.children[index].textContent, `${template.display_name} (${label.toLowerCase()})`);
   assert.ok(detail.textContent.includes("Official installers"));
-  assert.equal(detail.querySelectorAll("h4").some((heading) => heading.textContent === "Artifacts"), template.id === "grok-build");
+  assert.equal(detail.all("h4").some((heading) => heading.textContent === "Artifacts"), template.id === "grok-build");
 
   const original = JSON.parse(template.document);
   templateOptions.value = template.id;
@@ -460,8 +460,8 @@ await button("Form builder").fire("click");
 assert.equal(input("official_shell").value, "");
 assert.equal(byClass(main, "decl-pinned")[0].getAttribute("open"), "");
 const warnings = renderDeclarationCatalog({ startup_warnings: ["Entry skipped", "Auth directory advisory"] });
-assert.equal(warnings.querySelectorAll("h3")[0].textContent, "Configuration warnings");
-assert.deepEqual(warnings.querySelectorAll("li").map((node) => node.textContent), ["Entry skipped", "Auth directory advisory"]);
+assert.equal(warnings.all("h3")[0].textContent, "Configuration warnings");
+assert.deepEqual(warnings.all("li").map((node) => node.textContent), ["Entry skipped", "Auth directory advisory"]);
 assert.match(warnings.textContent, /Review skipped entries and configuration advisories/);
 
 console.log("Console provider declarations tests passed");

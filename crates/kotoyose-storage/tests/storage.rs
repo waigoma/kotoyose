@@ -694,3 +694,155 @@ async fn postgres_secrets_exact_v1_aad_roundtrip_and_mismatched_key() {
     assert!(store.delete_async(&name).await.unwrap());
     assert!(!store.delete_async(&name).await.unwrap());
 }
+
+#[tokio::test]
+async fn cancelled_interactions_join_latest_runtime_without_merging_forks() {
+    let repo = SessionRepository::default();
+    let start = chrono::Utc::now();
+    for (offset, runtime, status) in [
+        (0, None, "stopped before output"),
+        (1, None, "stopped midstream"),
+        (2, Some("main"), "completed"),
+    ] {
+        let id = repo
+            .record_received(InteractionRecord {
+                conversation_key: Some("conversation".into()),
+                runtime_session_id: runtime.map(str::to_owned),
+                provider: runtime.map(|_| "claude".into()),
+                received_at: start + chrono::Duration::seconds(offset),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        if offset == 1 {
+            repo.append_event(InteractionEventRow {
+                id: 0,
+                interaction_id: id,
+                seq: 0,
+                ts: start,
+                kind: "text_delta".into(),
+                tool_name: None,
+                summary: None,
+                payload: Some(serde_json::json!({"text":"partial"})),
+            })
+            .await
+            .unwrap();
+        }
+        if runtime.is_none() {
+            repo.record_failed(id, status).await.unwrap();
+        }
+    }
+    let rows = repo.list_sessions(10, 0, None, false, None).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].runtime_session_id.as_deref(), Some("main"));
+    assert_eq!(rows[0].turn_count, 3);
+    let detail = repo
+        .get_session_detail("conversation", Some("main"), Some("claude"), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.summary.runtime_session_id.as_deref(), Some("main"));
+    assert_eq!(detail.interactions.len(), rows[0].turn_count);
+    let runtimes: Vec<_> = detail
+        .interactions
+        .iter()
+        .map(|row| row.runtime_session_id.as_deref())
+        .collect();
+    assert_eq!(runtimes, [None, None, Some("main")]);
+    let partial = repo.list_events(detail.interactions[1].id).await.unwrap();
+    assert_eq!(partial[0].payload.as_ref().unwrap()["text"], "partial");
+
+    repo.record_received(InteractionRecord {
+        conversation_key: Some("conversation".into()),
+        runtime_session_id: Some("fork".into()),
+        received_at: start + chrono::Duration::seconds(3),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let rows = repo.list_sessions(10, 0, None, false, None).await.unwrap();
+    let groups: Vec<_> = rows
+        .iter()
+        .map(|row| (row.runtime_session_id.as_deref(), row.turn_count))
+        .collect();
+    assert_eq!(groups, [(Some("fork"), 3), (Some("main"), 1)]);
+    assert_eq!(
+        repo.get_session_detail("conversation", Some("main"), Some("claude"), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .interactions
+            .len(),
+        1
+    );
+    assert_eq!(
+        repo.soft_delete_session("conversation", Some("fork"), Some("claude"), None)
+            .await
+            .unwrap(),
+        3
+    );
+    let remaining = repo.list_sessions(10, 0, None, false, None).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].runtime_session_id.as_deref(), Some("main"));
+    assert_eq!(
+        repo.soft_delete_session("conversation", Some("main"), Some("claude"), None)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        repo.list_sessions(10, 0, None, false, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn source_store_memory_roundtrip_and_delete() {
+    let store = SourceStore::default();
+    assert_eq!(store.backend(), "memory");
+    assert!(store.get("b").await.unwrap().is_none());
+    store.put("b", &json!({"n":1})).await.unwrap();
+    store.put("a", &json!({"n":2})).await.unwrap();
+    store.put("b", &json!({"n":3})).await.unwrap();
+    let ids: Vec<_> = store
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert_eq!(store.get("b").await.unwrap().unwrap().record["n"], 3);
+    assert!(store.delete("b").await.unwrap());
+    assert!(!store.delete("b").await.unwrap());
+    assert!(store.get("b").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn source_store_rejects_oversized_record() {
+    let store = SourceStore::default();
+    let big = json!({"x": "a".repeat(1024 * 1024)});
+    assert!(matches!(
+        store.put("big", &big).await,
+        Err(StorageError::Invalid("source record too large"))
+    ));
+    assert!(store.get("big").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn source_store_memory_lists_ids_in_byte_order() {
+    let store = SourceStore::default();
+    for id in ["a", "B", "_x"] {
+        store.put(id, &json!({})).await.unwrap();
+    }
+    let listed_ids: Vec<_> = store
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(listed_ids, ["B", "_x", "a"]);
+}
