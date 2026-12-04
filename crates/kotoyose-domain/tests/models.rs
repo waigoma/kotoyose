@@ -415,8 +415,12 @@ fn model_override_keys_and_values_are_validated() {
         ),
         ("models:\n  claude/x: {efforts: [low, nope]}\n", "effort"),
         (
+            "models:\n  claude/x: {connections: [router]}\n",
+            "serve the model's provider",
+        ),
+        (
             "models:\n  claude/x: {connections: [claude-cli, router]}\n",
-            "share one driver",
+            "serve the model's provider",
         ),
     ] {
         let error = ConfigV2::from_yaml_str(&format!("{BASE}{extra}")).unwrap_err();
@@ -743,4 +747,41 @@ fn folded_bundled_levels_are_hidden_and_config_validation_ignores_discovery() {
         "agy/gemini-4-hydrogen",
         "ultra"
     ));
+}
+
+#[test]
+fn date_suffixed_ids_keep_their_version_and_only_the_dated_one_is_latest() {
+    assert_eq!(
+        family_and_version("claude-sonnet-4-5-20250929"),
+        ("claude-sonnet".to_owned(), vec![4, 5])
+    );
+    let listed = available_models(
+        &config(""),
+        &api(
+            "claude",
+            &[
+                "claude-sonnet-4-5",
+                "claude-sonnet-4-5-20250929",
+                "claude-sonnet-4-6",
+            ],
+        ),
+    );
+    let dated = find(&listed, "claude/claude-sonnet-4-5-20250929");
+    assert_eq!(dated.released.as_deref(), Some("2025-09-29"));
+    let latest: Vec<_> = listed
+        .iter()
+        .filter(|m| m.family == "claude-sonnet" && m.latest_in_family)
+        .map(|m| m.model.as_str())
+        .collect();
+    assert_eq!(latest, ["claude-sonnet-5-5"]);
+    let same_version = available_models(
+        &config(""),
+        &api("claude", &["claude-zeta-1", "claude-zeta-1-20250929"]),
+    );
+    let latest: Vec<_> = same_version
+        .iter()
+        .filter(|m| m.family == "claude-zeta" && m.latest_in_family)
+        .map(|m| m.model.as_str())
+        .collect();
+    assert_eq!(latest, ["claude-zeta-1-20250929"]);
 }

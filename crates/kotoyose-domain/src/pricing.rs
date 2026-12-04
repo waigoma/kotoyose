@@ -69,6 +69,22 @@ pub(crate) fn price_entry(model: &ModelRef) -> Option<&'static PriceEntry> {
         })
 }
 
+/// 8 桁以上の数字だけのトークンは日付 (`20250929`) で、版には数えない。
+fn date_token(token: &str) -> Option<String> {
+    if token.len() != 8 || !token.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (year, month, day) = (&token[..4], &token[4..6], &token[6..]);
+    let valid = (1..=12).contains(&month.parse::<u32>().ok()?)
+        && (1..=31).contains(&day.parse::<u32>().ok()?);
+    valid.then(|| format!("{year}-{month}-{day}"))
+}
+
+/// model ID の日付サフィックス (`claude-sonnet-4-5-20250929` → `2025-09-29`)。
+pub fn model_date(model: &str) -> Option<String> {
+    model.split('-').find_map(date_token)
+}
+
 /// 数字だけ (小数点可) の `-` 区切りトークンか。
 fn numeric_token(token: &str) -> Option<Vec<u64>> {
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
@@ -83,6 +99,11 @@ pub fn family_and_version(model: &str) -> (String, Vec<u64>) {
     let mut words = Vec::new();
     let mut version = Vec::new();
     for token in model.split('-') {
+        if date_token(token).is_some()
+            || (token.len() >= 8 && token.bytes().all(|b| b.is_ascii_digit()))
+        {
+            continue;
+        }
         match numeric_token(token) {
             Some(numbers) => version.extend(numbers),
             None => words.push(token),

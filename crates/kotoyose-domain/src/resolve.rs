@@ -80,10 +80,11 @@ fn model_accepts(
     name: &str,
     connection: &Connection,
 ) -> bool {
-    match over.filter(|over| !over.connections.is_empty()) {
-        Some(over) => over.connections.iter().any(|candidate| candidate == name),
-        None => provider_key(connection) == normalize_provider(&model.provider),
-    }
+    // 上書きで接続を並べても、モデルの provider と違う接続は受け付けない。
+    provider_key(connection) == normalize_provider(&model.provider)
+        && over
+            .filter(|over| !over.connections.is_empty())
+            .is_none_or(|over| over.connections.iter().any(|candidate| candidate == name))
 }
 
 fn model_connections<'a>(
@@ -126,6 +127,7 @@ fn ordered_connections<'a>(
             .connections
             .iter()
             .filter_map(|name| config.connections.get_key_value(name))
+            .filter(|(name, connection)| model_accepts(model, Some(over), name, connection))
             .collect();
     }
     let mut found: Vec<_> = model_connections(config, model, over).collect();
