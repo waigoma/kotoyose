@@ -95,7 +95,8 @@ fn adhoc_prefix_reserved() {
             effort: None,
             toolset: None,
             place: "host",
-            approval: None
+            approval: None,
+            connection: None
         }),
         "adhoc:claude/claude-opus-5-5/-/host"
     );
@@ -113,17 +114,15 @@ fn child_place_rejects_isolated() {
 }
 
 #[test]
-fn ambiguous_connection_lists_candidates() {
+fn several_candidate_connections_resolve_by_default_order() {
     let input = BASE.replace(
         "  claude-cli:",
         "  a: {driver: claude, auth: {kind: subscription}}\n  b:",
     );
     let config = ConfigV2::from_yaml_str(&input).unwrap();
-    assert!(
-        resolve_connection(&config, "claude/claude-opus-5-5", "host")
-            .unwrap_err()
-            .to_string()
-            .contains("a, b; set models.claude/claude-opus-5-5.connections")
+    assert_eq!(
+        resolve_connection(&config, "claude/claude-opus-5-5", "host").unwrap(),
+        "a"
     );
     let config =
         ConfigV2::from_yaml_str(&input.replace("effort: high", "effort: high, connections: [b]"))

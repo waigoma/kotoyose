@@ -55,7 +55,9 @@ fn catalog_view(
                 "label": model.label, "description": description, "driver": model.driver,
                 "effort": model.effort, "efforts": model.efforts, "cost": model.cost,
                 "context_window": model.context_window, "sources": model.sources,
-                "places": places,
+                "places": places, "price": model.price, "family": model.family,
+                "latest_in_family": model.latest_in_family, "released": model.released,
+                "connections": model.connections,
             })
         })
         .collect();

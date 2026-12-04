@@ -27,7 +27,8 @@ SELECT pg_advisory_xact_lock(hashtextextended('kotoyose-schema', 0));
                 ADD COLUMN IF NOT EXISTS place TEXT,
                 ADD COLUMN IF NOT EXISTS approval TEXT,
                 ADD COLUMN IF NOT EXISTS approval_grants TEXT[] NOT NULL DEFAULT '{}',
-                ADD COLUMN IF NOT EXISTS cwd_used_at TIMESTAMPTZ;
+                ADD COLUMN IF NOT EXISTS cwd_used_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS connection TEXT;
             CREATE TABLE IF NOT EXISTS kotoyose.sessions (
                 conversation_key  TEXT PRIMARY KEY,
                 claude_session_id TEXT NOT NULL,

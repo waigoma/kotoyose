@@ -67,6 +67,12 @@ UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 
 - **ACP エージェントのモデルと effort の発見 (v2.2 T8)**: `driver: acp` の Host 接続 (antigravity、cursor、grok の CLI) は、CLI を `session/new` まで起動して、agent が報告するモデルと thought level を一覧に足します (`sources: ["agent"]`、prompt は送りません)。報告された thought level はそのモデルの effort の選択肢になり、Chat・プロジェクト・combo の検証もその値を使います。ACP の turn は、選んだ effort を agent の `thought_level` の選択へ渡します。成功は 1 時間、失敗は 5 分キャッシュし、catalog は待たずに裏で取得、`POST /admin/models/refresh` は取り直しを待ちます。`child:` の接続は対象外です。
 
+### モデルの並び・価格・接続の選択 (v2.2 T9)
+
+- **並び**: `GET /admin/components/catalog` の `models` は、provider 順 → 系列の最新版 (出力価格の高い順) → それ以前の版 (価格の高い順) で返します。追加項目は `family`、`latest_in_family`、`released`、`price`、`connections` (`{name, auth, places}`、秘密やパスは含みません)。
+- **価格と cost (挙動の変更)**: 同梱の `assets/model-prices.json` から API 価格を引き、出力価格から `cost` を 1〜5 の 5 段階にします。`cost` は `"low"` / `"medium"` / `"high"` の文字列から数値になりました (`costs` は `[1,2,3,4,5]`、委譲先カードの `cost` も数値)。設定の `models.<参照>.cost` は 1〜5 と旧表記を受け付け、保存時は数値にします。`models.<参照>.price {input, output}` も書けます。
+- **接続の選択 (挙動の変更)**: 同じ機械に同じ provider の接続が複数あっても `ambiguous connection` にならず、`models.<参照>.connections` の順、なければ subscription → api_key → その他 → 名前順で選びます (combo・委譲も同じ)。`selection.connection` で接続を指定でき、受け付けない接続・その place で動かない接続は `422` です。接続を変えると別の会話として始まります。選んだ接続は `session_settings.connection` に保存します (列を追加するだけで、ロールバックしても無害です)。
+
 ### Console の入力欄・プロジェクト・タグ
 
 - **入力欄の選択列**: 入力欄は Cursor 風の配置にしました。左上に `フォルダ · 場所` のチップ、左下に `+` (添付)・alias の札・Toolset、右下にモデル + effort のチップ・Approval のチップ・`↑` 送信 (実行中は `■` 停止) を置きます。選択が解決できないときは理由を表示して送信を止めます。ログインのない provider は一覧に出さず、「N providers need a login on <machine>」の 1 行だけを表示します。狭い画面ではチップを横にスクロールし、サイドバーはドロワーになります。ヘッダーの `⋯` メニューに `Rename`、`Move to project`、`Delete` をまとめました。

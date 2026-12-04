@@ -70,6 +70,7 @@ fn parent_alias(config: &Config, caller: &Caller) -> Option<Alias> {
             toolset: compose.toolset.as_deref(),
             place: &compose.place,
             approval: compose.approval,
+            connection: None,
         },
     )
     .ok()
@@ -232,6 +233,7 @@ fn compose(
                 toolset: effective.toolset.as_deref(),
                 place: &effective.place,
                 approval: effective.approval,
+                connection: None,
             },
         )
         .map_err(|error| ToolError(error.to_string()))?;

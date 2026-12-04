@@ -122,7 +122,7 @@ async fn put_model_keeps_compose_aliases_materialized() {
 async fn model_overrides_round_trip_by_encoded_reference() {
     let (_, app) = setup(&compose_yaml(), None);
     let route = "/admin/models/openrouter%2Fopenai%2Fgpt-x";
-    let body = json!({"description":"routed","cost":"low","context_window":1000});
+    let body = json!({"description":"routed","cost":1,"context_window":1000,"price":{"input":0.5,"output":2.5}});
     let (status, put) = request(&app, "PUT", route, body.clone()).await;
     assert_eq!(status, StatusCode::OK, "{put}");
     let (status, got) = request(&app, "GET", route, Value::Null).await;
@@ -392,8 +392,9 @@ async fn catalog_lists_costs_model_cost_and_toolset_team() {
     let (_, app) = setup(&yaml, None);
     let (status, body) = request(&app, "GET", "/admin/components/catalog", Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["costs"], json!(["low", "medium", "high"]));
-    assert_eq!(model_row(&body)["cost"], "medium");
+    assert_eq!(body["costs"], json!([1, 2, 3, 4, 5]));
+    // 旧表記 (medium) の設定は 3 として読む。
+    assert_eq!(model_row(&body)["cost"], 3);
     assert_eq!(
         body["toolsets"][0]["team"],
         json!({"models": ["claude/original"], "toolsets": [], "places": ["host"], "max_approval": "ask-all"})
@@ -556,4 +557,57 @@ async fn admin_rejects_session_grant_for_legacy_turn_approval() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn legacy_cost_words_are_accepted_and_saved_as_numbers() {
+    let (_, app) = setup(&compose_yaml(), None);
+    let route = "/admin/models/openrouter%2Fopenai%2Fgpt-x";
+    let (status, put) = request(&app, "PUT", route, json!({"cost":"high"})).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    let (_, got) = request(&app, "GET", route, Value::Null).await;
+    assert_eq!(got["override"], json!({"cost": 5}));
+    let (status, _) = request(&app, "PUT", route, json!({"cost": 6})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn catalog_models_carry_price_family_order_and_connections() {
+    let yaml = compose_yaml();
+    let (_, app) = setup(&yaml, None);
+    let (status, body) = request(&app, "GET", "/admin/components/catalog", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let claude: Vec<_> = body["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["provider"] == "claude")
+        .collect();
+    let ids: Vec<_> = claude
+        .iter()
+        .map(|row| row["model"].as_str().unwrap())
+        .collect();
+    let fable = ids.iter().position(|id| *id == "claude-fable-5-2").unwrap();
+    let opus = ids.iter().position(|id| *id == "claude-opus-5-5").unwrap();
+    let haiku = ids.iter().position(|id| *id == "claude-haiku-5-5").unwrap();
+    assert!(fable < opus && opus < haiku, "{ids:?}");
+    let opus = claude[opus];
+    assert_eq!(opus["cost"], 4);
+    assert_eq!(opus["price"], json!({"input": 4.0, "output": 20.0}));
+    assert_eq!(opus["family"], "claude-opus");
+    assert_eq!(opus["latest_in_family"], true);
+    assert_eq!(opus["released"], Value::Null);
+    let connections = opus["connections"].as_array().unwrap();
+    assert!(!connections.is_empty());
+    for connection in connections {
+        assert!(connection["name"].is_string() && connection["places"].is_array());
+        assert!(
+            ["subscription", "api_key", "other"].contains(&connection["auth"].as_str().unwrap())
+        );
+        assert_eq!(
+            connection.as_object().unwrap().len(),
+            3,
+            "no secrets or paths"
+        );
+    }
 }

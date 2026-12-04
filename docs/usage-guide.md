@@ -135,7 +135,7 @@ alias の中身を、モデル・toolset・place に分けて書けます。従�
 
 | セクション | 主なキー |
 | --- | --- |
-| `models` | キーは `<provider>/<model>`。上書きしたい項目だけを書く: `label`、`description`、`effort` (既定の推論 effort)、`efforts` (選べる段階を絞る)、`context_window`、`cost` (`low` / `medium` / `high`。委譲先を選ぶ相対的な目安)、`connections` (候補の接続名を優先順に)。書かなくてもモデルは使えます |
+| `models` | キーは `<provider>/<model>`。上書きしたい項目だけを書く: `label`、`description`、`effort` (既定の推論 effort)、`efforts` (選べる段階を絞る)、`context_window`、`cost` (1〜5。委譲先を選ぶ相対的な目安。旧表記の `low` / `medium` / `high` は 1 / 3 / 5 として読み、保存時は数値にします)、`price` (`{input, output}`。USD / 100 万 token)、`connections` (候補の接続名を優先順に)。書かなくてもモデルは使えます |
 | `pools` (Combos) | `candidates` (`{model, effort?}` の並び)、`cooldown_seconds` (既定 30)、`description`。後述 |
 | `toolsets` | `prompts`、`mcps`、`skills`、`skills_mode` (`index` / `inline`)、`delegates`、`team` (組み立てて委譲できる範囲。後述)、`approval` (既定の承認プリセット)、`description` |
 | `places` | `on` (`host` または `child:<name>`、必須)、`isolation` (`local` / `isolated`。`isolated` は `host` だけ)、`cwd`、`roots`、`description` |
@@ -165,7 +165,7 @@ aliases:
 
 - `compose` の alias は `compose: {model, effort?, toolset?, place, approval?}` と、`description`、`timeout_seconds`、`fixed_conversation_key` だけを持てます。平たい項目 (`connection` など) とは同居できません。
 - `model` には、`<provider>/<model>` か、combo の名前 (`/` を含まない名前) を書きます。combo を指すときは `effort` を書けません (候補ごとに持ちます)。
-- 接続は、`models.<参照>.connections` があればその順で place の機械に合う最初のものを使います。省略時は `connection.provider` (なければ driver 名。`anthropic` → `claude` のような別名は正規名に寄せます) がモデル参照の provider と等しく、place の機械に合うものが 1 つだけのときに選びます。0 件または複数のとき (たとえば同じ機械に claude の接続が 2 つ) は、候補名を付けたエラーになるので、`models.<参照>.connections` を書いてください。同じ接続が黙って選ばれることはありません。
+- 接続は、`models.<参照>.connections` があればその順で place の機械に合う最初のものを使います。省略時は `connection.provider` (なければ driver 名。`anthropic` → `claude` のような別名は正規名に寄せます) がモデル参照の provider と等しく、place の機械に合う接続のうち、subscription → api_key → その他、同じ種類は名前順で最初のものを選びます。同じ機械に claude の接続が複数あってもエラーにはなりません。Console の直接のモデル選択では、`selection.connection` で接続を指定できます (そのモデルを受け付け、選んだ place で動く接続に限り、違えば `422`)。接続を変えると別の会話として始まります。0 件のときだけ `no connection` のエラーです。
 - `host` の place は `on: local` / `isolated` の接続、`child:<name>` の place は `on: child:<name>` の接続に対応します。
 - alias には `approval_preset` (`read-only`、`edit-auto`、`edit-auto-ask`、`ask-all`、`full`) も直接書けます。書くと `surface` と `approval` より優先します。
 - `adhoc:` と `adhoc.` で始まる alias 名・pool 名は予約済みで、使えません。
@@ -181,6 +181,12 @@ Chat と Models ページに出るモデルは、次の和集合です。接続�
 - API の一覧: `auth.kind: api_key` の接続 (Anthropic、OpenAI 互換) が返すモデル。接続ごとに 10 分キャッシュします。取得に失敗しても (401、遅い、HTTPS でない非ループバックの宛先)、カタログと上書きだけで動き、鍵は応答にもログにも出ません。Models ページの `Refresh list` で取り直せます。
 - agent の報告: `driver: acp` の Host 接続 (antigravity、cursor、grok の CLI) は、CLI を起動して `session/new` までだけ進め、agent が報告するモデルと thought level を読みます (prompt は送りません)。一覧には `sources: ["agent"]` で出て、報告された thought level がそのモデルの effort の選択肢になります。antigravity の `gemini-4-hydrogen-low` のような `<モデル>-<段階>` は、モデル `gemini-4-hydrogen` と effort `low` に畳みます。畳まれた同梱の項目は一覧から隠れますが、実行には使えます。畳まれない同梱の項目は、agent が報告しなくても残ります。再取得に失敗しても、前に取れた一覧は残します。設定の検証 (combo の effort など) は取得の有無に依存せず、ACP のモデルには静的な段階が無ければ effort を受け付けます。選択と実行の時点では、報告された値だけを受け付けます。起動は重いので、成功は 1 時間、失敗は 5 分だけ覚えます。Chat や Models ページを開いて足りなければ裏で取りに行き (待たせません)、`Refresh list` は取り直しを待ちます。`on: child:<名前>` の接続は対象外です。起動に失敗しても、一覧は同梱カタログと上書きだけで開きます。
 - `models:` に書いたキー。カタログにも API にもないモデルは、ここに書くか、Models の `Add model` で足します。
+
+**並びと価格 (v2.2)**
+
+- 一覧は provider 順に、各系列 (`claude-opus`、`gpt-sol` のように model ID から数字だけのトークンを除いたもの) の最新版を先に、出力価格の高い順で並べます。それ以前の版は最新版の後に、同じく価格の高い順です。価格が分からないモデルは各群の末尾に置きます。
+- 価格は同梱の `assets/model-prices.json` (USD / 100 万 token、標準・短い context) から引き、`models.<参照>.price` で上書きできます。価格表にあるだけではモデルは一覧に出ません。`cost` は出力価格から 5 段階 (≤1 → 1、≤5 → 2、≤15 → 3、≤30 → 4、それ以上 → 5) に決め、`models.<参照>.cost` があればそちらを使います。価格も `cost` も無いモデルは `cost` が null です。
+- `GET /admin/components/catalog` の各モデルは、`cost` (数値、または null)、`price`、`family`、`latest_in_family`、`released` (確かな場合だけ。現状は null)、`connections` (`{name, auth: subscription | api_key | other, places}` を既定の優先順に) を持ちます。
 
 表示名は、`models:` の `label`、同梱カタログの `label`、model ID から作る名前の順です (`claude-haiku-5-5` → `Haiku 5.5`、`gpt-6.2-sol` → `GPT-6.2 Sol`)。作れない ID はそのまま出します。
 

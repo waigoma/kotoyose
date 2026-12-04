@@ -75,6 +75,7 @@ pub(crate) fn insert_combo_alias(
         toolset: request.toolset.as_deref(),
         place: &request.place,
         approval: request.approval,
+        connection: None,
     });
     config.aliases.insert(
         name.clone(),
@@ -128,6 +129,7 @@ pub(crate) fn expand(
             toolset: compose.toolset.as_deref(),
             place: &compose.place,
             approval: compose.approval,
+            connection: None,
         };
         let name = adhoc_alias_name(&combination);
         if run.targets.contains_key(&name) {

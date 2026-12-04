@@ -1,9 +1,14 @@
 use crate::{
-    Alias, ConfigV2, Cost, DomainError, Driver,
-    resolve::{model_default_effort, model_driver_for, model_effort_choices, provider_key},
+    Alias, ConfigV2, Cost, DomainError, Driver, ModelPrice,
+    pricing::{family_and_version, price_entry},
+    resolve::{
+        ModelConnection, model_connection_options, model_default_effort, model_driver_for,
+        model_effort_choices, provider_key,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     fmt,
     sync::OnceLock,
@@ -81,6 +86,12 @@ pub struct CatalogModel {
     pub context_window: Option<u64>,
     #[serde(default)]
     pub cost: Option<Cost>,
+    /// 系列の明示。省略時は model ID から求める。
+    #[serde(default)]
+    pub family: Option<String>,
+    /// `YYYY-MM-DD`。確かな場合だけ書く。
+    #[serde(default)]
+    pub released: Option<String>,
 }
 
 /// 同梱カタログ (`assets/model-catalog.json`)。
@@ -149,11 +160,21 @@ pub struct AvailableModel {
     pub effort: Option<String>,
     pub context_window: Option<u64>,
     pub cost: Option<Cost>,
+    pub price: Option<ModelPrice>,
+    pub family: String,
+    /// 同じ provider・系列の中で最も新しい版か。
+    pub latest_in_family: bool,
+    pub released: Option<String>,
+    /// 動かせる接続 (既定の優先順)。
+    pub connections: Vec<ModelConnection>,
     pub sources: Vec<ModelSource>,
+    #[serde(skip)]
+    version: Vec<u64>,
 }
 
 /// 同梱カタログ ∪ API の一覧 ∪ `models:` のキー。接続のある provider のものだけ返す。
-/// 並びは provider 順 → カタログ順 → 名前。`api_models` は provider → API で得た model ID。
+/// 並びは provider 順 → 系列の最新版 (出力価格の高い順) → それ以前の版 (出力価格の高い順、新しい順)。
+/// 価格が分からないものは各群の末尾。`api_models` は provider → API で得た model ID。
 pub fn available_models(
     config: &ConfigV2,
     api_models: &BTreeMap<String, Vec<String>>,
@@ -185,12 +206,7 @@ pub fn available_models(
             add(&parsed.provider, &parsed.model, ModelSource::Config);
         }
     }
-    let catalog_position = |provider: &str, model: &str| {
-        bundled_catalog().iter().position(|entry| {
-            normalize_provider(&entry.provider) == provider && entry.model == model
-        })
-    };
-    let mut rows: Vec<_> = found
+    let rows: Vec<_> = found
         .into_iter()
         .filter(|((provider, model), sources)| {
             !folded_into_discovered(config, provider, model, sources)
@@ -207,21 +223,20 @@ pub fn available_models(
                 .is_some_and(|over| !over.connections.is_empty())
         })
         .collect();
-    rows.sort_by(|((pa, ma), _), ((pb, mb), _)| {
-        pa.cmp(pb).then_with(
-            || match (catalog_position(pa, ma), catalog_position(pb, mb)) {
-                (Some(a), Some(b)) => a.cmp(&b),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => ma.cmp(mb),
-            },
-        )
-    });
-    rows.into_iter()
+    let mut models: Vec<AvailableModel> = rows
+        .into_iter()
         .map(|((provider, model), sources)| {
             let model_ref = ModelRef { provider, model };
             let over = crate::resolve::find_override(config, &model_ref);
             let catalog = catalog_entry(&model_ref);
+            let listed_price = price_entry(&model_ref);
+            let price = over.and_then(|o| o.price).or_else(|| {
+                listed_price.map(|entry| ModelPrice {
+                    input: entry.input,
+                    output: entry.output,
+                })
+            });
+            let (derived_family, version) = family_and_version(&model_ref.model);
             AvailableModel {
                 label: model_label(config, &model_ref),
                 driver: model_driver_for(config, &model_ref, over),
@@ -230,14 +245,90 @@ pub fn available_models(
                 context_window: over
                     .and_then(|o| o.context_window)
                     .or(catalog.and_then(|c| c.context_window)),
-                cost: over.and_then(|o| o.cost).or(catalog.and_then(|c| c.cost)),
+                cost: model_cost(config, &model_ref),
+                price,
+                family: catalog
+                    .and_then(|c| c.family.clone())
+                    .or_else(|| listed_price.and_then(|p| p.family.clone()))
+                    .unwrap_or(derived_family),
+                latest_in_family: false,
+                released: catalog
+                    .and_then(|c| c.released.clone())
+                    .or_else(|| listed_price.and_then(|p| p.released.clone())),
+                connections: model_connection_options(config, &model_ref.to_string()),
                 sources: sources.into_iter().collect(),
+                version,
                 model_ref: model_ref.to_string(),
                 provider: model_ref.provider,
                 model: model_ref.model,
             }
         })
-        .collect()
+        .collect();
+    mark_latest(&mut models);
+    models.sort_by(display_order);
+    models
+}
+
+/// 上書き → 価格 (上書き・価格表) から決めた段階 → 同梱カタログの順のコスト。
+pub(crate) fn model_cost(config: &ConfigV2, model: &ModelRef) -> Option<Cost> {
+    let over = crate::resolve::find_override(config, model);
+    over.and_then(|o| o.cost)
+        .or_else(|| {
+            over.and_then(|o| o.price)
+                .or_else(|| {
+                    price_entry(model).map(|entry| ModelPrice {
+                        input: entry.input,
+                        output: entry.output,
+                    })
+                })
+                .map(|price| Cost::from_output_price(price.output))
+        })
+        .or_else(|| catalog_entry(model).and_then(|entry| entry.cost))
+}
+
+/// provider と系列ごとに、版が最も高いものに印を付ける。版が同じなら `released` が新しい方。
+fn mark_latest(models: &mut [AvailableModel]) {
+    let mut best: BTreeMap<(String, String), (Vec<u64>, Option<String>)> = BTreeMap::new();
+    for model in models.iter() {
+        let key = (model.provider.clone(), model.family.clone());
+        let rank = (model.version.clone(), model.released.clone());
+        if best.get(&key).is_none_or(|current| rank > *current) {
+            best.insert(key, rank);
+        }
+    }
+    for model in models.iter_mut() {
+        let key = (model.provider.clone(), model.family.clone());
+        model.latest_in_family = best.get(&key).is_some_and(|(version, released)| {
+            *version == model.version && *released == model.released
+        });
+    }
+}
+
+/// 価格の高い順。分からないものは最後。
+fn price_desc(left: Option<f64>, right: Option<f64>) -> Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => right.total_cmp(&left),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn display_order(left: &AvailableModel, right: &AvailableModel) -> Ordering {
+    let output = |model: &AvailableModel| model.price.map(|price| price.output);
+    let input = |model: &AvailableModel| model.price.map(|price| price.input);
+    left.provider
+        .cmp(&right.provider)
+        .then_with(|| right.latest_in_family.cmp(&left.latest_in_family))
+        .then_with(|| price_desc(output(left), output(right)))
+        .then_with(|| {
+            if left.latest_in_family {
+                price_desc(input(left), input(right))
+            } else {
+                right.released.cmp(&left.released)
+            }
+        })
+        .then_with(|| left.model.cmp(&right.model))
 }
 
 /// 同梱の `<モデル>-<段階>` が、agent の報告したモデルとその effort に畳まれているか。

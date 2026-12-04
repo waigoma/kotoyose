@@ -1,5 +1,5 @@
 use crate::{
-    Placement, SkillsMode,
+    ModelPrice, Placement, SkillsMode,
     approval::{DEFAULT_PRESET, PresetId},
     config::valid_slug,
 };
@@ -22,6 +22,9 @@ pub struct ModelOverride {
     /// 委譲先の選択に使う相対的なコスト。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<Cost>,
+    /// API 価格 (USD / 100 万 token)。省略時は同梱の価格表に従う。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<ModelPrice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connections: Vec<String>,
 }
@@ -49,18 +52,59 @@ pub struct Toolset {
     pub team: Option<TeamFrame>,
 }
 
-/// モデルの相対的なコスト。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Cost {
-    Low,
-    Medium,
-    High,
-}
+/// モデルの相対的なコスト (1 = 最も安い、5 = 最も高い)。
+/// 設定では旧表記 (`low` = 1、`medium` = 3、`high` = 5) も受け付け、保存時は数値にする。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub struct Cost(u8);
 
 impl Cost {
-    /// コストの低い順に並べた全種別。
-    pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
+    /// コストの低い順に並べた全段階。
+    pub const ALL: [Self; 5] = [Self(1), Self(2), Self(3), Self(4), Self(5)];
+
+    /// 1〜5 の段階。範囲外は `None`。
+    pub fn new(tier: u8) -> Option<Self> {
+        (1..=5).contains(&tier).then_some(Self(tier))
+    }
+
+    pub fn tier(self) -> u8 {
+        self.0
+    }
+
+    /// 出力 token の価格 (USD / 100 万 token) から段階を決める。
+    pub fn from_output_price(output: f64) -> Self {
+        match output {
+            o if o <= 1.0 => Self(1),
+            o if o <= 5.0 => Self(2),
+            o if o <= 15.0 => Self(3),
+            o if o <= 30.0 => Self(4),
+            _ => Self(5),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Cost {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Tier(u64),
+            Word(String),
+        }
+        let invalid = || serde::de::Error::custom("cost must be 1-5 (or low, medium, high)");
+        match Raw::deserialize(deserializer)? {
+            Raw::Tier(tier) => u8::try_from(tier)
+                .ok()
+                .and_then(Self::new)
+                .ok_or_else(invalid),
+            Raw::Word(word) => match word.as_str() {
+                "low" => Ok(Self(1)),
+                "medium" => Ok(Self(3)),
+                "high" => Ok(Self(5)),
+                _ => Err(invalid()),
+            },
+        }
+    }
 }
 
 /// 組み合わせによる委譲で選べるコンポーネントと承認の上限。

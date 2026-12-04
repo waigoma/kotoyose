@@ -51,7 +51,7 @@ fn toolset_team_round_trips_and_compose_copies_it() {
     assert_eq!(config.toolsets["coding"].team.as_ref(), Some(&team));
     assert_eq!(config.aliases["parent"].team.as_ref(), Some(&team));
     assert_eq!(config.aliases["flat"].team.as_ref(), Some(&team));
-    assert_eq!(config.models["codex/example"].cost, Some(Cost::Low));
+    assert_eq!(config.models["codex/example"].cost, Cost::new(1));
     let legacy = include_str!("fixtures/legacy-example-saved.yml");
     let saved = ConfigV2::from_yaml_str(legacy)
         .unwrap()
@@ -68,7 +68,7 @@ fn toolset_team_round_trips_and_compose_copies_it() {
     assert_eq!(
         serde_json::to_value(team_card(&config, &team)).unwrap(),
         json!({
-            "models": [{"model_ref":"codex/example", "label":"example", "cost":"low",
+            "models": [{"model_ref":"codex/example", "label":"example", "cost":1,
                 "efforts":["none","minimal","low","medium","high","xhigh"]}],
             "toolsets": [{"name":"coding"}],
             "places": [{"name":"local", "on":"host"}],
@@ -212,7 +212,7 @@ fn agent_card_fills_model_ref_and_cost_for_legacy_alias() {
         legacy_card(&config()),
         json!([{
             "name":"legacy", "kind":"alias", "description":"Legacy", "tags":["coding"],
-            "model":"codex/example", "cost":"low", "place":"local",
+            "model":"codex/example", "cost":1, "place":"local",
             "approval":"legacy:read/auto", "efforts":CODEX_EFFORTS
         }])
     );
@@ -244,7 +244,7 @@ fn compose_alias_card_uses_compose_model_preset_and_place_wire_form() {
         cards(&config(), &["parent"]),
         json!([{
             "name":"parent", "kind":"alias", "tags":[],
-            "model":"codex/example", "cost":"low", "place":"local",
+            "model":"codex/example", "cost":1, "place":"local",
             "approval":"read-only", "efforts":CODEX_EFFORTS
         }])
     );

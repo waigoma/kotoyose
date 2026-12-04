@@ -942,7 +942,7 @@ async fn session_settings_put_validates_and_delete_clears_settings() {
             before["settings"],
             json!({
                 "cwd":"/unchecked/../cwd","reasoning_effort":"max",
-                "project":null,"alias":null,"model":null,"toolset":null,
+                "project":null,"alias":null,"model":null,"toolset":null,"connection":null,
                 "place":null,"approval":null,"approval_grants":[]
             })
         );
@@ -957,7 +957,7 @@ async fn session_settings_put_validates_and_delete_clears_settings() {
             after["settings"],
             json!({
                 "cwd":null,"reasoning_effort":null,
-                "project":null,"alias":null,"model":null,"toolset":null,
+                "project":null,"alias":null,"model":null,"toolset":null,"connection":null,
                 "place":null,"approval":null,"approval_grants":[]
             })
         );
