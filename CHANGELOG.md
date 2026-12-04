@@ -53,6 +53,7 @@ UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 ### イベント・ツール可視化・プロバイダー拡張
 
 - **ツールの入出力と差分**: `TurnEvent::ToolCall` に `input`、`TurnEvent::ToolResult` に `output`（テキスト・差分・`truncated` フラグ）、`TurnEvent::Usage` に `context_tokens` / `context_window` を追加しました。全文字列は既存の `output_guard` による伏せ字処理とサイズ上限（入力・出力の各文字列 64 KiB、シリアライズ済み入力・差分それぞれの合計 256 KiB）を適用し、ライブ表示と履歴表示の両方で差分・折りたたみ付き出力を描画します。Child の上限を超えるフレームはツールの詳細を省略して実行を続けます。`timeline.js` のイベント照合キー不整合と `thinking_delta` の分割表示も修正しました。
+- **Claude の context window**: Claude ドライバは CLI の結果の `modelUsage` にある `contextWindow` を `context_window` として流します。選んだモデルの項目が無く項目が 1 つだけならその値を使い、無ければ従来どおり `models` の上書きと同梱カタログで補います。Child 実行で値が出るには Child の更新が必要です。Child 実行の Context の内訳では、Child へ送る skill の prompt の大きさを Host で見積もって Skills に数えます (展開先は `skills/<name>` と仮定)。
 - **テキストブロック境界**: `TurnEvent::TextDelta` に任意フィールド `block` を追加し、拡張ストリームではブロック切替時に `event: kotoyose` の `text_block_start` フレームを配信します。`/v1/chat/completions` の標準 OpenAI チャンク形式は従来どおり変わりません。
 
 ### コンポーネント (モデル / toolset / place) と承認プリセット

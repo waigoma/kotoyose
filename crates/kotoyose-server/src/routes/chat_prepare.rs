@@ -221,9 +221,23 @@ pub(super) async fn prepare_candidate(
         output_secrets.push(grant.token.clone());
         issued = Some(grant);
     }
+    // Child の skill は向こうで展開されるため、Host では展開せずに prompt の大きさだけ見積もる。
+    let child_skill_blocks = if on_child && !skill_trees.is_empty() {
+        kotoyose_runtime::skills::estimated_blocks(
+            &skill_trees,
+            effective_skills_mode(connection.driver, alias.skills_mode),
+            connection.driver != Driver::Openai,
+        )
+    } else {
+        Vec::new()
+    };
     let context = context_breakdown(
         &system,
-        &host_skills.blocks,
+        if on_child {
+            &child_skill_blocks
+        } else {
+            &host_skills.blocks
+        },
         sandbox.as_deref(),
         mcps.keys(),
     );

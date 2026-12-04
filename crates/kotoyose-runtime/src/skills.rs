@@ -778,7 +778,7 @@ pub fn prepare(
     limits: &SkillLimits,
 ) -> Result<PreparedSkills, SkillError> {
     let mut prepared = PreparedSkills::default();
-    let mut index = Vec::new();
+    let mut placed = Vec::with_capacity(trees.len());
     for tree in trees {
         tree.validate(limits)?;
         let directory = if file_access {
@@ -796,6 +796,31 @@ pub fn prepare(
         } else {
             None
         };
+        placed.push((tree, directory));
+    }
+    prepared.blocks = prompt_blocks(placed, mode);
+    Ok(prepared)
+}
+
+/// 展開せずに、prompt へ入る段落の見込みを作る (Child へ送る skill の大きさの見積もり用)。
+/// 展開先は Child 側で決まるため、`skills/<name>` を仮の場所として使う。
+pub fn estimated_blocks(trees: &[SkillTree], mode: SkillsMode, file_access: bool) -> Vec<String> {
+    prompt_blocks(
+        trees.iter().map(|tree| {
+            let directory = file_access.then(|| Path::new("skills").join(&tree.name));
+            (tree, directory)
+        }),
+        mode,
+    )
+}
+
+fn prompt_blocks<'a>(
+    placed: impl IntoIterator<Item = (&'a SkillTree, Option<PathBuf>)>,
+    mode: SkillsMode,
+) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut index = Vec::new();
+    for (tree, directory) in placed {
         match (mode, directory) {
             (SkillsMode::Index, Some(directory)) => {
                 let description = tree.description();
@@ -806,7 +831,7 @@ pub fn prepare(
                     format!("- {}: {description} — {}", tree.name, main.display())
                 });
             }
-            (_, directory) => prepared.blocks.push(inline_block(
+            (_, directory) => blocks.push(inline_block(
                 &tree.name,
                 tree.main_text(),
                 directory.filter(|_| tree.files.len() > 1).as_deref(),
@@ -814,11 +839,9 @@ pub fn prepare(
         }
     }
     if !index.is_empty() {
-        prepared
-            .blocks
-            .push(format!("{INDEX_HEADER}\n{}", index.join("\n")));
+        blocks.push(format!("{INDEX_HEADER}\n{}", index.join("\n")));
     }
-    Ok(prepared)
+    blocks
 }
 
 /// 従来の inline 形式。付属ファイルがあれば展開先を 1 行添える。
@@ -854,6 +877,21 @@ mod tests {
                 .map(|(p, c)| ((*p).to_owned(), (*c).into()))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn estimated_blocks_match_the_shape_of_prepared_blocks() {
+        let trees = [
+            tree("a", &[("SKILL.md", "---\ndescription: does a\n---\nmain")]),
+            tree("b", &[("SKILL.md", "body b"), ("x.md", "x")]),
+        ];
+        let index = estimated_blocks(&trees, SkillsMode::Index, true);
+        assert_eq!(index.len(), 1);
+        assert!(index[0].contains("- a: does a — skills/a/SKILL.md"));
+        let inline = estimated_blocks(&trees, SkillsMode::Inline, false);
+        assert_eq!(inline.len(), 2);
+        assert!(inline[1].starts_with("# Skill: b\n\nbody b"));
+        assert!(!inline[1].contains("Files referenced"));
     }
 
     #[test]

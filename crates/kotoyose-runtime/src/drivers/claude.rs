@@ -227,11 +227,13 @@ impl AgentDriver for ClaudeDriver {
                                 if let TurnEvent::Usage {
                                     cost_usd,
                                     context_tokens,
+                                    context_window,
                                     ..
                                 } = &mut e
                                 {
                                     *cost_usd = v["total_cost_usd"].as_f64();
                                     *context_tokens = latest_context_tokens;
+                                    *context_window = result_context_window(&v, &req.model);
                                 }
                                 let _ = tx.send(e).await;
                             }
@@ -389,6 +391,21 @@ async fn emit_block(
         tx.send(e).await.map_err(|_| RuntimeError::Cancelled)?;
     }
     Ok(())
+}
+
+/// CLI の result が `modelUsage` に載せるコンテキスト上限を返す。
+/// 選んだモデルの項目を優先し、無ければ項目が 1 つだけのときにその値を使う。
+fn result_context_window(result: &Value, model: &str) -> Option<u64> {
+    let usage = result["modelUsage"].as_object()?;
+    let window = |entry: &Value| entry["contextWindow"].as_u64().filter(|w| *w > 0);
+    usage
+        .iter()
+        .find(|(key, entry)| *key == model || entry["canonicalModel"] == model)
+        .and_then(|(_, entry)| window(entry))
+        .or_else(|| match usage.values().collect::<Vec<_>>().as_slice() {
+            [only] => window(only),
+            _ => None,
+        })
 }
 
 fn assistant_context_tokens(message: &Value) -> Option<u64> {
@@ -652,6 +669,26 @@ mod tests {
             assert_eq!(output.text.as_deref(), Some("failed"));
             assert!(tools.is_empty());
         }
+    }
+
+    #[test]
+    fn result_context_window_reads_the_chosen_model() {
+        let result = json!({"modelUsage":{
+            "claude-haiku-5-5":{"contextWindow":200000},
+            "claude-opus-5-5":{"contextWindow":1000000}
+        }});
+        assert_eq!(
+            result_context_window(&result, "claude-opus-5-5"),
+            Some(1_000_000)
+        );
+        let alias = json!({"modelUsage":{"claude-opus-5-5[1m]":{"contextWindow":1000000,"canonicalModel":"opus"}}});
+        assert_eq!(result_context_window(&alias, "opus"), Some(1_000_000));
+        let single = json!({"modelUsage":{"claude-sonnet-5-5":{"contextWindow":1000000}}});
+        assert_eq!(result_context_window(&single, "sonnet"), Some(1_000_000));
+        assert_eq!(result_context_window(&result, "sonnet"), None);
+        assert_eq!(result_context_window(&json!({}), "sonnet"), None);
+        let zero = json!({"modelUsage":{"x":{"contextWindow":0}}});
+        assert_eq!(result_context_window(&zero, "x"), None);
     }
 
     #[test]
