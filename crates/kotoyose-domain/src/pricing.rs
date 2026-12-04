@@ -53,20 +53,38 @@ pub fn bundled_prices() -> &'static [PriceEntry] {
 pub(crate) fn price_entry(model: &ModelRef) -> Option<&'static PriceEntry> {
     let provider = normalize_provider(&model.provider);
     let entries = bundled_prices();
-    entries
-        .iter()
-        .find(|entry| {
-            entry.model == model.model
-                && entry
-                    .provider
-                    .as_deref()
-                    .is_some_and(|known| normalize_provider(known) == provider)
+    let lookup = |id: &str| {
+        entries
+            .iter()
+            .find(|entry| {
+                entry.model == id
+                    && entry
+                        .provider
+                        .as_deref()
+                        .is_some_and(|known| normalize_provider(known) == provider)
+            })
+            .or_else(|| {
+                entries
+                    .iter()
+                    .find(|entry| entry.model == id && entry.provider.is_none())
+            })
+    };
+    // 完全一致が無ければ、日付サフィックスを除いた ID で引く。
+    lookup(&model.model).or_else(|| lookup(&strip_date(&model.model)?))
+}
+
+/// model ID から日付トークンを除く。日付が無ければ `None`。
+pub fn strip_date(model: &str) -> Option<String> {
+    let mut found = false;
+    let kept: Vec<_> = model
+        .split('-')
+        .filter(|token| {
+            let date = date_token(token).is_some();
+            found |= date;
+            !date
         })
-        .or_else(|| {
-            entries
-                .iter()
-                .find(|entry| entry.model == model.model && entry.provider.is_none())
-        })
+        .collect();
+    found.then(|| kept.join("-"))
 }
 
 /// 8 桁以上の数字だけのトークンは日付 (`20250929`) で、版には数えない。
