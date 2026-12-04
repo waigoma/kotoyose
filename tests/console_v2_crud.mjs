@@ -244,9 +244,9 @@ for (const driver of ["claude", "codex", "acp"]) {
   const form = connectionForm(null, true, [], [], async () => {}, createDirtyTracker());
   main.replaceChildren(form);
   const input = (label) => form.all("input").find((node) => node.attributes["aria-label"] === label);
-  const place = input("Place");
+  const place = form.all("select").find((node) => node.attributes["aria-label"] === "Machine");
   place.value = "isolated";
-  await place.fire("input", { bubbles: true });
+  await place.fire("change", { bubbles: true });
   const id = input("Connection ID");
   id.value = "my-cli";
   await id.fire("input", { bubbles: true });
@@ -260,6 +260,24 @@ for (const [isNew, home] of [[false, null], [false, "~/existing"], [true, "~/exi
   main.replaceChildren(form);
   await form.fire("submit", { preventDefault() {} });
   assert.deepEqual(connectionWrites.at(-1)[1].auth, { kind: "subscription", config_dir: null, home });
+}
+
+{
+  // The machine of a connection is chosen from this machine and the enrolled Children.
+  const { loadMachineChoices } = await load("pages/providers/connection-form.js");
+  const { selectInput } = await load("components/form.js");
+  const select = selectInput("child:gone", [{ value: "local", label: "This machine" }]);
+  await loadMachineChoices(select, async () => ({ children: [
+    { name: "win", connected: true }, { name: "mac", connected: false }, { name: "old", revoked: true },
+  ] }));
+  const options = select.all("option").map((node) => [node.value, node.textContent]);
+  assert.deepEqual(options, [
+    ["child:gone", "gone (not enrolled)"], ["local", "This machine"], ["isolated", "This machine · isolated login"],
+    ["child:win", "win"], ["child:mac", "mac · offline"],
+  ]);
+  const fallback = selectInput("local", []);
+  await loadMachineChoices(fallback, async () => { throw new Error("down"); });
+  assert.equal(fallback.value, "local");
 }
 
 // Running execution polling must advance the sequence and stop on teardown.
