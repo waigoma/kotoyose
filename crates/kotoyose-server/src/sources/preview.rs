@@ -9,9 +9,8 @@ use kotoyose_sources::{
 };
 
 use super::{
-    PolicyLocalReader,
     apply::modified_skills,
-    credential, fetch_credential, find, load_all, source_error,
+    credential, fetch_credential, find, limited_tools, load_all, source_error,
     transaction::library_files,
     view::{PreviewContext, PreviewView, preview_view},
 };
@@ -55,8 +54,7 @@ pub(crate) async fn preview(
         None => None,
     };
     let (token, secrets) = credential(state, &origin).await?;
-    let client = state.source_client.clone();
-    let local = PolicyLocalReader;
+    let (client, local) = limited_tools(state).await;
     let resolved = client
         .resolve(&origin, token.as_ref(), &local)
         .await

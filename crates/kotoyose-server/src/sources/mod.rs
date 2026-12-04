@@ -17,7 +17,7 @@ pub(crate) use error_map::{scrub, source_error};
 use std::path::Path;
 
 use axum::http::StatusCode;
-use kotoyose_domain::ConfigV2;
+use kotoyose_domain::{ConfigV2, SkillContent};
 use kotoyose_sources::{
     LocalReader,
     error::{SourceError, Token},
@@ -167,23 +167,39 @@ pub(crate) async fn follow_rename(state: &AppState, kind: ItemKind, old: &str, n
     }
 }
 
-pub(crate) struct PolicyLocalReader;
+pub(crate) struct PolicyLocalReader {
+    limits: Limits,
+}
+
+/// 使用時点の設定の Skill 上限を適用した取得クライアントとローカル読み取り。
+pub(crate) async fn limited_tools(
+    state: &AppState,
+) -> (kotoyose_sources::SourceClient, PolicyLocalReader) {
+    let skill = state.config.read().await.skill_limits();
+    (
+        state.source_client.with_skill_limits(skill),
+        PolicyLocalReader {
+            limits: Limits::DEFAULT.applying(skill),
+        },
+    )
+}
 
 #[async_trait::async_trait]
 impl LocalReader for PolicyLocalReader {
     async fn read(&self, path: &str) -> Result<(FileTree, Vec<Skipped>), SourceError> {
         let path = path.to_owned();
+        let limits = self.limits;
         tokio::task::spawn_blocking(move || {
             let path = crate::linked_paths::validate(Path::new(&path))
                 .map_err(|error| SourceError::Unsafe(error.detail))?;
-            read_local_tree(&path, &Limits::DEFAULT)
+            read_local_tree(&path, &limits)
         })
         .await
         .map_err(|_| SourceError::Invalid("local source read failed".into()))?
     }
 }
 
-pub(crate) fn skill_digest(files: &[(String, String)]) -> String {
+pub(crate) fn skill_digest(files: &[(String, SkillContent)]) -> String {
     let mut tree = FileTree::default();
     for (path, content) in files {
         tree.insert(path.clone(), content.as_bytes().to_vec());

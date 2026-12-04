@@ -4,9 +4,9 @@ use crate::{
     auth::RequireAdmin,
     error::AppError,
     sources::{
-        self, PolicyLocalReader,
+        self,
         apply::{self, LocalChanges, Selection},
-        catalog_credential,
+        catalog_credential, limited_tools,
         mutate::{self, UpdateRequest},
         source_error,
         view::{self, CatalogView, CheckView, DetachedView, ListView, PreviewView, SourceView},
@@ -45,9 +45,9 @@ pub async fn catalog(
 ) -> Result<Json<CatalogView>, AppError> {
     require_admin_csrf(&parts)?;
     let (token, secrets) = catalog_credential(&state, &body.location).await?;
-    let client = state.source_client.clone();
+    let (client, local) = limited_tools(&state).await;
     let (catalog, pin) = client
-        .catalog(&body.location, token.as_ref(), &PolicyLocalReader)
+        .catalog(&body.location, token.as_ref(), &local)
         .await
         .map_err(|err| source_error(err, &secrets))?;
     Ok(Json(view::catalog_view(&catalog, &pin)))

@@ -68,7 +68,8 @@ function filesSection({ entry, name, pane, reload, select, guard }) {
     rows.replaceChildren(...files.map((file) => listRow({
       title: file.path,
       titleMono: true,
-      meta: el("span", { class: "mono small muted" }, file.size === null || file.size === undefined ? "" : bytesLabel(file.size)),
+      meta: el("span", { class: "mono small muted" },
+        file.binary ? "binary · " : "", file.size === null || file.size === undefined ? "" : bytesLabel(file.size)),
       selected: file.path === pane.path,
       onSelect: async () => {
         if (file.path === pane.path) return;

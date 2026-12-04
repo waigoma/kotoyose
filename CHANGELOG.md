@@ -109,6 +109,13 @@ UPDATE kotoyose.interactions SET provider='claude' WHERE provider IS NULL;
 - **plugin の MCP は下書き**: marketplace の plugin に含まれる MCP サーバーは設定へ入れず、取り込み元の記録に下書きとして保存します。Console の MCPs にも `Draft` として表示され、警告 (`${VAR}` の置換、runtime が必要なコマンドなど) を確認して `Enable` した時点で初めて MCP になります。どの alias にも接続されません。
 - **取り込まないもの**: plugin の commands / agents / hooks / output styles / LSP servers、skill 以外のファイル種別 (リンク・特殊ファイル・UTF-8 でないファイル・大きすぎる/深すぎるファイル) は取り込みません。プレビューに一覧を表示します。
 
+### skill のサイズ上限とバイナリファイル (v2.2 T11A)
+
+- `settings.skill_limits` (`file_bytes` / `skill_bytes`、既定 2 MiB / 16 MiB) で skill のサイズ上限を変えられます。Console の Settings › Limits と `GET` / `PUT /admin/settings/skill-limits` から設定し、Sources・Library・実行時に再起動なしで反映します。範囲外は検証エラー (API は 422) です。
+- skill のファイルにバイナリ (画像など) を含められます。Sources は UTF-8 でないファイルをバイナリのまま取り込み、Library は `binary` として一覧し、実行時は元のバイト列で書き出します。`SKILL.md` は UTF-8 テキストが必要です。テキストファイルのハッシュは変わりません。
+- Postgres の `library_documents` に `content_bytes bytea` 列を追加します (起動時に自動適用)。
+- **大きな skill を Child へ (v2.2 T11B、Child の更新が必要)**: Child が hello で `skill-cache/1` を広告すると、Host は skill をダイジェスト指定で先に送って Child のキャッシュに置き、ターンには `skill_refs` (名前・ダイジェスト・説明) だけを載せます。これで 1 MiB を超える skill とバイナリのファイルが Child でも使えます。送信は 512 KiB ずつの `skill_put` で、Child が全体のダイジェストと構造を検証してから保存します。Child 側の上限は 1 ファイル 64 MiB、1 skill 256 MiB、キャッシュ全体 1 GiB で、使われない項目は 7 日で消えます。更新前の Child と、転送に失敗したターンは従来の `skill_folders` (約 1 MiB まで) か `SKILL.md` の本文だけに戻ります。Child のバイナリは更新が必要です (Child の版番号は変えず、ビルド ID で更新を配ります)。
+
 ## 2.1.0 (2026-12-02)
 
 隔離実行の境界をプロンプトにも正しく伝えるようにし、隔離実行の認証は Kotoyose 専用の `config_dir` を標準にしました。Child のローカル画面は Console と同じ部品で作り直しています。Linux 向けには Host のビルド済みバイナリを配布し、Host と Child を musl の静的リンクにしました。設定ファイル名が変わるため、更新前に「破壊的変更」を確認してください。

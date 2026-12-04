@@ -5,13 +5,13 @@
 use crate::error::AppError;
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use kotoyose_domain::{ConfigV2, PromptFile, ToolsetRef, rewrite_toolset_refs};
+use kotoyose_domain::{
+    ConfigV2, PromptFile, SkillContent, SkillLimits, ToolsetRef, rewrite_toolset_refs,
+};
 use kotoyose_runtime::skills::SkillTree;
 use kotoyose_storage::{
     LibraryKind, LibraryStore,
-    library::{
-        MAX_FILE_BYTES, MAX_FILES_PER_ENTRY, MAX_PATH_DEPTH, SKILL_MAIN, validate_relative_path,
-    },
+    library::{MAX_FILES_PER_ENTRY, MAX_PATH_DEPTH, SKILL_MAIN, validate_relative_path},
 };
 use serde::Serialize;
 use std::{
@@ -128,7 +128,10 @@ pub(crate) async fn prompt_text(
         None => library
             .get(LibraryKind::Prompts, name, "")
             .await?
-            .map(|doc| doc.content)
+            .and_then(|doc| match doc.content {
+                SkillContent::Text(text) => Some(text),
+                SkillContent::Binary(_) => None,
+            })
             .ok_or_else(|| server_error(format!("managed prompt '{name}' has no stored content"))),
     }
 }
@@ -159,6 +162,7 @@ pub(crate) async fn resolve_skill_trees(
     config: &ConfigV2,
     alias: &kotoyose_domain::Alias,
 ) -> Result<Vec<SkillTree>, AppError> {
+    let limits = config.skill_limits();
     let mut trees = Vec::new();
     for name in &alias.skills {
         let definition = config
@@ -168,7 +172,7 @@ pub(crate) async fn resolve_skill_trees(
         let files = match &definition.path {
             Some(path) => {
                 let path = PathBuf::from(path);
-                tokio::task::spawn_blocking(move || linked_skill_files(&path))
+                tokio::task::spawn_blocking(move || linked_skill_files(&path, &limits))
                     .await
                     .map_err(|_| server_error("skill read failed"))??
             }
@@ -197,21 +201,26 @@ pub(crate) async fn resolve_skill_trees(
 }
 
 /// リンク型 skill の実行時のファイル。`SKILL.md` は必須で、付属ファイルは symlink・`.git`・
-/// 非 UTF-8・上限超過・深すぎる階層を読み飛ばし、件数の上限で打ち切る。
-fn linked_skill_files(path: &Path) -> Result<BTreeMap<String, String>, AppError> {
+/// 上限超過・深すぎる階層を読み飛ばし、件数と合計サイズの上限で打ち切る。
+/// UTF-8 でないファイルはバイナリとして含める。
+fn linked_skill_files(
+    path: &Path,
+    limits: &SkillLimits,
+) -> Result<BTreeMap<String, SkillContent>, AppError> {
     let resolved = crate::linked_paths::validate(path)?;
     let path = resolved.as_path();
     let read_failed = || server_error("skill read failed");
     if !path.is_dir() {
-        let (text, _) = read_text_file(path)
+        let (text, _) = read_text_file(path, limits)
             .map_err(|_| read_failed())?
             .ok_or_else(read_failed)?;
-        return Ok(BTreeMap::from([(SKILL_MAIN.to_owned(), text)]));
+        return Ok(BTreeMap::from([(SKILL_MAIN.to_owned(), text.into())]));
     }
-    let (text, _) = read_skill_file(path, SKILL_MAIN)
+    let (text, _) = read_skill_text(path, SKILL_MAIN, limits)
         .map_err(|_| read_failed())?
         .ok_or_else(read_failed)?;
-    let mut files = BTreeMap::from([(SKILL_MAIN.to_owned(), text)]);
+    let mut total = text.len();
+    let mut files = BTreeMap::from([(SKILL_MAIN.to_owned(), SkillContent::Text(text))]);
     let mut skipped = 0usize;
     walk(
         path,
@@ -225,20 +234,22 @@ fn linked_skill_files(path: &Path) -> Result<BTreeMap<String, String>, AppError>
                 skipped += 1;
                 return Ok(false);
             }
-            let text = (metadata.len() <= MAX_FILE_BYTES as u64
+            let content = (metadata.len() <= limits.file_bytes as u64
+                && total as u64 + metadata.len() <= limits.skill_bytes as u64
                 && validate_relative_path(relative).is_ok())
             .then(|| {
-                read_skill_file(path, relative)
+                read_skill_file(path, relative, limits)
                     .ok()
                     .flatten()
-                    .map(|(text, _)| text)
+                    .map(|(content, _)| content)
             })
             .flatten();
-            match text {
-                Some(text) => {
-                    files.insert(relative.to_owned(), text);
+            match content {
+                Some(content) if total + content.len() <= limits.skill_bytes => {
+                    total += content.len();
+                    files.insert(relative.to_owned(), content);
                 }
-                None => skipped += 1,
+                _ => skipped += 1,
             }
             Ok(true)
         },
@@ -247,7 +258,7 @@ fn linked_skill_files(path: &Path) -> Result<BTreeMap<String, String>, AppError>
     if skipped > 0 {
         tracing::warn!(
             skipped,
-            "some linked skill files were not materialized (binary, too large, or over the file limit)"
+            "some linked skill files were not materialized (too large, or over the file or size limit)"
         );
     }
     Ok(files)
@@ -275,6 +286,8 @@ pub(crate) fn linked_target(path: &Path) -> LinkedTarget {
 pub(crate) struct FileInfo {
     pub path: String,
     pub size: u64,
+    /// UTF-8 テキストでないファイル。
+    pub binary: bool,
     pub updated_at: Option<DateTime<Utc>>,
 }
 
@@ -283,7 +296,10 @@ fn modified(metadata: &std::fs::Metadata) -> Option<DateTime<Utc>> {
 }
 
 /// UTF-8 のテキストファイルを上限付きで読む。存在しなければ None。
-pub(crate) fn read_text_file(path: &Path) -> Result<Option<(String, FileInfo)>, AppError> {
+pub(crate) fn read_text_file(
+    path: &Path,
+    limits: &SkillLimits,
+) -> Result<Option<(String, FileInfo)>, AppError> {
     let resolved = crate::linked_paths::validate(path)?;
     let path = resolved.as_path();
     let metadata = match std::fs::metadata(path) {
@@ -297,7 +313,7 @@ pub(crate) fn read_text_file(path: &Path) -> Result<Option<(String, FileInfo)>, 
             "path is not a regular file",
         ));
     }
-    if metadata.len() > MAX_FILE_BYTES as u64 {
+    if metadata.len() > limits.file_bytes as u64 {
         return Err(AppError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "file too large",
@@ -309,19 +325,20 @@ pub(crate) fn read_text_file(path: &Path) -> Result<Option<(String, FileInfo)>, 
     let info = FileInfo {
         path: path.to_string_lossy().into_owned(),
         size: metadata.len(),
+        binary: false,
         updated_at: modified(&metadata),
     };
     Ok(Some((text, info)))
 }
 
-pub(crate) fn check_content_size(content: &str) -> Result<(), AppError> {
+pub(crate) fn check_content_size(content: &str, limits: &SkillLimits) -> Result<(), AppError> {
     if content.contains('\0') {
         return Err(AppError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "content must not contain NUL characters",
         ));
     }
-    if content.len() > MAX_FILE_BYTES {
+    if content.len() > limits.file_bytes {
         return Err(AppError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "file too large",
@@ -343,8 +360,12 @@ pub(crate) fn refuse_symlink(path: &Path) -> Result<Option<std::fs::Metadata>, A
 }
 
 /// 同じディレクトリの一時ファイルへ書いてから rename で置き換える。対象の symlink は拒否する。
-pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<FileInfo, AppError> {
-    check_content_size(content)?;
+pub(crate) fn atomic_write(
+    path: &Path,
+    content: &str,
+    limits: &SkillLimits,
+) -> Result<FileInfo, AppError> {
+    check_content_size(content, limits)?;
     crate::linked_paths::validate(path)?;
     let existing = refuse_symlink(path)?;
     if existing.as_ref().is_some_and(|m| !m.is_file()) {
@@ -396,6 +417,7 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<FileInfo, AppEr
     Ok(FileInfo {
         path: path.to_string_lossy().into_owned(),
         size: metadata.len(),
+        binary: false,
         updated_at: modified(&metadata),
     })
 }
@@ -454,10 +476,12 @@ pub(crate) fn skill_dir_file(
     })
 }
 
+/// skill ディレクトリのファイルを上限付きで読む。UTF-8 でないものはバイナリとして返す。
 pub(crate) fn read_skill_file(
     root: &Path,
     relative: &str,
-) -> Result<Option<(String, FileInfo)>, AppError> {
+    limits: &SkillLimits,
+) -> Result<Option<(SkillContent, FileInfo)>, AppError> {
     use std::io::Read;
     let file = match skill_dir_file(root, relative, false)?.open() {
         Ok(file) => file,
@@ -473,41 +497,84 @@ pub(crate) fn read_skill_file(
         .metadata()
         .map_err(|_| server_error("file read failed"))?;
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES as u64 + 1)
+    file.take(limits.file_bytes as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| server_error("file read failed"))?;
-    if bytes.len() > MAX_FILE_BYTES {
+    if bytes.len() > limits.file_bytes {
         return Err(AppError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "file too large",
         ));
     }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| AppError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "file is not UTF-8 text"))?;
-    Ok(Some((
-        text,
-        FileInfo {
-            path: relative.into(),
-            size: metadata.len(),
-            updated_at: modified(&metadata),
-        },
-    )))
+    let content = SkillContent::from_bytes(bytes);
+    let info = FileInfo {
+        path: relative.into(),
+        size: metadata.len(),
+        binary: content.is_binary(),
+        updated_at: modified(&metadata),
+    };
+    Ok(Some((content, info)))
+}
+
+/// `read_skill_file` のテキスト版。UTF-8 テキストでなければ 415 を返す。
+pub(crate) fn read_skill_text(
+    root: &Path,
+    relative: &str,
+    limits: &SkillLimits,
+) -> Result<Option<(String, FileInfo)>, AppError> {
+    read_skill_file(root, relative, limits)?
+        .map(|(content, info)| match content {
+            SkillContent::Text(text) => Ok((text, info)),
+            SkillContent::Binary(_) => Err(AppError::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "file is not UTF-8 text",
+            )),
+        })
+        .transpose()
 }
 
 pub(crate) fn write_skill_file(
     root: &Path,
     relative: &str,
     content: &str,
+    limits: &SkillLimits,
 ) -> Result<FileInfo, AppError> {
-    check_content_size(content)?;
+    check_content_size(content, limits)?;
     let metadata = skill_dir_file(root, relative, true)?
         .write(content.as_bytes())
         .map_err(|_| AppError::new(StatusCode::CONFLICT, "file write failed (links refused)"))?;
     Ok(FileInfo {
         path: relative.into(),
         size: metadata.len(),
+        binary: false,
         updated_at: modified(&metadata),
     })
+}
+
+/// 先頭の一部だけを読んで、UTF-8 テキストに見えないファイルを判定する。一覧用の目安で、
+/// 読み出し時の確定判定 (`SkillContent::from_bytes`) と食い違うのは先頭の後ろだけが不正な場合に限る。
+fn looks_binary(root: &Path, relative: &str) -> bool {
+    use std::io::Read;
+    const SNIFF_BYTES: usize = 8192;
+    let Ok(file) = skill_dir_file(root, relative, false).and_then(|file| {
+        file.open()
+            .map_err(|_| AppError::new(StatusCode::CONFLICT, "skill read failed"))
+    }) else {
+        return false;
+    };
+    let mut head = Vec::new();
+    if file
+        .take(SNIFF_BYTES as u64)
+        .read_to_end(&mut head)
+        .is_err()
+    {
+        return false;
+    }
+    match std::str::from_utf8(&head) {
+        Ok(text) => text.contains('\0'),
+        // 先頭で切った末尾の不完全な文字は不正とみなさない。
+        Err(error) => error.error_len().is_some() || head.contains(&0),
+    }
 }
 
 /// リンク型 skill ディレクトリのファイル一覧。symlink と `.git` は含めず、上限で打ち切る。
@@ -527,6 +594,7 @@ pub(crate) fn list_skill_dir(root: &Path) -> Result<(Vec<FileInfo>, bool), AppEr
             files.push(FileInfo {
                 path: relative.to_owned(),
                 size: metadata.len(),
+                binary: looks_binary(root, relative),
                 updated_at: modified(metadata),
             });
             Ok(true)
@@ -586,10 +654,15 @@ fn count_directory(
     Ok(())
 }
 
-/// 取り込み用に skill ディレクトリの全ファイルを読む。上限超過・symlink・非 UTF-8 は全体を失敗にする。
-pub(crate) fn collect_skill_tree(root: &Path) -> Result<Vec<(String, String)>, AppError> {
+/// 取り込み用に skill ディレクトリの全ファイルを読む。UTF-8 でないファイルはバイナリとして取り込む。
+/// 上限超過・symlink は全体を失敗にする。
+pub(crate) fn collect_skill_tree(
+    root: &Path,
+    limits: &SkillLimits,
+) -> Result<Vec<(String, SkillContent)>, AppError> {
     crate::linked_paths::validate(root)?;
-    let mut files = Vec::new();
+    let mut files: Vec<(String, SkillContent)> = Vec::new();
+    let mut total = 0usize;
     walk(
         root,
         "",
@@ -601,10 +674,16 @@ pub(crate) fn collect_skill_tree(root: &Path) -> Result<Vec<(String, String)>, A
                     format!("skill has more than {MAX_FILES_PER_ENTRY} files"),
                 ));
             }
-            if metadata.len() > MAX_FILE_BYTES as u64 {
+            if metadata.len() > limits.file_bytes as u64 {
                 return Err(AppError::new(
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    format!("file '{relative}' exceeds {MAX_FILE_BYTES} bytes"),
+                    format!("file '{relative}' exceeds {} bytes", limits.file_bytes),
+                ));
+            }
+            if total as u64 + metadata.len() > limits.skill_bytes as u64 {
+                return Err(AppError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!("skill exceeds {} bytes in total", limits.skill_bytes),
                 ));
             }
             validate_relative_path(relative).map_err(|_| {
@@ -613,16 +692,16 @@ pub(crate) fn collect_skill_tree(root: &Path) -> Result<Vec<(String, String)>, A
                     format!("file name '{relative}' is not supported"),
                 )
             })?;
-            let (text, _) = read_skill_file(root, relative)
-                .map_err(|error| {
-                    if error.status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
-                        AppError::new(StatusCode::UNPROCESSABLE_ENTITY, error.detail)
-                    } else {
-                        error
-                    }
-                })?
+            let (content, _) = read_skill_file(root, relative, limits)?
                 .ok_or_else(|| server_error("file read failed"))?;
-            files.push((relative.to_owned(), text));
+            if relative == SKILL_MAIN && content.is_binary() {
+                return Err(AppError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "SKILL.md is not UTF-8 text",
+                ));
+            }
+            total += content.len();
+            files.push((relative.to_owned(), content));
             Ok(true)
         },
         true,
@@ -778,6 +857,16 @@ mod tests {
             .put(LibraryKind::Skills, "managed", "scripts/run.sh", "echo")
             .await
             .unwrap();
+        library
+            .put_with(
+                LibraryKind::Skills,
+                "managed",
+                "assets/logo.png",
+                &SkillContent::Binary(vec![0x89, 0xff, 0]),
+                &SkillLimits::DEFAULT,
+            )
+            .await
+            .unwrap();
         let mut config = ConfigV2::default();
         for (name, path) in [
             ("single", Some(file.to_string_lossy().into_owned())),
@@ -809,19 +898,45 @@ mod tests {
                 )
             })
             .collect();
-        // バイナリ・symlink・.git は渡さない。
+        // symlink と .git は渡さない。バイナリは含める。
         assert_eq!(
             summary,
             [
                 ("single", "file skill", vec!["SKILL.md"]),
-                ("tree", "dir skill", vec!["SKILL.md", "references/a.md"]),
+                (
+                    "tree",
+                    "dir skill",
+                    vec!["SKILL.md", "logo.png", "references/a.md"]
+                ),
                 (
                     "managed",
                     "stored skill",
-                    vec!["SKILL.md", "scripts/run.sh"]
+                    vec!["SKILL.md", "assets/logo.png", "scripts/run.sh"]
                 ),
             ]
         );
+        assert_eq!(
+            trees[1].files["logo.png"],
+            SkillContent::Binary(vec![0xff, 0xfe, 0x00])
+        );
+        // 実行時の展開は、バイナリを元のバイトのまま書く。
+        let cache = tempfile::tempdir().unwrap();
+        let prepared = kotoyose_runtime::skills::prepare(
+            cache.path(),
+            &trees,
+            kotoyose_domain::SkillsMode::Index,
+            true,
+            false,
+            &SkillLimits::DEFAULT,
+        )
+        .unwrap();
+        let managed_dir = kotoyose_runtime::skills::materialize(cache.path(), &trees[2]).unwrap();
+        assert_eq!(
+            std::fs::read(managed_dir.join("assets/logo.png")).unwrap(),
+            [0x89, 0xff, 0]
+        );
+        assert_eq!(prepared.blocks.len(), 1);
+        let _ = kotoyose_runtime::skills::remove_cache(cache.path());
         assert_eq!(trees[2].description.as_deref(), Some("configured"));
         library
             .delete_all(LibraryKind::Skills, "managed")
@@ -882,7 +997,7 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(nested.join("deep.md"), "deep").unwrap();
         // 上限を超える階層は取り込みでは失敗、一覧では読み飛ばす。
-        assert!(collect_skill_tree(root).is_err());
+        assert!(collect_skill_tree(root, &SkillLimits::DEFAULT).is_err());
         let (files, truncated) = list_skill_dir(root).unwrap();
         assert_eq!(files.len(), 1);
         assert!(!truncated);
@@ -890,9 +1005,79 @@ mod tests {
         for index in 0..MAX_FILES_PER_ENTRY {
             std::fs::write(root.join(format!("f{index}.md")), "x").unwrap();
         }
-        assert!(collect_skill_tree(root).is_err());
+        assert!(collect_skill_tree(root, &SkillLimits::DEFAULT).is_err());
         let (files, truncated) = list_skill_dir(root).unwrap();
         assert_eq!(files.len(), MAX_FILES_PER_ENTRY);
         assert!(truncated);
+    }
+
+    #[tokio::test]
+    async fn linked_skills_follow_the_configured_limits_at_run_time() {
+        use kotoyose_domain::SkillDef;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("SKILL.md"), "main").unwrap();
+        std::fs::write(dir.path().join("big.bin"), vec![0xff; 3 * 1024 * 1024]).unwrap();
+        std::fs::write(dir.path().join("small.bin"), [0xff; 10]).unwrap();
+        let mut config = ConfigV2::default();
+        config.skills.insert(
+            "linked".into(),
+            SkillDef {
+                path: Some(dir.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        );
+        let alias = kotoyose_domain::Alias {
+            skills: vec!["linked".into()],
+            ..Default::default()
+        };
+        let library = LibraryStore::default();
+        let names = |trees: &[SkillTree]| {
+            trees[0]
+                .files
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let trees = resolve_skill_trees(&library, &config, &alias)
+            .await
+            .unwrap();
+        assert_eq!(names(&trees), "SKILL.md,small.bin");
+        config
+            .set_skill_limits(SkillLimits {
+                file_bytes: 4 * 1024 * 1024,
+                skill_bytes: 16 * 1024 * 1024,
+            })
+            .unwrap();
+        let trees = resolve_skill_trees(&library, &config, &alias)
+            .await
+            .unwrap();
+        assert_eq!(names(&trees), "SKILL.md,big.bin,small.bin");
+    }
+
+    #[test]
+    fn skill_tree_collection_keeps_binary_and_enforces_the_configured_total() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("SKILL.md"), "main").unwrap();
+        std::fs::write(dir.path().join("logo.png"), [0x89, 0xff, 0]).unwrap();
+        let files = collect_skill_tree(dir.path(), &SkillLimits::DEFAULT).unwrap();
+        assert_eq!(
+            files,
+            [
+                ("SKILL.md".to_owned(), SkillContent::from("main")),
+                (
+                    "logo.png".to_owned(),
+                    SkillContent::Binary(vec![0x89, 0xff, 0])
+                ),
+            ]
+        );
+        let tight = SkillLimits {
+            file_bytes: 64 * 1024,
+            skill_bytes: 64 * 1024,
+        };
+        std::fs::write(dir.path().join("a.bin"), vec![0xff; 40_000]).unwrap();
+        std::fs::write(dir.path().join("b.bin"), vec![0xff; 40_000]).unwrap();
+        let error = collect_skill_tree(dir.path(), &tight).unwrap_err();
+        assert!(error.detail.contains("in total"), "{}", error.detail);
     }
 }

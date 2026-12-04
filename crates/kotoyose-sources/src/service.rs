@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use async_trait::async_trait;
+use kotoyose_domain::SkillLimits;
 use semver::Version;
 
 use crate::{
@@ -50,6 +51,14 @@ impl SourceClient {
         Self {
             http: SourceHttp::new(endpoints, limits),
         }
+    }
+
+    /// 同じ宛先に、設定の Skill 上限を重ねた取得クライアントを返す。使用時の設定を反映するために使う。
+    pub fn with_skill_limits(&self, skill: SkillLimits) -> Self {
+        Self::with_limits(
+            self.http.endpoints().clone(),
+            self.http.limits().applying(skill),
+        )
     }
 
     /// 現在のカタログと、その取得内容を固定するピンを返す。

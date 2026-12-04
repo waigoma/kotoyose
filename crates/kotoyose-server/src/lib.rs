@@ -7,6 +7,7 @@ mod agent_listing;
 mod auth;
 pub mod child_hub;
 mod child_hub_folders;
+mod child_hub_skills;
 pub mod child_mtls;
 pub mod child_registry;
 mod child_relay;
@@ -32,6 +33,7 @@ pub mod turn_start {
 pub use auth::AdminAuthConfig;
 pub use child_hub::ChildHub;
 pub use child_hub_folders::ChildFolderError;
+pub use child_hub_skills::ChildSkillError;
 pub use console::console_version;
 pub use router::build_router;
 pub use routes::admin_providers::warm_provider_cache;

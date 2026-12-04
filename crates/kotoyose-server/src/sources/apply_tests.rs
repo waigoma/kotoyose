@@ -208,6 +208,10 @@ async fn forget_detaches_items_and_preserves_skill() {
 #[test]
 fn limits_match_library_constants() {
     assert_eq!(Limits::DEFAULT.file_bytes, MAX_FILE_BYTES);
+    assert_eq!(
+        Limits::DEFAULT,
+        Limits::with_skill_limits(kotoyose_domain::SkillLimits::DEFAULT)
+    );
     assert_eq!(Limits::DEFAULT.files_per_skill, MAX_FILES_PER_ENTRY);
     assert_eq!(Limits::DEFAULT.depth, MAX_PATH_DEPTH);
 }
@@ -218,8 +222,19 @@ fn skill_digest_matches_file_tree_digest() {
     tree.insert("SKILL.md".into(), b"body".to_vec());
     tree.insert("a/b.txt".into(), b"x".to_vec());
     let files = [
-        ("a/b.txt".to_owned(), "x".to_owned()),
-        ("SKILL.md".to_owned(), "body".to_owned()),
+        ("a/b.txt".to_owned(), "x".into()),
+        ("SKILL.md".to_owned(), "body".into()),
+    ];
+    assert_eq!(skill_digest(&files), tree.digest());
+    // バイナリも生のバイトで数える。
+    tree.insert("logo.png".into(), vec![0x89, 0xff, 0]);
+    let files = [
+        ("a/b.txt".to_owned(), "x".into()),
+        ("SKILL.md".to_owned(), "body".into()),
+        (
+            "logo.png".to_owned(),
+            kotoyose_domain::SkillContent::Binary(vec![0x89, 0xff, 0]),
+        ),
     ];
     assert_eq!(skill_digest(&files), tree.digest());
 }
@@ -257,7 +272,14 @@ async fn credential_with_a_missing_secret_is_422() {
 #[tokio::test]
 async fn policy_local_reader_rejects_relative_path() {
     use kotoyose_sources::LocalReader;
-    assert!(PolicyLocalReader.read("relative/dir").await.is_err());
+    assert!(
+        PolicyLocalReader {
+            limits: Limits::DEFAULT
+        }
+        .read("relative/dir")
+        .await
+        .is_err()
+    );
 }
 
 fn nul_bundle() -> Bundle {

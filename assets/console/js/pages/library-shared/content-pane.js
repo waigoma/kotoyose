@@ -4,6 +4,7 @@
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
+import { bytesLabel } from "../../core/format.js";
 import { codeEditor } from "../../components/code-editor.js";
 import { notice } from "../../components/states.js";
 
@@ -26,15 +27,19 @@ export function contentPane({ kind, name, entry, mainPath }) {
   let path = mainPath;
   let saved = entry.content ?? "";
   let problem = mainProblem();
+  // A binary file is not a failure: it is shown as information and is deletable, just not editable.
+  let binaryNote = null;
   const listeners = [];
   const isMain = () => !mainPath || path === mainPath;
   const show = () => {
     editor.node.hidden = Boolean(problem);
     revert.hidden = Boolean(problem);
     // replaceChildren(null) would add the text "null".
-    blocked.replaceChildren(...(problem
-      ? [notice(`Cannot edit ${isMain() ? "the content" : path} here: ${problem}`, { tone: "negative" })]
-      : []));
+    blocked.replaceChildren(...(binaryNote
+      ? [notice(binaryNote, { tone: "info" })]
+      : problem
+        ? [notice(`Cannot edit ${isMain() ? "the content" : path} here: ${problem}`, { tone: "negative" })]
+        : []));
   };
   const changed = () => {
     revert.disabled = Boolean(problem) || editor.read() === saved;
@@ -60,12 +65,18 @@ export function contentPane({ kind, name, entry, mainPath }) {
     async open(next) {
       let text = "";
       let failure = null;
+      let note = null;
       if (next === mainPath) {
         text = entry.content ?? "";
         failure = mainProblem();
       } else {
         try {
-          text = (await api.skillFile(name, next)).content ?? "";
+          const file = await api.skillFile(name, next);
+          text = file.content ?? "";
+          if (file.binary) {
+            note = `Binary file · ${bytesLabel(file.size)}`;
+            failure = note;
+          }
         } catch (error) {
           failure = error.message;
         }
@@ -73,6 +84,7 @@ export function contentPane({ kind, name, entry, mainPath }) {
       path = next;
       saved = text;
       problem = failure;
+      binaryNote = note;
       fileLabel.textContent = next;
       editor.setValue(text);
       show();

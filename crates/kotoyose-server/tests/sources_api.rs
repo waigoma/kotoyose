@@ -389,10 +389,12 @@ async fn preview_plugin_shows_drafts_ignored_and_draft_conflicts() {
 }
 
 #[tokio::test]
-async fn preview_lists_skipped_files() {
+async fn preview_lists_skipped_files_but_keeps_binary_ones() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "SKILL.md", &skill_md("solo", "x"));
     std::fs::write(dir.path().join("blob.bin"), [0xff, 0xfe, 0x00]).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("SKILL.md", dir.path().join("alias.md")).unwrap();
     let (_state, app) = app();
     let (status, preview) = post_json(
         &app,
@@ -403,10 +405,17 @@ async fn preview_lists_skipped_files() {
     assert_eq!(status, StatusCode::OK, "{preview}");
     let skipped = preview["skipped"].as_array().unwrap();
     assert!(
+        !skipped
+            .iter()
+            .any(|item| item["path"].as_str().unwrap().ends_with("blob.bin")),
+        "{skipped:?}"
+    );
+    assert_eq!(preview["skills"][0]["files"], 2);
+    #[cfg(unix)]
+    assert!(
         skipped
             .iter()
-            .any(|item| item["path"].as_str().unwrap().ends_with("blob.bin")
-                && item["reason"] == "Invalid UTF-8"),
+            .any(|item| item["path"] == "alias.md" && item["reason"] == "Link"),
         "{skipped:?}"
     );
 }

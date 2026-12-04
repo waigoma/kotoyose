@@ -99,7 +99,7 @@ fn gzip_bomb_hits_scan_cap() {
     };
     assert!(matches!(
         extract_tar_gz(&bytes, 0, "elsewhere", &limits),
-        Err(SourceError::TooLarge(message)) if message == "archive expands beyond 256 MiB"
+        Err(SourceError::TooLarge(message)) if message == "archive expands beyond 1 MiB"
     ));
 }
 
@@ -185,7 +185,7 @@ fn kept_byte_cap_applies_to_both_readers() {
         read_local_tree(dir.path(), &limits),
     ] {
         assert!(
-            matches!(result, Err(SourceError::TooLarge(message)) if message == "selected folder exceeds 16 MiB")
+            matches!(result, Err(SourceError::TooLarge(message)) if message == "selected folder exceeds 1 bytes")
         );
     }
 }
@@ -261,7 +261,7 @@ fn scan_cap_includes_pax_metadata() {
     };
     assert!(matches!(
         extract_tar_gz(&bytes, 0, "elsewhere", &limits),
-        Err(SourceError::TooLarge(message)) if message == "archive expands beyond 256 MiB"
+        Err(SourceError::TooLarge(message)) if message == "archive expands beyond 1 KiB"
     ));
 }
 
@@ -368,4 +368,31 @@ fn local_invalid_relative_path_is_reported_and_skipped() {
     assert_eq!(skipped.len(), 1);
     assert_eq!(skipped[0].reason, SkipReason::InvalidPath);
     assert_eq!(skipped[0].path, " spaced");
+}
+
+#[test]
+fn configured_skill_limits_decide_which_files_are_kept() {
+    let png: Vec<u8> = std::iter::repeat_n(0x89, 3 * 1024 * 1024).collect();
+    let bytes = gzip(|tar| member(tar, b"logo.png", EntryType::Regular, &png));
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("logo.png"), &png).unwrap();
+    let wide = Limits::with_skill_limits(kotoyose_domain::SkillLimits {
+        file_bytes: 4 * 1024 * 1024,
+        skill_bytes: 4 * 1024 * 1024,
+    });
+    for (tree, skipped) in [
+        extract_tar_gz(&bytes, 0, "", &wide).unwrap(),
+        read_local_tree(dir.path(), &wide).unwrap(),
+        // 既定の上限 (2 MiB) では 3 MiB のファイルは除外される。
+        extract_tar_gz(&bytes, 0, "", &Limits::DEFAULT).unwrap(),
+        read_local_tree(dir.path(), &Limits::DEFAULT).unwrap(),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, result)| {
+        assert_eq!(index < 2, result.0.get("logo.png").is_some(), "{index}");
+        result
+    }) {
+        assert_eq!(tree.paths().count() + skipped.len(), 1);
+    }
 }

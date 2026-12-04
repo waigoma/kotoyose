@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use kotoyose_domain::config::valid_slug;
+use kotoyose_domain::{SkillContent, config::valid_slug};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -42,8 +42,8 @@ pub struct SkillCandidate {
     pub source_path: String,
     pub name: String,
     pub description: Option<String>,
-    /// スキルディレクトリからの相対パス順の UTF-8 ファイル。
-    pub files: Vec<(String, String)>,
+    /// スキルディレクトリからの相対パス順のファイル。UTF-8 でないファイルはバイナリとして保持する。
+    pub files: Vec<(String, SkillContent)>,
 }
 
 impl SkillCandidate {
@@ -257,18 +257,25 @@ fn skill_candidate(
         format!("{dir}/")
     };
     let subtree = tree.subtree(&dir);
-    let mut files = Vec::new();
-    for relative in subtree.paths() {
-        let bytes = subtree.get(relative).expect("enumerated file exists");
-        match std::str::from_utf8(bytes) {
-            Ok(text) => files.push((relative.to_owned(), text.to_owned())),
-            Err(_) => skipped.push(Skipped {
-                path: format!("{prefix}{relative}"),
-                reason: SkipReason::NotUtf8,
-            }),
-        }
-    }
-    let Some((_, text)) = files.iter().find(|(path, _)| path == SKILL_FILE) else {
+    let files: Vec<_> = subtree
+        .paths()
+        .map(|relative| {
+            let bytes = subtree.get(relative).expect("enumerated file exists");
+            (
+                relative.to_owned(),
+                SkillContent::from_bytes(bytes.to_vec()),
+            )
+        })
+        .collect();
+    let Some((_, main)) = files.iter().find(|(path, _)| path == SKILL_FILE) else {
+        return Ok(None);
+    };
+    // SKILL.md は UTF-8 テキストでなければならない。読めない場合はスキルとして扱わない。
+    let Some(text) = main.as_text() else {
+        skipped.push(Skipped {
+            path: format!("{prefix}{SKILL_FILE}"),
+            reason: SkipReason::NotUtf8,
+        });
         return Ok(None);
     };
     let Frontmatter { name, description } = parse_frontmatter(text);

@@ -98,7 +98,7 @@ test("sidebar follows the regrouped menu order", () => {
     ["Library", ["Prompts", "Skills", "MCPs", "Sources"]],
     ["Machines", ["Host", "Children", "Places"]],
     ["Monitor", ["Usage", "Imports", "Executions"]],
-    ["Settings", ["Endpoint", "Secrets"]],
+    ["Settings", ["Endpoint", "Secrets", "Limits"]],
   ]);
   const sidebar = renderSidebar({ current: "machine", config: modelConfig, counts: {} });
   assert.equal(sidebar.all("a").find((link) => link.getAttribute("data-nav") === "models").textContent, "Models");

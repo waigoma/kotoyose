@@ -199,7 +199,7 @@ async fn local_change_after_preview_conflicts() {
         .replace_all(
             LibraryKind::Skills,
             "alpha",
-            &[("SKILL.md".to_owned(), "edited by hand".to_owned())],
+            &[("SKILL.md".to_owned(), "edited by hand".into())],
         )
         .await
         .unwrap();
@@ -245,8 +245,8 @@ async fn local_change_after_preview_conflicts() {
         .await
         .unwrap();
     assert!(
-        docs[0].content.contains("upstream v2"),
-        "{}",
+        docs[0].content.as_text().unwrap().contains("upstream v2"),
+        "{:?}",
         docs[0].content
     );
     assert_eq!(over["source"]["items"][0]["modified"], false);
@@ -305,7 +305,7 @@ async fn update_refuses_an_origin_that_differs_from_the_record() {
         .get_all(LibraryKind::Skills, "alpha")
         .await
         .unwrap();
-    assert!(docs[0].content.contains("first"));
+    assert!(docs[0].content.as_text().unwrap().contains("first"));
 }
 
 #[tokio::test]

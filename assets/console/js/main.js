@@ -25,6 +25,7 @@ import { renderEndpoint } from "./pages/endpoint/index.js";
 import { renderModels } from "./pages/models/index.js";
 import { renderExecutions } from "./pages/executions/index.js";
 import { renderImports } from "./pages/imports/index.js";
+import { renderLimits } from "./pages/limits/index.js";
 import { renderMachine } from "./pages/machine/index.js";
 import { renderMcps } from "./pages/mcps/index.js";
 import { renderPlaces } from "./pages/places/index.js";
@@ -57,6 +58,7 @@ const PAGES = {
   executions: renderExecutions,
   machine: renderMachine,
   secrets: renderSecrets,
+  limits: renderLimits,
 };
 
 async function handleSignOut() {

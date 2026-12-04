@@ -1,3 +1,4 @@
+use kotoyose_domain::SkillContent;
 use kotoyose_sources::{
     bundle::{Layout, LayoutHint, PluginPart, interpret, parse_frontmatter},
     error::SourceError,
@@ -165,9 +166,10 @@ fn invalid_derived_name_is_a_conflict() {
 }
 
 #[test]
-fn non_utf8_skill_file_skipped() {
+fn non_utf8_skill_file_is_kept_as_binary() {
     let mut tree = tree(&[("skills/a/SKILL.md", ""), ("skills/a/z.txt", "z")]);
     tree.insert("skills/a/b.bin".into(), vec![255]);
+    tree.insert("skills/a/nul.txt".into(), b"a\0b".to_vec());
     let earlier = Skipped {
         path: "link".into(),
         reason: SkipReason::Link,
@@ -180,19 +182,15 @@ fn non_utf8_skill_file_skipped() {
         &Limits::DEFAULT,
     )
     .unwrap();
-    assert_eq!(
-        bundle.skipped,
-        [
-            earlier,
-            Skipped {
-                path: "skills/a/b.bin".into(),
-                reason: SkipReason::NotUtf8
-            }
-        ]
-    );
+    assert_eq!(bundle.skipped, [earlier]);
     assert_eq!(
         bundle.skills[0].files,
-        [("SKILL.md".into(), "".into()), ("z.txt".into(), "z".into())]
+        [
+            ("SKILL.md".into(), "".into()),
+            ("b.bin".into(), SkillContent::Binary(vec![255])),
+            ("nul.txt".into(), SkillContent::Binary(b"a\0b".to_vec())),
+            ("z.txt".into(), "z".into())
+        ]
     );
 }
 

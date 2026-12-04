@@ -252,6 +252,33 @@ test("an unreadable skill file is read-only on its own; the other files stay edi
   assert.equal(button("Save changes").disabled, true, "an unreadable file is never dirty");
 });
 
+test("a binary skill file is listed as binary, shown as information, not editable, but deletable", async () => {
+  reset();
+  const files = [
+    { path: "SKILL.md", size: 9, binary: false },
+    { path: "assets/logo.png", size: 28 * 1024, binary: true },
+  ];
+  api.libraryEntry = async (kind, name) => ({ kind, name, mode: "managed", storage: "postgres", exists: true, content: "# Kit", files, files_truncated: false });
+  api.skillFile = async (_name, path) => ({ path, content: null, binary: true, size: 28 * 1024, updated_at: null });
+  const deleted = [];
+  api.deleteSkillFile = async (name, path) => { deleted.push([name, path]); };
+  await mount(renderSkills, { aliases: {}, skills: { kit: {} } }, ["kit"]);
+  const view = panel();
+  const rows = () => view.all("div").filter((node) => node.attributes.role === "button");
+  assert.match(rows().find((row) => row.textContent.startsWith("assets/logo.png")).textContent, /binary · 28 KiB/);
+  await rows().find((row) => row.textContent.startsWith("assets/logo.png")).fire("click");
+  assert.equal(input("Content").hidden, true, "a binary file has no editor");
+  assert.match(view.textContent, /Binary file · 28 KiB/);
+  assert.doesNotMatch(view.textContent, /Cannot edit/, "binary is information, not an error");
+  assert.equal(button("Save changes").disabled, true, "a binary file is never dirty");
+  const remove = button("Delete file");
+  assert.equal(remove.disabled, false, "a binary file can be deleted");
+  await remove.fire("click");
+  await button("Confirm delete").fire("click");
+  await flush();
+  assert.deepEqual(deleted, [["kit", "assets/logo.png"]]);
+});
+
 test("a dirty prompt panel asks before closing; Keep editing keeps the edits", async () => {
   reset();
   api.libraryEntry = async (kind, name) => ({ kind, name, mode: "managed", description: "House notes", storage: "postgres", exists: true, content: "Be brief." });

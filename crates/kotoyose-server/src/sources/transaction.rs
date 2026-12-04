@@ -7,14 +7,14 @@
 //! 更新は選び直したスキルを config へ戻す。手元の編集を残す (Keep) スキルも、
 //! config に無ければ定義だけを戻す (Library の文書は書かない)。
 
-use kotoyose_domain::ConfigV2;
+use kotoyose_domain::{ConfigV2, SkillContent, SkillLimits};
 use kotoyose_sources::model::SourceRecord;
 use kotoyose_storage::library::LibraryKind;
 
 use super::{commit_config, save};
 use crate::{error::AppError, state::AppState};
 
-pub(super) type Files = Vec<(String, String)>;
+pub(super) type Files = Vec<(String, SkillContent)>;
 
 /// 1 スキルの Library 書き込みと、巻き戻し用の書き込み前の内容。
 pub(super) struct LibraryWrite {
@@ -47,6 +47,7 @@ pub(super) async fn commit(
     config: &mut ConfigV2,
     change: Change,
 ) -> Result<(), AppError> {
+    let limits = config.skill_limits();
     let mut attempted = 0;
     let mut record_attempted = false;
     let result = async {
@@ -54,7 +55,7 @@ pub(super) async fn commit(
             attempted += 1;
             state
                 .library
-                .replace_all(LibraryKind::Skills, &write.name, &write.files)
+                .replace_all_with(LibraryKind::Skills, &write.name, &write.files, &limits)
                 .await?;
         }
         record_attempted = true;
@@ -68,7 +69,12 @@ pub(super) async fn commit(
     for write in change.writes.iter().take(attempted).rev() {
         if state
             .library
-            .replace_all(LibraryKind::Skills, &write.name, &write.previous)
+            .replace_all_with(
+                LibraryKind::Skills,
+                &write.name,
+                &write.previous,
+                &SkillLimits::CEILING,
+            )
             .await
             .is_err()
         {

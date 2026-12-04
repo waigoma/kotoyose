@@ -16,7 +16,7 @@ use axum::{
     extract::{Path, State},
     http::{StatusCode, request::Parts},
 };
-use kotoyose_domain::{ConfigV2, PromptFile, SkillDef, TagKind};
+use kotoyose_domain::{ConfigV2, PromptFile, SkillContent, SkillDef, SkillLimits, TagKind};
 use kotoyose_sources::model::ItemKind;
 use kotoyose_storage::{LibraryKind, library::SKILL_MAIN};
 use serde::Deserialize;
@@ -144,7 +144,13 @@ pub async fn get_entry(
     Path((kind, name)): Path<(String, String)>,
 ) -> Result<Json<Value>, AppError> {
     let kind = parse_kind(&kind)?;
-    let entry = library::require_entry(&*state.config.read().await, kind, &name)?;
+    let (entry, limits) = {
+        let config = state.config.read().await;
+        (
+            library::require_entry(&config, kind, &name)?,
+            config.skill_limits(),
+        )
+    };
     let mut view = json!({
         "kind": kind.as_str(),
         "name": name,
@@ -156,7 +162,11 @@ pub async fn get_entry(
         None => {
             let main = state.library.get(kind, &name, kind.main_path()).await?;
             view["exists"] = json!(main.is_some());
-            view["content"] = json!(main.as_ref().map(|d| d.content.as_str()).unwrap_or(""));
+            view["content"] = json!(
+                main.as_ref()
+                    .and_then(|d| d.content.as_text())
+                    .unwrap_or("")
+            );
             view["updated_at"] = json!(main.as_ref().map(|d| d.updated_at));
             if kind == LibraryKind::Skills {
                 view["files"] = json!(state.library.list_files(kind, &name).await?);
@@ -171,9 +181,9 @@ pub async fn get_entry(
             let (target, read, listing) = blocking(move || {
                 let target = library::linked_target(&root);
                 let read = if kind == LibraryKind::Skills && target == LinkedTarget::Directory {
-                    library::read_skill_file(&root, SKILL_MAIN)
+                    library::read_skill_text(&root, SKILL_MAIN, &limits)
                 } else {
-                    library::read_text_file(&main)
+                    library::read_text_file(&main, &limits)
                 };
                 let listing = (kind == LibraryKind::Skills && target == LinkedTarget::Directory)
                     .then(|| library::list_skill_dir(&root));
@@ -224,15 +234,22 @@ pub async fn put_content(
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
     let kind = parse_kind(&kind)?;
-    library::check_content_size(&body.content)?;
     // 書き込み中に設定が変わらないよう、設定の読み取りロックを保持する。
     let config = state.config.read().await;
+    let limits = config.skill_limits();
+    library::check_content_size(&body.content, &limits)?;
     let entry = library::require_entry(&config, kind, &name)?;
     match entry.path {
         None => {
             let file = state
                 .library
-                .put(kind, &name, kind.main_path(), &body.content)
+                .put_with(
+                    kind,
+                    &name,
+                    kind.main_path(),
+                    &body.content.as_str().into(),
+                    &limits,
+                )
                 .await?;
             Ok(Json(json!({
                 "status": "ok", "mode": "managed", "size": file.size, "updated_at": file.updated_at,
@@ -254,9 +271,14 @@ pub async fn put_content(
                     && library::linked_target(std::path::Path::new(&path))
                         == LinkedTarget::Directory
                 {
-                    library::write_skill_file(std::path::Path::new(&path), SKILL_MAIN, &content)
+                    library::write_skill_file(
+                        std::path::Path::new(&path),
+                        SKILL_MAIN,
+                        &content,
+                        &limits,
+                    )
                 } else {
-                    library::atomic_write(&target, &content)
+                    library::atomic_write(&target, &content, &limits)
                 }
             })
             .await?;
@@ -294,29 +316,47 @@ pub async fn get_file(
     Path((name, path)): Path<(String, String)>,
 ) -> Result<Json<Value>, AppError> {
     check_relative(&path)?;
-    let target = skill_target(&*state.config.read().await, &name)?;
+    let (target, limits) = {
+        let config = state.config.read().await;
+        (skill_target(&config, &name)?, config.skill_limits())
+    };
     let not_found = || AppError::new(StatusCode::NOT_FOUND, "file not found");
-    match target {
+    let (content, size, updated_at) = match target {
         FileTarget::Managed => {
             let doc = state
                 .library
                 .get(LibraryKind::Skills, &name, &path)
                 .await?
                 .ok_or_else(not_found)?;
-            Ok(Json(json!({
-                "path": path, "content": doc.content, "size": doc.content.len(), "updated_at": doc.updated_at,
-            })))
+            let size = doc.content.len() as u64;
+            (doc.content, size, Some(doc.updated_at))
         }
         FileTarget::Linked(root) => {
             let relative = path.clone();
-            let (content, info) = blocking(move || library::read_skill_file(&root, &relative))
-                .await?
-                .ok_or_else(not_found)?;
-            Ok(Json(json!({
-                "path": path, "content": content, "size": info.size, "updated_at": info.updated_at,
-            })))
+            let (content, info) =
+                blocking(move || library::read_skill_file(&root, &relative, &limits))
+                    .await?
+                    .ok_or_else(not_found)?;
+            (content, info.size, info.updated_at)
         }
-    }
+    };
+    Ok(Json(file_view(&path, &content, size, updated_at)))
+}
+
+/// ファイルの応答。テキストは本文を含め、バイナリは本文を返さず `binary: true` とサイズだけを示す。
+fn file_view(
+    path: &str,
+    content: &SkillContent,
+    size: u64,
+    updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Value {
+    json!({
+        "path": path,
+        "content": content.as_text(),
+        "binary": content.is_binary(),
+        "size": size,
+        "updated_at": updated_at,
+    })
 }
 
 /// `PUT /admin/library/skills/{name}/files/{*path}` — `{content}` を保存する。
@@ -329,13 +369,20 @@ pub async fn put_file(
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
     check_relative(&path)?;
-    library::check_content_size(&body.content)?;
     let config = state.config.read().await;
+    let limits = config.skill_limits();
+    library::check_content_size(&body.content, &limits)?;
     match skill_target(&config, &name)? {
         FileTarget::Managed => {
             let file = state
                 .library
-                .put(LibraryKind::Skills, &name, &path, &body.content)
+                .put_with(
+                    LibraryKind::Skills,
+                    &name,
+                    &path,
+                    &body.content.as_str().into(),
+                    &limits,
+                )
                 .await?;
             Ok(Json(json!({
                 "status": "ok", "path": path, "size": file.size, "updated_at": file.updated_at,
@@ -345,7 +392,8 @@ pub async fn put_file(
             let relative = path.clone();
             let content = body.content;
             let info =
-                blocking(move || library::write_skill_file(&root, &relative, &content)).await?;
+                blocking(move || library::write_skill_file(&root, &relative, &content, &limits))
+                    .await?;
             Ok(Json(json!({
                 "status": "ok", "path": path, "size": info.size, "updated_at": info.updated_at,
             })))
@@ -404,6 +452,7 @@ pub async fn import(
     require_admin_csrf(&parts)?;
     let kind = parse_kind(&kind)?;
     let mut guard = state.config.write().await;
+    let limits = guard.skill_limits();
     let entry = library::require_entry(&guard, kind, &name)?;
     let Some(path) = entry.path else {
         return Err(AppError::new(
@@ -418,15 +467,17 @@ pub async fn import(
                 StatusCode::NOT_FOUND,
                 "linked path not found",
             )),
-            (LibraryKind::Skills, LinkedTarget::Directory) => library::collect_skill_tree(&root),
+            (LibraryKind::Skills, LinkedTarget::Directory) => {
+                library::collect_skill_tree(&root, &limits)
+            }
             (LibraryKind::Prompts, LinkedTarget::Directory) => Err(AppError::new(
                 StatusCode::CONFLICT,
                 "linked prompt path is a directory",
             )),
             (_, LinkedTarget::File) => {
-                let (content, _) = library::read_text_file(&root)?
+                let (content, _) = library::read_text_file(&root, &limits)?
                     .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "linked path not found"))?;
-                Ok(vec![(kind.main_path().to_owned(), content)])
+                Ok(vec![(kind.main_path().to_owned(), content.into())])
             }
         }
     })
@@ -435,7 +486,10 @@ pub async fn import(
     library::set_path(&mut next, kind, &name, None);
     next.validate()?;
     let previous = snapshot(&state, kind, &name).await?;
-    state.library.replace_all(kind, &name, &files).await?;
+    state
+        .library
+        .replace_all_with(kind, &name, &files, &limits)
+        .await?;
     *guard = match state.commit_config(next).await {
         Ok(saved) => saved,
         Err(error) => {
@@ -493,7 +547,7 @@ async fn snapshot(
     state: &AppState,
     kind: LibraryKind,
     name: &str,
-) -> Result<Vec<(String, String)>, AppError> {
+) -> Result<Vec<(String, SkillContent)>, AppError> {
     let mut documents = Vec::new();
     for file in state.library.list_files(kind, name).await? {
         if let Some(doc) = state.library.get(kind, name, &file.path).await? {
@@ -503,8 +557,18 @@ async fn snapshot(
     Ok(documents)
 }
 
-async fn restore(state: &AppState, kind: LibraryKind, name: &str, documents: &[(String, String)]) {
-    if let Err(error) = state.library.replace_all(kind, name, documents).await {
+/// 以前の本文へ戻す。保存済みの内容は以前の上限で通っているため、設定の上限は使わない。
+async fn restore(
+    state: &AppState,
+    kind: LibraryKind,
+    name: &str,
+    documents: &[(String, SkillContent)],
+) {
+    if let Err(error) = state
+        .library
+        .replace_all_with(kind, name, documents, &SkillLimits::CEILING)
+        .await
+    {
         tracing::error!(error = %error, "library rollback failed");
     }
 }
@@ -563,18 +627,20 @@ async fn put_entry(
         *guard = state.commit_config(next).await?;
         return Ok(Json(json!({"status":"ok","name":name,"mode":"linked"})));
     }
+    let limits = guard.skill_limits();
     if let Some(content) = &content {
-        library::check_content_size(content)?;
+        library::check_content_size(content, &limits)?;
     }
     let main = kind.main_path();
     if library::entry(&guard, kind, &name).is_none() {
         let previous = snapshot(state, kind, &name).await?;
         state
             .library
-            .replace_all(
+            .replace_all_with(
                 kind,
                 &name,
-                &[(main.to_owned(), content.unwrap_or_default())],
+                &[(main.to_owned(), content.unwrap_or_default().into())],
+                &limits,
             )
             .await?;
         *guard = match state.commit_config(next).await {
@@ -593,7 +659,10 @@ async fn put_entry(
         (None, Some(_)) => None,
     };
     if let Some(text) = written {
-        state.library.put(kind, &name, main, text).await?;
+        state
+            .library
+            .put_with(kind, &name, main, &text.into(), &limits)
+            .await?;
     }
     *guard = match state.commit_config(next).await {
         Ok(saved) => saved,
@@ -602,7 +671,7 @@ async fn put_entry(
                 let rollback = match &previous {
                     Some(doc) => state
                         .library
-                        .put(kind, &name, main, &doc.content)
+                        .put_with(kind, &name, main, &doc.content, &SkillLimits::CEILING)
                         .await
                         .map(drop),
                     None => state.library.delete_file(kind, &name, main).await.map(drop),

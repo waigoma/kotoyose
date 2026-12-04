@@ -9,6 +9,7 @@ pub mod models;
 pub mod policy;
 pub mod pricing;
 pub mod resolve;
+pub mod skill_content;
 pub mod suggest;
 pub mod tags;
 pub mod toolset_refs;
@@ -23,6 +24,7 @@ pub use models::{
 };
 pub use policy::{authorize_alias, check_handoff_data_policy, validate_cwd};
 pub use pricing::{ModelPrice, PriceEntry, bundled_prices, family_and_version};
+pub use skill_content::{SKILL_LIMITS_KEY, SkillContent, SkillLimits};
 pub use suggest::{Suggestion, suggest_components};
 pub use tags::{TAG_MAX_CHARS, TAG_MAX_COUNT, TagKind, normalize_tags};
 pub use toolset_refs::{ToolsetRef, rewrite_toolset_refs};

@@ -39,6 +39,20 @@ pub(crate) fn file_skip_reason(path: &str, size: u64, limits: &Limits) -> Option
     None
 }
 
+/// 上限をメッセージ用に MiB・KiB・バイトで表す。端数は小数で示す。
+pub(crate) fn size_label(bytes: u64) -> String {
+    let (value, unit) = match bytes {
+        0..1024 => return format!("{bytes} bytes"),
+        1024..0x10_0000 => (bytes as f64 / 1024.0, "KiB"),
+        _ => (bytes as f64 / 1_048_576.0, "MiB"),
+    };
+    if value.fract() == 0.0 {
+        format!("{value:.0} {unit}")
+    } else {
+        format!("{value:.2} {unit}")
+    }
+}
+
 pub(crate) fn skip(skipped: &mut Vec<Skipped>, path: &str, reason: SkipReason) {
     skipped.push(Skipped {
         path: printable(path),
@@ -52,9 +66,10 @@ pub(crate) fn charge_kept(
     limits: &Limits,
 ) -> Result<(), SourceError> {
     if size > limits.kept_bytes - *kept {
-        return Err(SourceError::TooLarge(
-            "selected folder exceeds 16 MiB".into(),
-        ));
+        return Err(SourceError::TooLarge(format!(
+            "selected folder exceeds {}",
+            size_label(limits.kept_bytes as u64)
+        )));
     }
     *kept += size;
     Ok(())
@@ -72,6 +87,33 @@ pub(crate) fn check_members(index: usize, limits: &Limits) -> Result<(), SourceE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kept_limit_message_names_the_configured_limit() {
+        let limits = Limits::with_skill_limits(kotoyose_domain::SkillLimits {
+            file_bytes: 64 * 1024,
+            skill_bytes: 3 * 1024 * 1024,
+        });
+        let mut kept = 0;
+        charge_kept(&mut kept, 3 * 1024 * 1024, &limits).unwrap();
+        let error = charge_kept(&mut kept, 1, &limits).unwrap_err().to_string();
+        assert!(error.contains("3 MiB"), "{error}");
+        assert!(!error.contains("16 MiB"), "{error}");
+        assert_eq!(size_label(1_572_864), "1.50 MiB");
+        assert_eq!(size_label(65_536), "64 KiB");
+        assert_eq!(size_label(1), "1 bytes");
+    }
+
+    #[test]
+    fn with_skill_limits_never_lowers_the_transfer_limits() {
+        let defaults = Limits::with_skill_limits(kotoyose_domain::SkillLimits::DEFAULT);
+        assert_eq!(defaults, Limits::DEFAULT);
+        let large = Limits::with_skill_limits(kotoyose_domain::SkillLimits::CEILING);
+        assert_eq!(large.kept_bytes, 256 * 1024 * 1024);
+        assert_eq!(large.file_bytes, 64 * 1024 * 1024);
+        assert_eq!(large.download_bytes, 512 * 1024 * 1024);
+        assert_eq!(large.scanned_bytes, 512 * 1024 * 1024);
+    }
 
     #[test]
     fn a_one_megabyte_script_is_kept_and_a_larger_than_two_megabyte_file_is_skipped() {
