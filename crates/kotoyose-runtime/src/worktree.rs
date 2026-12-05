@@ -152,7 +152,7 @@ fn marker_path(path: &Path) -> Result<PathBuf, String> {
     Ok(PathBuf::from(admin).join("kotoyose-owner"))
 }
 
-fn git_common_dir(repo: &Path) -> Result<PathBuf, String> {
+pub(crate) fn git_common_dir(repo: &Path) -> Result<PathBuf, String> {
     let common = git(
         repo,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -192,20 +192,25 @@ fn has_nested_worktree(path: &Path) -> Result<bool, String> {
 }
 
 fn ignore_worktrees(repo: &Path, common: &Path) -> Result<(), String> {
-    const RULE: &[u8] = b"/.worktrees/";
     let check = command(repo, &["check-ignore", "-q", "--", ".worktrees/"])?;
     match check.status.code() {
         Some(0) => return Ok(()),
         Some(1) => {}
         _ => return Err(git_error("check-ignore", &check)),
     }
+    append_exclude(common, "/.worktrees/")
+}
+
+pub(crate) fn append_exclude(common: &Path, rule: &str) -> Result<(), String> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().map_err(|_| "git exclude lock unavailable")?;
     let info = common.join("info");
     let path = info.join("exclude");
     match fs::read(&path) {
         Ok(content)
             if content
                 .split(|byte| *byte == b'\n')
-                .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == RULE) =>
+                .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == rule.as_bytes()) =>
         {
             return Ok(());
         }
@@ -220,7 +225,7 @@ fn ignore_worktrees(repo: &Path, common: &Path) -> Result<(), String> {
         .open(path)
         .map_err(|_| "could not open git info/exclude")?;
     exclude
-        .write_all(b"\n/.worktrees/\n")
+        .write_all(format!("\n{rule}\n").as_bytes())
         .map_err(|_| "could not update git info/exclude".into())
 }
 
@@ -256,7 +261,7 @@ fn command(cwd: &Path, args: &[&str]) -> Result<Output, String> {
         .map_err(|_| "could not run git".into())
 }
 
-fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
     let output = command(cwd, args)?;
     if !output.status.success() {
         return Err(git_error(args[0], &output));

@@ -117,6 +117,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/admin/sessions/handoff-preview",
             admin_session().post(sessions_continue::preview),
         )
+        .route(
+            "/admin/session-handoffs/tail",
+            get(sessions::admin_handoff_tail),
+        )
         .route("/child/ws", get(children::websocket))
         .route("/admin/children", get(children::list))
         .route("/admin/children/enroll", post(children::enroll))

@@ -612,6 +612,7 @@ impl ChildHub {
                     | kotoyose_protocol::home_folder_kinds::LIST_RESULT
                     | kotoyose_protocol::home_folder_kinds::LIST_ERROR
                     | "folder_list_result"
+                    | kotoyose_protocol::handoff::RESULT
                     | "folder_list_error"
                     | "folder_create_result"
                     | "folder_create_error"

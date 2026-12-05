@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn validate_cwd(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
+pub(super) fn validate_cwd(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
     #[cfg(windows)]
     return windows::validate_cwd(path, roots);
     #[cfg(not(windows))]

@@ -28,57 +28,39 @@ pub struct ContinueBody {
     #[serde(default)]
     selection: Option<TurnSelection>,
 }
-async fn history(
+pub(super) async fn source_rows(
     state: &AppState,
-    body: &ContinueBody,
+    key: &str,
+    runtime: Option<&str>,
+    provider: Option<&str>,
     owner: Option<&str>,
-) -> Result<Handoff, AppError> {
+) -> Result<Vec<kotoyose_storage::InteractionRecord>, AppError> {
     let mut details = Vec::new();
     if let Some(owner) = owner {
         details.extend(
             state
                 .sessions
-                .get_session_detail(
-                    &body.source_conversation_key,
-                    body.source_runtime_session_id.as_deref(),
-                    body.source_provider.as_deref(),
-                    Some(owner),
-                )
+                .get_session_detail(key, runtime, provider, Some(owner))
                 .await?,
         );
     } else {
         details.extend(
             state
                 .sessions
-                .get_session_detail(
-                    &body.source_conversation_key,
-                    body.source_runtime_session_id.as_deref(),
-                    body.source_provider.as_deref(),
-                    None,
-                )
+                .get_session_detail(key, runtime, provider, None)
                 .await?,
         );
         details.extend(
             state
                 .sessions
-                .get_session_detail(
-                    &body.source_conversation_key,
-                    body.source_runtime_session_id.as_deref(),
-                    body.source_provider.as_deref(),
-                    Some(crate::ADMIN_OWNER),
-                )
+                .get_session_detail(key, runtime, provider, Some(crate::ADMIN_OWNER))
                 .await?,
         );
-        for key in state.api_keys.list().await? {
+        for api_key in state.api_keys.list().await? {
             details.extend(
                 state
                     .sessions
-                    .get_session_detail(
-                        &body.source_conversation_key,
-                        body.source_runtime_session_id.as_deref(),
-                        body.source_provider.as_deref(),
-                        Some(&key.name),
-                    )
+                    .get_session_detail(key, runtime, provider, Some(&api_key.name))
                     .await?,
             );
         }
@@ -89,9 +71,29 @@ async fn history(
             "source session not found",
         ));
     }
+    let mut rows: Vec<_> = details
+        .into_iter()
+        .flat_map(|detail| detail.interactions)
+        .collect();
+    rows.sort_by_key(|row| (row.received_at, row.id));
+    Ok(rows)
+}
+
+async fn history(
+    state: &AppState,
+    body: &ContinueBody,
+    owner: Option<&str>,
+) -> Result<Handoff, AppError> {
+    let rows = source_rows(
+        state,
+        &body.source_conversation_key,
+        body.source_runtime_session_id.as_deref(),
+        body.source_provider.as_deref(),
+        owner,
+    )
+    .await?;
     // 転送元の公開区分は保存済みの証拠だけを使い、不明なら転送先を制限する。
     let mut config = state.config.read().await.clone();
-    let mut blocked = None;
     config.validate()?;
     // 選択があれば、実際に動かす組み合わせ (一時 alias) を転送先として判定する。
     let target = match &body.selection {
@@ -106,49 +108,15 @@ async fn history(
         }
         None => body.model.clone(),
     };
-    for detail in &details {
-        for row in &detail.interactions {
-            if let Err(error) = kotoyose_domain::policy::check_handoff_data_policy(
-                &config,
-                &target,
-                row.metadata["origin_hint"].as_str(),
-            ) {
-                blocked = Some(error.to_string());
-            }
-        }
-    }
-    let mut rows = details
-        .into_iter()
-        .flat_map(|d| d.interactions)
-        .collect::<Vec<_>>();
-    rows.sort_by_key(|r| r.received_at);
-    let total = rows.len();
-    let mut parts = Vec::new();
-    let mut bytes = 0;
-    for row in rows.into_iter().rev() {
-        let text = format!(
-            "User: {}\nAssistant: {}",
-            row.prompt,
-            row.response.unwrap_or_default()
-        );
-        if bytes + text.len() > 64 * 1024 {
-            break;
-        }
-        bytes += text.len();
-        parts.push(text);
-    }
-    parts.reverse();
+    let blocked = super::handoff::blocked(&config, &target, &rows);
+    let turns = super::handoff::format_turns(&rows);
     Ok(Handoff {
-        included: parts.len(),
-        total,
-        summary: parts.join("\n\n"),
+        summary: super::handoff::newest(&turns, 64 * 1024).join("\n\n"),
         blocked,
     })
 }
 struct Handoff {
     summary: String,
-    total: usize,
-    included: usize,
     blocked: Option<String>,
 }
 
@@ -159,12 +127,37 @@ pub async fn preview(
     Json(body): Json<ContinueBody>,
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
-    let summary = history(&state, &body, None).await?;
+    let mut config = state.config.read().await.clone();
+    config.validate()?;
+    let target = match &body.selection {
+        Some(selection) => {
+            super::chat_selection::resolve(
+                &mut config,
+                &body.model,
+                body.reasoning_effort.as_deref(),
+                selection,
+            )?
+            .0
+        }
+        None => body.model.clone(),
+    };
+    let history = super::handoff::chain(
+        &state,
+        &body.source_conversation_key,
+        body.source_runtime_session_id.as_deref(),
+        body.source_provider.as_deref(),
+    )
+    .await?;
+    let blocked = super::handoff::blocked(&config, &target, &history.rows);
+    let tail = history.tail();
+    let file_planned = blocked.is_none()
+        && super::handoff::file_planned(&state, &config, &target, body.cwd.as_deref());
     Ok(Json(
-        json!({"summary":summary.summary,"handoff_summary":summary.summary,
-        "handoff_turns_total":summary.total,"handoff_turns_included":summary.included,
-        "handoff_truncated":summary.total != summary.included,"preview_bytes":summary.summary.len(),
-        "policy_blocked_reason":summary.blocked,"transfer_policy":{"allowed":summary.blocked.is_none()},"allowed":summary.blocked.is_none()}),
+        json!({"summary":tail.text,"handoff_summary":tail.text,
+        "handoff_turns_total":history.rows.len(),"handoff_turns_included":tail.included,
+        "handoff_truncated":tail.truncated || history.rows.len() != tail.included,
+        "preview_bytes":tail.text.len(),"tail_turns":tail.included,"file_planned":file_planned,
+        "policy_blocked_reason":blocked,"transfer_policy":{"allowed":blocked.is_none()},"allowed":blocked.is_none()}),
     ))
 }
 

@@ -1,3 +1,4 @@
+import { handoffDivider } from "./handoff-divider.js";
 import { chatHref } from "../executions/routes.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
@@ -106,7 +107,7 @@ export function mountConversation(chat) {
         chat.forkBlockedReason = blocked;
         detail.replaceChildren(errorLine(blocked));
       } else {
-        detail.textContent = `${preview.handoff_turns_included}/${preview.handoff_turns_total} turns · ${formatBytes(preview.preview_bytes)}${preview.handoff_truncated ? " · truncated" : ""}`;
+        detail.textContent = `${preview.handoff_turns_included}/${preview.handoff_turns_total} turns · ${formatBytes(preview.preview_bytes)}${preview.handoff_truncated ? " · truncated" : ""}${preview.file_planned ? " · transcript file planned" : ""}`;
       }
       chat.syncSendButton();
     } catch {
@@ -359,6 +360,18 @@ export function mountConversation(chat) {
     }
   };
 
+  let dividerRecord = null;
+  let dividerNode = null;
+  chat.insertHandoffDivider = () => {
+    if (!chat.handoff) return;
+    if (dividerRecord !== chat.handoff) {
+      const key = chat.conversationKey;
+      dividerRecord = chat.handoff;
+      dividerNode = handoffDivider(chat.handoff, async () => (await api.handoffTail(key)).tail);
+    }
+    if (!chat.messagesEl.contains(dividerNode)) chat.messagesEl.prepend(dividerNode);
+  };
+
   chat.renderTurns = function() {
     historicalViewsById.clear();
     historicalEntries.length = 0;
@@ -393,12 +406,17 @@ export function mountConversation(chat) {
     });
     pinnedToBottom = true;
     chat.messagesEl.replaceChildren(...nodes);
+    chat.insertHandoffDivider();
     scheduleScrollToBottom();
     chat.refreshInsights?.();
   };
 
   chat.resetToNewChat = function(settings) {
     chat.conversationKey = null;
+    chat.handoff = null;
+    chat.pendingHandoff = null;
+    dividerRecord = null;
+    dividerNode = null;
     chat.sourceProvider = null;
     chat.sourceRuntimeSessionId = null;
     chat.showDelegatedFrom(null);

@@ -79,7 +79,7 @@ pub fn encode_frame(stream: u64, kind: &str, payload: &Value) -> Result<Bytes, F
         payload,
     })
     .map_err(|_| FrameError::Json)?;
-    check_body_len(kind, payload, body.len())?;
+    check_body_len(kind, payload, body.len(), FrameDirection::ToChild)?;
     let len = u32::try_from(body.len()).map_err(|_| FrameError::Length)?;
     let mut buffer = BytesMut::with_capacity(4 + body.len());
     buffer.extend_from_slice(&len.to_be_bytes());
@@ -89,11 +89,25 @@ pub fn encode_frame(stream: u64, kind: &str, payload: &Value) -> Result<Bytes, F
 
 /// 1 レコード全体を読む。長さと本文が一致しないバッファは拒否する。
 pub fn decode_frame(bytes: &[u8]) -> Result<Frame, FrameError> {
+    decode(bytes, FrameDirection::ToHost)
+}
+
+pub fn decode_host_frame(bytes: &[u8]) -> Result<Frame, FrameError> {
+    decode(bytes, FrameDirection::ToChild)
+}
+
+#[derive(Clone, Copy)]
+enum FrameDirection {
+    ToHost,
+    ToChild,
+}
+
+fn decode(bytes: &[u8], direction: FrameDirection) -> Result<Frame, FrameError> {
     if bytes.len() < 4 {
         return Err(FrameError::Length);
     }
     let len = u32::from_be_bytes(bytes[..4].try_into().expect("4 byte prefix")) as usize;
-    if !(1..=crate::delegation_relay::MAX_RELAY_RECORD).contains(&len) || bytes.len() != 4 + len {
+    if !(1..=direction.max_record()).contains(&len) || bytes.len() != 4 + len {
         return Err(FrameError::Length);
     }
     let text = std::str::from_utf8(&bytes[4..]).map_err(|_| FrameError::Json)?;
@@ -113,7 +127,7 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Frame, FrameError> {
         Some(value) if value.is_object() => value.clone(),
         Some(_) => return Err(FrameError::Payload),
     };
-    check_body_len(kind, &payload, text.len())?;
+    check_body_len(kind, &payload, text.len(), direction)?;
     Ok(Frame {
         stream,
         kind: kind.to_owned(),
@@ -121,8 +135,24 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Frame, FrameError> {
     })
 }
 
-fn check_body_len(kind: &str, payload: &Value, len: usize) -> Result<(), FrameError> {
-    let limit = if crate::delegation_relay::carries_body(kind) {
+impl FrameDirection {
+    fn max_record(self) -> usize {
+        match self {
+            Self::ToHost => crate::delegation_relay::MAX_RELAY_RECORD,
+            Self::ToChild => crate::handoff::MAX_WRITE_RECORD,
+        }
+    }
+}
+
+fn check_body_len(
+    kind: &str,
+    payload: &Value,
+    len: usize,
+    direction: FrameDirection,
+) -> Result<(), FrameError> {
+    let limit = if kind == crate::handoff::WRITE && matches!(direction, FrameDirection::ToChild) {
+        crate::handoff::MAX_WRITE_RECORD
+    } else if crate::delegation_relay::carries_body(kind) {
         crate::delegation_relay::MAX_RELAY_RECORD
     } else if kind == "turn" && payload.get("skill_folders").is_some_and(Value::is_array) {
         MAX_SKILL_TURN_RECORD

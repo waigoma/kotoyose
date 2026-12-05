@@ -123,3 +123,18 @@
   .chat-traj-row { grid-template-columns: 96px minmax(0, 1fr) auto; }
   .chat-status-item--secondary { display: none; }
 }
+.chat-handoff-divider {
+  border-block-start: 1px solid var(--hairline-soft);
+  padding-block: 0.5rem;
+}
+
+.chat-handoff-divider summary {
+  cursor: pointer;
+}
+
+.chat-handoff-tail {
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -3,6 +3,7 @@
 
 mod child_frame;
 pub mod delegation_relay;
+pub mod handoff;
 mod openai;
 mod provider_data;
 

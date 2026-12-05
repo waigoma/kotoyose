@@ -1,3 +1,4 @@
+import { forkFields } from "./handoff-divider-model.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { errorLine } from "../../components/states.js";
@@ -71,10 +72,7 @@ async function runForkTurn(chat, rawText) {
     }
 
     const key = newConversationKey();
-    const prefix = `Previous conversation:\n${preview.handoff_summary}\n\n`;
-    const outgoing = composeOutgoingContent(rawText, attachments);
-    const content = typeof outgoing === "string" ? prefix + outgoing
-      : [{ type: "text", text: prefix }, ...outgoing];
+    const content = composeOutgoingContent(rawText, attachments);
     const title = derivePromptTitle(rawText) || key;
     chat.attachments = chat.attachments.filter((item) => !attachments.includes(item));
     if (chat.textarea.value === draft) {
@@ -83,9 +81,11 @@ async function runForkTurn(chat, rawText) {
     }
     chat.renderAttachments();
     turnStore.setOpenConversation(key);
-    startTurn(key, fields, content, rawText, attachments, title);
+    startTurn(key, forkFields(fields, previewBody), content, rawText, attachments, title);
 
     chat.conversationKey = key;
+    chat.handoff = null;
+    chat.pendingHandoff = key;
     chat.sourceProvider = null;
     chat.sourceRuntimeSessionId = null;
     chat.sessionLastModel = fields.model;
@@ -301,6 +301,14 @@ export function mountStream(chat) {
 
   function renderRecord(conversationKey, record) {
     if (!chat.isAlive() || chat.conversationKey !== conversationKey || !record) return;
+    if (chat.pendingHandoff === conversationKey && (record.turnId || !isLiveTurnStatus(record.status))) {
+      chat.pendingHandoff = null;
+      void api.sessionDetail(conversationKey).then((detail) => {
+        if (!chat.isAlive() || chat.conversationKey !== conversationKey) return;
+        chat.handoff = detail.handoff;
+        chat.insertHandoffDivider?.();
+      }).catch(() => {});
+    }
     renderCancelError(record.cancelError);
     chat.reconcileLiveTurn?.(record);
     if (isAlreadyInHistory(chat, record)) {
@@ -313,6 +321,7 @@ export function mountStream(chat) {
       if (!chat.turns.length && !activeView) chat.messagesEl.replaceChildren();
       activeView = createTurnView(chat, conversationKey, record);
       chat.messagesEl.append(...[activeView.userNode, activeView.assistantNode].filter(Boolean));
+      chat.insertHandoffDivider?.();
       created = true;
     }
     const wasFinalized = activeView.finalized;

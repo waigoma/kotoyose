@@ -1,8 +1,10 @@
+mod handoff;
 use crate::{
     StoragePool,
     error::{Result, StorageError},
 };
 use chrono::{DateTime, Timelike, Utc};
+pub use handoff::HandoffRecord;
 use kotoyose_domain::turn_metrics::TurnMetrics;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -152,6 +154,7 @@ pub struct SessionRecord {
 }
 #[derive(Default)]
 struct Memory {
+    handoffs: BTreeMap<(String, String), HandoffRecord>,
     settings: BTreeMap<String, SessionSettings>,
     /// 会話ごとの cwd が最後に変わった時刻 (メモリ版の recent_folders 用)。PostgreSQL の cwd_used_at に相当し、設定行と同時に削除する。
     cwd_changed_at: BTreeMap<String, DateTime<Utc>>,

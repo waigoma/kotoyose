@@ -126,15 +126,16 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
     let mut candidates = Candidates::new(&mut execution);
     match execution.delivery {
         Delivery::Attached => {
+            let result = candidates.select(&execution, None).await;
+            if result.is_err() {
+                execution.handoff_attempt.cleanup().await;
+            }
             let Selected {
                 record,
                 cache_key,
                 session_event,
                 stream,
-            } = candidates
-                .select(&execution, None)
-                .await
-                .map_err(|failure| failure.http)?;
+            } = result.map_err(|failure| failure.http)?;
             if let Err(error) = super::chat_settings::save_console_settings(
                 &execution.state,
                 execution.policy.as_ref(),
@@ -244,15 +245,16 @@ async fn admit(
         move |interaction_id, cancel| async move {
             candidates.admitted_interaction = Some(interaction_id);
             candidates.cancel = Some(cancel);
-            candidates
-                .select(&execution, pending)
-                .await
-                .map_err(|failure| {
-                    failure
-                        .event
-                        .map(|event| *event)
-                        .unwrap_or_else(|| super::turns::preflight_error(failure.http))
-                })
+            let result = candidates.select(&execution, pending).await;
+            if result.is_err() {
+                execution.handoff_attempt.cleanup().await;
+            }
+            result.map_err(|failure| {
+                failure
+                    .event
+                    .map(|event| *event)
+                    .unwrap_or_else(|| super::turns::preflight_error(failure.http))
+            })
         },
     )
     .await
@@ -361,6 +363,7 @@ impl Candidates {
             {
                 Attempt::Retry(error) => last_error = Some(error),
                 Attempt::Selected(stream) => {
+                    execution.handoff_attempt.commit();
                     let session_event = session.event();
                     let record = execution.record(
                         &candidate.name,
@@ -516,6 +519,9 @@ impl Candidate {
                 http: AppError::new(StatusCode::SERVICE_UNAVAILABLE, message),
                 event: first.map(Box::new),
             }));
+        }
+        if first.is_none() || matches!(&first, Some(TurnEvent::Error { .. })) {
+            execution.handoff_attempt.cleanup().await;
         }
         if let Some(key) = &self.cooldown_key {
             state

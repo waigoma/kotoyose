@@ -1,6 +1,7 @@
 // Thin composition root for the Console Chat page.
 // Session turn assembly, bounded event caching, and metric aggregation live in ./session-events.js.
 
+import { legacyHandoff } from "./handoff-divider-model.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { errorLine, loadingState } from "../../components/states.js";
@@ -159,6 +160,15 @@ export async function renderChat(main, { config, rest }) {
         ]);
         if (!chat.isAlive()) return;
         const rawTurns = (detail && detail.turns) || [];
+        chat.handoff = detail?.handoff;
+        if (!chat.handoff && rawTurns.length) {
+          const first = rawTurns[0];
+          const legacy = legacyHandoff(first.prompt, first.model);
+          if (legacy) {
+            chat.handoff = legacy.record;
+            rawTurns[0] = { ...first, prompt: legacy.prompt };
+          }
+        }
         chat.showDelegatedFrom(rawTurns.map((turn) => turn.metadata?.parent_conversation_key)
           .find((key) => typeof key === "string" && key));
         // リロード直後など turnStore がまだ空で進行中ターンを含む場合、syncActiveTurns 完了を待ってから照合する。

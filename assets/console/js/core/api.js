@@ -232,6 +232,7 @@ export const api = {
     return request("GET", `/admin/sessions/${enc(conversationKey)}${suffix}`);
   },
   handoffPreview: (body) => request("POST", "/admin/sessions/handoff-preview", body),
+  handoffTail: (key) => request("GET", `/admin/session-handoffs/tail?conversation_key=${enc(key)}`),
   continueSession: (body) => request("POST", "/admin/sessions/continue", body),
   hourlyStats: (hours = 24) => request("GET", `/admin/stats/hourly?hours=${Number(hours)}`),
   putSecret: (name, value, purpose = "") => request("PUT", `/admin/secrets/${enc(name)}`, { value, purpose }),

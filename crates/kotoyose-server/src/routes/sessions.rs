@@ -343,6 +343,15 @@ pub async fn admin_session_detail(
         .await?
         .map(|detail| detail.interactions)
         .unwrap_or_default();
+    let handoff = state
+        .sessions
+        .handoff(&conversation_key, ADMIN_OWNER)
+        .await?
+        .map(|record| {
+            json!({"from":record.from,"to":record.to,"source_session":record.source_session,
+            "turns_total":record.turns_total,"turns_included":record.turns_included,
+            "file":record.file,"created_at":record.created_at})
+        });
     let settings = state
         .sessions
         .get_session_settings(&conversation_key)
@@ -361,7 +370,26 @@ pub async fn admin_session_detail(
         "claude_session_id": query.claude_session_id,
         "turns": turns,
         "settings": settings,
+        "handoff": handoff,
     })))
+}
+
+#[derive(Deserialize)]
+pub struct HandoffTailQuery {
+    conversation_key: String,
+}
+
+pub async fn admin_handoff_tail(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<HandoffTailQuery>,
+) -> Result<Json<Value>, AppError> {
+    let record = state
+        .sessions
+        .handoff(&query.conversation_key, ADMIN_OWNER)
+        .await?
+        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "handoff not found"))?;
+    Ok(Json(json!({"tail":record.tail})))
 }
 
 pub async fn list_interactions(

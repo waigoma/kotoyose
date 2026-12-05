@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+use kotoyose_protocol::handoff;
 use kotoyose_protocol::{home_folder_kinds, worktree_kinds};
 use std::{ops::Range, time::Duration};
 
@@ -47,7 +48,7 @@ pub struct Frame {
 impl Frame {
     pub fn parse(body: String) -> Result<Self> {
         ensure!(
-            (1..=kotoyose_protocol::delegation_relay::MAX_RELAY_RECORD).contains(&body.len()),
+            (1..=handoff::MAX_WRITE_RECORD).contains(&body.len()),
             "invalid frame length"
         );
         let incoming: Incoming<'_> = serde_json::from_str(&body)?;
@@ -57,7 +58,9 @@ impl Frame {
         );
         if body.len() > MAX_RECORD {
             ensure!(
-                kotoyose_protocol::delegation_relay::carries_body(&incoming.kind)
+                incoming.kind == handoff::WRITE
+                    || (body.len() <= kotoyose_protocol::delegation_relay::MAX_RELAY_RECORD
+                        && kotoyose_protocol::delegation_relay::carries_body(&incoming.kind))
                     || (body.len() <= MAX_SKILL_TURN_RECORD
                         && incoming.kind == "turn"
                         && incoming.payload.is_some_and(|raw| {
@@ -145,6 +148,7 @@ pub enum Operation {
     SessionCollect,
     FolderList,
     HomeFolderList,
+    HandoffFile,
     FolderCreate,
     WorktreeCreate,
     WorktreeFinish,
@@ -160,6 +164,7 @@ impl Operation {
             "status" => Some(Self::Status),
             "quota" => Some(Self::Quota),
             "session_collect" => Some(Self::SessionCollect),
+            handoff::WRITE | handoff::REMOVE => Some(Self::HandoffFile),
             home_folder_kinds::LIST => Some(Self::HomeFolderList),
             "folder_list" => Some(Self::FolderList),
             "folder_create" => Some(Self::FolderCreate),
@@ -179,6 +184,7 @@ impl Operation {
             Self::Quota => "quota_cancel",
             Self::SessionCollect => "session_collect_cancel",
             Self::FolderList => "folder_list_cancel",
+            Self::HandoffFile => "handoff_file_write_cancel",
             Self::HomeFolderList => home_folder_kinds::LIST_CANCEL,
             Self::FolderCreate => "folder_create_cancel",
             Self::WorktreeCreate => worktree_kinds::CREATE_CANCEL,
@@ -206,6 +212,7 @@ impl Operation {
                 Self::HomeFolderList,
                 home_folder_kinds::LIST_RESULT | home_folder_kinds::LIST_ERROR,
             )
+            | (Self::HandoffFile, handoff::RESULT)
             | (Self::FolderList, "folder_list_result" | "folder_list_error")
             | (Self::FolderCreate, "folder_create_result" | "folder_create_error")
             | (
@@ -238,6 +245,11 @@ impl Operation {
             Self::SessionCollect => {
                 Frame::new(stream, "session_collect_error", json!({"error":message}))
             }
+            Self::HandoffFile => Frame::new(
+                stream,
+                handoff::RESULT,
+                json!({"file":null,"reason":message}),
+            ),
             Self::HomeFolderList => Frame::new(
                 stream,
                 home_folder_kinds::LIST_ERROR,

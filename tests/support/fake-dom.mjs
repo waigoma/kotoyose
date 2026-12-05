@@ -95,6 +95,13 @@ export class FakeElement {
     }
   }
 
+  prepend(...children) {
+    for (const item of children.reverse()) {
+      this.append(item);
+      this.children.unshift(this.children.pop());
+    }
+  }
+
   replaceChildren(...children) {
     for (const child of this.children) child.parent = null;
     this.children = [];

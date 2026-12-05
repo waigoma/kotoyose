@@ -3,6 +3,7 @@ mod collect;
 pub(crate) mod declarations;
 mod events;
 mod folders;
+mod handoff_file;
 mod instructions;
 mod login;
 pub(crate) mod official;
@@ -57,6 +58,7 @@ pub(crate) fn features(platform: &str, app_update: bool) -> Vec<&'static str> {
         kotoyose_protocol::FOLDERS_FEATURE,
         kotoyose_protocol::WORKTREE_FEATURE,
         kotoyose_protocol::HOME_FOLDERS_FEATURE,
+        kotoyose_protocol::handoff::FEATURE,
     ];
     if platform == "windows-x64" {
         features.push("provider-data-unrestricted/1");
@@ -210,6 +212,32 @@ async fn execute(
     let payload = frame.payload()?;
     let id = frame.envelope.stream;
     match Operation::start(&frame.envelope.kind) {
+        Some(Operation::HandoffFile) => {
+            if frame.envelope.kind == kotoyose_protocol::handoff::REMOVE {
+                handoff_file::remove(serde_json::from_value(payload)?, &policy.workspace_roots)
+                    .await?;
+                return emit(
+                    sender,
+                    Frame::new(
+                        id,
+                        kotoyose_protocol::handoff::RESULT,
+                        json!({"file":null,"reason":null}),
+                    ),
+                )
+                .await;
+            }
+            let request = serde_json::from_value(payload)?;
+            let file = handoff_file::write(request, &policy.workspace_roots).await?;
+            emit(
+                sender,
+                Frame::new(
+                    id,
+                    kotoyose_protocol::handoff::RESULT,
+                    json!({"file":file,"reason":null}),
+                ),
+            )
+            .await
+        }
         Some(Operation::Login) => {
             login::run(home, fingerprint, &policy, &payload, sender, id, inputs).await
         }

@@ -17,7 +17,8 @@ pub(super) async fn start_candidate(
     let PreparedCandidate {
         request: req,
         approval_timeout_seconds,
-        system,
+        mut system,
+        handoff,
         skill_trees,
         capability,
         declaration_sha256,
@@ -100,6 +101,16 @@ pub(super) async fn start_candidate(
                     json!(kotoyose_protocol::delegation_relay::TurnDelegation {
                         token: grant.token.clone(),
                     }),
+                );
+            }
+            if let Some(block) = handoff {
+                add_child_handoff(
+                    state
+                        .child_hub
+                        .child_feature(child, kotoyose_protocol::handoff::FEATURE),
+                    block,
+                    &mut system,
+                    &mut extra,
                 );
             }
             let start = kotoyose_protocol::TurnStartRequest {
@@ -267,4 +278,49 @@ fn child_prompt(messages: &[kotoyose_protocol::ChatMessage]) -> Value {
         }).collect::<Vec<_>>()});
     }
     json!({"text":extract_prompt_text(messages)})
+}
+
+fn add_child_handoff(
+    feature: crate::child_hub::ChildFeature,
+    block: String,
+    prompts: &mut Vec<String>,
+    extra: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    use crate::child_hub::ChildFeature;
+    match feature {
+        ChildFeature::Supported => {
+            extra.insert("handoff_system".into(), json!(block));
+        }
+        ChildFeature::Offline | ChildFeature::Unsupported => prompts.push(block),
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+    use crate::child_hub::ChildFeature;
+
+    #[test]
+    fn old_child_receives_the_block_in_legacy_prompts() {
+        let mut prompts = vec!["system".into()];
+        let mut extra = serde_json::Map::new();
+        add_child_handoff(
+            ChildFeature::Unsupported,
+            "handoff".into(),
+            &mut prompts,
+            &mut extra,
+        );
+        assert_eq!(prompts, ["system", "handoff"]);
+        assert!(extra.is_empty());
+
+        prompts.truncate(1);
+        add_child_handoff(
+            ChildFeature::Supported,
+            "handoff".into(),
+            &mut prompts,
+            &mut extra,
+        );
+        assert_eq!(prompts, ["system"]);
+        assert_eq!(extra["handoff_system"], "handoff");
+    }
 }

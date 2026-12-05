@@ -174,6 +174,8 @@ pub struct StreamOptions {
 /// Chat Completions リクエスト。`stream` の省略は false。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatCompletionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<Value>,
     pub model: String,
     pub messages: Vec<ChatMessage>,
     #[serde(default)]
@@ -539,4 +541,12 @@ fn chunk(
             finish_reason: finish_reason.map(str::to_owned),
         }],
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatHandoff {
+    pub source_session: String,
+    pub source_provider: Option<String>,
+    pub source_runtime_session_id: Option<String>,
 }

@@ -625,3 +625,85 @@ async fn postgres_persists_generation_metrics_on_completion_and_failure() {
             .unwrap();
     }
 }
+
+#[tokio::test]
+async fn postgres_handoff_is_scoped_by_owner_and_removed_by_session_deletion() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let repo = SessionRepository::new(pool);
+    let key = format!("test-{}", uuid::Uuid::new_v4());
+    let record = HandoffRecord {
+        source_session: "source".into(),
+        source_owner: None,
+        source_provider: None,
+        source_runtime_session_id: None,
+        from: "A".into(),
+        to: "B".into(),
+        turns_total: 1,
+        turns_included: 1,
+        tail_bytes: 4,
+        tail: "tail".into(),
+        file: None,
+        file_reason: Some("no working directory".into()),
+        cwd: None,
+        place: "local".into(),
+        origins: Default::default(),
+        created_at: chrono::Utc::now(),
+    };
+    assert!(
+        repo.insert_handoff(&key, "owner", record.clone())
+            .await
+            .unwrap()
+    );
+    assert!(!repo.insert_handoff(&key, "owner", record).await.unwrap());
+    assert!(repo.handoff(&key, "other").await.unwrap().is_none());
+    assert_eq!(
+        repo.handoff(&key, "owner").await.unwrap().unwrap().tail,
+        "tail"
+    );
+    let current = repo.handoff(&key, "owner").await.unwrap().unwrap();
+    let previous = current.created_at;
+    let newer = HandoffRecord {
+        created_at: previous + chrono::Duration::seconds(1),
+        ..current
+    };
+    assert!(
+        repo.update_handoff(&key, "owner", previous, newer.clone())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo
+            .update_handoff(&key, "owner", previous, newer.clone())
+            .await
+            .unwrap()
+    );
+    assert!(
+        repo.remove_handoff_generation(&key, "owner", previous)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo.remove_handoff_generation(&key, "owner", newer.created_at)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(repo.insert_handoff(&key, "owner", newer).await.unwrap());
+    repo.record_received(InteractionRecord {
+        conversation_key: Some(key.clone()),
+        api_key_name: Some("owner".into()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    repo.soft_delete_session(&key, None, None, Some("owner"))
+        .await
+        .unwrap();
+    assert!(repo.handoff(&key, "owner").await.unwrap().is_none());
+    repo.delete_session(&key).await.unwrap();
+}

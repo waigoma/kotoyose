@@ -497,3 +497,27 @@ fn home_folder_frames_roundtrip() {
         }
     }
 }
+
+#[test]
+fn handoff_file_frame_round_trips_at_the_transcript_limit() {
+    use kotoyose_protocol::{decode_frame, decode_host_frame, encode_frame, handoff};
+    let request = handoff::WriteRequest {
+        cwd: "/workspace".into(),
+        session_key: "new".into(),
+        transcript: "\0".repeat(handoff::FILE_LIMIT),
+    };
+    let value = serde_json::to_value(&request).unwrap();
+    let frame = encode_frame(42, handoff::WRITE, &value).unwrap();
+    assert!(decode_frame(&frame).is_err());
+    let decoded = decode_host_frame(&frame).unwrap();
+    let received: handoff::WriteRequest = serde_json::from_value(decoded.payload).unwrap();
+    assert_eq!(received.transcript, request.transcript);
+    assert!(encode_frame(42, "turn", &value).is_err());
+
+    let result = handoff::WriteResult {
+        file: Some(".kotoyose/handoff/new.md".into()),
+        reason: None,
+    };
+    let frame = encode_frame(42, handoff::RESULT, &serde_json::to_value(result).unwrap()).unwrap();
+    assert_eq!(decode_frame(&frame).unwrap().kind, handoff::RESULT);
+}

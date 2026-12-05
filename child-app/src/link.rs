@@ -401,9 +401,9 @@ pub async fn connect(
         let settings = WebSocketConfig::default()
             .read_buffer_size(4096)
             .write_buffer_size(4096)
-            .max_write_buffer_size(kotoyose_protocol::delegation_relay::MAX_RELAY_RECORD + 32768)
-            .max_message_size(Some(kotoyose_protocol::delegation_relay::MAX_RELAY_RECORD))
-            .max_frame_size(Some(kotoyose_protocol::delegation_relay::MAX_RELAY_RECORD));
+            .max_write_buffer_size(kotoyose_protocol::handoff::MAX_WRITE_RECORD + 32768)
+            .max_message_size(Some(kotoyose_protocol::handoff::MAX_WRITE_RECORD))
+            .max_frame_size(Some(kotoyose_protocol::handoff::MAX_WRITE_RECORD));
         let (ws, _) = client_async_with_config(
             format!("wss://{}/", address_text.trim()),
             tls,

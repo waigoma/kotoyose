@@ -23,6 +23,7 @@ pub(super) struct PreparedCandidate {
     pub approval_timeout_seconds: u64,
     pub context: ContextBreakdown,
     pub system: Vec<String>,
+    pub handoff: Option<String>,
     pub skill_trees: Vec<SkillTree>,
     pub capability: Option<String>,
     pub declaration_sha256: Option<String>,
@@ -253,8 +254,13 @@ pub(super) async fn prepare_candidate(
     } else {
         Vec::new()
     };
+    let handoff =
+        super::handoff::prepare(execution, name, conversation, cwd.as_deref(), existing).await?;
+    system_prompt.extend(handoff.iter().cloned());
+    let mut context_system = system.clone();
+    context_system.extend(handoff.iter().cloned());
     let context = context_breakdown(
-        &system,
+        &context_system,
         if on_child {
             &child_skill_blocks
         } else {
@@ -336,6 +342,7 @@ pub(super) async fn prepare_candidate(
         approval_timeout_seconds: approval_timeout,
         context,
         system,
+        handoff,
         skill_trees,
         capability,
         declaration_sha256,

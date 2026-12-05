@@ -32,6 +32,7 @@ pub async fn client(
 ) -> Result<Response, AppError> {
     // 組み合わせと承認の上書きは Console (管理 API) だけが使える。
     body.selection = None;
+    body.handoff = None;
     execute(
         state,
         Some(principal.policy),
@@ -174,6 +175,7 @@ pub(super) async fn prepare(
         session_grants,
         origin,
         grants,
+        handoff_attempt: Default::default(),
     })
 }
 #[derive(Deserialize)]

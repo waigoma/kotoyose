@@ -33,6 +33,10 @@ impl SessionRepository {
                 .bind(key)
                 .execute(&mut *tx)
                 .await?;
+            sqlx::query("DELETE FROM kotoyose.handoffs WHERE conversation_key=$1")
+                .bind(key)
+                .execute(&mut *tx)
+                .await?;
             tx.commit().await?;
             return Ok(keys);
         }
@@ -59,6 +63,9 @@ impl SessionRepository {
         }
         memory.titles.remove(key);
         memory.settings.remove(key);
+        memory
+            .handoffs
+            .retain(|(conversation, _), _| conversation != key);
         memory.cwd_changed_at.remove(key);
         Ok(keys)
     }
