@@ -228,7 +228,6 @@ const LOGIN_MARKERS: &[&str] = &[
     "not authenticated",
     "unauthenticated",
     "unauthorized",
-    "401",
     "login required",
     "please log in",
     "please run /login",
@@ -251,7 +250,19 @@ const LOGIN_MARKERS: &[&str] = &[
 ];
 fn login_required(s: &str) -> bool {
     let s = clean(s).to_lowercase();
-    LOGIN_MARKERS.iter().any(|m| s.contains(m))
+    LOGIN_MARKERS.iter().any(|m| s.contains(m)) || has_status_401(&s)
+}
+
+/// HTTP の 401 を、数字や小数の一部ではない単独の数としてだけ認める。
+/// 利用枠の値 (例: 0.9790962934494019) に含まれる "401" をログアウトと誤認しないため。
+fn has_status_401(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    s.match_indices("401").any(|(i, _)| {
+        let part_of_number = |b: u8| b.is_ascii_digit() || b == b'.';
+        let before = i.checked_sub(1).map(|j| bytes[j]);
+        let after = bytes.get(i + 3).copied();
+        !before.is_some_and(part_of_number) && !after.is_some_and(part_of_number)
+    })
 }
 
 fn reset_time(raw: &str, now: DateTime<Utc>) -> Option<String> {
@@ -401,7 +412,13 @@ pub fn parse_antigravity_usage_output(stdout: &str, stderr: &str) -> QuotaResult
     let mut r = unavailable("agy_cli_usage");
     let cleaned = clean(stdout);
     let p: Value = serde_json::from_str(&cleaned).unwrap_or(Value::Null);
-    if login_required(&format!("{cleaned}\n{stderr}")) {
+    let succeeded = p
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.eq_ignore_ascii_case("SUCCESS"))
+        && p.get("is_error").and_then(Value::as_bool) != Some(true);
+    // 成功した応答の本文 (利用枠の説明や数値) は、ログインの要否の判定に使わない。
+    if !succeeded && login_required(&format!("{cleaned}\n{stderr}")) {
         r.auth = "logged_out".into();
         r.last_error = None;
         return r;
