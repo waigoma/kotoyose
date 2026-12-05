@@ -214,7 +214,7 @@ pub async fn client_session_detail(
         "runtime_session_id": query.runtime_session_id,
         "provider": query.provider,
         "claude_session_id": query.claude_session_id,
-        "turns": turns,
+        "turns": turns.iter().map(client_session_turn).collect::<Vec<_>>(),
     })))
 }
 
@@ -506,6 +506,14 @@ fn parse_time(value: &str) -> Result<DateTime<Utc>, AppError> {
     DateTime::parse_from_rfc3339(value)
         .map(|time| time.with_timezone(&Utc))
         .map_err(|_| AppError::new(StatusCode::BAD_REQUEST, "invalid after_completed_at"))
+}
+
+fn client_session_turn(row: &InteractionRecord) -> Value {
+    let mut turn = json!(row);
+    if let Some(fields) = turn.as_object_mut() {
+        fields.remove("metrics");
+    }
+    turn
 }
 
 fn export_item(row: &InteractionRecord) -> Value {

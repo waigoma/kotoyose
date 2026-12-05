@@ -82,6 +82,7 @@ pub struct TurnSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
     pending_approvals: Vec<PendingApproval>,
+    pub metrics: Option<kotoyose_domain::turn_metrics::TurnMetrics>,
 }
 
 #[derive(Default)]
@@ -201,6 +202,7 @@ pub struct LiveTurn {
     resolved_model: OnceLock<String>,
     /// 保存側の記録ストリームへ進捗を渡す口。設定されていれば進捗はそこで保存され、配信される。
     recorder: OnceLock<mpsc::UnboundedSender<TurnEvent>>,
+    pub(crate) metrics: OnceLock<kotoyose_domain::turn_metrics::TurnMetrics>,
     pub(crate) stopped_at: OnceLock<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -382,6 +384,7 @@ impl LiveTurn {
             last_seq: FIRST_EVENT_SEQ + progress.events.len() as i64 - 1,
             error_code: progress.error_code.clone(),
             pending_approvals: progress.approvals.clone(),
+            metrics: self.metrics.get().cloned(),
         }
     }
 }
@@ -457,6 +460,7 @@ impl TurnRegistry {
             resolved_model: OnceLock::new(),
             recorder: OnceLock::new(),
             stopped_at: OnceLock::new(),
+            metrics: OnceLock::new(),
         });
         self.turns
             .lock()

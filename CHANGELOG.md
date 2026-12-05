@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Console の Chat、Usage、Executions に、サーバーが記録したターンの生成指標を表示します。
 - 対応する Child で動くチャットから、既存の Child 接続を経由してエージェントへ作業を委譲できるようにしました。
 - 委譲の `compose.place` を省くと、親の place を既定で使えるようになりました。
 - `list_agents` は既定の place と、各 place の利用可否や理由を返します。

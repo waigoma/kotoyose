@@ -1,7 +1,7 @@
 //! ターンのイベントを配信と並行して保存する。
 use crate::state::AppState;
 use futures_util::StreamExt;
-use kotoyose_domain::TurnEvent;
+use kotoyose_domain::{TurnEvent, turn_metrics::TurnMetrics};
 use kotoyose_runtime::TurnStream;
 use kotoyose_storage::{
     InteractionEventRow, InteractionRecord, SessionRecord, SessionRepository, StorageError,
@@ -102,7 +102,7 @@ async fn persist(
     cache_key: String,
     resolved: Option<Arc<OnceLock<RecordedRoute>>>,
     mut queue: mpsc::UnboundedReceiver<Write>,
-) -> Result<(), StorageError> {
+) -> Result<Option<TurnMetrics>, StorageError> {
     let first = queue.recv().await;
     let id = match record.id {
         0 => state.sessions.record_received(record.clone()).await?,
@@ -128,7 +128,7 @@ async fn persist(
             }
             None => (cache_key, record.provider, record.model),
         };
-        match write_events(&state.sessions, id, queue, first).await? {
+        let metrics = match write_events(&state.sessions, id, queue, first).await? {
             Outcome::Completed {
                 text,
                 tokens,
@@ -150,23 +150,23 @@ async fn persist(
                 }
                 state
                     .sessions
-                    .record_completed_with_runtime(
+                    .record_live_completion(
                         id,
                         &text,
                         tokens.0,
                         tokens.1,
                         runtime_session_id.as_deref(),
                     )
-                    .await?;
+                    .await?
             }
             Outcome::Failed(message, finished_at) => {
                 state
                     .sessions
                     .record_failed_at(id, &message, finished_at)
-                    .await?;
+                    .await?
             }
-        }
-        Ok(())
+        };
+        Ok(metrics)
     }
     .await;
     if result.is_err()
@@ -220,13 +220,21 @@ pub(super) fn record_stream(
     }
     let (send, queue) = mpsc::unbounded_channel();
     let writer_state = state.clone();
+    let writer_live = live.clone();
     // 受信側が順序と最終状態を管理する。body の破棄時は送信側が閉じ、残りを保存する。
     let mut writer = tokio::spawn(async move {
-        let result = persist(&writer_state, record, cache_key, resolved, queue).await;
-        if let Err(error) = &result {
-            tracing::error!(%error, "turn persistence failed");
+        match persist(&writer_state, record, cache_key, resolved, queue).await {
+            Ok(metrics) => {
+                if let (Some(turn), Some(metrics)) = (writer_live, metrics) {
+                    let _ = turn.metrics.set(metrics);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                tracing::error!(%error, "turn persistence failed");
+                Err(error)
+            }
         }
-        result
     });
     Box::pin(async_stream::stream! {
         let mut approvals = ApprovalOwners { state, ids: Vec::new() };

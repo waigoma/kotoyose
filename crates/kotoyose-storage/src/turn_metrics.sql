@@ -1,0 +1,5 @@
+ALTER TABLE kotoyose.interactions
+    ADD COLUMN IF NOT EXISTS ttft_ms INTEGER,
+    ADD COLUMN IF NOT EXISTS gen_ms INTEGER,
+    ADD COLUMN IF NOT EXISTS gen_tokens INTEGER,
+    ADD COLUMN IF NOT EXISTS gen_tokens_estimated BOOLEAN;

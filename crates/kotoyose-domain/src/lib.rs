@@ -13,6 +13,7 @@ pub mod skill_content;
 pub mod suggest;
 pub mod tags;
 pub mod toolset_refs;
+pub mod turn_metrics;
 mod validation;
 pub use components::*;
 pub use config::*;

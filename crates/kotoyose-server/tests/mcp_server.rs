@@ -716,3 +716,59 @@ async fn delegation_token_is_redacted_from_tool_output() {
         .unwrap();
     assert!(!serde_json::to_string(&events).unwrap().contains(&token));
 }
+
+#[tokio::test]
+async fn generation_metrics_are_in_admin_replay_and_history_but_absent_from_v1() {
+    let h = harness();
+    let turn = h.orchestrate("worker", "metrics", "metrics-history").await;
+    let frames = h.replay(&turn).await;
+    let metrics = frames
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("data: ")?).ok())
+        .find_map(|frame| frame.get("metrics").cloned())
+        .expect("admin terminal metrics");
+    assert!(metrics["ttft_ms"].is_number());
+    let request = Request::builder()
+        .uri("/admin/sessions/metrics-history")
+        .header("x-kotoyose-admin", "1")
+        .body(Body::empty())
+        .unwrap();
+    let response = h.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let history: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(history["turns"][0]["metrics"], metrics);
+
+    let key = h.key().await;
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/chat/completions")
+        .header("authorization", format!("Bearer {key}"))
+        .header("content-type", "application/json")
+        .header("x-kotoyose-events", "1")
+        .header("x-kotoyose-detach", "1")
+        .header("x-conversation-key", "client-metrics-history")
+        .body(Body::from(
+            json!({"model":"worker","stream":true,"messages":[{"role":"user","content":"hello"}]})
+                .to_string(),
+        ))
+        .unwrap();
+    let response = h.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let frames = std::str::from_utf8(&bytes).unwrap();
+    assert!(frames.contains("data: [DONE]"));
+    assert!(!frames.contains("\"metrics\""));
+
+    let request = Request::builder()
+        .uri("/v1/sessions/client-metrics-history")
+        .header("authorization", format!("Bearer {key}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = h.app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let history: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(history["turns"].as_array().unwrap().len(), 1);
+    assert!(history["turns"][0].get("metrics").is_none());
+}

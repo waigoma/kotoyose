@@ -484,3 +484,144 @@ async fn postgres_source_store_lists_ids_in_byte_order() {
     }
     assert_eq!(listed_ids, [upper_b, underscore_x, a]);
 }
+
+#[tokio::test]
+async fn postgres_persists_generation_metrics_on_completion_and_failure() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let repo = SessionRepository::new(pool.clone());
+    for status in [
+        "completed",
+        "failed",
+        "cancelled",
+        "stale",
+        "imported",
+        "malformed",
+        "empty",
+    ] {
+        let key = format!("metrics-{}", uuid::Uuid::new_v4());
+        let received_at =
+            chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
+        let record = InteractionRecord {
+            conversation_key: Some(key.clone()),
+            received_at,
+            ..Default::default()
+        };
+        let id = repo.record_received(record).await.unwrap();
+        assert!(
+            repo.find_by_id(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .metrics
+                .is_none()
+        );
+        for (seq, ms) in [(0, 100), (1, 600)] {
+            if status == "empty" {
+                break;
+            }
+            let payload = if status == "malformed" {
+                json!({"type":"text_delta"})
+            } else {
+                json!({"type":"text_delta","text":"abcde"})
+            };
+            repo.append_event(InteractionEventRow {
+                id: 0,
+                interaction_id: id,
+                seq,
+                ts: received_at + chrono::Duration::milliseconds(ms),
+                kind: "text_delta".into(),
+                tool_name: None,
+                summary: None,
+                payload: Some(payload),
+            })
+            .await
+            .unwrap();
+        }
+        let expected = match status {
+            "imported" | "malformed" | "empty" => serde_json::Value::Null,
+            _ => {
+                json!({"ttft_ms":100,"gen_ms":500,"tokens":3,"estimated":true,"tokens_per_second":6.0})
+            }
+        };
+        match status {
+            "completed" | "malformed" | "empty" => {
+                let metrics = repo
+                    .record_live_completion(id, "abcdeabcde", None, None, None)
+                    .await
+                    .unwrap();
+                assert_eq!(json!(metrics), expected);
+            }
+            "stale" => {
+                // 復旧対象の行だけを古くし、共有テスト DB の他の行に触れない。
+                let original = received_at - chrono::Duration::days(36500);
+                sqlx::query("UPDATE kotoyose.interactions SET received_at=$2 WHERE id=$1")
+                    .bind(id)
+                    .bind(original)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                sqlx::query("UPDATE kotoyose.interaction_events SET ts=ts-interval '36500 days' WHERE interaction_id=$1")
+                    .bind(id).execute(&pool).await.unwrap();
+                assert_eq!(
+                    repo.fail_stale_in_progress(original + chrono::Duration::seconds(2), status)
+                        .await
+                        .unwrap(),
+                    1
+                );
+            }
+            "imported" => assert!(
+                repo.record_completed(id, "imported", None, None)
+                    .await
+                    .unwrap()
+            ),
+            _ => {
+                let metrics = repo
+                    .record_failed_at(id, status, received_at + chrono::Duration::seconds(2))
+                    .await
+                    .unwrap();
+                assert_eq!(json!(metrics), expected);
+            }
+        }
+        let record = repo.find_by_id(id).await.unwrap().unwrap();
+        assert_eq!(record.tokens_out, None);
+        if matches!(status, "failed" | "cancelled" | "stale") {
+            assert_eq!(record.status, "failed");
+            assert_eq!(record.duration_ms, None);
+        } else {
+            assert_eq!(record.status, "completed");
+        }
+        assert_eq!(json!(record.metrics), expected);
+        let detail = repo
+            .get_session_detail(&key, None, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            json!(detail.interactions[0].metrics),
+            expected,
+            "{status}: session detail"
+        );
+        let (page, total) = repo
+            .list_paginated(
+                &InteractionListFilter {
+                    conversation_key: Some(key),
+                    ..Default::default()
+                },
+                10,
+                0,
+            )
+            .await
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(json!(page[0].metrics), expected, "{status}: paginated list");
+        sqlx::query("DELETE FROM kotoyose.interactions WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}

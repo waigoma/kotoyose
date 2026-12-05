@@ -297,3 +297,36 @@ test("acp_text_after_tool_starts_new_block", () => {
     assert.equal(entry.record.text, "Before\n\nAfter continued");
   }
 });
+
+test("terminal frames retain server metrics on success and cancellation", () => {
+  const metrics = { ttft_ms: 1200, gen_ms: 500, tokens: 21, estimated: true, tokens_per_second: 42 };
+  const success = makeEntry();
+  applyTurnFrame(success, {
+    id: 1,
+    data: JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], metrics }),
+  });
+  assert.deepEqual(success.record.metrics, metrics);
+
+  const cancelled = makeEntry();
+  const output = applyTurnFrame(cancelled, {
+    id: 1,
+    data: JSON.stringify({ error: { code: "cancelled", message: "Stopped" }, metrics }),
+  });
+  assert.equal(output.control, "cancelled");
+  assert.deepEqual(cancelled.record.metrics, metrics);
+
+  const restored = makeEntry();
+  assert.equal(applyTurnListItem(restored.record, { metrics }), true);
+  assert.deepEqual(restored.record.metrics, metrics);
+});
+
+test("turn list polling keeps the insights version stable for equal metrics", () => {
+  const { record } = makeEntry();
+  const metrics = { ttft_ms: 100, gen_ms: 500, tokens: 20, estimated: false, tokens_per_second: 40 };
+  assert.equal(applyTurnListItem(record, { metrics }), true);
+  const version = record.insightsVersion;
+  assert.equal(applyTurnListItem(record, { metrics: { ...metrics } }), false);
+  assert.equal(record.insightsVersion, version);
+  assert.equal(applyTurnListItem(record, { metrics: { ...metrics, estimated: true } }), true);
+  assert.equal(record.insightsVersion, version + 1);
+});

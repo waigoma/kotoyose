@@ -119,7 +119,7 @@ async fn read_rows(
         .fetch_all(executor)
         .await?
         .into_iter()
-        .map(|(value,)| Ok(serde_json::from_value(value)?))
+        .map(|(value,)| super::decode_interaction(value))
         .collect()
 }
 

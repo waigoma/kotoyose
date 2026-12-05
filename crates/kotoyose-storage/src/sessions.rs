@@ -3,15 +3,21 @@ use crate::{
     error::{Result, StorageError},
 };
 use chrono::{DateTime, Timelike, Utc};
+use kotoyose_domain::turn_metrics::TurnMetrics;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+#[path = "session_completion.rs"]
+mod session_completion;
 #[path = "session_groups.rs"]
 mod session_groups;
+#[path = "session_metrics.rs"]
+mod session_metrics;
 pub use session_groups::{SessionScope, SessionSelection, SessionSubagents};
+use session_metrics::decode_interaction;
 #[path = "resume_key.rs"]
 mod resume_key;
 pub use resume_key::ResumeKey;
@@ -38,6 +44,7 @@ pub struct InteractionRecord {
     pub completed_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
     pub duration_ms: Option<i32>,
+    pub metrics: Option<TurnMetrics>,
     pub prompt: String,
     pub response: Option<String>,
     pub prompt_chars: i32,
@@ -67,6 +74,7 @@ impl Default for InteractionRecord {
             completed_at: None,
             deleted_at: None,
             duration_ms: None,
+            metrics: None,
             prompt: String::new(),
             response: None,
             prompt_chars: 0,
@@ -189,9 +197,7 @@ impl SessionRepository {
             )
             .fetch_all(pool)
             .await?;
-            rows.into_iter()
-                .map(|(v,)| Ok(serde_json::from_value(v)?))
-                .collect()
+            rows.into_iter().map(|(v,)| decode_interaction(v)).collect()
         } else {
             Ok(self
                 .memory
@@ -206,8 +212,7 @@ impl SessionRepository {
         if let Some(pool) = self.pool.postgres() {
             let row: Option<(Value,)> = sqlx::query_as("SELECT to_jsonb(i) FROM kotoyose.interactions i WHERE id=$1 AND deleted_at IS NULL")
                 .bind(id).fetch_optional(pool).await?;
-            row.map(|(v,)| serde_json::from_value(v).map_err(StorageError::from))
-                .transpose()
+            row.map(|(v,)| decode_interaction(v)).transpose()
         } else {
             Ok(self
                 .memory
@@ -256,7 +261,7 @@ impl SessionRepository {
                 .await?;
             let rows = rows
                 .into_iter()
-                .map(|(v,)| serde_json::from_value(v).map_err(StorageError::from))
+                .map(|(v,)| decode_interaction(v))
                 .collect::<Result<Vec<InteractionRecord>>>()?;
             return Ok((rows, total as usize));
         }
@@ -366,113 +371,6 @@ impl SessionRepository {
             record.model = model.into();
             Ok(true)
         }
-    }
-
-    pub async fn record_completed(
-        &self,
-        id: i64,
-        response: &str,
-        tokens_in: Option<i32>,
-        tokens_out: Option<i32>,
-    ) -> Result<bool> {
-        self.record_completed_with_runtime(id, response, tokens_in, tokens_out, None)
-            .await
-    }
-
-    /// 完了と同時に、実行時に判明したセッション ID を保存する。None なら既存の ID を保持する。
-    pub async fn record_completed_with_runtime(
-        &self,
-        id: i64,
-        response: &str,
-        tokens_in: Option<i32>,
-        tokens_out: Option<i32>,
-        runtime_session_id: Option<&str>,
-    ) -> Result<bool> {
-        let chars: i32 = response
-            .chars()
-            .count()
-            .try_into()
-            .map_err(|_| StorageError::Invalid("response too long"))?;
-        if let Some(pool) = self.pool.postgres() {
-            Ok(sqlx::query("UPDATE kotoyose.interactions SET status='completed',response=$2,response_chars=$3,tokens_in=$4,tokens_out=$5,runtime_session_id=COALESCE($6,runtime_session_id),completed_at=now(),duration_ms=LEAST(2147483647,EXTRACT(EPOCH FROM (now()-received_at))*1000)::integer WHERE id=$1").bind(id).bind(response).bind(chars).bind(tokens_in).bind(tokens_out).bind(runtime_session_id).execute(pool).await?.rows_affected()>0)
-        } else {
-            let mut m = self.memory.lock().map_err(|_| StorageError::Lock)?;
-            Ok(m.interactions
-                .iter_mut()
-                .find(|r| r.id == id)
-                .map(|r| {
-                    r.status = "completed".into();
-                    r.response = Some(response.into());
-                    r.response_chars = Some(chars);
-                    r.tokens_in = tokens_in;
-                    r.tokens_out = tokens_out;
-                    if let Some(runtime_session_id) = runtime_session_id {
-                        r.runtime_session_id = Some(runtime_session_id.into());
-                    }
-                    r.completed_at = Some(Utc::now());
-                    r.duration_ms = Some(
-                        (Utc::now() - r.received_at)
-                            .num_milliseconds()
-                            .clamp(0, i32::MAX as i64) as i32,
-                    );
-                })
-                .is_some())
-        }
-    }
-    pub async fn record_failed(&self, id: i64, message: &str) -> Result<bool> {
-        self.record_failed_at(id, message, Utc::now()).await
-    }
-
-    /// 呼び出し側が取得した終端時刻で記録する。対象の ID が存在しなければ false を返す。
-    pub async fn record_failed_at(
-        &self,
-        id: i64,
-        message: &str,
-        finished_at: DateTime<Utc>,
-    ) -> Result<bool> {
-        if let Some(pool) = self.pool.postgres() {
-            Ok(sqlx::query("UPDATE kotoyose.interactions SET status='failed',error_message=$2,completed_at=$3 WHERE id=$1").bind(id).bind(message).bind(finished_at).execute(pool).await?.rows_affected()>0)
-        } else {
-            let mut m = self.memory.lock().map_err(|_| StorageError::Lock)?;
-            Ok(m.interactions
-                .iter_mut()
-                .find(|r| r.id == id)
-                .map(|r| {
-                    r.status = "failed".into();
-                    r.error_message = Some(message.into());
-                    r.completed_at = Some(finished_at);
-                })
-                .is_some())
-        }
-    }
-    /// `started_before` より前に受け付けた処理中の履歴を失敗にし、更新件数を返す。
-    pub async fn fail_stale_in_progress(
-        &self,
-        started_before: DateTime<Utc>,
-        reason: &str,
-    ) -> Result<u64> {
-        if let Some(pool) = self.pool.postgres() {
-            return Ok(sqlx::query(
-                "UPDATE kotoyose.interactions SET status='failed',error_message=$1,completed_at=now() WHERE status='in_progress' AND received_at < $2",
-            )
-            .bind(reason)
-            .bind(started_before)
-            .execute(pool)
-            .await?
-            .rows_affected());
-        }
-        let mut memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
-        let now = Utc::now();
-        let mut count = 0;
-        for row in &mut memory.interactions {
-            if row.status == "in_progress" && row.received_at < started_before {
-                row.status = "failed".into();
-                row.error_message = Some(reason.into());
-                row.completed_at = Some(now);
-                count += 1;
-            }
-        }
-        Ok(count)
     }
 
     pub async fn append_event(&self, event: InteractionEventRow) -> Result<i64> {
@@ -744,10 +642,7 @@ impl SessionRepository {
             let (time, id) = cursor.map(|(t, i)| (Some(t), i)).unwrap_or((None, 0));
             let rows: Vec<(Value,)> = sqlx::query_as("SELECT to_jsonb(i) FROM kotoyose.interactions i WHERE deleted_at IS NULL AND api_key_name IS NOT DISTINCT FROM $1 AND completed_at IS NOT NULL AND ($2::timestamptz IS NULL OR (completed_at,id)>($2,$3)) ORDER BY completed_at,id LIMIT $4")
                 .bind(scope).bind(time).bind(id).bind(limit.min(100) as i64).fetch_all(pool).await?;
-            return rows
-                .into_iter()
-                .map(|(v,)| serde_json::from_value(v).map_err(StorageError::from))
-                .collect();
+            return rows.into_iter().map(|(v,)| decode_interaction(v)).collect();
         }
         let mut rows: Vec<_> = self
             .records()

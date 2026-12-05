@@ -3,6 +3,7 @@
 
 import { el } from "../../core/dom.js";
 import { count } from "../../core/format.js";
+import { ESTIMATED_RATE_TITLE, formatGenerationRate, formatTtft } from "../../core/turn-metrics-model.js";
 import { contextOccupancyTone, formatCompactTokens } from "./chat-metrics.js";
 
 function pluralize(n, singular, plural) {
@@ -64,11 +65,13 @@ export function buildStatusItems(metrics) {
     },
   ];
 
-  if (metrics.tokensPerSecond !== null) {
+  const ttft = formatTtft(metrics.ttftMs);
+  const rate = formatGenerationRate(metrics.tokensPerSecond, metrics.estimated);
+  if (ttft || rate) {
     items.push({
       id: "speed",
-      text: `${metrics.tokensPerSecond.toFixed(1)} tok/s`,
-      title: "Last turn completion throughput",
+      text: [ttft, rate].filter(Boolean).join(" · "),
+      title: rate && metrics.estimated ? ESTIMATED_RATE_TITLE : "Last turn generation metrics",
       priority: "secondary",
     });
   }

@@ -64,14 +64,6 @@ test("computeTokensPerSecond enforces 0.5 s floor and handles unknown cases", ()
   assert.equal(computeTokensPerSecond({ completionTokens: 50, firstTokenAt: 1000, finishedAt: null }), null);
 });
 
-test("computeTokensPerSecond falls back to the whole turn when the answer arrives in one chunk", () => {
-  // ACP agents may stream thoughts and send the answer at the very end.
-  assert.equal(computeTokensPerSecond({ completionTokens: 100, firstTokenAt: 3900, finishedAt: 4000, startedAt: 2000 }), 50);
-  assert.equal(computeTokensPerSecond({ completionTokens: 100, firstTokenAt: null, finishedAt: 4000, startedAt: 2000 }), 50);
-  // The first-token span wins whenever it is long enough.
-  assert.equal(computeTokensPerSecond({ completionTokens: 120, firstTokenAt: 1000, finishedAt: 4000, startedAt: 0 }), 40);
-  assert.equal(computeTokensPerSecond({ completionTokens: 100, firstTokenAt: null, finishedAt: 4000, startedAt: 3800 }), null);
-});
 
 test("computeCacheHit computes ratio and hides when denominator is 0 or cache_read unknown", () => {
   const hit = computeCacheHit({ promptSum: 110, cacheReadSum: 200, cacheWriteSum: 100 });
@@ -159,6 +151,7 @@ test("computeSessionMetrics aggregates two turns with events, usage merging, and
       first_token_at: 11000,
       finished_at: 13000,
       duration_ms: 3000,
+      metrics: { ttft_ms: 1000, tokens_per_second: 20, estimated: false },
       tokens_in: 10,
       tokens_out: 40,
     },
@@ -247,4 +240,23 @@ test("history reads the context breakdown from interaction metadata", () => {
   }]);
   assert.equal(result.breakdown.rows[0].tokens, 12);
   assert.deepEqual(result.breakdown.mcpServers, ["fs"]);
+});
+
+test("server metrics supersede provisional rates including a null rate", () => {
+  const turn = { _turnRecord: {
+    status: "running",
+    firstTokenAt: Date.now() - 1000,
+    usage: { completion_tokens: 10 },
+  } };
+  assert.ok(computeSessionMetrics([turn]).tokensPerSecond > 0);
+  turn._turnRecord.metrics = { tokens_per_second: 42.3, ttft_ms: 1200, estimated: true };
+  const metrics = computeSessionMetrics([turn]);
+  assert.equal(metrics.tokensPerSecond, 42.3);
+  assert.equal(metrics.ttftMs, 1200);
+  assert.equal(metrics.estimated, true);
+  turn._turnRecord.metrics = { tokens_per_second: null };
+  assert.equal(computeSessionMetrics([turn]).tokensPerSecond, null);
+  turn._turnRecord.metrics = null;
+  turn._turnRecord.status = "completed";
+  assert.equal(computeSessionMetrics([turn]).tokensPerSecond, null);
 });

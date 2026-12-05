@@ -5,7 +5,14 @@ import { dataTable } from "../../components/list.js";
 import { emptyState } from "../../components/states.js";
 import { encodeSegment } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { durationLabel, throughputLabel, timeLabel, tokenPair } from "../../core/format.js";
+import { durationLabel, timeLabel, tokenPair } from "../../core/format.js";
+
+import { generationRateDisplay } from "../../core/turn-metrics-model.js";
+
+function throughputCell(row) {
+  const display = generationRateDisplay(row);
+  return el("span", { class: "mono small", title: display?.title }, display?.text ?? "—");
+}
 
 function executionHref(id) {
   return `#/executions/${encodeSegment(id)}`;
@@ -33,7 +40,7 @@ export function recentTable(items) {
       el("span", { class: "row-status small" }, dot(statusTone(row.status)), row.status || "—"),
       el("span", { class: "mono small" }, tokenPair(row.tokens_in, row.tokens_out, row.tokens_source)),
       el("span", { class: "mono small" }, rowDuration(row)),
-      el("span", { class: "mono small" }, throughputLabel(row)),
+      throughputCell(row),
     ]),
     { rowHref: (index) => hrefs[index] });
 }

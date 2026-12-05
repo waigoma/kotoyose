@@ -224,6 +224,7 @@ fn frame(seq: i64, event: &str, data: &str) -> Result<bytes::Bytes, Infallible> 
     Ok(bytes::Bytes::from(format!("id: {seq}\n{event}{data}")))
 }
 
+// detached の購読は管理 API 専用。クライアントの attached SSE は別経路で配信する。
 fn subscription(turn: Arc<LiveTurn>, after: i64, events: EventFrames) -> Response {
     let stream = async_stream::stream! {
         let meta = &turn.meta;
@@ -259,7 +260,16 @@ fn subscription(turn: Arc<LiveTurn>, after: i64, events: EventFrames) -> Respons
             {
                 let tag = if standard { "" } else { "event: kotoyose\n" };
                 let data = data.strip_suffix(DONE_FRAME).unwrap_or(&data);
-                let content = frame(seq, tag, data);
+                let content = if terminal
+                    && let Some(metrics) = turn.metrics.get()
+                    && let Some(payload) = data.trim().strip_prefix("data: ")
+                    && let Ok(mut payload) = serde_json::from_str::<Value>(payload)
+                {
+                    payload["metrics"] = json!(metrics);
+                    frame(seq, tag, &sse_data_line(&payload))
+                } else {
+                    frame(seq, tag, data)
+                };
                 if events == EventFrames::Extended && turn.starts_text_block(seq) {
                     // 補助フレームに ID を付けず、直後の content だけが再開カーソルを進める。
                     yield content.map(|content| {
