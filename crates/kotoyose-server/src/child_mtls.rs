@@ -225,8 +225,12 @@ async fn connection(
         .and_then(|c| c.first())
         .map(|c| hex::encode(Sha256::digest(c.as_ref())));
     let config = WebSocketConfig::default()
-        .max_message_size(Some(kotoyose_protocol::MAX_SKILL_TURN_RECORD + 4))
-        .max_frame_size(Some(kotoyose_protocol::MAX_SKILL_TURN_RECORD + 4));
+        .max_message_size(Some(
+            kotoyose_protocol::delegation_relay::MAX_RELAY_RECORD + 4,
+        ))
+        .max_frame_size(Some(
+            kotoyose_protocol::delegation_relay::MAX_RELAY_RECORD + 4,
+        ));
     let mut ws = tokio::time::timeout(
         OPEN_TIMEOUT,
         tokio_tungstenite::accept_async_with_config(tls, Some(config)),
@@ -330,6 +334,7 @@ async fn connection(
         &mut offered,
     )
     .await?;
+    let mut relays = crate::child_delegation::Connection::default();
     let mut transfer: Option<crate::child_update::Transfer> = None;
     let mut beat = tokio::time::interval(HEARTBEAT);
     beat.tick().await;
@@ -363,7 +368,14 @@ async fn connection(
                         }
                         _ => send(&mut ws, 0, "app_update_error", &json!({})).await?,
                     }
+                } else if relays.accept(&state, &name, &registration.id, &frame)? {
+                    continue;
                 } else { state.child_hub.handle_incoming_frame(&name, frame).await?; }
+            }
+            Some(reply) = relays.next() => {
+                if !state.child_hub.is_current(&name, &registration.id) { break; }
+                registry.authenticate(fingerprint.as_deref().expect("authenticated"))?;
+                send(&mut ws, 0, kotoyose_protocol::delegation_relay::RESULT, &serde_json::to_value(reply)?).await?;
             }
             frame = async { transfer.as_mut().expect("active transfer").next().await }, if transfer.is_some() => {
                 match frame {

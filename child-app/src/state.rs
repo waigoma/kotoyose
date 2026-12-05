@@ -319,6 +319,8 @@ pub struct ProviderInstallConfig {
 
 #[derive(Deserialize, Serialize)]
 pub struct Settings {
+    #[serde(default = "default_delegation_relay")]
+    pub delegation_relay: bool,
     #[serde(default = "default_home_folder_browse")]
     pub home_folder_browse: bool,
     #[serde(default = "default_idle")]
@@ -328,6 +330,10 @@ pub struct Settings {
     /// `claude_cli` と `codex_cli` を含む、この版が知らない `app.json` のキー。
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+fn default_delegation_relay() -> bool {
+    true
 }
 
 fn default_home_folder_browse() -> bool {
@@ -341,6 +347,7 @@ fn default_idle() -> u32 {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            delegation_relay: default_delegation_relay(),
             home_folder_browse: default_home_folder_browse(),
             runner_idle_seconds: default_idle(),
             provider_installs: BTreeMap::new(),

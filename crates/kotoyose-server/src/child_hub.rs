@@ -127,6 +127,7 @@ pub struct ChildHub {
     turns: Mutex<HashMap<(String, u64), TurnMailbox>>,
     codes: Mutex<HashMap<String, (String, Instant)>>,
     next: std::sync::atomic::AtomicU64,
+    pub(crate) delegation_relays: crate::child_delegation::Bindings,
     controls: Mutex<HashMap<(String, u64), Control>>,
     logins: Mutex<HashMap<(String, u64), mpsc::Sender<Frame>>>,
     /// Child ごと・ダイジェストごとの skill 転送の直列化用。
@@ -452,7 +453,7 @@ impl ChildHub {
     pub async fn dispatch_turn_with_approvals(
         self: &Arc<Self>,
         name: &str,
-        request: TurnStartRequest,
+        mut request: TurnStartRequest,
         approvals: Option<Arc<TurnApprovals>>,
         approval: TurnApproval,
     ) -> Result<TurnStream, RuntimeError> {
@@ -473,17 +474,48 @@ impl ChildHub {
             name: name.into(),
             stream,
         };
-        self.send(
-            name,
-            Frame {
+        let (outbox, relay) = {
+            let children = self.children.lock().expect("children");
+            let child = children
+                .get(name)
+                .ok_or_else(|| RuntimeError::ChildUnavailable(name.into()))?;
+            let relay = request.extra.remove("delegation").and_then(|value| {
+                child
+                    .info
+                    .as_ref()
+                    .filter(|info| {
+                        info.features
+                            .iter()
+                            .any(|f| f == kotoyose_protocol::delegation_relay::FEATURE)
+                    })
+                    .and_then(|_| {
+                        serde_json::from_value::<
+                                kotoyose_protocol::delegation_relay::TurnDelegation,
+                            >(value)
+                            .ok()
+                    })
+            });
+            let binding = relay
+                .as_ref()
+                .map(|relay| self.delegation_relays.bind(&relay.token, name, &child.id));
+            if let Some(relay) = relay {
+                request
+                    .extra
+                    .insert("delegation".into(), serde_json::to_value(relay)?);
+            }
+            (child.outbox.clone(), binding)
+        };
+        outbox
+            .send(Frame {
                 stream,
                 kind: "turn".into(),
                 payload: serde_json::to_value(request)?,
-            },
-        )
-        .await?;
+            })
+            .await
+            .map_err(|_| RuntimeError::Cancelled)?;
         Ok(Box::pin(async_stream::stream! {
             let guard = guard;
+            let _relay = relay;
             while let Some(event) = rx.recv().await {
                 let done = matches!(event, TurnEvent::Done {..} | TurnEvent::Error {..});
                 if let TurnEvent::PermissionRequest { request_id, tool_call_id, title, tool_kind } = &event {

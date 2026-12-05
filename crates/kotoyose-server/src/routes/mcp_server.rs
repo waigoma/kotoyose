@@ -4,8 +4,8 @@ mod tools;
 
 use self::tools::ToolCall;
 use crate::{
-    auth::{ApiKeyPrincipal, bearer_token, reject_foreign_origin},
-    delegation::{Caller, GRANT_PREFIX, ToolError},
+    auth::{ApiKeyPrincipal, api_key_unauthorized, bearer_token, reject_foreign_origin},
+    delegation::{Caller, GRANT_PREFIX, GrantChannel, ToolError},
     state::AppState,
 };
 use axum::{
@@ -51,13 +51,16 @@ impl FromRequestParts<Arc<AppState>> for McpCaller {
         state: &Arc<AppState>,
     ) -> Result<Self, Self::Rejection> {
         reject_foreign_origin(parts).map_err(|response| *response)?;
-        let grant = bearer_token(&parts.headers)
-            .filter(|token| token.starts_with(GRANT_PREFIX))
-            .and_then(|token| state.delegation.caller_for_token(token));
-        if let Some(grant) = grant {
-            return Ok(Self(Caller::Grant(grant)));
+        if let Some(token) =
+            bearer_token(&parts.headers).filter(|token| token.starts_with(GRANT_PREFIX))
+        {
+            return state
+                .delegation
+                .caller_for_token(token)
+                .filter(|grant| grant.channel == GrantChannel::Loopback)
+                .map(|grant| Self(Caller::Grant(grant)))
+                .ok_or_else(api_key_unauthorized);
         }
-        // 失効した、または未知の `kyd_` はここでも 401 になる (API キーとして一致しない)。
         let ApiKeyPrincipal { key, policy } =
             ApiKeyPrincipal::from_request_parts(parts, state).await?;
         Ok(Self(Caller::ApiKey {
@@ -76,7 +79,11 @@ pub(crate) async fn post(
     McpCaller(caller): McpCaller,
     body: Bytes,
 ) -> Response {
-    let Ok(message) = serde_json::from_slice::<Value>(&body) else {
+    dispatch(&state, &caller, &body).await
+}
+
+pub(crate) async fn dispatch(state: &Arc<AppState>, caller: &Caller, body: &[u8]) -> Response {
+    let Ok(message) = serde_json::from_slice::<Value>(body) else {
         return rpc_error(
             Value::Null,
             PARSE_ERROR,
@@ -105,7 +112,7 @@ pub(crate) async fn post(
         "ping" => rpc_result(id, json!({})),
         "tools/list" => rpc_result(id, json!({ "tools": tools::definitions() })),
         "tools/call" => match ToolCall::parse(&params) {
-            Ok(call) => rpc_result(id, tool_result(call.run(&state, &caller).await)),
+            Ok(call) => rpc_result(id, tool_result(call.run(state, caller).await)),
             Err(message) => rpc_error(id, INVALID_PARAMS, &message, StatusCode::OK),
         },
         _ => rpc_error(id, METHOD_NOT_FOUND, "Method not found", StatusCode::OK),

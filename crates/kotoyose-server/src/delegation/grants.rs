@@ -9,9 +9,17 @@ use std::sync::{
 /// grant のトークン接頭辞。伏せ字の対象にもする。
 pub const GRANT_PREFIX: &str = "kyd_";
 
+/// grant を提示できる MCP の経路。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GrantChannel {
+    Loopback,
+    ChildRelay,
+}
+
 /// 親 turn に結び付いた委譲の権限。owner と policy は親 turn から決め、ツール入力では受けない。
 pub struct Grant {
     pub token: String,
+    pub(crate) channel: GrantChannel,
     pub owner: String,
     pub policy: Option<ClientPolicy>,
     pub parent_alias: String,
@@ -37,12 +45,13 @@ pub struct GrantSpec {
 }
 
 impl Grant {
-    pub(super) fn issue(spec: GrantSpec) -> Option<Arc<Self>> {
+    pub(super) fn issue(spec: GrantSpec, channel: GrantChannel) -> Option<Arc<Self>> {
         if spec.origin.is_child() {
             return None;
         }
         Some(Arc::new(Self {
             token: format!("{GRANT_PREFIX}{}", uuid::Uuid::new_v4().simple()),
+            channel,
             owner: spec.owner,
             policy: spec.policy,
             parent_alias: spec.parent_alias,

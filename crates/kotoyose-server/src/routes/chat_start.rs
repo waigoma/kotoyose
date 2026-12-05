@@ -21,6 +21,7 @@ pub(super) async fn start_candidate(
         skill_trees,
         capability,
         declaration_sha256,
+        grant,
         ..
     } = prepared;
     match &alias.place {
@@ -85,7 +86,7 @@ pub(super) async fn start_candidate(
                 route["profile"] = json!(profile);
                 child_connection["profile"] = json!(profile);
             }
-            let (skills, skill_folders, extra) = child_skill_payload(
+            let (skills, skill_folders, mut extra) = child_skill_payload(
                 &state.child_hub,
                 child,
                 connection.driver,
@@ -93,6 +94,14 @@ pub(super) async fn start_candidate(
                 effective_skills_mode(connection.driver, alias.skills_mode),
             )
             .await;
+            if let Some(grant) = grant {
+                extra.insert(
+                    "delegation".into(),
+                    json!(kotoyose_protocol::delegation_relay::TurnDelegation {
+                        token: grant.token.clone(),
+                    }),
+                );
+            }
             let start = kotoyose_protocol::TurnStartRequest {
                 alias: name.to_owned(),
                 conversation_key: Some(req.conversation_key.clone()),

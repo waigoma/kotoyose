@@ -99,6 +99,11 @@ pub(super) fn resolve_turn(
         for name in refs {
             let name = name.as_str().context("invalid MCP reference")?;
             let key = name.strip_prefix("child:").unwrap_or(name);
+            if key == kotoyose_domain::delegation::RESERVED_MCP
+                && payload.get("delegation").is_some()
+            {
+                continue;
+            }
             let spec = policy
                 .mcp
                 .get(key)

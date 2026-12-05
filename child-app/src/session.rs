@@ -79,6 +79,7 @@ struct Mux<'a> {
     closing: Option<JoinHandle<()>>,
     pipe: Outbox,
     host: Outbox,
+    delegation: Option<crate::delegation_relay::Link>,
 }
 
 impl<'a> Mux<'a> {
@@ -101,6 +102,7 @@ impl<'a> Mux<'a> {
             closing: None,
             pipe: Outbox::default(),
             host,
+            delegation: None,
         }
     }
 
@@ -437,7 +439,7 @@ impl<'a> Mux<'a> {
         if self.runner.is_none() && self.closing.is_none() && !self.work.is_empty() {
             match Runner::start(
                 self.home,
-                self.idle_time,
+                self.delegation.clone(),
                 &self.pipe,
                 self.monitor,
                 self.host_fingerprint,
@@ -457,19 +459,33 @@ pub struct SessionEnd {
     pub installer: Option<update::Package>,
 }
 
-pub async fn run(
+pub(crate) struct Params<'a> {
+    pub home: &'a Path,
+    pub idle: Duration,
+    pub interval: Duration,
+    pub control: Option<&'a Control>,
+    pub applied: Changes,
+    pub delegation: Option<crate::delegation_relay::Connection>,
+}
+
+pub(crate) async fn run(
     link: (Socket, String),
-    home: &Path,
-    idle: Duration,
-    interval: Duration,
     stop: &mut watch::Receiver<bool>,
-    control: Option<&Control>,
-    applied: Changes,
+    params: Params<'_>,
 ) -> SessionEnd {
+    let Params {
+        home,
+        idle,
+        interval,
+        control,
+        applied,
+        mut delegation,
+    } = params;
     let (ws, fingerprint) = link;
     let started = Instant::now();
     let mut mux = Mux::new(home, idle);
     mux.host_fingerprint = &fingerprint;
+    mux.delegation = delegation.as_ref().map(|relay| relay.link.clone());
     mux.monitor = control.is_some();
     let mut changes = control.map(Control::changes);
     let mut seen = applied;
@@ -564,6 +580,9 @@ pub async fn run(
                 _ = async { update.expect("update control").changed().await }, if update.is_some() => {},
                 error = &mut failure => return Err(error.context("host writer stopped")?),
                 _ = sleep_until(tick) => {},
+                Some(command) = async { delegation.as_mut().expect("active relay").next().await }, if delegation.is_some() => {
+                    delegation.as_mut().expect("active relay").forward(command, &mux.host);
+                },
                 event = runner::next(mux.runner.as_mut()) => mux.runner_event(event)?,
                 // 旧 Runner の子孫を回収する間も heartbeat と host の入力を処理する。
                 result = async { mux.closing.as_mut().expect("runner cleanup task").await }, if mux.closing.is_some() => {
@@ -580,6 +599,12 @@ pub async fn run(
                                 mux.observe_changes(*changes.borrow(), applied);
                             }
                             mux.host_frame(frame)?;
+                        } else if frame.envelope.kind == kotoyose_protocol::delegation_relay::RESULT {
+                            if let Some(relay) = &mut delegation
+                                && relay.reply(&frame).is_err()
+                            {
+                                tracing::warn!("invalid delegation relay response");
+                            }
                         } else if frame.envelope.kind == "heartbeat" {
                             receive_by = Instant::now() + interval * 3;
                         } else if frame.envelope.kind == "host_mcp_catalog" {

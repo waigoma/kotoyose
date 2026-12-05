@@ -133,7 +133,7 @@ pub(super) fn wrap(command: Vec<String>) -> Result<Vec<String>> {
             ))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
-    let exe = std::env::current_exe()?.with_file_name("kotoyose-child-app.exe");
+    let exe = crate::child_app_executable()?;
     ensure!(exe.is_file(), "ACP launcher is missing");
     let mut wrapped = vec![
         exe.to_string_lossy().into_owned(),

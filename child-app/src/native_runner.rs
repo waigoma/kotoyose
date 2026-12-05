@@ -79,6 +79,7 @@ pub(crate) async fn serve(
     pipe: Outbox,
     sender: mpsc::Sender<Event>,
     fingerprint: String,
+    delegation: Option<crate::delegation_relay::Link>,
 ) {
     let registry = Arc::new(ApprovalRegistry::default());
     let runtime = Arc::new(RuntimeDispatcher::default());
@@ -142,8 +143,9 @@ pub(crate) async fn serve(
                 let registry = registry.clone();
                 let runtime = runtime.clone();
                 let transfers = transfers.clone();
+                let delegation = delegation.clone();
                 tasks.spawn_local(async move {
-                    let work = execute(&home, &fingerprint, &frame, &sender, registry, runtime, transfers, inputs);
+                    let work = execute(&home, &fingerprint, &frame, &sender, registry, runtime, transfers, inputs, delegation.as_ref());
                     let result = tokio::select! {
                         _ = stopped => {
                             if operation == Operation::Login {
@@ -200,6 +202,7 @@ async fn execute(
     runtime: Arc<RuntimeDispatcher>,
     transfers: Arc<skill_cache::Transfers>,
     inputs: mpsc::Receiver<String>,
+    delegation: Option<&crate::delegation_relay::Link>,
 ) -> Result<()> {
     let policy = policy(home)?;
     let payload = frame.payload()?;
@@ -209,6 +212,21 @@ async fn execute(
             login::run(home, fingerprint, &policy, &payload, sender, id, inputs).await
         }
         Some(Operation::Turn) => {
+            let mut payload = payload;
+            if payload.get("delegation").is_some()
+                && (delegation.is_none() || !crate::state::settings(home)?.delegation_relay)
+            {
+                payload
+                    .as_object_mut()
+                    .expect("frame payload object")
+                    .remove("delegation");
+                static REPORTED: std::sync::Once = std::sync::Once::new();
+                REPORTED.call_once(|| {
+                    tracing::info!(
+                        "ignoring delegation payload while relay is unavailable or disabled"
+                    )
+                });
+            }
             let (driver, mut request) = resolve_turn(home, fingerprint, &policy, &payload)?;
             if payload["conversation_key"]
                 .as_str()
@@ -222,6 +240,16 @@ async fn execute(
                 format!("{fingerprint}:{id}"),
                 &payload["preset"],
             )?));
+            let relay = if payload.get("delegation").is_some() {
+                delegation
+                    .context("delegation relay is unavailable")?
+                    .register(&payload)?
+            } else {
+                None
+            };
+            if let Some(relay) = &relay {
+                relay.inject(&mut request.mcps);
+            }
             let mut stream = runtime.run_with_driver(driver.as_ref(), request).await?;
             let mut terminal = false;
             let mut text = String::new();

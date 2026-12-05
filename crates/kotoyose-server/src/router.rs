@@ -89,7 +89,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/admin/machine", get(admin_api::machine))
         .route(
             "/v1/mcp",
-            post(mcp_server::post).get(mcp_server::method_not_allowed),
+            post(mcp_server::post)
+                .get(mcp_server::method_not_allowed)
+                .layer(DefaultBodyLimit::max(
+                    kotoyose_protocol::delegation_relay::MAX_BODY,
+                )),
         )
         .route("/v1/chat/completions", post(chat::client))
         .route("/admin/chat/completions", post(chat::admin))

@@ -118,6 +118,7 @@ async fn start(home: &Path) -> (Outbox, mpsc::Receiver<Event>, tokio::task::Join
         pipe.clone(),
         sender,
         "ab".repeat(32),
+        None,
     ));
     assert_eq!(next(&mut events).await.envelope.kind, "runner_ready");
     pipe.enable_data(true);
@@ -370,9 +371,13 @@ async fn native_hello_and_runner_work_without_a_python_bundle() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let home = setup();
-            let hello = crate::link::hello_frame(home.path(), &"ab".repeat(32))
-                .await
-                .unwrap();
+            let hello = crate::link::hello_frame(
+                home.path(),
+                &"ab".repeat(32),
+                crate::delegation_relay::Availability::Available,
+            )
+            .await
+            .unwrap();
             let payload = hello.payload().unwrap();
             assert_eq!(payload["version"], env!("CARGO_PKG_VERSION"));
             assert_eq!(payload["platform"], crate::declarations::platform_key());
@@ -389,6 +394,7 @@ async fn native_hello_and_runner_work_without_a_python_bundle() {
                 "skill-folders/1",
                 "skill-cache/1",
                 "home-folders/1",
+                kotoyose_protocol::delegation_relay::FEATURE,
             ] {
                 assert!(
                     payload["features"]
@@ -398,15 +404,45 @@ async fn native_hello_and_runner_work_without_a_python_bundle() {
                 );
             }
             assert_eq!(payload["session_import_sources"], json!(["claude"]));
-            let pipe = Outbox::default();
-            let mut runner = crate::runner::Runner::start(
+            let unavailable = crate::link::hello_frame(
                 home.path(),
-                Duration::from_secs(30),
-                &pipe,
-                false,
                 &"ab".repeat(32),
+                crate::delegation_relay::Availability::Unavailable,
+            )
+            .await
+            .unwrap()
+            .payload()
+            .unwrap();
+            assert!(
+                !unavailable["features"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(kotoyose_protocol::delegation_relay::FEATURE))
+            );
+            std::fs::write(
+                home.path().join("app.json"),
+                r#"{"delegation_relay":false}"#,
             )
             .unwrap();
+            let disabled = crate::link::hello_frame(
+                home.path(),
+                &"ab".repeat(32),
+                crate::delegation_relay::Availability::Available,
+            )
+            .await
+            .unwrap()
+            .payload()
+            .unwrap();
+            assert!(
+                !disabled["features"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(kotoyose_protocol::delegation_relay::FEATURE))
+            );
+            let pipe = Outbox::default();
+            let mut runner =
+                crate::runner::Runner::start(home.path(), None, &pipe, false, &"ab".repeat(32))
+                    .unwrap();
             let ready = next(&mut runner.events).await;
             runner.ready(&ready, &pipe).unwrap();
             let mut payload = turn(home.path());
@@ -679,11 +715,15 @@ async fn approved_windows_providers_are_advertised_in_hello() {
         declarations::approve(home.path(), &row.id, &row.sha256, "unrestricted", true).unwrap();
         install_artifact(home.path(), &"ab".repeat(32), &row.id, &row.sha256, bytes).unwrap();
     }
-    let hello = crate::link::hello_frame(home.path(), &"ab".repeat(32))
-        .await
-        .unwrap()
-        .payload()
-        .unwrap();
+    let hello = crate::link::hello_frame(
+        home.path(),
+        &"ab".repeat(32),
+        crate::delegation_relay::Availability::Available,
+    )
+    .await
+    .unwrap()
+    .payload()
+    .unwrap();
     let providers = hello["providers"].as_array().unwrap();
     for id in ["grok-build", "cursor-cli", "agy-cli"] {
         assert!(hello["adapters"].as_array().unwrap().contains(&json!(id)));
@@ -725,11 +765,15 @@ async fn declaration_store_preview_and_legacy_install_are_advertised() {
         declarations::advertised(home.path())[0]["provider"],
         "fake-cli"
     );
-    let hello = crate::link::hello_frame(home.path(), &"ab".repeat(32))
-        .await
-        .unwrap()
-        .payload()
-        .unwrap();
+    let hello = crate::link::hello_frame(
+        home.path(),
+        &"ab".repeat(32),
+        crate::delegation_relay::Availability::Available,
+    )
+    .await
+    .unwrap()
+    .payload()
+    .unwrap();
     assert!(
         hello["adapters"]
             .as_array()
@@ -818,3 +862,114 @@ fn quota_requires_pinned_command_and_allowed_adapter() {
 
 #[path = "installer_tests.rs"]
 mod installer_tests;
+
+#[test]
+fn resolve_turn_skips_reserved_policy_mcp_for_delegation() {
+    let home = setup();
+    write_policy(
+        home.path(),
+        json!({"mcp":{"kotoyose":{"type":"stdio","command":"fixture","args":[]}}}),
+    );
+    let policy = policy(home.path()).unwrap();
+    let mut payload = turn(home.path());
+    payload["preset"]["mcp_refs"] = json!(["child:kotoyose"]);
+    let (_, ordinary) = resolve_turn(home.path(), "host", &policy, &payload).unwrap();
+    assert!(ordinary.mcps.contains_key("kotoyose"));
+    payload["delegation"] = json!({"token":"kyd_fixture"});
+    let (_, relayed) = resolve_turn(home.path(), "host", &policy, &payload).unwrap();
+    assert!(relayed.mcps.is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn execute_registers_and_injects_relay_only_when_enabled() {
+    let listener = crate::delegation_relay::Listener::start().await.unwrap();
+    for setting in ["{}", r#"{"delegation_relay":false}"#] {
+        let home = setup();
+        std::fs::write(home.path().join("app.json"), setting).unwrap();
+        let marker = home.path().join("session-new");
+        let script = format!(
+            r#"#!/bin/sh
+IFS= read -r init
+printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"mcpCapabilities":{{"http":true}}}}}}}}'
+IFS= read -r new
+printf '%s' "$new" > '{}.tmp'
+mv '{}.tmp' '{}'
+printf '%s\n' '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s","models":{{"availableModels":[{{"modelId":"m"}}]}}}}}}'
+IFS= read -r model
+printf '%s\n' '{{"jsonrpc":"2.0","id":3,"result":{{}}}}'
+IFS= read -r prompt
+sleep 30
+"#,
+            marker.display(),
+            marker.display(),
+            marker.display()
+        );
+        let sha = approved_cli(home.path(), script.as_bytes());
+        let mut payload = turn(home.path());
+        payload["route"] = json!({"driver":"cli.acp","profile":"fake-cli","model":"m"});
+        payload["declaration_sha256"] = json!(sha);
+        payload["delegation"] = json!({"token":"kyd_fixture"});
+        let frame = Frame::new(2, "turn", payload);
+        let mut connection = listener.connect();
+        let link = connection.link.clone();
+        let (sender, _events) = mpsc::channel(4);
+        let (_input, inputs) = mpsc::channel(4);
+        let fingerprint = "ab".repeat(32);
+        let work = execute(
+            home.path(),
+            &fingerprint,
+            &frame,
+            &sender,
+            Arc::new(ApprovalRegistry::default()),
+            Arc::new(RuntimeDispatcher::default()),
+            Arc::new(skill_cache::Transfers::default()),
+            inputs,
+            Some(&link),
+        );
+        let mut work = Box::pin(work);
+        tokio::select! {
+            result = &mut work => panic!("turn stopped before launching ACP: {result:?}"),
+            _ = tokio::time::timeout(Duration::from_secs(5), async {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }) => assert!(marker.exists()),
+        }
+        let message: Value = serde_json::from_slice(&std::fs::read(marker).unwrap()).unwrap();
+        let mcps = message["params"]["mcpServers"].as_array().unwrap();
+        if setting == "{}" {
+            assert_eq!(mcps[0]["name"], "kotoyose");
+            assert_eq!(mcps[0]["headers"][0]["value"], "Bearer kyd_fixture");
+            let url = mcps[0]["url"].as_str().unwrap();
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let http = client
+                .post(url)
+                .timeout(Duration::from_secs(5))
+                .bearer_auth("kyd_fixture")
+                .send();
+            let command = tokio::select! {
+                result = &mut work => panic!("turn stopped before relay request: {result:?}"),
+                result = http => panic!("active token was rejected: {:?}", result.unwrap().status()),
+                command = connection.next() => command.unwrap(),
+            };
+            assert!(matches!(
+                command,
+                crate::delegation_relay::Command::Request(..)
+            ));
+            drop(work);
+            assert_eq!(
+                client
+                    .post(url)
+                    .bearer_auth("kyd_fixture")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                401
+            );
+        } else {
+            assert!(mcps.is_empty());
+        }
+    }
+}

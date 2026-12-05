@@ -93,7 +93,7 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Frame, FrameError> {
         return Err(FrameError::Length);
     }
     let len = u32::from_be_bytes(bytes[..4].try_into().expect("4 byte prefix")) as usize;
-    if !(1..=MAX_SKILL_TURN_RECORD).contains(&len) || bytes.len() != 4 + len {
+    if !(1..=crate::delegation_relay::MAX_RELAY_RECORD).contains(&len) || bytes.len() != 4 + len {
         return Err(FrameError::Length);
     }
     let text = std::str::from_utf8(&bytes[4..]).map_err(|_| FrameError::Json)?;
@@ -122,7 +122,9 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Frame, FrameError> {
 }
 
 fn check_body_len(kind: &str, payload: &Value, len: usize) -> Result<(), FrameError> {
-    let limit = if kind == "turn" && payload.get("skill_folders").is_some_and(Value::is_array) {
+    let limit = if crate::delegation_relay::carries_body(kind) {
+        crate::delegation_relay::MAX_RELAY_RECORD
+    } else if kind == "turn" && payload.get("skill_folders").is_some_and(Value::is_array) {
         MAX_SKILL_TURN_RECORD
     } else {
         MAX_RECORD

@@ -43,7 +43,7 @@ pub struct Runner {
 impl Runner {
     pub fn start(
         home: &Path,
-        _idle: Duration,
+        delegation: Option<crate::delegation_relay::Link>,
         pipe: &Outbox,
         monitor: bool,
         host_fingerprint: &str,
@@ -55,7 +55,7 @@ impl Runner {
         let fingerprint = host_fingerprint.to_owned();
         let task_home = home.clone();
         let reader = tokio::task::spawn_local(async move {
-            crate::native_runner::serve(task_home, pipe, sender, fingerprint).await;
+            crate::native_runner::serve(task_home, pipe, sender, fingerprint, delegation).await;
         });
         if monitor {
             local_log::record(&home, LogEvent::RunnerStart(std::process::id()));

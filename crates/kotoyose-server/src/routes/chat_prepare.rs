@@ -204,20 +204,34 @@ pub(super) async fn prepare_candidate(
     let mut issued = None;
     // orchestrator には、この turn 1 件に限る grant を持つ `kotoyose` MCP を渡す。
     // token は CLI が設定を表示しても出力に残らないよう、伏せ字の対象にも加える。
-    if let Some(url) = state.self_url()
-        && super::chat_delegation::orchestrates(alias, &execution.origin, *delivery, restricted)
-        && let Some(grant) = execution.grants.issue(GrantSpec {
-            owner: owner.clone(),
-            policy: execution.policy.clone(),
-            parent_alias: name.to_owned(),
-            parent_conversation_key: conversation.to_owned(),
-            approvals: approvals.is_some(),
-            parent_compose: super::chat_delegation::parent_compose(execution, name),
-            origin: execution.origin.clone(),
-        })
+    use super::chat_delegation::{OrchestratorSite, orchestrator_site};
+    let site = orchestrator_site(
+        state,
+        alias,
+        &execution.origin,
+        *delivery,
+        !connection.data_policy.allows_capabilities(),
+    );
+    if let Some(channel) = site.channel()
+        && let Some(grant) = execution.grants.issue(
+            GrantSpec {
+                owner: owner.clone(),
+                policy: execution.policy.clone(),
+                parent_alias: name.to_owned(),
+                parent_conversation_key: conversation.to_owned(),
+                approvals: approvals.is_some(),
+                parent_compose: super::chat_delegation::parent_compose(execution, name),
+                origin: execution.origin.clone(),
+            },
+            channel,
+        )
     {
-        let (key, server) = super::chat_delegation::mcp_entry(url, &grant);
-        mcps.insert(key, server);
+        if let OrchestratorSite::Host = site
+            && let Some(url) = state.self_url()
+        {
+            let (key, server) = super::chat_delegation::mcp_entry(url, &grant);
+            mcps.insert(key, server);
+        }
         output_secrets.push(grant.token.clone());
         issued = Some(grant);
     }

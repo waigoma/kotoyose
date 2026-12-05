@@ -13,6 +13,7 @@ mod policy;
 mod tray;
 mod web;
 
+mod delegation_relay;
 mod enrollment;
 mod frame;
 mod host_mcp;
@@ -124,10 +125,18 @@ fn watch_stop() -> (watch::Sender<bool>, watch::Receiver<bool>) {
     (stop, stopping)
 }
 
+fn child_app_executable() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    #[cfg(windows)]
+    let exe = exe.with_file_name("kotoyose-child-app.exe");
+    Ok(exe)
+}
+
 async fn run(
     home: &Path,
     stopping: &mut watch::Receiver<bool>,
     monitor: &Control,
+    relay: Option<&delegation_relay::Listener>,
 ) -> Result<Option<update::Package>> {
     let mut changes = Some(monitor.changes());
     let mut backoff = Backoff::new();
@@ -143,7 +152,7 @@ async fn run(
             enrollment::recover(home).await?;
             let host = state::Host::load(home).map_err(link::invalid_state)?;
             let identity = Identity::load(home).map_err(link::invalid_state)?;
-            let hello = link::hello_frame(home, &host.fingerprint)
+            let hello = link::hello_frame(home, &host.fingerprint, relay.into())
                 .await
                 .map_err(link::invalid_state)?;
             let (ws, interval) = link::hello(&host, identity, hello).await?;
@@ -156,8 +165,19 @@ async fn run(
             Ok((ws, interval, idle)) => {
                 tracing::info!("connected to host");
                 monitor.connection(home, Connection::Connected, None);
-                let ended =
-                    session::run(ws, home, idle, interval, stopping, Some(monitor), applied).await;
+                let ended = session::run(
+                    ws,
+                    stopping,
+                    session::Params {
+                        home,
+                        idle,
+                        interval,
+                        control: Some(monitor),
+                        applied,
+                        delegation: relay.map(delegation_relay::Listener::connect),
+                    },
+                )
+                .await;
                 control::current(&mut changes);
                 backoff.session_ended(ended.uptime);
                 if ended.reconnect {
@@ -201,6 +221,7 @@ async fn run(
 }
 
 enum Command {
+    McpBridge,
     Enroll { code: String, name: String },
     Run { no_tray: bool },
     Ui,
@@ -229,6 +250,7 @@ fn arguments(args: &[OsString]) -> Result<Option<Command>> {
             Ok(None)
         }
         [] => Ok(Some(Command::Run { no_tray: false })),
+        [command] if command == "mcp-bridge" => Ok(Some(Command::McpBridge)),
         [command] if command == "ui" => Ok(Some(Command::Ui)),
         [command] if command == "quit" => Ok(Some(Command::Quit)),
         [command] if command == "run" => Ok(Some(Command::Run { no_tray: false })),
@@ -275,6 +297,9 @@ fn arguments(args: &[OsString]) -> Result<Option<Command>> {
 }
 
 async fn entry(command: Command) -> Result<()> {
+    if matches!(command, Command::McpBridge) {
+        return Ok(kotoyose_runtime::mcp_bridge::run_from_env().await?);
+    }
     if let Command::Autostart(action) = command {
         #[cfg(windows)]
         {
@@ -329,7 +354,11 @@ async fn entry(command: Command) -> Result<()> {
         }
         Command::Ui => return run_terminal(home, stop, stopping, desktop::Mode::Preview).await,
         Command::Enroll { code, name } => (code, name),
-        Command::Status | Command::Quit | Command::Autostart(_) | Command::Repair { .. } => {
+        Command::Status
+        | Command::Quit
+        | Command::Autostart(_)
+        | Command::Repair { .. }
+        | Command::McpBridge => {
             unreachable!()
         }
     };

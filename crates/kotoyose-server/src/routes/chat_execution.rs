@@ -453,7 +453,7 @@ impl Candidate {
         let timeout = std::time::Duration::from_secs(prepared.request.timeout_seconds);
         let secrets = std::mem::take(&mut prepared.output_secrets);
         // 起動に失敗した (または別の候補へ移る) 候補の grant は、親 turn を待たずに失効させる。
-        let unused_grant = UnusedGrant(prepared.grant.take().map(|grant| (state.clone(), grant)));
+        let unused_grant = UnusedGrant(prepared.grant.clone().map(|grant| (state.clone(), grant)));
         let cooldown_seconds = execution
             .combo
             .as_ref()

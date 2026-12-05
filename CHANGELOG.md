@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 対応する Child で動くチャットから、既存の Child 接続を経由してエージェントへ作業を委譲できるようにしました。
 - CI の checkout と setup-node を Node 24 対応版へ更新し、Child の ACP キャンセルテストの競合を解消しました。
 - Child 上の接続を設定するとき、Browse… で Child ユーザーのホーム配下のフォルダを選べるようにしました。
 

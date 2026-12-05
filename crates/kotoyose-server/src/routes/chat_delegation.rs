@@ -5,7 +5,8 @@ use super::{
     chat_turn::TurnOrigin,
 };
 use crate::{
-    delegation::{Delegation, Grant, GrantSpec},
+    delegation::{Delegation, Grant, GrantChannel, GrantSpec},
+    state::AppState,
     turns::LiveTurn,
 };
 use kotoyose_domain::{
@@ -17,17 +18,58 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-/// turn が委譲の呼び出し元になれるか。委譲先か team を持ち、Host で動き (bwrap は host の
-/// ネットワークを共有する)、孫を作らない (深さ 1) 直接の turn で、`LiveTurn` を持つ detached だけ。
-/// 子機の orchestrator は v2.3 で扱う。
-pub(super) fn orchestrates(
+#[derive(Clone, Copy)]
+pub(super) enum OrchestratorSite {
+    Host,
+    ChildRelay,
+    Unsupported,
+}
+
+impl OrchestratorSite {
+    pub(super) fn channel(self) -> Option<GrantChannel> {
+        match self {
+            Self::Host => Some(GrantChannel::Loopback),
+            Self::ChildRelay => Some(GrantChannel::ChildRelay),
+            Self::Unsupported => None,
+        }
+    }
+}
+
+pub(super) fn orchestrator_site(
+    state: &AppState,
     alias: &Alias,
     origin: &TurnOrigin,
     delivery: Delivery,
     restricted: bool,
-) -> bool {
+) -> OrchestratorSite {
+    if !orchestrates(alias, origin, delivery, restricted) {
+        return OrchestratorSite::Unsupported;
+    }
+    match &alias.place {
+        Placement::Child(child) => match state
+            .child_hub
+            .child_feature(child, kotoyose_protocol::delegation_relay::FEATURE)
+        {
+            crate::child_hub::ChildFeature::Supported => OrchestratorSite::ChildRelay,
+            crate::child_hub::ChildFeature::Unsupported => {
+                if super::chat_start::first_report(
+                    child,
+                    kotoyose_protocol::delegation_relay::FEATURE,
+                ) {
+                    tracing::info!(%child, "Child delegation relay unavailable; running without delegation");
+                }
+                OrchestratorSite::Unsupported
+            }
+            crate::child_hub::ChildFeature::Offline => OrchestratorSite::Unsupported,
+        },
+        _ if state.self_url().is_some() => OrchestratorSite::Host,
+        _ => OrchestratorSite::Unsupported,
+    }
+}
+
+/// 深さ 1 を守り、LiveTurn を持つ直接の turn にだけ委譲を許す。
+fn orchestrates(alias: &Alias, origin: &TurnOrigin, delivery: Delivery, restricted: bool) -> bool {
     (!alias.delegates.is_empty() || alias.team.is_some())
-        && !matches!(alias.place, Placement::Child(_))
         && !origin.is_child()
         && delivery == Delivery::Detached
         && !restricted
@@ -110,8 +152,8 @@ impl TurnGrants {
     }
 
     /// 子 turn には発行しない (`None`)。親が決まっていれば、すぐ結び付ける。
-    pub(super) fn issue(&self, spec: GrantSpec) -> Option<Arc<Grant>> {
-        let grant = self.service.issue(spec)?;
+    pub(super) fn issue(&self, spec: GrantSpec, channel: GrantChannel) -> Option<Arc<Grant>> {
+        let grant = self.service.issue_via(spec, channel)?;
         match &mut *self.binding.lock().unwrap() {
             Binding::Waiting(waiting) => waiting.push(grant.clone()),
             Binding::Bound(parent) => match parent.upgrade() {
@@ -175,70 +217,39 @@ mod tests {
     }
 
     #[test]
-    fn only_direct_detached_host_orchestrators_get_the_mcp() {
-        let direct = TurnOrigin::Direct;
-        assert!(orchestrates(
-            &orchestrator(),
-            &direct,
-            Delivery::Detached,
-            false
-        ));
-        assert!(!orchestrates(
-            &Alias::default(),
-            &direct,
-            Delivery::Detached,
-            false
-        ));
-        let team = Alias {
-            team: Some(kotoyose_domain::TeamFrame {
-                models: Vec::new(),
-                toolsets: Vec::new(),
-                places: Vec::new(),
-                max_approval: kotoyose_domain::approval::DEFAULT_PRESET,
-            }),
-            ..Default::default()
-        };
-        assert!(orchestrates(&team, &direct, Delivery::Detached, false));
-        let on_child = Alias {
-            place: Placement::Child("gpu".into()),
-            ..orchestrator()
-        };
-        assert!(!orchestrates(&on_child, &direct, Delivery::Detached, false));
-        let isolated = Alias {
-            place: Placement::Isolated,
-            ..orchestrator()
-        };
-        assert!(orchestrates(&isolated, &direct, Delivery::Detached, false));
-        assert!(!orchestrates(
-            &orchestrator(),
-            &direct,
-            Delivery::Attached,
-            false
-        ));
-        assert!(!orchestrates(
-            &orchestrator(),
-            &direct,
-            Delivery::Detached,
-            true
-        ));
-        let child = TurnOrigin::Delegated(crate::routes::chat_turn::DelegatedFrom {
+    fn orchestrator_decision_table() {
+        use Delivery::*;
+        use OrchestratorSite::*;
+        let delegated = TurnOrigin::Delegated(crate::routes::chat_turn::DelegatedFrom {
             parent_conversation_key: "p".into(),
             parent_turn_id: "t".into(),
             parent_alias: "boss".into(),
         });
-        assert!(!orchestrates(
-            &orchestrator(),
-            &child,
-            Delivery::Detached,
-            false
-        ));
+        let direct = TurnOrigin::Direct;
+        for (site, origin, delivery, restricted, expected) in [
+            (Host, &direct, Detached, false, true),
+            (ChildRelay, &direct, Detached, false, true),
+            (Unsupported, &direct, Detached, false, false),
+            (ChildRelay, &delegated, Detached, false, false),
+            (ChildRelay, &direct, Detached, true, false),
+            (Host, &direct, Attached, false, false),
+        ] {
+            assert_eq!(
+                orchestrates(&orchestrator(), origin, delivery, restricted)
+                    && site.channel().is_some(),
+                expected
+            );
+        }
+        assert!(!orchestrates(&Alias::default(), &direct, Detached, false));
     }
 
     #[tokio::test]
     async fn a_dropped_run_revokes_grants_that_never_found_a_parent() {
         let service = Arc::new(Delegation::default());
         let grants = TurnGrants::new(service.clone());
-        let grant = grants.issue(spec(TurnOrigin::Direct)).unwrap();
+        let grant = grants
+            .issue(spec(TurnOrigin::Direct), GrantChannel::Loopback)
+            .unwrap();
         assert!(service.caller_for_token(&grant.token).is_some());
         drop(grants);
         assert!(service.caller_for_token(&grant.token).is_none());
@@ -269,10 +280,14 @@ mod tests {
             },
         );
         let grants = TurnGrants::new(service.clone());
-        let early = grants.issue(spec(TurnOrigin::Direct)).unwrap();
+        let early = grants
+            .issue(spec(TurnOrigin::Direct), GrantChannel::Loopback)
+            .unwrap();
         grants.bind(&parent);
         // 結び付いた後に発行した grant (pool の後続候補) もすぐ親に結び付く。
-        let late = grants.issue(spec(TurnOrigin::Direct)).unwrap();
+        let late = grants
+            .issue(spec(TurnOrigin::Direct), GrantChannel::Loopback)
+            .unwrap();
         drop(grants);
         parent.wait_end().await;
         for grant in [&early, &late] {
@@ -290,6 +305,6 @@ mod tests {
             parent_alias: "boss".into(),
         });
         let grants = TurnGrants::new(service);
-        assert!(grants.issue(spec(child)).is_none());
+        assert!(grants.issue(spec(child), GrantChannel::Loopback).is_none());
     }
 }

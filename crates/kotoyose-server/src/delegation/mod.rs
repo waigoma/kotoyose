@@ -9,6 +9,8 @@ mod tasks;
 pub use grants::{Caller, GRANT_PREFIX, Grant, GrantSpec};
 pub use tasks::TaskStatus;
 
+pub(crate) use grants::GrantChannel;
+
 use self::{
     grants::Scope,
     locks::{LockGuard, LockKey, Locks},
@@ -80,7 +82,11 @@ pub struct Delegation {
 impl Delegation {
     /// 親 turn から決まる値で grant を発行する。委譲された子 turn には発行せず `None`。
     pub fn issue(&self, spec: GrantSpec) -> Option<Arc<Grant>> {
-        let grant = Grant::issue(spec)?;
+        self.issue_via(spec, GrantChannel::Loopback)
+    }
+
+    pub(crate) fn issue_via(&self, spec: GrantSpec, channel: GrantChannel) -> Option<Arc<Grant>> {
+        let grant = Grant::issue(spec, channel)?;
         self.grants
             .lock()
             .unwrap()

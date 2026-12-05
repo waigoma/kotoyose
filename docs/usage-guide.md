@@ -511,12 +511,12 @@ toolsets:
 
 **起動と組み込み**
 
-HTTP MCP に対応していない ACP エージェントは、ホスト実行 (`place: host`) で組み込みの stdio ブリッジを通じて委譲 MCP に接続します。隔離実行では HTTP MCP 対応が必要です。
+HTTP MCP に対応していない ACP エージェントは、ホスト実行 (`place: host`) で組み込みの stdio ブリッジを通じて委譲 MCP に接続します。Child 実行では `kotoyose-child-app mcp-bridge` が Child 内の委譲リレーにつなぎます。隔離実行では HTTP MCP 対応が必要です。
 
 alias に `delegates` か `team` があると、デタッチ実行 (Console の Chat) の turn に、サーバーが `kotoyose` という MCP を自動で足します。`mcp_refs` に書く必要はなく、`config.mcps` に `kotoyose` を定義することはできません (予約された名前です)。足さない場合は次のとおりです。
 
 - 接続したままの `/v1/chat/completions` の turn には、`kotoyose` の MCP は付きません。エラーにはならず、通常のチャットとして動きます。
-- Child の place の orchestrator は対象外です (v2.3 で扱います)。
+- Child の place でも、Child アプリを委譲リレー対応版に更新すれば orchestrator を使えます。委譲は既存の Child 接続を経由して Host で処理します。Child の `app.json` で `"delegation_relay": false` を設定して再接続すると無効になります。未対応または無効の場合は通常のチャットとして動きます。
 - 子に渡さないので、孫への委譲はありません。
 - URL は `http://127.0.0.1:<PORT>/v1/mcp` です。サーバーが `0.0.0.0`・`::`・ループバックに bind しているときは `127.0.0.1` を使います。`[::1]` だけに bind すると、この URL には届かないので、IPv4 のループバックも待ち受けてください。
 

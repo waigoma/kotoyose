@@ -29,7 +29,7 @@ use x509_parser::prelude::{FromDer, X509Certificate};
 
 use crate::{
     VERSION,
-    frame::{Frame, MAX_SKILL_TURN_RECORD, write_timeout},
+    frame::{Frame, write_timeout},
     state::{self, Host},
 };
 
@@ -401,9 +401,9 @@ pub async fn connect(
         let settings = WebSocketConfig::default()
             .read_buffer_size(4096)
             .write_buffer_size(4096)
-            .max_write_buffer_size(MAX_SKILL_TURN_RECORD + 32768)
-            .max_message_size(Some(MAX_SKILL_TURN_RECORD))
-            .max_frame_size(Some(MAX_SKILL_TURN_RECORD));
+            .max_write_buffer_size(kotoyose_protocol::delegation_relay::MAX_RELAY_RECORD + 32768)
+            .max_message_size(Some(kotoyose_protocol::delegation_relay::MAX_RELAY_RECORD))
+            .max_frame_size(Some(kotoyose_protocol::delegation_relay::MAX_RELAY_RECORD));
         let (ws, _) = client_async_with_config(
             format!("wss://{}/", address_text.trim()),
             tls,
@@ -471,10 +471,19 @@ fn workspace_policy_report(catalog: &state::Catalog) -> Option<serde_json::Value
 }
 
 /// Build a hello from the current local policy, including its bounded workspace report.
-pub async fn hello_frame(home: &Path, host_fingerprint: &str) -> Result<Frame> {
+pub(crate) async fn hello_frame(
+    home: &Path,
+    host_fingerprint: &str,
+    relay: crate::delegation_relay::Availability,
+) -> Result<Frame> {
     let catalog = state::catalog(home).await?;
     let platform = crate::declarations::platform_key();
-    let features = crate::native_runner::features(&platform, crate::update::can_update());
+    let mut features = crate::native_runner::features(&platform, crate::update::can_update());
+    if matches!(relay, crate::delegation_relay::Availability::Available)
+        && state::settings(home)?.delegation_relay
+    {
+        features.push(kotoyose_protocol::delegation_relay::FEATURE);
+    }
     let mut body = json!({
         "protocol":2, "version":VERSION, "adapters":catalog.adapters, "mcp":catalog.mcp,
         "features":features, "platform":platform, "build_id":crate::update::build_id(),

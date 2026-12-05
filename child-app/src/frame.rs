@@ -47,7 +47,7 @@ pub struct Frame {
 impl Frame {
     pub fn parse(body: String) -> Result<Self> {
         ensure!(
-            (1..=MAX_SKILL_TURN_RECORD).contains(&body.len()),
+            (1..=kotoyose_protocol::delegation_relay::MAX_RELAY_RECORD).contains(&body.len()),
             "invalid frame length"
         );
         let incoming: Incoming<'_> = serde_json::from_str(&body)?;
@@ -57,12 +57,14 @@ impl Frame {
         );
         if body.len() > MAX_RECORD {
             ensure!(
-                incoming.kind == "turn"
-                    && incoming.payload.is_some_and(|raw| {
-                        serde_json::from_str::<Value>(raw.get()).is_ok_and(|payload| {
-                            payload.get("skill_folders").is_some_and(Value::is_array)
-                        })
-                    }),
+                kotoyose_protocol::delegation_relay::carries_body(&incoming.kind)
+                    || (body.len() <= MAX_SKILL_TURN_RECORD
+                        && incoming.kind == "turn"
+                        && incoming.payload.is_some_and(|raw| {
+                            serde_json::from_str::<Value>(raw.get()).is_ok_and(|payload| {
+                                payload.get("skill_folders").is_some_and(Value::is_array)
+                            })
+                        })),
                 "invalid frame length"
             );
         }
