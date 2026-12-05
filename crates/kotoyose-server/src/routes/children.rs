@@ -21,13 +21,7 @@ pub struct Enrollment {
 }
 pub async fn list(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
     let online = state.child_hub.names();
-    let mut children = state
-        .child_registry
-        .read()
-        .expect("child registry slot")
-        .as_ref()
-        .map(|registry| registry.children())
-        .unwrap_or_default();
+    let mut children = state.registered_children();
     for name in &online {
         if !children.iter().any(|child| child["name"] == *name) {
             children.push(json!({"name":name}));

@@ -276,3 +276,83 @@ async fn folder_list_resolves_a_symlinked_policy_root_to_its_canonical_path() {
     assert_eq!(listed.envelope.kind, "folder_list_result");
     assert_eq!(listed.payload().unwrap()["directories"][0]["name"], "sub");
 }
+
+#[tokio::test]
+async fn home_folder_listing_is_opt_out_and_confined_to_home() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("user");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(home.join("file"), "").unwrap();
+    let settings: crate::state::Settings = serde_json::from_value(json!({"legacy": 1})).unwrap();
+    assert!(settings.home_folder_browse);
+    assert_eq!(settings.extra["legacy"], 1);
+    let list = folders::home_list(1, &settings, &json!({}), || Some(home.clone()))
+        .await
+        .unwrap();
+    assert_eq!(list.envelope.kind, "home_folder_list_result");
+    let payload = list.payload().unwrap();
+    assert_eq!(payload["directories"].as_array().unwrap().len(), 1);
+    assert_eq!(payload["directories"][0]["name"], ".claude");
+    assert!(payload["parent"].is_null());
+
+    for path in [
+        root.path().to_owned(),
+        root.path().join("missing"),
+        home.join(".."),
+        std::path::PathBuf::from(r"\\example.invalid\share"),
+        std::path::PathBuf::from("//example.invalid/share"),
+        std::path::PathBuf::from(r"\\?\C:\test"),
+        std::path::PathBuf::from(r"\\.\C:\test"),
+    ] {
+        let frame = folders::home_list(1, &settings, &json!({"path":path}), || Some(home.clone()))
+            .await
+            .unwrap();
+        assert_eq!(frame.envelope.kind, "home_folder_list_error");
+        assert_eq!(frame.payload().unwrap()["reason"], "outside_roots");
+    }
+
+    let frame = folders::home_list(1, &settings, &json!({}), || None)
+        .await
+        .unwrap();
+    assert_eq!(frame.payload().unwrap()["reason"], "invalid");
+    let disabled = serde_json::from_value(json!({"home_folder_browse":false})).unwrap();
+    let frame = folders::home_list(1, &disabled, &json!({}), || {
+        panic!("home lookup on disabled Child")
+    })
+    .await
+    .unwrap();
+    assert_eq!(frame.payload().unwrap()["reason"], "disabled");
+}
+
+#[tokio::test]
+async fn a_filesystem_root_cannot_be_browsed_as_home() {
+    let root = if cfg!(windows) { r"C:\" } else { "/" };
+    let frame = folders::home_list(1, &Default::default(), &json!({}), || Some(root.into()))
+        .await
+        .unwrap();
+    assert_eq!(frame.envelope.kind, "home_folder_list_error");
+    assert_eq!(frame.payload().unwrap()["reason"], "invalid");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn home_folder_listing_accepts_entries_returned_through_a_symlinked_home() {
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    let link = root.path().join("link");
+    std::fs::create_dir_all(real.join("child")).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    let settings = crate::state::Settings::default();
+    let top = folders::home_list(1, &settings, &json!({}), || Some(link.clone()))
+        .await
+        .unwrap();
+    assert_eq!(top.envelope.kind, "home_folder_list_result");
+    let path = top.payload().unwrap()["directories"][0]["path"].clone();
+
+    let nested = folders::home_list(2, &settings, &json!({"path": path}), || Some(link))
+        .await
+        .unwrap();
+    assert_eq!(nested.envelope.kind, "home_folder_list_result");
+    assert_eq!(nested.payload().unwrap()["path"], path);
+}

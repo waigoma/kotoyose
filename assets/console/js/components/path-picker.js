@@ -6,6 +6,7 @@ import { el } from "../core/dom.js";
  * @param {object} [options]
  * @param {boolean} [options.directories] choose directories (and show only them) rather than files
  * @param {string} [options.start] the path listed when the input is empty
+ * @param {string} [options.initialPath] the path to open regardless of the current input value
  * @param {(path: string) => Promise<object>} [options.loader] lists one path as `{ current, parent, entries }` (or
  *   `directories` / `files`; `truncated` adds a note). Defaults to the host's file browser.
  * @param {{ label: string, path: string }|null} [options.recover] the recovery button, or null to show the error alone
@@ -44,7 +45,7 @@ function createPathPicker(input, {
   directories = false, start = "", loader = (path) => api.browse(path),
   onChoose = null, chooseLabel = "Choose this directory", chooseNote = () => null, mode = "input", folderActions = null,
   recover = { label: "Go to home directory", path: "~" }, title = "Server file browser", browseWhere = "server paths", buttonLabel = "Browse…", startLabel = "Roots",
-  pathLabel = (path) => path,
+  pathLabel = (path) => path, initialPath,
 } = {}) {
   const label = input?.getAttribute("aria-label");
   const browse = el("button", {
@@ -202,7 +203,7 @@ function createPathPicker(input, {
     }
     panel.hidden = false;
     browse.setAttribute("aria-expanded", "true");
-    if (placeMode) return load(start);
+    if (placeMode || initialPath !== undefined) return load(initialPath ?? start);
     const typed = input.value.trim();
     const slash = typed.lastIndexOf("/");
     const parent = slash >= 0 ? typed.slice(0, slash) || "/" : "";

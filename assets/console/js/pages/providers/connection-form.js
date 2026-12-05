@@ -1,6 +1,7 @@
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { pathField } from "../../components/path-picker.js";
+import { childHomeFolderLoader } from "../../components/place-folder-loader.js";
+import { pathPicker } from "../../components/path-picker.js";
 import { field, textInput, validateName, selectInput, setSelectChoices } from "../../components/form.js";
 import { deleteControl } from "../../components/confirm.js";
 import { providersHash, connectionHash } from "../../components/provider-connections.js";
@@ -55,11 +56,37 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
   const baseUrl = textInput(auth.base_url || "", { placeholder: "https://api.example.com/v1" });
   const dataPolicy = selectInput(start.data_policy === "trains" ? "training_allowed" : start.data_policy || "no_training", ["no_training", "training_allowed", "unknown"]);
   const showQuota = el("input", { type: "checkbox", checked: start.show_quota !== false });
-  const subscriptionFields = [pathField("Config directory", configDir, { directories: true }), pathField("Home directory", home, { directories: true })];
+  const pathFields = [["Config directory", configDir], ["Home directory", home]].map(([label, input]) => {
+    input.setAttribute("aria-label", label);
+    const caption = el("span", { class: "field-label" }, label);
+    return { input, caption, node: el("div", { class: "field" }) };
+  });
+  let pickerMachine;
+  const syncPathPickers = () => {
+    const machine = placement.value;
+    if (machine === pickerMachine) return;
+    pickerMachine = machine;
+    const options = { directories: true };
+    if (machine.startsWith("child:")) {
+      const name = machine.slice("child:".length);
+      Object.assign(options, {
+        loader: childHomeFolderLoader(name),
+        title: `Folders on ${name}`,
+        browseWhere: `folders on ${name}`,
+        recover: { label: "Go to home folder", path: "" },
+        initialPath: "",
+      });
+    }
+    for (const { input, caption, node } of pathFields) {
+      node.replaceChildren(caption, pathPicker(input, options));
+    }
+  };
+  placement.addEventListener("change", syncPathPickers);
+  syncPathPickers();
   const keyFields = [field("Secret name", secret), field("Environment variable", env)];
   const endpointField = field("Base URL", baseUrl);
   const sync = () => {
-    subscriptionFields.forEach((node) => { node.hidden = kind.value !== "subscription"; });
+    pathFields.forEach(({ node }) => { node.hidden = kind.value !== "subscription"; });
     keyFields.forEach((node) => { node.hidden = kind.value !== "api_key"; });
     endpointField.hidden = kind.value === "subscription";
     baseUrl.required = kind.value === "local_llm";
@@ -110,7 +137,7 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
       else await refresh();
     } catch (error) { fail(error.message); }
     finally { save.disabled = false; }
-  } }, el("div", { class: "form-grid" }, field("Connection ID", id), field("Driver", driver), field("Provider declaration", profile), field("Machine", placement), field("Authentication", kind), ...subscriptionFields, ...keyFields, endpointField, field("Data policy", dataPolicy), field("Show quota on Dashboard", showQuota)),
+  } }, el("div", { class: "form-grid" }, field("Connection ID", id), field("Driver", driver), field("Provider declaration", profile), field("Machine", placement), field("Authentication", kind), ...pathFields.map(({ node }) => node), ...keyFields, endpointField, field("Data policy", dataPolicy), field("Show quota on Dashboard", showQuota)),
     el("datalist", { id: "connection-secret-names" }, secretNames.map((name) => el("option", { value: name }))),
     status, el("div", { class: "form-actions" }, remove, save));
   tracker.attach(form);

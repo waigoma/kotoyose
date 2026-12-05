@@ -22,6 +22,8 @@ pub const SKILL_FOLDERS_FEATURE: &str = "skill-folders/1";
 ///
 /// これを広告した Child にだけ folder 系フレームを送る。
 pub const FOLDERS_FEATURE: &str = "folders/1";
+/// Child のホーム配下を一覧できることを示す hello feature。
+pub const HOME_FOLDERS_FEATURE: &str = "home-folders/1";
 /// `skill_folders` に使える JSON の上限。通常レコード分を他の項目に残す。
 pub const MAX_SKILL_FOLDERS_BYTES: usize = MAX_SKILL_TURN_RECORD - MAX_RECORD;
 /// skill をダイジェスト指定で Child のキャッシュへ送り、turn では `skill_refs` で参照できることを示す hello の機能名。
@@ -344,6 +346,21 @@ pub mod folder_kinds {
     pub const CREATE_CANCEL: &str = "folder_create_cancel";
 }
 
+/// Child のホーム配下を一覧するフレームの種別。
+pub mod home_folder_kinds {
+    pub const LIST: &str = "home_folder_list";
+    pub const LIST_RESULT: &str = "home_folder_list_result";
+    pub const LIST_ERROR: &str = "home_folder_list_error";
+    pub const LIST_CANCEL: &str = "home_folder_list_cancel";
+}
+
+/// Child のホーム配下を一覧する要求。`path` を省略するとホーム直下を返す。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomeFolderListRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
 /// `folder_list` の要求。`path` が無ければ `roots` 自体を返す。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderListRequest {
@@ -391,6 +408,7 @@ pub enum FolderErrorReason {
     OutsideRoots,
     NotFound,
     Invalid,
+    Disabled,
 }
 
 /// `folder_list_error` / `folder_create_error` の payload。`reason` は新しい Child だけが付ける。

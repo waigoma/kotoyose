@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+use kotoyose_protocol::home_folder_kinds;
 use std::{ops::Range, time::Duration};
 
 use serde::{Deserialize, Deserializer};
@@ -141,6 +142,7 @@ pub enum Operation {
     Quota,
     SessionCollect,
     FolderList,
+    HomeFolderList,
     FolderCreate,
     SkillHave,
     SkillPut,
@@ -154,6 +156,7 @@ impl Operation {
             "status" => Some(Self::Status),
             "quota" => Some(Self::Quota),
             "session_collect" => Some(Self::SessionCollect),
+            home_folder_kinds::LIST => Some(Self::HomeFolderList),
             "folder_list" => Some(Self::FolderList),
             "folder_create" => Some(Self::FolderCreate),
             "skill_have" => Some(Self::SkillHave),
@@ -170,6 +173,7 @@ impl Operation {
             Self::Quota => "quota_cancel",
             Self::SessionCollect => "session_collect_cancel",
             Self::FolderList => "folder_list_cancel",
+            Self::HomeFolderList => home_folder_kinds::LIST_CANCEL,
             Self::FolderCreate => "folder_create_cancel",
             Self::SkillHave => "skill_have_cancel",
             Self::SkillPut => "skill_put_cancel",
@@ -190,6 +194,10 @@ impl Operation {
             | (Self::Status, "status_result" | "status_error")
             | (Self::Quota, "quota_result" | "quota_error")
             | (Self::SessionCollect, "session_collect_done" | "session_collect_error")
+            | (
+                Self::HomeFolderList,
+                home_folder_kinds::LIST_RESULT | home_folder_kinds::LIST_ERROR,
+            )
             | (Self::FolderList, "folder_list_result" | "folder_list_error")
             | (Self::FolderCreate, "folder_create_result" | "folder_create_error")
             | (Self::SkillHave, "skill_have_result" | "skill_have_error")
@@ -214,6 +222,11 @@ impl Operation {
             Self::SessionCollect => {
                 Frame::new(stream, "session_collect_error", json!({"error":message}))
             }
+            Self::HomeFolderList => Frame::new(
+                stream,
+                home_folder_kinds::LIST_ERROR,
+                json!({"message":message}),
+            ),
             Self::FolderList => Frame::new(stream, "folder_list_error", json!({"message":message})),
             Self::FolderCreate => {
                 Frame::new(stream, "folder_create_error", json!({"message":message}))

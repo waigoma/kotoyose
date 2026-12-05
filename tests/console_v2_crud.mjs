@@ -624,3 +624,52 @@ try {
   destroyPeek();
 }
 console.log("Console v2 background status polling tests passed");
+
+{
+  const form = connectionForm(null, true, [], [], async () => {}, createDirtyTracker());
+  const byLabel = (tag, label) => form.all(tag).find((node) => node.getAttribute("aria-label") === label);
+  const machine = byLabel("select", "Machine");
+  const configDir = byLabel("input", "Config directory");
+  configDir.value = "/typed/config";
+  const requests = [];
+  api.browse = async (path) => {
+    requests.push(["host", path]);
+    return { current: path, entries: [] };
+  };
+  api.childHomeFolders = async (name, path) => {
+    requests.push([name, path]);
+    return { path: "/users/desktop", directories: [{ name: ".claude", path: "/users/desktop/.claude" }], truncated: true };
+  };
+  await byLabel("button", "Browse server paths for Config directory").fire("click");
+  assert.equal(requests[0][0], "host");
+  machine.value = "child:win";
+  await machine.fire("change");
+  assert.equal(byLabel("input", "Config directory"), configDir);
+  assert.equal(configDir.value, "/typed/config");
+  assert.ok(form.all("section").every((panel) => panel.hidden));
+  for (const label of ["Config directory", "Home directory"]) {
+    await byLabel("button", `Browse folders on win for ${label}`).fire("click");
+    await flush();
+  }
+  assert.deepEqual(requests.slice(1), [["win", null], ["win", null]]);
+  assert.match(form.textContent, /\.claude/);
+  machine.value = "isolated";
+  await machine.fire("change");
+  assert.ok(byLabel("button", "Browse server paths for Home directory"));
+}
+
+{
+  const { childHomeFolderLoader } = await load("components/place-folder-loader.js");
+  api.childHomeFolders = async (name, path) => {
+    assert.equal(name, "win");
+    assert.equal(path, "/users/desktop/work");
+    return {
+      path, parent: "/users/desktop", truncated: true,
+      directories: [{ name: "docs", path: `${path}/docs` }],
+    };
+  };
+  assert.deepEqual(await childHomeFolderLoader("win")("/users/desktop/work"), {
+    current: "/users/desktop/work", parent: "/users/desktop", truncated: true,
+    entries: [{ name: "docs", path: "/users/desktop/work/docs", is_dir: true }],
+  });
+}

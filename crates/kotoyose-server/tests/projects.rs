@@ -700,7 +700,7 @@ fn with_headers(
 
 /// 六つの経路すべてに認証と CSRF の検査が掛かることを一度に確かめる。
 #[tokio::test]
-async fn six_project_and_folder_routes_need_auth_and_csrf() {
+async fn project_and_folder_routes_need_auth_and_csrf() {
     let root = tempfile::tempdir().unwrap();
     let state = app_state(vec![("work", host_place(&[root.path()]))]);
     let app = build_router(state);
@@ -711,7 +711,7 @@ async fn six_project_and_folder_routes_need_auth_and_csrf() {
         ("authorization", auth.as_str()),
         ("origin", "http://localhost"),
     ];
-    let routes: [(&str, &str, Option<Value>, bool); 6] = [
+    let routes: [(&str, &str, Option<Value>, bool); 7] = [
         ("GET", "/admin/projects", None, false),
         (
             "PUT",
@@ -728,6 +728,7 @@ async fn six_project_and_folder_routes_need_auth_and_csrf() {
             true,
         ),
         ("GET", "/admin/places/work/folders/recent", None, false),
+        ("GET", "/admin/children/desktop/home-folders", None, false),
     ];
     for (method, path, body, mutating) in routes {
         let anonymous = send(&app, with_headers(method, path, body.clone(), &origin)).await;
@@ -739,7 +740,155 @@ async fn six_project_and_folder_routes_need_auth_and_csrf() {
         if mutating {
             let no_csrf = send(&app, with_headers(method, path, body.clone(), &with_auth)).await;
             assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN, "{method} {path}");
+        } else {
+            let no_csrf = send(&app, with_headers(method, path, body, &with_auth)).await;
+            assert_ne!(no_csrf.status(), StatusCode::FORBIDDEN, "{method} {path}");
         }
     }
     assert!(!root.path().join("x").exists());
+}
+
+#[tokio::test]
+async fn child_home_folder_route_handles_missing_feature_and_replies() {
+    let path = "/admin/children/desktop/home-folders";
+    let state = app_state(vec![]);
+    let app = build_router(state.clone());
+    assert_eq!(
+        send(&app, admin("GET", path, None)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let (tx, mut child) = mpsc::channel(4);
+    state.child_hub.register_child_with_info(
+        "desktop",
+        tx,
+        Some(ChildHelloInfo {
+            features: vec![FOLDERS_FEATURE.into()],
+            ..ChildHelloInfo::default()
+        }),
+    );
+    let response = send(&app, admin("GET", path, None)).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        detail_of(response).await,
+        "Child 'desktop' must be updated to browse its folders"
+    );
+    assert!(child.try_recv().is_err());
+
+    let (tx, mut child) = mpsc::channel(4);
+    state.child_hub.register_child_with_info(
+        "desktop",
+        tx,
+        Some(ChildHelloInfo {
+            features: vec![kotoyose_protocol::HOME_FOLDERS_FEATURE.into()],
+            ..ChildHelloInfo::default()
+        }),
+    );
+    for (query, expected_path, kind, payload, status) in [
+        (
+            "?path=",
+            None,
+            "home_folder_list_result",
+            json!({"path":"/users/desktop","directories":[],"truncated":false}),
+            StatusCode::OK,
+        ),
+        (
+            "?path=%2Foutside",
+            Some("/outside"),
+            "home_folder_list_error",
+            json!({"reason":"outside_roots","message":"internal"}),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "",
+            None,
+            "home_folder_list_error",
+            json!({"reason":"disabled","message":"internal"}),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let request = admin("GET", &format!("{path}{query}"), None);
+        let app = app.clone();
+        let call = tokio::spawn(async move { send(&app, request).await });
+        let sent = tokio::time::timeout(Duration::from_secs(5), child.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sent.kind, "home_folder_list");
+        assert_eq!(
+            sent.payload,
+            if let Some(path) = expected_path {
+                json!({"path":path})
+            } else {
+                json!({})
+            }
+        );
+        state
+            .child_hub
+            .handle_incoming_frame(
+                "desktop",
+                Frame {
+                    stream: sent.stream,
+                    kind: kind.into(),
+                    payload: payload.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        let response = call.await.unwrap();
+        assert_eq!(response.status(), status);
+        if status == StatusCode::OK {
+            assert_eq!(body_json(response).await, payload);
+        } else if payload["reason"] == "disabled" {
+            assert_eq!(
+                detail_of(response).await,
+                "Folder browsing is turned off on Child 'desktop'"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn child_home_folder_route_reports_enrolled_offline_child() {
+    let state = app_state(vec![]);
+    let registry_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        registry_dir.path().join("children.json"),
+        json!({"children":[{"name":"desktop","revoked":false}],"codes":[]}).to_string(),
+    )
+    .unwrap();
+    kotoyose_server::child_mtls::initialize(registry_dir.path(), &state).unwrap();
+    let response = send(
+        &build_router(state),
+        admin("GET", "/admin/children/desktop/home-folders", None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(detail_of(response).await, "Child 'desktop' is offline");
+}
+
+#[tokio::test(start_paused = true)]
+async fn child_home_folder_route_times_out_without_reply() {
+    let state = app_state(vec![]);
+    let (tx, mut child) = mpsc::channel(4);
+    state.child_hub.register_child_with_info(
+        "desktop",
+        tx,
+        Some(ChildHelloInfo {
+            features: vec![kotoyose_protocol::HOME_FOLDERS_FEATURE.into()],
+            ..ChildHelloInfo::default()
+        }),
+    );
+    let response = send(
+        &build_router(state),
+        admin("GET", "/admin/children/desktop/home-folders", None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(
+        detail_of(response).await,
+        "Child 'desktop' did not answer in time"
+    );
+    assert_eq!(child.try_recv().unwrap().kind, "home_folder_list");
+    assert_eq!(child.try_recv().unwrap().kind, "home_folder_list_cancel");
 }

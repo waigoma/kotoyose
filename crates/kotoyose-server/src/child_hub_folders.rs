@@ -2,7 +2,8 @@
 use crate::child_hub::{ChildFeature, ChildHub};
 use kotoyose_protocol::{
     FOLDERS_FEATURE, FolderCreateRequest, FolderCreateResult, FolderErrorPayload,
-    FolderErrorReason, FolderListRequest, FolderListResult, folder_kinds,
+    FolderErrorReason, FolderListRequest, FolderListResult, HOME_FOLDERS_FEATURE,
+    HomeFolderListRequest, folder_kinds, home_folder_kinds,
 };
 use kotoyose_runtime::RuntimeError;
 use serde::{Serialize, de::DeserializeOwned};
@@ -28,23 +29,41 @@ pub enum ChildFolderError {
 
 /// 要求 kind と、その成功・失敗・cancel の kind。
 struct FolderCall {
+    feature: &'static str,
     kind: &'static str,
     result: &'static str,
     cancel: &'static str,
 }
 
 const LIST: FolderCall = FolderCall {
+    feature: FOLDERS_FEATURE,
     kind: folder_kinds::LIST,
     result: folder_kinds::LIST_RESULT,
     cancel: folder_kinds::LIST_CANCEL,
 };
 const CREATE: FolderCall = FolderCall {
+    feature: FOLDERS_FEATURE,
     kind: folder_kinds::CREATE,
     result: folder_kinds::CREATE_RESULT,
     cancel: folder_kinds::CREATE_CANCEL,
 };
 
+const HOME_LIST: FolderCall = FolderCall {
+    feature: HOME_FOLDERS_FEATURE,
+    kind: home_folder_kinds::LIST,
+    result: home_folder_kinds::LIST_RESULT,
+    cancel: home_folder_kinds::LIST_CANCEL,
+};
+
 impl ChildHub {
+    pub async fn list_home_folders(
+        self: &Arc<Self>,
+        child: &str,
+        request: HomeFolderListRequest,
+    ) -> Result<FolderListResult, ChildFolderError> {
+        self.folder_call(child, &HOME_LIST, &request).await
+    }
+
     pub async fn list_folders(
         self: &Arc<Self>,
         child: &str,
@@ -67,7 +86,7 @@ impl ChildHub {
         call: &FolderCall,
         request: &impl Serialize,
     ) -> Result<T, ChildFolderError> {
-        match self.child_feature(child, FOLDERS_FEATURE) {
+        match self.child_feature(child, call.feature) {
             ChildFeature::Offline => return Err(ChildFolderError::Offline),
             ChildFeature::Unsupported => return Err(ChildFolderError::Unsupported),
             ChildFeature::Supported => {}

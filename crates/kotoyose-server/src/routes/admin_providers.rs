@@ -397,11 +397,9 @@ async fn child_probe(state: &AppState, conn: &Connection, name: &str) -> Value {
 /// レジストリと現在の接続から、待ち時間なしで Child の状態を組み立てる。
 fn child_presence(state: &AppState, name: &str) -> Value {
     let record = state
-        .child_registry
-        .read()
-        .expect("registry")
-        .as_ref()
-        .and_then(|r| r.children().into_iter().find(|c| c["name"] == *name));
+        .registered_children()
+        .into_iter()
+        .find(|child| child["name"] == name);
     let online = state.child_hub.names().iter().any(|n| n == name);
     let status = if record.as_ref().is_some_and(|r| r["revoked"] == true) {
         "revoked"

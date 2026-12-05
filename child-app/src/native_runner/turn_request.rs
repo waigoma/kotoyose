@@ -9,7 +9,7 @@ use kotoyose_domain::{
     approval::{ApprovalPolicy, TurnApproval},
 };
 use kotoyose_runtime::{
-    AcpDriver, AgentDriver, ClaudeDriver, CodexDriver, OpenAiDriver, TurnRequest, isolation,
+    AcpDriver, AgentDriver, ClaudeDriver, CodexDriver, OpenAiDriver, TurnRequest,
 };
 use serde_json::{Value, json};
 use std::{
@@ -21,7 +21,7 @@ fn validate_cwd(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
     #[cfg(windows)]
     return windows::validate_cwd(path, roots);
     #[cfg(not(windows))]
-    Ok(isolation::validate_cwd(path, roots)?)
+    Ok(kotoyose_runtime::isolation::validate_cwd(path, roots)?)
 }
 
 fn cwd(policy: &Policy, payload: &Value) -> Result<String> {

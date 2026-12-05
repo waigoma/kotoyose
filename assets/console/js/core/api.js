@@ -159,6 +159,8 @@ export const api = {
   deleteProject: (name) => request("DELETE", `/admin/projects/${enc(name)}`),
   tags: () => request("GET", "/admin/tags"),
   putTags: (kind, name, tags) => request("PUT", `/admin/tags/${enc(kind)}/${enc(name)}`, { tags }),
+  childHomeFolders: (name, path = null) =>
+    request("GET", `/admin/children/${enc(name)}/home-folders${path ? `?path=${enc(path)}` : ""}`),
   placeFolders: (place, path = null) =>
     request("GET", path ? `/admin/places/${enc(place)}/folders?path=${enc(path)}` : `/admin/places/${enc(place)}/folders`),
   createPlaceFolder: (place, path) => request("POST", `/admin/places/${enc(place)}/folders`, { path }),

@@ -449,3 +449,51 @@ fn skill_cache_payloads_round_trip() {
     let have: SkillHaveResult = serde_json::from_value(json!({"missing":["a"]})).unwrap();
     assert_eq!(have.missing, ["a"]);
 }
+
+#[test]
+fn home_folder_frames_roundtrip() {
+    use kotoyose_protocol::{
+        FolderErrorPayload, FolderErrorReason, HOME_FOLDERS_FEATURE, HomeFolderListRequest,
+        home_folder_kinds as kinds,
+    };
+    assert_eq!(HOME_FOLDERS_FEATURE, "home-folders/1");
+    for (kind, expected, payload) in [
+        (kinds::LIST, "home_folder_list", json!({})),
+        (
+            kinds::LIST,
+            "home_folder_list",
+            json!({"path":"/users/desktop"}),
+        ),
+        (
+            kinds::LIST_RESULT,
+            "home_folder_list_result",
+            json!({"directories":[],"truncated":false}),
+        ),
+        (
+            kinds::LIST_ERROR,
+            "home_folder_list_error",
+            json!({"message":"disabled","reason":"disabled"}),
+        ),
+        (kinds::LIST_CANCEL, "home_folder_list_cancel", json!({})),
+    ] {
+        let frame = Frame {
+            stream: 8,
+            kind: kind.into(),
+            payload,
+        };
+        let parsed =
+            decode_frame(&encode_frame(frame.stream, &frame.kind, &frame.payload).unwrap())
+                .unwrap();
+        assert_eq!(parsed.kind, expected);
+        assert_eq!(parsed.payload, frame.payload);
+        if kind == kinds::LIST {
+            let request: HomeFolderListRequest =
+                serde_json::from_value(parsed.payload.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), parsed.payload);
+        }
+        if kind == kinds::LIST_ERROR {
+            let error: FolderErrorPayload = serde_json::from_value(parsed.payload).unwrap();
+            assert_eq!(error.reason, Some(FolderErrorReason::Disabled));
+        }
+    }
+}

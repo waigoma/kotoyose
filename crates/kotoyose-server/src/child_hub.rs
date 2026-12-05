@@ -543,6 +543,8 @@ impl ChildHub {
                     | "quota_error"
                     | "session_collect_done"
                     | "session_collect_error"
+                    | kotoyose_protocol::home_folder_kinds::LIST_RESULT
+                    | kotoyose_protocol::home_folder_kinds::LIST_ERROR
                     | "folder_list_result"
                     | "folder_list_error"
                     | "folder_create_result"

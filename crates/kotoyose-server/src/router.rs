@@ -117,6 +117,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/admin/children", get(children::list))
         .route("/admin/children/enroll", post(children::enroll))
         .route("/admin/children/{name}", delete(children::delete))
+        .route(
+            "/admin/children/{name}/home-folders",
+            get(folders::list_child_home),
+        )
         .route("/admin/children/{name}/status", post(children::command))
         .route("/admin/children/{name}/collect", post(children::command))
         .route(

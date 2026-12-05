@@ -180,6 +180,7 @@ impl<'a> Mux<'a> {
                 | "status_cancel"
                 | "session_collect_cancel"
                 | "folder_list_cancel"
+                | kotoyose_protocol::home_folder_kinds::LIST_CANCEL
                 | "folder_create_cancel"
                 | "skill_have_cancel"
                 | "skill_put_cancel"
@@ -679,6 +680,27 @@ mod tests {
         );
         assert_eq!(mux.host.next().await.envelope.stream, 2);
         assert!(mux.ready_to_install(false));
+    }
+
+    #[tokio::test]
+    async fn folder_cancel_frees_pending_work_slot_and_reaches_runner_after_dispatch() {
+        for kind in ["folder_list", "home_folder_list"] {
+            let mut mux = Mux::new(Path::new("."), Duration::ZERO);
+            mux.host_frame(Frame::new(1, kind, json!({}))).unwrap();
+            assert!(mux.pipe.start_pending(1));
+            mux.host_frame(Frame::new(1, &format!("{kind}_cancel"), json!({})))
+                .unwrap();
+            assert!(!mux.pipe.start_pending(1), "{kind}");
+            assert!(mux.work.is_empty(), "{kind}");
+
+            mux.pipe.enable_data(true);
+            mux.host_frame(Frame::new(2, kind, json!({}))).unwrap();
+            assert_eq!(mux.pipe.next().await.envelope.kind, kind);
+            let cancel = format!("{kind}_cancel");
+            mux.host_frame(Frame::new(2, &cancel, json!({}))).unwrap();
+            assert!(mux.work[&2].cancel_by.is_some());
+            assert_eq!(mux.pipe.next().await.envelope.kind, cancel);
+        }
     }
 
     #[test]

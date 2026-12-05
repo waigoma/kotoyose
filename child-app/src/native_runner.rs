@@ -54,6 +54,7 @@ pub(crate) fn features(platform: &str, app_update: bool) -> Vec<&'static str> {
         kotoyose_protocol::SKILL_FOLDERS_FEATURE,
         kotoyose_protocol::SKILL_CACHE_FEATURE,
         kotoyose_protocol::FOLDERS_FEATURE,
+        kotoyose_protocol::HOME_FOLDERS_FEATURE,
     ];
     if platform == "windows-x64" {
         features.push("provider-data-unrestricted/1");
@@ -118,7 +119,7 @@ pub(crate) async fn serve(
                     }
                     continue;
                 }
-                if matches!(kind, "cancel" | "turn_cancel" | "release" | "status_cancel" | "session_collect_cancel" | "login_cancel" | "quota_cancel" | "folder_list_cancel" | "folder_create_cancel" | "skill_have_cancel" | "skill_put_cancel") {
+                if matches!(kind, "cancel" | "turn_cancel" | "release" | "status_cancel" | "session_collect_cancel" | "login_cancel" | "quota_cancel" | "folder_list_cancel" | kotoyose_protocol::home_folder_kinds::LIST_CANCEL | "folder_create_cancel" | "skill_have_cancel" | "skill_put_cancel") {
                     if let Some(stop) = cancel.remove(&id) { let _ = stop.send(()); }
                     continue;
                 }
@@ -266,6 +267,16 @@ async fn execute(
         }
         Some(Operation::SkillHave) => skill_cache::have(sender, id, home, &payload).await,
         Some(Operation::SkillPut) => skill_cache::put(sender, id, home, transfers, &payload).await,
+        Some(Operation::HomeFolderList) => {
+            let frame = folders::home_list(
+                id,
+                &crate::state::settings(home)?,
+                &payload,
+                std::env::home_dir,
+            )
+            .await?;
+            emit(sender, frame).await
+        }
         Some(op @ (Operation::FolderList | Operation::FolderCreate)) => {
             folders::run(sender, id, &policy, op, &payload).await
         }

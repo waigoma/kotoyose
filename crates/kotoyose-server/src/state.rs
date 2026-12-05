@@ -79,6 +79,16 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// 永続レジストリに登録済みの Child を取得する。
+    pub(crate) fn registered_children(&self) -> Vec<serde_json::Value> {
+        self.child_registry
+            .read()
+            .expect("child registry slot")
+            .as_ref()
+            .map(|registry| registry.children())
+            .unwrap_or_default()
+    }
+
     /// 待ち受けアドレスから、同じ機械の CLI が使う `/v1/mcp` の URL を決める。2 回目以降の設定は無視する。
     pub fn set_self_url(&self, bound: std::net::SocketAddr) {
         let _ = self.self_url.set(crate::routes::mcp_server::mcp_url(bound));

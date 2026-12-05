@@ -583,6 +583,9 @@ Host に `KOTOYOSE_CHILD_PORT=8443` を設定すると、`:8443` の mTLS WebSoc
 Console から登録し、Child 側で provider、workspace、実行権限を承認します。
 Host の alias 設定だけで子機ポリシーは拡張できません。
 
+接続フォームの Machine で Child を選ぶと、Config directory と Home directory の Browse… は Child ユーザーのホームからフォルダを表示します。
+無効にするには、Child の `app.json` に `"home_folder_browse": false` を設定してください。
+
 `Operation::Turn`、`Operation::Status`、`Operation::Quota`、`Operation::SessionCollect` に対応します。
 自動更新には `app-update/1` を使います。
 会話収集は子機の `session_import_sources` の明示許可が必要で、送信前に secret と思考内容を除去します。
