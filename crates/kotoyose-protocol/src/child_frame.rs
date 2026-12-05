@@ -553,3 +553,33 @@ pub struct SkillPutResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
+
+/// 委譲用の Git worktree を扱える Child の hello 機能名。
+pub const WORKTREE_FEATURE: &str = "worktree/1";
+
+pub mod worktree_kinds {
+    pub const CREATE: &str = "worktree_create";
+    pub const CREATE_CANCEL: &str = "worktree_create_cancel";
+    pub const CREATE_RESULT: &str = "worktree_create_result";
+    pub const CREATE_ERROR: &str = "worktree_create_error";
+    pub const FINISH: &str = "worktree_finish";
+    pub const FINISH_RESULT: &str = "worktree_finish_result";
+    pub const FINISH_ERROR: &str = "worktree_finish_error";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WorktreeCreate {
+    /// 省略時は Child の既定の作業フォルダ。
+    pub cwd: Option<String>,
+    pub task_id: String,
+    /// Host の place roots。Child は自身の許可範囲との交差を使う。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roots: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WorktreeFinish {
+    pub path: std::path::PathBuf,
+    pub branch: String,
+    pub base: String,
+}

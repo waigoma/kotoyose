@@ -145,13 +145,19 @@ pub enum Placement {
     Isolated,
     Child(String),
 }
+impl Placement {
+    /// 設定と表示で使う実行場所の名前。
+    pub fn name(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Local => "local".into(),
+            Self::Isolated => "isolated".into(),
+            Self::Child(name) => format!("child:{name}").into(),
+        }
+    }
+}
 impl Serialize for Placement {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Local => s.serialize_str("local"),
-            Self::Isolated => s.serialize_str("isolated"),
-            Self::Child(name) => s.serialize_str(&format!("child:{name}")),
-        }
+        s.serialize_str(&self.name())
     }
 }
 impl<'de> Deserialize<'de> for Placement {

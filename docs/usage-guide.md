@@ -505,6 +505,9 @@ toolsets:
 - 組み立てられるのは、管理者の turn で動く親だけです。Client の turn の親と、API キーで直接つないだ呼び出しは、名前付きの相手だけを頼めます。
 - Console の Toolsets に `Team frame` の編集があります。
 
+- 委譲ツールの `compose.place` を省くと親の place を使います。`team.places` が空なら、親の place だけを選べます。値がある場合は、既定の place もその一覧に含まれている必要があります。
+- `list_agents` の `team.places` では `default` で親の place、`usable` と `note` で Child の接続状態やフォルダの制約を確認できます。`hints` には、組み立てに使える場所がない理由や既定の place が出ます。
+
 **モデルのコスト**
 
 モデルの `cost` (`models:` の上書きか同梱カタログの値) (`low` / `medium` / `high`) は、`list_agents` の `team.models[].cost` に出る相対的な目安です。金額ではありません。得意分野は、alias の `tags` と `description` に書きます。
@@ -524,6 +527,13 @@ alias に `delegates` か `team` があると、デタッチ実行 (Console の 
 
 - 委譲に `cwd` を渡せます。相手の place の `roots` の内側に限り、`roots` の無い place は `cwd` を受け付けません。
 - 書き込める子 (承認の上限が write 以上) は、そのマシンのそのフォルダを動いているあいだ独占します。同じフォルダで 2 人目の書き込める子を始めると、`Another agent that can write is already working in <cwd>.` で断られます。読み取りだけの子は、何人でも並べられます。
+
+- `ask_agent` / `start_agent` に `worktree: true` を渡すと、書き込める子を `cwd` の Git リポジトリの `.worktrees/kotoyose-<task-id>` で動かします。ブランチは `kotoyose/<task-id>` です。作業コピーは `HEAD` から作るため、元のフォルダの未コミット変更は含まれません。
+- 終了時、未コミット変更か新しいコミットがある場合は作業コピーとブランチを残します。変更がなければ両方を削除します。`ask_agent` と終了後の `agent_status` の `worktree` に、パス、ブランチ、基点、変更と削除の有無が出ます。確認やマージが済んだ作業コピーは、実行先のマシンで `git worktree remove <path>`、続いて `git branch -D <branch>` で片付けられます。Child では `worktree/1` 対応版が必要です。
+
+- worktree はメインの作業コピーの下に作ります。`.worktrees/` が無視されていない場合、共通 Git ディレクトリの `info/exclude` (通常は `.git/info/exclude`) に `/.worktrees/` を追記します。子が追加・削除した無視対象パスも変更として扱い、作業コピーを残します。
+- worktree 付きの `ask_agent` が失敗・取り消しで終わると、MCP は `isError: true` と、`status`・`error`・`worktree` を含む JSON を返します。終了処理自体に失敗した場合、`worktree.error` に理由が入り、確認できなかった `worktree.changed` は `null` になります。
+- Host または Child の再起動で作成記録が失われた worktree はディスクに残ります。実行先のリポジトリで `git worktree list` と `git branch --list 'kotoyose/*'` を実行すると、残ったパスとブランチを確認できます。
 
 **上限と取り消し**
 

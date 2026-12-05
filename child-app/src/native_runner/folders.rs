@@ -23,7 +23,7 @@ fn folder_error(id: u32, kind: &'static str, error: &FolderError) -> Result<Fram
 /// 要求 root と policy root を実パスにして交差を取る。
 /// 片方が他方の内側にあるときは内側 (狭い方) を許可 root とし、含まれない組は捨てる。
 /// パスの実際の包含判定は runtime の folders が行う。
-fn effective_roots(requested: &[String], policy: &Policy) -> Result<Vec<PathBuf>> {
+pub(super) fn effective_roots(requested: &[String], policy: &Policy) -> Result<Vec<PathBuf>> {
     let mut roots = Vec::new();
     for raw in requested {
         let path = Path::new(raw);

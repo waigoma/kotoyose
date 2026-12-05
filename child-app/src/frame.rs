@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use kotoyose_protocol::home_folder_kinds;
+use kotoyose_protocol::{home_folder_kinds, worktree_kinds};
 use std::{ops::Range, time::Duration};
 
 use serde::{Deserialize, Deserializer};
@@ -146,6 +146,8 @@ pub enum Operation {
     FolderList,
     HomeFolderList,
     FolderCreate,
+    WorktreeCreate,
+    WorktreeFinish,
     SkillHave,
     SkillPut,
 }
@@ -161,6 +163,8 @@ impl Operation {
             home_folder_kinds::LIST => Some(Self::HomeFolderList),
             "folder_list" => Some(Self::FolderList),
             "folder_create" => Some(Self::FolderCreate),
+            worktree_kinds::CREATE => Some(Self::WorktreeCreate),
+            worktree_kinds::FINISH => Some(Self::WorktreeFinish),
             "skill_have" => Some(Self::SkillHave),
             "skill_put" => Some(Self::SkillPut),
             _ => None,
@@ -177,6 +181,8 @@ impl Operation {
             Self::FolderList => "folder_list_cancel",
             Self::HomeFolderList => home_folder_kinds::LIST_CANCEL,
             Self::FolderCreate => "folder_create_cancel",
+            Self::WorktreeCreate => worktree_kinds::CREATE_CANCEL,
+            Self::WorktreeFinish => "worktree_finish_cancel",
             Self::SkillHave => "skill_have_cancel",
             Self::SkillPut => "skill_put_cancel",
         }
@@ -202,6 +208,14 @@ impl Operation {
             )
             | (Self::FolderList, "folder_list_result" | "folder_list_error")
             | (Self::FolderCreate, "folder_create_result" | "folder_create_error")
+            | (
+                Self::WorktreeCreate,
+                worktree_kinds::CREATE_RESULT | worktree_kinds::CREATE_ERROR,
+            )
+            | (
+                Self::WorktreeFinish,
+                worktree_kinds::FINISH_RESULT | worktree_kinds::FINISH_ERROR,
+            )
             | (Self::SkillHave, "skill_have_result" | "skill_have_error")
             | (Self::SkillPut, "skill_put_result" | "skill_put_error") => Some(true),
             _ => None,
@@ -233,6 +247,16 @@ impl Operation {
             Self::FolderCreate => {
                 Frame::new(stream, "folder_create_error", json!({"message":message}))
             }
+            Self::WorktreeCreate => Frame::new(
+                stream,
+                worktree_kinds::CREATE_ERROR,
+                json!({"message":message,"reason":"worktree_create_failed"}),
+            ),
+            Self::WorktreeFinish => Frame::new(
+                stream,
+                worktree_kinds::FINISH_ERROR,
+                json!({"message":message,"reason":"worktree_finish_failed"}),
+            ),
             Self::SkillHave => Frame::new(stream, "skill_have_error", json!({"message":message})),
             Self::SkillPut => Frame::new(stream, "skill_put_error", json!({"message":message})),
         }

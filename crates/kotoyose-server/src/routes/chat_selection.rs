@@ -117,7 +117,7 @@ fn compose(
                 model: model.into(),
                 effort: None,
                 toolset: selection.toolset.clone(),
-                place: place.into(),
+                place: Some(place.into()),
                 approval: selection.approval,
             },
         )?;

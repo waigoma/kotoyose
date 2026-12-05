@@ -394,6 +394,25 @@ impl ChildHub {
         timeout: Duration,
         cancel_kind: Option<&str>,
     ) -> Result<(String, Value), RuntimeError> {
+        self.request_control_with_cancel(
+            name,
+            kind,
+            payload,
+            timeout,
+            cancel_kind.map(|kind| (kind, json!({}))),
+        )
+        .await
+    }
+
+    /// timeout 時に同じ stream へ、要求に対応する cancel payload を送る。
+    pub(crate) async fn request_control_with_cancel(
+        self: &Arc<Self>,
+        name: &str,
+        kind: &str,
+        payload: Value,
+        timeout: Duration,
+        cancel: Option<(&str, Value)>,
+    ) -> Result<(String, Value), RuntimeError> {
         let stream = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 2;
         if stream > kotoyose_protocol::MAX_STREAM {
             return Err(RuntimeError::CapacityExhausted);
@@ -423,14 +442,29 @@ impl ChildHub {
         match tokio::time::timeout(timeout, rx).await {
             Ok(reply) => reply.map_err(|_| RuntimeError::Cancelled),
             Err(_) => {
-                if let Some(cancel) = cancel_kind
-                    && let Some(child) = self.children.lock().expect("children").get(name)
-                {
-                    let _ = child.outbox.try_send(Frame {
-                        stream,
-                        kind: cancel.into(),
-                        payload: json!({}),
-                    });
+                if let Some((cancel, payload)) = cancel {
+                    let outbox = self
+                        .children
+                        .lock()
+                        .expect("children")
+                        .get(name)
+                        .map(|child| child.outbox.clone());
+                    if let Some(outbox) = outbox {
+                        let has_context =
+                            payload.as_object().is_some_and(|fields| !fields.is_empty());
+                        let frame = Frame {
+                            stream,
+                            kind: cancel.into(),
+                            payload,
+                        };
+                        if has_context {
+                            let _ =
+                                tokio::time::timeout(Duration::from_secs(5), outbox.send(frame))
+                                    .await;
+                        } else {
+                            let _ = outbox.try_send(frame);
+                        }
+                    }
                 }
                 Err(RuntimeError::Timeout)
             }
@@ -581,6 +615,10 @@ impl ChildHub {
                     | "folder_list_error"
                     | "folder_create_result"
                     | "folder_create_error"
+                    | kotoyose_protocol::worktree_kinds::CREATE_RESULT
+                    | kotoyose_protocol::worktree_kinds::CREATE_ERROR
+                    | kotoyose_protocol::worktree_kinds::FINISH_RESULT
+                    | kotoyose_protocol::worktree_kinds::FINISH_ERROR
                     | "skill_have_result"
                     | "skill_have_error"
                     | "skill_put_result"

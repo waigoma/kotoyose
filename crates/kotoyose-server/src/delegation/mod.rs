@@ -1,6 +1,9 @@
 //! 委譲サービス。grant の発行と失効、子 turn の起動・待機・取り消し、作業フォルダの排他、
 //! 進捗と承認の親への反映をまとめる。HTTP は知らず、`/v1/mcp` の入口から呼ばれる。
 mod grants;
+mod guidance;
+mod worktrees;
+pub(crate) use target::add_parent_place;
 mod locks;
 mod mirror;
 mod target;
@@ -15,7 +18,7 @@ use self::{
     grants::Scope,
     locks::{LockGuard, LockKey, Locks},
     mirror::Mirror,
-    target::{Resolved, named_names, resolve, team_of},
+    target::{Resolved, named_names, resolve},
     tasks::{Book, Mode, Task},
 };
 use crate::{
@@ -30,7 +33,7 @@ use crate::{
 use axum::http::StatusCode;
 use kotoyose_domain::{
     Placement, TagKind,
-    delegation::{Target, agent_cards, team_card},
+    delegation::{Target, agent_cards},
 };
 use kotoyose_protocol::ChatCompletionRequest;
 use serde_json::{Value, json};
@@ -62,6 +65,12 @@ impl From<AppError> for ToolError {
     }
 }
 
+/// 委譲先の既存の cwd を使うか、専用 worktree を作るか。
+pub enum Workspace {
+    Shared,
+    Worktree,
+}
+
 /// `ask_agent` / `start_agent` の入力。
 pub struct AgentCall {
     pub target: Target,
@@ -69,6 +78,8 @@ pub struct AgentCall {
     pub conversation_id: Option<String>,
     pub cwd: Option<String>,
     pub effort: Option<String>,
+    /// 呼び出し側が依頼したときだけ別の作業コピーを作る。
+    pub workspace: Workspace,
 }
 
 /// 委譲サービス。`AppState` が 1 つ持つ。
@@ -157,9 +168,7 @@ impl Delegation {
         let config = state.config.read().await;
         let names = named_names(&config, caller);
         let mut value = json!({ "agents": agent_cards(&config, &names, &tags) });
-        if let Some(frame) = team_of(&config, caller) {
-            value["team"] = json!(team_card(&config, &frame));
-        }
+        guidance::add(state, &config, caller, &mut value);
         Ok(value)
     }
 
@@ -183,8 +192,15 @@ impl Delegation {
                 if let Some(usage) = &ended.usage {
                     value["usage"] = json!(usage);
                 }
+                if let Some(worktree) = &ended.worktree {
+                    value["worktree"] = worktree.clone();
+                }
                 Ok(value)
             }
+            _ if ended.worktree.is_some() => Ok(json!({
+                "status": ended.status, "conversation_id": task.conversation_key,
+                "worktree": ended.worktree, "error": ended.error,
+            })),
             TaskStatus::Cancelled => Err(ToolError("The agent was cancelled".into())),
             TaskStatus::Running | TaskStatus::Failed => Err(ToolError(format!(
                 "The agent failed: {}",
@@ -252,13 +268,26 @@ impl Delegation {
             let config = state.config.read().await;
             resolve(&config, caller, &call)?
         };
+        let worktree = match call.workspace {
+            Workspace::Shared => None,
+            Workspace::Worktree => Some(worktrees::Request::new(
+                &resolved,
+                call.cwd.clone(),
+                caller.policy(),
+            )?),
+        };
         let cwd = match &call.cwd {
+            _ if worktree.is_some() => None,
             Some(cwd) => Some(checked_cwd(&resolved, cwd).await?),
             None => None,
         };
         let (conversation_key, existing) = self.conversation(caller, &call)?;
         let body = child_body(&resolved, &call, cwd.clone())?;
-        let guard = self.lock_workspaces(&resolved, cwd.as_deref()).await?;
+        let guard = if worktree.is_none() {
+            Some(self.lock_workspaces(&resolved, cwd.as_deref()).await?)
+        } else {
+            None
+        };
         let task = self.book.lock().unwrap().admit(
             caller.scope(),
             mode,
@@ -278,8 +307,8 @@ impl Delegation {
             approvals: state.approvals.clone(),
             owner: caller.owner().to_owned(),
             conversation_key,
-            label: resolved.label,
-            compose: resolved.compose,
+            label: resolved.label.clone(),
+            compose: resolved.compose.clone(),
         };
         let revoked = match caller {
             Caller::Grant(grant) => Some(grant.clone()),
@@ -295,6 +324,8 @@ impl Delegation {
             start,
             mirror,
             guard,
+            resolved,
+            worktree,
             register: (!existing).then(|| caller.scope()),
             revoked,
         }));
@@ -412,7 +443,9 @@ struct RunChild {
     task: Arc<Task>,
     start: TurnStart,
     mirror: Mirror,
-    guard: LockGuard,
+    guard: Option<LockGuard>,
+    resolved: Resolved,
+    worktree: Option<worktrees::Request>,
     register: Option<Scope>,
     revoked: Option<Arc<Grant>>,
 }
@@ -423,16 +456,51 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
         service,
         state,
         task,
-        start,
+        mut start,
         mirror,
-        guard,
+        mut guard,
+        resolved,
+        worktree,
         register,
         revoked,
     } = run;
+    let mut created = None;
+    if let Some(request) = worktree {
+        match request.create(&state, &task.id).await {
+            Ok(worktree) => {
+                let cwd = worktree.created.cwd.to_string_lossy().into_owned();
+                match service.lock_workspaces(&resolved, Some(&cwd)).await {
+                    Ok(lock) => guard = Some(lock),
+                    Err(error) => {
+                        let _ = worktree.finish(&state).await;
+                        service.book.lock().unwrap().remove(&task.id);
+                        return Err(error);
+                    }
+                }
+                if let (Some(child), TurnOrigin::Delegated(from)) =
+                    (worktree.child(), &start.origin)
+                {
+                    start.origin = TurnOrigin::DelegatedChildWorktree {
+                        from: from.clone(),
+                        child: child.to_owned(),
+                    };
+                }
+                start.body.cwd = Some(cwd);
+                created = Some(worktree);
+            }
+            Err(error) => {
+                service.book.lock().unwrap().remove(&task.id);
+                return Err(error);
+            }
+        }
+    }
     let conversation_key = start.conversation_key.clone();
-    let turn = match start_turn(state, start).await {
+    let turn = match start_turn(state.clone(), start).await {
         Ok(turn) => turn,
         Err(error) => {
+            if let Some(worktree) = created {
+                let _ = worktree.finish(&state).await;
+            }
             service.book.lock().unwrap().remove(&task.id);
             return Err(error.into());
         }
@@ -448,18 +516,29 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
         task.cancel();
     }
     task.bind(turn.clone());
-    tokio::spawn(follow(task, turn, mirror, guard));
+    tokio::spawn(follow(task, turn, mirror, guard, state, created));
     Ok(())
 }
 
 /// 子の終了まで進捗を映し、結果を記録する。排他は終了時にここで解放する。
-async fn follow(task: Arc<Task>, turn: Arc<LiveTurn>, mirror: Mirror, guard: LockGuard) {
+async fn follow(
+    task: Arc<Task>,
+    turn: Arc<LiveTurn>,
+    mirror: Mirror,
+    guard: Option<LockGuard>,
+    state: Arc<AppState>,
+    worktree: Option<worktrees::Worktree>,
+) {
     mirror.started();
     let followed = mirror.follow(&turn).await;
     let outcome = turn.wait_end().await;
     // 結果を受け取った呼び出しがすぐ同じフォルダで書く子を起動できるよう、排他は終了の記録より先に外す。
+    let worktree = match worktree {
+        Some(worktree) => Some(worktree.finish(&state).await),
+        None => None,
+    };
     drop(guard);
-    task.finish(outcome);
+    task.finish(outcome, worktree);
     let status = task
         .with_ended(|ended| ended.status)
         .unwrap_or(TaskStatus::Failed);

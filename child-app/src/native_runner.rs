@@ -10,6 +10,7 @@ mod skill_cache;
 mod turn_request;
 #[cfg(any(windows, test))]
 mod windows;
+pub(crate) mod worktrees;
 
 use crate::{
     VERSION,
@@ -54,6 +55,7 @@ pub(crate) fn features(platform: &str, app_update: bool) -> Vec<&'static str> {
         kotoyose_protocol::SKILL_FOLDERS_FEATURE,
         kotoyose_protocol::SKILL_CACHE_FEATURE,
         kotoyose_protocol::FOLDERS_FEATURE,
+        kotoyose_protocol::WORKTREE_FEATURE,
         kotoyose_protocol::HOME_FOLDERS_FEATURE,
     ];
     if platform == "windows-x64" {
@@ -304,6 +306,9 @@ async fn execute(
             )
             .await?;
             emit(sender, frame).await
+        }
+        Some(op @ (Operation::WorktreeCreate | Operation::WorktreeFinish)) => {
+            emit(sender, worktrees::run(id, &policy, op, payload).await?).await
         }
         Some(op @ (Operation::FolderList | Operation::FolderCreate)) => {
             folders::run(sender, id, &policy, op, &payload).await

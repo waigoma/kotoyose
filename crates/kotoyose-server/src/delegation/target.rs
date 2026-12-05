@@ -36,15 +36,22 @@ pub(super) struct Workspace {
     pub placement: Placement,
     pub ceiling: Surface,
     pub cwd: Option<String>,
+    pub connection_allows_workspace: bool,
 }
 
 impl Workspace {
-    fn of(alias: &Alias) -> Self {
-        Self {
+    fn of(config: &Config, alias: &Alias) -> Result<Self, ToolError> {
+        let connection = config
+            .connections
+            .get(&alias.connection)
+            .ok_or_else(|| ToolError(format!("Unknown connection {:?}", alias.connection)))?;
+        Ok(Self {
             placement: alias.place.clone(),
             ceiling: alias_ceiling(alias),
             cwd: alias.cwd.clone(),
-        }
+            connection_allows_workspace: matches!(alias.place, Placement::Child(_))
+                || connection.data_policy.allows_capabilities(),
+        })
     }
 
     /// 書き込める子だけが作業フォルダを排他する。
@@ -68,7 +75,7 @@ fn parent_alias(config: &Config, caller: &Caller) -> Option<Alias> {
             model: &compose.model,
             effort: compose.effort.as_deref(),
             toolset: compose.toolset.as_deref(),
-            place: &compose.place,
+            place: compose.place.as_deref()?,
             approval: compose.approval,
             connection: None,
         },
@@ -153,8 +160,8 @@ fn named(config: &Config, caller: &Caller, name: &str) -> Result<Resolved, ToolE
             let workspaces = run
                 .names
                 .iter()
-                .map(|candidate| Workspace::of(&scratch.aliases[candidate]))
-                .collect();
+                .map(|candidate| Workspace::of(&scratch, &scratch.aliases[candidate]))
+                .collect::<Result<Vec<_>, _>>()?;
             (
                 workspaces,
                 config.places.get(&compose.place).cloned(),
@@ -168,7 +175,7 @@ fn named(config: &Config, caller: &Caller, name: &str) -> Result<Resolved, ToolE
                 .and_then(|compose| config.places.get(&compose.place))
                 .cloned();
             (
-                vec![Workspace::of(alias)],
+                vec![Workspace::of(config, alias)?],
                 place,
                 alias_effort_choices(config, alias),
             )
@@ -206,13 +213,18 @@ fn compose(
     }
     let frame =
         team_of(config, caller).ok_or_else(|| ToolError("This agent has no team frame".into()))?;
-    let approval = check_compose(config, &frame, request).map_err(ToolError)?;
+    let parent_place = parent_place(config, caller)
+        .ok_or_else(|| ToolError("This agent has no parent place".into()))?;
+    let approval = check_compose(config, &frame, request, &parent_place).map_err(ToolError)?;
+    let place = request.place.as_deref().unwrap_or(&parent_place);
     let effective = ComposeRequest {
         approval: Some(approval),
+        place: Some(place.to_owned()),
         ..request.clone()
     };
+    let mut scratch = config.clone();
+    add_parent_place(&mut scratch, &grant.parent_alias, Some(place));
     let (workspaces, efforts) = if is_combo_name(&effective.model) {
-        let mut scratch = config.clone();
         let name = insert_combo_alias(&mut scratch, &effective)
             .map_err(|error| ToolError(error.detail))?;
         let run = expand(&mut scratch, &name)
@@ -221,24 +233,24 @@ fn compose(
         let workspaces = run
             .names
             .iter()
-            .map(|candidate| Workspace::of(&scratch.aliases[candidate]))
-            .collect();
+            .map(|candidate| Workspace::of(&scratch, &scratch.aliases[candidate]))
+            .collect::<Result<Vec<_>, _>>()?;
         (workspaces, Vec::new())
     } else {
         let alias = combination_alias(
-            config,
+            &scratch,
             &Combination {
                 model: &effective.model,
                 effort: effective.effort.as_deref(),
                 toolset: effective.toolset.as_deref(),
-                place: &effective.place,
+                place,
                 approval: effective.approval,
                 connection: None,
             },
         )
         .map_err(|error| ToolError(error.to_string()))?;
         (
-            vec![Workspace::of(&alias)],
+            vec![Workspace::of(&scratch, &alias)?],
             effort_choices(config, &effective.model),
         )
     };
@@ -246,9 +258,76 @@ fn compose(
         model: effective.model.clone(),
         selection: Some(TurnSelection::from(effective.clone())),
         label: effective.model.clone(),
-        place: config.places.get(&effective.place).cloned(),
+        place: scratch.places.get(place).cloned(),
         workspaces,
         efforts,
         compose: Some(effective),
     })
+}
+
+/// 保存された組み合わせか、一時的な親の place を返す。
+pub(super) fn parent_place(config: &Config, caller: &Caller) -> Option<String> {
+    let Caller::Grant(grant) = caller else {
+        return None;
+    };
+    if let Some(place) = grant.parent_compose.as_ref().and_then(|c| c.place.clone()) {
+        return Some(place);
+    }
+    let alias = config.aliases.get(&grant.parent_alias)?;
+    if let Some(compose) = &alias.compose {
+        return Some(compose.place.clone());
+    }
+    Some(alias.place.name().into_owned())
+}
+
+/// flat alias の場所は実行先と cwd を直接持つ。
+pub(super) fn place_of(config: &Config, caller: &Caller, name: &str) -> Option<Place> {
+    let alias = parent_alias(config, caller);
+    if let Some(alias) = alias
+        && alias.compose.is_none()
+        && parent_place(config, caller).as_deref() == Some(name)
+        && needs_flat_place(config, &alias, name)
+    {
+        return Some(flat_place(&alias));
+    }
+    config.places.get(name).cloned()
+}
+
+pub(crate) fn flat_place(alias: &Alias) -> Place {
+    use kotoyose_domain::{Isolation, Machine};
+    let (on, isolation) = match &alias.place {
+        Placement::Local => (Machine::Host, Isolation::Local),
+        Placement::Isolated => (Machine::Host, Isolation::Isolated),
+        Placement::Child(name) => (Machine::Child(name.clone()), Isolation::Local),
+    };
+    Place {
+        on,
+        isolation,
+        cwd: alias.cwd.clone(),
+        roots: alias.cwd_allowed_roots.clone(),
+        description: None,
+    }
+}
+
+/// 一時設定に flat 親と同じ場所を加える。通常のチャット入力には適用しない。
+pub(crate) fn add_parent_place(config: &mut Config, parent: &str, requested: Option<&str>) {
+    let Some(alias) = config
+        .aliases
+        .get(parent)
+        .filter(|alias| alias.compose.is_none())
+    else {
+        return;
+    };
+    let name = alias.place.name();
+    if requested == Some(&name) && needs_flat_place(config, alias, &name) {
+        config.places.insert(name.into_owned(), flat_place(alias));
+    }
+}
+
+fn needs_flat_place(config: &Config, alias: &Alias, name: &str) -> bool {
+    alias
+        .team
+        .as_ref()
+        .is_some_and(|frame| frame.places.is_empty())
+        || !config.places.contains_key(name)
 }

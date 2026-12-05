@@ -228,7 +228,7 @@ impl From<kotoyose_domain::delegation::ComposeRequest> for TurnSelection {
             model: Some(request.model),
             effort: request.effort,
             toolset: request.toolset,
-            place: Some(request.place),
+            place: request.place,
             approval: request.approval,
             project: None,
             connection: None,

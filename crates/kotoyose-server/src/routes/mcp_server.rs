@@ -130,7 +130,12 @@ fn initialize() -> Value {
 /// ツールの結果。失敗は JSON-RPC のエラーではなく、`isError` 付きの 1 文。
 fn tool_result(outcome: Result<Value, ToolError>) -> Value {
     let (text, is_error) = match outcome {
-        Ok(value) => (value.to_string(), false),
+        Ok(value) => {
+            let failed = value.get("task_id").is_none()
+                && value.get("worktree").is_some()
+                && matches!(value["status"].as_str(), Some("failed" | "cancelled"));
+            (value.to_string(), failed)
+        }
         Err(error) => (error.to_string(), true),
     };
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})

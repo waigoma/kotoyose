@@ -112,6 +112,7 @@ pub(super) async fn prepare(
         ));
     }
     let mut config = state.config.read().await.clone();
+    super::chat_prepare::apply_delegated_place(&mut config, &origin, &body);
     // 管理 API の組み合わせは、保存されない一時 alias として複製した設定にだけ加える。
     let composition = match policy {
         None => super::chat_selection::apply(&mut config, &mut body)?,

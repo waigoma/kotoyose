@@ -16,6 +16,11 @@ use std::sync::Arc;
 pub enum TurnOrigin {
     Direct,
     Delegated(DelegatedFrom),
+    /// Child が実パスを検証して返した worktree から始める。
+    DelegatedChildWorktree {
+        from: DelegatedFrom,
+        child: String,
+    },
 }
 
 /// 子 turn を委譲した親の情報。子の interactions.metadata に残る。
@@ -28,20 +33,26 @@ pub struct DelegatedFrom {
 
 impl TurnOrigin {
     pub(crate) fn is_child(&self) -> bool {
-        matches!(self, Self::Delegated(_))
+        self.delegated_from().is_some()
+    }
+
+    pub(crate) fn delegated_from(&self) -> Option<&DelegatedFrom> {
+        match self {
+            Self::Direct => None,
+            Self::Delegated(from) | Self::DelegatedChildWorktree { from, .. } => Some(from),
+        }
     }
 
     /// interactions.metadata に足すキー。サイドバーの絞り込みは `agent_origin` で子を隠す。
     pub(super) fn metadata(&self) -> Option<Value> {
-        match self {
-            Self::Direct => None,
-            Self::Delegated(from) => Some(json!({
+        self.delegated_from().map(|from| {
+            json!({
                 "agent_origin": "subagent",
                 "parent_conversation_key": from.parent_conversation_key,
                 "parent_turn_id": from.parent_turn_id,
                 "delegated_by": from.parent_alias,
-            })),
-        }
+            })
+        })
     }
 }
 

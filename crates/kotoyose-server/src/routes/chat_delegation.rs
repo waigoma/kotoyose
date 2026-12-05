@@ -109,7 +109,7 @@ pub(super) fn parent_compose(execution: &ExecutionContext, name: &str) -> Option
                 .and_then(|selection| selection.effort.clone())
                 .or_else(|| execution.body.reasoning_effort.clone()),
             toolset: toolset.clone(),
-            place: place.clone(),
+            place: Some(place.clone()),
             approval,
         }),
     }

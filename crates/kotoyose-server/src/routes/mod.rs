@@ -34,6 +34,7 @@ mod chat_execution;
 mod chat_guard;
 mod chat_headers;
 mod chat_prepare;
+pub(crate) use chat_prepare::expand_home;
 mod chat_response;
 mod chat_selection;
 mod chat_settings;

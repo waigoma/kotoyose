@@ -30,7 +30,7 @@ pub struct ComposeRequest {
     pub model: String,
     pub effort: Option<String>,
     pub toolset: Option<String>,
-    pub place: String,
+    pub place: Option<String>,
     pub approval: Option<PresetId>,
 }
 
@@ -88,19 +88,40 @@ pub fn check_compose(
     config: &Config,
     frame: &TeamFrame,
     request: &ComposeRequest,
+    parent_place: &str,
 ) -> Result<PresetId, String> {
     let toolset = request.toolset.as_deref();
+    let parent_place = parent_place.to_owned();
     for (field, name, members) in [
-        ("model", Some(request.model.as_str()), &frame.models),
-        ("toolset", toolset, &frame.toolsets),
-        ("place", Some(request.place.as_str()), &frame.places),
+        (
+            "model",
+            Some(request.model.as_str()),
+            frame.models.as_slice(),
+        ),
+        ("toolset", toolset, frame.toolsets.as_slice()),
+        (
+            "place",
+            Some(request.place.as_deref().unwrap_or(&parent_place)),
+            effective_places(frame, &parent_place),
+        ),
     ] {
         if let Some(name) = name
             && !members
                 .iter()
                 .any(|member| same_member(field == "model", member, name))
         {
-            return Err(format!("{field} {name:?} is outside the team frame"));
+            let mut allowed = members
+                .iter()
+                .take(12)
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            if members.len() > 12 {
+                allowed.push("…");
+            }
+            return Err(format!(
+                "{field} {name:?} is outside the team frame (allowed: {})",
+                allowed.join(", ")
+            ));
         }
     }
 
@@ -273,13 +294,17 @@ struct TeamToolset {
 }
 
 #[derive(Debug, Serialize)]
-struct TeamPlace {
-    name: String,
-    on: Machine,
+pub struct TeamPlace {
+    pub name: String,
+    pub on: Machine,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+    pub usable: bool,
+    pub note: Option<String>,
 }
 
 /// コンポーネントの表示情報をフレームの定義順で返す。
-pub fn team_card(config: &Config, frame: &TeamFrame) -> TeamCard {
+pub fn team_card(config: &Config, frame: &TeamFrame, places: Vec<TeamPlace>) -> TeamCard {
     TeamCard {
         models: frame
             .models
@@ -296,16 +321,7 @@ pub fn team_card(config: &Config, frame: &TeamFrame) -> TeamCard {
                 })
             })
             .collect(),
-        places: frame
-            .places
-            .iter()
-            .filter_map(|name| {
-                config.places.get(name).map(|place| TeamPlace {
-                    name: name.clone(),
-                    on: place.on.clone(),
-                })
-            })
-            .collect(),
+        places,
         max_approval: frame.max_approval,
     }
 }
@@ -329,4 +345,13 @@ fn team_model(config: &Config, name: &str) -> Option<TeamModel> {
         description: find_override(config, &model).and_then(|over| over.description.clone()),
         efforts: effort_choices(config, name),
     })
+}
+
+/// places 未指定時に親の place だけを返す。
+pub fn effective_places<'a>(frame: &'a TeamFrame, parent: &'a String) -> &'a [String] {
+    if frame.places.is_empty() {
+        std::slice::from_ref(parent)
+    } else {
+        &frame.places
+    }
 }

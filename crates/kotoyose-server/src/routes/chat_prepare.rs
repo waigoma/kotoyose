@@ -72,7 +72,13 @@ pub(super) async fn prepare_candidate(
     } else {
         (None, None)
     };
-    let cwd = if on_child {
+    let verified_child_worktree = matches!(
+        (&execution.origin, &alias.place),
+        (super::chat_turn::TurnOrigin::DelegatedChildWorktree { child, .. }, Placement::Child(target)) if child == target
+    );
+    let cwd = if verified_child_worktree {
+        body.cwd.clone()
+    } else if on_child {
         child_cwd(alias, body.cwd.as_deref(), capability.as_deref())?
     } else if restricted {
         None
@@ -111,7 +117,9 @@ pub(super) async fn prepare_candidate(
     };
     // client の workspace_roots はリクエストで指定された cwd だけを制限する (v1 と同じ)。
     // alias 設定の cwd は管理者が決めた値で、client が使える alias は aliases で絞られている。
-    if let (Some(policy), Some(cwd), Some(_)) = (policy, &cwd, &body.cwd) {
+    if !verified_child_worktree
+        && let (Some(policy), Some(cwd), Some(_)) = (policy, &cwd, &body.cwd)
+    {
         let mut allowed = false;
         for root in &policy.workspace_roots {
             allowed |= if on_child {
@@ -461,7 +469,7 @@ pub(crate) fn policy_for_place(policy: &ClientPolicy, place: &Placement) -> Clie
 }
 
 /// 先頭の `~` を HOME に置き換える。HOME が無い場合は元の値を残す。
-pub(super) fn expand_home(path: &mut String) {
+pub(crate) fn expand_home(path: &mut String) {
     if let Some(rest) = path.strip_prefix('~')
         && (rest.is_empty() || rest.starts_with('/'))
         && let Ok(home) = std::env::var("HOME")
@@ -513,3 +521,20 @@ fn child_cwd(
 #[cfg(test)]
 #[path = "chat_tests.rs"]
 mod tests;
+
+/// 委譲の一時設定に親の flat place を反映する。
+pub(super) fn apply_delegated_place(
+    config: &mut kotoyose_domain::ConfigV2,
+    origin: &super::chat_turn::TurnOrigin,
+    body: &kotoyose_protocol::ChatCompletionRequest,
+) {
+    if let Some(from) = origin.delegated_from() {
+        crate::delegation::add_parent_place(
+            config,
+            &from.parent_alias,
+            body.selection
+                .as_ref()
+                .and_then(|selection| selection.place.as_deref()),
+        );
+    }
+}

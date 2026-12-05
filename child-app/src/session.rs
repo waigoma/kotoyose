@@ -137,7 +137,11 @@ impl<'a> Mux<'a> {
             frame
         };
         let kind = frame.envelope.kind.as_str();
-        if let Some(operation) = Operation::start(kind) {
+        if kind == kotoyose_protocol::worktree_kinds::CREATE_CANCEL {
+            if let Some(task_id) = frame.payload()?["task_id"].as_str() {
+                crate::native_runner::worktrees::cancel(task_id);
+            }
+        } else if let Some(operation) = Operation::start(kind) {
             if self.work.contains_key(&id) {
                 return Ok(());
             }

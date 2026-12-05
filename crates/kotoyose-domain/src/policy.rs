@@ -155,7 +155,8 @@ fn combo_compose(alias: &Alias) -> Option<&Compose> {
         .as_ref()
         .filter(|compose| alias.connection.is_empty() && is_combo_name(&compose.model))
 }
-pub(crate) fn ceiling_allowed(client: &ClientPolicy, ceiling: Surface) -> bool {
+/// Client の surface 上限と Full の明示許可を確認する。
+pub fn ceiling_allowed(client: &ClientPolicy, ceiling: Surface) -> bool {
     ceiling <= client.max_surface && (ceiling != Surface::Full || client.allow_full)
 }
 /// Scope は完全一致で確認する。空リストや未知の scope に暗黙の権限は与えない。

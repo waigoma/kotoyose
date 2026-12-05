@@ -67,6 +67,7 @@ pub(super) struct Ended {
     pub text: String,
     pub error: Option<String>,
     pub usage: Option<TurnUsage>,
+    pub worktree: Option<Value>,
     at: Instant,
 }
 
@@ -128,7 +129,7 @@ impl Task {
     }
 
     /// 終了結果を記録して待っている呼び出しを起こす。取り消し要求後の失敗は取り消しとして扱う。
-    pub(super) fn finish(&self, outcome: crate::turns::TurnOutcome) {
+    pub(super) fn finish(&self, outcome: crate::turns::TurnOutcome, worktree: Option<Value>) {
         let status = match outcome.status {
             crate::turns::Status::Completed => TaskStatus::Completed,
             _ if self.cancel_requested() => TaskStatus::Cancelled,
@@ -139,6 +140,7 @@ impl Task {
             text: outcome.text,
             error: outcome.error,
             usage: outcome.usage,
+            worktree,
             at: Instant::now(),
         });
         self.done.send_replace(true);
@@ -179,6 +181,9 @@ impl Task {
         }
         if let Some(usage) = &ended.usage {
             value["usage"] = json!(usage);
+        }
+        if let Some(worktree) = &ended.worktree {
+            value["worktree"] = worktree.clone();
         }
         value
     }

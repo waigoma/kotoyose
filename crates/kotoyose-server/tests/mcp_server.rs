@@ -564,7 +564,8 @@ async fn tools_list_has_five_tools_with_schemas() {
             assert!(properties.get(field).is_some(), "{name}: {field}");
         }
         assert_eq!(tools[name]["inputSchema"]["required"], json!(["task"]));
-        assert_eq!(properties["compose"]["required"], json!(["model", "place"]));
+        assert_eq!(properties["compose"]["required"], json!(["model"]));
+        assert_eq!(properties["worktree"]["type"], "boolean");
     }
     assert_eq!(tools[3]["inputSchema"]["required"], json!(["task_id"]));
     assert_eq!(tools[4]["inputSchema"]["required"], json!(["task_id"]));
