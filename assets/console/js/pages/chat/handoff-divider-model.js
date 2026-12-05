@@ -10,8 +10,12 @@ export function forkFields(fields, preview) {
 
 export function dividerModel(record) {
   const count = record.turns_included;
+  const countText = `${count} ${count === 1 ? "turn" : "turns"} carried`;
   return {
-    label: `${record.from} → ${record.to} · ${count} ${count === 1 ? "turn" : "turns"} carried`,
+    label: `${record.from} → ${record.to} · ${countText}`,
+    from: record.from,
+    to: record.to,
+    countText,
     file: record.file ?? null,
     tail: record.tail ?? null,
   };

@@ -1,11 +1,24 @@
 import { el } from "../../core/dom.js";
 import { dividerModel } from "./handoff-divider-model.js";
 
+function buildSummary({ from, to, countText }) {
+  return el("summary", { class: "chat-handoff-summary" },
+    el("span", { class: "chat-handoff-label" },
+      el("span", { class: "chat-handoff-models" },
+        el("span", { class: "chat-handoff-from" }, from),
+        el("span", { class: "chat-handoff-arrow" }, " → "),
+        el("span", { class: "chat-handoff-to" }, to)),
+      el("span", { class: "chat-handoff-count" }, ` · ${countText}`)));
+}
+
 export function handoffDivider(record, loadTail) {
-  const { label, file, tail } = dividerModel(record);
+  const model = dividerModel(record);
+  const { file, tail } = model;
   const text = el("pre", { class: "chat-handoff-tail" }, tail ?? "");
-  const details = el("details", { class: "chat-handoff-divider" },
-    el("summary", {}, label), ...(file ? [el("code", {}, file)] : []), text);
+  const body = el("div", { class: "chat-handoff-body" },
+    ...(file ? [el("div", { class: "chat-handoff-file mono" }, el("code", {}, file))] : []),
+    text);
+  const details = el("details", { class: "chat-handoff-divider" }, buildSummary(model), body);
   let loaded = tail !== null;
   details.addEventListener("toggle", async () => {
     if (!details.open || loaded) return;

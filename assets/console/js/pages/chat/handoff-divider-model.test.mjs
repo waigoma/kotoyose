@@ -4,7 +4,7 @@ import { dividerModel, forkFields, legacyHandoff } from "./handoff-divider-model
 
 test("record labels and carried counts", () => {
   assert.deepEqual(dividerModel({ from: "Claude", to: "Codex", turns_included: 12, file: "transcript.md" }),
-    { label: "Claude → Codex · 12 turns carried", file: "transcript.md", tail: null });
+    { label: "Claude → Codex · 12 turns carried", from: "Claude", to: "Codex", countText: "12 turns carried", file: "transcript.md", tail: null });
   assert.equal(dividerModel({ from: "A", to: "B", turns_included: 1 }).label, "A → B · 1 turn carried");
 });
 

@@ -1544,6 +1544,28 @@ test("the status bar waits for the first turn", async () => {
   assert.equal(bar.node.hidden, false);
 });
 
+test("the status bar marks only estimated generation rates as estimated", async () => {
+  const { mountStatusBar } = await load("pages/chat/status-bar.js");
+  const bar = mountStatusBar();
+  bar.update({
+    turnCount: 1, stepCount: 0, totalTokens: 10, cacheHitPercent: null, context: null,
+    ttftMs: 1200, tokensPerSecond: 42, estimated: true,
+  });
+  const speed = bar.node.all("span").find((n) => n.getAttribute("data-metric") === "speed");
+  assert.equal(speed.textContent, "TTFT 1.2s · ≈ 42 tok/s");
+  assert.equal(speed.getAttribute("title"), "Estimated from characters (≈4 per token)");
+  const est = speed.all("span").find((n) => n.className === "chat-status-estimated");
+  assert.equal(est?.textContent, "≈ 42 tok/s");
+
+  bar.update({
+    turnCount: 1, stepCount: 0, totalTokens: 10, cacheHitPercent: null, context: null,
+    ttftMs: 1200, tokensPerSecond: 42.3, estimated: false,
+  });
+  const measured = bar.node.all("span").find((n) => n.getAttribute("data-metric") === "speed");
+  assert.equal(measured.textContent, "TTFT 1.2s · 42.3 tok/s");
+  assert.equal(measured.all("span").find((n) => n.className === "chat-status-estimated"), undefined);
+});
+
 test("on a phone the toolset (or, while one holds, the alias) moves up beside the folder", async () => {
   resetChatMocks();
   api.componentsCatalog = async () => catalog;

@@ -68,11 +68,13 @@ export function buildStatusItems(metrics) {
   const ttft = formatTtft(metrics.ttftMs);
   const rate = formatGenerationRate(metrics.tokensPerSecond, metrics.estimated);
   if (ttft || rate) {
+    const estimated = Boolean(rate && metrics.estimated);
     items.push({
       id: "speed",
       text: [ttft, rate].filter(Boolean).join(" · "),
-      title: rate && metrics.estimated ? ESTIMATED_RATE_TITLE : "Last turn generation metrics",
+      title: estimated ? ESTIMATED_RATE_TITLE : "Last turn generation metrics",
       priority: "secondary",
+      ...(estimated ? { ttftText: ttft, rateText: rate } : {}),
     });
   }
 
@@ -128,11 +130,17 @@ export function mountStatusBar() {
         item.priority === "secondary" ? "chat-status-item--secondary" : "",
         item.tone || "",
       ].filter(Boolean).join(" ");
+      const content = item.rateText
+        ? [
+            ...(item.ttftText ? [item.ttftText, " · "] : []),
+            el("span", { class: "chat-status-estimated" }, item.rateText),
+          ]
+        : [item.text];
       children.push(el("span", {
         class: classes,
         title: item.title || null,
         "data-metric": item.id,
-      }, item.text));
+      }, ...content));
     });
     node.replaceChildren(...children);
   }
