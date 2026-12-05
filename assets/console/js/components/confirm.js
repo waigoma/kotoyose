@@ -79,21 +79,23 @@ let openDialog = null;
  * shown at a time: asking again while it is open returns the pending answer.
  * @param {object} options
  * @param {string} options.title
- * @param {string|null} [options.message]
- * @param {string} [options.confirmLabel] the destructive choice, styled like an armed confirmButton
- * @param {string} [options.cancelLabel] the safe choice; it has the focus when the dialog opens
+ * @param {string|Node|Array<string|Node>|null} [options.message]
+ * @param {string} [options.confirmLabel]
+ * @param {string} [options.cancelLabel]
+ * @param {"danger"|"primary"} [options.tone] "danger" (default) focuses cancel; "primary" focuses confirm and confirms on Enter
  * @returns {Promise<boolean>}
  */
-export function confirmDialog({ title, message = null, confirmLabel = "Confirm", cancelLabel = "Cancel" }) {
+export function confirmDialog({ title, message = null, confirmLabel = "Confirm", cancelLabel = "Cancel", tone = "danger" }) {
   if (openDialog) return openDialog.answer;
   const previous = document.activeElement || null;
   let resolveAnswer;
   const answer = new Promise((resolve) => { resolveAnswer = resolve; });
-  const confirm = el("button", { class: "btn btn-danger", type: "button" }, confirmLabel);
+  const isPrimary = tone === "primary";
+  const confirm = el("button", { class: isPrimary ? "btn btn-primary" : "btn btn-danger", type: "button" }, confirmLabel);
   const cancel = el("button", { class: "btn", type: "button" }, cancelLabel);
   const backdrop = el("div", { class: "confirm-dialog-backdrop", "aria-hidden": "true" });
   const panel = el("div", {
-    class: "confirm-dialog",
+    class: isPrimary ? "confirm-dialog confirm-dialog--primary" : "confirm-dialog",
     role: "alertdialog",
     "aria-modal": "true",
     "aria-labelledby": "confirm-dialog-title",
@@ -119,6 +121,10 @@ export function confirmDialog({ title, message = null, confirmLabel = "Confirm",
       event.preventDefault();
       event.stopPropagation();
       finish(false);
+    } else if (event.key === "Enter" && isPrimary && document.activeElement !== cancel) {
+      event.preventDefault();
+      event.stopPropagation();
+      finish(true);
     } else if (event.key === "Tab") {
       // Keep focus on the two choices.
       event.preventDefault();
@@ -127,7 +133,7 @@ export function confirmDialog({ title, message = null, confirmLabel = "Confirm",
   });
   openDialog = { root, answer };
   document.body.append(root);
-  cancel.focus({ preventScroll: true });
+  (isPrimary ? confirm : cancel).focus({ preventScroll: true });
   return answer;
 }
 

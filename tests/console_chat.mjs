@@ -418,4 +418,57 @@ test("truncated_output_notice", async () => {
   turnStore._resetForTest();
 });
 
+test("rewind_ui_confirm_context_and_divider", async () => {
+  resetChatMocks();
+  api.sessionDetail = async () => ({
+    title: "Rewind Source",
+    turns: [
+      { id: 10, prompt: "First turn", response: "First answer", model: "local-claude" },
+      { id: 11, prompt: "Second turn", response: "Second answer", model: "local-claude" },
+    ],
+  });
+  const cleanup = await renderChat(main, { config, rest: ["chat:rewind-src"] });
+  await flush();
+
+  const rewindButtons = main.all("button").filter((b) => b.className.includes("chat-rewind-action"));
+  assert.equal(rewindButtons.length, 2);
+  assert.equal(rewindButtons[1].textContent, "↺");
+  assert.equal(rewindButtons[1].getAttribute("aria-label"), "Rewind to before this message");
+  assert.equal(rewindButtons[1].getAttribute("title"), "Rewind to before this message");
+
+  // Escape cancels and leaves conversation untouched
+  const pending = rewindButtons[1].fire("click");
+  await flush();
+  const dialog = () => document.body.all("div").find((n) => n.attributes.role === "alertdialog");
+  assert.ok(dialog(), "Rewind confirm dialog must open");
+  assert.equal(dialog().querySelector("h2")?.textContent, "Rewind to before this message?");
+  assert.ok(dialog().all("span").some((n) => n.className === "confirm-dialog-note" && n.textContent.includes("file changes stay")));
+  await dialog().fire("keydown", { key: "Escape", bubbles: true, preventDefault() {}, stopPropagation() {} });
+  await flush();
+  await pending;
+  assert.equal(dialog(), undefined, "Escape cancels rewind confirm dialog");
+  assert.equal(main.all("div").find((n) => n.className === "chat-rewind-context"), undefined);
+
+  // Enter confirms and renders read-only context + rewind chapter-break divider
+  const confirming = rewindButtons[1].fire("click");
+  await flush();
+  await dialog().fire("keydown", { key: "Enter", bubbles: true, preventDefault() {}, stopPropagation() {} });
+  await confirming;
+  await flush();
+
+  const context = main.all("div").find((n) => n.className === "chat-rewind-context");
+  assert.ok(context, "Kept turns render in .chat-rewind-context");
+  assert.ok(context.textContent.includes("First turn"));
+  assert.equal(main.all("textarea")[0].value, "Second turn");
+
+  const rewindDivider = main.all("div").find((n) => n.className.includes("chat-handoff-divider--rewind"));
+  assert.ok(rewindDivider, "Rewind divider variant renders");
+  assert.ok(rewindDivider.all("span").some((n) => n.className === "chat-rewind-glyph" && n.textContent === "↺"));
+  assert.ok(rewindDivider.all("span").some((n) => n.className === "chat-rewind-preview" && n.textContent === '"Second turn"'));
+  assert.ok(rewindDivider.textContent.includes("1 turn kept"));
+
+  cleanup();
+  turnStore._resetForTest();
+});
+
 console.log("Console chat tests passed");
