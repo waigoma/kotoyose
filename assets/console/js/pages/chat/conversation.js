@@ -1,3 +1,4 @@
+import { rewindButton, rewindContextView } from "./rewind.js";
 import { handoffDivider } from "./handoff-divider.js";
 import { chatHref } from "../executions/routes.js";
 import { api } from "../../core/api.js";
@@ -365,17 +366,31 @@ export function mountConversation(chat) {
   chat.insertHandoffDivider = () => {
     if (!chat.handoff) return;
     if (dividerRecord !== chat.handoff) {
+      dividerNode?.remove();
       const key = chat.conversationKey;
       dividerRecord = chat.handoff;
       dividerNode = handoffDivider(chat.handoff, async () => (await api.handoffTail(key)).tail);
     }
-    if (!chat.messagesEl.contains(dividerNode)) chat.messagesEl.prepend(dividerNode);
+    if (!chat.messagesEl.contains(dividerNode)) {
+      const context = chat.messagesEl.querySelector(".chat-rewind-context");
+      if (context) context.after(dividerNode);
+      else chat.messagesEl.prepend(dividerNode);
+    }
+  };
+
+  chat.refreshRewindContext = () => {
+    const current = chat.messagesEl.querySelector(".chat-rewind-context");
+    current?.remove();
+    if (chat.handoff?.kind === "rewind") {
+      const context = rewindContextView(chat.rewindContext);
+      if (context) chat.messagesEl.prepend(context);
+    }
   };
 
   chat.renderTurns = function() {
     historicalViewsById.clear();
     historicalEntries.length = 0;
-    if (!chat.turns.length) {
+    if (!chat.turns.length && chat.handoff?.kind !== "rewind") {
       const active = chat.conversationKey ? turnStore.get(chat.conversationKey) : null;
       if (active) {
         chat.messagesEl.replaceChildren();
@@ -397,6 +412,8 @@ export function mountConversation(chat) {
         turnStore.reconcileStopped(chat.conversationKey, turn.id);
       }
       const rendered = renderHistoricalTurn(turn, { initialEvents, loadEvents, catalog: chat.catalog });
+      const action = rewindButton(chat, turn);
+      if (action) rendered[0]?.append(action);
       const assistantNode = rendered[rendered.length - 1];
       historicalEntries.push({ turn, nodes: rendered, assistantNode });
       if (turn.id != null && assistantNode?.hydrateEvents) {
@@ -405,7 +422,8 @@ export function mountConversation(chat) {
       return rendered;
     });
     pinnedToBottom = true;
-    chat.messagesEl.replaceChildren(...nodes);
+    const context = chat.handoff?.kind === "rewind" ? rewindContextView(chat.rewindContext) : null;
+    chat.messagesEl.replaceChildren(...(context ? [context] : []), ...nodes);
     chat.insertHandoffDivider();
     scheduleScrollToBottom();
     chat.refreshInsights?.();
@@ -414,6 +432,8 @@ export function mountConversation(chat) {
   chat.resetToNewChat = function(settings) {
     chat.conversationKey = null;
     chat.handoff = null;
+    chat.rewindContext = [];
+    chat.rewindDraft = null;
     chat.pendingHandoff = null;
     dividerRecord = null;
     dividerNode = null;

@@ -262,3 +262,24 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.chat-rewind-context {
+  opacity: 0.75;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .chat-rewind-action {
+    opacity: 0;
+  }
+
+  .chat-msg:hover .chat-rewind-action,
+  .chat-msg:focus-within .chat-rewind-action {
+    opacity: 1;
+  }
+}
+
+@media (any-pointer: coarse) {
+  .chat-rewind-action {
+    opacity: 1;
+  }
+}

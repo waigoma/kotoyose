@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 pub(super) struct PreparedCandidate {
     pub request: TurnRequest,
+    pub rewind_history: RewindHistory,
     pub approval_timeout_seconds: u64,
     pub context: ContextBreakdown,
     pub system: Vec<String>,
@@ -32,6 +33,12 @@ pub(super) struct PreparedCandidate {
     pub grant: Option<std::sync::Arc<crate::delegation::Grant>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RewindHistory {
+    None,
+    Included,
+}
+
 pub(super) async fn prepare_candidate(
     execution: &ExecutionContext,
     name: &str,
@@ -39,6 +46,7 @@ pub(super) async fn prepare_candidate(
     cache_key: &str,
     existing: Option<&SessionDetail>,
     policy: Option<&ClientPolicy>,
+    strategy: super::rewind::Strategy,
 ) -> Result<PreparedCandidate, AppError> {
     let ExecutionContext {
         state,
@@ -254,8 +262,25 @@ pub(super) async fn prepare_candidate(
     } else {
         Vec::new()
     };
-    let handoff =
-        super::handoff::prepare(execution, name, conversation, cwd.as_deref(), existing).await?;
+    use super::rewind::Input;
+    let super::rewind::Prepared {
+        block: handoff,
+        input,
+    } = super::rewind::prepare(
+        execution,
+        name,
+        conversation,
+        cwd.as_deref(),
+        existing,
+        strategy,
+    )
+    .await?;
+    let (fork_from, resume, inherited, rewind_history) = match input {
+        Input::None => (None, None, Vec::new(), RewindHistory::None),
+        Input::Fork(fork) => (Some(fork), None, Vec::new(), RewindHistory::None),
+        Input::Resume(session) => (None, Some(session), Vec::new(), RewindHistory::None),
+        Input::History(rows) => (None, None, rows, RewindHistory::Included),
+    };
     system_prompt.extend(handoff.iter().cloned());
     let mut context_system = system.clone();
     context_system.extend(handoff.iter().cloned());
@@ -275,36 +300,37 @@ pub(super) async fn prepare_candidate(
         model: alias.model.clone(),
         messages: if connection.driver == Driver::Openai && body.messages.len() == 1 {
             let mut messages = Vec::new();
-            if let Some(detail) = existing {
-                for row in &detail.interactions {
-                    if row.status != "completed" {
-                        continue;
-                    }
-                    if let Some(previous) = row
-                        .metadata
-                        .get("messages")
-                        .and_then(|v| {
-                            serde_json::from_value::<Vec<kotoyose_protocol::ChatMessage>>(v.clone())
-                                .ok()
-                        })
-                        .or_else(|| {
-                            serde_json::from_str::<Vec<kotoyose_protocol::ChatMessage>>(&row.prompt)
-                                .ok()
-                        })
-                    {
-                        messages.extend(previous);
-                    } else if !row.prompt.is_empty() {
-                        messages.push(kotoyose_protocol::ChatMessage {
-                            role: "user".into(),
-                            content: kotoyose_protocol::MessageContent::Text(row.prompt.clone()),
-                        });
-                    }
-                    if let Some(response) = &row.response {
-                        messages.push(kotoyose_protocol::ChatMessage {
-                            role: "assistant".into(),
-                            content: kotoyose_protocol::MessageContent::Text(response.clone()),
-                        });
-                    }
+            for row in inherited
+                .iter()
+                .chain(existing.into_iter().flat_map(|detail| &detail.interactions))
+            {
+                if row.status != "completed" {
+                    continue;
+                }
+                if let Some(previous) = row
+                    .metadata
+                    .get("messages")
+                    .and_then(|v| {
+                        serde_json::from_value::<Vec<kotoyose_protocol::ChatMessage>>(v.clone())
+                            .ok()
+                    })
+                    .or_else(|| {
+                        serde_json::from_str::<Vec<kotoyose_protocol::ChatMessage>>(&row.prompt)
+                            .ok()
+                    })
+                {
+                    messages.extend(previous);
+                } else if !row.prompt.is_empty() {
+                    messages.push(kotoyose_protocol::ChatMessage {
+                        role: "user".into(),
+                        content: kotoyose_protocol::MessageContent::Text(row.prompt.clone()),
+                    });
+                }
+                if let Some(response) = &row.response {
+                    messages.push(kotoyose_protocol::ChatMessage {
+                        role: "assistant".into(),
+                        content: kotoyose_protocol::MessageContent::Text(response.clone()),
+                    });
                 }
             }
             messages.extend(body.messages.clone());
@@ -319,17 +345,25 @@ pub(super) async fn prepare_candidate(
             .or_else(|| alias.reasoning_effort.clone()),
         approval,
         timeout_seconds: alias.timeout_seconds.unwrap_or(300),
-        resume_session_id: state
-            .sessions
-            .lookup_session(cache_key, None, Some(name), None)
-            .await?
-            .or_else(|| {
-                existing
-                    .as_ref()
-                    .and_then(|detail| detail.interactions.last())
-                    .filter(|r| r.model == name)
-                    .and_then(|r| r.runtime_session_id.clone())
-            }),
+        fork_from: fork_from.clone(),
+        turn_reference: Default::default(),
+        resume_session_id: if fork_from.is_some() {
+            None
+        } else if resume.is_some() {
+            resume
+        } else {
+            state
+                .sessions
+                .lookup_session(cache_key, None, Some(name), None)
+                .await?
+                .or_else(|| {
+                    existing
+                        .as_ref()
+                        .and_then(|detail| detail.interactions.last())
+                        .filter(|r| r.model == name)
+                        .and_then(|r| r.runtime_session_id.clone())
+                })
+        },
         system_prompt: (!system_prompt.is_empty()).then(|| system_prompt.join("\n\n")),
         mcps,
         resolved_secret,
@@ -339,6 +373,7 @@ pub(super) async fn prepare_candidate(
     };
     Ok(PreparedCandidate {
         request: req,
+        rewind_history,
         approval_timeout_seconds: approval_timeout,
         context,
         system,

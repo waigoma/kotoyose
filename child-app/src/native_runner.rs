@@ -59,6 +59,7 @@ pub(crate) fn features(platform: &str, app_update: bool) -> Vec<&'static str> {
         kotoyose_protocol::WORKTREE_FEATURE,
         kotoyose_protocol::HOME_FOLDERS_FEATURE,
         kotoyose_protocol::handoff::FEATURE,
+        kotoyose_protocol::rewind::FEATURE,
     ];
     if platform == "windows-x64" {
         features.push("provider-data-unrestricted/1");
@@ -280,11 +281,17 @@ async fn execute(
             if let Some(relay) = &relay {
                 relay.inject(&mut request.mcps);
             }
+            let turn_reference = request.turn_reference.clone();
             let mut stream = runtime.run_with_driver(driver.as_ref(), request).await?;
             let mut terminal = false;
             let mut text = String::new();
             while let Some(event) = stream.next().await {
-                let (kind, body) = event_frame(event, &mut text)?;
+                let (kind, mut body) = event_frame(event, &mut text)?;
+                if kind == "result"
+                    && let Some(reference) = turn_reference.get()
+                {
+                    body["runtime_turn_ref"] = json!(reference);
+                }
                 let kind = if kind == "result" && frame.envelope.kind == "turn_start" {
                     "done"
                 } else {

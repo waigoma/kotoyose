@@ -176,6 +176,8 @@ printf '%s' "$CLAUDE_CONFIG_DIR" > "$CLAUDE_CONFIG_DIR/observed"
             approval: Default::default(),
         },
         timeout_seconds: 5,
+        fork_from: None,
+        turn_reference: Default::default(),
         resume_session_id: None,
         system_prompt: None,
         mcps: Default::default(),

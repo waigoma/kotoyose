@@ -413,3 +413,51 @@ emit({'type':'result','session_id':'s','is_error':False})
             .any(|event| matches!(event, TurnEvent::ToolCall { .. }))
     );
 }
+
+#[tokio::test]
+async fn rewind_flags_and_last_assistant_uuid() {
+    let dir = tempfile::tempdir().unwrap();
+    for fork in [
+        None,
+        Some(kotoyose_protocol::rewind::ForkFrom {
+            session_id: "source".into(),
+            at: "kept".into(),
+        }),
+    ] {
+        let checks = if fork.is_some() {
+            "idx=sys.argv.index('--resume'); assert sys.argv[idx:idx+5]==['--resume','source','--resume-session-at','kept','--fork-session']"
+        } else {
+            "assert all(flag not in sys.argv for flag in ['--resume','--resume-session-at','--fork-session'])"
+        };
+        let binary = script(
+            dir.path(),
+            &format!(
+                "{checks}\n{}",
+                r#"
+v=read()
+emit({'type':'control_response','response':{'subtype':'success','request_id':v['request_id'],'response':{}}})
+assert read()['type']=='user'
+emit({'type':'assistant','uuid':'first','message':{'content':[]}})
+emit({'type':'assistant','uuid':'last','message':{'content':[]}})
+emit({'type':'assistant','uuid':'nested','parent_tool_use_id':'tool','message':{'content':[]}})
+emit({'type':'result','session_id':'forked','is_error':False})
+"#
+            ),
+        );
+        let driver = ClaudeDriver {
+            binary,
+            auth: AuthConfig::Subscription {
+                home: None,
+                config_dir: None,
+            },
+        };
+        let mut req = request();
+        req.fork_from = fork;
+        let reference = req.turn_reference.clone();
+        success(
+            &collect(driver.run_turn(req).await.unwrap(), None).await,
+            Some("forked"),
+        );
+        assert_eq!(reference.get().map(String::as_str), Some("last"));
+    }
+}

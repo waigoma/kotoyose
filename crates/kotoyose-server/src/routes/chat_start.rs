@@ -19,6 +19,7 @@ pub(super) async fn start_candidate(
         approval_timeout_seconds,
         mut system,
         handoff,
+        rewind_history,
         skill_trees,
         capability,
         declaration_sha256,
@@ -113,6 +114,12 @@ pub(super) async fn start_candidate(
                     &mut extra,
                 );
             }
+            if let Some(fork) = &req.fork_from {
+                extra.insert("fork_from".into(), json!(fork));
+            }
+            if rewind_history == super::chat_prepare::RewindHistory::Included {
+                extra.insert("messages".into(), json!(req.messages));
+            }
             let start = kotoyose_protocol::TurnStartRequest {
                 alias: name.to_owned(),
                 conversation_key: Some(req.conversation_key.clone()),
@@ -131,7 +138,13 @@ pub(super) async fn start_candidate(
             };
             state
                 .child_hub
-                .dispatch_turn_with_approvals(child, start, req.approvals.clone(), req.approval)
+                .dispatch_turn_with_reference(
+                    child,
+                    start,
+                    req.approvals.clone(),
+                    req.approval,
+                    req.turn_reference.clone(),
+                )
                 .await
         }
         Placement::Local | Placement::Isolated => {

@@ -38,7 +38,15 @@ impl AgentDriver for ClaudeDriver {
             "--model".into(),
             req.model.clone(),
         ];
-        if let Some(id) = &req.resume_session_id {
+        if let Some(fork) = &req.fork_from {
+            args.extend([
+                "--resume".into(),
+                fork.session_id.clone(),
+                "--resume-session-at".into(),
+                fork.at.clone(),
+                "--fork-session".into(),
+            ]);
+        } else if let Some(id) = &req.resume_session_id {
             args.extend(["--resume".into(), id.clone()]);
         }
         if let Some(effort) = &req.reasoning_effort {
@@ -129,6 +137,7 @@ impl AgentDriver for ClaudeDriver {
                 let mut thinking_streamed = false;
                 let mut tools = HashMap::new();
                 let mut latest_context_tokens = None;
+                let mut turn_reference = None;
                 loop {
                     let v = process.read().await?;
                     if let Some(id) = v["session_id"].as_str() {
@@ -188,6 +197,9 @@ impl AgentDriver for ClaudeDriver {
                             }
                         }
                         Some("assistant" | "user") => {
+                            if v["type"] == "assistant" && v["parent_tool_use_id"].is_null() {
+                                turn_reference = v["uuid"].as_str().map(str::to_owned);
+                            }
                             if let Some(tokens) = assistant_context_tokens(&v) {
                                 latest_context_tokens = Some(tokens);
                             }
@@ -236,6 +248,16 @@ impl AgentDriver for ClaudeDriver {
                                     *context_window = result_context_window(&v, &req.model);
                                 }
                                 let _ = tx.send(e).await;
+                            }
+                            if let Some(fork) = &req.fork_from
+                                && session.as_ref().is_none_or(|id| id == &fork.session_id)
+                            {
+                                return Err(RuntimeError::ProtocolError(
+                                    "missing forked session id".into(),
+                                ));
+                            }
+                            if let Some(reference) = turn_reference {
+                                let _ = req.turn_reference.set(reference);
                             }
                             tx.send(TurnEvent::Done {
                                 runtime_session_id: session,

@@ -291,6 +291,12 @@ pub(super) fn resolve_turn(
                 .as_u64()
                 .unwrap_or(300)
                 .clamp(1, 3600),
+            fork_from: payload
+                .get("fork_from")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?,
+            turn_reference: Default::default(),
             resume_session_id: payload["resume_session_id"].as_str().map(str::to_owned),
             system_prompt: instructions::system_prompt(
                 home,

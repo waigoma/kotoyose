@@ -343,14 +343,19 @@ pub async fn admin_session_detail(
         .await?
         .map(|detail| detail.interactions)
         .unwrap_or_default();
-    let handoff = state
+    let record = state
         .sessions
         .handoff(&conversation_key, ADMIN_OWNER)
-        .await?
-        .map(|record| {
+        .await?;
+    let rewind_context = record
+        .as_ref()
+        .and_then(|record| record.kept.as_deref())
+        .unwrap_or_default();
+    let handoff = record.as_ref().map(|record| {
             json!({"from":record.from,"to":record.to,"source_session":record.source_session,
             "turns_total":record.turns_total,"turns_included":record.turns_included,
-            "file":record.file,"created_at":record.created_at})
+            "file":record.file,"created_at":record.created_at,
+            "kept_truncated":record.kept_truncated,"kind":record.kind,"mode":record.mode,"cut_before":record.cut_before,"cut_preview":record.cut_preview})
         });
     let settings = state
         .sessions
@@ -371,6 +376,7 @@ pub async fn admin_session_detail(
         "turns": turns,
         "settings": settings,
         "handoff": handoff,
+        "rewind_context": rewind_context,
     })))
 }
 

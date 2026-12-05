@@ -127,6 +127,7 @@ fn typed_child_payloads_round_trip() {
         text: "bye".into(),
         usage: None,
         runtime_session_id: Some("sess".into()),
+        runtime_turn_ref: Some("turn-reference".into()),
         provider: None,
         structured_output: None,
         finish_reason: Some("stop".into()),

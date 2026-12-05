@@ -245,6 +245,9 @@ pub struct TurnDonePayload {
     pub usage: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_session_id: Option<String>,
+    /// CLI が返すターン位置。対応していない Child やドライバーでは省略する。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_turn_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -29,6 +29,7 @@ struct Control {
 struct TurnMailbox {
     tx: mpsc::Sender<TurnEvent>,
     has_text: bool,
+    reference: kotoyose_runtime::TurnReference,
 }
 /// hello で通知された Child の実行環境。未通知の配列は空にする。
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -487,9 +488,21 @@ impl ChildHub {
     pub async fn dispatch_turn_with_approvals(
         self: &Arc<Self>,
         name: &str,
+        request: TurnStartRequest,
+        approvals: Option<Arc<TurnApprovals>>,
+        approval: TurnApproval,
+    ) -> Result<TurnStream, RuntimeError> {
+        self.dispatch_turn_with_reference(name, request, approvals, approval, Default::default())
+            .await
+    }
+
+    pub(crate) async fn dispatch_turn_with_reference(
+        self: &Arc<Self>,
+        name: &str,
         mut request: TurnStartRequest,
         approvals: Option<Arc<TurnApprovals>>,
         approval: TurnApproval,
+        reference: kotoyose_runtime::TurnReference,
     ) -> Result<TurnStream, RuntimeError> {
         let stream = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 2;
         if stream > kotoyose_protocol::MAX_STREAM {
@@ -501,6 +514,7 @@ impl ChildHub {
             TurnMailbox {
                 tx,
                 has_text: false,
+                reference,
             },
         );
         let guard = TurnGuard {
@@ -513,6 +527,17 @@ impl ChildHub {
             let child = children
                 .get(name)
                 .ok_or_else(|| RuntimeError::ChildUnavailable(name.into()))?;
+            if request.extra.contains_key("fork_from")
+                && !child.info.as_ref().is_some_and(|info| {
+                    info.features
+                        .iter()
+                        .any(|feature| feature == kotoyose_protocol::rewind::FEATURE)
+                })
+            {
+                return Err(RuntimeError::ProtocolError(
+                    "Child does not advertise rewind/1".into(),
+                ));
+            }
             let relay = request.extra.remove("delegation").and_then(|value| {
                 child
                     .info
@@ -679,6 +704,11 @@ impl ChildHub {
             let had_text = mailbox.has_text;
             if frame.kind == "delta" {
                 mailbox.has_text = true;
+            }
+            if matches!(frame.kind.as_str(), "result" | "done")
+                && let Some(reference) = frame.payload["runtime_turn_ref"].as_str()
+            {
+                let _ = mailbox.reference.set(reference.to_owned());
             }
             (mailbox.tx.clone(), had_text)
         };

@@ -91,9 +91,11 @@ async fn write_events(
 }
 
 pub(super) struct RecordedRoute {
+    pub reference: kotoyose_runtime::TurnReference,
     pub cache_key: String,
     pub provider: Option<String>,
     pub model: String,
+    pub target: Option<serde_json::Value>,
 }
 
 async fn persist(
@@ -113,11 +115,13 @@ async fn persist(
         let (cache_key, provider, model) = match route {
             Some(route) => {
                 if let Some(provider) = &route.provider
-                    && (record.provider.as_ref() != Some(provider) || record.model != route.model)
+                    && (record.provider.as_ref() != Some(provider)
+                        || record.model != route.model
+                        || route.target.is_some())
                 {
                     state
                         .sessions
-                        .record_route(id, provider, &route.model)
+                        .record_route_with_target(id, provider, &route.model, route.target.as_ref())
                         .await?;
                 }
                 (
@@ -150,12 +154,17 @@ async fn persist(
                 }
                 state
                     .sessions
-                    .record_live_completion(
+                    .record_live_completion_with_reference(
                         id,
                         &text,
                         tokens.0,
                         tokens.1,
-                        runtime_session_id.as_deref(),
+                        kotoyose_storage::RuntimeCompletion {
+                            session_id: runtime_session_id.as_deref(),
+                            turn_ref: route
+                                .and_then(|route| route.reference.get())
+                                .map(String::as_str),
+                        },
                     )
                     .await?
             }
@@ -192,15 +201,6 @@ impl Drop for ApprovalOwners {
             owners.remove(id);
         }
     }
-}
-
-pub(super) fn recorded_stream(
-    state: Arc<AppState>,
-    stream: TurnStream,
-    record: InteractionRecord,
-    cache_key: String,
-) -> TurnStream {
-    record_stream(state, stream, record, cache_key, None, None)
 }
 
 pub(super) fn record_stream(
@@ -343,11 +343,13 @@ mod tests {
             .await
             .unwrap();
         let id = record.id;
-        let mut stream = recorded_stream(
+        let mut stream = record_stream(
             state.clone(),
             Box::pin(futures_util::stream::empty()),
             record,
             String::new(),
+            None,
+            None,
         );
         assert!(
             matches!(stream.next().await, Some(TurnEvent::Error { code, .. }) if code == "incomplete_stream")

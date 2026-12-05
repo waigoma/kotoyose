@@ -7,7 +7,8 @@ use super::{
     chat_selection::Composition,
     chat_start::start_candidate,
     chat_window::fill_context_window,
-    transcript::recorded_stream,
+    rewind::Strategy,
+    transcript::{RecordedRoute, record_stream},
     turns::{Admission, Launched, Selected},
 };
 use crate::{delegation::Grant, error::AppError, state::AppState};
@@ -135,6 +136,7 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
                 cache_key,
                 session_event,
                 stream,
+                reference,
             } = result.map_err(|failure| failure.http)?;
             if let Err(error) = super::chat_settings::save_console_settings(
                 &execution.state,
@@ -150,7 +152,21 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
             }
             let id = record.request_id.clone();
             let model = record.model.clone();
-            let stream = recorded_stream(execution.state, stream, record, cache_key);
+            let route = RecordedRoute {
+                reference,
+                cache_key,
+                provider: record.provider.clone(),
+                model: record.model.clone(),
+                target: record.metadata.get("rewind_target").cloned(),
+            };
+            let stream = record_stream(
+                execution.state,
+                stream,
+                record,
+                String::new(),
+                Some(Arc::new(std::sync::OnceLock::from(route))),
+                None,
+            );
             let mut response =
                 super::chat_response::attached(&execution.body, &id, &model, events, stream)
                     .await?;
@@ -190,7 +206,9 @@ async fn admit(
     let session = execution.session(&conversation, first.as_ref()).await?;
     let session_event = session.event();
     let pending = if let Some(candidate) = first {
-        let prepared = candidate.prepare(&execution, &session).await;
+        let prepared = candidate
+            .prepare(&execution, &session, Strategy::PreferNative)
+            .await;
         if let Err(error) = &prepared
             && error.status.is_client_error()
         {
@@ -339,7 +357,9 @@ impl Candidates {
                     {
                         detail.interactions.retain(|row| row.id != id);
                     }
-                    let prepared = candidate.prepare(execution, &session).await;
+                    let prepared = candidate
+                        .prepare(execution, &session, Strategy::PreferNative)
+                        .await;
                     Pending {
                         candidate,
                         session,
@@ -357,20 +377,38 @@ impl Candidates {
                 }
                 Err(error) => return Err(error.into()),
             };
-            match candidate
-                .try_start(execution, prepared, self.selection, self.cancel.clone())
-                .await?
-            {
+            let mut prepared = prepared;
+            let (attempt, reference, cwd) = loop {
+                let reference = prepared.request.turn_reference.clone();
+                let cwd = prepared.request.cwd.clone();
+                let attempt = candidate
+                    .try_start(execution, prepared, self.selection, self.cancel.clone())
+                    .await?;
+                if !matches!(attempt, Attempt::Carry) {
+                    break (attempt, reference, cwd);
+                }
+                prepared = candidate
+                    .prepare(execution, &session, Strategy::Carry)
+                    .await?;
+            };
+            match attempt {
+                Attempt::Carry => unreachable!("rewind retried above"),
                 Attempt::Retry(error) => last_error = Some(error),
                 Attempt::Selected(stream) => {
                     execution.handoff_attempt.commit();
                     let session_event = session.event();
-                    let record = execution.record(
+                    let mut record = execution.record(
                         &candidate.name,
                         Some(&candidate.name),
                         session.conversation,
                         session_event,
                     );
+                    let alias = &execution.config.aliases[&candidate.name];
+                    record.metadata["rewind_target"] = json!({
+                        "driver":execution.config.connections[&alias.connection].driver,
+                        "model":alias.model,
+                        "cwd":cwd,
+                    });
                     // 実行する候補が決まった時点で 1 回だけ知らせる。以降の購読と付け直しでも同じ位置で再生される。
                     let stream: TurnStream = if execution.policy.is_none() {
                         Box::pin(
@@ -383,6 +421,7 @@ impl Candidates {
                         stream
                     };
                     return Ok(Selected {
+                        reference,
                         record,
                         cache_key: session.cache_key,
                         session_event,
@@ -424,6 +463,7 @@ impl Drop for UnusedGrant {
 }
 
 enum Attempt {
+    Carry,
     Retry(CandidateFailure),
     Selected(TurnStream),
 }
@@ -433,6 +473,7 @@ impl Candidate {
         &self,
         execution: &ExecutionContext,
         session: &CandidateSession,
+        strategy: Strategy,
     ) -> Result<PreparedCandidate, AppError> {
         prepare_candidate(
             execution,
@@ -441,6 +482,7 @@ impl Candidate {
             &session.cache_key,
             session.existing.as_ref(),
             self.policy.as_ref(),
+            strategy,
         )
         .await
     }
@@ -452,6 +494,9 @@ impl Candidate {
         selection: Selection,
         cancel: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<Attempt, CandidateFailure> {
+        let native_rewind = prepared.request.fork_from.is_some()
+            || (execution.body.rewind.is_some()
+                && prepared.rewind_history == super::chat_prepare::RewindHistory::Included);
         let state = &execution.state;
         let timeout = std::time::Duration::from_secs(prepared.request.timeout_seconds);
         let secrets = std::mem::take(&mut prepared.output_secrets);
@@ -469,6 +514,10 @@ impl Candidate {
             }
             Err(error) => {
                 let message = kotoyose_runtime::redact::redact(&error.to_string(), &secrets);
+                if native_rewind && !matches!(error, RuntimeError::Cancelled) {
+                    tracing::warn!(%message, "native rewind start failed; carrying kept turns");
+                    return Ok(Attempt::Carry);
+                }
                 let status = if matches!(error, RuntimeError::ChildUnavailable(_)) {
                     StatusCode::SERVICE_UNAVAILABLE
                 } else {
@@ -498,6 +547,23 @@ impl Candidate {
             }
         };
         let (buffered, first) = preflight(&mut stream, timeout, selection).await?;
+        if native_rewind
+            && buffered
+                .iter()
+                .all(|event| matches!(event, TurnEvent::Usage { .. }))
+            && match &first {
+                None => true,
+                Some(TurnEvent::Error { code, .. }) => code != crate::turns::CANCELLED_CODE,
+                _ => false,
+            }
+        {
+            let message = match &first {
+                Some(TurnEvent::Error { message, .. }) => message.as_str(),
+                _ => "stream ended before output",
+            };
+            tracing::warn!(%message, "native rewind start failed; carrying kept turns");
+            return Ok(Attempt::Carry);
+        }
         if let Some(TurnEvent::Error {
             message,
             retryable: true,

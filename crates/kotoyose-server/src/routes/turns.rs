@@ -52,6 +52,7 @@ pub(super) struct Admission {
 }
 
 pub(super) struct Selected {
+    pub reference: kotoyose_runtime::TurnReference,
     pub record: InteractionRecord,
     pub cache_key: String,
     pub session_event: &'static str,
@@ -137,9 +138,9 @@ pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Sen
             match started {
                 None => yield crate::turns::cancelled_event(),
                 Some(Ok(selected)) => {
-                    let Selected {record, cache_key, mut stream, ..} = selected;
+                    let Selected {record, cache_key, mut stream, reference, ..} = selected;
                     executing.set_resolved_model(record.model.clone());
-                    let _ = selected_route.set(RecordedRoute {cache_key, provider: record.provider, model: record.model});
+                    let _ = selected_route.set(RecordedRoute {reference, cache_key, provider: record.provider, model: record.model, target: record.metadata.get("rewind_target").cloned()});
                     while let Some(event) = stream.next().await {
                         yield event;
                     }

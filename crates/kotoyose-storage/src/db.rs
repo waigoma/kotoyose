@@ -109,6 +109,9 @@ pub async fn init_schema(pool: &sqlx::PgPool) -> Result<()> {
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(&mut *transaction)
         .await?;
+    sqlx::raw_sql(include_str!("runtime_turn_ref.sql"))
+        .execute(&mut *transaction)
+        .await?;
     sqlx::raw_sql(include_str!("turn_metrics.sql"))
         .execute(&mut *transaction)
         .await?;

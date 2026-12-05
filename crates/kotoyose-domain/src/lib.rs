@@ -9,6 +9,7 @@ pub mod models;
 pub mod policy;
 pub mod pricing;
 pub mod resolve;
+pub mod rewind;
 pub mod skill_content;
 pub mod suggest;
 pub mod tags;

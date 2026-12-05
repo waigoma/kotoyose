@@ -4,7 +4,7 @@ use crate::{
     error::{Result, StorageError},
 };
 use chrono::{DateTime, Timelike, Utc};
-pub use handoff::HandoffRecord;
+pub use handoff::{ForkKind, ForkMode, HandoffRecord, KeptTurn};
 use kotoyose_domain::turn_metrics::TurnMetrics;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,6 +14,7 @@ use std::{
 };
 #[path = "session_completion.rs"]
 mod session_completion;
+pub use session_completion::RuntimeCompletion;
 #[path = "session_groups.rs"]
 mod session_groups;
 #[path = "session_metrics.rs"]
@@ -38,6 +39,9 @@ pub struct InteractionRecord {
     pub conversation_key: Option<String>,
     pub claude_session_id: Option<String>,
     pub runtime_session_id: Option<String>,
+    /// CLI が返したターン位置。過去の行やステートレスな接続では None。
+    #[serde(default)]
+    pub runtime_turn_ref: Option<String>,
     pub provider: Option<String>,
     pub model: String,
     pub source: Option<String>,
@@ -68,6 +72,7 @@ impl Default for InteractionRecord {
             conversation_key: None,
             claude_session_id: None,
             runtime_session_id: None,
+            runtime_turn_ref: None,
             provider: Some("claude".into()),
             model: String::new(),
             source: None,
@@ -93,7 +98,7 @@ impl Default for InteractionRecord {
     }
 }
 impl InteractionRecord {
-    fn runtime(&self) -> Option<&str> {
+    pub fn runtime(&self) -> Option<&str> {
         self.runtime_session_id
             .as_deref()
             .or(self.claude_session_id.as_deref())
@@ -336,8 +341,8 @@ impl SessionRepository {
             .try_into()
             .map_err(|_| StorageError::Invalid("prompt too long"))?;
         if let Some(pool) = self.pool.postgres() {
-            Ok(sqlx::query_scalar("INSERT INTO kotoyose.interactions(request_id,conversation_key,claude_session_id,runtime_session_id,provider,model,source,api_key_name,received_at,prompt,prompt_chars,streamed,status,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'in_progress',$13) RETURNING id")
-            .bind(&record.request_id).bind(&record.conversation_key).bind(&record.claude_session_id).bind(&record.runtime_session_id).bind(&record.provider).bind(&record.model).bind(&record.source).bind(&record.api_key_name).bind(record.received_at).bind(&record.prompt).bind(record.prompt_chars).bind(record.streamed).bind(&record.metadata).fetch_one(pool).await?)
+            Ok(sqlx::query_scalar("INSERT INTO kotoyose.interactions(request_id,conversation_key,claude_session_id,runtime_session_id,provider,model,source,api_key_name,received_at,prompt,prompt_chars,streamed,status,metadata,runtime_turn_ref) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'in_progress',$13,$14) RETURNING id")
+            .bind(&record.request_id).bind(&record.conversation_key).bind(&record.claude_session_id).bind(&record.runtime_session_id).bind(&record.provider).bind(&record.model).bind(&record.source).bind(&record.api_key_name).bind(record.received_at).bind(&record.prompt).bind(record.prompt_chars).bind(record.streamed).bind(&record.metadata).bind(&record.runtime_turn_ref).fetch_one(pool).await?)
         } else {
             let mut m = self.memory.lock().map_err(|_| StorageError::Lock)?;
             if m.interactions
@@ -355,11 +360,24 @@ impl SessionRepository {
     }
     /// 実行候補が確定した時点で interaction の経路を更新し、変更した場合だけ true を返す。
     pub async fn record_route(&self, id: i64, provider: &str, model: &str) -> Result<bool> {
+        self.record_route_with_target(id, provider, model, None)
+            .await
+    }
+
+    /// 実行経路と、そのターンで解決した CLI と作業ディレクトリを保存する。
+    pub async fn record_route_with_target(
+        &self,
+        id: i64,
+        provider: &str,
+        model: &str,
+        target: Option<&Value>,
+    ) -> Result<bool> {
         if let Some(pool) = self.pool.postgres() {
-            Ok(sqlx::query("UPDATE kotoyose.interactions SET provider=$2,model=$3 WHERE id=$1 AND (provider, model) IS DISTINCT FROM ($2, $3)")
+            Ok(sqlx::query("UPDATE kotoyose.interactions SET provider=$2,model=$3,metadata=CASE WHEN $4::jsonb IS NULL THEN metadata ELSE jsonb_set(COALESCE(metadata,'{}'::jsonb),'{rewind_target}',$4) END WHERE id=$1 AND ((provider, model) IS DISTINCT FROM ($2, $3) OR ($4::jsonb IS NOT NULL AND metadata->'rewind_target' IS DISTINCT FROM $4))")
                 .bind(id)
                 .bind(provider)
                 .bind(model)
+                .bind(target)
                 .execute(pool)
                 .await?.rows_affected() > 0)
         } else {
@@ -367,11 +385,17 @@ impl SessionRepository {
             let Some(record) = memory.interactions.iter_mut().find(|row| row.id == id) else {
                 return Ok(false);
             };
-            if record.provider.as_deref() == Some(provider) && record.model == model {
+            if record.provider.as_deref() == Some(provider)
+                && record.model == model
+                && target.is_none_or(|target| record.metadata.get("rewind_target") == Some(target))
+            {
                 return Ok(false);
             }
             record.provider = Some(provider.into());
             record.model = model.into();
+            if let Some(target) = target {
+                record.metadata["rewind_target"] = target.clone();
+            }
             Ok(true)
         }
     }

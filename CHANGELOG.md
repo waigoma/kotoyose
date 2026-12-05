@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Chat の Rewind で過去のメッセージの直前から会話を分岐し、編集して送り直せるようにしました。
+
 - Console の Chat、Usage、Executions に、サーバーが記録したターンの生成指標を表示します。
 - 対応する Child で動くチャットから、既存の Child 接続を経由してエージェントへ作業を委譲できるようにしました。
 - 委譲の `compose.place` を省くと、親の place を既定で使えるようになりました。

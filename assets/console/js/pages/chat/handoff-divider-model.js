@@ -9,6 +9,13 @@ export function forkFields(fields, preview) {
 }
 
 export function dividerModel(record) {
+  if (record.kind === "rewind") {
+    const count = record.turns_total;
+    const countText = `${count} ${count === 1 ? "turn" : "turns"} ${record.mode === "handoff" ? "carried" : "kept"}`;
+    const truncated = record.kept_truncated ? " · history truncated" : "";
+    const label = `↺ Rewound from "${record.cut_preview}" · ${countText}${truncated}`;
+    return { label, rewind: true, countText, file: record.file ?? null, tail: record.tail ?? null };
+  }
   const count = record.turns_included;
   const countText = `${count} ${count === 1 ? "turn" : "turns"} carried`;
   return {

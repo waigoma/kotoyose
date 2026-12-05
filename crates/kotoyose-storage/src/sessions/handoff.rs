@@ -1,11 +1,45 @@
-use super::SessionRepository;
+use super::{InteractionRecord, SessionRepository};
 use crate::error::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkKind {
+    #[default]
+    Handoff,
+    Rewind,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkMode {
+    #[default]
+    Handoff,
+    Native,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HandoffRecord {
+    /// 分岐時点の履歴。旧レコードには存在しない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Vec<KeptTurn>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept_truncated: bool,
+    /// 初回の完了前に中断した場合に再分岐するための位置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_from: Option<kotoyose_domain::rewind::ForkFrom>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_driver: Option<kotoyose_domain::Driver>,
+    #[serde(default)]
+    pub kind: ForkKind,
+    #[serde(default)]
+    pub mode: ForkMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_before: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_preview: Option<String>,
     pub source_session: String,
     #[serde(default)]
     pub source_owner: Option<String>,
@@ -25,6 +59,64 @@ pub struct HandoffRecord {
     pub cwd: Option<String>,
     pub place: String,
     pub created_at: DateTime<Utc>,
+}
+
+/// 履歴の表示、モデル入力、再分岐に必要な項目だけを保存する。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct KeptTurn {
+    pub id: i64,
+    pub prompt: String,
+    pub response: Option<String>,
+    pub status: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runtime_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runtime_turn_ref: Option<String>,
+    pub metadata: serde_json::Value,
+}
+
+impl From<&InteractionRecord> for KeptTurn {
+    fn from(row: &InteractionRecord) -> Self {
+        let metadata = ["messages", "origin_hint", "run_target", "rewind_target"]
+            .into_iter()
+            .filter_map(|key| {
+                row.metadata
+                    .get(key)
+                    .map(|value| (key.into(), value.clone()))
+            })
+            .collect();
+        Self {
+            id: row.id,
+            prompt: row.prompt.clone(),
+            response: row.response.clone(),
+            status: row.status.clone(),
+            model: row.model.clone(),
+            metadata: serde_json::Value::Object(metadata),
+            provider: row.provider.clone(),
+            runtime_session_id: row.runtime().map(str::to_owned),
+            runtime_turn_ref: row.runtime_turn_ref.clone(),
+        }
+    }
+}
+
+impl From<&KeptTurn> for InteractionRecord {
+    fn from(row: &KeptTurn) -> Self {
+        Self {
+            id: row.id,
+            prompt: row.prompt.clone(),
+            response: row.response.clone(),
+            status: row.status.clone(),
+            model: row.model.clone(),
+            metadata: row.metadata.clone(),
+            provider: row.provider.clone(),
+            runtime_session_id: row.runtime_session_id.clone(),
+            runtime_turn_ref: row.runtime_turn_ref.clone(),
+            ..Self::default()
+        }
+    }
 }
 
 impl SessionRepository {

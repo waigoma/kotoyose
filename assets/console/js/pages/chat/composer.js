@@ -86,6 +86,9 @@ function buildMessageInput(chat, addFiles) {
   const reasonLine = el("p", { class: "chat-composer-tab", role: "status", hidden: true });
 
   chat.syncSendButton = function() {
+    for (const action of chat.messagesEl?.querySelectorAll(".chat-rewind-action") ?? []) {
+      action.hidden = chat.isStreaming();
+    }
     const reason = validateSelection(chat.selection, chat.catalog)[0] ?? "";
     reasonLine.textContent = reason;
     // An open picker is where the reason gets fixed, so the tab steps aside meanwhile.

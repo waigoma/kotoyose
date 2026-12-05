@@ -48,7 +48,15 @@ impl AgentDriver for Capture {
                 "fixture refused to start".into(),
             ));
         }
+        let rewind_failure = req.fork_from.is_some();
         self.0.lock().unwrap().push(req);
+        if rewind_failure {
+            return Ok(Box::pin(futures_util::stream::iter([TurnEvent::Error {
+                code: "unknown_session".into(),
+                message: "fixture does not know the source session".into(),
+                retryable: false,
+            }])));
+        }
         Ok(Box::pin(futures_util::stream::iter([
             TurnEvent::TextDelta {
                 text: "hello".into(),
@@ -283,6 +291,12 @@ async fn chat_handoff_is_persistent_system_context_and_deletes_with_session() {
         assert!(chained.contains("Included: the last 3 of 3 turns."));
         assert!(chained.contains("User: first\nAssistant: hello\n\nUser: next"));
     }
+    let (_, detail) = send(
+        &app,
+        request("GET", "/admin/sessions/fork", Value::Null, None),
+    )
+    .await;
+    assert_eq!(detail["rewind_context"][0]["prompt"], "first");
     let mut record = state
         .sessions
         .handoff("fork", "admin")
@@ -292,9 +306,22 @@ async fn chat_handoff_is_persistent_system_context_and_deletes_with_session() {
     assert_eq!(record.file_reason.as_deref(), Some("no working directory"));
     record.source_session = "chain".into();
     record.source_owner = Some("admin".into());
+    record.kept = None;
     state
         .sessions
         .update_handoff("fork", "admin", record.created_at, record)
+        .await
+        .unwrap();
+    let mut chain = state
+        .sessions
+        .handoff("chain", "admin")
+        .await
+        .unwrap()
+        .unwrap();
+    chain.kept = None;
+    state
+        .sessions
+        .update_handoff("chain", "admin", chain.created_at, chain)
         .await
         .unwrap();
     let (_, cycle) = send(
@@ -688,3 +715,6 @@ async fn offline_child_does_not_leave_a_handoff_record() {
             .is_none()
     );
 }
+
+#[path = "fork_selection/rewind.rs"]
+mod rewind;

@@ -6,6 +6,7 @@ pub mod delegation_relay;
 pub mod handoff;
 mod openai;
 mod provider_data;
+pub mod rewind;
 
 pub use child_frame::*;
 pub use openai::*;

@@ -162,7 +162,11 @@ impl AgentDriver for CodexDriver {
                 if !mcps.is_empty() {
                     params["config"] = json!({"mcp_servers":mcps});
                 }
-                let method = if let Some(id) = &req.resume_session_id {
+                let method = if let Some(fork) = &req.fork_from {
+                    params["threadId"] = json!(fork.session_id);
+                    params["lastTurnId"] = json!(fork.at);
+                    "thread/fork"
+                } else if let Some(id) = &req.resume_session_id {
                     params["threadId"] = json!(id);
                     "thread/resume"
                 } else {
@@ -170,7 +174,12 @@ impl AgentDriver for CodexDriver {
                 };
                 let result = process.request(method, params).await?;
                 thread_id = text(&result["thread"], "id");
-                if thread_id.is_empty() {
+                if thread_id.is_empty()
+                    || req
+                        .fork_from
+                        .as_ref()
+                        .is_some_and(|fork| fork.session_id == thread_id)
+                {
                     return Err(RuntimeError::ProtocolError("missing thread id".into()));
                 }
                 let mut params = json!({"threadId":thread_id,"input":[{"type":"text","text":input}],"cwd":req.cwd});
@@ -288,6 +297,13 @@ impl AgentDriver for CodexDriver {
                             }
                             if p["turn"]["status"] == "interrupted" {
                                 return Err(RuntimeError::Cancelled);
+                            }
+                            if let Some(reference) = p["turn"]["id"]
+                                .as_str()
+                                .filter(|id| !id.is_empty())
+                                .or_else(|| (!turn_id.is_empty()).then_some(turn_id.as_str()))
+                            {
+                                let _ = req.turn_reference.set(reference.into());
                             }
                             tx.send(TurnEvent::Done {
                                 runtime_session_id: Some(thread_id.clone()),

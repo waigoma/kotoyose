@@ -528,3 +528,39 @@ async fn agent_message_blocks_survive_interleaved_tools() {
             .any(|e| matches!(e, TurnEvent::ToolCall { .. }))
     );
 }
+
+#[tokio::test]
+async fn rewind_forks_at_turn_and_prompts_the_returned_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(
+        dir.path(),
+        r#"
+v=read(); assert v['method']=='initialize'; reply(v,{})
+assert read()['method']=='initialized'
+v=read(); assert v['method']=='thread/fork'
+assert v['params']['threadId']=='source' and v['params']['lastTurnId']=='kept'
+reply(v,{'thread':{'id':'forked'}})
+v=read(); assert v['method']=='turn/start' and v['params']['threadId']=='forked'
+reply(v,{'turn':{'id':'next'}})
+emit({'jsonrpc':'2.0','method':'turn/completed','params':{'threadId':'forked','turn':{'id':'next','status':'completed'}}})
+"#,
+    );
+    let driver = CodexDriver {
+        binary,
+        auth: AuthConfig::Subscription {
+            home: None,
+            config_dir: None,
+        },
+    };
+    let mut req = request();
+    req.fork_from = Some(kotoyose_protocol::rewind::ForkFrom {
+        session_id: "source".into(),
+        at: "kept".into(),
+    });
+    let reference = req.turn_reference.clone();
+    success(
+        &collect(driver.run_turn(req).await.unwrap(), None).await,
+        Some("forked"),
+    );
+    assert_eq!(reference.get().map(String::as_str), Some("next"));
+}

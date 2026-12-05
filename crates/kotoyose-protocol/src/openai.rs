@@ -176,6 +176,8 @@ pub struct StreamOptions {
 pub struct ChatCompletionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewind: Option<Value>,
     pub model: String,
     pub messages: Vec<ChatMessage>,
     #[serde(default)]

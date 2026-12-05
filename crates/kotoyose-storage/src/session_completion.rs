@@ -9,6 +9,13 @@ enum FailureScope {
     InProgress,
 }
 
+/// CLI が完了時に返した再開 ID とターン位置。
+#[derive(Default)]
+pub struct RuntimeCompletion<'a> {
+    pub session_id: Option<&'a str>,
+    pub turn_ref: Option<&'a str>,
+}
+
 impl SessionRepository {
     pub async fn record_completed(
         &self,
@@ -34,7 +41,10 @@ impl SessionRepository {
             response,
             tokens_in,
             tokens_out,
-            runtime_session_id,
+            RuntimeCompletion {
+                session_id: runtime_session_id,
+                turn_ref: None,
+            },
             None,
         )
         .await
@@ -49,6 +59,28 @@ impl SessionRepository {
         tokens_out: Option<i32>,
         runtime_session_id: Option<&str>,
     ) -> Result<Option<TurnMetrics>> {
+        self.record_live_completion_with_reference(
+            id,
+            response,
+            tokens_in,
+            tokens_out,
+            RuntimeCompletion {
+                session_id: runtime_session_id,
+                turn_ref: None,
+            },
+        )
+        .await
+    }
+
+    /// CLI のセッション ID とターン参照を完了行にまとめて保存する。
+    pub async fn record_live_completion_with_reference(
+        &self,
+        id: i64,
+        response: &str,
+        tokens_in: Option<i32>,
+        tokens_out: Option<i32>,
+        runtime: RuntimeCompletion<'_>,
+    ) -> Result<Option<TurnMetrics>> {
         let metrics = self.completed_metrics(id).await;
         let saved = self
             .save_completion(
@@ -56,7 +88,7 @@ impl SessionRepository {
                 response,
                 tokens_in,
                 tokens_out,
-                runtime_session_id,
+                runtime,
                 metrics.as_ref(),
             )
             .await?;
@@ -69,7 +101,10 @@ impl SessionRepository {
         response: &str,
         tokens_in: Option<i32>,
         tokens_out: Option<i32>,
-        runtime_session_id: Option<&str>,
+        RuntimeCompletion {
+            session_id: runtime_session_id,
+            turn_ref: runtime_turn_ref,
+        }: RuntimeCompletion<'_>,
         metrics: Option<&TurnMetrics>,
     ) -> Result<bool> {
         let chars: i32 = response
@@ -79,7 +114,7 @@ impl SessionRepository {
             .map_err(|_| StorageError::Invalid("response too long"))?;
         let finished_at = Utc::now();
         if let Some(pool) = self.pool.postgres() {
-            Ok(sqlx::query("UPDATE kotoyose.interactions SET status='completed',response=$2,response_chars=$3,tokens_in=$4,tokens_out=$5,runtime_session_id=COALESCE($6,runtime_session_id),completed_at=$7,duration_ms=LEAST(2147483647,EXTRACT(EPOCH FROM ($7-received_at))*1000)::integer,ttft_ms=$8,gen_ms=$9,gen_tokens=$10,gen_tokens_estimated=$11 WHERE id=$1").bind(id).bind(response).bind(chars).bind(tokens_in).bind(tokens_out).bind(runtime_session_id).bind(finished_at).bind(metrics.and_then(|m| m.ttft_ms)).bind(metrics.and_then(|m| m.gen_ms)).bind(metrics.and_then(|m| m.tokens)).bind(metrics.and_then(|m| m.estimated)).execute(pool).await?.rows_affected()>0)
+            Ok(sqlx::query("UPDATE kotoyose.interactions SET status='completed',response=$2,response_chars=$3,tokens_in=$4,tokens_out=$5,runtime_session_id=COALESCE($6,runtime_session_id),completed_at=$7,duration_ms=LEAST(2147483647,EXTRACT(EPOCH FROM ($7-received_at))*1000)::integer,ttft_ms=$8,gen_ms=$9,gen_tokens=$10,gen_tokens_estimated=$11,runtime_turn_ref=COALESCE($12,runtime_turn_ref) WHERE id=$1").bind(id).bind(response).bind(chars).bind(tokens_in).bind(tokens_out).bind(runtime_session_id).bind(finished_at).bind(metrics.and_then(|m| m.ttft_ms)).bind(metrics.and_then(|m| m.gen_ms)).bind(metrics.and_then(|m| m.tokens)).bind(metrics.and_then(|m| m.estimated)).bind(runtime_turn_ref).execute(pool).await?.rows_affected()>0)
         } else {
             let mut m = self.memory.lock().map_err(|_| StorageError::Lock)?;
             Ok(m.interactions
@@ -93,6 +128,9 @@ impl SessionRepository {
                     r.tokens_out = tokens_out;
                     if let Some(runtime_session_id) = runtime_session_id {
                         r.runtime_session_id = Some(runtime_session_id.into());
+                    }
+                    if let Some(reference) = runtime_turn_ref {
+                        r.runtime_turn_ref = Some(reference.into());
                     }
                     r.metrics = metrics.cloned();
                     r.completed_at = Some(finished_at);

@@ -27,6 +27,8 @@ fn bare(approval: TurnApproval, approvals: Option<Arc<TurnApprovals>>) -> TurnRe
         reasoning_effort: None,
         approval,
         timeout_seconds: 30,
+        fork_from: None,
+        turn_reference: Default::default(),
         resume_session_id: None,
         system_prompt: None,
         mcps: Default::default(),

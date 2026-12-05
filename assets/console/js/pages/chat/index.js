@@ -161,6 +161,7 @@ export async function renderChat(main, { config, rest }) {
         if (!chat.isAlive()) return;
         const rawTurns = (detail && detail.turns) || [];
         chat.handoff = detail?.handoff;
+        chat.rewindContext = detail?.rewind_context ?? [];
         if (!chat.handoff && rawTurns.length) {
           const first = rawTurns[0];
           const legacy = legacyHandoff(first.prompt, first.model);

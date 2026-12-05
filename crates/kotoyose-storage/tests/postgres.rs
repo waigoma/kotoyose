@@ -550,10 +550,28 @@ async fn postgres_persists_generation_metrics_on_completion_and_failure() {
         match status {
             "completed" | "malformed" | "empty" => {
                 let metrics = repo
-                    .record_live_completion(id, "abcdeabcde", None, None, None)
+                    .record_live_completion_with_reference(
+                        id,
+                        "abcdeabcde",
+                        None,
+                        None,
+                        kotoyose_storage::RuntimeCompletion {
+                            session_id: Some("session"),
+                            turn_ref: Some("runtime-turn"),
+                        },
+                    )
                     .await
                     .unwrap();
                 assert_eq!(json!(metrics), expected);
+                assert_eq!(
+                    repo.find_by_id(id)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .runtime_turn_ref
+                        .as_deref(),
+                    Some("runtime-turn")
+                );
             }
             "stale" => {
                 // 復旧対象の行だけを古くし、共有テスト DB の他の行に触れない。
@@ -636,6 +654,14 @@ async fn postgres_handoff_is_scoped_by_owner_and_removed_by_session_deletion() {
     let repo = SessionRepository::new(pool);
     let key = format!("test-{}", uuid::Uuid::new_v4());
     let record = HandoffRecord {
+        kept: None,
+        kept_truncated: false,
+        fork_from: None,
+        fork_driver: None,
+        kind: Default::default(),
+        mode: Default::default(),
+        cut_before: None,
+        cut_preview: None,
         source_session: "source".into(),
         source_owner: None,
         source_provider: None,
@@ -667,6 +693,9 @@ async fn postgres_handoff_is_scoped_by_owner_and_removed_by_session_deletion() {
     let current = repo.handoff(&key, "owner").await.unwrap().unwrap();
     let previous = current.created_at;
     let newer = HandoffRecord {
+        kind: kotoyose_storage::ForkKind::Rewind,
+        mode: kotoyose_storage::ForkMode::Native,
+        cut_before: Some(42),
         created_at: previous + chrono::Duration::seconds(1),
         ..current
     };
@@ -675,6 +704,10 @@ async fn postgres_handoff_is_scoped_by_owner_and_removed_by_session_deletion() {
             .await
             .unwrap()
     );
+    let round_trip = repo.handoff(&key, "owner").await.unwrap().unwrap();
+    assert_eq!(round_trip.kind, kotoyose_storage::ForkKind::Rewind);
+    assert_eq!(round_trip.mode, kotoyose_storage::ForkMode::Native);
+    assert_eq!(round_trip.cut_before, Some(42));
     assert!(
         !repo
             .update_handoff(&key, "owner", previous, newer.clone())
