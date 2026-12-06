@@ -88,14 +88,39 @@ pub(super) async fn chain(
     chain_from(state, source, rows).await
 }
 
+/// 行に `run_target` を補う。チャットのターンは実行したモデルをイベントにだけ残すため、
+/// メタデータになければイベントから読む。見つからなければ行をそのまま残す。
+pub(super) async fn fill_run_target(
+    state: &AppState,
+    row: &mut InteractionRecord,
+) -> Result<(), AppError> {
+    if row.conversation_key.is_none() || row.metadata.get("run_target").is_some() {
+        return Ok(());
+    }
+    if let Some(target) = state
+        .sessions
+        .list_events(row.id)
+        .await?
+        .into_iter()
+        .find(|event| event.kind == "run_target")
+        .and_then(|event| event.payload)
+    {
+        row.metadata["run_target"] = target;
+    }
+    Ok(())
+}
+
 pub(super) async fn chain_from(
     state: &AppState,
     source: &str,
-    rows: Vec<InteractionRecord>,
+    mut rows: Vec<InteractionRecord>,
 ) -> Result<History, AppError> {
     let last = rows
-        .last()
+        .last_mut()
         .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "source session not found"))?;
+    // 区切りに出す名前は、内部の alias 名ではなく実行したモデル参照にする。
+    fill_run_target(state, last).await?;
+    let last = &*last;
     let from = last.metadata["run_target"]["model_ref"]
         .as_str()
         .unwrap_or(&last.model)

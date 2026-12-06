@@ -377,6 +377,42 @@ async fn chat_handoff_is_persistent_system_context_and_deletes_with_session() {
 }
 
 #[tokio::test]
+async fn chat_handoff_names_the_source_by_its_model_ref() {
+    let (state, _capture, app) = setup();
+    for (key, body) in [
+        (
+            "adhoc-source",
+            json!({
+                "model": "adhoc:claude/claude-opus-5-5/-/host",
+                "selection": {"model": "claude/claude-opus-5-5", "place": "host", "approval": "full"},
+                "messages": [{"role": "user", "content": "first"}],
+            }),
+        ),
+        (
+            "adhoc-fork",
+            json!({
+                "model": "fast", "handoff": {"source_session": "adhoc-source"},
+                "messages": [{"role": "user", "content": "next"}],
+            }),
+        ),
+    ] {
+        let mut turn = request("POST", "/admin/chat/completions", body, None);
+        turn.headers_mut()
+            .insert("x-conversation-key", key.parse().unwrap());
+        let (status, output) = send(&app, turn).await;
+        assert_eq!(status, StatusCode::OK, "{output}");
+    }
+    let record = state
+        .sessions
+        .handoff("adhoc-fork", "admin")
+        .await
+        .unwrap()
+        .unwrap();
+    // 区切りには内部の alias 名 (adhoc:...) ではなく、モデル参照を出す。
+    assert_eq!(record.from, "claude/claude-opus-5-5");
+}
+
+#[tokio::test]
 async fn chat_handoff_denies_the_resolved_target_and_v1_ignores_the_field() {
     let (state, capture, app) = setup();
     let (_, token) = state.api_keys.create("key", Some("caller")).await.unwrap();

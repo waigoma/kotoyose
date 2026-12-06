@@ -315,18 +315,8 @@ pub(super) async fn prepare(
     )
     .await?;
     let preview = cut(&mut history.rows, request.before_interaction)?;
-    if let Some(last) = history.rows.last_mut()
-        && last.conversation_key.is_some()
-        && last.metadata.get("run_target").is_none()
-        && let Some(target) = state
-            .sessions
-            .list_events(last.id)
-            .await?
-            .into_iter()
-            .find(|event| event.kind == "run_target")
-            .and_then(|event| event.payload)
-    {
-        last.metadata["run_target"] = target;
+    if let Some(last) = history.rows.last_mut() {
+        handoff::fill_run_target(state, last).await?;
     }
     let plan = match strategy {
         Strategy::PreferNative => plan(execution, name, cwd, &history.rows),
