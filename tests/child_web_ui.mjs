@@ -737,6 +737,34 @@ test('login checks once on entering Providers and polls only the active login', 
   assert.equal(checkCount(), 3);
 });
 
+test('failed web login shows the terminal command below the failure message', async () => {
+  const failure = 'CLI login failed. Start a new login to retry.';
+  const ui = await browser(({ path, method }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/components') return [200, component];
+    if (path === '/api/login/status/claude') return [200, { state: 'logged_out' }];
+    assert.equal(path, '/api/login/claude');
+    return method === 'POST'
+      ? [200, { state: 'running' }]
+      : [200, { state: 'failed', message: failure, command: 'claude auth login' }];
+  });
+  await flush();
+  ui.showProviders();
+  await flush();
+  const cards = ui.elements.get('component-rows');
+  cards.all('button').find((button) => button.textContent === 'Log in').fire('click');
+  await flush();
+  ui.timeouts.shift()();
+  await flush();
+  assert.deepEqual(cards.all('p').map((p) => p.textContent).filter((copy) =>
+    copy === failure || copy.includes('claude auth login')), [
+    failure,
+    'ターミナルで claude auth login を実行してログインしてください',
+  ]);
+});
+
 test('authorization code can be retried and login can be cancelled', async () => {
   const prompt = { state: 'running', url: 'https://claude.ai/authorize', needs_code: true };
   let view = prompt;

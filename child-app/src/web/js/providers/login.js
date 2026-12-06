@@ -40,8 +40,9 @@ export function createLoginControls(cards, isLoading) {
       ? text.loginInTerminal(view.command) : '';
     if ((!provider.local_login && view.state !== 'logged_in' && view.state !== 'login_required' && !terminalHint) || view.state === 'unsupported') {
       login.replaceChildren();
-      if (view.message) {
-        login.append(element('p', 'hint', [view.message, view.command].filter(Boolean).join(' ')));
+      if (view.message || view.command) {
+        if (view.message) login.append(element('p', 'hint', view.message));
+        if (view.command) login.append(element('p', 'hint', text.loginInTerminal(view.command)));
       } else if (provider.login) {
         const { cli_name: name, command } = provider.login;
         login.append(element('p', 'hint', text.loginInstructions(name, command.join(' '))));
@@ -69,7 +70,11 @@ export function createLoginControls(cards, isLoading) {
     if (view.state === 'login_required' && terminalHint && !provider.local_login) {
       login.append(element('p', 'hint', terminalHint));
     }
-    if (view.state === 'failed' && view.message) login.append(element('p', 'hint', view.message));
+    if (view.state === 'failed') {
+      if (view.message) login.append(element('p', 'hint', view.message));
+      const command = view.command || provider.login?.command.join(' ');
+      if (command) login.append(element('p', 'hint', text.loginInTerminal(command)));
+    }
     if (view.state !== 'running' || !view.url) return;
 
     if (/^https?:\/\//i.test(view.url)) {

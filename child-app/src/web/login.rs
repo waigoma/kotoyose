@@ -95,7 +95,9 @@ pub(super) async fn start(
 ) -> Result<Json<Value>, ApiError> {
     if let Some(spec) = local_spec(&web.home, &provider) {
         let command = native_runner::login::local_command(&web.home, &provider, &spec);
-        return Ok(Json(web.logins.start(web.home, spec, command).await));
+        return Ok(Json(
+            web.logins.start(web.home, provider, spec, command).await,
+        ));
     }
     terminal(&web.home, &provider)
 }

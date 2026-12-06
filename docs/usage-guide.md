@@ -601,6 +601,8 @@ Child probe は mTLS 経由です。
 
 Child の設定画面の Providers から Claude、Codex、Grok、Cursor、Antigravity にログインできます。
 対象の CLI をインストールし、Log in を選んで画面の案内に従ってください。
+Windows では Antigravity のログインを疑似コンソール (ConPTY) で実行します。
+画面でログインに失敗した場合や、CLI が画面からのログインに対応しない場合は、端末で実行するコマンドを表示します。
 
 `kotoyose-child-app` v2.2.0 は Pure Rust の子機です。
 Windows インストーラーは 14 MB で、Python の同梱はありません。

@@ -248,6 +248,7 @@ esac
     assert_eq!(start().await["state"], "running");
     let failed = wait_for("state", json!("failed")).await;
     assert!(failed["message"].is_string());
+    assert_eq!(failed["command"], "claude auth login");
     assert!(failed.get("url").is_none());
     assert!(!failed.to_string().contains("example.invalid"));
 }

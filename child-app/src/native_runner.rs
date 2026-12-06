@@ -684,6 +684,16 @@ pub(crate) fn declaration_login_status(
 }
 
 pub(crate) fn declaration_login_command(home: &Path, id: &str) -> Result<String> {
+    let catalog_entry = crate::components::provider(id).or_else(|| {
+        let spec = login::declaration_spec(id)?;
+        crate::components::providers().into_iter().find(|row| {
+            row.login_spec()
+                .is_some_and(|candidate| candidate.provider == spec.provider)
+        })
+    });
+    if let Some(command) = catalog_entry.and_then(|row| row.terminal_login_command()) {
+        return Ok(command);
+    }
     let (row, argv) = login_declaration(home, id)?;
     ensure!(!row.login.argv.is_empty(), "empty login command");
     let login = argv

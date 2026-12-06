@@ -206,7 +206,48 @@ pub fn sanitize_login_error(text: &str, fallback: &str) -> String {
     text.chars().take(200).collect()
 }
 
-/// env_clear 後に使用する最小環境。追加設定はプロバイダーの保存先だけに限定する。
+/// ログインに許可する最小環境を返す。追加変数は保存先の設定に限定する。
+pub fn login_environment(
+    env: &[(String, String)],
+) -> io::Result<std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString>> {
+    let mut variables = std::collections::BTreeMap::new();
+    for name in ["PATH", "HOME", "LANG"] {
+        if let Some(value) = std::env::var_os(name) {
+            variables.insert(name.into(), value);
+        }
+    }
+    #[cfg(windows)]
+    for name in [
+        "SystemRoot",
+        "WINDIR",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+        "PATHEXT",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            variables.insert(name.into(), value);
+        }
+    }
+    for (name, value) in env {
+        if !matches!(
+            name.as_str(),
+            "CLAUDE_CONFIG_DIR" | "CODEX_HOME" | "GROK_HOME" | "CURSOR_CONFIG_DIR" | "HOME"
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsupported login environment",
+            ));
+        }
+        variables.insert(name.into(), value.into());
+    }
+    variables.insert("TERM".into(), "xterm-256color".into());
+    variables.insert("BROWSER".into(), "true".into());
+    Ok(variables)
+}
+
 fn safe_command(binary: &Path, env: &[(String, String)]) -> io::Result<tokio::process::Command> {
     #[cfg(windows)]
     let mut command = {
@@ -223,42 +264,9 @@ fn safe_command(binary: &Path, env: &[(String, String)]) -> io::Result<tokio::pr
     };
     #[cfg(not(windows))]
     let mut command = tokio::process::Command::new(binary);
-    command.env_clear();
-    for name in ["PATH", "HOME", "LANG"] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
-    }
-    #[cfg(windows)]
-    for name in [
-        "SystemRoot",
-        "WINDIR",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "TEMP",
-        "TMP",
-        "PATHEXT",
-    ] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
-    }
-    for (name, value) in env {
-        if !matches!(
-            name.as_str(),
-            "CLAUDE_CONFIG_DIR" | "CODEX_HOME" | "GROK_HOME" | "CURSOR_CONFIG_DIR" | "HOME"
-        ) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "unsupported login environment",
-            ));
-        }
-        command.env(name, value);
-    }
     command
-        .env("TERM", "xterm-256color")
-        .env("BROWSER", "true")
+        .env_clear()
+        .envs(login_environment(env)?)
         .kill_on_drop(true);
     Ok(command)
 }

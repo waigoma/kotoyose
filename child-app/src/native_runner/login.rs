@@ -1,7 +1,8 @@
+mod process;
+
 use super::*;
 use kotoyose_runtime::login::{
-    InteractiveLogin, LoginFlowKind, LoginSpec, extract_allowed_url, extract_user_code, login_spec,
-    strip_ansi,
+    LoginFlowKind, LoginSpec, extract_allowed_url, extract_user_code, login_spec, strip_ansi,
 };
 
 pub(crate) fn declaration_spec(id: &str) -> Option<LoginSpec> {
@@ -151,7 +152,7 @@ where
             )
         })
         .collect::<Vec<_>>();
-    let mut process = InteractiveLogin::spawn_command(command, spec, &env)?;
+    let mut process = process::Process::spawn(command, spec, &env)?;
     let work = async {
         let initial_deadline = tokio::time::sleep(Duration::from_secs(20));
         tokio::pin!(initial_deadline);

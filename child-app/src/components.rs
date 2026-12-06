@@ -72,6 +72,10 @@ pub fn provider(id: &str) -> Option<Provider> {
 }
 
 impl Provider {
+    pub(crate) fn terminal_login_command(&self) -> Option<String> {
+        self.login.as_ref().map(|login| login.command.join(" "))
+    }
+
     pub(crate) fn login_spec(&self) -> Option<kotoyose_runtime::login::LoginSpec> {
         kotoyose_runtime::login::login_spec(self.provider.as_deref().unwrap_or(&self.id), false)
     }

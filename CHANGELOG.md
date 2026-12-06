@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Windows の Child で Antigravity にログインできるようにし、ログインに失敗した場合は端末用のコマンドを表示します。
 - Child の設定画面から Claude、Codex などの組み込み CLI にログインできるようにしました。
 - ログインの期限切れでターンが拒否された接続を、Host Console と Child の画面で再ログインが必要と表示します。
 - Console 以外から送ったチャットで、所要時間と TTFT が実際より短く記録されていた問題を直しました。

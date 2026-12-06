@@ -26,6 +26,7 @@ impl Sessions {
     pub(super) async fn start(
         &self,
         home: PathBuf,
+        id: String,
         spec: LoginSpec,
         command: anyhow::Result<Vec<String>>,
     ) -> Value {
@@ -63,7 +64,11 @@ impl Sessions {
             .await;
             update.send_replace(match result {
                 Ok((_, true)) => json!({"state": "succeeded"}),
-                _ => json!({"state": "failed", "message": crate::messages::LOGIN_FAILED}),
+                _ => json!({
+                    "state": "failed",
+                    "message": crate::messages::LOGIN_FAILED,
+                    "command": crate::native_runner::declaration_login_command(&home, &id).ok(),
+                }),
             });
         });
         sessions.insert(
