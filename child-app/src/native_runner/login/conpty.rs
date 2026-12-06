@@ -25,6 +25,9 @@ use windows_sys::Win32::{
     },
 };
 
+/// 認証 URL は 600 字を超えるため、1 行に収まる幅にして折り返しで URL が切れないようにする。
+const COLUMNS: i16 = 2000;
+
 pub(in crate::native_runner::login) struct Terminal {
     pub(super) output: mpsc::Receiver<String>,
     input: Option<File>,
@@ -190,7 +193,7 @@ impl Terminal {
         let mut console = 0;
         let result = unsafe {
             CreatePseudoConsole(
-                COORD { X: 120, Y: 30 },
+                COORD { X: COLUMNS, Y: 30 },
                 pty_input.as_raw_handle(),
                 pty_output.as_raw_handle(),
                 0,

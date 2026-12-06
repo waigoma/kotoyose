@@ -93,6 +93,18 @@ pub(super) async fn run(
     run_command(home, &spec, &command, sender, id, inputs).await
 }
 
+/// 失敗の記録用に、受け取った出力の量と末尾を、秘密と URL を伏せて返す。
+fn output_summary(text: &str) -> String {
+    let clean = strip_ansi(text);
+    let chars: Vec<char> = clean.trim().chars().collect();
+    let tail: String = chars[chars.len().saturating_sub(100)..].iter().collect();
+    format!(
+        "{} bytes of output, last: {}",
+        text.len(),
+        kotoyose_runtime::login::sanitize_login_error(&tail, "none")
+    )
+}
+
 fn ready_output(text: &str, spec: &LoginSpec) -> Option<(String, Option<String>)> {
     let clean = strip_ansi(text);
     let url = extract_allowed_url(&clean, spec.url_hosts)?;
@@ -165,7 +177,7 @@ where
         tokio::pin!(settle);
         loop {
             tokio::select! {
-                _ = &mut initial_deadline, if !ready => bail!("login URL was not available within 20 seconds"),
+                _ = &mut initial_deadline, if !ready => bail!("login URL was not available within 20 seconds ({})", output_summary(&text)),
                 _ = &mut settle, if pending_parse && !ready => {
                     if let Some((url, code)) = ready_output(&text, spec) {
                         on_ready(url, code).await?;
@@ -201,7 +213,11 @@ where
             }
         }
         let exit = process.wait().await?;
-        ensure!(ready, "login ended without an allowed authentication URL");
+        ensure!(
+            ready,
+            "login ended without an allowed authentication URL ({})",
+            output_summary(&text)
+        );
         let mut success = exit.success();
         if success && !spec.status_command.is_empty() {
             success = verify_command(command, spec, status_probe::StatusMode::Runner).await?
@@ -228,6 +244,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_summary_counts_bytes_and_hides_urls() {
+        let text = "\u{1b}[2JAuthentication required. Visit https://accounts.google.com/o/oauth2/auth?state=abc to log in.";
+        let summary = output_summary(text);
+        assert!(summary.starts_with(&format!("{} bytes of output, last: ", text.len())));
+        assert!(summary.contains("Authentication required."));
+        assert!(!summary.contains("accounts.google.com"));
+        assert_eq!(output_summary(""), "0 bytes of output, last: none");
+    }
 
     #[test]
     fn pinned_command_and_explicit_login_policy_are_required() {

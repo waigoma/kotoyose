@@ -23,6 +23,10 @@ pub enum Event<'a> {
     RunnerFailure,
     PolicySaved,
     IdleSaved,
+    LoginFailed {
+        provider: &'a str,
+        reason: &'a str,
+    },
     #[cfg_attr(not(windows), allow(dead_code))]
     AppUpdateFailed(&'a str),
 }
@@ -110,6 +114,9 @@ pub fn record(home: &Path, event: Event<'_>) {
         Event::RunnerFailure => "runner failed".into(),
         Event::PolicySaved => "policy saved".into(),
         Event::IdleSaved => "runner idle timeout saved".into(),
+        Event::LoginFailed { provider, reason } => {
+            format!("login failed provider={provider}: {reason}")
+        }
 
         Event::AppUpdateFailed(reason) => format!("app update failed: {reason}"),
     };

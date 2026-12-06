@@ -62,6 +62,21 @@ impl Sessions {
                 .await
             }
             .await;
+            let failure = match &result {
+                Ok((_, true)) => None,
+                Ok((code, false)) => Some(format!("exit code {code}, login not confirmed")),
+                Err(error) => Some(crate::local_log::diagnostic(error)),
+            };
+            if let Some(reason) = failure {
+                let reason = kotoyose_runtime::login::sanitize_login_error(&reason, "unknown");
+                crate::local_log::record(
+                    &home,
+                    crate::local_log::Event::LoginFailed {
+                        provider,
+                        reason: &reason,
+                    },
+                );
+            }
             update.send_replace(match result {
                 Ok((_, true)) => json!({"state": "succeeded"}),
                 _ => json!({
