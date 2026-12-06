@@ -696,7 +696,7 @@ test('login checks once on entering Providers and polls only the active login', 
     if (path === '/api/components') return [200, component];
     if (path === '/api/login/status/claude') {
       assert.equal(method, 'POST');
-      return [200, { state: 'login_required' }];
+      return [200, progresses === 2 ? { state: 'logged_in' } : { state: 'login_required', command: 'claude auth login' }];
     }
     if (path === '/api/login/claude' && method === 'POST') {
       assert.deepEqual(body, {});
@@ -705,7 +705,7 @@ test('login checks once on entering Providers and polls only the active login', 
     assert.equal(path, '/api/login/claude');
     return [200, ++progresses === 1
       ? { state: 'running', url: 'https://claude.ai/authorize', needs_code: true }
-      : { state: 'logged_in' }];
+      : { state: 'succeeded' }];
   });
   await flush();
   ui.showProviders();
@@ -716,6 +716,7 @@ test('login checks once on entering Providers and polls only the active login', 
   assert.equal(checkCount(), 1);
   const cards = ui.elements.get('component-rows');
   assert.match(cards.textContent, /Login expired/);
+  assert.doesNotMatch(cards.textContent, /claude auth login/);
   const login = cards.all('button').find((button) => button.textContent === 'Log in');
   assert.match(login.className, /btn-primary/);
   login.fire('click');
@@ -729,11 +730,11 @@ test('login checks once on entering Providers and polls only the active login', 
   assert.equal(cards.all('form').length, 0);
   assert.ok(cards.all('span').some((span) => span.textContent === 'Logged in'));
   assert.equal(ui.timeouts.length, 0);
-  assert.equal(checkCount(), 1);
+  assert.equal(checkCount(), 2);
   ui.showConnection();
   ui.showProviders();
   await flush();
-  assert.equal(checkCount(), 2);
+  assert.equal(checkCount(), 3);
 });
 
 test('authorization code can be retried and login can be cancelled', async () => {

@@ -6,7 +6,7 @@ mod events;
 mod folders;
 mod handoff_file;
 mod instructions;
-mod login;
+pub(crate) mod login;
 pub(crate) mod official;
 mod skill_cache;
 mod status_probe;
@@ -661,32 +661,42 @@ fn resolve_quota(
     })
 }
 
-pub(crate) fn declaration_login_status(
-    home: &Path,
-    id: &str,
-) -> Result<(Vec<String>, StatusOperation, String)> {
+fn login_declaration(home: &Path, id: &str) -> Result<(ProviderDeclaration, Vec<String>)> {
     let fingerprint = state::Host::load(home)?.fingerprint;
     let row = approved_declaration(home, &fingerprint, id, None)?;
-    ensure!(!row.status.argv.is_empty(), "empty status command");
-    let mut argv = official::resolve_declaration_command(
+    let argv = official::resolve_declaration_command(
         home,
         &row,
         &Settings::load(home).unwrap_or_default(),
     )?
     .argv;
+    Ok((row, argv))
+}
+
+pub(crate) fn declaration_login_status(
+    home: &Path,
+    id: &str,
+) -> Result<(Vec<String>, StatusOperation)> {
+    let (row, mut argv) = login_declaration(home, id)?;
+    ensure!(!row.status.argv.is_empty(), "empty status command");
+    argv.extend(row.status.argv.iter().cloned());
+    Ok((argv, row.status))
+}
+
+pub(crate) fn declaration_login_command(home: &Path, id: &str) -> Result<String> {
+    let (row, argv) = login_declaration(home, id)?;
+    ensure!(!row.login.argv.is_empty(), "empty login command");
     let login = argv
         .iter()
         .chain(&row.login.argv)
         .map(|arg| terminal_arg(arg))
         .collect::<Vec<_>>()
         .join(" ");
-    let login = if cfg!(windows) && login.starts_with('\'') {
-        format!("& {login}")
+    if cfg!(windows) && login.starts_with('\'') {
+        Ok(format!("& {login}"))
     } else {
-        login
-    };
-    argv.extend(row.status.argv.iter().cloned());
-    Ok((argv, row.status, login))
+        Ok(login)
+    }
 }
 
 fn terminal_arg(arg: &str) -> String {

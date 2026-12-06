@@ -22,7 +22,7 @@ pub(super) async fn status(command: &[String], spec: &StatusOperation) -> Result
     probe_status(command, spec, StatusMode::Runner).await
 }
 
-async fn probe_status(
+pub(super) async fn probe_status(
     command: &[String],
     spec: &StatusOperation,
     mode: StatusMode,

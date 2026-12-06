@@ -41,6 +41,7 @@ pub const UPDATE_UNAVAILABLE: &str = "The update is unavailable. Refresh Setting
 pub const APP_EXIT: &str = "Closing Kotoyose Child.";
 pub const COMPONENT_UNKNOWN: &str = "Unknown provider.";
 pub const COMPONENT_BUSY: &str = "A component change is already in progress.";
+pub const LOGIN_FAILED: &str = "CLI login failed. Start a new login to retry.";
 pub const LOGIN_NOT_WAITING: &str = "No local login is waiting for input.";
 pub const LOGIN_CODE_INVALID: &str = "Enter the authorization code from the sign-in page.";
 

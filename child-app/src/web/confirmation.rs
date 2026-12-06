@@ -1,4 +1,8 @@
 use super::*;
+#[cfg(test)]
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use std::sync::Mutex;
+use subtle::ConstantTimeEq;
 
 const TTL: Duration = Duration::from_secs(60);
 const MAX_PENDING: usize = 32;

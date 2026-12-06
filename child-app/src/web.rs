@@ -1,20 +1,14 @@
-use std::{
-    io,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, FromRequest, Path, Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{get, post},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
@@ -22,7 +16,6 @@ use hyper_util::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
-use subtle::{Choice, ConstantTimeEq};
 use tokio::{
     net::TcpListener,
     sync::{mpsc, oneshot, watch},
@@ -38,149 +31,17 @@ use crate::{
     state::{self, InstallSource, Policy, SAVE_LOCK, Settings},
 };
 
+mod access;
 mod confirmation;
+mod declaration_routes;
 mod login;
+mod login_sessions;
+
+use access::{Access, bearer_token, random_token, single};
 
 const IDLE: Duration = Duration::from_secs(600);
-const CODE_TTL: Duration = Duration::from_secs(120);
 const MAX_CONNECTIONS: usize = 16;
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-
-#[derive(Default)]
-struct Credentials {
-    codes: Vec<(String, Instant)>,
-    sessions: Vec<String>,
-}
-
-struct Access {
-    host: String,
-    origin: String,
-    credentials: Mutex<Option<Credentials>>,
-}
-
-fn random_token() -> io::Result<String> {
-    let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
-}
-
-impl Access {
-    fn new(port: u16) -> Self {
-        let host = format!("127.0.0.1:{port}");
-        Self {
-            origin: format!("http://{host}"),
-            host,
-            credentials: Mutex::new(Some(Credentials::default())),
-        }
-    }
-
-    fn issue(&self, now: Instant) -> io::Result<String> {
-        let code = random_token()?;
-        let mut credentials = self.credentials.lock().expect("UI credentials");
-        let credentials = credentials.as_mut().ok_or(io::ErrorKind::NotConnected)?;
-        credentials.codes.retain(|(_, expiry)| *expiry > now);
-        credentials.codes.push((code.clone(), now + CODE_TTL));
-        Ok(code)
-    }
-
-    fn exchange(&self, code: &str, now: Instant) -> io::Result<Option<String>> {
-        let mut credentials = self.credentials.lock().expect("UI credentials");
-        let Some(credentials) = credentials.as_mut() else {
-            return Ok(None);
-        };
-        credentials.codes.retain(|(_, expiry)| *expiry > now);
-        let Some(index) = credentials
-            .codes
-            .iter()
-            .position(|(entry, _)| bool::from(code.as_bytes().ct_eq(entry.as_bytes())))
-        else {
-            return Ok(None);
-        };
-        let session = random_token()?;
-        credentials.codes.swap_remove(index);
-        credentials.sessions.push(session.clone());
-        Ok(Some(session))
-    }
-
-    fn accepts(&self, token: &str) -> bool {
-        self.credentials
-            .lock()
-            .expect("UI credentials")
-            .as_ref()
-            .is_some_and(|credentials| {
-                bool::from(
-                    credentials
-                        .sessions
-                        .iter()
-                        .fold(Choice::from(0), |valid, session| {
-                            valid | token.as_bytes().ct_eq(session.as_bytes())
-                        }),
-                )
-            })
-    }
-
-    fn close(&self) {
-        self.credentials.lock().expect("UI credentials").take();
-    }
-
-    fn check(&self, request: &Request) -> Result<bool, StatusCode> {
-        let headers = request.headers();
-        if single(headers, header::HOST) != Some(&self.host)
-            || request
-                .uri()
-                .authority()
-                .is_some_and(|host| host.as_str() != self.host)
-        {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        let path = request.uri().path();
-        if !path.starts_with("/api/") && path != "/api" {
-            return (request.method() == Method::GET)
-                .then_some(false)
-                .ok_or(StatusCode::METHOD_NOT_ALLOWED);
-        }
-        let exchange = path == "/api/session";
-        if exchange {
-            if request.method() != Method::POST {
-                return Err(StatusCode::METHOD_NOT_ALLOWED);
-            }
-        } else {
-            if !bearer_token(headers).is_some_and(|token| self.accepts(token)) {
-                return Err(StatusCode::UNAUTHORIZED);
-            }
-        }
-        match *request.method() {
-            Method::GET => Ok(true),
-            Method::POST | Method::PUT | Method::DELETE => {
-                if single(headers, header::ORIGIN) != Some(&self.origin) {
-                    return Err(StatusCode::FORBIDDEN);
-                }
-                if request.method() == Method::DELETE {
-                    return Ok(true);
-                }
-                let mime = single(headers, header::CONTENT_TYPE)
-                    .and_then(|value| value.split(';').next())
-                    .map(str::trim);
-                if !mime.is_some_and(|value| value.eq_ignore_ascii_case("application/json")) {
-                    return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
-                }
-                Ok(!exchange)
-            }
-            _ => Err(StatusCode::METHOD_NOT_ALLOWED),
-        }
-    }
-}
-
-fn single(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
-    let all = headers.get_all(name);
-    let mut values = all.iter();
-    let value = values.next()?.to_str().ok();
-    if values.next().is_none() { value } else { None }
-}
-
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    single(headers, header::AUTHORIZATION)?.strip_prefix("Bearer ")
-}
 
 #[derive(Clone)]
 struct Web {
@@ -190,6 +51,7 @@ struct Web {
     access: Arc<Access>,
     activity: watch::Sender<Instant>,
     confirmations: Arc<confirmation::Confirmations>,
+    logins: Arc<login_sessions::Sessions>,
 }
 
 async fn guard(State(web): State<Web>, request: Request, next: Next) -> Response {
@@ -365,35 +227,7 @@ fn router(web: Web) -> Router {
         .route("/api/host-mcp", get(host_mcps).post(edit_host_mcp))
         .route("/api/components", get(component_status))
         .route("/api/components/check", get(check_components))
-        .route("/api/provider-declarations", get(list_declarations))
-        .route(
-            "/api/provider-declarations/{id}/remove-pinned",
-            post(remove_pinned_declaration),
-        )
-        .route(
-            "/api/provider-declarations/{id}",
-            post(approve_declaration).delete(revoke_declaration),
-        )
-        .route(
-            "/api/provider-declarations/{id}/confirmation",
-            post(confirmation::review),
-        )
-        .route(
-            "/api/provider-declarations/{id}/install",
-            post(install_declaration),
-        )
-        .route(
-            "/api/provider-declarations/{id}/update",
-            post(update_declaration),
-        )
-        .route(
-            "/api/provider-declarations/{id}/source",
-            put(set_declaration_source),
-        )
-        .route(
-            "/api/provider-declarations/{id}/check",
-            post(check_declaration),
-        )
+        .merge(declaration_routes::routes())
         .route("/api/login/status/{provider}", post(login::check))
         .route(
             "/api/login/{provider}",
@@ -455,6 +289,7 @@ impl Server {
             access: access.clone(),
             activity: activity.clone(),
             confirmations: Arc::default(),
+            logins: Arc::default(),
         };
         let server_access = access.clone();
         let task = tokio::spawn(async move {
@@ -805,166 +640,6 @@ async fn check_components(State(web): State<Web>) -> Json<components::Status> {
     Json(components::status(&web.home, components::ProbeMode::Check).await)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DeclarationApproval {
-    sha256: String,
-    capability: String,
-    nonce: Option<String>,
-}
-
-async fn list_declarations(State(web): State<Web>) -> Json<serde_json::Value> {
-    Json(
-        tokio::task::spawn_blocking(move || crate::declarations::list(&web.home))
-            .await
-            .unwrap_or_else(|_| json!({"offers": [], "error": "Could not load declarations."})),
-    )
-}
-
-async fn approve_declaration(
-    State(web): State<Web>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Json(body): Json<DeclarationApproval>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let unrestricted = body.capability == "unrestricted";
-    if unrestricted {
-        web.confirmations
-            .confirm(&headers, &id, &body.sha256, body.nonce.as_deref())?;
-    }
-    tokio::task::spawn_blocking(move || {
-        let result = crate::declarations::approve(
-            &web.home,
-            &id,
-            &body.sha256,
-            &body.capability,
-            unrestricted,
-        );
-        if result.is_ok() {
-            web.state.modify(|changes| changes.policy += 1);
-        }
-        result
-    })
-    .await
-    .map_err(|_| ApiError::internal("Could not approve the provider declaration."))?
-    .map(Json)
-    .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error.to_string()))
-}
-
-async fn revoke_declaration(
-    State(web): State<Web>,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let home = web.home.clone();
-    let revoked = id.clone();
-    let view = tokio::task::spawn_blocking(move || crate::declarations::revoke(&home, &revoked))
-        .await
-        .map_err(|_| ApiError::internal("Could not revoke the provider declaration."))?
-        .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error.to_string()))?;
-    web.state.modify(|changes| changes.policy += 1);
-    Ok(Json(view))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DeclarationInstall {
-    sha256: String,
-    #[serde(default)]
-    mode: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DeclarationUpdate {
-    sha256: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DeclarationSource {
-    source: InstallSource,
-    #[serde(default)]
-    custom_path: Option<String>,
-}
-
-fn declaration_install_lock() -> Result<tokio::sync::MutexGuard<'static, ()>, ApiError> {
-    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    LOCK.try_lock().map_err(|_| {
-        ApiError::new(
-            StatusCode::CONFLICT,
-            "A provider declaration installation or update is in progress.",
-        )
-    })
-}
-
-async fn install_declaration(
-    State(web): State<Web>,
-    Path(id): Path<String>,
-    Input(body): Input<DeclarationInstall>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let _lock = declaration_install_lock()?;
-    let result = crate::declarations::install(&web.home, &id, &body.sha256, body.mode.as_deref())
-        .await
-        .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
-    web.state.modify(|changes| changes.policy += 1);
-    Ok(Json(result))
-}
-
-async fn remove_pinned_declaration(
-    State(web): State<Web>,
-    Path(id): Path<String>,
-    Input(body): Input<DeclarationUpdate>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let _lock = declaration_install_lock()?;
-    let result = crate::native_runner::declarations::remove_pinned(&web.home, &id, &body.sha256)
-        .await
-        .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
-    web.state.modify(|changes| changes.policy += 1);
-    Ok(Json(result))
-}
-
-async fn update_declaration(
-    State(web): State<Web>,
-    Path(id): Path<String>,
-    Input(body): Input<DeclarationUpdate>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let _lock = declaration_install_lock()?;
-    let result = crate::native_runner::update_declaration(&web.home, &id, &body.sha256)
-        .await
-        .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
-    web.state.modify(|changes| changes.policy += 1);
-    Ok(Json(result))
-}
-
-async fn set_declaration_source(
-    State(web): State<Web>,
-    Path(id): Path<String>,
-    Input(body): Input<DeclarationSource>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let _lock = declaration_install_lock()?;
-    let result = crate::native_runner::declarations::set_source(
-        &web.home,
-        &id,
-        body.source,
-        body.custom_path,
-    )
-    .await
-    .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error.to_string()))?;
-    web.state.modify(|changes| changes.policy += 1);
-    Ok(Json(result))
-}
-
-async fn check_declaration(
-    State(web): State<Web>,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    tokio::task::spawn_blocking(move || crate::native_runner::declarations::check(&web.home, &id))
-        .await
-        .map_err(|_| ApiError::internal("Could not check the provider declarations."))?
-        .map(Json)
-        .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))
-}
-
 async fn logs(State(web): State<Web>) -> Result<Json<Vec<String>>, ApiError> {
     let lines = tokio::task::spawn_blocking(move || local_log::tail(&web.home))
         .await
@@ -1195,6 +870,7 @@ async fn declaration_routes_require_local_session_and_source_updates_policy() {
         access: access.clone(),
         activity,
         confirmations: Arc::default(),
+        logins: Arc::default(),
     });
     let now = Instant::now();
     let token = access

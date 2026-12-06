@@ -4,6 +4,63 @@ use kotoyose_runtime::login::{
     strip_ansi,
 };
 
+pub(crate) fn declaration_spec(id: &str) -> Option<LoginSpec> {
+    login_spec(
+        match id {
+            "agy-cli" => "antigravity",
+            "cursor-cli" => "cursor",
+            "grok-build" => "grok",
+            _ => return None,
+        },
+        false,
+    )
+}
+
+pub(crate) fn local_command(home: &Path, id: &str, spec: &LoginSpec) -> Result<Vec<String>> {
+    if let Some(entry) = crate::components::provider(id) {
+        let declaration = provider_declaration_id(home, &Value::Null, spec.provider);
+        if !matches!(spec.provider, "claude" | "codex")
+            && crate::declarations::has_approval_file(home, declaration)
+        {
+            return login_declaration(home, declaration).map(|(_, argv)| argv);
+        }
+        let binary = entry.cli_path(home);
+        #[cfg(windows)]
+        return Ok(official::cursor_windows_command(&binary));
+        #[cfg(not(windows))]
+        return Ok(vec![binary.to_string_lossy().into_owned()]);
+    }
+    login_declaration(home, id).map(|(_, argv)| argv)
+}
+
+async fn verify_command(
+    command: &[String],
+    spec: &LoginSpec,
+    mode: status_probe::StatusMode,
+) -> Result<&'static str> {
+    let mut argv = command.to_vec();
+    argv.extend(spec.status_command.iter().map(|arg| (*arg).to_owned()));
+    #[cfg(windows)]
+    let argv = windows::wrap(argv)?;
+    let status_spec = builtin_status(spec.provider).context("missing login status spec")?;
+    status_probe::probe_status(&argv, &status_spec, mode).await
+}
+
+pub(crate) fn supports_local_status(spec: &LoginSpec) -> bool {
+    !spec.status_command.is_empty()
+        && builtin_status(spec.provider).is_some_and(|status| supports_login_status(&status))
+}
+
+pub(crate) async fn check_local(home: &Path, id: &str, spec: &LoginSpec) -> Result<&'static str> {
+    ensure!(!spec.status_command.is_empty(), "no login status command");
+    verify_command(
+        &local_command(home, id, spec)?,
+        spec,
+        status_probe::StatusMode::LoginCheck,
+    )
+    .await
+}
+
 fn request(policy: &Policy, payload: &Value) -> Result<LoginSpec> {
     let provider = kotoyose_runtime::quota::normalize_provider(string(payload, "provider")?);
     let spec = login_spec(&provider, false).context("unsupported login provider")?;
@@ -35,28 +92,16 @@ pub(super) async fn run(
     run_command(home, &spec, &command, sender, id, inputs).await
 }
 
-async fn publish_ready(
-    text: &str,
-    spec: &LoginSpec,
-    sender: &mpsc::Sender<Event>,
-    id: u32,
-) -> Result<bool> {
+fn ready_output(text: &str, spec: &LoginSpec) -> Option<(String, Option<String>)> {
     let clean = strip_ansi(text);
-    let url = extract_allowed_url(&clean, spec.url_hosts);
+    let url = extract_allowed_url(&clean, spec.url_hosts)?;
     let user_code = spec
         .user_code_regex
         .and_then(|pattern| extract_user_code(&clean, pattern));
-    if let Some(url) = url
-        && (!matches!(spec.flow, LoginFlowKind::DeviceCode) || user_code.is_some())
-    {
-        emit(
-            sender,
-            Frame::new(id, "login_output", json!({"url":url,"user_code":user_code})),
-        )
-        .await?;
-        return Ok(true);
+    if spec.flow == LoginFlowKind::DeviceCode && user_code.is_none() {
+        return None;
     }
-    Ok(false)
+    Some((url, user_code))
 }
 
 async fn run_command(
@@ -65,8 +110,38 @@ async fn run_command(
     command: &[String],
     sender: &mpsc::Sender<Event>,
     id: u32,
-    mut inputs: mpsc::Receiver<String>,
+    inputs: mpsc::Receiver<String>,
 ) -> Result<()> {
+    let (returncode, success) =
+        interact(home, spec, command, inputs, |url, user_code| async move {
+            emit(
+                sender,
+                Frame::new(id, "login_output", json!({"url":url,"user_code":user_code})),
+            )
+            .await
+        })
+        .await?;
+    emit(
+        sender,
+        Frame::new(
+            id,
+            "login_exit",
+            json!({"returncode":returncode,"success":success}),
+        ),
+    )
+    .await
+}
+
+pub(crate) async fn interact<F>(
+    home: &Path,
+    spec: &LoginSpec,
+    command: &[String],
+    mut inputs: mpsc::Receiver<String>,
+    mut on_ready: impl FnMut(String, Option<String>) -> F,
+) -> Result<(i32, bool)>
+where
+    F: Future<Output = Result<()>> + Send,
+{
     let env = probe_env()
         .into_iter()
         .filter(|(key, _)| {
@@ -91,7 +166,10 @@ async fn run_command(
             tokio::select! {
                 _ = &mut initial_deadline, if !ready => bail!("login URL was not available within 20 seconds"),
                 _ = &mut settle, if pending_parse && !ready => {
-                    ready = publish_ready(&text, spec, sender, id).await?;
+                    if let Some((url, code)) = ready_output(&text, spec) {
+                        on_ready(url, code).await?;
+                        ready = true;
+                    }
                     pending_parse = false;
                 }
                 code = inputs.recv(), if input_open => {
@@ -106,7 +184,10 @@ async fn run_command(
                 }
                 output = process.next_output() => {
                     let Some(output) = output else {
-                        if !ready { ready = publish_ready(&text, spec, sender, id).await?; }
+                        if !ready && let Some((url, code)) = ready_output(&text, spec) {
+                            on_ready(url, code).await?;
+                            ready = true;
+                        }
                         break;
                     };
                     ensure!(text.len() + output.len() <= 256 * 1024, "login output too large");
@@ -122,46 +203,16 @@ async fn run_command(
         ensure!(ready, "login ended without an allowed authentication URL");
         let mut success = exit.success();
         if success && !spec.status_command.is_empty() {
-            let mut status_command = command.to_vec();
-            status_command.extend(spec.status_command.iter().map(|arg| (*arg).to_owned()));
-            #[cfg(windows)]
-            let status_command = windows::wrap(status_command)?;
-            let status_spec = StatusOperation {
-                argv: spec
-                    .status_command
-                    .iter()
-                    .map(|arg| (*arg).to_owned())
-                    .collect(),
-                timeout_seconds: 15,
-                signed_out_pattern: Some("(?i)not logged in|not authenticated".into()),
-                success_json_field: match spec.provider {
-                    "claude" => Some("loggedIn".into()),
-                    "cursor" => Some("isAuthenticated".into()),
-                    _ => None,
-                },
-                success_json_value: if matches!(spec.provider, "claude" | "cursor") {
-                    Some(json!(true))
-                } else {
-                    None
-                },
-            };
-            success = status(&status_command, &status_spec).await? == "logged_in";
+            success = verify_command(command, spec, status_probe::StatusMode::Runner).await?
+                == "logged_in";
         }
         if success {
             auth_failures::clear(home, spec.provider);
         }
-        emit(
-            sender,
-            Frame::new(
-                id,
-                "login_exit",
-                json!({"returncode":exit.code().unwrap_or(-1),"success":success}),
-            ),
-        )
-        .await
+        Ok((exit.code().unwrap_or(-1), success))
     };
     match tokio::time::timeout(Duration::from_secs(spec.timeout_secs.min(600)), work).await {
-        Ok(Ok(())) => Ok(()),
+        Ok(Ok(result)) => Ok(result),
         Ok(Err(error)) => {
             let _ = process.cancel().await;
             Err(error)

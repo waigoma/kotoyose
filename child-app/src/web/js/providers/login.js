@@ -36,7 +36,7 @@ export function createLoginControls(cards, isLoading) {
     card.loginButton = null;
     card.cancelButton = null;
     const needsLogin = ['logged_out', 'login_required'].includes(view.state);
-    const terminalHint = needsLogin && view.command
+    const terminalHint = !provider.local_login && needsLogin && view.command
       ? text.loginInTerminal(view.command) : '';
     if ((!provider.local_login && view.state !== 'logged_in' && view.state !== 'login_required' && !terminalHint) || view.state === 'unsupported') {
       login.replaceChildren();
@@ -69,6 +69,7 @@ export function createLoginControls(cards, isLoading) {
     if (view.state === 'login_required' && terminalHint && !provider.local_login) {
       login.append(element('p', 'hint', terminalHint));
     }
+    if (view.state === 'failed' && view.message) login.append(element('p', 'hint', view.message));
     if (view.state !== 'running' || !view.url) return;
 
     if (/^https?:\/\//i.test(view.url)) {
@@ -116,13 +117,17 @@ export function createLoginControls(cards, isLoading) {
   async function watchLogin(provider) {
     if (pollingLogins.has(provider)) return;
     pollingLogins.add(provider);
+    let succeeded = false;
     try {
       while (!closed && loginStates.get(provider)?.state === 'running') {
         await new Promise((resolve) => setTimeout(resolve, 1000));
         const previous = loginStates.get(provider);
         if (closed || previous?.state !== 'running' || cancellingLogins.has(provider)) continue;
         const view = await api(`login/${provider}`);
-        if (loginStates.get(provider) === previous && !cancellingLogins.has(provider)) setLogin(provider, view);
+        if (loginStates.get(provider) === previous && !cancellingLogins.has(provider)) {
+          succeeded = view.state === 'succeeded';
+          setLogin(provider, succeeded ? { state: 'checking' } : view);
+        }
       }
     } catch (error) {
       setLogin(provider, { state: 'failed' });
@@ -130,6 +135,7 @@ export function createLoginControls(cards, isLoading) {
     } finally {
       pollingLogins.delete(provider);
     }
+    if (succeeded) await checkLogin(provider, () => !closed);
   }
 
   function startLogin(provider) {

@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::Path, process::Stdio, sync::OnceLock, time::Duration};
+use std::{path::Path, process::Stdio, sync::OnceLock, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use tokio::{process::Command, sync::RwLock, time::timeout};
@@ -28,8 +28,6 @@ pub struct Provider {
 struct Login {
     command: Vec<String>,
     cli_name: String,
-    #[serde(skip_serializing)]
-    transports: BTreeMap<String, String>,
     status: Vec<String>,
     #[serde(skip_deserializing)]
     status_check: bool,
@@ -53,21 +51,13 @@ fn catalog() -> &'static Catalog {
             "/child_components.json"
         )))
         .expect("valid child components catalog");
-        let platform = if cfg!(windows) {
-            "win32"
-        } else {
-            std::env::consts::OS
-        };
         for provider in &mut catalog.providers {
             if let Some(spec) = provider.login_status_spec()
                 && let Some(login) = &mut provider.login
             {
                 login.status_check = crate::native_runner::supports_login_status(&spec);
             }
-            provider.local_login = provider
-                .login
-                .as_ref()
-                .is_some_and(|login| login.transports.contains_key(platform));
+            provider.local_login = provider.login_spec().is_some();
         }
         catalog
     })
@@ -82,20 +72,17 @@ pub fn provider(id: &str) -> Option<Provider> {
 }
 
 impl Provider {
+    pub(crate) fn login_spec(&self) -> Option<kotoyose_runtime::login::LoginSpec> {
+        kotoyose_runtime::login::login_spec(self.provider.as_deref().unwrap_or(&self.id), false)
+    }
+
+    pub(crate) fn cli_path(&self, home: &Path) -> std::path::PathBuf {
+        crate::native_runner::official::resolve_native_cli(home, &self.id, &self.cli)
+    }
+
     fn login_status_spec(&self) -> Option<kotoyose_protocol::StatusOperation> {
         let login = self.login.as_ref()?;
         crate::native_runner::builtin_status(&self.id).filter(|spec| spec.argv == login.status)
-    }
-
-    pub(crate) fn login_status(
-        &self,
-        home: &Path,
-    ) -> Option<(Vec<String>, kotoyose_protocol::StatusOperation)> {
-        let spec = self.login_status_spec()?;
-        let binary = crate::native_runner::official::resolve_native_cli(home, &self.id, &self.cli);
-        let mut argv = vec![binary.to_str()?.to_owned()];
-        argv.extend(spec.argv.iter().cloned());
-        Some((argv, spec))
     }
 }
 
@@ -128,8 +115,7 @@ async fn native_probe(home: &Path, mode: ProbeMode) -> Vec<Probe> {
     let managed = crate::native_runner::installed_providers(home);
     let mut rows = Vec::new();
     for provider in &catalog().providers {
-        let binary =
-            crate::native_runner::official::resolve_native_cli(home, &provider.id, &provider.cli);
+        let binary = provider.cli_path(home);
         let cli = (binary.is_absolute() && binary.is_file()).then_some(binary);
         let mut system_version = None;
         if let Some(path) = &cli

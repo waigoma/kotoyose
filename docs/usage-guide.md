@@ -599,6 +599,9 @@ Child probe は mTLS 経由です。
 
 ## Windows / Linux Child
 
+Child の設定画面の Providers から Claude、Codex、Grok、Cursor、Antigravity にログインできます。
+対象の CLI をインストールし、Log in を選んで画面の案内に従ってください。
+
 `kotoyose-child-app` v2.2.0 は Pure Rust の子機です。
 Windows インストーラーは 14 MB で、Python の同梱はありません。
 Host に `KOTOYOSE_CHILD_PORT=8443` を設定すると、`:8443` の mTLS WebSocket リスナーが有効になります。

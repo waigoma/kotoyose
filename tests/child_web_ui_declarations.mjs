@@ -229,7 +229,7 @@ test('an approved declaration can retry installation and open its device login',
   assert.equal(card().all('input')[0].disabled, false);
   const cardLoginButtons = card().all('button').filter((item) => item.textContent === 'Log in');
   assert.equal(cardLoginButtons.length, 2);
-  assert.match(card().textContent, /ターミナルで grok login を実行してログインしてください/);
+  assert.doesNotMatch(card().textContent, /ターミナルで grok login を実行してログインしてください/);
   click('Log in');
   await flush();
   ui.timeouts.shift()();

@@ -20,7 +20,17 @@ pub(super) struct Code {
     code: String,
 }
 
-fn instructions(home: &Path, provider: &str) -> Result<Json<Value>, ApiError> {
+fn local_spec(home: &Path, provider: &str) -> Option<kotoyose_runtime::login::LoginSpec> {
+    components::provider(provider)
+        .and_then(|entry| entry.login_spec())
+        .or_else(|| {
+            crate::declarations::has_approval_file(home, provider)
+                .then(|| native_runner::login::declaration_spec(provider))
+                .flatten()
+        })
+}
+
+fn terminal(home: &Path, provider: &str) -> Result<Json<Value>, ApiError> {
     if components::provider(provider).is_none()
         && !crate::declarations::has_approval_file(home, provider)
     {
@@ -29,13 +39,7 @@ fn instructions(home: &Path, provider: &str) -> Result<Json<Value>, ApiError> {
             messages::COMPONENT_UNKNOWN,
         ));
     }
-    let command = match provider {
-        "claude" => Some("claude auth login"),
-        "codex" => Some("codex login"),
-        "grok" => Some("grok login"),
-        "cursor" => Some("agent login"),
-        _ => None,
-    };
+    let command = native_runner::declaration_login_command(home, provider).ok();
     Ok(Json(json!({
         "state": "unsupported",
         "message": "Log in using the provider CLI in a terminal, then retry.",
@@ -48,27 +52,35 @@ pub(super) async fn check(
     RoutePath(provider): RoutePath<String>,
     Input(_): Input<Start>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut view = instructions(&web.home, &provider)?;
-    let status = if let Some(entry) = components::provider(&provider) {
-        entry
-            .login_status(&web.home)
-            .map(|(argv, spec)| (argv, spec, None))
-    } else {
-        native_runner::declaration_login_status(&web.home, &provider)
-            .ok()
-            .map(|(argv, spec, login)| (argv, spec, Some(login)))
-    };
-    if let Some((argv, spec, login)) = status {
-        if let Some(login) = login {
-            view["command"] = json!(login);
+    if let Some(spec) = local_spec(&web.home, &provider) {
+        let session = web.logins.progress(spec.provider).await;
+        if let Some(view) = &session
+            && view["state"] == "running"
+        {
+            return Ok(Json(view.clone()));
         }
-        if let Ok(state) = native_runner::login_status(&argv, &spec).await {
-            view["state"] = json!(state);
-            view.0
-                .as_object_mut()
-                .expect("login instructions object")
-                .remove("message");
-        }
+        let state = if native_runner::auth_failures::requires_login(&web.home, spec.provider) {
+            "login_required"
+        } else if !native_runner::login::supports_local_status(&spec) {
+            if session.is_some_and(|view| view["state"] == "succeeded") {
+                "logged_in"
+            } else {
+                "unknown"
+            }
+        } else {
+            native_runner::login::check_local(&web.home, &provider, &spec)
+                .await
+                .unwrap_or("unknown")
+        };
+        return Ok(Json(json!({"state": state})));
+    }
+
+    let mut view = terminal(&web.home, &provider)?;
+    if let Ok((argv, spec)) = native_runner::declaration_login_status(&web.home, &provider)
+        && let Ok(state) = native_runner::login_status(&argv, &spec).await
+    {
+        view["state"] = json!(state);
+        view.0.as_object_mut().unwrap().remove("message");
     }
     if native_runner::auth_failures::requires_login(&web.home, &provider) {
         view["state"] = json!("login_required");
@@ -81,31 +93,64 @@ pub(super) async fn start(
     RoutePath(provider): RoutePath<String>,
     Input(_): Input<Start>,
 ) -> Result<Json<Value>, ApiError> {
-    instructions(&web.home, &provider)
+    if let Some(spec) = local_spec(&web.home, &provider) {
+        let command = native_runner::login::local_command(&web.home, &provider, &spec);
+        return Ok(Json(web.logins.start(web.home, spec, command).await));
+    }
+    terminal(&web.home, &provider)
 }
 
 pub(super) async fn progress(
     State(web): State<Web>,
     RoutePath(provider): RoutePath<String>,
 ) -> Result<Json<Value>, ApiError> {
-    instructions(&web.home, &provider)
+    if let Some(spec) = local_spec(&web.home, &provider) {
+        return Ok(Json(
+            web.logins
+                .progress(spec.provider)
+                .await
+                .unwrap_or_else(|| json!({"state": "unknown"})),
+        ));
+    }
+    terminal(&web.home, &provider)
 }
 
 pub(super) async fn cancel(
     State(web): State<Web>,
     RoutePath(provider): RoutePath<String>,
 ) -> Result<Json<Value>, ApiError> {
-    instructions(&web.home, &provider)
+    if let Some(spec) = local_spec(&web.home, &provider) {
+        return Ok(Json(
+            web.logins
+                .cancel(spec.provider)
+                .await
+                .unwrap_or_else(|| json!({"state": "unknown"})),
+        ));
+    }
+    terminal(&web.home, &provider)
 }
 
-pub(super) async fn submit_code(Input(input): Input<Code>) -> Result<Json<()>, ApiError> {
-    let message = if input.code.is_empty()
+pub(super) async fn submit_code(
+    State(web): State<Web>,
+    RoutePath(provider): RoutePath<String>,
+    Input(input): Input<Code>,
+) -> Result<Json<()>, ApiError> {
+    if input.code.is_empty()
         || input.code.len() > 512
         || !input.code.bytes().all(|byte| byte.is_ascii_graphic())
     {
-        messages::LOGIN_CODE_INVALID
-    } else {
-        messages::LOGIN_NOT_WAITING
-    };
-    Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message))
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            messages::LOGIN_CODE_INVALID,
+        ));
+    }
+    if let Some(spec) = local_spec(&web.home, &provider)
+        && web.logins.submit(spec.provider, input.code).await.is_some()
+    {
+        return Ok(Json(()));
+    }
+    Err(ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        messages::LOGIN_NOT_WAITING,
+    ))
 }
