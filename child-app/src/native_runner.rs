@@ -1,4 +1,5 @@
 //! mTLS の既存 mux に接続する、プロセスを持たない Rust runner。
+pub(crate) mod auth_failures;
 mod collect;
 pub(crate) mod declarations;
 mod events;
@@ -8,7 +9,12 @@ mod instructions;
 mod login;
 pub(crate) mod official;
 mod skill_cache;
+mod status_probe;
 mod turn_request;
+pub(crate) use status_probe::login_status;
+use status_probe::status;
+#[cfg(test)]
+use status_probe::{StatusMode, classify_status};
 #[cfg(any(windows, test))]
 mod windows;
 pub(crate) mod worktrees;
@@ -281,8 +287,20 @@ async fn execute(
             if let Some(relay) = &relay {
                 relay.inject(&mut request.mcps);
             }
+            let provider = auth_failures::turn_provider(&payload);
             let turn_reference = request.turn_reference.clone();
-            let mut stream = runtime.run_with_driver(driver.as_ref(), request).await?;
+            let mut stream = match runtime.run_with_driver(driver.as_ref(), request).await {
+                Ok(stream) => stream,
+                Err(error @ kotoyose_runtime::RuntimeError::AuthenticationFailed) => {
+                    let (kind, body) = event_frame(
+                        error.event_with_message(error.to_string()),
+                        &mut String::new(),
+                    )?;
+                    auth_failures::observe_turn(home, provider, kind, &body);
+                    return emit(sender, events::bounded_frame(id, kind, body)?).await;
+                }
+                Err(error) => return Err(error.into()),
+            };
             let mut terminal = false;
             let mut text = String::new();
             while let Some(event) = stream.next().await {
@@ -298,7 +316,9 @@ async fn execute(
                     kind
                 };
                 terminal = matches!(kind, "result" | "error" | "done");
-                emit(sender, events::bounded_frame(id, kind, body)?).await?;
+                auth_failures::observe_turn(home, provider, kind, &body);
+                let frame = events::bounded_frame(id, kind, body)?;
+                emit(sender, frame).await?;
                 if terminal {
                     break;
                 }
@@ -317,7 +337,12 @@ async fn execute(
         }
         Some(Operation::Status) => {
             let (command, spec) = resolve_status(home, fingerprint, &policy, &payload)?;
-            let state = status(&command, &spec).await?;
+            let provider = string(&payload, "provider")?;
+            let state = if auth_failures::requires_login(home, provider) {
+                "login_required"
+            } else {
+                status(&command, &spec).await?
+            };
             emit(
                 sender,
                 Frame::new(id, "status_result", json!({"state":state})),
@@ -742,110 +767,6 @@ fn resolve_status(
     #[cfg(windows)]
     let command = windows::wrap(command)?;
     Ok((command, spec))
-}
-
-#[derive(Clone, Copy)]
-enum StatusMode {
-    Runner,
-    LoginCheck,
-}
-
-pub(crate) async fn login_status(
-    command: &[String],
-    spec: &StatusOperation,
-) -> Result<&'static str> {
-    ensure!(
-        supports_login_status(spec),
-        "status does not establish login state"
-    );
-    probe_status(command, spec, StatusMode::LoginCheck).await
-}
-
-async fn status(command: &[String], spec: &StatusOperation) -> Result<&'static str> {
-    probe_status(command, spec, StatusMode::Runner).await
-}
-
-async fn probe_status(
-    command: &[String],
-    spec: &StatusOperation,
-    mode: StatusMode,
-) -> Result<&'static str> {
-    use std::process::Stdio;
-    use tokio::io::AsyncReadExt;
-    let mut cmd = tokio::process::Command::new(command.first().context("empty status command")?);
-    cmd.args(&command[1..])
-        .env_clear()
-        .envs(probe_env())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-    let mut child = cmd.spawn()?;
-    let mut stdout = child.stdout.take().context("status stdout")?;
-    let mut stderr = child.stderr.take().context("status stderr")?;
-    let work = async {
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let mut stdout = (&mut stdout).take(65537);
-        let mut stderr = (&mut stderr).take(65537);
-        let (a, b, c) = tokio::join!(
-            stdout.read_to_end(&mut out),
-            stderr.read_to_end(&mut err),
-            child.wait()
-        );
-        a?;
-        b?;
-        let exit = c?;
-        if matches!(mode, StatusMode::LoginCheck) {
-            ensure!(
-                exit.code().is_some(),
-                "status command terminated without an exit code"
-            );
-        }
-        ensure!(
-            out.len() <= 65536 && err.len() <= 65536,
-            "status output too large"
-        );
-        classify_status(exit.success(), &out, &err, spec, mode)
-    };
-    tokio::time::timeout(Duration::from_secs(u64::from(spec.timeout_seconds)), work)
-        .await
-        .context("status timed out")?
-}
-
-fn classify_status(
-    success: bool,
-    stdout: &[u8],
-    stderr: &[u8],
-    spec: &StatusOperation,
-    mode: StatusMode,
-) -> Result<&'static str> {
-    if let Some(pattern) = &spec.signed_out_pattern {
-        let pattern = regex::Regex::new(pattern)?;
-        if pattern.is_match(&String::from_utf8_lossy(stdout))
-            || pattern.is_match(&String::from_utf8_lossy(stderr))
-        {
-            return Ok("logged_out");
-        }
-    }
-    if let Some(field) = &spec.success_json_field {
-        let value: Value = serde_json::from_slice(stdout).context("invalid status JSON")?;
-        let actual = value.get(field);
-        let expected = spec.success_json_value.as_ref();
-        if success && actual.is_some() && actual == expected {
-            return Ok("logged_in");
-        }
-        if matches!(mode, StatusMode::LoginCheck) {
-            ensure!(
-                expected == Some(&Value::Bool(true)) && actual == Some(&Value::Bool(false)),
-                "status JSON does not establish login state"
-            );
-        }
-        return Ok("logged_out");
-    }
-    Ok(if success { "logged_in" } else { "logged_out" })
 }
 
 /// 承認された pin を使って、展開前後と固定引数のファイルを検証する。

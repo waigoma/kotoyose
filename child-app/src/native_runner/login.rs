@@ -32,7 +32,7 @@ pub(super) async fn run(
 ) -> Result<()> {
     let spec = request(policy, payload)?;
     let command = provider_binary(home, fingerprint, payload, spec.provider)?;
-    run_command(&spec, &command, sender, id, inputs).await
+    run_command(home, &spec, &command, sender, id, inputs).await
 }
 
 async fn publish_ready(
@@ -60,6 +60,7 @@ async fn publish_ready(
 }
 
 async fn run_command(
+    home: &Path,
     spec: &LoginSpec,
     command: &[String],
     sender: &mpsc::Sender<Event>,
@@ -146,6 +147,9 @@ async fn run_command(
             };
             success = status(&status_command, &status_spec).await? == "logged_in";
         }
+        if success {
+            auth_failures::clear(home, spec.provider);
+        }
         emit(
             sender,
             Frame::new(
@@ -226,6 +230,12 @@ mod tests {
         let command = vec![binary.to_string_lossy().into_owned()];
         let (sender, mut events) = mpsc::channel(4);
         let (input, inputs) = mpsc::channel(4);
+        auth_failures::observe_turn(
+            directory.path(),
+            "antigravity",
+            "error",
+            &json!({"code":"authentication_failed"}),
+        );
         let exchange = async {
             let Event::Read(Ok(Some(frame))) = events.recv().await.unwrap() else {
                 panic!("expected login output");
@@ -242,10 +252,16 @@ mod tests {
             };
             assert_eq!(frame.envelope.kind, "login_exit");
             assert_eq!(frame.payload().unwrap()["success"], true);
+            assert!(!auth_failures::requires_login(
+                directory.path(),
+                "antigravity"
+            ));
         };
         tokio::time::timeout(Duration::from_secs(5), async {
-            let (result, ()) =
-                tokio::join!(run_command(&spec, &command, &sender, 18, inputs), exchange);
+            let (result, ()) = tokio::join!(
+                run_command(directory.path(), &spec, &command, &sender, 18, inputs),
+                exchange
+            );
             result.unwrap();
         })
         .await

@@ -495,12 +495,35 @@ fn stamp_checked(conn: &Connection, status: &mut Value) {
 }
 
 async fn probe_status(state: &AppState, id: &str, conn: &Connection, on: &Placement) -> Value {
+    let started = std::time::Instant::now();
     let mut status = live_state(state, id, conn, on).await;
+    // 確認中に記録された認証失敗は、今回の probe より新しい状態として残す。
+    if conn.show_quota
+        && status["quota_source"].is_string()
+        && status["last_error"].is_null()
+        && matches!(status["auth"].as_str(), Some("ok" | "expiring" | "expired"))
+    {
+        state
+            .auth_failures
+            .write()
+            .await
+            .retain(|connection, failed| connection != id || *failed >= started);
+    }
     stamp_checked(conn, &mut status);
     status
 }
 
-fn row(config: &ConfigV2, id: &str, conn: &Connection, status: Value, checking: bool) -> Value {
+async fn row(
+    state: &AppState,
+    config: &ConfigV2,
+    id: &str,
+    conn: &Connection,
+    mut status: Value,
+    checking: bool,
+) -> Value {
+    if status["auth"] != "logged_out" && state.auth_failures.read().await.contains_key(id) {
+        status["auth"] = json!("login_required");
+    }
     let mut result = connection_view(config, id, conn);
     result["state"] = status;
     if !result["state"]["quota"].is_array() {
@@ -529,7 +552,7 @@ async fn view(state: &AppState, config: &ConfigV2, id: &str, conn: &Connection) 
             .store(ticket, id, key, status.clone());
         status
     };
-    row(config, id, conn, status, false)
+    row(state, config, id, conn, status, false).await
 }
 
 /// probe を待たずに返す。新しい値がなければ裏で確認を始め、`checking` を立てる。
@@ -548,7 +571,15 @@ async fn cached_view(
         .as_ref()
         .is_some_and(|p| p["child_state"] != "online")
     {
-        return row(config, id, conn, unchecked_state(presence.as_ref()), false);
+        return row(
+            state,
+            config,
+            id,
+            conn,
+            unchecked_state(presence.as_ref()),
+            false,
+        )
+        .await;
     }
     let key = cache_key(state, id, conn, &on);
     let cached = state.provider_cache.read().await.lookup(&key);
@@ -561,7 +592,7 @@ async fn cached_view(
         let fallback = unchecked_state(presence.as_ref());
         spawn_probe(state, key, id.to_owned(), conn.clone(), on, fallback).await;
     }
-    row(config, id, conn, status, checking)
+    row(state, config, id, conn, status, checking).await
 }
 
 /// 同じキーの確認が動いていなければ開始する。失敗や時間切れもキャッシュに残す。
@@ -802,6 +833,7 @@ pub async fn put_connection(
         *guard = state.commit_config(next).await?;
         guard.clone()
     };
+    state.auth_failures.write().await.remove(&name);
     state.provider_cache.write().await.clear();
     Ok(Json(
         json!({"status":"ok","name":name,"connection":view(&state,&config,&name,&conn).await}),

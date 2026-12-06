@@ -148,6 +148,7 @@ pub async fn start(
             Err(_) => fail(&worker_session, "Login timed out"),
         }
         if worker_session.snapshot.borrow().status == "succeeded" {
+            state.auth_failures.write().await.remove(&id);
             state.provider_cache.write().await.invalidate(&id);
         }
         drop(state);

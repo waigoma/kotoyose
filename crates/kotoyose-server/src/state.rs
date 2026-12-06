@@ -35,6 +35,7 @@ pub struct AppState {
     pub(crate) login_sessions: crate::routes::admin_login::LoginSessions,
     pub(crate) mcp_status: RwLock<crate::routes::mcp_status::StatusCache>,
     pub(crate) mcp_check_slots: tokio::sync::Semaphore,
+    pub(crate) auth_failures: RwLock<HashMap<String, std::time::Instant>>,
     pub(crate) provider_cache: RwLock<crate::routes::probe_cache::ProbeCache>,
     /// 裏で確認中の接続キー。同じ確認の二重起動を防ぐ。
     pub(crate) probe_inflight: tokio::sync::Mutex<HashSet<String>>,
@@ -173,6 +174,7 @@ impl AppState {
             login_sessions: Default::default(),
             mcp_status: Default::default(),
             mcp_check_slots: tokio::sync::Semaphore::new(4),
+            auth_failures: Default::default(),
             provider_cache: Default::default(),
             probe_inflight: Default::default(),
             model_listing: Default::default(),

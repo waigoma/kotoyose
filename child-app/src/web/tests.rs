@@ -734,11 +734,19 @@ async fn login_check_classifies_real_cli_exit_codes_and_missing_commands() {
     let code = access.issue(now).unwrap();
     let token = access.exchange(&code, now).unwrap().unwrap();
 
-    for (exit, expected) in [
-        (None, "unsupported"),
-        (Some(0), "logged_in"),
-        (Some(1), "logged_out"),
+    for (exit, event, expected) in [
+        (None, "", "unsupported"),
+        (Some(0), "", "logged_in"),
+        (Some(1), "", "logged_out"),
+        (Some(0), "error", "login_required"),
+        (Some(0), "done", "logged_in"),
     ] {
+        crate::native_runner::auth_failures::observe_turn(
+            home.path(),
+            "codex",
+            event,
+            &json!({"code":"authentication_failed"}),
+        );
         if let Some(exit) = exit {
             std::fs::write(
                 &cli,

@@ -11,6 +11,7 @@ export function createLoginControls(cards, isLoading) {
     checking: text.loading,
     logged_in: text.loggedIn,
     logged_out: text.loggedOut,
+    login_required: text.loginExpired,
     running: text.loginStarting,
     cancelled: text.loginCancelled,
     unavailable: text.loginUnavailable,
@@ -34,9 +35,10 @@ export function createLoginControls(cards, isLoading) {
     const view = loginStates.get(provider.id) ?? { state: 'checking' };
     card.loginButton = null;
     card.cancelButton = null;
-    const terminalHint = view.state === 'logged_out' && view.command
+    const needsLogin = ['logged_out', 'login_required'].includes(view.state);
+    const terminalHint = needsLogin && view.command
       ? text.loginInTerminal(view.command) : '';
-    if ((!provider.local_login && view.state !== 'logged_in' && !terminalHint) || view.state === 'unsupported') {
+    if ((!provider.local_login && view.state !== 'logged_in' && view.state !== 'login_required' && !terminalHint) || view.state === 'unsupported') {
       login.replaceChildren();
       if (view.message) {
         login.append(element('p', 'hint', [view.message, view.command].filter(Boolean).join(' ')));
@@ -50,13 +52,13 @@ export function createLoginControls(cards, isLoading) {
     dot.setAttribute('aria-hidden', 'true');
     const status = element('div', 'row-status');
     const statusLabel = view.state === 'unknown' && !card.cliAvailable ? text.loginUnavailable : loginStatusText[view.state];
-    status.append(dot, element('span', '', terminalHint || statusLabel));
+    status.append(dot, element('span', '', view.state === 'login_required' ? statusLabel : terminalHint || statusLabel));
     const line = element('div', 'status-row');
     line.append(status);
-    const signedInState = ['logged_in', 'logged_out'].includes(view.state);
+    const signedInState = view.state === 'logged_in' || needsLogin;
     if (provider.local_login && (signedInState || (['unknown', 'failed', 'cancelled'].includes(view.state) && card.cliAvailable))) {
       card.loginButton = button(view.state === 'logged_in' ? 'Re-login' : text.logIn, () => startLogin(provider.id));
-      if (view.state === 'logged_out') card.loginButton.className += ' btn-primary';
+      if (needsLogin) card.loginButton.className += ' btn-primary';
       line.append(card.loginButton);
     }
     if (view.state === 'running') {
@@ -64,6 +66,9 @@ export function createLoginControls(cards, isLoading) {
       line.append(card.cancelButton);
     }
     login.replaceChildren(line);
+    if (view.state === 'login_required' && terminalHint && !provider.local_login) {
+      login.append(element('p', 'hint', terminalHint));
+    }
     if (view.state !== 'running' || !view.url) return;
 
     if (/^https?:\/\//i.test(view.url)) {

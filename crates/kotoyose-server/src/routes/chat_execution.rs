@@ -506,13 +506,54 @@ impl Candidate {
             .combo
             .as_ref()
             .map_or(30, |run| run.cooldown_seconds);
+        let connection = execution.config.aliases[&self.name].connection.clone();
         let mut stream = match start_candidate(execution, &self.name, prepared).await {
             Ok(stream) => {
                 let alias = &execution.config.aliases[&self.name];
                 let window = context_window_for(&execution.config, &alias.connection, &alias.model);
-                fill_context_window(guarded_cancellable_stream(stream, secrets, cancel), window)
+                let stream = fill_context_window(
+                    guarded_cancellable_stream(stream, secrets, cancel),
+                    window,
+                );
+                let state = state.clone();
+                let connection = connection.clone();
+                Box::pin(stream.then(move |event| {
+                    let state = state.clone();
+                    let connection = connection.clone();
+                    async move {
+                        match &event {
+                            TurnEvent::Error { code, .. } if code == "authentication_failed" => {
+                                state
+                                    .auth_failures
+                                    .write()
+                                    .await
+                                    .insert(connection, std::time::Instant::now());
+                            }
+                            TurnEvent::Done { .. } => {
+                                let cleared = state
+                                    .auth_failures
+                                    .write()
+                                    .await
+                                    .remove(&connection)
+                                    .is_some();
+                                if cleared {
+                                    state.provider_cache.write().await.invalidate(&connection);
+                                }
+                            }
+                            _ => {}
+                        }
+                        event
+                    }
+                })) as TurnStream
             }
             Err(error) => {
+                if matches!(error, RuntimeError::AuthenticationFailed) {
+                    state
+                        .auth_failures
+                        .write()
+                        .await
+                        .insert(connection, std::time::Instant::now());
+                }
                 let message = kotoyose_runtime::redact::redact(&error.to_string(), &secrets);
                 if native_rewind && !matches!(error, RuntimeError::Cancelled) {
                     tracing::warn!(%message, "native rewind start failed; carrying kept turns");

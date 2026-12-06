@@ -210,6 +210,7 @@ export const text = {
   quotaHint: "On Linux, this also allows host-initiated CLI login.",
   cliNotInstalled: "CLI not installed",
   nativeCliMissing: "Official CLI not found on PATH. Install it in a terminal, then click Check.",
+  loginExpired: "Login expired",
   logIn: "Log in",
   loggedIn: "Logged in",
   loginInTerminal: (command) => `ターミナルで ${command} を実行してログインしてください`,

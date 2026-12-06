@@ -209,7 +209,7 @@ fn clean(s: &str) -> String {
 pub fn parse_claude_auth_status(stdout: &str) -> Option<QuotaResult> {
     let p: Value = serde_json::from_str(&clean(stdout)).ok()?;
     let logged_in = p.get("loggedIn")?.as_bool()?;
-    let mut r = result(Some("claude_cli_usage"));
+    let mut r = result(None);
     r.plan = plan(&p);
     r.expires_at = field(&p, &["loginExpiresAt", "expiresAt"])
         .and_then(timestamp)
@@ -248,14 +248,14 @@ const LOGIN_MARKERS: &[&str] = &[
     "not signed in",
     "requires sign-in",
 ];
-fn login_required(s: &str) -> bool {
+pub(crate) fn login_required(s: &str) -> bool {
     let s = clean(s).to_lowercase();
     LOGIN_MARKERS.iter().any(|m| s.contains(m)) || has_status_401(&s)
 }
 
 /// HTTP の 401 を、数字や小数の一部ではない単独の数としてだけ認める。
 /// 利用枠の値 (例: 0.9790962934494019) に含まれる "401" をログアウトと誤認しないため。
-fn has_status_401(s: &str) -> bool {
+pub(crate) fn has_status_401(s: &str) -> bool {
     let bytes = s.as_bytes();
     s.match_indices("401").any(|(i, _)| {
         let part_of_number = |b: u8| b.is_ascii_digit() || b == b'.';

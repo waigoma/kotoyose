@@ -70,6 +70,9 @@ pub(super) async fn check(
                 .remove("message");
         }
     }
+    if native_runner::auth_failures::requires_login(&web.home, &provider) {
+        view["state"] = json!("login_required");
+    }
     Ok(view)
 }
 

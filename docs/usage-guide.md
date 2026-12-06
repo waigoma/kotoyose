@@ -582,6 +582,7 @@ claude mcp add --transport http kotoyose http://<host>:<port>/v1/mcp --header "A
 
 Rust driver は `claude`、`codex`、`acp`、`openai` の 4 種です。
 ログインは実行先の公式 CLI の手順で行います。
+ログインの期限切れでターンが拒否されると、その接続はターンが成功するか再ログインするまでログインが必要と表示されます。
 
 | Provider | Host / Child の probe |
 | --- | --- |

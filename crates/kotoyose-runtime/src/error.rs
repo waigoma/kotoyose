@@ -67,6 +67,14 @@ impl RuntimeError {
                 message: "provider usage limit reached".into(),
                 retry_after_secs: value["retry_after_secs"].as_u64(),
             }
+        } else if [value, &value["error"], &value["result"], &value["message"]]
+            .into_iter()
+            .flat_map(|entry| ["result", "error", "message"].map(|key| &entry[key]))
+            .filter_map(serde_json::Value::as_str)
+            .any(crate::quota::login_required)
+            || value.as_str().is_some_and(crate::quota::login_required)
+        {
+            Self::AuthenticationFailed
         } else {
             Self::ProviderError("provider request failed".into())
         }
@@ -199,6 +207,37 @@ mod tests {
         assert!(matches!(
             RuntimeError::classify_provider(&serde_json::json!({"message":"bad input"})),
             RuntimeError::ProviderError(_)
+        ));
+    }
+}
+
+#[cfg(test)]
+mod authentication_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn provider_login_markers_are_scoped_to_error_strings() {
+        let expired = "Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue.";
+        for error in [
+            json!({"result":expired}),
+            json!({"message":expired}),
+            json!({"error":{"message":expired}}),
+        ] {
+            assert!(matches!(
+                RuntimeError::classify_provider(&error),
+                RuntimeError::AuthenticationFailed
+            ));
+        }
+        assert!(matches!(
+            RuntimeError::classify_provider(
+                &json!({"id":"request-401-a","error":"request failed"})
+            ),
+            RuntimeError::ProviderError(_)
+        ));
+        assert!(matches!(
+            RuntimeError::classify_provider(&json!({"error":expired,"message":"rate limit"})),
+            RuntimeError::RateLimited { .. }
         ));
     }
 }

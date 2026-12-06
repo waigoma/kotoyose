@@ -197,6 +197,11 @@ impl AgentDriver for ClaudeDriver {
                             }
                         }
                         Some("assistant" | "user") => {
+                            if v["type"] == "assistant"
+                                && let Some(error) = assistant_auth_error(&v)
+                            {
+                                return Err(error);
+                            }
                             if v["type"] == "assistant" && v["parent_tool_use_id"].is_null() {
                                 turn_reference = v["uuid"].as_str().map(str::to_owned);
                             }
@@ -550,6 +555,32 @@ pub(super) async fn claude_permission(
     permission(req, tx, id, name, tool_kind(name)).await
 }
 
+fn assistant_auth_error(value: &serde_json::Value) -> Option<RuntimeError> {
+    let marked_error = !value["error"].is_null() || !value["message"]["error"].is_null();
+    let auth_text = value["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .any(|text| {
+            (marked_error
+                || text.starts_with("Failed to authenticate.")
+                || text.starts_with("API Error:"))
+                && crate::quota::login_required(text)
+        });
+    if !marked_error && !auth_text {
+        return None;
+    }
+    match RuntimeError::classify_provider(value) {
+        error @ (RuntimeError::RateLimited { .. } | RuntimeError::AuthenticationFailed) => {
+            Some(error)
+        }
+        _ if auth_text => Some(RuntimeError::AuthenticationFailed),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,4 +766,21 @@ mod tests {
             .is_none()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn claude_assistant_classifies_authentication_error_text() {
+    let expired = "Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue.";
+    let assistant = |text: &str| {
+        json!({
+            "type":"assistant",
+            "message":{"id":"message-401-a","content":[{"type":"text","text":text}]}
+        })
+    };
+    assert!(matches!(
+        assistant_auth_error(&assistant(expired)),
+        Some(RuntimeError::AuthenticationFailed)
+    ));
+    assert!(assistant_auth_error(&assistant("The page mentions HTTP 401.")).is_none());
 }

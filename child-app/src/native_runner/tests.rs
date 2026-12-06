@@ -973,3 +973,21 @@ sleep 30
         }
     }
 }
+
+#[test]
+fn turn_auth_failure_is_scoped_to_provider_until_success() {
+    let home = tempfile::tempdir().unwrap();
+    let provider =
+        auth_failures::turn_provider(&json!({"route":{"driver":"claude.agent-sdk"}})).to_owned();
+    auth_failures::observe_turn(
+        home.path(),
+        &provider,
+        "error",
+        &json!({"code":"authentication_failed"}),
+    );
+    auth_failures::observe_turn(home.path(), "codex", "done", &Value::Null);
+    assert!(auth_failures::requires_login(home.path(), "claude"));
+    assert!(!auth_failures::requires_login(home.path(), "codex"));
+    auth_failures::observe_turn(home.path(), &provider, "done", &Value::Null);
+    assert!(!auth_failures::requires_login(home.path(), "claude"));
+}
