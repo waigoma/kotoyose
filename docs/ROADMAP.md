@@ -108,6 +108,8 @@ Console の Chat を、普段の開発で使える道具にする。すべての
 - [ ] ファイルの巻き戻し (Git または Claude のチェックポイント)。
 - [ ] ACP のネイティブ分岐 (ターン位置の cursor に対応するエージェント)。
 - [ ] 委譲のチームの枠を設定しやすくする: `team.places` を空にしたときは親と同じ place を既定にするなど、モデルだけ書けば組み立てて頼めるようにする。`list_agents` に使える place が無いときの案内も出す (今はモデルが `local` などを推測して `outside the team frame` で失敗する)。
+- [ ] Child のローカル UI を見直す。見づらく扱いづらいため、画面の構成から考え直す (オーナーの本番確認、2026-12-07)。気づいた点: ログイン状態の表示に英語と日本語が混ざる。状態を確かめるコマンドがない CLI (Antigravity) が「Could not check local login.」と失敗のように見える。ログインの期限切れ (ターンの認証失敗) の記録がメモリだけなので、Child を再起動すると「Logged in」に戻る。
+- [ ] Windows の Child の画面から Antigravity にログインする。`agy` は端末でないと認証 URL を出さず「You are not logged into Antigravity.」で止まるため、Windows では疑似コンソール (ConPTY) 上で動かす必要がある。それまでは Windows のターミナルで `agy` を実行してログインする。
 
 ## リリース後の確認対象
 
