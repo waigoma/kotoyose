@@ -411,7 +411,7 @@ fn file_key(key: &str, generation: chrono::DateTime<chrono::Utc>) -> String {
     format!("{key}-{}", generation.to_rfc3339())
 }
 
-async fn remove_file(state: &AppState, key: &str, record: &HandoffRecord) {
+pub(super) async fn remove_file(state: &AppState, key: &str, record: &HandoffRecord) {
     let (Some(cwd), Some(file)) = (&record.cwd, &record.file) else {
         return;
     };
@@ -424,6 +424,13 @@ async fn remove_file(state: &AppState, key: &str, record: &HandoffRecord) {
         return;
     };
     let removed = if let Some(child) = record.place.strip_prefix("child:") {
+        if !matches!(
+            state.child_hub.child_feature(child, handoff::FEATURE),
+            crate::child_hub::ChildFeature::Supported
+        ) {
+            tracing::warn!("could not remove handoff transcript");
+            return;
+        }
         let payload = serde_json::json!({"cwd":cwd,"session_key":key});
         state
             .child_hub
@@ -443,7 +450,7 @@ async fn remove_file(state: &AppState, key: &str, record: &HandoffRecord) {
             .is_ok_and(|result| result.is_ok())
     };
     if !removed {
-        tracing::warn!("could not remove failed handoff transcript");
+        tracing::warn!("could not remove handoff transcript");
     }
 }
 

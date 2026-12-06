@@ -1,9 +1,17 @@
-use super::{ResumeKey, SessionRepository};
+use super::{HandoffRecord, ResumeKey, SessionRepository};
 use crate::error::Result;
+use sqlx::types::Json;
 use std::collections::HashSet;
 
 impl SessionRepository {
     pub async fn delete_session(&self, key: &str) -> Result<Vec<String>> {
+        Ok(self.delete_session_with_handoffs(key).await?.0)
+    }
+
+    pub async fn delete_session_with_handoffs(
+        &self,
+        key: &str,
+    ) -> Result<(Vec<String>, Vec<HandoffRecord>)> {
         if let Some(pool) = self.pool.postgres() {
             let mut tx = pool.begin().await?;
             let candidates: Vec<String> = sqlx::query_scalar(
@@ -33,12 +41,14 @@ impl SessionRepository {
                 .bind(key)
                 .execute(&mut *tx)
                 .await?;
-            sqlx::query("DELETE FROM kotoyose.handoffs WHERE conversation_key=$1")
-                .bind(key)
-                .execute(&mut *tx)
-                .await?;
+            let handoffs: Vec<Json<HandoffRecord>> = sqlx::query_scalar(
+                "DELETE FROM kotoyose.handoffs WHERE conversation_key=$1 RETURNING record",
+            )
+            .bind(key)
+            .fetch_all(&mut *tx)
+            .await?;
             tx.commit().await?;
-            return Ok(keys);
+            return Ok((keys, handoffs.into_iter().map(|record| record.0).collect()));
         }
         let mut memory = self.memory.lock().unwrap();
         let mut deleted = HashSet::new();
@@ -63,11 +73,16 @@ impl SessionRepository {
         }
         memory.titles.remove(key);
         memory.settings.remove(key);
-        memory
-            .handoffs
-            .retain(|(conversation, _), _| conversation != key);
+        let mut handoffs = Vec::new();
+        memory.handoffs.retain(|(conversation, _), record| {
+            if conversation == key {
+                handoffs.push(record.clone());
+                return false;
+            }
+            true
+        });
         memory.cwd_changed_at.remove(key);
-        Ok(keys)
+        Ok((keys, handoffs))
     }
 }
 

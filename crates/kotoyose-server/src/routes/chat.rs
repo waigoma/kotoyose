@@ -100,6 +100,7 @@ pub(super) async fn prepare(
     delivery: Delivery,
     origin: TurnOrigin,
 ) -> Result<ExecutionContext, AppError> {
+    let received_at = chrono::Utc::now();
     // 現行 TurnRequest に token 上限を渡す契約がないため、指定を黙って無視しない。
     if body.max_tokens.is_some() {
         return Err(AppError::new(
@@ -162,6 +163,7 @@ pub(super) async fn prepare(
     };
     let grants = super::chat_delegation::TurnGrants::new(state.delegation.clone());
     Ok(ExecutionContext {
+        received_at,
         state,
         policy,
         owner,

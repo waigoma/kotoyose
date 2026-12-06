@@ -290,21 +290,30 @@ pub(crate) async fn delete_admin_session(
         return Ok(busy());
     };
     let selection = query.selection(SessionScope::All);
-    if selection.runtime.is_some()
+    let handoffs = if selection.runtime.is_some()
         || selection.provider.is_some()
         || query.include_subagents.is_some()
     {
         state
             .sessions
-            .delete_session_selection(&conversation_key, selection)
+            .delete_session_selection_with_handoffs(&conversation_key, selection)
+            .await?
+            .1
+    } else {
+        let (keys, handoffs) = state
+            .sessions
+            .delete_session_with_handoffs(&conversation_key)
             .await?;
-        return Ok(StatusCode::NO_CONTENT.into_response());
+        for key in keys {
+            state.runtime.sessions.remove(&key);
+        }
+        // 削除した会話の保持中ターンを残すと、Console が存在しない interaction を取得しに行く。
+        state.turns.forget_finished(ADMIN_OWNER, &conversation_key);
+        handoffs
+    };
+    for record in handoffs {
+        super::handoff::remove_file(&state, &conversation_key, &record).await;
     }
-    for key in state.sessions.delete_session(&conversation_key).await? {
-        state.runtime.sessions.remove(&key);
-    }
-    // 削除した会話の保持中ターンを残すと、Console が存在しない interaction を取得しに行く。
-    state.turns.forget_finished(ADMIN_OWNER, &conversation_key);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -598,13 +607,18 @@ fn prompt_title(turns: &[InteractionRecord]) -> Option<String> {
 }
 
 fn stats_bucket(rows: &[HourlyBucket]) -> Value {
+    let duration_sum = rows
+        .iter()
+        .map(|row| row.stats.duration_sum_ms)
+        .sum::<i64>();
+    let duration_count = rows.iter().map(|row| row.stats.duration_count).sum::<i64>();
     json!({
         "total_requests": rows.iter().map(|row| row.stats.interactions).sum::<usize>(),
         "successful": rows.iter().map(|row| row.stats.completed).sum::<usize>(),
         "failed": rows.iter().map(|row| row.stats.failed).sum::<usize>(),
         "total_tokens_in": rows.iter().map(|row| row.stats.tokens_in).sum::<i64>(),
         "total_tokens_out": rows.iter().map(|row| row.stats.tokens_out).sum::<i64>(),
-        "avg_duration_ms": 0,
+        "avg_duration_ms": duration_sum.checked_div(duration_count).unwrap_or(0),
         "by_model": {},
         "by_source": {},
     })

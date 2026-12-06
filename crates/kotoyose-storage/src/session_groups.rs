@@ -1,7 +1,8 @@
-use super::{InteractionRecord, SessionDetail, SessionRepository};
+use super::{HandoffRecord, InteractionRecord, SessionDetail, SessionRepository};
 use crate::error::{Result, StorageError};
 use chrono::Utc;
 use serde_json::Value;
+use sqlx::types::Json;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 一覧と同じデータ可視性で会話を絞り込む。
@@ -158,6 +159,17 @@ impl SessionRepository {
         key: &str,
         selection: SessionSelection<'_>,
     ) -> Result<u64> {
+        Ok(self
+            .delete_session_selection_with_handoffs(key, selection)
+            .await?
+            .0)
+    }
+
+    pub async fn delete_session_selection_with_handoffs(
+        &self,
+        key: &str,
+        selection: SessionSelection<'_>,
+    ) -> Result<(u64, Vec<HandoffRecord>)> {
         if let Some(pool) = self.pool.postgres() {
             let mut tx = pool.begin().await?;
             let rows = read_rows(&mut *tx, LOCK_ROWS, key).await?;
@@ -171,19 +183,24 @@ impl SessionRepository {
                     .execute(&mut *tx)
                     .await?
                     .rows_affected();
-            if deleted > 0 {
-                sqlx::query(
+            let handoffs: Vec<Json<HandoffRecord>> = if deleted > 0 {
+                sqlx::query_scalar(
                     "DELETE FROM kotoyose.handoffs h WHERE h.conversation_key=$1
                     AND NOT EXISTS (SELECT 1 FROM kotoyose.interactions i
                         WHERE i.conversation_key=h.conversation_key AND i.api_key_name=h.owner
-                          AND i.deleted_at IS NULL)",
+                          AND i.deleted_at IS NULL) RETURNING h.record",
                 )
                 .bind(key)
-                .execute(&mut *tx)
-                .await?;
-            }
+                .fetch_all(&mut *tx)
+                .await?
+            } else {
+                Vec::new()
+            };
             tx.commit().await?;
-            return Ok(deleted);
+            return Ok((
+                deleted,
+                handoffs.into_iter().map(|record| record.0).collect(),
+            ));
         }
         let mut memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
         let ids: BTreeSet<_> = select_rows(
@@ -206,6 +223,7 @@ impl SessionRepository {
         {
             row.deleted_at = Some(now);
         }
+        let mut handoffs = Vec::new();
         if !ids.is_empty() {
             let owners: BTreeSet<_> = memory
                 .interactions
@@ -215,10 +233,14 @@ impl SessionRepository {
                 })
                 .filter_map(|row| row.api_key_name.clone())
                 .collect();
-            memory
-                .handoffs
-                .retain(|(conversation, owner), _| conversation != key || owners.contains(owner));
+            memory.handoffs.retain(|(conversation, owner), record| {
+                if conversation == key && !owners.contains(owner) {
+                    handoffs.push(record.clone());
+                    return false;
+                }
+                true
+            });
         }
-        Ok(ids.len() as u64)
+        Ok((ids.len() as u64, handoffs))
     }
 }

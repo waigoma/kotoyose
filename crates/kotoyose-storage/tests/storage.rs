@@ -846,3 +846,57 @@ async fn source_store_memory_lists_ids_in_byte_order() {
         .collect();
     assert_eq!(listed_ids, ["B", "_x", "a"]);
 }
+
+async fn hourly_stats_count_only_recorded_durations(repo: SessionRepository) {
+    let key = format!("duration-test-{}", uuid::Uuid::new_v4());
+    let received_at = chrono::Utc::now() - chrono::Duration::hours(2);
+    let before = repo.compute_hourly_stats(4).await.unwrap();
+    let mut expected_sum = 0;
+    for complete in [true, true, false] {
+        let id = repo
+            .record_received(InteractionRecord {
+                conversation_key: Some(key.clone()),
+                received_at,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        if complete {
+            repo.record_completed(id, "reply", None, None)
+                .await
+                .unwrap();
+            let row = repo.find_by_id(id).await.unwrap().unwrap();
+            expected_sum += i64::from(row.duration_ms.unwrap());
+        } else {
+            repo.record_failed(id, "fixture error").await.unwrap();
+        }
+    }
+    let after = repo.compute_hourly_stats(4).await.unwrap();
+    repo.delete_session(&key).await.unwrap();
+    let bucket = |rows: Vec<HourlyBucket>| {
+        rows.into_iter()
+            .find(|row| {
+                row.hour <= received_at && received_at < row.hour + chrono::Duration::hours(1)
+            })
+            .unwrap()
+            .stats
+    };
+    let (before, after) = (bucket(before), bucket(after));
+    assert_eq!(after.duration_count - before.duration_count, 2);
+    assert_eq!(after.duration_sum_ms - before.duration_sum_ms, expected_sum);
+}
+
+#[tokio::test]
+async fn memory_hourly_duration_stats() {
+    hourly_stats_count_only_recorded_durations(SessionRepository::new(StoragePool::memory())).await;
+}
+
+#[tokio::test]
+async fn postgres_hourly_duration_stats() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    hourly_stats_count_only_recorded_durations(SessionRepository::new(pool)).await;
+}

@@ -48,6 +48,9 @@ impl AgentDriver for Capture {
                 "fixture refused to start".into(),
             ));
         }
+        if req.model == "slow-first-event" {
+            tokio::time::sleep(std::time::Duration::from_millis(310)).await;
+        }
         let rewind_failure = req.fork_from.is_some();
         self.0.lock().unwrap().push(req);
         if rewind_failure {
@@ -754,3 +757,187 @@ async fn offline_child_does_not_leave_a_handoff_record() {
 
 #[path = "fork_selection/rewind.rs"]
 mod rewind;
+
+#[tokio::test]
+async fn attached_turn_metrics_include_wait_for_first_output() {
+    let (state, _, app) = setup();
+    state
+        .config
+        .write()
+        .await
+        .aliases
+        .get_mut("fast")
+        .unwrap()
+        .model = "slow-first-event".into();
+    let mut turn = request(
+        "POST",
+        "/admin/chat/completions",
+        json!({"model":"fast","messages":[{"role":"user","content":"hello"}]}),
+        None,
+    );
+    turn.headers_mut()
+        .insert("x-conversation-key", "slow".parse().unwrap());
+    assert_eq!(send(&app, turn).await.0, StatusCode::OK);
+    let (_, detail) = send(
+        &app,
+        request("GET", "/admin/sessions/slow", Value::Null, None),
+    )
+    .await;
+    let row = &detail["turns"][0];
+    assert!(row["duration_ms"].as_i64().unwrap() >= 300, "{row}");
+    assert!(row["metrics"]["ttft_ms"].as_i64().unwrap() >= 300, "{row}");
+}
+
+#[tokio::test]
+async fn admin_stats_weights_hourly_durations_by_turn_count() {
+    let (state, _, app) = setup();
+    let now = chrono::Utc::now();
+    for (hours_ago, duration) in [(0, Some(100)), (2, Some(200)), (2, Some(600)), (2, None)] {
+        let id = state
+            .sessions
+            .record_received(kotoyose_storage::InteractionRecord {
+                received_at: now - chrono::Duration::hours(hours_ago),
+                duration_ms: duration,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        if duration.is_some() {
+            state
+                .sessions
+                .record_failed(id, "fixture error")
+                .await
+                .unwrap();
+        }
+    }
+    let (status, stats) = send(&app, request("GET", "/admin/stats", Value::Null, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stats["past_24h"]["avg_duration_ms"], 300);
+    assert_eq!(stats["past_7d"]["avg_duration_ms"], 300);
+}
+
+#[tokio::test]
+async fn deleting_sessions_removes_host_and_child_handoff_files() {
+    use kotoyose_protocol::{Frame, handoff};
+    use kotoyose_server::child_hub::ChildHelloInfo;
+
+    let (state, _, app) = setup();
+    let (_, token) = state.api_keys.create("key", Some("caller")).await.unwrap();
+    source(&app, &token).await;
+    let cwd = tempfile::tempdir().unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .arg("init")
+            .current_dir(cwd.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    state
+        .config
+        .write()
+        .await
+        .aliases
+        .get_mut("fast")
+        .unwrap()
+        .cwd = Some(cwd.path().to_string_lossy().into_owned());
+    let turn = handoff_turn("host-fork", json!({"source_session":"source"}));
+    assert_eq!(send(&app, turn).await.0, StatusCode::OK);
+    let mut record = state
+        .sessions
+        .handoff("host-fork", "admin")
+        .await
+        .unwrap()
+        .unwrap();
+    let path = cwd.path().join(
+        record
+            .file
+            .as_ref()
+            .unwrap_or_else(|| panic!("{:?}", record.file_reason)),
+    );
+    assert!(path.is_file());
+    assert_eq!(
+        send(
+            &app,
+            request(
+                "DELETE",
+                "/admin/sessions/host-fork?include_subagents=true",
+                Value::Null,
+                None
+            )
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(!path.exists());
+    assert!(
+        state
+            .sessions
+            .handoff("host-fork", "admin")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    record.place = "child:desktop".into();
+    record.cwd = Some("/work".into());
+    record.file = Some(kotoyose_runtime::handoff_file::relative_path("child-fork"));
+    assert!(
+        state
+            .sessions
+            .insert_handoff("child-fork", "admin", record)
+            .await
+            .unwrap()
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    state.child_hub.register_child_with_info(
+        "desktop",
+        tx,
+        Some(ChildHelloInfo {
+            features: vec![handoff::FEATURE.into()],
+            ..Default::default()
+        }),
+    );
+    let remove = async {
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sent.kind, handoff::REMOVE);
+        assert_eq!(
+            sent.payload,
+            json!({"cwd":"/work","session_key":"child-fork"})
+        );
+        state
+            .child_hub
+            .handle_incoming_frame(
+                "desktop",
+                Frame {
+                    stream: sent.stream,
+                    kind: handoff::RESULT.into(),
+                    payload: json!({}),
+                },
+            )
+            .await
+            .unwrap();
+    };
+    let ((status, _), ()) = tokio::join!(
+        send(
+            &app,
+            request("DELETE", "/admin/sessions/child-fork", Value::Null, None)
+        ),
+        remove
+    );
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(
+        state
+            .sessions
+            .handoff("child-fork", "admin")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

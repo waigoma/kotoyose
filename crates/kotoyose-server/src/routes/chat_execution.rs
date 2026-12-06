@@ -684,6 +684,7 @@ impl ExecutionContext {
                 .unwrap_or_else(|| format!("{:?}", connection.driver).to_lowercase())
         });
         InteractionRecord {
+            received_at: self.received_at,
             conversation_key: Some(conversation),
             api_key_name: Some(self.owner.clone()),
             model: model.into(),

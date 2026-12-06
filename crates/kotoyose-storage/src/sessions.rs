@@ -137,6 +137,10 @@ pub struct InteractionEventRow {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct StatsSummary {
+    #[serde(default)]
+    pub duration_sum_ms: i64,
+    #[serde(default)]
+    pub duration_count: i64,
     pub interactions: usize,
     pub completed: usize,
     pub failed: usize,
@@ -724,6 +728,10 @@ fn stats<'a>(rows: impl Iterator<Item = &'a InteractionRecord>) -> StatsSummary 
     let mut s = StatsSummary::default();
     for r in rows {
         s.interactions += 1;
+        if let Some(duration) = r.duration_ms {
+            s.duration_sum_ms += i64::from(duration);
+            s.duration_count += 1;
+        }
         s.completed += usize::from(r.status == "completed");
         s.failed += usize::from(r.status == "failed");
         s.tokens_in += i64::from(r.tokens_in.unwrap_or(0));
