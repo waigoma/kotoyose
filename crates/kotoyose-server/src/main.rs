@@ -53,24 +53,32 @@ async fn main() -> anyhow::Result<()> {
     kotoyose_server::child_mtls::initialize(&child_home, &state)?;
     tracing::info!(update_dir = %state.update_dir.display(), "Child update publication directory");
     let shutdown = shutdown_signal().shared();
-    if let Ok(port) = std::env::var("KOTOYOSE_CHILD_PORT") {
+    let child = if let Ok(port) = std::env::var("KOTOYOSE_CHILD_PORT") {
         let port = port
             .parse::<u16>()
             .context("KOTOYOSE_CHILD_PORT must be a port number")?;
         let bind = std::env::var("KOTOYOSE_CHILD_BIND").unwrap_or_else(|_| "0.0.0.0".into());
-        let child = kotoyose_server::child_mtls::serve(
-            &bind,
-            port,
-            child_home,
-            state.clone(),
-            shutdown.clone(),
-        );
-        let http = axum::serve(listener, build_router(state)).with_graceful_shutdown(shutdown);
-        tokio::try_join!(child, async { http.await.map_err(anyhow::Error::from) })?;
+        let state = state.clone();
+        let shutdown = shutdown.clone();
+        Some(tokio::spawn(async move {
+            kotoyose_server::child_mtls::serve(&bind, port, child_home, state, shutdown).await
+        }))
     } else {
-        axum::serve(listener, build_router(state))
+        None
+    };
+    let router = build_router(state.clone());
+    let http = tokio::spawn(async move {
+        axum::serve(listener, router)
             .with_graceful_shutdown(shutdown)
-            .await?;
+            .await
+    });
+    tokio::spawn(kotoyose_server::delegation::recover(state));
+    if let Some(child) = child {
+        tokio::try_join!(async { child.await? }, async {
+            http.await?.map_err(anyhow::Error::from)
+        },)?;
+    } else {
+        http.await??;
     }
     Ok(())
 }

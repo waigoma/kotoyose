@@ -387,7 +387,8 @@ impl Book {
         self.tasks.values().filter(|task| task.is_running()).count()
     }
 
-    pub(super) fn conversation_owner(&self, key: &str) -> Option<&Scope> {
+    pub(super) fn conversation_owner(&mut self, key: &str) -> Option<&Scope> {
+        self.prune();
         self.conversations.get(key)
     }
 
@@ -395,11 +396,30 @@ impl Book {
         self.conversations.insert(key, scope);
     }
 
+    pub(super) fn tasks_in(&self, scope: &Scope) -> Vec<Arc<Task>> {
+        self.tasks
+            .values()
+            .filter(|task| &task.scope == scope)
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn forget_conversations(&mut self, scope: &Scope) {
+        self.conversations.retain(|_, owner| owner != scope);
+    }
+
     fn prune(&mut self) {
         self.tasks.retain(|_, task| {
             task.with_ended(|ended| ended.at.elapsed() < RETENTION)
                 .unwrap_or(true)
         });
+        let referenced: std::collections::HashSet<_> = self
+            .tasks
+            .values()
+            .map(|task| task.conversation_key.as_str())
+            .collect();
+        self.conversations
+            .retain(|key, _| referenced.contains(key.as_str()));
     }
 }
 

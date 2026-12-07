@@ -886,8 +886,12 @@ async fn auto_wake_zero_never_wakes() {
     });
     send(&state, key).await;
     enqueue(&state, key, "disabled-task");
-    state.delegation.try_wake(&state, "admin", key);
-    tokio::task::yield_now().await;
+    state
+        .delegation
+        .try_wake(&state, "admin", key)
+        .unwrap()
+        .await
+        .unwrap();
     assert!(
         latest_metadata(&state, key)
             .await
@@ -923,11 +927,14 @@ async fn losing_the_race_to_a_send_is_not_an_error() {
     send(&state, key).await;
     enqueue(&state, key, "racing");
     let reservation = state.turns.reserve("admin", key).unwrap();
-    state.delegation.try_wake(&state, "admin", key);
-    tokio::task::yield_now().await;
+    state
+        .delegation
+        .try_wake(&state, "admin", key)
+        .unwrap()
+        .await
+        .unwrap();
     assert_eq!(state.delegation.wake_status("admin", key), (false, None));
     drop(reservation);
-    state.delegation.try_wake(&state, "admin", key);
     send(&state, key).await;
     assert_eq!(state.delegation.wake_status("admin", key), (false, None));
     assert_eq!(
@@ -963,9 +970,23 @@ async fn a_failed_wake_turn_does_not_retry() {
     state.delegation.try_wake(&state, "admin", key);
     eventually(|| async { state.delegation.wake_status("admin", key).1.is_some() }).await;
     assert!(state.delegation.is_held("admin", key));
-    enqueue(&state, key, "later");
-    state.delegation.try_wake(&state, "admin", key);
     wait_for_chain(&state, key, 1).await;
+    enqueue(&state, key, "later");
+    assert!(state.delegation.try_wake(&state, "admin", key).is_none());
+    let detail = state
+        .sessions
+        .get_session_detail(key, None, None, Some("admin"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        detail
+            .interactions
+            .iter()
+            .filter(|row| row.metadata["turn_origin"] == "wake")
+            .count(),
+        1
+    );
     state
         .config
         .write()
@@ -983,4 +1004,196 @@ async fn a_failed_wake_turn_does_not_retry() {
         2
     );
     assert!(!state.delegation.is_held("admin", key));
+}
+
+async fn recovery_child(state: &AppState, key: &str, id: Option<&str>, days: i64, restart: bool) {
+    let mut metadata = json!({
+        "agent_origin": "subagent",
+        "parent_conversation_key": key,
+        "delegation_scope": "grant",
+        "delegation_mode": "async",
+    });
+    if let Some(id) = id {
+        metadata["delegation_task_id"] = json!(id);
+    }
+    let interaction = state
+        .sessions
+        .record_received(kotoyose_storage::InteractionRecord {
+            api_key_name: Some("admin".into()),
+            conversation_key: Some("recovered-child".into()),
+            model: "worker".into(),
+            received_at: chrono::Utc::now() - chrono::Duration::days(days),
+            metadata,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    if restart {
+        state
+            .sessions
+            .fail_stale_in_progress(chrono::Utc::now(), kotoyose_storage::RESTART_REASON)
+            .await
+            .unwrap();
+    } else {
+        state
+            .sessions
+            .record_completed(interaction, "child result", None, None)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn startup_wakes_undelivered_children_once() {
+    let state = state();
+    let key = "recover-batch";
+    send(&state, key).await;
+    for id in ["one", "two"] {
+        recovery_child(&state, key, Some(id), 0, false).await;
+    }
+    kotoyose_server::delegation::recover(state.clone()).await;
+    wait_for_chain(&state, key, 1).await;
+    assert_eq!(
+        latest_metadata(&state, key).await["wake_notices"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    kotoyose_server::delegation::recover(state.clone()).await;
+    assert_eq!(latest_metadata(&state, key).await["wake_chain"], 1);
+}
+
+#[tokio::test]
+async fn startup_ignores_records_without_task_id() {
+    let state = state();
+    send(&state, "legacy").await;
+    recovery_child(&state, "legacy", None, 0, false).await;
+    kotoyose_server::delegation::recover(state.clone()).await;
+    assert!(latest_metadata(&state, "legacy").await["wake_chain"].is_null());
+}
+
+#[tokio::test]
+async fn startup_ignores_records_older_than_7_days() {
+    let state = state();
+    send(&state, "old").await;
+    recovery_child(&state, "old", Some("old-task"), 8, false).await;
+    kotoyose_server::delegation::recover(state.clone()).await;
+    assert!(latest_metadata(&state, "old").await["wake_chain"].is_null());
+}
+
+#[tokio::test]
+async fn restart_resumes_the_chain_count() {
+    let state = state();
+    let key = "recover-chain";
+    send(&state, key).await;
+    let row = state
+        .sessions
+        .latest_parent_turn("admin", key)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .sessions
+        .merge_interaction_metadata(row.id, &json!({"turn_origin":"wake","wake_chain":29}))
+        .await
+        .unwrap();
+    recovery_child(&state, key, Some("last"), 0, false).await;
+    kotoyose_server::delegation::recover(state.clone()).await;
+    wait_for_chain(&state, key, 30).await;
+    recovery_child(&state, key, Some("over-limit"), 0, false).await;
+    kotoyose_server::delegation::recover(state.clone()).await;
+    assert!(state.delegation.wake_status("admin", key).0);
+    assert_eq!(latest_metadata(&state, key).await["wake_chain"], 30);
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_waits_for_the_child_without_blocking_host_conversations() {
+    let state = state();
+    let host = "host-parent";
+    send(&state, host).await;
+    recovery_child(&state, host, Some("host-task"), 0, false).await;
+    let mut remote = state.config.read().await.aliases["fast"].clone();
+    remote.place = kotoyose_domain::Placement::Child("offline".into());
+    state
+        .config
+        .write()
+        .await
+        .aliases
+        .insert("remote".into(), remote);
+    for key in ["child-a", "child-b", "child-c", "child-d"] {
+        send(&state, key).await;
+        let row = state
+            .sessions
+            .latest_parent_turn("admin", key)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut settings = row.metadata["turn_settings"].clone();
+        settings["model"] = json!("remote");
+        state
+            .sessions
+            .merge_interaction_metadata(row.id, &json!({"turn_settings":settings}))
+            .await
+            .unwrap();
+        recovery_child(&state, key, Some(key), 0, false).await;
+    }
+    let recovery = tokio::spawn(kotoyose_server::delegation::recover(state.clone()));
+    wait_for_chain(&state, host, 1).await;
+    assert!(!recovery.is_finished());
+    send(&state, "child-a").await;
+    assert_eq!(
+        latest_metadata(&state, "child-a").await["wake_notices"][0]["task_id"],
+        "child-a"
+    );
+    recovery.await.unwrap();
+    assert_eq!(
+        state.delegation.wake_status("admin", "child-a"),
+        (false, None)
+    );
+    assert!(latest_metadata(&state, "child-a").await["wake_chain"].is_null());
+    for key in ["child-b", "child-c", "child-d"] {
+        assert!(
+            state
+                .delegation
+                .wake_status("admin", key)
+                .1
+                .unwrap()
+                .contains("10 minutes")
+        );
+        assert_eq!(
+            state.delegation.take_notices("admin", key).commit().len(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn startup_reports_a_restart_as_cancelled() {
+    let state = state();
+    let key = "restart-error";
+    send(&state, key).await;
+    recovery_child(&state, key, Some("interrupted"), 0, true).await;
+    kotoyose_server::delegation::recover(state.clone()).await;
+    wait_for_chain(&state, key, 1).await;
+    assert_eq!(
+        latest_metadata(&state, key).await["wake_notices"][0]["status"],
+        "cancelled"
+    );
+    let detail = state
+        .sessions
+        .get_session_detail(key, None, None, Some("admin"))
+        .await
+        .unwrap()
+        .unwrap();
+    let wake = detail
+        .interactions
+        .iter()
+        .find(|row| row.metadata["turn_origin"] == "wake")
+        .unwrap();
+    assert!(
+        wake.prompt
+            .contains(&kotoyose_server::delegation::CancelReason::HostRestart.text())
+    );
+    assert!(wake.prompt.ends_with("</agent-notification>"));
 }

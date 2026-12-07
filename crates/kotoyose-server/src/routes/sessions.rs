@@ -300,6 +300,10 @@ pub(crate) async fn delete_admin_session(
             .await?
             .1
     } else {
+        state
+            .delegation
+            .forget_conversation(&state, ADMIN_OWNER, &conversation_key)
+            .await?;
         let (keys, handoffs) = state
             .sessions
             .delete_session_with_handoffs(&conversation_key)

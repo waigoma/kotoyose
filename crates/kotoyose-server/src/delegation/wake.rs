@@ -3,6 +3,7 @@ use super::Delegation;
 use crate::{
     ADMIN_OWNER, AppState,
     routes::chat_turn::{StartFailure, TurnOrigin, TurnStart, try_start_reserved_turn},
+    turns::{ConversationLease, LiveTurn},
 };
 use kotoyose_domain::{BackgroundSettings, ConfigV2 as Config, Machine, Placement};
 use kotoyose_storage::meta;
@@ -68,7 +69,7 @@ pub(crate) fn parent_child_machine(config: &Config, settings: &TurnSettings) -> 
 }
 
 #[derive(Default)]
-pub(super) struct WakeState {
+pub(crate) struct WakeState {
     last: Option<(TurnSettings, u32)>,
     chain_stopped: bool,
     error: Option<String>,
@@ -82,14 +83,28 @@ impl Delegation {
         key: &str,
         settings: TurnSettings,
         chain: u32,
-    ) {
+    ) -> Option<WakeState> {
+        if self.is_forgotten(owner, key) {
+            return None;
+        }
         self.wakes.lock().unwrap().insert(
             (owner.into(), key.into()),
             WakeState {
                 last: Some((settings, chain)),
                 ..Default::default()
             },
-        );
+        )
+    }
+
+    /// 起動に失敗した親ターンの設定を、会話予約の保持中に元へ戻す。
+    pub(crate) fn restore_parent(&self, owner: &str, key: &str, previous: Option<WakeState>) {
+        let mut wakes = self.wakes.lock().unwrap();
+        let conversation = (owner.into(), key.into());
+        if let Some(previous) = previous {
+            wakes.insert(conversation, previous);
+        } else {
+            wakes.remove(&conversation);
+        }
     }
 
     /// 次の送信まで表示する連続上限と起動失敗の状態を返す。
@@ -112,9 +127,14 @@ impl Delegation {
     }
 
     /// 管理者の会話に起床対象があれば、デタッチ起動を試みる。
-    pub fn try_wake(self: &Arc<Self>, state: &Arc<AppState>, owner: &str, key: &str) {
+    pub fn try_wake(
+        self: &Arc<Self>,
+        state: &Arc<AppState>,
+        owner: &str,
+        key: &str,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         if owner != ADMIN_OWNER || !self.should_wake(owner, key) {
-            return;
+            return None;
         }
         let (delegation, state, owner, key) = (
             self.clone(),
@@ -122,25 +142,30 @@ impl Delegation {
             owner.to_owned(),
             key.to_owned(),
         );
-        tokio::spawn(async move {
-            delegation.wake_parent(state, &owner, &key).await;
-        });
+        Some(tokio::spawn(async move {
+            // 設定を読んでから起動するまで送信や削除を防ぐ。
+            if let Ok(lease) = state.turns.reserve(&owner, &key) {
+                delegation.wake_reserved(state, &owner, &key, lease).await;
+            }
+        }))
     }
 
-    async fn wake_parent(&self, state: Arc<AppState>, owner: &str, key: &str) {
-        // 設定を読んでから起動するまで、送信や他の起床が割り込まないようにする。
-        let Ok(lease) = state.turns.reserve(owner, key) else {
-            return;
-        };
+    pub(super) async fn wake_reserved(
+        &self,
+        state: Arc<AppState>,
+        owner: &str,
+        key: &str,
+        lease: ConversationLease,
+    ) -> Option<Arc<LiveTurn>> {
         if !self.should_wake(owner, key) {
-            return;
+            return None;
         }
         let conversation = (owner.to_owned(), key.to_owned());
         let (settings, chain) = match self.last_parent(owner, key).await {
             Ok(last) => last,
             Err(error) => {
                 self.record_wake_error(owner, key, error);
-                return;
+                return None;
             }
         };
         let (limit, child) = {
@@ -151,7 +176,7 @@ impl Delegation {
             )
         };
         if limit == 0 {
-            return;
+            return None;
         }
         if chain >= limit {
             self.wakes
@@ -160,7 +185,7 @@ impl Delegation {
                 .entry(conversation)
                 .or_default()
                 .chain_stopped = true;
-            return;
+            return None;
         }
         let body = serde_json::from_value(json!({
             "model": settings.model,
@@ -174,7 +199,7 @@ impl Delegation {
             Ok(body) => body,
             Err(error) => {
                 self.record_wake_error(owner, key, error.to_string());
-                return;
+                return None;
             }
         };
         let start = TurnStart {
@@ -186,14 +211,15 @@ impl Delegation {
             origin: TurnOrigin::Wake { chain: chain + 1 },
             default_timeout_seconds: None,
         };
-        // 起動前の失敗を書き込むまで、次の送信による状態の上書きを防ぐ。
-        if let Err(StartFailure::Http(error)) =
-            try_start_reserved_turn(state.clone(), start, Some(lease)).await
-            && let Ok(_lease) = state.turns.reserve(owner, key)
-            && self.should_wake(owner, key)
-        {
-            tracing::debug!(?child, reason = %error.detail, "parent wake could not start");
-            self.record_wake_error(owner, key, error.detail);
+        // 起動前の失敗を書き込むまで、次の送信や削除を防ぐ。
+        match try_start_reserved_turn(state, start, Some(lease.clone())).await {
+            Ok(turn) => Some(turn),
+            Err(StartFailure::Http(error)) => {
+                tracing::debug!(?child, reason = %error.detail, "parent wake could not start");
+                self.record_wake_error(owner, key, error.detail);
+                None
+            }
+            Err(_) => None,
         }
     }
 
@@ -213,11 +239,22 @@ impl Delegation {
             .await
             .map_err(|error| error.to_string())?
             .ok_or("No previous parent turn.")?;
-        let settings = serde_json::from_value(row.metadata[meta::TURN_SETTINGS].clone())
-            .map_err(|error| format!("Invalid parent turn settings: {error}"))?;
-        let chain = row.metadata[meta::WAKE_CHAIN].as_u64().unwrap_or(0);
-        Ok((settings, u32::try_from(chain).unwrap_or(u32::MAX)))
+        settings_from_record(&row)
     }
+}
+
+/// 保存した起床ターンだけが直前の連続回数を引き継ぐ。
+pub(super) fn settings_from_record(
+    row: &kotoyose_storage::InteractionRecord,
+) -> Result<(TurnSettings, u32), String> {
+    let settings = serde_json::from_value(row.metadata[meta::TURN_SETTINGS].clone())
+        .map_err(|error| format!("Invalid parent turn settings: {error}"))?;
+    let chain = if row.metadata[meta::TURN_ORIGIN] == "wake" {
+        row.metadata[meta::WAKE_CHAIN].as_u64().unwrap_or(0)
+    } else {
+        0
+    };
+    Ok((settings, u32::try_from(chain).unwrap_or(u32::MAX)))
 }
 
 #[cfg(test)]

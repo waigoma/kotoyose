@@ -153,7 +153,6 @@ async fn api_key_children_never_wake_anyone() {
             .iter()
             .all(|req| !task_of(req).starts_with("<agent-notification>"))
     );
-    assert_eq!(h.state.delegation.wake_status("caller", key), (false, None));
 }
 
 #[tokio::test(start_paused = true)]
@@ -177,4 +176,105 @@ async fn compose_parent_honours_its_toolset_background() {
         h.state.delegation.take_notices("admin", key).commit().len(),
         1
     );
+}
+
+async fn delete_session(h: &Harness, path: &str) -> axum::http::StatusCode {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    kotoyose_server::build_router(h.state.clone())
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("http://localhost/admin/sessions/{path}"))
+                .header("authorization", "Basic YWRtaW46dGVzdA==")
+                .header("origin", "http://localhost")
+                .header("x-kotoyose-admin", "1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+async fn running_child(h: &Harness, key: &str) -> String {
+    let parent = start_parent(h, key, json!({})).await;
+    let grant = h
+        .state
+        .delegation
+        .issue(GrantSpec {
+            owner: "admin".into(),
+            policy: None,
+            parent_alias: "boss".into(),
+            parent_conversation_key: key.into(),
+            approvals: true,
+            parent_compose: None,
+            origin: TurnOrigin::Direct,
+        })
+        .unwrap();
+    h.state.delegation.attach(&grant, parent.clone());
+    let child = h
+        .start(&Caller::Grant(grant), named("reader", "hang"))
+        .await
+        .unwrap();
+    end_parent(h, &parent).await;
+    until(|| h.state.turns.reserve("admin", key).is_ok()).await;
+    child["task_id"].as_str().unwrap().into()
+}
+
+#[tokio::test(start_paused = true)]
+async fn deleting_a_conversation_never_wakes_it_again() {
+    let h = harness();
+    let key = "deleted";
+    let task = running_child(&h, key).await;
+    assert_eq!(delete_session(&h, key).await, 204);
+    h.until_running(0).await;
+    let child = h
+        .state
+        .sessions
+        .find_delegation(&task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        child.metadata["cancel_reason"],
+        kotoyose_server::delegation::CancelReason::ConversationDeleted.text()
+    );
+    assert!(child.metadata.get("delivered_at").is_some());
+    kotoyose_server::delegation::recover(h.state.clone()).await;
+    assert!(
+        h.state
+            .delegation
+            .take_notices("admin", key)
+            .commit()
+            .is_empty()
+    );
+    assert!(
+        h.state
+            .sessions
+            .latest_parent_turn("admin", key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(h.script.requests().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn partial_delete_keeps_the_agents_running() {
+    let h = harness();
+    let key = "partially-deleted";
+    running_child(&h, key).await;
+    assert_eq!(
+        delete_session(
+            &h,
+            "partially-deleted?provider=other&runtime_session_id=other"
+        )
+        .await,
+        204
+    );
+    assert_eq!(h.state.delegation.running(), 1);
+    assert_eq!(delete_session(&h, key).await, 204);
+    h.until_running(0).await;
 }

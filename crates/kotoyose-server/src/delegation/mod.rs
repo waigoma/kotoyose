@@ -7,6 +7,8 @@ pub(crate) use target::add_parent_place;
 mod locks;
 mod mirror;
 mod notices;
+mod recover;
+pub use recover::recover;
 mod wake;
 pub use wake::TurnSettings;
 mod target;
@@ -116,6 +118,33 @@ impl Delegation {
             notices: Mutex::default(),
             wakes: Mutex::default(),
         }
+    }
+
+    /// 会話予約の保持中に、通知を抑止してから子を取り消す。
+    pub async fn forget_conversation(
+        &self,
+        state: &AppState,
+        owner: &str,
+        key: &str,
+    ) -> kotoyose_storage::error::Result<()> {
+        let conversation = (owner.into(), key.into());
+        self.notices.lock().unwrap().forget(conversation.clone());
+        self.wakes.lock().unwrap().remove(&conversation);
+        state
+            .sessions
+            .suppress_children_of(owner, key, chrono::Utc::now())
+            .await?;
+        let scope = Scope::Conversation {
+            owner: owner.into(),
+            key: key.into(),
+        };
+        let mut book = self.book.lock().unwrap();
+        let tasks = book.tasks_in(&scope);
+        for task in tasks.iter().filter(|task| task.is_running()) {
+            task.cancel_for(CancelReason::ConversationDeleted);
+        }
+        book.forget_conversations(&scope);
+        Ok(())
     }
 
     /// 親 turn から決まる値で grant を発行する。委譲された子 turn には発行せず `None`。
@@ -246,7 +275,7 @@ impl Delegation {
         let task = match self.find(caller, task_id).await? {
             FoundTask::Live(task) => task,
             FoundTask::Recorded(record) => {
-                self.suppress(task_id).await;
+                self.suppress_in(Some(caller.scope()), task_id).await;
                 return Ok(record);
             }
         };
@@ -255,7 +284,7 @@ impl Delegation {
         }
         let snapshot = task.snapshot();
         if snapshot["status"] != "running" {
-            self.suppress(task_id).await;
+            self.suppress_in(Some(caller.scope()), task_id).await;
         }
         Ok(snapshot)
     }
@@ -265,7 +294,7 @@ impl Delegation {
         let task = match self.find(caller, task_id).await? {
             FoundTask::Live(task) => task,
             FoundTask::Recorded(record) => {
-                self.suppress(task_id).await;
+                self.suppress_in(Some(caller.scope()), task_id).await;
                 return Ok(record);
             }
         };
@@ -275,7 +304,7 @@ impl Delegation {
         }
         let snapshot = task.snapshot();
         if snapshot["status"] != "running" {
-            self.suppress(task_id).await;
+            self.suppress_in(Some(caller.scope()), task_id).await;
         }
         Ok(snapshot)
     }
@@ -372,8 +401,14 @@ impl Delegation {
             if grant.is_some_and(Grant::is_revoked) {
                 return Err(ToolError("This agent's turn has ended".into()));
             }
+            let scope = caller.scope();
+            if let Scope::Conversation { owner, key } = &scope
+                && self.is_forgotten(owner, key)
+            {
+                return Err(ToolError(CancelReason::ConversationDeleted.text()));
+            }
             book.admit(
-                caller.scope(),
+                scope,
                 mode,
                 conversation_key.clone(),
                 state.turns.clone(),
@@ -660,12 +695,19 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
             return Err(error.into());
         }
     };
-    if let Some(scope) = register {
-        service
-            .book
-            .lock()
-            .unwrap()
-            .register_conversation(conversation_key, scope);
+    let forgotten = {
+        let mut book = service.book.lock().unwrap();
+        let forgotten = matches!(&task.scope, Scope::Conversation { owner, key }
+            if service.is_forgotten(owner, key));
+        if !forgotten && let Some(scope) = register {
+            book.register_conversation(conversation_key, scope);
+        }
+        forgotten
+    };
+    // 削除時の DB 更新に間に合わなかった子も、配送済みにする。
+    if forgotten {
+        service.mark_delivered(std::slice::from_ref(&task.id)).await;
+        task.cancel_for(CancelReason::ConversationDeleted);
     }
     task.bind(turn.clone());
     tokio::spawn(follow(task, turn, mirror, guard, state, created));
@@ -706,7 +748,10 @@ async fn follow(
         .filter(|reason| matches!(reason, CancelReason::Timeout { .. }))
         .map(CancelReason::text);
     if task.mode == Mode::Sync {
-        state.delegation.suppress(&task.id).await;
+        state
+            .delegation
+            .suppress_in(Some(task.scope.clone()), &task.id)
+            .await;
     } else if let Scope::Conversation { owner, key } = &task.scope
         && owner == crate::ADMIN_OWNER
     {

@@ -1,5 +1,5 @@
 //! 終了した子から親の会話へ渡す通知と、会話単位の待ち行列。
-use super::{Delegation, TaskStatus};
+use super::{Delegation, TaskStatus, grants::Scope};
 use crate::{
     state::AppState,
     turns::{ConversationLease, LiveTurn, Status},
@@ -10,6 +10,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
     sync::Arc,
+    time::Instant,
 };
 
 const RESULT_LIMIT: usize = 8_000;
@@ -66,6 +67,7 @@ pub fn prepend_notices(messages: &mut Vec<ChatMessage>, text: &str) {
     }
     match messages.iter_mut().rfind(|message| message.role == "user") {
         Some(message) => match &mut message.content {
+            MessageContent::Text(content) if content.is_empty() => *content = text.into(),
             MessageContent::Text(content) => *content = format!("{text}\n\n{content}"),
             MessageContent::Parts(parts) => {
                 parts.insert(0, ContentPart::Text { text: text.into() })
@@ -81,8 +83,26 @@ pub fn prepend_notices(messages: &mut Vec<ChatMessage>, text: &str) {
 #[derive(Default)]
 pub(super) struct NoticeQueue {
     pending: HashMap<Conversation, Vec<Notice>>,
-    suppressed: HashSet<String>,
+    suppressed: HashMap<String, (Instant, Option<Scope>)>,
+    forgotten: HashSet<Conversation>,
     held: HashSet<Conversation>,
+}
+
+impl NoticeQueue {
+    fn prune_suppressed(&mut self) {
+        self.suppressed
+            .retain(|_, (at, _)| at.elapsed() < super::tasks::RETENTION);
+    }
+
+    pub(super) fn forget(&mut self, conversation: Conversation) {
+        self.forgotten.insert(conversation.clone());
+        self.pending.remove(&conversation);
+        self.held.remove(&conversation);
+        self.suppressed.retain(|_, (_, scope)| {
+            !matches!(scope, Some(Scope::Conversation { owner, key })
+                if owner == &conversation.0 && key == &conversation.1)
+        });
+    }
 }
 
 /// 起動前に中断した場合に、取り出した通知を元に戻す。
@@ -115,15 +135,29 @@ impl Drop for TakenNotices<'_> {
 }
 
 impl Delegation {
+    pub(super) fn is_forgotten(&self, owner: &str, key: &str) -> bool {
+        self.notices
+            .lock()
+            .unwrap()
+            .forgotten
+            .contains(&(owner.into(), key.into()))
+    }
+
     /// 抑止されていない終了通知を親の会話に積む。
     pub fn notify(&self, owner: &str, parent_key: &str, notice: Notice) {
         let mut queue = self.notices.lock().unwrap();
-        if !queue.suppressed.contains(&notice.task_id) {
-            let pending = queue
-                .pending
-                .entry((owner.into(), parent_key.into()))
-                .or_default();
-            if !pending.iter().any(|item| item.task_id == notice.task_id) {
+        let conversation = (owner.into(), parent_key.into());
+        queue.prune_suppressed();
+        if !queue.forgotten.contains(&conversation)
+            && !queue.suppressed.contains_key(&notice.task_id)
+        {
+            let pending = queue.pending.entry(conversation).or_default();
+            if let Some(item) = pending
+                .iter_mut()
+                .find(|item| item.task_id == notice.task_id)
+            {
+                item.wake |= notice.wake;
+            } else {
                 pending.push(notice);
             }
         }
@@ -131,9 +165,20 @@ impl Delegation {
 
     /// すでに結果が知られた子を配送対象から外す。
     pub async fn suppress(&self, task_id: &str) {
+        self.suppress_in(None, task_id).await;
+    }
+
+    pub(super) async fn suppress_in(&self, scope: Option<Scope>, task_id: &str) {
         {
             let mut queue = self.notices.lock().unwrap();
-            queue.suppressed.insert(task_id.into());
+            queue.prune_suppressed();
+            if !matches!(&scope, Some(Scope::Conversation { owner, key })
+                if queue.forgotten.contains(&(owner.clone(), key.clone())))
+            {
+                queue
+                    .suppressed
+                    .insert(task_id.into(), (Instant::now(), scope));
+            }
             queue.pending.retain(|_, pending| {
                 pending.retain(|notice| notice.task_id != task_id);
                 !pending.is_empty()
@@ -182,7 +227,10 @@ impl Delegation {
             return false;
         }
         let mut queue = self.notices.lock().unwrap();
-        notices.retain(|notice| !queue.suppressed.contains(&notice.task_id));
+        if queue.forgotten.contains(conversation) {
+            return false;
+        }
+        notices.retain(|notice| !queue.suppressed.contains_key(&notice.task_id));
         if notices.is_empty() {
             return false;
         }
@@ -208,7 +256,8 @@ impl Delegation {
     pub(super) fn should_wake(&self, owner: &str, key: &str) -> bool {
         let conversation = (owner.into(), key.into());
         let queue = self.notices.lock().unwrap();
-        !queue.held.contains(&conversation)
+        !queue.forgotten.contains(&conversation)
+            && !queue.held.contains(&conversation)
             && queue
                 .pending
                 .get(&conversation)
@@ -246,7 +295,6 @@ impl Delegation {
     ) {
         let outcome = turn.wait_end().await;
         if matches!(outcome.status, Status::Completed) {
-            drop(lease);
             if !taken.is_empty() {
                 self.mark_delivered(
                     &taken
@@ -256,6 +304,7 @@ impl Delegation {
                 )
                 .await;
             }
+            drop(lease);
         } else {
             let restored = self.restore_notices(&(owner.into(), key.into()), taken, true);
             if restored {

@@ -288,6 +288,11 @@ async fn admit(
         origin_child: execution.origin.is_child(),
         grants: execution.grants.clone(),
     };
+    let previous_parent = parent_settings.map(|settings| {
+        state
+            .delegation
+            .parent_started(&owner, &conversation, settings, chain)
+    });
     let launched = super::turns::launch(
         state.clone(),
         admission,
@@ -310,6 +315,11 @@ async fn admit(
     let launched = match launched {
         Ok(launched) => launched,
         Err(error) => {
+            if let Some(previous) = previous_parent {
+                state
+                    .delegation
+                    .restore_parent(&owner, &conversation, previous);
+            }
             drop(taken);
             return Err(error.into());
         }
@@ -318,12 +328,6 @@ async fn admit(
         if !is_wake {
             state.delegation.clear_hold(&owner, &conversation);
         }
-        state.delegation.parent_started(
-            &owner,
-            &conversation,
-            parent_settings.expect("parent settings"),
-            chain,
-        );
         let turn = launched.turn.clone();
         let taken = taken.commit();
         // 通知が無ければ、終了イベントの公開時に通常どおり予約を解放する。
