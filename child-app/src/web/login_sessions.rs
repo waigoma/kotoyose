@@ -29,6 +29,7 @@ impl Sessions {
         id: String,
         spec: LoginSpec,
         command: anyhow::Result<Vec<String>>,
+        auth_failures: std::sync::Arc<crate::native_runner::auth_failures::AuthFailures>,
     ) -> Value {
         let mut sessions = self.0.lock().await;
         if let Some(session) = sessions.get(spec.provider) {
@@ -47,7 +48,7 @@ impl Sessions {
             let result = async {
                 let command = command?;
                 crate::native_runner::login::interact(
-                    &home,
+                    (&home, &auth_failures),
                     &spec,
                     &command,
                     inputs,

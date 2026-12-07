@@ -64,6 +64,7 @@ impl Work {
 }
 
 struct Mux<'a> {
+    auth_failures: std::sync::Arc<crate::native_runner::auth_failures::AuthFailures>,
     home: &'a Path,
     host_fingerprint: &'a str,
     idle_time: Duration,
@@ -89,6 +90,7 @@ impl<'a> Mux<'a> {
         Self {
             home,
             host_fingerprint: "",
+            auth_failures: Default::default(),
             idle_time,
             idle_at: None,
             applying_policy: false,
@@ -447,6 +449,7 @@ impl<'a> Mux<'a> {
                 &self.pipe,
                 self.monitor,
                 self.host_fingerprint,
+                self.auth_failures.clone(),
             ) {
                 Ok(runner) => self.runner = Some(runner),
                 Err(error) => self.failed(&error)?,
@@ -489,6 +492,9 @@ pub(crate) async fn run(
     let started = Instant::now();
     let mut mux = Mux::new(home, idle);
     mux.host_fingerprint = &fingerprint;
+    if let Some(control) = control {
+        mux.auth_failures = control.auth_failures.clone();
+    }
     mux.delegation = delegation.as_ref().map(|relay| relay.link.clone());
     mux.monitor = control.is_some();
     let mut changes = control.map(Control::changes);

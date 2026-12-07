@@ -1,16 +1,9 @@
-use super::{Context, Result, StatusOperation, Value, ensure, probe_env, supports_login_status};
+use super::{Context, Result, StatusOperation, ensure, probe_env, supports_login_status};
+use kotoyose_protocol::LoginState;
+use kotoyose_runtime::login::{StatusMode, classify_status};
 use std::time::Duration;
 
-#[derive(Clone, Copy)]
-pub(super) enum StatusMode {
-    Runner,
-    LoginCheck,
-}
-
-pub(crate) async fn login_status(
-    command: &[String],
-    spec: &StatusOperation,
-) -> Result<&'static str> {
+pub(crate) async fn login_status(command: &[String], spec: &StatusOperation) -> Result<LoginState> {
     ensure!(
         supports_login_status(spec),
         "status does not establish login state"
@@ -18,7 +11,7 @@ pub(crate) async fn login_status(
     probe_status(command, spec, StatusMode::LoginCheck).await
 }
 
-pub(super) async fn status(command: &[String], spec: &StatusOperation) -> Result<&'static str> {
+pub(super) async fn status(command: &[String], spec: &StatusOperation) -> Result<LoginState> {
     probe_status(command, spec, StatusMode::Runner).await
 }
 
@@ -26,7 +19,7 @@ pub(super) async fn probe_status(
     command: &[String],
     spec: &StatusOperation,
     mode: StatusMode,
-) -> Result<&'static str> {
+) -> Result<LoginState> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
     let mut cmd = tokio::process::Command::new(command.first().context("empty status command")?);
@@ -65,42 +58,23 @@ pub(super) async fn probe_status(
             out.len() <= 65536 && err.len() <= 65536,
             "status output too large"
         );
-        classify_status(exit.success(), &out, &err, spec, mode)
+        Ok(classify_status(exit.success(), &out, &err, spec, mode)?)
     };
     tokio::time::timeout(Duration::from_secs(u64::from(spec.timeout_seconds)), work)
         .await
         .context("status timed out")?
 }
 
-pub(super) fn classify_status(
-    success: bool,
-    stdout: &[u8],
-    stderr: &[u8],
-    spec: &StatusOperation,
-    mode: StatusMode,
-) -> Result<&'static str> {
-    if let Some(pattern) = &spec.signed_out_pattern {
-        let pattern = regex::Regex::new(pattern)?;
-        if pattern.is_match(&String::from_utf8_lossy(stdout))
-            || pattern.is_match(&String::from_utf8_lossy(stderr))
-        {
-            return Ok("logged_out");
-        }
-    }
-    if let Some(field) = &spec.success_json_field {
-        let value: Value = serde_json::from_slice(stdout).context("invalid status JSON")?;
-        let actual = value.get(field);
-        let expected = spec.success_json_value.as_ref();
-        if success && actual.is_some() && actual == expected {
-            return Ok("logged_in");
-        }
-        if matches!(mode, StatusMode::LoginCheck) {
-            ensure!(
-                expected == Some(&Value::Bool(true)) && actual == Some(&Value::Bool(false)),
-                "status JSON does not establish login state"
-            );
-        }
-        return Ok("logged_out");
-    }
-    Ok(if success { "logged_in" } else { "logged_out" })
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn antigravity_status_that_never_exits_times_out() {
+    let mut spec = kotoyose_runtime::login::builtin_status("antigravity").unwrap();
+    spec.timeout_seconds = 1;
+    let command = [
+        "/bin/sh".into(),
+        "-c".into(),
+        r#"printf '%s\n' '{"status":"ERROR","error":"authentication failed or timed out"}'; exec /bin/sleep 10"#.into(),
+    ];
+    let error = login_status(&command, &spec).await.unwrap_err();
+    assert_eq!(error.to_string(), "status timed out");
 }

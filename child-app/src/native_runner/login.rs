@@ -27,7 +27,7 @@ pub(crate) fn local_command(home: &Path, id: &str, spec: &LoginSpec) -> Result<V
         }
         let binary = entry.cli_path(home);
         #[cfg(windows)]
-        return Ok(official::cursor_windows_command(&binary));
+        return Ok(windows::windows_cli_command(&binary));
         #[cfg(not(windows))]
         return Ok(vec![binary.to_string_lossy().into_owned()]);
     }
@@ -37,8 +37,8 @@ pub(crate) fn local_command(home: &Path, id: &str, spec: &LoginSpec) -> Result<V
 async fn verify_command(
     command: &[String],
     spec: &LoginSpec,
-    mode: status_probe::StatusMode,
-) -> Result<&'static str> {
+    mode: kotoyose_runtime::login::StatusMode,
+) -> Result<LoginState> {
     let mut argv = command.to_vec();
     argv.extend(spec.status_command.iter().map(|arg| (*arg).to_owned()));
     #[cfg(windows)]
@@ -52,12 +52,12 @@ pub(crate) fn supports_local_status(spec: &LoginSpec) -> bool {
         && builtin_status(spec.provider).is_some_and(|status| supports_login_status(&status))
 }
 
-pub(crate) async fn check_local(home: &Path, id: &str, spec: &LoginSpec) -> Result<&'static str> {
+pub(crate) async fn check_local(home: &Path, id: &str, spec: &LoginSpec) -> Result<LoginState> {
     ensure!(!spec.status_command.is_empty(), "no login status command");
     verify_command(
         &local_command(home, id, spec)?,
         spec,
-        status_probe::StatusMode::LoginCheck,
+        kotoyose_runtime::login::StatusMode::LoginCheck,
     )
     .await
 }
@@ -80,7 +80,7 @@ fn request(policy: &Policy, payload: &Value) -> Result<LoginSpec> {
 }
 
 pub(super) async fn run(
-    home: &Path,
+    (home, auth_failures): (&Path, &AuthFailures),
     fingerprint: &str,
     policy: &Policy,
     payload: &Value,
@@ -90,7 +90,7 @@ pub(super) async fn run(
 ) -> Result<()> {
     let spec = request(policy, payload)?;
     let command = provider_binary(home, fingerprint, payload, spec.provider)?;
-    run_command(home, &spec, &command, sender, id, inputs).await
+    run_command((home, auth_failures), &spec, &command, sender, id, inputs).await
 }
 
 /// 失敗の記録用に、受け取った出力の量と末尾を、秘密と URL を伏せて返す。
@@ -118,22 +118,27 @@ fn ready_output(text: &str, spec: &LoginSpec) -> Option<(String, Option<String>)
 }
 
 async fn run_command(
-    home: &Path,
+    context: (&Path, &AuthFailures),
     spec: &LoginSpec,
     command: &[String],
     sender: &mpsc::Sender<Event>,
     id: u32,
     inputs: mpsc::Receiver<String>,
 ) -> Result<()> {
-    let (returncode, success) =
-        interact(home, spec, command, inputs, |url, user_code| async move {
+    let (returncode, success) = interact(
+        context,
+        spec,
+        command,
+        inputs,
+        |url, user_code| async move {
             emit(
                 sender,
                 Frame::new(id, "login_output", json!({"url":url,"user_code":user_code})),
             )
             .await
-        })
-        .await?;
+        },
+    )
+    .await?;
     emit(
         sender,
         Frame::new(
@@ -146,7 +151,7 @@ async fn run_command(
 }
 
 pub(crate) async fn interact<F>(
-    home: &Path,
+    (home, auth_failures): (&Path, &AuthFailures),
     spec: &LoginSpec,
     command: &[String],
     mut inputs: mpsc::Receiver<String>,
@@ -222,11 +227,12 @@ where
         );
         let mut success = exit.success();
         if success && !spec.status_command.is_empty() {
-            success = verify_command(command, spec, status_probe::StatusMode::Runner).await?
-                == "logged_in";
+            success = verify_command(command, spec, kotoyose_runtime::login::StatusMode::Runner)
+                .await?
+                == LoginState::LoggedIn;
         }
         if success {
-            auth_failures::clear(home, spec.provider);
+            auth_failures.clear(home, spec.provider);
         }
         Ok((exit.code().unwrap_or(-1), success))
     };
@@ -301,7 +307,8 @@ mod tests {
         let binary = directory.path().join("fake-agy");
         std::fs::write(&binary, script).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        auth_failures::observe_turn(
+        let auth_failures = AuthFailures::default();
+        auth_failures.observe_turn(
             directory.path(),
             "antigravity",
             "error",
@@ -310,15 +317,16 @@ mod tests {
         let spec = login_spec("antigravity", false).unwrap();
         let command = vec![binary.to_string_lossy().into_owned()];
         let (_input, inputs) = mpsc::channel(1);
-        let result = interact(directory.path(), &spec, &command, inputs, |_, _| async {
-            panic!("no login URL is expected")
-        })
+        let result = interact(
+            (directory.path(), &auth_failures),
+            &spec,
+            &command,
+            inputs,
+            |_, _| async { panic!("no login URL is expected") },
+        )
         .await;
         if matches!(result, Ok((_, true))) {
-            assert!(!auth_failures::requires_login(
-                directory.path(),
-                "antigravity"
-            ));
+            assert!(!auth_failures.requires_login(directory.path(), "antigravity"));
         }
         result
     }
@@ -327,7 +335,7 @@ mod tests {
     #[tokio::test]
     async fn signed_in_antigravity_succeeds_without_a_login_url() {
         let result = interact_without_url(
-            "#!/bin/sh\nprintf '%s\\n' '{\"quota\":[{\"remaining_fraction\":1}]}'\n",
+            "#!/bin/sh\nprintf '%s\\n' '{\"status\":\"SUCCESS\",\"quota\":[{\"remaining_fraction\":1}]}'\n",
         )
         .await;
         assert_eq!(result.unwrap(), (0, true));
@@ -354,7 +362,7 @@ mod tests {
         let binary = directory.path().join("fake-login");
         std::fs::write(
             &binary,
-            "#!/bin/sh\n[ -t 0 ] && [ \"$BROWSER\" = true ] && [ \"$TERM\" = xterm-256color ] || exit 2\nprintf 'https://accounts.google.com'\nsleep 0.02\nprintf '/oauth?request=complete\\n'\nIFS= read -r code\n[ \"$code\" = pasted-code ]\n",
+            "#!/bin/sh\nif [ ! -t 0 ]; then printf '%s\\n' '{\"status\":\"SUCCESS\"}'; exit 0; fi\n[ -t 0 ] && [ \"$BROWSER\" = true ] && [ \"$TERM\" = xterm-256color ] || exit 2\nprintf 'https://accounts.google.com'\nsleep 0.02\nprintf '/oauth?request=complete\\n'\nIFS= read -r code\n[ \"$code\" = pasted-code ]\n",
         )
         .unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -362,7 +370,8 @@ mod tests {
         let command = vec![binary.to_string_lossy().into_owned()];
         let (sender, mut events) = mpsc::channel(4);
         let (input, inputs) = mpsc::channel(4);
-        auth_failures::observe_turn(
+        let auth_failures = AuthFailures::default();
+        auth_failures.observe_turn(
             directory.path(),
             "antigravity",
             "error",
@@ -384,14 +393,18 @@ mod tests {
             };
             assert_eq!(frame.envelope.kind, "login_exit");
             assert_eq!(frame.payload().unwrap()["success"], true);
-            assert!(!auth_failures::requires_login(
-                directory.path(),
-                "antigravity"
-            ));
+            assert!(!auth_failures.requires_login(directory.path(), "antigravity"));
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             let (result, ()) = tokio::join!(
-                run_command(directory.path(), &spec, &command, &sender, 18, inputs),
+                run_command(
+                    (directory.path(), &auth_failures),
+                    &spec,
+                    &command,
+                    &sender,
+                    18,
+                    inputs
+                ),
                 exchange
             );
             result.unwrap();

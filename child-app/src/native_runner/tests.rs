@@ -58,10 +58,10 @@ fn cursor_status() -> StatusOperation {
 fn status_requires_exact_json_boolean_and_handles_signed_out() {
     let spec = cursor_status();
     for (value, expected) in [
-        ("false", "logged_out"),
-        ("true", "logged_in"),
-        ("\"true\"", "logged_out"),
-        ("null", "logged_out"),
+        ("false", LoginState::LoggedOut),
+        ("true", LoginState::LoggedIn),
+        ("\"true\"", LoginState::LoggedOut),
+        ("null", LoginState::LoggedOut),
     ] {
         assert_eq!(
             classify_status(
@@ -84,7 +84,7 @@ fn status_requires_exact_json_boolean_and_handles_signed_out() {
             StatusMode::Runner
         )
         .unwrap(),
-        "logged_out"
+        LoginState::LoggedOut
     );
     assert!(classify_status(true, b"not json", b"", &spec, StatusMode::Runner).is_err());
     let spec = StatusOperation {
@@ -95,7 +95,7 @@ fn status_requires_exact_json_boolean_and_handles_signed_out() {
     };
     assert_eq!(
         classify_status(true, b"", b"Not authenticated", &spec, StatusMode::Runner).unwrap(),
-        "logged_out"
+        LoginState::LoggedOut
     );
 }
 
@@ -119,6 +119,7 @@ async fn start(home: &Path) -> (Outbox, mpsc::Receiver<Event>, tokio::task::Join
         sender,
         "ab".repeat(32),
         None,
+        Arc::default(),
     ));
     assert_eq!(next(&mut events).await.envelope.kind, "runner_ready");
     pipe.enable_data(true);
@@ -350,9 +351,12 @@ async fn declared_cursor_status_runs_pinned_command_and_rejects_tampering() {
     let policy = policy(home.path()).unwrap();
     let payload = json!({"provider":"fake-cli","command":["status","--format","json"],"declaration_sha256":sha});
     let (command, spec) = resolve_status(home.path(), &"ab".repeat(32), &policy, &payload).unwrap();
-    assert_eq!(status(&command, &spec).await.unwrap(), "logged_out");
+    assert_eq!(
+        status(&command, &spec).await.unwrap(),
+        LoginState::LoggedOut
+    );
     std::fs::write(marker, "").unwrap();
-    assert_eq!(status(&command, &spec).await.unwrap(), "logged_in");
+    assert_eq!(status(&command, &spec).await.unwrap(), LoginState::LoggedIn);
     let mut invalid = payload.clone();
     invalid["command"] = json!(["arbitrary"]);
     assert!(resolve_status(home.path(), &"ab".repeat(32), &policy, &invalid).is_err());
@@ -440,9 +444,15 @@ async fn native_hello_and_runner_work_without_a_python_bundle() {
                     .contains(&json!(kotoyose_protocol::delegation_relay::FEATURE))
             );
             let pipe = Outbox::default();
-            let mut runner =
-                crate::runner::Runner::start(home.path(), None, &pipe, false, &"ab".repeat(32))
-                    .unwrap();
+            let mut runner = crate::runner::Runner::start(
+                home.path(),
+                None,
+                &pipe,
+                false,
+                &"ab".repeat(32),
+                Arc::default(),
+            )
+            .unwrap();
             let ready = next(&mut runner.events).await;
             runner.ready(&ready, &pipe).unwrap();
             let mut payload = turn(home.path());
@@ -916,6 +926,7 @@ sleep 30
         let (sender, _events) = mpsc::channel(4);
         let (_input, inputs) = mpsc::channel(4);
         let fingerprint = "ab".repeat(32);
+        let auth_failures = AuthFailures::default();
         let work = execute(
             home.path(),
             &fingerprint,
@@ -926,6 +937,7 @@ sleep 30
             Arc::new(skill_cache::Transfers::default()),
             inputs,
             Some(&link),
+            &auth_failures,
         );
         let mut work = Box::pin(work);
         tokio::select! {
@@ -972,22 +984,4 @@ sleep 30
             assert!(mcps.is_empty());
         }
     }
-}
-
-#[test]
-fn turn_auth_failure_is_scoped_to_provider_until_success() {
-    let home = tempfile::tempdir().unwrap();
-    let provider =
-        auth_failures::turn_provider(&json!({"route":{"driver":"claude.agent-sdk"}})).to_owned();
-    auth_failures::observe_turn(
-        home.path(),
-        &provider,
-        "error",
-        &json!({"code":"authentication_failed"}),
-    );
-    auth_failures::observe_turn(home.path(), "codex", "done", &Value::Null);
-    assert!(auth_failures::requires_login(home.path(), "claude"));
-    assert!(!auth_failures::requires_login(home.path(), "codex"));
-    auth_failures::observe_turn(home.path(), &provider, "done", &Value::Null);
-    assert!(!auth_failures::requires_login(home.path(), "claude"));
 }

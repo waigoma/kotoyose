@@ -492,6 +492,8 @@ async fn verify(
     if spec.status_command.is_empty() {
         return Ok(());
     }
+    let check = kotoyose_runtime::login::verification_status(spec.provider)
+        .ok_or("verification failed: missing status check")?;
     let status_spec = LoginSpec {
         provider: spec.provider,
         flow: spec.flow,
@@ -518,15 +520,14 @@ async fn verify(
             return Err("verification failed: status command did not report authenticated".into());
         }
         let text = kotoyose_runtime::login::strip_ansi(&text);
-        let authenticated = match spec.provider {
-            "claude" => {
-                serde_json::from_str::<Value>(text.trim()).is_ok_and(|v| v["loggedIn"] == true)
-            }
-            "cursor" => serde_json::from_str::<Value>(text.trim())
-                .is_ok_and(|v| v["isAuthenticated"] == true),
-            "grok" => !text.to_ascii_lowercase().contains("not authenticated"),
-            _ => true,
-        };
+        let authenticated = kotoyose_runtime::login::classify_status(
+            true,
+            text.trim().as_bytes(),
+            b"",
+            &check,
+            kotoyose_runtime::login::StatusMode::Runner,
+        )
+        .is_ok_and(|state| state == kotoyose_protocol::LoginState::LoggedIn);
         if authenticated {
             Ok(())
         } else {
@@ -787,6 +788,21 @@ mod tests {
                     .await
                     .is_err()
             );
+        }
+    }
+    #[tokio::test]
+    async fn verify_antigravity_requires_success_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = login_spec("antigravity", false).unwrap();
+        for (status, authenticated) in [("SUCCESS", true), ("ERROR", false)] {
+            let body = json!({"status": status});
+            let bin = script(
+                dir.path(),
+                &format!(
+                    "#!/bin/sh\n[ \"$*\" = '-p /usage --output-format json' ] || exit 2\nprintf '%s' '{body}'\n"
+                ),
+            );
+            assert_eq!(verify(&bin, &spec, &[]).await.is_ok(), authenticated);
         }
     }
 }

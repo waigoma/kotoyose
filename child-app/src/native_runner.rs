@@ -11,10 +11,10 @@ pub(crate) mod official;
 mod skill_cache;
 mod status_probe;
 mod turn_request;
+#[cfg(test)]
+use kotoyose_runtime::login::{StatusMode, classify_status};
 pub(crate) use status_probe::login_status;
 use status_probe::status;
-#[cfg(test)]
-use status_probe::{StatusMode, classify_status};
 #[cfg(any(windows, test))]
 mod windows;
 pub(crate) mod worktrees;
@@ -27,9 +27,11 @@ use crate::{
     state::{self, InstallSource, Policy, Settings},
 };
 use anyhow::{Context, Result, bail, ensure};
+use auth_failures::AuthFailures;
 use events::event_frame;
 use futures_util::StreamExt;
-use kotoyose_protocol::{ProviderDeclaration, StatusOperation, parse_declaration};
+use kotoyose_protocol::{LoginState, ProviderDeclaration, StatusOperation, parse_declaration};
+use kotoyose_runtime::login::{builtin_status, supports_login_status};
 use kotoyose_runtime::{ApprovalRegistry, RuntimeDispatcher, TurnApprovals, installer, isolation};
 use serde_json::{Value, json};
 use std::{
@@ -91,6 +93,7 @@ pub(crate) async fn serve(
     sender: mpsc::Sender<Event>,
     fingerprint: String,
     delegation: Option<crate::delegation_relay::Link>,
+    auth_failures: Arc<AuthFailures>,
 ) {
     let registry = Arc::new(ApprovalRegistry::default());
     let runtime = Arc::new(RuntimeDispatcher::default());
@@ -155,8 +158,9 @@ pub(crate) async fn serve(
                 let runtime = runtime.clone();
                 let transfers = transfers.clone();
                 let delegation = delegation.clone();
+                let auth_failures = auth_failures.clone();
                 tasks.spawn_local(async move {
-                    let work = execute(&home, &fingerprint, &frame, &sender, registry, runtime, transfers, inputs, delegation.as_ref());
+                    let work = execute(&home, &fingerprint, &frame, &sender, registry, runtime, transfers, inputs, delegation.as_ref(), &auth_failures);
                     let result = tokio::select! {
                         _ = stopped => {
                             if operation == Operation::Login {
@@ -214,6 +218,7 @@ async fn execute(
     transfers: Arc<skill_cache::Transfers>,
     inputs: mpsc::Receiver<String>,
     delegation: Option<&crate::delegation_relay::Link>,
+    auth_failures: &AuthFailures,
 ) -> Result<()> {
     let policy = policy(home)?;
     let payload = frame.payload()?;
@@ -246,7 +251,16 @@ async fn execute(
             .await
         }
         Some(Operation::Login) => {
-            login::run(home, fingerprint, &policy, &payload, sender, id, inputs).await
+            login::run(
+                (home, auth_failures),
+                fingerprint,
+                &policy,
+                &payload,
+                sender,
+                id,
+                inputs,
+            )
+            .await
         }
         Some(Operation::Turn) => {
             let mut payload = payload;
@@ -296,7 +310,7 @@ async fn execute(
                         error.event_with_message(error.to_string()),
                         &mut String::new(),
                     )?;
-                    auth_failures::observe_turn(home, provider, kind, &body);
+                    auth_failures.observe_turn(home, provider, kind, &body);
                     return emit(sender, events::bounded_frame(id, kind, body)?).await;
                 }
                 Err(error) => return Err(error.into()),
@@ -316,7 +330,7 @@ async fn execute(
                     kind
                 };
                 terminal = matches!(kind, "result" | "error" | "done");
-                auth_failures::observe_turn(home, provider, kind, &body);
+                auth_failures.observe_turn(home, provider, kind, &body);
                 let frame = events::bounded_frame(id, kind, body)?;
                 emit(sender, frame).await?;
                 if terminal {
@@ -338,8 +352,8 @@ async fn execute(
         Some(Operation::Status) => {
             let (command, spec) = resolve_status(home, fingerprint, &policy, &payload)?;
             let provider = string(&payload, "provider")?;
-            let state = if auth_failures::requires_login(home, provider) {
-                "login_required"
+            let state = if auth_failures.requires_login(home, provider) {
+                LoginState::LoginRequired
             } else {
                 status(&command, &spec).await?
             };
@@ -723,28 +737,6 @@ fn terminal_arg(arg: &str) -> String {
         arg.replace('\'', "'\\''")
     };
     format!("'{escaped}'")
-}
-
-pub(crate) fn builtin_status(provider: &str) -> Option<StatusOperation> {
-    let (argv, field): (&[&str], Option<&str>) = match provider {
-        "claude" => (&["auth", "status", "--json"], Some("loggedIn")),
-        "codex" => (&["login", "status"], None),
-        "cursor" => (&["status", "--format", "json"], Some("isAuthenticated")),
-        "grok" => (&["models"], None),
-        "antigravity" => (&["auth", "status"], None),
-        _ => return None,
-    };
-    Some(StatusOperation {
-        argv: argv.iter().map(|s| (*s).into()).collect(),
-        timeout_seconds: 15,
-        signed_out_pattern: Some("(?i)not logged in|not authenticated".into()),
-        success_json_field: field.map(str::to_owned),
-        success_json_value: field.map(|_| json!(true)),
-    })
-}
-
-pub(crate) fn supports_login_status(spec: &StatusOperation) -> bool {
-    spec.success_json_field.is_some() || spec.argv == ["login", "status"]
 }
 
 fn resolve_status(

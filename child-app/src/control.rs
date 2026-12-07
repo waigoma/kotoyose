@@ -42,6 +42,7 @@ pub struct Status {
 pub type MemoryProbe = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
 pub struct Control {
+    pub(crate) auth_failures: Arc<crate::native_runner::auth_failures::AuthFailures>,
     pub update: crate::update::Update,
     status: Mutex<Status>,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -51,6 +52,7 @@ pub struct Control {
 impl Control {
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
+            auth_failures: Arc::default(),
             status: Mutex::default(),
             update: crate::update::Update::default(),
             wake: Box::new(wake),

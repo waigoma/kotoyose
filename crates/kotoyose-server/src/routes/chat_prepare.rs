@@ -428,6 +428,19 @@ async fn prepare_host_skills(
     })
 }
 
+fn child_provider_declaration<'a>(
+    declarations: &'a [kotoyose_protocol::ProviderDeclaration],
+    provider: &str,
+) -> Option<&'a kotoyose_protocol::ProviderDeclaration> {
+    use kotoyose_runtime::quota::normalize_provider;
+    let normalized = normalize_provider(provider);
+    declarations.iter().find(|d| d.id == provider).or_else(|| {
+        declarations
+            .iter()
+            .find(|d| normalize_provider(&d.id) == normalized)
+    })
+}
+
 async fn child_capability(
     state: &AppState,
     child: &str,
@@ -440,9 +453,10 @@ async fn child_capability(
     }
     let ceiling = alias_ceiling(alias);
     let declarations = state.declarations.read().await;
-    let Some(decl) = declarations
-        .iter()
-        .find(|d| Some(&d.id) == connection.provider.as_ref())
+    let Some(decl) = connection
+        .provider
+        .as_deref()
+        .and_then(|provider| child_provider_declaration(&declarations, provider))
     else {
         return if ceiling == Surface::Full {
             Err(AppError::new(
@@ -577,6 +591,52 @@ pub(super) fn apply_delegated_place(
             body.selection
                 .as_ref()
                 .and_then(|selection| selection.place.as_deref()),
+        );
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn child_capability_accepts_canonical_and_declaration_provider_ids() {
+    use serde_json::json;
+    let state = AppState::new(
+        Default::default(),
+        None,
+        kotoyose_storage::StoragePool::memory(),
+        crate::AdminAuthConfig::new("admin", None),
+        None,
+    );
+    let decl = kotoyose_protocol::bundled_declarations()
+        .into_iter()
+        .find(|d| d.id == "agy-cli")
+        .unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel(4);
+    state.child_hub.register_child_with_info(
+        "desktop",
+        tx,
+        Some(crate::child_hub::ChildHelloInfo {
+            providers: vec![
+                json!({"provider": decl.id, "sha256": decl.sha256, "capability": "unrestricted"}),
+            ],
+            ..Default::default()
+        }),
+    );
+    let expected = (Some(decl.sha256.clone()), Some("unrestricted".to_owned()));
+    *state.declarations.write().await = vec![decl];
+    let alias = kotoyose_domain::Alias {
+        surface: Surface::Full,
+        ..Default::default()
+    };
+    for provider in ["agy-cli", "antigravity"] {
+        let conn = serde_json::from_value(json!({
+            "driver": "acp", "provider": provider, "auth": {"kind": "subscription"}
+        }))
+        .unwrap();
+        assert_eq!(
+            child_capability(&state, "desktop", &alias, &conn)
+                .await
+                .unwrap(),
+            expected,
         );
     }
 }

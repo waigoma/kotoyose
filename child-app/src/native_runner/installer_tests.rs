@@ -41,7 +41,7 @@ fn cursor_windows_shim_uses_highest_complete_version() {
             .map(|p| p.to_string_lossy().into_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(official::cursor_windows_command(&shim), argv(&[&shim]));
+    assert_eq!(windows::windows_cli_command(&shim), argv(&[&shim]));
     for (name, complete) in [
         ("2026.11.01", true),
         ("2026.11.23", true),
@@ -58,12 +58,12 @@ fn cursor_windows_shim_uses_highest_complete_version() {
     let expected = argv(&[&latest.join("node.exe"), &latest.join("index.js")]);
     for name in ["agent.cmd", "cursor-agent.cmd", "AGENT.CMD"] {
         assert_eq!(
-            official::cursor_windows_command(&home.path().join(name)),
+            windows::windows_cli_command(&home.path().join(name)),
             expected
         );
     }
     let other = home.path().join("other.cmd");
-    assert_eq!(official::cursor_windows_command(&other), argv(&[&other]));
+    assert_eq!(windows::windows_cli_command(&other), argv(&[&other]));
 }
 
 fn test_official_installer() -> kotoyose_protocol::OfficialInstaller {

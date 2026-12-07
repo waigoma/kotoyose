@@ -107,7 +107,7 @@
         "cli_name": "Antigravity",
         "flow": "paste_code",
         "transports": {},
-        "status": []
+        "status": ["-p", "/usage", "--output-format", "json"]
       },
       "quota": true
     },

@@ -1,3 +1,4 @@
+use kotoyose_protocol::LoginState;
 use std::path::Path;
 
 use super::{ApiError, Input, Web};
@@ -59,18 +60,22 @@ pub(super) async fn check(
         {
             return Ok(Json(view.clone()));
         }
-        let state = if native_runner::auth_failures::requires_login(&web.home, spec.provider) {
-            "login_required"
+        let state = if web
+            .state
+            .auth_failures
+            .requires_login(&web.home, spec.provider)
+        {
+            LoginState::LoginRequired
         } else if !native_runner::login::supports_local_status(&spec) {
             if session.is_some_and(|view| view["state"] == "succeeded") {
-                "logged_in"
+                LoginState::LoggedIn
             } else {
-                "unknown"
+                LoginState::Unknown
             }
         } else {
             native_runner::login::check_local(&web.home, &provider, &spec)
                 .await
-                .unwrap_or("unknown")
+                .unwrap_or(LoginState::Unknown)
         };
         return Ok(Json(json!({"state": state})));
     }
@@ -82,8 +87,8 @@ pub(super) async fn check(
         view["state"] = json!(state);
         view.0.as_object_mut().unwrap().remove("message");
     }
-    if native_runner::auth_failures::requires_login(&web.home, &provider) {
-        view["state"] = json!("login_required");
+    if web.state.auth_failures.requires_login(&web.home, &provider) {
+        view["state"] = json!(LoginState::LoginRequired);
     }
     Ok(view)
 }
@@ -96,7 +101,15 @@ pub(super) async fn start(
     if let Some(spec) = local_spec(&web.home, &provider) {
         let command = native_runner::login::local_command(&web.home, &provider, &spec);
         return Ok(Json(
-            web.logins.start(web.home, provider, spec, command).await,
+            web.logins
+                .start(
+                    web.home,
+                    provider,
+                    spec,
+                    command,
+                    web.state.auth_failures.clone(),
+                )
+                .await,
         ));
     }
     terminal(&web.home, &provider)
@@ -111,7 +124,7 @@ pub(super) async fn progress(
             web.logins
                 .progress(spec.provider)
                 .await
-                .unwrap_or_else(|| json!({"state": "unknown"})),
+                .unwrap_or_else(|| json!({"state": LoginState::Unknown})),
         ));
     }
     terminal(&web.home, &provider)
@@ -126,7 +139,7 @@ pub(super) async fn cancel(
             web.logins
                 .cancel(spec.provider)
                 .await
-                .unwrap_or_else(|| json!({"state": "unknown"})),
+                .unwrap_or_else(|| json!({"state": LoginState::Unknown})),
         ));
     }
     terminal(&web.home, &provider)

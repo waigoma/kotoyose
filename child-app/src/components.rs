@@ -55,7 +55,7 @@ fn catalog() -> &'static Catalog {
             if let Some(spec) = provider.login_status_spec()
                 && let Some(login) = &mut provider.login
             {
-                login.status_check = crate::native_runner::supports_login_status(&spec);
+                login.status_check = kotoyose_runtime::login::supports_login_status(&spec);
             }
             provider.local_login = provider.login_spec().is_some();
         }
@@ -86,7 +86,8 @@ impl Provider {
 
     fn login_status_spec(&self) -> Option<kotoyose_protocol::StatusOperation> {
         let login = self.login.as_ref()?;
-        crate::native_runner::builtin_status(&self.id).filter(|spec| spec.argv == login.status)
+        kotoyose_runtime::login::builtin_status(self.provider.as_deref().unwrap_or(&self.id))
+            .filter(|spec| spec.argv == login.status)
     }
 }
 
@@ -287,5 +288,17 @@ mod tests {
                 vec!["claude.agent-sdk", "codex.app-server"]
             );
         });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn catalog_login_status_matches_runtime() {
+    for provider in providers() {
+        if let Some(login) = &provider.login {
+            let name = provider.provider.as_deref().unwrap_or(&provider.id);
+            let check = kotoyose_runtime::login::status_check(name).unwrap();
+            assert_eq!(login.status, check.argv, "{name}");
+        }
     }
 }

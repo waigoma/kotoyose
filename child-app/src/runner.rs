@@ -47,6 +47,7 @@ impl Runner {
         pipe: &Outbox,
         monitor: bool,
         host_fingerprint: &str,
+        auth_failures: std::sync::Arc<crate::native_runner::auth_failures::AuthFailures>,
     ) -> Result<Self> {
         pipe.enable_data(false);
         let (sender, events) = mpsc::channel(64);
@@ -55,7 +56,15 @@ impl Runner {
         let fingerprint = host_fingerprint.to_owned();
         let task_home = home.clone();
         let reader = tokio::task::spawn_local(async move {
-            crate::native_runner::serve(task_home, pipe, sender, fingerprint, delegation).await;
+            crate::native_runner::serve(
+                task_home,
+                pipe,
+                sender,
+                fingerprint,
+                delegation,
+                auth_failures,
+            )
+            .await;
         });
         if monitor {
             local_log::record(&home, LogEvent::RunnerStart(std::process::id()));

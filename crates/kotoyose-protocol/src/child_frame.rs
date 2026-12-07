@@ -268,12 +268,13 @@ pub struct StatusRequest {
     pub profile: Option<String>,
 }
 
-/// ログイン状態。child protocol が認める 3 値。
+/// Child と Host が交換するログイン状態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoginState {
     LoggedIn,
     LoggedOut,
+    LoginRequired,
     Unknown,
 }
 
@@ -615,4 +616,19 @@ pub struct WorktreeFinish {
     pub path: std::path::PathBuf,
     pub branch: String,
     pub base: String,
+}
+
+#[cfg(test)]
+#[test]
+fn login_state_round_trips_wire_strings() {
+    for (state, wire) in [
+        (LoginState::LoggedIn, "logged_in"),
+        (LoginState::LoggedOut, "logged_out"),
+        (LoginState::LoginRequired, "login_required"),
+        (LoginState::Unknown, "unknown"),
+    ] {
+        let wire = serde_json::json!(wire);
+        assert_eq!(serde_json::to_value(state).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<LoginState>(wire).unwrap(), state);
+    }
 }

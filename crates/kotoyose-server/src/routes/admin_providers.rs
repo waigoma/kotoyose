@@ -9,6 +9,7 @@ use axum::{
 };
 use futures_util::future::join_all;
 use kotoyose_domain::{AuthConfig, ConfigV2, Connection, Driver, Placement};
+use kotoyose_protocol::LoginState;
 use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -324,14 +325,13 @@ async fn subscription(conn: &Connection, bin: &std::path::Path) -> Value {
     result
 }
 
-fn canonical_auth(value: &Value) -> &'static str {
-    match value.as_str() {
-        Some("ok" | "logged_in") => "ok",
-        Some("expiring") => "expiring",
-        Some("expired") => "expired",
-        Some("logged_out") => "logged_out",
-        Some("login_required") => "login_required",
-        _ => "unknown",
+fn canonical_auth(value: &Value) -> Value {
+    if matches!(value.as_str(), Some("ok" | "expiring" | "expired")) {
+        return value.clone();
+    }
+    match LoginState::deserialize(value).unwrap_or(LoginState::Unknown) {
+        LoginState::LoggedIn => json!("ok"),
+        state => json!(state),
     }
 }
 
@@ -352,7 +352,7 @@ async fn child_probe(state: &AppState, conn: &Connection, name: &str) -> Value {
             .await
         && kind == "quota_result"
     {
-        val["auth"] = json!(canonical_auth(&val["auth"]));
+        val["auth"] = canonical_auth(&val["auth"]);
         let mut result = json!({"quota":[]});
         for key in [
             "auth",
@@ -368,21 +368,16 @@ async fn child_probe(state: &AppState, conn: &Connection, name: &str) -> Value {
         }
         return result;
     }
-    let cmd: &[&str] = match p {
-        "claude" => &["auth", "status", "--json"],
-        "codex" => &["login", "status"],
-        "cursor" => &["status", "--format", "json"],
-        "grok" => &["models"],
-        "antigravity" => &["auth", "status"],
-        _ => return json!({"auth":"unknown","quota":[],"last_error":"Unsupported status provider"}),
+    let Some(check) = kotoyose_runtime::login::status_check(p) else {
+        return json!({"auth":"unknown","quota":[],"last_error":"Unsupported status provider"});
     };
     match state
         .child_hub
         .request_control_typed(
             name,
             "status",
-            json!({"provider":p,"profile":profile,"command":cmd}),
-            Duration::from_secs(15),
+            json!({"provider":p,"profile":profile,"command":check.argv}),
+            Duration::from_secs(u64::from(check.timeout_seconds)),
             Some("status_cancel"),
         )
         .await
@@ -973,3 +968,6 @@ use masking::mask_setting_values;
 
 #[cfg(test)]
 mod audit_mask_tests;
+
+#[cfg(test)]
+mod status_tests;

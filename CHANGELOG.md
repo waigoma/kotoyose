@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Antigravity のログイン状態を Child と Host Console で正しく確認できるようにしました。
+- Console で作成した Child の ACP 接続で、承認済みの無制限権限を認識できるようにしました。
+
 - Windows の Child で Antigravity にログインできるようにし、ログインに失敗した場合は端末用のコマンドを表示します。
 - Child の画面からのログインで、すでにログイン済みの CLI が認証 URL を出さずに終わった場合も成功として扱います。
 - Child の設定画面から Claude、Codex などの組み込み CLI にログインできるようにしました。

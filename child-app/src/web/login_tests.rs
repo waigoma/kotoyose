@@ -34,10 +34,22 @@ async fn login_check_classifies_real_cli_exit_codes_and_missing_commands() {
             custom_path: Some(cli.to_string_lossy().into_owned()),
         },
     );
+    settings.provider_installs.insert(
+        "agy".into(),
+        crate::state::ProviderInstallConfig {
+            source: crate::state::InstallSource::Custom,
+            custom_path: Some(
+                home.path()
+                    .join("missing-agy")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        },
+    );
     settings
         .save(home.path(), &crate::state::settings_revision(home.path()).0)
         .unwrap();
-    let (access, _, app) = test_router(home.path().into());
+    let (access, state, app) = test_router(home.path().into());
     let now = Instant::now();
     let code = access.issue(now).unwrap();
     let token = access.exchange(&code, now).unwrap().unwrap();
@@ -49,7 +61,7 @@ async fn login_check_classifies_real_cli_exit_codes_and_missing_commands() {
         (Some(0), "error", "login_required"),
         (Some(0), "done", "logged_in"),
     ] {
-        crate::native_runner::auth_failures::observe_turn(
+        state.auth_failures.observe_turn(
             home.path(),
             "codex",
             event,
@@ -160,13 +172,13 @@ esac
     );
     std::fs::write(&cli, script).unwrap();
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-    crate::native_runner::auth_failures::observe_turn(
+    let (access, state, app) = test_router(home.path().into());
+    state.auth_failures.observe_turn(
         home.path(),
         "claude",
         "error",
         &json!({"code":"authentication_failed"}),
     );
-    let (access, _, app) = test_router(home.path().into());
     let now = Instant::now();
     let token = access
         .exchange(&access.issue(now).unwrap(), now)
@@ -208,10 +220,7 @@ esac
     assert_eq!(submit().await.status(), StatusCode::OK);
     assert_eq!(submit().await.status(), StatusCode::UNPROCESSABLE_ENTITY);
     wait_for("state", json!("succeeded")).await;
-    assert!(!crate::native_runner::auth_failures::requires_login(
-        home.path(),
-        "claude"
-    ));
+    assert!(!state.auth_failures.requires_login(home.path(), "claude"));
     let status = call_api(
         &app,
         &access,
@@ -254,12 +263,16 @@ esac
 }
 #[cfg(unix)]
 #[tokio::test]
-async fn login_check_uses_cursor_authentication_json_and_rejects_inconclusive_status() {
+async fn login_check_uses_provider_authentication_json_and_rejects_inconclusive_status() {
     use std::os::unix::fs::PermissionsExt;
 
     let home = tempfile::tempdir().unwrap();
     let mut settings = crate::state::Settings::default();
-    for (id, args) in [("cursor", "status --format json"), ("grok", "models")] {
+    for (id, args) in [
+        ("cursor", "status --format json"),
+        ("grok", "models"),
+        ("agy", "-p /usage --output-format json"),
+    ] {
         let cli = home.path().join(id);
         std::fs::write(
             &cli,
@@ -288,6 +301,12 @@ async fn login_check_uses_cursor_authentication_json_and_rejects_inconclusive_st
         ("cursor", r#"{"isAuthenticated":true}"#, "logged_in"),
         ("cursor", "{}", "unknown"),
         ("grok", "models available", "unknown"),
+        ("agy", r#"{"status":"SUCCESS"}"#, "logged_in"),
+        (
+            "agy",
+            r#"{"status":"ERROR","error":"authentication failed"}"#,
+            "logged_out",
+        ),
     ] {
         std::fs::write(home.path().join(format!("{id}.output")), output).unwrap();
         let response = call_api(

@@ -1,4 +1,11 @@
 //! CLI の対話ログイン定義と、秘密を外部へ配信しないための境界処理。
+mod status;
+
+pub use status::{
+    StatusCheck, StatusError, StatusMode, builtin_status, classify_status, status_check,
+    supports_login_status, verification_status,
+};
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path, process::ExitStatus};
@@ -27,42 +34,36 @@ pub struct LoginSpec {
 
 /// 未対応の名前は None。setup_token は Claude の Host 秘密保存専用。
 pub fn login_spec(provider: &str, setup_token: bool) -> Option<LoginSpec> {
-    let (flow, command, url_hosts, status_command): (_, &[_], &[_], &[_]) = match provider {
+    let (flow, command, url_hosts): (_, &[_], &[_]) = match provider {
         "claude" if setup_token => (
             LoginFlowKind::PasteCode,
             &["setup-token"],
             &["claude.com", "claude.ai", "platform.claude.com"],
-            &[],
         ),
         "claude" => (
             LoginFlowKind::PasteCode,
             &["auth", "login", "--claudeai"],
             &["claude.com", "claude.ai", "platform.claude.com"],
-            &["auth", "status", "--json"],
         ),
         "codex" => (
             LoginFlowKind::DeviceCode,
             &["login", "--device-auth"],
             &["auth.openai.com"],
-            &["login", "status"],
         ),
         "grok" => (
             LoginFlowKind::DeviceCode,
             &["login", "--device-auth"],
             &["accounts.x.ai", "auth.x.ai", "x.ai", "grok.com"],
-            &["models"],
         ),
         "cursor" => (
             LoginFlowKind::BrowserWait,
             &["login"],
             &["cursor.com", "authenticator.cursor.sh", "www.cursor.com"],
-            &["status", "--format", "json"],
         ),
         "antigravity" => (
             LoginFlowKind::PasteCode,
-            &["-p", "/usage", "--output-format", "json"],
+            status::ANTIGRAVITY_ARGV,
             &["accounts.google.com"],
-            &[],
         ),
         _ => return None,
     };
@@ -77,7 +78,11 @@ pub fn login_spec(provider: &str, setup_token: bool) -> Option<LoginSpec> {
         flow,
         command,
         url_hosts,
-        status_command,
+        status_command: if provider == "claude" && setup_token {
+            &[]
+        } else {
+            status::status_check(provider)?.argv
+        },
         user_code_regex: (flow == LoginFlowKind::DeviceCode)
             .then_some(r"(?i)\b([a-z0-9]{4}-[a-z0-9]{4,5})\b"),
         timeout_secs: 600,
