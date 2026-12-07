@@ -29,7 +29,9 @@ pub mod turns;
 
 /// 委譲など、HTTP を介さない turn の開始口。
 pub mod turn_start {
-    pub use crate::routes::chat_turn::{DelegatedFrom, TurnOrigin, TurnStart, start_turn};
+    pub use crate::routes::chat_turn::{
+        DelegatedFrom, StartFailure, TurnOrigin, TurnStart, start_turn, try_start_turn,
+    };
 }
 
 pub use auth::AdminAuthConfig;

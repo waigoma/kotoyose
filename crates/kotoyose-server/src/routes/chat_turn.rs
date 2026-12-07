@@ -1,9 +1,5 @@
 //! HTTP を介さずにデタッチ turn を開始する入口。委譲された子 turn がこれを使う。
-use super::{
-    chat::prepare,
-    chat_execution::{StartFailure, start_detached},
-    chat_headers::Delivery,
-};
+use super::{chat::prepare, chat_execution::start_detached, chat_headers::Delivery};
 use crate::{error::AppError, state::AppState, turns::LiveTurn};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use kotoyose_domain::ClientPolicy;
@@ -88,9 +84,42 @@ pub struct TurnStart {
     pub default_timeout_seconds: Option<u64>,
 }
 
+/// デタッチ開始の結果。自動起床では通知なしを通常の終了として扱える。
+#[derive(Debug)]
+pub enum StartFailure {
+    Busy,
+    NothingToDeliver,
+    Http(AppError),
+}
+
+impl From<AppError> for StartFailure {
+    fn from(error: AppError) -> Self {
+        Self::Http(error)
+    }
+}
+
 /// HTTP の detached と同じ検査・会話の予約・記録を通して turn を開始する。
 /// 組み合わせの指定 (`body.selection`) は管理側 (`policy` なし) だけが使える。
 pub async fn start_turn(state: Arc<AppState>, start: TurnStart) -> Result<Arc<LiveTurn>, AppError> {
+    try_start_turn(state, start)
+        .await
+        .map_err(|failure| match failure {
+            StartFailure::Busy => AppError::new(
+                StatusCode::CONFLICT,
+                "A turn is already running in this conversation.",
+            ),
+            StartFailure::NothingToDeliver => {
+                AppError::new(StatusCode::CONFLICT, "No notices to deliver.")
+            }
+            StartFailure::Http(error) => error,
+        })
+}
+
+/// 会話の競合と通知なしを区別できるデタッチ開始口。
+pub async fn try_start_turn(
+    state: Arc<AppState>,
+    start: TurnStart,
+) -> Result<Arc<LiveTurn>, StartFailure> {
     let TurnStart {
         policy,
         owner,
@@ -104,13 +133,15 @@ pub async fn start_turn(state: Arc<AppState>, start: TurnStart) -> Result<Arc<Li
         return Err(AppError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "selection is not available for API keys",
-        ));
+        )
+        .into());
     }
     if conversation_key.is_empty() {
         return Err(AppError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "conversation_key is required",
-        ));
+        )
+        .into());
     }
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -136,18 +167,9 @@ pub async fn start_turn(state: Arc<AppState>, start: TurnStart) -> Result<Arc<Li
     )
     .await?;
     execution.default_timeout_seconds = default_timeout_seconds;
-    match start_detached(execution).await {
-        Ok(launched) => Ok(launched.turn),
-        Err(StartFailure::Busy) => Err(AppError::new(
-            StatusCode::CONFLICT,
-            "A turn is already running in this conversation.",
-        )),
-        Err(StartFailure::NothingToDeliver) => Err(AppError::new(
-            StatusCode::CONFLICT,
-            "No notices to deliver.",
-        )),
-        Err(StartFailure::Http(error)) => Err(error),
-    }
+    start_detached(execution)
+        .await
+        .map(|launched| launched.turn)
 }
 
 #[cfg(test)]

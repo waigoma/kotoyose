@@ -396,6 +396,7 @@ async fn queued_child(state: &Arc<AppState>, key: &str) {
             text: "child result".into(),
             error: None,
             worktree: None,
+            wake: true,
         },
     );
 }
@@ -538,6 +539,15 @@ async fn an_admit_failure_after_taking_restores_the_notices() {
             .len(),
         1
     );
+    assert!(!state.delegation.is_held("admin", "invalid"));
+    assert!(
+        state
+            .sessions
+            .get_session_detail("invalid", None, None, Some("admin"))
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -556,6 +566,8 @@ async fn a_stopped_turn_without_notices_records_no_wake_error() {
         .unwrap();
     assert!(state.turns.cancel(&turn.turn_id));
     turn.wait_end().await;
+    tokio::task::yield_now().await;
+    eventually(|| async { state.turns.reserve("admin", "stopped").is_ok() }).await;
     assert!(
         metadata(&state, "stopped")
             .await
@@ -694,5 +706,41 @@ async fn a_wake_does_not_overwrite_session_settings() {
             .reasoning_effort
             .as_deref(),
         Some("high")
+    );
+}
+
+#[tokio::test]
+async fn a_failed_parent_does_not_hold_when_all_notices_were_suppressed() {
+    let state = state();
+    queued_child(&state, "suppressed").await;
+    state
+        .config
+        .write()
+        .await
+        .aliases
+        .get_mut("fast")
+        .unwrap()
+        .model = "slow-start".into();
+    let turn = start_turn(state.clone(), start("suppressed", TurnOrigin::Direct))
+        .await
+        .unwrap();
+    state.delegation.suppress("task").await;
+    assert!(state.turns.cancel(&turn.turn_id));
+    turn.wait_end().await;
+    // 通知を載せたターンの予約は、失敗時の再投入判定が済むまで保持される。
+    eventually(|| async { state.turns.reserve("admin", "suppressed").is_ok() }).await;
+    assert!(!state.delegation.is_held("admin", "suppressed"));
+    assert!(
+        metadata(&state, "suppressed")
+            .await
+            .get("wake_error")
+            .is_none()
+    );
+    assert!(
+        state
+            .delegation
+            .take_notices("admin", "suppressed")
+            .commit()
+            .is_empty()
     );
 }

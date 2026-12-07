@@ -701,11 +701,12 @@ async fn follow(
         .as_ref()
         .filter(|reason| matches!(reason, CancelReason::Timeout { .. }))
         .map(CancelReason::text);
-    if task.mode == Mode::Sync || ended.reason == Some(CancelReason::Owner) {
+    if task.mode == Mode::Sync {
         state.delegation.suppress(&task.id).await;
     } else if let Scope::Conversation { owner, key } = &task.scope
         && owner == crate::ADMIN_OWNER
     {
+        let wake = ended.reason != Some(CancelReason::Owner);
         state.delegation.notify(
             owner,
             key,
@@ -721,9 +722,10 @@ async fn follow(
                     .map(CancelReason::text)
                     .or_else(|| ended.error.clone()),
                 worktree: ended.worktree.clone(),
+                wake,
             },
         );
-        if !state.delegation.is_held(owner, key) {
+        if wake && state.delegation.should_wake(owner, key) {
             state.delegation.try_wake(&state, owner, key);
         }
     }

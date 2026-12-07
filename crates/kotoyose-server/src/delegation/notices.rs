@@ -25,6 +25,8 @@ pub struct Notice {
     pub text: String,
     pub error: Option<String>,
     pub worktree: Option<Value>,
+    /// 自動起床の対象にできる通知。オーナーが停止した子の通知は送信まで待つ。
+    pub wake: bool,
 }
 
 /// 子の終了結果をモデル向けの通知に整形する。
@@ -107,7 +109,7 @@ impl Drop for TakenNotices<'_> {
         self.delegation.restore_notices(
             &self.conversation,
             std::mem::take(&mut self.notices),
-            None,
+            false,
         );
     }
 }
@@ -142,14 +144,27 @@ impl Delegation {
 
     /// 会話予約の保持中に通知を取り出す。
     pub fn take_notices(&self, owner: &str, key: &str) -> TakenNotices<'_> {
+        self.take_matching_notices(owner, key, |_| true)
+    }
+
+    /// 起床可能な通知だけを取り出し、オーナー停止の通知は次の送信まで残す。
+    pub(crate) fn take_wake_notices(&self, owner: &str, key: &str) -> TakenNotices<'_> {
+        self.take_matching_notices(owner, key, |notice| notice.wake)
+    }
+
+    fn take_matching_notices(
+        &self,
+        owner: &str,
+        key: &str,
+        matches: impl FnMut(&Notice) -> bool,
+    ) -> TakenNotices<'_> {
         let conversation = (owner.into(), key.into());
-        let notices = self
-            .notices
-            .lock()
-            .unwrap()
-            .pending
-            .remove(&conversation)
-            .unwrap_or_default();
+        let mut queue = self.notices.lock().unwrap();
+        let pending = queue.pending.remove(&conversation).unwrap_or_default();
+        let (notices, remaining): (Vec<_>, Vec<_>) = pending.into_iter().partition(matches);
+        if !remaining.is_empty() {
+            queue.pending.insert(conversation.clone(), remaining);
+        }
         TakenNotices {
             delegation: self,
             conversation,
@@ -161,21 +176,23 @@ impl Delegation {
         &self,
         conversation: &Conversation,
         mut notices: Vec<Notice>,
-        hold: Option<()>,
-    ) {
+        hold: bool,
+    ) -> bool {
         if notices.is_empty() {
-            return;
+            return false;
         }
         let mut queue = self.notices.lock().unwrap();
         notices.retain(|notice| !queue.suppressed.contains(&notice.task_id));
-        if hold.is_some() {
+        if notices.is_empty() {
+            return false;
+        }
+        if hold {
             queue.held.insert(conversation.clone());
         }
-        if !notices.is_empty() {
-            let pending = queue.pending.entry(conversation.clone()).or_default();
-            notices.append(pending);
-            *pending = notices;
-        }
+        let pending = queue.pending.entry(conversation.clone()).or_default();
+        notices.append(pending);
+        *pending = notices;
+        true
     }
 
     /// 自動起床が保留中かを返す。
@@ -185,6 +202,17 @@ impl Delegation {
             .unwrap()
             .held
             .contains(&(owner.into(), key.into()))
+    }
+
+    /// 保留されていない会話に自動起床の対象があるかを返す。
+    pub(super) fn should_wake(&self, owner: &str, key: &str) -> bool {
+        let conversation = (owner.into(), key.into());
+        let queue = self.notices.lock().unwrap();
+        !queue.held.contains(&conversation)
+            && queue
+                .pending
+                .get(&conversation)
+                .is_some_and(|pending| pending.iter().any(|notice| notice.wake))
     }
 
     /// 管理者の送信が始まったので、自動起床の保留を解除する。
@@ -217,8 +245,9 @@ impl Delegation {
         lease: Option<ConversationLease>,
     ) {
         let outcome = turn.wait_end().await;
-        if !taken.is_empty() {
-            if matches!(outcome.status, Status::Completed) {
+        if matches!(outcome.status, Status::Completed) {
+            drop(lease);
+            if !taken.is_empty() {
                 self.mark_delivered(
                     &taken
                         .into_iter()
@@ -226,8 +255,11 @@ impl Delegation {
                         .collect::<Vec<_>>(),
                 )
                 .await;
-            } else {
-                self.restore_notices(&(owner.into(), key.into()), taken, Some(()));
+            }
+        } else {
+            let restored = self.restore_notices(&(owner.into(), key.into()), taken, true);
+            drop(lease);
+            if restored {
                 let reason = outcome.error.as_deref().unwrap_or("Parent turn failed.");
                 super::merge_child_metadata(
                     &self.sessions,
@@ -237,8 +269,7 @@ impl Delegation {
                 .await;
             }
         }
-        drop(lease);
-        if !self.is_held(owner, key) {
+        if self.should_wake(owner, key) {
             self.try_wake(state, owner, key);
         }
     }
@@ -262,11 +293,61 @@ mod tests {
             text: "あ".repeat(9000),
             error: None,
             worktree: None,
+            wake: true,
         };
         assert!(render_notices(&[notice]).contains(&format!(
             "<result>{}\n[truncated — read the rest with agent_status]</result>",
             "あ".repeat(8000)
         )));
+    }
+
+    #[test]
+    fn render_includes_errors_and_worktree() {
+        for status in [TaskStatus::Failed, TaskStatus::Cancelled] {
+            let notice = Notice {
+                task_id: "task".into(),
+                label: "worker".into(),
+                conversation_id: "child".into(),
+                status,
+                text: String::new(),
+                error: Some("Stopped early.".into()),
+                worktree: Some(json!({"branch":"child-branch"})),
+                wake: true,
+            };
+            let rendered = render_notices(&[notice]);
+            assert!(rendered.contains("<error>Stopped early.</error>"));
+            assert!(rendered.contains(r#"<worktree>{"branch":"child-branch"}</worktree>"#));
+            assert!(rendered.contains(&format!("<status>{}</status>", status.as_str())));
+        }
+    }
+
+    #[test]
+    fn wake_takes_only_eligible_notices() {
+        let delegation = Delegation::default();
+        for (id, wake) in [("stopped", false), ("finished", true)] {
+            delegation.notify(
+                "admin",
+                "parent",
+                Notice {
+                    task_id: id.into(),
+                    label: "worker".into(),
+                    conversation_id: "child".into(),
+                    status: TaskStatus::Completed,
+                    text: String::new(),
+                    error: None,
+                    worktree: None,
+                    wake,
+                },
+            );
+        }
+        assert!(delegation.should_wake("admin", "parent"));
+        let wake = delegation.take_wake_notices("admin", "parent").commit();
+        assert_eq!(wake.len(), 1);
+        assert_eq!(wake[0].task_id, "finished");
+        assert!(!delegation.should_wake("admin", "parent"));
+        let direct = delegation.take_notices("admin", "parent").commit();
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].task_id, "stopped");
     }
 
     #[test]

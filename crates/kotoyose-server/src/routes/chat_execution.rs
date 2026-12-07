@@ -6,7 +6,7 @@ use super::{
     chat_prepare::{PreparedCandidate, policy_for_place, prepare_candidate},
     chat_selection::Composition,
     chat_start::start_candidate,
-    chat_turn::TurnOrigin,
+    chat_turn::{StartFailure, TurnOrigin},
     chat_window::fill_context_window,
     rewind::Strategy,
     transcript::{RecordedRoute, record_stream},
@@ -71,19 +71,6 @@ struct CandidateFailure {
 impl From<AppError> for CandidateFailure {
     fn from(http: AppError) -> Self {
         Self { http, event: None }
-    }
-}
-
-/// デタッチ開始の失敗。busy は HTTP では 409 の本文付き応答になる。
-pub(super) enum StartFailure {
-    Busy,
-    NothingToDeliver,
-    Http(AppError),
-}
-
-impl From<AppError> for StartFailure {
-    fn from(error: AppError) -> Self {
-        Self::Http(error)
     }
 }
 
@@ -216,9 +203,15 @@ async fn admit(
     // 起動失敗時は通知を復元してから会話の予約を解放する。
     let mut settlement_lease = is_parent.then(|| lease.clone());
     let taken = is_parent.then(|| {
-        state
-            .delegation
-            .take_notices(&execution.owner, &conversation)
+        if is_wake {
+            state
+                .delegation
+                .take_wake_notices(&execution.owner, &conversation)
+        } else {
+            state
+                .delegation
+                .take_notices(&execution.owner, &conversation)
+        }
     });
     let notices = taken.as_ref().map_or(&[][..], |taken| taken.notices());
     if is_wake && notices.is_empty() {
