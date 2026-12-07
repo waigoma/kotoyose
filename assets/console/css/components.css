@@ -1507,6 +1507,16 @@ p.card-body.muted {
   text-align: start;
   overflow-wrap: anywhere;
   border-color: transparent;
+  position: relative;
+  padding-inline-end: 28px;
+}
+
+.search-menu .search-option > [aria-hidden="true"] {
+  position: absolute;
+  inset-inline-end: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--accent);
 }
 .search-menu > .hint:empty {
   display: none;
