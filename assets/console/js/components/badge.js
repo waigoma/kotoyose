@@ -21,10 +21,21 @@ export function delegatedChip(title) {
   return el("span", { class: "chip chip-delegated", title }, "Delegated");
 }
 
+/** Small inline mark for a turn started automatically when a background agent finished. */
+export function autoChip(title) {
+  return el("span", { class: "chip chip-auto", title }, "Auto");
+}
+
 /** True when a recorded turn ran as a subagent (delegation MCP). */
 export function isDelegatedTurn(row) {
   const meta = row?.metadata || {};
   return meta.is_subagent === true || meta.is_subagent === "true" || meta.agent_origin === "subagent";
+}
+
+/** True when a recorded turn was started automatically (wake). */
+export function isWakeTurn(row) {
+  const meta = row?.metadata || {};
+  return meta.turn_origin === "wake" || row?.turn_origin === "wake";
 }
 
 /** Dot tone for a request / turn status. */

@@ -115,6 +115,24 @@ export class FakeElement {
     this.parent = null;
   }
 
+  before(...items) {
+    const parent = this.parent;
+    if (!parent) return;
+    for (const item of items) {
+      const child = item instanceof FakeElement ? item : textNode(item);
+      if (child.parent) child.parent.children = child.parent.children.filter((node) => node !== child);
+      child.parent = parent;
+      parent.children.splice(parent.children.indexOf(this), 0, child);
+    }
+  }
+
+  replaceWith(...items) {
+    const parent = this.parent;
+    if (!parent) return;
+    this.before(...items);
+    this.remove();
+  }
+
   contains(node) {
     for (let current = node; current; current = current.parent) if (current === this) return true;
     return false;

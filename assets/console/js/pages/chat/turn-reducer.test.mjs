@@ -330,3 +330,26 @@ test("turn list polling keeps the insights version stable for equal metrics", ()
   assert.equal(applyTurnListItem(record, { metrics: { ...metrics, estimated: true } }), true);
   assert.equal(record.insightsVersion, version + 1);
 });
+
+test("turnOrigin and wakeNotices propagate from list items and turn_started frames", () => {
+  const notices = [{ task_id: "t1", agent: "writer", status: "completed" }];
+  const fromList = makeEntry();
+  assert.equal(applyTurnListItem(fromList.record, { turn_origin: "wake", wake_notices: notices }), true);
+  assert.equal(fromList.record.turnOrigin, "wake");
+  assert.deepEqual(fromList.record.wakeNotices, notices);
+
+  const fromFrame = makeEntry();
+  applyTurnFrame(fromFrame, {
+    id: 0,
+    event: "kotoyose",
+    data: JSON.stringify({
+      object: "kotoyose.event",
+      kind: "turn_started",
+      turn_id: "t-wake-1",
+      turn_origin: "wake",
+      wake_notices: notices,
+    }),
+  });
+  assert.equal(fromFrame.record.turnOrigin, "wake");
+  assert.deepEqual(fromFrame.record.wakeNotices, notices);
+});

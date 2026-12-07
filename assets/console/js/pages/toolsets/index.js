@@ -40,6 +40,24 @@ function teamEditor(team, catalog) {
   };
 }
 
+function backgroundEditor(background) {
+  const autoWake = textInput(background?.auto_wake ?? "", {
+    type: "number", min: 0, max: 200, step: 1, placeholder: "30", "aria-label": "Auto-wake turns",
+  });
+  const timeoutMinutes = textInput(background?.timeout_minutes ?? "", {
+    type: "number", min: 1, max: 1440, step: 1, placeholder: "60", "aria-label": "Child timeout (minutes)",
+  });
+  return {
+    node: fieldGroup("Background", el("div", { class: "form-grid" },
+      field("Auto-wake turns", autoWake, { hint: hint("Consecutive auto-resumes before pausing (0–200; 0 disables; default 30).") }),
+      field("Child timeout (minutes)", timeoutMinutes, { hint: hint("Default timeout for async subagents without alias timeout (1–1440; default 60).") }))),
+    read: () => ({
+      auto_wake: autoWake.value,
+      timeout_minutes: timeoutMinutes.value,
+    }),
+  };
+}
+
 export async function renderToolsets(main, context) {
   const { config, refresh } = context;
   const { catalog, error } = await loadCatalog();
@@ -74,10 +92,12 @@ export async function renderToolsets(main, context) {
       const delegates = reference([...names("aliases"), ...names("pools")], value.delegates);
       const approval = selectInput(value.approval ?? "", presetChoices(catalog), { "aria-label": "Default approval preset" });
       const team = teamEditor(value.team, catalog);
+      const background = backgroundEditor(value.background);
       const tagList = tagsField("toolset", isNew ? null : name, isNew ? [] : (tags.byName?.[name] ?? []), { error: tags.error });
       const delegation = [
         fieldGroup("Delegates", delegates.shown, { hint: hint("Aliases and combos this toolset may hand work to.") }),
         team.node,
+        background.node,
       ];
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
@@ -91,7 +111,7 @@ export async function renderToolsets(main, context) {
           formSection({ title: "Approval", fields: [
             field("Default approval preset", approval, { hint: hint("The preset a compose alias starts from when it does not choose one.") }),
           ] }),
-          formSection({ title: "Delegation", fields: value.delegates?.length || value.team ? delegation : [
+          formSection({ title: "Delegation", fields: value.delegates?.length || value.team || value.background ? delegation : [
             el("details", {}, el("summary", {}, "Lets this toolset hand work to other aliases"), delegation),
           ] }),
           el("details", {}, el("summary", {}, "Advanced"),
@@ -112,6 +132,7 @@ export async function renderToolsets(main, context) {
             delegates: delegates.read(),
             approval: approval.value,
             team: team.read(),
+            background: background.read(),
           }));
           await tagList.save(target);
           return isNew ? { hash: toolsetHash(target) } : { refresh: SAVED };

@@ -1,7 +1,7 @@
 // Executions: one turn of a conversation (prompt, output, resume note) and its live event stream.
 
 import { api } from "../../core/api.js";
-import { dot, statusTone } from "../../components/badge.js";
+import { autoChip, dot, isWakeTurn, statusTone } from "../../components/badge.js";
 import { rowMeta } from "../../components/list.js";
 import { errorLine } from "../../components/states.js";
 import { el } from "../../core/dom.js";
@@ -186,6 +186,7 @@ export function renderTurnCard(turn, index, resumeNote, isTarget, registerStream
       el("span", { class: "mono small" }, `Turn ${index + 1}`),
       el("span", { class: "mono small muted" }, `#${turn.id}`),
       statusNode,
+      isWakeTurn(turn) ? autoChip("Started automatically when a background agent finished") : null,
       resumeNote ? el("span", { class: "resume-note mono" }, resumeNote) : null),
     el("span", { class: "item-name" }, turn.model || "")),
   metaNode,

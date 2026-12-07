@@ -228,7 +228,11 @@ export function normalizeToolEvent(raw) {
 
 function delegateFields(kind, event) {
   if (kind !== "subagent_progress") return {};
-  return { conversationKey: event.conversation_key, compose: event.compose };
+  return {
+    conversationKey: event.conversation_key,
+    compose: event.compose,
+    mode: event.mode ?? null,
+  };
 }
 
 function resolveStatus(prevStatus, ev) {
@@ -273,6 +277,7 @@ export function mergeToolEntry(prev = {}, ev) {
     ...delegateFields(nextKind, {
       conversation_key: ev.conversationKey ?? prev.conversationKey,
       compose: ev.compose ?? prev.compose,
+      mode: ev.mode ?? prev.mode,
     }),
     input: ev.input !== undefined ? ev.input : prev.input,
     output: nextOutput,
@@ -300,11 +305,44 @@ export function isEntryStopped(entry) {
 /**
  * Finalize a merged tool entry when its owning turn reaches a terminal status.
  * Reuses `mergeToolEntry` so open tool calls become `stopped` on stopped/failed turns.
+ * Async subagent rows (`mode === "async"`) outlive the parent turn and stay active.
  */
 export function finalizeToolEntryForTurnStatus(entry, turnStatus) {
   const closedStatus = TERMINAL_OPEN_TOOL_STATUS[turnStatus];
   if (!closedStatus || !isEntryActive(entry)) return entry;
+  if (entry?.kind === "subagent_progress" && entry.mode === "async") return entry;
   return mergeToolEntry(entry, { eventKind: "tool_call_update", status: closedStatus });
+}
+
+/**
+ * 記録済みの interaction_events は書き換えずに、Agents API の最新状態を
+ * 入れ子の `subagent_progress` 行へ重ね合わせる。
+ */
+export function overlayAgentEntry(entry, agent) {
+  if (!entry || entry.kind !== "subagent_progress" || !agent || typeof agent !== "object") return entry;
+  if (!isEntryActive(entry)) return entry;
+  const nextStatus = typeof agent.status === "string" && agent.status.trim()
+    ? agent.status.trim().toLowerCase()
+    : entry.status;
+  let nextSummary = entry.summary ?? null;
+  if (nextStatus === "running" && agent.tool && typeof agent.tool === "object") {
+    const toolTitle = typeof agent.tool.title === "string" && agent.tool.title.trim()
+      ? agent.tool.title.trim()
+      : (typeof agent.tool.name === "string" ? agent.tool.name.trim() : "");
+    const rawToolStatus = typeof agent.tool.status === "string" ? agent.tool.status.trim() : "";
+    const toolStatus = formatToolStatus(rawToolStatus) || rawToolStatus;
+    if (toolTitle && toolStatus) nextSummary = `${toolTitle} — ${toolStatus}`;
+    else if (toolTitle) nextSummary = toolTitle;
+  } else if ((nextStatus === "failed" || nextStatus === "cancelled") && typeof agent.error === "string" && agent.error.trim()) {
+    nextSummary = agent.error.trim();
+  }
+  const effectiveStatus = nextStatus === "running" && entry.status === "in_progress" ? "in_progress" : nextStatus;
+  if (effectiveStatus === entry.status && nextSummary === (entry.summary ?? null)) return entry;
+  return {
+    ...entry,
+    status: effectiveStatus,
+    summary: nextSummary,
+  };
 }
 
 /** Determine whether a merged entry has failed (status or non-zero exit_code). */

@@ -399,3 +399,98 @@ test("turnStore completed open-conversation turn triggers reload instead of empt
   assert.equal(reloads, 1, "Same wake turn_id must not trigger a second reload");
   sync.cleanup();
 });
+
+test("chat hides notices from bubbles, attaches rewind to user bubble, shows live notice dividers, and clears temporary wake footer on send", async () => {
+  resetMocks();
+  const noticeXml = "<agent-notification>\n<task-id>t-1</task-id>\n<agent>writer</agent>\n<status>completed</status>\n<result>Done</result>\n</agent-notification>";
+  api.sessionDetail = async () => ({
+    title: "Notices chat",
+    turns: [
+      {
+        id: 1,
+        prompt: noticeXml,
+        response: "Auto reply",
+        model: "local-claude",
+        status: "completed",
+        metadata: {
+          turn_origin: "wake",
+          wake_notices: [{ task_id: "t-1", agent: "writer", status: "completed" }],
+          messages: [{ role: "user", content: noticeXml }],
+        },
+      },
+      {
+        id: 2,
+        prompt: `${noticeXml}\n\nOwner follow-up`,
+        response: "Manual reply",
+        model: "local-claude",
+        status: "completed",
+        metadata: {
+          wake_notices: [{ task_id: "t-1", agent: "writer", status: "completed" }],
+          messages: [{ role: "user", content: `${noticeXml}\n\nOwner follow-up` }],
+        },
+      },
+    ],
+  });
+  api.conversationAgents = async () => ({
+    agents: [],
+    pending_notices: 1,
+    chain: { count: 30, limit: 30, stopped: true },
+    wake_error: null,
+    parent_turn_id: null,
+  });
+
+  let ssePush;
+  let sseClose;
+  api.chatStream = async () => {
+    const encoder = new TextEncoder();
+    return new Response(new ReadableStream({
+      start(controller) {
+        ssePush = (text) => controller.enqueue(encoder.encode(text));
+        sseClose = () => controller.close();
+      },
+    }), { status: 200, headers: { "x-kotoyose-turn-id": "t-send-1" } });
+  };
+
+  const cleanup = await renderChat(main, { config, rest: ["chat:notices-1"] });
+  await flush();
+
+  const dividers = main.all("div").filter((d) => d.className.includes("chat-notice-divider"));
+  assert.equal(dividers.length, 3, "Must show wake divider, attached-send divider, and temporary paused footer");
+  assert.ok(!main.textContent.includes("<agent-notification>"));
+  assert.ok(dividers[2].className.includes("chat-notice-divider--status"));
+  assert.match(dividers[2].textContent, /Reply to continue/i);
+
+  // Rewind button must sit inside the user bubble, never on the divider
+  const userBubbles = main.all("article").filter((a) => a.className.includes("chat-msg--user"));
+  assert.equal(userBubbles.length, 1);
+  assert.equal(userBubbles[0].all("button").filter((b) => b.className.includes("chat-rewind-action")).length, 1);
+  assert.equal(dividers[0].all("button").length, 0);
+  assert.equal(dividers[1].all("button").length, 0);
+
+  // Sending a new message clears the temporary wake footer, and turn_started wake_notices adds a live divider
+  const textarea = main.querySelector("textarea");
+  textarea.value = "Next instruction";
+  await textarea.fire("input");
+  await main.all("form").at(-1).fire("submit", { preventDefault() {} });
+  await flush();
+
+  const statusDividersAfterSend = main.all("div").filter((d) => d.className.includes("chat-notice-divider--status"));
+  assert.equal(statusDividersAfterSend.length, 0, "Temporary wake footer must clear on owner send");
+
+  ssePush(`id: 0\nevent: kotoyose\ndata: ${JSON.stringify({
+    object: "kotoyose.event",
+    kind: "turn_started",
+    turn_id: "t-send-1",
+    interaction_id: 3,
+    turn_origin: null,
+    wake_notices: [{ task_id: "t-2", agent: "reviewer", status: "completed" }],
+  })}\n\n`);
+  ssePush(`id: 1\ndata: ${JSON.stringify({ choices: [{ delta: { content: "All set" } }] })}\n\n`);
+  ssePush("id: 2\ndata: [DONE]\n\n");
+  sseClose();
+  await flush();
+
+  const dividersAfterTurn = main.all("div").filter((d) => d.className.includes("chat-notice-divider"));
+  assert.ok(dividersAfterTurn.some((d) => d.textContent.includes("reviewer")), "Live turn_started must insert notice divider");
+  cleanup();
+});

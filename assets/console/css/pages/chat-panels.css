@@ -503,3 +503,20 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+
+/* Inline agent-notification and wake-status dividers in the Chat timeline. */
+.chat-notice-divider .chat-handoff-label {
+  color: var(--text-3);
+}
+.chat-notice-glyph {
+  color: var(--accent);
+  font-weight: 500;
+}
+.chat-notice-divider.is-paused .chat-handoff-label,
+.chat-notice-divider.is-paused .chat-notice-glyph {
+  color: var(--warning);
+}
+.chat-notice-divider.is-error .chat-handoff-label,
+.chat-notice-divider.is-error .chat-notice-glyph {
+  color: var(--negative);
+}

@@ -1,6 +1,7 @@
 // Thin composition root for the Console Chat page.
 // Session turn assembly, bounded event caching, and metric aggregation live in ./session-events.js.
 
+import { stripNotices } from "./agent-notice.js";
 import { legacyHandoff } from "./handoff-divider-model.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
@@ -124,6 +125,7 @@ export async function renderChat(main, { config, rest }) {
     trajectory.reset();
     tabs.reset();
     agentsPanel.reset(null);
+    chat.updateConversationAgents?.(null);
     chat.refreshInsights();
   };
 
@@ -204,9 +206,18 @@ export async function renderChat(main, { config, rest }) {
       }
       const liveRecord = turnStore.get(key);
       const { historicalTurns, ownedTurns } = partitionHistoryTurns(rawTurns, liveRecord);
-      const ownedPrompt = ownedTurns.find((t) => typeof t.prompt === "string" && t.prompt)?.prompt;
+      const ownedPrompt = ownedTurns.map((t) => stripNotices(t.prompt)).find(Boolean);
       if (ownedPrompt) {
         turnStore.hydratePrompt(key, ownedPrompt);
+      }
+      if (liveRecord) {
+        const firstOwned = ownedTurns[0];
+        if (firstOwned?.metadata?.turn_origin && !liveRecord.turnOrigin) {
+          liveRecord.turnOrigin = firstOwned.metadata.turn_origin;
+        }
+        if (Array.isArray(firstOwned?.metadata?.wake_notices) && !liveRecord.wakeNotices) {
+          liveRecord.wakeNotices = firstOwned.metadata.wake_notices;
+        }
       }
       chat.turns = historicalTurns;
       chat.sessionEvents.setTurns(chat.turns);
@@ -280,6 +291,7 @@ export async function renderChat(main, { config, rest }) {
     onConversationAgents: (key, detail) => {
       if (chat.conversationKey === key) {
         agentsPanel.updateConversation(key, detail);
+        chat.updateConversationAgents?.(detail);
       }
     },
     onReloadConversation: async (key) => {

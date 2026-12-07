@@ -532,3 +532,69 @@ test("stored subagent_progress events rebuild one delegate row with Open and Sav
   assert.ok(links.some((a) => a.textContent === "Save as alias"));
   assert.ok(rows[0].textContent.includes("completed") || rows[0].textContent.includes("Completed"));
 });
+
+test("renderHistoricalTurn hides agent-notification blocks, shows notice dividers, and overlays async subagent status", async () => {
+  installFakeDom();
+  const noticeXml = "<agent-notification>\n<task-id>t1</task-id>\n<agent>writer</agent>\n<status>completed</status>\n<result>Done</result>\n</agent-notification>";
+
+  // 1. Wake turn: no user bubble, renders notice divider before assistant bubble
+  const wakeNodes = renderHistoricalTurn({
+    id: 301,
+    prompt: noticeXml,
+    response: "Proceeding with next step.",
+    model: "local",
+    status: "completed",
+    metadata: {
+      turn_origin: "wake",
+      wake_notices: [{ task_id: "t1", agent: "writer", status: "completed" }],
+      messages: [{ role: "user", content: noticeXml }],
+    },
+  });
+  assert.equal(wakeNodes.filter((n) => n.className.includes("chat-msg--user")).length, 0);
+  const wakeDivider = wakeNodes.find((n) => n.className.includes("chat-notice-divider"));
+  assert.ok(wakeDivider, "Wake turn must render a notice divider");
+  assert.match(wakeDivider.textContent, /writer/);
+  assert.match(wakeDivider.textContent, /auto-resumed/i);
+
+  // 2. Owner send with attached notice: renders divider, user bubble without XML, and assistant bubble
+  const attachedNodes = renderHistoricalTurn({
+    id: 302,
+    prompt: `${noticeXml}\n\nPlease review this.`,
+    response: "Reviewing.",
+    model: "local",
+    status: "completed",
+    metadata: {
+      wake_notices: [{ task_id: "t1", agent: "writer", status: "completed" }],
+      messages: [{ role: "user", content: `${noticeXml}\n\nPlease review this.` }],
+    },
+  });
+  const userBubble = attachedNodes.find((n) => n.className.includes("chat-msg--user"));
+  assert.ok(userBubble, "Owner send with attached notices must keep user bubble");
+  assert.ok(userBubble.textContent.includes("Please review this."));
+  assert.ok(!userBubble.textContent.includes("<agent-notification>"));
+  assert.ok(!userBubble.textContent.includes("Done"));
+  const sendDivider = attachedNodes.find((n) => n.className.includes("chat-notice-divider"));
+  assert.ok(sendDivider);
+  assert.match(sendDivider.textContent, /Sent with/);
+
+  // 3. Async subagent row stays active when parent turn failed/stopped, and syncAgents overlays latest status
+  const stored = (seq, payload) => ({ seq, kind: "subagent_progress", payload: { type: "subagent_progress", ...payload } });
+  const asyncTurnNodes = renderHistoricalTurn(
+    { id: 303, prompt: "Start bg", response: "", model: "local", status: "failed", error_message: "turn cancelled" },
+    {
+      initialEvents: [
+        stored(0, { id: "delegate:bg-1", alias: "researcher", mode: "async", status: "in_progress", conversation_key: "bg-1" }),
+      ],
+    },
+  );
+  const assistant = asyncTurnNodes[asyncTurnNodes.length - 1];
+  const activity = assistant.all("details").find((d) => d.className.includes("chat-activity"));
+  assert.ok(activity.querySelector("summary").textContent.includes("1 running"));
+
+  assistant.syncAgents([{ conversation_id: "bg-1", status: "completed", error: null }]);
+  assert.ok(!activity.querySelector("summary").textContent.includes("running"));
+  activity.open = true;
+  await activity.fire("toggle");
+  const rowText = activity.querySelector("ul").querySelector("li").textContent;
+  assert.ok(rowText.includes("completed"));
+});

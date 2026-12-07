@@ -858,6 +858,34 @@ test("toolset_editor_saves_team_frame", async () => {
   assert.equal(Object.hasOwn(puts[1][1], "team"), false);
 });
 
+test("toolset_editor_saves_background_settings", async () => {
+  const puts = [];
+  api.putToolset = async (...args) => puts.push(args);
+  await mount(renderToolsets, {
+    toolsets: {
+      dev: { background: { auto_wake: 15, timeout_minutes: 90 } },
+    },
+  }, ["dev"]);
+  assert.ok(panel().all("div").some((node) => node.getAttribute("role") === "group" && node.getAttribute("aria-label") === "Background"));
+  assert.equal(control("Auto-wake turns").value, "15");
+  assert.equal(control("Child timeout (minutes)").value, "90");
+  const wake = control("Auto-wake turns");
+  const timeout = control("Child timeout (minutes)");
+  assert.deepEqual([wake.attributes.min, wake.attributes.max, wake.attributes.placeholder], ["0", "200", "30"]);
+  assert.deepEqual([timeout.attributes.min, timeout.attributes.max, timeout.attributes.placeholder], ["1", "1440", "60"]);
+
+  await type(control("Auto-wake turns"), "0");
+  await type(control("Child timeout (minutes)"), "120");
+  await submit();
+  assert.deepEqual(puts[0][1].background, { auto_wake: 0, timeout_minutes: 120 });
+
+  // Clearing both fields omits background so server defaults apply
+  await type(control("Auto-wake turns"), "");
+  await type(control("Child timeout (minutes)"), "");
+  await submit();
+  assert.equal(Object.hasOwn(puts[1][1], "background"), false);
+});
+
 test("model_editor_saves_cost", async () => {
   const puts = [];
   api.putModel = async (...args) => puts.push(args);
