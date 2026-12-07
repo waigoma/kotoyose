@@ -390,10 +390,11 @@ pub fn parse_grok_billing(payload: &Value) -> QuotaResult {
     r.last_error = None;
     r.plan = payload.get("subscription_tier").and_then(text);
     if let Some(config) = payload.get("config") {
-        let percent = config.get("creditUsagePercent");
-        if let Some(n) =
-            percent.and_then(|p| p.as_f64().or_else(|| p.get("val").and_then(Value::as_f64)))
-        {
+        let percent = match config.get("creditUsagePercent") {
+            Some(p) => p.as_f64().or_else(|| p.get("val").and_then(Value::as_f64)),
+            None => config.get("currentPeriod").map(|_| 0.0),
+        };
+        if let Some(n) = percent {
             let mut w = window("7d", n, "grok_acp_billing");
             w.label = Some("Weekly".into());
             w.resets_at = config
