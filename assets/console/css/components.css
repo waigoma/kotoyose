@@ -1402,6 +1402,12 @@ p.card-body.muted {
   border-inline-start: 1px solid var(--hairline);
   padding-inline-start: 14px;
 }
+.mcp-tool-list:not(:empty) {
+  padding-inline-start: 26px;
+}
+.mcp-tool-list .settings-item-description {
+  white-space: normal;
+}
 .settings-item-row {
   display: flex;
   justify-content: space-between;

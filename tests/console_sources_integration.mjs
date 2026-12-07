@@ -220,7 +220,8 @@ test("mcp_page_installed_from_saves_origin", async () => {
 
   // Untracked MCP: Save npm origin, verify outer MCP form stays clean, then Clear, then save GitHub origin.
   await mount(renderMcps, mcpsConfig, ["plain-mcp"], { refresh: async () => { refreshes.push(true); } });
-  const outerSave = button("Save changes");
+  const outerSave = button("Save");
+  const originSave = () => buttons(panel()).find((node) => node.textContent === "Save" && node !== outerSave);
   assert.equal(outerSave.disabled, true);
   assert.equal(button("Clear").hidden, true, "Clear is hidden before an origin exists");
 
@@ -228,7 +229,7 @@ test("mcp_page_installed_from_saves_origin", async () => {
   await type(input("Version"), "1.0.0");
   assert.equal(outerSave.disabled, true, "editing Installed from does not mark MCP editor dirty");
 
-  await button("Save").fire("click");
+  await originSave().fire("click");
   await flush();
   assert.deepEqual(putCalls, [
     ["plain-mcp", { kind: "npm", package: "@modelcontextprotocol/server-filesystem", version: "1.0.0" }],
@@ -245,7 +246,7 @@ test("mcp_page_installed_from_saves_origin", async () => {
   // Switch Kind to GitHub, validate bad repo, then save valid GitHub origin with token secret.
   await chooseSelect(input("Kind"), "github");
   await type(input("Repository"), "not-a-repo");
-  await button("Save").fire("click");
+  await originSave().fire("click");
   await flush();
   assert.equal(putCalls.length, 1, "invalid repo is rejected before calling API");
   assert.match(panel().textContent, /owner\/repo/i);
@@ -253,7 +254,7 @@ test("mcp_page_installed_from_saves_origin", async () => {
   await type(input("Repository"), "acme/mcp-server");
   await type(input("Version"), "v2.1.0");
   await chooseSelect(input("Token secret"), "gh-token");
-  await button("Save").fire("click");
+  await originSave().fire("click");
   await flush();
   assert.deepEqual(putCalls.at(-1), [
     "plain-mcp",
@@ -262,10 +263,10 @@ test("mcp_page_installed_from_saves_origin", async () => {
 
   // Save / Clear API errors stay visible and re-enable controls.
   api.putMcpOrigin = async () => { throw new ApiError(422, "origin rejected"); };
-  await button("Save").fire("click");
+  await originSave().fire("click");
   await flush();
   assert.match(panel().textContent, /origin rejected/);
-  assert.equal(button("Save").disabled, false);
+  assert.equal(originSave().disabled, false);
 
   // Existing declared MCP pre-fills the form and offers Clear.
   await mount(renderMcps, mcpsConfig, ["declared-mcp"]);
@@ -281,7 +282,7 @@ test("mcp_page_installed_from_saves_origin", async () => {
   assert.match(importedView.textContent, /Installed from/);
   assert.match(importedView.textContent, /github:acme\/toolkit\/skills@v1\.2/);
   assert.ok(importedView.all("a").some((node) => node.attributes.href === "#/sources/src-gh"));
-  assert.ok(!buttons(importedView).some((node) => node.textContent === "Save"));
+  assert.deepEqual(buttons(importedView).filter((node) => node.textContent === "Save"), [button("Save", importedView)]);
   assert.ok(!buttons(importedView).some((node) => node.textContent === "Clear"));
 
   // Direct call to installedFromSection takes explicit source (no WeakMap side channel).
@@ -396,7 +397,8 @@ test("pages_render_without_sources_endpoint", async () => {
 
   await mount(renderMcps, mcpsConfig, ["plain-mcp"]);
   assert.doesNotMatch(panel().textContent, /Installed from/);
-  assert.ok(!buttons(panel()).some((node) => node.textContent === "Save" || node.textContent === "Clear"));
+  assert.equal(button("Save").disabled, true);
+  assert.ok(!buttons(panel()).some((node) => node.textContent === "Clear"));
 });
 
 test("mcp_page_loads_sources_in_parallel_without_delaying_list", async () => {

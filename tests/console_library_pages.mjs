@@ -18,7 +18,7 @@ const { el } = await load("core/dom.js");
 const { destroyPeek } = await load("components/peek.js");
 const { renderPrompts } = await load("pages/prompts/index.js");
 const { renderSkills, validateSkillPath, sortSkillFiles } = await load("pages/skills/index.js");
-const { renderMcps, checkResult, directKeys, movableKeys } = await load("pages/mcps/index.js");
+const { renderMcps, checkResult, directKeys, movableKeys, mcpFields } = await load("pages/mcps/index.js");
 const { resetMcpStatusStore, relativeTime } = await load("pages/mcps/status.js");
 
 const original = { ...api };
@@ -426,8 +426,12 @@ test("MCP editor round-trips masked values and secret references", async () => {
   api.secrets = async () => ({ secrets: [{ name: "team-token" }, { name: "api" }] });
   api.putMcp = async (...args) => puts.push(args);
   await mount(renderMcps, mcpConfig, ["remote"], { refresh: async (options) => refreshes.push(options) });
-  const save = button("Save changes");
+  const save = button("Save");
   assert.equal(save.disabled, true);
+  const referenceRow = panel().all("div").find((node) =>
+    node.className === "kv-row kv-row--secret" && node.textContent.includes("team-token"));
+  await button("Text", referenceRow).fire("click");
+  await button("Secret", referenceRow).fire("click");
   await type(input("URL"), "https://mcp.example/v2");
   assert.equal(save.disabled, false);
   await submit();
@@ -499,11 +503,14 @@ test("moving values to Secrets: pick keys (credentials pre-ticked), confirm, rep
     return { status: "ok", moved: keys.map(({ section, key }) => ({ section, key, secret: `mcp-${name}-${key.toLowerCase()}` })) };
   };
   await mount(renderMcps, config, ["local"], { refresh });
+  await button("⋯").fire("click");
+  await button("Move values to Secrets…", document.body).fire("click");
+  assert.equal(panel().all("details").find((node) => node.all("summary")[0]?.textContent === "Secrets").open, true);
   const box = (key) => panel().all("input").find((node) => node.attributes.type === "checkbox" && node.attributes.value === JSON.stringify(["env", key]));
   assert.equal(box("API_TOKEN").checked, true, "a credential-looking key starts ticked");
   assert.ok(!box("LOG_LEVEL").checked, "other direct values start unticked");
   assert.equal(box("MODE"), undefined, "references are not offered");
-  const save = button("Save changes");
+  const save = button("Save");
   box("LOG_LEVEL").checked = true;
   await box("LOG_LEVEL").fire("change", bubbling());
   assert.equal(save.disabled, true, "ticking a value is not an edit of the definition");
@@ -524,12 +531,12 @@ test("moving values to Secrets: pick keys (credentials pre-ticked), confirm, rep
   const move = button("Move selected to Secrets");
   assert.equal(move.disabled, true);
   assert.match(panel().textContent, /Secrets are not available on this server \(secret store not configured\)/);
-  const secretSelect = panel().all("select").find((node) => node.attributes["aria-label"] === "Secret" && node.value === "team-token");
+  const secretSelect = panel().all("button").find((node) => node.attributes["aria-label"] === "Secret" && node.value === "team-token");
   assert.ok(secretSelect, "the reference is kept");
   assert.doesNotMatch(panel().textContent, /\(missing\)/, "references are not marked missing when Secrets cannot be listed");
 });
 
-test("a refused hidden value is shown next to the headers / environment editor (Save and Check)", async () => {
+test("mcp editor keeps masked values and shows the 422 alert", async () => {
   reset();
   const { ApiError } = await load("core/api.js");
   const refusal = "masked values can only be reused with the same destination; re-enter them";
@@ -559,13 +566,16 @@ test("a refused hidden value is shown next to the headers / environment editor (
   assert.match(localEnv.textContent, /masked value has no saved original/);
 });
 
-test("renaming an MCP server renames first, saves the rest under the new name, and lists updated aliases", async () => {
+test("mcp rename from the menu", async () => {
   reset();
   const calls = [];
   api.secrets = async () => ({ secrets: [{ name: "team-token" }] });
   api.renameMcp = async (name, next) => { calls.push(["rename", name, next]); return { status: "ok", name: next, updated_aliases: ["agent"] }; };
   api.putMcp = async (...args) => { calls.push(["put", ...args]); };
   await mount(renderMcps, mcpConfig, ["remote"]);
+  await button("⋯").fire("click");
+  await button("Rename", document.body).fire("click");
+  assert.equal(input("Name").hidden, false);
   await type(input("Name"), "remote-v2");
   await submit();
   assert.deepEqual(calls, [["rename", "remote", "remote-v2"]], "an unchanged definition is not written again");
@@ -576,6 +586,9 @@ test("renaming an MCP server renames first, saves the rest under the new name, a
 
   calls.length = 0;
   await mount(renderMcps, mcpConfig, ["remote"]);
+  await button("⋯").fire("click");
+  await button("Rename", document.body).fire("click");
+  assert.equal(input("Name").hidden, false);
   await type(input("Name"), "edge");
   await type(input("URL"), "https://edge.example/mcp");
   await submit();
@@ -586,6 +599,9 @@ test("renaming an MCP server renames first, saves the rest under the new name, a
 
   calls.length = 0;
   await mount(renderMcps, mcpConfig, ["remote"]);
+  await button("⋯").fire("click");
+  await button("Rename", document.body).fire("click");
+  assert.equal(input("Name").hidden, false);
   await type(input("Name"), "new");
   await submit();
   assert.deepEqual(calls, [], "the reserved route name is rejected");
@@ -673,15 +689,15 @@ test("Check all and the selected server refresh call the API, show Checking whil
   assert.match(rowOf(main, "remote").textContent, /2 tools/);
   assert.equal(checkAll().textContent, "Check all");
 
-  const refresh = buttons(panel()).find((node) => node.attributes["aria-label"] === "Check local again");
-  assert.equal(refresh.attributes["aria-label"], "Check local again");
-  const event = { preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  api.checkMcpDraft = async (name, server) => {
+    assert.equal(name, "local");
+    assert.equal(server.command, mcpConfig.mcps.local.command);
+    return { ok: true, category: "connected", tool_count: 2, tool_details: [] };
+  };
   const hash = location.hash;
-  refresh.fire("click", event);
+  button("Check again").fire("click");
   await flush();
   assert.deepEqual(calls.at(-1), ["local"]);
-  assert.equal(event.stopped, true, "the row link is not followed");
-  assert.equal(event.prevented, true);
   assert.equal(location.hash, hash);
   assert.match(rowOf(main, "local").textContent, /Checking…/);
   assert.doesNotMatch(rowOf(main, "remote").textContent, /Checking…/);
@@ -718,18 +734,18 @@ test("the MCP panel shows the state chip and re-checks the saved server after Ch
   api.putMcp = async () => {};
   await mount(renderMcps, mcpConfig, ["remote"]);
   await flush();
-  assert.match(panel().all("span").find((node) => node.className.includes("peek-badge")).textContent, /http.*Unreachable/);
+  assert.match(panel().all("span").find((node) => node.className === "row-status").textContent, /Unreachable/);
   await button("Check").fire("click");
   await flush();
   assert.deepEqual(refreshes, [["remote"]]);
-  assert.match(panel().all("span").find((node) => node.className.includes("peek-badge")).textContent, /Connected/);
+  assert.match(panel().all("span").find((node) => node.className === "row-status").textContent, /Connected/);
   await type(input("URL"), "https://mcp.example/v3");
   await submit();
   await flush();
   assert.deepEqual(refreshes, [["remote"], ["remote"]]);
 });
 
-test("MCP header editor offers the prefix hint and saves Bearer references", async () => {
+test("MCP header editor shows the Sends preview and saves Bearer references", async () => {
   reset();
   api.secrets = async () => ({ secrets: [{ name: "team-token" }] });
   api.mcpStatus = async () => { throw new Error("offline"); };
@@ -737,7 +753,7 @@ test("MCP header editor offers the prefix hint and saves Bearer references", asy
   api.putMcp = async (...args) => puts.push(args);
   const config = { ...mcpConfig, mcps: { ...mcpConfig.mcps, remote: { type: "http", url: "https://mcp.example/mcp", headers: { Authorization: "Bearer secret:team-token" } } }, mcp_values: { remote: { headers: { Authorization: { kind: "secret", secret: "team-token", prefix: "Bearer", set: true } } } } };
   await mount(renderMcps, config, ["remote"]);
-  assert.match(panel().textContent, /Store just the token in Secrets and pick Bearer as the prefix/);
+  assert.match(panel().textContent, /Sends: Authorization: Bearer ••••••••/);
   await type(input("URL"), "https://mcp.example/v2");
   await submit();
   assert.deepEqual(puts, [["remote", { type: "http", url: "https://mcp.example/v2", headers: { Authorization: "Bearer secret:team-token" } }]]);
@@ -758,10 +774,14 @@ test("MCP tags field saves after the server; a rename whose tag save fails keeps
     return { tags };
   };
   await mount(renderMcps, mcpConfig, ["remote"]);
-  assert.equal(input("Tag 1").value, "a");
+  assert.match(panel().textContent, /# a/);
+  await button("⋯").fire("click");
+  await button("Rename", document.body).fire("click");
+  assert.equal(input("Name").hidden, false);
   await type(input("Name"), "remote2");
-  button("+ add tag").click();
-  await type(input("Tag 2"), "x");
+  await button("+ Tag").fire("click");
+  await type(input("New tag"), "x");
+  await input("New tag").fire("keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
   await submit();
   assert.match(panel().textContent, /Renamed to remote2/, "the rename notice stays when the tags fail");
   assert.match(panel().textContent, /tag 'x' is not allowed/);
@@ -773,4 +793,49 @@ test("MCP tags field saves after the server; a rename whose tag save fails keeps
     ["tags", "mcp", "remote2", ["a", "x"]],
   ]);
   assert.equal(location.hash, "#/mcps/remote2", "the retry moves to the new name");
+});
+
+test("mcp connect by switches fields", async () => {
+  const fields = mcpFields({ type: "http", url: "https://example.com/mcp", command: "runner", args: ["list"] }, []);
+  const node = el("div", {}, fields.groups);
+  await button("Command", node).fire("click");
+  assert.equal(fields.groups[1].hidden, true);
+  assert.equal(fields.groups[2].hidden, false);
+  assert.equal(input("Command", fields.groups[2]).value, "runner");
+  assert.match(fields.groups[2].textContent, /Arguments/);
+  assert.deepEqual(fields.read(), { type: "stdio", command: "runner", args: ["list"], env: {} });
+  await button("SSE", node).fire("click");
+  assert.equal(fields.groups[1].hidden, false);
+  assert.equal(fields.groups[2].hidden, true);
+  assert.equal(fields.read().type, "sse");
+});
+
+test("mcp tools card lists cached tools", async () => {
+  reset();
+  api.mcpStatus = async () => statusPayload({ remote: {
+    state: "connected", tool_count: 1, tools: [{ name: "get_file", description: "Read a file" }],
+  } });
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  assert.match(panel().textContent, /1 tool.*get_file.*Read a file/s);
+  await mount(renderMcps, mcpConfig, ["local"]);
+  assert.match(panel().textContent, /Check to load tools/);
+});
+
+test("mcp check fills the tools card for a new server", async () => {
+  reset();
+  api.checkMcpDraft = async () => ({
+    ok: true, category: "connected", tool_count: 1, tool_details: [{ name: "get_file", description: "Read a file" }],
+  });
+  await mount(renderMcps, mcpConfig, ["new"]);
+  await type(input("Command"), "runner");
+  await button("Check").fire("click");
+  assert.match(panel().textContent, /get_file.*Read a file/s);
+});
+
+test("mcp header status line shows state text", async () => {
+  reset();
+  api.mcpStatus = async () => statusPayload({ remote: { state: "connected", tool_count: 1 } });
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  assert.match(panel().textContent, /Connected/);
+  button("Check again");
 });

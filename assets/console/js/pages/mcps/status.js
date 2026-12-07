@@ -45,21 +45,23 @@ function notify() {
 }
 
 function draw(slot) {
-  if (store.supported === false || store.supported === null) {
+  if (!slot.always && store.supported !== true) {
     slot.container.replaceChildren();
     return;
   }
   const node = slot.build();
-  slot.container.replaceChildren(...(node ? [node] : []));
+  if (!node || !slot.container.contains(node)) slot.container.replaceChildren(...(node ? [node] : []));
 }
 
-function slot(build) {
+function createSlot(build, always = false) {
   const container = el("span", { class: "mcp-slot" });
-  const entry = { container, build };
+  const entry = { container, build, always };
   store.slots.push(entry);
   draw(entry);
-  return container;
+  return { node: container, redraw: () => draw(entry) };
 }
+
+const slot = (build) => createSlot(build).node;
 
 function newest(items, fallback) {
   const times = Object.values(items).map((item) => item?.checked_at).filter(Boolean).sort();
@@ -162,20 +164,25 @@ export function compactStatusAside(name) {
   });
 }
 
-/** 選択中のサーバーを詳細ペインのヘッダーから再チェックするボタン。 */
-export function rowRefreshSlot(name) {
-  return slot(() => {
-    const button = el("button", {
-      class: "btn btn-sm btn-icon", type: "button", disabled: isBusy(name) || null,
-      "aria-label": `Check ${name} again`, title: "Check again",
-    }, "↻");
-    button.addEventListener("click", (event) => {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      return refreshStatus([name]);
-    });
-    return button;
-  });
+/** Cached connection status for a saved server. */
+export function statusOf(name) {
+  return store.supported && name && Object.hasOwn(store.items, name) ? store.items[name] : null;
+}
+
+/** Redraw the header on draft changes or updates to the cached status. */
+export function headerStatusSlot({ getStatus, isChecking, onCheck, onRedraw }) {
+  const button = el("button", { class: "btn btn-sm", type: "button", onclick: onCheck }, "Check again");
+  const state = el("span", { role: "status" });
+  const line = el("span", { class: "row-status" }, state, button);
+  return createSlot(() => {
+    const entry = getStatus();
+    const checking = isChecking();
+    const { tone, label } = STATES[entry?.state] || NOT_CHECKED;
+    state.replaceChildren(dot(checking ? "" : tone), checking ? "Checking…" : label);
+    button.disabled = checking;
+    onRedraw();
+    return line;
+  }, true);
 }
 
 /** The "Check all" page action. */

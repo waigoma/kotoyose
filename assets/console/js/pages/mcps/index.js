@@ -1,29 +1,34 @@
 // MCPs: servers whose tools aliases attach to a run. Header and environment values are typed directly or reference
 // Secrets (`secret:NAME`); the API masks stored credentials as "***", which the editor sends back untouched.
 
-import { api } from "../../core/api.js";
+import { api, encodeSegment } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { statusChip, dot } from "../../components/badge.js";
 import { confirmButton } from "../../components/confirm.js";
 import { SAVED, entityForm, entityHash, entityPage } from "../../components/entity-page.js";
-import { checkGroup, field, fieldGroup, formSection, selectInput, textInput } from "../../components/form.js";
+import { checkGroup, formSection, segmentedControl, textInput } from "../../components/form.js";
 import { CREDENTIAL_KEYS, kvEditor, looksSecret } from "../../components/kv-editor.js";
 import { listEditor } from "../../components/list-editor.js";
-import { loadTagsByName, tagsField } from "../../components/tags-field.js";
+import { loadTagsByName, tagChips } from "../../components/tags-field.js";
+import { propertyRows } from "../../components/settings-parts.js";
+import { toolsCard } from "./tools-card.js";
 import { errorLine, notice } from "../../components/states.js";
 import { usageSection } from "../../components/used-by.js";
 import { createMcpDraftsSlot, installedFromSection, loadSourcesData } from "../sources/badges.js";
-import { sourceTooltip } from "../sources/model.js";
-import { compactStatusAside, compactStatusDot, beginPage, checkAllSlot, chipSlot, lastCheckedSlot, loadStatus, refreshStatus, rowRefreshSlot } from "./status.js";
+import { sourceLabel, sourceTooltip } from "../sources/model.js";
+import { compactStatusAside, compactStatusDot, beginPage, checkAllSlot, headerStatusSlot, lastCheckedSlot, loadStatus, refreshStatus, statusOf } from "./status.js";
 
+/** Hash for an MCP editor. */
 export const mcpHash = (name) => entityHash("mcps", name);
 
-const TRANSPORTS = ["stdio", "http", "sse"];
+const TRANSPORTS = [
+  { value: "http", label: "HTTP" },
+  { value: "sse", label: "SSE" },
+  { value: "stdio", label: "Command" },
+];
 const SECTIONS = ["headers", "env"];
-const SECRET_HEADER_HINT = "Store just the token in Secrets and pick Bearer as the prefix, or store the full header value.";
 const BUSY_WITH_EDITS = "Save or revert your changes first.";
-const CHECK_HINT = "Connects with the values in this form (unsaved changes included), runs initialize and tools/list, "
-  + "and disconnects (15 s limit). Nothing is saved.";
+const CHECK_HINT = "Uses the values in this form; nothing is saved.";
 // A message for the next render of a server's panel: what a move to Secrets did, or what a rename changed.
 const flashes = new Map();
 
@@ -48,10 +53,6 @@ function secretsChip(views) {
   if (sensitive.length) return statusChip({ tone: "warning", label: "Plain values" });
   if (allSecret) return statusChip({ tone: "positive", label: "Secrets" });
   return null;
-}
-
-function transportChip(server) {
-  return el("span", { class: "chip" }, server.type || "stdio");
 }
 
 function target(server) {
@@ -97,35 +98,10 @@ export function movableKeys(config, name) {
     .map(([key]) => ({ section, key, suggested: looksSecret(CREDENTIAL_KEYS[section], key) })));
 }
 
-/** "Check" runs the definition currently in the form; `savedName()` lets the server restore masked values. */
-function checkSection(controls, savedName) {
-  const slot = el("div", { class: "result-slot" });
-  const run = el("button", { class: "btn btn-sm", type: "button" }, "Check");
-  run.addEventListener("click", async () => {
-    if (run.disabled) return;
-    let server;
-    controls.clearValueAlert();
-    try {
-      server = controls.read();
-    } catch (error) {
-      slot.replaceChildren(errorLine(error.message));
-      return;
-    }
-    run.disabled = true;
-    run.textContent = "Checking…";
-    slot.replaceChildren();
-    try {
-      slot.replaceChildren(checkResult(await api.checkMcpDraft(savedName(), server) || {}));
-      if (savedName()) refreshStatus([savedName()]);
-    } catch (error) {
-      controls.showValueAlert(error);
-      slot.replaceChildren(errorLine(error.message));
-    } finally {
-      run.disabled = false;
-      run.textContent = "Check";
-    }
-  });
-  return formSection({ title: "Connection check", actions: run, fields: [el("p", { class: "hint" }, CHECK_HINT), slot] });
+function checkSection(runDraftCheck, result) {
+  const run = el("button", { class: "btn btn-sm", type: "button", onclick: runDraftCheck }, "Check");
+  const node = formSection({ title: "Connection check", actions: run, fields: [el("p", { class: "hint" }, CHECK_HINT), result] });
+  return { node, run };
 }
 
 function secretsExplanation(name, secrets, movable) {
@@ -205,50 +181,56 @@ const MASKED_ADVICE = "Type the hidden values again (or pick a Secrets reference
  * and reports whether it did; `clearValueAlert()` removes it.
  */
 export function mcpFields(server, secretNames) {
-  const type = selectInput(server.type || "stdio", TRANSPORTS, { "aria-label": "Transport" });
+  let transport = server.type || "stdio";
   const url = textInput(server.url || "", { "aria-label": "URL", placeholder: "https://example.com/mcp" });
-  const headers = kvEditor({ value: server.headers || {}, secretNames, secretKeyHint: CREDENTIAL_KEYS.headers, keyLabel: "Header", addLabel: "Add header", prefixes: true });
+  const headers = kvEditor({ valueKinds: true, value: server.headers || {}, secretNames, secretKeyHint: CREDENTIAL_KEYS.headers, keyLabel: "Header", addLabel: "Add header", prefixes: true });
   const command = textInput(server.command || "", { "aria-label": "Command", placeholder: "npx" });
   const args = listEditor({ value: server.args || [], itemLabel: "Argument", placeholder: "--flag", addLabel: "Add argument", emptyText: "No arguments." });
-  const env = kvEditor({ value: server.env || {}, secretNames, secretKeyHint: CREDENTIAL_KEYS.env, keyLabel: "Variable", addLabel: "Add variable" });
+  const env = kvEditor({ valueKinds: true, value: server.env || {}, secretNames, secretKeyHint: CREDENTIAL_KEYS.env, keyLabel: "Variable", addLabel: "Add variable" });
   const headersAlert = el("div", { class: "value-alert" });
   const envAlert = el("div", { class: "value-alert" });
-  const remote = el("div", { class: "form" },
-    field("URL", url),
-    fieldGroup("Headers", [headers.node, headersAlert], { hint: el("span", { class: "hint" }, "Stored header values are hidden. Leave a hidden value empty to keep it (only while the URL stays the same).") }),
-    el("p", { class: "hint" }, SECRET_HEADER_HINT));
-  const local = el("div", { class: "form" },
-    field("Command", command),
-    fieldGroup("Arguments", args.node),
-    fieldGroup("Environment", [env.node, envAlert], { hint: el("span", { class: "hint" }, "Values whose names look like credentials are hidden. Leave a hidden value empty to keep it (only while the command stays the same).") }));
+  const remote = propertyRows([
+    { label: "URL", control: url },
+    { label: "Headers", control: [headers.node, headersAlert] },
+  ]);
+  const local = propertyRows([
+    { label: "Command", control: command },
+    { label: "Arguments", control: args.node },
+    { label: "Environment", control: [env.node, envAlert] },
+  ]);
   const sync = () => {
-    const stdio = type.value === "stdio";
-    local.hidden = !stdio;
-    remote.hidden = stdio;
+    local.hidden = transport !== "stdio";
+    remote.hidden = transport === "stdio";
   };
-  type.addEventListener("change", sync);
+  const type = segmentedControl({
+    label: "Connect by", options: TRANSPORTS, value: transport, size: "sm",
+    onChange(next) {
+      transport = next;
+      sync();
+      type.dispatchEvent(new Event("change", { bubbles: true }));
+    },
+  });
   sync();
   const clearValueAlert = () => {
     headersAlert.replaceChildren();
     envAlert.replaceChildren();
   };
   return {
-    type,
-    groups: [remote, local],
+    groups: [propertyRows([{ label: "Connect by", control: type }]), remote, local],
     read() {
-      if (type.value === "stdio") {
+      if (transport === "stdio") {
         const commandText = command.value.trim();
         if (!commandText) throw new Error("Command is required.");
         return { type: "stdio", command: commandText, args: args.read(), env: env.read() };
       }
       const urlText = url.value.trim();
       if (!urlText) throw new Error("URL is required.");
-      return { type: type.value, url: urlText, headers: headers.read() };
+      return { type: transport, url: urlText, headers: headers.read() };
     },
     showValueAlert(error) {
       clearValueAlert();
       if (!isMaskedValueError(error)) return false;
-      const slot = type.value === "stdio" ? envAlert : headersAlert;
+      const slot = transport === "stdio" ? envAlert : headersAlert;
       slot.replaceChildren(notice(`${String(error.message).replace(/\.?$/, ".")} ${MASKED_ADVICE}`, { tone: "negative" }));
       return true;
     },
@@ -275,7 +257,7 @@ function renameMessage(result, name) {
 /** The editor panel of one server (or a new one). `tags` is the loaded tag list of the kind (loadTagsByName). */
 function editor({ main, context, name, isNew, server, secrets, tags, getSourcesData, sourcesPromise }) {
   const { config, refresh } = context;
-  const tagList = tagsField("mcp", isNew ? null : name, isNew ? [] : (tags.byName?.[name] ?? []), { error: tags.error });
+  const tagList = tagChips("mcp", isNew ? null : name, isNew ? [] : (tags.byName?.[name] ?? []), { error: tags.error, suggestions: Object.values(tags.byName || {}).flat() });
   const flash = flashes.get(name) || null;
   flashes.delete(name);
   // The saved name; it changes when a rename succeeded but saving the rest did not.
@@ -330,13 +312,21 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
     }
   };
   const installedFromSlot = isNew ? null : el("div", { class: "mcp-slot" });
+  const sourceLine = isNew ? null : el("div", { class: "small muted" });
   const renderInstalledFrom = (data) => {
     if (!installedFromSlot || !data) return;
     const sourceView = data.lookup("mcps", name);
+    const source = sourceView ? data.sourceFor(sourceView) : null;
+    const label = sourceView?.label || sourceLabel(source);
+    const sourceId = sourceView?.source_id || source?.id;
+    sourceLine.replaceChildren(...(label ? [
+      "Installed from source ",
+      sourceId ? el("a", { href: `#/sources/${encodeSegment(sourceId)}` }, label) : label,
+    ] : []));
     installedFromSlot.replaceChildren(installedFromSection({
       name,
       view: sourceView,
-      source: sourceView ? data.sourceFor(sourceView) : null,
+      source,
       secrets,
       onSaved: () => refresh(),
     }));
@@ -352,20 +342,72 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
       });
     }
   }
+  let draftStatus = null;
+  let checking = false;
+  const getStatus = () => draftStatus ?? statusOf(current);
+  const resultSlot = el("div", { class: "result-slot" });
+  async function runDraftCheck() {
+    if (checking) return;
+    controls.clearValueAlert();
+    const savedName = current;
+    checking = true;
+    check.run.disabled = true;
+    check.run.textContent = "Checking…";
+    resultSlot.replaceChildren();
+    headerStatus.redraw();
+    try {
+      const result = await api.checkMcpDraft(savedName, controls.read()) || {};
+      draftStatus = {
+        state: result.category || (result.ok ? "connected" : "error"),
+        tool_count: result.tool_count,
+        tools: result.tool_details,
+        error: result.error,
+      };
+      resultSlot.replaceChildren(checkResult(result));
+      if (savedName) void refreshStatus([savedName]);
+    } catch (error) {
+      controls.showValueAlert(error);
+      draftStatus = { state: "error", error: error.message };
+      resultSlot.replaceChildren(errorLine(error.message));
+    } finally {
+      checking = false;
+      check.run.disabled = false;
+      check.run.textContent = "Check";
+      headerStatus.redraw();
+    }
+  }
+  const check = checkSection(runDraftCheck, resultSlot);
+  const tools = toolsCard({
+    name, getStatus: () => checking ? { state: "checking" } : getStatus(),
+    onCheck: runDraftCheck,
+  });
+  const headerStatus = headerStatusSlot({
+    getStatus, isChecking: () => checking, onCheck: runDraftCheck, onRedraw: tools.redraw,
+  });
+  const secretDetails = isNew ? null : el("details", { class: "sub-section" },
+    el("summary", { class: "sub-title" }, "Secrets"),
+    secretsSection({ name, config, secrets, isDirty: () => isDirty(), refresh }));
   const editorForm = entityForm({
     name: isNew ? null : name,
     renamable: true,
     namePlaceholder: "e.g. github",
-    nameHint: isNew ? null : "Renaming also updates the aliases that use this server.",
-    beside: [field("Transport", controls.type)],
+    layout: "header",
+    header: { tags: tagList.node, status: [headerStatus.node, sourceLine] },
+    menuItems: isNew ? [] : [{
+      label: "Move values to Secrets…",
+      onSelect() {
+        secretDetails.open = true;
+        secretDetails.scrollIntoView?.({ block: "nearest" });
+      },
+    }],
     lead: [flash ? notice(flash, { tone: "info" }) : null],
     notice: context.notice,
     requireChanges: true,
     sections: [
       controls.groups,
-      tagList.node,
-      checkSection(controls, () => current),
-      isNew ? null : secretsSection({ name, config, secrets, isDirty: () => isDirty(), refresh }),
+      tools.node,
+      check.node,
+      secretDetails,
       installedFromSlot,
       isNew ? null : usageSection(config, "mcps", name, { singular: "server" }),
     ],
@@ -375,9 +417,10 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
     save,
   });
   isDirty = editorForm.isDirty;
-  return { body: editorForm.form, isDirty: editorForm.isDirty };
+  return { body: editorForm.form, isDirty: editorForm.isDirty, hideHead: true };
 }
 
+/** Render the MCP collection and selected editor. */
 export async function renderMcps(main, context) {
   const { config } = context;
   beginPage(Object.keys(config.mcps || {}));
@@ -417,7 +460,6 @@ export async function renderMcps(main, context) {
       aside: compactStatusAside(name),
       tooltipExtra: sourcesPromise.then((data) => sourceTooltip(data?.lookup("mcps", name))),
     }),
-    badge: (name, server) => el("span", { class: "row-status" }, transportChip(server), chipSlot(name), rowRefreshSlot(name)),
     editor: async ({ name, isNew, value }) => {
       const secrets = await loadSecrets();
       return editor({
