@@ -507,11 +507,7 @@ impl Candidate {
             .as_ref()
             .map_or(30, |run| run.cooldown_seconds);
         let connection = execution.config.aliases[&self.name].connection.clone();
-        let deadline = preflight_deadline(timeout);
-        let start =
-            tokio::time::timeout_at(deadline, start_candidate(execution, &self.name, prepared))
-                .await;
-        let mut stream = match start.unwrap_or(Err(RuntimeError::Timeout)) {
+        let mut stream = match start_candidate(execution, &self.name, prepared).await {
             Ok(stream) => {
                 let alias = &execution.config.aliases[&self.name];
                 let window = context_window_for(&execution.config, &alias.connection, &alias.model);
@@ -565,7 +561,6 @@ impl Candidate {
                 }
                 let status = match error {
                     RuntimeError::ChildUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-                    RuntimeError::Timeout => StatusCode::GATEWAY_TIMEOUT,
                     _ => StatusCode::BAD_GATEWAY,
                 };
                 let failure = CandidateFailure {
@@ -591,7 +586,8 @@ impl Candidate {
                 return Err(failure);
             }
         };
-        let (buffered, first) = preflight(&mut stream, deadline, selection).await?;
+        let (buffered, first) =
+            preflight(&mut stream, preflight_deadline(timeout), selection).await?;
         if native_rewind
             && buffered
                 .iter()

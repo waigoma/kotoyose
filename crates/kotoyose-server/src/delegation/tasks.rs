@@ -429,6 +429,25 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_legacy_child_timeout_remains_failed() {
+        let task = Task::new(
+            Scope::Key("client".into()),
+            Mode::Async,
+            "child".into(),
+            Arc::new(TurnRegistry::default()),
+            None,
+        );
+        let outcome = TurnOutcome::from_events([kotoyose_domain::TurnEvent::Error {
+            code: "timeout".into(),
+            message: "turn timed out".into(),
+            retryable: true,
+        }]);
+        task.finish(outcome, None);
+        assert_eq!(task.snapshot()["status"], "failed");
+        assert_eq!(task.snapshot()["error"], "turn timed out");
+    }
+
+    #[test]
     fn a_cancelled_snapshot_carries_the_reason() {
         let task = Task::new(
             Scope::Key("client".into()),

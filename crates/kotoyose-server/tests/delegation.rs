@@ -633,6 +633,35 @@ async fn api_key_runs_allowed_alias_only_and_counts_only_async_children() {
 }
 
 #[tokio::test]
+async fn ask_targets_child_alias_via_child_hub() {
+    let h = harness();
+    let (outbox, mut inbox) = tokio::sync::mpsc::channel(8);
+    h.state.child_hub.register_child("gpu", outbox);
+    let hub = h.state.child_hub.clone();
+    let remote = tokio::spawn(async move {
+        let turn = inbox.recv().await.unwrap();
+        assert_eq!(turn.kind, "turn");
+        hub.handle_incoming_frame(
+            "gpu",
+            kotoyose_protocol::Frame {
+                stream: turn.stream,
+                kind: "result".into(),
+                payload: json!({"text": "from child", "finish_reason": "stop"}),
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let parent = h.parent("parent", false);
+    let result = h
+        .ask(&parent.caller(), named("remote", "go"))
+        .await
+        .unwrap();
+    assert_eq!(result["text"], "from child");
+    remote.await.unwrap();
+}
+
+#[tokio::test]
 async fn child_preset_carries_the_request_timeout() {
     let h = harness();
     let (outbox, mut inbox) = tokio::sync::mpsc::channel(8);

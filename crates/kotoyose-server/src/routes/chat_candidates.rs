@@ -5,7 +5,7 @@ use tokio::time::Instant;
 
 const PREFLIGHT_LIMIT: Duration = Duration::from_secs(300);
 
-/// 起動と先頭イベント待ちで同じ期限を使う。
+/// 起動後、最初の実質的なイベントを待つ期限。
 pub(super) fn preflight_deadline(timeout: Duration) -> Instant {
     Instant::now() + timeout.min(PREFLIGHT_LIMIT)
 }

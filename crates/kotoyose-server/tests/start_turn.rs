@@ -20,7 +20,10 @@ struct Mock;
 
 #[async_trait]
 impl AgentDriver for Mock {
-    async fn run_turn(&self, _req: TurnRequest) -> Result<TurnStream, RuntimeError> {
+    async fn run_turn(&self, req: TurnRequest) -> Result<TurnStream, RuntimeError> {
+        if req.model == "slow-start" {
+            tokio::time::sleep(Duration::from_secs(301)).await;
+        }
         Ok(Box::pin(futures_util::stream::iter([
             TurnEvent::TextDelta {
                 text: "ok".into(),
@@ -134,6 +137,27 @@ async fn start_turn_runs_named_alias_and_wait_end_returns_text() {
     assert!(matches!(outcome.status, Status::Completed));
     assert!(outcome.error.is_none());
     assert_eq!(outcome.usage.unwrap().completion_tokens, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn start_turn_does_not_count_driver_startup_against_preflight() {
+    let state = state();
+    {
+        let mut config = state.config.write().await;
+        let alias = config.aliases.get_mut("fast").unwrap();
+        alias.model = "slow-start".into();
+        alias.timeout_seconds = Some(3600);
+    }
+    let turn = start_turn(state, start("slow", TurnOrigin::Direct))
+        .await
+        .unwrap();
+    let outcome = turn.wait_end().await;
+    assert!(
+        matches!(outcome.status, Status::Completed),
+        "{:?}",
+        outcome.error
+    );
+    assert_eq!(outcome.text, "ok");
 }
 
 #[tokio::test]
