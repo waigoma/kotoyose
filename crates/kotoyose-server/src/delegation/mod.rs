@@ -4,6 +4,7 @@ mod grants;
 mod guidance;
 mod worktrees;
 pub(crate) use target::add_parent_place;
+mod console;
 mod locks;
 mod mirror;
 mod notices;
@@ -430,13 +431,17 @@ impl Delegation {
             {
                 return Err(ToolError(CancelReason::ConversationDeleted.text()));
             }
-            book.admit(
+            let task = book.admit(
                 scope,
                 mode,
                 conversation_key.clone(),
                 state.turns.clone(),
                 grant.map(|grant| grant.token.clone()),
-            )?
+            )?;
+            let _ = task
+                .presentation
+                .set((resolved.label.clone(), resolved.compose.clone()));
+            task
         };
         let start = TurnStart {
             policy: caller.policy().cloned(),
@@ -733,6 +738,15 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
         service.mark_delivered(std::slice::from_ref(&task.id)).await;
         task.cancel_for(CancelReason::ConversationDeleted);
     }
+    merge_child_metadata(
+        &state.sessions,
+        turn.meta.interaction_id,
+        &json!({
+            "delegation_label": mirror.label,
+            "delegation_compose": mirror.compose,
+        }),
+    )
+    .await;
     task.bind(turn.clone());
     tokio::spawn(follow(task, turn, mirror, guard, state, created));
     Ok(())
@@ -748,7 +762,7 @@ async fn follow(
     worktree: Option<worktrees::Worktree>,
 ) {
     mirror.started();
-    let followed = mirror.follow(&turn).await;
+    let followed = mirror.follow(&task, &turn).await;
     let outcome = turn.wait_end().await;
     // 結果を受け取った呼び出しがすぐ同じフォルダで書く子を起動できるよう、排他は終了の記録より先に外す。
     let worktree = match worktree {

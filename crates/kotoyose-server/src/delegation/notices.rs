@@ -82,7 +82,7 @@ pub fn prepend_notices(messages: &mut Vec<ChatMessage>, text: &str) {
 
 #[derive(Default)]
 pub(super) struct NoticeQueue {
-    pending: HashMap<Conversation, Vec<Notice>>,
+    pub(super) pending: HashMap<Conversation, Vec<Notice>>,
     suppressed: HashMap<String, (Instant, Option<Scope>)>,
     forgotten: HashSet<Conversation>,
     held: HashSet<Conversation>,
@@ -294,6 +294,8 @@ impl Delegation {
             .await
         {
             tracing::error!(%error, "recording delegation delivery failed");
+        } else {
+            self.book.lock().unwrap().mark_delivered(ids);
         }
     }
 

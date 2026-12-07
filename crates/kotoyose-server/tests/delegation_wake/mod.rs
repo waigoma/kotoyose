@@ -2,7 +2,7 @@
 use super::*;
 use kotoyose_server::turn_start::{TurnStart, start_turn};
 
-async fn start_parent(h: &Harness, key: &str, settings: Value) -> Arc<LiveTurn> {
+pub(super) async fn start_parent(h: &Harness, key: &str, settings: Value) -> Arc<LiveTurn> {
     let mut body = json!({
         "model":"boss", "stream":true,
         "messages":[{"role":"user", "content":"hang"}],
@@ -26,12 +26,12 @@ async fn start_parent(h: &Harness, key: &str, settings: Value) -> Arc<LiveTurn> 
     .unwrap()
 }
 
-async fn end_parent(h: &Harness, parent: &LiveTurn) {
+pub(super) async fn end_parent(h: &Harness, parent: &LiveTurn) {
     assert!(h.state.turns.cancel(&parent.turn_id));
     parent.wait_end().await;
 }
 
-async fn wake_request(h: &Harness) -> TurnRequest {
+pub(super) async fn wake_request(h: &Harness) -> TurnRequest {
     until(|| {
         h.script
             .requests()
@@ -46,7 +46,7 @@ async fn wake_request(h: &Harness) -> TurnRequest {
         .unwrap()
 }
 
-async fn finish_after_parent(h: &Harness, parent: &Arc<LiveTurn>, key: &str) {
+pub(super) async fn finish_after_parent(h: &Harness, parent: &Arc<LiveTurn>, key: &str) {
     let grant = h
         .state
         .delegation

@@ -117,6 +117,17 @@ pub(super) async fn launch<F: Future<Output = Result<Selected, TurnEvent>> + Sen
         context_breakdown: context,
         requested_pool: resolved_alias.is_none().then(|| record.model.clone()),
         origin_child,
+        turn_origin: if origin_child {
+            Some("delegated")
+        } else if record.metadata[kotoyose_storage::meta::TURN_ORIGIN] == "wake" {
+            Some("wake")
+        } else {
+            None
+        },
+        wake_notices: record
+            .metadata
+            .get(kotoyose_storage::meta::NOTICES)
+            .cloned(),
     };
     let registry = state.turns.clone();
     let turn = registry.start_reserved(meta, lease, move |cancel, live| {
@@ -240,7 +251,8 @@ fn subscription(turn: Arc<LiveTurn>, after: i64, events: EventFrames) -> Respons
         if events == EventFrames::Extended && after < STARTED_SEQ {
             let mut started = json!({
                 "object":"kotoyose.event", "kind":"turn_started", "turn_id":turn.turn_id,
-                "interaction_id":meta.interaction_id, "conversation_key":meta.conversation_key
+                "interaction_id":meta.interaction_id, "conversation_key":meta.conversation_key,
+                "turn_origin":meta.turn_origin, "wake_notices":meta.wake_notices
             });
             if let Some(pool) = &meta.requested_pool {
                 started["requested"] = json!(pool);

@@ -132,6 +132,7 @@ pub(super) struct Ended {
     pub usage: Option<TurnUsage>,
     pub worktree: Option<Value>,
     at: Instant,
+    ended_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// 実行中または保持期間内の子。
@@ -142,11 +143,23 @@ pub(super) struct Task {
     pub grant: Option<String>,
     pub conversation_key: String,
     started: Instant,
+    started_at: chrono::DateTime<chrono::Utc>,
+    pub(super) presentation:
+        OnceLock<(String, Option<kotoyose_domain::delegation::ComposeRequest>)>,
+    pub(super) display: Mutex<Display>,
+    pub(super) delivered: std::sync::atomic::AtomicBool,
     turn: OnceLock<Arc<LiveTurn>>,
     turns: Arc<TurnRegistry>,
     cancellation: Mutex<Cancellation>,
     ended: Mutex<Option<Ended>>,
     done: watch::Sender<bool>,
+}
+
+/// 子が現在使っている道具と、回答を待っている承認。
+#[derive(Default)]
+pub(super) struct Display {
+    pub tool: Option<Value>,
+    pub approvals: Vec<super::mirror::MirroredApproval>,
 }
 
 #[derive(Default)]
@@ -171,12 +184,21 @@ impl Task {
             grant,
             conversation_key,
             started: Instant::now(),
+            started_at: chrono::Utc::now(),
+            presentation: OnceLock::new(),
+            display: Mutex::default(),
+            delivered: Default::default(),
             turn: OnceLock::new(),
             turns,
             cancellation: Mutex::new(Cancellation::None),
             ended: Mutex::new(None),
             done: watch::channel(false).0,
         }
+    }
+
+    /// 現在の親ターンを検索する。
+    pub(super) fn live_parent(&self, owner: &str, key: &str) -> Option<Arc<LiveTurn>> {
+        self.turns.live_parent(owner, key)
     }
 
     /// 起動した turn を結び付ける。起動前に取り消されていたら、ここで取り消す。
@@ -249,6 +271,7 @@ impl Task {
             usage: outcome.usage,
             worktree,
             at: Instant::now(),
+            ended_at: chrono::Utc::now(),
         }
     }
 
@@ -271,6 +294,46 @@ impl Task {
 
     pub(super) fn with_ended<T>(&self, read: impl FnOnce(&Ended) -> T) -> Option<T> {
         self.ended.lock().unwrap().as_ref().map(read)
+    }
+
+    /// Console に表示する子の状態。道具の入力と出力は含めない。
+    pub(super) fn agent_row(
+        &self,
+        registry: &kotoyose_runtime::ApprovalRegistry,
+        owner: &str,
+    ) -> Value {
+        let (status, error, ended_at) = self
+            .with_ended(|ended| {
+                (
+                    ended.status,
+                    (ended.status != TaskStatus::Completed)
+                        .then(|| {
+                            ended
+                                .reason
+                                .as_ref()
+                                .map(CancelReason::text)
+                                .or_else(|| ended.error.clone())
+                        })
+                        .flatten(),
+                    Some(ended.ended_at),
+                )
+            })
+            .unwrap_or((TaskStatus::Running, None, None));
+        let display = self.display.lock().unwrap();
+        let approvals: Vec<_> = display
+            .approvals
+            .iter()
+            .filter_map(|approval| approval.row(registry, owner))
+            .collect();
+        json!({
+            "task_id": self.id, "conversation_id": self.conversation_key,
+            "label": self.presentation.get().map(|(label, _)| label),
+            "compose": self.presentation.get().and_then(|(_, compose)| compose.as_ref()),
+            "status": status, "error": error,
+            "started_at": self.started_at, "ended_at": ended_at,
+            "tool": if ended_at.is_none() { display.tool.as_ref() } else { None },
+            "approvals": approvals, "delivered": self.delivered.load(std::sync::atomic::Ordering::Relaxed),
+        })
     }
 
     /// `agent_status` が返す JSON。
@@ -396,7 +459,31 @@ impl Book {
         self.conversations.insert(key, scope);
     }
 
-    pub(super) fn tasks_in(&self, scope: &Scope) -> Vec<Arc<Task>> {
+    /// 会話に属する子だけを列挙する。同名の API キーは含めない。
+    pub(super) fn owned_tasks(&mut self, owner: &str) -> Vec<Arc<Task>> {
+        self.prune();
+        self.tasks
+            .values()
+            .filter(|task| {
+                matches!(&task.scope,
+            Scope::Conversation { owner: name, .. } if name == owner)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// 更新対象の子が台帳に残っていれば配送済みとする。
+    pub(super) fn mark_delivered(&self, ids: &[String]) {
+        for id in ids {
+            if let Some(task) = self.tasks.get(id) {
+                task.delivered
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub(super) fn tasks_in(&mut self, scope: &Scope) -> Vec<Arc<Task>> {
+        self.prune();
         self.tasks
             .values()
             .filter(|task| &task.scope == scope)

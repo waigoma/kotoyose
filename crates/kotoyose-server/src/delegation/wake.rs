@@ -220,7 +220,11 @@ impl Delegation {
         }
     }
 
-    async fn last_parent(&self, owner: &str, key: &str) -> Result<(TurnSettings, u32), String> {
+    pub(super) async fn last_parent(
+        &self,
+        owner: &str,
+        key: &str,
+    ) -> Result<(TurnSettings, u32), String> {
         if let Some(last) = self
             .wakes
             .lock()

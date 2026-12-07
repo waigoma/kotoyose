@@ -329,6 +329,9 @@ async fn admit(
             state.delegation.clear_hold(&owner, &conversation);
         }
         let turn = launched.turn.clone();
+        state
+            .delegation
+            .project_approvals(&owner, &conversation, &turn, &state.approvals);
         let taken = taken.commit();
         // 通知が無ければ、終了イベントの公開時に通常どおり予約を解放する。
         let settlement_lease = settlement_lease.filter(|_| !taken.is_empty());

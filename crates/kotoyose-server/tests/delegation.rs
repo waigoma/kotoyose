@@ -29,6 +29,7 @@ const NOT_A_DELEGATE: &str = "Not a delegate of this agent";
 #[derive(Default)]
 struct Script {
     seen: Mutex<Vec<TurnRequest>>,
+    request_approval: Arc<tokio::sync::Notify>,
 }
 
 fn task_of(request: &TurnRequest) -> String {
@@ -51,6 +52,7 @@ impl AgentDriver for Script {
         let task = task_of(&request);
         let approvals = request.approvals.clone();
         let timeout = Duration::from_secs(request.timeout_seconds);
+        let request_approval = self.request_approval.clone();
         self.seen.lock().unwrap().push(request);
         Ok(Box::pin(async_stream::stream! {
             if task == "deadline" {
@@ -82,7 +84,11 @@ impl AgentDriver for Script {
                 }
                 yield TurnEvent::TextDelta { text: "secret child text".into(), block: None };
                 yield done();
-            } else if task == "approve" {
+            } else if matches!(task.as_str(), "approve" | "approve-later") {
+                if task == "approve-later" {
+                    yield TurnEvent::TextDelta { text: "working ".repeat(128), block: None };
+                    request_approval.notified().await;
+                }
                 let approvals = approvals.expect("approvals are on");
                 let (event, pending) = approvals.request("tool", "Run a command", "execute").unwrap();
                 yield event;
@@ -147,6 +153,10 @@ fn harness() -> Harness {
 
 /// YAML を差し替えてから設定を読む。
 fn harness_with(edit: impl FnOnce(&str) -> String) -> Harness {
+    harness_with_auth(edit, None)
+}
+
+fn harness_with_auth(edit: impl FnOnce(&str) -> String, token: Option<String>) -> Harness {
     let root = tempfile::tempdir().unwrap();
     for dir in ["a", "b"] {
         std::fs::create_dir(root.path().join(dir)).unwrap();
@@ -160,7 +170,7 @@ fn harness_with(edit: impl FnOnce(&str) -> String) -> Harness {
         config,
         None,
         StoragePool::memory(),
-        AdminAuthConfig::new("admin", None),
+        AdminAuthConfig::new("admin", token),
         None,
         drivers,
     );
@@ -200,6 +210,8 @@ impl Harness {
                 context_breakdown: None,
                 requested_pool: None,
                 origin_child: false,
+                turn_origin: None,
+                wake_notices: None,
             },
             lease,
             |mut cancel, _| {
@@ -1160,7 +1172,7 @@ async fn a_finished_async_child_queues_its_result_for_the_parent() {
 }
 
 #[tokio::test]
-async fn an_owner_stop_notifies_the_next_send_without_waking() {
+async fn owner_cancel_stops_the_agent_without_waking_the_parent() {
     use axum::{body::Body, http::Request};
     use kotoyose_server::turn_start::{StartFailure, TurnStart, try_start_turn};
     use tower::ServiceExt;
@@ -1172,15 +1184,6 @@ async fn an_owner_stop_notifies_the_next_send_without_waking() {
         .await
         .unwrap();
     let task_id = child["task_id"].as_str().unwrap();
-    let child_key = child["conversation_id"].as_str().unwrap();
-    let child_turn = h
-        .state
-        .turns
-        .list("admin")
-        .into_iter()
-        .find(|turn| turn.conversation_key == child_key)
-        .unwrap();
-
     let start = |origin| TurnStart {
         owner: "admin".into(),
         policy: None,
@@ -1201,8 +1204,7 @@ async fn an_owner_stop_notifies_the_next_send_without_waking() {
     let response = kotoyose_server::build_router(h.state.clone())
         .oneshot(
             Request::post(format!(
-                "http://localhost/admin/chat/turns/{}/cancel",
-                child_turn.turn_id
+                "http://localhost/admin/chat/agents/{task_id}/cancel"
             ))
             .header("origin", "http://localhost")
             .header("x-kotoyose-admin", "1")
@@ -1211,7 +1213,15 @@ async fn an_owner_stop_notifies_the_next_send_without_waking() {
         )
         .await
         .unwrap();
-    assert_eq!(response.status().as_u16(), 202);
+    assert_eq!(response.status().as_u16(), 200);
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body["status"], "cancelled");
+    assert_eq!(body["error"], "Cancelled by the owner.");
     h.until_running(0).await;
     let record = h
         .state
@@ -1229,7 +1239,7 @@ async fn an_owner_stop_notifies_the_next_send_without_waking() {
         try_start_turn(h.state.clone(), start(TurnOrigin::Wake { chain: 1 })).await,
         Err(StartFailure::NothingToDeliver)
     ));
-    assert_eq!(h.state.turns.list("admin").len(), 2);
+    assert_eq!(h.state.turns.list("admin").len(), 1);
 
     let next = try_start_turn(h.state.clone(), start(TurnOrigin::Direct))
         .await
@@ -1256,3 +1266,6 @@ async fn an_owner_stop_notifies_the_next_send_without_waking() {
 
 #[path = "delegation_wake/mod.rs"]
 mod delegation_wake;
+
+#[path = "delegation_tail/chat_agents.rs"]
+mod chat_agents;
