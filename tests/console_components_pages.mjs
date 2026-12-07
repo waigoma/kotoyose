@@ -14,7 +14,7 @@ const root = process.argv[2] || join(process.cwd(), "assets/console");
 const load = (module) => import(pathToFileURL(join(root, "js", module)));
 const { api, ApiError } = await load("core/api.js");
 const { el } = await load("core/dom.js");
-const { entityPage, resetTagViews } = await load("components/entity-page.js");
+const { entityPage, resetTagViews, SAVED } = await load("components/entity-page.js");
 beforeEach(resetTagViews);
 const { confirmDiscardChanges, destroyPeek, isPeekDirty } = await load("components/peek.js");
 const { NAV_GROUPS, renderSidebar } = await load("components/nav.js");
@@ -47,14 +47,14 @@ const type = async (node, value) => {
 };
 const submit = () => panel().all("form")[0].fire("submit", { preventDefault() {} });
 
-async function mount(render, config, rest, { catalog = componentCatalog, children = [], query, refresh = async () => {} } = {}) {
+async function mount(render, config, rest, { catalog = componentCatalog, children = [], query, notice = null, refresh = async () => {} } = {}) {
   destroyPeek();
   api.componentsCatalog = async () => catalog;
   api.children = async () => ({ children });
   api.models = async () => ({ models: config.models || {} });
   const main = el("main");
   document.body.replaceChildren(main);
-  await render(main, { config, rest, query, refresh, notice: null });
+  await render(main, { config, rest, query, refresh, notice });
   return main;
 }
 
@@ -411,12 +411,12 @@ test("model places matrix: the server's reason is shown verbatim", async () => {
 
 test("toolset form: empty lists and skills mode can be edited", async () => {
   const puts = await mountToolset({});
-  for (const label of ["+ Add prompt", "+ Add skill", "+ Add MCP server", "+ Add delegate"]) {
+  for (const label of ["+ Add prompt", "+ Add skill", "+ Add MCP server", "+ Add alias"]) {
     assert.ok(button(label));
   }
   const advanced = panel().all("details").find((node) => node.all("summary")[0].textContent === "Advanced");
   assert.equal(advanced.getAttribute("open"), null);
-  const mode = toolsetGroup("Skills mode");
+  const mode = toolsetGroup("Skills reach it as");
   assert.equal(button("A list to load from", mode).getAttribute("aria-pressed"), "true");
   await button("Full text up front", mode).fire("click");
   await submit();
@@ -1091,7 +1091,7 @@ const teamSwitch = () => {
   assert.ok(toggle, "Missing team switch");
   return toggle;
 };
-async function mountToolset(value = savedToolset) {
+async function mountToolset(value = savedToolset, { notice } = {}) {
   const puts = [];
   api.putToolset = async (...args) => puts.push(args);
   let tagReads = 0;
@@ -1103,14 +1103,33 @@ async function mountToolset(value = savedToolset) {
     prompts: { p1: { description: "House style" }, p2: {} },
     toolsets: { dev: value },
   }, ["dev"], {
+    notice,
     catalog: { ...componentCatalog, presets: [
       ...componentCatalog.presets, { id: "edit-auto-ask", label: "Auto edit, ask for the rest" }, { id: "full", label: "Full" },
     ] },
   });
   assert.equal(tagReads, 1);
-  assert.ok(main.all("span").some((node) => node.getAttribute("title") === "Used by 1 aliases" && node.textContent === "1"));
+  assert.ok(main.all("span").some((node) => node.getAttribute("title") === "Used by 1 alias" && node.textContent === "1"));
   return puts;
 }
+
+test("toolset editor shows the saved notice", async () => {
+  await mountToolset(savedToolset, { notice: SAVED });
+  assert.match(panel().textContent, /Saved\./);
+});
+
+test("toolset preserves approval presets missing from the catalog", async () => {
+  const puts = await mountToolset({
+    ...savedToolset, approval: "legacy-preset", team: { ...savedToolset.team, max_approval: "legacy-limit" },
+  });
+  const approval = toolsetGroup("Default approval");
+  assert.equal(button("Default", approval).getAttribute("title"), "Default (edit-auto)");
+  assert.equal(button("legacy-preset", approval).getAttribute("aria-pressed"), "true");
+  assert.equal(button("legacy-limit", toolsetGroup("Approval up to")).getAttribute("aria-pressed"), "true");
+  await submit();
+  assert.equal(puts[0][1].approval, "legacy-preset");
+  assert.equal(puts[0][1].team.max_approval, "legacy-limit");
+});
 
 test("toolset editor round-trips team and background", async () => {
   const puts = await mountToolset();

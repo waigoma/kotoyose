@@ -212,7 +212,7 @@ export function formSection({ title, description = null, actions = null, fields 
  * A row of toggle buttons where exactly one is pressed (`.seg-group > .seg-btn[aria-pressed]`).
  * @param {object} options
  * @param {string} options.label accessible name of the group
- * @param {Array<{value: string, label: string}>} options.options
+ * @param {Array<{value: string, label: string, title?: string}>} options.options
  * @param {string} options.value the pressed option
  * @param {(value: string) => void} options.onChange called after the pressed option changes
  * @param {"sm"} [options.size] compact button sizing
@@ -220,7 +220,7 @@ export function formSection({ title, description = null, actions = null, fields 
  */
 export function segmentedControl({ label, options, value, onChange = () => {}, size }) {
   const buttons = options.map((option) => {
-    const button = el("button", { type: "button", class: "seg-btn", "aria-pressed": "false" }, option.label);
+    const button = el("button", { type: "button", class: "seg-btn", title: option.title, "aria-pressed": "false" }, option.label);
     button.addEventListener("click", () => {
       if (current === option.value) return;
       group.setValue(option.value);

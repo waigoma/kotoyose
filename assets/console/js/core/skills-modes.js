@@ -7,3 +7,8 @@ export const SKILLS_MODE_LABELS = {
   index: "Index (name, description, path; agent reads on demand)",
   inline: "Inline (inject SKILL.md body)",
 };
+
+export const SKILLS_MODE_SHORT_LABELS = {
+  index: "A list to load from",
+  inline: "Full text up front",
+};

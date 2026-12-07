@@ -2,6 +2,7 @@
 
 import { modelChoices } from "../../components/model-label.js";
 import { api } from "../../core/api.js";
+import { SKILLS_MODES, SKILLS_MODE_SHORT_LABELS } from "../../core/skills-modes.js";
 import { el } from "../../core/dom.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
 import { segmentedControl, textInput } from "../../components/form.js";
@@ -14,12 +15,10 @@ const REFERENCES = [
   { key: "prompts", kind: "prompt", title: "Prompts", unit: "prompt", ordered: true, note: "joined in this order" },
   { key: "skills", kind: "skill", title: "Skills", unit: "skill" },
   { key: "mcps", kind: "mcp", title: "MCP servers", unit: "MCP server" },
-  { key: "delegates", kind: "alias", title: "Hands work to", unit: "delegate" },
+  { key: "delegates", kind: "alias", title: "Hands work to", unit: "alias", units: "aliases" },
 ];
-const SKILLS_CHOICES = [
-  { value: "index", label: "A list to load from" },
-  { value: "inline", label: "Full text up front" },
-];
+const SKILLS_LABEL = "Skills reach it as";
+const SKILLS_CHOICES = SKILLS_MODES.map((value) => ({ value, label: SKILLS_MODE_SHORT_LABELS[value] }));
 const TEAM_LISTS = {
   models: { title: "Models", unit: "model" },
   toolsets: { title: "Toolsets", unit: "toolset" },
@@ -36,6 +35,13 @@ function segmentedField(label, options, initial) {
     node.dispatchEvent(new Event("change", { bubbles: true }));
   } });
   return { node, read: () => value };
+}
+
+function approvalField(label, options, value) {
+  const choices = options.some((option) => option.value === value)
+    ? options
+    : [...options, { value, label: value }];
+  return segmentedField(label, choices, value);
 }
 
 function teamEditor(team, catalog, tags, approvals) {
@@ -57,7 +63,7 @@ function teamEditor(team, catalog, tags, approvals) {
       return order.filter((name) => picked.has(name));
     } };
   });
-  const maxApproval = segmentedField("Approval up to", approvals, team?.max_approval ?? "");
+  const maxApproval = approvalField("Approval up to", approvals, team?.max_approval ?? "");
   const fields = el("div", { class: "toolset-team stack", hidden: !enabled },
     el("p", { class: "hint" }, "A child it sets up may use only these."),
     components.map(({ node }) => node),
@@ -120,7 +126,8 @@ export async function renderToolsets(main, context) {
   const [{ catalog, error }, { tags, error: tagsError }] = await Promise.all([loadCatalog(), loadTags()]);
   if (!main.isConnected) return;
   const toolsetTags = tags?.toolset;
-  const approvals = [{ value: "", label: "Default" }, ...presetChoices(catalog).slice(1)];
+  const [defaultApproval, ...presets] = presetChoices(catalog);
+  const approvals = [{ ...defaultApproval, label: "Default", title: defaultApproval.label }, ...presets];
   await entityPage(main, context, {
     route: "toolsets",
     title: "Toolsets",
@@ -136,7 +143,7 @@ export async function renderToolsets(main, context) {
       const count = composeUsers(catalog, "toolset", name).length;
       return {
         sub: toolset.description || null,
-        aside: el("span", { title: `Used by ${count} aliases` }, String(count)),
+        aside: el("span", { title: `Used by ${count} ${count === 1 ? "alias" : "aliases"}` }, String(count)),
       };
     },
     editor: ({ name, isNew, value }) => {
@@ -148,10 +155,10 @@ export async function renderToolsets(main, context) {
         }));
         return { key, ...itemList({ ...list, options, items: [...new Set(value[key] || [])] }) };
       });
-      const approval = segmentedField("Default approval", approvals, value.approval ?? "");
+      const approval = approvalField("Default approval", approvals, value.approval ?? "");
       const team = teamEditor(value.team, catalog, tags, approvals);
       const background = backgroundEditor(value.background);
-      const skillsMode = segmentedField("Skills mode", SKILLS_CHOICES, value.skills_mode ?? "index");
+      const skillsMode = segmentedField(SKILLS_LABEL, SKILLS_CHOICES, value.skills_mode ?? "index");
       const tagList = tagChips("toolset", isNew ? null : name, toolsetTags?.[name] ?? [], {
         error: tagsError, suggestions: Object.values(toolsetTags || {}).flat(),
       });
@@ -166,9 +173,9 @@ export async function renderToolsets(main, context) {
             el("h3", { class: "sub-title" }, "When it hands work off"),
             propertyRows([...background.rows, team.row]), team.fields),
           el("details", { class: "sub-section" }, el("summary", { class: "sub-title" }, "Advanced"),
-            propertyRows([{ label: "Skills reach it as", control: skillsMode.node }])),
+            propertyRows([{ label: SKILLS_LABEL, control: skillsMode.node }])),
         ],
-        flash: context.notice,
+        notice: context.notice,
         back: "#/toolsets",
         refresh,
         remove: () => api.deleteToolset(name),
