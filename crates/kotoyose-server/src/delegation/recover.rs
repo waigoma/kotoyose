@@ -17,6 +17,10 @@ const CONCURRENT_WAKES: usize = 4;
 
 /// HTTP と Child の受け口の起動後に、管理者の未配送通知を復元する。
 pub async fn recover(state: Arc<AppState>) {
+    recover_with_slots(&state, &Semaphore::new(CONCURRENT_WAKES)).await;
+}
+
+async fn recover_with_slots(state: &Arc<AppState>, slots: &Semaphore) {
     let rows = match state
         .sessions
         .undelivered_async_children(ADMIN_OWNER, Utc::now() - LOOKBACK)
@@ -34,10 +38,17 @@ pub async fn recover(state: Arc<AppState>) {
             conversations.entry(key.into()).or_default().push(row);
         }
     }
-    let slots = Semaphore::new(CONCURRENT_WAKES);
-    let mut jobs: FuturesUnordered<_> = conversations
+    let mut staged = Vec::new();
+    for (key, rows) in conversations {
+        match stage_parent(state, &key, &rows).await {
+            Ok(Some(parent)) => staged.push((key, rows, parent)),
+            Ok(None) => {}
+            Err(error) => tracing::error!(%error, "staging delegation notices failed"),
+        }
+    }
+    let mut jobs: FuturesUnordered<_> = staged
         .into_iter()
-        .map(|(key, rows)| recover_parent(&state, &slots, key, rows))
+        .map(|(key, rows, parent)| recover_parent(state, slots, key, rows, parent))
         .collect();
     while let Some(result) = jobs.next().await {
         if let Err(error) = result {
@@ -46,19 +57,39 @@ pub async fn recover(state: Arc<AppState>) {
     }
 }
 
+/// 会話予約を待たずに、次の送信で通知を渡せる状態にする。
+async fn stage_parent(
+    state: &AppState,
+    key: &str,
+    children: &[InteractionRecord],
+) -> kotoyose_storage::error::Result<Option<InteractionRecord>> {
+    let delegation = &state.delegation;
+    let _barrier = delegation.delivery_barrier.lock().await;
+    if delegation.is_forgotten(ADMIN_OWNER, key) {
+        return Ok(None);
+    }
+    let Some(parent) = state.sessions.latest_parent_turn(ADMIN_OWNER, key).await? else {
+        return Ok(None);
+    };
+    let notices = undelivered_notices(state, children).await?;
+    if notices.is_empty() {
+        return Ok(None);
+    }
+    for mut notice in notices {
+        notice.wake = false;
+        delegation.notify(ADMIN_OWNER, key, notice);
+    }
+    Ok(Some(parent))
+}
+
 async fn recover_parent(
     state: &Arc<AppState>,
     slots: &Semaphore,
     key: String,
     children: Vec<InteractionRecord>,
+    parent: InteractionRecord,
 ) -> kotoyose_storage::error::Result<()> {
     let delegation = &state.delegation;
-    if delegation.is_forgotten(ADMIN_OWNER, &key) {
-        return Ok(());
-    }
-    let Some(parent) = state.sessions.latest_parent_turn(ADMIN_OWNER, &key).await? else {
-        return Ok(());
-    };
     let settings = settings_from_record(&parent);
     let child = if let Ok((settings, _)) = &settings {
         let config = state.config.read().await;
@@ -70,22 +101,7 @@ async fn recover_parent(
     };
     // 再接続待ちの会話は、起床の枠を使わない。
     let online = match &child {
-        Some(child) if child_is_offline(state, child) => {
-            // 待っている間も、管理者からの送信には通知を渡せるようにする。
-            {
-                let Ok(_lease) = state.turns.reserve(ADMIN_OWNER, &key) else {
-                    return Ok(());
-                };
-                if !same_parent(state, &key, parent.id).await? {
-                    return Ok(());
-                }
-                for mut notice in undelivered_notices(state, &children).await? {
-                    notice.wake = false;
-                    delegation.notify(ADMIN_OWNER, &key, notice);
-                }
-            }
-            wait_for_child(state, child).await
-        }
+        Some(child) => wait_for_child(state, child).await,
         _ => true,
     };
     let _slot = slots
@@ -101,10 +117,6 @@ async fn recover_parent(
     let notices = undelivered_notices(state, &children).await?;
     if notices.is_empty() {
         return Ok(());
-    }
-    for mut notice in notices {
-        notice.wake &= online;
-        delegation.notify(ADMIN_OWNER, &key, notice);
     }
     match settings {
         Ok((settings, chain)) => delegation.parent_started(ADMIN_OWNER, &key, settings, chain),
@@ -122,11 +134,12 @@ async fn recover_parent(
                 child.expect("offline Child")
             ),
         );
-    } else if let Some(turn) = delegation
-        .wake_reserved(state.clone(), ADMIN_OWNER, &key, lease)
-        .await
-    {
-        turn.wait_end().await;
+    } else {
+        delegation.enable_recovered_wakes(ADMIN_OWNER, &key, &notices);
+        // 枠は起動処理だけに使い、実行中のターンは会話予約で守る。
+        delegation
+            .wake_reserved(state.clone(), ADMIN_OWNER, &key, lease)
+            .await;
     }
     Ok(())
 }
@@ -209,6 +222,127 @@ fn notice_from_record(row: &InteractionRecord, id: &str) -> Notice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn owner_send_gets_the_fifth_hosts_notice_while_all_slots_are_taken() {
+        use crate::{
+            AdminAuthConfig,
+            turn_start::{TurnOrigin, TurnStart, start_turn},
+        };
+        use kotoyose_domain::{ConfigV2, TurnEvent};
+        use kotoyose_runtime::{AgentDriver, RuntimeError, TurnRequest, TurnStream};
+        use kotoyose_storage::StoragePool;
+        use serde_json::json;
+
+        struct Driver;
+
+        #[async_trait::async_trait]
+        impl AgentDriver for Driver {
+            async fn run_turn(&self, _: TurnRequest) -> Result<TurnStream, RuntimeError> {
+                Ok(Box::pin(futures_util::stream::iter([TurnEvent::Done {
+                    runtime_session_id: None,
+                    finish_reason: "stop".into(),
+                }])))
+            }
+        }
+
+        let config = ConfigV2::from_yaml_str(
+            "
+version: 2
+connections:
+  local: {driver: openai, auth: {kind: local_llm, base_url: 'http://localhost:9'}}
+aliases:
+  fast: {connection: local, model: test}
+",
+        )
+        .unwrap();
+        let state = AppState::with_drivers(
+            config,
+            None,
+            StoragePool::memory(),
+            AdminAuthConfig::new("admin", None),
+            None,
+            [("local".into(), Arc::new(Driver) as Arc<dyn AgentDriver>)].into(),
+        );
+        let start = |key: &str| TurnStart {
+            policy: None,
+            owner: ADMIN_OWNER.into(),
+            conversation_key: key.into(),
+            body: serde_json::from_value(json!({
+                "model":"fast", "stream":true,
+                "messages":[{"role":"user","content":"hello"}],
+            }))
+            .unwrap(),
+            approvals: false,
+            origin: TurnOrigin::Direct,
+            default_timeout_seconds: None,
+        };
+        let keys = ["host-a", "host-b", "host-c", "host-d", "host-e"];
+        for key in keys {
+            let parent = state
+                .sessions
+                .record_received(InteractionRecord {
+                    api_key_name: Some(ADMIN_OWNER.into()),
+                    conversation_key: Some(key.into()),
+                    metadata: json!({"turn_settings":{"model":"fast","approvals":false}}),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            state
+                .sessions
+                .record_completed(parent, "", None, None)
+                .await
+                .unwrap();
+            let child = state
+                .sessions
+                .record_received(InteractionRecord {
+                    api_key_name: Some(ADMIN_OWNER.into()),
+                    conversation_key: Some(format!("{key}-child")),
+                    metadata: json!({
+                        "agent_origin": "subagent",
+                        "parent_conversation_key": key,
+                        "delegation_scope": "grant",
+                        "delegation_mode": "async",
+                        "delegation_task_id": key,
+                    }),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            state
+                .sessions
+                .record_completed(child, "child result", None, None)
+                .await
+                .unwrap();
+        }
+
+        let slots = Semaphore::new(CONCURRENT_WAKES);
+        let permits = slots.try_acquire_many(CONCURRENT_WAKES as u32).unwrap();
+        let mut recovery = std::pin::pin!(recover_with_slots(&state, &slots));
+        assert!(futures_util::poll!(&mut recovery).is_pending());
+
+        let turn = start_turn(state.clone(), start("host-e")).await.unwrap();
+        turn.wait_end().await;
+        let row = state
+            .sessions
+            .latest_parent_turn(ADMIN_OWNER, "host-e")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.metadata[meta::NOTICES][0]["task_id"], "host-e");
+        assert!(row.metadata[meta::TURN_ORIGIN].is_null());
+
+        drop(permits);
+        recovery.await;
+        let latest = state
+            .sessions
+            .latest_parent_turn(ADMIN_OWNER, "host-e")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.id, row.id);
+    }
 
     #[test]
     fn startup_reports_a_restart_as_cancelled() {

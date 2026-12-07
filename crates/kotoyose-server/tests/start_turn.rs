@@ -1060,6 +1060,10 @@ async fn startup_wakes_undelivered_children_once() {
             .len(),
         2
     );
+    for id in ["one", "two"] {
+        let row = state.sessions.find_delegation(id).await.unwrap().unwrap();
+        assert!(row.metadata.get("delivered_at").is_some(), "{id}");
+    }
     kotoyose_server::delegation::recover(state.clone()).await;
     assert_eq!(latest_metadata(&state, key).await["wake_chain"], 1);
 }
@@ -1196,4 +1200,50 @@ async fn startup_reports_a_restart_as_cancelled() {
             .contains(&kotoyose_server::delegation::CancelReason::HostRestart.text())
     );
     assert!(wake.prompt.ends_with("</agent-notification>"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fifth_host_conversation_keeps_its_notice_for_the_owner() {
+    let state = state();
+    let keys = ["host-a", "host-b", "host-c", "host-d", "host-e"];
+    for key in keys {
+        send(&state, key).await;
+        recovery_child(&state, key, Some(key), 0, false).await;
+    }
+    // 先頭の 4 ターンを実行中に保ち、5 件目の予約を管理者が先に取る。
+    state
+        .config
+        .write()
+        .await
+        .aliases
+        .get_mut("fast")
+        .unwrap()
+        .model = "slow-start".into();
+    let reservation = state.turns.reserve("admin", "host-e").unwrap();
+    let recovery = tokio::spawn(kotoyose_server::delegation::recover(state.clone()));
+    eventually(|| async {
+        for key in &keys[..4] {
+            if latest_metadata(&state, key).await["wake_chain"] != 1 {
+                return false;
+            }
+        }
+        true
+    })
+    .await;
+    // 5 件目の起床試行にも予約を保持したまま、4 件の起床を完了させる。
+    recovery.await.unwrap();
+    drop(reservation);
+    state
+        .config
+        .write()
+        .await
+        .aliases
+        .get_mut("fast")
+        .unwrap()
+        .model = "ok".into();
+    send(&state, "host-e").await;
+    assert_eq!(
+        latest_metadata(&state, "host-e").await["wake_notices"][0]["task_id"],
+        "host-e"
+    );
 }

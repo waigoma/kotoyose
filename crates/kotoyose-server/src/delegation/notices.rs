@@ -103,6 +103,10 @@ impl NoticeQueue {
                 if owner == &conversation.0 && key == &conversation.1)
         });
     }
+
+    pub(super) fn clear_forgotten(&mut self, owner: &str, key: &str) {
+        self.forgotten.remove(&(owner.into(), key.into()));
+    }
 }
 
 /// 起動前に中断した場合に、取り出した通知を元に戻す。
@@ -152,13 +156,23 @@ impl Delegation {
             && !queue.suppressed.contains_key(&notice.task_id)
         {
             let pending = queue.pending.entry(conversation).or_default();
-            if let Some(item) = pending
-                .iter_mut()
-                .find(|item| item.task_id == notice.task_id)
-            {
-                item.wake |= notice.wake;
-            } else {
+            if !pending.iter().any(|item| item.task_id == notice.task_id) {
                 pending.push(notice);
+            }
+        }
+    }
+
+    /// まだキューにある復元通知だけを起床対象にする。
+    pub(super) fn enable_recovered_wakes(&self, owner: &str, key: &str, notices: &[Notice]) {
+        let eligible: HashSet<_> = notices
+            .iter()
+            .filter(|notice| notice.wake)
+            .map(|notice| notice.task_id.as_str())
+            .collect();
+        let mut queue = self.notices.lock().unwrap();
+        if let Some(pending) = queue.pending.get_mut(&(owner.into(), key.into())) {
+            for notice in pending {
+                notice.wake |= eligible.contains(notice.task_id.as_str());
             }
         }
     }

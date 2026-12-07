@@ -404,6 +404,12 @@ impl Book {
             .collect()
     }
 
+    pub(super) fn has_running_in(&self, scope: &Scope) -> bool {
+        self.tasks
+            .values()
+            .any(|task| &task.scope == scope && task.is_running())
+    }
+
     pub(super) fn forget_conversations(&mut self, scope: &Scope) {
         self.conversations.retain(|_, owner| owner != scope);
     }

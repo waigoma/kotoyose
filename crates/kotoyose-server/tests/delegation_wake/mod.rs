@@ -278,3 +278,16 @@ async fn partial_delete_keeps_the_agents_running() {
     assert_eq!(delete_session(&h, key).await, 204);
     h.until_running(0).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_deleted_key_can_delegate_again_after_its_last_child_ends() {
+    let h = harness();
+    let key = "reused";
+    running_child(&h, key).await;
+    assert_eq!(delete_session(&h, key).await, 204);
+    h.until_running(0).await;
+
+    let parent = start_parent(&h, key, json!({})).await;
+    finish_after_parent(&h, &parent, key).await;
+    assert!(task_of(&wake_request(&h).await).contains("ok:finish-later"));
+}

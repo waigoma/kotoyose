@@ -99,6 +99,8 @@ pub struct Delegation {
     book: Mutex<Book>,
     locks: Arc<Locks>,
     notices: Mutex<notices::NoticeQueue>,
+    // 配送済みの確認・子の登録と、削除時の配送抑止を直列化する。
+    delivery_barrier: tokio::sync::Mutex<()>,
     wakes: Mutex<HashMap<(String, String), wake::WakeState>>,
 }
 
@@ -116,6 +118,7 @@ impl Delegation {
             book: Mutex::default(),
             locks: Arc::default(),
             notices: Mutex::default(),
+            delivery_barrier: tokio::sync::Mutex::default(),
             wakes: Mutex::default(),
         }
     }
@@ -127,24 +130,44 @@ impl Delegation {
         owner: &str,
         key: &str,
     ) -> kotoyose_storage::error::Result<()> {
-        let conversation = (owner.into(), key.into());
-        self.notices.lock().unwrap().forget(conversation.clone());
-        self.wakes.lock().unwrap().remove(&conversation);
+        let _barrier = self.delivery_barrier.lock().await;
         state
             .sessions
             .suppress_children_of(owner, key, chrono::Utc::now())
             .await?;
+        let conversation = (owner.into(), key.into());
         let scope = Scope::Conversation {
             owner: owner.into(),
             key: key.into(),
         };
         let mut book = self.book.lock().unwrap();
-        let tasks = book.tasks_in(&scope);
-        for task in tasks.iter().filter(|task| task.is_running()) {
+        self.notices.lock().unwrap().forget(conversation.clone());
+        self.wakes.lock().unwrap().remove(&conversation);
+        for task in book
+            .tasks_in(&scope)
+            .into_iter()
+            .filter(|task| task.is_running())
+        {
             task.cancel_for(CancelReason::ConversationDeleted);
         }
         book.forget_conversations(&scope);
+        self.clear_forgotten_when_idle(&book, &scope);
         Ok(())
+    }
+
+    /// 子の登録と同じ台帳ロックの下で、再利用可能になった会話の削除フラグを外す。
+    fn clear_forgotten_when_idle(&self, book: &Book, scope: &Scope) {
+        if let Scope::Conversation { owner, key } = scope
+            && !book.has_running_in(scope)
+        {
+            self.notices.lock().unwrap().clear_forgotten(owner, key);
+        }
+    }
+
+    fn remove_unstarted(&self, task: &Task) {
+        let mut book = self.book.lock().unwrap();
+        book.remove(&task.id);
+        self.clear_forgotten_when_idle(&book, &task.scope);
     }
 
     /// 親 turn から決まる値で grant を発行する。委譲された子 turn には発行せず `None`。
@@ -452,7 +475,7 @@ impl Delegation {
             Ok(Ok(())) => Ok(task),
             Ok(Err(error)) => Err(error),
             Err(_) => {
-                self.book.lock().unwrap().remove(&task.id);
+                self.remove_unstarted(&task);
                 Err(ToolError("The agent could not be started".into()))
             }
         }
@@ -664,7 +687,7 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
                     Ok(lock) => guard = Some(lock),
                     Err(error) => {
                         let _ = worktree.finish(&state).await;
-                        service.book.lock().unwrap().remove(&task.id);
+                        service.remove_unstarted(&task);
                         return Err(error);
                     }
                 }
@@ -679,7 +702,7 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
                 created = Some(worktree);
             }
             Err(error) => {
-                service.book.lock().unwrap().remove(&task.id);
+                service.remove_unstarted(&task);
                 return Err(error);
             }
         }
@@ -691,11 +714,12 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
             if let Some(worktree) = created {
                 let _ = worktree.finish(&state).await;
             }
-            service.book.lock().unwrap().remove(&task.id);
+            service.remove_unstarted(&task);
             return Err(error.into());
         }
     };
     let forgotten = {
+        let _barrier = service.delivery_barrier.lock().await;
         let mut book = service.book.lock().unwrap();
         let forgotten = matches!(&task.scope, Scope::Conversation { owner, key }
             if service.is_forgotten(owner, key));
@@ -778,7 +802,13 @@ async fn follow(
             state.delegation.try_wake(&state, owner, key);
         }
     }
-    task.publish_end(ended);
+    {
+        let book = state.delegation.book.lock().unwrap();
+        task.publish_end(ended);
+        state
+            .delegation
+            .clear_forgotten_when_idle(&book, &task.scope);
+    }
     mirror.finished(status, &followed, limit_reason);
 }
 

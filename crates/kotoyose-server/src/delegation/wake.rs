@@ -3,7 +3,7 @@ use super::Delegation;
 use crate::{
     ADMIN_OWNER, AppState,
     routes::chat_turn::{StartFailure, TurnOrigin, TurnStart, try_start_reserved_turn},
-    turns::{ConversationLease, LiveTurn},
+    turns::ConversationLease,
 };
 use kotoyose_domain::{BackgroundSettings, ConfigV2 as Config, Machine, Placement};
 use kotoyose_storage::meta;
@@ -156,16 +156,16 @@ impl Delegation {
         owner: &str,
         key: &str,
         lease: ConversationLease,
-    ) -> Option<Arc<LiveTurn>> {
+    ) {
         if !self.should_wake(owner, key) {
-            return None;
+            return;
         }
         let conversation = (owner.to_owned(), key.to_owned());
         let (settings, chain) = match self.last_parent(owner, key).await {
             Ok(last) => last,
             Err(error) => {
                 self.record_wake_error(owner, key, error);
-                return None;
+                return;
             }
         };
         let (limit, child) = {
@@ -176,7 +176,7 @@ impl Delegation {
             )
         };
         if limit == 0 {
-            return None;
+            return;
         }
         if chain >= limit {
             self.wakes
@@ -185,7 +185,7 @@ impl Delegation {
                 .entry(conversation)
                 .or_default()
                 .chain_stopped = true;
-            return None;
+            return;
         }
         let body = serde_json::from_value(json!({
             "model": settings.model,
@@ -199,7 +199,7 @@ impl Delegation {
             Ok(body) => body,
             Err(error) => {
                 self.record_wake_error(owner, key, error.to_string());
-                return None;
+                return;
             }
         };
         let start = TurnStart {
@@ -212,14 +212,11 @@ impl Delegation {
             default_timeout_seconds: None,
         };
         // 起動前の失敗を書き込むまで、次の送信や削除を防ぐ。
-        match try_start_reserved_turn(state, start, Some(lease.clone())).await {
-            Ok(turn) => Some(turn),
-            Err(StartFailure::Http(error)) => {
-                tracing::debug!(?child, reason = %error.detail, "parent wake could not start");
-                self.record_wake_error(owner, key, error.detail);
-                None
-            }
-            Err(_) => None,
+        if let Err(StartFailure::Http(error)) =
+            try_start_reserved_turn(state, start, Some(lease.clone())).await
+        {
+            tracing::debug!(?child, reason = %error.detail, "parent wake could not start");
+            self.record_wake_error(owner, key, error.detail);
         }
     }
 
