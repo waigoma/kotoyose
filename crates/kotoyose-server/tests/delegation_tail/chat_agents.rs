@@ -209,7 +209,7 @@ async fn other_owners_cannot_read_the_agents_api() {
         ("GET", "/admin/chat/conversation-agents/parent"),
         ("POST", cancel.as_str()),
     ] {
-        for bearer in [None, Some("sk-not-the-admin-token")] {
+        for bearer in [None, Some("not-the-admin-token")] {
             let mut req = Request::builder()
                 .method(method)
                 .uri(format!("http://localhost{path}"))
