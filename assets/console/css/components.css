@@ -1486,3 +1486,17 @@ p.card-body.muted {
 .search-menu > .hint:empty {
   display: none;
 }
+
+/* Toolset hand-off controls */
+.toolset-team {
+  align-items: stretch;
+  border-inline-start: 1px solid var(--hairline);
+  padding-inline-start: 14px;
+}
+.toolset-number {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.toolset-number .input { width: 5rem; }

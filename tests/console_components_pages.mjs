@@ -214,11 +214,9 @@ test("toolset_form_saves_its_fields", async () => {
     },
   };
   await mount(renderToolsets, config, ["dev"]);
-  const delegation = panel().all("details").find((node) => node.all("summary")[0].textContent === "Lets this toolset hand work to other aliases");
-  assert.ok(delegation);
-  assert.equal(delegation.getAttribute("open"), null);
+  assert.ok(panel().all("h3").some((node) => node.textContent === "When it hands work off"));
   await type(control("Description"), "Dev tools v2");
-  control("Default approval preset").value = "read-only";
+  await button("Read only", toolsetGroup("Default approval")).fire("click");
   await submit();
   assert.deepEqual(puts, [["dev", {
     description: "Dev tools v2",
@@ -409,11 +407,18 @@ test("model places matrix: the server's reason is shown verbatim", async () => {
   assert.match(panel().textContent, /via claude-cli/);
 });
 
-test("toolset form: empty collections say Nothing defined yet and the skills modes read like the alias form", async () => {
-  await mount(renderToolsets, { toolsets: { dev: {} } }, ["dev"]);
-  assert.equal(panel().textContent.split("Nothing defined yet.").length - 1, 4, "prompts, MCPs, skills and delegates are empty");
-  const modes = control("Skills mode").children.map((option) => option.textContent);
-  assert.deepEqual(modes, ["Index (name, description, path; agent reads on demand)", "Inline (inject SKILL.md body)"]);
+test("toolset form: empty lists and skills mode can be edited", async () => {
+  const puts = await mountToolset({});
+  for (const label of ["+ Add prompt", "+ Add skill", "+ Add MCP server", "+ Add delegate"]) {
+    assert.ok(button(label));
+  }
+  const advanced = panel().all("details").find((node) => node.all("summary")[0].textContent === "Advanced");
+  assert.equal(advanced.getAttribute("open"), null);
+  const mode = toolsetGroup("Skills mode");
+  assert.equal(button("A list to load from", mode).getAttribute("aria-pressed"), "true");
+  await button("Full text up front", mode).fire("click");
+  await submit();
+  assert.equal(puts[0][1].skills_mode, "inline");
 });
 
 test("used by: the compose aliases link to their editors through the shared renderer", async () => {
@@ -627,6 +632,13 @@ test("used by: a compose alias counts for prompts through its expanded flat view
 // Tags: GET /admin/tags answers `{ tags: { <kind>: { <name>: [tag] } } }`; PUT /admin/tags/{kind}/{name} answers the
 // normalized list the server stored, which the field shows as it comes back (no tag rules in the Console).
 const tagsAnswer = (tags) => async () => ({ tags });
+async function addToolsetTag(value) {
+  await button("+ Tag").fire("click");
+  const input = control("New tag");
+  await type(input, value);
+  await input.fire("keydown", keydown("Enter"));
+}
+
 const toolsetOf = (extra = {}) => ({ description: "Dev", prompts: [], mcps: [], skills: [], skills_mode: "index", delegates: [], approval: "", ...extra });
 const rowHrefs = (rootNode, prefix) => rootNode.all("a")
   .map((link) => link.attributes.href || "")
@@ -644,13 +656,12 @@ test("tags_field_saves_via_put_tags: the entity is saved first, then its tags go
   api.tags = tagsAnswer({ toolset: { dev: ["prod"] } });
   const config = { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
   await mount(renderToolsets, config, ["dev"], { refresh: async (options) => refreshes.push(options) });
-  assert.equal(control("Tag 1").value, "prod", "the field starts from the server's tags");
-  button("+ add tag").click();
-  await type(control("Tag 2"), "DB");
+  assert.match(panel().textContent, /# prod/);
+  await addToolsetTag("DB");
   await submit();
   assert.deepEqual(saves, [["toolset", "dev"], ["tags", "toolset", "dev", ["prod", "DB"]]]);
   assert.deepEqual(refreshes, [{ notice: "Saved." }]);
-  assert.equal(control("Tag 2").value, "db", "the field shows the tags the server stored, not what was typed");
+  assert.match(panel().textContent, /# db/);
 });
 
 test("tags_unavailable_never_clears_tags: when the tag list failed to load the field is read-only and no tag save is sent", async () => {
@@ -660,7 +671,7 @@ test("tags_unavailable_never_clears_tags: when the tag list failed to load the f
   api.tags = async () => { throw new ApiError(0, "Could not reach the server."); };
   await mount(renderToolsets, { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} }, ["dev"]);
   assert.match(panel().textContent, /Tags could not be loaded: Could not reach the server\./);
-  assert.equal(buttonsNamed("+ add tag").length, 0, "no tag can be added while the list is unknown");
+  assert.equal(buttonsNamed("+ Tag").length, 0, "no tag can be added while the list is unknown");
   await submit();
   assert.deepEqual(puts, [], "saving the toolset must not send an empty tag list over the stored one");
 });
@@ -774,8 +785,7 @@ test("tag_save_failure_shows_the_server_text_and_keeps_the_entity_saved", async 
   api.tags = tagsAnswer({ toolset: {} });
   await mount(renderToolsets, { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} }, ["dev"],
     { refresh: async (options) => refreshes.push(options) });
-  button("+ add tag").click();
-  await type(control("Tag 1"), "bad tag");
+  await addToolsetTag("bad tag");
   await submit();
   assert.deepEqual(saves, ["dev"], "the toolset itself was saved");
   assert.match(panel().textContent, /tag 'bad tag' is not allowed/, "the server's text is shown");
@@ -899,17 +909,14 @@ test("toolset_editor_saves_team_frame", async () => {
   await mount(renderToolsets, { toolsets: { dev: { team } } }, ["dev"], {
     catalog: { ...componentCatalog, toolsets: [{ name: "dev" }] },
   });
-  assert.ok(panel().all("div").some((node) => node.getAttribute("role") === "group" && node.getAttribute("aria-label") === "Team frame"));
-  assert.ok(![...panel().all("h2"), ...panel().all("h3")].some((node) => node.textContent === "Team frame"));
-  const model = panel().all("input").find((input) => input.value === "openrouter/openai/gpt-x");
-  assert.ok(model?.checked);
-  const place = panel().all("input").find((input) => input.value === "win-work");
-  place.checked = true;
-  control("Maximum approval preset").value = "read-only";
+  assert.ok(panel().all("button").some((node) => node.getAttribute("aria-label") === "Remove openrouter/openai/gpt-x"));
+  await button("+ Add place").fire("click");
+  await button("win-work", document.body).fire("click");
+  await document.fire("keydown", keydown("Escape"));
+  await button("Read only", toolsetGroup("Approval up to")).fire("click");
   await submit();
   assert.deepEqual(puts[0][1].team, { ...team, places: ["home", "win-work"], max_approval: "read-only" });
-  const toggle = panel().all("label").find((label) => label.textContent.trim() === "Allow delegation by composition");
-  toggle.querySelector("input").checked = false;
+  await teamSwitch().fire("click");
   await submit();
   assert.equal(Object.hasOwn(puts[1][1], "team"), false);
 });
@@ -922,7 +929,6 @@ test("toolset_editor_saves_background_settings", async () => {
       dev: { background: { auto_wake: 15, timeout_minutes: 90 } },
     },
   }, ["dev"]);
-  assert.ok(panel().all("div").some((node) => node.getAttribute("role") === "group" && node.getAttribute("aria-label") === "Background"));
   assert.equal(control("Auto-wake turns").value, "15");
   assert.equal(control("Child timeout (minutes)").value, "90");
   const wake = control("Auto-wake turns");
@@ -1067,4 +1073,88 @@ test("alias summary includes its compose effort", async () => {
   await mountAlias({ ...aliasConfig, aliases: { reviewer: { ...reviewer, compose: { ...reviewer.compose, effort: "high" } } } }, []);
   const row = document.body.all("a").find((link) => link.getAttribute("href") === "#/aliases/reviewer");
   assert.match(row.getAttribute("title"), /Sol High · Reviews/);
+});
+
+const { toolsetBody } = await load("pages/library-components/component-model.js");
+const savedToolset = {
+  prompts: ["p1", "p2"], skills: ["s"], mcps: ["m"], delegates: ["a"], approval: "full", skills_mode: "inline",
+  team: { models: ["x"], toolsets: ["t"], places: ["pl"], max_approval: "edit-auto" },
+  background: { auto_wake: 5, timeout_minutes: 30 },
+};
+const toolsetGroup = (label) => {
+  const group = panel().all("div").find((node) => node.getAttribute("role") === "group" && node.getAttribute("aria-label") === label);
+  assert.ok(group, `Missing group: ${label}`);
+  return group;
+};
+const teamSwitch = () => {
+  const toggle = panel().all("button").find((node) => node.getAttribute("role") === "switch");
+  assert.ok(toggle, "Missing team switch");
+  return toggle;
+};
+async function mountToolset(value = savedToolset) {
+  const puts = [];
+  api.putToolset = async (...args) => puts.push(args);
+  let tagReads = 0;
+  api.tags = async () => {
+    tagReads += 1;
+    return { tags: { prompt: { p1: ["docs"] } } };
+  };
+  const main = await mount(renderToolsets, {
+    prompts: { p1: { description: "House style" }, p2: {} },
+    toolsets: { dev: value },
+  }, ["dev"], {
+    catalog: { ...componentCatalog, presets: [
+      ...componentCatalog.presets, { id: "edit-auto-ask", label: "Auto edit, ask for the rest" }, { id: "full", label: "Full" },
+    ] },
+  });
+  assert.equal(tagReads, 1);
+  assert.ok(main.all("span").some((node) => node.getAttribute("title") === "Used by 1 aliases" && node.textContent === "1"));
+  return puts;
+}
+
+test("toolset editor round-trips team and background", async () => {
+  const puts = await mountToolset();
+  await submit();
+  assert.deepEqual(puts, [["dev", toolsetBody({ ...savedToolset, team: { ...savedToolset.team, enabled: true } })]]);
+  assert.equal(withClass(panel(), "editor-header").length, 1);
+  assert.equal(withClass(panel(), "peek-head")[0].hidden, true);
+  assert.ok(panel().all("a").some((link) => link.getAttribute("href") === "#/aliases/reviewer"));
+  await button("+ Add prompt").fire("click");
+  const menu = withClass(document.body, "search-menu")[0];
+  assert.match(menu.textContent, /# docs.*p1House style/);
+  await document.fire("keydown", keydown("Escape"));
+});
+
+test("toolset prompts reorder", async () => {
+  const puts = await mountToolset();
+  await panel().all("button").find((node) => node.getAttribute("aria-label") === "Move p1 down").fire("click");
+  await submit();
+  assert.deepEqual(puts[0][1].prompts, ["p2", "p1"]);
+  assert.match(panel().textContent, /joined in this order/);
+});
+
+test("toolset team switch reveals limits", async () => {
+  await mountToolset({});
+  const approval = toolsetGroup("Approval up to");
+  const hidden = (node) => Boolean(node && (node.hidden || hidden(node.parent)));
+  assert.equal(hidden(approval), true);
+  await teamSwitch().fire("click");
+  assert.equal(hidden(approval), false);
+});
+
+test("toolset default approval segmented", async () => {
+  const puts = await mountToolset();
+  await button("Read only", toolsetGroup("Default approval")).fire("click");
+  await submit();
+  assert.equal(puts[0][1].approval, "read-only");
+});
+
+test("toolset team without max_approval round-trips", async () => {
+  const { max_approval, ...team } = savedToolset.team;
+  const puts = await mountToolset({ ...savedToolset, team });
+  const group = toolsetGroup("Approval up to");
+  assert.equal(group.all("button").length, 6);
+  assert.equal(button("Default", group).getAttribute("aria-pressed"), "true");
+  await submit();
+  assert.deepEqual(puts[0][1].team, team);
 });
