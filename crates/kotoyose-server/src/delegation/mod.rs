@@ -36,6 +36,7 @@ use kotoyose_domain::{
     delegation::{Target, agent_cards},
 };
 use kotoyose_protocol::ChatCompletionRequest;
+use kotoyose_storage::{InteractionRecord, SessionRepository, StoragePool, sessions::meta};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -86,14 +87,29 @@ pub struct AgentCall {
 }
 
 /// 委譲サービス。`AppState` が 1 つ持つ。
-#[derive(Default)]
 pub struct Delegation {
+    sessions: Arc<SessionRepository>,
     grants: Mutex<HashMap<String, Arc<Grant>>>,
     book: Mutex<Book>,
     locks: Arc<Locks>,
 }
 
+impl Default for Delegation {
+    fn default() -> Self {
+        Self::new(Arc::new(SessionRepository::new(StoragePool::memory())))
+    }
+}
+
 impl Delegation {
+    pub(crate) fn new(sessions: Arc<SessionRepository>) -> Self {
+        Self {
+            sessions,
+            grants: Mutex::default(),
+            book: Mutex::default(),
+            locks: Arc::default(),
+        }
+    }
+
     /// 親 turn から決まる値で grant を発行する。委譲された子 turn には発行せず `None`。
     pub fn issue(&self, spec: GrantSpec) -> Option<Arc<Grant>> {
         self.issue_via(spec, GrantChannel::Loopback)
@@ -219,7 +235,10 @@ impl Delegation {
         task_id: &str,
         wait: Option<Duration>,
     ) -> Result<Value, ToolError> {
-        let task = self.find(caller, task_id)?;
+        let task = match self.find(caller, task_id).await? {
+            FoundTask::Live(task) => task,
+            FoundTask::Recorded(record) => return Ok(record),
+        };
         if let Some(wait) = wait {
             let _ = tokio::time::timeout(wait.min(STATUS_WAIT_MAX), task.wait()).await;
         }
@@ -228,7 +247,10 @@ impl Delegation {
 
     /// 子を取り消し、終了を待ってから状態を返す。終了済みの子は状態をそのまま返す。
     pub async fn cancel(&self, caller: &Caller, task_id: &str) -> Result<Value, ToolError> {
-        let task = self.find(caller, task_id)?;
+        let task = match self.find(caller, task_id).await? {
+            FoundTask::Live(task) => task,
+            FoundTask::Recorded(record) => return Ok(record),
+        };
         if task.is_running() {
             task.cancel_for(CancelReason::Tool);
             let _ = tokio::time::timeout(CANCEL_WAIT, task.wait()).await;
@@ -236,11 +258,27 @@ impl Delegation {
         Ok(task.snapshot())
     }
 
-    fn find(&self, caller: &Caller, task_id: &str) -> Result<Arc<Task>, ToolError> {
-        self.book
-            .lock()
-            .unwrap()
-            .find(&caller.scope(), task_id)
+    fn find_live(&self, scope: &Scope, task_id: &str) -> Option<Arc<Task>> {
+        self.book.lock().unwrap().find(scope, task_id)
+    }
+
+    /// 台帳の保持期間を過ぎた子は、同じ主体の終了済み記録から復元する。
+    async fn find(&self, caller: &Caller, task_id: &str) -> Result<FoundTask, ToolError> {
+        let scope = caller.scope();
+        if let Some(task) = self.find_live(&scope, task_id) {
+            return Ok(FoundTask::Live(task));
+        }
+        let record = self
+            .sessions
+            .find_delegation(task_id)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "reading a delegation record failed");
+                ToolError("The task status is unavailable right now".into())
+            })?;
+        record
+            .filter(|record| record_matches(&scope, record) && record.status != "in_progress")
+            .map(|record| FoundTask::Recorded(snapshot_from_record(&record)))
             .ok_or_else(|| ToolError("Unknown task".into()))
     }
 
@@ -283,7 +321,9 @@ impl Delegation {
             Some(cwd) => Some(checked_cwd(&resolved, cwd).await?),
             None => None,
         };
-        let (conversation_key, existing) = self.conversation(caller, &call)?;
+        let (conversation_key, existing) = self
+            .conversation(caller, call.conversation_id.as_deref())
+            .await?;
         let body = child_body(&resolved, &call, cwd.clone())?;
         let guard = if worktree.is_none() {
             Some(self.lock_workspaces(&resolved, cwd.as_deref()).await?)
@@ -347,14 +387,34 @@ impl Delegation {
     }
 
     /// 新しい子の会話キーか、同じ主体が作った会話の継続。他の主体の会話は存在しないものとして扱う。
-    fn conversation(&self, caller: &Caller, call: &AgentCall) -> Result<(String, bool), ToolError> {
-        let Some(key) = &call.conversation_id else {
+    async fn conversation(
+        &self,
+        caller: &Caller,
+        conversation_id: Option<&str>,
+    ) -> Result<(String, bool), ToolError> {
+        let Some(key) = conversation_id else {
             return Ok((format!("delegate-{}", uuid::Uuid::new_v4().simple()), false));
         };
-        let book = self.book.lock().unwrap();
-        match book.conversation_owner(key) {
-            Some(owner) if *owner == caller.scope() => Ok((key.clone(), true)),
-            _ => Err(ToolError("Unknown conversation".into())),
+        let scope = caller.scope();
+        let known = self.book.lock().unwrap().conversation_owner(key).cloned();
+        let matches = match known {
+            Some(owner) => owner == scope,
+            None => self
+                .sessions
+                .first_conversation_interaction(caller.owner(), key)
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "reading a child conversation failed");
+                    ToolError("The conversation is unavailable right now".into())
+                })?
+                .is_some_and(|record| {
+                    record.metadata[meta::TASK_ID].is_string() && record_matches(&scope, &record)
+                }),
+        };
+        if matches {
+            Ok((key.to_owned(), true))
+        } else {
+            Err(ToolError("Unknown conversation".into()))
         }
     }
 
@@ -381,6 +441,62 @@ impl Delegation {
             ))
         })
     }
+}
+
+enum FoundTask {
+    Live(Arc<Task>),
+    Recorded(Value),
+}
+
+/// 同じ owner でも API キーと親会話では委譲の主体が異なる。
+fn record_matches(scope: &Scope, record: &InteractionRecord) -> bool {
+    let owner = record.api_key_name.as_deref();
+    let kind = record.metadata[meta::SCOPE].as_str();
+    match scope {
+        Scope::Conversation { owner: name, key } => {
+            owner == Some(name)
+                && kind == Some("grant")
+                && record.metadata["parent_conversation_key"].as_str() == Some(key)
+        }
+        Scope::Key(name) => owner == Some(name) && kind == Some("api_key"),
+    }
+}
+
+/// 終了済みの interaction を台帳と同じ応答形式へ戻す。
+pub(crate) fn snapshot_from_record(record: &InteractionRecord) -> Value {
+    let restart = (record.error_message.as_deref() == Some("server restarted during turn"))
+        .then(|| CancelReason::HostRestart.text());
+    let cancelled = record.metadata[meta::CANCEL_REASON]
+        .as_str()
+        .or(restart.as_deref());
+    let status = match record.status.as_str() {
+        "completed" => TaskStatus::Completed,
+        _ if cancelled.is_some() => TaskStatus::Cancelled,
+        _ => TaskStatus::Failed,
+    };
+    let mut value = json!({
+        "task_id": record.metadata[meta::TASK_ID],
+        "conversation_id": record.conversation_key,
+        "status": status,
+    });
+    if status == TaskStatus::Completed {
+        value["text"] = json!(record.response.as_deref().unwrap_or_default());
+    } else if let Some(error) = cancelled.or(record.error_message.as_deref()) {
+        value["error"] = json!(error);
+    }
+    if let Some(usage) = record.metadata.get("delegation_usage") {
+        value["usage"] = usage.clone();
+    }
+    if let Some(worktree) = record
+        .metadata
+        .get(meta::WORKTREE)
+        .and_then(Value::as_object)
+    {
+        let mut worktree = worktree.clone();
+        worktree.entry("changed").or_insert(Value::Null);
+        value["worktree"] = Value::Object(worktree);
+    }
+    value
 }
 
 /// 子マシンで cwd が決まらないときの排他の鍵。
@@ -480,12 +596,11 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
                         return Err(error);
                     }
                 }
-                if let (Some(child), TurnOrigin::Delegated(from)) =
-                    (worktree.child(), &start.origin)
-                {
-                    start.origin = TurnOrigin::DelegatedChildWorktree {
-                        from: from.clone(),
-                        child: child.to_owned(),
+                if let TurnOrigin::Delegated(from) = start.origin {
+                    start.origin = TurnOrigin::DelegatedWorktree {
+                        from,
+                        child: worktree.child().map(str::to_owned),
+                        worktree: worktree.record(),
                     };
                 }
                 start.body.cwd = Some(cwd);
@@ -538,11 +653,47 @@ async fn follow(
         None => None,
     };
     drop(guard);
-    task.finish(outcome, worktree);
-    let status = task
-        .with_ended(|ended| ended.status)
-        .unwrap_or(TaskStatus::Failed);
+    let ended = task.end_result(outcome, worktree);
+    persist_child_result(
+        &state.sessions,
+        turn.meta.interaction_id,
+        ended.worktree.as_ref(),
+        ended.reason.as_ref(),
+        ended.usage.as_ref(),
+    )
+    .await;
+    let status = ended.status;
+    task.publish_end(ended);
     mirror.finished(status, &followed);
+}
+
+/// 再起動後も終了理由・使用量・worktree を同じ形で返せるようにする。
+async fn persist_child_result(
+    sessions: &SessionRepository,
+    id: i64,
+    worktree: Option<&Value>,
+    reason: Option<&CancelReason>,
+    usage: Option<&crate::turns::TurnUsage>,
+) {
+    let mut patch = serde_json::Map::new();
+    if let Some(worktree) = worktree {
+        patch.insert(meta::WORKTREE.into(), worktree.clone());
+    }
+    if let Some(reason) = reason {
+        patch.insert(meta::CANCEL_REASON.into(), json!(reason.text()));
+    }
+    if let Some(usage) = usage {
+        patch.insert("delegation_usage".into(), json!(usage));
+    }
+    if !patch.is_empty() {
+        merge_child_metadata(sessions, id, &Value::Object(patch)).await;
+    }
+}
+
+async fn merge_child_metadata(sessions: &SessionRepository, id: i64, patch: &Value) {
+    if let Err(error) = sessions.merge_interaction_metadata(id, patch).await {
+        tracing::error!(interaction_id = id, %error, "recording delegation metadata failed");
+    }
 }
 
 /// 同期呼び出しが途中で破棄されたとき、子を取り消す。
@@ -566,6 +717,175 @@ impl Drop for CancelOnDrop {
 mod tests {
     use super::*;
     use crate::routes::chat_turn::TurnOrigin;
+
+    async fn recorded_child(scope: &str, error: Option<&str>) -> Delegation {
+        let sessions = Arc::new(SessionRepository::new(StoragePool::memory()));
+        let id = sessions
+            .record_received(InteractionRecord {
+                conversation_key: Some("delegate-child".into()),
+                api_key_name: Some("alice".into()),
+                metadata: json!({
+                    "agent_origin": "subagent",
+                    "parent_conversation_key": "api-key:alice",
+                    (meta::TASK_ID): "recorded-task",
+                    (meta::SCOPE): scope,
+                    (meta::MODE): "async"
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        if let Some(error) = error {
+            sessions.record_failed(id, error).await.unwrap();
+        } else {
+            sessions
+                .record_completed(id, "result", None, None)
+                .await
+                .unwrap();
+        }
+        Delegation::new(sessions)
+    }
+
+    fn recorded_parent(service: &Delegation, owner: &str) -> Caller {
+        Caller::Grant(
+            service
+                .issue(GrantSpec {
+                    owner: owner.into(),
+                    policy: None,
+                    parent_alias: "boss".into(),
+                    parent_conversation_key: "api-key:alice".into(),
+                    approvals: false,
+                    parent_compose: None,
+                    origin: TurnOrigin::Direct,
+                })
+                .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn status_falls_back_to_the_record_after_the_book_forgot_the_task() {
+        let service = recorded_child("grant", None).await;
+        let caller = recorded_parent(&service, "alice");
+        let status = service
+            .status(&caller, "recorded-task", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            json!({
+                "task_id": "recorded-task", "conversation_id": "delegate-child",
+                "status": "completed", "text": "result"
+            })
+        );
+        assert_eq!(
+            service.cancel(&caller, "recorded-task").await.unwrap(),
+            status
+        );
+    }
+
+    #[tokio::test]
+    async fn a_restart_failure_reads_as_cancelled_with_a_reason() {
+        let service = recorded_child("grant", Some("server restarted during turn")).await;
+        let caller = recorded_parent(&service, "alice");
+        let status = service
+            .status(&caller, "recorded-task", None)
+            .await
+            .unwrap();
+        assert_eq!(status["status"], "cancelled");
+        assert_eq!(status["error"], CancelReason::HostRestart.text());
+    }
+
+    #[tokio::test]
+    async fn db_fallback_keeps_api_key_and_conversation_scopes_apart() {
+        for scope in ["grant", "api_key"] {
+            let service = recorded_child(scope, None).await;
+            let grant = recorded_parent(&service, "alice");
+            let key = Caller::ApiKey {
+                name: "alice".into(),
+                policy: Default::default(),
+            };
+            let (allowed, denied) = if scope == "grant" {
+                (grant, key)
+            } else {
+                (key, grant)
+            };
+            assert_eq!(
+                service
+                    .status(&denied, "recorded-task", None)
+                    .await
+                    .unwrap_err()
+                    .0,
+                "Unknown task"
+            );
+            assert_eq!(
+                service
+                    .cancel(&denied, "recorded-task")
+                    .await
+                    .unwrap_err()
+                    .0,
+                "Unknown task"
+            );
+            assert_eq!(
+                service
+                    .status(&allowed, "recorded-task", None)
+                    .await
+                    .unwrap()["status"],
+                "completed"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_child_conversation_can_be_continued_after_a_restart() {
+        let service = recorded_child("grant", None).await;
+        let key = Some("delegate-child");
+        assert_eq!(
+            service
+                .conversation(&recorded_parent(&service, "alice"), key)
+                .await
+                .unwrap(),
+            ("delegate-child".into(), true)
+        );
+        assert_eq!(
+            service
+                .conversation(&recorded_parent(&service, "bob"), key)
+                .await
+                .unwrap_err()
+                .0,
+            "Unknown conversation"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_worktree_child_leaves_its_worktree_in_the_record() {
+        let service = recorded_child("grant", Some("stopped")).await;
+        let id = service
+            .sessions
+            .find_delegation("recorded-task")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let worktree =
+            json!({"path": "/tmp/child", "branch": "child-branch", "base": "abc", "changed": true});
+        persist_child_result(
+            &service.sessions,
+            id,
+            Some(&worktree),
+            Some(&CancelReason::Tool),
+            None,
+        )
+        .await;
+        let row = service.sessions.find_by_id(id).await.unwrap().unwrap();
+        assert_eq!(row.metadata[meta::WORKTREE], worktree);
+        let status = service
+            .status(&recorded_parent(&service, "alice"), "recorded-task", None)
+            .await
+            .unwrap();
+        assert_eq!(status["worktree"], worktree);
+        assert_eq!(status["status"], "cancelled");
+        assert_eq!(status["error"], CancelReason::Tool.text());
+    }
 
     fn grant(service: &Delegation) -> Arc<Grant> {
         service
@@ -606,8 +926,8 @@ mod tests {
         assert!(task.is_running());
         assert!(
             service
-                .find(&Caller::Grant(grant(&service)), &task.id)
-                .is_ok()
+                .find_live(&Caller::Grant(grant(&service)).scope(), &task.id)
+                .is_some()
         );
     }
 
@@ -643,7 +963,11 @@ mod tests {
                     origin: TurnOrigin::Direct,
                 })
                 .unwrap();
-            assert!(service.find(&Caller::Grant(other), &task.id).is_err());
+            assert!(
+                service
+                    .find_live(&Caller::Grant(other).scope(), &task.id)
+                    .is_none()
+            );
         }
     }
 

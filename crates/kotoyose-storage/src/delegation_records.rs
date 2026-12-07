@@ -80,6 +80,40 @@ impl SessionRepository {
         }
     }
 
+    /// 指定主体の会話の起点を返す。後続ターンの metadata は所有権の判定に使わない。
+    pub async fn first_conversation_interaction(
+        &self,
+        owner: &str,
+        key: &str,
+    ) -> Result<Option<InteractionRecord>> {
+        if let Some(pool) = self.storage().postgres() {
+            let row: Option<(Value,)> = sqlx::query_as(
+                "SELECT to_jsonb(i) FROM kotoyose.interactions i
+                 WHERE api_key_name = $1 AND conversation_key = $2 AND deleted_at IS NULL
+                 ORDER BY received_at, id LIMIT 1",
+            )
+            .bind(owner)
+            .bind(key)
+            .fetch_optional(pool)
+            .await?;
+            row.map(|(value,)| decode_interaction(value)).transpose()
+        } else {
+            Ok(self
+                .memory
+                .lock()
+                .map_err(|_| StorageError::Lock)?
+                .interactions
+                .iter()
+                .filter(|row| {
+                    row.api_key_name.as_deref() == Some(owner)
+                        && row.conversation_key.as_deref() == Some(key)
+                        && row.deleted_at.is_none()
+                })
+                .min_by_key(|row| (row.received_at, row.id))
+                .cloned())
+        }
+    }
+
     /// 指定した task の未配送行だけに時刻を書き、更新件数を返す。
     pub async fn mark_delegations_delivered(
         &self,
@@ -269,8 +303,11 @@ impl SessionRepository {
         let mut memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
         let mut updated = 0;
         for row in &mut memory.interactions {
-            if matches(row) && row.metadata.get(meta::DELIVERED_AT).is_none() {
-                row.metadata[meta::DELIVERED_AT] = json!(at);
+            if matches(row)
+                && let Some(metadata) = row.metadata.as_object_mut()
+                && !metadata.contains_key(meta::DELIVERED_AT)
+            {
+                metadata.insert(meta::DELIVERED_AT.into(), json!(at));
                 updated += 1;
             }
         }

@@ -168,7 +168,17 @@ impl Worktree {
         }
     }
 
+    /// 終了処理前に保存できる、作成済み worktree の情報。
+    pub(super) fn record(&self) -> Value {
+        let mut value = json!({
+            "path": self.created.path, "branch": self.created.branch, "base": self.created.base,
+        });
+        kotoyose_runtime::redact::redact_value(&mut value, &[]);
+        value
+    }
+
     pub async fn finish(self, state: &AppState) -> Value {
+        let mut value = self.record();
         let created = self.created;
         let result: Result<Finished, ToolError> = match self.machine {
             Machine::Host => {
@@ -194,8 +204,6 @@ impl Worktree {
                 .await
             }
         };
-        let mut value =
-            json!({ "path": created.path, "branch": created.branch, "base": created.base });
         match result {
             Ok(finished) => {
                 value["changed"] = json!(finished.changed);

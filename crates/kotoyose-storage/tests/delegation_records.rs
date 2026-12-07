@@ -14,8 +14,9 @@ async fn each_backend(test: impl AsyncFn(SessionRepository, String)) {
         init_schema(&pool).await.unwrap();
         let owner = uuid::Uuid::new_v4().to_string();
         test(SessionRepository::new(pool.clone()), owner.clone()).await;
-        sqlx::query("DELETE FROM kotoyose.interactions WHERE api_key_name = $1")
-            .bind(owner)
+        sqlx::query("DELETE FROM kotoyose.interactions WHERE api_key_name IN ($1, $2)")
+            .bind(&owner)
+            .bind(format!("{owner}-other"))
             .execute(&pool)
             .await
             .unwrap();
@@ -209,6 +210,62 @@ async fn children_of_returns_only_that_parents_children_newest_first() {
         assert_eq!(
             repo.children_of(&owner, "parent", 1).await.unwrap()[0].id,
             newer
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn child_queries_exclude_other_owners_and_deleted_rows() {
+    each_backend(async |repo, owner| {
+        // 別の会話キーで記録して、対象の子だけを論理削除する。
+        let deleted = repo
+            .record_received(InteractionRecord {
+                api_key_name: Some(owner.clone()),
+                conversation_key: Some("deleted-child".into()),
+                metadata: child("parent"),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        repo.record_completed(deleted, "result", None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.soft_delete_session("deleted-child", None, None, Some(&owner))
+                .await
+                .unwrap(),
+            1
+        );
+        insert(&repo, &format!("{owner}-other"), child("parent"), true).await;
+        let since = Utc::now() - Duration::days(7);
+        let old = repo
+            .record_received(InteractionRecord {
+                api_key_name: Some(owner.clone()),
+                conversation_key: Some("old-child".into()),
+                received_at: since - Duration::seconds(1),
+                metadata: child("parent"),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        repo.record_completed(old, "result", None, None)
+            .await
+            .unwrap();
+        let expected = insert(&repo, &owner, child("parent"), true).await;
+
+        let undelivered = repo
+            .undelivered_async_children(&owner, since)
+            .await
+            .unwrap();
+        assert_eq!(
+            undelivered.iter().map(|row| row.id).collect::<Vec<_>>(),
+            [expected]
+        );
+        let children = repo.children_of(&owner, "parent", 10).await.unwrap();
+        assert_eq!(
+            children.iter().map(|row| row.id).collect::<Vec<_>>(),
+            [expected, old]
         );
     })
     .await;

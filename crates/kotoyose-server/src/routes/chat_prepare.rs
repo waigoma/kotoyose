@@ -83,7 +83,7 @@ pub(super) async fn prepare_candidate(
     };
     let verified_child_worktree = matches!(
         (&execution.origin, &alias.place),
-        (super::chat_turn::TurnOrigin::DelegatedChildWorktree { child, .. }, Placement::Child(target)) if child == target
+        (super::chat_turn::TurnOrigin::DelegatedWorktree { child: Some(child), .. }, Placement::Child(target)) if child == target
     );
     let cwd = if verified_child_worktree {
         body.cwd.clone()

@@ -16,10 +16,11 @@ use std::sync::Arc;
 pub enum TurnOrigin {
     Direct,
     Delegated(DelegatedFrom),
-    /// Child が実パスを検証して返した worktree から始める。
-    DelegatedChildWorktree {
+    /// 作成済み worktree から始め、Child 上の場合は実パスを検証したマシンも保持する。
+    DelegatedWorktree {
         from: DelegatedFrom,
-        child: String,
+        child: Option<String>,
+        worktree: Value,
     },
 }
 
@@ -42,7 +43,7 @@ impl TurnOrigin {
     pub(crate) fn delegated_from(&self) -> Option<&DelegatedFrom> {
         match self {
             Self::Direct => None,
-            Self::Delegated(from) | Self::DelegatedChildWorktree { from, .. } => Some(from),
+            Self::Delegated(from) | Self::DelegatedWorktree { from, .. } => Some(from),
         }
     }
 
@@ -51,7 +52,7 @@ impl TurnOrigin {
         use kotoyose_storage::sessions::meta;
 
         self.delegated_from().map(|from| {
-            json!({
+            let mut metadata = json!({
                 "agent_origin": "subagent",
                 "parent_conversation_key": from.parent_conversation_key,
                 "parent_turn_id": from.parent_turn_id,
@@ -59,7 +60,11 @@ impl TurnOrigin {
                 (meta::TASK_ID): from.task_id,
                 (meta::MODE): from.mode,
                 (meta::SCOPE): from.scope,
-            })
+            });
+            if let Self::DelegatedWorktree { worktree, .. } = self {
+                metadata[meta::WORKTREE] = worktree.clone();
+            }
+            metadata
         })
     }
 }

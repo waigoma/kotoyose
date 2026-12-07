@@ -208,8 +208,12 @@ impl Task {
         self.ended.lock().unwrap().is_none()
     }
 
-    /// 終了結果を記録して待っている呼び出しを起こす。取り消し要求後の失敗は取り消しとして扱う。
-    pub(super) fn finish(&self, outcome: crate::turns::TurnOutcome, worktree: Option<Value>) {
+    /// 取り消し要求後の失敗は取り消しとして扱う。永続化と応答には同じ終了結果を使う。
+    pub(super) fn end_result(
+        &self,
+        outcome: crate::turns::TurnOutcome,
+        worktree: Option<Value>,
+    ) -> Ended {
         let cancellation = self.cancellation.lock().unwrap();
         let status = match outcome.status {
             crate::turns::Status::Completed => TaskStatus::Completed,
@@ -220,7 +224,7 @@ impl Task {
             Cancellation::Reason(reason) if status == TaskStatus::Cancelled => Some(reason.clone()),
             _ => None,
         };
-        *self.ended.lock().unwrap() = Some(Ended {
+        Ended {
             status,
             text: outcome.text,
             error: outcome.error,
@@ -228,8 +232,18 @@ impl Task {
             usage: outcome.usage,
             worktree,
             at: Instant::now(),
-        });
+        }
+    }
+
+    /// 保存を試みたあとに終了結果を公開し、待機中の呼び出しを起こす。
+    pub(super) fn publish_end(&self, ended: Ended) {
+        *self.ended.lock().unwrap() = Some(ended);
         self.done.send_replace(true);
+    }
+
+    #[cfg(test)]
+    pub(super) fn finish(&self, outcome: crate::turns::TurnOutcome, worktree: Option<Value>) {
+        self.publish_end(self.end_result(outcome, worktree));
     }
 
     /// 終了するまで待つ。終了済みなら直ちに返る。
