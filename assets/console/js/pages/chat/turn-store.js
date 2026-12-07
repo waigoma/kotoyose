@@ -27,6 +27,7 @@ export { TURN_STATUS, TURN_STATUS_META, isLiveTurnStatus };
 const entries = new Map();
 const conversationListeners = new Map();
 const statusListeners = new Set();
+const completedTurnListeners = new Set();
 let openConversationKey = null;
 let lastStatusSnapshot = new Map();
 let unwatchVisibility = null;
@@ -279,6 +280,13 @@ function seedEntryFromTurn(item) {
   if (visible && item.turn_id) {
     notifications.markTurnRead(item.turn_id);
   }
+  if (key === openConversationKey) {
+    // 完了済みで SSE を購読しないターンは空本文で emitAll せず、履歴の再読込を依頼する。
+    for (const listener of [...completedTurnListeners]) {
+      listener(key, item);
+    }
+    return;
+  }
   const seen = visible || (item.turn_id ? notifications.isTurnRead(item.turn_id) : false);
   const resolvedStatus = normalizedStatus === TURN_STATUS.COMPLETED && !seen
     ? TURN_STATUS.DONE_UNREAD
@@ -292,11 +300,14 @@ function seedEntryFromTurn(item) {
     model: item.model ?? null,
     startedAt: item.started_at ?? Date.now(),
   });
+  record._unstreamed = true;
   applyTurnListItem(record, item);
   record.finishedAt = Date.now();
   const unread = normalizedStatus !== TURN_STATUS.STOPPED && !seen;
-  entries.set(key, createEntry(record, { unread }));
-  emitAll(key);
+  const entry = createEntry(record, { unread });
+  syncCompletionSeq(entry);
+  entries.set(key, entry);
+  emitStatusIfChanged();
 }
 
 export const turnStore = {
@@ -488,6 +499,11 @@ export const turnStore = {
     return () => { statusListeners.delete(listener); };
   },
 
+  onCompletedTurn(listener) {
+    completedTurnListeners.add(listener);
+    return () => { completedTurnListeners.delete(listener); };
+  },
+
   setOpenConversation(conversationKey) {
     openConversationKey = conversationKey || null;
     if (unwatchVisibility) {
@@ -552,6 +568,7 @@ export const turnStore = {
     entries.clear();
     conversationListeners.clear();
     statusListeners.clear();
+    completedTurnListeners.clear();
     openConversationKey = null;
     lastStatusSnapshot = new Map();
     completionSeq = 0;

@@ -306,7 +306,7 @@ export function mountStream(chat) {
   }
 
   function renderRecord(conversationKey, record) {
-    if (!chat.isAlive() || chat.conversationKey !== conversationKey || !record) return;
+    if (!chat.isAlive() || chat.conversationKey !== conversationKey || !record || record._unstreamed) return;
     if (chat.pendingHandoff === conversationKey && (!isLiveTurnStatus(record.status) || (record.turnId && chat.handoff?.kind !== "rewind"))) {
       chat.pendingHandoff = null;
       void api.sessionDetail(conversationKey).then((detail) => {
