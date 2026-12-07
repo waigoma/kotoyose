@@ -183,11 +183,27 @@ pub async fn run(
     #[cfg(target_os = "linux")]
     crate::update_linux::finish_running();
     state.update.restore_error(&home);
+    let relay = match crate::delegation_relay::Listener::start().await {
+        Ok(listener) => Some(listener),
+        Err(error) => {
+            tracing::warn!(%error, "delegation loopback listener unavailable");
+            None
+        }
+    };
+    let executable = crate::child_app_executable()?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("invalid child executable path"))?;
+    let executable = executable
+        .strip_suffix(" (deleted)")
+        .map(str::to_owned)
+        .unwrap_or(executable);
+    let _ = kotoyose_runtime::mcp_bridge::set_bridge_command(vec![executable, "mcp-bridge".into()]);
     let mut server = None::<web::Server>;
     let exit = 'desktop: loop {
         let (stop, mut stopping) = watch::channel(false);
         let link_task = async {
-            let result = crate::run(&home, &mut stopping, &state).await;
+            let result = crate::run(&home, &mut stopping, &state, relay.as_ref()).await;
             if let Err(error) = &result
                 && !matches!(state.status().connection, Connection::Stopped)
             {

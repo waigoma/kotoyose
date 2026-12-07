@@ -1,9 +1,16 @@
 import { api } from "../core/api.js";
 
-/** The picker's listing of one folder of a place: FolderListResult mapped to `{ current, parent, entries }`. */
 export function placeFolderLoader(place) {
+  return folderLoader((path) => api.placeFolders(place, path));
+}
+
+export function childHomeFolderLoader(name) {
+  return folderLoader((path) => api.childHomeFolders(name, path));
+}
+
+function folderLoader(listFolders) {
   return async (path) => {
-    const listing = await api.placeFolders(place, path || null);
+    const listing = await listFolders(path || null);
     return {
       current: listing.path ?? null,
       parent: listing.parent ?? null,

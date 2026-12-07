@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 kotoyose-domain = { path = "../kotoyose-domain" }
 kotoyose-protocol = { path = "../kotoyose-protocol" }
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
 tokio-stream.workspace = true
 futures-util.workspace = true
 async-stream.workspace = true
@@ -37,4 +37,5 @@ regex.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+axum.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

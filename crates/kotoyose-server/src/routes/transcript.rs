@@ -1,7 +1,7 @@
 //! ターンのイベントを配信と並行して保存する。
 use crate::state::AppState;
 use futures_util::StreamExt;
-use kotoyose_domain::TurnEvent;
+use kotoyose_domain::{TurnEvent, turn_metrics::TurnMetrics};
 use kotoyose_runtime::TurnStream;
 use kotoyose_storage::{
     InteractionEventRow, InteractionRecord, SessionRecord, SessionRepository, StorageError,
@@ -91,9 +91,11 @@ async fn write_events(
 }
 
 pub(super) struct RecordedRoute {
+    pub reference: kotoyose_runtime::TurnReference,
     pub cache_key: String,
     pub provider: Option<String>,
     pub model: String,
+    pub target: Option<serde_json::Value>,
 }
 
 async fn persist(
@@ -102,7 +104,7 @@ async fn persist(
     cache_key: String,
     resolved: Option<Arc<OnceLock<RecordedRoute>>>,
     mut queue: mpsc::UnboundedReceiver<Write>,
-) -> Result<(), StorageError> {
+) -> Result<Option<TurnMetrics>, StorageError> {
     let first = queue.recv().await;
     let id = match record.id {
         0 => state.sessions.record_received(record.clone()).await?,
@@ -113,11 +115,13 @@ async fn persist(
         let (cache_key, provider, model) = match route {
             Some(route) => {
                 if let Some(provider) = &route.provider
-                    && (record.provider.as_ref() != Some(provider) || record.model != route.model)
+                    && (record.provider.as_ref() != Some(provider)
+                        || record.model != route.model
+                        || route.target.is_some())
                 {
                     state
                         .sessions
-                        .record_route(id, provider, &route.model)
+                        .record_route_with_target(id, provider, &route.model, route.target.as_ref())
                         .await?;
                 }
                 (
@@ -128,7 +132,7 @@ async fn persist(
             }
             None => (cache_key, record.provider, record.model),
         };
-        match write_events(&state.sessions, id, queue, first).await? {
+        let metrics = match write_events(&state.sessions, id, queue, first).await? {
             Outcome::Completed {
                 text,
                 tokens,
@@ -150,23 +154,28 @@ async fn persist(
                 }
                 state
                     .sessions
-                    .record_completed_with_runtime(
+                    .record_live_completion_with_reference(
                         id,
                         &text,
                         tokens.0,
                         tokens.1,
-                        runtime_session_id.as_deref(),
+                        kotoyose_storage::RuntimeCompletion {
+                            session_id: runtime_session_id.as_deref(),
+                            turn_ref: route
+                                .and_then(|route| route.reference.get())
+                                .map(String::as_str),
+                        },
                     )
-                    .await?;
+                    .await?
             }
             Outcome::Failed(message, finished_at) => {
                 state
                     .sessions
                     .record_failed_at(id, &message, finished_at)
-                    .await?;
+                    .await?
             }
-        }
-        Ok(())
+        };
+        Ok(metrics)
     }
     .await;
     if result.is_err()
@@ -194,15 +203,6 @@ impl Drop for ApprovalOwners {
     }
 }
 
-pub(super) fn recorded_stream(
-    state: Arc<AppState>,
-    stream: TurnStream,
-    record: InteractionRecord,
-    cache_key: String,
-) -> TurnStream {
-    record_stream(state, stream, record, cache_key, None, None)
-}
-
 pub(super) fn record_stream(
     state: Arc<AppState>,
     stream: TurnStream,
@@ -220,13 +220,21 @@ pub(super) fn record_stream(
     }
     let (send, queue) = mpsc::unbounded_channel();
     let writer_state = state.clone();
+    let writer_live = live.clone();
     // 受信側が順序と最終状態を管理する。body の破棄時は送信側が閉じ、残りを保存する。
     let mut writer = tokio::spawn(async move {
-        let result = persist(&writer_state, record, cache_key, resolved, queue).await;
-        if let Err(error) = &result {
-            tracing::error!(%error, "turn persistence failed");
+        match persist(&writer_state, record, cache_key, resolved, queue).await {
+            Ok(metrics) => {
+                if let (Some(turn), Some(metrics)) = (writer_live, metrics) {
+                    let _ = turn.metrics.set(metrics);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                tracing::error!(%error, "turn persistence failed");
+                Err(error)
+            }
         }
-        result
     });
     Box::pin(async_stream::stream! {
         let mut approvals = ApprovalOwners { state, ids: Vec::new() };
@@ -335,11 +343,13 @@ mod tests {
             .await
             .unwrap();
         let id = record.id;
-        let mut stream = recorded_stream(
+        let mut stream = record_stream(
             state.clone(),
             Box::pin(futures_util::stream::empty()),
             record,
             String::new(),
+            None,
+            None,
         );
         assert!(
             matches!(stream.next().await, Some(TurnEvent::Error { code, .. }) if code == "incomplete_stream")

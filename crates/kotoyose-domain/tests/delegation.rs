@@ -34,7 +34,7 @@ fn request() -> ComposeRequest {
         model: "codex/example".into(),
         effort: None,
         toolset: Some("coding".into()),
-        place: "local".into(),
+        place: Some("local".into()),
         approval: None,
     }
 }
@@ -66,12 +66,23 @@ fn toolset_team_round_trips_and_compose_copies_it() {
         config
     );
     assert_eq!(
-        serde_json::to_value(team_card(&config, &team)).unwrap(),
+        serde_json::to_value(team_card(
+            &config,
+            &team,
+            vec![TeamPlace {
+                name: "local".into(),
+                on: Machine::Host,
+                default: true,
+                usable: true,
+                note: None
+            }]
+        ))
+        .unwrap(),
         json!({
             "models": [{"model_ref":"codex/example", "label":"example", "cost":1,
                 "efforts":["none","minimal","low","medium","high","xhigh"]}],
             "toolsets": [{"name":"coding"}],
-            "places": [{"name":"local", "on":"host"}],
+            "places": [{"name":"local", "on":"host", "default":true, "usable":true, "note":null}],
             "max_approval":"edit-auto-ask"
         })
     );
@@ -140,30 +151,30 @@ fn check_compose_defaults_approval_from_toolset_then_default() {
     let frame = config.toolsets["coding"].team.as_ref().unwrap();
     let mut request = request();
     assert_eq!(
-        check_compose(&config, frame, &request),
+        check_compose(&config, frame, &request, "local"),
         Ok(PresetId::ReadOnly)
     );
     request.toolset = None;
     assert_eq!(
-        check_compose(&config, frame, &request),
+        check_compose(&config, frame, &request, "local"),
         Ok(PresetId::EditAutoAsk)
     );
     request.model = "outside".into();
     assert_eq!(
-        check_compose(&config, frame, &request),
-        Err("model \"outside\" is outside the team frame".into())
+        check_compose(&config, frame, &request, "local"),
+        Err("model \"outside\" is outside the team frame (allowed: codex/example)".into())
     );
     request.model = "codex/example".into();
     request.toolset = Some("outside".into());
     assert_eq!(
-        check_compose(&config, frame, &request),
-        Err("toolset \"outside\" is outside the team frame".into())
+        check_compose(&config, frame, &request, "local"),
+        Err("toolset \"outside\" is outside the team frame (allowed: coding)".into())
     );
     request.toolset = None;
-    request.place = "outside".into();
+    request.place = Some("outside".into());
     assert_eq!(
-        check_compose(&config, frame, &request),
-        Err("place \"outside\" is outside the team frame".into())
+        check_compose(&config, frame, &request, "local"),
+        Err("place \"outside\" is outside the team frame (allowed: local)".into())
     );
 }
 
@@ -175,7 +186,7 @@ fn check_compose_rejects_approval_above_frame() {
     let mut request = request();
     request.approval = Some(PresetId::EditAuto);
     assert_eq!(
-        check_compose(&config, &frame, &request),
+        check_compose(&config, &frame, &request, "local"),
         Err("approval \"edit-auto\" is above the team limit \"read-only\"".into())
     );
 }
@@ -189,14 +200,14 @@ fn check_compose_rejects_auto_preset_under_ask_limit() {
     let mut request = request();
     request.approval = Some(PresetId::EditAutoAsk);
     assert_eq!(
-        check_compose(&config, &frame, &request),
+        check_compose(&config, &frame, &request, "local"),
         Err("approval \"edit-auto-ask\" is above the team limit \"ask-all\"".into())
     );
     // edit-auto はコマンドを拒否するので、edit-auto-ask の上限に収まる。
     frame.max_approval = PresetId::EditAutoAsk;
     request.approval = Some(PresetId::EditAuto);
     assert_eq!(
-        check_compose(&config, &frame, &request),
+        check_compose(&config, &frame, &request, "local"),
         Ok(PresetId::EditAuto)
     );
 }
@@ -266,7 +277,7 @@ fn model_efforts_come_from_the_override_before_the_driver() {
     );
     let frame = config.toolsets["coding"].team.as_ref().unwrap();
     assert_eq!(
-        serde_json::to_value(team_card(&config, frame)).unwrap()["models"][0]["efforts"],
+        serde_json::to_value(team_card(&config, frame, vec![])).unwrap()["models"][0]["efforts"],
         json!(["high", "low"])
     );
     assert_eq!(effort_choices(&config, "codex/example"), ["high", "low"]);
@@ -281,12 +292,15 @@ fn check_compose_accepts_a_request_at_the_frame_limit() {
     for preset in [PresetId::EditAutoAsk, PresetId::AskAll, PresetId::ReadOnly] {
         frame.max_approval = preset;
         request.approval = Some(preset);
-        assert_eq!(check_compose(&config, &frame, &request), Ok(preset));
+        assert_eq!(
+            check_compose(&config, &frame, &request, "local"),
+            Ok(preset)
+        );
     }
     // 同じ ceiling でも、上限より多くの分類を自動で許すプリセットは選べない。
     frame.max_approval = PresetId::AskAll;
     request.approval = Some(PresetId::EditAutoAsk);
-    assert!(check_compose(&config, &frame, &request).is_err());
+    assert!(check_compose(&config, &frame, &request, "local").is_err());
 }
 
 #[test]
@@ -318,4 +332,24 @@ fn client_targets_follow_the_policy_aliases() {
         ["flat", "legacy", "parent"]
     );
     assert!(client_targets(&config, &named(&[])).is_empty());
+}
+
+#[test]
+fn omitted_place_uses_the_parent_and_an_empty_frame_only_allows_it() {
+    let config = config();
+    let mut frame = config.toolsets["coding"].team.clone().unwrap();
+    let mut request = request();
+    request.place = None;
+    frame.places.clear();
+    assert!(check_compose(&config, &frame, &request, "local").is_ok());
+    request.place = Some("other".into());
+    assert_eq!(
+        check_compose(&config, &frame, &request, "local").unwrap_err(),
+        "place \"other\" is outside the team frame (allowed: local)"
+    );
+    request.place = None;
+    frame.places = (1..=13).map(|i| format!("place{i}")).collect();
+    let error = check_compose(&config, &frame, &request, "local").unwrap_err();
+    assert!(error.ends_with("place11, place12, …)"));
+    assert!(!error.contains("place13"));
 }

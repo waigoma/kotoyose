@@ -1,3 +1,4 @@
+import { hasUserMessage } from "./rewind-model.js";
 // Tool timeline, approval card, and historical turn view components (pure view — never calls fetch directly).
 
 import { runTargetLabel } from "./helpers.js";
@@ -349,10 +350,10 @@ function renderBubbleContent(turn, events) {
 
 export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = null, catalog = null } = {}) {
   const nodes = [];
-  if (turn.prompt) {
+  if (hasUserMessage(turn)) {
     nodes.push(el("article", { class: "chat-msg chat-msg--user" },
       el("div", { class: "chat-msg-bubble" },
-        el("div", { class: "chat-msg-text" }, turn.prompt))));
+        el("div", { class: "chat-msg-text" }, turn.prompt || "Attachment"))));
   }
 
   let loadedEvents = false;

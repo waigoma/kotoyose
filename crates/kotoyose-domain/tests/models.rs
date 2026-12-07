@@ -649,11 +649,11 @@ fn team_frame_matches_models_by_canonical_provider() {
         model: model.into(),
         effort: None,
         toolset: Some("t".into()),
-        place: "host".into(),
+        place: Some("host".into()),
         approval: None,
     };
-    assert!(delegation::check_compose(&config, frame, &request("claude/x")).is_ok());
-    assert!(delegation::check_compose(&config, frame, &request("claude/y")).is_err());
+    assert!(delegation::check_compose(&config, frame, &request("claude/x"), "local").is_ok());
+    assert!(delegation::check_compose(&config, frame, &request("claude/y"), "local").is_err());
 }
 
 fn with_agent(levels: &[&str]) -> ConfigV2 {

@@ -52,7 +52,7 @@ function declarationStep(offer, provider, source, loginStates) {
   if (!offer.installed) return source || (offer.can_install ? 'pinned' : null);
   if (provider.local_login) {
     const state = loginStates.get(provider.id)?.state;
-    if (['logged_out', 'failed', 'cancelled', 'unknown'].includes(state)) return 'login';
+    if (['logged_out', 'login_required', 'failed', 'cancelled', 'unknown'].includes(state)) return 'login';
     if (!state || ['checking', 'running'].includes(state)) return null;
   }
   return savedPolicy?.adapters.includes(provider.driver) ? null : 'use';

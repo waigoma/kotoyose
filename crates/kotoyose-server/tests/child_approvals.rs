@@ -311,10 +311,18 @@ fn app_with(
     config: ConfigV2,
     drivers: HashMap<String, Arc<dyn AgentDriver>>,
 ) -> (Router, Arc<AppState>) {
+    app_with_storage(config, drivers, StoragePool::memory())
+}
+
+fn app_with_storage(
+    config: ConfigV2,
+    drivers: HashMap<String, Arc<dyn AgentDriver>>,
+    storage: StoragePool,
+) -> (Router, Arc<AppState>) {
     let state = AppState::with_drivers(
         config,
         None,
-        StoragePool::memory(),
+        storage,
         AdminAuthConfig::new("admin", None),
         None,
         drivers,
@@ -341,13 +349,33 @@ fn admin_chat() -> Request<Body> {
 
 #[tokio::test]
 async fn preset_alias_on_child_enforces_deny_without_surfacing() {
+    assert_child_turn_metrics(StoragePool::memory(), "child-metrics").await;
+}
+
+#[tokio::test]
+async fn child_machine_turn_metrics_are_persisted_in_postgres() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    kotoyose_storage::init_schema(&pool).await.unwrap();
+    let key = format!("child-metrics-{}", uuid::Uuid::new_v4());
+    assert_child_turn_metrics(pool.clone().into(), &key).await;
+    sqlx::query("DELETE FROM kotoyose.interactions WHERE conversation_key=$1")
+        .bind(key)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+async fn assert_child_turn_metrics(storage: StoragePool, conversation_key: &str) {
     let config = config(
         Driver::Openai,
         Placement::Child("child".into()),
         DataPolicy::NoTraining,
         PresetId::EditAuto,
     );
-    let (app, state) = app_with(config, HashMap::new());
+    let (app, state) = app_with_storage(config, HashMap::new(), storage);
     let (tx, mut rx) = mpsc::channel(8);
     state.child_hub.register_child("child", tx);
     let hub = state.child_hub.clone();
@@ -364,17 +392,49 @@ async fn preset_alias_on_child_enforces_deny_without_surfacing() {
             .unwrap();
         let answer = reply(&mut rx).await;
         assert_eq!(answer.payload["decision"], "reject_once");
+        hub.handle_incoming_frame(
+            "child",
+            Frame {
+                stream: turn.stream,
+                kind: "delta".into(),
+                payload: json!({"text":"abcde"}),
+            },
+        )
+        .await
+        .unwrap();
         hub.handle_incoming_frame("child", result_frame(turn.stream))
             .await
             .unwrap();
     });
-    let response = app.clone().oneshot(admin_chat()).await.unwrap();
+    let mut request = admin_chat();
+    request
+        .headers_mut()
+        .insert("x-conversation-key", conversation_key.parse().unwrap());
+    let response = app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let body = String::from_utf8_lossy(&body);
     assert!(!body.contains("request_id"), "{body}");
     assert!(!body.contains("tool_kind"), "{body}");
     child.await.unwrap();
+    let rows = state
+        .sessions
+        .list_paginated(
+            &kotoyose_storage::InteractionListFilter {
+                owners: vec!["admin".into()],
+                conversation_key: Some(conversation_key.into()),
+                ..Default::default()
+            },
+            10,
+            0,
+        )
+        .await
+        .unwrap()
+        .0;
+    let metrics = rows[0].metrics.as_ref().unwrap();
+    assert!(metrics.ttft_ms.is_some());
+    assert_eq!(metrics.tokens, Some(2));
+    assert_eq!(metrics.estimated, Some(true));
 }
 
 #[tokio::test]

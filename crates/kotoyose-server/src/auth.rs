@@ -378,7 +378,7 @@ fn admin_unauthorized(parts: &Parts) -> Response {
     response
 }
 
-fn api_key_unauthorized() -> Response {
+pub(crate) fn api_key_unauthorized() -> Response {
     let mut response = json_error(StatusCode::UNAUTHORIZED, "Invalid or missing API key");
     response
         .headers_mut()

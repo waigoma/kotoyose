@@ -334,6 +334,34 @@ fn antigravity_group_paths_labels_buckets_and_bad_data() {
         parse_antigravity_usage_output(r#"{"groups":[]}"#, "").auth,
         "ok"
     );
+    // 利用枠の小数に "401" が含まれても、成功した応答はログアウト扱いにしない。
+    let success = json!({
+        "status": "SUCCESS",
+        "command": {"data": {"groups": [{"name": "Claude and GPT models", "buckets": [
+            {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+             "remaining_fraction": 0.9790962934494019}
+        ]}]}}
+    });
+    let r = parse_antigravity_usage_output(&success.to_string(), "");
+    assert_eq!(r.auth, "ok");
+    assert_eq!(r.quota.len(), 1);
+    // 成功していない応答でも、数の一部の "401" はログインの要否に使わない。
+    assert_ne!(
+        parse_antigravity_usage_output(r#"{"remaining_fraction":0.9790962934494019}"#, "").auth,
+        "logged_out"
+    );
+    assert_ne!(
+        parse_antigravity_usage_output("{}", "request id 14012").auth,
+        "logged_out"
+    );
+    assert_eq!(
+        parse_antigravity_usage_output("{}", "HTTP 401 Unauthorized").auth,
+        "logged_out"
+    );
+    assert_eq!(
+        parse_antigravity_usage_output("{}", "status: 401").auth,
+        "logged_out"
+    );
     for marker in [
         "not logged in",
         "unauthenticated",

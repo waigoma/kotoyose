@@ -89,7 +89,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/admin/machine", get(admin_api::machine))
         .route(
             "/v1/mcp",
-            post(mcp_server::post).get(mcp_server::method_not_allowed),
+            post(mcp_server::post)
+                .get(mcp_server::method_not_allowed)
+                .layer(DefaultBodyLimit::max(
+                    kotoyose_protocol::delegation_relay::MAX_BODY,
+                )),
         )
         .route("/v1/chat/completions", post(chat::client))
         .route("/admin/chat/completions", post(chat::admin))
@@ -113,10 +117,18 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/admin/sessions/handoff-preview",
             admin_session().post(sessions_continue::preview),
         )
+        .route(
+            "/admin/session-handoffs/tail",
+            get(sessions::admin_handoff_tail),
+        )
         .route("/child/ws", get(children::websocket))
         .route("/admin/children", get(children::list))
         .route("/admin/children/enroll", post(children::enroll))
         .route("/admin/children/{name}", delete(children::delete))
+        .route(
+            "/admin/children/{name}/home-folders",
+            get(folders::list_child_home),
+        )
         .route("/admin/children/{name}/status", post(children::command))
         .route("/admin/children/{name}/collect", post(children::command))
         .route(

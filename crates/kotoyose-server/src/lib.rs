@@ -5,6 +5,7 @@
 
 mod agent_listing;
 mod auth;
+mod child_delegation;
 pub mod child_hub;
 mod child_hub_folders;
 mod child_hub_skills;

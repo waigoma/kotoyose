@@ -159,6 +159,8 @@ export const api = {
   deleteProject: (name) => request("DELETE", `/admin/projects/${enc(name)}`),
   tags: () => request("GET", "/admin/tags"),
   putTags: (kind, name, tags) => request("PUT", `/admin/tags/${enc(kind)}/${enc(name)}`, { tags }),
+  childHomeFolders: (name, path = null) =>
+    request("GET", `/admin/children/${enc(name)}/home-folders${path ? `?path=${enc(path)}` : ""}`),
   placeFolders: (place, path = null) =>
     request("GET", path ? `/admin/places/${enc(place)}/folders?path=${enc(path)}` : `/admin/places/${enc(place)}/folders`),
   createPlaceFolder: (place, path) => request("POST", `/admin/places/${enc(place)}/folders`, { path }),
@@ -210,7 +212,11 @@ export const api = {
   runImport: (body) => request("POST", "/admin/imports/run", body),
   createApiKey: (name, client) => request("POST", "/admin/api-keys", { name, client }),
   deleteApiKey: (name) => request("DELETE", `/admin/api-keys/${enc(name)}`),
-  interactions: (limit = 100) => request("GET", `/admin/interactions?limit=${Number(limit)}`),
+  interactions: (limit = 100, { includeSubagents = false } = {}) => {
+    const params = new URLSearchParams({ limit: String(Number(limit)) });
+    if (includeSubagents) params.set("include_subagents", "true");
+    return request("GET", `/admin/interactions?${params}`);
+  },
   interaction: (id) => request("GET", `/admin/interactions/${enc(id)}`),
   interactionEvents: (id, afterSeq = -1) => request("GET", `/admin/interactions/${enc(id)}/events?after_seq=${Number(afterSeq)}`),
   sessions: (limit = 100, offset = 0, { includeSubagents = false, q = "" } = {}) => {
@@ -222,14 +228,16 @@ export const api = {
   setSessionTitle: (conversationKey, title) => request("PUT", "/admin/sessions/title", { conversation_key: conversationKey, title }),
   putSessionSettings: (body) => request("PUT", "/admin/sessions/settings", body),
   deleteSession: (conversationKey) => request("DELETE", `/admin/sessions/${enc(conversationKey)}`),
-  sessionDetail(conversationKey, { runtimeSessionId = null, provider = null } = {}) {
+  sessionDetail(conversationKey, { runtimeSessionId = null, provider = null, includeSubagents = false } = {}) {
     const params = new URLSearchParams();
     if (runtimeSessionId) params.set("runtime_session_id", runtimeSessionId);
     if (provider) params.set("provider", provider);
+    if (includeSubagents) params.set("include_subagents", "true");
     const suffix = params.toString() ? `?${params.toString()}` : "";
     return request("GET", `/admin/sessions/${enc(conversationKey)}${suffix}`);
   },
   handoffPreview: (body) => request("POST", "/admin/sessions/handoff-preview", body),
+  handoffTail: (key) => request("GET", `/admin/session-handoffs/tail?conversation_key=${enc(key)}`),
   continueSession: (body) => request("POST", "/admin/sessions/continue", body),
   hourlyStats: (hours = 24) => request("GET", `/admin/stats/hourly?hours=${Number(hours)}`),
   putSecret: (name, value, purpose = "") => request("PUT", `/admin/secrets/${enc(name)}`, { value, purpose }),

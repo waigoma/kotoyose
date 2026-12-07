@@ -32,6 +32,8 @@ pub async fn client(
 ) -> Result<Response, AppError> {
     // 組み合わせと承認の上書きは Console (管理 API) だけが使える。
     body.selection = None;
+    body.handoff = None;
+    body.rewind = None;
     execute(
         state,
         Some(principal.policy),
@@ -98,6 +100,7 @@ pub(super) async fn prepare(
     delivery: Delivery,
     origin: TurnOrigin,
 ) -> Result<ExecutionContext, AppError> {
+    let received_at = chrono::Utc::now();
     // 現行 TurnRequest に token 上限を渡す契約がないため、指定を黙って無視しない。
     if body.max_tokens.is_some() {
         return Err(AppError::new(
@@ -112,6 +115,7 @@ pub(super) async fn prepare(
         ));
     }
     let mut config = state.config.read().await.clone();
+    super::chat_prepare::apply_delegated_place(&mut config, &origin, &body);
     // 管理 API の組み合わせは、保存されない一時 alias として複製した設定にだけ加える。
     let composition = match policy {
         None => super::chat_selection::apply(&mut config, &mut body)?,
@@ -159,6 +163,7 @@ pub(super) async fn prepare(
     };
     let grants = super::chat_delegation::TurnGrants::new(state.delegation.clone());
     Ok(ExecutionContext {
+        received_at,
         state,
         policy,
         owner,
@@ -173,6 +178,7 @@ pub(super) async fn prepare(
         session_grants,
         origin,
         grants,
+        handoff_attempt: Default::default(),
     })
 }
 #[derive(Deserialize)]

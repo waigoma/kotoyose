@@ -25,9 +25,10 @@ function enrichTurnWithLive(turn, live) {
   const hasBreakdown = live.contextBreakdown && !turn.context_breakdown && !turn.contextBreakdown;
   const needsTiming = (live.firstTokenAt != null && turn.first_token_at == null && turn.firstTokenAt == null)
     || (live.finishedAt != null && turn.finished_at == null && turn.finishedAt == null);
-  if (!hasBreakdown && !needsTiming && !live.usage) return turn;
+  if (!hasBreakdown && !needsTiming && !live.usage && !live.metrics) return turn;
   return {
     ...turn,
+    metrics: turn.metrics ?? live.metrics ?? null,
     ...(hasBreakdown ? { context_breakdown: live.contextBreakdown } : {}),
     ...(live.firstTokenAt != null && turn.first_token_at == null && turn.firstTokenAt == null
       ? { first_token_at: live.firstTokenAt }

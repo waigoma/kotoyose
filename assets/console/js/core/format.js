@@ -67,29 +67,6 @@ export function tokenPair(tokensIn, tokensOut, tokensSource) {
   return `${prefix}${inText} → ${outText}`;
 }
 
-/**
- * End-to-end output tokens per second of a finished turn (tool time included), or null when it can't be measured.
- * Uses the server's value when present, else tokens_out over duration_ms.
- */
-export function outputRate(item) {
-  if (!item) return null;
-  if (item.output_tokens_per_second !== null && item.output_tokens_per_second !== undefined) {
-    const given = Number(item.output_tokens_per_second);
-    return Number.isFinite(given) ? given : null;
-  }
-  if (item.status !== "completed" || item.tokens_out === null || item.tokens_out === undefined) return null;
-  const ms = Number(item.duration_ms);
-  if (!Number.isFinite(ms) || ms <= 0) return null;
-  return (Number(item.tokens_out) * 1000) / ms;
-}
-
-export function throughputLabel(item) {
-  const rate = outputRate(item);
-  if (rate === null || !Number.isFinite(rate)) return "—";
-  const prefix = item.tokens_source === "estimated" ? "~" : "";
-  return `${prefix}${rate.toFixed(1)} tok/s`;
-}
-
 export function shortId(value, length = 12) {
   if (!value) return "—";
   const text = String(value);

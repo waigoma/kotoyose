@@ -257,6 +257,13 @@ test("confirmDialog answers once: confirm, cancel, or Esc; a second ask shares t
   await dialog().fire("keydown", { key: "Escape", bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; } });
   assert.equal(await answer, false);
   assert.equal(document.activeElement, before, "focus returns to where it was");
+
+  answer = confirmDialog({ title: "Rewind?", confirmLabel: "Rewind", tone: "primary" });
+  assert.ok(dialog().className.includes("confirm-dialog--primary"));
+  assert.equal(document.activeElement.textContent, "Rewind", "primary choice has the focus");
+  assert.ok(document.activeElement.className.includes("btn-primary"));
+  await dialog().fire("keydown", { key: "Enter", bubbles: true, preventDefault() {}, stopPropagation() {} });
+  assert.equal(await answer, true);
   before.remove();
 });
 

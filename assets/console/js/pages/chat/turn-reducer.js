@@ -1,5 +1,6 @@
 // Pure turn state reducer (no DOM, no fetch/api, no timers, no notifications).
 
+import { sameTurnMetrics } from "../../core/turn-metrics-model.js";
 import { TURN_STATUS, isCancelledError } from "./turn-status.js";
 import { mergeUsage } from "./chat-metrics.js";
 import {
@@ -62,6 +63,7 @@ export function createTurnRecord({
     contextBreakdown: null,
     startedAt,
     firstTokenAt: null,
+    metrics: null,
     finishedAt: null,
     error: null,
     cancelling: false,
@@ -78,10 +80,15 @@ export function createTurnRecord({
   };
 }
 
-/** Apply model / resolved_model fields from a `GET /admin/chat/turns` list item. */
+/** Apply metadata from a `GET /admin/chat/turns` list item. */
 export function applyTurnListItem(record, item) {
   if (!record || !item || typeof item !== "object") return false;
   let changed = false;
+  if (item.metrics && !sameTurnMetrics(item.metrics, record.metrics)) {
+    record.metrics = item.metrics;
+    record.insightsVersion += 1;
+    changed = true;
+  }
   if (typeof item.requested_pool === "string" && item.requested_pool.trim()) {
     const req = item.requested_pool.trim();
     record.isPool = true;
@@ -230,6 +237,7 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
       return;
     case "thinking_delta":
       if (typeof parsed.text === "string" && parsed.text) {
+        record.firstTokenAt ??= Date.now();
         record.thinking += parsed.text;
         recordEventLog(entry, parsed, frameSeq);
         record.insightsVersion += 1;
@@ -249,6 +257,7 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
       applyPermissionRequest(entry, parsed, frameSeq, effects);
       return;
     default:
+      if (kind === "tool_call") record.firstTokenAt ??= Date.now();
       if (kind === "tool_call" || kind === "tool_call_update") record.afterToolCall = true;
       record.events.push(parsed);
       recordEventLog(entry, parsed, frameSeq);
@@ -275,6 +284,11 @@ export function applyTurnFrame(entry, frame) {
     return { control: "ok", effects: [] };
   }
 
+
+  if (parsed.metrics) {
+    record.metrics = parsed.metrics;
+    record.insightsVersion += 1;
+  }
 
   if (parsed.error) {
     record.cancelling = false;

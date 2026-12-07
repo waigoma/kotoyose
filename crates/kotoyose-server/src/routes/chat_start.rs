@@ -17,10 +17,13 @@ pub(super) async fn start_candidate(
     let PreparedCandidate {
         request: req,
         approval_timeout_seconds,
-        system,
+        mut system,
+        handoff,
+        rewind_history,
         skill_trees,
         capability,
         declaration_sha256,
+        grant,
         ..
     } = prepared;
     match &alias.place {
@@ -85,7 +88,7 @@ pub(super) async fn start_candidate(
                 route["profile"] = json!(profile);
                 child_connection["profile"] = json!(profile);
             }
-            let (skills, skill_folders, extra) = child_skill_payload(
+            let (skills, skill_folders, mut extra) = child_skill_payload(
                 &state.child_hub,
                 child,
                 connection.driver,
@@ -93,6 +96,30 @@ pub(super) async fn start_candidate(
                 effective_skills_mode(connection.driver, alias.skills_mode),
             )
             .await;
+            if let Some(grant) = grant {
+                extra.insert(
+                    "delegation".into(),
+                    json!(kotoyose_protocol::delegation_relay::TurnDelegation {
+                        token: grant.token.clone(),
+                    }),
+                );
+            }
+            if let Some(block) = handoff {
+                add_child_handoff(
+                    state
+                        .child_hub
+                        .child_feature(child, kotoyose_protocol::handoff::FEATURE),
+                    block,
+                    &mut system,
+                    &mut extra,
+                );
+            }
+            if let Some(fork) = &req.fork_from {
+                extra.insert("fork_from".into(), json!(fork));
+            }
+            if rewind_history == super::chat_prepare::RewindHistory::Included {
+                extra.insert("messages".into(), json!(req.messages));
+            }
             let start = kotoyose_protocol::TurnStartRequest {
                 alias: name.to_owned(),
                 conversation_key: Some(req.conversation_key.clone()),
@@ -111,7 +138,13 @@ pub(super) async fn start_candidate(
             };
             state
                 .child_hub
-                .dispatch_turn_with_approvals(child, start, req.approvals.clone(), req.approval)
+                .dispatch_turn_with_reference(
+                    child,
+                    start,
+                    req.approvals.clone(),
+                    req.approval,
+                    req.turn_reference.clone(),
+                )
                 .await
         }
         Placement::Local | Placement::Isolated => {
@@ -258,4 +291,49 @@ fn child_prompt(messages: &[kotoyose_protocol::ChatMessage]) -> Value {
         }).collect::<Vec<_>>()});
     }
     json!({"text":extract_prompt_text(messages)})
+}
+
+fn add_child_handoff(
+    feature: crate::child_hub::ChildFeature,
+    block: String,
+    prompts: &mut Vec<String>,
+    extra: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    use crate::child_hub::ChildFeature;
+    match feature {
+        ChildFeature::Supported => {
+            extra.insert("handoff_system".into(), json!(block));
+        }
+        ChildFeature::Offline | ChildFeature::Unsupported => prompts.push(block),
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+    use crate::child_hub::ChildFeature;
+
+    #[test]
+    fn old_child_receives_the_block_in_legacy_prompts() {
+        let mut prompts = vec!["system".into()];
+        let mut extra = serde_json::Map::new();
+        add_child_handoff(
+            ChildFeature::Unsupported,
+            "handoff".into(),
+            &mut prompts,
+            &mut extra,
+        );
+        assert_eq!(prompts, ["system", "handoff"]);
+        assert!(extra.is_empty());
+
+        prompts.truncate(1);
+        add_child_handoff(
+            ChildFeature::Supported,
+            "handoff".into(),
+            &mut prompts,
+            &mut extra,
+        );
+        assert_eq!(prompts, ["system"]);
+        assert_eq!(extra["handoff_system"], "handoff");
+    }
 }

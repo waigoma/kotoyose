@@ -484,3 +484,259 @@ async fn postgres_source_store_lists_ids_in_byte_order() {
     }
     assert_eq!(listed_ids, [upper_b, underscore_x, a]);
 }
+
+#[tokio::test]
+async fn postgres_persists_generation_metrics_on_completion_and_failure() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let repo = SessionRepository::new(pool.clone());
+    for status in [
+        "completed",
+        "failed",
+        "cancelled",
+        "stale",
+        "imported",
+        "malformed",
+        "empty",
+    ] {
+        let key = format!("metrics-{}", uuid::Uuid::new_v4());
+        let received_at =
+            chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
+        let record = InteractionRecord {
+            conversation_key: Some(key.clone()),
+            received_at,
+            ..Default::default()
+        };
+        let id = repo.record_received(record).await.unwrap();
+        assert!(
+            repo.find_by_id(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .metrics
+                .is_none()
+        );
+        for (seq, ms) in [(0, 100), (1, 600)] {
+            if status == "empty" {
+                break;
+            }
+            let payload = if status == "malformed" {
+                json!({"type":"text_delta"})
+            } else {
+                json!({"type":"text_delta","text":"abcde"})
+            };
+            repo.append_event(InteractionEventRow {
+                id: 0,
+                interaction_id: id,
+                seq,
+                ts: received_at + chrono::Duration::milliseconds(ms),
+                kind: "text_delta".into(),
+                tool_name: None,
+                summary: None,
+                payload: Some(payload),
+            })
+            .await
+            .unwrap();
+        }
+        let expected = match status {
+            "imported" | "malformed" | "empty" => serde_json::Value::Null,
+            _ => {
+                json!({"ttft_ms":100,"gen_ms":500,"tokens":3,"estimated":true,"tokens_per_second":6.0})
+            }
+        };
+        match status {
+            "completed" | "malformed" | "empty" => {
+                let metrics = repo
+                    .record_live_completion_with_reference(
+                        id,
+                        "abcdeabcde",
+                        None,
+                        None,
+                        kotoyose_storage::RuntimeCompletion {
+                            session_id: Some("session"),
+                            turn_ref: Some("runtime-turn"),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(json!(metrics), expected);
+                assert_eq!(
+                    repo.find_by_id(id)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .runtime_turn_ref
+                        .as_deref(),
+                    Some("runtime-turn")
+                );
+            }
+            "stale" => {
+                // 復旧対象の行だけを古くし、共有テスト DB の他の行に触れない。
+                let original = received_at - chrono::Duration::days(36500);
+                sqlx::query("UPDATE kotoyose.interactions SET received_at=$2 WHERE id=$1")
+                    .bind(id)
+                    .bind(original)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                sqlx::query("UPDATE kotoyose.interaction_events SET ts=ts-interval '36500 days' WHERE interaction_id=$1")
+                    .bind(id).execute(&pool).await.unwrap();
+                assert_eq!(
+                    repo.fail_stale_in_progress(original + chrono::Duration::seconds(2), status)
+                        .await
+                        .unwrap(),
+                    1
+                );
+            }
+            "imported" => assert!(
+                repo.record_completed(id, "imported", None, None)
+                    .await
+                    .unwrap()
+            ),
+            _ => {
+                let metrics = repo
+                    .record_failed_at(id, status, received_at + chrono::Duration::seconds(2))
+                    .await
+                    .unwrap();
+                assert_eq!(json!(metrics), expected);
+            }
+        }
+        let record = repo.find_by_id(id).await.unwrap().unwrap();
+        assert_eq!(record.tokens_out, None);
+        if matches!(status, "failed" | "cancelled" | "stale") {
+            assert_eq!(record.status, "failed");
+            assert_eq!(record.duration_ms, None);
+        } else {
+            assert_eq!(record.status, "completed");
+        }
+        assert_eq!(json!(record.metrics), expected);
+        let detail = repo
+            .get_session_detail(&key, None, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            json!(detail.interactions[0].metrics),
+            expected,
+            "{status}: session detail"
+        );
+        let (page, total) = repo
+            .list_paginated(
+                &InteractionListFilter {
+                    conversation_key: Some(key),
+                    ..Default::default()
+                },
+                10,
+                0,
+            )
+            .await
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(json!(page[0].metrics), expected, "{status}: paginated list");
+        sqlx::query("DELETE FROM kotoyose.interactions WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn postgres_handoff_is_scoped_by_owner_and_removed_by_session_deletion() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    let repo = SessionRepository::new(pool);
+    let key = format!("test-{}", uuid::Uuid::new_v4());
+    let record = HandoffRecord {
+        kept: None,
+        kept_truncated: false,
+        fork_from: None,
+        fork_driver: None,
+        kind: Default::default(),
+        mode: Default::default(),
+        cut_before: None,
+        cut_preview: None,
+        source_session: "source".into(),
+        source_owner: None,
+        source_provider: None,
+        source_runtime_session_id: None,
+        from: "A".into(),
+        to: "B".into(),
+        turns_total: 1,
+        turns_included: 1,
+        tail_bytes: 4,
+        tail: "tail".into(),
+        file: None,
+        file_reason: Some("no working directory".into()),
+        cwd: None,
+        place: "local".into(),
+        origins: Default::default(),
+        created_at: chrono::Utc::now(),
+    };
+    assert!(
+        repo.insert_handoff(&key, "owner", record.clone())
+            .await
+            .unwrap()
+    );
+    assert!(!repo.insert_handoff(&key, "owner", record).await.unwrap());
+    assert!(repo.handoff(&key, "other").await.unwrap().is_none());
+    assert_eq!(
+        repo.handoff(&key, "owner").await.unwrap().unwrap().tail,
+        "tail"
+    );
+    let current = repo.handoff(&key, "owner").await.unwrap().unwrap();
+    let previous = current.created_at;
+    let newer = HandoffRecord {
+        kind: kotoyose_storage::ForkKind::Rewind,
+        mode: kotoyose_storage::ForkMode::Native,
+        cut_before: Some(42),
+        created_at: previous + chrono::Duration::seconds(1),
+        ..current
+    };
+    assert!(
+        repo.update_handoff(&key, "owner", previous, newer.clone())
+            .await
+            .unwrap()
+    );
+    let round_trip = repo.handoff(&key, "owner").await.unwrap().unwrap();
+    assert_eq!(round_trip.kind, kotoyose_storage::ForkKind::Rewind);
+    assert_eq!(round_trip.mode, kotoyose_storage::ForkMode::Native);
+    assert_eq!(round_trip.cut_before, Some(42));
+    assert!(
+        !repo
+            .update_handoff(&key, "owner", previous, newer.clone())
+            .await
+            .unwrap()
+    );
+    assert!(
+        repo.remove_handoff_generation(&key, "owner", previous)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo.remove_handoff_generation(&key, "owner", newer.created_at)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(repo.insert_handoff(&key, "owner", newer).await.unwrap());
+    repo.record_received(InteractionRecord {
+        conversation_key: Some(key.clone()),
+        api_key_name: Some("owner".into()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    repo.soft_delete_session(&key, None, None, Some("owner"))
+        .await
+        .unwrap();
+    assert!(repo.handoff(&key, "owner").await.unwrap().is_none());
+    repo.delete_session(&key).await.unwrap();
+}

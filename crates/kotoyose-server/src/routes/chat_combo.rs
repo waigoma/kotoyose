@@ -61,7 +61,11 @@ pub(crate) fn insert_combo_alias(
     if !config.pools.contains_key(&request.model) {
         return Err(unprocessable("unknown combo reference"));
     }
-    if !config.places.contains_key(&request.place) {
+    let place = request
+        .place
+        .as_deref()
+        .ok_or_else(|| unprocessable("missing place reference"))?;
+    if !config.places.contains_key(place) {
         return Err(unprocessable("unknown place reference"));
     }
     if let Some(toolset) = &request.toolset
@@ -73,7 +77,7 @@ pub(crate) fn insert_combo_alias(
         model: &request.model,
         effort: None,
         toolset: request.toolset.as_deref(),
-        place: &request.place,
+        place,
         approval: request.approval,
         connection: None,
     });
@@ -84,7 +88,7 @@ pub(crate) fn insert_combo_alias(
                 model: request.model.clone(),
                 effort: None,
                 toolset: request.toolset.clone(),
-                place: request.place.clone(),
+                place: place.to_owned(),
                 approval: request.approval,
             }),
             ..Alias::default()
@@ -156,7 +160,7 @@ pub(crate) fn expand(
                     model: member.model_ref.clone(),
                     effort: member.effort.clone(),
                     toolset: compose.toolset.clone(),
-                    place: compose.place.clone(),
+                    place: Some(compose.place.clone()),
                     approval: compose.approval,
                 },
                 model_ref: member.model_ref,

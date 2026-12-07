@@ -22,6 +22,8 @@ pub const SKILL_FOLDERS_FEATURE: &str = "skill-folders/1";
 ///
 /// これを広告した Child にだけ folder 系フレームを送る。
 pub const FOLDERS_FEATURE: &str = "folders/1";
+/// Child のホーム配下を一覧できることを示す hello feature。
+pub const HOME_FOLDERS_FEATURE: &str = "home-folders/1";
 /// `skill_folders` に使える JSON の上限。通常レコード分を他の項目に残す。
 pub const MAX_SKILL_FOLDERS_BYTES: usize = MAX_SKILL_TURN_RECORD - MAX_RECORD;
 /// skill をダイジェスト指定で Child のキャッシュへ送り、turn では `skill_refs` で参照できることを示す hello の機能名。
@@ -77,7 +79,7 @@ pub fn encode_frame(stream: u64, kind: &str, payload: &Value) -> Result<Bytes, F
         payload,
     })
     .map_err(|_| FrameError::Json)?;
-    check_body_len(kind, payload, body.len())?;
+    check_body_len(kind, payload, body.len(), FrameDirection::ToChild)?;
     let len = u32::try_from(body.len()).map_err(|_| FrameError::Length)?;
     let mut buffer = BytesMut::with_capacity(4 + body.len());
     buffer.extend_from_slice(&len.to_be_bytes());
@@ -87,11 +89,25 @@ pub fn encode_frame(stream: u64, kind: &str, payload: &Value) -> Result<Bytes, F
 
 /// 1 レコード全体を読む。長さと本文が一致しないバッファは拒否する。
 pub fn decode_frame(bytes: &[u8]) -> Result<Frame, FrameError> {
+    decode(bytes, FrameDirection::ToHost)
+}
+
+pub fn decode_host_frame(bytes: &[u8]) -> Result<Frame, FrameError> {
+    decode(bytes, FrameDirection::ToChild)
+}
+
+#[derive(Clone, Copy)]
+enum FrameDirection {
+    ToHost,
+    ToChild,
+}
+
+fn decode(bytes: &[u8], direction: FrameDirection) -> Result<Frame, FrameError> {
     if bytes.len() < 4 {
         return Err(FrameError::Length);
     }
     let len = u32::from_be_bytes(bytes[..4].try_into().expect("4 byte prefix")) as usize;
-    if !(1..=MAX_SKILL_TURN_RECORD).contains(&len) || bytes.len() != 4 + len {
+    if !(1..=direction.max_record()).contains(&len) || bytes.len() != 4 + len {
         return Err(FrameError::Length);
     }
     let text = std::str::from_utf8(&bytes[4..]).map_err(|_| FrameError::Json)?;
@@ -111,7 +127,7 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Frame, FrameError> {
         Some(value) if value.is_object() => value.clone(),
         Some(_) => return Err(FrameError::Payload),
     };
-    check_body_len(kind, &payload, text.len())?;
+    check_body_len(kind, &payload, text.len(), direction)?;
     Ok(Frame {
         stream,
         kind: kind.to_owned(),
@@ -119,8 +135,26 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Frame, FrameError> {
     })
 }
 
-fn check_body_len(kind: &str, payload: &Value, len: usize) -> Result<(), FrameError> {
-    let limit = if kind == "turn" && payload.get("skill_folders").is_some_and(Value::is_array) {
+impl FrameDirection {
+    fn max_record(self) -> usize {
+        match self {
+            Self::ToHost => crate::delegation_relay::MAX_RELAY_RECORD,
+            Self::ToChild => crate::handoff::MAX_WRITE_RECORD,
+        }
+    }
+}
+
+fn check_body_len(
+    kind: &str,
+    payload: &Value,
+    len: usize,
+    direction: FrameDirection,
+) -> Result<(), FrameError> {
+    let limit = if kind == crate::handoff::WRITE && matches!(direction, FrameDirection::ToChild) {
+        crate::handoff::MAX_WRITE_RECORD
+    } else if crate::delegation_relay::carries_body(kind) {
+        crate::delegation_relay::MAX_RELAY_RECORD
+    } else if kind == "turn" && payload.get("skill_folders").is_some_and(Value::is_array) {
         MAX_SKILL_TURN_RECORD
     } else {
         MAX_RECORD
@@ -211,6 +245,9 @@ pub struct TurnDonePayload {
     pub usage: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_session_id: Option<String>,
+    /// CLI が返すターン位置。対応していない Child やドライバーでは省略する。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_turn_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,12 +268,13 @@ pub struct StatusRequest {
     pub profile: Option<String>,
 }
 
-/// ログイン状態。child protocol が認める 3 値。
+/// Child と Host が交換するログイン状態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoginState {
     LoggedIn,
     LoggedOut,
+    LoginRequired,
     Unknown,
 }
 
@@ -344,6 +382,21 @@ pub mod folder_kinds {
     pub const CREATE_CANCEL: &str = "folder_create_cancel";
 }
 
+/// Child のホーム配下を一覧するフレームの種別。
+pub mod home_folder_kinds {
+    pub const LIST: &str = "home_folder_list";
+    pub const LIST_RESULT: &str = "home_folder_list_result";
+    pub const LIST_ERROR: &str = "home_folder_list_error";
+    pub const LIST_CANCEL: &str = "home_folder_list_cancel";
+}
+
+/// Child のホーム配下を一覧する要求。`path` を省略するとホーム直下を返す。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomeFolderListRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
 /// `folder_list` の要求。`path` が無ければ `roots` 自体を返す。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderListRequest {
@@ -391,6 +444,7 @@ pub enum FolderErrorReason {
     OutsideRoots,
     NotFound,
     Invalid,
+    Disabled,
 }
 
 /// `folder_list_error` / `folder_create_error` の payload。`reason` は新しい Child だけが付ける。
@@ -532,4 +586,49 @@ pub struct SkillPutResult {
     pub complete: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// 委譲用の Git worktree を扱える Child の hello 機能名。
+pub const WORKTREE_FEATURE: &str = "worktree/1";
+
+pub mod worktree_kinds {
+    pub const CREATE: &str = "worktree_create";
+    pub const CREATE_CANCEL: &str = "worktree_create_cancel";
+    pub const CREATE_RESULT: &str = "worktree_create_result";
+    pub const CREATE_ERROR: &str = "worktree_create_error";
+    pub const FINISH: &str = "worktree_finish";
+    pub const FINISH_RESULT: &str = "worktree_finish_result";
+    pub const FINISH_ERROR: &str = "worktree_finish_error";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WorktreeCreate {
+    /// 省略時は Child の既定の作業フォルダ。
+    pub cwd: Option<String>,
+    pub task_id: String,
+    /// Host の place roots。Child は自身の許可範囲との交差を使う。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roots: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WorktreeFinish {
+    pub path: std::path::PathBuf,
+    pub branch: String,
+    pub base: String,
+}
+
+#[cfg(test)]
+#[test]
+fn login_state_round_trips_wire_strings() {
+    for (state, wire) in [
+        (LoginState::LoggedIn, "logged_in"),
+        (LoginState::LoggedOut, "logged_out"),
+        (LoginState::LoginRequired, "login_required"),
+        (LoginState::Unknown, "unknown"),
+    ] {
+        let wire = serde_json::json!(wire);
+        assert_eq!(serde_json::to_value(state).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<LoginState>(wire).unwrap(), state);
+    }
 }

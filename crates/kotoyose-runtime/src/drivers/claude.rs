@@ -38,7 +38,15 @@ impl AgentDriver for ClaudeDriver {
             "--model".into(),
             req.model.clone(),
         ];
-        if let Some(id) = &req.resume_session_id {
+        if let Some(fork) = &req.fork_from {
+            args.extend([
+                "--resume".into(),
+                fork.session_id.clone(),
+                "--resume-session-at".into(),
+                fork.at.clone(),
+                "--fork-session".into(),
+            ]);
+        } else if let Some(id) = &req.resume_session_id {
             args.extend(["--resume".into(), id.clone()]);
         }
         if let Some(effort) = &req.reasoning_effort {
@@ -129,6 +137,7 @@ impl AgentDriver for ClaudeDriver {
                 let mut thinking_streamed = false;
                 let mut tools = HashMap::new();
                 let mut latest_context_tokens = None;
+                let mut turn_reference = None;
                 loop {
                     let v = process.read().await?;
                     if let Some(id) = v["session_id"].as_str() {
@@ -188,6 +197,14 @@ impl AgentDriver for ClaudeDriver {
                             }
                         }
                         Some("assistant" | "user") => {
+                            if v["type"] == "assistant"
+                                && let Some(error) = assistant_auth_error(&v)
+                            {
+                                return Err(error);
+                            }
+                            if v["type"] == "assistant" && v["parent_tool_use_id"].is_null() {
+                                turn_reference = v["uuid"].as_str().map(str::to_owned);
+                            }
                             if let Some(tokens) = assistant_context_tokens(&v) {
                                 latest_context_tokens = Some(tokens);
                             }
@@ -236,6 +253,16 @@ impl AgentDriver for ClaudeDriver {
                                     *context_window = result_context_window(&v, &req.model);
                                 }
                                 let _ = tx.send(e).await;
+                            }
+                            if let Some(fork) = &req.fork_from
+                                && session.as_ref().is_none_or(|id| id == &fork.session_id)
+                            {
+                                return Err(RuntimeError::ProtocolError(
+                                    "missing forked session id".into(),
+                                ));
+                            }
+                            if let Some(reference) = turn_reference {
+                                let _ = req.turn_reference.set(reference);
                             }
                             tx.send(TurnEvent::Done {
                                 runtime_session_id: session,
@@ -528,6 +555,32 @@ pub(super) async fn claude_permission(
     permission(req, tx, id, name, tool_kind(name)).await
 }
 
+fn assistant_auth_error(value: &serde_json::Value) -> Option<RuntimeError> {
+    let marked_error = !value["error"].is_null() || !value["message"]["error"].is_null();
+    let auth_text = value["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .any(|text| {
+            (marked_error
+                || text.starts_with("Failed to authenticate.")
+                || text.starts_with("API Error:"))
+                && crate::quota::login_required(text)
+        });
+    if !marked_error && !auth_text {
+        return None;
+    }
+    match RuntimeError::classify_provider(value) {
+        error @ (RuntimeError::RateLimited { .. } | RuntimeError::AuthenticationFailed) => {
+            Some(error)
+        }
+        _ if auth_text => Some(RuntimeError::AuthenticationFailed),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -713,4 +766,21 @@ mod tests {
             .is_none()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn claude_assistant_classifies_authentication_error_text() {
+    let expired = "Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue.";
+    let assistant = |text: &str| {
+        json!({
+            "type":"assistant",
+            "message":{"id":"message-401-a","content":[{"type":"text","text":text}]}
+        })
+    };
+    assert!(matches!(
+        assistant_auth_error(&assistant(expired)),
+        Some(RuntimeError::AuthenticationFailed)
+    ));
+    assert!(assistant_auth_error(&assistant("The page mentions HTTP 401.")).is_none());
 }

@@ -162,7 +162,11 @@ async fn prompt_title_is_unicode_safe_and_subagents_are_optional() {
         repo.record_received(InteractionRecord {
             conversation_key: Some(key.into()),
             prompt: format!("{}\nsecond", "猫".repeat(150)),
-            metadata: json!({"is_subagent":sub}),
+            metadata: if sub {
+                json!({"agent_origin":"subagent","parent_conversation_key":"normal","parent_turn_id":"turn-1"})
+            } else {
+                json!({})
+            },
             ..Default::default()
         })
         .await
@@ -175,12 +179,25 @@ async fn prompt_title_is_unicode_safe_and_subagents_are_optional() {
             .len(),
         1
     );
+    let sessions = repo.list_sessions(10, 0, None, true, None).await.unwrap();
+    assert_eq!(sessions.len(), 2);
+    let child = sessions
+        .iter()
+        .find(|s| s.conversation_key == "child")
+        .unwrap();
+    let delegation = child.delegation.as_ref().unwrap();
     assert_eq!(
-        repo.list_sessions(10, 0, None, true, None)
-            .await
+        delegation.parent_conversation_key.as_deref(),
+        Some("normal")
+    );
+    assert_eq!(delegation.parent_turn_id.as_deref(), Some("turn-1"));
+    assert!(
+        sessions
+            .iter()
+            .find(|s| s.conversation_key == "normal")
             .unwrap()
-            .len(),
-        2
+            .delegation
+            .is_none()
     );
     assert_eq!(
         repo.get_session_detail("normal", None, None, None)
@@ -845,4 +862,58 @@ async fn source_store_memory_lists_ids_in_byte_order() {
         .map(|row| row.id)
         .collect();
     assert_eq!(listed_ids, ["B", "_x", "a"]);
+}
+
+async fn hourly_stats_count_only_recorded_durations(repo: SessionRepository) {
+    let key = format!("duration-test-{}", uuid::Uuid::new_v4());
+    let received_at = chrono::Utc::now() - chrono::Duration::hours(2);
+    let before = repo.compute_hourly_stats(4).await.unwrap();
+    let mut expected_sum = 0;
+    for complete in [true, true, false] {
+        let id = repo
+            .record_received(InteractionRecord {
+                conversation_key: Some(key.clone()),
+                received_at,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        if complete {
+            repo.record_completed(id, "reply", None, None)
+                .await
+                .unwrap();
+            let row = repo.find_by_id(id).await.unwrap().unwrap();
+            expected_sum += i64::from(row.duration_ms.unwrap());
+        } else {
+            repo.record_failed(id, "fixture error").await.unwrap();
+        }
+    }
+    let after = repo.compute_hourly_stats(4).await.unwrap();
+    repo.delete_session(&key).await.unwrap();
+    let bucket = |rows: Vec<HourlyBucket>| {
+        rows.into_iter()
+            .find(|row| {
+                row.hour <= received_at && received_at < row.hour + chrono::Duration::hours(1)
+            })
+            .unwrap()
+            .stats
+    };
+    let (before, after) = (bucket(before), bucket(after));
+    assert_eq!(after.duration_count - before.duration_count, 2);
+    assert_eq!(after.duration_sum_ms - before.duration_sum_ms, expected_sum);
+}
+
+#[tokio::test]
+async fn memory_hourly_duration_stats() {
+    hourly_stats_count_only_recorded_durations(SessionRepository::new(StoragePool::memory())).await;
+}
+
+#[tokio::test]
+async fn postgres_hourly_duration_stats() {
+    let Ok(url) = std::env::var("KOTOYOSE_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    init_schema(&pool).await.unwrap();
+    hourly_stats_count_only_recorded_durations(SessionRepository::new(pool)).await;
 }

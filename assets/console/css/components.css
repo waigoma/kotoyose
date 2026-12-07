@@ -137,6 +137,9 @@
 .row:focus-visible { outline-offset: -2px; }
 .row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .row > .row-main { flex: 1 1 180px; }
+.row-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.row-title-line > .row-title,
+.row-title-line > .item-name { min-width: 0; }
 .row-title,
 .item-name { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
 .row-sub {
@@ -191,6 +194,7 @@
   background: var(--raised);
   color: var(--text-2);
 }
+.chip-delegated { flex: none; font-size: 11px; padding: 0 6px; line-height: 18px; }
 
 /* ── route page ───────────────────────────────────── */
 
@@ -883,8 +887,17 @@ html.peek-resizing * {
   background: var(--card);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
 }
+.confirm-dialog--primary { border-left-color: var(--accent); }
 .confirm-dialog-title { margin: 0; font-size: 15px; font-weight: 600; }
-.confirm-dialog-text { margin: 0; color: var(--text-2); font-size: 13px; }
+.confirm-dialog-text { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.5; }
+.confirm-dialog-note {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.confirm-dialog-note.is-warning { color: var(--warning); }
 .confirm-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 
 .state-chip.has-detail {

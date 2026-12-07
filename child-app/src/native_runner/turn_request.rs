@@ -9,7 +9,7 @@ use kotoyose_domain::{
     approval::{ApprovalPolicy, TurnApproval},
 };
 use kotoyose_runtime::{
-    AcpDriver, AgentDriver, ClaudeDriver, CodexDriver, OpenAiDriver, TurnRequest, isolation,
+    AcpDriver, AgentDriver, ClaudeDriver, CodexDriver, OpenAiDriver, TurnRequest,
 };
 use serde_json::{Value, json};
 use std::{
@@ -17,11 +17,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn validate_cwd(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
+pub(super) fn validate_cwd(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
     #[cfg(windows)]
     return windows::validate_cwd(path, roots);
     #[cfg(not(windows))]
-    Ok(isolation::validate_cwd(path, roots)?)
+    Ok(kotoyose_runtime::isolation::validate_cwd(path, roots)?)
 }
 
 fn cwd(policy: &Policy, payload: &Value) -> Result<String> {
@@ -99,6 +99,11 @@ pub(super) fn resolve_turn(
         for name in refs {
             let name = name.as_str().context("invalid MCP reference")?;
             let key = name.strip_prefix("child:").unwrap_or(name);
+            if key == kotoyose_domain::delegation::RESERVED_MCP
+                && payload.get("delegation").is_some()
+            {
+                continue;
+            }
             let spec = policy
                 .mcp
                 .get(key)
@@ -286,6 +291,12 @@ pub(super) fn resolve_turn(
                 .as_u64()
                 .unwrap_or(300)
                 .clamp(1, 3600),
+            fork_from: payload
+                .get("fork_from")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?,
+            turn_reference: Default::default(),
             resume_session_id: payload["resume_session_id"].as_str().map(str::to_owned),
             system_prompt: instructions::system_prompt(
                 home,

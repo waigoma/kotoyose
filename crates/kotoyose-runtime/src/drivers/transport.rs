@@ -144,7 +144,10 @@ pub(super) fn response(v: &Value) -> Result<Value, RuntimeError> {
     }
     if let Some(e) = v.get("error") {
         let classified = RuntimeError::classify_provider(e);
-        if matches!(classified, RuntimeError::RateLimited { .. }) {
+        if matches!(
+            classified,
+            RuntimeError::RateLimited { .. } | RuntimeError::AuthenticationFailed
+        ) {
             return Err(classified);
         }
         return Err(match e["code"].as_i64() {

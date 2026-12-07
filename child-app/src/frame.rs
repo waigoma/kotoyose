@@ -1,4 +1,6 @@
 use anyhow::{Result, ensure};
+use kotoyose_protocol::handoff;
+use kotoyose_protocol::{home_folder_kinds, worktree_kinds};
 use std::{ops::Range, time::Duration};
 
 use serde::{Deserialize, Deserializer};
@@ -46,7 +48,7 @@ pub struct Frame {
 impl Frame {
     pub fn parse(body: String) -> Result<Self> {
         ensure!(
-            (1..=MAX_SKILL_TURN_RECORD).contains(&body.len()),
+            (1..=handoff::MAX_WRITE_RECORD).contains(&body.len()),
             "invalid frame length"
         );
         let incoming: Incoming<'_> = serde_json::from_str(&body)?;
@@ -56,12 +58,16 @@ impl Frame {
         );
         if body.len() > MAX_RECORD {
             ensure!(
-                incoming.kind == "turn"
-                    && incoming.payload.is_some_and(|raw| {
-                        serde_json::from_str::<Value>(raw.get()).is_ok_and(|payload| {
-                            payload.get("skill_folders").is_some_and(Value::is_array)
-                        })
-                    }),
+                incoming.kind == handoff::WRITE
+                    || (body.len() <= kotoyose_protocol::delegation_relay::MAX_RELAY_RECORD
+                        && kotoyose_protocol::delegation_relay::carries_body(&incoming.kind))
+                    || (body.len() <= MAX_SKILL_TURN_RECORD
+                        && incoming.kind == "turn"
+                        && incoming.payload.is_some_and(|raw| {
+                            serde_json::from_str::<Value>(raw.get()).is_ok_and(|payload| {
+                                payload.get("skill_folders").is_some_and(Value::is_array)
+                            })
+                        })),
                 "invalid frame length"
             );
         }
@@ -141,7 +147,11 @@ pub enum Operation {
     Quota,
     SessionCollect,
     FolderList,
+    HomeFolderList,
+    HandoffFile,
     FolderCreate,
+    WorktreeCreate,
+    WorktreeFinish,
     SkillHave,
     SkillPut,
 }
@@ -154,8 +164,12 @@ impl Operation {
             "status" => Some(Self::Status),
             "quota" => Some(Self::Quota),
             "session_collect" => Some(Self::SessionCollect),
+            handoff::WRITE | handoff::REMOVE => Some(Self::HandoffFile),
+            home_folder_kinds::LIST => Some(Self::HomeFolderList),
             "folder_list" => Some(Self::FolderList),
             "folder_create" => Some(Self::FolderCreate),
+            worktree_kinds::CREATE => Some(Self::WorktreeCreate),
+            worktree_kinds::FINISH => Some(Self::WorktreeFinish),
             "skill_have" => Some(Self::SkillHave),
             "skill_put" => Some(Self::SkillPut),
             _ => None,
@@ -170,7 +184,11 @@ impl Operation {
             Self::Quota => "quota_cancel",
             Self::SessionCollect => "session_collect_cancel",
             Self::FolderList => "folder_list_cancel",
+            Self::HandoffFile => "handoff_file_write_cancel",
+            Self::HomeFolderList => home_folder_kinds::LIST_CANCEL,
             Self::FolderCreate => "folder_create_cancel",
+            Self::WorktreeCreate => worktree_kinds::CREATE_CANCEL,
+            Self::WorktreeFinish => "worktree_finish_cancel",
             Self::SkillHave => "skill_have_cancel",
             Self::SkillPut => "skill_put_cancel",
         }
@@ -190,8 +208,21 @@ impl Operation {
             | (Self::Status, "status_result" | "status_error")
             | (Self::Quota, "quota_result" | "quota_error")
             | (Self::SessionCollect, "session_collect_done" | "session_collect_error")
+            | (
+                Self::HomeFolderList,
+                home_folder_kinds::LIST_RESULT | home_folder_kinds::LIST_ERROR,
+            )
+            | (Self::HandoffFile, handoff::RESULT)
             | (Self::FolderList, "folder_list_result" | "folder_list_error")
             | (Self::FolderCreate, "folder_create_result" | "folder_create_error")
+            | (
+                Self::WorktreeCreate,
+                worktree_kinds::CREATE_RESULT | worktree_kinds::CREATE_ERROR,
+            )
+            | (
+                Self::WorktreeFinish,
+                worktree_kinds::FINISH_RESULT | worktree_kinds::FINISH_ERROR,
+            )
             | (Self::SkillHave, "skill_have_result" | "skill_have_error")
             | (Self::SkillPut, "skill_put_result" | "skill_put_error") => Some(true),
             _ => None,
@@ -214,10 +245,30 @@ impl Operation {
             Self::SessionCollect => {
                 Frame::new(stream, "session_collect_error", json!({"error":message}))
             }
+            Self::HandoffFile => Frame::new(
+                stream,
+                handoff::RESULT,
+                json!({"file":null,"reason":message}),
+            ),
+            Self::HomeFolderList => Frame::new(
+                stream,
+                home_folder_kinds::LIST_ERROR,
+                json!({"message":message}),
+            ),
             Self::FolderList => Frame::new(stream, "folder_list_error", json!({"message":message})),
             Self::FolderCreate => {
                 Frame::new(stream, "folder_create_error", json!({"message":message}))
             }
+            Self::WorktreeCreate => Frame::new(
+                stream,
+                worktree_kinds::CREATE_ERROR,
+                json!({"message":message,"reason":"worktree_create_failed"}),
+            ),
+            Self::WorktreeFinish => Frame::new(
+                stream,
+                worktree_kinds::FINISH_ERROR,
+                json!({"message":message,"reason":"worktree_finish_failed"}),
+            ),
             Self::SkillHave => Frame::new(stream, "skill_have_error", json!({"message":message})),
             Self::SkillPut => Frame::new(stream, "skill_put_error", json!({"message":message})),
         }

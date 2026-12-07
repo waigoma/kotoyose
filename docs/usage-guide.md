@@ -1,4 +1,4 @@
-# Kotoyose v2.2.0 利用ガイド
+# Kotoyose v2.3.0 利用ガイド
 
 ## v2.2 の新しい画面と設定の地図
 
@@ -29,6 +29,8 @@
 | Monitor | Usage、Imports、Executions |
 | Settings | Endpoint、Secrets、Limits (skill のサイズ上限) |
 
+Executions は委譲したターンと記録済みの親会話・親ターンを既定で表示し、Show delegated のチェックを外すと委譲行を非表示にできます。
+
 古い `#/engines` は `#/models` に転送します。
 
 ## 導入と起動
@@ -41,11 +43,11 @@ Linux で隔離実行 (`place: isolated`) を使う場合は `bwrap` が必要�
 PostgreSQL は任意です。未設定の場合、Host はインメモリで動作します。
 
 公開リポジトリの GitHub Releases から `kotoyose-<版>-linux-x64.tar.gz` と対応する `.sha256` を同じディレクトリにダウンロードします。
-以下の `2.2.0` は、ダウンロードした版に置き換えてください。
+以下の `2.3.0` は、ダウンロードした版に置き換えてください。
 SHA-256 の照合に成功すると展開に進みます。
 
 ```sh
-version=2.2.0
+version=2.3.0
 archive="kotoyose-${version}-linux-x64.tar.gz"
 sha256sum -c "${archive}.sha256" && tar -xzf "$archive" && cd "kotoyose-${version}"
 ```
@@ -411,7 +413,9 @@ Chat ヘッダーの `Delete` → `Confirm delete`（`DELETE /admin/sessions/{co
 
 ### ステータスバーとコンテキスト数値
 
-入力欄の下にあるステータスバーには、ターン数 (`turns`)、ツール呼び出し回数 (`steps`)、直近ターンの生成速度 (`tok/s`、最初のトークンから完了まで 0.5 秒以上の場合)、セッション合計トークン数 (`tokens` / `cached`)、キャッシュヒット率 (`cache %` = `cache_read / (input + cache_read + cache_write)`)、コンテキスト占有率 (`◔ %`) を表示します。
+入力欄の下にあるステータスバーには、ターン数 (`turns`)、ツール呼び出し回数 (`steps`)、直近ターンの `TTFT` と生成速度 (`tok/s`)、セッション合計トークン数 (`tokens` / `cached`)、キャッシュヒット率 (`cache %` = `cache_read / (input + cache_read + cache_write)`)、コンテキスト占有率 (`◔ %`) を表示します。
+
+TTFT はターンの受信から最初のテキスト・思考の差分、またはツール呼び出しまでの時間です。生成速度は、出力が始まってからツール呼び出しまたは最後の出力までの区間を合計し、出力トークン数をその時間で割った値です。ツールの実行中と、結果を受け取ってから次の出力が始まるまでの待ち時間は計測区間から外れます。合計が 0.5 秒以上で出力トークン数が正の場合に表示し、プロバイダーが出力トークン数を返さない場合は 4 文字あたり 1 トークンとして見積もり、`≈` を付けます。ツール呼び出しの開始から引数が確定するまでの生成も計測区間から外れるため、ツール呼び出しの多いターンでは `tok/s` がやや高く表示されることがあります。
 
 `Context` タブに **Context window unknown**（ステータスバーのツールチップに `(window unknown)`）と表示される場合、provider から現在の `context_tokens` は取得できたものの、`context_window`（上限値）が不明であることを意味します。Kotoyose は不明な上限値を推測や `0` で補完しないため、使用率と円グラフは `—` のまま表示されます。
 
@@ -432,8 +436,18 @@ Chat ヘッダーの `Delete` → `Confirm delete`（`DELETE /admin/sessions/{co
 - **古い保存データ**: 以前の Console が保存した engine 名の選択は無視し、既定のモデルに戻ります。
 - **解決できない組み合わせ**: モデルの接続を外した、Child が落ちている、place の `roots` を狭めたなどで選択が成り立たないと、チップの下に理由を表示して `Send` を止めます。サーバーも同じ理由を付けた `422` を返し、黙って別の組み合わせに置き換えることはありません。
 - **一時的な組み合わせ**: alias を選ばずモデル・toolset・place で組んだターンは、サーバー内の一時 alias (`adhoc:<モデル参照>/<toolset または ->/<place>`。effort を選んだときは末尾に `@<effort>`) として実行され、`config.yml` には保存されません。保存したいときは Aliases で `compose` の alias を作ります。
-- **Fork & Send**: モデル (alias を選んでいる場合は alias)・place のどれかを変えて送ると、`Send` が `Fork & Send` に変わり、元の会話の要約を引き継いだ新しい会話としてストリーミングで実行します。toolset、承認、effort、フォルダの変更では fork せず、同じ会話の次のターンから反映します。
+- **Fork & Send**: モデル (alias を選んでいる場合は alias)・place のどれかを変えて送ると、`Send` が `Fork & Send` に変わり、元の会話から直近のターンを最大 48 KiB まで引き継ぎ、新しい会話としてストリーミングで実行します。Chat の区切りを開くと、引き継いだ内容を確認できます。引き継ぎは各ターンのシステムプロンプトに追加されます。対応する作業フォルダでは最大 4 MiB の履歴を `.kotoyose/handoff/` に書き出し、Git の除外規則を `.git/info/exclude` に登録します。Child 側で履歴ファイルを作るには `handoff-file/1` に対応したバージョンが必要です。旧バージョンの Child では引き継ぎブロックがスキルより先に入り、履歴ファイルは作成されません。会話を削除すると履歴ファイルも削除されます (Child がオフラインの場合はファイルが残ります)。toolset、承認、effort、フォルダの変更では fork せず、同じ会話の次のターンから反映します。
 - **フォルダの範囲**: 一覧をたどれるのは place の `roots` の内側だけです。`roots` のない place では、一覧と作成が使えません。Child の place では、Child 側の `workspace_roots` との共通部分だけをたどれます。Child が古くてフォルダ参照に対応しないときは `Update the Child to browse folders` と表示し、パスの手入力を使います。
+
+### Rewind
+
+Chat の過去のユーザーメッセージで **Rewind** を選ぶと、そのメッセージの直前までを引き継ぐ新しいチャットが開きます。選んだメッセージの本文は入力欄で編集できます。**Send** を押すと新しい会話が保存され、元の会話はサイドバーに残ります。
+
+対応する Claude Code と Codex は CLI セッションを指定位置で分岐します。OpenAI 互換の接続では保存済みメッセージから履歴を組み立てます。モデル変更や古いセッションなどで分岐を使えない場合、指定位置より前のターンだけを引き継ぎの文脈として渡し、区切りに **carried** と表示します。Child で CLI セッションを分岐するには **rewind/1** に対応する更新が必要です。
+
+分岐を保存した時点で残すターンを新しい会話に記録するので、元の会話を削除した後も履歴を参照できます。履歴の保存上限は 4 MiB です。超えた場合は新しい方からターン単位で残し、区切りに **history truncated** と表示します。OpenAI 互換の接続では、その範囲の履歴をモデルに渡します。CLI のネイティブ分岐には、CLI が持つ元のセッションを使います。最初の応答を停止した場合、次の送信で同じ位置から分岐し直します。
+
+作業フォルダのファイル変更はそのまま残ります。
 
 ### 承認プリセットと「このセッション中は許可」
 
@@ -505,18 +519,21 @@ toolsets:
 - 組み立てられるのは、管理者の turn で動く親だけです。Client の turn の親と、API キーで直接つないだ呼び出しは、名前付きの相手だけを頼めます。
 - Console の Toolsets に `Team frame` の編集があります。
 
+- 委譲ツールの `compose.place` を省くと親の place を使います。`team.places` が空なら、親の place だけを選べます。値がある場合は、既定の place もその一覧に含まれている必要があります。
+- `list_agents` の `team.places` では `default` で親の place、`usable` と `note` で Child の接続状態やフォルダの制約を確認できます。`hints` には、組み立てに使える場所がない理由や既定の place が出ます。
+
 **モデルのコスト**
 
 モデルの `cost` (`models:` の上書きか同梱カタログの値) (`low` / `medium` / `high`) は、`list_agents` の `team.models[].cost` に出る相対的な目安です。金額ではありません。得意分野は、alias の `tags` と `description` に書きます。
 
 **起動と組み込み**
 
-HTTP MCP に対応していない ACP エージェントは、ホスト実行 (`place: host`) で組み込みの stdio ブリッジを通じて委譲 MCP に接続します。隔離実行では HTTP MCP 対応が必要です。
+HTTP MCP に対応していない ACP エージェントは、ホスト実行 (`place: host`) で組み込みの stdio ブリッジを通じて委譲 MCP に接続します。Child 実行では `kotoyose-child-app mcp-bridge` が Child 内の委譲リレーにつなぎます。隔離実行では HTTP MCP 対応が必要です。
 
 alias に `delegates` か `team` があると、デタッチ実行 (Console の Chat) の turn に、サーバーが `kotoyose` という MCP を自動で足します。`mcp_refs` に書く必要はなく、`config.mcps` に `kotoyose` を定義することはできません (予約された名前です)。足さない場合は次のとおりです。
 
 - 接続したままの `/v1/chat/completions` の turn には、`kotoyose` の MCP は付きません。エラーにはならず、通常のチャットとして動きます。
-- Child の place の orchestrator は対象外です (v2.3 で扱います)。
+- Child の place でも、Child アプリを委譲リレー対応版に更新すれば orchestrator を使えます。委譲は既存の Child 接続を経由して Host で処理します。Child の `app.json` で `"delegation_relay": false` を設定して再接続すると無効になります。未対応または無効の場合は通常のチャットとして動きます。
 - 子に渡さないので、孫への委譲はありません。
 - URL は `http://127.0.0.1:<PORT>/v1/mcp` です。サーバーが `0.0.0.0`・`::`・ループバックに bind しているときは `127.0.0.1` を使います。`[::1]` だけに bind すると、この URL には届かないので、IPv4 のループバックも待ち受けてください。
 
@@ -524,6 +541,13 @@ alias に `delegates` か `team` があると、デタッチ実行 (Console の 
 
 - 委譲に `cwd` を渡せます。相手の place の `roots` の内側に限り、`roots` の無い place は `cwd` を受け付けません。
 - 書き込める子 (承認の上限が write 以上) は、そのマシンのそのフォルダを動いているあいだ独占します。同じフォルダで 2 人目の書き込める子を始めると、`Another agent that can write is already working in <cwd>.` で断られます。読み取りだけの子は、何人でも並べられます。
+
+- `ask_agent` / `start_agent` に `worktree: true` を渡すと、書き込める子を `cwd` の Git リポジトリの `.worktrees/kotoyose-<task-id>` で動かします。ブランチは `kotoyose/<task-id>` です。作業コピーは `HEAD` から作るため、元のフォルダの未コミット変更は含まれません。
+- 終了時、未コミット変更か新しいコミットがある場合は作業コピーとブランチを残します。変更がなければ両方を削除します。`ask_agent` と終了後の `agent_status` の `worktree` に、パス、ブランチ、基点、変更と削除の有無が出ます。確認やマージが済んだ作業コピーは、実行先のマシンで `git worktree remove <path>`、続いて `git branch -D <branch>` で片付けられます。Child では `worktree/1` 対応版が必要です。
+
+- worktree はメインの作業コピーの下に作ります。`.worktrees/` が無視されていない場合、共通 Git ディレクトリの `info/exclude` (通常は `.git/info/exclude`) に `/.worktrees/` を追記します。子が追加・削除した無視対象パスも変更として扱い、作業コピーを残します。
+- worktree 付きの `ask_agent` が失敗・取り消しで終わると、MCP は `isError: true` と、`status`・`error`・`worktree` を含む JSON を返します。終了処理自体に失敗した場合、`worktree.error` に理由が入り、確認できなかった `worktree.changed` は `null` になります。
+- Host または Child の再起動で作成記録が失われた worktree はディスクに残ります。実行先のリポジトリで `git worktree list` と `git branch --list 'kotoyose/*'` を実行すると、残ったパスとブランチを確認できます。
 
 **上限と取り消し**
 
@@ -560,6 +584,7 @@ claude mcp add --transport http kotoyose http://<host>:<port>/v1/mcp --header "A
 
 Rust driver は `claude`、`codex`、`acp`、`openai` の 4 種です。
 ログインは実行先の公式 CLI の手順で行います。
+ログインの期限切れでターンが拒否されると、その接続はターンが成功するか再ログインするまでログインが必要と表示されます。
 
 | Provider | Host / Child の probe |
 | --- | --- |
@@ -576,12 +601,20 @@ Child probe は mTLS 経由です。
 
 ## Windows / Linux Child
 
-`kotoyose-child-app` v2.2.0 は Pure Rust の子機です。
+Child の設定画面の Providers から Claude、Codex、Grok、Cursor、Antigravity にログインできます。
+対象の CLI をインストールし、Log in を選んで画面の案内に従ってください。
+Windows では Antigravity のログインを疑似コンソール (ConPTY) で実行します。
+画面でログインに失敗した場合や、CLI が画面からのログインに対応しない場合は、端末で実行するコマンドを表示します。
+
+`kotoyose-child-app` v2.3.0 は Pure Rust の子機です。
 Windows インストーラーは 14 MB で、Python の同梱はありません。
 Host に `KOTOYOSE_CHILD_PORT=8443` を設定すると、`:8443` の mTLS WebSocket リスナーが有効になります。
 必要に応じて `KOTOYOSE_CHILD_BIND` で bind 先を制限します。
 Console から登録し、Child 側で provider、workspace、実行権限を承認します。
 Host の alias 設定だけで子機ポリシーは拡張できません。
+
+接続フォームの Machine で Child を選ぶと、Config directory と Home directory の Browse… は Child ユーザーのホームからフォルダを表示します。
+無効にするには、Child の `app.json` に `"home_folder_browse": false` を設定してください。
 
 `Operation::Turn`、`Operation::Status`、`Operation::Quota`、`Operation::SessionCollect` に対応します。
 自動更新には `app-update/1` を使います。

@@ -52,34 +52,6 @@ pub(crate) fn expand_declared_path(
     Some(path)
 }
 
-#[cfg(any(windows, test))]
-pub(super) fn cursor_windows_command(path: &Path) -> Vec<String> {
-    let shim = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| {
-            ["agent.cmd", "cursor-agent.cmd"]
-                .iter()
-                .any(|shim| name.eq_ignore_ascii_case(shim))
-        });
-    if shim
-        && let Some(parent) = path.parent()
-        && let Ok(versions) = parent.join("versions").read_dir()
-        && let Some((_, node, index)) = versions
-            .filter_map(|entry| {
-                let entry = entry.ok()?;
-                let node = entry.path().join("node.exe");
-                let index = entry.path().join("index.js");
-                (entry.file_type().ok()?.is_dir() && node.is_file() && index.is_file())
-                    .then(|| (entry.file_name(), node, index))
-            })
-            .max_by(|a, b| a.0.cmp(&b.0))
-    {
-        return vec![path_string(&node), path_string(&index)];
-    }
-    vec![path_string(path)]
-}
-
 fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -94,7 +66,7 @@ impl ResolvedCommand {
     pub(super) fn from_path(path: &Path, active_source: InstallSource) -> Self {
         let display_path = path_string(path);
         #[cfg(windows)]
-        let argv = cursor_windows_command(path);
+        let argv = super::windows::windows_cli_command(path);
         #[cfg(not(windows))]
         let argv = vec![display_path.clone()];
         Self {

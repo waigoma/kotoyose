@@ -20,15 +20,23 @@ use std::sync::Arc;
 
 pub(super) struct PreparedCandidate {
     pub request: TurnRequest,
+    pub rewind_history: RewindHistory,
     pub approval_timeout_seconds: u64,
     pub context: ContextBreakdown,
     pub system: Vec<String>,
+    pub handoff: Option<String>,
     pub skill_trees: Vec<SkillTree>,
     pub capability: Option<String>,
     pub declaration_sha256: Option<String>,
     pub output_secrets: Vec<String>,
     /// この候補のために発行した委譲の grant。候補が起動に失敗したら失効させる。
     pub grant: Option<std::sync::Arc<crate::delegation::Grant>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RewindHistory {
+    None,
+    Included,
 }
 
 pub(super) async fn prepare_candidate(
@@ -38,6 +46,7 @@ pub(super) async fn prepare_candidate(
     cache_key: &str,
     existing: Option<&SessionDetail>,
     policy: Option<&ClientPolicy>,
+    strategy: super::rewind::Strategy,
 ) -> Result<PreparedCandidate, AppError> {
     let ExecutionContext {
         state,
@@ -72,7 +81,13 @@ pub(super) async fn prepare_candidate(
     } else {
         (None, None)
     };
-    let cwd = if on_child {
+    let verified_child_worktree = matches!(
+        (&execution.origin, &alias.place),
+        (super::chat_turn::TurnOrigin::DelegatedChildWorktree { child, .. }, Placement::Child(target)) if child == target
+    );
+    let cwd = if verified_child_worktree {
+        body.cwd.clone()
+    } else if on_child {
         child_cwd(alias, body.cwd.as_deref(), capability.as_deref())?
     } else if restricted {
         None
@@ -111,7 +126,9 @@ pub(super) async fn prepare_candidate(
     };
     // client の workspace_roots はリクエストで指定された cwd だけを制限する (v1 と同じ)。
     // alias 設定の cwd は管理者が決めた値で、client が使える alias は aliases で絞られている。
-    if let (Some(policy), Some(cwd), Some(_)) = (policy, &cwd, &body.cwd) {
+    if !verified_child_worktree
+        && let (Some(policy), Some(cwd), Some(_)) = (policy, &cwd, &body.cwd)
+    {
         let mut allowed = false;
         for root in &policy.workspace_roots {
             allowed |= if on_child {
@@ -204,20 +221,34 @@ pub(super) async fn prepare_candidate(
     let mut issued = None;
     // orchestrator には、この turn 1 件に限る grant を持つ `kotoyose` MCP を渡す。
     // token は CLI が設定を表示しても出力に残らないよう、伏せ字の対象にも加える。
-    if let Some(url) = state.self_url()
-        && super::chat_delegation::orchestrates(alias, &execution.origin, *delivery, restricted)
-        && let Some(grant) = execution.grants.issue(GrantSpec {
-            owner: owner.clone(),
-            policy: execution.policy.clone(),
-            parent_alias: name.to_owned(),
-            parent_conversation_key: conversation.to_owned(),
-            approvals: approvals.is_some(),
-            parent_compose: super::chat_delegation::parent_compose(execution, name),
-            origin: execution.origin.clone(),
-        })
+    use super::chat_delegation::{OrchestratorSite, orchestrator_site};
+    let site = orchestrator_site(
+        state,
+        alias,
+        &execution.origin,
+        *delivery,
+        !connection.data_policy.allows_capabilities(),
+    );
+    if let Some(channel) = site.channel()
+        && let Some(grant) = execution.grants.issue(
+            GrantSpec {
+                owner: owner.clone(),
+                policy: execution.policy.clone(),
+                parent_alias: name.to_owned(),
+                parent_conversation_key: conversation.to_owned(),
+                approvals: approvals.is_some(),
+                parent_compose: super::chat_delegation::parent_compose(execution, name),
+                origin: execution.origin.clone(),
+            },
+            channel,
+        )
     {
-        let (key, server) = super::chat_delegation::mcp_entry(url, &grant);
-        mcps.insert(key, server);
+        if let OrchestratorSite::Host = site
+            && let Some(url) = state.self_url()
+        {
+            let (key, server) = super::chat_delegation::mcp_entry(url, &grant);
+            mcps.insert(key, server);
+        }
         output_secrets.push(grant.token.clone());
         issued = Some(grant);
     }
@@ -231,8 +262,30 @@ pub(super) async fn prepare_candidate(
     } else {
         Vec::new()
     };
+    use super::rewind::Input;
+    let super::rewind::Prepared {
+        block: handoff,
+        input,
+    } = super::rewind::prepare(
+        execution,
+        name,
+        conversation,
+        cwd.as_deref(),
+        existing,
+        strategy,
+    )
+    .await?;
+    let (fork_from, resume, inherited, rewind_history) = match input {
+        Input::None => (None, None, Vec::new(), RewindHistory::None),
+        Input::Fork(fork) => (Some(fork), None, Vec::new(), RewindHistory::None),
+        Input::Resume(session) => (None, Some(session), Vec::new(), RewindHistory::None),
+        Input::History(rows) => (None, None, rows, RewindHistory::Included),
+    };
+    system_prompt.extend(handoff.iter().cloned());
+    let mut context_system = system.clone();
+    context_system.extend(handoff.iter().cloned());
     let context = context_breakdown(
-        &system,
+        &context_system,
         if on_child {
             &child_skill_blocks
         } else {
@@ -247,36 +300,37 @@ pub(super) async fn prepare_candidate(
         model: alias.model.clone(),
         messages: if connection.driver == Driver::Openai && body.messages.len() == 1 {
             let mut messages = Vec::new();
-            if let Some(detail) = existing {
-                for row in &detail.interactions {
-                    if row.status != "completed" {
-                        continue;
-                    }
-                    if let Some(previous) = row
-                        .metadata
-                        .get("messages")
-                        .and_then(|v| {
-                            serde_json::from_value::<Vec<kotoyose_protocol::ChatMessage>>(v.clone())
-                                .ok()
-                        })
-                        .or_else(|| {
-                            serde_json::from_str::<Vec<kotoyose_protocol::ChatMessage>>(&row.prompt)
-                                .ok()
-                        })
-                    {
-                        messages.extend(previous);
-                    } else if !row.prompt.is_empty() {
-                        messages.push(kotoyose_protocol::ChatMessage {
-                            role: "user".into(),
-                            content: kotoyose_protocol::MessageContent::Text(row.prompt.clone()),
-                        });
-                    }
-                    if let Some(response) = &row.response {
-                        messages.push(kotoyose_protocol::ChatMessage {
-                            role: "assistant".into(),
-                            content: kotoyose_protocol::MessageContent::Text(response.clone()),
-                        });
-                    }
+            for row in inherited
+                .iter()
+                .chain(existing.into_iter().flat_map(|detail| &detail.interactions))
+            {
+                if row.status != "completed" {
+                    continue;
+                }
+                if let Some(previous) = row
+                    .metadata
+                    .get("messages")
+                    .and_then(|v| {
+                        serde_json::from_value::<Vec<kotoyose_protocol::ChatMessage>>(v.clone())
+                            .ok()
+                    })
+                    .or_else(|| {
+                        serde_json::from_str::<Vec<kotoyose_protocol::ChatMessage>>(&row.prompt)
+                            .ok()
+                    })
+                {
+                    messages.extend(previous);
+                } else if !row.prompt.is_empty() {
+                    messages.push(kotoyose_protocol::ChatMessage {
+                        role: "user".into(),
+                        content: kotoyose_protocol::MessageContent::Text(row.prompt.clone()),
+                    });
+                }
+                if let Some(response) = &row.response {
+                    messages.push(kotoyose_protocol::ChatMessage {
+                        role: "assistant".into(),
+                        content: kotoyose_protocol::MessageContent::Text(response.clone()),
+                    });
                 }
             }
             messages.extend(body.messages.clone());
@@ -291,17 +345,25 @@ pub(super) async fn prepare_candidate(
             .or_else(|| alias.reasoning_effort.clone()),
         approval,
         timeout_seconds: alias.timeout_seconds.unwrap_or(300),
-        resume_session_id: state
-            .sessions
-            .lookup_session(cache_key, None, Some(name), None)
-            .await?
-            .or_else(|| {
-                existing
-                    .as_ref()
-                    .and_then(|detail| detail.interactions.last())
-                    .filter(|r| r.model == name)
-                    .and_then(|r| r.runtime_session_id.clone())
-            }),
+        fork_from: fork_from.clone(),
+        turn_reference: Default::default(),
+        resume_session_id: if fork_from.is_some() {
+            None
+        } else if resume.is_some() {
+            resume
+        } else {
+            state
+                .sessions
+                .lookup_session(cache_key, None, Some(name), None)
+                .await?
+                .or_else(|| {
+                    existing
+                        .as_ref()
+                        .and_then(|detail| detail.interactions.last())
+                        .filter(|r| r.model == name)
+                        .and_then(|r| r.runtime_session_id.clone())
+                })
+        },
         system_prompt: (!system_prompt.is_empty()).then(|| system_prompt.join("\n\n")),
         mcps,
         resolved_secret,
@@ -311,9 +373,11 @@ pub(super) async fn prepare_candidate(
     };
     Ok(PreparedCandidate {
         request: req,
+        rewind_history,
         approval_timeout_seconds: approval_timeout,
         context,
         system,
+        handoff,
         skill_trees,
         capability,
         declaration_sha256,
@@ -364,6 +428,19 @@ async fn prepare_host_skills(
     })
 }
 
+fn child_provider_declaration<'a>(
+    declarations: &'a [kotoyose_protocol::ProviderDeclaration],
+    provider: &str,
+) -> Option<&'a kotoyose_protocol::ProviderDeclaration> {
+    use kotoyose_runtime::quota::normalize_provider;
+    let normalized = normalize_provider(provider);
+    declarations.iter().find(|d| d.id == provider).or_else(|| {
+        declarations
+            .iter()
+            .find(|d| normalize_provider(&d.id) == normalized)
+    })
+}
+
 async fn child_capability(
     state: &AppState,
     child: &str,
@@ -376,9 +453,10 @@ async fn child_capability(
     }
     let ceiling = alias_ceiling(alias);
     let declarations = state.declarations.read().await;
-    let Some(decl) = declarations
-        .iter()
-        .find(|d| Some(&d.id) == connection.provider.as_ref())
+    let Some(decl) = connection
+        .provider
+        .as_deref()
+        .and_then(|provider| child_provider_declaration(&declarations, provider))
     else {
         return if ceiling == Surface::Full {
             Err(AppError::new(
@@ -389,20 +467,35 @@ async fn child_capability(
             Ok((None, None))
         };
     };
-    let unrestricted = state.child_hub.child_info(child).is_some_and(|info| {
+    let info = state.child_hub.child_info(child);
+    let unrestricted_only = info
+        .as_ref()
+        .and_then(|info| info.platform.as_deref())
+        .is_some_and(|platform| {
+            decl.platforms.iter().any(|pin| {
+                format!("{}-{}", pin.os, pin.arch) == platform
+                    && pin.max_capability == Capability::Unrestricted
+            })
+        });
+    if ceiling != Surface::Full && unrestricted_only {
+        return Err(AppError::new(
+            StatusCode::FORBIDDEN,
+            format!(
+                "{} on child {child} runs only with full access; set the chat permission to Full",
+                decl.id
+            ),
+        ));
+    }
+    let unrestricted = info.is_some_and(|info| {
         info.providers.iter().any(|row| {
             row["sha256"] == decl.sha256
                 && row["capability"] == "unrestricted"
                 && row["provider"] == decl.id
-        }) || info.platform.as_deref().is_some_and(|p| {
-            info.features
+        }) || (unrestricted_only
+            && info
+                .features
                 .iter()
-                .any(|f| f == "provider-data-unrestricted/1")
-                && decl.platforms.iter().any(|pin| {
-                    format!("{}-{}", pin.os, pin.arch) == p
-                        && pin.max_capability == Capability::Unrestricted
-                })
-        })
+                .any(|f| f == "provider-data-unrestricted/1"))
     });
     let capability = if ceiling == Surface::Full {
         if !unrestricted {
@@ -447,7 +540,7 @@ pub(crate) fn policy_for_place(policy: &ClientPolicy, place: &Placement) -> Clie
 }
 
 /// 先頭の `~` を HOME に置き換える。HOME が無い場合は元の値を残す。
-pub(super) fn expand_home(path: &mut String) {
+pub(crate) fn expand_home(path: &mut String) {
     if let Some(rest) = path.strip_prefix('~')
         && (rest.is_empty() || rest.starts_with('/'))
         && let Ok(home) = std::env::var("HOME")
@@ -499,3 +592,136 @@ fn child_cwd(
 #[cfg(test)]
 #[path = "chat_tests.rs"]
 mod tests;
+
+/// 委譲の一時設定に親の flat place を反映する。
+pub(super) fn apply_delegated_place(
+    config: &mut kotoyose_domain::ConfigV2,
+    origin: &super::chat_turn::TurnOrigin,
+    body: &kotoyose_protocol::ChatCompletionRequest,
+) {
+    if let Some(from) = origin.delegated_from() {
+        crate::delegation::add_parent_place(
+            config,
+            &from.parent_alias,
+            body.selection
+                .as_ref()
+                .and_then(|selection| selection.place.as_deref()),
+        );
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn child_capability_accepts_canonical_and_declaration_provider_ids() {
+    use serde_json::json;
+    let state = AppState::new(
+        Default::default(),
+        None,
+        kotoyose_storage::StoragePool::memory(),
+        crate::AdminAuthConfig::new("admin", None),
+        None,
+    );
+    let decl = kotoyose_protocol::bundled_declarations()
+        .into_iter()
+        .find(|d| d.id == "agy-cli")
+        .unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel(4);
+    state.child_hub.register_child_with_info(
+        "desktop",
+        tx,
+        Some(crate::child_hub::ChildHelloInfo {
+            providers: vec![
+                json!({"provider": decl.id, "sha256": decl.sha256, "capability": "unrestricted"}),
+            ],
+            ..Default::default()
+        }),
+    );
+    let expected = (Some(decl.sha256.clone()), Some("unrestricted".to_owned()));
+    *state.declarations.write().await = vec![decl];
+    let alias = kotoyose_domain::Alias {
+        surface: Surface::Full,
+        ..Default::default()
+    };
+    for provider in ["agy-cli", "antigravity"] {
+        let conn = serde_json::from_value(json!({
+            "driver": "acp", "provider": provider, "auth": {"kind": "subscription"}
+        }))
+        .unwrap();
+        assert_eq!(
+            child_capability(&state, "desktop", &alias, &conn)
+                .await
+                .unwrap(),
+            expected,
+        );
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn child_capability_matches_the_child_platform_pin() {
+    use kotoyose_protocol::Capability;
+    use serde_json::json;
+
+    let state = AppState::new(
+        Default::default(),
+        None,
+        kotoyose_storage::StoragePool::memory(),
+        crate::AdminAuthConfig::new("admin", None),
+        None,
+    );
+    let mut decl = kotoyose_protocol::bundled_declarations()
+        .into_iter()
+        .find(|d| d.id == "agy-cli")
+        .unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel(4);
+    state.child_hub.register_child_with_info(
+        "desktop",
+        tx,
+        Some(crate::child_hub::ChildHelloInfo {
+            platform: Some("windows-x64".into()),
+            providers: vec![
+                json!({"provider": decl.id, "sha256": decl.sha256, "capability": "unrestricted"}),
+            ],
+            ..Default::default()
+        }),
+    );
+    let conn = serde_json::from_value(json!({
+        "driver": "acp", "provider": decl.id, "auth": {"kind": "subscription"}
+    }))
+    .unwrap();
+    for (pin_capability, surface, expected) in [
+        (Capability::Unrestricted, Surface::Read, None),
+        (Capability::Unrestricted, Surface::Write, None),
+        (
+            Capability::Unrestricted,
+            Surface::Full,
+            Some("unrestricted"),
+        ),
+        (Capability::Read, Surface::Read, Some("read")),
+    ] {
+        decl.platforms
+            .iter_mut()
+            .find(|pin| pin.os == "windows" && pin.arch == "x64")
+            .unwrap()
+            .max_capability = pin_capability;
+        *state.declarations.write().await = vec![decl.clone()];
+        let alias = kotoyose_domain::Alias {
+            surface,
+            ..Default::default()
+        };
+        let result = child_capability(&state, "desktop", &alias, &conn).await;
+        if let Some(capability) = expected {
+            assert_eq!(
+                result.unwrap(),
+                (Some(decl.sha256.clone()), Some(capability.into()))
+            );
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.status, StatusCode::FORBIDDEN);
+            assert_eq!(
+                error.detail,
+                "agy-cli on child desktop runs only with full access; set the chat permission to Full"
+            );
+        }
+    }
+}

@@ -9,6 +9,7 @@ use kotoyose_protocol::ChatCompletionRequest;
 use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) struct ExecutionContext {
+    pub received_at: chrono::DateTime<chrono::Utc>,
     pub state: Arc<AppState>,
     pub policy: Option<ClientPolicy>,
     pub owner: String,
@@ -29,6 +30,7 @@ pub(super) struct ExecutionContext {
     pub origin: TurnOrigin,
     /// この実行が発行した委譲の grant。実行が捨てられたら、親に結び付いていないものを失効させる。
     pub grants: Arc<TurnGrants>,
+    pub handoff_attempt: super::handoff::Attempt,
 }
 
 /// 呼び出し側が会話キーを決めているときのキー。ヘッダーを優先し、無ければ alias の固定キー。

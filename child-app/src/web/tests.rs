@@ -1,5 +1,7 @@
+use super::access::CODE_TTL;
 use super::*;
 use axum::body::{Body, to_bytes};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
@@ -84,6 +86,7 @@ fn test_router(home: PathBuf) -> (Arc<Access>, Arc<Control>, Router) {
         access: access.clone(),
         activity,
         confirmations: Arc::default(),
+        logins: Arc::default(),
     });
     (access, state, app)
 }
@@ -687,163 +690,5 @@ async fn desktop_opens_loopback_lazily_and_closes_on_exit() {
         .await;
 }
 
-#[tokio::test]
-async fn pure_rust_login_returns_cli_instructions_and_rejects_unknown_providers() {
-    let home = tempfile::tempdir().unwrap();
-    let (access, _, app) = test_router(home.path().into());
-    let now = Instant::now();
-    let code = access.issue(now).unwrap();
-    let token = access.exchange(&code, now).unwrap().unwrap();
-    for (provider, command) in [
-        ("claude", "claude auth login"),
-        ("codex", "codex login"),
-        ("grok", "grok login"),
-        ("cursor", "agent login"),
-    ] {
-        let path = format!("/api/login/{provider}");
-        let response = call_api(&app, &access, &token, &path, Some(json!({}))).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = body_json(response).await;
-        assert_eq!(body["state"], "unsupported");
-        assert_eq!(body["command"], command);
-    }
-    let response = call_api(&app, &access, &token, "/api/login/unknown", Some(json!({}))).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn login_check_classifies_real_cli_exit_codes_and_missing_commands() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let home = tempfile::tempdir().unwrap();
-    let cli = home.path().join("fake-codex");
-    let mut settings = crate::state::Settings::default();
-    settings.provider_installs.insert(
-        "codex-cli".into(),
-        crate::state::ProviderInstallConfig {
-            source: crate::state::InstallSource::Custom,
-            custom_path: Some(cli.to_string_lossy().into_owned()),
-        },
-    );
-    settings
-        .save(home.path(), &crate::state::settings_revision(home.path()).0)
-        .unwrap();
-    let (access, _, app) = test_router(home.path().into());
-    let now = Instant::now();
-    let code = access.issue(now).unwrap();
-    let token = access.exchange(&code, now).unwrap().unwrap();
-
-    for (exit, expected) in [
-        (None, "unsupported"),
-        (Some(0), "logged_in"),
-        (Some(1), "logged_out"),
-    ] {
-        if let Some(exit) = exit {
-            std::fs::write(
-                &cli,
-                format!("#!/bin/sh\n[ \"$*\" = 'login status' ] || exit 99\nexit {exit}\n"),
-            )
-            .unwrap();
-            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let response = call_api(
-            &app,
-            &access,
-            &token,
-            "/api/login/status/codex",
-            Some(json!({})),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = body_json(response).await;
-        assert_eq!(body["state"], expected);
-        assert_eq!(body["command"], "codex login");
-    }
-
-    let response = call_api(
-        &app,
-        &access,
-        &token,
-        "/api/login/status/agy",
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(body_json(response).await["state"], "unsupported");
-
-    let response = call_api(
-        &app,
-        &access,
-        &token,
-        "/api/login/status/unknown",
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn login_check_uses_cursor_authentication_json_and_rejects_inconclusive_status() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let home = tempfile::tempdir().unwrap();
-    let mut settings = crate::state::Settings::default();
-    for (id, args) in [("cursor", "status --format json"), ("grok", "models")] {
-        let cli = home.path().join(id);
-        std::fs::write(
-            &cli,
-            format!("#!/bin/sh\n[ \"$*\" = '{args}' ] || exit 99\ncat \"$0.output\"\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-        settings.provider_installs.insert(
-            id.into(),
-            crate::state::ProviderInstallConfig {
-                source: crate::state::InstallSource::Custom,
-                custom_path: Some(cli.to_string_lossy().into_owned()),
-            },
-        );
-    }
-    settings
-        .save(home.path(), &crate::state::settings_revision(home.path()).0)
-        .unwrap();
-    let (access, _, app) = test_router(home.path().into());
-    let now = Instant::now();
-    let code = access.issue(now).unwrap();
-    let token = access.exchange(&code, now).unwrap().unwrap();
-
-    for (id, output, expected, command) in [
-        (
-            "cursor",
-            r#"{"isAuthenticated":false}"#,
-            "logged_out",
-            "agent login",
-        ),
-        (
-            "cursor",
-            r#"{"isAuthenticated":true}"#,
-            "logged_in",
-            "agent login",
-        ),
-        ("cursor", "{}", "unsupported", "agent login"),
-        ("grok", "models available", "unsupported", "grok login"),
-    ] {
-        std::fs::write(home.path().join(format!("{id}.output")), output).unwrap();
-        let response = call_api(
-            &app,
-            &access,
-            &token,
-            &format!("/api/login/status/{id}"),
-            Some(json!({})),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = body_json(response).await;
-        assert_eq!(body["state"], expected, "{id}: {output}");
-        assert_eq!(body["command"], command);
-        if expected == "unsupported" {
-            assert!(body["message"].is_string());
-        }
-    }
-}
+#[path = "login_tests.rs"]
+mod login_tests;

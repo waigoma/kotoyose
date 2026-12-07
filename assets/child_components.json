@@ -26,8 +26,7 @@
         "command": [
           "claude",
           "auth",
-          "login",
-          "--claudeai"
+          "login"
         ],
         "cli_name": "Claude Code",
         "flow": "paste_code",
@@ -66,8 +65,7 @@
       "login": {
         "command": [
           "codex",
-          "login",
-          "--device-auth"
+          "login"
         ],
         "cli_name": "Codex",
         "flow": "device_code",
@@ -104,16 +102,12 @@
       },
       "login": {
         "command": [
-          "agy",
-          "-p",
-          "/usage",
-          "--output-format",
-          "json"
+          "agy"
         ],
         "cli_name": "Antigravity",
         "flow": "paste_code",
         "transports": {},
-        "status": []
+        "status": ["-p", "/usage", "--output-format", "json"]
       },
       "quota": true
     },
@@ -176,8 +170,7 @@
       "login": {
         "command": [
           "grok",
-          "login",
-          "--device-auth"
+          "login"
         ],
         "cli_name": "Grok Build",
         "flow": "device_code",

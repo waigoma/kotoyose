@@ -1,6 +1,6 @@
 //! `/v1/mcp` が公開する 5 つのツール。スキーマと説明は表で持ち、入力は型付きで読む。
 use crate::{
-    delegation::{AgentCall, Caller, ToolError},
+    delegation::{AgentCall, Caller, ToolError, Workspace},
     state::AppState,
 };
 use kotoyose_domain::delegation::{ComposeRequest, Target};
@@ -40,7 +40,7 @@ impl Tool {
     fn description(self) -> &'static str {
         match self {
             Self::ListAgents => {
-                "List the agents you can delegate to by name, and the team frame you can compose within."
+                "List the agents you can delegate to by name, and the team frame you can compose within. compose.place defaults to your own place."
             }
             Self::AskAgent => {
                 "Give a task to an agent and wait for its answer. Name an agent with alias, or compose one with compose."
@@ -78,7 +78,7 @@ fn agent_schema() -> Value {
             "alias": {"type": "string", "description": "A named agent from list_agents. Give either alias or compose."},
             "compose": {
                 "type": "object",
-                "description": "A one-off combination inside your team frame. Give either alias or compose.",
+                "description": "A one-off combination inside your team frame. Give either alias or compose. The place defaults to your own place.",
                 "properties": {
                     "model": {"type": "string", "description": "A model as provider/model (see list_agents team.models), or a combo name."},
                     "effort": {"type": "string", "description": "Reasoning effort the model offers. Not for combos."},
@@ -86,10 +86,11 @@ fn agent_schema() -> Value {
                     "place": {"type": "string"},
                     "approval": {"type": "string", "description": "An approval preset id, at or below your team limit."},
                 },
-                "required": ["model", "place"],
+                "required": ["model"],
             },
             "task": {"type": "string", "description": "What the agent should do."},
             "conversation_id": {"type": "string", "description": "Continue an earlier conversation returned by a previous call."},
+            "worktree": {"type": "boolean", "description": "Run the agent in a new git worktree of cwd's repository (branch kotoyose/<task>), kept afterwards for you to review and merge. Uncommitted changes in cwd are not included."},
             "cwd": {"type": "string", "description": "A working folder inside the place's roots."},
             "effort": {"type": "string", "description": "Reasoning effort, when the agent offers choices (see efforts in list_agents)."},
         },
@@ -120,6 +121,7 @@ struct AgentArgs {
     conversation_id: Option<String>,
     cwd: Option<String>,
     effort: Option<String>,
+    worktree: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -140,6 +142,10 @@ impl AgentArgs {
             conversation_id: self.conversation_id,
             cwd: self.cwd,
             effort: self.effort,
+            workspace: match self.worktree {
+                Some(true) => Workspace::Worktree,
+                Some(false) | None => Workspace::Shared,
+            },
         })
     }
 }
@@ -231,7 +237,7 @@ mod tests {
             "Give either alias or compose"
         );
         assert!(args(json!({"task": "t"})).is_err());
-        assert!(arguments::<AgentArgs>(json!({"compose": {"model": "p/e"}})).is_err());
+        assert!(arguments::<AgentArgs>(json!({"compose": {"model": "p/e"}})).is_ok());
         let old =
             arguments::<AgentArgs>(json!({"compose": {"engine": "e", "place": "p"}, "task": "t"}));
         assert!(

@@ -32,6 +32,7 @@ const RECENT_SCAN_MAX: usize = 4096;
 pub(crate) enum FolderPurpose {
     /// フォルダを一覧・作成する。
     Browse,
+    BrowseHome,
     /// プロジェクトを保存する途中で作業フォルダを確かめる。
     SaveProject,
 }
@@ -132,7 +133,7 @@ pub(crate) fn child_folder_error(
 ) -> AppError {
     match error {
         ChildFolderError::Offline => match purpose {
-            FolderPurpose::Browse => AppError::new(
+            FolderPurpose::Browse | FolderPurpose::BrowseHome => AppError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 format!("Child '{name}' is offline"),
             ),
@@ -145,7 +146,12 @@ pub(crate) fn child_folder_error(
         },
         ChildFolderError::Unsupported => AppError::new(
             StatusCode::CONFLICT,
-            format!("Child '{name}' must be updated to browse folders"),
+            match purpose {
+                FolderPurpose::BrowseHome => {
+                    format!("Child '{name}' must be updated to browse its folders")
+                }
+                _ => format!("Child '{name}' must be updated to browse folders"),
+            },
         ),
         ChildFolderError::Timeout => AppError::new(
             StatusCode::GATEWAY_TIMEOUT,
@@ -159,6 +165,13 @@ pub(crate) fn child_folder_error(
             reason: Some(FolderErrorReason::NotFound),
             ..
         } => AppError::new(StatusCode::NOT_FOUND, FolderError::NotFound.to_string()),
+        ChildFolderError::Rejected {
+            reason: Some(FolderErrorReason::Disabled),
+            ..
+        } if matches!(purpose, FolderPurpose::BrowseHome) => AppError::new(
+            StatusCode::FORBIDDEN,
+            format!("Folder browsing is turned off on Child '{name}'"),
+        ),
         ChildFolderError::Rejected { reason, message } => {
             tracing::warn!(child = name, ?reason, child_message = %message, "child rejected a folder request");
             AppError::new(
@@ -172,6 +185,31 @@ pub(crate) fn child_folder_error(
 #[derive(Deserialize)]
 pub struct FolderQuery {
     path: Option<String>,
+}
+
+/// Child の接続フォーム用に、その Child のホーム配下のフォルダを返す。
+pub async fn list_child_home(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    Query(query): Query<FolderQuery>,
+) -> Result<Json<FolderListResult>, AppError> {
+    let enrolled = state
+        .registered_children()
+        .iter()
+        .any(|child| child["name"] == name);
+    if !enrolled && !state.child_hub.names().contains(&name) {
+        return Err(AppError::new(StatusCode::NOT_FOUND, "child not found"));
+    }
+    let request = kotoyose_protocol::HomeFolderListRequest {
+        path: query.path.filter(|path| !path.is_empty()),
+    };
+    state
+        .child_hub
+        .list_home_folders(&name, request)
+        .await
+        .map(Json)
+        .map_err(|error| child_folder_error(&name, error, FolderPurpose::BrowseHome))
 }
 
 #[derive(Deserialize)]

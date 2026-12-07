@@ -81,6 +81,7 @@ pub(super) fn system_prompt(
             texts.push(skills::inline_block(name, text, None));
         }
     }
+    texts.extend(payload["handoff_system"].as_str().map(str::to_owned));
     let text = texts.join("\n\n");
     Ok((!text.is_empty()).then_some(text))
 }
@@ -115,6 +116,24 @@ mod tests {
         assert!(system_prompt(home, &json!({"skills":[{"name":"review"}]}), true).is_err());
         // 旧形式では何も展開しない。
         assert!(!skill_cache_dir(home).exists());
+    }
+
+    #[test]
+    fn handoff_system_follows_the_skills() {
+        let home = Home(tempfile::tempdir().unwrap());
+        let prompt = system_prompt(
+            home.0.path(),
+            &json!({
+                "prompts":["system"], "skills":[{"name":"review","text":"instructions"}],
+                "handoff_system": "handoff",
+            }),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            prompt.as_deref(),
+            Some("system\n\n# Skill: review\n\ninstructions\n\nhandoff")
+        );
     }
 
     #[test]

@@ -24,4 +24,9 @@ pub use drivers::{
 };
 pub use error::RuntimeError;
 pub use kotoyose_domain::{ApprovalDecision, TurnEvent};
-pub use types::{AgentDriver, RuntimeDispatcher, SessionStateCache, TurnRequest, TurnStream};
+pub use types::{
+    AgentDriver, RuntimeDispatcher, SessionStateCache, TurnReference, TurnRequest, TurnStream,
+};
+
+pub mod handoff_file;
+pub mod worktree;

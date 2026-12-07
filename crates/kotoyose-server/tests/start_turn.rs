@@ -194,7 +194,7 @@ async fn start_turn_compose_requires_admin_policy() {
         model: "claude/claude-opus-5-5".into(),
         effort: None,
         toolset: None,
-        place: "host".into(),
+        place: Some("host".into()),
         approval: None,
     }));
     let error = start_turn(state, request).await.err().unwrap();

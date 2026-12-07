@@ -342,7 +342,7 @@ fn subagent_progress_frame_carries_conversation_key_and_compose() {
             model: "claude/claude-opus-5-5".into(),
             effort: Some("high".into()),
             toolset: Some("dev".into()),
-            place: "host".into(),
+            place: Some("host".into()),
             approval: None,
         }),
     };

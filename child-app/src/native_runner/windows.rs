@@ -1,6 +1,6 @@
 #[cfg(windows)]
 use anyhow::{Context, Result, ensure};
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use std::path::Path;
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 
@@ -133,7 +133,7 @@ pub(super) fn wrap(command: Vec<String>) -> Result<Vec<String>> {
             ))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
-    let exe = std::env::current_exe()?.with_file_name("kotoyose-child-app.exe");
+    let exe = crate::child_app_executable()?;
     ensure!(exe.is_file(), "ACP launcher is missing");
     let mut wrapped = vec![
         exe.to_string_lossy().into_owned(),
@@ -142,4 +142,35 @@ pub(super) fn wrap(command: Vec<String>) -> Result<Vec<String>> {
     ];
     wrapped.extend(command);
     Ok(wrapped)
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn windows_cli_command(path: &Path) -> Vec<String> {
+    let shim = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            ["agent.cmd", "cursor-agent.cmd"]
+                .iter()
+                .any(|shim| name.eq_ignore_ascii_case(shim))
+        });
+    if shim
+        && let Some(parent) = path.parent()
+        && let Ok(versions) = parent.join("versions").read_dir()
+        && let Some((_, node, index)) = versions
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let node = entry.path().join("node.exe");
+                let index = entry.path().join("index.js");
+                (entry.file_type().ok()?.is_dir() && node.is_file() && index.is_file())
+                    .then(|| (entry.file_name(), node, index))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0))
+    {
+        return vec![
+            node.to_string_lossy().into_owned(),
+            index.to_string_lossy().into_owned(),
+        ];
+    }
+    vec![path.to_string_lossy().into_owned()]
 }

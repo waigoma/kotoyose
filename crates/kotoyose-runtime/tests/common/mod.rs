@@ -22,6 +22,8 @@ pub fn request() -> TurnRequest {
         reasoning_effort: None,
         approval: legacy(Surface::Read, ApprovalMode::Auto),
         timeout_seconds: 5,
+        fork_from: None,
+        turn_reference: Default::default(),
         resume_session_id: None,
         system_prompt: None,
         mcps: BTreeMap::new(),

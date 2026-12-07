@@ -116,10 +116,18 @@ assert.deepEqual(approvalCalls, [["req-42", "allow_once"]]);
 cleanup1();
 
 // 2. Imported session opens with fork banner & streams a fork
-api.sessionDetail = async () => ({
+const forkRecord = { from: "Claude", to: "Codex", turns_included: 1, file: ".kotoyose/handoff/fork.md" };
+let tailLoads = 0;
+api.handoffTail = async () => {
+  tailLoads++;
+  return { tail: "Old context" };
+};
+api.sessionDetail = async (key) => key === "import:claude:abc" ? ({
   title: "Imported Session",
   custom_title: null,
   turns: [{ id: 7, prompt: "Old question", response: "Old answer", model: "local-claude" }],
+}) : ({ title: "Fork", handoff: forkRecord,
+  turns: [{ id: 8, prompt: "Continue this", response: "Done", model: "local-claude" }],
 });
 const forkPreviews = [];
 api.handoffPreview = async (body) => (forkPreviews.push(body), {
@@ -154,12 +162,56 @@ assert.equal(forkPreviews[0].source_conversation_key, "import:claude:abc");
 const fork = streamCalls[1];
 assert.match(fork.opts.conversationKey, /^chat:/);
 assert.notEqual(fork.opts.conversationKey, streamCalls[0].opts.conversationKey);
-assert.equal(fork.body.messages[0].content, "Previous conversation:\nOld context\n\nContinue this");
+assert.equal(fork.body.messages[0].content, "Continue this");
+assert.deepEqual(fork.body.handoff, {
+  source_session: "import:claude:abc", source_provider: "claude", source_runtime_session_id: "abc",
+});
 assert.ok(historyUrls.at(-1).endsWith(encodeURIComponent(fork.opts.conversationKey)));
 assert.ok(main.textContent.includes("Continue this"));
 assert.ok(!main.textContent.includes("Old context"));
 assert.ok(main.all("button").some((b) => b.textContent === "Allow for this session"));
+const divider = () => main.all("details").find((node) => node.className === "chat-handoff-divider");
+assert.match(divider().textContent, /Claude → Codex · 1 turn carried/);
+assert.equal(divider().all("span").find((n) => n.className === "chat-handoff-from")?.textContent, "Claude");
+assert.equal(divider().all("span").find((n) => n.className === "chat-handoff-to")?.textContent, "Codex");
+assert.equal(divider().all("span").find((n) => n.className === "chat-handoff-count")?.textContent, " · 1 turn carried");
+assert.equal(divider().all("code").find((n) => n.textContent === ".kotoyose/handoff/fork.md")?.textContent, ".kotoyose/handoff/fork.md");
+assert.equal(tailLoads, 0);
+divider().open = true;
+await divider().fire("toggle");
+assert.equal(tailLoads, 1);
+assert.ok(divider().textContent.includes("Old context"));
 cleanup2();
+
+main.replaceChildren();
+const cleanupReloadedFork = await renderChat(main, { config, rest: [fork.opts.conversationKey] });
+await flush();
+assert.match(divider().textContent, /Claude → Codex · 1 turn carried/);
+assert.equal(tailLoads, 1);
+assert.ok(!divider().textContent.includes("Old context"));
+const newChat = main.all("button").find((button) => button.textContent === "+ New chat");
+await newChat.fire("click");
+const resetPrompt = main.all("textarea")[0];
+resetPrompt.value = "A new chat after the fork";
+await resetPrompt.fire("input");
+await main.all("form").at(-1).fire("submit", { preventDefault() {} });
+await flush();
+assert.equal(divider(), undefined);
+assert.equal(tailLoads, 1);
+streamCalls.pop();
+cleanupReloadedFork();
+
+main.replaceChildren();
+api.sessionDetail = async () => ({
+  turns: [{ id: 9, prompt: "Previous conversation:\nUser: Old\nAssistant: Yes\n\nNew request",
+    response: "Done", model: "local-claude" }],
+});
+const cleanupLegacy = await renderChat(main, { config, rest: ["chat:legacy"] });
+await flush();
+assert.ok(divider().textContent.includes("User: Old"));
+assert.ok(main.all("div").some((node) => node.className === "chat-msg-text" && node.textContent === "New request"));
+assert.equal(tailLoads, 1);
+cleanupLegacy();
 
 // 3. Loaded-more sessions and scroll survive navigation before and after refresh.
 const sessionItems = Array.from({ length: 75 }, (_, i) => ({
@@ -362,6 +414,59 @@ test("truncated_output_notice", async () => {
   assert.equal(rows.length, 1);
   assert.match(rows[0].textContent, /truncated/i, "Truncated output must display a truncated notice");
   assert.ok(rows[0].all("div").some((d) => d.className.includes("notice")), "Truncated notice must use notice helper");
+  cleanup();
+  turnStore._resetForTest();
+});
+
+test("rewind_ui_confirm_context_and_divider", async () => {
+  resetChatMocks();
+  api.sessionDetail = async () => ({
+    title: "Rewind Source",
+    turns: [
+      { id: 10, prompt: "First turn", response: "First answer", model: "local-claude" },
+      { id: 11, prompt: "Second turn", response: "Second answer", model: "local-claude" },
+    ],
+  });
+  const cleanup = await renderChat(main, { config, rest: ["chat:rewind-src"] });
+  await flush();
+
+  const rewindButtons = main.all("button").filter((b) => b.className.includes("chat-rewind-action"));
+  assert.equal(rewindButtons.length, 2);
+  assert.equal(rewindButtons[1].textContent, "↺");
+  assert.equal(rewindButtons[1].getAttribute("aria-label"), "Rewind to before this message");
+  assert.equal(rewindButtons[1].getAttribute("title"), "Rewind to before this message");
+
+  // Escape cancels and leaves conversation untouched
+  const pending = rewindButtons[1].fire("click");
+  await flush();
+  const dialog = () => document.body.all("div").find((n) => n.attributes.role === "alertdialog");
+  assert.ok(dialog(), "Rewind confirm dialog must open");
+  assert.equal(dialog().querySelector("h2")?.textContent, "Rewind to before this message?");
+  assert.ok(dialog().all("span").some((n) => n.className === "confirm-dialog-note" && n.textContent.includes("file changes stay")));
+  await dialog().fire("keydown", { key: "Escape", bubbles: true, preventDefault() {}, stopPropagation() {} });
+  await flush();
+  await pending;
+  assert.equal(dialog(), undefined, "Escape cancels rewind confirm dialog");
+  assert.equal(main.all("div").find((n) => n.className === "chat-rewind-context"), undefined);
+
+  // Enter confirms and renders read-only context + rewind chapter-break divider
+  const confirming = rewindButtons[1].fire("click");
+  await flush();
+  await dialog().fire("keydown", { key: "Enter", bubbles: true, preventDefault() {}, stopPropagation() {} });
+  await confirming;
+  await flush();
+
+  const context = main.all("div").find((n) => n.className === "chat-rewind-context");
+  assert.ok(context, "Kept turns render in .chat-rewind-context");
+  assert.ok(context.textContent.includes("First turn"));
+  assert.equal(main.all("textarea")[0].value, "Second turn");
+
+  const rewindDivider = main.all("div").find((n) => n.className.includes("chat-handoff-divider--rewind"));
+  assert.ok(rewindDivider, "Rewind divider variant renders");
+  assert.ok(rewindDivider.all("span").some((n) => n.className === "chat-rewind-glyph" && n.textContent === "↺"));
+  assert.ok(rewindDivider.all("span").some((n) => n.className === "chat-rewind-preview" && n.textContent === '"Second turn"'));
+  assert.ok(rewindDivider.textContent.includes("1 turn kept"));
+
   cleanup();
   turnStore._resetForTest();
 });

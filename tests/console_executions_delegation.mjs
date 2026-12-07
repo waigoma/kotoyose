@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { installFakeDom } from "./support/fake-dom.mjs";
+
+installFakeDom();
+const { api } = await import("../assets/console/js/core/api.js");
+const { fetchSessionsPage, sessionsCard } = await import("../assets/console/js/pages/executions/list.js");
+
+test("Executions requests and labels delegated rows by default and can hide them", async () => {
+  const requests = [];
+  const direct = { conversation_key: "direct", turn_count: 1 };
+  const delegated = {
+    conversation_key: "delegate-example",
+    turn_count: 1,
+    delegation: { parent_conversation_key: "parent", parent_turn_id: "turn-1" },
+  };
+  globalThis.fetch = async (path) => {
+    const query = new URL(path, "https://example.test").searchParams;
+    requests.push(query.get("include_subagents"));
+    const items = query.has("include_subagents") ? [direct, delegated] : [direct];
+    return { ok: true, text: async () => JSON.stringify({ items, total: items.length }) };
+  };
+
+  await api.sessions();
+  const first = await fetchSessionsPage();
+  assert.deepEqual(requests, [null, "true"]);
+  const card = sessionsCard({ sessions: first.items, total: first.total, isAlive: () => true });
+  const toggle = card.all("input").find((input) => input.getAttribute("type") === "checkbox");
+  const badge = () => card.all("span").find((span) =>
+    span.className.includes("chip-delegated") && span.textContent === "Delegated");
+  assert.equal(toggle.checked, true);
+  assert.ok(badge());
+  assert.match(card.textContent, /from parent/);
+  assert.equal(badge().getAttribute("title"), "Parent: parent\nParent turn: turn-1");
+
+  toggle.checked = false;
+  await toggle.fire("change");
+  assert.equal(requests.at(-1), null);
+  assert.equal(badge(), undefined);
+  assert.match(card.textContent, /direct/);
+  assert.doesNotMatch(card.textContent, /delegate-example/);
+
+  toggle.checked = true;
+  await toggle.fire("change");
+  assert.equal(requests.at(-1), "true");
+  assert.ok(badge());
+});
+
+test("Usage recent requests include delegated turns and mark them", async () => {
+  const { recentTable } = await import("../assets/console/js/pages/usage/recent.js");
+  const requests = [];
+  globalThis.fetch = async (path) => {
+    requests.push(new URL(path, "https://example.test").searchParams.get("include_subagents"));
+    return { ok: true, text: async () => JSON.stringify({ items: [] }) };
+  };
+  await api.interactions(25, { includeSubagents: true });
+  await api.interactions(25);
+  assert.deepEqual(requests, ["true", null]);
+
+  const table = recentTable([
+    { id: 1, model: "direct-alias", status: "completed", metadata: {} },
+    { id: 2, model: "delegated-alias", status: "completed", metadata: { is_subagent: true } },
+  ]);
+  const chips = table.all("span").filter((span) => span.className.includes("chip-delegated"));
+  assert.equal(chips.length, 1);
+  assert.match(table.textContent, /delegated-alias/);
+});
+
+test("Dashboard recent activity includes delegated turns and marks them", async () => {
+  const { renderDashboard } = await import("../assets/console/js/pages/dashboard/index.js");
+  const { el } = await import("../assets/console/js/core/dom.js");
+  const calls = [];
+  const saved = { ...api };
+  api.interactions = async (limit, options) => {
+    calls.push(options);
+    return { items: [
+      { id: 1, model: "direct-alias", status: "completed", metadata: {} },
+      { id: 2, model: "delegated-alias", status: "completed", metadata: { agent_origin: "subagent" } },
+    ] };
+  };
+  for (const name of ["poolState", "connections", "secrets", "children", "componentsCatalog"]) {
+    api[name] = async () => ({});
+  }
+  try {
+    const main = el("main");
+    document.body.append(main);
+    await renderDashboard(main, { config: {}, counts: {} });
+    assert.deepEqual(calls, [{ includeSubagents: true }]);
+    const chips = main.all("span").filter((span) => span.className.includes("chip-delegated"));
+    assert.equal(chips.length, 1);
+    assert.match(main.textContent, /delegated-alias/);
+    main.remove();
+  } finally {
+    Object.assign(api, saved);
+  }
+});

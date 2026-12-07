@@ -219,3 +219,25 @@ async fn folder_request_is_offline_when_the_child_disconnects_mid_request() {
     hub.remove("desktop");
     assert_eq!(call.await.unwrap().unwrap_err(), ChildFolderError::Offline);
 }
+
+#[tokio::test(start_paused = true)]
+async fn home_folder_request_times_out_and_cancels() {
+    use kotoyose_protocol::{HOME_FOLDERS_FEATURE, HomeFolderListRequest, home_folder_kinds};
+    let hub = Arc::new(ChildHub::default());
+    let request = HomeFolderListRequest { path: None };
+    assert_eq!(
+        hub.list_home_folders("desktop", request.clone()).await,
+        Err(ChildFolderError::Offline)
+    );
+    let (tx, mut child) = mpsc::channel(4);
+    hub.register_child_with_info("desktop", tx, Some(info(&[HOME_FOLDERS_FEATURE])));
+    assert_eq!(
+        hub.list_home_folders("desktop", request).await,
+        Err(ChildFolderError::Timeout)
+    );
+    let list = child.recv().await.unwrap();
+    let cancel = child.recv().await.unwrap();
+    assert_eq!(list.kind, home_folder_kinds::LIST);
+    assert_eq!(cancel.kind, home_folder_kinds::LIST_CANCEL);
+    assert_eq!(list.stream, cancel.stream);
+}

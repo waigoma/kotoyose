@@ -1,7 +1,7 @@
 // Executions: the conversation list (search, subagent filter, paging).
 
 import { api } from "../../core/api.js";
-import { dot } from "../../components/badge.js";
+import { delegatedChip, dot } from "../../components/badge.js";
 import { card } from "../../components/card.js";
 import { listFilter, rowMeta } from "../../components/list.js";
 import { emptyState, errorState } from "../../components/states.js";
@@ -14,14 +14,27 @@ const SEARCH_DEBOUNCE_MS = 200;
 
 // Remembered across visits to the page.
 let searchQuery = "";
-let showSubagents = false;
+let showSubagents = true;
 
 /** First page of conversations for the current search / filter. */
-export function fetchSessionsPage() {
-  return api.sessions(SESSION_LIMIT, 0, { includeSubagents: showSubagents, q: searchQuery });
+export function fetchSessionsPage(offset = 0) {
+  return api.sessions(SESSION_LIMIT, offset, { includeSubagents: showSubagents, q: searchQuery });
 }
 
 export const pageItems = (res) => (res && (res.events || res.items)) || [];
+
+/** Keeps a long conversation key readable in the row; the full key stays in the tooltip. */
+function shortKey(key) {
+  return key.length > 18 ? `${key.slice(0, 13)}…` : key;
+}
+
+function delegationTitle(delegation) {
+  if (!delegation) return undefined;
+  return [
+    delegation.parent_conversation_key ? `Parent: ${delegation.parent_conversation_key}` : null,
+    delegation.parent_turn_id ? `Parent turn: ${delegation.parent_turn_id}` : null,
+  ].filter(Boolean).join("\n") || undefined;
+}
 
 function sessionRow(session, selected) {
   const metaParts = [
@@ -32,13 +45,21 @@ function sessionRow(session, selected) {
   if (session.provider) metaParts.push(session.provider);
   if (session.source_machine) metaParts.push(session.source_machine);
   if (session.origin_hint) metaParts.push(session.origin_hint);
+  const delegation = session.delegation;
+  const parentTitle = delegationTitle(delegation);
+  if (delegation?.parent_conversation_key) {
+    metaParts.push(el("span", { class: "mono", title: parentTitle },
+      `from ${shortKey(delegation.parent_conversation_key)}`));
+  }
   return el("a", {
     class: "row route-row",
     href: sessionHref(session),
     "aria-current": selected ? "true" : null,
   },
   el("div", { class: "row-main" },
-    el("span", { class: session.title ? "row-title" : "row-title mono" }, session.title || session.conversation_key || "—"),
+    el("div", { class: "row-title-line" },
+      el("span", { class: session.title ? "row-title" : "row-title mono" }, session.title || session.conversation_key || "—"),
+      delegation ? delegatedChip(parentTitle) : null),
     rowMeta(metaParts)),
   el("span", { class: "row-sub" },
     session.is_active ? dot("positive") : null,
@@ -57,7 +78,7 @@ function listControls({ fetchSessions, isAlive }) {
       if (isAlive()) fetchSessions({ append: false });
     },
     toggle: {
-      label: "Show subagent / delegated",
+      label: "Show delegated",
       checked: showSubagents,
       onChange: async (checked) => {
         showSubagents = checked;
@@ -112,9 +133,7 @@ export function sessionsCard({ sessions, total: initialTotal, error, target, isA
       renderList();
     }
     try {
-      const res = append
-        ? await api.sessions(SESSION_LIMIT, offset, { includeSubagents: showSubagents, q: searchQuery })
-        : await fetchSessionsPage();
+      const res = await fetchSessionsPage(offset);
       if (!isAlive() || seq !== fetchSeq) return;
       const items = pageItems(res);
       sessions = append ? [...sessions, ...items] : items;

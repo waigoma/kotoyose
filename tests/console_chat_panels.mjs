@@ -152,6 +152,7 @@ test("status_bar_metrics_from_turns", async () => {
         first_token_at: 11000,
         finished_at: 13000,
         duration_ms: 3000,
+        metrics: { ttft_ms: 1000, tokens_per_second: 20, estimated: false },
         tokens_in: 10,
         tokens_out: 40,
       },

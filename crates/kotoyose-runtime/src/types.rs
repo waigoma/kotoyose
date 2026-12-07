@@ -15,6 +15,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// 完了時に取得した CLI のターン位置。配信する TurnEvent から独立して保持する。
+pub type TurnReference = Arc<std::sync::OnceLock<String>>;
+
 /// 解決済みの turn 入力。秘密は Debug やイベントに出力しない。
 #[derive(Clone)]
 pub struct TurnRequest {
@@ -27,6 +30,9 @@ pub struct TurnRequest {
     /// 実行権限の上限と承認方式。旧 alias は Legacy、preset は Policy。
     pub approval: TurnApproval,
     pub timeout_seconds: u64,
+    /// ネイティブ分岐を指定した場合は、通常のセッション再開より優先する。
+    pub fork_from: Option<kotoyose_protocol::rewind::ForkFrom>,
+    pub turn_reference: TurnReference,
     pub resume_session_id: Option<String>,
     pub system_prompt: Option<String>,
     pub mcps: BTreeMap<String, McpServer>,
@@ -180,7 +186,7 @@ impl RuntimeDispatcher {
         driver: &dyn AgentDriver,
         mut req: TurnRequest,
     ) -> Result<TurnStream, RuntimeError> {
-        if req.resume_session_id.is_none() {
+        if req.resume_session_id.is_none() && req.fork_from.is_none() {
             req.resume_session_id = self.sessions.get(&req.conversation_key);
         }
         let key = req.conversation_key.clone();

@@ -5,7 +5,8 @@ import { dot, statusTone } from "../../components/badge.js";
 import { rowMeta } from "../../components/list.js";
 import { errorLine } from "../../components/states.js";
 import { el } from "../../core/dom.js";
-import { clockLabel, durationLabel, outputRate, shortId, throughputLabel, timeLabel, tokenPair } from "../../core/format.js";
+import { clockLabel, durationLabel, shortId, timeLabel, tokenPair } from "../../core/format.js";
+import { generationRateDisplay } from "../../core/turn-metrics-model.js";
 import { turnSessionId } from "./routes.js";
 
 const COLLAPSE_CHAR_LIMIT = 420;
@@ -84,12 +85,13 @@ function turnDurationText(turn) {
 }
 
 function turnMeta(turn) {
+  const rate = generationRateDisplay(turn);
   return rowMeta(
     `started ${timeLabel(turn.received_at)}`,
     turn.completed_at ? `completed ${timeLabel(turn.completed_at)}` : null,
     `duration ${turnDurationText(turn)}`,
     `tokens ${tokenPair(turn.tokens_in, turn.tokens_out, turn.tokens_source)}`,
-    outputRate(turn) !== null ? throughputLabel(turn) : null,
+    rate ? el("span", { title: rate.title }, rate.text) : null,
     turn.source ? `source ${turn.source}` : null,
   );
 }

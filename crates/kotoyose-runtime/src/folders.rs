@@ -83,7 +83,6 @@ fn check_lexical(path: &Path) -> Result<(), FolderError> {
 }
 
 /// 呼び出し側へ返す表示用パス。Windows の verbatim 接頭辞 (`\\?\`) を外す。
-/// 包含判定は実パスのまま行い、この関数は結果の文字列にだけ使う。
 fn display_path(raw: &str) -> String {
     if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
@@ -94,7 +93,8 @@ fn display_path(raw: &str) -> String {
     }
 }
 
-fn shown(path: &Path) -> String {
+/// 実パスをフォルダ一覧と同じ表示形式にする。実パスの解決は呼び出し側で行う。
+pub fn shown(path: &Path) -> String {
     display_path(&path.to_string_lossy())
 }
 

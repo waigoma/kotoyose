@@ -90,7 +90,7 @@ function offerMatches(offer, provider) {
 function unavailableOnThisChild(provider, probe) {
   if (!probe) return false;
   if (provider.packages.length > 0) return !probe.turns_supported;
-  return !probe.managed_available;
+  return !probe.managed_available && !(provider.local_login && probe.system_cli);
 }
 
 function unavailableGroup(providers) {
@@ -275,12 +275,11 @@ export async function enterProviders() {
 
 function loadProviderLogins(visit) {
   for (const { provider, declaration, offer } of [...providerCards.values(), ...declarationCards.values()]) {
-    const localCheck = provider.local_login && (declaration || provider.login?.status?.length);
+    const localCheck = provider.local_login;
     const statusCheck = declaration
       ? offer.installed && offer.status_check
       : provider.login?.status_check;
     if (localCheck || statusCheck) checkLogin(provider.id, visit);
-    else if (provider.local_login) login.setLogin(provider.id, { state: 'unknown' });
   }
 }
 

@@ -319,6 +319,10 @@ pub struct ProviderInstallConfig {
 
 #[derive(Deserialize, Serialize)]
 pub struct Settings {
+    #[serde(default = "default_delegation_relay")]
+    pub delegation_relay: bool,
+    #[serde(default = "default_home_folder_browse")]
+    pub home_folder_browse: bool,
     #[serde(default = "default_idle")]
     pub runner_idle_seconds: u32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -328,6 +332,14 @@ pub struct Settings {
     pub extra: Map<String, Value>,
 }
 
+fn default_delegation_relay() -> bool {
+    true
+}
+
+fn default_home_folder_browse() -> bool {
+    true
+}
+
 fn default_idle() -> u32 {
     600
 }
@@ -335,6 +347,8 @@ fn default_idle() -> u32 {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            delegation_relay: default_delegation_relay(),
+            home_folder_browse: default_home_folder_browse(),
             runner_idle_seconds: default_idle(),
             provider_installs: BTreeMap::new(),
             extra: Map::new(),

@@ -55,10 +55,12 @@ async function loadSession(route) {
     provider: route.provider,
     runtimeSessionId: route.runtimeSessionId,
   };
-  const sessionRes = await api.sessionDetail(route.conversationKey, {
+  const query = {
     runtimeSessionId: route.runtimeSessionId,
     provider: route.provider,
-  });
+    includeSubagents: true,
+  };
+  const sessionRes = await api.sessionDetail(route.conversationKey, query);
   const turns = (sessionRes && sessionRes.turns) || [];
   const sid = route.runtimeSessionId || (turns.length > 0 ? turnSessionId(turns[turns.length - 1]) : null);
   const totalIn = turns.reduce((sum, t) => sum + (t.tokens_in || 0), 0);
@@ -71,7 +73,7 @@ async function loadSession(route) {
         conversation_key: route.conversationKey,
         title: sessionRes.title,
         custom_title: sessionRes.custom_title,
-        query: { runtimeSessionId: route.runtimeSessionId, provider: route.provider },
+        query,
       },
       subtitle: rowMeta(turnsLabel(turns.length), sid ? `session ${shortId(sid)}` : null,
         `${count(totalIn)} → ${count(totalOut)} tokens`),

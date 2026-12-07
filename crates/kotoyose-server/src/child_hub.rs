@@ -29,6 +29,7 @@ struct Control {
 struct TurnMailbox {
     tx: mpsc::Sender<TurnEvent>,
     has_text: bool,
+    reference: kotoyose_runtime::TurnReference,
 }
 /// hello で通知された Child の実行環境。未通知の配列は空にする。
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -127,6 +128,7 @@ pub struct ChildHub {
     turns: Mutex<HashMap<(String, u64), TurnMailbox>>,
     codes: Mutex<HashMap<String, (String, Instant)>>,
     next: std::sync::atomic::AtomicU64,
+    pub(crate) delegation_relays: crate::child_delegation::Bindings,
     controls: Mutex<HashMap<(String, u64), Control>>,
     logins: Mutex<HashMap<(String, u64), mpsc::Sender<Frame>>>,
     /// Child ごと・ダイジェストごとの skill 転送の直列化用。
@@ -393,6 +395,25 @@ impl ChildHub {
         timeout: Duration,
         cancel_kind: Option<&str>,
     ) -> Result<(String, Value), RuntimeError> {
+        self.request_control_with_cancel(
+            name,
+            kind,
+            payload,
+            timeout,
+            cancel_kind.map(|kind| (kind, json!({}))),
+        )
+        .await
+    }
+
+    /// timeout 時に同じ stream へ、要求に対応する cancel payload を送る。
+    pub(crate) async fn request_control_with_cancel(
+        self: &Arc<Self>,
+        name: &str,
+        kind: &str,
+        payload: Value,
+        timeout: Duration,
+        cancel: Option<(&str, Value)>,
+    ) -> Result<(String, Value), RuntimeError> {
         let stream = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 2;
         if stream > kotoyose_protocol::MAX_STREAM {
             return Err(RuntimeError::CapacityExhausted);
@@ -422,14 +443,29 @@ impl ChildHub {
         match tokio::time::timeout(timeout, rx).await {
             Ok(reply) => reply.map_err(|_| RuntimeError::Cancelled),
             Err(_) => {
-                if let Some(cancel) = cancel_kind
-                    && let Some(child) = self.children.lock().expect("children").get(name)
-                {
-                    let _ = child.outbox.try_send(Frame {
-                        stream,
-                        kind: cancel.into(),
-                        payload: json!({}),
-                    });
+                if let Some((cancel, payload)) = cancel {
+                    let outbox = self
+                        .children
+                        .lock()
+                        .expect("children")
+                        .get(name)
+                        .map(|child| child.outbox.clone());
+                    if let Some(outbox) = outbox {
+                        let has_context =
+                            payload.as_object().is_some_and(|fields| !fields.is_empty());
+                        let frame = Frame {
+                            stream,
+                            kind: cancel.into(),
+                            payload,
+                        };
+                        if has_context {
+                            let _ =
+                                tokio::time::timeout(Duration::from_secs(5), outbox.send(frame))
+                                    .await;
+                        } else {
+                            let _ = outbox.try_send(frame);
+                        }
+                    }
                 }
                 Err(RuntimeError::Timeout)
             }
@@ -456,6 +492,18 @@ impl ChildHub {
         approvals: Option<Arc<TurnApprovals>>,
         approval: TurnApproval,
     ) -> Result<TurnStream, RuntimeError> {
+        self.dispatch_turn_with_reference(name, request, approvals, approval, Default::default())
+            .await
+    }
+
+    pub(crate) async fn dispatch_turn_with_reference(
+        self: &Arc<Self>,
+        name: &str,
+        mut request: TurnStartRequest,
+        approvals: Option<Arc<TurnApprovals>>,
+        approval: TurnApproval,
+        reference: kotoyose_runtime::TurnReference,
+    ) -> Result<TurnStream, RuntimeError> {
         let stream = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 2;
         if stream > kotoyose_protocol::MAX_STREAM {
             return Err(RuntimeError::CapacityExhausted);
@@ -466,6 +514,7 @@ impl ChildHub {
             TurnMailbox {
                 tx,
                 has_text: false,
+                reference,
             },
         );
         let guard = TurnGuard {
@@ -473,17 +522,59 @@ impl ChildHub {
             name: name.into(),
             stream,
         };
-        self.send(
-            name,
-            Frame {
+        let (outbox, relay) = {
+            let children = self.children.lock().expect("children");
+            let child = children
+                .get(name)
+                .ok_or_else(|| RuntimeError::ChildUnavailable(name.into()))?;
+            if request.extra.contains_key("fork_from")
+                && !child.info.as_ref().is_some_and(|info| {
+                    info.features
+                        .iter()
+                        .any(|feature| feature == kotoyose_protocol::rewind::FEATURE)
+                })
+            {
+                return Err(RuntimeError::ProtocolError(
+                    "Child does not advertise rewind/1".into(),
+                ));
+            }
+            let relay = request.extra.remove("delegation").and_then(|value| {
+                child
+                    .info
+                    .as_ref()
+                    .filter(|info| {
+                        info.features
+                            .iter()
+                            .any(|f| f == kotoyose_protocol::delegation_relay::FEATURE)
+                    })
+                    .and_then(|_| {
+                        serde_json::from_value::<
+                                kotoyose_protocol::delegation_relay::TurnDelegation,
+                            >(value)
+                            .ok()
+                    })
+            });
+            let binding = relay
+                .as_ref()
+                .map(|relay| self.delegation_relays.bind(&relay.token, name, &child.id));
+            if let Some(relay) = relay {
+                request
+                    .extra
+                    .insert("delegation".into(), serde_json::to_value(relay)?);
+            }
+            (child.outbox.clone(), binding)
+        };
+        outbox
+            .send(Frame {
                 stream,
                 kind: "turn".into(),
                 payload: serde_json::to_value(request)?,
-            },
-        )
-        .await?;
+            })
+            .await
+            .map_err(|_| RuntimeError::Cancelled)?;
         Ok(Box::pin(async_stream::stream! {
             let guard = guard;
+            let _relay = relay;
             while let Some(event) = rx.recv().await {
                 let done = matches!(event, TurnEvent::Done {..} | TurnEvent::Error {..});
                 if let TurnEvent::PermissionRequest { request_id, tool_call_id, title, tool_kind } = &event {
@@ -543,10 +634,17 @@ impl ChildHub {
                     | "quota_error"
                     | "session_collect_done"
                     | "session_collect_error"
+                    | kotoyose_protocol::home_folder_kinds::LIST_RESULT
+                    | kotoyose_protocol::home_folder_kinds::LIST_ERROR
                     | "folder_list_result"
+                    | kotoyose_protocol::handoff::RESULT
                     | "folder_list_error"
                     | "folder_create_result"
                     | "folder_create_error"
+                    | kotoyose_protocol::worktree_kinds::CREATE_RESULT
+                    | kotoyose_protocol::worktree_kinds::CREATE_ERROR
+                    | kotoyose_protocol::worktree_kinds::FINISH_RESULT
+                    | kotoyose_protocol::worktree_kinds::FINISH_ERROR
                     | "skill_have_result"
                     | "skill_have_error"
                     | "skill_put_result"
@@ -606,6 +704,11 @@ impl ChildHub {
             let had_text = mailbox.has_text;
             if frame.kind == "delta" {
                 mailbox.has_text = true;
+            }
+            if matches!(frame.kind.as_str(), "result" | "done")
+                && let Some(reference) = frame.payload["runtime_turn_ref"].as_str()
+            {
+                let _ = mailbox.reference.set(reference.to_owned());
             }
             (mailbox.tx.clone(), had_text)
         };

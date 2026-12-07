@@ -127,6 +127,7 @@ fn typed_child_payloads_round_trip() {
         text: "bye".into(),
         usage: None,
         runtime_session_id: Some("sess".into()),
+        runtime_turn_ref: Some("turn-reference".into()),
         provider: None,
         structured_output: None,
         finish_reason: Some("stop".into()),
@@ -448,4 +449,76 @@ fn skill_cache_payloads_round_trip() {
     assert!(!result.ok && !result.complete && result.seq.is_none());
     let have: SkillHaveResult = serde_json::from_value(json!({"missing":["a"]})).unwrap();
     assert_eq!(have.missing, ["a"]);
+}
+
+#[test]
+fn home_folder_frames_roundtrip() {
+    use kotoyose_protocol::{
+        FolderErrorPayload, FolderErrorReason, HOME_FOLDERS_FEATURE, HomeFolderListRequest,
+        home_folder_kinds as kinds,
+    };
+    assert_eq!(HOME_FOLDERS_FEATURE, "home-folders/1");
+    for (kind, expected, payload) in [
+        (kinds::LIST, "home_folder_list", json!({})),
+        (
+            kinds::LIST,
+            "home_folder_list",
+            json!({"path":"/users/desktop"}),
+        ),
+        (
+            kinds::LIST_RESULT,
+            "home_folder_list_result",
+            json!({"directories":[],"truncated":false}),
+        ),
+        (
+            kinds::LIST_ERROR,
+            "home_folder_list_error",
+            json!({"message":"disabled","reason":"disabled"}),
+        ),
+        (kinds::LIST_CANCEL, "home_folder_list_cancel", json!({})),
+    ] {
+        let frame = Frame {
+            stream: 8,
+            kind: kind.into(),
+            payload,
+        };
+        let parsed =
+            decode_frame(&encode_frame(frame.stream, &frame.kind, &frame.payload).unwrap())
+                .unwrap();
+        assert_eq!(parsed.kind, expected);
+        assert_eq!(parsed.payload, frame.payload);
+        if kind == kinds::LIST {
+            let request: HomeFolderListRequest =
+                serde_json::from_value(parsed.payload.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), parsed.payload);
+        }
+        if kind == kinds::LIST_ERROR {
+            let error: FolderErrorPayload = serde_json::from_value(parsed.payload).unwrap();
+            assert_eq!(error.reason, Some(FolderErrorReason::Disabled));
+        }
+    }
+}
+
+#[test]
+fn handoff_file_frame_round_trips_at_the_transcript_limit() {
+    use kotoyose_protocol::{decode_frame, decode_host_frame, encode_frame, handoff};
+    let request = handoff::WriteRequest {
+        cwd: "/workspace".into(),
+        session_key: "new".into(),
+        transcript: "\0".repeat(handoff::FILE_LIMIT),
+    };
+    let value = serde_json::to_value(&request).unwrap();
+    let frame = encode_frame(42, handoff::WRITE, &value).unwrap();
+    assert!(decode_frame(&frame).is_err());
+    let decoded = decode_host_frame(&frame).unwrap();
+    let received: handoff::WriteRequest = serde_json::from_value(decoded.payload).unwrap();
+    assert_eq!(received.transcript, request.transcript);
+    assert!(encode_frame(42, "turn", &value).is_err());
+
+    let result = handoff::WriteResult {
+        file: Some(".kotoyose/handoff/new.md".into()),
+        reason: None,
+    };
+    let frame = encode_frame(42, handoff::RESULT, &serde_json::to_value(result).unwrap()).unwrap();
+    assert_eq!(decode_frame(&frame).unwrap().kind, handoff::RESULT);
 }

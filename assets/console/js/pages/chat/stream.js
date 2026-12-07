@@ -1,3 +1,6 @@
+import { rewindButton } from "./rewind.js";
+import { rewindFields } from "./rewind-model.js";
+import { forkFields } from "./handoff-divider-model.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { errorLine } from "../../components/states.js";
@@ -71,10 +74,7 @@ async function runForkTurn(chat, rawText) {
     }
 
     const key = newConversationKey();
-    const prefix = `Previous conversation:\n${preview.handoff_summary}\n\n`;
-    const outgoing = composeOutgoingContent(rawText, attachments);
-    const content = typeof outgoing === "string" ? prefix + outgoing
-      : [{ type: "text", text: prefix }, ...outgoing];
+    const content = composeOutgoingContent(rawText, attachments);
     const title = derivePromptTitle(rawText) || key;
     chat.attachments = chat.attachments.filter((item) => !attachments.includes(item));
     if (chat.textarea.value === draft) {
@@ -83,9 +83,12 @@ async function runForkTurn(chat, rawText) {
     }
     chat.renderAttachments();
     turnStore.setOpenConversation(key);
-    startTurn(key, fields, content, rawText, attachments, title);
+    startTurn(key, forkFields(fields, previewBody), content, rawText, attachments, title);
 
     chat.conversationKey = key;
+    chat.handoff = null;
+    chat.rewindContext = [];
+    chat.pendingHandoff = key;
     chat.sourceProvider = null;
     chat.sourceRuntimeSessionId = null;
     chat.sessionLastModel = fields.model;
@@ -229,6 +232,7 @@ function createTurnView(chat, conversationKey, record) {
             id: nextRecord.interactionId ?? null,
             _turnRecord: nextRecord,
             prompt: nextRecord.prompt || "",
+            attachments: nextRecord.attachments,
             response: nextRecord.text || "",
             model: nextRecord.model || null,
             tokens_in: nextRecord.usage?.prompt_tokens ?? null,
@@ -243,6 +247,8 @@ function createTurnView(chat, conversationKey, record) {
             error_message: nextRecord.error || null,
           };
           chat.turns.push(completedTurn);
+          const rewind = rewindButton(chat, completedTurn);
+          if (rewind) this.userNode?.append(rewind);
           chat.sessionEvents?.pushTurn(completedTurn);
         }
         if (this.wasLive) void chat.loadSessions();
@@ -301,6 +307,18 @@ export function mountStream(chat) {
 
   function renderRecord(conversationKey, record) {
     if (!chat.isAlive() || chat.conversationKey !== conversationKey || !record) return;
+    if (chat.pendingHandoff === conversationKey && (!isLiveTurnStatus(record.status) || (record.turnId && chat.handoff?.kind !== "rewind"))) {
+      chat.pendingHandoff = null;
+      void api.sessionDetail(conversationKey).then((detail) => {
+        if (!chat.isAlive() || chat.conversationKey !== conversationKey) return;
+        if (detail.handoff) {
+          chat.handoff = detail.handoff;
+          chat.rewindContext = detail.rewind_context ?? [];
+          chat.refreshRewindContext?.();
+        }
+        chat.insertHandoffDivider?.();
+      }).catch(() => {});
+    }
     renderCancelError(record.cancelError);
     chat.reconcileLiveTurn?.(record);
     if (isAlreadyInHistory(chat, record)) {
@@ -310,9 +328,10 @@ export function mountStream(chat) {
     }
     let created = false;
     if (!activeView || activeView.record !== record || !chat.messagesEl.contains(activeView.assistantNode)) {
-      if (!chat.turns.length && !activeView) chat.messagesEl.replaceChildren();
+      if (!chat.turns.length && !activeView && chat.handoff?.kind !== "rewind") chat.messagesEl.replaceChildren();
       activeView = createTurnView(chat, conversationKey, record);
       chat.messagesEl.append(...[activeView.userNode, activeView.assistantNode].filter(Boolean));
+      chat.insertHandoffDivider?.();
       created = true;
     }
     const wasFinalized = activeView.finalized;
@@ -387,7 +406,7 @@ export function mountStream(chat) {
     }
     turnStore.setOpenConversation(chat.conversationKey);
     chat.updateHeader();
-    if (!chat.turns.length) chat.messagesEl.replaceChildren();
+    if (!chat.turns.length && !chat.rewindDraft) chat.messagesEl.replaceChildren();
 
     clearComposer(chat);
     chat.closeSelectionPopup?.();
@@ -396,7 +415,12 @@ export function mountStream(chat) {
     // Bind subscription BEFORE turnStore.start() so start() emits directly into one TurnView (no duplicate view).
     chat.bindLiveTurn(chat.conversationKey);
 
-    startTurn(chat.conversationKey, requestFields(chat.selection), content, rawText,
+    const fields = rewindFields(requestFields(chat.selection), chat.rewindDraft);
+    if (chat.rewindDraft) {
+      chat.pendingHandoff = chat.conversationKey;
+      chat.rewindDraft = null;
+    }
+    startTurn(chat.conversationKey, fields, content, rawText,
       currentAttachments, chat.sessionTitle);
     chat.renderSessionList?.();
     chat.scrollToBottom(true);

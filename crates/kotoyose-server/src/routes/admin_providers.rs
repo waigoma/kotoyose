@@ -9,6 +9,7 @@ use axum::{
 };
 use futures_util::future::join_all;
 use kotoyose_domain::{AuthConfig, ConfigV2, Connection, Driver, Placement};
+use kotoyose_protocol::LoginState;
 use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -324,14 +325,13 @@ async fn subscription(conn: &Connection, bin: &std::path::Path) -> Value {
     result
 }
 
-fn canonical_auth(value: &Value) -> &'static str {
-    match value.as_str() {
-        Some("ok" | "logged_in") => "ok",
-        Some("expiring") => "expiring",
-        Some("expired") => "expired",
-        Some("logged_out") => "logged_out",
-        Some("login_required") => "login_required",
-        _ => "unknown",
+fn canonical_auth(value: &Value) -> Value {
+    if matches!(value.as_str(), Some("ok" | "expiring" | "expired")) {
+        return value.clone();
+    }
+    match LoginState::deserialize(value).unwrap_or(LoginState::Unknown) {
+        LoginState::LoggedIn => json!("ok"),
+        state => json!(state),
     }
 }
 
@@ -352,7 +352,7 @@ async fn child_probe(state: &AppState, conn: &Connection, name: &str) -> Value {
             .await
         && kind == "quota_result"
     {
-        val["auth"] = json!(canonical_auth(&val["auth"]));
+        val["auth"] = canonical_auth(&val["auth"]);
         let mut result = json!({"quota":[]});
         for key in [
             "auth",
@@ -368,21 +368,16 @@ async fn child_probe(state: &AppState, conn: &Connection, name: &str) -> Value {
         }
         return result;
     }
-    let cmd: &[&str] = match p {
-        "claude" => &["auth", "status", "--json"],
-        "codex" => &["login", "status"],
-        "cursor" => &["status", "--format", "json"],
-        "grok" => &["models"],
-        "antigravity" => &["auth", "status"],
-        _ => return json!({"auth":"unknown","quota":[],"last_error":"Unsupported status provider"}),
+    let Some(check) = kotoyose_runtime::login::status_check(p) else {
+        return json!({"auth":"unknown","quota":[],"last_error":"Unsupported status provider"});
     };
     match state
         .child_hub
         .request_control_typed(
             name,
             "status",
-            json!({"provider":p,"profile":profile,"command":cmd}),
-            Duration::from_secs(15),
+            json!({"provider":p,"profile":profile,"command":check.argv}),
+            Duration::from_secs(u64::from(check.timeout_seconds)),
             Some("status_cancel"),
         )
         .await
@@ -397,11 +392,9 @@ async fn child_probe(state: &AppState, conn: &Connection, name: &str) -> Value {
 /// レジストリと現在の接続から、待ち時間なしで Child の状態を組み立てる。
 fn child_presence(state: &AppState, name: &str) -> Value {
     let record = state
-        .child_registry
-        .read()
-        .expect("registry")
-        .as_ref()
-        .and_then(|r| r.children().into_iter().find(|c| c["name"] == *name));
+        .registered_children()
+        .into_iter()
+        .find(|child| child["name"] == name);
     let online = state.child_hub.names().iter().any(|n| n == name);
     let status = if record.as_ref().is_some_and(|r| r["revoked"] == true) {
         "revoked"
@@ -497,12 +490,35 @@ fn stamp_checked(conn: &Connection, status: &mut Value) {
 }
 
 async fn probe_status(state: &AppState, id: &str, conn: &Connection, on: &Placement) -> Value {
+    let started = std::time::Instant::now();
     let mut status = live_state(state, id, conn, on).await;
+    // 確認中に記録された認証失敗は、今回の probe より新しい状態として残す。
+    if conn.show_quota
+        && status["quota_source"].is_string()
+        && status["last_error"].is_null()
+        && matches!(status["auth"].as_str(), Some("ok" | "expiring" | "expired"))
+    {
+        state
+            .auth_failures
+            .write()
+            .await
+            .retain(|connection, failed| connection != id || *failed >= started);
+    }
     stamp_checked(conn, &mut status);
     status
 }
 
-fn row(config: &ConfigV2, id: &str, conn: &Connection, status: Value, checking: bool) -> Value {
+async fn row(
+    state: &AppState,
+    config: &ConfigV2,
+    id: &str,
+    conn: &Connection,
+    mut status: Value,
+    checking: bool,
+) -> Value {
+    if status["auth"] != "logged_out" && state.auth_failures.read().await.contains_key(id) {
+        status["auth"] = json!("login_required");
+    }
     let mut result = connection_view(config, id, conn);
     result["state"] = status;
     if !result["state"]["quota"].is_array() {
@@ -531,7 +547,7 @@ async fn view(state: &AppState, config: &ConfigV2, id: &str, conn: &Connection) 
             .store(ticket, id, key, status.clone());
         status
     };
-    row(config, id, conn, status, false)
+    row(state, config, id, conn, status, false).await
 }
 
 /// probe を待たずに返す。新しい値がなければ裏で確認を始め、`checking` を立てる。
@@ -550,7 +566,15 @@ async fn cached_view(
         .as_ref()
         .is_some_and(|p| p["child_state"] != "online")
     {
-        return row(config, id, conn, unchecked_state(presence.as_ref()), false);
+        return row(
+            state,
+            config,
+            id,
+            conn,
+            unchecked_state(presence.as_ref()),
+            false,
+        )
+        .await;
     }
     let key = cache_key(state, id, conn, &on);
     let cached = state.provider_cache.read().await.lookup(&key);
@@ -563,7 +587,7 @@ async fn cached_view(
         let fallback = unchecked_state(presence.as_ref());
         spawn_probe(state, key, id.to_owned(), conn.clone(), on, fallback).await;
     }
-    row(config, id, conn, status, checking)
+    row(state, config, id, conn, status, checking).await
 }
 
 /// 同じキーの確認が動いていなければ開始する。失敗や時間切れもキャッシュに残す。
@@ -804,6 +828,7 @@ pub async fn put_connection(
         *guard = state.commit_config(next).await?;
         guard.clone()
     };
+    state.auth_failures.write().await.remove(&name);
     state.provider_cache.write().await.clear();
     Ok(Json(
         json!({"status":"ok","name":name,"connection":view(&state,&config,&name,&conn).await}),
@@ -943,3 +968,6 @@ use masking::mask_setting_values;
 
 #[cfg(test)]
 mod audit_mask_tests;
+
+#[cfg(test)]
+mod status_tests;

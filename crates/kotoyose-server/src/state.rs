@@ -35,6 +35,7 @@ pub struct AppState {
     pub(crate) login_sessions: crate::routes::admin_login::LoginSessions,
     pub(crate) mcp_status: RwLock<crate::routes::mcp_status::StatusCache>,
     pub(crate) mcp_check_slots: tokio::sync::Semaphore,
+    pub(crate) auth_failures: RwLock<HashMap<String, std::time::Instant>>,
     pub(crate) provider_cache: RwLock<crate::routes::probe_cache::ProbeCache>,
     /// 裏で確認中の接続キー。同じ確認の二重起動を防ぐ。
     pub(crate) probe_inflight: tokio::sync::Mutex<HashSet<String>>,
@@ -79,6 +80,16 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// 永続レジストリに登録済みの Child を取得する。
+    pub(crate) fn registered_children(&self) -> Vec<serde_json::Value> {
+        self.child_registry
+            .read()
+            .expect("child registry slot")
+            .as_ref()
+            .map(|registry| registry.children())
+            .unwrap_or_default()
+    }
+
     /// 待ち受けアドレスから、同じ機械の CLI が使う `/v1/mcp` の URL を決める。2 回目以降の設定は無視する。
     pub fn set_self_url(&self, bound: std::net::SocketAddr) {
         let _ = self.self_url.set(crate::routes::mcp_server::mcp_url(bound));
@@ -163,6 +174,7 @@ impl AppState {
             login_sessions: Default::default(),
             mcp_status: Default::default(),
             mcp_check_slots: tokio::sync::Semaphore::new(4),
+            auth_failures: Default::default(),
             provider_cache: Default::default(),
             probe_inflight: Default::default(),
             model_listing: Default::default(),

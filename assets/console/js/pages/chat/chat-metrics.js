@@ -2,9 +2,9 @@
 // All formulas (steps, tok/s with 0.5 s floor, tokens, cache %, context %, remainder, tone thresholds) live here.
 
 import { normalizeToolEvent } from "./tool-event.js";
-import { resolveHistoricalTurnStatus } from "./turn-status.js";
+import { isLiveTurnStatus, resolveHistoricalTurnStatus } from "./turn-status.js";
 
-/** Minimum elapsed time (ms) between first token and completion required to report tok/s. */
+/** Provisional rate floor in milliseconds. Keep in sync with Rust turn_metrics::MIN_GENERATION_MS. */
 export const MIN_TOK_PER_SEC_ELAPSED_MS = 500;
 
 /** Shared context occupancy tone thresholds (ordered highest-first, policy as data). */
@@ -195,6 +195,7 @@ export function extractTurnSummary(turn, rawEvents = null, { eventsKnown = true 
     id: turn?.id ?? rec?.interactionId ?? null,
     model: rec?.resolvedModel || rec?.model || turn?.model || null,
     status: rec?.status || resolveHistoricalTurnStatus(turn, events) || null,
+    metrics: turn?.metrics ?? rec?.metrics ?? null,
     startedAt,
     firstTokenAt,
     finishedAt,
@@ -207,24 +208,14 @@ export function extractTurnSummary(turn, rawEvents = null, { eventsKnown = true 
   };
 }
 
-/**
- * Compute completion throughput (tok/s) for a turn.
- * Measures from the first streamed token. When that span is unknown or shorter than 0.5 s
- * (providers that send the answer in one chunk at the end, e.g. ACP agents), falls back to the
- * whole turn from `startedAt`, like the Usage page does.
- * Returns null when completion tokens or timestamps are unknown, or every span is under 0.5 s.
- */
-export function computeTokensPerSecond({ completionTokens, firstTokenAt, finishedAt, startedAt = null }) {
+/** Estimate provisional throughput from the first observed output during a live turn. */
+export function computeTokensPerSecond({ completionTokens, firstTokenAt, finishedAt }) {
   const completion = finiteNumber(completionTokens);
+  const startMs = toEpochMs(firstTokenAt);
   const endMs = toEpochMs(finishedAt);
-  if (completion === null || completion < 0 || endMs === null) return null;
-  for (const from of [firstTokenAt, startedAt]) {
-    const fromMs = toEpochMs(from);
-    if (fromMs === null) continue;
-    const elapsedMs = endMs - fromMs;
-    if (elapsedMs >= MIN_TOK_PER_SEC_ELAPSED_MS) return completion / (elapsedMs / 1000);
-  }
-  return null;
+  if (completion === null || completion <= 0 || startMs === null || endMs === null) return null;
+  const elapsedMs = endMs - startMs;
+  return elapsedMs >= MIN_TOK_PER_SEC_ELAPSED_MS ? completion / (elapsedMs / 1000) : null;
 }
 
 /**
@@ -374,14 +365,16 @@ export function computeSessionMetrics(turns = [], eventsByTurnId = null, { memo 
   }
 
   const lastTurn = turnSummaries.length > 0 ? turnSummaries[turnSummaries.length - 1] : null;
-  const tokensPerSecond = lastTurn
-    ? computeTokensPerSecond({
-      completionTokens: lastTurn.usage?.completion_tokens ?? null,
-      firstTokenAt: lastTurn.firstTokenAt,
-      finishedAt: lastTurn.finishedAt,
-      startedAt: lastTurn.startedAt,
-    })
-    : null;
+  const serverMetrics = lastTurn?.metrics;
+  const tokensPerSecond = serverMetrics?.tokens_per_second ?? (
+    !serverMetrics && isLiveTurnStatus(lastTurn?.status)
+      ? computeTokensPerSecond({
+        completionTokens: lastTurn.usage?.completion_tokens ?? null,
+        firstTokenAt: lastTurn.firstTokenAt,
+        finishedAt: Date.now(),
+      })
+      : null
+  );
 
   const cacheHit = computeCacheHit({ promptSum, cacheReadSum, cacheWriteSum });
   const context = computeContextOccupancy(
@@ -397,6 +390,8 @@ export function computeSessionMetrics(turns = [], eventsByTurnId = null, { memo 
     totalTokens: hasAnyTokens ? totalTokensSum : null,
     cachedTokens: cacheReadSum,
     tokensPerSecond,
+    ttftMs: serverMetrics?.ttft_ms ?? null,
+    estimated: serverMetrics?.estimated ?? null,
     cacheHitRatio: cacheHit ? cacheHit.ratio : null,
     cacheHitPercent: cacheHit ? cacheHit.percent : null,
     context,

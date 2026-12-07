@@ -103,6 +103,7 @@ test("createSessionEventsStore enriches matching historical turn with live recor
     status: TURN_STATUS.COMPLETED,
     startedAt: 1000,
     firstTokenAt: 2000,
+    metrics: { ttft_ms: 1000, tokens_per_second: 50 },
     finishedAt: 4000,
     contextBreakdown: { system_prompt_tokens: 100, skills_tokens: 20, sandbox_tokens: 0, mcp_servers: ["fs"] },
     usage: { prompt_tokens: 50, completion_tokens: 100, context_tokens: 500, context_window: 2000 },
@@ -123,7 +124,7 @@ test("createSessionEventsStore enriches matching historical turn with live recor
   const metrics1 = store.getMetrics("chat:enrich");
   assert.equal(metrics1.turnCount, 2, "Matching interactionId must not duplicate turn");
   assert.equal(metrics1.breakdown.available, true, "Live contextBreakdown must survive into assembled session turns");
-  assert.equal(metrics1.tokensPerSecond, 50, "Live firstTokenAt/finishedAt must survive into assembled session turns");
+  assert.equal(metrics1.tokensPerSecond, 50, "Live server metrics must survive into assembled session turns");
 
   const metrics2 = store.getMetrics("chat:enrich");
   assert.equal(metrics2.turnSummaries[0], metrics1.turnSummaries[0], "Unchanged historical turn summary must be memoized");

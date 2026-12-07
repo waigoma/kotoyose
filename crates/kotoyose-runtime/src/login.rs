@@ -1,4 +1,11 @@
 //! CLI の対話ログイン定義と、秘密を外部へ配信しないための境界処理。
+mod status;
+
+pub use status::{
+    StatusCheck, StatusError, StatusMode, builtin_status, classify_status, status_check,
+    supports_login_status, verification_status,
+};
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path, process::ExitStatus};
@@ -27,42 +34,36 @@ pub struct LoginSpec {
 
 /// 未対応の名前は None。setup_token は Claude の Host 秘密保存専用。
 pub fn login_spec(provider: &str, setup_token: bool) -> Option<LoginSpec> {
-    let (flow, command, url_hosts, status_command): (_, &[_], &[_], &[_]) = match provider {
+    let (flow, command, url_hosts): (_, &[_], &[_]) = match provider {
         "claude" if setup_token => (
             LoginFlowKind::PasteCode,
             &["setup-token"],
             &["claude.com", "claude.ai", "platform.claude.com"],
-            &[],
         ),
         "claude" => (
             LoginFlowKind::PasteCode,
             &["auth", "login", "--claudeai"],
             &["claude.com", "claude.ai", "platform.claude.com"],
-            &["auth", "status", "--json"],
         ),
         "codex" => (
             LoginFlowKind::DeviceCode,
             &["login", "--device-auth"],
             &["auth.openai.com"],
-            &["login", "status"],
         ),
         "grok" => (
             LoginFlowKind::DeviceCode,
             &["login", "--device-auth"],
             &["accounts.x.ai", "auth.x.ai", "x.ai", "grok.com"],
-            &["models"],
         ),
         "cursor" => (
             LoginFlowKind::BrowserWait,
             &["login"],
             &["cursor.com", "authenticator.cursor.sh", "www.cursor.com"],
-            &["status", "--format", "json"],
         ),
         "antigravity" => (
             LoginFlowKind::PasteCode,
-            &["-p", "/usage", "--output-format", "json"],
+            status::ANTIGRAVITY_ARGV,
             &["accounts.google.com"],
-            &[],
         ),
         _ => return None,
     };
@@ -77,7 +78,11 @@ pub fn login_spec(provider: &str, setup_token: bool) -> Option<LoginSpec> {
         flow,
         command,
         url_hosts,
-        status_command,
+        status_command: if provider == "claude" && setup_token {
+            &[]
+        } else {
+            status::status_check(provider)?.argv
+        },
         user_code_regex: (flow == LoginFlowKind::DeviceCode)
             .then_some(r"(?i)\b([a-z0-9]{4}-[a-z0-9]{4,5})\b"),
         timeout_secs: 600,
@@ -206,7 +211,48 @@ pub fn sanitize_login_error(text: &str, fallback: &str) -> String {
     text.chars().take(200).collect()
 }
 
-/// env_clear 後に使用する最小環境。追加設定はプロバイダーの保存先だけに限定する。
+/// ログインに許可する最小環境を返す。追加変数は保存先の設定に限定する。
+pub fn login_environment(
+    env: &[(String, String)],
+) -> io::Result<std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString>> {
+    let mut variables = std::collections::BTreeMap::new();
+    for name in ["PATH", "HOME", "LANG"] {
+        if let Some(value) = std::env::var_os(name) {
+            variables.insert(name.into(), value);
+        }
+    }
+    #[cfg(windows)]
+    for name in [
+        "SystemRoot",
+        "WINDIR",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+        "PATHEXT",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            variables.insert(name.into(), value);
+        }
+    }
+    for (name, value) in env {
+        if !matches!(
+            name.as_str(),
+            "CLAUDE_CONFIG_DIR" | "CODEX_HOME" | "GROK_HOME" | "CURSOR_CONFIG_DIR" | "HOME"
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsupported login environment",
+            ));
+        }
+        variables.insert(name.into(), value.into());
+    }
+    variables.insert("TERM".into(), "xterm-256color".into());
+    variables.insert("BROWSER".into(), "true".into());
+    Ok(variables)
+}
+
 fn safe_command(binary: &Path, env: &[(String, String)]) -> io::Result<tokio::process::Command> {
     #[cfg(windows)]
     let mut command = {
@@ -223,42 +269,9 @@ fn safe_command(binary: &Path, env: &[(String, String)]) -> io::Result<tokio::pr
     };
     #[cfg(not(windows))]
     let mut command = tokio::process::Command::new(binary);
-    command.env_clear();
-    for name in ["PATH", "HOME", "LANG"] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
-    }
-    #[cfg(windows)]
-    for name in [
-        "SystemRoot",
-        "WINDIR",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "TEMP",
-        "TMP",
-        "PATHEXT",
-    ] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
-    }
-    for (name, value) in env {
-        if !matches!(
-            name.as_str(),
-            "CLAUDE_CONFIG_DIR" | "CODEX_HOME" | "GROK_HOME" | "CURSOR_CONFIG_DIR" | "HOME"
-        ) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "unsupported login environment",
-            ));
-        }
-        command.env(name, value);
-    }
     command
-        .env("TERM", "xterm-256color")
-        .env("BROWSER", "true")
+        .env_clear()
+        .envs(login_environment(env)?)
         .kill_on_drop(true);
     Ok(command)
 }
