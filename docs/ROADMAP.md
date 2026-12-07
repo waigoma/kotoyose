@@ -110,6 +110,9 @@ v2.2 の Chat と委譲を本番で使いながら、引っかかった所を直
 - [ ] 短い返事の tok/s: 出力が 1 回で届くと生成時間が 0.5 秒未満になり、tok/s を出さない。ターン全体の時間で割る値を別に出すかを決める。
 - [ ] Host の更新画面。いまは GitHub Releases から実行ファイルを落として手で差し替えている。Console から更新を確かめ、取得・sha256 の検証・差し替え・再起動までできるようにする (オーナーの要望、2026-12-07)。Child の更新配布 (`publish-child-update.sh`) の仕組みを流用できるかを含め、委譲の設計の後に詰める。
 - [ ] Host の Console の設定画面を見直す。Aliases (agents)・Library・Models など、ほぼすべての設定画面が直感的に分かりにくい。右から出てくる編集のウィンドウ (side peek) の設定項目が見づらく扱いづらい。選択メニューも古く、モダンで直感的な UI になっていない。画面の構成から考え直す (オーナーの要望、2026-12-07)。
+- [ ] grok の使用枠: 週の使用量が 0 のとき grok が使用率の項目を省き、Console の表示が空になる。期間があれば 0% として表示する。
+- [ ] Secrets の「Server settings」(Anthropic auth token / base URL) を削除する。旧実装の名残で、どのコードも読んでいない (オーナーの要望、2026-12-07)。
+- 実装計画: [2026-12-07-delegation-detach.md](superpowers/plans/2026-12-07-delegation-detach.md) (委譲の切り離し、grok の使用枠、Server settings の削除)。
 
 ### v2.4 以降の候補
 
