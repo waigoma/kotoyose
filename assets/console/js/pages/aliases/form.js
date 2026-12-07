@@ -7,6 +7,7 @@ import { itemList, pickerButton, propertyRows } from "../../components/settings-
 import { pathPicker } from "../../components/path-picker.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
 import { SKILLS_MODES, SKILLS_MODE_LABELS } from "../../core/skills-modes.js";
+import { APPROVAL_NAMES } from "../chat/selection/selection-model.js";
 import { presetChoices } from "../library-components/component-model.js";
 import { effortLabel, findModel, modelChoices } from "../../components/model-label.js";
 import { ALIAS_FORMS, aliasFormOf, composeAliasBody, flatAliasBody } from "./alias-model.js";
@@ -15,11 +16,6 @@ import { ALIAS_REFERENCES, aliasUses, referenceEntries } from "./uses.js";
 const FLAT = ["flat"];
 const COMPOSE = ["compose"];
 const BOTH = ["flat", "compose"];
-const APPROVAL_LABELS = {
-  "read-only": "Read only", "ask-all": "Ask all", "edit-auto": "Auto edit",
-  "edit-auto-ask": "Auto edit, ask", full: "Full",
-};
-
 const choices = (values) => values.map((value) => ({ value, label: value }));
 const change = (node) => node.dispatchEvent(new Event("change", { bubbles: true }));
 
@@ -37,7 +33,8 @@ function inputControl(label, value, { number = false, required = false, nullable
 function segments(label, initial, options) {
   const node = el("div", {});
   let value = initial;
-  const update = (entries) => {
+  const update = (entries, selected = value) => {
+    value = selected;
     const available = entries.some((entry) => entry.value === value);
     node.replaceChildren(segmentedControl({
       label, size: "sm", value,
@@ -93,9 +90,9 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
   const models = modelChoices(catalog);
   const places = choices((catalog?.places || []).map(({ name }) => name));
   const model = picker(COMPOSE, "model", "Model", compose.model ?? models[0]?.value ?? "", models,
-    () => { updateThinking(); }, (option) => modelChip(option, catalog));
+    () => { effort.update(effortOptions(composeSteps()), ""); showForm(current); }, (option) => modelChip(option, catalog));
   const connection = picker(FLAT, "connection", "Connection", value.connection || connections[0] || "", choices(connections),
-    () => { updateThinking(); });
+    () => { reasoning.update(effortOptions(flatSteps())); showForm(current); });
   const flatModel = text(FLAT, "model", "Model", value.model, { required: true, nullable: false });
   const namedPlace = picker(COMPOSE, "named_place", "Named place", compose.place ?? places[0]?.value ?? "", places);
   const place = picker(FLAT, "place", "Place", value.place || "local", choices(["local", "isolated", ...children.map(({ name }) => `child:${name}`)]));
@@ -114,10 +111,10 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
   const composeEffort = register(COMPOSE, "effort", effort);
   const flatEffort = register(FLAT, "reasoning_effort", { ...reasoning, read: () => reasoning.read() || null });
 
-  const presets = presetChoices(catalog).slice(1).map((option) => ({ ...option, label: APPROVAL_LABELS[option.value] ?? option.label }));
+  const presets = presetChoices(catalog).slice(1).map((option) => ({ ...option, label: APPROVAL_NAMES[option.value] ?? option.label }));
   const approvals = (inherited) => {
     const id = inherited || catalog?.default_preset;
-    const label = APPROVAL_LABELS[id] ?? presets.find(({ value }) => value === id)?.label ?? id ?? "server default";
+    const label = APPROVAL_NAMES[id] ?? presets.find(({ value }) => value === id)?.label ?? id ?? "server default";
     return [{ value: "", label: `Default · ${label}` }, ...presets];
   };
   const composeApproval = segments("Approval", compose.approval ?? "", approvals(selectedToolset()?.approval));
@@ -193,11 +190,10 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
     preview.hidden = mode !== "compose";
     ownLists.hidden = mode !== "flat";
   }
-  function updateThinking() {
-    effort.update(effortOptions(composeSteps()));
-    reasoning.update(effortOptions(flatSteps()));
+  flatModel.input.addEventListener("change", () => {
+    reasoning.update(effortOptions(flatSteps()), "");
     showForm(current);
-  }
+  });
   for (const control of [effort, reasoning]) control.node.addEventListener("change", () => showForm(current));
   showForm(current);
 

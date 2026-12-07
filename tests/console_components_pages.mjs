@@ -1211,8 +1211,48 @@ test("alias thinking follows the model driver", async () => {
   assert.equal(thinking(), undefined);
 });
 
+test("changing a compose alias to a combo clears its effort", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const catalog = { ...aliasCatalog, models: [{ model_ref: "c/m", driver: "claude" }], combos: [{ name: "fallback" }] };
+  const compose = { model: "c/m", place: "home", effort: "high" };
+  await mountAlias({ ...aliasConfig, aliases: { sample: { compose } } }, ["sample"], { catalog });
+  assert.equal(button("High").getAttribute("aria-pressed"), "true");
+  pick("Model", "fallback (combo)");
+  assert.ok(panel().all("div").filter((node) => node.getAttribute("aria-label") === "Thinking").every(hiddenWithin));
+  await submit();
+  assert.deepEqual(writes[0][1].compose, { model: "fallback", place: "home" });
+});
+
+test("changing a flat alias model clears its reasoning effort", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const plain = { ...aliasConfig.aliases.plain, reasoning_effort: "high" };
+  await mountAlias({ ...aliasConfig, aliases: { plain } }, ["plain"]);
+  const model = control("Model");
+  await type(model, "new-model");
+  await model.fire("change", { bubbles: true });
+  await submit();
+  assert.equal(writes[0][1].model, "new-model");
+  assert.equal(writes[0][1].reasoning_effort, null);
+});
+
+test("a flat alias shows and preserves an approval preset missing from the catalog", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const plain = { ...aliasConfig.aliases.plain, approval_preset: "legacy-preset" };
+  await mountAlias({ ...aliasConfig, aliases: { plain } }, ["plain"]);
+  const preset = button("legacy-preset (not offered)");
+  assert.ok(!hiddenWithin(preset));
+  assert.equal(preset.getAttribute("aria-pressed"), "true");
+  await submit();
+  assert.equal(writes[0][1].approval_preset, "legacy-preset");
+});
+
 test("alias tools-from switches to the flat lists", async () => {
   await mountAlias(aliasConfig, ["reviewer"]);
+  const toolsFrom = panel().all("div").find((node) => node.getAttribute("aria-label") === "Tools from");
+  assert.deepEqual(toolsFrom.all("button").map((node) => node.textContent), ["A toolset", "Its own list"]);
   button("Its own list").click();
   assert.ok(!hiddenWithin(button("+ Add prompt")));
   assert.ok(hiddenWithin(panel().all("button").find((node) => node.getAttribute("aria-label") === "Toolset")));
