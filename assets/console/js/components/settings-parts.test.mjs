@@ -64,6 +64,35 @@ test("searchMenu filters and groups by tag", async () => {
   menu.close();
 });
 
+test("searchMenu keeps the check attached while toggling a selected option", async () => {
+  const { body, document } = installFakeDom();
+  const { searchMenu } = await parts();
+  const anchor = el("button");
+  body.append(anchor);
+  const picks = [];
+  const menu = searchMenu({ anchor, options, selected: ["a"], multiple: true, onPick: (value) => picks.push(value) });
+  const option = menu.node.all("button")[0];
+  const check = option.all("span").find((item) => item.textContent === "✓");
+  await check.fire("click", { bubbles: true });
+  await document.fire("click", { target: check });
+  assert.equal(menu.node.isConnected, true);
+  assert.equal(option.getAttribute("aria-pressed"), "false");
+  assert.equal(check.hidden, true);
+  assert.deepEqual(picks, ["a"]);
+  menu.close();
+});
+
+test("searchMenu keeps untagged options flat and in order", async () => {
+  const { body } = installFakeDom();
+  const { searchMenu } = await parts();
+  const anchor = el("button");
+  body.append(anchor);
+  const menu = searchMenu({ anchor, options: [{ value: "z", label: "Last" }, { value: "a", label: "First" }], onPick() {} });
+  assert.equal(byClass(menu.node, "div", "search-menu-group"), undefined);
+  assert.deepEqual(menu.node.all("button").map((item) => item.textContent), ["Last", "First"]);
+  menu.close();
+});
+
 test("searchMenu closes on Escape and returns focus", async () => {
   const { body, document } = installFakeDom();
   const { searchMenu } = await parts();
@@ -105,6 +134,23 @@ test("tagChips adds a tag with Enter and removes with ✕", async (t) => {
   await chips.save("n");
   assert.deepEqual(put.mock.calls[0].arguments, ["alias", "n", ["coding"]]);
   assert.equal(chips.isChanged(), false);
+});
+
+test("typing and canceling a tag keeps the form clean", async () => {
+  const { body } = installFakeDom();
+  const chips = tags.tagChips("alias", "n", ["old"]);
+  const panel = entityForm({ name: "n", layout: "header", header: { tags: chips.node }, sections: [], save() {} });
+  body.append(panel.form);
+  await button(chips.node, "+ Tag").click();
+  const input = chips.node.querySelector("input");
+  input.value = "discarded";
+  for (const type of ["input", "change"]) {
+    await input.fire(type, { bubbles: true, stopPropagation() { this.stopped = true; } });
+  }
+  await input.fire("keydown", key("Escape"));
+  assert.equal(panel.isDirty(), false);
+  assert.deepEqual(chips.read(), ["old"]);
+  assert.equal(chips.node.querySelector("input"), null);
 });
 
 test("tagChips is read-only when tags failed", () => {
@@ -162,20 +208,42 @@ test("entityForm header layout shows Unsaved while dirty and saves from the head
   const { body } = installFakeDom();
   const description = el("input");
   const saved = [];
-  const panel = entityForm({ name: "n", layout: "header", header: { description }, sections: [],
+  const panel = entityForm({ name: "n", layout: "header", header: { description }, sections: [el("section")],
     save: async (name) => { saved.push(name); } });
   body.append(panel.form);
   const header = panel.form.children[0];
   assert.equal(header.className, "editor-header");
   assert.equal(panel.hideHead, true);
+  const save = button(header, "Save");
+  assert.equal(save.disabled, true);
+  await panel.form.fire("submit", { preventDefault() {} });
+  assert.deepEqual(saved, []);
   const unsaved = byClass(header, "span", "unsaved");
   assert.equal(unsaved.getAttribute("hidden"), "");
   await description.fire("input", { bubbles: true });
   assert.equal(unsaved.getAttribute("hidden"), null);
-  assert.equal(button(header, "Save").getAttribute("type"), "submit");
+  assert.equal(save.getAttribute("type"), "submit");
+  assert.equal(save.disabled, false);
   await panel.form.fire("submit", { preventDefault() {} });
   assert.deepEqual(saved, ["n"]);
+  assert.equal(save.disabled, true);
   assert.equal(unsaved.getAttribute("hidden"), "");
+});
+
+test("entityForm defaults to enabled for classic Save and header Create", () => {
+  installFakeDom();
+  const classic = entityForm({ name: "n", sections: [], save() {} });
+  const fresh = entityForm({ name: null, layout: "header", sections: [], save() {} });
+  assert.equal(button(classic.form, "Save changes").disabled, false);
+  assert.equal(button(fresh.form, "Create").disabled, false);
+});
+
+test("entityForm shows validation status immediately after the header", async () => {
+  installFakeDom();
+  const panel = entityForm({ name: null, layout: "header", sections: [el("section")], save() {} });
+  await panel.form.fire("submit", { preventDefault() {} });
+  assert.equal(panel.form.children[1], panel.status);
+  assert.equal(panel.status.textContent, "Name is required.");
 });
 
 test("moreMenu delete needs two clicks", async () => {

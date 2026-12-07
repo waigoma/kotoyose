@@ -1,12 +1,13 @@
 // Shared settings editor headers, property rows, pickers and editable item lists.
 
 import { el } from "../core/dom.js";
-import { groupByTag, tagColor, UNTAGGED } from "../core/tag-view.js";
+import { distinctTags, groupByTag, tagColor, UNTAGGED } from "../core/tag-view.js";
 import { confirmButton } from "./confirm.js";
 import { textInput } from "./form.js";
 
 /** Lay out the editor's identity and actions above its fields. */
 export function editorHeader({ name, description, tags, status, actions }) {
+  description?.setAttribute("placeholder", "Add a description…");
   return el("div", { class: "editor-header" },
     el("div", { class: "editor-identity" }, name, description, tags, status),
     el("div", { class: "editor-actions" }, actions));
@@ -92,6 +93,7 @@ export function searchMenu({ anchor, options, selected = [], multiple = false, o
   const node = el("div", { class: "search-menu", role: "group", "aria-label": "Options" }, input, results);
   const byValue = new Map(options.map((option) => [option.value, option]));
   const tags = Object.fromEntries(options.map(({ value, tag }) => [value, tag ? [tag] : []]));
+  const tagged = distinctTags(tags).length > 0;
   let buttons = [];
   let menu;
   const render = () => {
@@ -99,18 +101,20 @@ export function searchMenu({ anchor, options, selected = [], multiple = false, o
     const matches = [...byValue.values()].filter(({ label, description }) =>
       [label, description].some((text) => text?.toLowerCase().includes(query)));
     buttons = [];
-    const groups = groupByTag(matches.map(({ value }) => value), tags).map(({ tag, names }) => {
-      const { bg, fg } = tagColor(tag);
-      const heading = el("div", { class: "search-menu-group", style: `--tag-bg:${bg};--tag-fg:${fg}` },
-        `# ${tag === UNTAGGED ? "untagged" : tag}`);
+    const values = matches.map(({ value }) => value);
+    const groups = tagged ? groupByTag(values, tags) : [{ tag: null, names: values }];
+    const sections = groups.map(({ tag, names }) => {
+      const { bg, fg } = tagColor(tag ?? UNTAGGED);
+      const heading = tag ? el("div", { class: "search-menu-group", style: `--tag-bg:${bg};--tag-fg:${fg}` },
+        `# ${tag === UNTAGGED ? "untagged" : tag}`) : null;
       const entries = names.map((value) => {
         const { label, description } = byValue.get(value);
         const picked = chosen.has(value);
-        const check = el("span", { "aria-hidden": "true" }, "✓");
+        const check = multiple ? el("span", { "aria-hidden": "true", hidden: !picked }, "✓") : null;
         const button = action([
           el("span", {}, label),
           description ? el("span", { class: "settings-item-description" }, description) : null,
-          picked ? check : null,
+          check,
         ], {
           class: "btn search-option",
           "aria-pressed": multiple ? String(picked) : null,
@@ -118,11 +122,8 @@ export function searchMenu({ anchor, options, selected = [], multiple = false, o
             onPick(value);
             if (!multiple) return menu.close();
             const wasPicked = chosen.delete(value);
-            if (wasPicked) check.remove();
-            else {
-              chosen.add(value);
-              button.append(check);
-            }
+            if (!wasPicked) chosen.add(value);
+            check.hidden = wasPicked;
             button.setAttribute("aria-pressed", String(!wasPicked));
           },
         });
@@ -131,7 +132,7 @@ export function searchMenu({ anchor, options, selected = [], multiple = false, o
       });
       return el("div", {}, heading, entries);
     });
-    results.replaceChildren(...(groups.length ? groups : [el("p", { class: "hint" }, "No matches.")]));
+    results.replaceChildren(...(buttons.length ? sections : [el("p", { class: "hint" }, "No matches.")]));
     menu?.position();
   };
   input.addEventListener("input", render);
@@ -195,6 +196,7 @@ export function itemList({ title, unit, units = `${unit}s`, items, options, desc
   const rows = el("div", { class: "item-list" });
   let menu;
   const add = action(`+ Add ${unit}`, {
+    class: "item-list-add",
     "aria-expanded": "false",
     onclick: () => {
       if (menu) return menu.close();

@@ -7,19 +7,25 @@ import { tagColor } from "../core/tag-view.js";
 import { fieldGroup, textInput } from "./form.js";
 import { listEditor } from "./list-editor.js";
 
+/** Load the tag index for editors that use multiple resource kinds. */
+export async function loadTags() {
+  try {
+    const data = await api.tags();
+    return { tags: data?.tags, error: null };
+  } catch (error) {
+    return { tags: null, error: error.message };
+  }
+}
+
 /**
  * GET /admin/tags, narrowed to one kind.
  * @returns {Promise<{ byName: Record<string, string[]>|null, error: string|null }>} `byName` is null when the list
  *   failed to load; the tags field then shows the error and saves nothing
  */
 export async function loadTagsByName(kind) {
-  try {
-    const data = await api.tags();
-    const byName = data?.tags?.[kind];
-    return { byName: byName && typeof byName === "object" ? byName : {}, error: null };
-  } catch (error) {
-    return { byName: null, error: error.message };
-  }
+  const { tags, error } = await loadTags();
+  const byName = tags?.[kind];
+  return { byName: error ? null : byName && typeof byName === "object" ? byName : {}, error };
 }
 
 /**
@@ -105,6 +111,9 @@ export function tagChips(kind, name, tags = [], { error = null, suggestions = []
     });
     chips.replaceChildren(...badges, ...(error ? [] : [editor]));
     return removeButtons;
+  }
+  for (const type of ["input", "change"]) {
+    input.addEventListener(type, (event) => event.stopPropagation());
   }
   input.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" && event.key !== "Escape") return;

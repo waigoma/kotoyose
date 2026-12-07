@@ -349,6 +349,13 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
   async function runDraftCheck() {
     if (checking) return;
     controls.clearValueAlert();
+    let body;
+    try {
+      body = controls.read();
+    } catch (error) {
+      resultSlot.replaceChildren(errorLine(error.message));
+      return;
+    }
     const savedName = current;
     checking = true;
     check.run.disabled = true;
@@ -356,7 +363,7 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
     resultSlot.replaceChildren();
     headerStatus.redraw();
     try {
-      const result = await api.checkMcpDraft(savedName, controls.read()) || {};
+      const result = await api.checkMcpDraft(savedName, body) || {};
       draftStatus = {
         state: result.category || (result.ok ? "connected" : "error"),
         tool_count: result.tool_count,
@@ -402,7 +409,6 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
     }],
     lead: [flash ? notice(flash, { tone: "info" }) : null],
     notice: context.notice,
-    requireChanges: true,
     sections: [
       controls.groups,
       tools.node,

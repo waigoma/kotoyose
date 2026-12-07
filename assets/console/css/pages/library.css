@@ -42,6 +42,11 @@
 /* ── MCP status chips and the header-secret prefix (js/pages/mcps/status.js, components/kv-editor.js) ── */
 
 .mcp-slot { display: contents; }
+.mcp-header-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .mcp-sub { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .mcp-row-error { color: var(--warning); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .btn-icon { min-width: 28px; justify-content: center; padding: 0 6px; }

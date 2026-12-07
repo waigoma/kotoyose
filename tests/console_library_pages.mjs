@@ -38,7 +38,7 @@ const input = (label, rootNode = panel()) => {
 };
 const type = async (node, value) => {
   node.value = value;
-  await node.fire("input", { bubbles: true });
+  await node.fire("input", bubbling());
 };
 const submit = () => panel().all("form")[0].fire("submit", { preventDefault() {} });
 // A bubbling event whose listeners may stop it, like the DOM's.
@@ -819,6 +819,36 @@ test("mcp tools card lists cached tools", async () => {
   assert.match(panel().textContent, /1 tool.*get_file.*Read a file/s);
   await mount(renderMcps, mcpConfig, ["local"]);
   assert.match(panel().textContent, /Check to load tools/);
+});
+
+test("mcp tools card offers Check for an unchecked server", async () => {
+  reset();
+  api.mcpStatus = async () => statusPayload({ remote: { state: "unknown", tools: null } });
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  const card = panel().all("section").find((node) => node.getAttribute("aria-label") === "Tools for remote");
+  button("Check", card);
+  assert.match(card.textContent, /Check to load tools/);
+  assert.doesNotMatch(card.textContent, /Check failed|Try again/);
+});
+
+test("invalid MCP draft check keeps the saved status and tools", async () => {
+  reset();
+  const calls = [];
+  api.checkMcpDraft = async (...args) => calls.push(args);
+  api.mcpStatus = async () => statusPayload({ remote: {
+    state: "connected", tool_count: 1, tools: [{ name: "get_file" }],
+  } });
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  await type(input("URL"), "");
+  await button("Check again").fire("click");
+  const header = panel().all("div").find((node) => node.className === "editor-header");
+  const card = panel().all("section").find((node) => node.getAttribute("aria-label") === "Tools for remote");
+  const check = panel().all("section").find((node) => node.textContent.startsWith("Connection check"));
+  assert.deepEqual(calls, []);
+  assert.match(header.textContent, /Connected/);
+  assert.match(card.textContent, /get_file/);
+  assert.doesNotMatch(card.textContent, /URL is required|Try again/);
+  assert.match(check.textContent, /URL is required/);
 });
 
 test("mcp check fills the tools card for a new server", async () => {

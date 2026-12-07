@@ -7,7 +7,8 @@ import { el } from "../../core/dom.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
 import { segmentedControl, textInput } from "../../components/form.js";
 import { itemList, propertyRows } from "../../components/settings-parts.js";
-import { tagChips } from "../../components/tags-field.js";
+import { loadTags, tagChips } from "../../components/tags-field.js";
+import { APPROVAL_NAMES } from "../chat/selection/selection-model.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
 import { TEAM_COMPONENTS, composeUsers, presetChoices, toolsetBody } from "../library-components/component-model.js";
 
@@ -111,15 +112,6 @@ function usedBy(aliases) {
     aliases.flatMap((alias, index) => [index ? ", " : null, el("a", { href: entityHash("aliases", alias) }, alias)]));
 }
 
-async function loadTags() {
-  try {
-    const data = await api.tags();
-    return { tags: data?.tags, error: null };
-  } catch (error) {
-    return { tags: null, error: error.message };
-  }
-}
-
 /** Render the toolset list and selected editor. */
 export async function renderToolsets(main, context) {
   const { config, refresh } = context;
@@ -127,7 +119,10 @@ export async function renderToolsets(main, context) {
   if (!main.isConnected) return;
   const toolsetTags = tags?.toolset;
   const [defaultApproval, ...presets] = presetChoices(catalog);
-  const approvals = [{ ...defaultApproval, label: "Default", title: defaultApproval.label }, ...presets];
+  const approvals = [
+    { ...defaultApproval, label: "Default", title: defaultApproval.label },
+    ...presets.map((option) => ({ ...option, label: APPROVAL_NAMES[option.value] ?? option.label, title: option.label })),
+  ];
   await entityPage(main, context, {
     route: "toolsets",
     title: "Toolsets",
@@ -141,13 +136,14 @@ export async function renderToolsets(main, context) {
     tagsByName: toolsetTags,
     row: (name, toolset) => {
       const count = composeUsers(catalog, "toolset", name).length;
+      const usage = `${count} ${count === 1 ? "alias" : "aliases"}`;
       return {
         sub: toolset.description || null,
-        aside: el("span", { title: `Used by ${count} ${count === 1 ? "alias" : "aliases"}` }, String(count)),
+        aside: el("span", { title: `Used by ${usage}` }, usage),
       };
     },
     editor: ({ name, isNew, value }) => {
-      const description = textInput(value.description ?? "", { "aria-label": "Description", placeholder: "Description" }, { mono: false });
+      const description = textInput(value.description ?? "", { "aria-label": "Description" }, { mono: false });
       const references = REFERENCES.map(({ key, kind, ...list }) => {
         const entries = key === "delegates" ? { ...config.pools, ...config.aliases } : config[key];
         const options = Object.entries(entries || {}).map(([value, entry]) => ({
@@ -159,7 +155,7 @@ export async function renderToolsets(main, context) {
       const team = teamEditor(value.team, catalog, tags, approvals);
       const background = backgroundEditor(value.background);
       const skillsMode = segmentedField(SKILLS_LABEL, SKILLS_CHOICES, value.skills_mode ?? "index");
-      const tagList = tagChips("toolset", isNew ? null : name, toolsetTags?.[name] ?? [], {
+      const tagList = tagChips("toolset", isNew ? null : name, isNew ? [] : (toolsetTags?.[name] ?? []), {
         error: tagsError, suggestions: Object.values(toolsetTags || {}).flat(),
       });
       const { form, isDirty, hideHead } = entityForm({

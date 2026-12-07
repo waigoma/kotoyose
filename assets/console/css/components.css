@@ -299,6 +299,8 @@
 
 .seg-group {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   border: 1px solid var(--hairline);
   border-radius: 8px;
   overflow: hidden;
@@ -1360,6 +1362,10 @@ p.card-body.muted {
   color: var(--text-2);
   font-size: 13px;
 }
+@media (max-width: 600px) {
+  .prop-rows { grid-template-columns: minmax(0, 1fr); }
+  .prop-label { min-height: 0; padding-top: 6px; }
+}
 .editor-header {
   display: flex;
   flex-wrap: wrap;
@@ -1401,6 +1407,19 @@ p.card-body.muted {
 .item-list:not(:empty) {
   border-inline-start: 1px solid var(--hairline);
   padding-inline-start: 14px;
+}
+.item-list-add {
+  justify-self: start;
+  align-self: start;
+  margin-left: 16px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
 }
 .mcp-tool-list:not(:empty) {
   padding-inline-start: 26px;

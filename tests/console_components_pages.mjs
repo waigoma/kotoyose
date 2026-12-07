@@ -43,9 +43,13 @@ const pick = (label, option) => { picker(label).click(); button(option, document
 const buttonsNamed = (label, rootNode = panel()) => rootNode.all("button").filter((node) => node.textContent === label);
 const type = async (node, value) => {
   node.value = value;
-  await node.fire("input", { bubbles: true });
+  await node.fire("input", new Event("input", { bubbles: true }));
 };
-const submit = () => panel().all("form")[0].fire("submit", { preventDefault() {} });
+const submit = async () => {
+  // Controls dispatch bubbling events that the fake DOM delivers asynchronously.
+  await flush();
+  await panel().all("form")[0].fire("submit", { preventDefault() {} });
+};
 
 async function mount(render, config, rest, { catalog = componentCatalog, children = [], query, notice = null, refresh = async () => {} } = {}) {
   destroyPeek();
@@ -453,14 +457,14 @@ const aliasConfig = {
     reviewer: { compose: { model: "openrouter/openai/gpt-x", toolset: "dev", place: "win-work" }, description: "Reviews", timeout_seconds: 90 },
   },
 };
-async function mountAlias(config, rest, { catalog = aliasCatalog, children = [] } = {}) {
+async function mountAlias(config, rest, { catalog = aliasCatalog, children = [], notice = null } = {}) {
   destroyPeek();
   api.componentsCatalog = async () => catalog;
   api.children = async () => ({ children });
   api.models = async () => ({ models: config.models || {} });
   const main = el("main");
   document.body.replaceChildren(main);
-  await renderAliases(main, { config, rest, refresh: async () => {}, notice: null });
+  await renderAliases(main, { config, rest, refresh: async () => {}, notice });
   return main;
 }
 
@@ -527,6 +531,10 @@ test("alias_form_opens_a_compose_alias_in_compose_mode", async () => {
   assert.equal(composeModel().value, "openrouter/openai/gpt-x");
   assert.equal(picker("Toolset").value, "dev");
   assert.equal(picker("Named place").value, "win-work");
+  const description = control("Description");
+  const savedDescription = description.value;
+  await type(description, "Updated description");
+  await type(description, savedDescription);
   await submit();
   assert.deepEqual(writes, [["reviewer", { compose: { model: "openrouter/openai/gpt-x", place: "win-work", toolset: "dev" }, description: "Reviews", timeout_seconds: 90, fixed_conversation_key: null }]]);
 });
@@ -542,6 +550,7 @@ test("alias_form_keeps_the_saved_choices_when_the_catalog_fails_to_load", async 
   document.body.replaceChildren(main);
   await renderAliases(main, { config: aliasConfig, rest: ["plain"], refresh: async () => {}, notice: null });
   assert.match(document.body.textContent, /Could not load the component catalog: catalog down: 500/);
+  await type(control("Description"), "Updated description");
   await submit();
   assert.equal(writes.at(-1)[1].surface, "read", "the saved surface survives without the catalog");
 });
@@ -669,6 +678,7 @@ test("tags_unavailable_never_clears_tags: when the tag list failed to load the f
   await mount(renderToolsets, { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} }, ["dev"]);
   assert.match(panel().textContent, /Tags could not be loaded: Could not reach the server\./);
   assert.equal(buttonsNamed("+ Tag").length, 0, "no tag can be added while the list is unknown");
+  await type(control("Description"), "Updated description");
   await submit();
   assert.deepEqual(puts, [], "saving the toolset must not send an empty tag list over the stored one");
 });
@@ -910,7 +920,10 @@ test("toolset_editor_saves_team_frame", async () => {
   });
   assert.ok(panel().all("button").some((node) => node.getAttribute("aria-label") === "Remove openrouter/openai/gpt-x"));
   await button("+ Add place").fire("click");
-  await button("win-work", document.body).fire("click");
+  const menu = withClass(document.body, "search-menu")[0];
+  const win = menu.all("button").find((node) => node.querySelector("span")?.textContent === "win-work");
+  assert.ok(win);
+  await win.fire("click");
   await document.fire("keydown", keydown("Escape"));
   await button("Read only", toolsetGroup("Approval up to")).fire("click");
   await submit();
@@ -953,6 +966,7 @@ test("toolset_editor_round_trip_keeps_a_legacy_toolset_without_background", asyn
   await mount(renderToolsets, { toolsets: { dev: {} } }, ["dev"]);
   assert.equal(control("Auto-wake turns").value, "");
   assert.equal(control("Child timeout (minutes)").value, "");
+  await type(control("Description"), "Updated description");
   await submit();
   assert.equal(puts.length, 1);
   assert.equal(Object.hasOwn(puts[0][1], "background"), false, "an untouched legacy toolset must not gain a background key");
@@ -1109,7 +1123,9 @@ async function mountToolset(value = savedToolset, { notice } = {}) {
     ] },
   });
   assert.equal(tagReads, 1);
-  assert.ok(main.all("span").some((node) => node.getAttribute("title") === "Used by 1 alias" && node.textContent === "1"));
+  assert.ok(main.all("span").some((node) => node.getAttribute("title") === "Used by 1 alias" && node.textContent === "1 alias"));
+  assert.equal(searchToolsets(main).getAttribute("placeholder"), "Search toolsets…");
+  assert.equal(control("Description").getAttribute("placeholder"), "Add a description…");
   return puts;
 }
 
@@ -1126,6 +1142,7 @@ test("toolset preserves approval presets missing from the catalog", async () => 
   assert.equal(button("Default", approval).getAttribute("title"), "Default (edit-auto)");
   assert.equal(button("legacy-preset", approval).getAttribute("aria-pressed"), "true");
   assert.equal(button("legacy-limit", toolsetGroup("Approval up to")).getAttribute("aria-pressed"), "true");
+  await type(control("Description"), "Updated description");
   await submit();
   assert.equal(puts[0][1].approval, "legacy-preset");
   assert.equal(puts[0][1].team.max_approval, "legacy-limit");
@@ -1133,6 +1150,10 @@ test("toolset preserves approval presets missing from the catalog", async () => 
 
 test("toolset editor round-trips team and background", async () => {
   const puts = await mountToolset();
+  const description = control("Description");
+  const savedDescription = description.value;
+  await type(description, "Updated description");
+  await type(description, savedDescription);
   await submit();
   assert.deepEqual(puts, [["dev", toolsetBody({ ...savedToolset, team: { ...savedToolset.team, enabled: true } })]]);
   assert.equal(withClass(panel(), "editor-header").length, 1);
@@ -1163,6 +1184,11 @@ test("toolset team switch reveals limits", async () => {
 
 test("toolset default approval segmented", async () => {
   const puts = await mountToolset();
+  for (const label of ["Default approval", "Approval up to"]) {
+    const group = toolsetGroup(label);
+    assert.deepEqual(group.all("button").map((item) => item.textContent), ["Default", "Read only", "Auto edit", "Ask all", "Auto edit, ask", "Full"]);
+    assert.equal(button("Auto edit", group).getAttribute("title"), "Auto edit, no commands");
+  }
   await button("Read only", toolsetGroup("Default approval")).fire("click");
   await submit();
   assert.equal(puts[0][1].approval, "read-only");
@@ -1174,11 +1200,44 @@ test("toolset team without max_approval round-trips", async () => {
   const group = toolsetGroup("Approval up to");
   assert.equal(group.all("button").length, 6);
   assert.equal(button("Default", group).getAttribute("aria-pressed"), "true");
+  await type(control("Description"), "Updated description");
   await submit();
   assert.deepEqual(puts[0][1].team, team);
 });
 
-test("alias editor round-trips a flat alias untouched", async () => {
+test("new toolset ignores tags under the reserved route name", async () => {
+  api.tags = tagsAnswer({ toolset: { new: ["legacy"] } });
+  await mount(renderToolsets, { toolsets: {} }, ["new"]);
+  assert.equal(panel().all("div").find((node) => node.getAttribute("aria-label") === "Tags").textContent, "+ Tag");
+});
+
+test("alias editor shows the saved notice and the description placeholder", async () => {
+  await mountAlias(aliasConfig, ["plain"], { notice: SAVED });
+  assert.match(panel().textContent, /Saved\./);
+  assert.equal(control("Description").getAttribute("placeholder"), "Add a description…");
+});
+
+test("flat alias pickers group resource tags and skills mode still saves the same value", async (t) => {
+  const tags = t.mock.method(api, "tags", tagsAnswer({
+    prompt: { rules: ["docs"] }, skill: { code: ["work"] }, mcp: { git: ["repo"] }, alias: { reviewer: ["team"] },
+  }));
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias({ ...aliasConfig, prompts: { rules: {} }, skills: { code: {} }, mcps: { git: {} } }, ["plain"]);
+  assert.equal(tags.mock.callCount(), 1);
+  for (const [unit, tag] of [["prompt", "docs"], ["skill", "work"], ["MCP server", "repo"], ["delegate", "team"]]) {
+    await button(`+ Add ${unit}`).fire("click");
+    assert.match(withClass(document.body, "search-menu")[0].textContent, new RegExp(`# ${tag}`));
+    await document.fire("keydown", keydown("Escape"));
+  }
+  const group = toolsetGroup("Skills mode");
+  assert.equal(button("A list to load from", group).getAttribute("aria-pressed"), "true");
+  await button("Full text up front", group).fire("click");
+  await submit();
+  assert.equal(writes[0][1].skills_mode, "inline");
+});
+
+test("alias editor round-trips all flat alias values", async () => {
   const value = { connection: "c", model: "m", place: "local", surface: "write", approval: "client",
     approval_preset: "full", cwd: "/srv/w", allow_cwd_override: true, cwd_allowed_roots: ["/srv"],
     prompts: ["p"], skills: ["s"], skills_mode: "inline", mcps: ["x"], delegates: ["d"], bare: true,
@@ -1187,6 +1246,10 @@ test("alias editor round-trips a flat alias untouched", async () => {
   const writes = [];
   api.putAlias = async (...args) => writes.push(args);
   await mountAlias({ ...aliasConfig, aliases: { sample: value } }, ["sample"]);
+  const description = control("Description");
+  const savedDescription = description.value;
+  await type(description, "Updated description");
+  await type(description, savedDescription);
   await submit();
   assert.deepEqual(writes, [["sample", flatAliasBody(Object.entries({ ...value, reasoning_effort: null }))]]);
 });
@@ -1195,6 +1258,7 @@ test("alias editor round-trips a compose alias with no approval", async () => {
   const writes = [];
   api.putAlias = async (...args) => writes.push(args);
   await mountAlias(aliasConfig, ["reviewer"]);
+  await type(control("Description"), "Updated description");
   await submit();
   assert.deepEqual(writes[0][1].compose, aliasConfig.aliases.reviewer.compose);
 });
@@ -1224,7 +1288,7 @@ test("changing a compose alias to a combo clears its effort", async () => {
   assert.deepEqual(writes[0][1].compose, { model: "fallback", place: "home" });
 });
 
-test("changing a flat alias model clears its reasoning effort", async () => {
+test("changing a flat alias model keeps its reasoning effort", async () => {
   const writes = [];
   api.putAlias = async (...args) => writes.push(args);
   const plain = { ...aliasConfig.aliases.plain, reasoning_effort: "high" };
@@ -1234,7 +1298,7 @@ test("changing a flat alias model clears its reasoning effort", async () => {
   await model.fire("change", { bubbles: true });
   await submit();
   assert.equal(writes[0][1].model, "new-model");
-  assert.equal(writes[0][1].reasoning_effort, null);
+  assert.equal(writes[0][1].reasoning_effort, "high");
 });
 
 test("a flat alias shows and preserves an approval preset missing from the catalog", async () => {
@@ -1245,6 +1309,7 @@ test("a flat alias shows and preserves an approval preset missing from the catal
   const preset = button("legacy-preset (not offered)");
   assert.ok(!hiddenWithin(preset));
   assert.equal(preset.getAttribute("aria-pressed"), "true");
+  await type(control("Description"), "Updated description");
   await submit();
   assert.equal(writes[0][1].approval_preset, "legacy-preset");
 });
@@ -1263,6 +1328,13 @@ test("alias uses shows mcp status", async () => {
   const args = { toolset: { mcps: ["github"] }, config: {} };
   const status = aliasUses({ ...args, mcpStatus: { items: { github: { state: "connected", tool_count: 12 } } } });
   assert.match(status.textContent, /Connected · 12 tools/);
+  for (const entry of [{ state: "unknown" }, undefined, { state: "auth_error" }, { state: "error" }]) {
+    const expected = { auth_error: ["Auth error", "negative"], error: ["Error", "warning"] }[entry?.state] ?? ["Not checked", ""];
+    const preview = aliasUses({ ...args, mcpStatus: { items: { github: entry } } });
+    const chip = preview.all("span").find((node) => node.className.startsWith("state-chip"));
+    assert.equal(chip.textContent, expected[0]);
+    assert.equal(chip.querySelector("span").className, `dot ${expected[1]}`);
+  }
   const unavailable = aliasUses({ ...args, mcpStatus: null });
   assert.ok(!unavailable.all("span").some((node) => (node.className || "").split(" ").includes("dot")));
   assert.doesNotMatch(unavailable.textContent, /Connected|Not checked yet/);
@@ -1274,6 +1346,7 @@ test("alias compose preserves unknown choices and explicit null approval without
   api.putAlias = async (...args) => writes.push(args);
   await mountAlias({ aliases: { sample: { compose: saved } } }, ["sample"], { catalog: null });
   assert.equal(button("max (not offered)").getAttribute("aria-pressed"), "true");
+  await type(control("Description"), "Updated description");
   await submit();
   assert.deepEqual(writes[0][1].compose, saved);
 });

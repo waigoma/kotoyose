@@ -126,6 +126,7 @@ export async function entityPage(main, context, options) {
   const listSlot = el("div", { class: "entity-list" }, listBody(visible));
   const search = el("input", {
     class: "input entity-search", type: "search", value: query, "aria-label": `Search ${title}`,
+    placeholder: split ? `Search ${title.toLowerCase()}…` : null,
     oninput: () => {
       const next = search.value;
       searchQueries.set(route, next);
@@ -199,7 +200,7 @@ export async function entityPage(main, context, options) {
  * @param {Array<Node|null>} [options.lead] notices above everything
  * @param {string|null} [options.notice] the page's `context.notice`: "Saved." shows next to the button, any other
  *   text as a note at the top
- * @param {boolean} [options.requireChanges] keep the save button disabled until something changed (existing entries)
+ * @param {boolean} [options.requireChanges] keep the save button disabled until something changed (defaults to true for header layout)
  * @param {(() => boolean)|null} [options.isChanged] value-based dirty check (createDirtyTracker `isChanged`); a changed
  *   Name always counts
  * @param {(name: string) => Promise<{ hash?: string, refresh?: string|null, done?: string }|void>} options.save
@@ -210,7 +211,7 @@ export async function entityPage(main, context, options) {
  * @param {string} options.back the list hash
  * @param {(options?: { notice?: string|null }) => Promise<unknown>} [options.refresh] the page's context.refresh
  * @param {"classic"|"header"} [options.layout] place the name and actions in the editor header
- * @param {{description?: Node, tags?: Node, status?: Node}|null} [options.header] header content after the name
+ * @param {{description?: HTMLInputElement, tags?: Node, status?: Node}|null} [options.header] header content after the name
  * @param {Array<{label: string, onSelect: () => void|Promise<void>, danger?: boolean, confirmLabel?: string}>} [options.menuItems]
  *   actions preceding Delete in the header menu
  * @param {string} [options.className] extra form classes
@@ -219,8 +220,8 @@ export async function entityPage(main, context, options) {
  */
 export function entityForm({
   name, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = null, nameHint = null, beside = [], sections, lead = [], notice: flash = null,
-  requireChanges = false, isChanged = null, save, remove = null, removeLabel = "Delete", back, refresh = async () => {}, className = "",
-  layout = "classic", header = null, menuItems = [],
+  layout = "classic", requireChanges = layout === "header", isChanged = null, save, remove = null, removeLabel = "Delete", back, refresh = async () => {}, className = "",
+  header = null, menuItems = [],
 }) {
   const isNew = name === null;
   const inHeader = layout === "header";
@@ -236,8 +237,8 @@ export function entityForm({
   const unsaved = inHeader ? el("span", { class: "unsaved", role: "status" }, "Unsaved") : null;
   let busy = false;
   const sync = () => {
-    button.disabled = busy || (requireChanges && !isNew && !tracker.isDirty());
     const dirty = tracker.isDirty();
+    button.disabled = busy || (requireChanges && !isNew && !dirty);
     if (dirty) done.textContent = "";
     if (unsaved) {
       if (dirty) unsaved.removeAttribute("hidden");
@@ -315,11 +316,12 @@ export function entityForm({
     sync();
   } },
   headerBlock,
+  inHeader ? status : null,
   flash && flash !== SAVED ? notice(flash, { tone: "info" }) : null,
   lead,
   inHeader ? beside : beside.some(Boolean) ? el("div", { class: "form-grid" }, nameField, beside) : nameField,
   sections,
-  status,
+  inHeader ? null : status,
   inHeader ? null : el("div", { class: "form-actions" }, deletion, el("div", { class: "form-actions-end" }, done, button)));
   tracker.attach(form);
   sync();

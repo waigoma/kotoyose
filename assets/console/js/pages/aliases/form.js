@@ -6,7 +6,7 @@ import { checkbox, segmentedControl, selectInput, textInput } from "../../compon
 import { itemList, pickerButton, propertyRows } from "../../components/settings-parts.js";
 import { pathPicker } from "../../components/path-picker.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
-import { SKILLS_MODES, SKILLS_MODE_LABELS } from "../../core/skills-modes.js";
+import { SKILLS_MODES, SKILLS_MODE_SHORT_LABELS } from "../../core/skills-modes.js";
 import { APPROVAL_NAMES } from "../chat/selection/selection-model.js";
 import { presetChoices } from "../library-components/component-model.js";
 import { effortLabel, findModel, modelChoices } from "../../components/model-label.js";
@@ -21,7 +21,7 @@ const change = (node) => node.dispatchEvent(new Event("change", { bubbles: true 
 
 function inputControl(label, value, { number = false, required = false, nullable = true } = {}) {
   const input = textInput(value ?? "", {
-    "aria-label": label, placeholder: label === "Description" ? label : null,
+    "aria-label": label,
     type: number ? "number" : "text", min: number ? 0 : null,
   }, { mono: label !== "Description" && !number });
   return { node: input, input, required, read: () => {
@@ -57,7 +57,7 @@ function modelChip(option, catalog) {
 }
 
 /** Build the alias editor and read its PUT body in the active mode. */
-export function aliasForm(value, { config = {}, children = [], catalog = null, mcpStatus = null } = {}) {
+export function aliasForm(value, { config = {}, children = [], catalog = null, mcpStatus = null, tags = null } = {}) {
   const compose = value.compose || {};
   const controls = [];
   let current = aliasFormOf(value);
@@ -124,14 +124,16 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
   const flatApproval = segments("Approval", value.approval_preset ?? "", approvals());
   const flatPreset = register(FLAT, "approval_preset", { ...flatApproval, read: () => flatApproval.read() || undefined });
 
-  const references = ALIAS_REFERENCES.map(({ key, ...list }) => {
+  const references = ALIAS_REFERENCES.map(({ key, kind, ...list }) => {
     const entries = referenceEntries(config, key);
     return register(FLAT, key, itemList({ ...list, items: [...new Set(value[key] ?? [])],
-      options: Object.entries(entries).map(([value, entry]) => ({ value, label: value, description: entry?.description })),
+      options: Object.entries(entries).map(([value, entry]) => ({
+        value, label: value, description: entry?.description, tag: tags?.[kind]?.[value]?.[0],
+      })),
     }));
   });
-  const skillsMode = select("skills_mode", "Skills mode", value.skills_mode || "index",
-    SKILLS_MODES.map((value) => ({ value, label: SKILLS_MODE_LABELS[value] })));
+  const skillsMode = register(FLAT, "skills_mode", segments("Skills mode", value.skills_mode || "index",
+    SKILLS_MODES.map((value) => ({ value, label: SKILLS_MODE_SHORT_LABELS[value] }))));
   const preview = el("div", {});
   const updateUses = () => preview.replaceChildren(aliasUses({ toolset: selectedToolset(), config, mcpStatus }));
   updateUses();
@@ -190,10 +192,6 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
     preview.hidden = mode !== "compose";
     ownLists.hidden = mode !== "flat";
   }
-  flatModel.input.addEventListener("change", () => {
-    reasoning.update(effortOptions(flatSteps()), "");
-    showForm(current);
-  });
   for (const control of [effort, reasoning]) control.node.addEventListener("change", () => showForm(current));
   showForm(current);
 

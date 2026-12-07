@@ -4,7 +4,7 @@ import { modelWithEffortLabel } from "../../components/model-label.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { SAVED, entityForm, entityHash, entityPage } from "../../components/entity-page.js";
-import { loadTagsByName, tagChips } from "../../components/tags-field.js";
+import { loadTags, tagChips } from "../../components/tags-field.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
 import { aliasComposePrefill } from "./alias-model.js";
 import { aliasForm } from "./form.js";
@@ -18,9 +18,10 @@ export async function renderAliases(main, context) {
   const loadChildren = async () => {
     try { return (await api.children()).children || []; } catch { return []; /* Local aliases remain editable. */ }
   };
-  const [children, { catalog, error }, tags, mcpStatus] = await Promise.all([loadChildren(), loadCatalog(), loadTagsByName("alias"),
+  const [children, { catalog, error }, { tags, error: tagsError }, mcpStatus] = await Promise.all([loadChildren(), loadCatalog(), loadTags(),
     Promise.resolve().then(() => api.mcpStatus()).catch(() => null)]);
   if (!main.isConnected) return;
+  const aliasTags = tags?.alias;
   await entityPage(main, context, {
     route: "aliases",
     title: "Aliases",
@@ -33,7 +34,7 @@ export async function renderAliases(main, context) {
     defaults: DEFAULTS,
     notices: [catalogNotice(error)],
     tagKind: "alias",
-    tagsByName: tags.byName,
+    tagsByName: aliasTags,
     row: (_name, alias) => ({
       sub: alias.description || null,
       aside: el("span", {}, alias.compose
@@ -42,14 +43,14 @@ export async function renderAliases(main, context) {
     }),
     editor: ({ name, isNew, value }) => {
       const compose = isNew ? aliasComposePrefill(context.query) : null;
-      const { sections, body, description } = aliasForm(compose ? { ...value, compose } : value, { config, children, catalog, mcpStatus });
-      const tagList = tagChips("alias", isNew ? null : name, isNew ? [] : (tags.byName?.[name] ?? []), { error: tags.error, suggestions: Object.values(tags.byName || {}).flat() });
+      const { sections, body, description } = aliasForm(compose ? { ...value, compose } : value, { config, children, catalog, mcpStatus, tags });
+      const tagList = tagChips("alias", isNew ? null : name, isNew ? [] : (aliasTags?.[name] ?? []), { error: tagsError, suggestions: Object.values(aliasTags || {}).flat() });
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
         layout: "header",
         header: { description, tags: tagList.node },
         sections,
-        flash: context.notice,
+        notice: context.notice,
         back: "#/aliases",
         refresh,
         remove: () => api.deleteAlias(name),

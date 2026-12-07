@@ -2,6 +2,7 @@
 
 import { el } from "../../core/dom.js";
 import { textInput } from "../../components/form.js";
+import { mcpState } from "./status.js";
 
 /** Render cached or freshly checked tools and refresh the card when the status changes. */
 export function toolsCard({ name, getStatus, onCheck }) {
@@ -21,7 +22,7 @@ export function toolsCard({ name, getStatus, onCheck }) {
     const connected = status?.state === "connected";
     const tools = Array.isArray(status?.tools) ? status.tools : null;
     const total = status?.tool_count ?? tools?.length;
-    const failed = Boolean(status?.state && !checking && !connected && status.state !== "not_checked");
+    const failed = !connected && Boolean(mcpState(status).tone);
     count.textContent = connected && total != null ? `${total} ${total === 1 ? "tool" : "tools"}` : "";
     search.hidden = !connected || !tools?.length;
     message.hidden = connected && tools !== null;
