@@ -37,7 +37,9 @@ const control = (label, rootNode = panel()) => {
   assert.ok(found, `Missing control: ${label}`);
   return found;
 };
-const composeModel = () => panel().all("select").find((node) => node.getAttribute("aria-label") === "Model");
+const picker = (label) => panel().all("button").find((node) => node.getAttribute("aria-label") === label);
+const composeModel = () => picker("Model");
+const pick = (label, option) => { picker(label).click(); button(option, document.body).click(); };
 const buttonsNamed = (label, rootNode = panel()) => rootNode.all("button").filter((node) => node.textContent === label);
 const type = async (node, value) => {
   node.value = value;
@@ -462,20 +464,20 @@ async function mountAlias(config, rest, { catalog = aliasCatalog, children = [] 
   return main;
 }
 
-test("alias_form_compose_mode_saves_compose_only: Compose from parts saves the reference and the shared fields", async () => {
+test("alias_form_compose_mode_saves_compose_only: A toolset saves the reference and the shared fields", async () => {
   const writes = [];
   api.putAlias = async (...args) => writes.push(args);
   await mountAlias(aliasConfig, ["new"]);
-  button("Compose from parts").click();
+  button("A toolset").click();
   await flush();
-  assert.equal(button("Compose from parts").getAttribute("aria-pressed"), "true");
-  assert.equal(control("Model").parent.hidden, true, "flat-only controls are hidden in Compose mode");
+  assert.equal(button("A toolset").getAttribute("aria-pressed"), "true");
+  assert.equal(hiddenWithin(control("Model")), true, "flat-only controls are hidden in Compose mode");
   await type(control("Name"), "lead");
-  composeModel().value = "openrouter/openai/gpt-x";
-  control("Named place").value = "win-work";
-  control("Toolset").value = "dev";
+  assert.equal(composeModel().value, "openrouter/openai/gpt-x");
+  pick("Named place", "win-work");
+  pick("Toolset", "dev");
   await type(control("Description"), "Lead reviewer");
-  await type(control("Timeout (seconds)"), "45");
+  await type(control("Time limit (seconds)"), "45");
   await submit();
   assert.deepEqual(writes, [["lead", {
     compose: { model: "openrouter/openai/gpt-x", place: "win-work", toolset: "dev" },
@@ -489,11 +491,10 @@ test("alias_form_flat_mode_saves_the_flat_body_with_the_catalog_preset", async (
   const writes = [];
   api.putAlias = async (...args) => writes.push(args);
   await mountAlias(aliasConfig, ["plain"]);
-  assert.equal(button("Flat").getAttribute("aria-pressed"), "true");
-  const preset = control("Approval preset");
-  assert.deepEqual(preset.children.map((option) => option.textContent), ["Default (edit-auto)", "Read only", "Auto edit, no commands", "Ask for everything but reads"]);
+  assert.equal(button("Its own list").getAttribute("aria-pressed"), "true");
+  assert.ok(button("Default · Auto edit"));
   assert.deepEqual(control("Surface").children.map((option) => option.value), ["read", "write", "full"], "surface choices come from the catalog");
-  preset.value = "read-only";
+  buttonsNamed("Read only").find((node) => !hiddenWithin(node)).click();
   await submit();
   assert.deepEqual(writes, [["plain", {
     connection: "claude-cli",
@@ -522,10 +523,10 @@ test("alias_form_opens_a_compose_alias_in_compose_mode", async () => {
   const writes = [];
   api.putAlias = async (...args) => writes.push(args);
   await mountAlias(aliasConfig, ["reviewer"]);
-  assert.equal(button("Compose from parts").getAttribute("aria-pressed"), "true");
+  assert.equal(button("A toolset").getAttribute("aria-pressed"), "true");
   assert.equal(composeModel().value, "openrouter/openai/gpt-x");
-  assert.equal(control("Toolset").value, "dev");
-  assert.equal(control("Named place").value, "win-work");
+  assert.equal(picker("Toolset").value, "dev");
+  assert.equal(picker("Named place").value, "win-work");
   await submit();
   assert.deepEqual(writes, [["reviewer", { compose: { model: "openrouter/openai/gpt-x", place: "win-work", toolset: "dev" }, description: "Reviews", timeout_seconds: 90, fixed_conversation_key: null }]]);
 });
@@ -551,12 +552,12 @@ const formControls = () => ["input", "select", "textarea"].flatMap((tag) => pane
 test("alias_form_required_follows_the_mode: a hidden control is never required", async () => {
   await mountAlias(aliasConfig, ["new"]);
   assert.notEqual(control("Model").getAttribute("required"), null, "Flat requires Model");
-  button("Compose from parts").click();
+  button("A toolset").click();
   await flush();
   const hiddenRequired = formControls().filter((node) => hiddenWithin(node) && node.getAttribute("required") !== null);
   assert.deepEqual(hiddenRequired, [], "the browser would refuse to submit over a hidden required control");
   assert.equal(control("Model").getAttribute("required"), null);
-  button("Flat").click();
+  button("Its own list").click();
   await flush();
   assert.notEqual(control("Model").getAttribute("required"), null, "Model is required again in Flat");
 });
@@ -568,9 +569,9 @@ test("alias_form_flat_compose_flat_keeps_typed_values and a new alias saves in F
   await type(control("Name"), "fresh");
   await type(control("Model"), "claude-x");
   await type(control("Description"), "Typed");
-  button("Compose from parts").click();
+  button("A toolset").click();
   await flush();
-  button("Flat").click();
+  button("Its own list").click();
   await flush();
   assert.equal(control("Model").value, "claude-x");
   assert.equal(control("Description").value, "Typed");
@@ -592,17 +593,13 @@ test("alias_form_effort_choices_follow_the_selected_connection", async () => {
   };
   const catalog = { ...aliasCatalog, effort_steps: { claude: ["low", "medium", "high", "max"], codex: ["none", "low", "high"] } };
   await mountAlias(config, ["plain"], { catalog });
-  const effort = control("Reasoning effort");
-  assert.deepEqual(effort.children.map((option) => option.value), ["", "low", "medium", "high", "max"]);
-  control("Connection").value = "codex-cli";
-  await control("Connection").fire("change");
-  assert.deepEqual(effort.children.map((option) => option.value), ["max", "", "none", "low", "high"],
-    "the new driver's steps are offered; the saved value the driver lacks stays visible so the user changes it");
-  assert.equal(effort.children[0].textContent, "max (not offered by codex)", "the stale choice says which driver lacks it");
-  effort.value = "high";
-  await control("Connection").fire("change");
-  assert.deepEqual(effort.children.map((option) => option.value), ["", "none", "low", "high"], "a value the driver offers is not a stale choice");
-  assert.equal(effort.value, "high");
+  const effortButtons = () => panel().all("div")
+    .find((node) => node.getAttribute("aria-label") === "Thinking" && !hiddenWithin(node)).all("button");
+  assert.deepEqual(effortButtons().map((option) => option.textContent), ["Default", "Low", "Medium", "High", "Max"]);
+  pick("Connection", "codex-cli");
+  assert.deepEqual(effortButtons().map((option) => option.textContent), ["Default", "None", "Low", "High", "max (not offered)"]);
+  assert.equal(effortButtons().at(-1).getAttribute("aria-pressed"), "true");
+  effortButtons().find((node) => node.textContent === "High").click();
   await submit();
   assert.equal(writes.at(-1)[1].reasoning_effort, "high");
 });
@@ -877,27 +874,29 @@ test("a_saved_filter_without_tags_resets: grouping disappears when tags are remo
   assert.deepEqual(toolsetRows(main), ["alpha", "beta"]);
 });
 
-test("alias_tags_field_saves_after_the_alias: new aliases start empty and the field follows Advanced", async () => {
+test("alias tags are in the header and save after the alias", async () => {
   const calls = [];
   api.putAlias = async (name) => calls.push(["alias", name]);
   api.putTags = async (kind, name, tags) => { calls.push(["tags", kind, name, tags]); return { tags }; };
   api.tags = tagsAnswer({ alias: { plain: ["fast"], reviewer: ["slow"] } });
+  const add = async (tag) => {
+    button("+ Tag").click();
+    const input = control("New tag");
+    input.value = tag;
+    await input.fire("keydown", keydown("Enter"));
+  };
   await mountAlias(aliasConfig, ["new"]);
-  assert.equal(buttonsNamed("+ add tag").length, 1);
-  assert.equal(panel().all("input").filter((node) => /^Tag \d/.test(node.attributes["aria-label"] || "")).length, 0, "a new alias starts without tags");
-  const text = panel().textContent;
-  assert.ok(text.indexOf("Tags") > text.indexOf("Advanced"), "Tags comes after Advanced");
+  const tagGroup = () => panel().all("div").find((node) => node.getAttribute("aria-label") === "Tags");
+  assert.equal(tagGroup().textContent, "+ Tag");
   await type(control("Name"), "fresh");
   control("Model").value = "m";
-  button("+ add tag").click();
-  await type(control("Tag 1"), "new");
+  await add("new");
   await submit();
   assert.deepEqual(calls, [["alias", "fresh"], ["tags", "alias", "fresh", ["new"]]]);
   calls.length = 0;
   await mountAlias(aliasConfig, ["plain"]);
-  assert.equal(control("Tag 1").value, "fast", "an existing alias shows its stored tags");
-  button("+ add tag").click();
-  await type(control("Tag 2"), "x");
+  assert.match(tagGroup().textContent, /fast/);
+  await add("x");
   await submit();
   assert.deepEqual(calls.at(-1), ["tags", "alias", "plain", ["fast", "x"]]);
 });
@@ -1012,10 +1011,10 @@ test("alias_editor_prefills_compose_from_hash", async () => {
   api.putAlias = async (...args) => puts.push(args);
   await mount(renderAliases, {}, ["new"], { query: new URLSearchParams({ compose: JSON.stringify({ ...compose, effort: "high" }) }) });
   assert.equal(composeModel().value, "openrouter/openai/gpt-x");
-  assert.equal(control("Toolset").value, "dev");
-  assert.equal(control("Named place").value, "win-work");
-  assert.equal(control("Compose approval preset").value, "ask-all");
-  assert.equal(control("Named place").closest("label").hidden, false);
+  assert.equal(picker("Toolset").value, "dev");
+  assert.equal(picker("Named place").value, "win-work");
+  assert.ok(buttonsNamed("Ask all").some((node) => !hiddenWithin(node) && node.getAttribute("aria-pressed") === "true"));
+  assert.equal(hiddenWithin(picker("Named place")), false);
   await type(control("Name"), "delegated-reviewer");
   await submit();
   assert.deepEqual(puts.map(([name, body]) => [name, body.compose]), [["delegated-reviewer", { ...compose, effort: "high" }]]);
@@ -1072,7 +1071,8 @@ test("alias summary includes its compose effort", async () => {
   const reviewer = aliasConfig.aliases.reviewer;
   await mountAlias({ ...aliasConfig, aliases: { reviewer: { ...reviewer, compose: { ...reviewer.compose, effort: "high" } } } }, []);
   const row = document.body.all("a").find((link) => link.getAttribute("href") === "#/aliases/reviewer");
-  assert.match(row.getAttribute("title"), /Sol High · Reviews/);
+  assert.equal(row.getAttribute("title"), "Reviews");
+  assert.match(row.textContent, /Sol High/);
 });
 
 const { toolsetBody } = await load("pages/library-components/component-model.js");
@@ -1157,4 +1157,82 @@ test("toolset team without max_approval round-trips", async () => {
   assert.equal(button("Default", group).getAttribute("aria-pressed"), "true");
   await submit();
   assert.deepEqual(puts[0][1].team, team);
+});
+
+test("alias editor round-trips a flat alias untouched", async () => {
+  const value = { connection: "c", model: "m", place: "local", surface: "write", approval: "client",
+    approval_preset: "full", cwd: "/srv/w", allow_cwd_override: true, cwd_allowed_roots: ["/srv"],
+    prompts: ["p"], skills: ["s"], skills_mode: "inline", mcps: ["x"], delegates: ["d"], bare: true,
+    timeout_seconds: 30, fixed_conversation_key: "k", description: "d" };
+  const { flatAliasBody } = await load("pages/aliases/alias-model.js");
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias({ ...aliasConfig, aliases: { sample: value } }, ["sample"]);
+  await submit();
+  assert.deepEqual(writes, [["sample", flatAliasBody(Object.entries({ ...value, reasoning_effort: null }))]]);
+});
+
+test("alias editor round-trips a compose alias with no approval", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias(aliasConfig, ["reviewer"]);
+  await submit();
+  assert.deepEqual(writes[0][1].compose, aliasConfig.aliases.reviewer.compose);
+});
+
+test("alias thinking follows the model driver", async () => {
+  const catalog = { ...aliasCatalog, models: [
+    { model_ref: "c/m", driver: "claude" }, { model_ref: "a/m", driver: "acp" },
+  ], effort_steps: { claude: ["low", "medium", "high", "xhigh", "max"] } };
+  const compose = { model: "c/m", place: "home" };
+  await mountAlias({ ...aliasConfig, aliases: { sample: { compose } } }, ["sample"], { catalog });
+  const thinking = () => panel().all("div").find((node) => node.getAttribute("aria-label") === "Thinking" && !hiddenWithin(node));
+  assert.deepEqual(thinking().all("button").map((node) => node.textContent.toLowerCase()), ["default", "low", "medium", "high", "xhigh", "max"]);
+  await mountAlias({ ...aliasConfig, aliases: { sample: { compose: { ...compose, model: "a/m" } } } }, ["sample"], { catalog });
+  assert.equal(thinking(), undefined);
+});
+
+test("alias tools-from switches to the flat lists", async () => {
+  await mountAlias(aliasConfig, ["reviewer"]);
+  button("Its own list").click();
+  assert.ok(!hiddenWithin(button("+ Add prompt")));
+  assert.ok(hiddenWithin(panel().all("button").find((node) => node.getAttribute("aria-label") === "Toolset")));
+});
+
+test("alias uses shows mcp status", async () => {
+  const { aliasUses } = await load("pages/aliases/uses.js");
+  const args = { toolset: { mcps: ["github"] }, config: {} };
+  const status = aliasUses({ ...args, mcpStatus: { items: { github: { state: "connected", tool_count: 12 } } } });
+  assert.match(status.textContent, /Connected · 12 tools/);
+  const unavailable = aliasUses({ ...args, mcpStatus: null });
+  assert.ok(!unavailable.all("span").some((node) => (node.className || "").split(" ").includes("dot")));
+  assert.doesNotMatch(unavailable.textContent, /Connected|Not checked yet/);
+});
+
+test("alias compose preserves unknown choices and explicit null approval without a catalog", async () => {
+  const saved = { model: "old/model", place: "old-place", effort: "max", approval: null };
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias({ aliases: { sample: { compose: saved } } }, ["sample"], { catalog: null });
+  assert.equal(button("max (not offered)").getAttribute("aria-pressed"), "true");
+  await submit();
+  assert.deepEqual(writes[0][1].compose, saved);
+});
+
+test("alias default approval tracks the selected toolset and MCP status is optional", async () => {
+  const config = { ...aliasConfig, toolsets: { dev: { approval: "ask-all", mcps: ["github"] }, safe: { approval: "read-only" } } };
+  const originalStatus = api.mcpStatus;
+  api.mcpStatus = async () => ({ items: { github: { state: "connected", tool_count: 12 } } });
+  try {
+    await mountAlias(config, ["reviewer"]);
+    assert.ok(!hiddenWithin(button("Default · Ask all")));
+    assert.match(panel().textContent, /Connected · 12 tools/);
+    pick("Toolset", "safe");
+    assert.ok(!hiddenWithin(button("Default · Read only")));
+    api.mcpStatus = async () => { throw new Error("status unavailable"); };
+    await mountAlias(config, ["reviewer"]);
+    assert.doesNotMatch(panel().textContent, /Connected|Not checked yet/);
+  } finally {
+    api.mcpStatus = originalStatus;
+  }
 });
