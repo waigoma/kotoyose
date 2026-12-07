@@ -9,7 +9,8 @@ import { entityForm } from "./entity-page.js";
 import * as tags from "./tags-field.js";
 
 const parts = () => import("./settings-parts.js");
-const button = (node, label) => node.all("button").find((item) => item.textContent === label);
+const button = (node, label) => node.all("button").find((item) =>
+  (item.className.includes("search-option") ? item.querySelector("span")?.textContent ?? item.textContent : item.textContent) === label);
 const byClass = (node, tag, name) => node.all(tag).find((item) => item.className.split(" ").includes(name));
 const key = (value) => ({ key: value, bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; } });
 const options = [
@@ -59,7 +60,7 @@ test("searchMenu filters and groups by tag", async () => {
   const input = menu.node.querySelector("input");
   input.value = "re";
   await input.fire("input");
-  assert.deepEqual(menu.node.all("button").map((item) => item.textContent), ["Read", "WriteCreate files"]);
+  assert.deepEqual(menu.node.all("button").map((item) => item.querySelector("span").textContent), ["Read", "Write"]);
   assert.equal(byClass(menu.node, "div", "search-menu-group").textContent, "# coding");
   menu.close();
 });
@@ -89,7 +90,7 @@ test("searchMenu keeps untagged options flat and in order", async () => {
   body.append(anchor);
   const menu = searchMenu({ anchor, options: [{ value: "z", label: "Last" }, { value: "a", label: "First" }], onPick() {} });
   assert.equal(byClass(menu.node, "div", "search-menu-group"), undefined);
-  assert.deepEqual(menu.node.all("button").map((item) => item.textContent), ["Last", "First"]);
+  assert.deepEqual(menu.node.all("button").map((item) => item.querySelector("span").textContent), ["Last", "First"]);
   menu.close();
 });
 
@@ -158,6 +159,22 @@ test("tagChips is read-only when tags failed", () => {
   const { node } = tags.tagChips("alias", "n", ["coding"], { error: "offline" });
   assert.equal(button(node, "✕"), undefined);
   assert.match(node.textContent, /could not be loaded/);
+});
+
+test("pickerButton marks the current single-select option", async () => {
+  const { body } = installFakeDom();
+  const { pickerButton } = await parts();
+  const picker = pickerButton({ label: "Tool", value: "b", options, onChange() {} });
+  body.append(picker);
+  await picker.click();
+  const menu = byClass(body, "div", "search-menu");
+  for (const [label, picked] of [["Write", true], ["Read", false]]) {
+    const option = menu.all("button").find((item) => item.querySelector("span")?.textContent === label);
+    assert.equal(option.getAttribute("aria-pressed"), String(picked));
+    const check = option.all("span").find((item) => item.textContent === "✓");
+    assert.ok(check);
+    assert.equal(check.hidden, !picked);
+  }
 });
 
 test("pickerButton keeps an unknown saved value", async () => {

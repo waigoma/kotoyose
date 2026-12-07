@@ -229,7 +229,10 @@ test("kv sends preview shows an empty value until a secret is picked and the pic
   editor.node.addEventListener("input", () => inputs.push(editor.read()));
   const picker = row.all("button").find((button) => button.className === "btn picker-button");
   await picker.click();
-  await kindButton(body, "GH").click();
+  const option = body.all("button").find((button) =>
+    button.className.includes("search-option") && button.querySelector("span")?.textContent === "GH");
+  assert.ok(option);
+  await option.click();
   assert.deepEqual(editor.read(), { Authorization: "Bearer secret:GH" });
   assert.deepEqual(inputs, [{ Authorization: "Bearer secret:GH" }]);
   assert.equal(sends(row).textContent, "Sends: Authorization: Bearer ••••••••");

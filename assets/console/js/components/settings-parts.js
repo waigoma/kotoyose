@@ -110,14 +110,14 @@ export function searchMenu({ anchor, options, selected = [], multiple = false, o
       const entries = names.map((value) => {
         const { label, description } = byValue.get(value);
         const picked = chosen.has(value);
-        const check = multiple ? el("span", { "aria-hidden": "true", hidden: !picked }, "✓") : null;
+        const check = el("span", { "aria-hidden": "true", hidden: !picked }, "✓");
         const button = action([
           el("span", {}, label),
           description ? el("span", { class: "settings-item-description" }, description) : null,
           check,
         ], {
           class: "btn search-option",
-          "aria-pressed": multiple ? String(picked) : null,
+          "aria-pressed": String(picked),
           onclick: () => {
             onPick(value);
             if (!multiple) return menu.close();

@@ -39,7 +39,13 @@ const control = (label, rootNode = panel()) => {
 };
 const picker = (label) => panel().all("button").find((node) => node.getAttribute("aria-label") === label);
 const composeModel = () => picker("Model");
-const pick = (label, option) => { picker(label).click(); button(option, document.body).click(); };
+const pick = (label, option) => {
+  picker(label).click();
+  const match = document.body.all("button").find((node) =>
+    node.className.includes("search-option") && node.querySelector("span")?.textContent === option);
+  assert.ok(match, `Missing picker option: ${option}`);
+  match.click();
+};
 const buttonsNamed = (label, rootNode = panel()) => rootNode.all("button").filter((node) => node.textContent === label);
 const type = async (node, value) => {
   node.value = value;
