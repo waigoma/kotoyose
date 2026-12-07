@@ -1,3 +1,6 @@
+#[path = "delegation_records.rs"]
+mod delegation_records;
+pub use delegation_records::meta;
 mod handoff;
 use crate::{
     StoragePool,
