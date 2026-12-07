@@ -29,14 +29,9 @@ test("tag view state exposes a reset for test isolation", () => {
   entityPage.resetTagViews();
 });
 
-test("tag chip backgrounds distinguish pressed and unpressed states", async () => {
+test("the selected compact row has a raised background", async () => {
   const css = await readFile(new URL("../assets/console/css/components.css", import.meta.url), "utf8");
-  const background = (rule) => rule?.match(/background:\s*([^;]+);/)?.[1];
-  const base = background(css.match(/\.chip-toggle\s*\{[^}]+}/)?.[0])
-    ?? background(css.match(/\.chip\s*\{[^}]+}/)?.[0]);
-  const pressed = background(css.match(/\.chip-toggle\[aria-pressed="true"\]\s*\{[^}]+}/)?.[0]);
-  assert.ok(base && pressed);
-  assert.notEqual(base, pressed);
+  assert.match(css, /\.list-row\.compact\[aria-current="page"\]\s*\{\s*background: var\(--raised\)/);
 });
 
 test("combo choices distinguish combos and chat capitalizes XHigh", async () => {
@@ -75,11 +70,11 @@ test("combo summaries include efforts and candidate editors are numbered in orde
   const main = document.createElement("main");
   document.body.append(main);
   await renderCombos(main, { config: { pools: { fallback: { candidates, cooldown_seconds: 600 } } }, rest: [] });
-  assert.match(main.textContent, /10m cooldown/, "the cooldown says what it is");
+  const row = main.all("a").find((link) => link.getAttribute("href") === "#/combos/fallback");
+  assert.match(row.textContent, /2 members/);
   assert.doesNotMatch(main.textContent, /Cooldown state/, "no card while nothing is cooling down");
-  assert.match(main.textContent, /Opus 5.5 High→Sonnet 5.5 Medium/, "the chain reads in order, the arrow muted between steps");
-  const chain = main.all("span").find((node) => node.className === "combo-chain");
-  assert.equal(chain.getAttribute("aria-label"), "Opus 5.5 High then Sonnet 5.5 Medium");
+  assert.match(row.getAttribute("title"), /Opus 5.5 High→Sonnet 5.5 Medium/);
+  assert.match(row.getAttribute("title"), /10m cooldown/);
   const editor = candidatesField(candidates, catalog);
   assert.deepEqual(editor.node.all("h3").map((heading) => heading.textContent), ["Candidate 1", "Candidate 2"]);
   assert.equal(editor.node.all("div").filter((node) => node.className.split(" ").includes("combo-candidate")).length, 2);

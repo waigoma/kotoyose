@@ -291,10 +291,13 @@ export async function libraryPage(main, context, options) {
     notices: [storage === "memory" ? notice(MEMORY_PAGE_WARNING) : null],
     tagKind: options.tagKind,
     tagsByName: tags.byName,
-    row: (name, entry) => ({
-      sub: entry.description || (entry.path ? pathText(entry.path) : null),
-      meta: libraryRowMeta(entry, status?.items?.[name], sourcesData?.lookup(kind, name) || null),
-    }),
+    row: (name, entry) => {
+      const marks = libraryRowMeta(entry, status?.items?.[name], sourcesData?.lookup(kind, name) || null);
+      const mode = marks.pop().textContent;
+      const summary = [entry.description || entry.path, ...marks.map((mark) => mark?.textContent)]
+        .filter(Boolean).join(" · ");
+      return { sub: summary || null, aside: mode };
+    },
     badge: (_name, entry) => modeChip(entry),
     showLoading: true,
     editor: async ({ name, isNew, present }) => {

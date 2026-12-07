@@ -173,7 +173,7 @@ try {
   main.replaceChildren();
   await renderAliases(main, { config, rest: ["sample"], refresh: async () => {} });
   assert.match(main.textContent, /New alias/);
-  assert.match(main.textContent, /model · example/);
+  assert.match(main.all("a").find((link) => link.getAttribute("href") === "#/aliases/sample").getAttribute("title"), /model · example/);
   assert.doesNotMatch(main.textContent, /New Aliases|Native v2/);
   destroyPeek();
 }

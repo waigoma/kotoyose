@@ -8,7 +8,7 @@ import { SAVED, entityForm, entityHash, entityPage } from "../../components/enti
 import { field, fieldGroup, selectInput, textInput } from "../../components/form.js";
 import { listRow } from "../../components/list.js";
 import { errorState } from "../../components/states.js";
-import { effortLabel, findModel, modelLabel, modelWithEffortLabel, modelEffortInput, splitCooldownKey } from "../../components/model-label.js";
+import { effortLabel, findModel, modelLabel, modelEffortInput, splitCooldownKey } from "../../components/model-label.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
 import { timeLabel } from "../../core/format.js";
 
@@ -65,21 +65,20 @@ export function candidatesField(value, catalog) {
 const cooldownLabel = (seconds) => seconds < 60 ? `${seconds}s`
   : seconds < 3600 ? `${Math.round(seconds / 60)}m` : `${Number((seconds / 3600).toFixed(1))}h`;
 
-/** A combo's list row: its candidates as a compact chain, the cooldown on the right. */
+/** A combo's list row: its candidate chain as a tooltip and its member count on the right. */
 function comboRow(value, catalog) {
   const steps = (value.candidates || []).map(({ model, effort }, index) => [
     index ? el("span", { class: "combo-arrow", "aria-hidden": "true" }, "→") : null,
     el("span", { class: "combo-step" }, modelLabel(findModel(catalog, model) || { model_ref: model }),
       effort ? el("span", { class: "combo-step-effort" }, ` ${effortLabel(effort)}`) : null),
   ]);
+  const count = steps.length;
   const cooldown = Number(value.cooldown_seconds);
+  const summary = Number.isFinite(cooldown) && cooldown > 0 ? `${cooldownLabel(cooldown)} cooldown` : null;
   return {
-    sub: steps.length
-      ? el("span", { class: "combo-chain", "aria-label": (value.candidates || []).map(({ model, effort }) => modelWithEffortLabel(catalog, model, effort)).join(" then ") }, steps)
-      : value.description || null,
-    meta: Number.isFinite(cooldown) && cooldown > 0
-      ? el("span", { class: "small muted", title: "How long a limited candidate is skipped" }, `${cooldownLabel(cooldown)} cooldown`)
-      : null,
+    sub: el("span", {}, count ? steps : value.description,
+      summary ? `${count || value.description ? " · " : ""}${summary}` : null),
+    aside: `${count} ${count === 1 ? "member" : "members"}`,
   };
 }
 

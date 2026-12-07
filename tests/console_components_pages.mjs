@@ -14,9 +14,9 @@ const root = process.argv[2] || join(process.cwd(), "assets/console");
 const load = (module) => import(pathToFileURL(join(root, "js", module)));
 const { api, ApiError } = await load("core/api.js");
 const { el } = await load("core/dom.js");
-const { resetTagViews } = await load("components/entity-page.js");
+const { entityPage, resetTagViews } = await load("components/entity-page.js");
 beforeEach(resetTagViews);
-const { destroyPeek } = await load("components/peek.js");
+const { confirmDiscardChanges, destroyPeek, isPeekDirty } = await load("components/peek.js");
 const { NAV_GROUPS, renderSidebar } = await load("components/nav.js");
 const { renderModels } = await load("pages/models/index.js");
 const { renderToolsets } = await load("pages/toolsets/index.js");
@@ -665,32 +665,102 @@ test("tags_unavailable_never_clears_tags: when the tag list failed to load the f
   assert.deepEqual(puts, [], "saving the toolset must not send an empty tag list over the stored one");
 });
 
-test("entity_list_filters_and_groups_by_tag: filter chips narrow the rows, Group by tag and the Tag sort rearrange them", async () => {
+const listPane = (main) => main.all("nav").find((node) => node.className === "entity-list-pane");
+const headings = (main) => listPane(main).all("h3").map((node) => node.textContent);
+const toolsetRows = (main) => rowHrefs(listPane(main), "#/toolsets/");
+const searchToolsets = (main) => control("Search Toolsets", main);
+
+test("entity_list_filters_and_groups_by_tag: name search retains matching tag sections", async () => {
   api.tags = tagsAnswer({ toolset: { alpha: ["prod", "db"], beta: ["prod"], gamma: [], delta: ["db"] } });
-  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf(), gamma: toolsetOf(), delta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf(), gamma: toolsetOf(), delta: toolsetOf() } };
   const main = await mount(renderToolsets, config, []);
-  const rows = () => rowHrefs(main, "#/toolsets/");
-  assert.deepEqual(rows(), ["alpha", "beta", "delta", "gamma"], "the list starts by name");
+  assert.deepEqual(headings(main), ["# db", "# prod", "# untagged"]);
+  await type(searchToolsets(main), "LPH");
+  assert.deepEqual(toolsetRows(main), ["alpha", "alpha"]);
+  assert.deepEqual(headings(main), ["# db", "# prod"]);
+  await type(searchToolsets(main), "");
+  assert.deepEqual(toolsetRows(main), ["alpha", "delta", "alpha", "beta", "gamma"]);
+});
 
-  await button("prod", main).fire("click");
-  assert.deepEqual(rows(), ["alpha", "beta"], "a chip keeps the entries with that tag");
-  await button("db", main).fire("click");
-  assert.deepEqual(rows(), ["alpha"], "chips combine: every selected tag must be present");
-  await button("db", main).fire("click");
-  await button("prod", main).fire("click");
-  assert.deepEqual(rows(), ["alpha", "beta", "delta", "gamma"], "unselecting every chip shows the whole list");
+const splitFixture = (main, context, options = {}) => entityPage(main, context, {
+  route: "entries", title: "Entries", newLabel: "+ New", singular: "entry",
+  items: { b: {}, a: {} }, emptyText: "No entries yet.", emptyAction: true,
+  editor: async () => ({ body: el("p", {}, "Editor") }),
+  ...options,
+});
+const renderSplit = (options) => (main, context) => splitFixture(main, context, options);
+const detailPane = (main) => main.all("section").find((node) => node.className === "entity-detail-pane");
 
-  await button("Group by tag", main).fire("click");
-  const groups = main.all("section").filter((node) => node.className === "tag-group");
-  assert.deepEqual(groups.map((node) => node.attributes["aria-label"]), ["db", "prod", "Untagged"], "one group per tag, untagged last");
-  assert.deepEqual(rowHrefs(groups[0], "#/toolsets/"), ["alpha", "delta"]);
-  assert.deepEqual(rowHrefs(groups[2], "#/toolsets/"), ["gamma"]);
+test("split page lists entries grouped by tag with untagged last", async () => {
+  const main = await mount(renderSplit({ tagKind: "entry", tagsByName: { a: ["x"], b: [] } }), {}, []);
+  assert.deepEqual(headings(main), ["# x", "# untagged"]);
+});
 
-  await button("Group by tag", main).fire("click");
-  await button("Tag", main).fire("click");
-  assert.deepEqual(rows(), ["alpha", "delta", "beta", "gamma"], "the Tag sort orders by each entry's first tag; untagged last");
-  await button("Name", main).fire("click");
-  assert.deepEqual(rows(), ["alpha", "beta", "delta", "gamma"], "the Name sort goes back to the names");
+test("split page search filters rows", async () => {
+  const main = await mount(renderSplit(), {}, []);
+  await type(control("Search Entries", main), "zz");
+  assert.match(listPane(main).textContent, /No matches\./);
+});
+
+test("split page renders the editor inside the detail pane", async () => {
+  const main = await mount(renderSplit(), {}, ["a"]);
+  assert.equal(detailPane(main).all("aside").length, 1);
+  assert.equal(listPane(main).all("a").find((link) => link.textContent === "a").getAttribute("aria-current"), "page");
+});
+
+test("split page auto-selects the first entry", async (t) => {
+  t.mock.method(globalThis.location, "replace", function (hash) { this.hash = hash; });
+  globalThis.matchMedia = (query) => ({ matches: query === "(min-width: 960px)" });
+  t.after(() => { delete globalThis.matchMedia; });
+  location.hash = "#/entries";
+  await mount(renderSplit(), {}, []);
+  assert.equal(location.hash, "#/entries/a");
+  location.hash = "#/entries";
+  await mount(renderSplit({ autoSelect: false }), {}, []);
+  assert.equal(location.hash, "#/entries");
+});
+
+test("split list click while dirty asks to discard", async () => {
+  const { createRouter } = await load("core/router.js");
+  api.tags = tagsAnswer({});
+  destroyPeek();
+  location.hash = "#/toolsets/a";
+  const config = { toolsets: { a: toolsetOf(), b: toolsetOf() } };
+  const main = el("main");
+  document.body.replaceChildren(main);
+  const router = createRouter({
+    pages: { toolsets: renderToolsets },
+    load: async () => ({}),
+    frame: () => ({ main, context: { config } }),
+    hooks: { beforeNavigate: () => (isPeekDirty() ? confirmDiscardChanges() : true) },
+  });
+  await router.render();
+  const description = control("Description");
+  await type(description, "Unsaved edit");
+  const row = listPane(main).all("a").find((link) => link.getAttribute("href") === "#/toolsets/b");
+  // The fake DOM only supports bare tag selectors in closest().
+  row.closest = (selector) => selector === "a[href]" ? row : null;
+  document.body.addEventListener("click", router.onClick, true);
+  try {
+    await row.fire("click", { bubbles: true, target: row, button: 0, preventDefault() {} });
+    const dialog = document.body.all("div").find((node) => node.getAttribute("role") === "alertdialog");
+    assert.ok(dialog);
+    await button("Keep editing", dialog).fire("click");
+    await flush();
+    assert.equal(location.hash, "#/toolsets/a");
+    assert.equal(control("Description").value, "Unsaved edit");
+    assert.ok(isPeekDirty());
+  } finally {
+    document.body.removeEventListener("click", router.onClick, true);
+    destroyPeek();
+  }
+});
+
+test("split page with no entries shows the empty state and create link", async () => {
+  const main = await mount(renderSplit({ items: {} }), {}, []);
+  assert.match(listPane(main).textContent, /No entries yet\./);
+  assert.ok(listPane(main).all("a").some((link) => link.getAttribute("href") === "#/entries/new"));
+  assert.match(detailPane(main).textContent, /Nothing here yet/);
 });
 
 test("tag_save_failure_shows_the_server_text_and_keeps_the_entity_saved", async () => {
@@ -759,56 +829,39 @@ test("a failed tag save after a rename keeps the new name: the retry does not re
   assert.equal(location.hash, "#/prompts/house-notes", "the retry moves the page to the new name");
 });
 
-test("tag_chips_wrap_and_multi_select: chips sit in a wrapping .chips row; only the Name/Tag sort is a seg-group", async () => {
+test("tag_chips_wrap_and_multi_select: each tag gets a coloured heading and shared entries appear twice", async () => {
+  const { tagColor } = await load("core/tag-view.js");
   api.tags = tagsAnswer({ toolset: { alpha: ["prod", "db"], beta: ["prod"] } });
-  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
-  const main = await mount(renderToolsets, config, []);
-  const row = main.all("div").find((node) => node.attributes["aria-label"] === "Filter by tag");
-  assert.ok(row.className.split(" ").includes("chips"), "the filter chips use the wrapping chips row");
-  assert.ok(!row.className.includes("seg-group"));
-  assert.deepEqual(row.all("button").map((node) => node.textContent), ["db", "prod"]);
-  const groups = main.all("div").filter((node) => node.className.split(" ").includes("seg-group"));
-  assert.deepEqual(groups.map((node) => node.attributes["aria-label"]), ["Sort by"], "seg-group stays for the sort only");
-  await button("prod", main).fire("click");
-  await button("db", main).fire("click");
-  assert.deepEqual(row.all("button").map((node) => node.getAttribute("aria-pressed")), ["true", "true"], "chips multi-select");
+  const main = await mount(renderToolsets, { toolsets: { alpha: toolsetOf(), beta: toolsetOf() } }, []);
+  assert.deepEqual(headings(main), ["# db", "# prod"]);
+  assert.deepEqual(toolsetRows(main), ["alpha", "alpha", "beta"]);
+  assert.deepEqual(listPane(main).all("h3").map((node) => node.style.color), [tagColor("db").fg, tagColor("prod").fg]);
 });
 
-test("tag_view_survives_opening_an_entry: the filter, grouping and sort come back after the page redraws", async () => {
-  api.tags = tagsAnswer({ toolset: { alpha: ["prod", "db"], beta: ["prod"], gamma: [], delta: ["db"] } });
-  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf(), gamma: toolsetOf(), delta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+test("tag_view_survives_opening_an_entry: search survives opening and closing the editor", async () => {
+  api.tags = tagsAnswer({ toolset: { alpha: ["db"], beta: ["prod"] } });
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() } };
   let main = await mount(renderToolsets, config, []);
-  await button("prod", main).fire("click");
-  assert.match(main.textContent, /2 of 4/, "a filtered list says how many of the entries it shows");
-  main = await mount(renderToolsets, config, ["beta"]);
-  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta"], "the list behind the panel stays filtered");
-  assert.equal(button("prod", main).getAttribute("aria-pressed"), "true");
-  main = await mount(renderToolsets, config, []);
-  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta"], "closing the panel keeps the filter");
-  await button("Group by tag", main).fire("click");
-  await button("Tag", main).fire("click");
-  main = await mount(renderToolsets, config, ["beta"]);
-  assert.equal(button("Group by tag", main).getAttribute("aria-pressed"), "true");
-  assert.equal(button("Tag", main).getAttribute("aria-pressed"), "true");
-  await button("Group by tag", main).fire("click");
-  await button("Name", main).fire("click");
-  await button("prod", main).fire("click");
-  main = await mount(renderToolsets, config, []);
-  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta", "delta", "gamma"]);
+  await type(searchToolsets(main), "BET");
+  for (const rest of [["beta"], []]) {
+    main = await mount(renderToolsets, config, rest);
+    assert.deepEqual(toolsetRows(main), ["beta"]);
+    assert.deepEqual(headings(main), ["# prod"]);
+    assert.equal(searchToolsets(main).value, "BET");
+  }
 });
 
-test("a_saved_filter_without_tags_resets: when no tags of the kind remain, the list is not left filtered with no chip to undo it", async () => {
+test("a_saved_filter_without_tags_resets: grouping disappears when tags are removed and search still works", async () => {
   api.tags = tagsAnswer({ toolset: { alpha: ["prod"], beta: [] } });
-  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() } };
   let main = await mount(renderToolsets, config, []);
-  await button("prod", main).fire("click");
-  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha"]);
+  await type(searchToolsets(main), "alpha");
   api.tags = tagsAnswer({ toolset: { alpha: [], beta: [] } });
   main = await mount(renderToolsets, config, []);
-  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta"], "with no tags left the saved filter is dropped");
-  api.tags = tagsAnswer({ toolset: { alpha: ["prod"], beta: [] } });
-  main = await mount(renderToolsets, config, []);
-  assert.equal(button("prod", main).getAttribute("aria-pressed"), "false", "the dropped filter does not come back");
+  assert.deepEqual(headings(main), []);
+  assert.deepEqual(toolsetRows(main), ["alpha"]);
+  await type(searchToolsets(main), "");
+  assert.deepEqual(toolsetRows(main), ["alpha", "beta"]);
 });
 
 test("alias_tags_field_saves_after_the_alias: new aliases start empty and the field follows Advanced", async () => {
@@ -1009,5 +1062,6 @@ test("model editor offers reset for catalog models and delete for config-only mo
 test("alias summary includes its compose effort", async () => {
   const reviewer = aliasConfig.aliases.reviewer;
   await mountAlias({ ...aliasConfig, aliases: { reviewer: { ...reviewer, compose: { ...reviewer.compose, effort: "high" } } } }, []);
-  assert.match(document.body.textContent, /Sol High · Reviews/);
+  const row = document.body.all("a").find((link) => link.getAttribute("href") === "#/aliases/reviewer");
+  assert.match(row.getAttribute("title"), /Sol High · Reviews/);
 });

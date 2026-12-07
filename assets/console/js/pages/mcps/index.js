@@ -10,11 +10,10 @@ import { checkGroup, field, fieldGroup, formSection, selectInput, textInput } fr
 import { CREDENTIAL_KEYS, kvEditor, looksSecret } from "../../components/kv-editor.js";
 import { listEditor } from "../../components/list-editor.js";
 import { loadTagsByName, tagsField } from "../../components/tags-field.js";
-import { pathText } from "../../components/list.js";
 import { errorLine, notice } from "../../components/states.js";
 import { usageSection } from "../../components/used-by.js";
 import { createMcpDraftsSlot, installedFromSection, loadSourcesData, sourceChip } from "../sources/badges.js";
-import { beginPage, checkAllSlot, chipSlot, errorSlot, lastCheckedSlot, loadStatus, refreshStatus, rowRefreshSlot } from "./status.js";
+import { beginPage, checkAllSlot, chipSlot, lastCheckedSlot, loadStatus, refreshStatus, rowRefreshSlot } from "./status.js";
 
 export const mcpHash = (name) => entityHash("mcps", name);
 
@@ -392,16 +391,20 @@ export async function renderMcps(main, context) {
     sourcesLoaded = true;
     sourcesData = data;
     if (!main.isConnected || !data) return data;
-    for (const [name, slot] of sourceSlots) {
-      const chip = sourceChip(data.lookup("mcps", name));
-      slot.replaceChildren(...(chip ? [chip] : []));
+    for (const [name, slots] of sourceSlots) {
+      const source = data.lookup("mcps", name);
+      for (const slot of slots) {
+        const chip = sourceChip(source);
+        slot.replaceChildren(...(chip ? [chip] : []));
+      }
     }
     draftsSlot.setSources(data.sources);
     return data;
   });
   const sourceChipSlot = (name) => {
     const slot = el("span", { class: "mcp-slot" });
-    sourceSlots.set(name, slot);
+    if (!sourceSlots.has(name)) sourceSlots.set(name, []);
+    sourceSlots.get(name).push(slot);
     if (sourcesLoaded && sourcesData) {
       const chip = sourceChip(sourcesData.lookup("mcps", name));
       if (chip) slot.replaceChildren(chip);
@@ -426,16 +429,10 @@ export async function renderMcps(main, context) {
     listActions: [lastCheckedSlot()],
     extra: draftsSlot.node,
     row: (name, server) => ({
-      sub: el("span", { class: "mcp-sub" }, pathText(target(server)), errorSlot(name)),
-      meta: [
-        sourceChipSlot(name),
-        transportChip(server),
-        secretsChip(valueViews(config, name)),
-        chipSlot(name),
-        rowRefreshSlot(name),
-      ],
+      sub: [target(server), server.type || "stdio", secretsChip(valueViews(config, name))?.textContent].filter(Boolean).join(" · "),
+      aside: el("span", { class: "mcp-compact-status" }, chipSlot(name), sourceChipSlot(name)),
     }),
-    badge: (name, server) => el("span", { class: "row-status" }, transportChip(server), chipSlot(name)),
+    badge: (name, server) => el("span", { class: "row-status" }, transportChip(server), chipSlot(name), rowRefreshSlot(name)),
     editor: async ({ name, isNew, value }) => {
       const secrets = await loadSecrets();
       return editor({

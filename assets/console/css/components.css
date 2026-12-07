@@ -320,21 +320,38 @@
   color: var(--text);
 }
 
-/* Tag controls above an entity list (js/components/tag-controls.js): wrapping, multi-select chips. */
-.tag-controls { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
-.chip-toggle {
-  background: var(--page);
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--hairline);
-  cursor: pointer;
+/* Compact navigation rows and search in split collection pages. */
+.entity-search { width: 100%; }
+.entity-list-pane .tag-heading {
+  margin: 12px 0 4px;
+  font-size: 13px;
+  font-weight: 600;
 }
-.chip-toggle:hover { color: var(--text); }
-.chip-toggle[aria-pressed="true"] {
-  background: var(--raised);
-  border-color: var(--text-3);
+.list-row.compact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 8px;
+  border-radius: 6px;
   color: var(--text);
+  text-decoration: none;
 }
+.entity-list-pane .tag-group .list-row.compact { padding-inline-start: 14px; }
+.list-row.compact:hover,
+.list-row.compact[aria-current="page"] { background: var(--raised); }
+.list-row.compact .row-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compact-aside {
+  margin-inline-start: auto;
+  flex: none;
+  color: var(--text-3);
+}
+
 .tag-group .sub-title { padding: 10px 16px 0; }
 .tag-group .group-title {
   display: flex;

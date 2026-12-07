@@ -234,3 +234,37 @@ a:hover { color: #6fd3c3; }
   }
   .main { padding: 16px; }
 }
+
+/* Split collection pages share the main scroll container. */
+.entity-split {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 760px);
+  gap: 24px;
+  align-items: start;
+}
+.entity-list-pane {
+  position: sticky;
+  top: 0;
+  display: grid;
+  gap: 8px;
+  max-height: 100dvh;
+  overflow-y: auto;
+  padding-inline-end: 12px;
+  border-inline-end: 1px solid var(--hairline);
+}
+.entity-detail-pane { min-width: 0; }
+.detail-back { display: none; }
+
+@media (width < 960px) {
+  .entity-split { grid-template-columns: minmax(0, 1fr); }
+  .entity-list-pane {
+    position: static;
+    max-height: none;
+    overflow: visible;
+    padding-inline-end: 0;
+    border: 0;
+  }
+  .entity-split:not(.has-selection) .entity-detail-pane,
+  .entity-split.has-selection .entity-list-pane { display: none; }
+  .detail-back { display: inline-block; margin-bottom: 12px; }
+}

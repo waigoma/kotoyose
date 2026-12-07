@@ -156,19 +156,18 @@ test("skills_list_shows_source_chip", async () => {
   const rowOf = (name) => main.all("a").find((node) => node.attributes.href === `#/skills/${name}`);
 
   const pdfRow = rowOf("pdf");
-  assert.match(pdfRow.textContent, /GitHub · v1\.2 @ abc1234/);
-  assert.match(pdfRow.textContent, /Update available/);
+  assert.match(pdfRow.getAttribute("title") || "", /GitHub · v1\.2 @ abc1234/);
+  assert.match(pdfRow.getAttribute("title") || "", /Update available/);
   assert.match(pdfRow.textContent, /Managed/);
-  const warnChip = pdfRow.all("span").find((node) => node.className.includes("is-warning"));
-  assert.ok(warnChip, "available update chip uses warning tone");
+
 
   const localRow = rowOf("local-kit");
-  assert.match(localRow.textContent, /Local · sha256:1234abcd/);
-  assert.doesNotMatch(localRow.textContent, /Update available/);
+  assert.match(localRow.getAttribute("title") || "", /Local · sha256:1234abcd/);
+  assert.doesNotMatch(localRow.getAttribute("title") || "", /Update available/);
   assert.match(localRow.textContent, /Managed/);
 
   const manualRow = rowOf("manual");
-  assert.doesNotMatch(manualRow.textContent, /GitHub|Local|npm|Marketplace|Update available/);
+  assert.doesNotMatch(manualRow.getAttribute("title") || "", /GitHub|Local|npm|Marketplace|Update available/);
   assert.match(manualRow.textContent, /Managed/);
 
   // Skill detail shows read-only "Installed from" with link to Sources; untracked skill does not.

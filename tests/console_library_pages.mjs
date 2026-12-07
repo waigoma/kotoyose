@@ -103,10 +103,15 @@ const promptConfig = {
   prompts: { notes: { description: "House notes" }, linked: { path: "/srv/linked.md", description: "From disk" } },
 };
 
+const compactListText = (main) => main.all("a")
+  .filter((link) => link.className === "list-row compact")
+  .map((link) => `${link.getAttribute("href")} ${link.getAttribute("title") || ""} ${link.textContent}`)
+  .join(" ");
+
 test("prompt list shows the mode of each entry", async () => {
   reset();
   const main = await mount(renderPrompts, promptConfig, []);
-  const text = main.textContent;
+  const text = compactListText(main);
   assert.match(text, /linked.*From disk.*Linked/);
   assert.match(text, /notes.*House notes.*Managed/);
 });
@@ -120,8 +125,8 @@ test("library list: managed / linked, missing file, no content, file counts, and
     } }
     : { storage: "postgres", items: { kit: { mode: "managed", exists: null, file_count: 3, missing_content: false }, one: { mode: "linked", exists: true, file_count: 1, missing_content: false } } });
   let main = await mount(renderPrompts, promptConfig, []);
-  let text = main.textContent;
-  assert.match(text, /Managed content is kept in memory only and is lost when the server restarts/);
+  let text = compactListText(main);
+  assert.match(main.textContent, /Managed content is kept in memory only and is lost when the server restarts/);
   assert.match(text, /linked.*From disk.*Missing file.*Linked/);
   assert.match(text, /notes.*House notes.*No content.*Managed/);
   assert.doesNotMatch(text, /\d+ files?/, "prompts have no file count");
@@ -130,7 +135,7 @@ test("library list: managed / linked, missing file, no content, file counts, and
   assert.match(panel().textContent, /Managed content is kept in memory only/, "the new form warns too");
 
   main = await mount(renderSkills, { aliases: {}, skills: { kit: { description: "Kit" }, one: { path: "/srv/one/SKILL.md" } } }, []);
-  text = main.textContent;
+  text = compactListText(main);
   assert.doesNotMatch(text, /memory only/);
   assert.match(text, /kit.*Kit.*3 files.*Managed/);
   assert.match(text, /one.*1 file.*Linked/);
@@ -142,8 +147,8 @@ test("library list falls back to the configuration when the server has no list e
   const { ApiError } = await load("core/api.js");
   api.libraryList = async () => { throw new ApiError(404, "Not Found"); };
   const main = await mount(renderPrompts, promptConfig, []);
-  assert.match(main.textContent, /linked.*From disk.*Linked/);
-  assert.match(main.textContent, /notes.*House notes.*Managed/);
+  assert.match(compactListText(main), /linked.*From disk.*Linked/);
+  assert.match(compactListText(main), /notes.*House notes.*Managed/);
   assert.doesNotMatch(main.textContent, /Missing file|No content|memory only/);
 });
 
@@ -284,15 +289,15 @@ test("a dirty prompt panel asks before closing; Keep editing keeps the edits", a
   api.libraryEntry = async (kind, name) => ({ kind, name, mode: "managed", description: "House notes", storage: "postgres", exists: true, content: "Be brief." });
   await mount(renderPrompts, promptConfig, ["notes"]);
   await type(input("Content"), "Edited");
-  const close = document.body.all("button").find((node) => node.attributes["aria-label"] === "Close panel");
-  await close.fire("click");
+  const { closePeek } = await load("components/peek.js");
+  closePeek();
   const dialog = () => document.body.all("div").find((node) => node.attributes.role === "alertdialog");
   assert.match(dialog().textContent, /Discard unsaved changes\?.*Keep editing.*Discard changes/);
   await dialog().all("button").find((node) => node.textContent === "Keep editing").fire("click");
   await flush();
   assert.equal(input("Content").value, "Edited");
   assert.equal(location.hash, "", "the panel stayed");
-  await close.fire("click");
+  closePeek();
   await dialog().all("button").find((node) => node.textContent === "Discard changes").fire("click");
   await flush();
   assert.equal(location.hash, "#/prompts");
@@ -410,8 +415,8 @@ test("MCP list shows transport, target and whether credentials are plain or in S
   reset();
   assert.deepEqual(directKeys(mcpConfig.mcp_values.remote.headers), { direct: ["Authorization"], sensitive: ["Authorization"], allSecret: false });
   const main = await mount(renderMcps, { ...mcpConfig, mcp_values: { ...mcpConfig.mcp_values, local: { env: { API_TOKEN: { kind: "secret", secret: "api", set: true } } } } }, []);
-  assert.match(main.textContent, /localnpx -y server.*stdio.*Secrets/);
-  assert.match(main.textContent, /remotehttps:\/\/mcp\.example\/mcp.*http.*Plain values/);
+  assert.match(rowOf(main, "local").getAttribute("title"), /npx -y server.*stdio.*Secrets/);
+  assert.match(rowOf(main, "remote").getAttribute("title"), /https:\/\/mcp\.example\/mcp.*http.*Plain values/);
 });
 
 test("MCP editor round-trips masked values and secret references", async () => {
@@ -612,7 +617,7 @@ const statusPayload = (items, checkedAt = new Date().toISOString()) => ({ checke
 const rowOf = (main, name) => main.all("a").find((node) => node.attributes.href === `#/mcps/${name}`);
 const click = (node) => node.fire("click", { preventDefault() {}, stopPropagation() { this.stopped = true; } });
 
-test("MCP list shows a state chip per row from the cached status, with errors in the row and tooltip", async () => {
+test("MCP list shows a state chip per row from the cached status, with errors in the status tooltip", async () => {
   reset();
   api.mcpStatus = async () => statusPayload({
     remote: { state: "auth_error", tool_count: null, checked_at: new Date().toISOString(), error: "401 Unauthorized", transport: "http" },
@@ -624,7 +629,6 @@ test("MCP list shows a state chip per row from the cached status, with errors in
   assert.match(local.textContent, /Connected· 3 tools/);
   const remote = rowOf(main, "remote");
   assert.match(remote.textContent, /Auth error/);
-  assert.match(remote.textContent, /401 Unauthorized/, "the error is in the row sub-line");
   const chip = remote.all("span").find((node) => node.className.includes("state-chip") && /Auth error/.test(node.textContent));
   assert.equal(chip.attributes.title, "401 Unauthorized");
   assert.match(main.textContent, /Last checked just now/);
@@ -642,7 +646,7 @@ test("MCP list shows a state chip per row from the cached status, with errors in
   assert.equal(relativeTime("2026-01-01T00:00:00Z", Date.parse("2026-01-01T00:05:00Z")), "5 min ago");
 });
 
-test("Check all and the per-row refresh call the API, show Checking while running, and update the chips", async () => {
+test("Check all and the selected server refresh call the API, show Checking while running, and update the chips", async () => {
   reset();
   api.mcpStatus = async () => statusPayload({});
   const calls = [];
@@ -653,7 +657,7 @@ test("Check all and the per-row refresh call the API, show Checking while runnin
       release = () => resolve(statusPayload(Object.fromEntries((names || ["remote", "local"]).map((name) => [name, { state: "connected", tool_count: 2, error: null, checked_at: new Date().toISOString() }]))));
     });
   };
-  const main = await mount(renderMcps, mcpConfig, []);
+  const main = await mount(renderMcps, mcpConfig, ["local"]);
   await flush();
   const checkAll = () => buttons(main).find((node) => node.textContent === "Check all" || node.textContent === "Checking…");
   checkAll().fire("click");
@@ -666,7 +670,7 @@ test("Check all and the per-row refresh call the API, show Checking while runnin
   assert.match(rowOf(main, "remote").textContent, /Connected· 2 tools/);
   assert.equal(checkAll().textContent, "Check all");
 
-  const refresh = buttons(rowOf(main, "local"))[0];
+  const refresh = buttons(panel()).find((node) => node.attributes["aria-label"] === "Check local again");
   assert.equal(refresh.attributes["aria-label"], "Check local again");
   const event = { preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
   const hash = location.hash;
