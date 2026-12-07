@@ -1,13 +1,15 @@
 # Kotoyose の変更履歴
 
-## Unreleased
+## 2.3.0 (2026-12-07)
+
+v2.3 では、v2.2 で作った Chat と委譲を本番で使いながら整えました。委譲の `compose.place` の既定化と `list_agents` の案内、Child で動くチャットからの委譲、`worktree: true` による専用 worktree での実行を入れています。ターンの TTFT と tok/s をサーバーで記録し、Fork & Send の引き継ぎを区切りとして確認できるようにしました。Chat の Rewind で、過去のメッセージの直前から会話を分岐できます。あわせて、Child の画面からの CLI ログイン (Windows の Antigravity を含む) と、ログイン状態の確認を一元化しました。
+
+### 追加・修正
 
 - Child の接続が Full 専用の場合は、権限の変更方法を案内します。
-- Executions に委譲したターンを既定で表示し、親会話と親ターンを確認できるようにしました。
-
+- Executions、Usage、ダッシュボードの一覧に委譲したターンを既定で表示し、Delegated の印と親会話を確認できるようにしました。
 - Antigravity のログイン状態を Child と Host Console で正しく確認できるようにしました。
 - Console で作成した Child の ACP 接続で、承認済みの無制限権限を認識できるようにしました。
-
 - Windows の Child で Antigravity にログインできるようにし、ログインに失敗した場合は端末用のコマンドを表示します。
 - Child の画面からのログインで、すでにログイン済みの CLI が認証 URL を出さずに終わった場合も成功として扱います。
 - Child の設定画面から Claude、Codex などの組み込み CLI にログインできるようにしました。
@@ -17,7 +19,6 @@
 - 会話を削除すると、Kotoyose が書き出した引き継ぎ履歴ファイルも削除するようにしました。
 - 利用枠の値に「401」が含まれると、Antigravity などの接続をログアウトと誤って表示していた問題を直しました。
 - Chat の Rewind で過去のメッセージの直前から会話を分岐し、編集して送り直せるようにしました。
-
 - Console の Chat、Usage、Executions に、サーバーが記録したターンの生成指標を表示します。
 - 対応する Child で動くチャットから、既存の Child 接続を経由してエージェントへ作業を委譲できるようにしました。
 - 委譲の `compose.place` を省くと、親の place を既定で使えるようになりました。
@@ -25,7 +26,6 @@
 - `ask_agent` と `start_agent` は、書き込める子を `worktree: true` で専用の Git worktree に委譲できます。
 - CI の checkout と setup-node を Node 24 対応版へ更新し、Child の ACP キャンセルテストの競合を解消しました。
 - Child 上の接続を設定するとき、Browse… で Child ユーザーのホーム配下のフォルダを選べるようにしました。
-
 - Fork & Send の引き継ぎを Chat の区切りで確認でき、対応する作業フォルダから履歴ファイルを参照できます。
 
 ### 挙動の変更
