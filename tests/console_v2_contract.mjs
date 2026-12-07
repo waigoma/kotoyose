@@ -19,7 +19,7 @@ globalThis.fetch = async (path, init) => {
 const bodies = {
   startConnectionLogin: ["id/name"], pollConnectionLogin: ["id/name", "session/name"],
   submitConnectionLoginCode: ["id/name", "session/name", "code"], cancelConnectionLogin: ["id/name", "session/name"],
-  saveSettings: [{ ordinary: 42 }], saveProviderOrder: [["claude"]],
+  saveProviderOrder: [["claude"]],
   enrollChild: ["child name", "host:8443"], runImport: [{ path: "/tmp/source", source_kind: "codex" }],
   sessions: [20, 2, { includeSubagents: true, q: "some query" }],
   interactions: [20], hourlyStats: [24], interactionEvents: ["id/name", 3],
