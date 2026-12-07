@@ -716,6 +716,20 @@
 .peek-root.is-open .peek-panel {
   transform: translateX(0);
 }
+.peek-root.is-inline {
+  position: static;
+  z-index: auto;
+  pointer-events: auto;
+}
+.peek-root.is-inline .peek-panel {
+  position: static;
+  width: 100%;
+  max-width: none;
+  border-left: 0;
+  box-shadow: none;
+  transform: none;
+  transition: none;
+}
 .peek-panel.is-resizing {
   transition: none;
 }
@@ -772,6 +786,9 @@ html.peek-resizing * {
   padding: 18px 24px;
   border-bottom: 1px solid var(--hairline);
   background: var(--card);
+}
+.peek-head[hidden] {
+  display: none;
 }
 .peek-head-text {
   min-width: 0;

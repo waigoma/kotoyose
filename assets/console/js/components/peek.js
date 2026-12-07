@@ -1,4 +1,4 @@
-// Notion-style right-anchored side peek dialog, focus restoration, and form dirty-state tracking.
+// Inline and right-anchored peek panels, overlay focus restoration, and form dirty-state tracking.
 
 import { dot } from "./badge.js";
 import { confirmDialog } from "./confirm.js";
@@ -245,12 +245,14 @@ function removeActiveNow() {
     clearTimeout(state.closeTimer);
     state.closeTimer = null;
   }
-  document.removeEventListener("keydown", state.onKeyDown);
-  if (state.disposeResize) state.disposeResize();
+  if (!state.inline) {
+    document.removeEventListener("keydown", state.onKeyDown);
+    state.disposeResize?.();
+  }
   if (state.root && state.root.parentNode) {
     state.root.remove();
   }
-  unlockPageScroll();
+  if (!state.inline) unlockPageScroll();
 }
 
 /** Immediately remove any open peek without running onClose or dirty confirmation. */
@@ -309,6 +311,12 @@ export function closePeek({ force = false, skipOnClose = false } = {}) {
   }
 
   const state = active;
+  if (state.inline) {
+    removeActiveNow();
+    if (!skipOnClose && typeof state.onClose === "function") state.onClose();
+    return true;
+  }
+
   state.closing = true;
   state.onDispose?.();
   document.removeEventListener("keydown", state.onKeyDown);
@@ -381,8 +389,19 @@ export function createSettingsDisclosure({ title = "Settings", open = true, cont
   return { details, open: openSection };
 }
 
+function labelPanel(panel, head, titleEl, hideHead) {
+  head.hidden = hideHead;
+  if (hideHead) {
+    panel.removeAttribute("aria-labelledby");
+    panel.setAttribute("aria-label", titleEl.textContent);
+  } else {
+    panel.removeAttribute("aria-label");
+    panel.setAttribute("aria-labelledby", titleEl.getAttribute("id"));
+  }
+}
+
 /**
- * Open (or update in place) the right-anchored side peek dialog.
+ * Open or update a peek as an overlay dialog or an inline region.
  * @param {object} options
  * @param {string} options.title
  * @param {string|Node|null} [options.subtitle]
@@ -392,11 +411,16 @@ export function createSettingsDisclosure({ title = "Settings", open = true, cont
  * @param {Function} [options.onDispose] close・破棄・内容差し替え時の後片付け (複数回呼ばれても安全であること)。
  * @param {Function} [options.onClose]
  * @param {Function|null} [options.isDirty]
+ * @param {HTMLElement|null} [options.mount] Mount target for an inline region.
+ * @param {boolean} [options.hideHead] Hide the header and label the panel directly.
  */
-export function openPeek({ title, subtitle = null, titleMono = false, badge = null, body, onClose = null, isDirty = null, onDispose = null }) {
+export function openPeek({ title, subtitle = null, titleMono = false, badge = null, body, onClose = null, isDirty = null, onDispose = null, mount = null, hideHead = false }) {
   peekReusedInRender = true;
   const subtitleContent = subtitle || "";
   const peekTitleClass = `card-title peek-title${titleMono ? " mono" : ""}`;
+
+  const inline = Boolean(mount);
+  if (active && active.inline !== inline) removeActiveNow();
 
   if (active) {
     if (active.closeTimer !== null) {
@@ -411,6 +435,7 @@ export function openPeek({ title, subtitle = null, titleMono = false, badge = nu
     }
     active.titleEl.textContent = title || "";
     active.titleEl.className = peekTitleClass;
+    labelPanel(active.panel, active.head, active.titleEl, hideHead);
     active.subtitleEl.replaceChildren(subtitleContent);
     active.subtitleEl.hidden = !subtitleContent;
     applyBadge(active.badgeEl, badge);
@@ -421,7 +446,11 @@ export function openPeek({ title, subtitle = null, titleMono = false, badge = nu
     active.bodyEl.scrollTop = 0;
     active.onClose = onClose;
     active.isDirty = isDirty;
-    active.root.classList.add("is-open");
+    if (inline) {
+      if (active.root.parentNode !== mount) mount.append(active.root);
+    } else {
+      active.root.classList.add("is-open");
+    }
     return active.bodyEl;
   }
 
@@ -440,7 +469,7 @@ export function openPeek({ title, subtitle = null, titleMono = false, badge = nu
     class: "small muted peek-subtitle",
     hidden: !subtitleContent,
   }, subtitleContent);
-  const closeBtn = el("button", {
+  const closeBtn = inline ? null : el("button", {
     class: "btn btn-sm peek-close",
     type: "button",
     "aria-label": "Close panel",
@@ -449,25 +478,21 @@ export function openPeek({ title, subtitle = null, titleMono = false, badge = nu
   const bodyEl = el("div", { class: "peek-body detail-body" });
   appendBody(bodyEl, body);
 
-  const panel = el("aside", {
-    class: "peek-panel",
-    role: "dialog",
-    "aria-modal": "true",
-    "aria-labelledby": titleId,
-    tabindex: "-1",
-  },
-  el("header", { class: "peek-head" },
+  const head = el("header", { class: "peek-head" },
     el("div", { class: "title-stack peek-head-text" },
       el("div", { class: "peek-title-row" }, titleEl, badgeEl),
       subtitleEl),
-    closeBtn),
-  bodyEl);
+    closeBtn);
+  const panel = el("aside", {
+    class: "peek-panel",
+    role: inline ? "region" : "dialog",
+    "aria-modal": inline ? null : "true",
+    tabindex: inline ? null : "-1",
+  }, head, bodyEl);
+  labelPanel(panel, head, titleEl, hideHead);
 
-  const resize = createResizeHandle(panel);
-  panel.append(resize.handle); // 位置は CSS の absolute で左端に置く
-
-  const backdrop = el("div", { class: "peek-backdrop", "aria-hidden": "true" });
-  const root = el("div", { class: "peek-root" }, backdrop, panel);
+  const backdrop = inline ? null : el("div", { class: "peek-backdrop", "aria-hidden": "true" });
+  const root = el("div", { class: inline ? "peek-root is-inline" : "peek-root" }, backdrop, panel);
 
   const onKeyDown = (event) => {
     if (event.key === "Escape") {
@@ -477,19 +502,15 @@ export function openPeek({ title, subtitle = null, titleMono = false, badge = nu
     }
   };
 
-  backdrop.addEventListener("click", () => closePeek());
-  closeBtn.addEventListener("click", () => closePeek());
-  document.addEventListener("keydown", onKeyDown);
-
   active = {
+    inline,
     root,
-    backdrop,
     panel,
+    head,
     titleEl,
     badgeEl,
     subtitleEl,
     bodyEl,
-    closeBtn,
     onClose,
     onDispose,
     isDirty,
@@ -498,9 +519,20 @@ export function openPeek({ title, subtitle = null, titleMono = false, badge = nu
     onKeyDown,
     closing: false,
     closeTimer: null,
-    disposeResize: resize.dispose,
+    disposeResize: null,
   };
 
+  if (inline) {
+    mount.append(root);
+    return bodyEl;
+  }
+
+  const resize = createResizeHandle(panel);
+  panel.append(resize.handle);
+  active.disposeResize = resize.dispose;
+  backdrop.addEventListener("click", () => closePeek());
+  closeBtn.addEventListener("click", () => closePeek());
+  document.addEventListener("keydown", onKeyDown);
   document.body.append(root);
   lockPageScroll();
   if (prefersReducedMotion()) {
