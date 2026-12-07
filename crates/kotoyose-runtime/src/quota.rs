@@ -392,6 +392,7 @@ pub fn parse_grok_billing(payload: &Value) -> QuotaResult {
     if let Some(config) = payload.get("config") {
         let percent = match config.get("creditUsagePercent") {
             Some(p) => p.as_f64().or_else(|| p.get("val").and_then(Value::as_f64)),
+            // Grok は週次使用率が 0% のときキーを省略するため、currentPeriod があれば 0% とみなす。
             None => config.get("currentPeriod").map(|_| 0.0),
         };
         if let Some(n) = percent {
