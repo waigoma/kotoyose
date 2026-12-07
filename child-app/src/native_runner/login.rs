@@ -213,8 +213,10 @@ where
             }
         }
         let exit = process.wait().await?;
+        // URL を出さずに正常終了した CLI は、すでにログイン済みの可能性がある。
+        // 状態確認のコマンドがあればそれで確かめ、なければ認証の要る要求の成功で判断する。
         ensure!(
-            ready,
+            ready || exit.success(),
             "login ended without an allowed authentication URL ({})",
             output_summary(&text)
         );
@@ -290,6 +292,58 @@ mod tests {
             let payload = json!({"provider":provider,"command":spec.command});
             assert_eq!(request(&policy, &payload).unwrap().provider, provider);
         }
+    }
+
+    #[cfg(unix)]
+    async fn interact_without_url(script: &str) -> Result<(i32, bool)> {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("fake-agy");
+        std::fs::write(&binary, script).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        auth_failures::observe_turn(
+            directory.path(),
+            "antigravity",
+            "error",
+            &json!({"code":"authentication_failed"}),
+        );
+        let spec = login_spec("antigravity", false).unwrap();
+        let command = vec![binary.to_string_lossy().into_owned()];
+        let (_input, inputs) = mpsc::channel(1);
+        let result = interact(directory.path(), &spec, &command, inputs, |_, _| async {
+            panic!("no login URL is expected")
+        })
+        .await;
+        if matches!(result, Ok((_, true))) {
+            assert!(!auth_failures::requires_login(
+                directory.path(),
+                "antigravity"
+            ));
+        }
+        result
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn signed_in_antigravity_succeeds_without_a_login_url() {
+        let result = interact_without_url(
+            "#!/bin/sh\nprintf '%s\\n' '{\"quota\":[{\"remaining_fraction\":1}]}'\n",
+        )
+        .await;
+        assert_eq!(result.unwrap(), (0, true));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failing_command_without_a_login_url_is_still_an_error() {
+        let error = interact_without_url("#!/bin/sh\nprintf 'not signed in\\n'\nexit 1\n")
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("without an allowed authentication URL")
+        );
     }
 
     #[cfg(unix)]
