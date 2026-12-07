@@ -302,7 +302,9 @@ local 実行で作業ディレクトリ外の読み取りを禁じる alias は�
 
 MCP の `headers` / `env` の値には `secret:NAME` を書けます。
 実行時に Secrets から解決し、解決した値は出力から除去します。
-Console の MCPs では、接続確認 (保存前の定義も可)、名前変更 (参照している alias も更新)、選択したキーの Secrets への移行ができます。
+Console の MCPs では、ヘッダーや環境変数の `Value is` で `Secret` または `Text` を選びます。ヘッダーの `Sends:` には送信内容のプレビューが出ます。Secret の値やマスク済みの値は伏せ字で表示します。
+
+`Check again` で編集中の値を使って接続を確認できます。保存前の新規サーバーも確認できます。接続確認に成功すると、`Tools` にツール名と説明が出て、検索できます。一覧は表示専用です。名前変更、Secrets への移行 (`Move values to Secrets…`)、削除は `⋯` メニューから行います。名前変更時は参照している alias も更新します。
 
 ### Sources (取り込み元)
 
@@ -484,11 +486,16 @@ Chat の過去のユーザーメッセージで **Rewind** を選ぶと、その
 
 Console の `Models` グループに `Models`・`Combos`、`Agents` に `Toolsets`、`Machines` に `Places` のページがあります。それぞれ `config.yml` の `models`・`pools`・`toolsets`・`places` を編集します。保存はファイル全体を書き直し、コメントは残りません。
 
+Aliases、Toolsets、MCPs、Prompts、Skills、Combos、Places では、左の一覧から項目を選び、右の編集欄で設定を変更します。左の検索欄で名前を絞り込めます。幅の狭い画面では一覧と編集欄を切り替えて表示し、編集欄の戻るリンクで一覧に戻れます。Models は専用のモデル一覧から編集画面を開きます。
+
+Aliases、Toolsets、MCPs では、編集欄の上部に `Save` と `⋯` メニューがあり、変更があると `Unsaved` が出ます。削除は `⋯` メニューから行います。
+
+- **Aliases**: `Tools from` の `A toolset` を選ぶと、指定した toolset の内容を `What it can use` で確認できます。`Its own list` を選ぶと、prompt、skill、MCP サーバー、委譲先を alias ごとに編集できます。
 - **Models**: provider ごとにモデルを並べ、表示名・ID・出どころ (Bundled / API / Config)・place ごとに解決される接続を出します。行を開くと上書きを編集できます (label、description、既定の effort、使う effort の段、context window、cost、接続の順)。`Add model` で、接続のある provider にモデル ID を足します。`Refresh list` は API の一覧を取り直します。effort は接続の driver が持つ段階の中から選びます (claude は `low` `medium` `high` `xhigh` `max`、codex は `none` `minimal` `low` `medium` `high` `xhigh`、openai は `none` `minimal` `low` `medium` `high`。acp は段階を持ちません)。
 - **Combos**: 候補を「モデル (Models の一覧から選ぶ) + effort」の並びで編集し、並べ替えます。`接続 | モデル` ごとの cooldown の表も、このページで見えます。
-- **Toolsets**: 「中身」(prompt・skill・MCP)、「承認」(既定のプリセット)、「委譲」(委譲先とチームの枠 `Team frame`。どちらも未設定なら畳んで一文だけ出します) の 3 節。Skills mode とタグは「詳細」にあります。MCP、prompt、skill を改名すると、`toolsets` の参照も同じ書き込みで更新します。
+- **Toolsets**: `Default approval` で既定の承認プリセットを選び、`Prompts`、`Skills`、`MCP servers`、`Hands work to` の各一覧で使う項目を編集します。子からの自動再開や子の実行時間の上限は `When it hands work off` で設定します。skill の渡し方は `Advanced` の `Skills reach it as` で選びます。MCP、prompt、skill を改名すると、`toolsets` の参照も同じ書き込みで更新します。
 - **Places**: 機械 (Host または Child)、隔離の有無、既定の `cwd`、`roots`。`Browse…` は、すでにある `roots` の内側だけをたどれます。最初の `roots` はパスを入力します。
-- **タグ**: MCP、prompt、skill、toolset、alias に自由なタグを付けられます。1 件は 1〜32 文字で、カンマと制御文字は使えません。1 項目に 16 件まで付けられ、大文字小文字を区別せず重複を除きます。各一覧でタグによる絞り込みとグループ分けができます。タグは `config.yml` ではなくデータベースに保存するため、`config.yml` のバックアップには含まれません。`config.yml` を手で編集して alias 名を変えると、タグは付け直しになります。
+- **タグ**: MCP、prompt、skill、toolset、alias に自由なタグを付けられます。1 件は 1〜32 文字で、カンマと制御文字は使えません。1 項目に 16 件まで付けられ、大文字小文字を区別せず重複を除きます。タグ付きの項目がある一覧は `# タグ名` ごとにまとまります。複数のタグを持つ項目は該当する各グループに出て、タグのない項目は末尾の `# untagged` に出ます。タグは `config.yml` ではなくデータベースに保存するため、`config.yml` のバックアップには含まれません。`config.yml` を手で編集して alias 名を変えると、タグは付け直しになります。
 
 ### 委譲 (v2.2)
 
@@ -517,7 +524,7 @@ toolsets:
 - 各一覧は名前で書きます。`"*"` と未知の名前は検証が拒否します。
 - `max_approval` の既定は `edit-auto-ask` です。組み立てる子の承認は、これと同じか、道具の分類ごとに同じか厳しい必要があります。たとえば `ask-all` の枠は `edit-auto-ask` を断り、`edit-auto-ask` の枠は `edit-auto` を通します。
 - 組み立てられるのは、管理者の turn で動く親だけです。Client の turn の親と、API キーで直接つないだ呼び出しは、名前付きの相手だけを頼めます。
-- Console の Toolsets に `Team frame` の編集があります。
+- Console の Toolsets で `Let it set up new children` をオンにすると、子に許可するモデル、toolset、place と承認の上限を編集できます。
 
 - 委譲ツールの `compose.place` を省くと親の place を使います。`team.places` が空なら、親の place だけを選べます。値がある場合は、既定の place もその一覧に含まれている必要があります。
 - `list_agents` の `team.places` では `default` で親の place、`usable` と `note` で Child の接続状態やフォルダの制約を確認できます。`hints` には、組み立てに使える場所がない理由や既定の place が出ます。
