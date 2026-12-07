@@ -163,6 +163,7 @@ pub(super) async fn prepare(
     };
     let grants = super::chat_delegation::TurnGrants::new(state.delegation.clone());
     Ok(ExecutionContext {
+        default_timeout_seconds: None,
         received_at,
         state,
         policy,

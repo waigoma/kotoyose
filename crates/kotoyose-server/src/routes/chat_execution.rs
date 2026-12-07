@@ -1,5 +1,5 @@
 use super::{
-    chat_candidates::{Selection, preflight},
+    chat_candidates::{Selection, preflight, preflight_deadline},
     chat_context::{ExecutionContext, extract_prompt_text, fallback_conversation},
     chat_guard::guarded_cancellable_stream,
     chat_headers::{Delivery, EventFrames},
@@ -507,7 +507,11 @@ impl Candidate {
             .as_ref()
             .map_or(30, |run| run.cooldown_seconds);
         let connection = execution.config.aliases[&self.name].connection.clone();
-        let mut stream = match start_candidate(execution, &self.name, prepared).await {
+        let deadline = preflight_deadline(timeout);
+        let start =
+            tokio::time::timeout_at(deadline, start_candidate(execution, &self.name, prepared))
+                .await;
+        let mut stream = match start.unwrap_or(Err(RuntimeError::Timeout)) {
             Ok(stream) => {
                 let alias = &execution.config.aliases[&self.name];
                 let window = context_window_for(&execution.config, &alias.connection, &alias.model);
@@ -559,10 +563,10 @@ impl Candidate {
                     tracing::warn!(%message, "native rewind start failed; carrying kept turns");
                     return Ok(Attempt::Carry);
                 }
-                let status = if matches!(error, RuntimeError::ChildUnavailable(_)) {
-                    StatusCode::SERVICE_UNAVAILABLE
-                } else {
-                    StatusCode::BAD_GATEWAY
+                let status = match error {
+                    RuntimeError::ChildUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+                    RuntimeError::Timeout => StatusCode::GATEWAY_TIMEOUT,
+                    _ => StatusCode::BAD_GATEWAY,
                 };
                 let failure = CandidateFailure {
                     http: AppError::new(status, &message),
@@ -587,7 +591,7 @@ impl Candidate {
                 return Err(failure);
             }
         };
-        let (buffered, first) = preflight(&mut stream, timeout, selection).await?;
+        let (buffered, first) = preflight(&mut stream, deadline, selection).await?;
         if native_rewind
             && buffered
                 .iter()

@@ -131,10 +131,18 @@ impl Mirror {
     }
 
     /// 終了を知らせる。取り消しは `failed` と `cancelled` で表す。
-    pub(super) fn finished(&self, status: TaskStatus, followed: &Followed) {
+    pub(super) fn finished(
+        &self,
+        status: TaskStatus,
+        followed: &Followed,
+        limit_reason: Option<String>,
+    ) {
         let event = match status {
             TaskStatus::Completed => self.progress(COMPLETED, None),
-            TaskStatus::Cancelled => self.progress(FAILED, Some(CANCELLED_SUMMARY.into())),
+            TaskStatus::Cancelled => self.progress(
+                FAILED,
+                Some(limit_reason.unwrap_or_else(|| CANCELLED_SUMMARY.into())),
+            ),
             TaskStatus::Running | TaskStatus::Failed => {
                 self.progress(FAILED, followed.error_code.clone())
             }

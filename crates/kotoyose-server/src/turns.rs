@@ -132,6 +132,8 @@ pub struct TurnOutcome {
     pub usage: Option<TurnUsage>,
     pub status: Status,
     pub error: Option<String>,
+    /// 実行期限のイベントに含まれる上限。preflight の時間切れでは空になる。
+    pub execution_limit_seconds: Option<u64>,
 }
 
 impl TurnOutcome {
@@ -166,17 +168,23 @@ impl TurnOutcome {
                         context_window,
                     });
                 }
-                TurnEvent::Done { .. } => end = Some((Status::Completed, None)),
-                TurnEvent::Error { message, .. } => end = Some((Status::Failed, Some(message))),
+                TurnEvent::Done { .. } => end = Some((Status::Completed, None, None)),
+                TurnEvent::Error { code, message, .. } => {
+                    let limit =
+                        kotoyose_runtime::RuntimeError::execution_limit_seconds(&code, &message);
+                    end = Some((Status::Failed, Some(message), limit));
+                }
                 _ => {}
             }
         }
-        let (status, error) = end.unwrap_or((Status::Failed, Some(MISSING_TERMINAL.into())));
+        let (status, error, execution_limit_seconds) =
+            end.unwrap_or((Status::Failed, Some(MISSING_TERMINAL.into()), None));
         Self {
             text,
             usage,
             status,
             error,
+            execution_limit_seconds,
         }
     }
 }

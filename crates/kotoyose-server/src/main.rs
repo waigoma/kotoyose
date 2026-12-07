@@ -95,10 +95,9 @@ async fn bootstrap(started_at: DateTime<Utc>) -> anyhow::Result<std::sync::Arc<A
     };
     let pool = StoragePool::from_env().await?;
     let storage_mode = if let Some(pg) = pool.pg_pool() {
-        const RESTART_REASON: &str = "server restarted during turn";
         // DB は Host 1 台で使う前提。起動前から残っている処理中の行を回収する。
         SessionRepository::new(pg)
-            .fail_stale_in_progress(started_at, RESTART_REASON)
+            .fail_stale_in_progress(started_at, kotoyose_storage::RESTART_REASON)
             .await
             .context("failed to reconcile interrupted turns")?;
         "postgres"

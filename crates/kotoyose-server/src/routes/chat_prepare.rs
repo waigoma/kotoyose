@@ -344,7 +344,10 @@ pub(super) async fn prepare_candidate(
             .clone()
             .or_else(|| alias.reasoning_effort.clone()),
         approval,
-        timeout_seconds: alias.timeout_seconds.unwrap_or(300),
+        timeout_seconds: alias
+            .timeout_seconds
+            .or(execution.default_timeout_seconds)
+            .unwrap_or(300),
         fork_from: fork_from.clone(),
         turn_reference: Default::default(),
         resume_session_id: if fork_from.is_some() {

@@ -77,6 +77,7 @@ pub enum CancelReason {
     HostRestart,
     ConversationDeleted,
     ParentTurnEnded,
+    Abandoned,
 }
 
 impl CancelReason {
@@ -105,6 +106,7 @@ impl CancelReason {
                 "Cancelled because the parent conversation was deleted.".into()
             }
             Self::ParentTurnEnded => "Cancelled because the parent turn ended.".into(),
+            Self::Abandoned => "Cancelled because the caller stopped waiting.".into(),
         }
     }
 }
@@ -139,7 +141,6 @@ pub(super) struct Task {
 enum Cancellation {
     #[default]
     None,
-    Abandoned,
     Reason(CancelReason),
 }
 
@@ -176,7 +177,7 @@ impl Task {
 
     /// 待機していた呼び出しが破棄されたときに子を止める。
     pub(super) fn abandon(&self) {
-        self.request_cancel(Cancellation::Abandoned);
+        self.cancel_for(CancelReason::Abandoned);
     }
 
     /// 理由を保持して子を止める。
@@ -215,14 +216,18 @@ impl Task {
         worktree: Option<Value>,
     ) -> Ended {
         let cancellation = self.cancellation.lock().unwrap();
+        let reason = match (&*cancellation, outcome.status) {
+            (_, crate::turns::Status::Completed) => None,
+            (Cancellation::Reason(reason), _) => Some(reason.clone()),
+            (Cancellation::None, _) if self.mode == Mode::Async => outcome
+                .execution_limit_seconds
+                .map(|limit_seconds| CancelReason::Timeout { limit_seconds }),
+            (Cancellation::None, _) => None,
+        };
         let status = match outcome.status {
             crate::turns::Status::Completed => TaskStatus::Completed,
-            _ if !matches!(*cancellation, Cancellation::None) => TaskStatus::Cancelled,
+            _ if reason.is_some() => TaskStatus::Cancelled,
             _ => TaskStatus::Failed,
-        };
-        let reason = match &*cancellation {
-            Cancellation::Reason(reason) if status == TaskStatus::Cancelled => Some(reason.clone()),
-            _ => None,
         };
         Ended {
             status,
@@ -389,6 +394,7 @@ pub(super) mod tests {
             status,
             text: String::new(),
             error: None,
+            execution_limit_seconds: None,
             usage: None,
         }
     }

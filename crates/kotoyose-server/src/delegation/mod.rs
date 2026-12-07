@@ -18,7 +18,7 @@ use self::{
     grants::Scope,
     locks::{LockGuard, LockKey, Locks},
     mirror::Mirror,
-    target::{Resolved, named_names, resolve},
+    target::{Resolved, background_of, named_names, resolve},
     tasks::{Book, Mode, Task},
 };
 use crate::{
@@ -304,9 +304,12 @@ impl Delegation {
         if call.task.trim().is_empty() {
             return Err(ToolError("task is required".into()));
         }
-        let resolved = {
+        let (resolved, default_timeout_seconds) = {
             let config = state.config.read().await;
-            resolve(&config, caller, &call)?
+            let resolved = resolve(&config, caller, &call)?;
+            let default = (mode == Mode::Async)
+                .then(|| u64::from(background_of(&config, caller).timeout_minutes) * 60);
+            (resolved, default)
         };
         let worktree = match call.workspace {
             Workspace::Shared => None,
@@ -351,6 +354,7 @@ impl Delegation {
             body,
             approvals: caller.approvals(),
             origin: TurnOrigin::Delegated(caller.delegated_from(task.id.clone(), mode)),
+            default_timeout_seconds,
         };
         let mirror = Mirror {
             parent,
@@ -464,7 +468,7 @@ fn record_matches(scope: &Scope, record: &InteractionRecord) -> bool {
 
 /// 終了済みの interaction を台帳と同じ応答形式へ戻す。
 pub(crate) fn snapshot_from_record(record: &InteractionRecord) -> Value {
-    let restart = (record.error_message.as_deref() == Some("server restarted during turn"))
+    let restart = (record.error_message.as_deref() == Some(kotoyose_storage::RESTART_REASON))
         .then(|| CancelReason::HostRestart.text());
     let cancelled = record.metadata[meta::CANCEL_REASON]
         .as_str()
@@ -663,8 +667,13 @@ async fn follow(
     )
     .await;
     let status = ended.status;
+    let limit_reason = ended
+        .reason
+        .as_ref()
+        .filter(|reason| matches!(reason, CancelReason::Timeout { .. }))
+        .map(CancelReason::text);
     task.publish_end(ended);
-    mirror.finished(status, &followed);
+    mirror.finished(status, &followed, limit_reason);
 }
 
 /// 再起動後も終了理由・使用量・worktree を同じ形で返せるようにする。
@@ -785,7 +794,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_restart_failure_reads_as_cancelled_with_a_reason() {
-        let service = recorded_child("grant", Some("server restarted during turn")).await;
+        let service = recorded_child("grant", Some(kotoyose_storage::RESTART_REASON)).await;
         let caller = recorded_parent(&service, "alice");
         let status = service
             .status(&caller, "recorded-task", None)
@@ -854,6 +863,42 @@ mod tests {
                 .0,
             "Unknown conversation"
         );
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_child_reads_as_cancelled_after_db_fallback() {
+        let service = recorded_child("grant", Some("stopped")).await;
+        let caller = recorded_parent(&service, "alice");
+        let id = service
+            .sessions
+            .find_delegation("recorded-task")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let task = service
+            .book
+            .lock()
+            .unwrap()
+            .admit(
+                caller.scope(),
+                Mode::Sync,
+                "delegate-child".into(),
+                Default::default(),
+                None,
+            )
+            .unwrap();
+        drop(CancelOnDrop(Some(task.clone())));
+        let ended = task.end_result(tasks::tests::outcome(crate::turns::Status::Failed), None);
+        persist_child_result(&service.sessions, id, None, ended.reason.as_ref(), None).await;
+        task.publish_end(ended);
+        assert_eq!(task.snapshot()["status"], "cancelled");
+        let status = service
+            .status(&caller, "recorded-task", None)
+            .await
+            .unwrap();
+        assert_eq!(status["status"], "cancelled");
+        assert_eq!(status["error"], task.snapshot()["error"]);
     }
 
     #[tokio::test]

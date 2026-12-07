@@ -77,6 +77,8 @@ pub struct TurnStart {
     pub body: ChatCompletionRequest,
     pub approvals: bool,
     pub origin: TurnOrigin,
+    /// alias に指定がないときに使う実行時間の上限。
+    pub default_timeout_seconds: Option<u64>,
 }
 
 /// HTTP の detached と同じ検査・会話の予約・記録を通して turn を開始する。
@@ -89,6 +91,7 @@ pub async fn start_turn(state: Arc<AppState>, start: TurnStart) -> Result<Arc<Li
         body,
         approvals,
         origin,
+        default_timeout_seconds,
     } = start;
     if policy.is_some() && body.selection.is_some() {
         return Err(AppError::new(
@@ -115,7 +118,7 @@ pub async fn start_turn(state: Arc<AppState>, start: TurnStart) -> Result<Arc<Li
     if approvals {
         headers.insert("x-kotoyose-approvals", HeaderValue::from_static("1"));
     }
-    let execution = prepare(
+    let mut execution = prepare(
         state,
         policy,
         owner,
@@ -125,6 +128,7 @@ pub async fn start_turn(state: Arc<AppState>, start: TurnStart) -> Result<Arc<Li
         origin,
     )
     .await?;
+    execution.default_timeout_seconds = default_timeout_seconds;
     match start_detached(execution).await {
         Ok(launched) => Ok(launched.turn),
         Err(StartFailure::Busy) => Err(AppError::new(

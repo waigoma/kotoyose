@@ -9,6 +9,7 @@ use kotoyose_protocol::ChatCompletionRequest;
 use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) struct ExecutionContext {
+    pub default_timeout_seconds: Option<u64>,
     pub received_at: chrono::DateTime<chrono::Utc>,
     pub state: Arc<AppState>,
     pub policy: Option<ClientPolicy>,

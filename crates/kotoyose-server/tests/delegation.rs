@@ -50,9 +50,19 @@ impl AgentDriver for Script {
     async fn run_turn(&self, request: TurnRequest) -> Result<TurnStream, RuntimeError> {
         let task = task_of(&request);
         let approvals = request.approvals.clone();
+        let timeout = Duration::from_secs(request.timeout_seconds);
         self.seen.lock().unwrap().push(request);
         Ok(Box::pin(async_stream::stream! {
-            if task == "hang" {
+            if task == "deadline" {
+                // 秘匿処理の保留分を超える出力で preflight を完了させる。
+                yield TurnEvent::TextDelta { text: "working ".repeat(128), block: None };
+                let error = kotoyose_runtime::drivers::run_with_turn_deadline(
+                    std::future::pending::<()>(), timeout, approvals.as_deref(),
+                ).await.unwrap_err();
+                yield error.event_with_message(error.to_string());
+            } else if task == "silent" {
+                futures_util::future::pending::<()>().await;
+            } else if task == "hang" {
                 yield TurnEvent::TextDelta { text: "working".into(), block: None };
                 futures_util::future::pending::<()>().await;
             } else if let Some(count) = task.strip_prefix("tools:") {
@@ -623,7 +633,7 @@ async fn api_key_runs_allowed_alias_only_and_counts_only_async_children() {
 }
 
 #[tokio::test]
-async fn ask_targets_child_alias_via_child_hub() {
+async fn child_preset_carries_the_request_timeout() {
     let h = harness();
     let (outbox, mut inbox) = tokio::sync::mpsc::channel(8);
     h.state.child_hub.register_child("gpu", outbox);
@@ -631,6 +641,7 @@ async fn ask_targets_child_alias_via_child_hub() {
     let remote = tokio::spawn(async move {
         let turn = inbox.recv().await.unwrap();
         assert_eq!(turn.kind, "turn");
+        assert_eq!(turn.payload["preset"]["timeout_seconds"], 3600);
         hub.handle_incoming_frame(
             "gpu",
             kotoyose_protocol::Frame {
@@ -643,8 +654,12 @@ async fn ask_targets_child_alias_via_child_hub() {
         .unwrap();
     });
     let parent = h.parent("parent", false);
+    let caller = parent.caller();
+    let task = h.start(&caller, named("remote", "go")).await.unwrap();
     let result = h
-        .ask(&parent.caller(), named("remote", "go"))
+        .state
+        .delegation
+        .status(&caller, task["task_id"].as_str().unwrap(), Some(WAIT))
         .await
         .unwrap();
     assert_eq!(result["text"], "from child");
@@ -973,3 +988,113 @@ async fn continue_only_own_child_conversation() {
 mod delegation_tail;
 
 mod delegation_b1;
+
+#[tokio::test]
+async fn async_child_without_alias_timeout_gets_60_minutes() {
+    let h = harness();
+    let parent = h.parent("parent", false);
+    h.start(&parent.caller(), named("worker", "go"))
+        .await
+        .unwrap();
+    until(|| !h.script.requests().is_empty()).await;
+    assert_eq!(h.script.requests()[0].timeout_seconds, 3600);
+}
+
+#[tokio::test]
+async fn async_child_uses_its_alias_timeout_when_set() {
+    let h = harness_with(|yaml| {
+        yaml.replace("model: m-worker,", "model: m-worker, timeout_seconds: 120,")
+    });
+    let parent = h.parent("parent", false);
+    h.start(&parent.caller(), named("worker", "go"))
+        .await
+        .unwrap();
+    until(|| !h.script.requests().is_empty()).await;
+    assert_eq!(h.script.requests()[0].timeout_seconds, 120);
+}
+
+#[tokio::test]
+async fn toolset_timeout_minutes_changes_the_default() {
+    let h = harness_with(|yaml| {
+        yaml.replace(
+            "  coding:\n",
+            "  coding:\n    background: {timeout_minutes: 10}\n",
+        )
+    });
+    let parent = h.parent("parent", false);
+    h.start(&parent.caller(), named("worker", "go"))
+        .await
+        .unwrap();
+    until(|| !h.script.requests().is_empty()).await;
+    assert_eq!(h.script.requests()[0].timeout_seconds, 600);
+}
+
+#[tokio::test]
+async fn sync_child_and_parent_keep_300() {
+    use kotoyose_server::turn_start::{TurnStart, start_turn};
+    let h = harness();
+    let turn = start_turn(
+        h.state.clone(),
+        TurnStart {
+            owner: "admin".into(),
+            policy: None,
+            conversation_key: "direct-parent".into(),
+            body: serde_json::from_value(json!({
+                "model": "boss", "messages": [{"role": "user", "content": "parent"}]
+            }))
+            .unwrap(),
+            approvals: false,
+            origin: TurnOrigin::Direct,
+            default_timeout_seconds: None,
+        },
+    )
+    .await
+    .unwrap();
+    turn.wait_end().await;
+    let parent = h.parent("parent", false);
+    h.ask(&parent.caller(), named("worker", "go"))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.script
+            .requests()
+            .iter()
+            .map(|req| req.timeout_seconds)
+            .collect::<Vec<_>>(),
+        [300, 300]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_timed_out_child_reports_the_limit() {
+    let h = harness();
+    let parent = h.parent("parent", false);
+    let caller = parent.caller();
+    let task = h.start(&caller, named("worker", "deadline")).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3601)).await;
+    let snapshot = h
+        .state
+        .delegation
+        .status(&caller, task["task_id"].as_str().unwrap(), Some(WAIT))
+        .await
+        .unwrap();
+    assert_eq!(snapshot["status"], "cancelled", "{snapshot}");
+    assert!(snapshot["error"].as_str().unwrap().contains("60 minutes"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_preflight_timeout_is_not_reported_as_the_limit() {
+    let h = harness();
+    let parent = h.parent("parent", false);
+    let caller = parent.caller();
+    let task = h.start(&caller, named("worker", "silent")).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(301)).await;
+    let snapshot = h
+        .state
+        .delegation
+        .status(&caller, task["task_id"].as_str().unwrap(), Some(WAIT))
+        .await
+        .unwrap();
+    assert_eq!(snapshot["status"], "failed");
+    assert!(!snapshot["error"].as_str().unwrap().contains("minutes"));
+}

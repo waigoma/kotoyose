@@ -3,6 +3,9 @@ use crate::error::{Result, StorageError};
 use chrono::{DateTime, Utc};
 use kotoyose_domain::turn_metrics::TurnMetrics;
 
+/// 再起動時に未終了の interaction へ記録する理由。
+pub const RESTART_REASON: &str = "server restarted during turn";
+
 #[derive(Clone, Copy)]
 enum FailureScope {
     ById,
