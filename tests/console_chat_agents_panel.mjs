@@ -229,6 +229,104 @@ test("narrow viewport opens agents panel as a modal drawer and closes on Escape"
   }
 });
 
+test("open agents panel on a desktop-to-narrow resize shows the modal backdrop and inerts the background", async () => {
+  resetMocks();
+  const win = globalThis.window;
+  const prevMatchMedia = win.matchMedia;
+  const prevAdd = win.addEventListener;
+  const prevRemove = win.removeEventListener;
+  const resizeListeners = new Set();
+  win.addEventListener = (name, cb) => { if (name === "resize") resizeListeners.add(cb); };
+  win.removeEventListener = (name, cb) => { if (name === "resize") resizeListeners.delete(cb); };
+  const fireResize = () => { for (const cb of [...resizeListeners]) cb({}); };
+  let narrow = false;
+  win.matchMedia = (q) => ({ matches: narrow && q.includes("640px") });
+  globalThis.localStorage.setItem("kotoyose.chat.agentsPanel", "open");
+
+  let cleanup = null;
+  try {
+    cleanup = await renderChat(main, { config, rest: ["chat:resize-1"] });
+    await flush();
+
+    const panel = findAgentsPanel(main);
+    const stage = main.all("section").find((s) => s.className.includes("chat-stage"));
+    const backdrop = main.all("div").find((d) => d.className.includes("chat-agents-backdrop"));
+    assert.equal(panel.hidden, false, "Desktop open state must be restored");
+    assert.equal(backdrop.hidden, true);
+    assert.ok(!stage.inert);
+
+    // Viewport shrinks to <= 640px while the panel is open; no reopen or toggle happens.
+    narrow = true;
+    fireResize();
+    assert.equal(panel.hidden, false);
+    assert.equal(backdrop.hidden, false, "Backdrop must appear once the open panel becomes a narrow drawer");
+    assert.equal(stage.inert, true, "Background must be inert once the open panel becomes a narrow drawer");
+
+    // Widening back to desktop releases the backdrop and the inert background.
+    narrow = false;
+    fireResize();
+    assert.equal(backdrop.hidden, true);
+    assert.ok(!stage.inert);
+
+    cleanup();
+    cleanup = null;
+    assert.equal(resizeListeners.size, 0, "Resize listener must be removed on cleanup");
+  } finally {
+    cleanup?.();
+    win.matchMedia = prevMatchMedia;
+    win.addEventListener = prevAdd;
+    win.removeEventListener = prevRemove;
+  }
+});
+
+test("approval auto-open and badge do not lag one poll when the summary is stale", async () => {
+  resetMocks();
+  // The summary poll is stale (no approvals yet) while the conversation detail already lists one.
+  api.sessions = async () => ({
+    items: [{ conversation_key: "chat:lag-1", title: "Lag chat", model: "local-claude" }],
+    total: 1,
+  });
+  api.agentsSummary = async () => ({
+    conversations: {
+      "chat:lag-1": { running: 1, approvals: 0, pending_notices: 0, parent_turn_id: null, last_wake: null },
+    },
+  });
+  api.conversationAgents = async () => ({
+    agents: [
+      {
+        task_id: "task-lag-1",
+        conversation_id: "delegate-lag-1",
+        label: "lagging-reviewer",
+        status: "running",
+        started_at: new Date(Date.now() - 60_000).toISOString(),
+        ended_at: null,
+        tool: null,
+        approvals: [{ request_id: "req-lag-1", title: "Run tests", tool_kind: "execute" }],
+        delivered: false,
+        error: null,
+      },
+    ],
+    pending_notices: 0,
+    chain: { count: 1, limit: 30, stopped: false },
+    wake_error: null,
+    parent_turn_id: null,
+  });
+
+  let cleanup = null;
+  try {
+    cleanup = await renderChat(main, { config, rest: ["chat:lag-1"] });
+    await flush();
+
+    const panel = findAgentsPanel(main);
+    const toggle = findAgentsToggle(main);
+    assert.equal(panel.hidden, false, "Panel must auto-open even when the summary poll has not caught up yet");
+    assert.ok(toggle.className.includes("is-attention"), "Badge must show attention even when the summary is stale");
+    assert.ok(panel.textContent.includes("Allow once"), "Approval card must be visible in the auto-opened panel");
+  } finally {
+    cleanup?.();
+  }
+});
+
 test("turnStore completed open-conversation turn triggers reload instead of empty response, and agentsSync reloads finished wake once", async () => {
   resetMocks();
   let detailCalls = 0;

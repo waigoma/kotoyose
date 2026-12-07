@@ -199,12 +199,14 @@ test("moving a chat during loading shows a standard inline error", () => {
 
 test("drawer restores the background when CSS hides its toggle on resize", async (t) => {
   const originalWindow = globalThis.window;
+  // Several components (sidebar drawer, agents panel) listen for resize, so the fake keeps every callback.
   const listeners = new Map();
+  const fireResize = () => { for (const cb of [...(listeners.get("resize") ?? [])]) cb(); };
   let display = "inline-flex";
   globalThis.window = {
     ...originalWindow,
-    addEventListener: (name, callback) => listeners.set(name, callback),
-    removeEventListener: (name) => listeners.delete(name),
+    addEventListener: (name, callback) => listeners.set(name, [...(listeners.get(name) ?? []), callback]),
+    removeEventListener: (name, callback) => listeners.set(name, (listeners.get(name) ?? []).filter((cb) => cb !== callback)),
     getComputedStyle: () => ({ display }),
   };
   const main = await setup(t);
@@ -213,10 +215,10 @@ test("drawer restores the background when CSS hides its toggle on resize", async
   const stage = byClass(main, "section", "chat-stage");
   await toggle.click();
   assert.equal(stage.inert, true);
-  listeners.get("resize")?.();
+  fireResize();
   assert.equal(stage.inert, true);
   display = "none";
-  listeners.get("resize")?.();
+  fireResize();
   assert.equal(stage.inert, false);
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
 });

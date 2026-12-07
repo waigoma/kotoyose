@@ -49,7 +49,6 @@ export function mountAgentsPanel({ onCancelAgent, onDecideApproval } = {}) {
   const viewport = globalThis.window;
   let layoutEl = null;
   let open = false;
-  let listeningResize = false;
   let currentKey = null;
   let currentPayload = null;
   let currentSummary = null;
@@ -120,27 +119,15 @@ export function mountAgentsPanel({ onCancelAgent, onDecideApproval } = {}) {
     for (const node of background.splice(0)) node.inert = false;
   }
 
-  function syncResizeListener(shouldListen) {
-    if (shouldListen && !listeningResize) {
-      viewport?.addEventListener?.("resize", onViewportChange);
-      listeningResize = true;
-    } else if (!shouldListen && listeningResize) {
-      viewport?.removeEventListener?.("resize", onViewportChange);
-      listeningResize = false;
-    }
-  }
-
   function syncViewportState({ focusDrawer = false } = {}) {
     const narrow = isNarrowViewport();
     if (open && narrow) {
       backdrop.hidden = false;
       blockBackground();
-      syncResizeListener(true);
       if (focusDrawer) closeButton.focus();
     } else {
       backdrop.hidden = true;
       restoreBackground();
-      syncResizeListener(false);
     }
   }
 
@@ -162,8 +149,9 @@ export function mountAgentsPanel({ onCancelAgent, onDecideApproval } = {}) {
     if (!open && restoreFocus) toggle.focus();
   }
 
+  // The resize listener lives for the whole mount so a desktop-to-narrow change while open still shows the drawer.
   function onViewportChange() {
-    if (open) syncViewportState({ focusDrawer: false });
+    syncViewportState({ focusDrawer: false });
   }
 
   function onKeydown(event) {
@@ -173,9 +161,19 @@ export function mountAgentsPanel({ onCancelAgent, onDecideApproval } = {}) {
     setOpen(false, { persist: true, restoreFocus: true });
   }
 
+  // The summary poll and the conversation poll run in parallel, so the open conversation's
+  // approval count is the larger of the two; a stale summary must not hide a new approval.
+  function effectiveSummary() {
+    const fallback = fallbackSummaryFromPayload(currentPayload);
+    const summaryApprovals = Number(currentSummary?.approvals) || 0;
+    return {
+      running: currentSummary?.running ?? fallback.running,
+      approvals: Math.max(summaryApprovals, fallback.approvals),
+    };
+  }
+
   function renderBadge() {
-    const source = currentSummary ?? fallbackSummaryFromPayload(currentPayload);
-    const badge = panelBadge(source);
+    const badge = panelBadge(effectiveSummary());
     countBadge.textContent = badge.count > 0 ? String(badge.count) : "";
     countBadge.hidden = badge.count <= 0;
     toggle.className = badge.tone === "attention"
@@ -298,7 +296,7 @@ export function mountAgentsPanel({ onCancelAgent, onDecideApproval } = {}) {
       cancelErrors.clear();
     }
     currentPayload = payload || null;
-    const nextApprovals = currentSummary?.approvals ?? fallbackSummaryFromPayload(currentPayload).approvals;
+    const nextApprovals = effectiveSummary().approvals;
     if (shouldAutoOpen(prevApprovals, nextApprovals) && !open) {
       setOpen(true, { persist: false, autoOpened: true });
     }
@@ -328,13 +326,14 @@ export function mountAgentsPanel({ onCancelAgent, onDecideApproval } = {}) {
       setOpen(false, { persist: false });
     }
     document.addEventListener("keydown", onKeydown);
+    viewport?.addEventListener?.("resize", onViewportChange);
     renderBadge();
     renderBody();
   }
 
   function cleanup() {
     restoreBackground();
-    syncResizeListener(false);
+    viewport?.removeEventListener?.("resize", onViewportChange);
     document.removeEventListener("keydown", onKeydown);
   }
 
