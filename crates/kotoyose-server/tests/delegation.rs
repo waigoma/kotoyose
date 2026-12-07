@@ -60,6 +60,10 @@ impl AgentDriver for Script {
                     std::future::pending::<()>(), timeout, approvals.as_deref(),
                 ).await.unwrap_err();
                 yield error.event_with_message(error.to_string());
+            } else if task == "finish-later" {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                yield TurnEvent::TextDelta { text: format!("ok:{task}"), block: None };
+                yield done();
             } else if task == "silent" {
                 futures_util::future::pending::<()>().await;
             } else if task == "hang" {
@@ -1249,3 +1253,6 @@ async fn an_owner_stop_notifies_the_next_send_without_waking() {
             .contains("<error>Cancelled by the owner.</error>")
     );
 }
+
+#[path = "delegation_wake/mod.rs"]
+mod delegation_wake;

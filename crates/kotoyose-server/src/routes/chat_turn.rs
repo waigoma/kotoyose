@@ -120,6 +120,15 @@ pub async fn try_start_turn(
     state: Arc<AppState>,
     start: TurnStart,
 ) -> Result<Arc<LiveTurn>, StartFailure> {
+    try_start_reserved_turn(state, start, None).await
+}
+
+/// 直近の親設定を保護するために取得済みの会話予約を引き継ぐ。
+pub(crate) async fn try_start_reserved_turn(
+    state: Arc<AppState>,
+    start: TurnStart,
+    lease: Option<crate::turns::ConversationLease>,
+) -> Result<Arc<LiveTurn>, StartFailure> {
     let TurnStart {
         policy,
         owner,
@@ -167,7 +176,7 @@ pub async fn try_start_turn(
     )
     .await?;
     execution.default_timeout_seconds = default_timeout_seconds;
-    start_detached(execution)
+    start_detached(execution, lease)
         .await
         .map(|launched| launched.turn)
 }

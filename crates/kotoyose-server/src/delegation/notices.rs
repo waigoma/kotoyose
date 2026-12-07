@@ -236,8 +236,8 @@ impl Delegation {
 
     /// 親の終了まで待ち、配送を確定するか次回送信用に戻す。
     pub(crate) async fn settle(
-        &self,
-        state: &AppState,
+        self: &Arc<Self>,
+        state: &Arc<AppState>,
         owner: &str,
         key: &str,
         turn: Arc<LiveTurn>,
@@ -258,24 +258,24 @@ impl Delegation {
             }
         } else {
             let restored = self.restore_notices(&(owner.into(), key.into()), taken, true);
-            drop(lease);
             if restored {
                 let reason = outcome.error.as_deref().unwrap_or("Parent turn failed.");
+                self.record_wake_error(owner, key, reason.into());
+                drop(lease);
                 super::merge_child_metadata(
                     &self.sessions,
                     turn.meta.interaction_id,
                     &json!({"wake_error": reason}),
                 )
                 .await;
+            } else {
+                drop(lease);
             }
         }
         if self.should_wake(owner, key) {
             self.try_wake(state, owner, key);
         }
     }
-
-    /// Task 7 で自動起床を接続する。
-    pub(super) fn try_wake(&self, _state: &AppState, _owner: &str, _key: &str) {}
 }
 
 #[cfg(test)]

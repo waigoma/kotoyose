@@ -7,6 +7,8 @@ pub(crate) use target::add_parent_place;
 mod locks;
 mod mirror;
 mod notices;
+mod wake;
+pub use wake::TurnSettings;
 mod target;
 mod tasks;
 
@@ -95,6 +97,7 @@ pub struct Delegation {
     book: Mutex<Book>,
     locks: Arc<Locks>,
     notices: Mutex<notices::NoticeQueue>,
+    wakes: Mutex<HashMap<(String, String), wake::WakeState>>,
 }
 
 impl Default for Delegation {
@@ -111,6 +114,7 @@ impl Delegation {
             book: Mutex::default(),
             locks: Arc::default(),
             notices: Mutex::default(),
+            wakes: Mutex::default(),
         }
     }
 

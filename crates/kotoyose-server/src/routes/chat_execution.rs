@@ -108,10 +108,11 @@ impl Candidates {
 /// 接続から切り離して実行する turn を開始する。`start_turn` と HTTP の detached が共有する。
 pub(super) async fn start_detached(
     mut execution: ExecutionContext,
+    lease: Option<crate::turns::ConversationLease>,
 ) -> Result<Launched, StartFailure> {
     check_effort(&execution)?;
     let candidates = Candidates::new(&mut execution);
-    admit(execution, candidates).await
+    admit(execution, candidates, lease).await
 }
 
 pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, AppError> {
@@ -174,7 +175,7 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
             );
             Ok(response)
         }
-        Delivery::Detached => match admit(execution, candidates).await {
+        Delivery::Detached => match admit(execution, candidates, None).await {
             Ok(launched) => Ok(launched.into_response(events)),
             Err(StartFailure::Busy) => Ok(super::turns::busy()),
             Err(StartFailure::NothingToDeliver) => unreachable!("HTTP chat starts direct turns"),
@@ -186,22 +187,24 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
 async fn admit(
     mut execution: ExecutionContext,
     mut candidates: Candidates,
+    lease: Option<crate::turns::ConversationLease>,
 ) -> Result<Launched, StartFailure> {
     let first = candidates.next(&execution).await?;
     // 先頭の候補が cooldown で外れても、会話キーは設定上の先頭候補のものに保つ。
     let conversation = execution.conversation();
-    let Ok(lease) = execution
-        .state
-        .turns
-        .reserve(&execution.owner, &conversation)
-    else {
-        return Err(StartFailure::Busy);
+    let lease = match lease {
+        Some(lease) => lease,
+        None => execution
+            .state
+            .turns
+            .reserve(&execution.owner, &conversation)
+            .map_err(|_| StartFailure::Busy)?,
     };
     let state = execution.state.clone();
     let is_parent = execution.owner == crate::ADMIN_OWNER && !execution.origin.is_child();
     let is_wake = matches!(execution.origin, TurnOrigin::Wake { .. });
     // 起動失敗時は通知を復元してから会話の予約を解放する。
-    let mut settlement_lease = is_parent.then(|| lease.clone());
+    let settlement_lease = is_parent.then(|| lease.clone());
     let taken = is_parent.then(|| {
         if is_wake {
             state
@@ -271,9 +274,11 @@ async fn admit(
     }
     candidates.fixed_conversation = Some(conversation.clone());
     let owner = execution.owner.clone();
-    if notices.is_empty() {
-        settlement_lease = None;
-    }
+    let parent_settings = is_parent.then(|| execution.turn_settings());
+    let chain = match execution.origin {
+        TurnOrigin::Wake { chain } => chain,
+        _ => 0,
+    };
     let admission = Admission {
         record,
         context,
@@ -313,8 +318,16 @@ async fn admit(
         if !is_wake {
             state.delegation.clear_hold(&owner, &conversation);
         }
+        state.delegation.parent_started(
+            &owner,
+            &conversation,
+            parent_settings.expect("parent settings"),
+            chain,
+        );
         let turn = launched.turn.clone();
         let taken = taken.commit();
+        // 通知が無ければ、終了イベントの公開時に通常どおり予約を解放する。
+        let settlement_lease = settlement_lease.filter(|_| !taken.is_empty());
         let state = state.clone();
         tokio::spawn(async move {
             state
@@ -745,7 +758,21 @@ impl ExecutionContext {
         }
     }
 
-    /// 会話本文に加え、委譲された子 turn は親の情報を残す。
+    fn turn_settings(&self) -> crate::delegation::TurnSettings {
+        crate::delegation::TurnSettings {
+            model: self.body.model.clone(),
+            selection: self
+                .body
+                .selection
+                .as_ref()
+                .map(|selection| json!(selection)),
+            reasoning_effort: self.body.reasoning_effort.clone(),
+            cwd: self.body.cwd.clone(),
+            approvals: super::chat_headers::flag(&self.headers, "x-kotoyose-approvals"),
+        }
+    }
+
+    /// 親は再起床用の設定を、子は委譲元の情報を残す。
     fn record_metadata(&self) -> serde_json::Value {
         let mut metadata = json!({"messages": &self.body.messages});
         if let Some(origin) = self.origin.metadata() {
@@ -753,6 +780,9 @@ impl ExecutionContext {
                 .as_object_mut()
                 .expect("object")
                 .extend(origin.as_object().expect("object").clone());
+        }
+        if !self.origin.is_child() {
+            metadata[kotoyose_storage::meta::TURN_SETTINGS] = json!(self.turn_settings());
         }
         metadata
     }

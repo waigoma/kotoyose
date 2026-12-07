@@ -107,9 +107,22 @@ pub(super) fn team_of(config: &Config, caller: &Caller) -> Option<TeamFrame> {
 
 /// 親の alias に設定された非同期実行の既定値。API キーは既定の設定を使う。
 pub(super) fn background_of(config: &Config, caller: &Caller) -> BackgroundSettings {
-    parent_alias(config, caller)
-        .and_then(|parent| parent.background)
-        .unwrap_or_default()
+    let Caller::Grant(grant) = caller else {
+        return BackgroundSettings::default();
+    };
+    super::wake::parent_background(
+        config,
+        &super::TurnSettings {
+            model: grant.parent_alias.clone(),
+            selection: grant
+                .parent_compose
+                .as_ref()
+                .map(|compose| serde_json::json!(compose)),
+            reasoning_effort: None,
+            cwd: None,
+            approvals: grant.approvals,
+        },
+    )
 }
 
 pub(super) fn resolve(
