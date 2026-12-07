@@ -170,10 +170,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/admin/connections/refresh", post(admin_providers::refresh))
         .route("/admin/tools", get(admin_providers::tools))
         .route(
-            "/admin/settings",
-            get(admin_providers::settings).put(admin_providers::put_settings),
-        )
-        .route(
             "/admin/settings/skill-limits",
             get(admin_skill_limits::get).put(admin_skill_limits::put),
         )

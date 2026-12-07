@@ -118,7 +118,7 @@ Isolated CLIs never see the user's own CLI home; give isolated connections a Kot
 
 Linux isolated execution uses `bwrap` with `--unshare-all --share-net --cap-drop ALL` and strict read-only binary/tool binds that exclude host secrets.
 Full access requires explicit `Surface::Full` authorization; Child unrestricted execution also requires Child approval.
-`/admin/browse` and `/admin/imports/run` enforce allowed roots. `/admin/settings` and `/admin/config` mask secret values, and `output_guard` redacts output secrets.
+`/admin/browse` and `/admin/imports/run` enforce allowed roots. Responses of `GET /admin/config` and `PUT /admin/settings/provider-order` mask secret values, and `output_guard` redacts output secrets.
 Configure permissions and authentication before use; see [the guide](docs/usage-guide.md) and [security policy](SECURITY.md).
 
 ## Validation

@@ -195,45 +195,19 @@ const cases = {
     assert.equal(directory.value, "/fixture/sub");
   },
 
-  async settings() {
+  async secretsWithoutServerSettings() {
     const { renderSecrets } = await load("pages/secrets/index.js");
-    const current = "fixture-token-should-never-render";
-    const writes = [];
-    globalThis.fetch = async (path, request) => {
-      if (path === "/admin/settings" && request.method === "PUT") {
-        writes.push(JSON.parse(request.body));
-        return { ok: true, text: async () => "{}" };
-      }
-      assert.equal(path, "/admin/settings");
-      assert.equal(request.method, "GET");
-      return { ok: true, text: async () => JSON.stringify({
-        anthropic_auth_token: { set: true, hint: current },
-        anthropic_base_url: "https://fixture.invalid",
-      }) };
+    const requests = [];
+    globalThis.fetch = async (path) => {
+      requests.push(path);
+      return { ok: true, text: async () => "{}" };
     };
     api.secrets = async () => ({});
     await renderSecrets(main, { config: {}, refresh: async () => {} });
-    const inputs = main.all("input");
-    const token = inputs.find((input) => input.getAttribute("aria-label") === "Anthropic auth token");
-    const baseUrl = inputs.find((input) => input.getAttribute("aria-label") === "Anthropic base URL");
-    assert.equal(token.getAttribute("type"), "password");
-    assert.equal(token.value, "");
-    assert.equal(token.getAttribute("value"), null);
-    assert.equal(baseUrl.value, "https://fixture.invalid");
-    assert.doesNotMatch(main.textContent, new RegExp(current));
-    assert.ok(inputs.every((input) => !Object.values(input.attributes).includes(current)));
-
-    await button("Clear token").fire("click");
-    assert.deepEqual(writes, [{ anthropic_auth_token: "" }]);
-    baseUrl.value = "https://new.fixture.invalid";
-    const form = main.all("form")[0];
-    await form.fire("submit", { preventDefault() {} });
-    assert.deepEqual(writes[1], { anthropic_base_url: "https://new.fixture.invalid" });
-    token.value = "fixture-replacement";
-    await form.fire("submit", { preventDefault() {} });
-    assert.equal(writes[2].anthropic_auth_token, "fixture-replacement");
-    assert.equal(token.value, "");
+    assert.doesNotMatch(main.textContent, /Server settings/);
+    assert.deepEqual(requests, []);
   },
+
 };
 
 for (const name of process.argv[3] ? [process.argv[3]] : Object.keys(cases)) {

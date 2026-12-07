@@ -126,7 +126,7 @@ Linux の隔離実行は `bwrap` の `--unshare-all --share-net --cap-drop ALL` 
 バイナリとツールを厳密な読み取り専用 bind で公開し、Host の secret を除外します。
 Full 権限には明示的な `Surface::Full` の認可が必要で、Child の unrestricted 実行には子機側の承認も必要です。
 `/admin/browse` と `/admin/imports/run` は allowed-roots を強制します。
-`/admin/settings` と `/admin/config` は secret をマスクし、`output_guard` は出力中の secret を除去します。
+`GET /admin/config` と `PUT /admin/settings/provider-order` のレスポンスは secret をマスクし、`output_guard` は出力中の secret を除去します。
 設定の詳細は [利用ガイド](docs/usage-guide.md)、脆弱性報告は [Security policy](SECURITY.md) を参照してください。
 
 ## 検証

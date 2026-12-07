@@ -114,7 +114,6 @@ export const api = {
   session: () => request("GET", "/admin/session"),
   logout: () => request("POST", "/admin/logout"),
   reloadConfig: () => request("POST", "/admin/reload"),
-  settings: () => request("GET", "/admin/settings"),
   config: () => request("GET", "/admin/config"),
   tools: () => request("GET", "/admin/tools"),
   machine: () => request("GET", "/admin/machine"),
@@ -128,7 +127,6 @@ export const api = {
   refreshAllConnections: ({ async: asyncMode = false } = {}) =>
     request("POST", asyncMode ? "/admin/connections/refresh?async=1" : "/admin/connections/refresh", {}),
   browse: (path) => request("GET", path ? `/admin/browse?path=${enc(path)}` : "/admin/browse"),
-  saveSettings: (body) => request("PUT", "/admin/settings", body),
   skillLimits: () => request("GET", "/admin/settings/skill-limits"),
   saveSkillLimits: (limits) => request("PUT", "/admin/settings/skill-limits", limits),
   saveProviderOrder: (providerOrder) => request("PUT", "/admin/settings/provider-order", { provider_order: providerOrder }),

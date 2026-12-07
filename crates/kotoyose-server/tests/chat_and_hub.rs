@@ -1346,7 +1346,12 @@ async fn assistant_secret_is_redacted_in_response_and_database() {
 async fn auth_disabled_still_requires_csrf_and_loopback_host() {
     let (state, _) = state(config(), false);
     let app = build_router(state);
-    let mut req = request("PUT", "/admin/settings", json!({}), None);
+    let mut req = request(
+        "PUT",
+        "/admin/settings/provider-order",
+        json!({"provider_order":[]}),
+        None,
+    );
     req.headers_mut().remove("x-kotoyose-admin");
     assert_eq!(send(&app, req).await.status(), StatusCode::FORBIDDEN);
     for host in [

@@ -637,7 +637,7 @@ Linux 隔離実行は `bwrap` の `--unshare-all --share-net --cap-drop ALL` を
 filesystem・認証情報・PID・IPC は隔離しますが、provider API へ HTTPS 接続するためネットワークは Host と共有します。
 必要な binary/tool を厳密な読み取り専用 bind で公開し、Host secret を除外します。
 `Surface::Full` の明示認可に加え、Child unrestricted 実行では子機側の承認も検査します。
-`/admin/settings` と `/admin/config` は secret をマスクし、`output_guard` は出力中の secret を除去します。
+`GET /admin/config` と `PUT /admin/settings/provider-order` のレスポンスは secret をマスクし、`output_guard` は出力中の secret を除去します。
 脆弱性は [Security policy](../SECURITY.md) に従って非公開で報告してください。
 
 ## 開発時の検証

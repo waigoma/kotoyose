@@ -919,11 +919,7 @@ pub async fn refresh(
     }))
 }
 
-/// 内部移行情報を除外し、秘密設定をマスクして返す。
-pub async fn settings(_admin: RequireAdmin, State(state): State<Arc<AppState>>) -> Json<Value> {
-    Json(mask_settings(&state.config.read().await.settings))
-}
-/// Admin + CSRF で settings の指定キーを更新し、既存のキーを保持する。
+/// Admin + CSRF で provider_order を更新する。文字列の配列と他キーのない本文を要求する。
 pub async fn put_settings(
     _admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
@@ -931,28 +927,30 @@ pub async fn put_settings(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, AppError> {
     require_admin_csrf(&parts)?;
-    let updates: kotoyose_domain::Settings = serde_json::from_value(body)
+    let mut updates: kotoyose_domain::Settings = serde_json::from_value(body)
         .map_err(|_| AppError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid settings"))?;
-    if (parts.uri.path().ends_with("provider-order") || updates.contains_key("provider_order"))
-        && !updates.get("provider_order").is_some_and(|v| {
-            serde_json::to_value(v)
-                .is_ok_and(|v| v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
-        })
-    {
+    let order = updates.remove("provider_order");
+    if !updates.is_empty() {
         return Err(AppError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "provider_order must be an array of strings",
+            "only provider_order can be updated",
         ));
     }
+    let order = order
+        .filter(|value| {
+            value
+                .as_sequence()
+                .is_some_and(|items| items.iter().all(|item| item.as_str().is_some()))
+        })
+        .ok_or_else(|| {
+            AppError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "provider_order must be an array of strings",
+            )
+        })?;
     let mut guard = state.config.write().await;
     let mut next = guard.clone();
-    for (key, value) in updates {
-        if value.as_str() == Some("") {
-            next.settings.remove(&key);
-        } else {
-            next.settings.insert(key, value);
-        }
-    }
+    next.settings.insert("provider_order".into(), order);
     *guard = state.commit_config(next).await?;
     Ok(Json(
         json!({"status":"ok","settings":mask_settings(&guard.settings),"provider_order":guard.settings.get("provider_order")}),
