@@ -399,6 +399,7 @@ mod tests {
 
     fn progress(id: &str, status: &str) -> TurnEvent {
         TurnEvent::SubagentProgress {
+            mode: None,
             id: id.into(),
             alias: "helper".into(),
             status: status.into(),
@@ -436,6 +437,8 @@ mod tests {
             context_breakdown: None,
             requested_pool: None,
             origin_child: false,
+            turn_origin: None,
+            wake_notices: None,
         };
         let turn = state.turns.start_reserved(meta, lease, {
             let state = state.clone();

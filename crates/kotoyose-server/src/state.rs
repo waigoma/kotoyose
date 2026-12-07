@@ -187,7 +187,7 @@ impl AppState {
             pool_state: Arc::new(RwLock::new(HashMap::new())),
             drivers,
             turns: Arc::new(crate::turns::TurnRegistry::with_approvals(approvals)),
-            delegation: Arc::default(),
+            delegation: Arc::new(crate::delegation::Delegation::new(sessions.clone())),
             self_url: std::sync::OnceLock::new(),
             config: Arc::new(RwLock::new(config)),
             config_path,

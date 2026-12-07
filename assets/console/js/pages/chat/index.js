@@ -1,10 +1,13 @@
 // Thin composition root for the Console Chat page.
 // Session turn assembly, bounded event caching, and metric aggregation live in ./session-events.js.
 
+import { stripNotices } from "./agent-notice.js";
 import { legacyHandoff } from "./handoff-divider-model.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { errorLine, loadingState } from "../../components/states.js";
+import { mountAgentsPanel } from "./agents-panel.js";
+import { createAgentsSync } from "./agents-sync.js";
 import { mountContextPanel } from "./context-panel.js";
 import { parseRoute, preferredModel } from "./helpers.js";
 import { mountSidebar } from "./sidebar.js";
@@ -26,6 +29,9 @@ export async function renderChat(main, { config, rest }) {
 
   let disposed = false;
   let lastEventsError = null;
+  let reloadSeq = 0;
+  let initialLoadInFlight = null;
+  const knownTurnIds = new Set();
 
   chat.conversationKey = initialRoute.conversationKey;
   chat.sourceProvider = initialRoute.provider;
@@ -60,6 +66,17 @@ export async function renderChat(main, { config, rest }) {
   const trajectory = mountTrajectory();
   const contextPanel = mountContextPanel();
   const statusBar = mountStatusBar();
+  let agentsSync = null;
+  const agentsPanel = mountAgentsPanel({
+    onCancelAgent: async (taskId) => {
+      await api.cancelAgent(taskId);
+      agentsSync?.refreshNow();
+    },
+    onDecideApproval: async (requestId, decision) => {
+      await api.decideChatApproval(requestId, decision);
+      agentsSync?.refreshNow();
+    },
+  });
 
   let tabs;
   chat.refreshInsights = () => {
@@ -102,16 +119,20 @@ export async function renderChat(main, { config, rest }) {
 
   chat.resetPanels = () => {
     lastEventsError = null;
+    reloadSeq += 1;
+    knownTurnIds.clear();
     chat.sessionEvents.reset();
     trajectory.reset();
     tabs.reset();
+    agentsPanel.reset(null);
+    chat.updateConversationAgents?.(null);
     chat.refreshInsights();
   };
 
   const stage = el("section", { class: "card chat-stage", "aria-label": "Active conversation" },
     el("header", { class: "card-head chat-header" },
       el("div", { class: "chat-header-left" }, sidebar.drawerToggle, chat.titleWrap, chat.settingsMeta),
-      el("div", { class: "chat-header-right" }, chat.execLink, chat.headerMenu)),
+      el("div", { class: "chat-header-right" }, chat.execLink, agentsPanel.toggle, chat.headerMenu)),
     tabs.tablist,
     chat.handoffBanner,
     chat.errorArea,
@@ -119,7 +140,14 @@ export async function renderChat(main, { config, rest }) {
     chat.composerForm,
     statusBar.node);
 
-  main.replaceChildren(el("div", { class: "chat-layout" }, sidebar.backdrop, sidebar.node, stage));
+  const layout = el("div", { class: "chat-layout" },
+    sidebar.backdrop,
+    sidebar.node,
+    stage,
+    agentsPanel.backdrop,
+    agentsPanel.node);
+  agentsPanel.bindLayout(layout);
+  main.replaceChildren(layout);
   turnStore.setOpenConversation(chat.conversationKey);
   tabs.restore(chat.conversationKey);
   chat.syncSelectionRow();
@@ -142,54 +170,63 @@ export async function renderChat(main, { config, rest }) {
     chat.renderAttachments();
     chat.syncSendButton();
   });
-  const tasks = [
-    catalogReady,
-    sessionsPromise,
-    catalogReady.then(() => sidebar.loadProjects()),
-    activeTurnsPromise,
-  ];
-  if (chat.conversationKey) {
-    chat.messagesEl.replaceChildren(loadingState("Loading conversation…"));
-    tasks.push((async () => {
-      try {
-        const [detail] = await Promise.all([
-          api.sessionDetail(chat.conversationKey, {
-            provider: chat.sourceProvider, runtimeSessionId: chat.sourceRuntimeSessionId,
-          }),
-          catalogReady,
-        ]);
-        if (!chat.isAlive()) return;
-        const rawTurns = (detail && detail.turns) || [];
-        chat.handoff = detail?.handoff;
-        chat.rewindContext = detail?.rewind_context ?? [];
-        if (!chat.handoff && rawTurns.length) {
-          const first = rawTurns[0];
-          const legacy = legacyHandoff(first.prompt, first.model);
-          if (legacy) {
-            chat.handoff = legacy.record;
-            rawTurns[0] = { ...first, prompt: legacy.prompt };
-          }
+
+  async function reloadConversation({ initial = false } = {}) {
+    const key = chat.conversationKey;
+    if (!key || !chat.isAlive()) return false;
+    const seq = ++reloadSeq;
+    if (initial) {
+      chat.messagesEl.replaceChildren(loadingState("Loading conversation…"));
+    }
+    try {
+      const [detail] = await Promise.all([
+        api.sessionDetail(key, {
+          provider: chat.sourceProvider, runtimeSessionId: chat.sourceRuntimeSessionId,
+        }),
+        catalogReady,
+      ]);
+      if (!chat.isAlive() || chat.conversationKey !== key || seq !== reloadSeq) return false;
+      const rawTurns = (detail && detail.turns) || [];
+      chat.handoff = detail?.handoff;
+      chat.rewindContext = detail?.rewind_context ?? [];
+      if (!chat.handoff && rawTurns.length) {
+        const first = rawTurns[0];
+        const legacy = legacyHandoff(first.prompt, first.model);
+        if (legacy) {
+          chat.handoff = legacy.record;
+          rawTurns[0] = { ...first, prompt: legacy.prompt };
         }
-        chat.showDelegatedFrom(rawTurns.map((turn) => turn.metadata?.parent_conversation_key)
-          .find((key) => typeof key === "string" && key));
-        // リロード直後など turnStore がまだ空で進行中ターンを含む場合、syncActiveTurns 完了を待ってから照合する。
-        if (!turnStore.get(chat.conversationKey) && rawTurns.some(isInProgressInteraction)) {
-          await activeTurnsPromise;
-          if (!chat.isAlive()) return;
+      }
+      chat.showDelegatedFrom(rawTurns.map((turn) => turn.metadata?.parent_conversation_key)
+        .find((parentKey) => typeof parentKey === "string" && parentKey));
+      // リロード直後など turnStore がまだ空で進行中ターンを含む場合、syncActiveTurns 完了を待ってから照合する。
+      if (initial && !turnStore.get(key) && rawTurns.some(isInProgressInteraction)) {
+        await activeTurnsPromise;
+        if (!chat.isAlive() || chat.conversationKey !== key || seq !== reloadSeq) return false;
+      }
+      const liveRecord = turnStore.get(key);
+      const { historicalTurns, ownedTurns } = partitionHistoryTurns(rawTurns, liveRecord);
+      const ownedPrompt = ownedTurns.map((t) => stripNotices(t.prompt)).find(Boolean);
+      if (ownedPrompt) {
+        turnStore.hydratePrompt(key, ownedPrompt);
+      }
+      if (liveRecord) {
+        const firstOwned = ownedTurns[0];
+        if (firstOwned?.metadata?.turn_origin && !liveRecord.turnOrigin) {
+          liveRecord.turnOrigin = firstOwned.metadata.turn_origin;
         }
-        const liveRecord = turnStore.get(chat.conversationKey);
-        const { historicalTurns, ownedTurns } = partitionHistoryTurns(rawTurns, liveRecord);
-        const ownedPrompt = ownedTurns.find((t) => typeof t.prompt === "string" && t.prompt)?.prompt;
-        if (ownedPrompt) {
-          turnStore.hydratePrompt(chat.conversationKey, ownedPrompt);
+        if (Array.isArray(firstOwned?.metadata?.wake_notices) && !liveRecord.wakeNotices) {
+          liveRecord.wakeNotices = firstOwned.metadata.wake_notices;
         }
-        chat.turns = historicalTurns;
-        chat.sessionEvents.setTurns(chat.turns);
-        chat.sessionTitle = detail?.title || null;
-        chat.sessionCustomTitle = detail?.custom_title || null;
-        chat.sessionLastModel = [...rawTurns].reverse().find((t) => t.model)?.model
-          || liveRecord?.model
-          || null;
+      }
+      chat.turns = historicalTurns;
+      chat.sessionEvents.setTurns(chat.turns);
+      chat.sessionTitle = detail?.title || null;
+      chat.sessionCustomTitle = detail?.custom_title || null;
+      chat.sessionLastModel = [...rawTurns].reverse().find((t) => t.model)?.model
+        || liveRecord?.model
+        || null;
+      if (initial) {
         const settings = detail?.settings;
         chat.sessionConnection = storedConnection(settings);
         const liveAlias = liveRecord?.model;
@@ -202,40 +239,102 @@ export async function renderChat(main, { config, rest }) {
         chat.loadingSelection = false;
         chat.syncSelectionRow();
         chat.renderAttachments();
-        chat.updateHeader();
-        chat.renderTurns();
-        chat.bindLiveTurn(chat.conversationKey);
-        chat.refreshInsights();
-        void chat.sessionEvents.ensureAllEvents();
-        await chat.syncHandoffBanner();
-        chat.renderSessionList();
-        chat.syncSendButton();
-      } catch (err) {
+      }
+      chat.updateHeader();
+      chat.renderTurns();
+      chat.bindLiveTurn(key);
+      chat.refreshInsights();
+      void chat.sessionEvents.ensureAllEvents();
+      await chat.syncHandoffBanner();
+      chat.renderSessionList();
+      chat.syncSendButton();
+      return true;
+    } catch (err) {
+      if (initial) {
         await catalogReady;
-        if (chat.isAlive()) {
+        if (chat.isAlive() && chat.conversationKey === key && seq === reloadSeq) {
           chat.selection = chat.initialSelection();
           chat.loadingSelection = false;
           chat.syncSelectionRow();
           chat.renderAttachments();
           chat.syncSendButton();
           chat.messagesEl.replaceChildren(errorLine(`Could not load conversation: ${err.message}`));
-          chat.bindLiveTurn(chat.conversationKey);
+          chat.bindLiveTurn(key);
           chat.refreshInsights();
         }
       }
-    })());
+      return false;
+    }
+  }
+
+  const unsubscribeCompletedTurns = turnStore.onCompletedTurn((key, item) => {
+    if (!chat.isAlive() || chat.conversationKey !== key) return;
+    const alreadyInTurns = item?.interaction_id != null
+      && chat.turns.some((turn) => turn.id === item.interaction_id);
+    if (alreadyInTurns) return;
+    if (item?.turn_id && knownTurnIds.has(item.turn_id)) return;
+    if (initialLoadInFlight) return;
+    void reloadConversation({ initial: false }).then((ok) => {
+      if (ok && item?.turn_id) knownTurnIds.add(item.turn_id);
+    });
+  });
+
+  agentsSync = createAgentsSync({
+    getConversationKey: () => chat.conversationKey,
+    getKnownTurnIds: () => knownTurnIds,
+    markTurnKnown: (turnId) => { if (turnId) knownTurnIds.add(turnId); },
+    onSummary: (conversations) => {
+      sidebar.setAgentSummaries(conversations);
+      const current = chat.conversationKey ? conversations[chat.conversationKey] : null;
+      agentsPanel.updateSummary(current);
+    },
+    onConversationAgents: (key, detail) => {
+      if (chat.conversationKey === key) {
+        agentsPanel.updateConversation(key, detail);
+        chat.updateConversationAgents?.(detail);
+      }
+    },
+    onReloadConversation: async (key) => {
+      if (chat.conversationKey !== key) return false;
+      if (initialLoadInFlight) await initialLoadInFlight;
+      if (!chat.isAlive() || chat.conversationKey !== key) return false;
+      const ok = await reloadConversation({ initial: false });
+      if (ok) void chat.loadSessions();
+      return ok;
+    },
+    isAlive: chat.isAlive,
+  });
+
+  const tasks = [
+    catalogReady,
+    sessionsPromise,
+    catalogReady.then(() => sidebar.loadProjects()),
+    activeTurnsPromise,
+  ];
+  if (chat.conversationKey) {
+    initialLoadInFlight = reloadConversation({ initial: true }).finally(() => {
+      initialLoadInFlight = null;
+    });
+    tasks.push(initialLoadInFlight);
   } else {
     chat.renderWelcome();
   }
   await Promise.allSettled(tasks);
+  if (chat.isAlive()) {
+    agentsSync.start();
+  }
 
   return function cleanup() {
+    disposed = true;
+    reloadSeq += 1;
     unsubscribeSessionEvents();
+    unsubscribeCompletedTurns();
+    agentsSync.cleanup();
+    agentsPanel.cleanup();
     sidebar.cleanup();
     chat.conversationCleanup?.();
     chat.closeSelectionPopup?.();
     chat.streamCleanup?.();
     turnStore.setOpenConversation(null);
-    disposed = true;
   };
 }

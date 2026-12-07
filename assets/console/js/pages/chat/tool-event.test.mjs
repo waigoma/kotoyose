@@ -22,6 +22,7 @@ import {
   markTextBlockStart,
   mergeToolEntry,
   normalizeToolEvent,
+  overlayAgentEntry,
   reconstructTextFromEvents,
   resolveToolKind,
   shouldShowKindBadge,
@@ -329,4 +330,76 @@ test("delegate_progress_merges_by_id_and_keeps_latest_summary", () => {
   assert.equal(row.conversationKey, "child");
   assert.equal(formatToolTitle(row, { models: [{ model_ref: "claude/sol", label: "Sonnet" }] }), "Sonnet · — · home · high");
   assert.deepEqual(row.compose, { model: "claude/sol", effort: "high", place: "home" });
+});
+
+test("an async subagent row stays running when the parent turn ends", () => {
+  const asyncRow = mergeToolEntry({}, normalizeToolEvent({
+    kind: "subagent_progress",
+    id: "delegate:child-async",
+    alias: "researcher",
+    status: "in_progress",
+    mode: "async",
+    conversation_key: "child-async",
+  }));
+  assert.equal(asyncRow.mode, "async");
+  assert.equal(isEntryActive(asyncRow), true);
+
+  const onStopped = finalizeToolEntryForTurnStatus(asyncRow, TURN_STATUS.STOPPED);
+  assert.equal(onStopped.status, "in_progress");
+  assert.equal(isEntryActive(onStopped), true);
+
+  const onFailed = finalizeToolEntryForTurnStatus(asyncRow, TURN_STATUS.FAILED);
+  assert.equal(onFailed.status, "in_progress");
+  assert.equal(isEntryActive(onFailed), true);
+
+  const onCompleted = finalizeToolEntryForTurnStatus(asyncRow, TURN_STATUS.COMPLETED);
+  assert.equal(onCompleted.status, "in_progress");
+  assert.equal(isEntryActive(onCompleted), true);
+});
+
+test("a sync subagent row is stopped with its parent turn", () => {
+  const syncRow = mergeToolEntry({}, normalizeToolEvent({
+    kind: "subagent_progress",
+    id: "delegate:child-sync",
+    alias: "helper",
+    status: "in_progress",
+    mode: "sync",
+    conversation_key: "child-sync",
+  }));
+  assert.equal(syncRow.mode, "sync");
+  assert.equal(finalizeToolEntryForTurnStatus(syncRow, TURN_STATUS.STOPPED).status, "stopped");
+  assert.equal(finalizeToolEntryForTurnStatus(syncRow, TURN_STATUS.FAILED).status, "stopped");
+
+  const legacyRow = mergeToolEntry({}, normalizeToolEvent({
+    kind: "subagent_progress",
+    id: "delegate:child-legacy",
+    alias: "legacy",
+    status: "in_progress",
+    conversation_key: "child-legacy",
+  }));
+  assert.equal(finalizeToolEntryForTurnStatus(legacyRow, TURN_STATUS.STOPPED).status, "stopped");
+  assert.equal(finalizeToolEntryForTurnStatus(legacyRow, TURN_STATUS.FAILED).status, "stopped");
+});
+
+test("overlayAgentEntry restores the pre-overlay summary once the agent leaves running", () => {
+  const base = mergeToolEntry({}, normalizeToolEvent({
+    kind: "subagent_progress", id: "delegate:overlay", alias: "writer",
+    summary: "Starting", status: "in_progress", conversation_key: "overlay",
+  }));
+  const running = overlayAgentEntry(base, {
+    conversation_id: "overlay", status: "running", tool: { title: "Bash", status: "in_progress" },
+  });
+  assert.equal(running.summary, "Bash — running");
+
+  const completed = overlayAgentEntry(running, { conversation_id: "overlay", status: "completed" });
+  assert.equal(completed.status, "completed");
+  assert.equal(completed.summary, "Starting", "the stale tool line must not survive completion");
+
+  const failed = overlayAgentEntry(running, { conversation_id: "overlay", status: "failed", error: "boom" });
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.summary, "boom");
+
+  const cancelled = overlayAgentEntry(running, { conversation_id: "overlay", status: "cancelled" });
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.summary, "Starting");
 });

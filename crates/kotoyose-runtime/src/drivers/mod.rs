@@ -15,16 +15,17 @@ use serde_json::Value;
 use std::{future::Future, time::Duration};
 use tokio::{sync::mpsc, time::Instant};
 
-/// 承認を待つ時間を除いた実行時間が上限に達したら Timeout を返す。
+/// 承認を待つ時間を除いた実行時間が上限に達したら、その秒数を含む実行期限エラーを返す。
 pub async fn run_with_turn_deadline<F: Future>(
     work: F,
     timeout: Duration,
     approvals: Option<&TurnApprovals>,
 ) -> Result<F::Output, RuntimeError> {
+    let limit = RuntimeError::ExecutionLimit {
+        limit_seconds: timeout.as_secs(),
+    };
     let Some(approvals) = approvals else {
-        return tokio::time::timeout(timeout, work)
-            .await
-            .map_err(|_| RuntimeError::Timeout);
+        return tokio::time::timeout(timeout, work).await.map_err(|_| limit);
     };
 
     let start = Instant::now();
@@ -47,7 +48,7 @@ pub async fn run_with_turn_deadline<F: Future>(
     tokio::select! {
         biased;
         output = work => Ok(output),
-        _ = deadline => Err(RuntimeError::Timeout),
+        _ = deadline => Err(limit),
     }
 }
 

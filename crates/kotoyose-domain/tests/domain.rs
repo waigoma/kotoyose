@@ -238,6 +238,7 @@ fn event_serialization_roundtrip() {
             tool_kind: "write".into(),
         },
         TurnEvent::SubagentProgress {
+            mode: None,
             id: "s".into(),
             alias: "agent".into(),
             status: "done".into(),

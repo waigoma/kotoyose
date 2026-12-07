@@ -1,3 +1,4 @@
+import { stripNotices, wakeStatusDividerModel } from "./agent-notice.js";
 import { rewindButton, rewindContextView } from "./rewind.js";
 import { handoffDivider } from "./handoff-divider.js";
 import { chatHref } from "../executions/routes.js";
@@ -9,7 +10,7 @@ import { errorLine } from "../../components/states.js";
 import { runTargetLabel, executionsHref, handoffBlockedReason, replaceChatHash } from "./helpers.js";
 import { formatBytes } from "./attachments.js";
 import { TURN_EVENTS_STATE } from "./session-events.js";
-import { renderHistoricalTurn } from "./timeline.js";
+import { buildWakeStatusDivider, renderHistoricalTurn } from "./timeline.js";
 import { isCancelledTurn, partitionHistoryTurns } from "./turn-status.js";
 import { turnStore } from "./turn-store.js";
 
@@ -314,6 +315,45 @@ export function mountConversation(chat) {
 
   const historicalViewsById = new Map();
   const historicalEntries = [];
+  chat.conversationAgents = [];
+
+  let wakeFooterNode = null;
+  let wakeFooterSignature = null;
+
+  chat.ensureWakeFooter = () => {
+    if (!wakeFooterNode || !chat.conversationKey) return;
+    if (chat.messagesEl.querySelector(".chat-empty")) return;
+    chat.messagesEl.append(wakeFooterNode);
+  };
+
+  chat.setWakeFooter = (detail) => {
+    const model = detail ? wakeStatusDividerModel(detail) : null;
+    if (!model) {
+      wakeFooterNode?.remove();
+      wakeFooterNode = null;
+      wakeFooterSignature = null;
+      return;
+    }
+    const sig = `${model.isError ? "err" : "paused"}:${model.text}`;
+    if (sig !== wakeFooterSignature) {
+      const next = buildWakeStatusDivider(model);
+      if (wakeFooterNode && chat.messagesEl.contains(wakeFooterNode)) {
+        wakeFooterNode.replaceWith(next);
+      }
+      wakeFooterNode = next;
+      wakeFooterSignature = sig;
+    }
+    chat.ensureWakeFooter();
+  };
+
+  chat.updateConversationAgents = (detail) => {
+    chat.conversationAgents = Array.isArray(detail?.agents) ? detail.agents : [];
+    for (const entry of historicalEntries) {
+      entry.assistantNode?.syncAgents?.(chat.conversationAgents);
+    }
+    chat.syncLiveAgents?.(chat.conversationAgents);
+    chat.setWakeFooter(detail);
+  };
 
   // 遅延同期や turn_started 到着でライブレコードが既存の履歴ターンを引き継いだ場合、
   // 重複する履歴バブルとターンエントリを除去する。
@@ -322,9 +362,16 @@ export function mountConversation(chat) {
     const { historicalTurns, ownedTurns } = partitionHistoryTurns(chat.turns, record);
     if (!ownedTurns.length) return false;
     const ownedSet = new Set(ownedTurns);
-    const ownedPrompt = ownedTurns.find((t) => typeof t.prompt === "string" && t.prompt)?.prompt;
+    const ownedPrompt = ownedTurns.map((t) => stripNotices(t.prompt)).find(Boolean);
     if (ownedPrompt && chat.conversationKey) {
       turnStore.hydratePrompt(chat.conversationKey, ownedPrompt);
+    }
+    const firstOwned = ownedTurns[0];
+    if (firstOwned?.metadata?.turn_origin && !record.turnOrigin) {
+      record.turnOrigin = firstOwned.metadata.turn_origin;
+    }
+    if (Array.isArray(firstOwned?.metadata?.wake_notices) && !record.wakeNotices) {
+      record.wakeNotices = firstOwned.metadata.wake_notices;
     }
     chat.turns = historicalTurns;
     for (let i = historicalEntries.length - 1; i >= 0; i -= 1) {
@@ -411,9 +458,15 @@ export function mountConversation(chat) {
       if (isCancelledTurn(turn, initialEvents) && chat.conversationKey) {
         turnStore.reconcileStopped(chat.conversationKey, turn.id);
       }
-      const rendered = renderHistoricalTurn(turn, { initialEvents, loadEvents, catalog: chat.catalog });
+      const rendered = renderHistoricalTurn(turn, {
+        initialEvents,
+        loadEvents,
+        catalog: chat.catalog,
+        agents: chat.conversationAgents,
+      });
       const action = rewindButton(chat, turn);
-      if (action) rendered[0]?.append(action);
+      const userNode = rendered.find((node) => node.className?.includes("chat-msg--user"));
+      if (action) userNode?.append(action);
       const assistantNode = rendered[rendered.length - 1];
       historicalEntries.push({ turn, nodes: rendered, assistantNode });
       if (turn.id != null && assistantNode?.hydrateEvents) {
@@ -425,6 +478,7 @@ export function mountConversation(chat) {
     const context = chat.handoff?.kind === "rewind" ? rewindContextView(chat.rewindContext) : null;
     chat.messagesEl.replaceChildren(...(context ? [context] : []), ...nodes);
     chat.insertHandoffDivider();
+    chat.ensureWakeFooter();
     scheduleScrollToBottom();
     chat.refreshInsights?.();
   };
@@ -445,6 +499,8 @@ export function mountConversation(chat) {
     chat.sessionLastModel = null;
     chat.sessionConnection = undefined;
     chat.lastRunTarget = null;
+    chat.conversationAgents = [];
+    chat.setWakeFooter(null);
     chat.turns = [];
     chat.attachments = [];
     chat.selection = chat.initialSelection(settings);

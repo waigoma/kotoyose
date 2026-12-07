@@ -45,15 +45,22 @@ impl AgentDriver for OpenAiDriver {
         if let Some(effort) = req.reasoning_effort {
             body["reasoning_effort"] = json!(effort);
         }
+        let limit = move || RuntimeError::ExecutionLimit {
+            limit_seconds: req.timeout_seconds,
+        };
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(req.timeout_seconds);
         let mut request = self
             .client
             .post(format!("{}/chat/completions", base.trim_end_matches('/')))
-            .timeout(std::time::Duration::from_secs(req.timeout_seconds))
             .json(&body);
         if let Some(key) = key {
             request = request.bearer_auth(key);
         }
-        let response = request.send().await.map_err(http_error)?;
+        let response = tokio::time::timeout_at(deadline, request.send())
+            .await
+            .map_err(|_| limit())?
+            .map_err(http_error)?;
         match response.status().as_u16() {
             200..=299 => {}
             401 | 403 => return Err(RuntimeError::AuthenticationFailed),
@@ -74,7 +81,12 @@ impl AgentDriver for OpenAiDriver {
             let mut buffer = Vec::new();
             let mut finish = "stop".to_owned();
             let mut done = false;
-            while let Some(chunk) = chunks.next().await {
+            loop {
+                let chunk = match tokio::time::timeout_at(deadline, chunks.next()).await {
+                    Ok(Some(chunk)) => chunk,
+                    Ok(None) => break,
+                    Err(_) => { yield limit().event(); return; }
+                };
                 let bytes = match chunk {
                     Ok(bytes) => bytes,
                     Err(error) => { yield http_error(error).event(); return; }

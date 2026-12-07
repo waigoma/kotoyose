@@ -106,7 +106,10 @@ async fn turn_deadline_resumes_after_approval_expires() {
         Some(&approvals),
     )
     .await;
-    assert!(matches!(result, Err(RuntimeError::Timeout)));
+    assert!(matches!(
+        result,
+        Err(RuntimeError::ExecutionLimit { limit_seconds: 1 })
+    ));
     let expected = approval_timeout + turn_timeout;
     assert!((expected..=expected + Duration::from_millis(3)).contains(&start.elapsed()));
 }

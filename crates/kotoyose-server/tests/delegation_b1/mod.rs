@@ -126,6 +126,20 @@ async fn worktree_maps_cwd_and_keeps_a_different_write_lock_for_each_child() {
                 .any(|request| request.cwd.as_deref() == Some(&cwd))
         );
     }
+    let initial = h
+        .state
+        .sessions
+        .find_delegation(&id(&first))
+        .await
+        .unwrap()
+        .unwrap();
+    let initial_worktree = &initial.metadata["worktree"];
+    assert_eq!(
+        initial_worktree["path"],
+        first_path.to_string_lossy().as_ref()
+    );
+    assert!(initial_worktree["branch"].is_string());
+    assert!(initial_worktree["base"].is_string());
     std::fs::write(second_path.join("a/file"), "edited").unwrap();
     let first = h
         .state
@@ -139,6 +153,15 @@ async fn worktree_maps_cwd_and_keeps_a_different_write_lock_for_each_child() {
         .cancel(&caller, &id(&second))
         .await
         .unwrap();
+    let ended = h
+        .state
+        .sessions
+        .find_delegation(&id(&first))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.metadata["worktree"], first["worktree"]);
+    assert_eq!(ended.metadata["cancel_reason"], first["error"]);
     assert_eq!(first["worktree"]["removed"], true);
     assert_eq!(first["worktree"]["changed"], false);
     assert!(!first_path.exists());

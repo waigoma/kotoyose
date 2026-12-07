@@ -44,3 +44,43 @@ test("rewind preserves live attachments and restores saved supported images", ()
   assert.deepEqual(draft({ ...saved, attachments }).attachments, attachments);
   assert.equal(draft({ id: 2, prompt: '<attached_file name="example.txt">example</attached_file>' }).attachmentsMissing, true);
 });
+
+test("a wake turn with only notifications cannot be rewound", () => {
+  const noticeOnly = "<agent-notification>\n<task-id>t1</task-id>\n<agent>writer</agent>\n<status>completed</status>\n<result>ok</result>\n</agent-notification>";
+  const wakeTurn = {
+    id: 10,
+    prompt: noticeOnly,
+    status: "completed",
+    metadata: {
+      turn_origin: "wake",
+      wake_notices: [{ task_id: "t1", agent: "writer", status: "completed" }],
+      messages: [{ role: "user", content: noticeOnly }],
+    },
+  };
+  assert.equal(canRewind(wakeTurn, { source: "original", running: false }), false);
+
+  const unmarkedNoticeOnly = {
+    id: 11,
+    prompt: noticeOnly,
+    status: "completed",
+    metadata: { messages: [{ role: "user", content: noticeOnly }] },
+  };
+  assert.equal(canRewind(unmarkedNoticeOnly, { source: "original", running: false }), false);
+});
+
+test("rewind restores the owner's text without notification blocks", () => {
+  const notice = "<agent-notification>\n<task-id>t1</task-id>\n<agent>writer</agent>\n<status>completed</status>\n<result>ok</result>\n</agent-notification>";
+  const turnWithNotice = {
+    id: 12,
+    prompt: `${notice}\n\nContinue with step 2`,
+    status: "completed",
+    metadata: {
+      wake_notices: [{ task_id: "t1", agent: "writer", status: "completed" }],
+      messages: [{ role: "user", content: `${notice}\n\nContinue with step 2` }],
+    },
+  };
+  assert.equal(canRewind(turnWithNotice, { source: "original", running: false }), true);
+  const draft = rewindDraft({ source: "original", turns: [turnWithNotice] }, turnWithNotice);
+  assert.equal(draft.text, "Continue with step 2");
+  assert.equal(draft.divider.cut_preview, "Continue with step 2");
+});

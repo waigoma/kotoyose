@@ -290,7 +290,7 @@ pub(super) fn resolve_turn(
             timeout_seconds: preset["timeout_seconds"]
                 .as_u64()
                 .unwrap_or(300)
-                .clamp(1, 3600),
+                .clamp(1, 86_400),
             fork_from: payload
                 .get("fork_from")
                 .cloned()

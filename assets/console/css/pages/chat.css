@@ -18,12 +18,21 @@
   min-height: 0;
 }
 
+.chat-layout[data-agents-open] {
+  grid-template-columns: 270px minmax(0, 1fr) 310px;
+}
+
 .chat-sidebar,
-.chat-stage {
+.chat-stage,
+.chat-agents-panel {
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+}
+
+.chat-agents-panel[hidden] {
+  display: none;
 }
 
 .chat-sidebar-head { flex: none; flex-wrap: wrap; }
@@ -96,6 +105,25 @@
 .chat-session-status.is-negative { color: var(--negative); }
 .chat-session-status.is-positive,
 .chat-session-status.is-ring-positive { color: var(--positive); }
+
+.chat-session-agents {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--page);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+.chat-session-agents.is-attention {
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+  color: var(--warning);
+}
 
 .chat-session-head .dot.ring-positive {
   animation: chat-dot-pulse 1.6s ease-in-out infinite;
@@ -1252,8 +1280,10 @@ details.chat-tool-row > .chat-tool-summary:hover {
 
 @media (max-width: 900px) {
   .main--chat { height: auto; max-height: none; }
-  .chat-layout { grid-template-columns: 1fr; }
+  .chat-layout,
+  .chat-layout[data-agents-open] { grid-template-columns: 1fr; }
   .chat-sidebar { max-height: 240px; }
+  .chat-agents-panel { max-height: 300px; }
   .chat-stage { min-height: 68vh; }
 }
 
@@ -1389,6 +1419,17 @@ details.chat-tool-row > .chat-tool-summary:hover {
     display: flex;
     position: fixed;
     inset: 0 auto 0 0;
+    width: min(340px, 86vw);
+    max-height: none;
+    z-index: 50;
+    background: var(--card);
+    box-shadow: 0 8px 32px rgb(0 0 0 / 30%);
+  }
+  .chat-agents-panel { display: none; }
+  .chat-agents-panel[data-drawer-open] {
+    display: flex;
+    position: fixed;
+    inset: 0 0 0 auto;
     width: min(340px, 86vw);
     max-height: none;
     z-index: 50;

@@ -29,6 +29,10 @@ pub struct TurnMeta {
     pub requested_pool: Option<String>,
     /// 委譲された子ターンか。委譲 MCP は子へ注入しない (深さ 1)。
     pub origin_child: bool,
+    /// 自動起動 (`wake`) や委譲 (`delegated`) で始まったターンの種別。通常の送信は `None`。
+    pub turn_origin: Option<&'static str>,
+    /// 自動起動のターンが運んだ通知の要約。
+    pub wake_notices: Option<serde_json::Value>,
 }
 
 /// 入力テキストから見積もったトークン数と MCP サーバー名。
@@ -67,6 +71,10 @@ struct PendingApproval {
 /// 一覧で返すターンの状態と再開位置。
 #[derive(Serialize)]
 pub struct TurnSummary {
+    /// ターンの起点 (`wake` / `delegated` / なし)。
+    pub turn_origin: Option<&'static str>,
+    /// 自動起動のターンが運んだ通知の要約。
+    pub wake_notices: Option<serde_json::Value>,
     pub turn_id: String,
     pub conversation_key: String,
     pub interaction_id: i64,
@@ -132,6 +140,8 @@ pub struct TurnOutcome {
     pub usage: Option<TurnUsage>,
     pub status: Status,
     pub error: Option<String>,
+    /// 実行期限のイベントに含まれる上限。preflight の時間切れでは空になる。
+    pub execution_limit_seconds: Option<u64>,
 }
 
 impl TurnOutcome {
@@ -166,17 +176,23 @@ impl TurnOutcome {
                         context_window,
                     });
                 }
-                TurnEvent::Done { .. } => end = Some((Status::Completed, None)),
-                TurnEvent::Error { message, .. } => end = Some((Status::Failed, Some(message))),
+                TurnEvent::Done { .. } => end = Some((Status::Completed, None, None)),
+                TurnEvent::Error { code, message, .. } => {
+                    let limit =
+                        kotoyose_runtime::RuntimeError::execution_limit_seconds(&code, &message);
+                    end = Some((Status::Failed, Some(message), limit));
+                }
                 _ => {}
             }
         }
-        let (status, error) = end.unwrap_or((Status::Failed, Some(MISSING_TERMINAL.into())));
+        let (status, error, execution_limit_seconds) =
+            end.unwrap_or((Status::Failed, Some(MISSING_TERMINAL.into()), None));
         Self {
             text,
             usage,
             status,
             error,
+            execution_limit_seconds,
         }
     }
 }
@@ -277,6 +293,30 @@ impl LiveTurn {
         TurnOutcome::from_events(events.await)
     }
 
+    /// 終端イベントまで待ち、状態とエラーだけを返す。イベント列は集めない。
+    pub async fn wait_terminal(&self) -> (Status, Option<String>) {
+        let mut updates = self.updates.subscribe();
+        loop {
+            {
+                let progress = self.progress.lock().unwrap();
+                if let Some(status) = progress.terminal {
+                    let error = progress.events.iter().rev().find_map(|event| match event {
+                        TurnEvent::Error { message, .. } => Some(message.clone()),
+                        _ => None,
+                    });
+                    return (status, error);
+                }
+            }
+            if updates.changed().await.is_err() {
+                let terminal = self.progress.lock().unwrap().terminal;
+                return match terminal {
+                    Some(status) => (status, None),
+                    None => (Status::Failed, Some(MISSING_TERMINAL.into())),
+                };
+            }
+        }
+    }
+
     /// 回答待ちとして一覧に残っている承認要求の ID。
     pub fn pending_approval_ids(&self) -> Vec<String> {
         self.progress
@@ -367,6 +407,8 @@ impl LiveTurn {
             .approvals
             .retain(|request| approvals.is_pending(&self.meta.owner, &request.request_id));
         TurnSummary {
+            turn_origin: self.meta.turn_origin,
+            wake_notices: self.meta.wake_notices.clone(),
             turn_id: self.turn_id.clone(),
             conversation_key: self.meta.conversation_key.clone(),
             interaction_id: self.meta.interaction_id,
@@ -407,15 +449,33 @@ pub struct TurnRegistry {
     approvals: Arc<ApprovalRegistry>,
     active: Arc<Mutex<HashSet<ConversationKey>>>,
     turns: Arc<Mutex<HashMap<String, Arc<LiveTurn>>>>,
+    last_wakes: Mutex<HashMap<ConversationKey, LastWake>>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct LastWake {
+    turn_id: String,
+    started_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl LastWake {
+    fn recent(&self) -> bool {
+        self.started_at >= chrono::Utc::now() - chrono::TimeDelta::minutes(10)
+    }
 }
 
 /// 会話の実行枠。破棄時に解放し、実行開始後はレジストリが保持する。
+#[derive(Clone)]
 pub struct ConversationLease {
+    _reservation: Arc<ReservedConversation>,
+}
+
+struct ReservedConversation {
     active: Arc<Mutex<HashSet<ConversationKey>>>,
     key: ConversationKey,
 }
 
-impl Drop for ConversationLease {
+impl Drop for ReservedConversation {
     fn drop(&mut self) {
         self.active.lock().unwrap().remove(&self.key);
     }
@@ -436,8 +496,10 @@ impl TurnRegistry {
             return Err(TurnBusy);
         }
         Ok(ConversationLease {
-            active: self.active.clone(),
-            key,
+            _reservation: Arc::new(ReservedConversation {
+                active: self.active.clone(),
+                key,
+            }),
         })
     }
 
@@ -466,6 +528,17 @@ impl TurnRegistry {
             .lock()
             .unwrap()
             .insert(turn.turn_id.clone(), turn.clone());
+        if turn.meta.turn_origin == Some("wake") {
+            let mut wakes = self.last_wakes.lock().unwrap();
+            wakes.retain(|_, wake| wake.recent());
+            wakes.insert(
+                (turn.meta.owner.clone(), turn.meta.conversation_key.clone()),
+                LastWake {
+                    turn_id: turn.turn_id.clone(),
+                    started_at: turn.started_at,
+                },
+            );
+        }
         let live = turn.clone();
         let registry = Arc::downgrade(&self.turns);
         tokio::spawn(async move {
@@ -523,15 +596,45 @@ impl TurnRegistry {
             .lock()
             .unwrap()
             .values()
-            .filter(|turn| turn.meta.owner == owner)
+            .filter(|turn| turn.meta.owner == owner && !turn.meta.origin_child)
             .map(|turn| turn.summary(&self.approvals))
             .collect();
         turns.sort_unstable_by_key(|turn| (turn.started_at, turn.turn_id.clone()));
         turns
     }
 
+    /// 指定の会話で実行中の親ターンを返す。
+    pub(crate) fn live_parent(&self, owner: &str, key: &str) -> Option<Arc<LiveTurn>> {
+        self.turns
+            .lock()
+            .unwrap()
+            .values()
+            .find(|turn| {
+                turn.meta.owner == owner
+                    && turn.meta.conversation_key == key
+                    && !turn.meta.origin_child
+                    && turn.progress.lock().unwrap().terminal.is_none()
+            })
+            .cloned()
+    }
+
+    /// ターンの再購読期限とは独立に、直近の自動起動を返す。
+    pub(crate) fn recent_wakes(&self, owner: &str) -> HashMap<String, LastWake> {
+        let mut wakes = self.last_wakes.lock().unwrap();
+        wakes.retain(|_, wake| wake.recent());
+        wakes
+            .iter()
+            .filter(|((name, _), _)| name == owner)
+            .map(|((_, key), wake)| (key.clone(), wake.clone()))
+            .collect()
+    }
+
     /// 会話の終了済みターンを保持期間を待たずに破棄する。実行中のターンは残す。
     pub(crate) fn forget_finished(&self, owner: &str, conversation_key: &str) {
+        self.last_wakes
+            .lock()
+            .unwrap()
+            .remove(&(owner.into(), conversation_key.into()));
         self.turns.lock().unwrap().retain(|_, turn| {
             turn.meta.owner != owner
                 || turn.meta.conversation_key != conversation_key
@@ -563,6 +666,17 @@ impl TurnRegistry {
                     tool_kind: pending.tool_kind.clone(),
                 })
         })
+    }
+
+    /// 会話キーで実行中のターンを探す。子の会話は `list` に出ないため、停止の検証に使う。テストからの観測用。
+    #[doc(hidden)]
+    pub fn find_by_conversation(&self, owner: &str, key: &str) -> Option<Arc<LiveTurn>> {
+        self.turns
+            .lock()
+            .unwrap()
+            .values()
+            .find(|turn| turn.meta.owner == owner && turn.meta.conversation_key == key)
+            .cloned()
     }
 
     pub(crate) fn get(&self, owner: &str, id: &str) -> Option<Arc<LiveTurn>> {
@@ -658,6 +772,8 @@ mod tests {
             context_breakdown: None,
             requested_pool: None,
             origin_child: false,
+            turn_origin: None,
+            wake_notices: None,
         }
     }
 

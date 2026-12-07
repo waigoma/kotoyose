@@ -40,6 +40,9 @@ pub enum TurnEvent {
         alias: String,
         status: String,
         summary: Option<String>,
+        /// 委譲した子の実行方式。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
         /// 委譲した子会話のキー。委譲以外の進捗では付かない。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         conversation_key: Option<String>,

@@ -108,7 +108,8 @@ pub(super) async fn prepare(
             "max_tokens is not supported by the current runtime contract",
         ));
     }
-    if body.messages.is_empty() {
+    // Wake は会話を予約してから通知だけで本文を組み立てられる。
+    if body.messages.is_empty() && !matches!(origin, TurnOrigin::Wake { .. }) {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
             "messages cannot be empty",
@@ -163,6 +164,7 @@ pub(super) async fn prepare(
     };
     let grants = super::chat_delegation::TurnGrants::new(state.delegation.clone());
     Ok(ExecutionContext {
+        default_timeout_seconds: None,
         received_at,
         state,
         policy,

@@ -1,3 +1,4 @@
+import { noticeDividerModel, stripNotices } from "./agent-notice.js";
 import { hasUserMessage } from "./rewind-model.js";
 // Tool timeline, approval card, and historical turn view components (pure view — never calls fetch directly).
 
@@ -11,6 +12,7 @@ import { renderMarkdown } from "../../components/markdown.js";
 import {
   finalizeToolEntryForTurnStatus,
   formatActivitySummary,
+  overlayAgentEntry,
   reconstructTextFromEvents,
 } from "./tool-event.js";
 import { TURN_STATUS, resolveHistoricalTurnStatus } from "./turn-status.js";
@@ -216,6 +218,43 @@ export function buildToolTimeline({ computeDiff = null, onActivityToggle = null 
       }
       if (changed) updateActivitySummary();
     },
+    syncAgents(agents) {
+      if (!Array.isArray(agents) || !agents.length) return false;
+      const byConv = new Map();
+      for (const agent of agents) {
+        if (agent?.conversation_id) byConv.set(agent.conversation_id, agent);
+      }
+      if (!byConv.size) return false;
+      let changed = false;
+      if (pendingLazyEntries) {
+        for (const [key, entry] of pendingLazyEntries) {
+          const agent = entry.conversationKey ? byConv.get(entry.conversationKey) : null;
+          if (!agent) continue;
+          const next = overlayAgentEntry(entry, agent);
+          if (next !== entry) {
+            pendingLazyEntries.set(key, next);
+            changed = true;
+          }
+        }
+      } else {
+        for (const [key, item] of items) {
+          const agent = item.entry.conversationKey ? byConv.get(item.entry.conversationKey) : null;
+          if (!agent) continue;
+          const next = overlayAgentEntry(item.entry, agent);
+          if (next !== item.entry) {
+            patchToolRow(item.node, item.entry, next, {
+              isOpen: openIds.has(key),
+              onToggle: handleRowToggle,
+              computeDiff,
+            });
+            item.entry = next;
+            changed = true;
+          }
+        }
+      }
+      if (changed) updateActivitySummary();
+      return changed;
+    },
     setHistorical(events, { lazy = false, turnStatus = null } = {}) {
       items.clear();
       openIds.clear();
@@ -348,14 +387,45 @@ function renderBubbleContent(turn, events) {
   return [renderMarkdown(responseText)];
 }
 
-export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = null, catalog = null } = {}) {
+export function buildNoticeDivider(model) {
+  if (!model) return null;
+  const toneClass = model.tone === "negative" ? " is-error" : "";
+  return el("div", { class: `chat-handoff-divider chat-notice-divider${toneClass}` },
+    el("div", { class: "chat-handoff-summary chat-handoff-summary--static" },
+      el("span", { class: "chat-handoff-label chat-notice-label" },
+        el("span", { class: "chat-notice-glyph", "aria-hidden": "true" }, "ⓘ"),
+        " ",
+        model.text)));
+}
+
+export function buildWakeStatusDivider(model) {
+  if (!model) return null;
+  const toneClass = model.isError ? " is-error" : " is-paused";
+  return el("div", {
+    class: `chat-handoff-divider chat-notice-divider chat-notice-divider--status${toneClass}`,
+    role: "status",
+  },
+    el("div", { class: "chat-handoff-summary chat-handoff-summary--static" },
+      el("span", { class: "chat-handoff-label chat-notice-label" },
+        el("span", { class: "chat-notice-glyph", "aria-hidden": "true" }, "ⓘ"),
+        " ",
+        model.text)));
+}
+
+export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = null, catalog = null, agents = null } = {}) {
   const nodes = [];
+  const divider = noticeDividerModel(turn);
+  if (divider) {
+    nodes.push(buildNoticeDivider(divider));
+  }
   if (hasUserMessage(turn)) {
+    const cleanPrompt = stripNotices(turn.prompt || "");
     nodes.push(el("article", { class: "chat-msg chat-msg--user" },
       el("div", { class: "chat-msg-bubble" },
-        el("div", { class: "chat-msg-text" }, turn.prompt || "Attachment"))));
+        el("div", { class: "chat-msg-text" }, cleanPrompt || "Attachment"))));
   }
 
+  let latestAgents = Array.isArray(agents) ? agents : null;
   let loadedEvents = false;
   let eventsBtn = null;
   const bubble = el("div", { class: "chat-msg-bubble" });
@@ -400,6 +470,7 @@ export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = 
     if (list.length) {
       const turnStatus = resolveHistoricalTurnStatus(turn, list);
       timeline.setHistorical(list, { lazy: !expand, turnStatus });
+      if (latestAgents) timeline.syncAgents(latestAgents);
       if (expand && timeline.hasContent()) {
         if (timeline.count() > 0) timeline.open(true);
         else timeline.openThinking();
@@ -476,6 +547,10 @@ export function renderHistoricalTurn(turn, { initialEvents = null, loadEvents = 
     if (!Array.isArray(items) || loadedEvents) return false;
     applyLoadedEvents(items, { expand: false });
     return true;
+  };
+  assistantNode.syncAgents = (nextAgents) => {
+    latestAgents = Array.isArray(nextAgents) ? nextAgents : null;
+    return timeline.syncAgents(latestAgents);
   };
 
   nodes.push(assistantNode);

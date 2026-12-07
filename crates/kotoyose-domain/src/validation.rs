@@ -7,6 +7,19 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+/// 非同期委譲の設定値が許容範囲に収まることを確かめる。
+fn validate_background(background: &BackgroundSettings) -> Result<(), DomainError> {
+    if background.auto_wake > 200 {
+        return Err(invalid("background.auto_wake: must be between 0 and 200"));
+    }
+    if !(1..=1440).contains(&background.timeout_minutes) {
+        return Err(invalid(
+            "background.timeout_minutes: must be between 1 and 1440",
+        ));
+    }
+    Ok(())
+}
+
 fn invalid(message: &str) -> DomainError {
     DomainError::Validation(message.into())
 }
@@ -266,6 +279,19 @@ pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> 
         )
     {
         validate_team_frame(config, frame)?;
+    }
+    for background in config
+        .aliases
+        .values()
+        .filter_map(|alias| alias.background.as_ref())
+        .chain(
+            config
+                .toolsets
+                .values()
+                .filter_map(|toolset| toolset.background.as_ref()),
+        )
+    {
+        validate_background(background)?;
     }
 
     if config

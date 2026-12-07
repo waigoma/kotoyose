@@ -97,6 +97,18 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/v1/chat/completions", post(chat::client))
         .route("/admin/chat/completions", post(chat::admin))
+        .route(
+            "/admin/chat/conversation-agents/{*conversation_key}",
+            get(crate::routes::chat_agents::conversation),
+        )
+        .route(
+            "/admin/chat/agents",
+            get(crate::routes::chat_agents::summary),
+        )
+        .route(
+            "/admin/chat/agents/{task_id}/cancel",
+            post(crate::routes::chat_agents::cancel),
+        )
         .route("/admin/chat/turns", get(crate::routes::turns::list))
         .route(
             "/admin/chat/turns/{turn_id}/events",

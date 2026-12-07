@@ -1,3 +1,4 @@
+import { stripNotices } from "./agent-notice.js";
 import { isInProgressInteraction } from "./turn-status.js";
 
 export const REWIND_CONFIRM_TITLE = "Rewind to before this message?";
@@ -7,9 +8,32 @@ export const REWIND_CONFIRM = `${REWIND_CONFIRM_TITLE} ${REWIND_CONFIRM_FORK} ${
 
 export const REWIND_LABEL = "Rewind to before this message";
 
+function hasUserContentInMessages(messages) {
+  if (!Array.isArray(messages)) return false;
+  return messages.some((message) => {
+    if (message?.role !== "user") return false;
+    if (typeof message.content === "string") {
+      return Boolean(stripNotices(message.content));
+    }
+    if (Array.isArray(message.content)) {
+      return message.content.some((part) => {
+        if (!part) return false;
+        if (part.type === "text") return Boolean(stripNotices(part.text));
+        return true;
+      });
+    }
+    return message.content === undefined;
+  });
+}
+
 export function hasUserMessage(turn) {
-  return Boolean(turn.prompt || turn.attachments?.length
-    || (Array.isArray(turn.metadata?.messages) && turn.metadata.messages.some((message) => message?.role === "user")));
+  if (!turn || typeof turn !== "object") return false;
+  if ((turn.turn_origin ?? turn.metadata?.turn_origin) === "wake") return false;
+  return Boolean(
+    stripNotices(turn.prompt)
+    || turn.attachments?.length
+    || hasUserContentInMessages(turn.metadata?.messages),
+  );
 }
 
 export function canRewind(turn, { running, source }) {
@@ -19,7 +43,7 @@ export function canRewind(turn, { running, source }) {
 export function rewindDraft({ source, provider, runtime, turns, inherited = [] }, turn) {
   const index = turns.findIndex(({ id }) => id === turn.id);
   if (index < 0) return null;
-  const text = turn.prompt ?? "";
+  const text = stripNotices(turn.prompt ?? "");
   const storedContent = Array.isArray(turn.metadata?.messages)
     ? turn.metadata.messages.findLast((message) => message?.role === "user")?.content : null;
   const images = Array.isArray(storedContent) ? storedContent.filter((part) => part?.type === "image_url") : [];

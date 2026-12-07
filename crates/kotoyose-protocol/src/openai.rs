@@ -436,6 +436,7 @@ pub fn turn_event_to_sse(
             summary,
             conversation_key,
             compose,
+            mode,
         } => {
             let mut frame = json!({
                 "object": "kotoyose.event",
@@ -446,6 +447,9 @@ pub fn turn_event_to_sse(
                 "summary": summary,
             });
             // 付かない進捗は従来のフレームのまま出す。
+            if let Some(mode) = mode {
+                frame["mode"] = json!(mode);
+            }
             if let Some(key) = conversation_key {
                 frame["conversation_key"] = json!(key);
             }

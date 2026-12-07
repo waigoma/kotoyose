@@ -286,9 +286,23 @@ pub(crate) async fn delete_admin_session(
     Query(query): Query<DetailQuery>,
 ) -> Result<Response, AppError> {
     let conversation_key = admin_conversation_key(key, uri);
-    let Ok(_lease) = state.turns.reserve(ADMIN_OWNER, &conversation_key) else {
+    let Ok(lease) = state.turns.reserve(ADMIN_OWNER, &conversation_key) else {
         return Ok(busy());
     };
+    let result = delete_reserved_session(&state, &conversation_key, &query).await;
+    drop(lease);
+    // 予約の保持中に終わった子の起床は見送られているので、解放後に確かめ直す。
+    state
+        .delegation
+        .try_wake(&state, ADMIN_OWNER, &conversation_key);
+    result
+}
+
+async fn delete_reserved_session(
+    state: &Arc<AppState>,
+    conversation_key: &str,
+    query: &DetailQuery,
+) -> Result<Response, AppError> {
     let selection = query.selection(SessionScope::All);
     let handoffs = if selection.runtime.is_some()
         || selection.provider.is_some()
@@ -296,23 +310,27 @@ pub(crate) async fn delete_admin_session(
     {
         state
             .sessions
-            .delete_session_selection_with_handoffs(&conversation_key, selection)
+            .delete_session_selection_with_handoffs(conversation_key, selection)
             .await?
             .1
     } else {
+        state
+            .delegation
+            .forget_conversation(state, ADMIN_OWNER, conversation_key)
+            .await?;
         let (keys, handoffs) = state
             .sessions
-            .delete_session_with_handoffs(&conversation_key)
+            .delete_session_with_handoffs(conversation_key)
             .await?;
         for key in keys {
             state.runtime.sessions.remove(&key);
         }
         // 削除した会話の保持中ターンを残すと、Console が存在しない interaction を取得しに行く。
-        state.turns.forget_finished(ADMIN_OWNER, &conversation_key);
+        state.turns.forget_finished(ADMIN_OWNER, conversation_key);
         handoffs
     };
     for record in handoffs {
-        super::handoff::remove_file(&state, &conversation_key, &record).await;
+        super::handoff::remove_file(state, conversation_key, &record).await;
     }
     Ok(StatusCode::NO_CONTENT.into_response())
 }

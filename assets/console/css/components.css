@@ -194,7 +194,8 @@
   background: var(--raised);
   color: var(--text-2);
 }
-.chip-delegated { flex: none; font-size: 11px; padding: 0 6px; line-height: 18px; }
+.chip-delegated,
+.chip-auto { flex: none; font-size: 11px; padding: 0 6px; line-height: 18px; }
 
 /* ── route page ───────────────────────────────────── */
 

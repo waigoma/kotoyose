@@ -94,3 +94,36 @@ test("Dashboard recent activity includes delegated turns and marks them", async 
     Object.assign(api, saved);
   }
 });
+
+test("Executions turn cards, Usage recent table, and Dashboard mark wake turns with Auto", async () => {
+  const { renderTurnCard } = await import("../assets/console/js/pages/executions/turns.js");
+  const { recentTable } = await import("../assets/console/js/pages/usage/recent.js");
+  const { renderDashboard } = await import("../assets/console/js/pages/dashboard/index.js");
+  const { el } = await import("../assets/console/js/core/dom.js");
+
+  const wakeTurn = { id: 10, model: "lead", status: "completed", prompt: "<agent-notification>...</agent-notification>", metadata: { turn_origin: "wake" } };
+  const normalTurn = { id: 11, model: "lead", status: "completed", prompt: "hi", metadata: {} };
+
+  const wakeCard = renderTurnCard(wakeTurn, 0, null, false, () => {}, () => true);
+  const normalCard = renderTurnCard(normalTurn, 1, null, false, () => {}, () => true);
+  assert.equal(wakeCard.all("span").filter((s) => s.className.includes("chip-auto") && s.textContent === "Auto").length, 1);
+  assert.equal(normalCard.all("span").filter((s) => s.className.includes("chip-auto")).length, 0);
+
+  const table = recentTable([wakeTurn, normalTurn]);
+  assert.equal(table.all("span").filter((s) => s.className.includes("chip-auto") && s.textContent === "Auto").length, 1);
+
+  const saved = { ...api };
+  api.interactions = async () => ({ items: [wakeTurn, normalTurn] });
+  for (const name of ["poolState", "connections", "secrets", "children", "componentsCatalog"]) {
+    api[name] = async () => ({});
+  }
+  try {
+    const main = el("main");
+    document.body.append(main);
+    await renderDashboard(main, { config: {}, counts: {} });
+    assert.equal(main.all("span").filter((s) => s.className.includes("chip-auto") && s.textContent === "Auto").length, 1);
+    main.remove();
+  } finally {
+    Object.assign(api, saved);
+  }
+});

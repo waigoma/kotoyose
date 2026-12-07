@@ -3,7 +3,7 @@
 use super::{AgentCall, ToolError, grants::Caller};
 use crate::routes::chat_combo::{combo_compose, expand, generic_no_members, insert_combo_alias};
 use kotoyose_domain::{
-    Alias, ConfigV2 as Config, Place, Placement, Surface, TeamFrame,
+    Alias, BackgroundSettings, ConfigV2 as Config, Place, Placement, Surface, TeamFrame,
     approval::alias_ceiling,
     delegation::{
         ComposeRequest, Target, alias_effort_choices, check_compose, client_targets, delegate_names,
@@ -103,6 +103,26 @@ pub(super) fn named_names(config: &Config, caller: &Caller) -> Vec<String> {
 /// 親の team frame。API キーは持たない。
 pub(super) fn team_of(config: &Config, caller: &Caller) -> Option<TeamFrame> {
     parent_alias(config, caller).and_then(|parent| parent.team)
+}
+
+/// 親の alias に設定された非同期実行の既定値。API キーは既定の設定を使う。
+pub(super) fn background_of(config: &Config, caller: &Caller) -> BackgroundSettings {
+    let Caller::Grant(grant) = caller else {
+        return BackgroundSettings::default();
+    };
+    super::wake::parent_background(
+        config,
+        &super::TurnSettings {
+            model: grant.parent_alias.clone(),
+            selection: grant
+                .parent_compose
+                .as_ref()
+                .map(|compose| serde_json::json!(compose)),
+            reasoning_effort: None,
+            cwd: None,
+            approvals: grant.approvals,
+        },
+    )
 }
 
 pub(super) fn resolve(

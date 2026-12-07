@@ -245,6 +245,9 @@ export const api = {
   bumpProviderDeclarationVersion: (id, payload) => request("POST", `/admin/provider-declarations/${enc(id)}/bump-version`, payload),
   deleteProviderDeclaration: (id) => request("DELETE", `/admin/provider-declarations/${enc(id)}`),
   decideChatApproval: (requestId, decision) => request("POST", `/admin/chat/approvals/${enc(requestId)}`, { decision }),
+  conversationAgents: (key) => request("GET", `/admin/chat/conversation-agents/${enc(key)}`),
+  agentsSummary: () => request("GET", "/admin/chat/agents"),
+  cancelAgent: (taskId) => request("POST", `/admin/chat/agents/${enc(taskId)}/cancel`),
   chatTurns: () => request("GET", "/admin/chat/turns"),
   attachTurn: (turnId, afterSeq = -1, signal = null) => {
     const seq = Number.isFinite(Number(afterSeq)) ? Number(afterSeq) : -1;
