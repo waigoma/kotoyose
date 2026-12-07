@@ -44,6 +44,7 @@ pub(super) async fn cache_result(
     cache.items.insert(name.into(), json!({
         "state": result["category"],
         "tool_count": if result["ok"] == true { result["tool_count"].clone() } else { Value::Null },
+        "tools": if result["ok"] == true { result["tool_details"].clone() } else { Value::Null },
         "checked_at": checked_at,
         "error": result.get("error"),
         "transport": mcp::transport(server),
@@ -59,7 +60,7 @@ async fn snapshot(state: &AppState) -> Value {
             .iter()
             .map(|(name, server)| {
                 (name, cache.items.get(name).cloned().unwrap_or_else(|| json!({
-            "state": "unknown", "tool_count": null, "checked_at": null, "error": null,
+            "state": "unknown", "tool_count": null, "tools": null, "checked_at": null, "error": null,
             "transport": mcp::transport(server),
         })))
             })

@@ -96,7 +96,7 @@ pub(super) async fn check_server(
                 ),
             };
             return Ok(Json(json!({
-                "ok": false, "category": category, "transport": transport, "tool_count": 0, "tools": [], "error": detail,
+                "ok": false, "category": category, "transport": transport, "tool_count": 0, "tools": [], "tool_details": [], "error": detail,
             })));
         }
     };
