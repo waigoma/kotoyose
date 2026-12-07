@@ -965,7 +965,6 @@ async fn masked_stdio_value_is_restored_when_execution_context_is_unchanged() {
 #[path = "mcp_admin/status.rs"]
 mod status;
 
-
 #[cfg(unix)]
 #[tokio::test]
 async fn status_overview_includes_cached_tools() {
