@@ -258,6 +258,7 @@ pub fn combination_alias(
         skills_mode: toolset.skills_mode,
         delegates: toolset.delegates.clone(),
         team: toolset.team.clone(),
+        background: toolset.background.clone(),
         approval_preset: Some(preset),
         surface: ApprovalPolicy::preset(preset).ceiling,
         approval: ApprovalMode::Auto,
