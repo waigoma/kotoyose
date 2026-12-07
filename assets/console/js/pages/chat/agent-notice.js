@@ -2,7 +2,9 @@
 
 import { wakeNotice } from "./agents-model.js";
 
-const NOTICE_BLOCK_RE = /<agent-notification>[\s\S]*?<\/agent-notification>/g;
+// The server only prepends notice blocks to a prompt, so only the contiguous leading run (after optional whitespace) counts.
+// A later `<agent-notification>` written by the owner (quoted or in a code fence) is ordinary text.
+const LEADING_NOTICES_RE = /^\s*(?:<agent-notification>[\s\S]*?<\/agent-notification>\s*)+/;
 const NOTICE_BLOCK_CAPTURE_RE = /<agent-notification>([\s\S]*?)<\/agent-notification>/g;
 
 function readTag(block, tag) {
@@ -10,25 +12,31 @@ function readTag(block, tag) {
   return match ? match[1].trim() : null;
 }
 
+function leadingNoticeBlocks(text) {
+  const match = LEADING_NOTICES_RE.exec(text);
+  return match ? match[0] : "";
+}
+
 /**
- * ユーザー発言に前置された `<agent-notification>…</agent-notification>` ブロックをすべて除き、
- * 残った本文前後の空行を詰める。
+ * ユーザー発言の先頭に前置された `<agent-notification>…</agent-notification>` ブロックの連なりだけを除き、
+ * 残った本文の先頭の空行と末尾の改行を詰める。本文中の後続のブロックはそのまま残す。
  */
 export function stripNotices(text) {
   if (typeof text !== "string" || !text) return "";
-  if (!text.includes("<agent-notification>")) return text;
+  const lead = leadingNoticeBlocks(text);
+  if (!lead) return text;
   const stripped = text
-    .replace(NOTICE_BLOCK_RE, "")
-    .replace(/(?:\r?\n){3,}/g, "\n\n")
+    .slice(lead.length)
     .replace(/^(?:[ \t]*\r?\n)+/, "")
     .replace(/(?:\r?\n[ \t]*)+$/, "");
   return stripped.trim() === "" ? "" : stripped;
 }
 
 function parseNoticeBlocks(text) {
-  if (typeof text !== "string" || !text.includes("<agent-notification>")) return [];
+  const lead = leadingNoticeBlocks(typeof text === "string" ? text : "");
+  if (!lead) return [];
   const list = [];
-  for (const match of text.matchAll(NOTICE_BLOCK_CAPTURE_RE)) {
+  for (const match of lead.matchAll(NOTICE_BLOCK_CAPTURE_RE)) {
     const block = match[1];
     list.push({
       task_id: readTag(block, "task-id"),

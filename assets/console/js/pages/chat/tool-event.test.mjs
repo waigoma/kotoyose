@@ -22,6 +22,7 @@ import {
   markTextBlockStart,
   mergeToolEntry,
   normalizeToolEvent,
+  overlayAgentEntry,
   reconstructTextFromEvents,
   resolveToolKind,
   shouldShowKindBadge,
@@ -378,4 +379,27 @@ test("a sync subagent row is stopped with its parent turn", () => {
   }));
   assert.equal(finalizeToolEntryForTurnStatus(legacyRow, TURN_STATUS.STOPPED).status, "stopped");
   assert.equal(finalizeToolEntryForTurnStatus(legacyRow, TURN_STATUS.FAILED).status, "stopped");
+});
+
+test("overlayAgentEntry restores the pre-overlay summary once the agent leaves running", () => {
+  const base = mergeToolEntry({}, normalizeToolEvent({
+    kind: "subagent_progress", id: "delegate:overlay", alias: "writer",
+    summary: "Starting", status: "in_progress", conversation_key: "overlay",
+  }));
+  const running = overlayAgentEntry(base, {
+    conversation_id: "overlay", status: "running", tool: { title: "Bash", status: "in_progress" },
+  });
+  assert.equal(running.summary, "Bash — running");
+
+  const completed = overlayAgentEntry(running, { conversation_id: "overlay", status: "completed" });
+  assert.equal(completed.status, "completed");
+  assert.equal(completed.summary, "Starting", "the stale tool line must not survive completion");
+
+  const failed = overlayAgentEntry(running, { conversation_id: "overlay", status: "failed", error: "boom" });
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.summary, "boom");
+
+  const cancelled = overlayAgentEntry(running, { conversation_id: "overlay", status: "cancelled" });
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.summary, "Starting");
 });

@@ -886,6 +886,17 @@ test("toolset_editor_saves_background_settings", async () => {
   assert.equal(Object.hasOwn(puts[1][1], "background"), false);
 });
 
+test("toolset_editor_round_trip_keeps_a_legacy_toolset_without_background", async () => {
+  const puts = [];
+  api.putToolset = async (...args) => puts.push(args);
+  await mount(renderToolsets, { toolsets: { dev: {} } }, ["dev"]);
+  assert.equal(control("Auto-wake turns").value, "");
+  assert.equal(control("Child timeout (minutes)").value, "");
+  await submit();
+  assert.equal(puts.length, 1);
+  assert.equal(Object.hasOwn(puts[0][1], "background"), false, "an untouched legacy toolset must not gain a background key");
+});
+
 test("model_editor_saves_cost", async () => {
   const puts = [];
   api.putModel = async (...args) => puts.push(args);

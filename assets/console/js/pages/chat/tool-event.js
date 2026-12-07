@@ -324,7 +324,9 @@ export function overlayAgentEntry(entry, agent) {
   const nextStatus = typeof agent.status === "string" && agent.status.trim()
     ? agent.status.trim().toLowerCase()
     : entry.status;
-  let nextSummary = entry.summary ?? null;
+  // The summary the row had before any overlay; later polls restore it instead of keeping a stale tool line.
+  const baseSummary = Object.hasOwn(entry, "agentBaseSummary") ? entry.agentBaseSummary : (entry.summary ?? null);
+  let nextSummary = baseSummary;
   if (nextStatus === "running" && agent.tool && typeof agent.tool === "object") {
     const toolTitle = typeof agent.tool.title === "string" && agent.tool.title.trim()
       ? agent.tool.title.trim()
@@ -342,6 +344,7 @@ export function overlayAgentEntry(entry, agent) {
     ...entry,
     status: effectiveStatus,
     summary: nextSummary,
+    agentBaseSummary: baseSummary,
   };
 }
 

@@ -115,10 +115,12 @@ export class FakeElement {
     this.parent = null;
   }
 
+  // Browser semantics: inserting a node before itself is a no-op (it stays where it is).
   before(...items) {
     const parent = this.parent;
     if (!parent) return;
     for (const item of items) {
+      if (item === this) continue;
       const child = item instanceof FakeElement ? item : textNode(item);
       if (child.parent) child.parent.children = child.parent.children.filter((node) => node !== child);
       child.parent = parent;
@@ -126,11 +128,27 @@ export class FakeElement {
     }
   }
 
+  // replaceWith(this, ...) keeps this node in place: items before it go in front, items after it go behind it.
   replaceWith(...items) {
     const parent = this.parent;
     if (!parent) return;
-    this.before(...items);
-    this.remove();
+    const selfAt = items.indexOf(this);
+    if (selfAt < 0) {
+      this.before(...items);
+      this.remove();
+      return;
+    }
+    this.before(...items.slice(0, selfAt));
+    const following = items.slice(selfAt + 1);
+    const next = parent.children[parent.children.indexOf(this) + 1] ?? null;
+    for (const item of following) {
+      if (item === this) continue;
+      const child = item instanceof FakeElement ? item : textNode(item);
+      if (child.parent) child.parent.children = child.parent.children.filter((node) => node !== child);
+      child.parent = parent;
+      const at = next ? parent.children.indexOf(next) : parent.children.length;
+      parent.children.splice(at, 0, child);
+    }
   }
 
   contains(node) {

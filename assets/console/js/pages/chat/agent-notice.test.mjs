@@ -99,3 +99,30 @@ test("the divider names one or several finished agents", () => {
   assert.equal(errored.isError, true);
   assert.match(errored.text, /Alias missing/);
 });
+
+test("an owner message that quotes a notification later in its text keeps it verbatim", () => {
+  const quoted = noticeXml("t9", "writer", "completed", "quoted");
+  const message = `Here is the format I want:\n\n\`\`\`xml\n${quoted}\n\`\`\`\n\n> ${quoted}`;
+  assert.equal(stripNotices(message), message);
+  assert.equal(noticeDividerModel({ prompt: message }), null);
+  assert.equal(noticeDividerModel({ prompt: `Example:\n\`\`\`\n${quoted}\n\`\`\`` }), null);
+});
+
+test("only the leading notification blocks are stripped and parsed", () => {
+  const leading = noticeXml("t1", "writer", "completed");
+  const quoted = noticeXml("t2", "reviewer", "failed", "boom");
+  const prompt = `${leading}\n\nReview this snippet:\n\n\`\`\`\n${quoted}\n\`\`\``;
+  assert.equal(stripNotices(prompt), `Review this snippet:\n\n\`\`\`\n${quoted}\n\`\`\``);
+  assert.deepEqual(noticeDividerModel({ prompt }), {
+    text: "Sent with result from writer",
+    wake: false,
+    count: 1,
+    tone: "neutral",
+  });
+});
+
+test("leading whitespace before the notification blocks is allowed", () => {
+  const leading = noticeXml("t1", "writer", "completed");
+  assert.equal(stripNotices(`  \n${leading}\n\nHi`), "Hi");
+  assert.equal(noticeDividerModel({ prompt: `\n\n${leading}\n\nHi` }).text, "Sent with result from writer");
+});
