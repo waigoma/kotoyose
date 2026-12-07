@@ -87,7 +87,13 @@ export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, k
       })),
     ];
     const secret = valueKinds
-      ? pickerButton({ label: "Secret", value: current, options: secretOptions, onChange: changed })
+      ? pickerButton({
+        label: "Secret", value: current, options: secretOptions,
+        onChange() {
+          sync();
+          changed();
+        },
+      })
       : selectInput(current, secretOptions, { "aria-label": "Secret" });
     const prefix = prefixes
       ? selectInput(scheme ? scheme[1] : "", PREFIX_CHOICES, { "aria-label": "Prefix" })
@@ -116,9 +122,11 @@ export function kvEditor({ value = {}, secretNames = [], secretKeyHint = null, k
         || !looksSecret(secretKeyHint, keyInput.value.trim());
       if (sends) {
         const text = direct.value || (keepsMasked ? MASKED_VALUE : "");
-        const preview = secretMode ? `${prefix.value ? `${prefix.value} ` : ""}${PREVIEW_MASK}`
-          : text === MASKED_VALUE ? PREVIEW_MASK : text;
-        sends.textContent = `Sends: ${keyInput.value.trim()}: ${preview}`;
+        const preview = secretMode
+          ? [prefix.value, PREVIEW_MASK].filter(Boolean).join(" ")
+          : (masked && text) || text === MASKED_VALUE ? PREVIEW_MASK : text;
+        const valuePreview = secretMode && !secret.value ? "" : preview;
+        sends.textContent = `Sends: ${keyInput.value.trim()}:${valuePreview ? ` ${valuePreview}` : ""}`;
       }
     };
     const row = {

@@ -181,12 +181,16 @@ test("kv value kinds read the same strings", () => {
   assert.deepEqual(literal.read(), { Authorization: "Bearer abc" });
 });
 
-test("kv value kind toggling keeps the secret", () => {
+test("kv value kind toggling keeps the secret and dispatches input", async () => {
   const value = { Authorization: "Bearer secret:GH" };
   const editor = kvEditor({ value, secretNames: ["GH"], prefixes: true, valueKinds: true });
   const [row] = rowsOf(editor);
-  kindButton(row, "Text").fire("click");
-  kindButton(row, "Secret").fire("click");
+  const inputs = [];
+  editor.node.addEventListener("input", () => inputs.push(editor.read()));
+  await kindButton(row, "Text").click();
+  assert.deepEqual(inputs, [{ Authorization: "" }]);
+  await kindButton(row, "Secret").click();
+  assert.deepEqual(inputs, [{ Authorization: "" }, value]);
   assert.deepEqual(editor.read(), value);
 });
 
@@ -197,6 +201,38 @@ test("kv keeps masked values", () => {
   assert.equal(controls(row).value.getAttribute("placeholder"), "hidden — leave to keep");
   assert.deepEqual(editor.read(), value);
   assert.equal(sends(row).textContent, "Sends: X-Key: ••••••••");
+});
+
+test("kv sends preview masks a replacement for a masked value", () => {
+  const editor = kvEditor({ value: { "X-Key": "***" }, prefixes: true, valueKinds: true });
+  const [row] = rowsOf(editor);
+  const { value } = controls(row);
+  value.value = "new-key-value";
+  value.fire("input");
+  assert.equal(sends(row).textContent, "Sends: X-Key: ••••••••");
+  assert.ok(!editor.node.textContent.includes("new-key-value"));
+  assert.deepEqual(editor.read(), { "X-Key": "new-key-value" });
+});
+
+test("kv sends preview shows an empty value until a secret is picked and the pick dispatches input", async () => {
+  const { body } = installFakeDom();
+  const editor = kvEditor({
+    value: { Authorization: "" }, secretNames: ["GH"], prefixes: true, valueKinds: true,
+  });
+  body.append(editor.node);
+  const [row] = rowsOf(editor);
+  await kindButton(row, "Secret").click();
+  assert.deepEqual(editor.read(), { Authorization: "" });
+  assert.equal(sends(row).textContent, "Sends: Authorization:");
+
+  const inputs = [];
+  editor.node.addEventListener("input", () => inputs.push(editor.read()));
+  const picker = row.all("button").find((button) => button.className === "btn picker-button");
+  await picker.click();
+  await kindButton(body, "GH").click();
+  assert.deepEqual(editor.read(), { Authorization: "Bearer secret:GH" });
+  assert.deepEqual(inputs, [{ Authorization: "Bearer secret:GH" }]);
+  assert.equal(sends(row).textContent, "Sends: Authorization: Bearer ••••••••");
 });
 
 test("kv sends preview masks secrets", () => {
