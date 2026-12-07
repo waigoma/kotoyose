@@ -107,6 +107,10 @@ const CONSOLE_MODULES: &[(&str, &str)] = &[
         include_str!("../../assets/console/js/core/format.js"),
     ),
     (
+        "/js/console/core/tag-view.js",
+        include_str!("../../assets/console/js/core/tag-view.js"),
+    ),
+    (
         "/js/console/components/badge.js",
         include_str!("../../assets/console/js/components/badge.js"),
     ),
@@ -137,6 +141,10 @@ const CONSOLE_MODULES: &[(&str, &str)] = &[
     (
         "/js/console/components/page.js",
         include_str!("../../assets/console/js/components/page.js"),
+    ),
+    (
+        "/js/console/components/settings-parts.js",
+        include_str!("../../assets/console/js/components/settings-parts.js"),
     ),
 ];
 

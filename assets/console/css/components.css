@@ -1213,6 +1213,13 @@ p.card-body.muted {
 .kv-editor-wrap { display: flex; flex-direction: column; gap: 8px; }
 .kv-row--secret { grid-template-columns: minmax(0, 1fr) 104px minmax(0, 1.4fr) auto; }
 .kv-row--secret > .kv-hint { grid-column: 1 / -1; color: var(--warning); }
+.kv-sends {
+  grid-column: 1 / -1;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 .code-editor {
   min-height: 240px;
   line-height: 20px;
