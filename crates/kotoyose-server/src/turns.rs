@@ -293,6 +293,30 @@ impl LiveTurn {
         TurnOutcome::from_events(events.await)
     }
 
+    /// 終端イベントまで待ち、状態とエラーだけを返す。イベント列は集めない。
+    pub async fn wait_terminal(&self) -> (Status, Option<String>) {
+        let mut updates = self.updates.subscribe();
+        loop {
+            {
+                let progress = self.progress.lock().unwrap();
+                if let Some(status) = progress.terminal {
+                    let error = progress.events.iter().rev().find_map(|event| match event {
+                        TurnEvent::Error { message, .. } => Some(message.clone()),
+                        _ => None,
+                    });
+                    return (status, error);
+                }
+            }
+            if updates.changed().await.is_err() {
+                let terminal = self.progress.lock().unwrap().terminal;
+                return match terminal {
+                    Some(status) => (status, None),
+                    None => (Status::Failed, Some(MISSING_TERMINAL.into())),
+                };
+            }
+        }
+    }
+
     /// 回答待ちとして一覧に残っている承認要求の ID。
     pub fn pending_approval_ids(&self) -> Vec<String> {
         self.progress
@@ -644,7 +668,8 @@ impl TurnRegistry {
         })
     }
 
-    /// 会話キーで実行中のターンを探す。子の会話は `list` に出ないため、停止の検証に使う。
+    /// 会話キーで実行中のターンを探す。子の会話は `list` に出ないため、停止の検証に使う。テストからの観測用。
+    #[doc(hidden)]
     pub fn find_by_conversation(&self, owner: &str, key: &str) -> Option<Arc<LiveTurn>> {
         self.turns
             .lock()

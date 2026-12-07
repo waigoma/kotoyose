@@ -177,7 +177,8 @@ impl Delegation {
         }
     }
 
-    /// すでに結果が知られた子を配送対象から外す。
+    /// すでに結果が知られた子を配送対象から外す。テストからの観測用。
+    #[doc(hidden)]
     pub async fn suppress(&self, task_id: &str) {
         self.suppress_in(None, task_id).await;
     }
@@ -257,7 +258,8 @@ impl Delegation {
         true
     }
 
-    /// 自動起床が保留中かを返す。
+    /// 自動起床が保留中かを返す。テストからの観測用。
+    #[doc(hidden)]
     pub fn is_held(&self, owner: &str, key: &str) -> bool {
         self.notices
             .lock()
@@ -309,8 +311,8 @@ impl Delegation {
         taken: Vec<Notice>,
         lease: Option<ConversationLease>,
     ) {
-        let outcome = turn.wait_end().await;
-        if matches!(outcome.status, Status::Completed) {
+        let (status, error) = turn.wait_terminal().await;
+        if matches!(status, Status::Completed) {
             if !taken.is_empty() {
                 self.mark_delivered(
                     &taken
@@ -322,9 +324,11 @@ impl Delegation {
             }
             drop(lease);
         } else {
+            // オーナーが止めたターンは失敗ではない。通知は次の送信まで保留に戻す。
+            let owner_stopped = turn.stopped_at.get().is_some();
             let restored = self.restore_notices(&(owner.into(), key.into()), taken, true);
-            if restored {
-                let reason = outcome.error.as_deref().unwrap_or("Parent turn failed.");
+            if restored && !owner_stopped {
+                let reason = error.as_deref().unwrap_or("Parent turn failed.");
                 self.record_wake_error(owner, key, reason.into());
                 drop(lease);
                 super::merge_child_metadata(
@@ -339,6 +343,8 @@ impl Delegation {
         }
         if self.should_wake(owner, key) {
             self.try_wake(state, owner, key);
+        } else if state.turns.live_parent(owner, key).is_none() {
+            self.prune_wake(owner, key);
         }
     }
 }

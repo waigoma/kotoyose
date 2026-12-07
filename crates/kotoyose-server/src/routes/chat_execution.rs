@@ -184,7 +184,27 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
     }
 }
 
+/// 管理者の親の送信が起動前に失敗したら、予約の解放後に起床対象を確かめ直す。
+/// 予約の保持中に終わった子の起床は `Busy` で見送られているため。
 async fn admit(
+    execution: ExecutionContext,
+    candidates: Candidates,
+    lease: Option<crate::turns::ConversationLease>,
+) -> Result<Launched, StartFailure> {
+    let recheck = (execution.owner == crate::ADMIN_OWNER
+        && !execution.origin.is_child()
+        && !matches!(execution.origin, TurnOrigin::Wake { .. }))
+    .then(|| (execution.state.clone(), execution.conversation()));
+    let result = admit_reserving(execution, candidates, lease).await;
+    if let (Err(failure), Some((state, key))) = (&result, recheck)
+        && !matches!(failure, StartFailure::Busy)
+    {
+        state.delegation.try_wake(&state, crate::ADMIN_OWNER, &key);
+    }
+    result
+}
+
+async fn admit_reserving(
     mut execution: ExecutionContext,
     mut candidates: Candidates,
     lease: Option<crate::turns::ConversationLease>,

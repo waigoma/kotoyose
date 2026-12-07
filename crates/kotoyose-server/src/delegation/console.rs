@@ -209,12 +209,19 @@ impl Delegation {
     }
 }
 
+/// 子の表示名。記録した名前がなければモデル名で補う。
+pub(super) fn recorded_label(record: &InteractionRecord) -> &str {
+    record.metadata["delegation_label"]
+        .as_str()
+        .unwrap_or(&record.model)
+}
+
 /// 台帳の保持期間が過ぎた子の表示を interaction から復元する。
 fn recorded_row(record: &InteractionRecord) -> Value {
     let snapshot = snapshot_from_record(record);
     json!({
         "task_id": snapshot["task_id"], "conversation_id": snapshot["conversation_id"],
-        "label": record.metadata["delegation_label"].as_str().unwrap_or(&record.model),
+        "label": recorded_label(record),
         "compose": record.metadata["delegation_compose"],
         "status": if record.status == "in_progress" { json!("running") } else { snapshot["status"].clone() },
         "started_at": record.received_at, "ended_at": record.completed_at, "tool": null,

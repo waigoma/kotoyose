@@ -57,7 +57,7 @@ impl SessionRepository {
         if let Some(pool) = self.storage().postgres() {
             let row: Option<(Value,)> = sqlx::query_as(
                 "SELECT to_jsonb(i) FROM kotoyose.interactions i
-                 WHERE deleted_at IS NULL AND metadata->'delegation_task_id' = to_jsonb($1::text)
+                 WHERE deleted_at IS NULL AND metadata->>'delegation_task_id' = $1
                  ORDER BY received_at DESC, id DESC LIMIT 1",
             )
             .bind(task_id)
@@ -233,7 +233,7 @@ impl SessionRepository {
         if let Some(pool) = self.storage().postgres() {
             Ok(sqlx::query(
                 "UPDATE kotoyose.interactions SET metadata = metadata || $3
-                 WHERE api_key_name = $1 AND metadata->'parent_conversation_key' = to_jsonb($2::text)
+                 WHERE api_key_name = $1 AND metadata->>'parent_conversation_key' = $2
                    AND metadata->>'delegation_scope' = 'grant' AND metadata->>'agent_origin' = 'subagent'
                    AND NOT (metadata ? 'delivered_at')",
             )
@@ -264,7 +264,7 @@ impl SessionRepository {
         if let Some(pool) = self.storage().postgres() {
             let rows: Vec<(Value,)> = sqlx::query_as(
                 "SELECT to_jsonb(i) FROM kotoyose.interactions i
-                 WHERE api_key_name = $1 AND metadata->'parent_conversation_key' = to_jsonb($2::text)
+                 WHERE api_key_name = $1 AND metadata->>'parent_conversation_key' = $2
                    AND metadata->>'delegation_scope' = 'grant' AND deleted_at IS NULL
                    AND jsonb_typeof(metadata->'delegation_task_id') = 'string'
                  ORDER BY received_at DESC, id DESC LIMIT $3",

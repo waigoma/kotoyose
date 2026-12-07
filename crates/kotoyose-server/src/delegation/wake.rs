@@ -126,6 +126,27 @@ impl Delegation {
             .error = Some(error);
     }
 
+    /// 何も保留せず失敗も残さない会話の設定を忘れる。次の起床は保存済みの行から読む。
+    pub(super) fn prune_wake(&self, owner: &str, key: &str) {
+        let conversation = (owner.into(), key.into());
+        if self
+            .notices
+            .lock()
+            .unwrap()
+            .pending
+            .contains_key(&conversation)
+        {
+            return;
+        }
+        let mut wakes = self.wakes.lock().unwrap();
+        if wakes
+            .get(&conversation)
+            .is_some_and(|wake| wake.error.is_none() && !wake.chain_stopped)
+        {
+            wakes.remove(&conversation);
+        }
+    }
+
     /// 管理者の会話に起床対象があれば、デタッチ起動を試みる。
     pub fn try_wake(
         self: &Arc<Self>,
@@ -261,6 +282,42 @@ pub(super) fn settings_from_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn settings() -> TurnSettings {
+        TurnSettings {
+            model: "boss".into(),
+            selection: None,
+            reasoning_effort: None,
+            cwd: None,
+            approvals: false,
+        }
+    }
+
+    #[test]
+    fn an_idle_conversation_keeps_no_wake_entry() {
+        let delegation = Delegation::default();
+        let notice = |id: &str| crate::delegation::Notice {
+            task_id: id.into(),
+            label: "worker".into(),
+            conversation_id: "child".into(),
+            status: crate::delegation::TaskStatus::Completed,
+            text: String::new(),
+            error: None,
+            worktree: None,
+            wake: true,
+        };
+        delegation.parent_started("admin", "idle", settings(), 0);
+        delegation.prune_wake("admin", "idle");
+        assert!(delegation.wakes.lock().unwrap().is_empty());
+
+        delegation.parent_started("admin", "pending", settings(), 0);
+        delegation.notify("admin", "pending", notice("a"));
+        delegation.prune_wake("admin", "pending");
+        delegation.parent_started("admin", "failed", settings(), 0);
+        delegation.record_wake_error("admin", "failed", "boom".into());
+        delegation.prune_wake("admin", "failed");
+        assert_eq!(delegation.wakes.lock().unwrap().len(), 2);
+    }
 
     #[test]
     fn compose_parent_honours_its_toolset_background() {

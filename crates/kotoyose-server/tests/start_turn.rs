@@ -504,12 +504,12 @@ async fn a_failed_parent_turn_puts_the_notices_back() {
         .aliases
         .get_mut("fast")
         .unwrap()
-        .model = "slow-start".into();
-    let turn = start_turn(state.clone(), start("failed", TurnOrigin::Direct))
+        .model = "fail-wake".into();
+    start_turn(state.clone(), start("failed", TurnOrigin::Direct))
         .await
-        .unwrap();
-    assert!(state.turns.cancel(&turn.turn_id));
-    turn.wait_end().await;
+        .unwrap()
+        .wait_end()
+        .await;
     eventually(|| async { metadata(&state, "failed").await.get("wake_error").is_some() }).await;
     assert!(state.delegation.is_held("admin", "failed"));
     assert_eq!(
@@ -525,6 +525,68 @@ async fn a_failed_parent_turn_puts_the_notices_back() {
             .await
             .get("delivered_at")
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_owner_stop_holds_the_notices_without_a_wake_error() {
+    let state = state();
+    queued_child(&state, "owner-stop").await;
+    state
+        .config
+        .write()
+        .await
+        .aliases
+        .get_mut("fast")
+        .unwrap()
+        .model = "slow-start".into();
+    let turn = start_turn(state.clone(), start("owner-stop", TurnOrigin::Direct))
+        .await
+        .unwrap();
+    assert!(state.turns.cancel(&turn.turn_id));
+    turn.wait_end().await;
+    eventually(|| async { state.delegation.is_held("admin", "owner-stop") }).await;
+    eventually(|| async { state.turns.reserve("admin", "owner-stop").is_ok() }).await;
+    assert_eq!(
+        state.delegation.wake_status("admin", "owner-stop"),
+        (false, None)
+    );
+    assert!(
+        metadata(&state, "owner-stop")
+            .await
+            .get("wake_error")
+            .is_none()
+    );
+    assert_eq!(
+        state
+            .delegation
+            .take_notices("admin", "owner-stop")
+            .commit()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_send_that_fails_before_launch_rechecks_the_wake() {
+    let state = state();
+    send(&state, "recheck").await;
+    enqueue(&state, "recheck", "late");
+    let mut request = start("recheck", TurnOrigin::Direct);
+    request.body.cwd = Some("/not-an-allowed-test-directory".into());
+    assert_eq!(
+        start_turn(state.clone(), request)
+            .await
+            .err()
+            .unwrap()
+            .status
+            .as_u16(),
+        403
+    );
+    wait_for_chain(&state, "recheck", 1).await;
+    assert_eq!(
+        latest_metadata(&state, "recheck").await["wake_notices"][0]["task_id"],
+        "late"
     );
 }
 

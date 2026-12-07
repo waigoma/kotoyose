@@ -209,7 +209,7 @@ fn notice_from_record(row: &InteractionRecord, id: &str) -> Notice {
     let error = snapshot["error"].as_str().map(str::to_owned);
     Notice {
         task_id: id.into(),
-        label: row.model.clone(),
+        label: super::console::recorded_label(row).to_owned(),
         conversation_id: row.conversation_key.clone().unwrap_or_default(),
         status,
         text: snapshot["text"].as_str().unwrap_or_default().into(),
@@ -342,6 +342,21 @@ aliases:
             .unwrap()
             .unwrap();
         assert_eq!(latest.id, row.id);
+    }
+
+    #[test]
+    fn a_recovered_notice_keeps_the_recorded_agent_label() {
+        let row = InteractionRecord {
+            model: "adhoc:test".into(),
+            metadata: serde_json::json!({"delegation_label": "reader"}),
+            ..Default::default()
+        };
+        assert_eq!(notice_from_record(&row, "task").label, "reader");
+        let unlabeled = InteractionRecord {
+            model: "adhoc:test".into(),
+            ..Default::default()
+        };
+        assert_eq!(notice_from_record(&unlabeled, "task").label, "adhoc:test");
     }
 
     #[test]

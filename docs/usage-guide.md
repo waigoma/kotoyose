@@ -571,7 +571,7 @@ alias に `delegates` か `team` があると、デタッチ実行 (Console の 
 - オーナーの発言なしに続けて起こす回数は、既定で 30 回です。上限に達すると起こさず、通知は次の送信に添えます。会話に出る区切りの行で返信を促します。
 - 親の turn が失敗するなどで起こせなかったときも、通知は渡さないまま残し、次の送信に添えます。理由は区切りの行に出ます。
 
-`background` で、親の toolset (または flat な alias) ごとに調整できます。`compose` の子は toolset の値を引き継ぎます。flat な alias の `background` は YAML だけで編集し、Toolsets の編集画面には出ます。
+`background` で、親の toolset (または flat な alias) ごとに調整できます。`compose` の子は toolset の値を引き継ぎます。flat な alias の `background` は YAML だけで編集します。toolset の `background` は Toolsets の編集画面に出ます。
 
 ```yaml
 toolsets:

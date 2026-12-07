@@ -46,7 +46,7 @@ impl Tool {
                 "Give a task to an agent and wait for its answer. Name an agent with alias, or compose one with compose."
             }
             Self::StartAgent => {
-                "Give a task to an agent without waiting. The agent belongs to this conversation and keeps running after your turn ends; when it finishes you are woken with its result. Runs up to 60 minutes by default. Returns a task_id; agent_status reads the state."
+                "Give a task to an agent without waiting. The agent belongs to this conversation and keeps running after your turn ends; in a Console conversation you are woken with its result when it finishes; otherwise read it with agent_status. The run limit is the toolset's background.timeout_minutes (60 if unset). Returns a task_id; agent_status reads the state."
             }
             Self::AgentStatus => "Read the state and result of an agent started with start_agent.",
             Self::CancelAgent => "Cancel a running agent and return its final state.",
