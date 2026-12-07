@@ -5,7 +5,7 @@
 
 import { encodeSegment } from "../core/api.js";
 import { append, el } from "../core/dom.js";
-import { distinctTags, filterByTags, groupByTag, searchNames, sortNames, tagColor, UNTAGGED } from "../core/tag-view.js";
+import { distinctTags, groupByTag, searchNames, sortNames, tagColor, UNTAGGED } from "../core/tag-view.js";
 import { card } from "./card.js";
 import { deleteControl } from "./confirm.js";
 import { NEW, field, textInput, validateName } from "./form.js";
@@ -55,7 +55,7 @@ export function entityHash(route, name) {
  * @param {(value: object) => string} [options.groupBy] section label for each list entry
  * @param {string} options.emptyText
  * @param {boolean} [options.emptyAction] offer the create link in the empty state
- * @param {(name: string, value: object) => object} [options.row] row options including optional aside and dot for compact rows
+ * @param {(name: string, value: object) => object} [options.row] row options including optional aside, dot, and tooltipExtra (a promise of additional tooltip text) for compact rows
  * @param {Array<Node|null>} [options.notices] between the header and the list
  * @param {string|null} [options.tagKind] group entries by tags of this kind
  * @param {Record<string, string[]>|null} [options.tagsByName] those tags by entry name (null when they did not load)
@@ -92,6 +92,11 @@ export async function entityPage(main, context, options) {
     const props = { title: name, ...row(name, items[name] || {}), href: entityHash(route, name), selected: name === selected };
     const tooltip = typeof props.sub === "string" ? props.sub : props.sub?.textContent ?? null;
     const node = split ? compactRow({ ...props, tooltip }) : listRow(props);
+    if (split && props.tooltipExtra) {
+      props.tooltipExtra.then((extra) => {
+        if (extra) node.setAttribute("title", [tooltip, extra].filter(Boolean).join(" · "));
+      });
+    }
     rowCache.set(key, node);
     return node;
   };
@@ -142,7 +147,8 @@ export async function entityPage(main, context, options) {
   append(main, [pageHeader({ title, subtitle, actions: [...headerActions, newLink(newClass)] }), notices, content, extra]);
   if (!selected) {
     if (split && autoSelect && visible.length && typeof matchMedia === "function" && matchMedia("(min-width: 960px)").matches) {
-      location.replace(entityHash(route, visible[0]));
+      const first = listSlot.querySelector("a");
+      location.replace(first.getAttribute("href"));
     }
     return;
   }

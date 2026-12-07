@@ -16,7 +16,8 @@ import { pathText } from "../../components/list.js";
 import { createSettingsDisclosure } from "../../components/peek.js";
 import { errorLine, notice } from "../../components/states.js";
 import { usageSection } from "../../components/used-by.js";
-import { loadSourcesData, skillInstalledFromSection, sourceChip } from "../sources/badges.js";
+import { sourceTooltip } from "../sources/model.js";
+import { loadSourcesData, skillInstalledFromSection } from "../sources/badges.js";
 import { contentPane } from "./content-pane.js";
 
 /** `#/<kind>/<name>` */
@@ -52,8 +53,8 @@ export async function loadLibraryStatus(kind) {
   }
 }
 
-/** Right-hand marks of a list row: file count (skills), problems, source chip, then Managed / Linked. */
-export function libraryRowMeta(entry, item, sourceView = null) {
+/** Right-hand marks of a list row: file count (skills), problems, then Managed / Linked. */
+export function libraryRowMeta(entry, item) {
   const mode = item?.mode ? (item.mode === "linked" ? "Linked" : "Managed") : modeLabel(entry);
   const files = typeof item?.file_count === "number"
     ? el("span", { class: "mono small muted" }, `${item.file_count} ${item.file_count === 1 ? "file" : "files"}`)
@@ -62,7 +63,6 @@ export function libraryRowMeta(entry, item, sourceView = null) {
     files,
     item?.mode === "linked" && item.exists === false ? statusChip({ tone: "negative", label: "Missing file" }) : null,
     item?.missing_content ? statusChip({ tone: "warning", label: "No content" }) : null,
-    sourceChip(sourceView),
     el("span", { class: "chip" }, mode),
   ];
 }
@@ -292,9 +292,10 @@ export async function libraryPage(main, context, options) {
     tagKind: options.tagKind,
     tagsByName: tags.byName,
     row: (name, entry) => {
-      const marks = libraryRowMeta(entry, status?.items?.[name], sourcesData?.lookup(kind, name) || null);
+      const marks = libraryRowMeta(entry, status?.items?.[name]);
       const mode = marks.pop().textContent;
-      const summary = [entry.description || entry.path, ...marks.map((mark) => mark?.textContent)]
+      const summary = [entry.description || entry.path, ...marks.map((mark) => mark?.textContent),
+        sourceTooltip(sourcesData?.lookup(kind, name))]
         .filter(Boolean).join(" · ");
       return { sub: summary || null, aside: mode };
     },

@@ -716,6 +716,9 @@ test("split page auto-selects the first entry", async (t) => {
   await mount(renderSplit(), {}, []);
   assert.equal(location.hash, "#/entries/a");
   location.hash = "#/entries";
+  await mount(renderSplit({ tagKind: "entry", tagsByName: { a: ["y"], b: ["x"] } }), {}, []);
+  assert.equal(location.hash, "#/entries/b");
+  location.hash = "#/entries";
   await mount(renderSplit({ autoSelect: false }), {}, []);
   assert.equal(location.hash, "#/entries");
 });

@@ -4,7 +4,7 @@
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { statusChip } from "../../components/badge.js";
+import { dot, statusChip } from "../../components/badge.js";
 
 const STATES = {
   connected: { tone: "positive", label: "Connected" },
@@ -13,7 +13,6 @@ const STATES = {
   error: { tone: "warning", label: "Error" },
 };
 const NOT_CHECKED = { tone: "", label: "Not checked" };
-const ROW_ERROR_LIMIT = 80;
 
 const store = {
   supported: null, // null until the first load; false when the backend has no status endpoint
@@ -107,7 +106,8 @@ export async function refreshStatus(names = null) {
   }
 }
 
-const short = (text) => (text.length > ROW_ERROR_LIMIT ? `${text.slice(0, ROW_ERROR_LIMIT - 1)}…` : text);
+const toolCount = (entry) => Number.isFinite(entry?.tool_count)
+  ? `${entry.tool_count} ${entry.tool_count === 1 ? "tool" : "tools"}` : null;
 
 /** The chip for one server's state. `busy` shows a checking placeholder. */
 export function stateChip(entry, busy = false) {
@@ -117,8 +117,7 @@ export function stateChip(entry, busy = false) {
     return chip;
   }
   const state = STATES[entry?.state] || NOT_CHECKED;
-  const tools = entry?.state === "connected" && Number.isFinite(entry.tool_count)
-    ? `${entry.tool_count} ${entry.tool_count === 1 ? "tool" : "tools"}` : null;
+  const tools = entry?.state === "connected" ? toolCount(entry) : null;
   const chip = statusChip({ ...state, detail: tools });
   const title = entry?.error || tools || (entry?.checked_at ? null : "Not checked yet");
   if (title) chip.setAttribute("title", title);
@@ -141,16 +140,29 @@ export function chipSlot(name) {
   return slot(() => stateChip(store.items[name], isBusy(name)));
 }
 
-/** The error text under a row title when the server is not connected. */
-export function errorSlot(name) {
+/** コンパクト行の状態をドットとスクリーンリーダー用のテキストで示す。 */
+export function compactStatusDot(name) {
   return slot(() => {
     const entry = store.items[name];
-    if (isBusy(name) || !entry?.error || entry.state === "connected") return null;
-    return el("span", { class: "mcp-row-error small", title: entry.error }, short(entry.error));
+    const state = isBusy(name) ? { tone: "", label: "Checking…" } : STATES[entry?.state] || NOT_CHECKED;
+    return el("span", { title: entry?.error },
+      dot(state.tone), el("span", { class: "sr-only" }, state.label));
   });
 }
 
-/** A small button that re-checks one server without opening its panel. */
+/** コンパクト行に表示するツール数または短い状態テキスト。 */
+export function compactStatusAside(name) {
+  return slot(() => {
+    if (isBusy(name)) return el("span", {}, "Checking…");
+    const entry = store.items[name];
+    const state = STATES[entry?.state];
+    const label = entry?.state === "connected" ? toolCount(entry) || "connected"
+      : state ? "failed" : "not checked";
+    return el("span", {}, label);
+  });
+}
+
+/** 選択中のサーバーを詳細ペインのヘッダーから再チェックするボタン。 */
 export function rowRefreshSlot(name) {
   return slot(() => {
     const button = el("button", {

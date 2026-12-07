@@ -617,7 +617,7 @@ const statusPayload = (items, checkedAt = new Date().toISOString()) => ({ checke
 const rowOf = (main, name) => main.all("a").find((node) => node.attributes.href === `#/mcps/${name}`);
 const click = (node) => node.fire("click", { preventDefault() {}, stopPropagation() { this.stopped = true; } });
 
-test("MCP list shows a state chip per row from the cached status, with errors in the status tooltip", async () => {
+test("MCP list shows a state dot and short aside per row from the cached status, with errors in the status tooltip", async () => {
   reset();
   api.mcpStatus = async () => statusPayload({
     remote: { state: "auth_error", tool_count: null, checked_at: new Date().toISOString(), error: "401 Unauthorized", transport: "http" },
@@ -626,11 +626,14 @@ test("MCP list shows a state chip per row from the cached status, with errors in
   const main = await mount(renderMcps, mcpConfig, []);
   await flush();
   const local = rowOf(main, "local");
-  assert.match(local.textContent, /Connected· 3 tools/);
+  assert.equal(local.all("span").find((node) => node.className === "compact-aside").textContent, "3 tools");
+  assert.ok(local.all("span").some((node) => node.className === "dot positive"));
   const remote = rowOf(main, "remote");
   assert.match(remote.textContent, /Auth error/);
-  const chip = remote.all("span").find((node) => node.className.includes("state-chip") && /Auth error/.test(node.textContent));
-  assert.equal(chip.attributes.title, "401 Unauthorized");
+  assert.ok(remote.all("span").some((node) => node.className === "dot negative"));
+  assert.equal(remote.all("span").find((node) => node.className === "sr-only").textContent, "Auth error");
+  assert.ok(remote.all("span").some((node) => node.getAttribute("title") === "401 Unauthorized"));
+  assert.equal(remote.all("span").find((node) => node.className === "compact-aside").textContent, "failed");
   assert.match(main.textContent, /Last checked just now/);
 
   api.mcpStatus = async () => statusPayload({ remote: { state: "error", error: "boom" }, local: { state: "unreachable", error: "refused" } });
@@ -667,7 +670,7 @@ test("Check all and the selected server refresh call the API, show Checking whil
   assert.equal(checkAll().disabled, true);
   release();
   await flush();
-  assert.match(rowOf(main, "remote").textContent, /Connected· 2 tools/);
+  assert.match(rowOf(main, "remote").textContent, /2 tools/);
   assert.equal(checkAll().textContent, "Check all");
 
   const refresh = buttons(panel()).find((node) => node.attributes["aria-label"] === "Check local again");

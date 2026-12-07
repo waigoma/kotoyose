@@ -12,8 +12,9 @@ import { listEditor } from "../../components/list-editor.js";
 import { loadTagsByName, tagsField } from "../../components/tags-field.js";
 import { errorLine, notice } from "../../components/states.js";
 import { usageSection } from "../../components/used-by.js";
-import { createMcpDraftsSlot, installedFromSection, loadSourcesData, sourceChip } from "../sources/badges.js";
-import { beginPage, checkAllSlot, chipSlot, lastCheckedSlot, loadStatus, refreshStatus, rowRefreshSlot } from "./status.js";
+import { createMcpDraftsSlot, installedFromSection, loadSourcesData } from "../sources/badges.js";
+import { sourceTooltip } from "../sources/model.js";
+import { compactStatusAside, compactStatusDot, beginPage, checkAllSlot, chipSlot, lastCheckedSlot, loadStatus, refreshStatus, rowRefreshSlot } from "./status.js";
 
 export const mcpHash = (name) => entityHash("mcps", name);
 
@@ -383,7 +384,6 @@ export async function renderMcps(main, context) {
   loadStatus();
   const tags = await loadTagsByName("mcp");
   if (!main.isConnected) return;
-  const sourceSlots = new Map();
   const draftsSlot = createMcpDraftsSlot({ initialSources: [], refresh: context.refresh, main });
   let sourcesLoaded = false;
   let sourcesData = null;
@@ -391,26 +391,9 @@ export async function renderMcps(main, context) {
     sourcesLoaded = true;
     sourcesData = data;
     if (!main.isConnected || !data) return data;
-    for (const [name, slots] of sourceSlots) {
-      const source = data.lookup("mcps", name);
-      for (const slot of slots) {
-        const chip = sourceChip(source);
-        slot.replaceChildren(...(chip ? [chip] : []));
-      }
-    }
     draftsSlot.setSources(data.sources);
     return data;
   });
-  const sourceChipSlot = (name) => {
-    const slot = el("span", { class: "mcp-slot" });
-    if (!sourceSlots.has(name)) sourceSlots.set(name, []);
-    sourceSlots.get(name).push(slot);
-    if (sourcesLoaded && sourcesData) {
-      const chip = sourceChip(sourcesData.lookup("mcps", name));
-      if (chip) slot.replaceChildren(chip);
-    }
-    return slot;
-  };
   await entityPage(main, context, {
     route: "mcps",
     title: "MCPs",
@@ -430,7 +413,9 @@ export async function renderMcps(main, context) {
     extra: draftsSlot.node,
     row: (name, server) => ({
       sub: [target(server), server.type || "stdio", secretsChip(valueViews(config, name))?.textContent].filter(Boolean).join(" · "),
-      aside: el("span", { class: "mcp-compact-status" }, chipSlot(name), sourceChipSlot(name)),
+      dot: compactStatusDot(name),
+      aside: compactStatusAside(name),
+      tooltipExtra: sourcesPromise.then((data) => sourceTooltip(data?.lookup("mcps", name))),
     }),
     badge: (name, server) => el("span", { class: "row-status" }, transportChip(server), chipSlot(name), rowRefreshSlot(name)),
     editor: async ({ name, isNew, value }) => {

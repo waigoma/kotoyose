@@ -157,7 +157,7 @@ test("skills_list_shows_source_chip", async () => {
 
   const pdfRow = rowOf("pdf");
   assert.match(pdfRow.getAttribute("title") || "", /GitHub · v1\.2 @ abc1234/);
-  assert.match(pdfRow.getAttribute("title") || "", /Update available/);
+  assert.match(pdfRow.getAttribute("title") || "", /abc1234 · Update available/);
   assert.match(pdfRow.textContent, /Managed/);
 
 
@@ -207,14 +207,16 @@ test("mcp_page_installed_from_saves_origin", async () => {
   };
   api.deleteMcpOrigin = async (name) => { deleteCalls.push(name); return { status: "ok" }; };
 
-  // MCP list shows source chips for imported and declared MCPs.
   const main = await mount(renderMcps, mcpsConfig, []);
   const rowOf = (name) => main.all("a").find((node) => node.attributes.href === `#/mcps/${name}`);
-  assert.match(rowOf("imported-mcp").textContent, /GitHub · v1\.2 @ abc1234/);
-  assert.match(rowOf("imported-mcp").textContent, /Update available/);
-  assert.match(rowOf("declared-mcp").textContent, /npm · 1\.0\.0/);
-  assert.match(rowOf("declared-mcp").textContent, /Update available/);
-  assert.doesNotMatch(rowOf("plain-mcp").textContent, /GitHub|npm|Update available/);
+  await flush();
+  const imported = rowOf("imported-mcp");
+  assert.equal(imported.all("span").find((node) => node.className === "row-title").textContent, "imported-mcp");
+  assert.doesNotMatch(imported.textContent, /GitHub|Update available/);
+  assert.ok(!imported.all("span").some((node) => node.className.includes("source-chip")));
+  assert.match(imported.getAttribute("title"), /GitHub · v1\.2 @ abc1234 · Update available/);
+  assert.match(rowOf("declared-mcp").getAttribute("title"), /npm · 1\.0\.0 · Update available/);
+  assert.doesNotMatch(rowOf("plain-mcp").getAttribute("title"), /GitHub|npm|Update available/);
 
   // Untracked MCP: Save npm origin, verify outer MCP form stays clean, then Clear, then save GitHub origin.
   await mount(renderMcps, mcpsConfig, ["plain-mcp"], { refresh: async () => { refreshes.push(true); } });
@@ -409,11 +411,11 @@ test("mcp_page_loads_sources_in_parallel_without_delaying_list", async () => {
   assert.ok(rowOf("plain-mcp"));
   assert.doesNotMatch(main.textContent, /Draft MCP servers|GitHub ·|npm ·/);
 
-  // Once /admin/sources arrives, row source chips and drafts appear.
+  // Once /admin/sources arrives, row source tooltips and drafts appear.
   resolveSources(sampleSourcesPayload());
   await flush();
-  assert.match(rowOf("imported-mcp").textContent, /GitHub · v1\.2 @ abc1234/);
-  assert.match(rowOf("declared-mcp").textContent, /npm · 1\.0\.0/);
+  assert.match(rowOf("imported-mcp").getAttribute("title"), /GitHub · v1\.2 @ abc1234/);
+  assert.match(rowOf("declared-mcp").getAttribute("title"), /npm · 1\.0\.0/);
   assert.match(main.textContent, /Draft MCP servers/);
   assert.match(main.textContent, /fs/);
 
