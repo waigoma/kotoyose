@@ -110,6 +110,9 @@ fn start(key: &str, origin: TurnOrigin) -> TurnStart {
 
 fn parent() -> DelegatedFrom {
     DelegatedFrom {
+        task_id: "task".into(),
+        mode: "async",
+        scope: "grant",
         parent_conversation_key: "parent-key".into(),
         parent_turn_id: "parent-turn".into(),
         parent_alias: "boss".into(),
@@ -233,6 +236,7 @@ async fn inject_appends_progress_with_next_seq_and_refuses_terminal() {
     let state = state();
     let turn = pending_turn(&state, "inject");
     let progress = |id: &str| TurnEvent::SubagentProgress {
+        mode: None,
         id: id.into(),
         alias: "worker".into(),
         status: "in_progress".into(),

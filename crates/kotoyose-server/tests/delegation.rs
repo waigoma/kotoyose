@@ -660,14 +660,14 @@ async fn start_status_cancel_lifecycle() {
     let id = started["task_id"].as_str().unwrap();
     let key = started["conversation_id"].as_str().unwrap();
     assert_eq!(
-        h.state.delegation.status(&caller, id).unwrap(),
+        h.state.delegation.status(&caller, id, None).await.unwrap(),
         json!({"task_id": id, "status": "running", "conversation_id": key})
     );
     let cancelled = h.state.delegation.cancel(&caller, id).await.unwrap();
     assert_eq!(cancelled["status"], "cancelled");
     // 終了後も結果を保つ。取り消しの再実行も同じ状態を返す。
     assert_eq!(
-        h.state.delegation.status(&caller, id).unwrap()["status"],
+        h.state.delegation.status(&caller, id, None).await.unwrap()["status"],
         "cancelled"
     );
     assert_eq!(
@@ -678,9 +678,12 @@ async fn start_status_cancel_lifecycle() {
     // 完了した子は本文を保つ。
     let quick = h.start(&caller, named("worker", "quick")).await.unwrap();
     let quick_id = quick["task_id"].as_str().unwrap();
-    until(|| h.state.delegation.status(&caller, quick_id).unwrap()["status"] == "completed").await;
     assert_eq!(
-        h.state.delegation.status(&caller, quick_id).unwrap()["text"],
+        h.state
+            .delegation
+            .status(&caller, quick_id, Some(WAIT))
+            .await
+            .unwrap()["text"],
         "ok:quick"
     );
     // 他の主体の task は存在しないものとして扱う。
@@ -688,7 +691,8 @@ async fn start_status_cancel_lifecycle() {
     assert_eq!(
         h.state
             .delegation
-            .status(&other.caller(), id)
+            .status(&other.caller(), id, None)
+            .await
             .unwrap_err()
             .0,
         "Unknown task"
@@ -721,17 +725,17 @@ async fn fifth_concurrent_child_is_refused() {
 }
 
 #[tokio::test]
-async fn thirty_third_start_in_hour_is_refused() {
+async fn sixty_first_start_in_hour_is_refused() {
     let h = harness();
     let parent = h.parent("parent", false);
-    for index in 0..32 {
+    for index in 0..60 {
         h.ask(&parent.caller(), named("worker", &format!("n{index}")))
             .await
             .unwrap();
     }
     assert_eq!(
         error(h.ask(&parent.caller(), named("worker", "last")).await),
-        "Too many agents were started in the last hour (limit 32)."
+        "Too many agents were started in the last hour (limit 60)."
     );
 }
 
@@ -771,7 +775,7 @@ async fn parent_cancel_cancels_sync_child_and_frees_lock() {
 }
 
 #[tokio::test]
-async fn parent_end_cancels_async_children() {
+async fn parent_end_leaves_async_children_running_for_the_next_turn() {
     let h = harness();
     let parent = h.parent("parent", false);
     let ids: Vec<String> = {
@@ -787,13 +791,36 @@ async fn parent_end_cancels_async_children() {
     };
     h.until_running(2).await;
     assert!(h.state.turns.cancel(&parent.turn.turn_id));
-    h.until_running(0).await;
+    until(|| parent.grant.is_revoked()).await;
+    let next = h.parent("parent", false);
     for id in &ids {
         assert_eq!(
-            h.state.delegation.status(&parent.caller(), id).unwrap()["status"],
+            h.state
+                .delegation
+                .status(&next.caller(), id, None)
+                .await
+                .unwrap()["status"],
+            "running"
+        );
+        assert_eq!(
+            h.state.delegation.cancel(&next.caller(), id).await.unwrap()["status"],
             "cancelled"
         );
     }
+    h.until_running(0).await;
+    // 新しい grant でも同じ主体の子会話を継続できる。
+    let status = h
+        .state
+        .delegation
+        .status(&next.caller(), &ids[0], None)
+        .await
+        .unwrap();
+    let mut resume = named("reader", "resume");
+    resume.conversation_id = Some(status["conversation_id"].as_str().unwrap().to_owned());
+    assert_eq!(
+        h.ask(&next.caller(), resume).await.unwrap()["text"],
+        "ok:resume"
+    );
 }
 
 #[tokio::test]
@@ -823,7 +850,7 @@ async fn read_children_share_cwd_writers_exclude() {
     // 先の子には影響しない。別フォルダなら同時に書ける。
     let id = first["task_id"].as_str().unwrap();
     assert_eq!(
-        h.state.delegation.status(&caller, id).unwrap()["status"],
+        h.state.delegation.status(&caller, id, None).await.unwrap()["status"],
         "running"
     );
     assert_eq!(h.state.delegation.running(), 4);

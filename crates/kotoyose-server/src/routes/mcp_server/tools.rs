@@ -6,7 +6,7 @@ use crate::{
 use kotoyose_domain::delegation::{ComposeRequest, Target};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -46,7 +46,7 @@ impl Tool {
                 "Give a task to an agent and wait for its answer. Name an agent with alias, or compose one with compose."
             }
             Self::StartAgent => {
-                "Give a task to an agent without waiting. Returns a task_id; read the result with agent_status."
+                "Give a task to an agent without waiting. The agent belongs to this conversation and keeps running after your turn ends; when it finishes you are woken with its result. Runs up to 60 minutes by default. Returns a task_id; agent_status reads the state."
             }
             Self::AgentStatus => "Read the state and result of an agent started with start_agent.",
             Self::CancelAgent => "Cancel a running agent and return its final state.",
@@ -57,7 +57,15 @@ impl Tool {
         match self {
             Self::ListAgents => json!({"type": "object", "properties": {}}),
             Self::AskAgent | Self::StartAgent => agent_schema(),
-            Self::AgentStatus | Self::CancelAgent => json!({
+            Self::AgentStatus => json!({
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string", "description": "The task_id returned by start_agent."},
+                    "wait_seconds": {"type": "integer", "description": "Wait up to this many seconds (max 300) for the agent to finish before answering."},
+                },
+                "required": ["task_id"],
+            }),
+            Self::CancelAgent => json!({
                 "type": "object",
                 "properties": {"task_id": {"type": "string", "description": "The task_id returned by start_agent."}},
                 "required": ["task_id"],
@@ -127,6 +135,12 @@ struct AgentArgs {
 #[derive(Deserialize)]
 struct TaskArgs {
     task_id: String,
+}
+
+#[derive(Deserialize)]
+struct StatusArgs {
+    task_id: String,
+    wait_seconds: Option<u64>,
 }
 
 impl AgentArgs {
@@ -201,7 +215,14 @@ impl ToolCall {
                 service.start(state, caller, call).await
             }
             Tool::AgentStatus => {
-                service.status(caller, &arguments::<TaskArgs>(self.arguments)?.task_id)
+                let args = arguments::<StatusArgs>(self.arguments)?;
+                service
+                    .status(
+                        caller,
+                        &args.task_id,
+                        args.wait_seconds.map(Duration::from_secs),
+                    )
+                    .await
             }
             Tool::CancelAgent => {
                 service

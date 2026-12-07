@@ -57,10 +57,12 @@ async fn child_approval_mirrors_and_clears_in_parent() {
             .decide("admin", &ids[0], ApprovalDecision::AllowOnce)
     );
     let id = started["task_id"].as_str().unwrap().to_owned();
-    until(|| h.state.delegation.status(&parent.caller(), &id).unwrap()["status"] == "completed")
-        .await;
     assert_eq!(
-        h.state.delegation.status(&parent.caller(), &id).unwrap()["text"],
+        h.state
+            .delegation
+            .status(&parent.caller(), &id, Some(WAIT))
+            .await
+            .unwrap()["text"],
         "decided:AllowOnce"
     );
     assert!(parent.turn.pending_approval_ids().is_empty());
@@ -91,6 +93,9 @@ async fn child_turn_gets_no_grant() {
         origin,
     };
     let from = kotoyose_server::turn_start::DelegatedFrom {
+        task_id: "task".into(),
+        mode: "async",
+        scope: "grant",
         parent_conversation_key: "p".into(),
         parent_turn_id: "t".into(),
         parent_alias: "boss".into(),

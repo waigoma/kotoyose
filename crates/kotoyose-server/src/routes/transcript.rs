@@ -399,6 +399,7 @@ mod tests {
 
     fn progress(id: &str, status: &str) -> TurnEvent {
         TurnEvent::SubagentProgress {
+            mode: None,
             id: id.into(),
             alias: "helper".into(),
             status: status.into(),

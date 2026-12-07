@@ -10,7 +10,7 @@ mod target;
 mod tasks;
 
 pub use grants::{Caller, GRANT_PREFIX, Grant, GrantSpec};
-pub use tasks::TaskStatus;
+pub use tasks::{CancelReason, TaskStatus};
 
 pub(crate) use grants::GrantChannel;
 
@@ -42,6 +42,9 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+
+/// `agent_status` が子の終了を待つ上限。
+const STATUS_WAIT_MAX: Duration = Duration::from_secs(300);
 
 /// `cancel_agent` が子の終了を待つ上限。
 const CANCEL_WAIT: Duration = Duration::from_secs(10);
@@ -118,18 +121,16 @@ impl Delegation {
         });
     }
 
-    /// grant を失効させ、その grant の実行中の子をすべて取り消す。
+    /// grant を失効させ、その grant の実行中の同期の子を取り消す。
     pub fn revoke(&self, token: &str) {
         let Some(grant) = self.grants.lock().unwrap().remove(token) else {
             return;
         };
         grant.revoke();
-        let scope = Scope::Grant(token.to_owned());
-        let mut book = self.book.lock().unwrap();
-        for task in book.running_in(&scope) {
-            task.cancel();
+        let children = self.book.lock().unwrap().running_sync_for_grant(token);
+        for task in children {
+            task.cancel_for(CancelReason::ParentTurnEnded);
         }
-        book.forget_scope(&scope);
     }
 
     /// 有効な grant を返す。失効後・未発行のトークンは `None`。
@@ -140,16 +141,6 @@ impl Delegation {
             .get(token)
             .filter(|grant| !grant.is_revoked())
             .cloned()
-    }
-
-    /// 新しい子の会話を主体に結び付ける。失効済みの grant には残さない。失効は旗を立ててから
-    /// 対応表を掃除するので、旗が先なら登録しない。登録が先なら失効側の掃除が消す。
-    fn remember_conversation(&self, key: String, scope: Scope, grant: Option<&Grant>) {
-        let mut book = self.book.lock().unwrap();
-        if grant.is_some_and(Grant::is_revoked) {
-            return;
-        }
-        book.register_conversation(key, scope);
     }
 
     /// 実行中の子の数 (全主体)。
@@ -221,15 +212,25 @@ impl Delegation {
         Ok(json!({ "task_id": task.id, "conversation_id": task.conversation_key }))
     }
 
-    pub fn status(&self, caller: &Caller, task_id: &str) -> Result<Value, ToolError> {
-        Ok(self.find(caller, task_id)?.snapshot())
+    /// 子の状態を返す。待ち時間が指定されたら終了を待つ。
+    pub async fn status(
+        &self,
+        caller: &Caller,
+        task_id: &str,
+        wait: Option<Duration>,
+    ) -> Result<Value, ToolError> {
+        let task = self.find(caller, task_id)?;
+        if let Some(wait) = wait {
+            let _ = tokio::time::timeout(wait.min(STATUS_WAIT_MAX), task.wait()).await;
+        }
+        Ok(task.snapshot())
     }
 
     /// 子を取り消し、終了を待ってから状態を返す。終了済みの子は状態をそのまま返す。
     pub async fn cancel(&self, caller: &Caller, task_id: &str) -> Result<Value, ToolError> {
         let task = self.find(caller, task_id)?;
         if task.is_running() {
-            task.cancel();
+            task.cancel_for(CancelReason::Tool);
             let _ = tokio::time::timeout(CANCEL_WAIT, task.wait()).await;
         }
         Ok(task.snapshot())
@@ -250,16 +251,17 @@ impl Delegation {
         call: AgentCall,
         mode: Mode,
     ) -> Result<Arc<Task>, ToolError> {
-        let parent = match caller {
+        let (parent, grant) = match caller {
             Caller::Grant(grant) => {
                 if grant.is_revoked() {
                     return Err(ToolError("This agent's turn has ended".into()));
                 }
-                Some(grant.parent().cloned().ok_or_else(|| {
+                let parent = grant.parent().cloned().ok_or_else(|| {
                     ToolError("The parent turn is not ready for delegation yet".into())
-                })?)
+                })?;
+                (Some(parent), Some(grant.as_ref()))
             }
-            Caller::ApiKey { .. } => None,
+            Caller::ApiKey { .. } => (None, None),
         };
         if call.task.trim().is_empty() {
             return Err(ToolError("task is required".into()));
@@ -288,19 +290,27 @@ impl Delegation {
         } else {
             None
         };
-        let task = self.book.lock().unwrap().admit(
-            caller.scope(),
-            mode,
-            conversation_key.clone(),
-            state.turns.clone(),
-        )?;
+        // 失効側は旗を立ててから台帳を見る。登録が先なら失効側が同期の子を取り消す。
+        let task = {
+            let mut book = self.book.lock().unwrap();
+            if grant.is_some_and(Grant::is_revoked) {
+                return Err(ToolError("This agent's turn has ended".into()));
+            }
+            book.admit(
+                caller.scope(),
+                mode,
+                conversation_key.clone(),
+                state.turns.clone(),
+                grant.map(|grant| grant.token.clone()),
+            )?
+        };
         let start = TurnStart {
             policy: caller.policy().cloned(),
             owner: caller.owner().to_owned(),
             conversation_key: conversation_key.clone(),
             body,
             approvals: caller.approvals(),
-            origin: TurnOrigin::Delegated(caller.delegated_from()),
+            origin: TurnOrigin::Delegated(caller.delegated_from(task.id.clone(), mode)),
         };
         let mirror = Mirror {
             parent,
@@ -309,14 +319,10 @@ impl Delegation {
             conversation_key,
             label: resolved.label.clone(),
             compose: resolved.compose.clone(),
+            mode,
         };
-        let revoked = match caller {
-            Caller::Grant(grant) => Some(grant.clone()),
-            Caller::ApiKey { .. } => None,
-        };
-        // admit より後は、呼び出しが破棄されても最後まで進む別 task で行う。待つ側が破棄されたら
-        // 取り消しだけを立て、起動済みでも起動中でも子は止まり、枠と排他は終了時に戻る。
-        let abandoned = CancelOnDrop(Some(task.clone()));
+        // admit 後は別 task で起動する。会話に属する非同期の子は呼び出しの破棄後も起動を続ける。
+        let abandoned = CancelOnDrop((mode == Mode::Sync || grant.is_none()).then(|| task.clone()));
         let unit = tokio::spawn(run_child(RunChild {
             service: self.clone(),
             state: state.clone(),
@@ -327,7 +333,6 @@ impl Delegation {
             resolved,
             worktree,
             register: (!existing).then(|| caller.scope()),
-            revoked,
         }));
         let started = unit.await;
         abandoned.disarm();
@@ -447,7 +452,6 @@ struct RunChild {
     resolved: Resolved,
     worktree: Option<worktrees::Request>,
     register: Option<Scope>,
-    revoked: Option<Arc<Grant>>,
 }
 
 /// admit 後の起動。失敗したら task を表から外す (枠は戻り、排他は `guard` の破棄で戻る)。
@@ -462,7 +466,6 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
         resolved,
         worktree,
         register,
-        revoked,
     } = run;
     let mut created = None;
     if let Some(request) = worktree {
@@ -506,14 +509,11 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
         }
     };
     if let Some(scope) = register {
-        service.remember_conversation(conversation_key, scope, revoked.as_deref());
-    }
-    // 失効と同時に起動した子も取り残さない。失効は旗を立ててから実行中の子を数えるので、
-    // どちらかが必ずこの子を見る。
-    if let Some(grant) = revoked
-        && grant.is_revoked()
-    {
-        task.cancel();
+        service
+            .book
+            .lock()
+            .unwrap()
+            .register_conversation(conversation_key, scope);
     }
     task.bind(turn.clone());
     tokio::spawn(follow(task, turn, mirror, guard, state, created));
@@ -557,7 +557,7 @@ impl CancelOnDrop {
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         if let Some(task) = self.0.take() {
-            task.cancel();
+            task.abandon();
         }
     }
 }
@@ -581,30 +581,95 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
-    fn a_revoked_grant_keeps_no_conversation_even_when_the_child_registers_late() {
+    fn admit(service: &Delegation, grant: &Arc<Grant>, mode: Mode) -> Arc<Task> {
+        service
+            .book
+            .lock()
+            .unwrap()
+            .admit(
+                Caller::Grant(grant.clone()).scope(),
+                mode,
+                "child".into(),
+                Arc::new(crate::turns::TurnRegistry::default()),
+                Some(grant.token.clone()),
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn async_children_survive_the_parent_turn_and_are_seen_by_the_next_turn() {
         let service = Delegation::default();
-        let live = grant(&service);
-        let scope = Scope::Grant(live.token.clone());
-        service.remember_conversation("early".into(), scope.clone(), Some(&live));
-        service.revoke(&live.token);
+        let first = grant(&service);
+        let task = admit(&service, &first, Mode::Async);
+        service.revoke(&first.token);
+        assert!(!task.cancel_requested());
+        assert!(task.is_running());
         assert!(
             service
-                .book
-                .lock()
-                .unwrap()
-                .conversation_owner("early")
-                .is_none()
+                .find(&Caller::Grant(grant(&service)), &task.id)
+                .is_ok()
         );
-        // 失効と同時に起動した子が、掃除の後で登録する順序。
-        service.remember_conversation("late".into(), scope, Some(&live));
-        assert!(
-            service
-                .book
-                .lock()
-                .unwrap()
-                .conversation_owner("late")
-                .is_none()
+    }
+
+    #[tokio::test]
+    async fn sync_children_are_still_cancelled_when_the_parent_turn_ends() {
+        let service = Delegation::default();
+        let first = grant(&service);
+        let second = grant(&service);
+        let task = admit(&service, &first, Mode::Sync);
+        let other = admit(&service, &second, Mode::Sync);
+        service.revoke(&first.token);
+        assert!(!other.cancel_requested());
+        task.finish(tasks::tests::outcome(crate::turns::Status::Failed), None);
+        assert_eq!(
+            task.with_ended(|ended| ended.reason.clone()),
+            Some(Some(CancelReason::ParentTurnEnded))
         );
+    }
+
+    #[test]
+    fn another_conversation_cannot_see_the_task() {
+        let service = Delegation::default();
+        let task = admit(&service, &grant(&service), Mode::Async);
+        for (owner, key) in [("admin", "other"), ("other", "parent")] {
+            let other = service
+                .issue(GrantSpec {
+                    owner: owner.into(),
+                    parent_conversation_key: key.into(),
+                    parent_alias: "boss".into(),
+                    policy: None,
+                    approvals: false,
+                    parent_compose: None,
+                    origin: TurnOrigin::Direct,
+                })
+                .unwrap();
+            assert!(service.find(&Caller::Grant(other), &task.id).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn status_waits_until_the_task_ends_or_the_wait_runs_out() {
+        let service = Delegation::default();
+        let first = grant(&service);
+        let task = admit(&service, &first, Mode::Async);
+        let caller = Caller::Grant(first);
+        let wait = Duration::from_secs(1);
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            service.status(&caller, &task.id, Some(wait)).await.unwrap()["status"],
+            "running"
+        );
+        assert!(start.elapsed() >= wait);
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout(
+                wait,
+                service.status(&caller, &task.id, Some(Duration::from_secs(300)))
+            ),
+            async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                task.finish(tasks::tests::outcome(crate::turns::Status::Completed), None);
+            },
+        );
+        assert_eq!(result.unwrap().unwrap()["status"], "completed");
     }
 }

@@ -5,10 +5,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
@@ -24,6 +21,16 @@ pub(super) enum Mode {
     Async,
 }
 
+impl Mode {
+    /// メタデータと進捗で使う実行方式の名前。
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Sync => "sync",
+            Self::Async => "async",
+        }
+    }
+}
+
 /// 主体ごとの上限。値はここだけに置く。
 struct Limits {
     running: usize,
@@ -32,9 +39,9 @@ struct Limits {
     counts_sync: bool,
 }
 
-const GRANT_LIMITS: Limits = Limits {
+const CONVERSATION_LIMITS: Limits = Limits {
     running: 4,
-    per_hour: Some(32),
+    per_hour: Some(60),
     counts_sync: true,
 };
 const KEY_LIMITS: Limits = Limits {
@@ -46,7 +53,7 @@ const KEY_LIMITS: Limits = Limits {
 impl Scope {
     fn limits(&self) -> &'static Limits {
         match self {
-            Self::Grant(_) => &GRANT_LIMITS,
+            Self::Conversation { .. } => &CONVERSATION_LIMITS,
             Self::Key(_) => &KEY_LIMITS,
         }
     }
@@ -61,11 +68,53 @@ pub enum TaskStatus {
     Cancelled,
 }
 
+/// 子を取り消した理由。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelReason {
+    Owner,
+    Tool,
+    Timeout { limit_seconds: u64 },
+    HostRestart,
+    ConversationDeleted,
+    ParentTurnEnded,
+}
+
+impl CancelReason {
+    /// ツールの結果に表示する理由。
+    pub fn text(&self) -> String {
+        match self {
+            Self::Owner => "Cancelled by the owner.".into(),
+            Self::Tool => "Cancelled by cancel_agent.".into(),
+            Self::Timeout { limit_seconds } => {
+                let duration = if limit_seconds.is_multiple_of(60) {
+                    let minutes = limit_seconds / 60;
+                    let unit = if minutes == 1 { "minute" } else { "minutes" };
+                    format!("{minutes} {unit}")
+                } else {
+                    let unit = if *limit_seconds == 1 {
+                        "second"
+                    } else {
+                        "seconds"
+                    };
+                    format!("{limit_seconds} {unit}")
+                };
+                format!("Stopped because it ran longer than {duration}.")
+            }
+            Self::HostRestart => "Cancelled because the Host restarted.".into(),
+            Self::ConversationDeleted => {
+                "Cancelled because the parent conversation was deleted.".into()
+            }
+            Self::ParentTurnEnded => "Cancelled because the parent turn ended.".into(),
+        }
+    }
+}
+
 /// 子の終了結果。
 pub(super) struct Ended {
     pub status: TaskStatus,
     pub text: String,
     pub error: Option<String>,
+    pub reason: Option<CancelReason>,
     pub usage: Option<TurnUsage>,
     pub worktree: Option<Value>,
     at: Instant,
@@ -76,26 +125,42 @@ pub(super) struct Task {
     pub id: String,
     pub scope: Scope,
     pub mode: Mode,
+    pub grant: Option<String>,
     pub conversation_key: String,
     started: Instant,
     turn: OnceLock<Arc<LiveTurn>>,
     turns: Arc<TurnRegistry>,
-    cancel_requested: AtomicBool,
+    cancellation: Mutex<Cancellation>,
     ended: Mutex<Option<Ended>>,
     done: watch::Sender<bool>,
 }
 
+#[derive(Default)]
+enum Cancellation {
+    #[default]
+    None,
+    Abandoned,
+    Reason(CancelReason),
+}
+
 impl Task {
-    fn new(scope: Scope, mode: Mode, conversation_key: String, turns: Arc<TurnRegistry>) -> Self {
+    fn new(
+        scope: Scope,
+        mode: Mode,
+        conversation_key: String,
+        turns: Arc<TurnRegistry>,
+        grant: Option<String>,
+    ) -> Self {
         Self {
             id: uuid::Uuid::new_v4().simple().to_string(),
             scope,
             mode,
+            grant,
             conversation_key,
             started: Instant::now(),
             turn: OnceLock::new(),
             turns,
-            cancel_requested: AtomicBool::new(false),
+            cancellation: Mutex::new(Cancellation::None),
             ended: Mutex::new(None),
             done: watch::channel(false).0,
         }
@@ -104,13 +169,28 @@ impl Task {
     /// 起動した turn を結び付ける。起動前に取り消されていたら、ここで取り消す。
     pub(super) fn bind(&self, turn: Arc<LiveTurn>) {
         let _ = self.turn.set(turn);
-        if self.cancel_requested.load(Ordering::SeqCst) {
+        if self.cancel_requested() {
             self.cancel_turn();
         }
     }
 
-    pub(super) fn cancel(&self) {
-        self.cancel_requested.store(true, Ordering::SeqCst);
+    /// 待機していた呼び出しが破棄されたときに子を止める。
+    pub(super) fn abandon(&self) {
+        self.request_cancel(Cancellation::Abandoned);
+    }
+
+    /// 理由を保持して子を止める。
+    pub(super) fn cancel_for(&self, reason: CancelReason) {
+        self.request_cancel(Cancellation::Reason(reason));
+    }
+
+    fn request_cancel(&self, request: Cancellation) {
+        {
+            let mut cancellation = self.cancellation.lock().unwrap();
+            if matches!(*cancellation, Cancellation::None) {
+                *cancellation = request;
+            }
+        }
         self.cancel_turn();
     }
 
@@ -121,7 +201,7 @@ impl Task {
     }
 
     pub(super) fn cancel_requested(&self) -> bool {
-        self.cancel_requested.load(Ordering::SeqCst)
+        !matches!(*self.cancellation.lock().unwrap(), Cancellation::None)
     }
 
     pub(super) fn is_running(&self) -> bool {
@@ -130,15 +210,21 @@ impl Task {
 
     /// 終了結果を記録して待っている呼び出しを起こす。取り消し要求後の失敗は取り消しとして扱う。
     pub(super) fn finish(&self, outcome: crate::turns::TurnOutcome, worktree: Option<Value>) {
+        let cancellation = self.cancellation.lock().unwrap();
         let status = match outcome.status {
             crate::turns::Status::Completed => TaskStatus::Completed,
-            _ if self.cancel_requested() => TaskStatus::Cancelled,
+            _ if !matches!(*cancellation, Cancellation::None) => TaskStatus::Cancelled,
             _ => TaskStatus::Failed,
+        };
+        let reason = match &*cancellation {
+            Cancellation::Reason(reason) if status == TaskStatus::Cancelled => Some(reason.clone()),
+            _ => None,
         };
         *self.ended.lock().unwrap() = Some(Ended {
             status,
             text: outcome.text,
             error: outcome.error,
+            reason,
             usage: outcome.usage,
             worktree,
             at: Instant::now(),
@@ -174,7 +260,11 @@ impl Task {
         if ended.status == TaskStatus::Completed {
             value["text"] = json!(ended.text);
         }
-        if let Some(error) = &ended.error
+        if let Some(error) = ended
+            .reason
+            .as_ref()
+            .map(CancelReason::text)
+            .or_else(|| ended.error.clone())
             && ended.status != TaskStatus::Completed
         {
             value["error"] = json!(error);
@@ -204,6 +294,7 @@ impl Book {
         mode: Mode,
         conversation_key: String,
         turns: Arc<TurnRegistry>,
+        grant: Option<String>,
     ) -> Result<Arc<Task>, ToolError> {
         self.prune();
         let limits = scope.limits();
@@ -226,7 +317,7 @@ impl Book {
                 "Too many agents were started in the last hour (limit {per_hour})."
             )));
         }
-        let task = Arc::new(Task::new(scope, mode, conversation_key, turns));
+        let task = Arc::new(Task::new(scope, mode, conversation_key, turns, grant));
         self.tasks.insert(task.id.clone(), task.clone());
         Ok(task)
     }
@@ -244,10 +335,12 @@ impl Book {
             .cloned()
     }
 
-    pub(super) fn running_in(&self, scope: &Scope) -> Vec<Arc<Task>> {
+    pub(super) fn running_sync_for_grant(&self, token: &str) -> Vec<Arc<Task>> {
         self.tasks
             .values()
-            .filter(|task| &task.scope == scope && task.is_running())
+            .filter(|task| {
+                task.mode == Mode::Sync && task.grant.as_deref() == Some(token) && task.is_running()
+            })
             .cloned()
             .collect()
     }
@@ -264,14 +357,69 @@ impl Book {
         self.conversations.insert(key, scope);
     }
 
-    pub(super) fn forget_scope(&mut self, scope: &Scope) {
-        self.conversations.retain(|_, owner| owner != scope);
-    }
-
     fn prune(&mut self) {
         self.tasks.retain(|_, task| {
             task.with_ended(|ended| ended.at.elapsed() < RETENTION)
                 .unwrap_or(true)
         });
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::turns::{Status, TurnOutcome};
+
+    pub(in crate::delegation) fn outcome(status: Status) -> TurnOutcome {
+        TurnOutcome {
+            status,
+            text: String::new(),
+            error: None,
+            usage: None,
+        }
+    }
+
+    #[test]
+    fn conversation_scope_allows_60_starts_per_hour() {
+        let mut book = Book::default();
+        let scope = Scope::Conversation {
+            owner: "admin".into(),
+            key: "parent".into(),
+        };
+        let turns = Arc::new(TurnRegistry::default());
+        for _ in 0..60 {
+            let task = book
+                .admit(
+                    scope.clone(),
+                    Mode::Async,
+                    "child".into(),
+                    turns.clone(),
+                    None,
+                )
+                .unwrap();
+            task.finish(outcome(Status::Completed), None);
+        }
+        assert_eq!(
+            book.admit(scope, Mode::Async, "child".into(), turns, None)
+                .err()
+                .unwrap()
+                .0,
+            "Too many agents were started in the last hour (limit 60)."
+        );
+    }
+
+    #[test]
+    fn a_cancelled_snapshot_carries_the_reason() {
+        let task = Task::new(
+            Scope::Key("client".into()),
+            Mode::Async,
+            "child".into(),
+            Arc::new(TurnRegistry::default()),
+            None,
+        );
+        task.cancel_for(CancelReason::Tool);
+        task.finish(outcome(Status::Failed), None);
+        assert_eq!(task.snapshot()["status"], "cancelled");
+        assert_eq!(task.snapshot()["error"], "Cancelled by cancel_agent.");
     }
 }

@@ -29,6 +29,9 @@ pub struct DelegatedFrom {
     pub parent_conversation_key: String,
     pub parent_turn_id: String,
     pub parent_alias: String,
+    pub task_id: String,
+    pub mode: &'static str,
+    pub scope: &'static str,
 }
 
 impl TurnOrigin {
@@ -45,12 +48,17 @@ impl TurnOrigin {
 
     /// interactions.metadata に足すキー。サイドバーの絞り込みは `agent_origin` で子を隠す。
     pub(super) fn metadata(&self) -> Option<Value> {
+        use kotoyose_storage::sessions::meta;
+
         self.delegated_from().map(|from| {
             json!({
                 "agent_origin": "subagent",
                 "parent_conversation_key": from.parent_conversation_key,
                 "parent_turn_id": from.parent_turn_id,
                 "delegated_by": from.parent_alias,
+                (meta::TASK_ID): from.task_id,
+                (meta::MODE): from.mode,
+                (meta::SCOPE): from.scope,
             })
         })
     }
@@ -119,5 +127,26 @@ pub async fn start_turn(state: Arc<AppState>, start: TurnStart) -> Result<Arc<Li
             "A turn is already running in this conversation.",
         )),
         Err(StartFailure::Http(error)) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod delegation_tests {
+    use super::*;
+
+    #[test]
+    fn delegated_metadata_records_task_id_mode_and_scope() {
+        let origin = TurnOrigin::Delegated(DelegatedFrom {
+            parent_conversation_key: "parent".into(),
+            parent_turn_id: "turn".into(),
+            parent_alias: "boss".into(),
+            task_id: "task".into(),
+            mode: "async",
+            scope: "grant",
+        });
+        let metadata = origin.metadata().unwrap();
+        assert_eq!(metadata["delegation_task_id"], "task");
+        assert_eq!(metadata["delegation_mode"], "async");
+        assert_eq!(metadata["delegation_scope"], "grant");
     }
 }

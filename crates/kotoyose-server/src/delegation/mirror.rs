@@ -1,6 +1,6 @@
 //! 子 turn の進捗と承認要求を、親の `LiveTurn` へ映す。
 //! 映すのは「どの道具が今どの状態か」だけで、子の本文・道具の出力・入力は渡さない。
-use super::tasks::TaskStatus;
+use super::tasks::{Mode, TaskStatus};
 use crate::turns::LiveTurn;
 use futures_util::StreamExt;
 use kotoyose_domain::{TurnEvent, delegation::ComposeRequest};
@@ -25,6 +25,7 @@ pub(super) struct Mirror {
     pub owner: String,
     pub conversation_key: String,
     pub label: String,
+    pub mode: Mode,
     pub compose: Option<ComposeRequest>,
 }
 
@@ -39,6 +40,7 @@ impl Mirror {
             id: format!("delegate:{}", self.conversation_key),
             alias: self.label.clone(),
             status: status.into(),
+            mode: Some(self.mode.as_str().to_owned()),
             summary: summary.map(|summary| redact(&summary, &[])),
             conversation_key: Some(self.conversation_key.clone()),
             compose: self.compose.clone(),
@@ -138,5 +140,33 @@ impl Mirror {
             }
         };
         self.send(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subagent_progress_carries_the_mode() {
+        for (mode, expected) in [(Mode::Async, "async"), (Mode::Sync, "sync")] {
+            let mirror = Mirror {
+                parent: None,
+                approvals: Arc::new(ApprovalRegistry::default()),
+                owner: "admin".into(),
+                conversation_key: "child".into(),
+                label: "worker".into(),
+                compose: None,
+                mode,
+            };
+            let mut json = serde_json::to_value(mirror.progress(IN_PROGRESS, None)).unwrap();
+            assert_eq!(json["mode"], expected);
+            json.as_object_mut().unwrap().remove("mode");
+            let event: TurnEvent = serde_json::from_value(json).unwrap();
+            assert!(matches!(
+                event,
+                TurnEvent::SubagentProgress { mode: None, .. }
+            ));
+        }
     }
 }
