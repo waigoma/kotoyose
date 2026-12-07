@@ -14,9 +14,9 @@ const root = process.argv[2] || join(process.cwd(), "assets/console");
 const load = (module) => import(pathToFileURL(join(root, "js", module)));
 const { api, ApiError } = await load("core/api.js");
 const { el } = await load("core/dom.js");
-const { resetTagViews } = await load("components/entity-page.js");
+const { entityPage, resetTagViews, SAVED } = await load("components/entity-page.js");
 beforeEach(resetTagViews);
-const { destroyPeek } = await load("components/peek.js");
+const { confirmDiscardChanges, destroyPeek, isPeekDirty } = await load("components/peek.js");
 const { NAV_GROUPS, renderSidebar } = await load("components/nav.js");
 const { renderModels } = await load("pages/models/index.js");
 const { renderToolsets } = await load("pages/toolsets/index.js");
@@ -37,22 +37,34 @@ const control = (label, rootNode = panel()) => {
   assert.ok(found, `Missing control: ${label}`);
   return found;
 };
-const composeModel = () => panel().all("select").find((node) => node.getAttribute("aria-label") === "Model");
+const picker = (label) => panel().all("button").find((node) => node.getAttribute("aria-label") === label);
+const composeModel = () => picker("Model");
+const pick = (label, option) => {
+  picker(label).click();
+  const match = document.body.all("button").find((node) =>
+    node.className.includes("search-option") && node.querySelector("span")?.textContent === option);
+  assert.ok(match, `Missing picker option: ${option}`);
+  match.click();
+};
 const buttonsNamed = (label, rootNode = panel()) => rootNode.all("button").filter((node) => node.textContent === label);
 const type = async (node, value) => {
   node.value = value;
-  await node.fire("input", { bubbles: true });
+  await node.fire("input", new Event("input", { bubbles: true }));
 };
-const submit = () => panel().all("form")[0].fire("submit", { preventDefault() {} });
+const submit = async () => {
+  // Controls dispatch bubbling events that the fake DOM delivers asynchronously.
+  await flush();
+  await panel().all("form")[0].fire("submit", { preventDefault() {} });
+};
 
-async function mount(render, config, rest, { catalog = componentCatalog, children = [], query, refresh = async () => {} } = {}) {
+async function mount(render, config, rest, { catalog = componentCatalog, children = [], query, notice = null, refresh = async () => {} } = {}) {
   destroyPeek();
   api.componentsCatalog = async () => catalog;
   api.children = async () => ({ children });
   api.models = async () => ({ models: config.models || {} });
   const main = el("main");
   document.body.replaceChildren(main);
-  await render(main, { config, rest, query, refresh, notice: null });
+  await render(main, { config, rest, query, refresh, notice });
   return main;
 }
 
@@ -214,11 +226,9 @@ test("toolset_form_saves_its_fields", async () => {
     },
   };
   await mount(renderToolsets, config, ["dev"]);
-  const delegation = panel().all("details").find((node) => node.all("summary")[0].textContent === "Lets this toolset hand work to other aliases");
-  assert.ok(delegation);
-  assert.equal(delegation.getAttribute("open"), null);
+  assert.ok(panel().all("h3").some((node) => node.textContent === "When it hands work off"));
   await type(control("Description"), "Dev tools v2");
-  control("Default approval preset").value = "read-only";
+  await button("Read only", toolsetGroup("Default approval")).fire("click");
   await submit();
   assert.deepEqual(puts, [["dev", {
     description: "Dev tools v2",
@@ -409,11 +419,18 @@ test("model places matrix: the server's reason is shown verbatim", async () => {
   assert.match(panel().textContent, /via claude-cli/);
 });
 
-test("toolset form: empty collections say Nothing defined yet and the skills modes read like the alias form", async () => {
-  await mount(renderToolsets, { toolsets: { dev: {} } }, ["dev"]);
-  assert.equal(panel().textContent.split("Nothing defined yet.").length - 1, 4, "prompts, MCPs, skills and delegates are empty");
-  const modes = control("Skills mode").children.map((option) => option.textContent);
-  assert.deepEqual(modes, ["Index (name, description, path; agent reads on demand)", "Inline (inject SKILL.md body)"]);
+test("toolset form: empty lists and skills mode can be edited", async () => {
+  const puts = await mountToolset({});
+  for (const label of ["+ Add prompt", "+ Add skill", "+ Add MCP server", "+ Add alias"]) {
+    assert.ok(button(label));
+  }
+  const advanced = panel().all("details").find((node) => node.all("summary")[0].textContent === "Advanced");
+  assert.equal(advanced.getAttribute("open"), null);
+  const mode = toolsetGroup("Skills reach it as");
+  assert.equal(button("A list to load from", mode).getAttribute("aria-pressed"), "true");
+  await button("Full text up front", mode).fire("click");
+  await submit();
+  assert.equal(puts[0][1].skills_mode, "inline");
 });
 
 test("used by: the compose aliases link to their editors through the shared renderer", async () => {
@@ -446,31 +463,31 @@ const aliasConfig = {
     reviewer: { compose: { model: "openrouter/openai/gpt-x", toolset: "dev", place: "win-work" }, description: "Reviews", timeout_seconds: 90 },
   },
 };
-async function mountAlias(config, rest, { catalog = aliasCatalog, children = [] } = {}) {
+async function mountAlias(config, rest, { catalog = aliasCatalog, children = [], notice = null } = {}) {
   destroyPeek();
   api.componentsCatalog = async () => catalog;
   api.children = async () => ({ children });
   api.models = async () => ({ models: config.models || {} });
   const main = el("main");
   document.body.replaceChildren(main);
-  await renderAliases(main, { config, rest, refresh: async () => {}, notice: null });
+  await renderAliases(main, { config, rest, refresh: async () => {}, notice });
   return main;
 }
 
-test("alias_form_compose_mode_saves_compose_only: Compose from parts saves the reference and the shared fields", async () => {
+test("alias_form_compose_mode_saves_compose_only: A toolset saves the reference and the shared fields", async () => {
   const writes = [];
   api.putAlias = async (...args) => writes.push(args);
   await mountAlias(aliasConfig, ["new"]);
-  button("Compose from parts").click();
+  button("A toolset").click();
   await flush();
-  assert.equal(button("Compose from parts").getAttribute("aria-pressed"), "true");
-  assert.equal(control("Model").parent.hidden, true, "flat-only controls are hidden in Compose mode");
+  assert.equal(button("A toolset").getAttribute("aria-pressed"), "true");
+  assert.equal(hiddenWithin(control("Model")), true, "flat-only controls are hidden in Compose mode");
   await type(control("Name"), "lead");
-  composeModel().value = "openrouter/openai/gpt-x";
-  control("Named place").value = "win-work";
-  control("Toolset").value = "dev";
+  assert.equal(composeModel().value, "openrouter/openai/gpt-x");
+  pick("Named place", "win-work");
+  pick("Toolset", "dev");
   await type(control("Description"), "Lead reviewer");
-  await type(control("Timeout (seconds)"), "45");
+  await type(control("Time limit (seconds)"), "45");
   await submit();
   assert.deepEqual(writes, [["lead", {
     compose: { model: "openrouter/openai/gpt-x", place: "win-work", toolset: "dev" },
@@ -484,11 +501,10 @@ test("alias_form_flat_mode_saves_the_flat_body_with_the_catalog_preset", async (
   const writes = [];
   api.putAlias = async (...args) => writes.push(args);
   await mountAlias(aliasConfig, ["plain"]);
-  assert.equal(button("Flat").getAttribute("aria-pressed"), "true");
-  const preset = control("Approval preset");
-  assert.deepEqual(preset.children.map((option) => option.textContent), ["Default (edit-auto)", "Read only", "Auto edit, no commands", "Ask for everything but reads"]);
+  assert.equal(button("Its own list").getAttribute("aria-pressed"), "true");
+  assert.ok(button("Default · Auto edit"));
   assert.deepEqual(control("Surface").children.map((option) => option.value), ["read", "write", "full"], "surface choices come from the catalog");
-  preset.value = "read-only";
+  buttonsNamed("Read only").find((node) => !hiddenWithin(node)).click();
   await submit();
   assert.deepEqual(writes, [["plain", {
     connection: "claude-cli",
@@ -517,10 +533,14 @@ test("alias_form_opens_a_compose_alias_in_compose_mode", async () => {
   const writes = [];
   api.putAlias = async (...args) => writes.push(args);
   await mountAlias(aliasConfig, ["reviewer"]);
-  assert.equal(button("Compose from parts").getAttribute("aria-pressed"), "true");
+  assert.equal(button("A toolset").getAttribute("aria-pressed"), "true");
   assert.equal(composeModel().value, "openrouter/openai/gpt-x");
-  assert.equal(control("Toolset").value, "dev");
-  assert.equal(control("Named place").value, "win-work");
+  assert.equal(picker("Toolset").value, "dev");
+  assert.equal(picker("Named place").value, "win-work");
+  const description = control("Description");
+  const savedDescription = description.value;
+  await type(description, "Updated description");
+  await type(description, savedDescription);
   await submit();
   assert.deepEqual(writes, [["reviewer", { compose: { model: "openrouter/openai/gpt-x", place: "win-work", toolset: "dev" }, description: "Reviews", timeout_seconds: 90, fixed_conversation_key: null }]]);
 });
@@ -536,6 +556,7 @@ test("alias_form_keeps_the_saved_choices_when_the_catalog_fails_to_load", async 
   document.body.replaceChildren(main);
   await renderAliases(main, { config: aliasConfig, rest: ["plain"], refresh: async () => {}, notice: null });
   assert.match(document.body.textContent, /Could not load the component catalog: catalog down: 500/);
+  await type(control("Description"), "Updated description");
   await submit();
   assert.equal(writes.at(-1)[1].surface, "read", "the saved surface survives without the catalog");
 });
@@ -546,12 +567,12 @@ const formControls = () => ["input", "select", "textarea"].flatMap((tag) => pane
 test("alias_form_required_follows_the_mode: a hidden control is never required", async () => {
   await mountAlias(aliasConfig, ["new"]);
   assert.notEqual(control("Model").getAttribute("required"), null, "Flat requires Model");
-  button("Compose from parts").click();
+  button("A toolset").click();
   await flush();
   const hiddenRequired = formControls().filter((node) => hiddenWithin(node) && node.getAttribute("required") !== null);
   assert.deepEqual(hiddenRequired, [], "the browser would refuse to submit over a hidden required control");
   assert.equal(control("Model").getAttribute("required"), null);
-  button("Flat").click();
+  button("Its own list").click();
   await flush();
   assert.notEqual(control("Model").getAttribute("required"), null, "Model is required again in Flat");
 });
@@ -563,9 +584,9 @@ test("alias_form_flat_compose_flat_keeps_typed_values and a new alias saves in F
   await type(control("Name"), "fresh");
   await type(control("Model"), "claude-x");
   await type(control("Description"), "Typed");
-  button("Compose from parts").click();
+  button("A toolset").click();
   await flush();
-  button("Flat").click();
+  button("Its own list").click();
   await flush();
   assert.equal(control("Model").value, "claude-x");
   assert.equal(control("Description").value, "Typed");
@@ -587,17 +608,13 @@ test("alias_form_effort_choices_follow_the_selected_connection", async () => {
   };
   const catalog = { ...aliasCatalog, effort_steps: { claude: ["low", "medium", "high", "max"], codex: ["none", "low", "high"] } };
   await mountAlias(config, ["plain"], { catalog });
-  const effort = control("Reasoning effort");
-  assert.deepEqual(effort.children.map((option) => option.value), ["", "low", "medium", "high", "max"]);
-  control("Connection").value = "codex-cli";
-  await control("Connection").fire("change");
-  assert.deepEqual(effort.children.map((option) => option.value), ["max", "", "none", "low", "high"],
-    "the new driver's steps are offered; the saved value the driver lacks stays visible so the user changes it");
-  assert.equal(effort.children[0].textContent, "max (not offered by codex)", "the stale choice says which driver lacks it");
-  effort.value = "high";
-  await control("Connection").fire("change");
-  assert.deepEqual(effort.children.map((option) => option.value), ["", "none", "low", "high"], "a value the driver offers is not a stale choice");
-  assert.equal(effort.value, "high");
+  const effortButtons = () => panel().all("div")
+    .find((node) => node.getAttribute("aria-label") === "Thinking" && !hiddenWithin(node)).all("button");
+  assert.deepEqual(effortButtons().map((option) => option.textContent), ["Default", "Low", "Medium", "High", "Max"]);
+  pick("Connection", "codex-cli");
+  assert.deepEqual(effortButtons().map((option) => option.textContent), ["Default", "None", "Low", "High", "max (not offered)"]);
+  assert.equal(effortButtons().at(-1).getAttribute("aria-pressed"), "true");
+  effortButtons().find((node) => node.textContent === "High").click();
   await submit();
   assert.equal(writes.at(-1)[1].reasoning_effort, "high");
 });
@@ -627,6 +644,13 @@ test("used by: a compose alias counts for prompts through its expanded flat view
 // Tags: GET /admin/tags answers `{ tags: { <kind>: { <name>: [tag] } } }`; PUT /admin/tags/{kind}/{name} answers the
 // normalized list the server stored, which the field shows as it comes back (no tag rules in the Console).
 const tagsAnswer = (tags) => async () => ({ tags });
+async function addToolsetTag(value) {
+  await button("+ Tag").fire("click");
+  const input = control("New tag");
+  await type(input, value);
+  await input.fire("keydown", keydown("Enter"));
+}
+
 const toolsetOf = (extra = {}) => ({ description: "Dev", prompts: [], mcps: [], skills: [], skills_mode: "index", delegates: [], approval: "", ...extra });
 const rowHrefs = (rootNode, prefix) => rootNode.all("a")
   .map((link) => link.attributes.href || "")
@@ -644,13 +668,12 @@ test("tags_field_saves_via_put_tags: the entity is saved first, then its tags go
   api.tags = tagsAnswer({ toolset: { dev: ["prod"] } });
   const config = { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
   await mount(renderToolsets, config, ["dev"], { refresh: async (options) => refreshes.push(options) });
-  assert.equal(control("Tag 1").value, "prod", "the field starts from the server's tags");
-  button("+ add tag").click();
-  await type(control("Tag 2"), "DB");
+  assert.match(panel().textContent, /# prod/);
+  await addToolsetTag("DB");
   await submit();
   assert.deepEqual(saves, [["toolset", "dev"], ["tags", "toolset", "dev", ["prod", "DB"]]]);
   assert.deepEqual(refreshes, [{ notice: "Saved." }]);
-  assert.equal(control("Tag 2").value, "db", "the field shows the tags the server stored, not what was typed");
+  assert.match(panel().textContent, /# db/);
 });
 
 test("tags_unavailable_never_clears_tags: when the tag list failed to load the field is read-only and no tag save is sent", async () => {
@@ -660,37 +683,111 @@ test("tags_unavailable_never_clears_tags: when the tag list failed to load the f
   api.tags = async () => { throw new ApiError(0, "Could not reach the server."); };
   await mount(renderToolsets, { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} }, ["dev"]);
   assert.match(panel().textContent, /Tags could not be loaded: Could not reach the server\./);
-  assert.equal(buttonsNamed("+ add tag").length, 0, "no tag can be added while the list is unknown");
+  assert.equal(buttonsNamed("+ Tag").length, 0, "no tag can be added while the list is unknown");
+  await type(control("Description"), "Updated description");
   await submit();
   assert.deepEqual(puts, [], "saving the toolset must not send an empty tag list over the stored one");
 });
 
-test("entity_list_filters_and_groups_by_tag: filter chips narrow the rows, Group by tag and the Tag sort rearrange them", async () => {
+const listPane = (main) => main.all("nav").find((node) => node.className === "entity-list-pane");
+const headings = (main) => listPane(main).all("h3").map((node) => node.textContent);
+const toolsetRows = (main) => rowHrefs(listPane(main), "#/toolsets/");
+const searchToolsets = (main) => control("Search Toolsets", main);
+
+test("entity_list_filters_and_groups_by_tag: name search retains matching tag sections", async () => {
   api.tags = tagsAnswer({ toolset: { alpha: ["prod", "db"], beta: ["prod"], gamma: [], delta: ["db"] } });
-  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf(), gamma: toolsetOf(), delta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf(), gamma: toolsetOf(), delta: toolsetOf() } };
   const main = await mount(renderToolsets, config, []);
-  const rows = () => rowHrefs(main, "#/toolsets/");
-  assert.deepEqual(rows(), ["alpha", "beta", "delta", "gamma"], "the list starts by name");
+  assert.deepEqual(headings(main), ["# db", "# prod", "# untagged"]);
+  await type(searchToolsets(main), "LPH");
+  assert.deepEqual(toolsetRows(main), ["alpha", "alpha"]);
+  assert.deepEqual(headings(main), ["# db", "# prod"]);
+  await type(searchToolsets(main), "");
+  assert.deepEqual(toolsetRows(main), ["alpha", "delta", "alpha", "beta", "gamma"]);
+});
 
-  await button("prod", main).fire("click");
-  assert.deepEqual(rows(), ["alpha", "beta"], "a chip keeps the entries with that tag");
-  await button("db", main).fire("click");
-  assert.deepEqual(rows(), ["alpha"], "chips combine: every selected tag must be present");
-  await button("db", main).fire("click");
-  await button("prod", main).fire("click");
-  assert.deepEqual(rows(), ["alpha", "beta", "delta", "gamma"], "unselecting every chip shows the whole list");
+const splitFixture = (main, context, options = {}) => entityPage(main, context, {
+  route: "entries", title: "Entries", newLabel: "+ New", singular: "entry",
+  items: { b: {}, a: {} }, emptyText: "No entries yet.", emptyAction: true,
+  editor: async () => ({ body: el("p", {}, "Editor") }),
+  ...options,
+});
+const renderSplit = (options) => (main, context) => splitFixture(main, context, options);
+const detailPane = (main) => main.all("section").find((node) => node.className === "entity-detail-pane");
 
-  await button("Group by tag", main).fire("click");
-  const groups = main.all("section").filter((node) => node.className === "tag-group");
-  assert.deepEqual(groups.map((node) => node.attributes["aria-label"]), ["db", "prod", "Untagged"], "one group per tag, untagged last");
-  assert.deepEqual(rowHrefs(groups[0], "#/toolsets/"), ["alpha", "delta"]);
-  assert.deepEqual(rowHrefs(groups[2], "#/toolsets/"), ["gamma"]);
+test("split page lists entries grouped by tag with untagged last", async () => {
+  const main = await mount(renderSplit({ tagKind: "entry", tagsByName: { a: ["x"], b: [] } }), {}, []);
+  assert.deepEqual(headings(main), ["# x", "# untagged"]);
+});
 
-  await button("Group by tag", main).fire("click");
-  await button("Tag", main).fire("click");
-  assert.deepEqual(rows(), ["alpha", "delta", "beta", "gamma"], "the Tag sort orders by each entry's first tag; untagged last");
-  await button("Name", main).fire("click");
-  assert.deepEqual(rows(), ["alpha", "beta", "delta", "gamma"], "the Name sort goes back to the names");
+test("split page search filters rows", async () => {
+  const main = await mount(renderSplit(), {}, []);
+  await type(control("Search Entries", main), "zz");
+  assert.match(listPane(main).textContent, /No matches\./);
+});
+
+test("split page renders the editor inside the detail pane", async () => {
+  const main = await mount(renderSplit(), {}, ["a"]);
+  assert.equal(detailPane(main).all("aside").length, 1);
+  assert.equal(listPane(main).all("a").find((link) => link.textContent === "a").getAttribute("aria-current"), "page");
+});
+
+test("split page auto-selects the first entry", async (t) => {
+  t.mock.method(globalThis.location, "replace", function (hash) { this.hash = hash; });
+  globalThis.matchMedia = (query) => ({ matches: query === "(min-width: 960px)" });
+  t.after(() => { delete globalThis.matchMedia; });
+  location.hash = "#/entries";
+  await mount(renderSplit(), {}, []);
+  assert.equal(location.hash, "#/entries/a");
+  location.hash = "#/entries";
+  await mount(renderSplit({ tagKind: "entry", tagsByName: { a: ["y"], b: ["x"] } }), {}, []);
+  assert.equal(location.hash, "#/entries/b");
+  location.hash = "#/entries";
+  await mount(renderSplit({ autoSelect: false }), {}, []);
+  assert.equal(location.hash, "#/entries");
+});
+
+test("split list click while dirty asks to discard", async () => {
+  const { createRouter } = await load("core/router.js");
+  api.tags = tagsAnswer({});
+  destroyPeek();
+  location.hash = "#/toolsets/a";
+  const config = { toolsets: { a: toolsetOf(), b: toolsetOf() } };
+  const main = el("main");
+  document.body.replaceChildren(main);
+  const router = createRouter({
+    pages: { toolsets: renderToolsets },
+    load: async () => ({}),
+    frame: () => ({ main, context: { config } }),
+    hooks: { beforeNavigate: () => (isPeekDirty() ? confirmDiscardChanges() : true) },
+  });
+  await router.render();
+  const description = control("Description");
+  await type(description, "Unsaved edit");
+  const row = listPane(main).all("a").find((link) => link.getAttribute("href") === "#/toolsets/b");
+  // The fake DOM only supports bare tag selectors in closest().
+  row.closest = (selector) => selector === "a[href]" ? row : null;
+  document.body.addEventListener("click", router.onClick, true);
+  try {
+    await row.fire("click", { bubbles: true, target: row, button: 0, preventDefault() {} });
+    const dialog = document.body.all("div").find((node) => node.getAttribute("role") === "alertdialog");
+    assert.ok(dialog);
+    await button("Keep editing", dialog).fire("click");
+    await flush();
+    assert.equal(location.hash, "#/toolsets/a");
+    assert.equal(control("Description").value, "Unsaved edit");
+    assert.ok(isPeekDirty());
+  } finally {
+    document.body.removeEventListener("click", router.onClick, true);
+    destroyPeek();
+  }
+});
+
+test("split page with no entries shows the empty state and create link", async () => {
+  const main = await mount(renderSplit({ items: {} }), {}, []);
+  assert.match(listPane(main).textContent, /No entries yet\./);
+  assert.ok(listPane(main).all("a").some((link) => link.getAttribute("href") === "#/entries/new"));
+  assert.match(detailPane(main).textContent, /Nothing here yet/);
 });
 
 test("tag_save_failure_shows_the_server_text_and_keeps_the_entity_saved", async () => {
@@ -701,8 +798,7 @@ test("tag_save_failure_shows_the_server_text_and_keeps_the_entity_saved", async 
   api.tags = tagsAnswer({ toolset: {} });
   await mount(renderToolsets, { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} }, ["dev"],
     { refresh: async (options) => refreshes.push(options) });
-  button("+ add tag").click();
-  await type(control("Tag 1"), "bad tag");
+  await addToolsetTag("bad tag");
   await submit();
   assert.deepEqual(saves, ["dev"], "the toolset itself was saved");
   assert.match(panel().textContent, /tag 'bad tag' is not allowed/, "the server's text is shown");
@@ -759,79 +855,64 @@ test("a failed tag save after a rename keeps the new name: the retry does not re
   assert.equal(location.hash, "#/prompts/house-notes", "the retry moves the page to the new name");
 });
 
-test("tag_chips_wrap_and_multi_select: chips sit in a wrapping .chips row; only the Name/Tag sort is a seg-group", async () => {
+test("tag_chips_wrap_and_multi_select: each tag gets a coloured heading and shared entries appear twice", async () => {
+  const { tagColor } = await load("core/tag-view.js");
   api.tags = tagsAnswer({ toolset: { alpha: ["prod", "db"], beta: ["prod"] } });
-  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
-  const main = await mount(renderToolsets, config, []);
-  const row = main.all("div").find((node) => node.attributes["aria-label"] === "Filter by tag");
-  assert.ok(row.className.split(" ").includes("chips"), "the filter chips use the wrapping chips row");
-  assert.ok(!row.className.includes("seg-group"));
-  assert.deepEqual(row.all("button").map((node) => node.textContent), ["db", "prod"]);
-  const groups = main.all("div").filter((node) => node.className.split(" ").includes("seg-group"));
-  assert.deepEqual(groups.map((node) => node.attributes["aria-label"]), ["Sort by"], "seg-group stays for the sort only");
-  await button("prod", main).fire("click");
-  await button("db", main).fire("click");
-  assert.deepEqual(row.all("button").map((node) => node.getAttribute("aria-pressed")), ["true", "true"], "chips multi-select");
+  const main = await mount(renderToolsets, { toolsets: { alpha: toolsetOf(), beta: toolsetOf() } }, []);
+  assert.deepEqual(headings(main), ["# db", "# prod"]);
+  assert.deepEqual(toolsetRows(main), ["alpha", "alpha", "beta"]);
+  assert.deepEqual(listPane(main).all("h3").map((node) => node.style.color), [tagColor("db").fg, tagColor("prod").fg]);
 });
 
-test("tag_view_survives_opening_an_entry: the filter, grouping and sort come back after the page redraws", async () => {
-  api.tags = tagsAnswer({ toolset: { alpha: ["prod", "db"], beta: ["prod"], gamma: [], delta: ["db"] } });
-  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf(), gamma: toolsetOf(), delta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+test("tag_view_survives_opening_an_entry: search survives opening and closing the editor", async () => {
+  api.tags = tagsAnswer({ toolset: { alpha: ["db"], beta: ["prod"] } });
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() } };
   let main = await mount(renderToolsets, config, []);
-  await button("prod", main).fire("click");
-  assert.match(main.textContent, /2 of 4/, "a filtered list says how many of the entries it shows");
-  main = await mount(renderToolsets, config, ["beta"]);
-  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta"], "the list behind the panel stays filtered");
-  assert.equal(button("prod", main).getAttribute("aria-pressed"), "true");
-  main = await mount(renderToolsets, config, []);
-  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta"], "closing the panel keeps the filter");
-  await button("Group by tag", main).fire("click");
-  await button("Tag", main).fire("click");
-  main = await mount(renderToolsets, config, ["beta"]);
-  assert.equal(button("Group by tag", main).getAttribute("aria-pressed"), "true");
-  assert.equal(button("Tag", main).getAttribute("aria-pressed"), "true");
-  await button("Group by tag", main).fire("click");
-  await button("Name", main).fire("click");
-  await button("prod", main).fire("click");
-  main = await mount(renderToolsets, config, []);
-  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta", "delta", "gamma"]);
+  await type(searchToolsets(main), "BET");
+  for (const rest of [["beta"], []]) {
+    main = await mount(renderToolsets, config, rest);
+    assert.deepEqual(toolsetRows(main), ["beta"]);
+    assert.deepEqual(headings(main), ["# prod"]);
+    assert.equal(searchToolsets(main).value, "BET");
+  }
 });
 
-test("a_saved_filter_without_tags_resets: when no tags of the kind remain, the list is not left filtered with no chip to undo it", async () => {
+test("a_saved_filter_without_tags_resets: grouping disappears when tags are removed and search still works", async () => {
   api.tags = tagsAnswer({ toolset: { alpha: ["prod"], beta: [] } });
-  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} };
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() } };
   let main = await mount(renderToolsets, config, []);
-  await button("prod", main).fire("click");
-  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha"]);
+  await type(searchToolsets(main), "alpha");
   api.tags = tagsAnswer({ toolset: { alpha: [], beta: [] } });
   main = await mount(renderToolsets, config, []);
-  assert.deepEqual(rowHrefs(main, "#/toolsets/"), ["alpha", "beta"], "with no tags left the saved filter is dropped");
-  api.tags = tagsAnswer({ toolset: { alpha: ["prod"], beta: [] } });
-  main = await mount(renderToolsets, config, []);
-  assert.equal(button("prod", main).getAttribute("aria-pressed"), "false", "the dropped filter does not come back");
+  assert.deepEqual(headings(main), []);
+  assert.deepEqual(toolsetRows(main), ["alpha"]);
+  await type(searchToolsets(main), "");
+  assert.deepEqual(toolsetRows(main), ["alpha", "beta"]);
 });
 
-test("alias_tags_field_saves_after_the_alias: new aliases start empty and the field follows Advanced", async () => {
+test("alias tags are in the header and save after the alias", async () => {
   const calls = [];
   api.putAlias = async (name) => calls.push(["alias", name]);
   api.putTags = async (kind, name, tags) => { calls.push(["tags", kind, name, tags]); return { tags }; };
   api.tags = tagsAnswer({ alias: { plain: ["fast"], reviewer: ["slow"] } });
+  const add = async (tag) => {
+    button("+ Tag").click();
+    const input = control("New tag");
+    input.value = tag;
+    await input.fire("keydown", keydown("Enter"));
+  };
   await mountAlias(aliasConfig, ["new"]);
-  assert.equal(buttonsNamed("+ add tag").length, 1);
-  assert.equal(panel().all("input").filter((node) => /^Tag \d/.test(node.attributes["aria-label"] || "")).length, 0, "a new alias starts without tags");
-  const text = panel().textContent;
-  assert.ok(text.indexOf("Tags") > text.indexOf("Advanced"), "Tags comes after Advanced");
+  const tagGroup = () => panel().all("div").find((node) => node.getAttribute("aria-label") === "Tags");
+  assert.equal(tagGroup().textContent, "+ Tag");
   await type(control("Name"), "fresh");
   control("Model").value = "m";
-  button("+ add tag").click();
-  await type(control("Tag 1"), "new");
+  await add("new");
   await submit();
   assert.deepEqual(calls, [["alias", "fresh"], ["tags", "alias", "fresh", ["new"]]]);
   calls.length = 0;
   await mountAlias(aliasConfig, ["plain"]);
-  assert.equal(control("Tag 1").value, "fast", "an existing alias shows its stored tags");
-  button("+ add tag").click();
-  await type(control("Tag 2"), "x");
+  assert.match(tagGroup().textContent, /fast/);
+  await add("x");
   await submit();
   assert.deepEqual(calls.at(-1), ["tags", "alias", "plain", ["fast", "x"]]);
 });
@@ -843,17 +924,17 @@ test("toolset_editor_saves_team_frame", async () => {
   await mount(renderToolsets, { toolsets: { dev: { team } } }, ["dev"], {
     catalog: { ...componentCatalog, toolsets: [{ name: "dev" }] },
   });
-  assert.ok(panel().all("div").some((node) => node.getAttribute("role") === "group" && node.getAttribute("aria-label") === "Team frame"));
-  assert.ok(![...panel().all("h2"), ...panel().all("h3")].some((node) => node.textContent === "Team frame"));
-  const model = panel().all("input").find((input) => input.value === "openrouter/openai/gpt-x");
-  assert.ok(model?.checked);
-  const place = panel().all("input").find((input) => input.value === "win-work");
-  place.checked = true;
-  control("Maximum approval preset").value = "read-only";
+  assert.ok(panel().all("button").some((node) => node.getAttribute("aria-label") === "Remove openrouter/openai/gpt-x"));
+  await button("+ Add place").fire("click");
+  const menu = withClass(document.body, "search-menu")[0];
+  const win = menu.all("button").find((node) => node.querySelector("span")?.textContent === "win-work");
+  assert.ok(win);
+  await win.fire("click");
+  await document.fire("keydown", keydown("Escape"));
+  await button("Read only", toolsetGroup("Approval up to")).fire("click");
   await submit();
   assert.deepEqual(puts[0][1].team, { ...team, places: ["home", "win-work"], max_approval: "read-only" });
-  const toggle = panel().all("label").find((label) => label.textContent.trim() === "Allow delegation by composition");
-  toggle.querySelector("input").checked = false;
+  await teamSwitch().fire("click");
   await submit();
   assert.equal(Object.hasOwn(puts[1][1], "team"), false);
 });
@@ -866,7 +947,6 @@ test("toolset_editor_saves_background_settings", async () => {
       dev: { background: { auto_wake: 15, timeout_minutes: 90 } },
     },
   }, ["dev"]);
-  assert.ok(panel().all("div").some((node) => node.getAttribute("role") === "group" && node.getAttribute("aria-label") === "Background"));
   assert.equal(control("Auto-wake turns").value, "15");
   assert.equal(control("Child timeout (minutes)").value, "90");
   const wake = control("Auto-wake turns");
@@ -892,6 +972,7 @@ test("toolset_editor_round_trip_keeps_a_legacy_toolset_without_background", asyn
   await mount(renderToolsets, { toolsets: { dev: {} } }, ["dev"]);
   assert.equal(control("Auto-wake turns").value, "");
   assert.equal(control("Child timeout (minutes)").value, "");
+  await type(control("Description"), "Updated description");
   await submit();
   assert.equal(puts.length, 1);
   assert.equal(Object.hasOwn(puts[0][1], "background"), false, "an untouched legacy toolset must not gain a background key");
@@ -950,10 +1031,10 @@ test("alias_editor_prefills_compose_from_hash", async () => {
   api.putAlias = async (...args) => puts.push(args);
   await mount(renderAliases, {}, ["new"], { query: new URLSearchParams({ compose: JSON.stringify({ ...compose, effort: "high" }) }) });
   assert.equal(composeModel().value, "openrouter/openai/gpt-x");
-  assert.equal(control("Toolset").value, "dev");
-  assert.equal(control("Named place").value, "win-work");
-  assert.equal(control("Compose approval preset").value, "ask-all");
-  assert.equal(control("Named place").closest("label").hidden, false);
+  assert.equal(picker("Toolset").value, "dev");
+  assert.equal(picker("Named place").value, "win-work");
+  assert.ok(buttonsNamed("Ask all").some((node) => !hiddenWithin(node) && node.getAttribute("aria-pressed") === "true"));
+  assert.equal(hiddenWithin(picker("Named place")), false);
   await type(control("Name"), "delegated-reviewer");
   await submit();
   assert.deepEqual(puts.map(([name, body]) => [name, body.compose]), [["delegated-reviewer", { ...compose, effort: "high" }]]);
@@ -1009,5 +1090,287 @@ test("model editor offers reset for catalog models and delete for config-only mo
 test("alias summary includes its compose effort", async () => {
   const reviewer = aliasConfig.aliases.reviewer;
   await mountAlias({ ...aliasConfig, aliases: { reviewer: { ...reviewer, compose: { ...reviewer.compose, effort: "high" } } } }, []);
-  assert.match(document.body.textContent, /Sol High · Reviews/);
+  const row = document.body.all("a").find((link) => link.getAttribute("href") === "#/aliases/reviewer");
+  assert.equal(row.getAttribute("title"), "Reviews");
+  assert.match(row.textContent, /Sol High/);
+});
+
+const { toolsetBody } = await load("pages/library-components/component-model.js");
+const savedToolset = {
+  prompts: ["p1", "p2"], skills: ["s"], mcps: ["m"], delegates: ["a"], approval: "full", skills_mode: "inline",
+  team: { models: ["x"], toolsets: ["t"], places: ["pl"], max_approval: "edit-auto" },
+  background: { auto_wake: 5, timeout_minutes: 30 },
+};
+const toolsetGroup = (label) => {
+  const group = panel().all("div").find((node) => node.getAttribute("role") === "group" && node.getAttribute("aria-label") === label);
+  assert.ok(group, `Missing group: ${label}`);
+  return group;
+};
+const teamSwitch = () => {
+  const toggle = panel().all("button").find((node) => node.getAttribute("role") === "switch");
+  assert.ok(toggle, "Missing team switch");
+  return toggle;
+};
+async function mountToolset(value = savedToolset, { notice } = {}) {
+  const puts = [];
+  api.putToolset = async (...args) => puts.push(args);
+  let tagReads = 0;
+  api.tags = async () => {
+    tagReads += 1;
+    return { tags: { prompt: { p1: ["docs"] } } };
+  };
+  const main = await mount(renderToolsets, {
+    prompts: { p1: { description: "House style" }, p2: {} },
+    toolsets: { dev: value },
+  }, ["dev"], {
+    notice,
+    catalog: { ...componentCatalog, presets: [
+      ...componentCatalog.presets, { id: "edit-auto-ask", label: "Auto edit, ask for the rest" }, { id: "full", label: "Full" },
+    ] },
+  });
+  assert.equal(tagReads, 1);
+  assert.ok(main.all("span").some((node) => node.getAttribute("title") === "Used by 1 alias" && node.textContent === "1 alias"));
+  assert.equal(searchToolsets(main).getAttribute("placeholder"), "Search toolsets…");
+  assert.equal(control("Description").getAttribute("placeholder"), "Add a description…");
+  return puts;
+}
+
+test("toolset editor shows the saved notice", async () => {
+  await mountToolset(savedToolset, { notice: SAVED });
+  assert.match(panel().textContent, /Saved\./);
+});
+
+test("toolset preserves approval presets missing from the catalog", async () => {
+  const puts = await mountToolset({
+    ...savedToolset, approval: "legacy-preset", team: { ...savedToolset.team, max_approval: "legacy-limit" },
+  });
+  const approval = toolsetGroup("Default approval");
+  assert.equal(button("Default", approval).getAttribute("title"), "Default (edit-auto)");
+  assert.equal(button("legacy-preset", approval).getAttribute("aria-pressed"), "true");
+  assert.equal(button("legacy-limit", toolsetGroup("Approval up to")).getAttribute("aria-pressed"), "true");
+  await type(control("Description"), "Updated description");
+  await submit();
+  assert.equal(puts[0][1].approval, "legacy-preset");
+  assert.equal(puts[0][1].team.max_approval, "legacy-limit");
+});
+
+test("toolset editor round-trips team and background", async () => {
+  const puts = await mountToolset();
+  const description = control("Description");
+  const savedDescription = description.value;
+  await type(description, "Updated description");
+  await type(description, savedDescription);
+  await submit();
+  assert.deepEqual(puts, [["dev", toolsetBody({ ...savedToolset, team: { ...savedToolset.team, enabled: true } })]]);
+  assert.equal(withClass(panel(), "editor-header").length, 1);
+  assert.equal(withClass(panel(), "peek-head")[0].hidden, true);
+  assert.ok(panel().all("a").some((link) => link.getAttribute("href") === "#/aliases/reviewer"));
+  await button("+ Add prompt").fire("click");
+  const menu = withClass(document.body, "search-menu")[0];
+  assert.match(menu.textContent, /# docs.*p1House style/);
+  await document.fire("keydown", keydown("Escape"));
+});
+
+test("toolset prompts reorder", async () => {
+  const puts = await mountToolset();
+  await panel().all("button").find((node) => node.getAttribute("aria-label") === "Move p1 down").fire("click");
+  await submit();
+  assert.deepEqual(puts[0][1].prompts, ["p2", "p1"]);
+  assert.match(panel().textContent, /joined in this order/);
+});
+
+test("toolset team switch reveals limits", async () => {
+  await mountToolset({});
+  const approval = toolsetGroup("Approval up to");
+  const hidden = (node) => Boolean(node && (node.hidden || hidden(node.parent)));
+  assert.equal(hidden(approval), true);
+  await teamSwitch().fire("click");
+  assert.equal(hidden(approval), false);
+});
+
+test("toolset default approval segmented", async () => {
+  const puts = await mountToolset();
+  for (const label of ["Default approval", "Approval up to"]) {
+    const group = toolsetGroup(label);
+    assert.deepEqual(group.all("button").map((item) => item.textContent), ["Default", "Read only", "Auto edit", "Ask all", "Auto edit, ask", "Full"]);
+    assert.equal(button("Auto edit", group).getAttribute("title"), "Auto edit, no commands");
+  }
+  await button("Read only", toolsetGroup("Default approval")).fire("click");
+  await submit();
+  assert.equal(puts[0][1].approval, "read-only");
+});
+
+test("toolset team without max_approval round-trips", async () => {
+  const { max_approval, ...team } = savedToolset.team;
+  const puts = await mountToolset({ ...savedToolset, team });
+  const group = toolsetGroup("Approval up to");
+  assert.equal(group.all("button").length, 6);
+  assert.equal(button("Default", group).getAttribute("aria-pressed"), "true");
+  await type(control("Description"), "Updated description");
+  await submit();
+  assert.deepEqual(puts[0][1].team, team);
+});
+
+test("new toolset ignores tags under the reserved route name", async () => {
+  api.tags = tagsAnswer({ toolset: { new: ["legacy"] } });
+  await mount(renderToolsets, { toolsets: {} }, ["new"]);
+  assert.equal(panel().all("div").find((node) => node.getAttribute("aria-label") === "Tags").textContent, "+ Tag");
+});
+
+test("alias editor shows the saved notice and the description placeholder", async () => {
+  await mountAlias(aliasConfig, ["plain"], { notice: SAVED });
+  assert.match(panel().textContent, /Saved\./);
+  assert.equal(control("Description").getAttribute("placeholder"), "Add a description…");
+});
+
+test("flat alias pickers group resource tags and skills mode still saves the same value", async (t) => {
+  const tags = t.mock.method(api, "tags", tagsAnswer({
+    prompt: { rules: ["docs"] }, skill: { code: ["work"] }, mcp: { git: ["repo"] }, alias: { reviewer: ["team"] },
+  }));
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias({ ...aliasConfig, prompts: { rules: {} }, skills: { code: {} }, mcps: { git: {} } }, ["plain"]);
+  assert.equal(tags.mock.callCount(), 1);
+  for (const [unit, tag] of [["prompt", "docs"], ["skill", "work"], ["MCP server", "repo"], ["delegate", "team"]]) {
+    await button(`+ Add ${unit}`).fire("click");
+    assert.match(withClass(document.body, "search-menu")[0].textContent, new RegExp(`# ${tag}`));
+    await document.fire("keydown", keydown("Escape"));
+  }
+  const group = toolsetGroup("Skills mode");
+  assert.equal(button("A list to load from", group).getAttribute("aria-pressed"), "true");
+  await button("Full text up front", group).fire("click");
+  await submit();
+  assert.equal(writes[0][1].skills_mode, "inline");
+});
+
+test("alias editor round-trips all flat alias values", async () => {
+  const value = { connection: "c", model: "m", place: "local", surface: "write", approval: "client",
+    approval_preset: "full", cwd: "/srv/w", allow_cwd_override: true, cwd_allowed_roots: ["/srv"],
+    prompts: ["p"], skills: ["s"], skills_mode: "inline", mcps: ["x"], delegates: ["d"], bare: true,
+    timeout_seconds: 30, fixed_conversation_key: "k", description: "d" };
+  const { flatAliasBody } = await load("pages/aliases/alias-model.js");
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias({ ...aliasConfig, aliases: { sample: value } }, ["sample"]);
+  const description = control("Description");
+  const savedDescription = description.value;
+  await type(description, "Updated description");
+  await type(description, savedDescription);
+  await submit();
+  assert.deepEqual(writes, [["sample", flatAliasBody(Object.entries({ ...value, reasoning_effort: null }))]]);
+});
+
+test("alias editor round-trips a compose alias with no approval", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias(aliasConfig, ["reviewer"]);
+  await type(control("Description"), "Updated description");
+  await submit();
+  assert.deepEqual(writes[0][1].compose, aliasConfig.aliases.reviewer.compose);
+});
+
+test("alias thinking follows the model driver", async () => {
+  const catalog = { ...aliasCatalog, models: [
+    { model_ref: "c/m", driver: "claude" }, { model_ref: "a/m", driver: "acp" },
+  ], effort_steps: { claude: ["low", "medium", "high", "xhigh", "max"] } };
+  const compose = { model: "c/m", place: "home" };
+  await mountAlias({ ...aliasConfig, aliases: { sample: { compose } } }, ["sample"], { catalog });
+  const thinking = () => panel().all("div").find((node) => node.getAttribute("aria-label") === "Thinking" && !hiddenWithin(node));
+  assert.deepEqual(thinking().all("button").map((node) => node.textContent.toLowerCase()), ["default", "low", "medium", "high", "xhigh", "max"]);
+  await mountAlias({ ...aliasConfig, aliases: { sample: { compose: { ...compose, model: "a/m" } } } }, ["sample"], { catalog });
+  assert.equal(thinking(), undefined);
+});
+
+test("changing a compose alias to a combo clears its effort", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const catalog = { ...aliasCatalog, models: [{ model_ref: "c/m", driver: "claude" }], combos: [{ name: "fallback" }] };
+  const compose = { model: "c/m", place: "home", effort: "high" };
+  await mountAlias({ ...aliasConfig, aliases: { sample: { compose } } }, ["sample"], { catalog });
+  assert.equal(button("High").getAttribute("aria-pressed"), "true");
+  pick("Model", "fallback (combo)");
+  assert.ok(panel().all("div").filter((node) => node.getAttribute("aria-label") === "Thinking").every(hiddenWithin));
+  await submit();
+  assert.deepEqual(writes[0][1].compose, { model: "fallback", place: "home" });
+});
+
+test("changing a flat alias model keeps its reasoning effort", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const plain = { ...aliasConfig.aliases.plain, reasoning_effort: "high" };
+  await mountAlias({ ...aliasConfig, aliases: { plain } }, ["plain"]);
+  const model = control("Model");
+  await type(model, "new-model");
+  await model.fire("change", { bubbles: true });
+  await submit();
+  assert.equal(writes[0][1].model, "new-model");
+  assert.equal(writes[0][1].reasoning_effort, "high");
+});
+
+test("a flat alias shows and preserves an approval preset missing from the catalog", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const plain = { ...aliasConfig.aliases.plain, approval_preset: "legacy-preset" };
+  await mountAlias({ ...aliasConfig, aliases: { plain } }, ["plain"]);
+  const preset = button("legacy-preset (not offered)");
+  assert.ok(!hiddenWithin(preset));
+  assert.equal(preset.getAttribute("aria-pressed"), "true");
+  await type(control("Description"), "Updated description");
+  await submit();
+  assert.equal(writes[0][1].approval_preset, "legacy-preset");
+});
+
+test("alias tools-from switches to the flat lists", async () => {
+  await mountAlias(aliasConfig, ["reviewer"]);
+  const toolsFrom = panel().all("div").find((node) => node.getAttribute("aria-label") === "Tools from");
+  assert.deepEqual(toolsFrom.all("button").map((node) => node.textContent), ["A toolset", "Its own list"]);
+  button("Its own list").click();
+  assert.ok(!hiddenWithin(button("+ Add prompt")));
+  assert.ok(hiddenWithin(panel().all("button").find((node) => node.getAttribute("aria-label") === "Toolset")));
+});
+
+test("alias uses shows mcp status", async () => {
+  const { aliasUses } = await load("pages/aliases/uses.js");
+  const args = { toolset: { mcps: ["github"] }, config: {} };
+  const status = aliasUses({ ...args, mcpStatus: { items: { github: { state: "connected", tool_count: 12 } } } });
+  assert.match(status.textContent, /Connected · 12 tools/);
+  for (const entry of [{ state: "unknown" }, undefined, { state: "auth_error" }, { state: "error" }]) {
+    const expected = { auth_error: ["Auth error", "negative"], error: ["Error", "warning"] }[entry?.state] ?? ["Not checked", ""];
+    const preview = aliasUses({ ...args, mcpStatus: { items: { github: entry } } });
+    const chip = preview.all("span").find((node) => node.className.startsWith("state-chip"));
+    assert.equal(chip.textContent, expected[0]);
+    assert.equal(chip.querySelector("span").className, `dot ${expected[1]}`);
+  }
+  const unavailable = aliasUses({ ...args, mcpStatus: null });
+  assert.ok(!unavailable.all("span").some((node) => (node.className || "").split(" ").includes("dot")));
+  assert.doesNotMatch(unavailable.textContent, /Connected|Not checked yet/);
+});
+
+test("alias compose preserves unknown choices and explicit null approval without a catalog", async () => {
+  const saved = { model: "old/model", place: "old-place", effort: "max", approval: null };
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  await mountAlias({ aliases: { sample: { compose: saved } } }, ["sample"], { catalog: null });
+  assert.equal(button("max (not offered)").getAttribute("aria-pressed"), "true");
+  await type(control("Description"), "Updated description");
+  await submit();
+  assert.deepEqual(writes[0][1].compose, saved);
+});
+
+test("alias default approval tracks the selected toolset and MCP status is optional", async () => {
+  const config = { ...aliasConfig, toolsets: { dev: { approval: "ask-all", mcps: ["github"] }, safe: { approval: "read-only" } } };
+  const originalStatus = api.mcpStatus;
+  api.mcpStatus = async () => ({ items: { github: { state: "connected", tool_count: 12 } } });
+  try {
+    await mountAlias(config, ["reviewer"]);
+    assert.ok(!hiddenWithin(button("Default · Ask all")));
+    assert.match(panel().textContent, /Connected · 12 tools/);
+    pick("Toolset", "safe");
+    assert.ok(!hiddenWithin(button("Default · Read only")));
+    api.mcpStatus = async () => { throw new Error("status unavailable"); };
+    await mountAlias(config, ["reviewer"]);
+    assert.doesNotMatch(panel().textContent, /Connected|Not checked yet/);
+  } finally {
+    api.mcpStatus = originalStatus;
+  }
 });

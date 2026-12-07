@@ -964,3 +964,33 @@ async fn masked_stdio_value_is_restored_when_execution_context_is_unchanged() {
 
 #[path = "mcp_admin/status.rs"]
 mod status;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn status_overview_includes_cached_tools() {
+    let script = r#"read -r init
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
+read -r notify
+read -r tools
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"a"}]}}'"#;
+    let definition = mcp(json!({"type":"stdio","command":"sh","args":["-c",script]}));
+    let (_, app) = app_with(
+        vec![("local", definition.clone()), ("unchecked", definition)],
+        None,
+        None,
+    );
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/admin/mcps/status/refresh",
+        Some(json!({"names":["local"]})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = call(&app, "GET", "/admin/mcps/status", None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["items"]["local"]["tools"][0]["name"], "a");
+    assert_eq!(body["items"]["unchecked"].get("tools"), Some(&Value::Null));
+}

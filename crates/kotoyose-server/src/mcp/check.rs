@@ -1,4 +1,14 @@
+// Checks MCP connections and reports the tools advertised by each server.
+
 use super::*;
+
+const MAX_TOOL_DETAILS: usize = 500;
+
+#[derive(serde::Serialize)]
+struct ToolInfo {
+    name: String,
+    description: String,
+}
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -71,7 +81,8 @@ pub(crate) async fn check(server: &McpServer, secrets: &[String]) -> Value {
                 "category": CheckCategory::Connected,
                 "transport": transport,
                 "tool_count": tools.len(),
-                "tools": tools.iter().take(MAX_TOOLS_LISTED).collect::<Vec<_>>(),
+                "tools": tools.iter().take(MAX_TOOLS_LISTED).map(|tool| &tool.name).collect::<Vec<_>>(),
+                "tool_details": tools.iter().take(MAX_TOOL_DETAILS).collect::<Vec<_>>(),
             });
             if let Some(info) = init.get("serverInfo").filter(|v| v.is_object()) {
                 result["server_info"] =
@@ -90,6 +101,7 @@ pub(crate) async fn check(server: &McpServer, secrets: &[String]) -> Value {
             "transport": transport,
             "tool_count": 0,
             "tools": [],
+            "tool_details": [],
             "error": kotoyose_runtime::redact::redact_check(&error.message, secrets),
         }),
     }
@@ -101,7 +113,7 @@ trait Rpc {
     async fn notify(&mut self, method: &str) -> Result<(), CheckError>;
 }
 
-async fn handshake<C: Rpc>(connection: &mut C) -> Result<(Value, Vec<String>), CheckError> {
+async fn handshake<C: Rpc>(connection: &mut C) -> Result<(Value, Vec<ToolInfo>), CheckError> {
     let init = connection
         .request(
             1,
@@ -126,11 +138,21 @@ async fn handshake<C: Rpc>(connection: &mut C) -> Result<(Value, Vec<String>), C
             .get("tools")
             .and_then(Value::as_array)
             .ok_or("tools/list returned no tools array")?;
-        tools.extend(
-            page.iter()
-                .filter_map(|t| t.get("name").and_then(Value::as_str))
-                .map(str::to_owned),
-        );
+        tools.extend(page.iter().filter_map(|tool| {
+            let name = tool.get("name")?.as_str()?.to_owned();
+            let description = tool
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(200)
+                .collect::<String>();
+            Some(ToolInfo { name, description })
+        }));
         cursor = result
             .get("nextCursor")
             .and_then(Value::as_str)
@@ -787,5 +809,37 @@ mod check_regression_tests {
         assert_eq!(result["server_info"]["name"], "[REDACTED]");
         assert_eq!(result["server_info"]["version"], "[REDACTED]");
         assert_eq!(result["tools"][0], "prefix-[REDACTED]");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_returns_tool_details_with_first_line_descriptions() {
+        let result = check(&tool_details_server(), &[]).await;
+        assert_eq!(
+            result["tool_details"],
+            json!([{"name":"a","description":"Read a file"},{"name":"b","description":""}])
+        );
+        assert_eq!(result["tools"], json!(["a", "b"]));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_redacts_secrets_in_tool_descriptions() {
+        let result = check(&tool_details_server(), &["Read a file".into()]).await;
+        assert_eq!(result["tool_details"][0]["description"], "[REDACTED]");
+    }
+
+    #[cfg(unix)]
+    fn tool_details_server() -> McpServer {
+        let script = r#"read -r init
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
+read -r notify
+read -r tools
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"a","description":"Read a file\nmore"},{"name":"b"}]}}'"#;
+        McpServer::Stdio {
+            command: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: BTreeMap::new(),
+        }
     }
 }

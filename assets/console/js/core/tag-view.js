@@ -1,7 +1,25 @@
-// エンティティ一覧のタグによる絞り込み・グルーピング・並び替えを行う DOM 非依存モジュール。
+// DOM-independent entity name search, tag colours, filtering, grouping, and sorting.
 // B21/B22: タグの正規化・大文字小文字畳み込みはクライアントで行わず、サーバーから受け取った文字列のまま比較・整理する。
 
 const UNTAGGED_LABEL = "Untagged";
+export { UNTAGGED_LABEL as UNTAGGED };
+
+/** Return the stable palette pair for a tag, using grey for the untagged group. */
+export function tagColor(tag) {
+  let slot = "none";
+  if (tag !== UNTAGGED_LABEL && tag !== "untagged") {
+    let sum = 0;
+    for (let i = 0; i < tag.length; i += 1) sum += tag.charCodeAt(i);
+    slot = (sum * 31) % 6 + 1;
+  }
+  return { bg: `var(--tag-${slot}-bg)`, fg: `var(--tag-${slot}-fg)` };
+}
+
+/** Filter names in their original order by a case-insensitive substring. */
+export function searchNames(names, query) {
+  const needle = query.toLowerCase();
+  return names.filter((name) => name.toLowerCase().includes(needle));
+}
 
 export const TAG_SORT_KEY = Object.freeze({ NAME: "name", TAG: "tag" });
 

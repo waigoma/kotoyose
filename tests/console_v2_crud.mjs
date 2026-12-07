@@ -28,6 +28,11 @@ const button = (label, root = main) => {
   return result;
 };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+const editDescription = async (form, value) => {
+  const input = form.all("input").find((node) => node.getAttribute("aria-label") === "Description");
+  input.value = value;
+  await input.fire("input", new Event("input", { bubbles: true }));
+};
 
 globalThis.location = { hash: "#/aliases" };
 globalThis.requestAnimationFrame = (callback) => callback();
@@ -57,6 +62,10 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
   await render(main, context);
   const panel = document.body.all("aside")[0];
   const form = panel.all("form")[0];
+  if (page === "aliases") {
+    await editDescription(form, "Updated");
+    await editDescription(form, config.aliases.sample.description);
+  }
   await form.fire("submit", { preventDefault() {} });
   assert.deepEqual(writes, [["sample", config[key].sample]], `${key} must round trip its native definition`);
   if (page === "combos") {
@@ -70,7 +79,8 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
       ...config.pools.sample, candidates: [...config.pools.sample.candidates].reverse(),
     }]);
   }
-  const deletion = button("Delete", panel);
+  if (page === "aliases") await panel.all("button").find((node) => node.getAttribute("aria-label") === "More actions").fire("click");
+  const deletion = button("Delete", page === "aliases" ? document.body : panel);
   await deletion.fire("click");
   assert.deepEqual(deletes, []);
   await deletion.fire("click");
@@ -150,30 +160,29 @@ try {
   await renderAliases(main, { config, rest: ["sample"], refresh: async () => {} });
   const panel = document.body.all("aside")[0];
   const text = panel.textContent;
-  for (const heading of ["Model & connection", "Execution", "Library", "Advanced"]) assert.ok(text.includes(heading), heading);
-  assert.ok(text.includes("Index (name, description, path; agent reads on demand)"));
-  assert.ok(text.includes("Inline (inject SKILL.md body)"));
-  const selects = panel.all("select");
-  const mode = selects.find((select) => select.getAttribute("aria-label") === "Skills mode");
-  assert.equal(mode.value, "inline");
-  mode.value = "index";
-  const effort = selects.find((select) => select.getAttribute("aria-label") === "Reasoning effort");
-  effort.value = "";
+  for (const heading of ["Model", "Runs on", "What it can use", "Advanced"]) assert.ok(text.includes(heading), heading);
+  const mode = panel.all("div").find((group) => group.getAttribute("aria-label") === "Skills mode");
+  assert.equal(button("Full text up front", mode).getAttribute("aria-pressed"), "true");
+  await button("A list to load from", mode).fire("click");
+  const staleEffort = panel.all("button").find((node) => node.textContent === "high (not offered)");
+  await button("Default", staleEffort.parent).fire("click");
   const rootInputs = () => panel.all("input").filter((input) => /^Allowed root \d+$/.test(input.getAttribute("aria-label") || ""));
   assert.deepEqual(rootInputs().map((input) => input.value), ["/workspace"]);
   await button("Add root", panel).fire("click");
   rootInputs()[1].value = "  /other  ";
   await button("Add root", panel).fire("click");
   assert.equal(rootInputs().length, 3, "an empty row is dropped when saving");
-  const roleGroups = panel.all("div").filter((node) => node.getAttribute("role") === "group").map((node) => node.getAttribute("aria-label"));
-  for (const label of ["Prompts", "Skills", "MCP servers", "Delegates", "Allowed roots"]) assert.ok(roleGroups.includes(label), label);
+  for (const label of ["Prompts", "Skills", "MCP servers", "Hands work to", "Allowed roots"]) assert.ok(text.includes(label), label);
+  await flush();
   await panel.all("form")[0].fire("submit", { preventDefault() {} });
   assert.deepEqual(writes.at(-1), ["sample", { ...config.aliases.sample, skills_mode: "index", reasoning_effort: null, cwd_allowed_roots: ["/workspace", "/other"] }]);
   destroyPeek();
   main.replaceChildren();
   await renderAliases(main, { config, rest: ["sample"], refresh: async () => {} });
   assert.match(main.textContent, /New alias/);
-  assert.match(main.textContent, /model · example/);
+  const aliasRow = main.all("a").find((link) => link.getAttribute("href") === "#/aliases/sample");
+  assert.match(aliasRow.textContent, /model/);
+  assert.equal(aliasRow.getAttribute("title"), "example");
   assert.doesNotMatch(main.textContent, /New Aliases|Native v2/);
   destroyPeek();
 }
@@ -192,12 +201,16 @@ try {
   await renderAliases(main, { config: ordered, rest: ["ordered"], refresh: async () => {} });
   const panel = document.body.all("aside")[0];
   const form = panel.all("form")[0];
+  await editDescription(form, "Ordered prompts");
   await form.fire("submit", { preventDefault() {} });
-  assert.deepEqual(writes.at(-1)[1].prompts, ["z-base", "a-override"], "saving without touching keeps the order");
-  const box = (value) => panel.all("input").find((node) => node.attributes.type === "checkbox" && node.value === value);
-  box("m-mid").checked = true;
-  await box("m-mid").fire("change", { bubbles: true });
+  assert.deepEqual(writes.at(-1)[1].prompts, ["z-base", "a-override"], "editing the description keeps the prompt order");
+  await button("+ Add prompt", panel).fire("click");
+  const menu = document.body.all("div").find((node) => node.className === "search-menu");
+  const middle = menu.all("button").find((node) => node.querySelector("span")?.textContent === "m-mid");
+  assert.ok(middle);
+  await middle.fire("click");
   await panel.all("button").find((node) => node.attributes["aria-label"] === "Move a-override up").fire("click");
+  await flush();
   await form.fire("submit", { preventDefault() {} });
   assert.deepEqual(writes.at(-1)[1].prompts, ["a-override", "z-base", "m-mid"], "ticked last, then moved");
   destroyPeek();

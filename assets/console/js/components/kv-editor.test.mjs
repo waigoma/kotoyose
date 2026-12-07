@@ -158,3 +158,100 @@ test("raw keys and password values preserve every character and reject exact dup
   key.value = "KEY";
   assert.throws(() => editor.read(), { message: "Duplicate" });
 });
+
+const kindButton = (row, label) => row.all("button").find((button) => button.textContent === label);
+const sends = (row) => row.all("div").find((node) => node.className === "kv-sends");
+
+test("kv value kinds read the same strings", () => {
+  const value = { Authorization: "Bearer secret:GH" };
+  const editor = kvEditor({ value, secretNames: ["GH"], prefixes: true, valueKinds: true });
+  const [row] = rowsOf(editor);
+  assert.deepEqual(editor.read(), value);
+  assert.equal(kindButton(row, "Secret").getAttribute("aria-pressed"), "true");
+  kindButton(row, "Text").fire("click");
+  const { value: input, prefix } = prefixed(row);
+  assert.equal(input.hidden, false);
+  assert.equal(prefix.hidden, true);
+  input.value = "abc";
+  input.fire("input");
+  assert.deepEqual(editor.read(), { Authorization: "abc" });
+
+  const literal = kvEditor({ value: { Authorization: "Bearer abc" }, prefixes: true, valueKinds: true });
+  assert.equal(kindButton(rowsOf(literal)[0], "Text").getAttribute("aria-pressed"), "true");
+  assert.deepEqual(literal.read(), { Authorization: "Bearer abc" });
+});
+
+test("kv value kind toggling keeps the secret and dispatches input", async () => {
+  const value = { Authorization: "Bearer secret:GH" };
+  const editor = kvEditor({ value, secretNames: ["GH"], prefixes: true, valueKinds: true });
+  const [row] = rowsOf(editor);
+  const inputs = [];
+  editor.node.addEventListener("input", () => inputs.push(editor.read()));
+  await kindButton(row, "Text").click();
+  assert.deepEqual(inputs, [{ Authorization: "" }]);
+  await kindButton(row, "Secret").click();
+  assert.deepEqual(inputs, [{ Authorization: "" }, value]);
+  assert.deepEqual(editor.read(), value);
+});
+
+test("kv keeps masked values", () => {
+  const value = { "X-Key": "***" };
+  const editor = kvEditor({ value, prefixes: true, valueKinds: true });
+  const [row] = rowsOf(editor);
+  assert.equal(controls(row).value.getAttribute("placeholder"), "hidden — leave to keep");
+  assert.deepEqual(editor.read(), value);
+  assert.equal(sends(row).textContent, "Sends: X-Key: ••••••••");
+});
+
+test("kv sends preview masks a replacement for a masked value", () => {
+  const editor = kvEditor({ value: { "X-Key": "***" }, prefixes: true, valueKinds: true });
+  const [row] = rowsOf(editor);
+  const { value } = controls(row);
+  value.value = "new-key-value";
+  value.fire("input");
+  assert.equal(sends(row).textContent, "Sends: X-Key: ••••••••");
+  assert.ok(!editor.node.textContent.includes("new-key-value"));
+  assert.deepEqual(editor.read(), { "X-Key": "new-key-value" });
+});
+
+test("kv sends preview shows an empty value until a secret is picked and the pick dispatches input", async () => {
+  const { body } = installFakeDom();
+  const editor = kvEditor({
+    value: { Authorization: "" }, secretNames: ["GH"], prefixes: true, valueKinds: true,
+  });
+  body.append(editor.node);
+  const [row] = rowsOf(editor);
+  await kindButton(row, "Secret").click();
+  assert.deepEqual(editor.read(), { Authorization: "" });
+  assert.equal(sends(row).textContent, "Sends: Authorization:");
+
+  const inputs = [];
+  editor.node.addEventListener("input", () => inputs.push(editor.read()));
+  const picker = row.all("button").find((button) => button.className === "btn picker-button");
+  await picker.click();
+  const option = body.all("button").find((button) =>
+    button.className.includes("search-option") && button.querySelector("span")?.textContent === "GH");
+  assert.ok(option);
+  await option.click();
+  assert.deepEqual(editor.read(), { Authorization: "Bearer secret:GH" });
+  assert.deepEqual(inputs, [{ Authorization: "Bearer secret:GH" }]);
+  assert.equal(sends(row).textContent, "Sends: Authorization: Bearer ••••••••");
+});
+
+test("kv sends preview masks secrets", () => {
+  const editor = kvEditor({
+    value: { Authorization: "Bearer secret:GH" }, secretNames: ["GH"], prefixes: true, valueKinds: true,
+  });
+  const [row] = rowsOf(editor);
+  const { key, prefix, value } = prefixed(row);
+  assert.equal(sends(row).textContent, "Sends: Authorization: Bearer ••••••••");
+  prefix.value = "Basic";
+  prefix.fire("change");
+  assert.equal(sends(row).textContent, "Sends: Authorization: Basic ••••••••");
+  kindButton(row, "Text").fire("click");
+  key.value = "X-Header";
+  key.fire("input");
+  value.value = "Bearer abc";
+  value.fire("input");
+  assert.equal(sends(row).textContent, "Sends: X-Header: Bearer abc");
+});

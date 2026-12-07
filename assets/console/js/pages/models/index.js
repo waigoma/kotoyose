@@ -79,6 +79,7 @@ export async function renderModels(main, context) {
   } }, "Refresh list");
   await entityPage(main, context, {
     route: "models",
+    split: false,
     title: "Models",
     subtitle: "What each provider offers and where it runs.",
     newLabel: "Add model",

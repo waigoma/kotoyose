@@ -4,7 +4,7 @@
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { statusChip } from "../../components/badge.js";
+import { dot, statusChip } from "../../components/badge.js";
 
 const STATES = {
   connected: { tone: "positive", label: "Connected" },
@@ -13,7 +13,11 @@ const STATES = {
   error: { tone: "warning", label: "Error" },
 };
 const NOT_CHECKED = { tone: "", label: "Not checked" };
-const ROW_ERROR_LIMIT = 80;
+
+/** The display state shared by the list, editor and alias preview. */
+export function mcpState(entry) {
+  return Object.hasOwn(STATES, entry?.state) ? STATES[entry.state] : NOT_CHECKED;
+}
 
 const store = {
   supported: null, // null until the first load; false when the backend has no status endpoint
@@ -46,21 +50,23 @@ function notify() {
 }
 
 function draw(slot) {
-  if (store.supported === false || store.supported === null) {
+  if (!slot.always && store.supported !== true) {
     slot.container.replaceChildren();
     return;
   }
   const node = slot.build();
-  slot.container.replaceChildren(...(node ? [node] : []));
+  if (!node || !slot.container.contains(node)) slot.container.replaceChildren(...(node ? [node] : []));
 }
 
-function slot(build) {
+function createSlot(build, always = false) {
   const container = el("span", { class: "mcp-slot" });
-  const entry = { container, build };
+  const entry = { container, build, always };
   store.slots.push(entry);
   draw(entry);
-  return container;
+  return { node: container, redraw: () => draw(entry) };
 }
+
+const slot = (build) => createSlot(build).node;
 
 function newest(items, fallback) {
   const times = Object.values(items).map((item) => item?.checked_at).filter(Boolean).sort();
@@ -107,7 +113,9 @@ export async function refreshStatus(names = null) {
   }
 }
 
-const short = (text) => (text.length > ROW_ERROR_LIMIT ? `${text.slice(0, ROW_ERROR_LIMIT - 1)}…` : text);
+/** Format a reported tool count, including zero, or return null if unavailable. */
+export const toolCount = (entry) => Number.isFinite(entry?.tool_count)
+  ? `${entry.tool_count} ${entry.tool_count === 1 ? "tool" : "tools"}` : null;
 
 /** The chip for one server's state. `busy` shows a checking placeholder. */
 export function stateChip(entry, busy = false) {
@@ -116,9 +124,8 @@ export function stateChip(entry, busy = false) {
     chip.setAttribute("aria-busy", "true");
     return chip;
   }
-  const state = STATES[entry?.state] || NOT_CHECKED;
-  const tools = entry?.state === "connected" && Number.isFinite(entry.tool_count)
-    ? `${entry.tool_count} ${entry.tool_count === 1 ? "tool" : "tools"}` : null;
+  const state = mcpState(entry);
+  const tools = entry?.state === "connected" ? toolCount(entry) : null;
   const chip = statusChip({ ...state, detail: tools });
   const title = entry?.error || tools || (entry?.checked_at ? null : "Not checked yet");
   if (title) chip.setAttribute("title", title);
@@ -141,29 +148,47 @@ export function chipSlot(name) {
   return slot(() => stateChip(store.items[name], isBusy(name)));
 }
 
-/** The error text under a row title when the server is not connected. */
-export function errorSlot(name) {
+/** コンパクト行の状態をドットとスクリーンリーダー用のテキストで示す。 */
+export function compactStatusDot(name) {
   return slot(() => {
     const entry = store.items[name];
-    if (isBusy(name) || !entry?.error || entry.state === "connected") return null;
-    return el("span", { class: "mcp-row-error small", title: entry.error }, short(entry.error));
+    const state = isBusy(name) ? { tone: "", label: "Checking…" } : mcpState(entry);
+    return el("span", { title: entry?.error },
+      dot(state.tone), el("span", { class: "sr-only" }, state.label));
   });
 }
 
-/** A small button that re-checks one server without opening its panel. */
-export function rowRefreshSlot(name) {
+/** コンパクト行に表示するツール数または短い状態テキスト。 */
+export function compactStatusAside(name) {
   return slot(() => {
-    const button = el("button", {
-      class: "btn btn-sm btn-icon", type: "button", disabled: isBusy(name) || null,
-      "aria-label": `Check ${name} again`, title: "Check again",
-    }, "↻");
-    button.addEventListener("click", (event) => {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      return refreshStatus([name]);
-    });
-    return button;
+    if (isBusy(name)) return el("span", {}, "Checking…");
+    const entry = store.items[name];
+    const state = mcpState(entry);
+    const label = entry?.state === "connected" ? toolCount(entry) || "connected"
+      : state.tone ? "failed" : "not checked";
+    return el("span", {}, label);
   });
+}
+
+/** Cached connection status for a saved server. */
+export function statusOf(name) {
+  return store.supported && name && Object.hasOwn(store.items, name) ? store.items[name] : null;
+}
+
+/** Redraw the header on draft changes or updates to the cached status. */
+export function headerStatusSlot({ getStatus, isChecking, onCheck, onRedraw }) {
+  const button = el("button", { class: "btn btn-sm", type: "button", onclick: onCheck }, "Check again");
+  const state = el("span", { class: "mcp-header-state", role: "status" });
+  const line = el("span", { class: "row-status" }, state, button);
+  return createSlot(() => {
+    const entry = getStatus();
+    const checking = isChecking();
+    const { tone, label } = mcpState(entry);
+    state.replaceChildren(dot(checking ? "" : tone), checking ? "Checking…" : label);
+    button.disabled = checking;
+    onRedraw();
+    return line;
+  }, true);
 }
 
 /** The "Check all" page action. */

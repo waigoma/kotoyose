@@ -556,6 +556,13 @@ export function sourceChipInfo(view) {
   };
 }
 
+/** コンパクト行のツールチップに表示するソース情報。 */
+export function sourceTooltip(view) {
+  const info = sourceChipInfo(view);
+  if (!info) return null;
+  return [info.text, info.updateAvailable ? "Update available" : null].filter(Boolean).join(" · ");
+}
+
 /** ソース一覧から ID に一致する `SourceView` を返す。見つからなければ null。 */
 export function sourceById(sources, id) {
   if (!id || !Array.isArray(sources)) return null;

@@ -1,0 +1,280 @@
+// Shared settings controls and the header form, exercised through their DOM events.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { installFakeDom, flush } from "../../../../tests/support/fake-dom.mjs";
+import { api } from "../core/api.js";
+import { el } from "../core/dom.js";
+import { entityForm } from "./entity-page.js";
+import * as tags from "./tags-field.js";
+
+const parts = () => import("./settings-parts.js");
+const button = (node, label) => node.all("button").find((item) =>
+  (item.className.includes("search-option") ? item.querySelector("span")?.textContent ?? item.textContent : item.textContent) === label);
+const byClass = (node, tag, name) => node.all(tag).find((item) => item.className.split(" ").includes(name));
+const key = (value) => ({ key: value, bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+const options = [
+  { value: "a", label: "Read", tag: "coding" },
+  { value: "b", label: "Write", description: "Create files", tag: "coding" },
+  { value: "c", label: "View", tag: "other" },
+];
+
+test("itemList adds, removes and reorders", async () => {
+  const { body, document } = installFakeDom();
+  const { itemList } = await parts();
+  const list = itemList({ title: "Tools", unit: "tool", items: ["a"], options, ordered: true });
+  body.append(list.node);
+  let changes = 0;
+  body.addEventListener("change", () => changes++);
+  const add = button(list.node, "+ Add tool");
+  await add.click();
+  const menu = byClass(body, "div", "search-menu");
+  const option = menu.all("button").find((item) => item.textContent.includes("Write"));
+  await option.click();
+  await document.fire("click", { target: option });
+  assert.equal(menu.isConnected, true);
+  assert.equal(add.getAttribute("aria-expanded"), "true");
+  assert.equal(option.getAttribute("aria-pressed"), "true");
+  assert.match(option.textContent, /✓/);
+  assert.deepEqual(list.read(), ["a", "b"]);
+  assert.equal(changes, 1);
+  assert.equal(document.activeElement, menu.querySelector("input"));
+  await document.fire("click", { target: body });
+  assert.equal(menu.isConnected, false);
+  assert.equal(document.activeElement, add);
+  const action = (label) => list.node.all("button").find((item) => item.getAttribute("aria-label") === label);
+  await action("Move b up").click();
+  assert.deepEqual(list.read(), ["b", "a"]);
+  assert.equal(changes, 2);
+  await action("Remove a").click();
+  assert.deepEqual(list.read(), ["b"]);
+  assert.equal(changes, 3);
+});
+
+test("searchMenu filters and groups by tag", async () => {
+  const { body } = installFakeDom();
+  const { searchMenu } = await parts();
+  const anchor = el("button");
+  body.append(anchor);
+  const menu = searchMenu({ anchor, options, selected: [], multiple: false, onPick() {} });
+  const input = menu.node.querySelector("input");
+  input.value = "re";
+  await input.fire("input");
+  assert.deepEqual(menu.node.all("button").map((item) => item.querySelector("span").textContent), ["Read", "Write"]);
+  assert.equal(byClass(menu.node, "div", "search-menu-group").textContent, "# coding");
+  menu.close();
+});
+
+test("searchMenu keeps the check attached while toggling a selected option", async () => {
+  const { body, document } = installFakeDom();
+  const { searchMenu } = await parts();
+  const anchor = el("button");
+  body.append(anchor);
+  const picks = [];
+  const menu = searchMenu({ anchor, options, selected: ["a"], multiple: true, onPick: (value) => picks.push(value) });
+  const option = menu.node.all("button")[0];
+  const check = option.all("span").find((item) => item.textContent === "✓");
+  await check.fire("click", { bubbles: true });
+  await document.fire("click", { target: check });
+  assert.equal(menu.node.isConnected, true);
+  assert.equal(option.getAttribute("aria-pressed"), "false");
+  assert.equal(check.hidden, true);
+  assert.deepEqual(picks, ["a"]);
+  menu.close();
+});
+
+test("searchMenu keeps untagged options flat and in order", async () => {
+  const { body } = installFakeDom();
+  const { searchMenu } = await parts();
+  const anchor = el("button");
+  body.append(anchor);
+  const menu = searchMenu({ anchor, options: [{ value: "z", label: "Last" }, { value: "a", label: "First" }], onPick() {} });
+  assert.equal(byClass(menu.node, "div", "search-menu-group"), undefined);
+  assert.deepEqual(menu.node.all("button").map((item) => item.querySelector("span").textContent), ["Last", "First"]);
+  menu.close();
+});
+
+test("searchMenu closes on Escape and returns focus", async () => {
+  const { body, document } = installFakeDom();
+  const { searchMenu } = await parts();
+  const anchor = el("button");
+  body.append(anchor);
+  const { node } = searchMenu({ anchor, options, selected: [], multiple: false, onPick() {} });
+  await node.querySelector("input").fire("keydown", key("Escape"));
+  assert.equal(node.parentNode, null);
+  assert.equal(document.activeElement, anchor);
+});
+
+test("searchMenu preserves focus on an outside input when closing", async () => {
+  const { body, document } = installFakeDom();
+  const { searchMenu } = await parts();
+  const anchor = el("button");
+  const outside = el("input");
+  body.append(anchor, outside);
+  const { node } = searchMenu({ anchor, options, onPick() {} });
+  outside.focus();
+  await document.fire("click", { target: outside });
+  assert.equal(node.isConnected, false);
+  assert.equal(anchor.getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement, outside);
+});
+
+test("tagChips adds a tag with Enter and removes with ✕", async (t) => {
+  const { body } = installFakeDom();
+  const put = t.mock.method(api, "putTags", async () => ({ tags: ["coding"] }));
+  const chips = tags.tagChips("alias", "n", ["old"]);
+  body.append(chips.node);
+  await button(chips.node, "+ Tag").click();
+  const input = chips.node.querySelector("input");
+  input.value = "coding";
+  await input.fire("keydown", key("Enter"));
+  assert.deepEqual(chips.read(), ["old", "coding"]);
+  await button(chips.node, "✕").click();
+  assert.deepEqual(chips.read(), ["coding"]);
+  assert.equal(chips.isChanged(), true);
+  await chips.save("n");
+  assert.deepEqual(put.mock.calls[0].arguments, ["alias", "n", ["coding"]]);
+  assert.equal(chips.isChanged(), false);
+});
+
+test("typing and canceling a tag keeps the form clean", async () => {
+  const { body } = installFakeDom();
+  const chips = tags.tagChips("alias", "n", ["old"]);
+  const panel = entityForm({ name: "n", layout: "header", header: { tags: chips.node }, sections: [], save() {} });
+  body.append(panel.form);
+  await button(chips.node, "+ Tag").click();
+  const input = chips.node.querySelector("input");
+  input.value = "discarded";
+  for (const type of ["input", "change"]) {
+    await input.fire(type, { bubbles: true, stopPropagation() { this.stopped = true; } });
+  }
+  await input.fire("keydown", key("Escape"));
+  assert.equal(panel.isDirty(), false);
+  assert.deepEqual(chips.read(), ["old"]);
+  assert.equal(chips.node.querySelector("input"), null);
+});
+
+test("tagChips is read-only when tags failed", () => {
+  installFakeDom();
+  const { node } = tags.tagChips("alias", "n", ["coding"], { error: "offline" });
+  assert.equal(button(node, "✕"), undefined);
+  assert.match(node.textContent, /could not be loaded/);
+});
+
+test("pickerButton marks the current single-select option", async () => {
+  const { body } = installFakeDom();
+  const { pickerButton } = await parts();
+  const picker = pickerButton({ label: "Tool", value: "b", options, onChange() {} });
+  body.append(picker);
+  await picker.click();
+  const menu = byClass(body, "div", "search-menu");
+  for (const [label, picked] of [["Write", true], ["Read", false]]) {
+    const option = menu.all("button").find((item) => item.querySelector("span")?.textContent === label);
+    assert.equal(option.getAttribute("aria-pressed"), String(picked));
+    const check = option.all("span").find((item) => item.textContent === "✓");
+    assert.ok(check);
+    assert.equal(check.hidden, !picked);
+  }
+});
+
+test("pickerButton keeps an unknown saved value", async () => {
+  const { body } = installFakeDom();
+  const { pickerButton } = await parts();
+  const picked = [];
+  const picker = pickerButton({ label: "Tool", value: "old", options, onChange: (value) => picked.push(value) });
+  body.append(picker);
+  assert.match(picker.textContent, /old/);
+  assert.equal(picker.value, "old");
+  await picker.click();
+  assert.equal(picker.value, "old");
+  await button(body, "Read").click();
+  assert.equal(picker.value, "a");
+  assert.deepEqual(picked, ["a"]);
+});
+
+test("pickerButton preserves null and bubbles change after a pick", async () => {
+  const { body, document } = installFakeDom();
+  const { pickerButton } = await parts();
+  const createElement = document.createElement;
+  document.createElement = (tag) => {
+    const node = createElement.call(document, tag);
+    if (tag === "button") {
+      let value = "";
+      Object.defineProperty(node, "value", {
+        configurable: true,
+        get: () => value,
+        set: (next) => { value = String(next); },
+      });
+    }
+    return node;
+  };
+  const parent = el("div");
+  const picker = pickerButton({ label: "Tool", value: null, options, onChange() {} });
+  parent.append(picker);
+  body.append(parent);
+  const changes = [];
+  parent.addEventListener("change", () => changes.push(picker.value));
+  assert.equal(picker.value, null);
+  await picker.click();
+  await button(body, "Read").click();
+  assert.equal(picker.value, "a");
+  assert.deepEqual(changes, ["a"]);
+});
+
+test("entityForm header layout shows Unsaved while dirty and saves from the header", async () => {
+  const { body } = installFakeDom();
+  const description = el("input");
+  const saved = [];
+  const panel = entityForm({ name: "n", layout: "header", header: { description }, sections: [el("section")],
+    save: async (name) => { saved.push(name); } });
+  body.append(panel.form);
+  const header = panel.form.children[0];
+  assert.equal(header.className, "editor-header");
+  assert.equal(panel.hideHead, true);
+  const save = button(header, "Save");
+  assert.equal(save.disabled, true);
+  await panel.form.fire("submit", { preventDefault() {} });
+  assert.deepEqual(saved, []);
+  const unsaved = byClass(header, "span", "unsaved");
+  assert.equal(unsaved.getAttribute("hidden"), "");
+  await description.fire("input", { bubbles: true });
+  assert.equal(unsaved.getAttribute("hidden"), null);
+  assert.equal(save.getAttribute("type"), "submit");
+  assert.equal(save.disabled, false);
+  await panel.form.fire("submit", { preventDefault() {} });
+  assert.deepEqual(saved, ["n"]);
+  assert.equal(save.disabled, true);
+  assert.equal(unsaved.getAttribute("hidden"), "");
+});
+
+test("entityForm defaults to enabled for classic Save and header Create", () => {
+  installFakeDom();
+  const classic = entityForm({ name: "n", sections: [], save() {} });
+  const fresh = entityForm({ name: null, layout: "header", sections: [], save() {} });
+  assert.equal(button(classic.form, "Save changes").disabled, false);
+  assert.equal(button(fresh.form, "Create").disabled, false);
+});
+
+test("entityForm shows validation status immediately after the header", async () => {
+  installFakeDom();
+  const panel = entityForm({ name: null, layout: "header", sections: [el("section")], save() {} });
+  await panel.form.fire("submit", { preventDefault() {} });
+  assert.equal(panel.form.children[1], panel.status);
+  assert.equal(panel.status.textContent, "Name is required.");
+});
+
+test("moreMenu delete needs two clicks", async () => {
+  const { body } = installFakeDom();
+  const { moreMenu } = await parts();
+  let calls = 0;
+  const menu = moreMenu([{ label: "Delete", danger: true, confirmLabel: "Confirm delete", onSelect: () => calls++ }]);
+  body.append(menu);
+  await button(menu, "⋯").click();
+  const deletion = button(body, "Delete");
+  await deletion.click();
+  assert.equal(deletion.textContent, "Confirm delete");
+  assert.equal(calls, 0);
+  await deletion.click();
+  await flush();
+  assert.equal(calls, 1);
+});

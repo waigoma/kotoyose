@@ -238,7 +238,7 @@ export function runTargetForModel(model, catalog) {
   return { mode: SELECTION_MODE.ALIAS, name: model, place: byName(catalog?.aliases, model)?.place ?? null };
 }
 
-const APPROVAL_NAMES = {
+export const APPROVAL_NAMES = {
   "read-only": "Read only", "ask-all": "Ask all", "edit-auto": "Auto edit",
   "edit-auto-ask": "Auto edit, ask", full: "Full",
 };
