@@ -215,9 +215,10 @@ export function formSection({ title, description = null, actions = null, fields 
  * @param {Array<{value: string, label: string}>} options.options
  * @param {string} options.value the pressed option
  * @param {(value: string) => void} options.onChange called after the pressed option changes
+ * @param {"sm"} [options.size] compact button sizing
  * @returns {HTMLElement & { setValue: (value: string) => void }}
  */
-export function segmentedControl({ label, options, value, onChange = () => {} }) {
+export function segmentedControl({ label, options, value, onChange = () => {}, size }) {
   const buttons = options.map((option) => {
     const button = el("button", { type: "button", class: "seg-btn", "aria-pressed": "false" }, option.label);
     button.addEventListener("click", () => {
@@ -228,7 +229,7 @@ export function segmentedControl({ label, options, value, onChange = () => {} })
     return [option.value, button];
   });
   let current = value;
-  const group = el("div", { class: "seg-group", role: "group", "aria-label": label }, buttons.map(([, button]) => button));
+  const group = el("div", { class: size === "sm" ? "seg-group seg-sm" : "seg-group", role: "group", "aria-label": label }, buttons.map(([, button]) => button));
   group.setValue = (next) => {
     current = next;
     for (const [key, button] of buttons) button.setAttribute("aria-pressed", key === next ? "true" : "false");

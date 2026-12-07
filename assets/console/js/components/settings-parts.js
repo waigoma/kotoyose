@@ -1,0 +1,270 @@
+// Shared settings editor headers, property rows, pickers and editable item lists.
+
+import { el } from "../core/dom.js";
+import { groupByTag, tagColor, UNTAGGED } from "../core/tag-view.js";
+import { confirmButton } from "./confirm.js";
+import { textInput } from "./form.js";
+
+/** Lay out the editor's identity and actions above its fields. */
+export function editorHeader({ name, description, tags, status, actions }) {
+  return el("div", { class: "editor-header" },
+    el("div", { class: "editor-identity" }, name, description, tags, status),
+    el("div", { class: "editor-actions" }, actions));
+}
+
+/** Pair the visible property labels and controls in a shared grid. */
+export function propertyRows(rows) {
+  return el("div", { class: "prop-rows" }, rows.map(({ label, control, hidden }) => {
+    const caption = el("div", { class: "prop-label", hidden }, label);
+    const value = el("div", { class: "prop-value", hidden }, control);
+    return [caption, value];
+  }));
+}
+
+const action = (label, props) => el("button", { type: "button", class: "btn btn-sm", ...props }, label);
+const change = (node) => node.dispatchEvent(new Event("change", { bubbles: true }));
+
+let closeCurrentMenu;
+
+/** Mount above scrolling editor panes and release listeners when the anchor leaves the page. */
+function openMenu(anchor, node, focus, onClose) {
+  closeCurrentMenu?.();
+  const doc = document;
+  const view = window;
+  const position = () => {
+    const rect = anchor.getBoundingClientRect?.();
+    if (!rect) return;
+    const viewport = doc.documentElement;
+    const above = rect.top;
+    const below = viewport.clientHeight - rect.bottom;
+    const flip = node.scrollHeight > below && above > below;
+    node.style.maxHeight = `${Math.max(0, flip ? above : below)}px`;
+    node.style.left = `${view.scrollX + Math.max(0, Math.min(rect.left, viewport.clientWidth - node.offsetWidth))}px`;
+    node.style.top = `${view.scrollY + (flip ? rect.top - node.offsetHeight : rect.bottom)}px`;
+  };
+  const outside = (event) => {
+    if (!node.contains(event.target) && !anchor.contains(event.target)) close();
+  };
+  const escape = (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  };
+  const observer = typeof MutationObserver === "function" ? new MutationObserver(() => {
+    if (!anchor.isConnected) close();
+  }) : null;
+  function close({ restoreFocus = true } = {}) {
+    if (closeCurrentMenu !== close) return;
+    closeCurrentMenu = null;
+    observer?.disconnect();
+    doc.removeEventListener("click", outside);
+    doc.removeEventListener("keydown", escape, true);
+    view.removeEventListener?.("resize", position);
+    view.removeEventListener?.("scroll", position, true);
+    node.removeEventListener("keydown", escape);
+    node.remove();
+    anchor.setAttribute("aria-expanded", "false");
+    if (restoreFocus && anchor.isConnected) anchor.focus({ preventScroll: true });
+    onClose?.();
+  }
+  closeCurrentMenu = close;
+  doc.body.append(node);
+  observer?.observe(doc.body, { childList: true, subtree: true });
+  doc.addEventListener("click", outside);
+  doc.addEventListener("keydown", escape, true);
+  view.addEventListener?.("resize", position);
+  view.addEventListener?.("scroll", position, true);
+  node.addEventListener("keydown", escape);
+  position();
+  anchor.setAttribute("aria-expanded", "true");
+  focus?.focus({ preventScroll: true });
+  return { node, close, position };
+}
+
+/** Open a searchable picker. Multi-select keeps the menu open and toggles the selected options. */
+export function searchMenu({ anchor, options, selected = [], multiple = false, onPick, onClose }) {
+  const chosen = new Set(selected);
+  const input = textInput("", { placeholder: "Search…", "aria-label": "Search options" }, { mono: false });
+  const results = el("div");
+  const node = el("div", { class: "search-menu", role: "group", "aria-label": "Options" }, input, results);
+  const byValue = new Map(options.map((option) => [option.value, option]));
+  const tags = Object.fromEntries(options.map(({ value, tag }) => [value, tag ? [tag] : []]));
+  let buttons = [];
+  let menu;
+  const render = () => {
+    const query = input.value.trim().toLowerCase();
+    const matches = [...byValue.values()].filter(({ label, description }) =>
+      [label, description].some((text) => text?.toLowerCase().includes(query)));
+    buttons = [];
+    const groups = groupByTag(matches.map(({ value }) => value), tags).map(({ tag, names }) => {
+      const { bg, fg } = tagColor(tag);
+      const heading = el("div", { class: "search-menu-group", style: `--tag-bg:${bg};--tag-fg:${fg}` },
+        `# ${tag === UNTAGGED ? "untagged" : tag}`);
+      const entries = names.map((value) => {
+        const { label, description } = byValue.get(value);
+        const picked = chosen.has(value);
+        const button = action([
+          el("span", {}, label),
+          description ? el("span", { class: "settings-item-description" }, description) : null,
+          picked ? el("span", { "aria-hidden": "true" }, "✓") : null,
+        ], {
+          class: "btn search-option",
+          "aria-pressed": multiple ? String(picked) : null,
+          onclick: () => {
+            onPick(value);
+            if (!multiple) return menu.close();
+            if (picked) chosen.delete(value);
+            else chosen.add(value);
+            const focused = document.activeElement === button;
+            const index = buttons.indexOf(button);
+            render();
+            if (focused) buttons[index]?.focus({ preventScroll: true });
+          },
+        });
+        buttons.push(button);
+        return button;
+      });
+      return el("div", {}, heading, entries);
+    });
+    results.replaceChildren(...(groups.length ? groups : [el("p", { class: "hint" }, "No matches.")]));
+    menu?.position();
+  };
+  input.addEventListener("input", render);
+  node.addEventListener("keydown", (event) => {
+    const index = buttons.indexOf(document.activeElement);
+    if (event.key === "Enter" && index === -1) {
+      event.preventDefault();
+      buttons[0]?.click();
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const next = event.key === "ArrowDown" ? index + 1 : (index < 0 ? buttons.length - 1 : index - 1);
+    const target = buttons[next] ?? input;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "nearest" });
+  });
+  render();
+  menu = openMenu(anchor, node, input, onClose);
+  return { node, close: menu.close };
+}
+
+/** Return a picker whose value can be refreshed without notifying onChange. */
+export function pickerButton({ label, value, options, onChange, render }) {
+  let menu;
+  const button = action(null, {
+    class: "btn picker-button", "aria-label": label, "aria-expanded": "false",
+    onclick: () => {
+      if (menu) return menu.close();
+      menu = searchMenu({
+        anchor: button, options, selected: [button.value], onClose: () => { menu = null; },
+        onPick: (next) => {
+          if (next === button.value) return;
+          button.setValue(next);
+          onChange(next);
+        },
+      });
+    },
+  });
+  button.setValue = (next) => {
+    button.value = next;
+    const option = options.find((entry) => entry.value === next);
+    button.replaceChildren(el("span", {}, (option && render?.(option)) ?? option?.label ?? next),
+      el("span", { "aria-hidden": "true" }, "▾"));
+  };
+  button.setValue(value);
+  return button;
+}
+
+/** Edit an ordered snapshot of item names and emit a bubbling change on each edit. */
+export function itemList({ title, unit, units = `${unit}s`, items, options, describe, ordered = false, note = null }) {
+  const values = [...items];
+  const count = el("span", { class: "hint" });
+  const rows = el("div", { class: "item-list" });
+  let menu;
+  const add = action(`+ Add ${unit}`, {
+    "aria-expanded": "false",
+    onclick: () => {
+      if (menu) return menu.close();
+      menu = searchMenu({
+        anchor: add, options, selected: values, multiple: true, onClose: () => { menu = null; },
+        onPick: (value) => {
+          const index = values.indexOf(value);
+          if (index < 0) values.push(value);
+          else values.splice(index, 1);
+          edited();
+        },
+      });
+    },
+  });
+  const node = el("section", { class: "sub-section" },
+    el("div", { class: "sub-head" }, el("h3", { class: "sub-title" }, title), count),
+    note ? el("p", { class: "hint" }, note) : null, rows, add);
+  const details = new Map(options.map(({ value, description }) => [value, description]));
+  const move = (index, offset, direction) => {
+    const next = index + offset;
+    if (next < 0 || next >= values.length) return;
+    [values[index], values[next]] = [values[next], values[index]];
+    edited().at(next)[direction].focus();
+  };
+  function renderRows() {
+    count.textContent = `${values.length} ${values.length === 1 ? unit : units}`;
+    const controls = values.map((name, index) => {
+      const description = describe?.(name) ?? details.get(name);
+      const up = ordered ? action("↑", { disabled: index === 0, "aria-label": `Move ${name} up`,
+        onclick: () => move(index, -1, index === 1 ? "down" : "up") }) : null;
+      const down = ordered ? action("↓", { disabled: index === values.length - 1, "aria-label": `Move ${name} down`,
+        onclick: () => move(index, 1, index === values.length - 2 ? "up" : "down") }) : null;
+      const remove = action("✕", { "aria-label": `Remove ${name}`, onclick: () => {
+        values.splice(index, 1);
+        const next = edited();
+        (next[index]?.remove ?? next.at(-1)?.remove ?? add).focus();
+      } });
+      const row = el("div", { class: "settings-item-row" },
+        el("div", {}, el("span", { class: "mono" }, name),
+          description ? el("div", { class: "settings-item-description" }, description) : null),
+        el("div", { class: "settings-item-actions" }, up, down, remove));
+      return { row, up, down, remove };
+    });
+    rows.replaceChildren(...controls.map(({ row }) => row));
+    return controls;
+  }
+  function edited() {
+    const controls = renderRows();
+    change(node);
+    return controls;
+  }
+  renderRows();
+  return { node, read: () => [...values] };
+}
+
+/** Open editor actions, using the existing two-click confirmation for destructive items. */
+export function moreMenu(items) {
+  let menu;
+  const trigger = action("⋯", { "aria-label": "More actions", "aria-expanded": "false", onclick: () => {
+    if (menu) return menu.close();
+    const status = el("p", { class: "hint", role: "status" });
+    const buttons = items.map(({ label, onSelect, danger, confirmLabel, setBusy, onStatus }) => {
+      const onConfirm = async () => {
+        const active = document.activeElement;
+        const opened = menu;
+        await onSelect();
+        opened?.close({ restoreFocus: document.activeElement === active });
+      };
+      if (danger || confirmLabel) {
+        return confirmButton({ label, confirmLabel, onConfirm, setBusy, onStatus, status,
+          className: danger ? "btn btn-quiet-danger search-option" : "btn search-option" });
+      }
+      return action(label, { class: "btn search-option", onclick: async () => {
+        try {
+          await onConfirm();
+        } catch (error) {
+          status.textContent = error.message;
+        }
+      } });
+    });
+    const popup = el("div", { class: "search-menu", role: "group", "aria-label": "More actions" }, buttons, status);
+    menu = openMenu(trigger, popup, buttons[0], () => { menu = null; });
+  } });
+  return el("span", {}, trigger);
+}

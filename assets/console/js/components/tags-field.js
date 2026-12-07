@@ -3,7 +3,8 @@
 
 import { api } from "../core/api.js";
 import { el } from "../core/dom.js";
-import { fieldGroup } from "./form.js";
+import { tagColor } from "../core/tag-view.js";
+import { fieldGroup, textInput } from "./form.js";
 import { listEditor } from "./list-editor.js";
 
 /**
@@ -51,14 +52,88 @@ export function tagsField(kind, name, tags = [], { error = null } = {}) {
     isChanged,
     async save(target = name) {
       if (!isChanged()) return;
-      let stored;
-      try {
-        stored = await api.putTags(kind, target, read());
-      } catch (failure) {
-        throw new Error(`Saved, but the tags were not saved: ${failure.message}`);
-      }
-      saved = Array.isArray(stored?.tags) ? [...stored.tags] : read();
+      saved = await saveTags(kind, target, read());
       mount(saved);
+    },
+  };
+}
+
+async function saveTags(kind, target, values) {
+  try {
+    const stored = await api.putTags(kind, target, values);
+    return Array.isArray(stored?.tags) ? [...stored.tags] : values;
+  } catch (failure) {
+    throw new Error(`Saved, but the tags were not saved: ${failure.message}`);
+  }
+}
+
+let nextSuggestionsId = 0;
+
+/** Edit tags as chips with the same read, dirty and post-entity-save contract as tagsField. */
+export function tagChips(kind, name, tags = [], { error = null, suggestions = [] } = {}) {
+  let saved = [...tags];
+  let values = [...saved];
+  const chips = el("div", { class: "tag-chips" });
+  const node = el("div", { role: "group", "aria-label": "Tags" }, chips,
+    error ? el("p", { class: "hint" }, `Tags could not be loaded: ${error}`) : null);
+  const listId = suggestions.length ? `tag-suggestions-${++nextSuggestionsId}` : null;
+  const input = textInput("", { "aria-label": "New tag", list: listId }, { mono: false });
+  const datalist = listId ? el("datalist", { id: listId },
+    [...new Set(suggestions)].map((tag) => el("option", { value: tag }))) : null;
+  const add = el("button", { class: "btn btn-sm", type: "button", onclick: () => {
+    input.value = "";
+    editor.replaceChildren(input, ...(datalist ? [datalist] : []));
+    input.focus();
+  } }, "+ Tag");
+  const editor = el("span", {}, add);
+  const changed = () => node.dispatchEvent(new Event("change", { bubbles: true }));
+  function render() {
+    const removeButtons = [];
+    const badges = values.map((tag, index) => {
+      const { bg, fg } = tagColor(tag);
+      const remove = error ? null : el("button", {
+        class: "btn btn-sm", type: "button", "aria-label": `Remove tag ${tag}`,
+        onclick: () => {
+          values.splice(index, 1);
+          const remaining = render();
+          (remaining[index] ?? remaining.at(-1) ?? add).focus();
+          changed();
+        },
+      }, "✕");
+      removeButtons.push(remove);
+      return el("span", { class: "tag-chip", style: `--tag-bg:${bg};--tag-fg:${fg}` }, `# ${tag}`, remove);
+    });
+    chips.replaceChildren(...badges, ...(error ? [] : [editor]));
+    return removeButtons;
+  }
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const tag = input.value.trim();
+    editor.replaceChildren(add);
+    if (event.key === "Enter" && tag && !values.includes(tag)) {
+      values.push(tag);
+      render();
+      changed();
+    }
+    add.focus();
+  });
+  render();
+  const read = () => [...values];
+  const isChanged = () => !error && JSON.stringify(values) !== JSON.stringify(saved);
+  return {
+    node,
+    read,
+    isChanged,
+    async save(target = name) {
+      if (!isChanged()) return;
+      const sent = read();
+      saved = await saveTags(kind, target, sent);
+      if (JSON.stringify(values) === JSON.stringify(sent)) {
+        values = [...saved];
+        render();
+      }
     },
   };
 }

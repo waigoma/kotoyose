@@ -12,6 +12,7 @@ import { NEW, field, textInput, validateName } from "./form.js";
 import { compactRow, listRow } from "./list.js";
 import { pageHeader } from "./page.js";
 import { createDirtyTracker, openPeek } from "./peek.js";
+import { editorHeader, moreMenu } from "./settings-parts.js";
 import { emptyState, errorLine, errorState, loadingState, notice } from "./states.js";
 
 // Search survives the router rebuilding the page on selection changes.
@@ -202,15 +203,21 @@ export async function entityPage(main, context, options) {
  * @param {(() => Promise<unknown>)|null} [options.remove] deletes the entry; the panel then goes back to `back`
  * @param {string} options.back the list hash
  * @param {(options?: { notice?: string|null }) => Promise<unknown>} [options.refresh] the page's context.refresh
+ * @param {"classic"|"header"} [options.layout] place the name and actions in the editor header
+ * @param {{description?: Node, tags?: Node, status?: Node}|null} [options.header] header content after the name
+ * @param {Array<{label: string, onSelect: () => void|Promise<void>, danger?: boolean, confirmLabel?: string}>} [options.menuItems]
+ *   actions preceding Delete in the header menu
  * @param {string} [options.className] extra form classes
  * @returns {{ form: HTMLFormElement, tracker: ReturnType<typeof createDirtyTracker>, isDirty: () => boolean,
- *   status: HTMLElement, nameInput: HTMLInputElement, sync: () => void }}
+ *   status: HTMLElement, nameInput: HTMLInputElement, sync: () => void, hideHead?: true }}
  */
 export function entityForm({
   name, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = null, nameHint = null, beside = [], sections, lead = [], notice: flash = null,
   requireChanges = false, isChanged = null, save, remove = null, removeLabel = "Delete", back, refresh = async () => {}, className = "",
+  layout = "classic", header = null, menuItems = [],
 }) {
   const isNew = name === null;
+  const inHeader = layout === "header";
   const nameInput = textInput(isNew ? "" : name, {
     required: true, disabled: !isNew && !renamable, "aria-label": nameLabel, placeholder: namePlaceholder,
   });
@@ -219,21 +226,53 @@ export function entityForm({
   const tracker = createDirtyTracker(null, { isChanged: isChanged ? () => nameChanged() || isChanged() : null });
   const status = errorLine();
   const done = el("p", { class: "hint form-status", role: "status" }, flash === SAVED ? flash : null);
-  const button = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create" : "Save changes");
+  const button = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create" : inHeader ? "Save" : "Save changes");
+  const unsaved = inHeader ? el("span", { class: "unsaved", role: "status" }, "Unsaved") : null;
   let busy = false;
   const sync = () => {
     button.disabled = busy || (requireChanges && !isNew && !tracker.isDirty());
-    if (tracker.isDirty()) done.textContent = "";
+    const dirty = tracker.isDirty();
+    if (dirty) done.textContent = "";
+    if (unsaved) {
+      if (dirty) unsaved.removeAttribute("hidden");
+      else unsaved.setAttribute("hidden", "");
+    }
   };
   tracker.onChange(sync);
-  const deletion = isNew || !remove ? null : deleteControl({
+  const setBusy = (value) => { busy = value; sync(); };
+  const deletion = inHeader || isNew || !remove ? null : deleteControl({
     label: removeLabel,
     onDelete: remove,
     status,
     backHash: back,
     onDeleted: () => tracker.release(),
-    setBusy: (value) => { busy = value; sync(); },
+    setBusy,
   });
+  const headerBlock = inHeader ? (() => {
+    const nameSlot = el("div", {}, isNew ? nameInput : el("h2", { class: "editor-name mono" }, name));
+    const actions = [...menuItems];
+    if (renamable && !isNew) actions.unshift({
+      label: "Rename",
+      onSelect: () => {
+        nameSlot.replaceChildren(nameInput);
+        nameInput.focus();
+      },
+    });
+    if (remove && !isNew) actions.push({
+      label: removeLabel,
+      danger: true,
+      setBusy,
+      onStatus: (message) => { status.textContent = message; },
+      onSelect: async () => {
+        await remove();
+        tracker.release();
+        location.hash = back;
+      },
+    });
+    return editorHeader({ ...header, name: nameSlot, actions: [
+      done, unsaved, button, !isNew && actions.length ? moreMenu(actions) : null,
+    ] });
+  })() : null;
   const form = el("form", { class: className ? `form ${className}` : "form", onsubmit: async (event) => {
     event.preventDefault();
     if (button.disabled) return;
@@ -269,13 +308,14 @@ export function entityForm({
     if (outcome.done) done.textContent = outcome.done;
     sync();
   } },
+  headerBlock,
   flash && flash !== SAVED ? notice(flash, { tone: "info" }) : null,
   lead,
-  beside.some(Boolean) ? el("div", { class: "form-grid" }, nameField, beside) : nameField,
+  inHeader ? beside : beside.some(Boolean) ? el("div", { class: "form-grid" }, nameField, beside) : nameField,
   sections,
   status,
-  el("div", { class: "form-actions" }, deletion, el("div", { class: "form-actions-end" }, done, button)));
+  inHeader ? null : el("div", { class: "form-actions" }, deletion, el("div", { class: "form-actions-end" }, done, button)));
   tracker.attach(form);
   sync();
-  return { form, tracker, isDirty: tracker.isDirty, status, nameInput, sync };
+  return { form, tracker, isDirty: tracker.isDirty, status, nameInput, sync, ...(inHeader ? { hideHead: true } : {}) };
 }
