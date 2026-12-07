@@ -43,7 +43,9 @@ function openMenu(anchor, node, focus, onClose) {
     node.style.top = `${view.scrollY + (flip ? rect.top - node.offsetHeight : rect.bottom)}px`;
   };
   const outside = (event) => {
-    if (!node.contains(event.target) && !anchor.contains(event.target)) close();
+    if (node.contains(event.target) || anchor.contains(event.target)) return;
+    const active = doc.activeElement;
+    close({ restoreFocus: !active || active === doc.body || node.contains(active) });
   };
   const escape = (event) => {
     if (event.key !== "Escape") return;
@@ -104,22 +106,24 @@ export function searchMenu({ anchor, options, selected = [], multiple = false, o
       const entries = names.map((value) => {
         const { label, description } = byValue.get(value);
         const picked = chosen.has(value);
+        const check = el("span", { "aria-hidden": "true" }, "✓");
         const button = action([
           el("span", {}, label),
           description ? el("span", { class: "settings-item-description" }, description) : null,
-          picked ? el("span", { "aria-hidden": "true" }, "✓") : null,
+          picked ? check : null,
         ], {
           class: "btn search-option",
           "aria-pressed": multiple ? String(picked) : null,
           onclick: () => {
             onPick(value);
             if (!multiple) return menu.close();
-            if (picked) chosen.delete(value);
-            else chosen.add(value);
-            const focused = document.activeElement === button;
-            const index = buttons.indexOf(button);
-            render();
-            if (focused) buttons[index]?.focus({ preventScroll: true });
+            const wasPicked = chosen.delete(value);
+            if (wasPicked) check.remove();
+            else {
+              chosen.add(value);
+              button.append(check);
+            }
+            button.setAttribute("aria-pressed", String(!wasPicked));
           },
         });
         buttons.push(button);
@@ -149,7 +153,10 @@ export function searchMenu({ anchor, options, selected = [], multiple = false, o
   return { node, close: menu.close };
 }
 
-/** Return a picker whose value can be refreshed without notifying onChange. */
+/**
+ * Return a picker whose value preserves null. Use setValue to refresh the
+ * display silently. A different user pick calls onChange and emits a bubbling change event.
+ */
 export function pickerButton({ label, value, options, onChange, render }) {
   let menu;
   const button = action(null, {
@@ -162,9 +169,14 @@ export function pickerButton({ label, value, options, onChange, render }) {
           if (next === button.value) return;
           button.setValue(next);
           onChange(next);
+          change(button);
         },
       });
     },
+  });
+  Object.defineProperty(button, "value", {
+    get: () => value,
+    set: (next) => { value = next; },
   });
   button.setValue = (next) => {
     button.value = next;

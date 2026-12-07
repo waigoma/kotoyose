@@ -27,10 +27,19 @@ test("itemList adds, removes and reorders", async () => {
   body.addEventListener("change", () => changes++);
   const add = button(list.node, "+ Add tool");
   await add.click();
-  await body.all("button").find((item) => item.textContent.includes("Write")).click();
+  const menu = byClass(body, "div", "search-menu");
+  const option = menu.all("button").find((item) => item.textContent.includes("Write"));
+  await option.click();
+  await document.fire("click", { target: option });
+  assert.equal(menu.isConnected, true);
+  assert.equal(add.getAttribute("aria-expanded"), "true");
+  assert.equal(option.getAttribute("aria-pressed"), "true");
+  assert.match(option.textContent, /✓/);
   assert.deepEqual(list.read(), ["a", "b"]);
   assert.equal(changes, 1);
+  assert.equal(document.activeElement, menu.querySelector("input"));
   await document.fire("click", { target: body });
+  assert.equal(menu.isConnected, false);
   assert.equal(document.activeElement, add);
   const action = (label) => list.node.all("button").find((item) => item.getAttribute("aria-label") === label);
   await action("Move b up").click();
@@ -64,6 +73,20 @@ test("searchMenu closes on Escape and returns focus", async () => {
   await node.querySelector("input").fire("keydown", key("Escape"));
   assert.equal(node.parentNode, null);
   assert.equal(document.activeElement, anchor);
+});
+
+test("searchMenu preserves focus on an outside input when closing", async () => {
+  const { body, document } = installFakeDom();
+  const { searchMenu } = await parts();
+  const anchor = el("button");
+  const outside = el("input");
+  body.append(anchor, outside);
+  const { node } = searchMenu({ anchor, options, onPick() {} });
+  outside.focus();
+  await document.fire("click", { target: outside });
+  assert.equal(node.isConnected, false);
+  assert.equal(anchor.getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement, outside);
 });
 
 test("tagChips adds a tag with Enter and removes with ✕", async (t) => {
@@ -104,6 +127,35 @@ test("pickerButton keeps an unknown saved value", async () => {
   await button(body, "Read").click();
   assert.equal(picker.value, "a");
   assert.deepEqual(picked, ["a"]);
+});
+
+test("pickerButton preserves null and bubbles change after a pick", async () => {
+  const { body, document } = installFakeDom();
+  const { pickerButton } = await parts();
+  const createElement = document.createElement;
+  document.createElement = (tag) => {
+    const node = createElement.call(document, tag);
+    if (tag === "button") {
+      let value = "";
+      Object.defineProperty(node, "value", {
+        configurable: true,
+        get: () => value,
+        set: (next) => { value = String(next); },
+      });
+    }
+    return node;
+  };
+  const parent = el("div");
+  const picker = pickerButton({ label: "Tool", value: null, options, onChange() {} });
+  parent.append(picker);
+  body.append(parent);
+  const changes = [];
+  parent.addEventListener("change", () => changes.push(picker.value));
+  assert.equal(picker.value, null);
+  await picker.click();
+  await button(body, "Read").click();
+  assert.equal(picker.value, "a");
+  assert.deepEqual(changes, ["a"]);
 });
 
 test("entityForm header layout shows Unsaved while dirty and saves from the header", async () => {
