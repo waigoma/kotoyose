@@ -1264,6 +1264,97 @@ async fn owner_cancel_stops_the_agent_without_waking_the_parent() {
     );
 }
 
+#[tokio::test]
+async fn an_owner_stop_of_the_child_turn_notifies_the_next_send_without_waking() {
+    use axum::{body::Body, http::Request};
+    use kotoyose_server::turn_start::{StartFailure, TurnStart, try_start_turn};
+    use tower::ServiceExt;
+
+    let h = harness();
+    let parent = h.parent("child-turn-stop", false);
+    let child = h
+        .start(&parent.caller(), named("reader", "hang"))
+        .await
+        .unwrap();
+    let task_id = child["task_id"].as_str().unwrap();
+    let child_turn = h
+        .state
+        .turns
+        .find_by_conversation("admin", child["conversation_id"].as_str().unwrap())
+        .unwrap();
+    assert!(
+        h.state
+            .turns
+            .list("admin")
+            .iter()
+            .all(|turn| turn.turn_id != child_turn.turn_id)
+    );
+    let start = |origin| TurnStart {
+        owner: "admin".into(),
+        policy: None,
+        conversation_key: "child-turn-stop".into(),
+        body: serde_json::from_value(json!({
+            "model": "boss", "messages": [{"role":"user","content":"owner send"}]
+        }))
+        .unwrap(),
+        approvals: false,
+        origin,
+        default_timeout_seconds: None,
+    };
+    let response = kotoyose_server::build_router(h.state.clone())
+        .oneshot(
+            Request::post(format!(
+                "http://localhost/admin/chat/turns/{}/cancel",
+                child_turn.turn_id
+            ))
+            .header("origin", "http://localhost")
+            .header("x-kotoyose-admin", "1")
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 202);
+    h.until_running(0).await;
+    let record = h
+        .state
+        .sessions
+        .find_delegation(task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.metadata["cancel_reason"], "Cancelled by the owner.");
+    assert!(record.metadata.get("delivered_at").is_none());
+
+    assert!(h.state.turns.cancel(&parent.turn.turn_id));
+    parent.turn.wait_end().await;
+    assert!(matches!(
+        try_start_turn(h.state.clone(), start(TurnOrigin::Wake { chain: 1 })).await,
+        Err(StartFailure::NothingToDeliver)
+    ));
+    let next = try_start_turn(h.state.clone(), start(TurnOrigin::Direct))
+        .await
+        .unwrap();
+    next.wait_end().await;
+    let record = h
+        .state
+        .sessions
+        .find_by_id(next.meta.interaction_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        record.metadata["wake_notices"],
+        json!([{"task_id":task_id,"agent":"reader","status":"cancelled"}])
+    );
+    assert!(
+        record.metadata["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<error>Cancelled by the owner.</error>")
+    );
+}
+
 #[path = "delegation_wake/mod.rs"]
 mod delegation_wake;
 

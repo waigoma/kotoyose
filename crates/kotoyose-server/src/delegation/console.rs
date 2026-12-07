@@ -8,6 +8,7 @@ use crate::{
     state::AppState,
     turns::{LastWake, LiveTurn},
 };
+use kotoyose_domain::BackgroundSettings;
 use kotoyose_runtime::ApprovalRegistry;
 use kotoyose_storage::{InteractionRecord, StorageError, meta};
 use serde::Serialize;
@@ -62,10 +63,15 @@ impl Delegation {
             rows.insert(task.id.clone(), row);
         }
         let mut agents: Vec<_> = rows.into_values().collect();
-        agents.sort_unstable_by(|left, right| {
-            right["started_at"]
+        // 台帳と DB の時刻表記が違うため、文字列ではなく時刻として比べる。
+        let started = |row: &Value| {
+            row["started_at"]
                 .as_str()
-                .cmp(&left["started_at"].as_str())
+                .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        };
+        agents.sort_unstable_by(|left, right| {
+            started(right)
+                .cmp(&started(left))
                 .then_with(|| left["task_id"].as_str().cmp(&right["task_id"].as_str()))
         });
         let (settings, count) = self
@@ -75,10 +81,12 @@ impl Delegation {
             .unwrap_or_default();
         let limit = {
             let config = state.config.read().await;
+            // 親の設定が分からないときは既定の連続回数 (30) を返す。
             settings
                 .as_ref()
-                .map(|settings| parent_background(&config, settings))
-                .unwrap_or_default()
+                .map_or(BackgroundSettings::default(), |settings| {
+                    parent_background(&config, settings)
+                })
                 .auto_wake
         };
         let (stopped, wake_error) = self.wake_status(owner, key);

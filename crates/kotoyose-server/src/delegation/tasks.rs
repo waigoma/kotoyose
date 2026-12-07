@@ -239,6 +239,11 @@ impl Task {
         !matches!(*self.cancellation.lock().unwrap(), Cancellation::None)
     }
 
+    /// 回答待ちの承認を持っているか。持たない子は承認の監視を回さない。
+    pub(super) fn has_approvals(&self) -> bool {
+        !self.display.lock().unwrap().approvals.is_empty()
+    }
+
     pub(super) fn is_running(&self) -> bool {
         self.ended.lock().unwrap().is_none()
     }

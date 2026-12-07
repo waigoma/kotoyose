@@ -77,6 +77,8 @@ async fn conversation_agents_lists_this_conversations_children_with_a_delivered_
     assert_eq!(status, 200);
     let agents = body["agents"].as_array().unwrap();
     assert_eq!(agents.len(), 2);
+    // 親の設定が分からない会話でも、連続回数の上限は既定の 30 になる。
+    assert_eq!(body["chain"]["limit"], 30);
     let find = |id: &Value| agents.iter().find(|agent| &agent["task_id"] == id).unwrap();
     assert_eq!(find(&running["task_id"])["status"], "running");
     assert_eq!(find(&running["task_id"])["delivered"], false);
@@ -193,13 +195,37 @@ async fn owner_cancel_requires_csrf() {
 #[tokio::test]
 async fn other_owners_cannot_read_the_agents_api() {
     let h = harness_with_auth(str::to_owned, Some("test-admin-token".into()));
-    for path in [
-        "/admin/chat/agents",
-        "/admin/chat/conversation-agents/parent",
+    let parent = h.parent("auth", false);
+    let child = h
+        .start(&parent.caller(), named("reader", "hang"))
+        .await
+        .unwrap();
+    let cancel = format!(
+        "/admin/chat/agents/{}/cancel",
+        child["task_id"].as_str().unwrap()
+    );
+    for (method, path) in [
+        ("GET", "/admin/chat/agents"),
+        ("GET", "/admin/chat/conversation-agents/parent"),
+        ("POST", cancel.as_str()),
     ] {
-        let (status, _) = request(h.state.clone(), "GET", path, false).await;
-        assert!(matches!(status, 401 | 403));
+        for bearer in [None, Some("sk-not-the-admin-token")] {
+            let mut req = Request::builder()
+                .method(method)
+                .uri(format!("http://localhost{path}"))
+                .header("origin", "http://localhost")
+                .header("x-kotoyose-admin", "1");
+            if let Some(token) = bearer {
+                req = req.header("authorization", format!("Bearer {token}"));
+            }
+            let response = kotoyose_server::build_router(h.state.clone())
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert!(matches!(response.status().as_u16(), 401 | 403));
+        }
     }
+    assert_eq!(h.state.delegation.running(), 1);
 }
 
 #[tokio::test]
@@ -343,5 +369,13 @@ async fn turn_summary_and_turn_started_carry_turn_origin() {
         .find(|event| event["kind"] == "turn_started")
         .unwrap();
     assert_eq!(started["turn_origin"], "wake");
+    let direct = body["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["turn_origin"] != "wake")
+        .unwrap();
+    assert!(direct["turn_origin"].is_null());
+    assert!(direct["wake_notices"].is_null());
     assert_eq!(started["wake_notices"], wake["wake_notices"]);
 }

@@ -134,7 +134,7 @@ impl Mirror {
                     self.on_event(task, event, &mut sent, &mut followed);
                     self.forget_answered(task);
                 }
-                _ = poll.tick() => self.forget_answered(task),
+                _ = poll.tick(), if task.has_approvals() => self.forget_answered(task),
             }
         }
         // 子が終わったら、答えられないまま残った承認も親の一覧から外す。

@@ -644,6 +644,16 @@ impl TurnRegistry {
         })
     }
 
+    /// 会話キーで実行中のターンを探す。子の会話は `list` に出ないため、停止の検証に使う。
+    pub fn find_by_conversation(&self, owner: &str, key: &str) -> Option<Arc<LiveTurn>> {
+        self.turns
+            .lock()
+            .unwrap()
+            .values()
+            .find(|turn| turn.meta.owner == owner && turn.meta.conversation_key == key)
+            .cloned()
+    }
+
     pub(crate) fn get(&self, owner: &str, id: &str) -> Option<Arc<LiveTurn>> {
         self.turns
             .lock()
