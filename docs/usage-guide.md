@@ -29,6 +29,8 @@
 | Monitor | Usage、Imports、Executions |
 | Settings | Endpoint、Secrets、Limits (skill のサイズ上限) |
 
+Executions は委譲したターンと記録済みの親会話・親ターンを既定で表示し、Show delegated のチェックを外すと委譲行を非表示にできます。
+
 古い `#/engines` は `#/models` に転送します。
 
 ## 導入と起動

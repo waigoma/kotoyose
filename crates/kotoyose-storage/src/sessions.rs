@@ -105,6 +105,11 @@ impl InteractionRecord {
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionDelegation {
+    pub parent_conversation_key: Option<String>,
+    pub parent_turn_id: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub conversation_key: String,
     pub runtime_session_id: Option<String>,
@@ -118,6 +123,8 @@ pub struct SessionSummary {
     pub total_tokens_in: i64,
     pub total_tokens_out: i64,
     pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<SessionDelegation>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionDetail {
@@ -511,6 +518,22 @@ impl SessionRepository {
                 .find(|s| !s.trim().is_empty())
                 .map(|s| s.trim().chars().take(120).collect())
         });
+        let delegation = rows
+            .iter()
+            .rev()
+            .find(|row| !SessionSubagents::Exclude.includes(row))
+            .map(|row| {
+                let parent_field = |key: &str| {
+                    row.metadata[key]
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned)
+                };
+                SessionDelegation {
+                    parent_conversation_key: parent_field("parent_conversation_key"),
+                    parent_turn_id: parent_field("parent_turn_id"),
+                }
+            });
         Ok(SessionSummary {
             conversation_key: key,
             runtime_session_id: first.runtime().map(str::to_owned),
@@ -530,6 +553,7 @@ impl SessionRepository {
                 .map(|r| i64::from(r.tokens_out.unwrap_or(0)))
                 .sum(),
             project,
+            delegation,
         })
     }
     /// キー指定時は集計・検索の両方をそのキーだけに限定する。None は管理用の全件一覧。

@@ -224,10 +224,11 @@ export const api = {
   setSessionTitle: (conversationKey, title) => request("PUT", "/admin/sessions/title", { conversation_key: conversationKey, title }),
   putSessionSettings: (body) => request("PUT", "/admin/sessions/settings", body),
   deleteSession: (conversationKey) => request("DELETE", `/admin/sessions/${enc(conversationKey)}`),
-  sessionDetail(conversationKey, { runtimeSessionId = null, provider = null } = {}) {
+  sessionDetail(conversationKey, { runtimeSessionId = null, provider = null, includeSubagents = false } = {}) {
     const params = new URLSearchParams();
     if (runtimeSessionId) params.set("runtime_session_id", runtimeSessionId);
     if (provider) params.set("provider", provider);
+    if (includeSubagents) params.set("include_subagents", "true");
     const suffix = params.toString() ? `?${params.toString()}` : "";
     return request("GET", `/admin/sessions/${enc(conversationKey)}${suffix}`);
   },

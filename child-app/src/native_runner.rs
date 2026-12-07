@@ -467,7 +467,19 @@ fn declaration(
         "unrestricted" => max == "unrestricted",
         _ => false,
     };
-    ensure!(supports(approved), "provider capability is not approved");
+    let capability_label = |value| match value {
+        "read" => "read",
+        "write" => "write",
+        "mcp" => "mcp",
+        "unrestricted" => "unrestricted",
+        _ => "unknown",
+    };
+    ensure!(
+        supports(approved),
+        "provider capability {:?} is not approved (approved: {:?})",
+        capability_label(capability),
+        capability_label(approved),
+    );
     let platform = row
         .platforms
         .iter()
@@ -495,6 +507,35 @@ fn declaration(
         "provider capability exceeds platform maximum"
     );
     Ok(row)
+}
+
+#[cfg(test)]
+#[test]
+fn declaration_refusal_names_requested_and_approved_capabilities() {
+    let home = tempfile::tempdir().unwrap();
+    let approved = home.path().join("provider-declarations/approved");
+    std::fs::create_dir_all(&approved).unwrap();
+    let row = kotoyose_protocol::bundled_declarations()
+        .into_iter()
+        .find(|row| row.id == "agy-cli")
+        .unwrap();
+    std::fs::write(
+        approved.join("agy-cli.json"),
+        json!({
+            "document": row.document,
+            "sha256": row.sha256,
+            "host_fingerprint": "fingerprint",
+            "platform": crate::declarations::platform_key(),
+            "capability": "unrestricted"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let error = declaration(home.path(), "fingerprint", "agy-cli", None, "read").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        r#"provider capability "read" is not approved (approved: "unrestricted")"#
+    );
 }
 
 fn approved_declaration(

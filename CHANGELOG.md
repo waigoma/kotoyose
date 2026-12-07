@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Child の接続が Full 専用の場合は、権限の変更方法を案内します。
+- Executions に委譲したターンを既定で表示し、親会話と親ターンを確認できるようにしました。
+
 - Antigravity のログイン状態を Child と Host Console で正しく確認できるようにしました。
 - Console で作成した Child の ACP 接続で、承認済みの無制限権限を認識できるようにしました。
 

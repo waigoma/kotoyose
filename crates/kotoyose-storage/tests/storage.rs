@@ -162,7 +162,11 @@ async fn prompt_title_is_unicode_safe_and_subagents_are_optional() {
         repo.record_received(InteractionRecord {
             conversation_key: Some(key.into()),
             prompt: format!("{}\nsecond", "猫".repeat(150)),
-            metadata: json!({"is_subagent":sub}),
+            metadata: if sub {
+                json!({"agent_origin":"subagent","parent_conversation_key":"normal","parent_turn_id":"turn-1"})
+            } else {
+                json!({})
+            },
             ..Default::default()
         })
         .await
@@ -175,12 +179,25 @@ async fn prompt_title_is_unicode_safe_and_subagents_are_optional() {
             .len(),
         1
     );
+    let sessions = repo.list_sessions(10, 0, None, true, None).await.unwrap();
+    assert_eq!(sessions.len(), 2);
+    let child = sessions
+        .iter()
+        .find(|s| s.conversation_key == "child")
+        .unwrap();
+    let delegation = child.delegation.as_ref().unwrap();
     assert_eq!(
-        repo.list_sessions(10, 0, None, true, None)
-            .await
+        delegation.parent_conversation_key.as_deref(),
+        Some("normal")
+    );
+    assert_eq!(delegation.parent_turn_id.as_deref(), Some("turn-1"));
+    assert!(
+        sessions
+            .iter()
+            .find(|s| s.conversation_key == "normal")
             .unwrap()
-            .len(),
-        2
+            .delegation
+            .is_none()
     );
     assert_eq!(
         repo.get_session_detail("normal", None, None, None)

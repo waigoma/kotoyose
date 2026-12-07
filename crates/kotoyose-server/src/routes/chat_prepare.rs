@@ -467,20 +467,35 @@ async fn child_capability(
             Ok((None, None))
         };
     };
-    let unrestricted = state.child_hub.child_info(child).is_some_and(|info| {
+    let info = state.child_hub.child_info(child);
+    let unrestricted_only = info
+        .as_ref()
+        .and_then(|info| info.platform.as_deref())
+        .is_some_and(|platform| {
+            decl.platforms.iter().any(|pin| {
+                format!("{}-{}", pin.os, pin.arch) == platform
+                    && pin.max_capability == Capability::Unrestricted
+            })
+        });
+    if ceiling != Surface::Full && unrestricted_only {
+        return Err(AppError::new(
+            StatusCode::FORBIDDEN,
+            format!(
+                "{} on child {child} runs only with full access; set the chat permission to Full",
+                decl.id
+            ),
+        ));
+    }
+    let unrestricted = info.is_some_and(|info| {
         info.providers.iter().any(|row| {
             row["sha256"] == decl.sha256
                 && row["capability"] == "unrestricted"
                 && row["provider"] == decl.id
-        }) || info.platform.as_deref().is_some_and(|p| {
-            info.features
+        }) || (unrestricted_only
+            && info
+                .features
                 .iter()
-                .any(|f| f == "provider-data-unrestricted/1")
-                && decl.platforms.iter().any(|pin| {
-                    format!("{}-{}", pin.os, pin.arch) == p
-                        && pin.max_capability == Capability::Unrestricted
-                })
-        })
+                .any(|f| f == "provider-data-unrestricted/1"))
     });
     let capability = if ceiling == Surface::Full {
         if !unrestricted {
@@ -638,5 +653,75 @@ async fn child_capability_accepts_canonical_and_declaration_provider_ids() {
                 .unwrap(),
             expected,
         );
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn child_capability_matches_the_child_platform_pin() {
+    use kotoyose_protocol::Capability;
+    use serde_json::json;
+
+    let state = AppState::new(
+        Default::default(),
+        None,
+        kotoyose_storage::StoragePool::memory(),
+        crate::AdminAuthConfig::new("admin", None),
+        None,
+    );
+    let mut decl = kotoyose_protocol::bundled_declarations()
+        .into_iter()
+        .find(|d| d.id == "agy-cli")
+        .unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel(4);
+    state.child_hub.register_child_with_info(
+        "desktop",
+        tx,
+        Some(crate::child_hub::ChildHelloInfo {
+            platform: Some("windows-x64".into()),
+            providers: vec![
+                json!({"provider": decl.id, "sha256": decl.sha256, "capability": "unrestricted"}),
+            ],
+            ..Default::default()
+        }),
+    );
+    let conn = serde_json::from_value(json!({
+        "driver": "acp", "provider": decl.id, "auth": {"kind": "subscription"}
+    }))
+    .unwrap();
+    for (pin_capability, surface, expected) in [
+        (Capability::Unrestricted, Surface::Read, None),
+        (Capability::Unrestricted, Surface::Write, None),
+        (
+            Capability::Unrestricted,
+            Surface::Full,
+            Some("unrestricted"),
+        ),
+        (Capability::Read, Surface::Read, Some("read")),
+    ] {
+        decl.platforms
+            .iter_mut()
+            .find(|pin| pin.os == "windows" && pin.arch == "x64")
+            .unwrap()
+            .max_capability = pin_capability;
+        *state.declarations.write().await = vec![decl.clone()];
+        let alias = kotoyose_domain::Alias {
+            surface,
+            ..Default::default()
+        };
+        let result = child_capability(&state, "desktop", &alias, &conn).await;
+        if let Some(capability) = expected {
+            assert_eq!(
+                result.unwrap(),
+                (Some(decl.sha256.clone()), Some(capability.into()))
+            );
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.status, StatusCode::FORBIDDEN);
+            assert_eq!(
+                error.detail,
+                "agy-cli on child desktop runs only with full access; set the chat permission to Full"
+            );
+        }
     }
 }
