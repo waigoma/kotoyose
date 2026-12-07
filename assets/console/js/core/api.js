@@ -212,7 +212,11 @@ export const api = {
   runImport: (body) => request("POST", "/admin/imports/run", body),
   createApiKey: (name, client) => request("POST", "/admin/api-keys", { name, client }),
   deleteApiKey: (name) => request("DELETE", `/admin/api-keys/${enc(name)}`),
-  interactions: (limit = 100) => request("GET", `/admin/interactions?limit=${Number(limit)}`),
+  interactions: (limit = 100, { includeSubagents = false } = {}) => {
+    const params = new URLSearchParams({ limit: String(Number(limit)) });
+    if (includeSubagents) params.set("include_subagents", "true");
+    return request("GET", `/admin/interactions?${params}`);
+  },
   interaction: (id) => request("GET", `/admin/interactions/${enc(id)}`),
   interactionEvents: (id, afterSeq = -1) => request("GET", `/admin/interactions/${enc(id)}/events?after_seq=${Number(afterSeq)}`),
   sessions: (limit = 100, offset = 0, { includeSubagents = false, q = "" } = {}) => {

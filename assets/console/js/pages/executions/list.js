@@ -1,7 +1,7 @@
 // Executions: the conversation list (search, subagent filter, paging).
 
 import { api } from "../../core/api.js";
-import { dot, statusChip } from "../../components/badge.js";
+import { delegatedChip, dot } from "../../components/badge.js";
 import { card } from "../../components/card.js";
 import { listFilter, rowMeta } from "../../components/list.js";
 import { emptyState, errorState } from "../../components/states.js";
@@ -23,6 +23,19 @@ export function fetchSessionsPage(offset = 0) {
 
 export const pageItems = (res) => (res && (res.events || res.items)) || [];
 
+/** Keeps a long conversation key readable in the row; the full key stays in the tooltip. */
+function shortKey(key) {
+  return key.length > 18 ? `${key.slice(0, 13)}…` : key;
+}
+
+function delegationTitle(delegation) {
+  if (!delegation) return undefined;
+  return [
+    delegation.parent_conversation_key ? `Parent: ${delegation.parent_conversation_key}` : null,
+    delegation.parent_turn_id ? `Parent turn: ${delegation.parent_turn_id}` : null,
+  ].filter(Boolean).join("\n") || undefined;
+}
+
 function sessionRow(session, selected) {
   const metaParts = [
     session.title ? el("span", { class: "mono" }, session.conversation_key) : null,
@@ -33,16 +46,20 @@ function sessionRow(session, selected) {
   if (session.source_machine) metaParts.push(session.source_machine);
   if (session.origin_hint) metaParts.push(session.origin_hint);
   const delegation = session.delegation;
-  if (delegation?.parent_conversation_key) metaParts.push(`Parent: ${delegation.parent_conversation_key}`);
-  if (delegation?.parent_turn_id) metaParts.push(`Parent turn: ${delegation.parent_turn_id}`);
+  const parentTitle = delegationTitle(delegation);
+  if (delegation?.parent_conversation_key) {
+    metaParts.push(el("span", { class: "mono", title: parentTitle },
+      `from ${shortKey(delegation.parent_conversation_key)}`));
+  }
   return el("a", {
     class: "row route-row",
     href: sessionHref(session),
     "aria-current": selected ? "true" : null,
   },
   el("div", { class: "row-main" },
-    el("span", { class: session.title ? "row-title" : "row-title mono" }, session.title || session.conversation_key || "—"),
-    delegation ? statusChip({ label: "Delegated" }) : null,
+    el("div", { class: "row-title-line" },
+      el("span", { class: session.title ? "row-title" : "row-title mono" }, session.title || session.conversation_key || "—"),
+      delegation ? delegatedChip(parentTitle) : null),
     rowMeta(metaParts)),
   el("span", { class: "row-sub" },
     session.is_active ? dot("positive") : null,

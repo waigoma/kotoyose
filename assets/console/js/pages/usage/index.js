@@ -67,7 +67,7 @@ export async function renderUsage(main) {
       const [statsRes, hourlyRes, recentRes] = await Promise.allSettled([
         api.stats(),
         api.hourlyStats(24),
-        api.interactions(RECENT_LIMIT),
+        api.interactions(RECENT_LIMIT, { includeSubagents: true }),
       ]);
       if (disposed || !main.isConnected) {
         cleanup();

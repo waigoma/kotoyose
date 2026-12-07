@@ -27,11 +27,11 @@ test("Executions requests and labels delegated rows by default and can hide them
   const card = sessionsCard({ sessions: first.items, total: first.total, isAlive: () => true });
   const toggle = card.all("input").find((input) => input.getAttribute("type") === "checkbox");
   const badge = () => card.all("span").find((span) =>
-    span.className.includes("state-chip") && span.textContent === "Delegated");
+    span.className.includes("chip-delegated") && span.textContent === "Delegated");
   assert.equal(toggle.checked, true);
   assert.ok(badge());
-  assert.match(card.textContent, /Parent: parent/);
-  assert.match(card.textContent, /Parent turn: turn-1/);
+  assert.match(card.textContent, /from parent/);
+  assert.equal(badge().getAttribute("title"), "Parent: parent\nParent turn: turn-1");
 
   toggle.checked = false;
   await toggle.fire("change");
@@ -44,4 +44,24 @@ test("Executions requests and labels delegated rows by default and can hide them
   await toggle.fire("change");
   assert.equal(requests.at(-1), "true");
   assert.ok(badge());
+});
+
+test("Usage recent requests include delegated turns and mark them", async () => {
+  const { recentTable } = await import("../assets/console/js/pages/usage/recent.js");
+  const requests = [];
+  globalThis.fetch = async (path) => {
+    requests.push(new URL(path, "https://example.test").searchParams.get("include_subagents"));
+    return { ok: true, text: async () => JSON.stringify({ items: [] }) };
+  };
+  await api.interactions(25, { includeSubagents: true });
+  await api.interactions(25);
+  assert.deepEqual(requests, ["true", null]);
+
+  const table = recentTable([
+    { id: 1, model: "direct-alias", status: "completed", metadata: {} },
+    { id: 2, model: "delegated-alias", status: "completed", metadata: { is_subagent: true } },
+  ]);
+  const chips = table.all("span").filter((span) => span.className.includes("chip-delegated"));
+  assert.equal(chips.length, 1);
+  assert.match(table.textContent, /delegated-alias/);
 });

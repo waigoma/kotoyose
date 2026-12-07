@@ -137,6 +137,9 @@
 .row:focus-visible { outline-offset: -2px; }
 .row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .row > .row-main { flex: 1 1 180px; }
+.row-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.row-title-line > .row-title,
+.row-title-line > .item-name { min-width: 0; }
 .row-title,
 .item-name { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
 .row-sub {
@@ -191,6 +194,7 @@
   background: var(--raised);
   color: var(--text-2);
 }
+.chip-delegated { flex: none; font-size: 11px; padding: 0 6px; line-height: 18px; }
 
 /* ── route page ───────────────────────────────────── */
 

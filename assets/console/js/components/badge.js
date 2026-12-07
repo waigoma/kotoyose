@@ -16,6 +16,17 @@ export function statusChip(badge) {
     badge.detail ? el("span", { class: "muted" }, `· ${badge.detail}`) : null);
 }
 
+/** Small inline mark for a turn that ran through the delegation MCP. */
+export function delegatedChip(title) {
+  return el("span", { class: "chip chip-delegated", title }, "Delegated");
+}
+
+/** True when a recorded turn ran as a subagent (delegation MCP). */
+export function isDelegatedTurn(row) {
+  const meta = row?.metadata || {};
+  return meta.is_subagent === true || meta.is_subagent === "true" || meta.agent_origin === "subagent";
+}
+
 /** Dot tone for a request / turn status. */
 export function statusTone(status) {
   if (status === "succeeded" || status === "completed") return "positive";
