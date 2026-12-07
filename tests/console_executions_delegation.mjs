@@ -65,3 +65,32 @@ test("Usage recent requests include delegated turns and mark them", async () => 
   assert.equal(chips.length, 1);
   assert.match(table.textContent, /delegated-alias/);
 });
+
+test("Dashboard recent activity includes delegated turns and marks them", async () => {
+  const { renderDashboard } = await import("../assets/console/js/pages/dashboard/index.js");
+  const { el } = await import("../assets/console/js/core/dom.js");
+  const calls = [];
+  const saved = { ...api };
+  api.interactions = async (limit, options) => {
+    calls.push(options);
+    return { items: [
+      { id: 1, model: "direct-alias", status: "completed", metadata: {} },
+      { id: 2, model: "delegated-alias", status: "completed", metadata: { agent_origin: "subagent" } },
+    ] };
+  };
+  for (const name of ["poolState", "connections", "secrets", "children", "componentsCatalog"]) {
+    api[name] = async () => ({});
+  }
+  try {
+    const main = el("main");
+    document.body.append(main);
+    await renderDashboard(main, { config: {}, counts: {} });
+    assert.deepEqual(calls, [{ includeSubagents: true }]);
+    const chips = main.all("span").filter((span) => span.className.includes("chip-delegated"));
+    assert.equal(chips.length, 1);
+    assert.match(main.textContent, /delegated-alias/);
+    main.remove();
+  } finally {
+    Object.assign(api, saved);
+  }
+});

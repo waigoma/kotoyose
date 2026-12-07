@@ -5,7 +5,7 @@ import { findModel, modelLabel, splitCooldownKey } from "../../components/model-
 import { api, encodeSegment } from "../../core/api.js";
 import { anyChecking, connectionPoller } from "../../core/connection-poll.js";
 import { setNavCount } from "../../components/nav.js";
-import { dot, statusTone } from "../../components/badge.js";
+import { delegatedChip, dot, isDelegatedTurn, statusTone } from "../../components/badge.js";
 import { el, preservingFocus } from "../../core/dom.js";
 import { card } from "../../components/card.js";
 import { pageHeader } from "../../components/page.js";
@@ -155,7 +155,9 @@ function activityTable(items) {
       { label: "Tokens in", num: true }, { label: "Tokens out", num: true }],
     items.map((row) => [
       el("span", { class: "mono small" }, timeLabel(row.received_at)),
-      el("span", { class: "item-name" }, row.model || ""),
+      el("span", { class: "row-title-line" },
+        el("span", { class: "item-name" }, row.model || ""),
+        isDelegatedTurn(row) ? delegatedChip() : null),
       el("span", { class: "row-status small" }, dot(statusTone(row.status)), row.status || "—"),
       el("span", { class: "mono small" }, count(row.tokens_in)),
       el("span", { class: "mono small" }, count(row.tokens_out)),
@@ -180,7 +182,7 @@ export async function renderDashboard(main, { config, counts }) {
 
   const [pools, interactions, connectionsRes, secretsRes, childrenRes, catalogRes] = await Promise.allSettled([
     api.poolState(),
-    api.interactions(ACTIVITY_LIMIT),
+    api.interactions(ACTIVITY_LIMIT, { includeSubagents: true }),
     api.connections({ cached: true }),
     api.secrets(),
     api.children(),
