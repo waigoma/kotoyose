@@ -1127,3 +1127,30 @@ async fn a_preflight_timeout_is_not_reported_as_the_limit() {
     assert_eq!(snapshot["status"], "failed");
     assert!(!snapshot["error"].as_str().unwrap().contains("minutes"));
 }
+
+#[tokio::test]
+async fn a_finished_async_child_queues_its_result_for_the_parent() {
+    let h = harness();
+    let parent = h.parent("notice-parent", false);
+    let child = h
+        .start(&parent.caller(), named("reader", "finished"))
+        .await
+        .unwrap();
+    h.until_running(0).await;
+    assert!(
+        h.state
+            .delegation
+            .take_notices("admin", "other")
+            .commit()
+            .is_empty()
+    );
+    let notices = h
+        .state
+        .delegation
+        .take_notices("admin", "notice-parent")
+        .commit();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].task_id, child["task_id"]);
+    assert_eq!(notices[0].label, "reader");
+    assert_eq!(notices[0].text, "ok:finished");
+}

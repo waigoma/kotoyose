@@ -15,6 +15,10 @@ use std::sync::Arc;
 #[derive(Debug, Clone)]
 pub enum TurnOrigin {
     Direct,
+    /// 通知を渡すための自動起床。
+    Wake {
+        chain: u32,
+    },
     Delegated(DelegatedFrom),
     /// 作成済み worktree から始め、Child 上の場合は実パスを検証したマシンも保持する。
     DelegatedWorktree {
@@ -42,7 +46,7 @@ impl TurnOrigin {
 
     pub(crate) fn delegated_from(&self) -> Option<&DelegatedFrom> {
         match self {
-            Self::Direct => None,
+            Self::Direct | Self::Wake { .. } => None,
             Self::Delegated(from) | Self::DelegatedWorktree { from, .. } => Some(from),
         }
     }
@@ -51,6 +55,9 @@ impl TurnOrigin {
     pub(super) fn metadata(&self) -> Option<Value> {
         use kotoyose_storage::sessions::meta;
 
+        if let Self::Wake { chain } = self {
+            return Some(json!({ (meta::TURN_ORIGIN): "wake", (meta::WAKE_CHAIN): chain }));
+        }
         self.delegated_from().map(|from| {
             let mut metadata = json!({
                 "agent_origin": "subagent",
@@ -134,6 +141,10 @@ pub async fn start_turn(state: Arc<AppState>, start: TurnStart) -> Result<Arc<Li
         Err(StartFailure::Busy) => Err(AppError::new(
             StatusCode::CONFLICT,
             "A turn is already running in this conversation.",
+        )),
+        Err(StartFailure::NothingToDeliver) => Err(AppError::new(
+            StatusCode::CONFLICT,
+            "No notices to deliver.",
         )),
         Err(StartFailure::Http(error)) => Err(error),
     }

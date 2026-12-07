@@ -6,12 +6,17 @@ use super::{
     chat_prepare::{PreparedCandidate, policy_for_place, prepare_candidate},
     chat_selection::Composition,
     chat_start::start_candidate,
+    chat_turn::TurnOrigin,
     chat_window::fill_context_window,
     rewind::Strategy,
     transcript::{RecordedRoute, record_stream},
     turns::{Admission, Launched, Selected},
 };
-use crate::{delegation::Grant, error::AppError, state::AppState};
+use crate::{
+    delegation::{Grant, prepend_notices, render_notices},
+    error::AppError,
+    state::AppState,
+};
 use axum::{http::StatusCode, response::Response};
 use futures_util::StreamExt;
 use kotoyose_domain::{
@@ -72,6 +77,7 @@ impl From<AppError> for CandidateFailure {
 /// デタッチ開始の失敗。busy は HTTP では 409 の本文付き応答になる。
 pub(super) enum StartFailure {
     Busy,
+    NothingToDeliver,
     Http(AppError),
 }
 
@@ -184,13 +190,14 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
         Delivery::Detached => match admit(execution, candidates).await {
             Ok(launched) => Ok(launched.into_response(events)),
             Err(StartFailure::Busy) => Ok(super::turns::busy()),
+            Err(StartFailure::NothingToDeliver) => unreachable!("HTTP chat starts direct turns"),
             Err(StartFailure::Http(error)) => Err(error),
         },
     }
 }
 
 async fn admit(
-    execution: ExecutionContext,
+    mut execution: ExecutionContext,
     mut candidates: Candidates,
 ) -> Result<Launched, StartFailure> {
     let first = candidates.next(&execution).await?;
@@ -203,6 +210,21 @@ async fn admit(
     else {
         return Err(StartFailure::Busy);
     };
+    let state = execution.state.clone();
+    let is_parent = execution.owner == crate::ADMIN_OWNER && !execution.origin.is_child();
+    let is_wake = matches!(execution.origin, TurnOrigin::Wake { .. });
+    // 起動失敗時は通知を復元してから会話の予約を解放する。
+    let mut settlement_lease = is_parent.then(|| lease.clone());
+    let taken = is_parent.then(|| {
+        state
+            .delegation
+            .take_notices(&execution.owner, &conversation)
+    });
+    let notices = taken.as_ref().map_or(&[][..], |taken| taken.notices());
+    if is_wake && notices.is_empty() {
+        return Err(StartFailure::NothingToDeliver);
+    }
+    prepend_notices(&mut execution.body.messages, &render_notices(notices));
     let session = execution.session(&conversation, first.as_ref()).await?;
     let session_event = session.event();
     let pending = if let Some(candidate) = first {
@@ -232,22 +254,33 @@ async fn admit(
         None
     };
     let alias = (candidates.selection == Selection::Alias).then(|| execution.body.model.clone());
-    let record = execution.record(
+    let mut record = execution.record(
         &execution.body.model,
         alias.as_deref(),
         conversation.clone(),
         session_event,
     );
-    super::chat_settings::save_console_settings(
-        &execution.state,
-        execution.policy.as_ref(),
-        &execution.config,
-        &record,
-        &execution.body,
-        &execution.composition,
-    )
-    .await?;
-    candidates.fixed_conversation = Some(conversation);
+    if !notices.is_empty() {
+        record.metadata[kotoyose_storage::meta::NOTICES] = json!(notices.iter().map(|notice| {
+            json!({"task_id": notice.task_id, "agent": notice.label, "status": notice.status})
+        }).collect::<Vec<_>>());
+    }
+    if !is_wake {
+        super::chat_settings::save_console_settings(
+            &state,
+            execution.policy.as_ref(),
+            &execution.config,
+            &record,
+            &execution.body,
+            &execution.composition,
+        )
+        .await?;
+    }
+    candidates.fixed_conversation = Some(conversation.clone());
+    let owner = execution.owner.clone();
+    if notices.is_empty() {
+        settlement_lease = None;
+    }
     let admission = Admission {
         record,
         context,
@@ -257,8 +290,8 @@ async fn admit(
         origin_child: execution.origin.is_child(),
         grants: execution.grants.clone(),
     };
-    super::turns::launch(
-        execution.state.clone(),
+    let launched = super::turns::launch(
+        state.clone(),
         admission,
         move |interaction_id, cancel| async move {
             candidates.admitted_interaction = Some(interaction_id);
@@ -275,8 +308,29 @@ async fn admit(
             })
         },
     )
-    .await
-    .map_err(StartFailure::from)
+    .await;
+    let launched = match launched {
+        Ok(launched) => launched,
+        Err(error) => {
+            drop(taken);
+            return Err(error.into());
+        }
+    };
+    if let Some(taken) = taken {
+        if !is_wake {
+            state.delegation.clear_hold(&owner, &conversation);
+        }
+        let turn = launched.turn.clone();
+        let taken = taken.commit();
+        let state = state.clone();
+        tokio::spawn(async move {
+            state
+                .delegation
+                .settle(&state, &owner, &conversation, turn, taken, settlement_lease)
+                .await;
+        });
+    }
+    Ok(launched)
 }
 
 struct Pending {

@@ -213,7 +213,9 @@ pub(crate) async fn cancel(
     state.turns.get(ADMIN_OWNER, &id).ok_or_else(not_found)?;
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({"cancelled": state.turns.cancel(&id)})),
+        Json(
+            json!({"cancelled": state.delegation.cancel_child_turn(&id) || state.turns.cancel(&id)}),
+        ),
     ))
 }
 

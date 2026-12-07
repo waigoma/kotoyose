@@ -377,3 +377,322 @@ fn outcome_reports_a_missing_terminal_event_explicitly() {
     assert_eq!(outcome.error.as_deref(), Some(MISSING_TERMINAL));
     assert_eq!(MISSING_TERMINAL, "turn ended without a terminal event");
 }
+
+async fn queued_child(state: &Arc<AppState>, key: &str) {
+    let mut from = parent();
+    from.parent_conversation_key = key.into();
+    let child = start_turn(state.clone(), start("child", TurnOrigin::Delegated(from)))
+        .await
+        .unwrap();
+    child.wait_end().await;
+    state.delegation.notify(
+        "admin",
+        key,
+        kotoyose_server::delegation::Notice {
+            task_id: "task".into(),
+            label: "worker".into(),
+            conversation_id: "child".into(),
+            status: kotoyose_server::delegation::TaskStatus::Completed,
+            text: "child result".into(),
+            error: None,
+            worktree: None,
+        },
+    );
+}
+
+async fn metadata(state: &AppState, key: &str) -> serde_json::Value {
+    state
+        .sessions
+        .get_session_detail(key, None, None, Some("admin"))
+        .await
+        .unwrap()
+        .unwrap()
+        .interactions[0]
+        .metadata
+        .clone()
+}
+
+#[tokio::test]
+async fn an_owner_send_carries_pending_notices() {
+    let state = state();
+    queued_child(&state, "owner").await;
+    let turn = start_turn(state.clone(), start("owner", TurnOrigin::Direct))
+        .await
+        .unwrap();
+    turn.wait_end().await;
+    let metadata = metadata(&state, "owner").await;
+    assert_eq!(
+        metadata["wake_notices"],
+        json!([{"task_id":"task","agent":"worker","status":"completed"}])
+    );
+    assert!(
+        metadata["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("</agent-notification>\n\nhi")
+    );
+    eventually(|| async {
+        state
+            .sessions
+            .find_delegation("task")
+            .await
+            .unwrap()
+            .unwrap()
+            .metadata
+            .get("delivered_at")
+            .is_some()
+    })
+    .await;
+}
+
+async fn eventually(mut check: impl AsyncFnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !check().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn notices_survive_a_busy_reservation() {
+    let state = state();
+    queued_child(&state, "busy").await;
+    let lease = state.turns.reserve("admin", "busy").unwrap();
+    assert_eq!(
+        start_turn(state.clone(), start("busy", TurnOrigin::Direct))
+            .await
+            .err()
+            .unwrap()
+            .status
+            .as_u16(),
+        409
+    );
+    drop(lease);
+    assert_eq!(
+        state
+            .delegation
+            .take_notices("admin", "busy")
+            .commit()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_failed_parent_turn_puts_the_notices_back() {
+    let state = state();
+    queued_child(&state, "failed").await;
+    state
+        .config
+        .write()
+        .await
+        .aliases
+        .get_mut("fast")
+        .unwrap()
+        .model = "slow-start".into();
+    let turn = start_turn(state.clone(), start("failed", TurnOrigin::Direct))
+        .await
+        .unwrap();
+    assert!(state.turns.cancel(&turn.turn_id));
+    turn.wait_end().await;
+    eventually(|| async { metadata(&state, "failed").await.get("wake_error").is_some() }).await;
+    assert!(state.delegation.is_held("admin", "failed"));
+    assert_eq!(
+        state
+            .delegation
+            .take_notices("admin", "failed")
+            .commit()
+            .len(),
+        1
+    );
+    assert!(
+        metadata(&state, "child")
+            .await
+            .get("delivered_at")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_admit_failure_after_taking_restores_the_notices() {
+    let state = state();
+    queued_child(&state, "invalid").await;
+    let mut request = start("invalid", TurnOrigin::Direct);
+    request.body.cwd = Some("/not-an-allowed-test-directory".into());
+    assert_eq!(
+        start_turn(state.clone(), request)
+            .await
+            .err()
+            .unwrap()
+            .status
+            .as_u16(),
+        403
+    );
+    assert_eq!(
+        state
+            .delegation
+            .take_notices("admin", "invalid")
+            .commit()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_stopped_turn_without_notices_records_no_wake_error() {
+    let state = state();
+    state
+        .config
+        .write()
+        .await
+        .aliases
+        .get_mut("fast")
+        .unwrap()
+        .model = "slow-start".into();
+    let turn = start_turn(state.clone(), start("stopped", TurnOrigin::Direct))
+        .await
+        .unwrap();
+    assert!(state.turns.cancel(&turn.turn_id));
+    turn.wait_end().await;
+    assert!(
+        metadata(&state, "stopped")
+            .await
+            .get("wake_error")
+            .is_none()
+    );
+    assert!(!state.delegation.is_held("admin", "stopped"));
+}
+
+#[tokio::test]
+async fn a_send_and_a_wake_never_deliver_twice() {
+    let state = state();
+    queued_child(&state, "race").await;
+    let (direct, wake) = tokio::join!(
+        start_turn(state.clone(), start("race", TurnOrigin::Direct)),
+        start_turn(state.clone(), start("race", TurnOrigin::Wake { chain: 1 })),
+    );
+    for turn in [direct, wake].into_iter().flatten() {
+        turn.wait_end().await;
+    }
+    let detail = state
+        .sessions
+        .get_session_detail("race", None, None, Some("admin"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        detail
+            .interactions
+            .iter()
+            .filter(|row| row.metadata.get("wake_notices").is_some())
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn status_after_the_end_suppresses_the_notice() {
+    use kotoyose_server::delegation::{Caller, GrantSpec};
+    let state = state();
+    queued_child(&state, "status").await;
+    let grant = state
+        .delegation
+        .issue(GrantSpec {
+            owner: "admin".into(),
+            policy: None,
+            parent_alias: "boss".into(),
+            parent_conversation_key: "status".into(),
+            approvals: false,
+            parent_compose: None,
+            origin: TurnOrigin::Direct,
+        })
+        .unwrap();
+    let status = state
+        .delegation
+        .status(&Caller::Grant(grant), "task", None)
+        .await
+        .unwrap();
+    assert_eq!(status["status"], "completed");
+    assert!(
+        state
+            .delegation
+            .take_notices("admin", "status")
+            .commit()
+            .is_empty()
+    );
+    assert!(
+        metadata(&state, "child")
+            .await
+            .get("delivered_at")
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_wake_does_not_overwrite_session_settings() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    let state = state();
+    start_turn(state.clone(), start("settings", TurnOrigin::Direct))
+        .await
+        .unwrap()
+        .wait_end()
+        .await;
+    eventually(|| async { state.turns.reserve("admin", "settings").is_ok() }).await;
+    queued_child(&state, "settings").await;
+    let response = kotoyose_server::build_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("http://localhost/admin/sessions/settings")
+                .header("authorization", "Basic YWRtaW46dGVzdA==")
+                .header("origin", "http://localhost")
+                .header("x-kotoyose-admin", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"conversation_key":"settings","reasoning_effort":"high"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let mut wake = start("settings", TurnOrigin::Wake { chain: 1 });
+    wake.body.reasoning_effort = Some("low".into());
+    wake.body.messages.clear();
+    start_turn(state.clone(), wake)
+        .await
+        .unwrap()
+        .wait_end()
+        .await;
+    let turn = state
+        .sessions
+        .get_session_detail("settings", None, None, Some("admin"))
+        .await
+        .unwrap()
+        .unwrap();
+    let wake = turn
+        .interactions
+        .iter()
+        .find(|row| row.metadata["turn_origin"] == "wake")
+        .unwrap();
+    assert_eq!(wake.metadata["wake_chain"], 1);
+    assert!(
+        wake.metadata["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("<agent-notification>")
+    );
+    assert_eq!(
+        state
+            .sessions
+            .get_session_settings("settings")
+            .await
+            .unwrap()
+            .reasoning_effort
+            .as_deref(),
+        Some("high")
+    );
+}

@@ -418,12 +418,17 @@ pub struct TurnRegistry {
 }
 
 /// 会話の実行枠。破棄時に解放し、実行開始後はレジストリが保持する。
+#[derive(Clone)]
 pub struct ConversationLease {
+    _reservation: Arc<ReservedConversation>,
+}
+
+struct ReservedConversation {
     active: Arc<Mutex<HashSet<ConversationKey>>>,
     key: ConversationKey,
 }
 
-impl Drop for ConversationLease {
+impl Drop for ReservedConversation {
     fn drop(&mut self) {
         self.active.lock().unwrap().remove(&self.key);
     }
@@ -444,8 +449,10 @@ impl TurnRegistry {
             return Err(TurnBusy);
         }
         Ok(ConversationLease {
-            active: self.active.clone(),
-            key,
+            _reservation: Arc::new(ReservedConversation {
+                active: self.active.clone(),
+                key,
+            }),
         })
     }
 

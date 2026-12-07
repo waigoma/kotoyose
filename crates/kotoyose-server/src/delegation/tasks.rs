@@ -68,6 +68,18 @@ pub enum TaskStatus {
     Cancelled,
 }
 
+impl TaskStatus {
+    /// ツールと通知に共通する状態名。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
 /// 子を取り消した理由。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancelReason {
@@ -181,24 +193,24 @@ impl Task {
     }
 
     /// 理由を保持して子を止める。
-    pub(super) fn cancel_for(&self, reason: CancelReason) {
-        self.request_cancel(Cancellation::Reason(reason));
+    pub(super) fn cancel_for(&self, reason: CancelReason) -> bool {
+        self.request_cancel(Cancellation::Reason(reason))
     }
 
-    fn request_cancel(&self, request: Cancellation) {
+    fn request_cancel(&self, request: Cancellation) -> bool {
         {
             let mut cancellation = self.cancellation.lock().unwrap();
             if matches!(*cancellation, Cancellation::None) {
                 *cancellation = request;
             }
         }
-        self.cancel_turn();
+        self.cancel_turn()
     }
 
-    fn cancel_turn(&self) {
-        if let Some(turn) = self.turn.get() {
-            self.turns.cancel(&turn.turn_id);
-        }
+    fn cancel_turn(&self) -> bool {
+        self.turn
+            .get()
+            .is_some_and(|turn| self.turns.cancel(&turn.turn_id))
     }
 
     pub(super) fn cancel_requested(&self) -> bool {
@@ -351,6 +363,13 @@ impl Book {
         self.tasks
             .get(id)
             .filter(|task| &task.scope == scope)
+            .cloned()
+    }
+
+    pub(super) fn for_turn(&self, turn_id: &str) -> Option<Arc<Task>> {
+        self.tasks
+            .values()
+            .find(|task| task.turn.get().is_some_and(|turn| turn.turn_id == turn_id))
             .cloned()
     }
 

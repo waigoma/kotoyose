@@ -6,10 +6,12 @@ mod worktrees;
 pub(crate) use target::add_parent_place;
 mod locks;
 mod mirror;
+mod notices;
 mod target;
 mod tasks;
 
 pub use grants::{Caller, GRANT_PREFIX, Grant, GrantSpec};
+pub use notices::{Notice, TakenNotices, prepend_notices, render_notices};
 pub use tasks::{CancelReason, TaskStatus};
 
 pub(crate) use grants::GrantChannel;
@@ -92,6 +94,7 @@ pub struct Delegation {
     grants: Mutex<HashMap<String, Arc<Grant>>>,
     book: Mutex<Book>,
     locks: Arc<Locks>,
+    notices: Mutex<notices::NoticeQueue>,
 }
 
 impl Default for Delegation {
@@ -107,6 +110,7 @@ impl Delegation {
             grants: Mutex::default(),
             book: Mutex::default(),
             locks: Arc::default(),
+            notices: Mutex::default(),
         }
     }
 
@@ -237,25 +241,50 @@ impl Delegation {
     ) -> Result<Value, ToolError> {
         let task = match self.find(caller, task_id).await? {
             FoundTask::Live(task) => task,
-            FoundTask::Recorded(record) => return Ok(record),
+            FoundTask::Recorded(record) => {
+                self.suppress(task_id).await;
+                return Ok(record);
+            }
         };
         if let Some(wait) = wait {
             let _ = tokio::time::timeout(wait.min(STATUS_WAIT_MAX), task.wait()).await;
         }
-        Ok(task.snapshot())
+        let snapshot = task.snapshot();
+        if snapshot["status"] != "running" {
+            self.suppress(task_id).await;
+        }
+        Ok(snapshot)
     }
 
     /// 子を取り消し、終了を待ってから状態を返す。終了済みの子は状態をそのまま返す。
     pub async fn cancel(&self, caller: &Caller, task_id: &str) -> Result<Value, ToolError> {
         let task = match self.find(caller, task_id).await? {
             FoundTask::Live(task) => task,
-            FoundTask::Recorded(record) => return Ok(record),
+            FoundTask::Recorded(record) => {
+                self.suppress(task_id).await;
+                return Ok(record);
+            }
         };
         if task.is_running() {
             task.cancel_for(CancelReason::Tool);
             let _ = tokio::time::timeout(CANCEL_WAIT, task.wait()).await;
         }
-        Ok(task.snapshot())
+        let snapshot = task.snapshot();
+        if snapshot["status"] != "running" {
+            self.suppress(task_id).await;
+        }
+        Ok(snapshot)
+    }
+
+    /// オーナーの停止を子の終了理由に反映する。
+    pub(crate) fn cancel_child_turn(&self, turn_id: &str) -> bool {
+        let task = self.book.lock().unwrap().for_turn(turn_id);
+        task.is_some_and(|task| {
+            if !task.is_running() {
+                return false;
+            }
+            task.cancel_for(CancelReason::Owner)
+        })
     }
 
     fn find_live(&self, scope: &Scope, task_id: &str) -> Option<Arc<Task>> {
@@ -672,6 +701,32 @@ async fn follow(
         .as_ref()
         .filter(|reason| matches!(reason, CancelReason::Timeout { .. }))
         .map(CancelReason::text);
+    if task.mode == Mode::Sync || ended.reason == Some(CancelReason::Owner) {
+        state.delegation.suppress(&task.id).await;
+    } else if let Scope::Conversation { owner, key } = &task.scope
+        && owner == crate::ADMIN_OWNER
+    {
+        state.delegation.notify(
+            owner,
+            key,
+            Notice {
+                task_id: task.id.clone(),
+                label: mirror.label.clone(),
+                conversation_id: task.conversation_key.clone(),
+                status,
+                text: ended.text.clone(),
+                error: ended
+                    .reason
+                    .as_ref()
+                    .map(CancelReason::text)
+                    .or_else(|| ended.error.clone()),
+                worktree: ended.worktree.clone(),
+            },
+        );
+        if !state.delegation.is_held(owner, key) {
+            state.delegation.try_wake(&state, owner, key);
+        }
+    }
     task.publish_end(ended);
     mirror.finished(status, &followed, limit_reason);
 }
