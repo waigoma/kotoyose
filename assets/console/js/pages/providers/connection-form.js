@@ -6,14 +6,15 @@ import { field, textInput, validateName, selectInput, setSelectChoices } from ".
 import { createDirtyTracker } from "../../components/peek.js";
 import { editorHeader, moreMenu } from "../../components/settings-parts.js";
 import { errorLine } from "../../components/states.js";
-import { connectionHash, connectionProviderId } from "../../components/provider-connections.js";
+import { CONNECTION_AUTH_LABELS, connectionHash, connectionProviderId } from "../../components/provider-connections.js";
 import { NEW_CONNECTION } from "./helpers.js";
 
-export function suggestConnectionId(provider, kind, claudeAuthMode, connections) {
+const CONNECTION_ID_SUFFIX = { subscription: "sub", api_key: "apikey", local_llm: "endpoint" };
+const AUTH_CHOICES = Object.keys(CONNECTION_ID_SUFFIX).map((kind) => ({ value: kind, label: CONNECTION_AUTH_LABELS[kind] }));
+
+export function suggestConnectionId(provider, kind, connections) {
   const base = (provider || "connection").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-") || "connection";
-  const method = kind === "api_key" ? "apikey"
-    : kind === "endpoint" ? "endpoint"
-      : base === "claude" && claudeAuthMode === "secret" ? "token" : "cli";
+  const method = CONNECTION_ID_SUFFIX[kind];
   const taken = new Set((connections || []).map((item) => (typeof item === "string" ? item : item?.id)));
   const id = `${base}-${method}`;
   if (!taken.has(id)) return id;
@@ -47,24 +48,32 @@ export function connectionForm(conn, { secrets, connections, refresh, defaultPro
   const provider = isNew
     ? defaultProvider || "claude"
     : (Object.hasOwn(start, "profile") ? start.profile : start.provider) ?? "";
-  const id = textInput(isNew ? suggestConnectionId(provider, auth.kind, "config_dir", connections) : start.id, { required: true, disabled: !isNew, "aria-label": "Connection ID" });
+  let suggestedId = isNew ? suggestConnectionId(provider, auth.kind, connections) : null;
+  const id = textInput(suggestedId ?? start.id, { required: true, disabled: !isNew, "aria-label": "Connection ID" });
   const driver = selectInput(start.driver || ({ claude: "claude", codex: "codex", openai: "openai", openai_compat: "openai" }[provider] || "acp"), ["claude", "codex", "acp", "openai"], { "aria-label": "Driver" });
   const profile = textInput(provider, { "aria-label": "Provider declaration" });
   const placement = selectInput(start.on || "local", HOST_MACHINES, { required: true, "aria-label": "Machine" },
     { staleLabel: machineLabel });
   loadMachineChoices(placement);
-  const kind = selectInput(auth.kind, ["subscription", "api_key", "local_llm"], { "aria-label": "Authentication" });
+  const kind = selectInput(auth.kind, AUTH_CHOICES, { "aria-label": "Authentication" });
   const configDir = textInput(auth.config_dir || "");
   const home = textInput(auth.home || "");
+  const savedReference = auth.secret || "";
+  const secretName = savedReference.replace(/^secret:/, "");
   const secretChoices = secrets.map(({ name, set }) => ({
-    value: name, label: set === false ? `${name} (not set)` : name,
+    value: name === secretName ? savedReference : name,
+    label: set === false ? `${name} (not set)` : name,
   }));
-  const secret = selectInput(auth.secret || (isNew ? secretChoices[0]?.value : null) || "", [
+  const defaultSecret = isNew ? secrets.find(({ set }) => set === true)?.name : null;
+  const secret = selectInput(defaultSecret || savedReference, [
     ...secretChoices, { value: "", label: "Environment variable…" },
-  ], { "aria-label": "Secret name" }, { staleLabel: (name) => `${name} (not set)` });
+  ], { "aria-label": "Secret name" }, {
+    staleLabel: (reference) => reference.startsWith("env:")
+      ? `env: ${reference.slice(4)}` : `${secretName} (not set)`,
+  });
   const env = textInput(auth.env || "", { placeholder: "API_KEY_ENV_NAME", "aria-label": "Environment variable" });
   const baseUrl = textInput(auth.base_url || "", { placeholder: "https://api.example.com/v1" });
-  const dataPolicy = selectInput(start.data_policy === "trains" ? "training_allowed" : start.data_policy || "no_training", ["no_training", "training_allowed", "unknown"]);
+  const dataPolicy = selectInput(start.data_policy === "trains" ? "training_allowed" : start.data_policy || "no_training", ["no_training", "training_allowed", "unknown"], { "aria-label": "Data policy" });
   const showQuota = el("input", { type: "checkbox", checked: start.show_quota !== false });
   const pathFields = [["Config directory", configDir], ["Home directory", home]].map(([label, input]) => {
     input.setAttribute("aria-label", label);
@@ -123,6 +132,10 @@ export function connectionForm(conn, { secrets, connections, refresh, defaultPro
   placement.addEventListener("input", syncConfigDir);
   placement.addEventListener("change", syncConfigDir);
   kind.addEventListener("change", () => {
+    if (isNew && id.value === suggestedId) {
+      suggestedId = suggestConnectionId(provider, kind.value, connections);
+      id.value = suggestedId;
+    }
     sync();
     syncConfigDir();
   });
@@ -133,13 +146,20 @@ export function connectionForm(conn, { secrets, connections, refresh, defaultPro
   const save = el("button", { class: "btn btn-primary", type: "submit", form: formId }, isNew ? "Create" : "Save");
   const unsaved = el("span", { class: "unsaved", role: "status" }, "Unsaved");
   const optional = (input) => input.value.trim() || null;
+  let savedAuth = auth;
+  const readKeyAuth = () => {
+    const reference = secret.value || null;
+    const fallback = reference === savedAuth.secret ? savedAuth.env : undefined;
+    return {
+      kind: "api_key", secret: reference,
+      ...(!reference ? { env: optional(env) } : fallback != null ? { env: fallback } : {}),
+      base_url: optional(baseUrl),
+    };
+  };
   const readBody = () => ({
     driver: driver.value, provider: optional(profile), on: placement.value.trim(),
     auth: kind.value === "subscription" ? { kind: "subscription", config_dir: optional(configDir), home: optional(home) }
-      : kind.value === "api_key" ? {
-        kind: "api_key", secret: secret.value || null,
-        ...(secret.value ? {} : { env: optional(env) }), base_url: optional(baseUrl),
-      } : { kind: "local_llm", base_url: baseUrl.value.trim() },
+      : kind.value === "api_key" ? readKeyAuth() : { kind: "local_llm", base_url: baseUrl.value.trim() },
     data_policy: dataPolicy.value, show_quota: showQuota.checked,
   });
   const snapshot = (body) => JSON.stringify([id.value.trim(), body]);
@@ -192,6 +212,7 @@ export function connectionForm(conn, { secrets, connections, refresh, defaultPro
     status.textContent = "";
     try {
       await api.putConnection(target.name, body);
+      savedAuth = body.auth;
       baseline = submitted;
       if (!form.isConnected) return;
       if (isNew) {

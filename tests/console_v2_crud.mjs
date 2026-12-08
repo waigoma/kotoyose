@@ -286,10 +286,10 @@ for (const driver of ["claude", "codex", "acp"]) {
   const form = await renderConnectionEditor();
   await setControl(byLabel(form, "select", "Driver"), driver);
   await setControl(byLabel(form, "select", "Machine"), "isolated");
-  const configDir = form.all("input").find((node) => node.value === "~/.local/share/kotoyose/auth/claude-cli");
+  const configDir = form.all("input").find((node) => node.value === "~/.local/share/kotoyose/auth/claude-sub");
   assert.ok(configDir, driver);
   await submit(form);
-  assert.equal(connectionWrites.at(-1)[1].auth.config_dir, "~/.local/share/kotoyose/auth/claude-cli");
+  assert.equal(connectionWrites.at(-1)[1].auth.config_dir, "~/.local/share/kotoyose/auth/claude-sub");
   await setControl(configDir, "", "input");
   await submit(form);
   assert.equal(connectionWrites.at(-1)[1].auth.config_dir, null);

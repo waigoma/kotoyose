@@ -57,7 +57,7 @@ export function providerEntries(connections, config, declarationsByProvider, mac
     const attention = connectionAttention(projected, setSecretNames);
     const secret = conn.auth?.secret || conn.secret || "";
     const env = (secret.startsWith("env:") ? secret.slice(4) : null) || conn.auth?.env || conn.env;
-    const keySource = secret && !secret.startsWith("env:") ? secret : env ? `env: ${env}` : "";
+    const keySource = secret && !secret.startsWith("env:") ? secret.replace(/^secret:/, "") : env ? `env: ${env}` : "";
     const view = {
       ...projected, providerId: id, badge, attention, authLabel: CONNECTION_AUTH_LABELS[kind] || kind,
       keySource: kind === "api_key" ? keySource : "",

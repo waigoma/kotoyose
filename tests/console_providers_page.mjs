@@ -299,6 +299,90 @@ test("a missing Secret stays selected and untouched editors leave without PUT or
   assert.ok(detail().all("a").some((node) => node.textContent === "Manage Secrets"));
 });
 
+test("the new connection ID follows the route provider and authentication until edited", async () => {
+  rows = moreConnections.filter(({ id }) => id !== "claude-sub");
+  await show("#/providers/claude/connection/new");
+  const id = control("input", "Connection ID");
+  const auth = control("select", "Authentication");
+  assert.deepEqual(auth.all("option").map((option) => [option.value, option.textContent]), [
+    ["subscription", "Login"], ["api_key", "API key"], ["local_llm", "Local LLM"],
+  ]);
+  assert.equal(id.value, "claude-sub");
+  await change(control("input", "Provider declaration"), "claude-cli");
+  await change(auth, "api_key");
+  assert.equal(id.value, "claude-apikey");
+  await change(auth, "local_llm");
+  assert.equal(id.value, "claude-endpoint");
+  await change(id, "my-connection");
+  await change(auth, "subscription");
+  assert.equal(id.value, "my-connection");
+
+  rows = moreConnections;
+  await show("#/providers/claude/connection/new");
+  assert.equal(control("input", "Connection ID").value, "claude-sub-2");
+});
+
+test("an unchanged Secret keeps its env fallback and a reverted choice leaves no changes", async () => {
+  const original = { kind: "api_key", secret: "team-key", env: "TEAM_KEY", base_url: null };
+  rows = [{ ...moreConnections.find(({ id }) => id === "claude-key"), auth: original }];
+  api.secrets = async () => ({ secrets: [{ name: "team-key", set: true }, { name: "backup", set: true }] });
+  const writes = [];
+  api.putConnection = async (...args) => writes.push(args);
+  const hash = "#/providers/claude/connection/claude-key";
+  await show(hash);
+  const secret = control("select", "Secret name");
+  await change(secret, "backup");
+  assert.equal(isPeekDirty(), true);
+  await change(secret, "team-key");
+  assert.equal(isPeekDirty(), false);
+  assert.equal(button("Save", detail()).disabled, true);
+  assert.equal(await confirmDiscardChanges(), true);
+  await show(classes("detail-back", "a", detail())[0].getAttribute("href"));
+  assert.deepEqual(writes, []);
+
+  await show(hash);
+  await change(control("select", "Data policy"), "training_allowed");
+  await submit();
+  assert.equal(writes.at(-1)[1].data_policy, "training_allowed");
+  assert.deepEqual(writes.at(-1)[1].auth, original);
+  await change(control("select", "Secret name"), "backup");
+  await submit();
+  assert.deepEqual(writes.at(-1)[1].auth, { kind: "api_key", secret: "backup", base_url: null });
+});
+
+test("prefixed key references show their source and save the original reference", async () => {
+  api.secrets = async () => ({ secrets: [{ name: "team-key", set: true }] });
+  const writes = [];
+  api.putConnection = async (...args) => writes.push(args);
+  for (const [reference, label] of [["secret:team-key", "team-key"], ["env:TEAM_KEY", "env: TEAM_KEY"]]) {
+    rows = [{ ...moreConnections.find(({ id }) => id === "claude-key"), auth: { kind: "api_key", secret: reference } }];
+    await show("#/providers/claude");
+    assert.ok(row("claude-key").all("span").some((node) => node.textContent === label));
+    await show("#/providers/claude/connection/claude-key");
+    const secret = control("select", "Secret name");
+    assert.equal(secret.all("option").find((option) => option.value === secret.value).textContent, label);
+    assert.equal(secret.all("option").filter((option) => option.textContent === "team-key").length, 1);
+    await change(control("select", "Data policy"), "training_allowed");
+    await submit();
+    assert.deepEqual(writes.at(-1)[1].auth, { kind: "api_key", secret: reference, base_url: null });
+  }
+});
+
+test("a new API key selects the first set Secret or the environment option", async () => {
+  rows = moreConnections;
+  const missing = { name: "missing", set: false };
+  for (const [secrets, expected] of [
+    [[missing, { name: "first", set: true }, { name: "second", set: true }], "first"],
+    [[missing], "Environment variable…"],
+  ]) {
+    api.secrets = async () => ({ secrets });
+    await show("#/providers/claude/connection/new");
+    await change(control("select", "Authentication"), "api_key");
+    const secret = control("select", "Secret name");
+    assert.equal(secret.all("option").find((option) => option.value === secret.value).textContent, expected);
+  }
+});
+
 test("direct HTTP connections share a provider and the dashboard links open its editor", async () => {
   rows = ["local", "openai"].map((provider) => ({
     id: `key-${provider}`, driver: "openai", provider, kind: "api_key", auth: { kind: "api_key" },
