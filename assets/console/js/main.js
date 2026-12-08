@@ -81,7 +81,7 @@ let hostRequest = 0;
 async function refreshHost() {
   const request = ++hostRequest;
   try {
-    const view = await api.hostUpdate();
+    const view = await api.hostUpdate({ redirectOnUnauthorized: false });
     if (request === hostRequest) {
       host = view;
       sidebar?.setHost(host);

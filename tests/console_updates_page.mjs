@@ -45,9 +45,18 @@ test("shows_running_and_latest_versions", async (t) => {
 test("check_now_posts_check_and_rerenders", async (t) => {
   const { body, calls, view } = await mount(t, { phase: "idle", latest: null });
   view.latest = { version: "2.4.1", url: release };
-  await click(body, "Check now");
-  assert.ok(calls.some(([name]) => name === "Check"));
-  assert.ok(calls.some(([name]) => name === "refresh"));
+  const check = api.hostUpdateCheck;
+  const original = check.mock.calls.length;
+  let finishCheck;
+  check.mock.mockImplementationOnce(() => new Promise((resolve) => {
+    finishCheck = () => { view.phase = "available"; resolve(); };
+  }));
+  const checking = click(body, "Check now");
+  assert.match(body.textContent, /Checking…/);
+  finishCheck();
+  await checking;
+  assert.equal(check.mock.calls.length, original + 1);
+  assert.equal(calls.filter(([name]) => name === "refresh").length, 1);
   assert.match(body.textContent, /Update to v2\.4\.1/);
 });
 
@@ -55,11 +64,14 @@ test("download_shows_progress_then_ready", async (t) => {
   const { body, calls, view, tick } = await mount(t, { progress: { bytes: 40, total: 100 } });
   await click(body, "Update to v2.4.1");
   assert.ok(calls.some(([name]) => name === "Download"));
+  assert.equal(body.all("li")[0].getAttribute("aria-current"), "step");
   assert.equal(body.all("progress")[0].getAttribute("value"), "40");
   assert.equal(body.all("progress")[0].getAttribute("max"), "100");
   view.phase = "ready";
   await tick();
   assert.equal(body.all("progress").length, 0);
+  assert.match(body.all("li")[0].textContent, /Download and verify ✓/);
+  assert.equal(body.all("li")[1].getAttribute("aria-current"), "step");
   assert.match(body.textContent, /Restart now/);
 });
 
@@ -97,14 +109,64 @@ test("restarting_polls_health_then_reloads", async (t) => {
     if (++probes === 2) throw new Error("Offline");
     return { ok: true };
   });
-  const { body, tick } = await mount(t, { phase: "restarting" });
   globalThis.location = { reload: () => { reloads += 1; } };
+  const { body, tick } = await mount(t, { phase: "restarting" });
   assert.match(body.textContent, /Restarting… the page reconnects by itself\./);
   assert.equal(reloads, 0);
   await tick();
   assert.equal(reloads, 0);
   await tick();
   assert.equal(reloads, 1);
+});
+
+test("restarting_reloads_when_health_reports_a_new_version", async (t) => {
+  let reloads = 0;
+  globalThis.location = { reload: () => { reloads += 1; } };
+  const health = t.mock.method(globalThis, "fetch", async () => ({
+    ok: true, json: async () => ({ version: "2.4.1" }),
+  }));
+  await mount(t, { phase: "restarting" });
+  assert.equal(health.mock.calls.length, 1);
+  assert.equal(reloads, 1);
+});
+
+test("waiting_reloads_if_the_host_has_already_restarted", async (t) => {
+  let reloads = 0;
+  globalThis.location = { reload: () => { reloads += 1; } };
+  const { body, view, tick } = await mount(t, { phase: "waiting" });
+  view.phase = "idle";
+  await tick();
+  assert.equal(reloads, 1);
+  assert.match(body.textContent, /Waiting for/);
+});
+
+test("waiting_reloads_on_401_without_redirecting_to_sign_in_first", async (t) => {
+  let reloads = 0;
+  globalThis.location = { reload: () => { reloads += 1; } };
+  const { tick } = await mount(t, { phase: "waiting" });
+  api.hostUpdate.mock.mockImplementationOnce(async ({ redirectOnUnauthorized }) => {
+    assert.equal(redirectOnUnauthorized, false);
+    throw new ApiError(401, "Authentication required");
+  });
+  await tick();
+  assert.equal(reloads, 1);
+});
+
+test("interrupt_and_restart_posts_while_a_poll_is_pending", async (t) => {
+  const { body, calls, view, tick } = await mount(t, { phase: "waiting", running_turns: 2 });
+  let finishPoll;
+  let signal;
+  api.hostUpdate.mock.mockImplementationOnce((options) => {
+    signal = options.signal;
+    return new Promise((resolve) => { finishPoll = resolve; });
+  });
+  await tick();
+  await click(body, "Interrupt and restart");
+  assert.deepEqual(calls.find(([name]) => name === "Apply"), ["Apply", true]);
+  assert.equal(signal.aborted, true);
+  finishPoll({ ...view, running_turns: 9 });
+  await flush();
+  assert.match(body.textContent, /Waiting for 2 turns/);
 });
 
 test("restart_deadline_reloads_even_when_health_hangs", async (t) => {
@@ -147,6 +209,7 @@ test("installed_unsupervised_asks_for_manual_restart", async (t) => {
 test("failed_shows_error_and_retry", async (t) => {
   const { body, calls } = await mount(t, { phase: "failed", error: "Verification failed." });
   assert.match(body.textContent, /Verification failed\./);
+  assert.ok(!body.all("button").some((button) => button.textContent === "Check now"));
   await click(body, "Try again");
   assert.ok(calls.some(([name]) => name === "Check"));
   assert.match(body.textContent, /Update to v2\.4\.1/);

@@ -47,7 +47,7 @@ function redirectToLogin() {
   location.assign(`/admin/login?next=${encodeURIComponent(next)}`);
 }
 
-async function sendFetch(method, path, { accept = "application/json", headers = {}, body = undefined, raw = undefined, signal = null } = {}) {
+async function sendFetch(method, path, { accept = "application/json", headers = {}, body = undefined, raw = undefined, signal = null, redirectOnUnauthorized = true } = {}) {
   const init = {
     method,
     credentials: "same-origin",
@@ -69,7 +69,7 @@ async function sendFetch(method, path, { accept = "application/json", headers = 
     throw new ApiError(0, "Could not reach the server.");
   }
   if (response.status === 401) {
-    redirectToLogin();
+    if (redirectOnUnauthorized) redirectToLogin();
     throw new ApiError(401, "Authentication required");
   }
   return response;
@@ -90,6 +90,7 @@ async function request(method, path, body, options = {}) {
     body,
     raw: options.raw,
     signal: options.signal,
+    redirectOnUnauthorized: options.redirectOnUnauthorized,
   });
   const data = await parseJsonSafe(response);
   if (!response.ok) throw new ApiError(response.status, describeDetail(response.status, data), data);
@@ -117,7 +118,7 @@ export const api = {
   config: () => request("GET", "/admin/config"),
   tools: () => request("GET", "/admin/tools"),
   machine: () => request("GET", "/admin/machine"),
-  hostUpdate: () => request("GET", "/admin/host-update"),
+  hostUpdate: (options) => request("GET", "/admin/host-update", undefined, options),
   hostUpdateCheck: () => request("POST", "/admin/host-update/check"),
   hostUpdateDownload: () => request("POST", "/admin/host-update/download"),
   hostUpdateApply: (interrupt = false) => request("POST", "/admin/host-update/apply", { interrupt }),

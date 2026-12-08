@@ -24,3 +24,12 @@
 .updates-steps .updates-inline {
   margin-block-start: 6px;
 }
+
+.updates-steps [aria-current="step"] > .updates-step-label {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.updates-step-finished {
+  color: var(--text-3);
+}

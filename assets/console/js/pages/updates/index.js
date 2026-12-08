@@ -8,6 +8,7 @@ import { updatesCard } from "./view.js";
 const pollInterval = 1000;
 const restartTimeout = 90000;
 const pollingPhases = new Set(["checking", "downloading", "waiting"]);
+const restartPhases = new Set(["waiting", "restarting"]);
 const actions = {
   check: () => api.hostUpdateCheck(),
   download: () => api.hostUpdateDownload(),
@@ -21,7 +22,8 @@ export function renderUpdates(main, { title = "Updates", refreshHost } = {}) {
   main.append(pageHeader({ title, subtitle: "Kotoyose on this host." }), body);
   let active = true;
   let timer;
-  let pending = false;
+  let actionInFlight;
+  let pollController;
   let view;
   let requestError;
   let healthController;
@@ -30,32 +32,35 @@ export function renderUpdates(main, { title = "Updates", refreshHost } = {}) {
   function draw() {
     if (!active) return;
     preservingFocus(body, () => body.replaceChildren(view
-      ? updatesCard(view, run, pending, requestError)
+      ? updatesCard(view, run, actionInFlight, requestError)
       : card({ body: errorState(requestError,
-        el("button", { class: "btn", type: "button", disabled: pending, onclick: () => load() }, "Try again")) })));
+        el("button", { class: "btn", type: "button", disabled: Boolean(pollController), onclick: () => load() }, "Try again")) })));
   }
 
-  function reconnect() {
+  function reload() {
+    clearTimeout(timer);
+    clearTimeout(reloadTimer);
+    healthController?.abort();
+    if (active) location.reload();
+  }
+
+  function reconnect(previousVersion) {
     healthController = new AbortController();
     let failed = false;
-    function reload() {
-      clearTimeout(timer);
-      clearTimeout(reloadTimer);
-      healthController.abort();
-      if (active) location.reload();
-    }
     async function probe() {
       let ok = false;
+      let version;
       try {
         const response = await fetch("/health", {
           cache: "no-store", credentials: "omit", signal: healthController.signal,
         });
         ok = response.ok;
+        if (ok) version = (await response.json?.())?.version;
       } catch {
         // A disconnected host counts as a failed health probe.
       }
       if (!active || healthController.signal.aborted) return;
-      if (failed && ok) {
+      if (ok && (failed || (version && previousVersion && version !== previousVersion))) {
         reload();
         return;
       }
@@ -66,40 +71,65 @@ export function renderUpdates(main, { title = "Updates", refreshHost } = {}) {
     void probe();
   }
 
-  async function load(actionError = null) {
-    if (!active || pending) return;
-    pending = true;
+  async function load({ action, actionError } = {}) {
+    if (!active || actionInFlight || pollController) return;
+    const controller = new AbortController();
+    pollController = controller;
+    const previous = view;
+    const restartPending = restartPhases.has(previous?.phase);
     try {
-      const previous = view;
-      view = await api.hostUpdate();
-      if (!active) return;
+      const next = await api.hostUpdate({
+        signal: controller.signal,
+        redirectOnUnauthorized: !restartPending,
+      });
+      if (!active || controller.signal.aborted) return;
+      const previousVersion = previous?.running?.version;
+      const nextVersion = next.running?.version;
+      const versionChanged = previousVersion && nextVersion && previousVersion !== nextVersion;
+      // Cancellation, swap failure, and an unsupervised install can resolve without a restart.
+      const resolvedLocally = (action === "cancel" && next.phase === "ready")
+        || next.phase === "failed" || (next.phase === "installed" && next.supervised === false);
+      if (versionChanged || (restartPending && !restartPhases.has(next.phase) && !resolvedLocally)) {
+        reload();
+        return;
+      }
+      view = next;
       requestError = actionError;
-      if (previous && previous.phase !== view.phase) void refreshHost?.();
     } catch (error) {
-      if (!active) return;
-      if (error.status === 0 && view?.supervised && view.phase === "waiting") {
-        view = { ...view, phase: "restarting" };
+      if (!active || controller.signal.aborted) return;
+      if (restartPending && error.status === 401) {
+        reload();
+        return;
+      }
+      if (restartPending && previous.supervised && error.status === 0) {
+        view = { ...previous, phase: "restarting" };
       } else {
         requestError = actionError || error.message;
       }
     } finally {
-      pending = false;
+      if (pollController === controller) pollController = undefined;
     }
-    if (!active) return;
+    if (view?.phase === "restarting" && view.supervised !== false) {
+      draw();
+      reconnect(previous?.running?.version ?? view.running?.version);
+      return;
+    }
+    if (action || (previous && previous.phase !== view?.phase)) void refreshHost?.();
     draw();
-    if (view?.phase === "restarting" && view.supervised !== false) reconnect();
-    else if (pollingPhases.has(view?.phase) || view?.phase === "restarting") {
+    if (pollingPhases.has(view?.phase) || view?.phase === "restarting") {
       timer = setTimeout(load, pollInterval);
     }
   }
 
   async function run(action) {
-    if (pending || !active) return;
+    if (actionInFlight || !active) return;
     clearTimeout(timer);
-    pending = true;
+    pollController?.abort();
+    pollController = undefined;
+    actionInFlight = action;
     requestError = null;
     draw();
-    let actionError = null;
+    let actionError;
     try {
       await actions[action]();
       // The server can exit before the first follow-up snapshot.
@@ -107,11 +137,8 @@ export function renderUpdates(main, { title = "Updates", refreshHost } = {}) {
     } catch (error) {
       actionError = error.message;
     } finally {
-      pending = false;
-      if (active) {
-        void refreshHost?.();
-        await load(actionError);
-      }
+      actionInFlight = undefined;
+      await load({ action, actionError });
     }
   }
 
@@ -121,5 +148,6 @@ export function renderUpdates(main, { title = "Updates", refreshHost } = {}) {
     clearTimeout(timer);
     clearTimeout(reloadTimer);
     healthController?.abort();
+    pollController?.abort();
   };
 }

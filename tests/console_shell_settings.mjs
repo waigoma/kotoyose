@@ -128,8 +128,13 @@ test("Console entry point and Settings navigation", async (t) => {
   const app = el("div", { id: "app" });
   body.append(app);
 
-  let hostRequests = 0;
-  api.hostUpdate = async () => { hostRequests += 1; return host; };
+  let shellHostRequests = 0;
+  let pageHostRequests = 0;
+  api.hostUpdate = async ({ signal }) => {
+    if (signal) pageHostRequests += 1;
+    else shellHostRequests += 1;
+    return host;
+  };
   api.config = async () => ({});
   api.session = async () => ({ user: "operator" });
   api.apiKeys = async () => ({ keys: [] });
@@ -193,7 +198,8 @@ test("Console entry point and Settings navigation", async (t) => {
   });
 
   await t.test("host_view_is_not_fetched_on_every_navigation", () => {
-    assert.equal(hostRequests, 2);
+    assert.equal(shellHostRequests, 1);
+    assert.equal(pageHostRequests, 1);
     assert.match(accountButton(sidebar()).textContent, /home-server/);
   });
 });
