@@ -6,15 +6,17 @@ import { dot as statusDot } from "./badge.js";
 /**
  * A compact navigation row for a split list.
  * @param {{ title: string|Node, href: string, selected?: boolean, aside?: string|Node|null,
+ *   secondary?: string|Node|null,
  *   dot?: { tone: string, label: string }|Node|null, tooltip?: string|null }} options
  * @returns {HTMLAnchorElement}
  */
-export function compactRow({ title, href, selected = false, aside = null, dot = null, tooltip = null }) {
+export function compactRow({ title, href, selected = false, aside = null, dot = null, tooltip = null, secondary = null }) {
   const status = dot && !(dot instanceof Node)
     ? [statusDot(dot.tone), el("span", { class: "sr-only" }, dot.label)]
     : dot;
+  const label = el("span", { class: "row-title", title: title instanceof Node ? title.textContent : title }, title);
   return el("a", { class: "list-row compact", href, "aria-current": selected ? "page" : null, title: tooltip },
-    status, el("span", { class: "row-title", title: title instanceof Node ? title.textContent : title }, title),
+    status, secondary == null ? label : el("span", { class: "row-main" }, label, secondary),
     aside == null ? null : el("span", { class: "compact-aside" }, aside));
 }
 

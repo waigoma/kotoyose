@@ -54,7 +54,7 @@ export function entityHash(route, name) {
  * @param {(value: object) => string} [options.groupBy] section label for each list entry
  * @param {string} options.emptyText
  * @param {boolean} [options.emptyAction] offer the create link in the empty state
- * @param {(name: string, value: object) => object} [options.row] row options including optional aside, dot, and tooltipExtra (a promise of additional tooltip text) for compact rows
+ * @param {(name: string, value: object) => object} [options.row] row options including optional secondary line, aside, dot, and tooltipExtra (a promise of additional tooltip text) for compact rows
  * @param {Array<Node|null>} [options.notices] between the header and the list
  * @param {string|null} [options.tagKind] group entries by tags of this kind
  * @param {Record<string, string[]>|null} [options.tagsByName] those tags by entry name (null when they did not load)
@@ -88,7 +88,8 @@ export async function entityPage(main, context, options) {
     const key = JSON.stringify([section, name]);
     if (rowCache.has(key)) return rowCache.get(key);
     const props = { title: name, ...row(name, items[name] || {}), href: entityHash(route, name), selected: name === selected };
-    const tooltip = typeof props.sub === "string" ? props.sub : props.sub?.textContent ?? null;
+    const sub = props.sub ?? props.secondary;
+    const tooltip = typeof sub === "string" ? sub : sub?.textContent ?? null;
     const node = split ? compactRow({ ...props, tooltip }) : listRow(props);
     if (split && props.tooltipExtra) {
       props.tooltipExtra.then((extra) => {
@@ -193,6 +194,7 @@ export async function entityPage(main, context, options) {
  * navigates or a delete releases it first, so leaving does not ask to discard.
  * @param {object} options
  * @param {string|null} options.name the saved name; null for a new entry
+ * @param {string} [options.title] display title for a saved entry with a separate identifier
  * @param {string} [options.nameLabel] label for the entity identifier
  * @param {typeof validateName} [options.validate] validator for the entity identifier
  * @param {boolean} [options.renamable] an existing entry's Name can be edited (rename on save)
@@ -218,7 +220,7 @@ export async function entityPage(main, context, options) {
  *   status: HTMLElement, nameInput: HTMLInputElement, sync: () => void }}
  */
 export function entityForm({
-  name, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = nameLabel, sections, lead = [], notice: flash = null,
+  name, title, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = nameLabel, sections, lead = [], notice: flash = null,
   isChanged = null, save, remove = null, removeLabel = "Delete", back, refresh = async () => {}, className = "",
   header = null, menuItems = [],
 }) {
@@ -246,7 +248,7 @@ export function entityForm({
   };
   tracker.onChange(sync);
   const setBusy = (value) => { busy = value; sync(); };
-  const nameSlot = el("div", {}, isNew ? nameInput : el("h2", { class: "editor-name mono" }, name));
+  const nameSlot = el("div", {}, isNew ? nameInput : el("h2", { class: title == null ? "editor-name mono" : "editor-name" }, title ?? name));
   const actions = [...menuItems];
   if (renamable && !isNew) actions.unshift({
     label: "Rename",

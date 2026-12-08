@@ -5,14 +5,15 @@ import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { descriptionField } from "../../components/settings-parts.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
-import { checkGroup, field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
-import { providerLabel } from "../../components/model-label.js";
+import { field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
+import { modelLabel, providerLabel } from "../../components/model-label.js";
 import { confirmDiscardChanges, isPeekDirty } from "../../components/peek.js";
 import { notice } from "../../components/states.js";
 import { usedBySection } from "../../components/used-by.js";
 import { catalogNotice, loadCatalog, placeMatrixSection } from "../library-components/sections.js";
 import { composeUsers, modelBody, modelEffortSteps } from "../library-components/component-model.js";
-import { COST_TIERS, costTier, modelColumnsHead, modelRow } from "./model-row.js";
+import { modelEffortFields } from "./model-efforts.js";
+import { COST_TIERS, costTier, modelRow } from "./model-row.js";
 
 export const modelHash = (name) => entityHash("models", name);
 
@@ -57,7 +58,6 @@ export async function renderModels(main, context) {
   });
   const items = Object.fromEntries((catalog?.models ?? configured).map((model) => [model.model_ref, model]));
   const status = el("span", { class: "hint", role: "status" }, context.notice === SAVED ? null : context.notice);
-  const withContext = Object.values(items).some((model) => Number.isFinite(model.context_window) && model.context_window > 0);
   const refreshButton = el("button", { class: "btn", type: "button", onclick: async () => {
     if (isPeekDirty() && !await confirmDiscardChanges()) return;
     refreshButton.disabled = true;
@@ -80,21 +80,19 @@ export async function renderModels(main, context) {
   } }, "Refresh list");
   await entityPage(main, context, {
     route: "models",
-    split: false,
+    split: true,
     title: "Models",
     subtitle: "What each provider offers and where it runs.",
     newLabel: "Add model",
     singular: "model",
     items,
-    listTitle: "All models",
-    listHead: modelColumnsHead(withContext),
     emptyText: "No models available.",
     notices: [catalogNotice(error), overrides.error ? notice(`Could not load model overrides: ${overrides.error.message}`) : null, status],
     headerActions: [refreshButton],
     groupBy: (model) => providerLabel(model.provider),
     // The server orders the catalog: provider, then each family's newest model, by price.
-    ordered: Boolean(catalog?.models),
-    row: (_ref, model) => modelRow(model, { withContext }),
+    ordered: true,
+    row: (_ref, model) => modelRow(model),
     editor: ({ name, isNew, value: entry }) => {
       if (overrides.error) throw overrides.error;
       const value = overrides.models?.[name] || {};
@@ -113,23 +111,20 @@ export async function renderModels(main, context) {
       const inputPrice = priceInput("input", "Input price");
       const outputPrice = priceInput("output", "Output price");
       const description = descriptionField(value.description);
-      const effort = selectInput(value.effort ?? "", [{ value: "", label: "Default (provider decides)" }, ...steps],
-        { "aria-label": "Default effort" });
-      const efforts = checkGroup({ options: steps, value: value.efforts?.length ? value.efforts : steps });
+      const effortFields = modelEffortFields(steps, value);
       const contextWindow = textInput(value.context_window ?? "", { "aria-label": "Context window", type: "number", min: 0 });
       const connections = orderedCheckGroup({ options: connectionNames, value: value.connections || [], names: true });
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
+        title: isNew ? undefined : modelLabel(entry),
         nameLabel: isNew ? "Model ID" : "Model reference",
         validate: (raw) => raw.trim() ? { name: raw.trim() } : { error: "Model ID is required." },
-        header: { description },
+        className: "model-editor",
+        header: { description, badge: isNew ? null : el("span", { class: "model-ref mono hint" }, name) },
         sections: [
           isNew ? field("Provider", provider) : null,
           field("Label", label),
-          field("Default effort", effort, { hint: hint("Used when an alias or turn does not choose an effort.") }),
-          fieldGroup("Allowed efforts", efforts.node, {
-            hint: hint(steps.length ? "Untick any effort to restrict the choices. An empty list uses the defaults." : "Choose the effort steps after the model is saved."),
-          }),
+          effortFields.fields,
           field("Context window", contextWindow, { hint: hint("Tokens. Empty leaves it to the provider.") }),
           field("Cost", cost, { hint: hint("Empty derives it from the output price.") }),
           fieldGroup("Price, USD per 1M tokens", el("div", { class: "form-grid" }, field("Input", inputPrice), field("Output", outputPrice)), {
@@ -141,7 +136,7 @@ export async function renderModels(main, context) {
           isNew ? null : usedBySection(composeUsers(catalog, "model", name), { singular: "model", who: "compose alias" }),
           isNew ? null : placeMatrixSection(entry),
         ],
-        notice: context.notice,
+        notice: context.notice === SAVED ? SAVED : null,
         back: "#/models",
         refresh,
         removeLabel: entry?.sources?.some((source) => source !== "config") ? "Reset overrides" : "Delete",
@@ -149,14 +144,12 @@ export async function renderModels(main, context) {
         save: async (target) => {
           if (isNew && !provider.value) throw new Error("Choose a connected provider.");
           const ref = isNew ? `${provider.value}/${target}` : target;
-          const selectedEfforts = efforts.read();
           await api.putModel(ref, modelBody({
             label: label.value,
             description: description.value,
             cost: costs ? (cost.value ? Number(cost.value) : null) : value.cost,
             price: readPrice(inputPrice, outputPrice),
-            effort: effort.value,
-            efforts: selectedEfforts.length === steps.length && !value.efforts?.length ? [] : selectedEfforts,
+            ...effortFields.read(),
             context_window: readNumber(contextWindow),
             connections: connections.read(),
           }));
