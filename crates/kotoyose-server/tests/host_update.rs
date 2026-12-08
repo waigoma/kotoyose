@@ -107,24 +107,41 @@ mod release {
 
     const VERSION: &str = "999.0.0";
 
+    #[derive(Clone, Copy)]
+    enum Asset {
+        Valid,
+        WrongSize,
+        WrongName,
+        WrongUrl,
+    }
+
     async fn upstream(
         version: &str,
-        wrong_size: bool,
+        asset: Asset,
     ) -> (tempfile::TempDir, std::sync::Arc<HostUpdate>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let download_base = format!("{base}/releases");
-        let folder = format!("/releases/waigoma/kotoyose/releases/download/v{version}");
+        let folder = if matches!(asset, Asset::WrongUrl) {
+            format!("/releases/waigoma/another-project/releases/download/v{version}")
+        } else {
+            format!("/releases/waigoma/kotoyose/releases/download/v{version}")
+        };
         let name = format!("kotoyose-{version}-linux-x64.tar.gz");
         // gzip ustar with one regular file, kotoyose-999.0.0/bin/kotoyose-server.
         let archive = hex::decode(ARCHIVE).unwrap();
         let checksum = format!("{:x}  {name}\n", Sha256::digest(&archive));
+        let archive_name = if matches!(asset, Asset::WrongName) {
+            "unexpected.tar.gz"
+        } else {
+            &name
+        };
         let latest = json!({
             "tag_name": format!("v{version}"),
             "html_url": format!("{base}/release"),
             "assets": [
-                {"name": name, "browser_download_url": format!("{base}{folder}/{name}"),
-                 "size": archive.len() + usize::from(wrong_size)},
+                {"name": archive_name, "browser_download_url": format!("{base}{folder}/{name}"),
+                 "size": archive.len() + usize::from(matches!(asset, Asset::WrongSize))},
                 {"name": format!("{name}.sha256"), "browser_download_url": format!("{base}{folder}/{name}.sha256"),
                  "size": checksum.len()}
             ]
@@ -156,7 +173,7 @@ mod release {
 
     #[tokio::test]
     async fn check_reports_available_when_newer() {
-        let (_temp, update) = upstream(VERSION, false).await;
+        let (_temp, update) = upstream(VERSION, Asset::Valid).await;
         update.check().await;
         let view = update.view(0).await;
         assert_eq!(view["phase"], "available");
@@ -165,13 +182,12 @@ mod release {
 
     #[tokio::test]
     async fn check_reports_up_to_date() {
-        let (_temp, update) = upstream(env!("CARGO_PKG_VERSION"), false).await;
+        let (_temp, update) = upstream(env!("CARGO_PKG_VERSION"), Asset::Valid).await;
         update.check().await;
         assert_eq!(update.view(0).await["phase"], "up_to_date");
     }
 
     async fn download(update: &std::sync::Arc<HostUpdate>) -> serde_json::Value {
-        update.check().await;
         update.start_download().unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
@@ -188,7 +204,8 @@ mod release {
 
     #[tokio::test]
     async fn download_stages_verified_binary() {
-        let (temp, update) = upstream(VERSION, false).await;
+        let (temp, update) = upstream(VERSION, Asset::Valid).await;
+        update.check().await;
         assert_eq!(download(&update).await["phase"], "ready");
         let file = temp.path().join(".kotoyose-update/kotoyose-server");
         assert_eq!(std::fs::read(file).unwrap(), b"new");
@@ -196,7 +213,8 @@ mod release {
 
     #[tokio::test]
     async fn download_rejects_mismatched_asset_size() {
-        let (temp, update) = upstream(VERSION, true).await;
+        let (temp, update) = upstream(VERSION, Asset::WrongSize).await;
+        update.check().await;
         assert_eq!(download(&update).await["phase"], "failed");
         assert!(
             !temp
@@ -204,6 +222,39 @@ mod release {
                 .join(".kotoyose-update/kotoyose-server")
                 .exists()
         );
+    }
+
+    #[tokio::test]
+    async fn download_rejects_asset_name_mismatch() {
+        let (temp, update) = upstream(VERSION, Asset::WrongName).await;
+        update.check().await;
+        assert_eq!(download(&update).await["phase"], "failed");
+        assert!(!temp.path().join(".kotoyose-update").exists());
+    }
+
+    #[tokio::test]
+    async fn download_rejects_url_outside_release_prefix() {
+        let (temp, update) = upstream(VERSION, Asset::WrongUrl).await;
+        update.check().await;
+        assert_eq!(download(&update).await["phase"], "failed");
+        assert!(!temp.path().join(".kotoyose-update").exists());
+    }
+
+    #[tokio::test]
+    async fn download_retry_replaces_stale_staging_files() {
+        let (temp, update) = upstream(VERSION, Asset::Valid).await;
+        let staging = temp.path().join(".kotoyose-update");
+        let archive = staging.join(format!("{VERSION}.tar.gz"));
+        let binary = staging.join("kotoyose-server");
+        std::fs::create_dir_all(&archive).unwrap();
+        update.check().await;
+        assert_eq!(download(&update).await["phase"], "failed");
+
+        std::fs::remove_dir(&archive).unwrap();
+        std::fs::write(&archive, b"stale archive").unwrap();
+        std::fs::write(&binary, b"stale binary").unwrap();
+        assert_eq!(download(&update).await["phase"], "ready");
+        assert_eq!(std::fs::read(binary).unwrap(), b"new");
     }
 
     const ARCHIVE: &str = "1f8b08000000000002ffedcd410a83301484e177945e404d4810729c16de420206126de9edfb2814c46d4110ff6f33c36c2697a5bc4bd32ea5d4bbde0d8f691ef26f6c5a9f5ae54fce8c317ed3ecd3844db7ddc7e0bddc9c1c606dcbbddabd5cd3ac2f01000000000000000000000000009ccf07d7e164d600280000";

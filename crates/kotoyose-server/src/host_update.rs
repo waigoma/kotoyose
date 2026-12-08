@@ -46,6 +46,7 @@ struct State {
     checked_at: Option<chrono::DateTime<chrono::Utc>>,
     progress: Option<(u64, Option<u64>)>,
     error: Option<String>,
+    check_error: Option<String>,
     wait: Option<Arc<Wait>>,
 }
 
@@ -67,6 +68,12 @@ pub struct HostUpdate {
     supervised: bool,
     state: Mutex<State>,
     restart: watch::Sender<bool>,
+}
+
+#[derive(Clone, Copy)]
+enum CheckKind {
+    Manual,
+    Automatic,
 }
 
 impl HostUpdate {
@@ -111,7 +118,7 @@ impl HostUpdate {
             })),
             "checked_at": state.checked_at, "phase": state.phase,
             "progress": state.progress.map(|(bytes,total)| json!({"bytes":bytes,"total":total})),
-            "error": state.error, "running_turns": running_turns
+            "error": state.error, "check_error": state.check_error, "running_turns": running_turns
         })
     }
 
@@ -121,7 +128,11 @@ impl HostUpdate {
     }
 
     pub(crate) async fn try_check(&self) -> Result<(), Busy> {
-        {
+        self.check_release(CheckKind::Manual).await
+    }
+
+    async fn check_release(&self, kind: CheckKind) -> Result<(), Busy> {
+        let previous = {
             let mut state = self.state.lock().unwrap();
             if !Self::supported()
                 || matches!(
@@ -136,16 +147,24 @@ impl HostUpdate {
             {
                 return Err(Busy);
             }
+            let previous = state.phase;
             state.phase = Phase::Checking;
-            state.error = None;
-            state.progress = None;
-        }
-        let mut check = CheckGuard(Some(self));
+            if matches!(kind, CheckKind::Manual) {
+                state.error = None;
+                state.progress = None;
+            }
+            previous
+        };
+        let mut check = CheckGuard {
+            update: Some(self),
+            kind,
+            previous,
+        };
         let result = latest_release(&self.http, &self.repository).await;
         let mut state = self.state.lock().unwrap();
-        state.checked_at = Some(chrono::Utc::now());
         match result {
             Ok(release) => {
+                state.checked_at = Some(chrono::Utc::now());
                 let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
                 state.phase = if release.version > current {
                     Phase::Available
@@ -153,14 +172,19 @@ impl HostUpdate {
                     Phase::UpToDate
                 };
                 state.latest = Some(Arc::new(release));
+                state.error = None;
+                state.check_error = None;
+                state.progress = None;
             }
             Err(error) => {
                 tracing::warn!(%error, "host release check failed");
-                state.phase = Phase::Failed;
-                state.error = Some("Could not check for host updates.".into());
+                if matches!(kind, CheckKind::Manual) {
+                    state.checked_at = Some(chrono::Utc::now());
+                }
+                check.fail(&mut state, "Could not check for host updates.");
             }
         }
-        check.0 = None;
+        check.update = None;
         Ok(())
     }
 
@@ -181,14 +205,11 @@ impl HostUpdate {
             state.progress = None;
             release
         };
-        let update = self.clone();
+        let guard = DownloadGuard(Some(self.clone()));
         tokio::spawn(async move {
+            let update = guard.0.as_ref().unwrap();
             let result = update.download(release).await;
-            update.finish(
-                result,
-                Phase::Ready,
-                "Could not download and verify the host update.",
-            );
+            guard.complete(result);
         });
         Ok(())
     }
@@ -346,9 +367,12 @@ impl HostUpdate {
             Ok(dir) => {
                 let executable = self.executable.clone();
                 tokio::task::spawn_blocking(move || {
-                    swap(&executable, &dir.join("kotoyose-server"), |from, to| {
-                        fs::rename(from, to)
-                    })
+                    swap(
+                        &executable,
+                        &dir.join("kotoyose-server"),
+                        |from, to| fs::rename(from, to),
+                        File::sync_all,
+                    )
                 })
                 .await
                 .map_err(anyhow::Error::from)
@@ -360,20 +384,14 @@ impl HostUpdate {
             self.restart.send_replace(true);
         } else {
             let mut state = self.state.lock().unwrap();
-            if result.is_err() {
-                work.drain(false);
-            }
             Self::set_result(
                 &mut state,
                 result,
                 Phase::Installed,
                 "Could not install the host update.",
             );
+            work.drain(false);
         }
-    }
-
-    fn finish(&self, result: anyhow::Result<()>, phase: Phase, message: &str) {
-        Self::set_result(&mut self.state.lock().unwrap(), result, phase, message);
     }
 
     fn set_result(state: &mut State, result: anyhow::Result<()>, phase: Phase, message: &str) {
@@ -417,22 +435,70 @@ impl HostUpdate {
                 );
                 loop {
                     interval.tick().await;
-                    update.check().await;
+                    let _ = update.check_release(CheckKind::Automatic).await;
                 }
             });
         }
     }
 }
 
-struct CheckGuard<'a>(Option<&'a HostUpdate>);
+struct CheckGuard<'a> {
+    update: Option<&'a HostUpdate>,
+    kind: CheckKind,
+    previous: Phase,
+}
+
+impl CheckGuard<'_> {
+    fn fail(&self, state: &mut State, message: &str) {
+        match self.kind {
+            CheckKind::Manual => {
+                state.phase = Phase::Failed;
+                state.error = Some(message.into());
+            }
+            CheckKind::Automatic => {
+                state.phase = self.previous;
+                state.check_error = Some(message.into());
+            }
+        }
+    }
+}
 
 impl Drop for CheckGuard<'_> {
     fn drop(&mut self) {
-        let Some(update) = self.0 else { return };
+        if let Some(update) = self.update {
+            self.fail(
+                &mut update.state.lock().unwrap(),
+                "Host update check was cancelled.",
+            );
+        }
+    }
+}
+
+struct DownloadGuard(Option<Arc<HostUpdate>>);
+
+impl DownloadGuard {
+    fn complete(mut self, result: anyhow::Result<()>) {
+        let update = self.0.as_ref().unwrap();
         let mut state = update.state.lock().unwrap();
-        if state.phase == Phase::Checking {
-            state.phase = Phase::Failed;
-            state.error = Some("Host update check was cancelled.".into());
+        HostUpdate::set_result(
+            &mut state,
+            result,
+            Phase::Ready,
+            "Could not download and verify the host update.",
+        );
+        drop(state);
+        self.0 = None;
+    }
+}
+
+impl Drop for DownloadGuard {
+    fn drop(&mut self) {
+        if let Some(update) = &self.0 {
+            let mut state = update.state.lock().unwrap();
+            if state.phase == Phase::Downloading {
+                state.phase = Phase::Failed;
+                state.error = Some("Host update download was interrupted.".into());
+            }
         }
     }
 }
@@ -467,6 +533,7 @@ fn swap(
     exe: &Path,
     staged: &Path,
     rename_final: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    sync_directory: impl FnOnce(&File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let previous = suffix(exe, ".previous");
     let temporary = suffix(exe, ".previous.tmp");
@@ -487,7 +554,10 @@ fn swap(
     fs::rename(&temporary, previous)?;
     File::open(staged)?.sync_all()?;
     rename_final(staged, exe)?;
-    dir.sync_all()
+    if let Err(error) = sync_directory(&dir) {
+        tracing::warn!(%error, "could not sync host update directory after replacing executable");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

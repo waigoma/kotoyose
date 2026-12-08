@@ -7,14 +7,38 @@ fn apply_failed_swap_keeps_old_binary() {
     let staged = temp.path().join("staged");
     fs::write(&exe, b"old").unwrap();
     fs::write(&staged, b"new").unwrap();
-    let result = swap(&exe, &staged, |_, _| {
-        Err(std::io::ErrorKind::PermissionDenied.into())
-    });
+    let result = swap(
+        &exe,
+        &staged,
+        |_, _| Err(std::io::ErrorKind::PermissionDenied.into()),
+        File::sync_all,
+    );
     assert_eq!(
         result.unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied
     );
     assert_eq!(fs::read(exe).unwrap(), b"old");
+}
+
+#[test]
+fn apply_directory_sync_failure_keeps_successful_swap() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = temp.path().join("kotoyose-server");
+    let staged = temp.path().join("staged");
+    fs::write(&exe, b"old").unwrap();
+    fs::write(&staged, b"new").unwrap();
+    swap(
+        &exe,
+        &staged,
+        |from, to| fs::rename(from, to),
+        |_| {
+            assert_eq!(fs::read(&exe).unwrap(), b"new");
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        },
+    )
+    .unwrap();
+    assert_eq!(fs::read(&exe).unwrap(), b"new");
+    assert_eq!(fs::read(suffix(&exe, ".previous")).unwrap(), b"old");
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -44,6 +68,41 @@ mod apply {
         fs::write(staging.join("kotoyose-server"), b"new").unwrap();
         update.state.lock().unwrap().phase = Phase::Ready;
         (temp, update, Arc::default(), Arc::default())
+    }
+
+    #[tokio::test]
+    async fn automatic_check_failure_preserves_phase_and_manual_failure_is_visible() {
+        let (_temp, update, _, _) = ready(false);
+        let mut update = Arc::into_inner(update).unwrap();
+        update.repository = "invalid repository".into();
+        update.state.lock().unwrap().phase = Phase::Available;
+        update.check_release(CheckKind::Automatic).await.unwrap();
+        let view = update.view(0).await;
+        assert_eq!(view["phase"], "available");
+        assert!(view["error"].is_null());
+        assert!(view["check_error"].is_string());
+        assert!(view["checked_at"].is_null());
+
+        update.check().await;
+        let view = update.view(0).await;
+        assert_eq!(view["phase"], "failed");
+        assert!(view["error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn download_panic_recovers_downloading_phase() {
+        let (_temp, update, _, _) = ready(false);
+        update.state.lock().unwrap().phase = Phase::Downloading;
+        let guard = DownloadGuard(Some(update.clone()));
+        let result = tokio::spawn(async move {
+            let _guard = guard;
+            panic!("injected download panic");
+        })
+        .await;
+        assert!(result.unwrap_err().is_panic());
+        let view = update.view(0).await;
+        assert_eq!(view["phase"], "failed");
+        assert!(view["error"].is_string());
     }
 
     fn live(registry: &TurnRegistry) -> Arc<crate::turns::LiveTurn> {
@@ -172,7 +231,7 @@ mod apply {
         update.start_apply(turns, work.clone(), false).unwrap();
         phase(&update, "installed").await;
         assert!(!*update.restart.borrow());
-        assert!(work.enter().is_err());
+        assert!(work.enter().is_ok());
     }
 
     #[tokio::test]
