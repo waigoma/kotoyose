@@ -35,13 +35,48 @@ impl SourceHttp {
 
     pub(crate) async fn get(
         &self,
-        mut url: Url,
+        url: Url,
         accept: &str,
         token: Option<&Token>,
         cap: u64,
         label: &str,
     ) -> Result<Bytes, SourceError> {
         let deadline = Instant::now() + self.limits.timeout;
+        let response = self.follow(url, accept, token, deadline).await?;
+        let host = response.url().host_str().unwrap_or("<missing>").to_owned();
+        timeout_at(deadline, read_body(response, &host, cap, label))
+            .await
+            .map_err(|_| network(&host))?
+    }
+
+    pub(crate) async fn get_stream(&self, url: Url) -> Result<Response, SourceError> {
+        self.follow(
+            url,
+            "application/octet-stream",
+            None,
+            Instant::now() + self.limits.timeout,
+        )
+        .await
+    }
+
+    pub(crate) async fn stream_chunk(
+        &self,
+        response: &mut Response,
+    ) -> Result<Option<Bytes>, SourceError> {
+        tokio::time::timeout(self.limits.timeout, response.chunk())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| network(response.url().host_str().unwrap_or("<missing>")))
+    }
+
+    async fn follow(
+        &self,
+        mut url: Url,
+        accept: &str,
+        token: Option<&Token>,
+        deadline: Instant,
+    ) -> Result<Response, SourceError> {
         for followed in 0..=self.limits.redirects {
             let host = url.host_str().unwrap_or("<missing>");
             let rule = self
@@ -53,9 +88,7 @@ impl SourceHttp {
                 .map_err(|_| network(host))??;
             if !response.status().is_redirection() {
                 check_status(&response, host)?;
-                return timeout_at(deadline, read_body(response, host, cap, label))
-                    .await
-                    .map_err(|_| network(host))?;
+                return Ok(response);
             }
 
             if followed == self.limits.redirects {
@@ -106,7 +139,6 @@ impl SourceHttp {
             .no_proxy()
             .redirect(Policy::none())
             .resolve_to_addrs(host, &addresses)
-            .timeout(self.limits.timeout)
             .build()
             .map_err(|_| network(host))?;
         let mut request = client

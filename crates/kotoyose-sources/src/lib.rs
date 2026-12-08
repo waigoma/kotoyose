@@ -12,6 +12,7 @@ pub mod mcp_json;
 pub mod model;
 pub mod npm;
 pub mod policy;
+pub mod release;
 pub mod service;
 pub mod tree;
 
