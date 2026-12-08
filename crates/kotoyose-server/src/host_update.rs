@@ -1,0 +1,495 @@
+use std::{
+    ffi::OsString,
+    fs::{self, File},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use kotoyose_sources::{
+    http::SourceHttp,
+    release::{Release, download_verified, extract_file, latest_release},
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep},
+};
+
+use crate::{turns::TurnRegistry, work_gauge::WorkGauge};
+
+pub(crate) const REPOSITORY: &str = "waigoma/kotoyose";
+const LIMIT: u64 = 256 * 1024 * 1024;
+const INTERRUPT_WAIT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    #[default]
+    Idle,
+    Checking,
+    Available,
+    UpToDate,
+    Downloading,
+    Ready,
+    Waiting,
+    Restarting,
+    Installed,
+    Failed,
+}
+
+#[derive(Default)]
+struct State {
+    phase: Phase,
+    latest: Option<Arc<Release>>,
+    checked_at: Option<chrono::DateTime<chrono::Utc>>,
+    progress: Option<(u64, Option<u64>)>,
+    error: Option<String>,
+    wait: Option<Arc<Wait>>,
+}
+
+#[derive(Default)]
+struct Wait {
+    interrupt: std::sync::atomic::AtomicBool,
+}
+
+/// 現在の更新操作が要求と両立しない。
+#[derive(Debug)]
+pub struct Busy;
+
+/// 実行ファイルの更新と再起動要求を管理する。
+pub struct HostUpdate {
+    executable: PathBuf,
+    http: SourceHttp,
+    repository: String,
+    download_base: String,
+    supervised: bool,
+    state: Mutex<State>,
+    restart: watch::Sender<bool>,
+}
+
+impl HostUpdate {
+    /// 更新対象と取得元を設定する。生成時はネットワークとファイルに触れない。
+    pub fn new(
+        executable: PathBuf,
+        http: SourceHttp,
+        repository: String,
+        supervised: bool,
+    ) -> Self {
+        Self {
+            executable,
+            http,
+            repository,
+            download_base: "https://github.com".into(),
+            supervised,
+            state: Mutex::default(),
+            restart: watch::channel(false).0,
+        }
+    }
+
+    /// 試験用の取得元を指定する。SourceHttp の宛先制約も適用される。
+    pub fn with_download_base(mut self, base: String) -> Self {
+        self.download_base = base;
+        self
+    }
+
+    /// 自動更新を実行できるビルドかどうかを返す。
+    pub const fn supported() -> bool {
+        cfg!(all(target_os = "linux", target_arch = "x86_64"))
+    }
+
+    /// 管理 API の状態スナップショットを返す。
+    pub async fn view(&self, running_turns: usize) -> Value {
+        let state = self.state.lock().unwrap();
+        json!({
+            "supported": Self::supported(), "supervised": self.supervised,
+            "running": {"version": env!("CARGO_PKG_VERSION"), "hostname": hostname(),
+                "platform": std::env::consts::OS, "arch": std::env::consts::ARCH},
+            "latest": state.latest.as_ref().map(|r| json!({
+                "version": r.version.to_string(), "url": r.html_url, "published_at": r.published_at
+            })),
+            "checked_at": state.checked_at, "phase": state.phase,
+            "progress": state.progress.map(|(bytes,total)| json!({"bytes":bytes,"total":total})),
+            "error": state.error, "running_turns": running_turns
+        })
+    }
+
+    /// 操作の空きがあれば最新リリースを確認する。
+    pub async fn check(&self) {
+        let _ = self.try_check().await;
+    }
+
+    pub(crate) async fn try_check(&self) -> Result<(), Busy> {
+        {
+            let mut state = self.state.lock().unwrap();
+            if !Self::supported()
+                || matches!(
+                    state.phase,
+                    Phase::Checking
+                        | Phase::Downloading
+                        | Phase::Ready
+                        | Phase::Waiting
+                        | Phase::Restarting
+                        | Phase::Installed
+                )
+            {
+                return Err(Busy);
+            }
+            state.phase = Phase::Checking;
+            state.error = None;
+            state.progress = None;
+        }
+        let mut check = CheckGuard(Some(self));
+        let result = latest_release(&self.http, &self.repository).await;
+        let mut state = self.state.lock().unwrap();
+        state.checked_at = Some(chrono::Utc::now());
+        match result {
+            Ok(release) => {
+                let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+                state.phase = if release.version > current {
+                    Phase::Available
+                } else {
+                    Phase::UpToDate
+                };
+                state.latest = Some(Arc::new(release));
+            }
+            Err(error) => {
+                tracing::warn!(%error, "host release check failed");
+                state.phase = Phase::Failed;
+                state.error = Some("Could not check for host updates.".into());
+            }
+        }
+        check.0 = None;
+        Ok(())
+    }
+
+    /// 最新バージョンの取得と検証をバックグラウンドで始める。
+    pub fn start_download(self: &Arc<Self>) -> Result<(), Busy> {
+        let release = {
+            let mut state = self.state.lock().unwrap();
+            if !Self::supported() || !matches!(state.phase, Phase::Available | Phase::Failed) {
+                return Err(Busy);
+            }
+            let release = state
+                .latest
+                .clone()
+                .filter(|r| r.version > semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap())
+                .ok_or(Busy)?;
+            state.phase = Phase::Downloading;
+            state.error = None;
+            state.progress = None;
+            release
+        };
+        let update = self.clone();
+        tokio::spawn(async move {
+            let result = update.download(release).await;
+            update.finish(
+                result,
+                Phase::Ready,
+                "Could not download and verify the host update.",
+            );
+        });
+        Ok(())
+    }
+
+    fn staging(&self) -> anyhow::Result<PathBuf> {
+        let dir = self
+            .executable
+            .parent()
+            .filter(|dir| dir.is_absolute())
+            .ok_or_else(|| anyhow::anyhow!("missing executable directory"))?;
+        Ok(dir.join(".kotoyose-update"))
+    }
+
+    async fn download(&self, release: Arc<Release>) -> anyhow::Result<()> {
+        let version = &release.version;
+        let name = format!("kotoyose-{version}-linux-x64.tar.gz");
+        let prefix = format!(
+            "{}/{}/releases/download/v{version}/",
+            self.download_base, self.repository
+        );
+        let asset = |name: &str| {
+            release
+                .assets
+                .iter()
+                .find(|a| {
+                    a.name == name
+                        && a.url.starts_with(&prefix)
+                        && url::Url::parse(&a.url)
+                            .is_ok_and(|url| url.as_str().starts_with(&prefix))
+                })
+                .ok_or_else(|| anyhow::anyhow!("missing or invalid release asset: {name}"))
+        };
+        let archive = asset(&name)?;
+        let checksum = asset(&format!("{name}.sha256"))?;
+        let dir = self.staging()?;
+        if let Err(error) = tokio::fs::create_dir(&dir).await {
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(error.into());
+            }
+            anyhow::ensure!(
+                tokio::fs::symlink_metadata(&dir).await?.is_dir(),
+                "invalid staging directory"
+            );
+        }
+        let tar = dir.join(format!("{version}.tar.gz"));
+        let staged = dir.join("kotoyose-server");
+        for path in [&tar, &staged] {
+            if let Err(error) = tokio::fs::remove_file(path).await
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(error.into());
+            }
+        }
+        let total = (archive.size != 0).then_some(archive.size);
+        self.state.lock().unwrap().progress = Some((0, total));
+        download_verified(
+            &self.http,
+            archive,
+            checksum,
+            &tar,
+            LIMIT,
+            |bytes, length| {
+                self.state.lock().unwrap().progress = Some((bytes, total.or(length)));
+            },
+        )
+        .await?;
+        let bytes = self
+            .state
+            .lock()
+            .unwrap()
+            .progress
+            .map_or(0, |(bytes, _)| bytes);
+        let version = version.to_string();
+        let result = tokio::task::spawn_blocking({
+            let tar = tar.clone();
+            move || -> anyhow::Result<()> {
+                anyhow::ensure!(
+                    total.is_none_or(|size| bytes == size),
+                    "archive size mismatch"
+                );
+                extract_file(
+                    &tar,
+                    &format!("kotoyose-{version}/bin/kotoyose-server"),
+                    &staged,
+                    LIMIT,
+                )?;
+                Ok(())
+            }
+        })
+        .await;
+        let _ = tokio::fs::remove_file(tar).await;
+        result?
+    }
+
+    /// 適用を開始する。待機中の操作は割り込みへ切り替えられる。
+    pub fn start_apply(
+        self: &Arc<Self>,
+        turns: Arc<TurnRegistry>,
+        work: Arc<WorkGauge>,
+        interrupt: bool,
+    ) -> Result<(), Busy> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut state = self.state.lock().unwrap();
+        if let Some(wait) = &state.wait {
+            return if interrupt && !wait.interrupt.swap(true, Relaxed) {
+                Ok(())
+            } else {
+                Err(Busy)
+            };
+        }
+        if !Self::supported() || state.phase != Phase::Ready {
+            return Err(Busy);
+        }
+        let wait = Arc::new(Wait {
+            interrupt: interrupt.into(),
+        });
+        state.wait = Some(wait.clone());
+        state.phase = Phase::Waiting;
+        let update = self.clone();
+        tokio::spawn(async move {
+            update.apply(turns, work, wait).await;
+        });
+        Ok(())
+    }
+
+    async fn apply(&self, turns: Arc<TurnRegistry>, work: Arc<WorkGauge>, wait: Arc<Wait>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut deadline = None;
+        loop {
+            {
+                let mut state = self.state.lock().unwrap();
+                if !state
+                    .wait
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &wait))
+                {
+                    return;
+                }
+                if wait.interrupt.load(Relaxed) {
+                    deadline.get_or_insert_with(|| Instant::now() + INTERRUPT_WAIT);
+                    turns.cancel_all();
+                }
+                if work.drain_if_idle(|| turns.running_count() == 0)
+                    || deadline.is_some_and(|until| Instant::now() >= until)
+                {
+                    work.drain(true);
+                    state.wait = None;
+                    state.phase = Phase::Restarting;
+                    break;
+                }
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        let result = match self.staging() {
+            Ok(dir) => {
+                let executable = self.executable.clone();
+                tokio::task::spawn_blocking(move || {
+                    swap(&executable, &dir.join("kotoyose-server"), |from, to| {
+                        fs::rename(from, to)
+                    })
+                })
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result.map_err(Into::into))
+            }
+            Err(error) => Err(error),
+        };
+        if result.is_ok() && self.supervised {
+            self.restart.send_replace(true);
+        } else {
+            let mut state = self.state.lock().unwrap();
+            if result.is_err() {
+                work.drain(false);
+            }
+            Self::set_result(
+                &mut state,
+                result,
+                Phase::Installed,
+                "Could not install the host update.",
+            );
+        }
+    }
+
+    fn finish(&self, result: anyhow::Result<()>, phase: Phase, message: &str) {
+        Self::set_result(&mut self.state.lock().unwrap(), result, phase, message);
+    }
+
+    fn set_result(state: &mut State, result: anyhow::Result<()>, phase: Phase, message: &str) {
+        state.phase = match result {
+            Ok(()) => phase,
+            Err(error) => {
+                tracing::warn!(%error, "{message}");
+                state.error = Some(message.into());
+                Phase::Failed
+            }
+        };
+    }
+
+    /// 待機中の適用を取り消し、ステージ済みの状態に戻す。
+    pub fn cancel_wait(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.wait.take().is_none() {
+            return false;
+        }
+        state.phase = Phase::Ready;
+        true
+    }
+
+    /// 再起動要求を待つ。要求済みなら即座に戻る。
+    pub async fn restart_requested(&self) {
+        let _ = self
+            .restart
+            .subscribe()
+            .wait_for(|requested| *requested)
+            .await;
+    }
+
+    /// 起動から 60 秒後、以降 24 時間ごとにリリースを確認する。
+    pub fn spawn_background_checks(self: &Arc<Self>) {
+        if Self::supported() {
+            let update = self.clone();
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval_at(
+                    Instant::now() + Duration::from_secs(60),
+                    Duration::from_secs(86400),
+                );
+                loop {
+                    interval.tick().await;
+                    update.check().await;
+                }
+            });
+        }
+    }
+}
+
+struct CheckGuard<'a>(Option<&'a HostUpdate>);
+
+impl Drop for CheckGuard<'_> {
+    fn drop(&mut self) {
+        let Some(update) = self.0 else { return };
+        let mut state = update.state.lock().unwrap();
+        if state.phase == Phase::Checking {
+            state.phase = Phase::Failed;
+            state.error = Some("Host update check was cancelled.".into());
+        }
+    }
+}
+
+fn hostname() -> String {
+    fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "host".into())
+}
+
+pub(crate) fn executable() -> PathBuf {
+    std::env::current_exe()
+        .map(|path| {
+            path.to_str()
+                .and_then(|s| s.strip_suffix(" (deleted)"))
+                .map(PathBuf::from)
+                .unwrap_or(path)
+        })
+        .unwrap_or_default()
+}
+
+fn suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = OsString::from(path);
+    name.push(suffix);
+    name.into()
+}
+
+fn swap(
+    exe: &Path,
+    staged: &Path,
+    rename_final: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let previous = suffix(exe, ".previous");
+    let temporary = suffix(exe, ".previous.tmp");
+    let dir = File::open(exe.parent().unwrap())?;
+    match fs::remove_file(&temporary) {
+        Ok(()) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error),
+    }
+    let mut backup = File::options()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let mut original = File::open(exe)?;
+    std::io::copy(&mut original, &mut backup)?;
+    backup.set_permissions(original.metadata()?.permissions())?;
+    backup.sync_all()?;
+    fs::rename(&temporary, previous)?;
+    File::open(staged)?.sync_all()?;
+    rename_final(staged, exe)?;
+    dir.sync_all()
+}
+
+#[cfg(test)]
+#[path = "host_update_tests.rs"]
+mod tests;

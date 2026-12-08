@@ -77,6 +77,10 @@ pub(super) async fn execute(
     body: ChatCompletionRequest,
     delivery: Delivery,
 ) -> Result<Response, AppError> {
+    let work = state
+        .work
+        .enter()
+        .map_err(crate::work_gauge::Draining::http)?;
     let execution = prepare(
         state,
         policy,
@@ -87,7 +91,7 @@ pub(super) async fn execute(
         TurnOrigin::Direct,
     )
     .await?;
-    super::chat_execution::run(execution).await
+    super::chat_execution::run(execution, work).await
 }
 
 /// 入力の検査、設定の確定、候補と会話キーの決定まで行う。HTTP 経路と `start_turn` が共有する。

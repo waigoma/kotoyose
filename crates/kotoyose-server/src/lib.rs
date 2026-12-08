@@ -16,6 +16,7 @@ mod child_update;
 mod console;
 pub mod delegation;
 pub mod error;
+pub mod host_update;
 mod library;
 mod linked_paths;
 mod mcp;
@@ -26,6 +27,7 @@ mod routes;
 mod sources;
 mod state;
 pub mod turns;
+pub mod work_gauge;
 
 /// 委譲など、HTTP を介さない turn の開始口。
 pub mod turn_start {

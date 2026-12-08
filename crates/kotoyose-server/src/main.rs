@@ -52,7 +52,16 @@ async fn main() -> anyhow::Result<()> {
     let child_home = kotoyose_server::child_mtls::child_home();
     kotoyose_server::child_mtls::initialize(&child_home, &state)?;
     tracing::info!(update_dir = %state.update_dir.display(), "Child update publication directory");
-    let shutdown = shutdown_signal().shared();
+    let update = state.host_update.clone();
+    update.spawn_background_checks();
+    let restart = update.clone();
+    let shutdown = async move {
+        tokio::select! {
+            () = shutdown_signal() => {}
+            () = restart.restart_requested() => {}
+        }
+    }
+    .shared();
     let child = if let Ok(port) = std::env::var("KOTOYOSE_CHILD_PORT") {
         let port = port
             .parse::<u16>()
@@ -73,14 +82,25 @@ async fn main() -> anyhow::Result<()> {
             .await
     });
     tokio::spawn(kotoyose_server::delegation::recover(state));
-    if let Some(child) = child {
-        tokio::try_join!(async { child.await? }, async {
-            http.await?.map_err(anyhow::Error::from)
-        },)?;
-    } else {
-        http.await??;
+    let serve = async {
+        if let Some(child) = child {
+            tokio::try_join!(async { child.await? }, async {
+                http.await?.map_err(anyhow::Error::from)
+            },)?;
+        } else {
+            http.await??;
+        }
+        Ok(())
+    };
+    tokio::pin!(serve);
+    tokio::select! {
+        biased;
+        () = update.restart_requested() => {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(10), serve).await;
+            std::process::exit(75);
+        }
+        result = &mut serve => result,
     }
-    Ok(())
 }
 
 async fn bootstrap(started_at: DateTime<Utc>) -> anyhow::Result<std::sync::Arc<AppState>> {

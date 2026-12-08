@@ -89,6 +89,26 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/admin/machine", get(admin_api::machine))
         .route(
+            "/admin/host-update",
+            get(crate::routes::admin_host_update::view),
+        )
+        .route(
+            "/admin/host-update/check",
+            post(crate::routes::admin_host_update::check),
+        )
+        .route(
+            "/admin/host-update/download",
+            post(crate::routes::admin_host_update::download),
+        )
+        .route(
+            "/admin/host-update/apply",
+            post(crate::routes::admin_host_update::apply),
+        )
+        .route(
+            "/admin/host-update/cancel",
+            post(crate::routes::admin_host_update::cancel),
+        )
+        .route(
             "/v1/mcp",
             post(mcp_server::post)
                 .get(mcp_server::method_not_allowed)

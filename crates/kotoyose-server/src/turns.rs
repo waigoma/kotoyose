@@ -589,6 +589,32 @@ impl TurnRegistry {
         })
     }
 
+    /// 全所有者の未終了ターン数を返す。
+    pub fn running_count(&self) -> usize {
+        self.turns
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|turn| turn.progress.lock().unwrap().terminal.is_none())
+            .count()
+    }
+
+    /// 未終了ターンへキャンセルを送り、新たに要求したターン数を返す。
+    pub fn cancel_all(&self) -> usize {
+        let mut count = 0;
+        for turn in self.turns.lock().unwrap().values() {
+            let progress = turn.progress.lock().unwrap();
+            if progress.terminal.is_none()
+                && !*turn.cancel.borrow()
+                && turn.cancel.receiver_count() > 0
+            {
+                turn.stopped_at.get_or_init(chrono::Utc::now);
+                count += usize::from(turn.cancel.send(true).is_ok());
+            }
+        }
+        count
+    }
+
     /// 所有者に属する、実行中または保持期間内のターンを返す。
     pub fn list(&self, owner: &str) -> Vec<TurnSummary> {
         let mut turns: Vec<_> = self

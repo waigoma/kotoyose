@@ -30,6 +30,7 @@ pub struct ReleaseAsset {
     pub name: String,
     #[serde(rename = "browser_download_url")]
     pub url: String,
+    #[serde(default)]
     pub size: u64,
 }
 
@@ -84,6 +85,7 @@ pub async fn download_verified(
     max_bytes: u64,
     progress: impl Fn(u64, Option<u64>) + Send,
 ) -> Result<(), SourceError> {
+    let checksum_size = checksum.size;
     let checksum = http
         .get(
             asset_url(checksum)?,
@@ -93,6 +95,9 @@ pub async fn download_verified(
             "release checksum",
         )
         .await?;
+    if checksum_size != 0 && checksum.len() as u64 != checksum_size {
+        return Err(SourceError::Integrity);
+    }
     let expected = checksum
         .split(|byte| byte.is_ascii_whitespace())
         .find(|token| !token.is_empty())

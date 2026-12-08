@@ -110,12 +110,26 @@ pub(super) async fn start_detached(
     mut execution: ExecutionContext,
     lease: Option<crate::turns::ConversationLease>,
 ) -> Result<Launched, StartFailure> {
+    let _work = match execution.origin {
+        super::chat_turn::TurnOrigin::Delegated(_)
+        | super::chat_turn::TurnOrigin::DelegatedWorktree { .. } => None,
+        _ => Some(
+            execution
+                .state
+                .work
+                .enter()
+                .map_err(crate::work_gauge::Draining::http)?,
+        ),
+    };
     check_effort(&execution)?;
     let candidates = Candidates::new(&mut execution);
     admit(execution, candidates, lease).await
 }
 
-pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, AppError> {
+pub(super) async fn run(
+    mut execution: ExecutionContext,
+    work: crate::work_gauge::WorkGuard,
+) -> Result<Response, AppError> {
     check_effort(&execution)?;
     let events = EventFrames::from_headers(&execution.headers);
     let mut candidates = Candidates::new(&mut execution);
@@ -161,6 +175,13 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
                 Some(Arc::new(std::sync::OnceLock::from(route))),
                 None,
             );
+            let stream = Box::pin(async_stream::stream! {
+                let _work = work;
+                let mut stream = stream;
+                while let Some(event) = stream.next().await {
+                    yield event;
+                }
+            });
             let mut response =
                 super::chat_response::attached(&execution.body, &id, &model, events, stream)
                     .await?;
