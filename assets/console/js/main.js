@@ -120,6 +120,9 @@ const router = createRouter({
     secrets: "settings/secrets",
     limits: "settings/limits",
   },
+  canonicalHash({ page, rest }) {
+    if (page === "settings" && rest[0] && settingsSection(rest[0]).key !== rest[0]) return "#/settings/general";
+  },
   load,
   frame,
   hooks: {

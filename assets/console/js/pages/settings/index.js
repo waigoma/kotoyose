@@ -18,6 +18,6 @@ export function settingsSection(key) {
 
 export function renderSettings(main, { rest, ...context }) {
   const section = settingsSection(rest[0]);
-  if (section.render) return section.render(main, { ...context, rest: rest.slice(1) });
+  if (section.render) return section.render(main, { ...context, title: section.label, rest: rest.slice(1) });
   main.append(card({ title: section.label }));
 }

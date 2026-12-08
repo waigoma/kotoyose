@@ -33,6 +33,7 @@ test("account_button_shows_host_name_and_version", () => {
   const sidebar = mountSidebar();
   assert.match(accountButton(sidebar).textContent, /^Hhome-serverRunning · v2\.4\.9$/);
   const popup = document.getElementById("console-account-menu");
+  assert.equal(popup.getAttribute("aria-label"), "Host menu");
   assert.match(popup.textContent, /home-serverHost · v2\.4\.9 · Linux x64Signed in as operator/);
   assert.ok(popup.all("button").some((node) => node.getAttribute("data-menu") === "signout"));
 });
@@ -44,23 +45,75 @@ test("menu_opens_and_closes_on_escape and outside click", async () => {
   await button.click();
   assert.equal(button.getAttribute("aria-expanded"), "true");
   assert.equal(popup.hidden, false);
-  await document.fire("keydown", { key: "Escape", preventDefault() {}, stopImmediatePropagation() {} });
+  const settings = findLink(popup, "#/settings/general");
+  settings.focus();
+  let intercepted = false;
+  const escape = {
+    key: "Escape", bubbles: true,
+    preventDefault() { intercepted = true; },
+    stopPropagation() { this.stopped = true; },
+  };
+  await settings.fire("keydown", escape);
+  assert.equal(intercepted, true);
   assert.equal(popup.hidden, true);
   assert.equal(document.activeElement, button);
   await button.click();
+  document.body.focus();
+  intercepted = false;
+  await button.fire("keydown", { ...escape, stopped: false });
+  assert.equal(intercepted, false);
+  assert.equal(popup.hidden, false);
   await document.fire("click", { target: document.body });
   assert.equal(button.getAttribute("aria-expanded"), "false");
   assert.equal(popup.hidden, true);
 });
 
 test("update_item_appears_only_when_available", () => {
-  const update = (sidebar) => sidebar.all("a").find((node) => node.getAttribute("data-menu") === "update");
+  const update = (sidebar) => sidebar.all("a").find((node) => node.getAttribute("data-menu") === "update" && !node.hidden);
   assert.equal(update(mountSidebar()).textContent, "Update to v2.4.10");
   assert.equal(update(mountSidebar()).getAttribute("href"), "#/settings/updates");
   for (const latest of [null, { version: "v2.4.9" }, { version: "2.4.8" }]) {
     assert.equal(update(mountSidebar({ ...host, latest })), undefined);
   }
   assert.equal(update(mountSidebar({ ...host, supported: false })), undefined);
+});
+
+test("the open menu preserves focus when host information arrives, and closes when focus leaves", async () => {
+  const sidebar = mountSidebar(null);
+  const button = accountButton(sidebar);
+  const popup = document.getElementById("console-account-menu");
+  const settings = findLink(popup, "#/settings/general");
+  button.focus();
+  await button.click();
+  settings.focus();
+  await button.fire("focusout", { bubbles: true, relatedTarget: settings });
+  sidebar.setHost(host);
+  assert.equal(accountButton(sidebar), button);
+  assert.equal(popup.hidden, false);
+  assert.equal(document.activeElement, settings);
+  assert.ok(settings.isConnected);
+  assert.match(button.textContent, /home-server/);
+  assert.equal(findLink(popup, "#/settings/updates").hidden, false);
+
+  document.body.focus();
+  await settings.fire("focusout", { bubbles: true, relatedTarget: document.body });
+  assert.equal(popup.hidden, true);
+});
+
+test("a rejected host update request still renders the fallback account and page", async () => {
+  const { body } = installFakeDom({ window: { addEventListener() {} } });
+  globalThis.location = { hash: "#/settings/updates" };
+  api.hostUpdate = async () => { throw new Error("Host details unavailable"); };
+  api.config = async () => ({});
+  api.session = async () => ({ user: "operator" });
+  const app = el("div", { id: "app" });
+  body.append(app);
+  await import("../assets/console/js/main.js?host-update-rejected");
+  await flush();
+
+  const button = accountButton(app);
+  assert.equal(button.textContent, "HHost");
+  assert.equal(app.all("h2")[0].textContent, "Updates");
 });
 
 test("Console entry point and Settings navigation", async (t) => {
@@ -115,6 +168,13 @@ test("Console entry point and Settings navigation", async (t) => {
       await navigate(`#/${legacy}`);
       assert.equal(location.hash, `#/settings/${canonical}`);
     }
+  });
+
+  await t.test("unknown Settings sections redirect to General", async () => {
+    await navigate("#/settings/unknown/nested?probe=1");
+    assert.equal(location.hash, "#/settings/general");
+    assert.equal(findLink(sidebar(), "#/settings/general").getAttribute("aria-current"), "page");
+    assert.equal(document.getElementById("main").all("h1")[0].textContent, "General");
   });
 
   await t.test("ctrl_comma_opens_settings", async () => {

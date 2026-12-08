@@ -27,6 +27,7 @@ export function parseHash(hash, pageKeys, fallback = "dashboard") {
  * @param {Record<string, (main: HTMLElement, context: object) => Promise<Function|void>|Function|void>} options.pages
  *   page renderers; a returned function is called before the next navigation (teardown)
  * @param {Record<string, string>} [options.redirects] legacy page keys and their replacement paths
+ * @param {(route: object) => string | undefined} [options.canonicalHash] replacement hash for a parsed route
  * @param {string} [options.fallback] page for an empty or unknown hash
  * @param {() => Promise<object>} options.load shared data for the frame (config, session); called on every navigation
  * @param {(args: { page: string, rest: string[], data: object }) => { main: HTMLElement, context: object } | null} options.frame
@@ -38,7 +39,7 @@ export function parseHash(hash, pageKeys, fallback = "dashboard") {
  *   `navigate({ page, pageChanged })` before loading, `beforePage()` right before rendering,
  *   `afterPage(main)` once the page rendered, `missingPage()` when there is no renderer
  */
-export function createRouter({ pages, fallback = "dashboard", load, frame, hooks = {}, redirects = {} }) {
+export function createRouter({ pages, fallback = "dashboard", load, frame, hooks = {}, redirects = {}, canonicalHash }) {
   const pageKeys = new Set(Object.keys(pages));
   let generation = 0;
   let cleanupPage = null;
@@ -63,10 +64,13 @@ export function createRouter({ pages, fallback = "dashboard", load, frame, hooks
     const run = ++generation;
     const match = /^#\/?([^/?]+)(.*)$/.exec(location.hash);
     const destination = match && Object.hasOwn(redirects, match[1]) && redirects[match[1]];
-    if (destination) history.replaceState(history.state, "", `#/${destination}${match[2]}`);
-    shownHash = location.hash;
+    const hash = destination ? `#/${destination}${match[2]}` : location.hash;
+    const route = parseHash(hash, pageKeys, fallback);
+    const canonical = canonicalHash?.(route) || hash;
+    if (canonical !== location.hash) history.replaceState(history.state, "", canonical);
+    shownHash = canonical;
     runCleanup();
-    const { page, rest, query } = parseHash(location.hash, pageKeys, fallback);
+    const { page, rest, query } = canonical === hash ? route : parseHash(canonical, pageKeys, fallback);
     hooks.navigate?.({ page, pageChanged: Boolean(currentPage && currentPage !== page) });
     currentPage = page;
     const data = await load();

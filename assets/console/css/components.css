@@ -1609,8 +1609,8 @@ p.card-body.muted {
   width: 32px;
   height: 32px;
   border-radius: 6px;
-  background: var(--raised);
-  color: var(--text);
+  background: var(--tag-1-bg);
+  color: var(--tag-1-fg);
 }
 .account-identity { display: grid; overflow-wrap: anywhere; }
 .account-popup {

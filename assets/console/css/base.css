@@ -59,10 +59,10 @@ a:hover { color: #6fd3c3; }
   position: sticky;
   top: 0;
   height: 100vh;
-  overflow-y: auto;
 }
 
 .sidebar-bar {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -77,6 +77,10 @@ a:hover { color: #6fd3c3; }
   flex-direction: column;
   gap: 20px;
   flex: 1 1 auto;
+  min-height: 0;
+}
+.sidebar-drawer > nav {
+  overflow-y: auto;
 }
 
 .brand {
@@ -141,6 +145,7 @@ a:hover { color: #6fd3c3; }
 .nav-link[aria-current="page"] .nav-count { color: var(--accent); }
 
 .sidebar-foot {
+  flex: none;
   margin-top: auto;
   display: flex;
   flex-direction: column;
@@ -209,6 +214,9 @@ a:hover { color: #6fd3c3; }
     max-height: calc(100dvh - 57px);
     overflow-y: auto;
     box-shadow: 0 16px 32px rgba(0, 0, 0, 0.45);
+  }
+  .sidebar-drawer > nav {
+    overflow-y: visible;
   }
   .sidebar .nav-section-label {
     margin-top: 12px;

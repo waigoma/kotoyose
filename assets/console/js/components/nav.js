@@ -75,14 +75,8 @@ export function renderSidebar({
     "aria-controls": drawerId,
   }, "Menu");
 
-  const foot = el("div", { class: "sidebar-foot" });
-  let account;
-  function setHost(view) {
-    account?.close();
-    account = renderAccountMenu({ host: view, session, onSignOut });
-    foot.replaceChildren(account.node);
-  }
-  setHost(host);
+  const account = renderAccountMenu({ host, session, onSignOut });
+  const foot = el("div", { class: "sidebar-foot" }, account.node);
 
   const drawer = el("div", { class: "sidebar-drawer", id: drawerId },
     el("nav", { "aria-label": inSettings ? "Settings" : "Main" },
@@ -116,8 +110,8 @@ export function renderSidebar({
     }
   });
 
-  sidebar.setHost = setHost;
-  sidebar.closeAccountMenu = () => account.close();
+  sidebar.setHost = account.setHost;
+  sidebar.closeAccountMenu = account.close;
   return sidebar;
 }
 
