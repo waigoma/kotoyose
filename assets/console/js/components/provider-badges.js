@@ -92,13 +92,28 @@ export function providerOf(connectionOrRoute, config) {
   return Object.hasOwn(PROVIDER_NAME_TABLE, provider) || API_PROVIDERS.has(provider) ? provider : "other";
 }
 
+// Group ids ("other", API-key groups) are not providers, so they carry no vendor.
+// Only a real unknown provider id (a custom ACP provider) is labelled with the Custom vendor.
+function panelIdentity(id) {
+  const api = API_PROVIDERS.get(id);
+  if (api) return { product: api[0], vendor: "", mark: api[0], tone: api[1] };
+  if (id === "other") return { product: "Other", vendor: "", mark: "Other", tone: "other" };
+  const key = canonicalProviderId(id);
+  if (Object.hasOwn(PROVIDER_NAME_TABLE, key)) {
+    const { product, vendor } = providerName(key);
+    // The monogram takes the company letter (A, O, G, X) for company tiles; others keep their product letter.
+    const company = PROVIDER_TONES.get(key);
+    return { product, vendor, mark: company ? vendor : product, tone: company || "other" };
+  }
+  const { product } = providerName(id, { displayName: id });
+  return { product, vendor: "Custom", mark: product, tone: "other" };
+}
+
 export function providerPanelHead(id, countLabel) {
-  const [apiCompany, apiTone] = API_PROVIDERS.get(id) || [];
-  const { product, vendor } = providerName(id, { displayName: apiCompany || (id === "other" ? "Other" : id) });
-  const tone = PROVIDER_TONES.get(canonicalProviderId(id)) || apiTone || "other";
+  const { product, vendor, mark, tone } = panelIdentity(id);
   const label = vendor ? `${product} (${vendor})` : product;
   const head = el("div", { class: "family-head" },
-    el("span", { class: `provider-mark is-${tone}`, "aria-hidden": "true" }, product.slice(0, 1).toUpperCase()),
+    el("span", { class: `provider-mark is-${tone}`, "aria-hidden": "true" }, (mark || product).slice(0, 1).toUpperCase()),
     el("span", { class: "provider-title" },
       el("span", { class: "family-name" }, product),
       vendor ? el("span", { class: "provider-vendor" }, vendor) : null),

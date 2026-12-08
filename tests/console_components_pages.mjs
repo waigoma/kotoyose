@@ -33,6 +33,34 @@ test("provider panel heads show the product before the vendor", async () => {
   assert.match(head.textContent, /Claude CodeAnthropic/);
 });
 
+test("provider panel heads: group ids carry no vendor and only custom ids get Custom", async () => {
+  const { providerPanelHead } = await load("components/provider-badges.js");
+
+  const other = providerPanelHead("other", "2 connections");
+  assert.equal(other.label, "Other");
+  assert.ok(!other.head.textContent.includes("Custom"));
+
+  for (const [id, label] of [["openai", "OpenAI"], ["anthropic", "Anthropic"]]) {
+    const group = providerPanelHead(id, "1 connection");
+    assert.equal(group.label, label);
+    assert.ok(!group.label.includes("("), `${id} label must not carry a vendor`);
+    assert.ok(!group.head.textContent.includes("Custom"));
+  }
+
+  const custom = providerPanelHead("my-acp", "1 connection");
+  assert.equal(custom.label, "my-acp (Custom)");
+  assert.match(custom.head.textContent, /Custom/);
+});
+
+test("provider monograms use the company letter for company tiles and the product letter otherwise", async () => {
+  const { providerPanelHead } = await load("components/provider-badges.js");
+  const mark = (head) => head.all("span").find((node) => node.className.includes("provider-mark")).textContent;
+  const expected = { claude: "A", codex: "O", antigravity: "G", grok: "X", cursor: "C", openai_compat: "O", "my-acp": "M", openai: "O", anthropic: "A", other: "O" };
+  for (const [id, letter] of Object.entries(expected)) {
+    assert.equal(mark(providerPanelHead(id, "1").head), letter, `monogram for ${id}`);
+  }
+});
+
 const panel = () => document.body.all("aside")[0];
 const button = (label, rootNode = panel()) => {
   const found = rootNode.all("button").find((node) => node.textContent === label || node.getAttribute("aria-label") === label);

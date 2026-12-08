@@ -7,19 +7,19 @@ export const PROVIDER_NAME_TABLE = {
   grok: ["Grok Build", "xAI"],
 };
 
-const ALIASES = new Map([
-  ["agy", "antigravity"],
-  ["agy-cli", "antigravity"],
-  ["antigravity-cli", "antigravity"],
-  ["grok-cli", "grok"],
-  ["grok-build", "grok"],
-  ["cursor-cli", "cursor"],
-  ["anthropic", "claude"],
-]);
+export const PROVIDER_NAME_ALIASES = {
+  agy: "antigravity",
+  "agy-cli": "antigravity",
+  "antigravity-cli": "antigravity",
+  "grok-cli": "grok",
+  "grok-build": "grok",
+  "cursor-cli": "cursor",
+  anthropic: "claude",
+};
 
 export function canonicalProviderId(id) {
   const key = id?.toLowerCase();
-  return ALIASES.get(key) ?? key;
+  return Object.hasOwn(PROVIDER_NAME_ALIASES, key) ? PROVIDER_NAME_ALIASES[key] : key;
 }
 
 export function providerName(id, { displayName } = {}) {
