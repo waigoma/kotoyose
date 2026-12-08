@@ -20,6 +20,8 @@ const { renderPrompts } = await load("pages/prompts/index.js");
 const { renderSkills, validateSkillPath, sortSkillFiles } = await load("pages/skills/index.js");
 const { renderMcps, checkResult, directKeys, movableKeys, mcpFields } = await load("pages/mcps/index.js");
 const { resetMcpStatusStore, relativeTime, staleNames, AUTO_CHECK_AFTER_MS } = await load("pages/mcps/status.js");
+const { renderToolsets } = await load("pages/toolsets/index.js");
+const { renderAliases } = await load("pages/aliases/index.js");
 
 const original = { ...api };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -946,3 +948,106 @@ test("mcp header status line shows state text", async () => {
   assert.match(panel().textContent, /Connected/);
   button("Check again");
 });
+
+test("mcp tools card shows ten tools, toggles to all, and a search shows every match without the toggle", async () => {
+  reset();
+  const tools = Array.from({ length: 48 }, (_, index) => ({ name: `tool_${index}`, description: index === 30 ? "Needle" : "" }));
+  api.mcpStatus = async () => statusPayload({ remote: { state: "connected", tool_count: 48, tools } });
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  const card = () => panel().all("section").find((node) => node.getAttribute("aria-label") === "Tools for remote");
+  const rowCount = () => card().all("div").filter((node) => node.className === "settings-item-row").length;
+  const toggle = () => card().all("button").find((node) => /^Show (all|fewer)/.test(node.textContent));
+  assert.equal(rowCount(), 10);
+  assert.equal(button("Show all 48 tools", card()).hidden, false);
+  assert.doesNotMatch(card().textContent, /not available yet/);
+  await button("Show all 48 tools", card()).fire("click");
+  assert.equal(rowCount(), 48);
+  await button("Show fewer", card()).fire("click");
+  assert.equal(rowCount(), 10);
+  await type(input("Search tools", card()), "needle");
+  assert.equal(rowCount(), 1);
+  assert.equal(toggle().hidden, true);
+  await type(input("Search tools", card()), "");
+  assert.equal(rowCount(), 10);
+  assert.equal(toggle().hidden, false);
+});
+
+async function mountLibraryPage(render, config, rest, catalog = {}) {
+  destroyPeek();
+  api.componentsCatalog = async () => catalog;
+  api.children = async () => ({ children: [] });
+  api.models = async () => ({ models: config.models || {} });
+  const main = el("main");
+  document.body.replaceChildren(main);
+  await render(main, { config, rest, refresh: async () => {}, notice: null });
+  return main;
+}
+
+test("toolset: the handoff fields sit inside Advanced after Skills reach it as", async () => {
+  reset();
+  await mountLibraryPage(renderToolsets, {
+    prompts: {}, mcps: {}, skills: {}, aliases: {},
+    toolsets: { dev: { description: "Dev tools", prompts: [], mcps: [], skills: [], delegates: [], approval: "ask-all", skills_mode: "inline" } },
+  }, ["dev"]);
+  const advanced = panel().all("details").find((node) => node.all("summary")[0]?.textContent === "Advanced");
+  assert.ok(advanced, "Advanced is a details element");
+  const handoff = advanced.all("section").find((node) => node.getAttribute("aria-label") === "When it hands work off");
+  assert.ok(handoff, "the handoff section is inside Advanced");
+  assert.ok(advanced.all("h3").some((node) => node.textContent === "When it hands work off"));
+  assert.equal(panel().all("h3").filter((node) => node.textContent === "When it hands work off").length, 1);
+  assert.ok(advanced.textContent.indexOf("Skills reach it as") < advanced.textContent.indexOf("When it hands work off"));
+});
+
+test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; Browse opens a folder popover", async () => {
+  reset();
+  api.browse = async (path) => ({ current: path || "/work", parent: null, directories: [{ name: "api", path: "/work/api", is_dir: true }], files: [] });
+  const config = {
+    connections: { "claude-cli": { driver: "claude", provider: "claude" } },
+    models: {}, toolsets: {}, places: { home: { on: "host", cwd: "/work", roots: ["/work"] } },
+    prompts: {}, skills: {}, mcps: {}, pools: {},
+    aliases: { plain: { connection: "claude-cli", model: "m", place: "local", cwd: "" } },
+  };
+  const main = await mountLibraryPage(renderAliases, config, ["plain"], {
+    places: [{ name: "home", on: "host" }], toolsets: [], surfaces: [], approval_modes: [], effort_steps: {},
+  });
+  const advanced = panel().all("details").find((node) => node.all("summary")[0]?.textContent === "Advanced");
+  assert.match(advanced.textContent, /Skills mode/);
+  const whatItUses = panel().all("section").find((node) => node.all("h3")[0]?.textContent === "What it can use");
+  assert.doesNotMatch(whatItUses.textContent, /Skills mode/);
+
+  const rows = panel().all("div").filter((node) => node.className === "inline-row");
+  assert.equal(rows.length, 2, "Model and Runs on are one row each");
+  const [model, runsOn] = rows;
+  assert.ok(model.all("button").find((node) => node.getAttribute("aria-label") === "Connection"), "connection picker");
+  assert.ok(model.all("input").find((node) => node.getAttribute("aria-label") === "Model"), "model input");
+  assert.ok(runsOn.all("button").find((node) => node.getAttribute("aria-label") === "Place"), "place picker");
+  const folder = runsOn.all("input").find((node) => node.getAttribute("aria-label") === "Working directory");
+  assert.ok(folder, "the folder input keeps its accessible name");
+  assert.equal(folder.getAttribute("placeholder"), "Working directory");
+  assert.equal(panel().all("span").some((node) => node.className === "field-label" && node.textContent === "Working directory"), false);
+
+  const browse = button("Browse server paths for Working directory", runsOn);
+  await browse.fire("click");
+  await flush();
+  const dialog = runsOn.all("section").find((node) => node.getAttribute("role") === "dialog");
+  assert.ok(dialog, "the folder browser is a dialog");
+  assert.equal(dialog.getAttribute("aria-label"), "Choose a folder");
+  assert.equal(dialog.hidden, false);
+  assert.equal(browse.getAttribute("aria-expanded"), "true");
+
+  let mainKeydowns = 0;
+  main.addEventListener("keydown", () => { mainKeydowns++; });
+  await dialog.fire("keydown", { key: "Escape", bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(dialog.hidden, true);
+  assert.equal(browse.getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement, browse);
+  assert.equal(mainKeydowns, 0, "Escape does not reach the editor");
+
+  await browse.fire("click");
+  await flush();
+  await button("Choose this directory", dialog).fire("click");
+  assert.equal(folder.value, "/work");
+  assert.equal(dialog.hidden, true);
+  assert.equal(document.activeElement, browse);
+});
+

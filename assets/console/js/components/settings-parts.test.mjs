@@ -319,3 +319,13 @@ test("moreMenu delete needs two clicks", async () => {
   await flush();
   assert.equal(calls, 1);
 });
+
+test("a picker whose label differs from its value gets the label as its title", async () => {
+  installFakeDom();
+  const { pickerButton } = await parts();
+  const button = pickerButton({ label: "Model", value: "gpt-x", options: [{ value: "gpt-x", label: "GPT X" }], onChange() {} });
+  assert.equal(button.getAttribute("title"), "GPT X");
+  assert.equal(button.textContent, "GPT X▾");
+  button.setValue("retired-model");
+  assert.equal(button.getAttribute("title"), "retired-model", "a value with no option shows the value");
+});

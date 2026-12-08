@@ -1054,6 +1054,35 @@ p.card-body.muted {
 .path-picker-panel {
   margin-top: 8px;
 }
+/* A popover floats under the folder input and does not push the form down. */
+.path-picker-anchored { position: relative; }
+.path-picker-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  margin: 0;
+  min-width: 20rem;
+  max-height: 18rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.path-picker-popover > .path-picker-entries {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+/* One line of controls: the input takes the remaining width, the pickers keep their own size. */
+.inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.inline-row > .input { flex: 1 1 auto; min-width: 0; }
+.inline-row > .picker-button { flex: none; max-width: 50%; }
+.inline-row > .path-picker { flex: 1 1 0; min-width: 0; }
 /* Outside the chat's side panel the toolbar's buttons sit in the entry grid like any entry. */
 .path-picker-tools { display: contents; }
 

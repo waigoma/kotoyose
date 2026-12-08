@@ -18,6 +18,8 @@ import { el } from "../core/dom.js";
  * @param {(path: string, reload: (path: string) => Promise<void>|undefined) => HTMLElement} [options.folderActions]
  *   controls for the current directory; reload applies only while that listing is current
  * @param {string} [options.title] the panel's accessible name, which says whose folders it lists
+ * @param {boolean} [options.popover] open the panel as a dialog floating under the input (Escape, an outside click or
+ *   the choose button closes it and focus returns to Browse…), not inline below it
  * @param {string} [options.browseWhere] where the folders are, for the button's name: "Browse <browseWhere> for <label>"
  * @param {string} [options.startLabel] the place picker's button back to its first listing ("Roots" by default)
  * @param {(path: string) => string} [options.pathLabel] how the current folder is written above the list (in full by
@@ -45,7 +47,7 @@ function createPathPicker(input, {
   directories = false, start = "", loader = (path) => api.browse(path),
   onChoose = null, chooseLabel = "Choose this directory", chooseNote = () => null, mode = "input", folderActions = null,
   recover = { label: "Go to home directory", path: "~" }, title = "Server file browser", browseWhere = "server paths", buttonLabel = "Browse…", startLabel = "Roots",
-  pathLabel = (path) => path, initialPath,
+  pathLabel = (path) => path, initialPath, popover = false,
 } = {}) {
   const label = input?.getAttribute("aria-label");
   const browse = el("button", {
@@ -68,15 +70,21 @@ function createPathPicker(input, {
   let shown = "";
   const entries = el("div", { class: "path-picker-entries" });
   const panel = el("section", {
-    class: "card card-body stack path-picker-panel", hidden: true,
-    "aria-label": title, tabindex: "-1",
+    class: popover ? "card card-body stack path-picker-panel path-picker-popover" : "card card-body stack path-picker-panel",
+    hidden: true, role: popover ? "dialog" : null,
+    "aria-label": popover ? "Choose a folder" : title, tabindex: "-1",
   }, location, status, entries);
 
   let generation = 0;
+  // A popover closes on a press outside the picker; the press itself moves focus, so focus is left where it went.
+  const onOutsidePress = (event) => {
+    if (!root.contains?.(event.target)) close();
+  };
   function close() {
     generation++;
     panel.hidden = true;
     browse.setAttribute("aria-expanded", "false");
+    if (popover) document.removeEventListener("pointerdown", onOutsidePress, true);
   }
 
   function choose(path) {
@@ -85,7 +93,8 @@ function createPathPicker(input, {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
     close();
-    input.focus();
+    if (popover) browse.focus();
+    else input.focus();
   }
 
   function button(label, action, kind, role = null) {
@@ -203,6 +212,7 @@ function createPathPicker(input, {
     }
     panel.hidden = false;
     browse.setAttribute("aria-expanded", "true");
+    if (popover) document.addEventListener("pointerdown", onOutsidePress, true);
     if (placeMode || initialPath !== undefined) return load(initialPath ?? start);
     const typed = input.value.trim();
     const slash = typed.lastIndexOf("/");
@@ -210,6 +220,15 @@ function createPathPicker(input, {
     const initial = directories || typed.endsWith("/") ? typed : parent;
     load(initial || start, initial && initial !== parent ? parent : "");
   });
+  // Focus can stay on Browse… while the popover is open (before the listing takes it); Escape closes it there too.
+  if (popover) {
+    browse.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || panel.hidden) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    });
+  }
   pathInput?.addEventListener("input", clearPathError);
   pathInput?.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.isComposing) return;
@@ -234,8 +253,9 @@ function createPathPicker(input, {
     const next = event.key === "ArrowDown" ? index + 1 : (index < 0 ? buttons.length - 1 : index - 1);
     buttons[Math.max(0, Math.min(next, buttons.length - 1))]?.focus();
   });
-  return el("div", { class: "path-picker" },
+  const root = el("div", { class: popover ? "path-picker path-picker-anchored" : "path-picker" },
     placeMode ? browse : el("div", { class: "inline-form" }, input, browse), panel);
+  return root;
 }
 
 export function pathField(label, input, { wide = false, hint, ...pickerOptions } = {}) {

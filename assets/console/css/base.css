@@ -245,12 +245,15 @@ a:hover { color: #6fd3c3; }
 .entity-detail-pane { min-width: 0; }
 .detail-back { display: none; }
 
-@media (min-width: 1600px) {
-  .main { max-width: 1480px; }
-  .entity-split { grid-template-columns: 280px minmax(0, 1120px); }
-}
 .main--wide {
   max-width: 1440px;
+}
+
+@media (min-width: 1600px) {
+  .main { max-width: 1480px; }
+  /* Declared after the base rule so it wins: the wide page stays at least as wide as .main. */
+  .main--wide { max-width: 1600px; }
+  .entity-split { grid-template-columns: 280px minmax(0, 1120px); }
 }
 
 @media (width < 960px) {

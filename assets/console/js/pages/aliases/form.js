@@ -19,10 +19,10 @@ const BOTH = ["flat", "compose"];
 const choices = (values) => values.map((value) => ({ value, label: value }));
 const change = (node) => node.dispatchEvent(new Event("change", { bubbles: true }));
 
-function inputControl(label, value, { number = false, required = false, nullable = true } = {}) {
+function inputControl(label, value, { number = false, required = false, nullable = true, placeholder = null } = {}) {
   const input = textInput(value ?? "", {
     "aria-label": label,
-    type: number ? "number" : "text", min: number ? 0 : null,
+    type: number ? "number" : "text", min: number ? 0 : null, placeholder,
   }, { mono: !number });
   return { node: input, input, required, read: () => {
     const raw = input.value.trim();
@@ -97,7 +97,7 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
   const flatModel = text(FLAT, "model", "Model", value.model, { required: true, nullable: false });
   const namedPlace = picker(COMPOSE, "named_place", "Named place", compose.place ?? places[0]?.value ?? "", places);
   const place = picker(FLAT, "place", "Place", value.place || "local", choices(["local", "isolated", ...children.map(({ name }) => `child:${name}`)]));
-  const cwd = text(FLAT, "cwd", "Working directory", value.cwd);
+  const cwd = text(FLAT, "cwd", "Working directory", value.cwd, { placeholder: "Working directory" });
   const toolset = picker(COMPOSE, "toolset", "Toolset", compose.toolset ?? "", [{ value: "", label: "None" }, ...choices(toolsets)],
     () => { composeApproval.update(approvals(selectedToolset()?.approval)); updateUses(); });
 
@@ -139,7 +139,7 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
   const updateUses = () => preview.replaceChildren(aliasUses({ toolset: selectedToolset(), config, mcpStatus }));
   updateUses();
   const ownLists = el("section", { class: "sub-section" }, el("h3", { class: "sub-title" }, "What it can use"),
-    references.map(({ node }) => node), propertyRows([{ label: "Skills mode", control: skillsMode.node }]));
+    references.map(({ node }) => node));
 
   const timeout = text(BOTH, "timeout_seconds", "Time limit (seconds)", value.timeout_seconds, { number: true });
   const fixed = text(BOTH, "fixed_conversation_key", "Fixed conversation", value.fixed_conversation_key);
@@ -165,19 +165,18 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
     row("Thinking", flatEffort, reasoning.node, () => flatSteps().length > 0 || !!reasoning.read()),
   ];
   const sections = [
-    row("Model", model), row("Model", flatModel, el("div", { class: "stack" }, connection.node, flatModel.node)),
+    row("Model", model), row("Model", flatModel, el("div", { class: "inline-row" }, connection.node, flatModel.node)),
     ...thinkingRows,
     row("Runs on", namedPlace),
-    row("Runs on", place, el("div", { class: "stack" }, place.node,
-      el("div", { class: "field" }, el("span", { class: "field-label" }, "Working directory"),
-        pathPicker(cwd.input, { directories: true })))),
+    row("Runs on", place, el("div", { class: "inline-row" }, place.node,
+      pathPicker(cwd.input, { directories: true, popover: true }))),
     row("Approval", composePreset), row("Approval", flatPreset),
     propertyRows([{ label: "Tools from", control: formSwitch }]), row("Toolset", toolset),
     preview, ownLists,
     el("details", { class: "sub-section" }, el("summary", { class: "sub-title" }, "Advanced"),
       row("Time limit (seconds)", timeout), row("Fixed conversation", fixed), row("Surface", surface),
       row("Approval mode", approvalMode), row("Allow callers to choose the folder", override),
-      row("Allowed roots", roots), row("Bare mode", bare)),
+      row("Allowed roots", roots), row("Bare mode", bare), row("Skills mode", skillsMode)),
   ];
 
   function showForm(mode) {

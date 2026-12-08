@@ -216,8 +216,9 @@ export function pickerButton({ label, value, options, onChange, render }) {
   });
   button.setValue = (next) => {
     button.value = next;
-    button.setAttribute("title", next ?? "");
     const option = options.find((entry) => entry.value === next);
+    // The title is what the button shows: the option's label, or the raw value when no option has it.
+    button.setAttribute("title", option?.label ?? next ?? "");
     button.replaceChildren(el("span", { class: "picker-button-label" }, (option && render?.(option)) ?? option?.label ?? next),
       el("span", { "aria-hidden": "true" }, "▾"));
   };
