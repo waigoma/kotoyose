@@ -79,11 +79,27 @@ function apply(data, { replace }) {
   store.checkedAt = newest(store.items, data?.checked_at);
 }
 
-/** Fetch the cached status. A 404 (older backend) hides the status UI; other failures leave every server unchecked. */
+/** A cached result younger than this is shown as is; an older or missing one is checked again when the page opens. */
+export const AUTO_CHECK_AFTER_MS = 5 * 60 * 1000;
+
+/** The servers among `names` whose cached result is missing or older than `maxAgeMs` at time `now`. */
+export function staleNames(names, items, now, maxAgeMs = AUTO_CHECK_AFTER_MS) {
+  return names.filter((name) => {
+    const at = Date.parse(items?.[name]?.checked_at ?? "");
+    return !Number.isFinite(at) || now - at > maxAgeMs;
+  });
+}
+
+/**
+ * Fetch the cached status, then check again the servers whose result is missing or stale.
+ * A 404 (older backend) hides the status UI; other failures leave every server unchecked and check nothing.
+ */
 export async function loadStatus() {
+  let loaded = false;
   try {
     apply(await api.mcpStatus(), { replace: true });
     store.supported = true;
+    loaded = true;
   } catch (error) {
     if (error?.status === 404) {
       store.supported = false;
@@ -94,6 +110,9 @@ export async function loadStatus() {
     }
   }
   notify();
+  if (!loaded || store.allBusy) return;
+  const stale = staleNames(store.names, store.items, Date.now()).filter((name) => !isBusy(name));
+  if (stale.length) void refreshStatus(stale);
 }
 
 /** Re-check `names` (all servers when null) and merge the answer. Resolves when the checks are done. */

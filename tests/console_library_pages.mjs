@@ -19,7 +19,7 @@ const { destroyPeek } = await load("components/peek.js");
 const { renderPrompts } = await load("pages/prompts/index.js");
 const { renderSkills, validateSkillPath, sortSkillFiles } = await load("pages/skills/index.js");
 const { renderMcps, checkResult, directKeys, movableKeys, mcpFields } = await load("pages/mcps/index.js");
-const { resetMcpStatusStore, relativeTime } = await load("pages/mcps/status.js");
+const { resetMcpStatusStore, relativeTime, staleNames, AUTO_CHECK_AFTER_MS } = await load("pages/mcps/status.js");
 
 const original = { ...api };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -652,12 +652,14 @@ test("MCP list shows a state dot and short aside per row from the cached status,
   assert.equal(remote.all("span").find((node) => node.className === "compact-aside").textContent, "failed");
   assert.match(main.textContent, /Last checked just now/);
 
-  api.mcpStatus = async () => statusPayload({ remote: { state: "error", error: "boom" }, local: { state: "unreachable", error: "refused" } });
+  const now = new Date().toISOString();
+  api.mcpStatus = async () => statusPayload({ remote: { state: "error", error: "boom", checked_at: now }, local: { state: "unreachable", error: "refused", checked_at: now } });
   const again = await mount(renderMcps, mcpConfig, []);
   await flush();
   assert.match(rowOf(again, "remote").textContent, /Error/);
   assert.match(rowOf(again, "local").textContent, /Unreachable/);
   api.mcpStatus = async () => statusPayload({}, null);
+  api.refreshMcpStatus = async () => statusPayload({}, null);
   const none = await mount(renderMcps, mcpConfig, []);
   await flush();
   assert.match(rowOf(none, "local").textContent, /Not checked/);
@@ -667,7 +669,8 @@ test("MCP list shows a state dot and short aside per row from the cached status,
 
 test("Check all and the selected server refresh call the API, show Checking while running, and update the chips", async () => {
   reset();
-  api.mcpStatus = async () => statusPayload({});
+  const fresh = { state: "unreachable", checked_at: new Date().toISOString() };
+  api.mcpStatus = async () => statusPayload({ remote: fresh, local: fresh });
   const calls = [];
   let release;
   api.refreshMcpStatus = (names) => {
@@ -712,6 +715,33 @@ test("Check all and the selected server refresh call the API, show Checking whil
   assert.match(rowOf(main, "local").textContent, /Connected/, "a failed refresh keeps the cached chips");
 });
 
+test("opening the MCP page checks again only the servers whose cached result is missing or stale", async () => {
+  reset();
+  const now = Date.now();
+  const old = new Date(now - AUTO_CHECK_AFTER_MS - 1000).toISOString();
+  assert.deepEqual(staleNames(["a", "b", "c"], { a: { checked_at: new Date(now).toISOString() }, b: { checked_at: old } }, now), ["b", "c"]);
+  assert.deepEqual(staleNames(["a"], { a: { checked_at: "not a date" } }, now), ["a"]);
+
+  api.mcpStatus = async () => statusPayload({ remote: { state: "unreachable", checked_at: old }, local: { state: "connected", tool_count: 1, checked_at: new Date().toISOString() } });
+  const calls = [];
+  api.refreshMcpStatus = async (names) => { calls.push(names); return statusPayload({ remote: { state: "connected", tool_count: 4, checked_at: new Date().toISOString() } }); };
+  const main = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  assert.deepEqual(calls, [["remote"]]);
+  assert.match(rowOf(main, "remote").textContent, /4 tools/);
+  await mount(renderMcps, mcpConfig, []);
+  await flush();
+  api.mcpStatus = async () => statusPayload({ remote: { state: "connected", tool_count: 4, checked_at: new Date().toISOString() }, local: { state: "connected", tool_count: 1, checked_at: new Date().toISOString() } });
+  await mount(renderMcps, mcpConfig, []);
+  await flush();
+  assert.equal(calls.length, 2, "a fresh cache is shown without checking again");
+
+  api.mcpStatus = async () => { throw new Error("offline"); };
+  await mount(renderMcps, mcpConfig, []);
+  await flush();
+  assert.equal(calls.length, 2, "a failed load checks nothing");
+});
+
 test("a 404 from the status endpoint hides the status controls", async () => {
   reset();
   const { ApiError } = await load("core/api.js");
@@ -727,7 +757,8 @@ test("a 404 from the status endpoint hides the status controls", async () => {
 test("the MCP panel shows the state chip and re-checks the saved server after Check and Save", async () => {
   reset();
   api.secrets = async () => ({ secrets: [] });
-  api.mcpStatus = async () => statusPayload({ remote: { state: "unreachable", error: "refused" } });
+  const now = new Date().toISOString();
+  api.mcpStatus = async () => statusPayload({ remote: { state: "unreachable", error: "refused", checked_at: now }, local: { state: "connected", checked_at: now } });
   const refreshes = [];
   api.refreshMcpStatus = async (names) => { refreshes.push(names); return statusPayload({ remote: { state: "connected", tool_count: 4, checked_at: new Date().toISOString() } }); };
   api.checkMcpDraft = async () => ({ ok: true, tool_count: 4, tools: [] });
