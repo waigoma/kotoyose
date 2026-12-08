@@ -67,6 +67,8 @@ Var PreviousRun
     ClearErrors
 !macroend
 
+!define MUI_ICON "${PAYLOAD}/kotoyose.ico"
+!define MUI_UNICON "${PAYLOAD}/kotoyose.ico"
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_COMPONENTSPAGE_SMALLDESC
@@ -558,6 +560,7 @@ Section -Install
     WriteRegStr HKCU "${ARP}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${ARP}" "InstallRoot" "$INSTDIR"
     WriteRegStr HKCU "${ARP}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+    WriteRegStr HKCU "${ARP}" "DisplayIcon" '"$INSTDIR\Uninstall.exe",0'
     WriteRegDWORD HKCU "${ARP}" "NoModify" 1
     WriteRegDWORD HKCU "${ARP}" "NoRepair" 1
     ${If} ${Errors}

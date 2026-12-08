@@ -30,9 +30,7 @@ test("the tray draws the same geometry as the module", () => {
   for (const [x, y] of [[24.5, 6], [24.5, 58], [4.5, 9], [4.5, 55]]) {
     assert.match(tray, new RegExp(`\\(${x.toFixed(1).replace(".", "\\.")}, ${y.toFixed(1).replace(".", "\\.")}\\)`));
   }
-  assert.match(tray, /const DOT: f32 = 8\.0;/);
-  assert.match(tray, /const CUT: f32 = 10\.5;/);
-  assert.match(tray, /const HALF_STROKE: f32 = 4\.5;/);
+  assert.match(tray, /const SMALL: Shape = Shape \{\s+half_stroke: 4\.5,\s+dot: 8\.0,\s+cut: 10\.5,/);
 });
 
 test("the element is hidden from assistive technology and styled by the brand tokens", () => {

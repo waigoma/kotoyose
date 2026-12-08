@@ -48,11 +48,12 @@ python3 child-app/installer/rust_licenses.py "$stage"
 : > "$stage/provider-repairs.nsh"
 
 cp child-app/installer/setup.nsi "$stage/setup.nsi"
+cp child-app/installer/kotoyose.ico "$stage/kotoyose.ico"
 python3 child-app/installer/build_payload.py "$stage"
 
 if [[ -n "$dirty" ]]; then
     build_id=$(python3 child-app/installer/payload_fingerprint.py "$stage" "$build_id" \
-        bin licenses stop-child.exe provider-repairs.nsh setup.nsi)
+        bin licenses stop-child.exe provider-repairs.nsh setup.nsi kotoyose.ico)
 fi
 if $stage_only; then
     keep_stage=true
