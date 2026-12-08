@@ -112,3 +112,29 @@ test("the editor description shows the accent ring on focus and only a hairline 
 test("the MCP tools toggle sits at its label's width, not the card's", () => {
   assert.match(rule(components, ".probe-toggle"), /align-self: flex-start;/);
 });
+
+test("desktop split pages keep the header outside two independently scrolling panes", () => {
+  const desktop = base.match(/@media \(min-width: 960px\) \{([\s\S]*?)^\}/m)?.[1] ?? "";
+  const main = rule(desktop, ".main--split");
+  assert.match(main, /height: 100dvh;/);
+  assert.match(main, /overflow: hidden;/);
+  const extra = rule(desktop, ".main--split > .entity-split-extra");
+  assert.match(extra, /max-height: 33%;/);
+  assert.match(extra, /overflow-y: auto;/);
+  const split = rule(desktop, ".entity-split");
+  assert.match(split, /flex: 1;/);
+  assert.match(split, /min-height: 0;/);
+  const panes = rule(desktop, ".entity-list-pane,\n  .entity-detail-pane");
+  assert.match(panes, /overflow-y: auto;/);
+  assert.match(panes, /min-height: 0;/);
+  assert.doesNotMatch(rule(base, ".entity-list-pane"), /max-height: 100dvh;/);
+});
+
+test("desktop split editors keep their actions visible while scrolling", () => {
+  const desktop = components.match(/@media \(min-width: 960px\) \{([\s\S]*?)^\}/m)?.[1] ?? "";
+  assert.match(rule(desktop, ".entity-detail-pane .peek-root.is-inline .peek-body"), /overflow: visible;/);
+  const header = rule(desktop, ".entity-detail-pane .editor-header");
+  assert.match(header, /position: sticky;/);
+  assert.match(header, /top: 0;/);
+  assert.match(header, /background: var\(--card\);/);
+});

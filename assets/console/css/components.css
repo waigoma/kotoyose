@@ -1418,6 +1418,15 @@ p.card-body.muted {
   align-items: start;
   gap: 8px 12px;
 }
+@media (min-width: 960px) {
+  .entity-detail-pane .peek-root.is-inline .peek-body { overflow: visible; }
+  .entity-detail-pane .editor-header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--card);
+  }
+}
 .editor-header > :nth-child(n + 3) { grid-column: 1 / -1; }
 .editor-header > div:empty { display: none; }
 /* Keep empty error lines available to assistive technology without taking up space. */

@@ -58,7 +58,7 @@ export function entityHash(route, name) {
  * @param {Array<Node|null>} [options.notices] between the header and the list
  * @param {string|null} [options.tagKind] group entries by tags of this kind
  * @param {Record<string, string[]>|null} [options.tagsByName] those tags by entry name (null when they did not load)
- * @param {Node|null} [options.extra] after the list
+ * @param {Node|null} [options.extra] before the split or after a standalone list
  * @param {Array<Node|null>} [options.headerActions] page header actions placed before the create link
  * @param {string} [options.newClass] classes of the header's create link (a primary button by default)
  * @param {Array<Node|null>} [options.listActions] actions below search or in the list card head
@@ -143,7 +143,12 @@ export async function entityPage(main, context, options) {
       ariaLabel: listLabel, flush: true,
       body: [tagged ? search : null, names.length ? listHead : null, listSlot],
     });
-  append(main, [pageHeader({ title, subtitle, actions: [...headerActions, newLink(newClass)] }), notices, content, extra]);
+  if (split) {
+    main.classList.add("main--split");
+    extra?.classList?.add("entity-split-extra");
+  }
+  const pageContent = split ? [extra, content] : [content, extra];
+  append(main, [pageHeader({ title, subtitle, actions: [...headerActions, newLink(newClass)] }), notices, pageContent]);
   if (!selected) {
     if (split && autoSelect && visible.length && typeof matchMedia === "function" && matchMedia("(min-width: 960px)").matches) {
       const first = listSlot.querySelector("a");

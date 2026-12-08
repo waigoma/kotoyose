@@ -1519,3 +1519,11 @@ test('sidebar foot truncates the connection text inside the sidebar and keeps th
   assert.equal(state.textContent, 'Connected to 192.0.2.10:8443');
   assert.equal(state.getAttribute('title'), 'Connected to 192.0.2.10:8443');
 });
+
+test("desktop Providers keeps its header and messages outside the pane scroll areas", () => {
+  const desktop = asset('style.css').match(/@media \(min-width: 960px\) \{([\s\S]*?)^\}/m)?.[1] ?? '';
+  assert.match(desktop, /\.child \.main:has\(> #providers:not\(\[hidden\]\)\)\s*\{[^}]*height: 100dvh;[^}]*overflow: hidden;/);
+  assert.match(desktop, /#providers\s*\{[^}]*display: flex;[^}]*flex-direction: column;/);
+  assert.match(desktop, /\.providers-layout\s*\{[^}]*flex: 1;[^}]*min-height: 0;/);
+  assert.match(desktop, /#provider-list,\s*#component-rows\s*\{[^}]*min-height: 0;[^}]*overflow-y: auto;/);
+});

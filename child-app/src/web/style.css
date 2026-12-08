@@ -355,6 +355,32 @@ button.overview-provider-row:hover:enabled { background: var(--card); }
   padding-top: 12px;
 }
 
+@media (min-width: 960px) {
+  .child .main:has(> #providers:not([hidden])) {
+    height: 100dvh;
+    overflow: hidden;
+  }
+  #providers {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+  #host-declarations:empty { display: none; }
+  .providers-layout {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  #provider-list,
+  #component-rows {
+    min-height: 0;
+    overflow-y: auto;
+  }
+  #provider-list { align-content: start; }
+}
+
 @media (max-width: 700px) {
   .providers-layout { grid-template-columns: minmax(0, 1fr); }
   #provider-list { border-inline-end: 0; padding-inline-end: 0; }
