@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { installFakeDom } from "./support/fake-dom.mjs";
 
 installFakeDom();
+globalThis.location = { hash: "#/providers" };
 const load = (module) => import(pathToFileURL(join(process.argv[2] || "assets/console", "js", module)));
 const { api } = await load("core/api.js");
 const { el } = await load("core/dom.js");
@@ -22,10 +23,12 @@ const byClass = (root, name) => root.children.flatMap((child) => [
 
 const { readFileSync } = await import("node:fs");
 const { declarationCatalogNotices, declarationRows, offeredDeclarations } = await load("pages/providers/declarations.js");
-const { declarationEditor } = await load("pages/providers/declaration-editor.js");
-const openEditor = ({ row, templates, preview } = {}) => main.append(...declarationEditor({
-  row, templates, preview, name: (item) => item.display_name, back: "#/providers", onSave() {},
-}));
+const { openDeclarationPane } = await load("pages/providers/declaration-editor.js");
+const { confirmDiscardChanges, destroyPeek, isPeekDirty } = await load("components/peek.js");
+const { isConfirmDialogOpen } = await load("components/confirm.js");
+const openEditor = ({ row, templates, preview, onSave = () => {} } = {}) => openDeclarationPane(main, {
+  row, templates, preview, name: (item) => item.display_name, back: "#/providers", onSave,
+});
 const showOffers = (catalog, onPreview = () => {}) => main.replaceChildren(...offeredDeclarations(catalog, {
   matches: () => true, onChange() {}, onPreview,
 }));
@@ -61,7 +64,8 @@ const editor = main.all("textarea").find((n) => n.getAttribute("aria-label") ===
 assert.equal(editor.value, documentText);
 assert.equal(byClass(main, "decl-builder")[0].hidden, false);
 assert.equal(button("Form builder").getAttribute("aria-pressed"), "true");
-assert.equal(byClass(main, "decl-builder")[0].parentNode, main);
+assert.equal(byClass(main, "peek-panel").length, 1);
+assert.ok(byClass(byClass(main, "peek-panel")[0], "decl-builder").length);
 await button("Form builder").fire("click");
 await button("Preview JSON").fire("click");
 assert.deepEqual(JSON.parse(editor.value).acp, JSON.parse(documentText).acp);
@@ -295,7 +299,9 @@ assert.deepEqual(bumps[1], { id: "cursor-cli", payload: { version: "2.0.0", appl
 assert.equal(byClass(main, "decl-item").length, 1);
 assert.ok(main.textContent.includes("v2.0.0"));
 assert.ok(main.textContent.includes("Provider version updated and offered to children."));
-assert.equal(byClass(main, "decl-template-select").length, 0);
+const offeredRow = byClass(main, "decl-item")[0];
+assert.equal(byClass(offeredRow, "state-chip")[0].textContent, "Offered");
+assert.ok(offeredRow.textContent.includes("v2.0.0"), "the offering row shows the updated version");
 
 for (const id of ["claude-cli", "codex-cli"]) {
   const doc = JSON.parse(readFileSync(`assets/provider-declarations/${id}.json`, "utf8"));
@@ -471,5 +477,47 @@ const [warnings] = declarationCatalogNotices({ startup_warnings: ["Entry skipped
 assert.equal(warnings.all("h3")[0].textContent, "Configuration warnings");
 assert.deepEqual(warnings.all("li").map((node) => node.textContent), ["Entry skipped", "Auth directory advisory"]);
 assert.match(warnings.textContent, /Review skipped entries and configuration advisories/);
+
+// The routed editor is a peek: an untouched editor leaves quietly, edits and an unsaved bump preview ask first.
+{
+  const doc = JSON.parse(readFileSync("assets/provider-declarations/claude-cli.json", "utf8"));
+  const row = { id: "claude-cli", display_name: doc.identity.display_name, document: JSON.stringify(doc) };
+  const uploaded = [];
+  api.uploadProviderDeclaration = async (bytes) => { uploaded.push(bytes); return { bundled: [], declarations: [] }; };
+  const nameInput = () => main.all("input").find((node) => node.getAttribute("name") === "display_name");
+  main.replaceChildren();
+  openEditor({ row });
+  assert.equal(isPeekDirty(), false);
+  await button("JSON editor").fire("click");
+  await button("Form builder").fire("click");
+  assert.equal(isPeekDirty(), false, "switching tabs without edits is not a change");
+
+  nameInput().value = "Edited name";
+  assert.equal(isPeekDirty(), true);
+  const pending = confirmDiscardChanges();
+  assert.equal(isConfirmDialogOpen(), true, "leaving with edits asks before discarding");
+  await button("Keep editing", document.body).fire("click");
+  assert.equal(await pending, false);
+  assert.equal(isPeekDirty(), true);
+
+  nameInput().value = doc.identity.display_name;
+  assert.equal(isPeekDirty(), false, "typing the saved value back is clean again");
+
+  nameInput().value = "Edited name";
+  await button("Save", main).fire("click");
+  assert.equal(uploaded.length, 1);
+  assert.equal(isPeekDirty(), false, "a successful save is not asked about");
+  assert.equal(await confirmDiscardChanges(), true);
+  assert.equal(isConfirmDialogOpen(), false);
+
+  main.replaceChildren();
+  openEditor({ row, preview: JSON.stringify({ ...doc, identity: { ...doc.identity, display_name: "Preview" } }) });
+  assert.equal(isPeekDirty(), true, "a fetched bump preview counts as unsaved");
+  destroyPeek();
+  main.replaceChildren();
+  openEditor({ row });
+  assert.equal(isPeekDirty(), false);
+  destroyPeek();
+}
 
 console.log("Console provider declarations tests passed");

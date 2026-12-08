@@ -1,9 +1,21 @@
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { editorHeader } from "../../components/settings-parts.js";
+import { createDirtyTracker, openPeek } from "../../components/peek.js";
 import { installationLabel } from "./declaration-view.js";
 
+/**
+ * Mount the declaration editor in the right pane as a peek, so leaving it asks before the edits are discarded.
+ * @param {HTMLElement} detailPane
+ * @param {object} options same as declarationEditor
+ */
+export function openDeclarationPane(detailPane, options) {
+  const { title, header, builder, isDirty } = declarationEditor(options);
+  openPeek({ title, body: [header, builder], mount: detailPane, hideHead: true, isDirty });
+}
+
 export function declarationEditor({ row, templates = [], name, preview, back, onSave }) {
+  const title = row ? row.display_name || row.id : "New custom provider";
   const message = el("p", { role: "status", "aria-live": "polite" });
   const editor = el("textarea", { class: "input input-mono textarea textarea-tall", rows: 24, "aria-label": "Declaration JSON" });
   const form = el("div", { class: "form" });
@@ -13,6 +25,9 @@ export function declarationEditor({ row, templates = [], name, preview, back, on
   let fields = {};
   let platforms = [];
   let loadedFields;
+  // The declaration text on the server; a loaded preview or an edit is unsaved until the next successful save.
+  let savedText = row?.document ?? "{}";
+  let previewPending = preview !== undefined;
   const state = () => JSON.stringify([
     Object.values(fields).map((input) => input.value),
     platforms.map(({ original, heading, ...controls }) => Object.values(controls).map((input) => input.value)),
@@ -248,9 +263,15 @@ export function declarationEditor({ row, templates = [], name, preview, back, on
   };
   const save = async () => {
     if (!form.hidden) buildIfNeeded();
-    const doc = JSON.parse(editor.value);
+    const text = editor.value;
+    const doc = JSON.parse(text);
     if (doc?.schema !== "kotoyose.provider-data/1") throw new Error("Expected kotoyose.provider-data/1 schema.");
-    const next = await api.uploadProviderDeclaration(new TextEncoder().encode(editor.value));
+    const formAtSave = state();
+    const next = await api.uploadProviderDeclaration(new TextEncoder().encode(text));
+    // The uploaded bytes become the baseline; edits made while the upload was running stay unsaved.
+    savedText = text;
+    loadedFields = formAtSave;
+    previewPending = false;
     if (builder.isConnected) onSave(next, doc.identity.id);
   };
   const formTab = button("Form builder", () => { load(editor.value || "{}"); show("form"); });
@@ -280,7 +301,7 @@ export function declarationEditor({ row, templates = [], name, preview, back, on
     }));
   }
   const header = editorHeader({
-    name: el("h2", { class: "editor-name" }, row ? row.display_name || row.id : "New custom provider"),
+    name: el("h2", { class: "editor-name" }, title),
     status: message,
     actions: [el("a", { class: "btn btn-sm", href: back }, "Cancel"), button(row ? "Save" : "Create", save, true)],
   });
@@ -294,5 +315,9 @@ export function declarationEditor({ row, templates = [], name, preview, back, on
     message.className = "success-note";
     message.textContent = "Version fetched. Preview JSON before saving.";
   }
-  return [header, builder];
+  // Value-based: an untouched editor is clean, and switching tabs or typing the saved text back changes nothing.
+  const tracker = createDirtyTracker(null, {
+    isChanged: () => previewPending || editor.value !== savedText || (!form.hidden && state() !== loadedFields),
+  });
+  return { title, header, builder, isDirty: tracker.isDirty };
 }

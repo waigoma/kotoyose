@@ -7,7 +7,7 @@ import { orderedProviderIds } from "../../components/provider-badges.js";
 import { connectionHash, connectionProviderId, providerHash } from "../../components/provider-connections.js";
 import { canonicalProviderId, providerName } from "../../components/provider-names.js";
 import { declarationCatalogNotices, declarationEditorHash, offeredDeclarations } from "./declarations.js";
-import { declarationEditor } from "./declaration-editor.js";
+import { openDeclarationPane } from "./declaration-editor.js";
 import { normalizeConnections, NEW_CONNECTION } from "./helpers.js";
 import { declarationProviderId, driverProvider, providerEntries } from "./providers-model.js";
 import { providerList } from "./provider-list.js";
@@ -17,6 +17,7 @@ import { openConnectionPane } from "./connection-pane.js";
 const PROVIDERS = "#/providers";
 const DEFAULT_PROVIDER = "claude";
 const ALL_CONNECTIONS = Symbol();
+// Module state on purpose: the bump's onPreview sets it just before the hash change re-renders this page, and the next render consumes it.
 let pendingPreview;
 
 function redirectFor(rest, query, connections, config, entries) {
@@ -184,15 +185,17 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   const declarationName = (item) => providerName(declarationId(item), { displayName: item.display_name }).product;
   if (custom) {
     if (create || editRow) {
-      detail.append(...declarationEditor({
+      openDeclarationPane(detail, {
         row: editRow, preview, back, name: declarationName, templates: create ? declarations.bundled : undefined,
         onSave: (next, id) => {
           const saved = next.declarations?.find((row) => row.id === id);
           location.hash = providerHash(declarationId(saved || { id }));
         },
-      }));
+      });
     } else {
-      detail.append(emptyState(`No declaration named "${resource}".`));
+      detail.append(declarations.error
+        ? emptyState("Declarations could not be loaded.")
+        : emptyState(`No declaration named "${resource}".`));
     }
   } else if (connectionEditor) {
     editor = openConnectionPane(detail, connections, connId, {

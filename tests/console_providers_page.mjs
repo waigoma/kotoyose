@@ -4,6 +4,7 @@ import { api } from "../assets/console/js/core/api.js";
 import { el } from "../assets/console/js/core/dom.js";
 import { parseHash } from "../assets/console/js/core/router.js";
 import { confirmDiscardChanges, destroyPeek, isPeekDirty } from "../assets/console/js/components/peek.js";
+import { isConfirmDialogOpen } from "../assets/console/js/components/confirm.js";
 import { renderDashboard } from "../assets/console/js/pages/dashboard/index.js";
 import { renderProviders } from "../assets/console/js/pages/providers/index.js";
 import { installFakeDom } from "./support/fake-dom.mjs";
@@ -538,4 +539,33 @@ test("shared driver install facts only appear under their own provider", async (
   await show("#/providers/antigravity");
   assert.match(detail().textContent, /On this host.*cli\.acp/);
   assert.doesNotMatch(detail().textContent, /9\.9\.99/);
+});
+
+test("the routed declaration editor reports a failed load and asks before leaving edits", async () => {
+  rows = fixture;
+  try {
+    api.providerDeclarations = async () => { throw new Error("catalog unavailable"); };
+    await show("#/providers/custom/fixture");
+    assert.match(detail().textContent, /Declarations could not be loaded\./);
+    assert.doesNotMatch(detail().textContent, /No declaration named/);
+
+    api.providerDeclarations = async () => declarationCatalog;
+    await show("#/providers/custom/missing");
+    assert.match(detail().textContent, /No declaration named "missing"\./);
+
+    await show("#/providers/custom/fixture");
+    assert.equal(isPeekDirty(), false);
+    assert.equal(await confirmDiscardChanges(), true);
+    assert.equal(isConfirmDialogOpen(), false);
+    const name = detail().all("input").find((node) => node.getAttribute("name") === "display_name");
+    name.value = "Edited name";
+    assert.equal(isPeekDirty(), true);
+    const pending = confirmDiscardChanges();
+    assert.equal(isConfirmDialogOpen(), true, "leaving with edits asks first");
+    await button("Discard changes", document.body).fire("click");
+    assert.equal(await pending, true);
+  } finally {
+    api.providerDeclarations = async () => declarationCatalog;
+    destroyPeek();
+  }
 });
