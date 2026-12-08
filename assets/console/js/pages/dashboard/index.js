@@ -32,7 +32,7 @@ export function attentionItems(config, pools, connections = [], catalog = null) 
         tone: attention.severity || "warning",
         title: `Connection ${conn.id}: ${statusText}`,
         detail: detailParts,
-        action: { label: "Open connection", href: connectionHash(conn.id) },
+        action: { label: "Open connection", href: connectionHash(conn.id, conn.provider || conn.driver || "claude") },
       });
     }
   }
@@ -138,7 +138,7 @@ function renderQuotaList(connections, config, setSecretNames, openQuota) {
     return [conn, el("div", { class: "quota-row" },
       el("div", { class: "quota-conn-meta" },
         el("div", { class: "conn-row-top" },
-          el("a", { class: "row-title", href: connectionHash(conn.id) }, conn.id),
+          el("a", { class: "row-title", href: connectionHash(conn.id, conn.provider || conn.driver || "claude") }, conn.id),
           el("span", { class: "row-status" }, dot(badge.tone), badge.label)),
         rowMeta(state.plan, cliVersionLabel(state.cli_version), badge.detail)),
       bars || (!state.child_state || state.child_state === "online"

@@ -519,37 +519,6 @@
   gap: 10px;
   padding: 10px 10px 10px 12px;
 }
-.family-toggle {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 2px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.family-chevron {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  color: var(--text-3);
-  transition: transform 140ms ease;
-  flex: none;
-}
-.family-toggle:hover .family-chevron {
-  color: var(--text);
-}
-.family-section.is-collapsed .family-chevron {
-  transform: rotate(-90deg);
-}
 .provider-mark {
   position: relative;
   flex: none;
@@ -568,20 +537,6 @@
 .provider-mark.is-google { background: var(--family-google-bg); color: var(--family-google-fg); }
 .provider-mark.is-cursor { background: var(--family-cursor-bg); color: var(--family-cursor-fg); }
 .provider-mark.is-xai { background: var(--family-xai-bg); color: var(--family-xai-fg); }
-.provider-mark-status {
-  position: absolute;
-  right: -3px;
-  bottom: -3px;
-  display: inline-grid;
-  place-items: center;
-  width: 12px;
-  height: 12px;
-  border-radius: 6px;
-  background: var(--card);
-}
-.provider-mark-status > * {
-  margin: 0;
-}
 .provider-title {
   display: flex;
   flex-wrap: wrap;
@@ -604,21 +559,8 @@
   font-size: 12px;
   color: var(--text-3);
 }
-.family-section.is-collapsed .provider-mark {
-  opacity: 0.85;
-}
-.family-head > .small.mono,
-.family-head .chips .small.mono {
-  font-size: 11.5px;
-}
-/*
- * Provider tree. Level 0 is the provider head; level 1 (connections, the add
- * row, the Drivers disclosure) hangs off a rail under the head's chevron;
- * level 2 (the driver list) hangs off a second, fainter rail and uses a
- * smaller type size, so depth reads from position, rule and size together.
- */
 .family-section {
-  --rail-x: 56px;          /* under the monogram centre: pad 12 + 2 + chevron 16 + gap 10 + half tile 16 */
+  --rail-x: 28px;
   --tick: 10px;
 }
 .family-body {
@@ -632,13 +574,6 @@
   padding: 2px 12px 0 calc(var(--tick) + 6px);
   border-inline-start: 1px solid var(--hairline);
 }
-.family-body[hidden] {
-  display: none;
-}
-.family-head .chips {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
 .place-tag {
   padding: 0 6px;
   border: 1px solid var(--hairline);
@@ -646,15 +581,6 @@
   font-size: 11px;
   line-height: 18px;
   color: var(--text-3);
-}
-@media (max-width: 520px) {
-  .family-section {
-    --rail-x: 28px;
-    --tick: 6px;
-  }
-  .family-toggle {
-    flex-basis: calc(100% - 60px);
-  }
 }
 .state-chip {
   display: inline-flex;

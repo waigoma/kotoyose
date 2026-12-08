@@ -4,7 +4,7 @@ import { childHomeFolderLoader } from "../../components/place-folder-loader.js";
 import { pathPicker } from "../../components/path-picker.js";
 import { field, textInput, validateName, selectInput, setSelectChoices } from "../../components/form.js";
 import { deleteControl } from "../../components/confirm.js";
-import { providersHash, connectionHash } from "../../components/provider-connections.js";
+import { connectionHash } from "../../components/provider-connections.js";
 import { NEW_CONNECTION } from "./helpers.js";
 
 export function suggestConnectionId(provider, kind, claudeAuthMode, connections) {
@@ -38,7 +38,7 @@ export async function loadMachineChoices(select, loadChildren = () => api.childr
   setSelectChoices(select, [...HOST_MACHINES, ...childChoices], { staleLabel: machineLabel });
 }
 
-export function connectionForm(conn, isNew, secretNames, connections, refresh, tracker, { onError = null, defaultProvider = "", filterState = {} } = {}) {
+export function connectionForm(conn, isNew, secretNames, connections, refresh, tracker, { onError = null, defaultProvider = "", backHash = "#/providers" } = {}) {
   const start = conn || {};
   const auth = start.auth || { kind: "subscription" };
   const provider = isNew ? (start.provider || start.profile || defaultProvider || "claude") : (Object.hasOwn(start, "profile") ? (start.profile ?? "") : (start.provider ?? ""));
@@ -116,7 +116,7 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
   syncConfigDir();
   const status = el("p", { class: "error", role: "alert" });
   const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create connection" : "Save changes");
-  const remove = isNew ? null : deleteControl({ label: "Delete connection", onDelete: () => api.deleteConnection(start.id), status, backHash: providersHash(filterState), onDeleted: () => tracker.markClean(), setBusy: (busy) => { save.disabled = busy; } });
+  const remove = isNew ? null : deleteControl({ label: "Delete connection", onDelete: () => api.deleteConnection(start.id), status, backHash, onDeleted: () => tracker.markClean(), setBusy: (busy) => { save.disabled = busy; } });
   const form = el("form", { class: "form", onsubmit: async (event) => {
     event.preventDefault();
     if (save.disabled) return;
@@ -133,7 +133,7 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
     try {
       await api.putConnection(target.name, { driver: driver.value, provider: optional(profile), on: placement.value.trim(), auth: authBody, data_policy: dataPolicy.value, show_quota: showQuota.checked });
       tracker.markClean();
-      if (isNew) location.hash = connectionHash(target.name, filterState);
+      if (isNew) location.hash = connectionHash(target.name, optional(profile) || driver.value);
       else await refresh();
     } catch (error) { fail(error.message); }
     finally { save.disabled = false; }

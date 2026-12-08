@@ -17,7 +17,7 @@ function installationLabel(row, version, lowercase = false) {
   return pinned ? `${official} · ${lowercase ? "pinned" : "Pinned"} ${pinned}` : official;
 }
 
-export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, onBump } = {}) {
+export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, onBump, name = (item) => item.display_name || item.id } = {}) {
   const rows = catalog?.declarations || [];
   const presets = catalog?.bundled || [];
   const list = el("div", { class: "candidate-list" });
@@ -49,7 +49,7 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
     const version = active?.version || item.version || item.platforms?.[0]?.version || active?.platforms?.[0]?.version || "";
     const meta = [publisher, installationLabel(declaration, version)].filter(Boolean).join(" · ");
     const main = el("div", { class: "decl-main candidate-info" },
-      el("div", { class: "candidate-title" }, el("span", { class: "row-title" }, item.display_name || summary.title),
+      el("div", { class: "candidate-title" }, el("span", { class: "row-title" }, name(item) || summary.title),
         statusChip({ tone, label: state }),
         meta ? el("span", { class: "small muted" }, meta) : null),
       el("div", { class: "chips" }, (item.platforms || []).map((p) => el("span", { class: "chip" }, `${p.platform} · ${p.max_capability}`))));
@@ -122,7 +122,10 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
   return list;
 }
 
-export function mountDeclarationCatalog(parent, catalog) {
+export function mountDeclarationCatalog(parent, catalog, {
+  matches = () => true, name = (item) => item.display_name || item.id,
+  title = "Optional CLI providers for children", create = false, onChange = null,
+} = {}) {
   const message = el("p", { role: "status", "aria-live": "polite" });
   const offered = el("div");
   const editor = el("textarea", { class: "input input-mono textarea textarea-tall", rows: 24, "aria-label": "Declaration JSON" });
@@ -143,7 +146,7 @@ export function mountDeclarationCatalog(parent, catalog) {
     if (!open) return;
     if (article) article.className += " decl-item-selected";
     trigger?.setAttribute("aria-expanded", "true");
-    heading.textContent = row ? `Editing ${row.display_name || row.id}` : "Create custom provider";
+    heading.textContent = row ? `Editing ${name(row)}` : "Create custom provider";
     templateControls.hidden = Boolean(row) || !catalog.bundled?.length;
     (article || createSlot).append(builder);
     builder.scrollIntoView?.({ block: "nearest" });
@@ -378,8 +381,11 @@ export function mountDeclarationCatalog(parent, catalog) {
     return doc;
   };
   const refresh = (next) => {
+    const changed = catalog !== next;
     catalog = next;
-    offered.replaceChildren(renderDeclarationCatalog(catalog, { onRemove: remove, onEdit: (row, article, trigger) => {
+    if (changed) onChange?.(next);
+    const visible = { ...next, declarations: (next.declarations || []).filter(matches), bundled: (next.bundled || []).filter(matches) };
+    offered.replaceChildren(renderDeclarationCatalog(visible, { name, onRemove: remove, onEdit: (row, article, trigger) => {
       load(row.document); openBuilder(true, row, article, trigger); show("form");
     }, onOffer: async (id) => {
       refresh(await api.installBundledProviderDeclaration(id)); success("Provider offered to children.");
@@ -391,7 +397,7 @@ export function mountDeclarationCatalog(parent, catalog) {
     const selected = templateSelect.value;
     templateSelect.replaceChildren(...(catalog.bundled || []).map((item) => {
       const label = installationLabel(item, item.version, true);
-      return el("option", { value: item.id }, label ? `${item.display_name} (${label})` : item.display_name);
+      return el("option", { value: item.id }, label ? `${name(item)} (${label})` : name(item));
     }));
     templateSelect.value = catalog.bundled?.some((item) => item.id === selected) ? selected : catalog.bundled?.[0]?.id || "";
     templateControls.hidden = !catalog.bundled?.length;
@@ -424,7 +430,8 @@ export function mountDeclarationCatalog(parent, catalog) {
     load(template.document); show("form");
   });
   const templateControls = el("div", { class: "probe-actions" }, templateSelect, templateButton);
-  const custom = button("+ Custom provider", () => { load("{}"); show("form"); openBuilder(true); });
+  const openCustom = () => { load("{}"); show("form"); openBuilder(true); };
+  const custom = button("+ Custom provider", openCustom);
   custom.setAttribute("aria-controls", "declaration-builder");
   custom.setAttribute("aria-expanded", "false");
   builder.append(el("div", { class: "sub-head" }, heading, button("Close", () => openBuilder(false))), el("div", { class: "sub-head" },
@@ -434,13 +441,14 @@ export function mountDeclarationCatalog(parent, catalog) {
   populate();
   show("form");
   refresh(catalog);
+  if (create) openCustom();
   return card({
     id: "data-declarations",
-    title: "Optional CLI providers for children",
-    actions: custom,
+    title,
+    actions: title === "Optional CLI providers for children" ? custom : null,
     flush: true,
     body: el("div", { class: "card-body form" },
-      el("p", { class: "hint" }, "Host can offer extra CLI providers like Grok Build to connected children. Each child owner approves and installs them locally."),
+      el("p", { class: "hint" }, "Each child owner approves and installs offered providers locally."),
       createSlot, offered, message),
   });
 }

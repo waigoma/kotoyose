@@ -295,7 +295,7 @@ export function moreMenu(items) {
   const trigger = action("⋯", { class: "btn btn-icon", "aria-label": "More actions", "aria-expanded": "false", onclick: () => {
     if (menu) return menu.close();
     const status = el("p", { class: "hint", role: "status" });
-    const buttons = items.map(({ label, onSelect, danger, confirmLabel, setBusy, onStatus }) => {
+    const buttons = items.map(({ label, onSelect, danger, confirmLabel, setBusy, onStatus, disabled }) => {
       const onConfirm = async () => {
         const active = document.activeElement;
         const opened = menu;
@@ -306,7 +306,7 @@ export function moreMenu(items) {
         return confirmButton({ label, confirmLabel, onConfirm, setBusy, onStatus, status,
           className: danger ? "btn btn-quiet-danger search-option" : "btn search-option" });
       }
-      return action(label, { class: "btn search-option", onclick: async () => {
+      return action(label, { class: "btn search-option", disabled: disabled?.(), onclick: async () => {
         try {
           await onConfirm();
         } catch (error) {
@@ -315,7 +315,7 @@ export function moreMenu(items) {
       } });
     });
     const popup = el("div", { class: "search-menu", role: "group", "aria-label": "More actions" }, buttons, status);
-    menu = openMenu(trigger, popup, buttons[0], () => { menu = null; });
+    menu = openMenu(trigger, popup, buttons.find((button) => !button.disabled), () => { menu = null; });
   } });
   return el("span", {}, trigger);
 }

@@ -1,7 +1,6 @@
 // Provider identity (names, monogram marks, grouped panels) and child-presence badges, shared by several pages.
 
 import { canonicalProviderId, providerName, PROVIDER_NAME_TABLE } from "./provider-names.js";
-import { dot } from "./badge.js";
 import { el } from "../core/dom.js";
 import { api } from "../core/api.js";
 import { authLabel, authTone, checkingBadge, isCheckingUnknown, withCheckingDetail } from "../core/format.js";
@@ -93,40 +92,18 @@ export function providerOf(connectionOrRoute, config) {
   return Object.hasOwn(PROVIDER_NAME_TABLE, provider) || API_PROVIDERS.has(provider) ? provider : "other";
 }
 
-function providerIdentity(id, preserveCustomLabel) {
-  const [apiCompany, apiTone] = !preserveCustomLabel && API_PROVIDERS.get(id) || [];
-  const displayName = apiCompany || (!preserveCustomLabel && id === "other" ? "Other" : id);
-  return {
-    ...providerName(id, { displayName }),
-    tone: PROVIDER_TONES.get(canonicalProviderId(id)) || apiTone || "other",
-  };
-}
-
-export function providerMark(id, statusTone, statusLabel, { preserveCustomLabel = false } = {}) {
-  const { product, tone } = providerIdentity(id, preserveCustomLabel);
-  return el("span", { class: `provider-mark is-${tone}` },
-    el("span", { "aria-hidden": "true" }, (product || id).slice(0, 1).toUpperCase()),
-    statusLabel ? el("span", {
-      class: "provider-mark-status", role: "img", "aria-label": statusLabel, title: statusLabel,
-    }, dot(statusTone)) : null);
-}
-
-export function providerPanelHead(id, countLabel, {
-  toggleProps = null, chevron = null, statusTone, statusLabel, before, after,
-} = {}) {
-  const preserveCustomLabel = Boolean(toggleProps);
-  const { product, vendor } = providerIdentity(id, preserveCustomLabel);
-  const content = [
-    chevron,
-    providerMark(id, statusTone, statusLabel, { preserveCustomLabel }),
+export function providerPanelHead(id, countLabel) {
+  const [apiCompany, apiTone] = API_PROVIDERS.get(id) || [];
+  const { product, vendor } = providerName(id, { displayName: apiCompany || (id === "other" ? "Other" : id) });
+  const tone = PROVIDER_TONES.get(canonicalProviderId(id)) || apiTone || "other";
+  const label = vendor ? `${product} (${vendor})` : product;
+  const head = el("div", { class: "family-head" },
+    el("span", { class: `provider-mark is-${tone}`, "aria-hidden": "true" }, product.slice(0, 1).toUpperCase()),
     el("span", { class: "provider-title" },
       el("span", { class: "family-name" }, product),
       vendor ? el("span", { class: "provider-vendor" }, vendor) : null),
-    el("span", { class: "family-counts" }, countLabel),
-  ];
-  const toggle = toggleProps ? el("button", { type: "button", class: "family-toggle", ...toggleProps }, content) : null;
-  const label = vendor ? `${product} (${vendor})` : product;
-  return { head: el("div", { class: "family-head" }, before, toggle || content, after), label, toggle };
+    el("span", { class: "family-counts" }, countLabel));
+  return { head, label };
 }
 
 export function groupProviderItems(items, resolveProvider, config) {

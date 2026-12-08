@@ -6,7 +6,8 @@ import { errorLine } from "../../components/states.js";
 import { trainingRiskLabel, timeLabel } from "../../core/format.js";
 import { createDirtyTracker, createSettingsDisclosure, openPeek, updatePeekBadge } from "../../components/peek.js";
 import { cliVersionLabel } from "../../components/provider-badges.js";
-import { providersHash, connectionAuthBadge } from "../../components/provider-connections.js";
+import { connectionAuthBadge, CONNECTION_AUTH_LABELS } from "../../components/provider-connections.js";
+import { providerName } from "../../components/provider-names.js";
 import { NEW_CONNECTION } from "./helpers.js";
 import { renderQuotaRows } from "../../components/provider-quota.js";
 import { connectionForm } from "./connection-form.js";
@@ -69,12 +70,9 @@ function statusDetails(conn, setSecretNames) {
 }
 
 /** 接続の詳細を開く。戻り値の `update` は、入力中のフォームを保ったまま状態表示だけを差し替える。 */
-export function openConnectionPeek(connections, selectedConnId, secretNames, setSecretNames, refresh, filterState) {
-  if (selectedConnId === null) return;
-  const backHash = providersHash(filterState);
-  const onClose = () => { location.hash = backHash; };
+export function openConnectionPeek(mount, connections, selectedConnId, { providerId, displayName, secretNames, setSecretNames, refresh, backHash }) {
   const isNew = selectedConnId === NEW_CONNECTION;
-  const conn = isNew ? null : connections.find((c) => c.id === selectedConnId);
+  const conn = isNew ? null : connections.find((c) => c.id === selectedConnId && c.providerId === providerId);
   if (!isNew && !conn) {
     openPeek({
       titleMono: true,
@@ -83,7 +81,7 @@ export function openConnectionPeek(connections, selectedConnId, secretNames, set
       body: el("div", { class: "stack" },
         errorLine(`Connection "${selectedConnId}" was not found.`),
         el("a", { href: backHash }, "Back to providers")),
-      onClose,
+      mount,
     });
     return;
   }
@@ -91,8 +89,8 @@ export function openConnectionPeek(connections, selectedConnId, secretNames, set
   const formTracker = createDirtyTracker();
   let settingsDisclosure = null;
   const form = connectionForm(conn, isNew, secretNames, connections, refresh, formTracker, {
-    defaultProvider: filterState.defaultProvider || "",
-    filterState,
+    defaultProvider: providerId,
+    backHash,
     onError: () => {
       if (settingsDisclosure) settingsDisclosure.open();
     },
@@ -138,10 +136,10 @@ export function openConnectionPeek(connections, selectedConnId, secretNames, set
   openPeek({
     titleMono: true,
     title: isNew ? "New connection" : conn.id,
-    subtitle: isNew ? "Account login, API key secret, or custom endpoint" : `${conn.provider} · ${conn.kind}`,
+    subtitle: isNew ? "Account login, API key secret, or custom endpoint" : `${providerName(providerId, { displayName }).product} · ${CONNECTION_AUTH_LABELS[conn.kind] || conn.kind}`,
     badge: headerBadge,
     body: sections,
-    onClose,
+    mount,
     isDirty: () => formTracker.isDirty(),
     onDispose: () => auth?.teardown(),
   });

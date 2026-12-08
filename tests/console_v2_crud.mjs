@@ -527,28 +527,28 @@ const context = { config: pollConfig, rest: [], query: new URLSearchParams(), re
 const chip = () => main.all("a").find((item) => item.className === "connection-row")
   .all("span").find((item) => item.className?.includes("state-chip")).textContent;
 try {
-  // Providers: the open peek and its unsaved input survive while rows update in place.
+  // Providers: the inline editor and its unsaved input survive live checks.
   destroyPeek();
   main.replaceChildren();
   responses = [pending, pending, done];
-  globalThis.location = { hash: "#/providers/connection/sub" };
-  let teardown = await renderProviders(main, { ...context, rest: ["connection", "sub"] });
+  globalThis.location = { hash: "#/providers/codex/connection/sub" };
+  let teardown = await renderProviders(main, { ...context, rest: ["codex", "connection", "sub"] });
   assert.deepEqual(reads, [{ cached: true }]);
-  assert.equal(chip(), "Checking…");
-  const panel = document.body.all("aside")[0];
-  assert.match(panel.textContent, /Checking…/);
+  const panel = main.all("aside")[0];
+  assert.equal(panel.getAttribute("role"), "region");
+  const status = panel.all("div").find((item) => item.className === "peek-status");
+  assert.match(status.textContent, /Checking…/);
   const input = panel.all("input")[1];
   input.value = "unsaved";
-  const rowLink = main.all("a").find((item) => item.className === "connection-row");
-  rowLink.focus();
+  input.focus();
+  const initialDetails = status.children[0];
   await poll();
-  assert.equal(main.all("a").find((item) => item.className === "connection-row"), rowLink, "Unchanged responses must not redraw");
+  assert.equal(status.children[0], initialDetails, "Unchanged responses must not redraw");
   await poll();
   assert.equal(timers.size, 0, "Polling must stop when every check is done");
-  assert.equal(chip(), "logged out");
-  assert.equal(document.activeElement, main.all("a").find((item) => item.className === "connection-row"), "Redrawing must keep focus");
-  assert.notEqual(document.activeElement, rowLink);
-  assert.equal(document.body.all("aside")[0], panel);
+  assert.match(status.textContent, /logged out/);
+  assert.equal(document.activeElement, input);
+  assert.equal(main.all("aside")[0], panel);
   assert.equal(panel.all("input")[1], input);
   assert.equal(input.value, "unsaved");
   assert.match(panel.textContent, /logged out/);
@@ -556,17 +556,20 @@ try {
   teardown();
   destroyPeek();
 
-  // Refresh All asks for a background refresh and shows progress until it finishes.
+  // Check all asks for a background refresh and shows progress until it finishes.
   main.replaceChildren();
   reads.length = 0;
   responses = [done];
-  globalThis.location = { hash: "#/providers" };
-  teardown = await renderProviders(main, context);
+  globalThis.location = { hash: "#/providers/codex" };
+  const providerContext = { ...context, rest: ["codex"] };
+  teardown = await renderProviders(main, providerContext);
   assert.equal(timers.size, 0, "Settled connections must not be polled");
   const refreshes = [];
   let finishRefresh;
   api.refreshAllConnections = (options) => { refreshes.push(options); return new Promise((resolve) => { finishRefresh = resolve; }); };
-  const refreshButton = button("Refresh All");
+  const refreshButton = button("Check all");
+  const rowLink = main.all("a").find((item) => item.className === "connection-row");
+  rowLink.focus();
   const clicked = refreshButton.fire("click");
   assert.equal(refreshButton.textContent, "Checking…");
   assert.equal(refreshButton.disabled, true);
@@ -579,7 +582,8 @@ try {
   assert.equal(refreshButton.textContent, "Checking…", "A failed read is retried");
   await poll();
   assert.equal(chip(), "ok");
-  assert.equal(refreshButton.textContent, "Refresh All");
+  assert.equal(refreshButton.textContent, "Check all");
+  assert.equal(document.activeElement, main.all("a").find((item) => item.className === "connection-row"), "Redrawing must keep focus");
   assert.equal(refreshButton.disabled, false);
   assert.equal(timers.size, 0);
   teardown();
@@ -588,7 +592,7 @@ try {
   for (const leave of [(stop) => stop(), () => main.remove()]) {
     main.replaceChildren();
     responses = [pending];
-    teardown = await renderProviders(main, context);
+    teardown = await renderProviders(main, providerContext);
     reads.length = 0;
     const [[id, { callback }]] = timers;
     leave(teardown);
@@ -603,7 +607,7 @@ try {
   // A response that arrives after teardown is ignored.
   main.replaceChildren();
   responses = [pending];
-  teardown = await renderProviders(main, context);
+  teardown = await renderProviders(main, providerContext);
   let answer;
   const settled = api.connections;
   api.connections = () => new Promise((resolve) => { answer = resolve; });
