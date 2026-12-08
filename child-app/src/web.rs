@@ -41,7 +41,7 @@ use access::{Access, bearer_token, random_token, single};
 
 const IDLE: Duration = Duration::from_secs(600);
 const MAX_CONNECTIONS: usize = 16;
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 #[derive(Clone)]
 struct Web {
@@ -216,6 +216,15 @@ fn router(web: Web) -> Router {
                         include_str!("../../assets/console/css/pages/library.css"),
                         include_str!("../../assets/console/css/pages/sources.css"),
                     ),
+                )
+            }),
+        )
+        .route(
+            "/favicon.svg",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    include_str!("../../assets/console/brand/kotoyose.svg"),
                 )
             }),
         )

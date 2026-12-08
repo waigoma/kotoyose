@@ -124,6 +124,28 @@ async fn call_api(
 }
 
 #[tokio::test]
+async fn serves_the_mark_as_favicon_under_a_policy_that_allows_it() {
+    let (access, _, app) = test_router(PathBuf::new());
+    let response = app
+        .oneshot(
+            Request::get("/favicon.svg")
+                .header(header::HOST, &access.host)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/svg+xml");
+    assert!(CSP.contains("img-src 'self'"));
+    assert_eq!(
+        to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        include_str!("../../../assets/console/brand/kotoyose.svg")
+    );
+}
+
+#[tokio::test]
 async fn serves_console_module_without_authorization() {
     let (access, _, app) = test_router(PathBuf::new());
     let response = app
