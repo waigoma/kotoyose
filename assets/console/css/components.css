@@ -1587,4 +1587,4 @@ p.card-body.muted {
 .btn-icon:hover:not(:disabled) { background: var(--raised); color: var(--text); }
 .settings-item-actions .btn:disabled,
 .btn-icon:disabled { opacity: 0.35; }
-.btn-icon.tag-add { width: 20px; height: 20px; font-size: 15px; }
+.btn-icon.tag-add { width: 20px; height: 20px; font-size: 15px; line-height: 1; }
