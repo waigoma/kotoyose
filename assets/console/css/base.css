@@ -170,10 +170,6 @@ a:hover { color: #6fd3c3; }
   flex-direction: column;
   gap: 24px;
 }
-.main--wide {
-  max-width: 1440px;
-}
-
 @media (max-width: 900px) {
   /* One column: the sidebar band keeps its own height and main takes the rest of a short page. */
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
@@ -238,8 +234,10 @@ a:hover { color: #6fd3c3; }
   position: sticky;
   top: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   max-height: 100dvh;
+  overflow-x: hidden;
   overflow-y: auto;
   padding-inline-end: 12px;
   border-inline-end: 1px solid var(--hairline);
@@ -247,12 +245,20 @@ a:hover { color: #6fd3c3; }
 .entity-detail-pane { min-width: 0; }
 .detail-back { display: none; }
 
+@media (min-width: 1600px) {
+  .main { max-width: 1480px; }
+  .entity-split { grid-template-columns: 280px minmax(0, 1120px); }
+}
+.main--wide {
+  max-width: 1440px;
+}
+
 @media (width < 960px) {
   .entity-split { grid-template-columns: minmax(0, 1fr); }
   .entity-list-pane {
     position: static;
     max-height: none;
-    overflow: visible;
+    overflow: clip visible;
     padding-inline-end: 0;
     border: 0;
   }

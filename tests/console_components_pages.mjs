@@ -17,6 +17,7 @@ const { el } = await load("core/dom.js");
 const { entityPage, resetTagViews, SAVED } = await load("components/entity-page.js");
 beforeEach(resetTagViews);
 const { confirmDiscardChanges, destroyPeek, isPeekDirty } = await load("components/peek.js");
+const { pickerButton } = await load("components/settings-parts.js");
 const { NAV_GROUPS, renderSidebar } = await load("components/nav.js");
 const { renderModels } = await load("pages/models/index.js");
 const { renderToolsets } = await load("pages/toolsets/index.js");
@@ -723,6 +724,24 @@ test("split page search filters rows", async () => {
   const main = await mount(renderSplit(), {}, []);
   await type(control("Search Entries", main), "zz");
   assert.match(listPane(main).textContent, /No matches\./);
+});
+
+test("split list titles expose the full name and keep the row tooltip", async () => {
+  const name = "a-very-long-library-entry-name-that-can-overflow-the-list-pane";
+  const main = await mount(renderSplit({ items: { [name]: {} }, row: () => ({ sub: "Entry description" }) }), {}, []);
+  const title = withClass(listPane(main), "row-title")[0];
+  assert.equal(title.textContent, name);
+  assert.equal(title.getAttribute("title"), name);
+  assert.equal(title.parentNode.getAttribute("title"), "Entry description");
+});
+
+test("secret picker tracks the full selected value in its title", () => {
+  const name = "a-very-long-secret-name-that-can-overflow-the-header-row";
+  const button = pickerButton({ label: "Secret", value: "", options: [{ value: name, label: name }], onChange() {} });
+  button.setValue(name);
+  assert.equal(button.getAttribute("title"), name);
+  button.setValue("");
+  assert.equal(button.getAttribute("title"), "");
 });
 
 test("split page renders the editor inside the detail pane", async () => {
