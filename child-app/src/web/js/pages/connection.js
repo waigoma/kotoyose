@@ -1,8 +1,7 @@
 import { text } from '../text.js';
 import { confirmAction, byId, message } from '../view.js';
 import { api, operate } from '../session.js';
-import { activePage, selectPage } from '../nav.js';
-import { enrollmentNeeded, refreshStatus, statusRequest } from '../status.js';
+import { refreshStatus, statusRequest } from '../status.js';
 
 export async function confirmInterruption() {
   const link = await refreshStatus();
@@ -24,9 +23,6 @@ byId('enroll-form').onsubmit = (event) => {
       message('enroll-message', result.message);
       await statusRequest?.catch(() => {});
       await refreshStatus();
-      if (activePage === 'connection' && !enrollmentNeeded) {
-        selectPage('providers');
-      }
     } finally {
       code.value = '';
     }

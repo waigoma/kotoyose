@@ -120,16 +120,6 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 .component-output[open] .component-output-preview { display: none; }
 .component-output-log { max-height: 240px; overflow: auto; }
 
-.child #child-nav > nav, .child .nav-list { flex: 1; display: flex; flex-direction: column; }
-.child .nav-settings { margin-top: auto; padding-top: 16px; }
-.child .sidebar-foot { border-top: 1px solid var(--hairline); padding-top: 8px; }
-.child .connection-link {
-  height: auto;
-  min-height: 34px;
-  padding-block: 6px;
-  font-size: 13px;
-}
-.connection-label { display: grid; min-width: 0; }
 .provider-heading { display: flex; align-items: center; gap: 10px; }
 .provider-heading .card-title { overflow-wrap: anywhere; }
 .provider-card .card-head { align-items: center; }
@@ -233,3 +223,34 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 #enrollment-reason .error-state { color: inherit; padding: 0; }
 #applying-policy .notice { display: contents; }
 #applying-policy .notice-text { font-size: 12px; color: var(--text-3); }
+
+.child .sidebar { height: 100dvh; z-index: 2; }
+.child .sidebar-drawer > nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.child .sidebar-foot { border-top: 1px solid var(--hairline); padding-top: 8px; }
+.child .account-trigger { padding-block: 6px; }
+.child .account-status { display: flex; align-items: center; gap: 6px; }
+.child .account-status .dot { flex: none; }
+.child .account-popup { box-shadow: 0 12px 32px color-mix(in srgb, var(--sidebar), transparent 45%); }
+.child #settings-sidebar-head { display: grid; gap: 8px; }
+.child .sidebar-settings-title { margin-top: 0; }
+.child #settings-nav .nav-section:first-child .nav-section-label { margin-top: 0; }
+.child .settings-head { align-items: flex-start; margin: 0; }
+.child .settings-head:has(#policy-actions:not([hidden])) {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--page);
+  margin-top: -12px;
+  padding-block: 12px;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+.child #policy-actions { flex: none; align-items: center; flex-wrap: nowrap; }
+.child #policy-unsaved { color: var(--warning); }
+.child #account-version:empty { display: none; }
+
+@media (max-width: 900px) {
+  .child .sidebar { height: auto; }
+  .child .sidebar.is-menu-open .sidebar-drawer { overflow: visible; }
+  .child .account-popup { position: static; }
+  .child .settings-head:has(#policy-actions:not([hidden])) { top: 57px; }
+}

@@ -1,5 +1,5 @@
 import { text } from './text.js';
-import { bindNavigation } from './nav.js';
+import { bindNavigation, isPolicyPage } from './nav.js';
 import { operate, startSession } from './session.js';
 import { stopHeartbeat, updateHeartbeat } from './status.js';
 import { loadHostMcp, loadPolicy, observePolicy, isPolicyDirty, discardPolicyEdits } from './pages/workspace.js';
@@ -9,18 +9,16 @@ import { bindProviders, enterProviders, updateProviderPolicyControls } from './p
 for (const element of document.querySelectorAll('[data-text]')) element.textContent = text[element.dataset.text];
 for (const element of document.querySelectorAll('[data-aria]')) element.setAttribute('aria-label', text[element.dataset.aria]);
 
-bindNavigation((page, changed) => {
+bindNavigation((page, changed, previousPage) => {
   renderHandoff();
   updateHeartbeat();
-  if (page === 'workspace') {
-    if (!isPolicyDirty()) operate('policy-message', null, loadPolicy);
-    operate('host-mcp-message', null, loadHostMcp);
-  }
+  if (isPolicyPage(page) && !isPolicyPage(previousPage)) operate('policy-message', null, loadPolicy);
+  if (page === 'settings/mcp' && changed) operate('host-mcp-message', null, loadHostMcp);
   if (page === 'providers' && changed) enterProviders();
-  if (page === 'settings') {
-    operate('idle-message', null, loadSettings);
+  if (changed && (page === 'settings/startup' || page === 'settings/logs')) {
+    operate(page === 'settings/logs' ? 'logs-message' : 'idle-message', null, loadSettings);
   }
-}, (page) => page === 'workspace' && isPolicyDirty() && discardPolicyEdits());
+}, (page, nextPage) => isPolicyPage(page) && !isPolicyPage(nextPage) && isPolicyDirty() && discardPolicyEdits());
 bindProviders();
 
 observePolicy(updateProviderPolicyControls);

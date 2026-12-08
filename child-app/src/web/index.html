@@ -17,21 +17,62 @@
         <button type="button" class="btn btn-sm nav-toggle" id="menu" aria-expanded="false" aria-controls="child-nav" data-text="menu"></button>
       </div>
       <div class="sidebar-drawer" id="child-nav">
-        <nav data-aria="settingsNavigation">
+        <nav id="main-nav" data-aria="mainNavigation">
           <ul class="nav-list">
-            <li><button type="button" class="nav-link" data-page="providers" data-text="providers"></button></li>
-            <li><button type="button" class="nav-link" data-page="workspace" data-text="workspace"></button></li>
-            <li class="nav-settings"><button type="button" class="nav-link" data-page="settings" data-text="settings"></button></li>
+            <li><button type="button" class="nav-link" data-page="overview" aria-current="page" data-text="overview"></button></li>
+            <li><button type="button" class="nav-link" data-page="providers"><span data-text="providers"></span><span id="provider-attention-count" class="nav-count" hidden></span></button></li>
           </ul>
         </nav>
-        <div class="sidebar-foot">
-          <button type="button" class="nav-link connection-link" id="connection-link" data-page="connection" aria-controls="connection" aria-current="page">
-            <span class="dot" id="connection-dot" aria-hidden="true"></span>
-            <span class="connection-label">
-              <span id="connection-state" data-text="loading"></span>
-              <span class="sidebar-user" id="connection-address" hidden></span>
+        <div class="sidebar-bar" id="settings-sidebar-head" hidden>
+          <button type="button" class="nav-link" id="settings-back" data-text="settingsBack"></button>
+          <div class="sidebar-settings-title" data-text="settings"></div>
+        </div>
+        <nav id="settings-nav" data-aria="settingsNavigation" hidden>
+          <div class="nav-section">
+            <div class="nav-section-label" data-text="general"></div>
+            <ul class="nav-list is-grouped">
+              <li><button type="button" class="nav-link" data-page="settings/connection" data-text="connection"></button></li>
+              <li><button type="button" class="nav-link" data-page="settings/updates" data-text="updates"></button></li>
+              <li><button type="button" class="nav-link" data-page="settings/startup" data-text="startup"></button></li>
+            </ul>
+          </div>
+          <div class="nav-section">
+            <div class="nav-section-label" data-text="runningTurns"></div>
+            <ul class="nav-list is-grouped">
+              <li><button type="button" class="nav-link" data-page="settings/sandbox" data-text="sandbox"></button></li>
+              <li><button type="button" class="nav-link" data-page="settings/folders" data-text="folders"></button></li>
+              <li><button type="button" class="nav-link" data-page="settings/local-llms" data-text="localLlms"></button></li>
+              <li><button type="button" class="nav-link" data-page="settings/mcp" data-text="mcpServers"></button></li>
+              <li><button type="button" class="nav-link" data-page="settings/session-history" data-text="sessionHistory"></button></li>
+            </ul>
+          </div>
+          <div class="nav-section">
+            <div class="nav-section-label" data-text="troubleshoot"></div>
+            <ul class="nav-list is-grouped">
+              <li><button type="button" class="nav-link" data-page="settings/logs" data-text="logs"></button></li>
+            </ul>
+          </div>
+        </nav>
+        <div class="sidebar-foot account-menu" id="account-controls">
+          <button type="button" class="nav-link account-trigger" id="account-button" aria-expanded="false" aria-controls="account-menu">
+            <span class="account-tile" id="account-tile" aria-hidden="true"></span>
+            <span class="account-identity">
+              <span id="account-name" data-text="notEnrolled"></span>
+              <span class="account-status small muted">
+                <span class="dot" id="connection-dot" aria-hidden="true"></span>
+                <span id="connection-state" data-text="loading"></span>
+              </span>
             </span>
           </button>
+          <div class="account-popup" id="account-menu" role="group" data-aria="accountMenu" hidden>
+            <div class="account-heading">
+              <div id="account-menu-name" data-text="notEnrolled"></div>
+              <div class="small muted" id="account-version"></div>
+            </div>
+            <button type="button" class="nav-link" id="menu-settings" data-text="settings"></button>
+            <button type="button" class="nav-link account-update" id="menu-restart-update" data-text="restartToUpdate" hidden></button>
+            <button type="button" class="nav-link" id="menu-stop" data-text="stopApp"></button>
+          </div>
         </div>
       </div>
     </aside>
@@ -39,9 +80,10 @@
     <main class="main">
       <p id="closed" class="card card-body" role="alert" hidden data-text="sessionClosed"></p>
       <p id="update-handoff" class="card card-body" role="status" hidden></p>
-      <section id="connection" class="page">
+      <p id="action-message" role="status"></p>
+      <section id="overview" class="page">
         <header class="page-head">
-          <h1 class="page-title" data-text="connectionDetails"></h1>
+          <h1 class="page-title" data-text="overview"></h1>
           <button type="button" class="btn btn-sm" id="refresh-status" hidden data-text="refresh"></button>
         </header>
         <article id="connection-card" class="card card-body form" hidden>
@@ -94,155 +136,166 @@
         <p id="declaration-message" role="status"></p>
       </section>
 
-      <section id="workspace" class="page" hidden>
-        <header class="page-head">
-          <h1 class="page-title" data-text="workspace"></h1>
-          <button type="button" class="btn btn-sm" id="reload-policy" data-text="reload"></button>
-        </header>
-        <p id="policy-load-error" role="status"></p>
-        <p id="policy-warnings" role="status" class="hint"></p>
-        <form id="policy-form" class="form" autocomplete="off">
-          <fieldset class="form" id="policy-inputs" disabled>
-            <section class="card" aria-labelledby="roots-title">
-              <div class="card-head"><h2 class="card-title" id="roots-title" data-text="workspaceFolders"></h2></div>
-              <div class="card-body form">
-                <div id="roots" class="form"></div>
-              </div>
-            </section>
-
-            <div class="card card-body sandbox-card">
-              <label class="field">
-                <span class="field-label" data-text="codexSandbox"></span>
-                <select id="codex-sandbox" class="input">
-                  <option value="read-only" data-text="sandboxRead"></option>
-                  <option value="workspace-write" selected data-text="sandboxWrite"></option>
-                  <option value="danger-full-access" data-text="sandboxFull"></option>
-                </select>
-              </label>
-            </div>
-
-            <section class="card" aria-labelledby="local-llm-title">
-              <div class="card-head"><h2 class="card-title" id="local-llm-title" data-text="localLlms"></h2></div>
-              <div class="card-body form">
-                <div id="local-llm" class="form"></div>
-                <p class="hint empty-state" data-text="noLocalLlms"></p>
-                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-local-llm" data-text="addLocalLlm"></button></div>
-              </div>
-            </section>
-
-            <section class="card sandbox-card" aria-labelledby="session-import-title">
-              <div class="card-head"><h2 class="card-title" id="session-import-title" data-text="sessionImport"></h2></div>
-              <div class="card-body form">
-                <p class="hint" data-text="sessionImportHint"></p>
-                <div id="session-import-sources" class="session-import-sources"></div>
-                <label class="field">
-                  <span class="field-label" data-text="sessionImportOriginHint"></span>
-                  <select id="session-import-origin-hint" class="input">
-                    <option value="" data-text="originHintUnset"></option>
-                    <option value="personal" data-text="originHintPersonal"></option>
-                    <option value="work" data-text="originHintWork"></option>
-                  </select>
-                </label>
-              </div>
-            </section>
-
-            <details class="card">
-              <summary class="card-head card-title" data-text="mcp"></summary>
-              <div class="card-body form">
-                <div id="mcp" class="form"></div>
-                <p class="hint empty-state" data-text="noMcp"></p>
-                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-mcp" data-text="addMcp"></button></div>
-              </div>
-            </details>
-
-            <div class="form-actions">
-              <button class="btn btn-primary" data-text="savePolicy"></button>
-              <p class="hint" data-text="policyHint"></p>
-            </div>
-          </fieldset>
-        </form>
-        <p id="policy-message" role="status"></p>
-        <section class="card" id="host-mcp-card" aria-labelledby="host-mcp-title" hidden>
-          <div class="card-head"><h2 class="card-title" id="host-mcp-title" data-text="hostMcpTitle"></h2></div>
-          <div class="card-body form">
-            <p class="hint" data-text="hostMcpScope"></p>
-            <div id="host-mcp-offers" class="form"></div>
-            <p id="host-mcp-message" role="status"></p>
-          </div>
-        </section>
-      </section>
-
       <section id="settings" class="page" hidden>
-        <header class="page-head"><h1 class="page-title" data-text="settings"></h1></header>
-        <section id="update-card" class="card" hidden>
-          <div class="card-head"><h2 class="card-title" data-text="appUpdate"></h2></div>
-          <div class="card-body form">
-            <p id="update-offer"></p>
-            <progress id="update-progress" data-aria="appUpdate" hidden></progress>
-            <p id="update-state" class="hint" role="status"></p>
-            <label class="check" id="update-defer-field" hidden>
-              <input id="update-defer" type="checkbox"><span data-text="updateDefer"></span>
-            </label>
-            <div class="actions">
-              <button type="button" class="btn btn-primary" id="update-start" data-text="update" hidden></button>
-              <button type="button" class="btn" id="update-interrupt" data-text="updateInterrupt" hidden></button>
-            </div>
-            <p id="update-error" role="status"></p>
-            <p id="update-message" role="status"></p>
+        <header class="page-head settings-head">
+          <div>
+            <h1 class="page-title" id="settings-title"></h1>
+            <p class="page-sub" id="settings-lead"></p>
           </div>
+          <div class="actions" id="policy-actions" hidden>
+            <span id="policy-unsaved" class="small" data-text="unsaved" role="status" hidden></span>
+            <button type="submit" form="policy-form" id="save-policy" class="btn btn-primary" data-text="save" disabled></button>
+          </div>
+        </header>
+        <section data-section="settings/connection" class="form" hidden>
+          <article id="settings-connection-card" class="card card-body form" hidden>
+            <h2 id="settings-connection-summary" class="card-title"></h2>
+            <p id="settings-versions" class="row-sub"></p>
+            <p id="settings-connection-error" class="exception" hidden></p>
+          </article>
+          <p id="settings-enrollment-hint" class="hint" data-text="enrollmentOverview" hidden></p>
+          <details id="re-enroll" class="card" hidden>
+            <summary class="card-head card-title" data-text="enrollAgain"></summary>
+            <div id="settings-enrollment" class="card-body"></div>
+          </details>
         </section>
-
-        <form id="idle-form" class="card" autocomplete="off">
-          <div class="card-head"><h2 class="card-title" data-text="runnerIdle"></h2></div>
-          <fieldset id="idle-inputs" class="card-body form" disabled>
-            <label class="field">
-              <span class="field-label" data-text="idleSeconds"></span>
-              <input id="idle" class="input input-mono" type="number" min="0" max="4294967295" step="1" required>
-            </label>
-            <p class="hint" data-text="idleHint"></p>
-            <div class="form-actions"><button class="btn btn-primary" data-text="saveIdle"></button></div>
-            <p id="idle-message" role="status"></p>
-          </fieldset>
-        </form>
-
-        <details id="autostart-form" class="card" hidden>
-          <summary class="card-head card-title" data-text="autostart"></summary>
-          <div class="card-body form">
-            <label class="check"><input id="autostart" type="checkbox"><span data-text="startAtSignIn"></span></label>
-            <p class="hint" data-text="autostartHint"></p>
-            <p id="autostart-message" role="status"></p>
-          </div>
-        </details>
-
-        <details id="app-controls" class="card">
-          <summary class="card-head card-title" data-text="appControls"></summary>
-          <div class="card-body form">
-            <p id="interrupt-hint" class="hint"></p>
-            <div class="actions">
-              <button type="button" class="btn" id="restart" data-text="restart" hidden></button>
-              <button type="button" class="btn" id="stop" data-text="stop"></button>
+        <section data-section="settings/updates" class="form" hidden>
+          <section id="update-card" class="card" hidden>
+            <div class="card-head"><h2 class="card-title" data-text="appUpdate"></h2></div>
+            <div class="card-body form">
+              <p id="update-offer"></p>
+              <progress id="update-progress" data-aria="appUpdate" hidden></progress>
+              <p id="update-state" class="hint" role="status"></p>
+              <label class="check" id="update-defer-field" hidden>
+                <input id="update-defer" type="checkbox"><span data-text="updateDefer"></span>
+              </label>
+              <div class="actions">
+                <button type="button" class="btn btn-primary" id="update-start" data-text="update" hidden></button>
+                <button type="button" class="btn" id="update-interrupt" data-text="updateInterrupt" hidden></button>
+              </div>
+              <p id="update-error" role="status"></p>
+              <p id="update-message" role="status"></p>
             </div>
-            <p id="action-message" role="status"></p>
-          </div>
-        </details>
+          </section>
+        </section>
+        <section data-section="settings/startup" class="form" hidden>
+          <form id="idle-form" class="card" autocomplete="off">
+            <div class="card-head"><h2 class="card-title" data-text="runnerIdle"></h2></div>
+            <fieldset id="idle-inputs" class="card-body form" disabled>
+              <label class="field">
+                <span class="field-label" data-text="idleSeconds"></span>
+                <input id="idle" class="input input-mono" type="number" min="0" max="4294967295" step="1" required>
+              </label>
+              <p class="hint" data-text="idleHint"></p>
+              <div class="form-actions"><button class="btn btn-primary" data-text="saveIdle"></button></div>
+              <p id="idle-message" role="status"></p>
+            </fieldset>
+          </form>
 
-        <details id="log-panel" class="card">
-          <summary class="card-head card-title" data-text="recentLogs"></summary>
-          <div class="card-body form">
-            <div class="actions">
-              <button type="button" class="btn btn-sm" id="open-logs" hidden data-text="openLogFolder"></button>
-              <button type="button" class="btn btn-sm" id="refresh-logs" data-text="refresh"></button>
+          <details id="autostart-form" class="card" open hidden>
+            <summary class="card-head card-title" data-text="autostart"></summary>
+            <div class="card-body form">
+              <label class="check"><input id="autostart" type="checkbox"><span data-text="startAtSignIn"></span></label>
+              <p class="hint" data-text="autostartHint"></p>
+              <p id="autostart-message" role="status"></p>
             </div>
-            <p id="repair-log-hint" class="hint" data-text="repairLogHint" hidden></p>
-            <p id="logs-empty" class="hint" data-text="loading"></p>
-            <pre id="logs" hidden></pre>
-            <p id="logs-message" role="status"></p>
+          </details>
+        </section>
+        <section data-section="settings/logs" class="form" hidden>
+          <details id="log-panel" class="card">
+            <summary class="card-head card-title" data-text="recentLogs"></summary>
+            <div class="card-body form">
+              <div class="actions">
+                <button type="button" class="btn btn-sm" id="open-logs" hidden data-text="openLogFolder"></button>
+                <button type="button" class="btn btn-sm" id="refresh-logs" data-text="refresh"></button>
+              </div>
+              <p id="repair-log-hint" class="hint" data-text="repairLogHint" hidden></p>
+              <p id="logs-empty" class="hint" data-text="loading"></p>
+              <pre id="logs" hidden></pre>
+              <p id="logs-message" role="status"></p>
+            </div>
+          </details>
+        </section>
+        <div class="form" id="policy-panel" hidden>
+          <p id="policy-load-error" role="status"></p>
+          <p id="policy-warnings" role="status" class="hint"></p>
+          <form id="policy-form" class="form" autocomplete="off" novalidate>
+            <fieldset class="form" id="policy-inputs" disabled>
+              <section data-section="settings/sandbox" class="form" hidden>
+                <div class="card card-body sandbox-card">
+                  <label class="field">
+                    <span class="field-label" data-text="codexSandbox"></span>
+                    <select id="codex-sandbox" class="input">
+                      <option value="read-only" data-text="sandboxRead"></option>
+                      <option value="workspace-write" selected data-text="sandboxWrite"></option>
+                      <option value="danger-full-access" data-text="sandboxFull"></option>
+                    </select>
+                  </label>
+                </div>
+              </section>
+              <section data-section="settings/folders" class="form" hidden>
+                <section class="card" aria-labelledby="roots-title">
+                  <div class="card-head"><h2 class="card-title" id="roots-title" data-text="workspaceFolders"></h2></div>
+                  <div class="card-body form">
+                    <div id="roots" class="form"></div>
+                  </div>
+                </section>
+              </section>
+              <section data-section="settings/local-llms" class="form" hidden>
+                <section class="card" aria-labelledby="local-llm-title">
+                  <div class="card-head"><h2 class="card-title" id="local-llm-title" data-text="localLlms"></h2></div>
+                  <div class="card-body form">
+                    <div id="local-llm" class="form"></div>
+                    <p class="hint empty-state" data-text="noLocalLlms"></p>
+                    <div class="form-actions"><button type="button" class="btn btn-sm" id="add-local-llm" data-text="addLocalLlm"></button></div>
+                  </div>
+                </section>
+              </section>
+              <section data-section="settings/mcp" class="form" hidden>
+                <section class="card" aria-labelledby="local-mcp-title">
+                  <div class="card-head"><h2 id="local-mcp-title" class="card-title" data-text="localMcp"></h2></div>
+                  <div class="card-body form">
+                    <div id="mcp" class="form"></div>
+                    <p class="hint empty-state" data-text="noMcp"></p>
+                    <div class="form-actions"><button type="button" class="btn btn-sm" id="add-mcp" data-text="addMcp"></button></div>
+                  </div>
+                </section>
+              </section>
+              <section data-section="settings/session-history" class="form" hidden>
+                <section class="card sandbox-card" aria-labelledby="session-import-title">
+                  <div class="card-head"><h2 class="card-title" id="session-import-title" data-text="sessionImport"></h2></div>
+                  <div class="card-body form">
+                    <p class="hint" data-text="sessionImportHint"></p>
+                    <div id="session-import-sources" class="session-import-sources"></div>
+                    <label class="field">
+                      <span class="field-label" data-text="sessionImportOriginHint"></span>
+                      <select id="session-import-origin-hint" class="input">
+                        <option value="" data-text="originHintUnset"></option>
+                        <option value="personal" data-text="originHintPersonal"></option>
+                        <option value="work" data-text="originHintWork"></option>
+                      </select>
+                    </label>
+                  </div>
+                </section>
+              </section>
+            </fieldset>
+          </form>
+          <div class="actions">
+            <button type="button" class="btn btn-sm" id="reload-policy" data-text="reload"></button>
+            <p class="hint" data-text="policyHint"></p>
           </div>
-        </details>
-        <details id="re-enroll" class="card" hidden>
-          <summary class="card-head card-title" data-text="enrollAgain"></summary>
-          <div id="settings-enrollment" class="card-body"></div>
-        </details>
+          <p id="policy-message" role="status"></p>
+          <div data-section="settings/mcp" hidden>
+            <section class="card" id="host-mcp-card" aria-labelledby="host-mcp-title" hidden>
+              <div class="card-head"><h2 class="card-title" id="host-mcp-title" data-text="hostMcpTitle"></h2></div>
+              <div class="card-body form">
+                <p class="hint" data-text="hostMcpScope"></p>
+                <div id="host-mcp-offers" class="form"></div>
+                <p id="host-mcp-message" role="status"></p>
+              </div>
+            </section>
+          </div>
+        </div>
       </section>
     </main>
   </div>

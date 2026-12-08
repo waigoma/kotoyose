@@ -1,6 +1,7 @@
 import { text } from '../text.js';
 import { byId, button, confirmAction, field, message } from '../view.js';
 import { api, closed, operate } from '../session.js';
+import { activePage, selectPage } from '../nav.js';
 import { card } from '../console/components/card.js';
 import { kvEditor } from '../console/components/kv-editor.js';
 import { listEditor } from '../console/components/list-editor.js';
@@ -20,8 +21,8 @@ const policyEdits = (() => {
   let dirty = false;
   return {
     isDirty: () => dirty,
-    markDirty: () => { dirty = true; },
-    markClean: () => { dirty = false; },
+    markDirty: () => { dirty = true; renderPolicyActions(); },
+    markClean: () => { dirty = false; renderPolicyActions(); },
   };
 })();
 export const isPolicyDirty = policyEdits.isDirty;
@@ -48,6 +49,11 @@ export let policyBusy = false;
 export let savedPolicy;
 export let policyError;
 export let availableAdapters = [];
+
+function renderPolicyActions() {
+  byId('policy-unsaved').hidden = !isPolicyDirty();
+  byId('save-policy').disabled = closed || policyBusy || !revision || (!isPolicyDirty() && !policyError);
+}
 
 function listRow(container, fields, className = 'input-row') {
   const row = document.createElement('div');
@@ -97,6 +103,7 @@ export async function editPolicy(task) {
   policyBusy = true;
   byId('policy-inputs').disabled = true;
   byId('reload-policy').disabled = true;
+  renderPolicyActions();
   onPolicyChange();
   try {
     await task();
@@ -105,6 +112,7 @@ export async function editPolicy(task) {
     if (!closed) {
       byId('policy-inputs').disabled = !revision;
       byId('reload-policy').disabled = false;
+      renderPolicyActions();
       onPolicyChange();
     }
   }
@@ -155,6 +163,7 @@ function renderSessionImportSources(selected) {
 export async function loadPolicy() {
   await editPolicy(async () => {
     const result = await api('policy');
+    if (closed) return;
     savedPolicy = result.policy;
     availableAdapters = result.available_adapters;
     renderPolicy(savedPolicy);
@@ -221,8 +230,9 @@ export async function savePolicy(policy) {
 
 export async function loadHostMcp() {
   const { enabled, catalog, approved } = await api('host-mcp');
-  if (closed || !enabled) return;
-  byId('host-mcp-card').hidden = false;
+  if (closed) return;
+  byId('host-mcp-card').hidden = !enabled;
+  if (!enabled) return;
   const offers = byId('host-mcp-offers');
   offers.replaceChildren();
   if (catalog.offers.length === 0) {
@@ -263,17 +273,12 @@ export async function loadHostMcp() {
 byId('reload-policy').onclick = async () => {
   if (!isPolicyDirty() || await confirmPolicyDiscard()) {
     operate('policy-message', null, loadPolicy);
-    operate('host-mcp-message', null, loadHostMcp);
+    if (activePage === 'settings/mcp') operate('host-mcp-message', null, loadHostMcp);
   }
 };
 
 byId('policy-form').addEventListener('input', policyEdits.markDirty);
 byId('policy-form').addEventListener('change', policyEdits.markDirty);
-byId('policy-form').addEventListener('invalid', (event) => {
-  for (let parent = event.target.parentElement; parent; parent = parent.parentElement) {
-    if (parent.tagName === 'DETAILS') parent.open = true;
-  }
-}, true);
 byId('add-mcp').onclick = () => {
   addMcp().focus();
   policyEdits.markDirty();
@@ -283,9 +288,17 @@ byId('add-local-llm').onclick = () => {
   policyEdits.markDirty();
 };
 
-byId('policy-form').onsubmit = (event) => {
+byId('policy-form').onsubmit = async (event) => {
   event.preventDefault();
-  operate('policy-message', null, () => editPolicy(async () => {
+  if (closed || policyBusy || !revision) return;
+  const invalid = Array.from(byId('policy-form').elements).find((control) => control.willValidate && !control.validity.valid);
+  if (invalid) {
+    // Controls in other sections still belong to this form. Reveal the first error before focusing it.
+    await selectPage(invalid.closest('[data-section]').dataset.section);
+    if (!closed) invalid.reportValidity();
+    return;
+  }
+  return operate('policy-message', null, () => editPolicy(async () => {
     await savePolicy(readPolicy());
     policyEdits.markClean();
     message('policy-message', text.policySaved);

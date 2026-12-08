@@ -41,8 +41,11 @@ export function closeSession() {
   remember('');
   closed = true;
   document.dispatchEvent(new Event('child-session-closed'));
-  document.querySelectorAll('main button, main input, main select, main textarea').forEach((control) => {
+  document.querySelectorAll('aside button, main button, main input, main select, main textarea, main fieldset').forEach((control) => {
     control.disabled = true;
+  });
+  document.querySelectorAll('main a, main summary').forEach((control) => {
+    control.inert = true;
   });
 }
 

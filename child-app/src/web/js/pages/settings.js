@@ -4,6 +4,7 @@ import { api, closeSession, closed, operate, request } from '../session.js';
 import { activePage } from '../nav.js';
 import { refreshStatus } from '../status.js';
 import { confirmInterruption } from './connection.js';
+import { isPolicyDirty } from './workspace.js';
 
 let settingsRevision;
 let idleBusy = false;
@@ -12,7 +13,6 @@ let appUpdateRequestPending = false;
 let appUpdateView;
 let appUpdateStream;
 let appUpdateSupported;
-let appRestartNeeded;
 let appUpdateWork = 0;
 
 function updating(phase) {
@@ -23,7 +23,7 @@ function renderUpdate(update) {
   const { offer, phase, received, error, retry_after: retryAfter, expected_shutdown: handoff } = update ?? {};
   const newHandoff = handoff && !appUpdateView?.expected_shutdown;
   appUpdateView = update;
-  byId('update-card').hidden = appUpdateSupported !== false && !offer && !error && !updating(phase);
+  byId('update-card').hidden = false;
   show('update-offer', offer ? text.updateAvailable(offer) : null);
   const canStart = !!offer && appUpdateSupported && phase === 'idle';
   byId('update-start').hidden = !canStart;
@@ -47,14 +47,14 @@ function renderUpdate(update) {
     deferred: text.updateDeferred,
     installing: handoffMessage ?? text.updateInstalling(offer?.version ?? ''),
   };
+  const updateStatus = next[phase] ?? (offer || error ? null : text.noUpdate);
   show('update-state', appUpdateSupported === false ? text.updateManual :
-    (canStart && retryAfter ? text.updateRetry(retryAfter) : (next[phase] ?? null)));
-  show('update-handoff', activePage === 'settings' ? null : handoffMessage);
+    (canStart && retryAfter ? text.updateRetry(retryAfter) : updateStatus));
+  show('update-handoff', activePage === 'settings/updates' ? null : handoffMessage);
   message('update-error', text.updateError(error), !!error);
-  const restart = byId('restart');
-  const restartNeeded = phase === 'deferred' || (!updating(phase) && appRestartNeeded);
-  if (restartNeeded && restart.hidden) byId('app-controls').open = true;
-  restart.hidden = !restartNeeded;
+  const restart = byId('menu-restart-update');
+  if (phase !== 'deferred' && document.activeElement === restart) byId('account-button').focus();
+  restart.hidden = phase !== 'deferred';
   if (newHandoff) void api('update', { action: 'acknowledge' }).catch(() => {});
 }
 
@@ -79,13 +79,12 @@ export function isExpectedShutdown() {
 }
 
 export function renderHandoff() {
-  show('update-handoff', activePage !== 'settings' && isExpectedShutdown()
+  show('update-handoff', activePage !== 'settings/updates' && isExpectedShutdown()
     ? text.updateHandoff(appUpdateView.offer.version) : null);
 }
 
-export function renderAppUpdate(update, canUpdate, restartNeeded, work) {
+export function renderAppUpdate(update, canUpdate, work) {
   appUpdateSupported = canUpdate;
-  appRestartNeeded = restartNeeded && update?.phase !== 'deferred';
   appUpdateWork = work;
   if (appUpdateStream || (isExpectedShutdown() && !update?.error)) {
     renderUpdate(appUpdateView);
@@ -181,15 +180,17 @@ byId('update-interrupt').onclick = (event) => operate('update-message', event.cu
   await api('update', { action: 'interrupt' });
 });
 
-for (const id of ['restart', 'stop']) {
-  byId(id).onclick = (event) => operate('action-message', event.currentTarget, async () => {
+function appAction(restart, button) {
+  return operate('action-message', button, async () => {
+    if (isPolicyDirty() && !await confirmAction(text.discardPolicyBeforeExit)) return;
     const interrupt = await confirmInterruption();
-    if (interrupt === null) return;
-    const appliesUpdate = id === 'restart' && appUpdateView?.phase === 'deferred';
-    const result = await api('action', { restart: id === 'restart', interrupt });
+    if (interrupt === null || (restart && appUpdateView?.phase !== 'deferred')) return;
+    const result = await api('action', { restart, interrupt });
     message('action-message', result.message);
-    if (appliesUpdate) watchUpdate();
+    if (restart) watchUpdate();
     else closeSession();
   });
 }
 
+byId('menu-restart-update').onclick = (event) => appAction(true, event.currentTarget);
+byId('menu-stop').onclick = (event) => appAction(false, event.currentTarget);

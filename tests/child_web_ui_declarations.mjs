@@ -139,7 +139,8 @@ test('host declarations render only the validated preview for this machine', asy
     }
     assert.fail(path);
   });
-  for (let attempt = 0; attempt < 6; attempt += 1) await flush();
+  await ui.showProviders();
+  await flush();
   const texts = [];
   const walk = (node) => {
     if (!node || typeof node !== 'object') return;
@@ -207,6 +208,7 @@ test('an approved declaration can retry installation and open its device login',
     assert.equal(path, '/api/login/grok-build');
     return [200, { state: 'running', url: 'https://auth.x.ai/device', device_code: 'ABCD-1234' }];
   });
+  await ui.showProviders();
   await flush();
   const cards = () => ui.elements.get('component-rows').all('article');
   const card = () => cards()[0];
@@ -260,6 +262,7 @@ for (const maximum of ['write', 'mcp']) test(`a ${maximum} declaration offers ex
     approvedCapability = body.capability;
     return [200, {}];
   });
+  await ui.showProviders();
   await flush();
   const card = () => ui.elements.get('component-rows').all('article')[0];
   const click = (label) => findButton(card(), label).fire('click');
@@ -312,6 +315,7 @@ test(`Windows unrestricted approval for ${name} needs a server warning and a fre
     if (approvals.length === 1) return [409, { error: 'Review the warning again.' }];
     return [200, {}];
   });
+  await ui.showProviders();
   await flush();
   const card = () => ui.elements.get('component-rows').all('article')[0];
   assert.ok(card().all('label').some((node) => node.textContent.includes(`I understand ${name} will run with my rights on this PC.`)));
@@ -376,6 +380,7 @@ test('use on this child saves the declaration id, not its driver', async () => {
     revision += '-saved';
     return [200, { revision, warnings: [] }];
   });
+  await ui.showProviders();
   await flush();
   const card = ui.elements.get('component-rows').all('article')[0];
   const enable = card.all('input').find((node) => node.type === 'checkbox');
@@ -407,6 +412,7 @@ test('an enabled declaration shows that it is in use and can be stopped', async 
     revision += '-saved';
     return [200, { revision, warnings: [] }];
   });
+  await ui.showProviders();
   await flush();
   const card = () => ui.elements.get('component-rows').all('article')[0];
   assert.equal(findButton(card(), 'Use on this child'), undefined);
@@ -434,6 +440,7 @@ for (const installed of [false, true]) test(`official install controls when CLI 
     if (path === '/api/provider-declarations') return [200, { offers: [offer] }];
     throw new Error(path);
   });
+  await ui.showProviders();
   await flush();
   const card = ui.elements.get('component-rows').all('article')[0];
   const preview = card.all('pre').find((node) => node.textContent === command);
@@ -493,6 +500,7 @@ for (const [provider, driver, capability] of [
     revision += '-saved';
     return [200, { revision, warnings: [] }];
   }, clipboard);
+  await ui.showProviders();
   await flush();
   const card = () => ui.elements.get('component-rows').all('article')[0];
   const notice = ui.elements.get('host-declarations');
@@ -555,7 +563,7 @@ test('Settings handles app updates, progress, and a deferred restart', async () 
     throw new Error(path);
   });
   await flush();
-  ui.showSettings();
+  ui.select('settings/updates');
   await flush();
   const get = (id) => ui.elements.get(id);
   const tick = async () => {
@@ -569,7 +577,7 @@ test('Settings handles app updates, progress, and a deferred restart', async () 
   };
 
   assert.equal(get('update-offer').textContent, 'Update available: 1.2.1 (abcd)');
-  assert.equal(get('restart').hidden, true);
+  assert.equal(get('menu-restart-update').hidden, true);
   assert.equal(ui.requests.some(({ path }) => path === '/api/update'), false);
   current = { ...current, update: { offer, phase: 'idle', retry_after: 12 } };
   await tick();
@@ -620,9 +628,9 @@ test('Settings handles app updates, progress, and a deferred restart', async () 
   await sendUpdate({ phase: 'deferred' });
   output.close();
   await download;
-  assert.equal(get('restart').hidden, false);
+  assert.equal(get('menu-restart-update').hidden, false);
   assert.match(get('update-state').textContent, /Select Restart/);
-  const restart = () => get('restart').onclick({ currentTarget: get('restart') });
+  const restart = () => get('menu-restart-update').onclick({ currentTarget: get('menu-restart-update') });
   const cancelledRestart = restart();
   await flush();
   await ui.answerDialog(false);
@@ -659,7 +667,7 @@ for (const loss of ['network', 'unauthorized']) {
       return [202, new ReadableStream({ start(controller) { output = controller; } })];
     });
     await flush();
-    ui.showSettings();
+    ui.select('settings/updates');
     await flush();
     const get = (id) => ui.elements.get(id);
     const download = get('update-start').onclick({ currentTarget: get('update-start') });
@@ -705,7 +713,7 @@ test('Linux source shows manual instructions without an offer or install button'
   const get = (id) => ui.elements.get(id);
   assert.equal(get('update-card').hidden, false);
   assert.equal(get('update-start').hidden, true);
-  assert.equal(get('restart').hidden, true);
+  assert.equal(get('menu-restart-update').hidden, true);
   assert.equal(get('update-offer').hidden, true);
   assert.match(get('update-state').textContent, /Update by hand.*cargo build --locked --release -p kotoyose-child-app/);
 });
@@ -730,7 +738,7 @@ test('Workspace edits and saves session history collection sources and origin la
     throw new Error(`${method} ${path}`);
   });
   await flush();
-  ui.showWorkspace();
+  ui.select('settings/session-history');
   await flush();
 
   const boxes = ui.elements.get('session-import-sources').all('input');
@@ -755,8 +763,8 @@ test('Workspace edits and saves session history collection sources and origin la
 
   // Policy with ["all"] renders all 5 source checkboxes as checked.
   policy = { ...policy, session_import_sources: ['all'], session_import_origin_hint: 'personal' };
-  ui.showConnection();
-  ui.showWorkspace();
+  ui.showOverview();
+  ui.select('settings/session-history');
   await flush();
   const reloaded = ui.elements.get('session-import-sources').all('input');
   assert.equal(reloaded.every((box) => box.checked), true);
@@ -778,6 +786,7 @@ test('unrestricted review groups controls, cancels and recovers from confirmatio
     if (++attempts === 1) return [500, { error: 'Confirmation unavailable' }];
     return [200, { nonce: 'fresh', warning: 'Runs with your rights.' }];
   });
+  await ui.showProviders();
   await flush();
   const card = () => ui.elements.get('component-rows').all('article')[0];
   const panel = () => card().all('div').find((node) => node.className === 'unrestricted-review');
@@ -819,6 +828,7 @@ for (const matched of [true, false]) test(`unsupported declaration is unavailabl
     }] }];
     assert.fail(path);
   });
+  await ui.showProviders();
   await flush();
   const rows = ui.elements.get('component-rows');
   assert.equal(rows.all('article').length, 0);
@@ -883,6 +893,7 @@ test('pinned removal visibility and POST follow declaration source and presence'
         }
         assert.fail(path);
       });
+      await ui.showProviders();
       await flush();
       const rows = ui.elements.get('component-rows');
       const remove = findButton(rows, 'Remove pinned binary');
@@ -931,7 +942,7 @@ test('a manual CLI shows verified login state without login buttons', async () =
   assert.equal(findButton(card(), 'Log in'), undefined);
 
   state = 'logged_in';
-  ui.showConnection();
+  ui.showOverview();
   ui.showProviders();
   await flush();
   assert.match(card().textContent, /Logged in/);
@@ -954,6 +965,7 @@ test('an installed non-native declaration without local login has no login panel
     if (path === '/api/provider-declarations/cursor-cli/check') return [200, {}];
     assert.fail(path);
   });
+  await ui.showProviders();
   await flush();
   const card = () => ui.elements.get('component-rows').all('article')[0];
   const checks = () => ui.requests.filter(({ path }) => path === '/api/login/status/cursor-cli');

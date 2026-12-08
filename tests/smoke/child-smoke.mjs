@@ -15,7 +15,7 @@ try {
   });
   const errors = [];
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
     page.setDefaultTimeout(5_000);
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (entry) => {
@@ -27,27 +27,50 @@ try {
     const navigate = (name) => page.locator(`button[data-page="${name}"]`).click();
 
     await page.goto(`${url}/#smoke`);
-    await page.locator("#providers #component-rows").getByText("Logged in", { exact: true }).waitFor();
-
-    await navigate("connection");
     await page.getByRole("heading", { name: "Connected · smoke-host", exact: true }).waitFor();
     assert.match(await page.locator("#versions").textContent(), /Child smoke/);
 
-    await navigate("settings");
+    const account = page.locator("#account-button");
+    const accountBox = await account.boundingBox();
+    assert.ok(accountBox.y + accountBox.height <= 760, "Account stays inside the viewport");
+    await account.click();
+    await page.getByText("Child vsmoke · Host smoke-host").waitFor();
+    await page.locator("#menu-settings").click();
+    await page.setViewportSize({ width: 1280, height: 400 });
+    const shortAccountBox = await account.boundingBox();
+    assert.ok(shortAccountBox.y + shortAccountBox.height <= 400);
+    const settingsScroll = await page.locator("#settings-nav").evaluate((nav) => {
+      nav.scrollTop = nav.scrollHeight;
+      return nav.scrollTop;
+    });
+    assert.ok(settingsScroll > 0, "Settings navigation scrolls in a short window");
+    assert.deepEqual(await account.boundingBox(), shortAccountBox, "Scrolling the nav leaves the account pinned");
+    await page.setViewportSize({ width: 1280, height: 760 });
+    await navigate("settings/startup");
     await page.locator("#settings #idle-inputs:enabled").waitFor();
     assert.equal(await page.locator("#idle").inputValue(), "321");
 
-    await navigate("workspace");
-    const folder = page.locator("#workspace #roots input");
+    await navigate("settings/folders");
+    const folder = page.locator("#roots input");
     await folder.waitFor();
     assert.equal(await folder.inputValue(), "/smoke");
+    await folder.fill("");
+    await navigate("settings/sandbox");
+    await page.locator("#save-policy").click();
+    await folder.waitFor();
+    assert.equal(await folder.evaluate((input) => input === document.activeElement), true);
     await folder.fill("/smoke-edited");
-    await navigate("settings");
+    await navigate("settings/startup");
     const dialog = page.getByRole("alertdialog", { name: "Discard unsaved changes and reload the policy?" });
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
-    assert.ok(await folder.isVisible(), "Workspace remains visible after Cancel");
+    assert.ok(await folder.isVisible(), "Folders remains visible after Cancel");
     assert.equal(await folder.inputValue(), "/smoke-edited");
+
+    await page.locator("#settings-back").click();
+    await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await navigate("providers");
+    await page.locator("#providers #component-rows").getByText("Logged in", { exact: true }).waitFor();
 
     assert.deepEqual(errors, [], "Browser errors");
     console.log("PASS  Child pages, unsaved policy confirmation and Cancel, no browser errors");

@@ -459,8 +459,9 @@ async fn status(State(web): State<Web>) -> Json<serde_json::Value> {
     let update = web.state.update.view();
     let restart_needed = update.phase == crate::update::Phase::Deferred
         || crate::update::installed_change().is_some();
+    let name = state::Host::load(&web.home).ok().map(|host| host.name);
     Json(json!({
-        "link": state, "version": VERSION, "runner_bytes": bytes,
+        "name": name, "link": state, "version": VERSION, "runner_bytes": bytes,
         "build_id": crate::update::build_id(), "update": update,
         "can_update": crate::update::can_update(), "restart_needed": restart_needed,
         "enrolled": !crate::enrollment::needed(&web.home),

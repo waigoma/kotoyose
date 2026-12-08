@@ -4,7 +4,164 @@ import { test } from 'node:test';
 import { flush } from './support/fake-dom.mjs';
 import { asset, browser, component, emptyComponents, emptyPolicy, findButton, html, policyRead, scripts, status, strings } from './support/child-web-ui.mjs';
 
-test('a visible Workspace tab heartbeats every minute and stops when hidden or closed', async () => {
+test('account_menu_lists_settings_and_stop', async () => {
+  const ui = await browser(({ path, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    assert.equal(path, '/api/action');
+    assert.deepEqual(body, { restart: false, interrupt: false });
+    return [200, { message: 'Stopping Kotoyose Child.' }];
+  });
+  await flush();
+  const get = (id) => ui.elements.get(id);
+  const account = get('account-button');
+  assert.equal(ui.visible('account-menu'), false);
+  account.onclick();
+  assert.equal(account.getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(get('account-menu').all('button').filter(({ hidden }) => !hidden)
+    .map(({ textContent }) => textContent), ['Settings', 'Stop app']);
+  await get('menu-settings').fire('click');
+  assert.equal(ui.visible('settings'), true);
+  assert.equal(get('settings-title').textContent, 'Connection');
+  assert.equal(account.getAttribute('aria-expanded'), 'false');
+  await get('settings-back').fire('click');
+  assert.equal(ui.visible('overview'), true);
+  account.onclick();
+  await get('menu-stop').onclick({ currentTarget: get('menu-stop') });
+  assert.equal(get('action-message').textContent, 'Stopping Kotoyose Child.');
+  assert.equal(account.disabled, true);
+});
+
+test('restart_to_update_only_when_deferred', async () => {
+  const offer = { version: '1.2.1', build_id: 'test-build', sha256: 'digest', size: 100 };
+  let update = { offer, phase: 'idle' };
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    assert.equal(path, '/api/status');
+    return [200, { ...status, can_update: true, restart_needed: true, update }];
+  });
+  await flush();
+  ui.elements.get('account-button').onclick();
+  const restart = ui.elements.get('menu-restart-update');
+  assert.equal(ui.visible('menu-restart-update'), false);
+  update = { offer, phase: 'deferred' };
+  await ui.intervals.values().next().value.callback();
+  assert.equal(ui.visible('menu-restart-update'), true);
+  assert.equal(restart.textContent, 'Restart to update');
+  update = { offer: null, phase: 'idle' };
+  await ui.intervals.values().next().value.callback();
+  assert.equal(ui.visible('menu-restart-update'), false);
+});
+
+test('settings_sections_show_only_their_controls', async () => {
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/settings') return [200, { revision: 'settings', autostart: true }];
+    if (path === '/api/policy') return [200, policyRead()];
+    assert.equal(path, '/api/host-mcp');
+    return [200, { enabled: true, catalog: { offers: [] }, approved: {} }];
+  });
+  await flush();
+  const sections = [
+    ['connection', 'Connection', 'settings-connection-card'],
+    ['updates', 'Updates', 'update-card'],
+    ['startup', 'Startup', 'idle-form', 'autostart-form'],
+    ['sandbox', 'Sandbox', 'codex-sandbox'],
+    ['folders', 'Folders', 'roots'],
+    ['local-llms', 'Local LLMs', 'local-llm'],
+    ['mcp', 'MCP servers', 'mcp', 'host-mcp-card'],
+    ['session-history', 'Session history', 'session-import-sources', 'session-import-origin-hint'],
+    ['logs', 'Logs', 'log-panel'],
+  ];
+  const controls = sections.flatMap(([, , ...ids]) => ids);
+  for (const [section, title, ...visibleIds] of sections) {
+    await ui.select('settings/' + section);
+    await flush();
+    assert.equal(ui.elements.get('settings-title').textContent, title);
+    assert.ok(ui.elements.get('settings-lead').textContent.length > 0);
+    assert.deepEqual(controls.filter(ui.visible), visibleIds, title);
+    assert.equal(ui.visible('save-policy'), sections.slice(3, 8).some(([key]) => key === section));
+  }
+});
+
+test('policy_sections_share_one_save_and_revision', async () => {
+  let revision = 'one';
+  let policy = emptyPolicy;
+  const writes = [];
+  const ui = await browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    assert.equal(path, '/api/policy');
+    if (method === 'GET') return [200, policyRead(policy, revision)];
+    writes.push(body);
+    policy = body.policy;
+    revision += '-saved';
+    return [200, { revision, warnings: [] }];
+  });
+  await flush();
+  const get = (id) => ui.elements.get(id);
+  const save = get('save-policy');
+  const form = get('policy-form');
+  assert.equal(save.getAttribute('form'), form.id);
+  await ui.select('settings/sandbox');
+  await flush();
+  assert.equal(save.disabled, true);
+  get('codex-sandbox').value = 'read-only';
+  await form.fire('change');
+  assert.equal(save.disabled, false);
+  assert.equal(ui.visible('policy-unsaved'), true);
+  await ui.select('settings/folders');
+  assert.equal(ui.visible('policy-unsaved'), true);
+  await get('roots').all('button')[0].fire('click');
+  get('roots').all('input')[0].value = '/workspace';
+  await ui.select('settings/session-history');
+  get('session-import-origin-hint').value = 'work';
+  await form.fire('change');
+  await form.onsubmit({ preventDefault() {} });
+  assert.equal(writes[0].revision, 'one');
+  assert.equal(writes[0].policy.codex_sandbox_max, 'read-only');
+  assert.deepEqual(writes[0].policy.workspace_roots, ['/workspace']);
+  assert.equal(writes[0].policy.session_import_origin_hint, 'work');
+  assert.equal(ui.visible('policy-unsaved'), false);
+
+  await ui.select('settings/sandbox');
+  get('codex-sandbox').value = 'workspace-write';
+  await form.fire('change');
+  await form.onsubmit({ preventDefault() {} });
+  assert.equal(writes[1].revision, 'one-saved');
+  assert.equal(ui.requests.filter(({ path, method }) => path === '/api/policy' && method === 'GET').length, 1);
+});
+
+test('closed_session_disables_every_control', async () => {
+  let open = true;
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return open ? [200, status] : [401, {}];
+    if (path === '/api/policy') return [200, policyRead({ ...emptyPolicy, workspace_roots: ['/workspace'] })];
+    assert.fail(path);
+  });
+  await flush();
+  await ui.select('settings/folders');
+  await flush();
+  const get = (id) => ui.elements.get(id);
+  get('account-button').onclick();
+  open = false;
+  await ui.intervals.values().next().value.callback();
+  assert.equal(ui.visible('closed'), true);
+  assert.equal(ui.visible('account-menu'), false);
+  assert.equal(ui.intervals.size, 0);
+  for (const id of ['sidebar', 'overview', 'providers', 'settings']) {
+    for (const tag of ['button', 'input', 'select', 'textarea']) {
+      assert.ok(get(id).all(tag).every(({ disabled }) => disabled), `${id} ${tag}`);
+    }
+  }
+  assert.ok(get('settings').all('summary').every(({ inert }) => inert));
+  await ui.showOverview();
+  assert.equal(ui.visible('settings'), true);
+});
+
+test('a visible policy section heartbeats every minute and stops when hidden or closed', async () => {
   let sessionOpen = true;
   const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
@@ -21,7 +178,7 @@ test('a visible Workspace tab heartbeats every minute and stops when hidden or c
     path: '/api/session', method: 'POST', authorization: undefined,
     credentials: 'omit', body: { code: 'open-code' },
   });
-  ui.showWorkspace();
+  ui.select('settings/folders');
   await flush();
   ui.elements.get('policy-form').fire('input');
   const policyReads = ui.requests.filter(({ path }) => path === '/api/policy').length;
@@ -64,7 +221,7 @@ test('a broken policy shows its error and allows a fresh save using its revision
       : [200, { revision: 'repaired-file-revision', warnings: ['Drive root warning'] }];
   });
   await flush();
-  ui.showWorkspace();
+  ui.select('settings/folders');
   await flush();
   assert.equal(ui.elements.get('policy-load-error').textContent, 'Invalid policy file');
   assert.equal(ui.elements.get('policy-inputs').disabled, false);
@@ -90,7 +247,7 @@ test('Workspace editors send the exact legacy policy request body', async () => 
     return method === 'GET' ? [200, policyRead(policy)] : [200, { revision: 'saved', warnings: [] }];
   });
   await flush();
-  ui.showWorkspace();
+  ui.select('settings/folders');
   await flush();
   const fill = (id, values) => {
     const inputs = ui.elements.get(id).all('input');
@@ -112,7 +269,7 @@ test('Workspace editors send the exact legacy policy request body', async () => 
   assert.deepEqual(ui.policyBodies, [JSON.stringify({ revision: 'original', policy: legacyPolicy })]);
 });
 
-test('cancelling reload and navigation preserves the Workspace draft and makes no requests', async () => {
+test('leaving_unsaved_policy_asks', async () => {
   const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/components') return [200, emptyComponents];
@@ -121,25 +278,32 @@ test('cancelling reload and navigation preserves the Workspace draft and makes n
     return [200, policyRead()];
   });
   await flush();
-  ui.showWorkspace();
+  ui.select('settings/folders');
   await flush();
   const roots = ui.elements.get('roots');
   await roots.all('button')[0].fire('click');
+  await flush();
   const [draft] = roots.all('input');
   draft.value = '/draft';
   const before = ui.requests.length;
-  for (const action of [ui.elements.get('reload-policy').onclick, ui.showConnection]) {
+  for (const action of [ui.elements.get('reload-policy').onclick, ui.showOverview]) {
     const pending = action();
     await ui.answerDialog(false);
     await pending;
     assert.equal(ui.requests.length, before);
-    assert.equal(ui.elements.get('workspace').hidden, false);
+    assert.equal(ui.elements.get('settings').hidden, false);
     assert.equal(roots.all('input')[0].value, '/draft');
   }
-  const leaving = ui.showConnection();
+  const stop = ui.elements.get('menu-stop');
+  const stopping = stop.onclick({ currentTarget: stop });
+  await ui.answerDialog(false);
+  await stopping;
+  assert.equal(roots.all('input')[0].value, '/draft');
+  assert.equal(ui.requests.length, before);
+  const leaving = ui.showOverview();
   await ui.answerDialog(true);
   await leaving;
-  assert.equal(ui.elements.get('workspace').hidden, true);
+  assert.equal(ui.elements.get('settings').hidden, true);
   assert.equal(roots.all('input').length, 0);
 });
 
@@ -155,7 +319,7 @@ test('Workspace edits and clears the Local LLM allowlist', async () => {
       : [200, { revision: 'two', warnings: [] }];
   });
   await flush();
-  ui.showWorkspace();
+  ui.select('settings/local-llms');
   await flush();
   const list = ui.elements.get('local-llm');
   const [existing] = list.children;
@@ -179,7 +343,7 @@ test('Workspace edits and clears the Local LLM allowlist', async () => {
 });
 
 
-test('the sidebar opens connection details and tracks enrollment, connection, retries and stop', async () => {
+test('overview_holds_connection_card_and_enrollment', async () => {
   let current = { ...status, enrolled: false, link: { connection: 'unregistered' } };
   const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
@@ -190,14 +354,14 @@ test('the sidebar opens connection details and tracks enrollment, connection, re
   });
   const get = (id) => ui.elements.get(id);
   await flush();
-  assert.equal(get('connection').hidden, false);
+  assert.equal(get('overview').hidden, false);
   assert.equal(get('connection-enrollment').hidden, false);
   assert.equal(get('enrollment-reason').hidden, true);
   assert.equal(get('enroll-submit').textContent, 'Enroll');
   assert.equal(get('connection-card').hidden, true);
   assert.equal(get('connection-state').textContent, 'Not enrolled');
   assert.equal(get('connection-dot').className, 'dot');
-  assert.equal(get('connection-address').hidden, true);
+  assert.equal(get('account-name').textContent, 'Not enrolled');
   assert.equal(get('re-enroll').hidden, true);
 
   current = { ...status, runner_bytes: 5 * 1048576, link: {
@@ -205,12 +369,13 @@ test('the sidebar opens connection details and tracks enrollment, connection, re
   } };
   const poll = () => ui.intervals.values().next().value.callback();
   await poll();
-  assert.equal(get('connection').hidden, false);
-  assert.equal(get('connection-state').textContent, 'Connected');
+  assert.equal(get('overview').hidden, false);
+  assert.equal(get('connection-state').textContent, 'Connected to desktop.example:9443');
   assert.equal(get('connection-dot').className, 'dot positive');
-  assert.equal(get('connection-address').textContent, 'desktop.example:9443');
-  assert.equal(get('connection-address').hidden, false);
-  assert.equal(get('connection-link').getAttribute('aria-current'), 'page');
+  assert.equal(get('account-name').textContent, 'test-desktop');
+  assert.equal(get('account-tile').textContent, 'T');
+  assert.equal(get('account-menu-name').textContent, 'test-desktop');
+  assert.equal(get('account-version').textContent, 'Child vtest · Host desktop.example:9443');
   assert.equal(get('connection-enrollment').hidden, true);
   assert.equal(get('connection-card').hidden, false);
   assert.equal(get('connection-summary').textContent, 'Connected · desktop.example:9443');
@@ -229,7 +394,7 @@ test('the sidebar opens connection details and tracks enrollment, connection, re
   current = { ...status, link: { connection: 'stopped', error: 'child revoked' } };
   ui.showProviders();
   await poll();
-  assert.equal(get('connection').hidden, false);
+  assert.equal(get('overview').hidden, false);
   assert.equal(get('connection-state').textContent, 'Not connected');
   assert.equal(get('connection-dot').className, 'dot negative');
   assert.equal(get('connection-enrollment').hidden, false);
@@ -240,12 +405,10 @@ test('the sidebar opens connection details and tracks enrollment, connection, re
   assert.equal(get('enrollment-reason').querySelector('p').getAttribute('role'), 'alert');
   assert.equal(get('enroll-submit').textContent, 'Enroll again');
   assert.equal(get('enroll-form').parentElement, get('connection-enrollment'));
-  assert.match(html, /data-page="settings"[\s\S]*?<div class="sidebar-foot">\s*<button[^>]*id="connection-link"/);
-  assert.doesNotMatch(html, /data-page="home"/);
   assert.match(html, /id="enrollment-reason"[^>]*>[\s\S]*?<form id="enroll-form"/);
 });
 
-test('initial landing uses Providers for enrolled links and enrollment details for stopped links', async () => {
+test('initial landing is Overview for every link state', async () => {
   for (const connection of ['connected', 'trying', 'waiting', 'stopped']) {
     const ui = await browser(({ path }) => {
       if (path === '/api/session') return [200, { token: 'session-token' }];
@@ -256,13 +419,13 @@ test('initial landing uses Providers for enrolled links and enrollment details f
     });
     await flush();
     const stopped = connection === 'stopped';
-    assert.equal(ui.elements.get('providers').hidden, stopped, connection);
-    assert.equal(ui.elements.get('connection').hidden, !stopped, connection);
+    assert.equal(ui.elements.get('providers').hidden, true, connection);
+    assert.equal(ui.elements.get('overview').hidden, false, connection);
     assert.equal(ui.elements.get('connection-enrollment').hidden, !stopped, connection);
   }
 });
 
-test('status recovery keeps the selected page and new enrollment needs open Connection', async () => {
+test('status recovery keeps the selected page and new enrollment needs open Overview', async () => {
   const stopped = { ...status, link: { connection: 'stopped' } };
   let current = status;
   const ui = await browser(({ path }) => {
@@ -279,28 +442,28 @@ test('status recovery keeps the selected page and new enrollment needs open Conn
   const visible = (page) => !ui.elements.get(page).hidden;
 
   await flush();
-  ui.showWorkspace();
+  ui.select('settings/folders');
   current = stopped;
   await poll();
-  assert.equal(visible('connection'), true);
+  assert.equal(visible('overview'), true);
 
   current = status;
   await poll();
-  assert.equal(visible('connection'), true);
+  assert.equal(visible('overview'), true);
   assert.equal(ui.elements.get('connection-enrollment').hidden, true);
 
   current = stopped;
   await poll();
-  ui.showWorkspace();
+  ui.select('settings/folders');
   await poll();
-  assert.equal(visible('workspace'), true);
+  assert.equal(visible('settings'), true);
 
   current = status;
   await poll();
-  assert.equal(visible('workspace'), true);
+  assert.equal(visible('settings'), true);
 });
 
-test('enrollment leaves Connection only after the API succeeds', async () => {
+test('successful enrollment replaces the enrollment form with connection details on Overview', async () => {
   let enrolled = false;
   const ui = await browser(({ path, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
@@ -324,11 +487,13 @@ test('enrollment leaves Connection only after the API succeeds', async () => {
 
   await flush();
   await submit('invalid');
-  assert.equal(get('connection').hidden, false);
+  assert.equal(get('overview').hidden, false);
   assert.equal(get('enroll-message').textContent, 'Invalid code');
   await submit('valid');
-  assert.equal(get('connection').hidden, true);
-  assert.equal(get('providers').hidden, false);
+  assert.equal(get('overview').hidden, false);
+  assert.equal(get('providers').hidden, true);
+  assert.equal(get('connection-enrollment').hidden, true);
+  assert.equal(get('connection-card').hidden, false);
   assert.equal(get('enroll-code').value, '');
 });
 
@@ -348,7 +513,7 @@ test('Settings fetches logs on demand and exposes the Windows repair log folder'
     return [200, [line]];
   });
   await flush();
-  ui.showSettings();
+  ui.select('settings/logs');
   await flush();
   assert.equal(ui.requests.some(({ path }) => path === '/api/logs'), false);
   const logPanel = ui.elements.get('log-panel');
@@ -383,7 +548,7 @@ test('Workspace approves and revokes the reviewed host MCP version', async () =>
     } }];
   });
   await flush();
-  ui.showWorkspace();
+  ui.select('settings/mcp');
   await flush();
   assert.equal(ui.elements.get('host-mcp-card').hidden, false);
   const button = () => ui.elements.get('host-mcp-offers').all('button')[0];
@@ -416,7 +581,7 @@ test('Workspace shows a published stdio command as information only', async () =
     }];
   });
   await flush();
-  ui.showWorkspace();
+  ui.select('settings/mcp');
   await flush();
   const details = ui.elements.get('host-mcp-offers').all('p')
     .find((node) => node.className === 'hint host-mcp-details').textContent;
@@ -448,7 +613,7 @@ test('Workspace shows stdio args, cwd, and env names without secret values', asy
     }];
   });
   await flush();
-  ui.showWorkspace();
+  ui.select('settings/mcp');
   await flush();
   const details = ui.elements.get('host-mcp-offers').all('p')
     .find((node) => node.className === 'hint host-mcp-details').textContent;
@@ -477,7 +642,7 @@ test('Workspace shows all tools and a version-changed marker', async () => {
     }];
   });
   await flush();
-  ui.showWorkspace();
+  ui.select('settings/mcp');
   await flush();
   const details = ui.elements.get('host-mcp-offers').all('p')
     .find((node) => node.className === 'hint host-mcp-details').textContent;
@@ -505,7 +670,7 @@ test('Workspace shows Kotoyose delegation and the delegate names', async () => {
     }];
   });
   await flush();
-  ui.showWorkspace();
+  ui.select('settings/mcp');
   await flush();
   const details = ui.elements.get('host-mcp-offers').all('p')
     .find((node) => node.className === 'hint host-mcp-details').textContent;
@@ -641,7 +806,7 @@ test('provider toggles save driver and quota names after discarding a Workspace 
     return [200, { revision, warnings: [] }];
   });
   await flush();
-  ui.showWorkspace();
+  ui.select('settings/sandbox');
   await flush();
   ui.elements.get('codex-sandbox').value = 'read-only';
   ui.elements.get('policy-form').fire('input');
@@ -673,7 +838,7 @@ test('provider toggles save driver and quota names after discarding a Workspace 
   assert.equal(ui.elements.get('provider-policy-message').textContent, 'The file changed.');
 
   conflict = false;
-  ui.showWorkspace();
+  ui.select('settings/sandbox');
   await flush();
   assert.equal(ui.elements.get('codex-sandbox').value, 'workspace-write');
   ui.elements.get('codex-sandbox').value = 'read-only';
@@ -681,8 +846,8 @@ test('provider toggles save driver and quota names after discarding a Workspace 
   await flush();
   assert.equal(policy.codex_sandbox_max, 'read-only');
   assert.deepEqual(policy.adapters, ['custom.driver', 'claude.agent-sdk']);
-  ui.showConnection();
-  ui.showWorkspace();
+  ui.showOverview();
+  ui.select('settings/sandbox');
   await flush();
   assert.equal(ui.elements.get('codex-sandbox').value, 'read-only');
 });
@@ -731,7 +896,7 @@ test('login checks once on entering Providers and polls only the active login', 
   assert.ok(cards.all('span').some((span) => span.textContent === 'Logged in'));
   assert.equal(ui.timeouts.length, 0);
   assert.equal(checkCount(), 2);
-  ui.showConnection();
+  ui.showOverview();
   ui.showProviders();
   await flush();
   assert.equal(checkCount(), 3);

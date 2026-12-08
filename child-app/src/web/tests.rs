@@ -171,6 +171,39 @@ async fn serves_console_module_without_authorization() {
 }
 
 #[tokio::test]
+async fn status_reports_child_name() {
+    let home = tempfile::tempdir().unwrap();
+    let (access, _, app) = test_router(home.path().into());
+    let now = Instant::now();
+    let code = access.issue(now).unwrap();
+    let token = access.exchange(&code, now).unwrap().unwrap();
+
+    let response = call_api(&app, &access, &token, "/api/status", None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let status = body_json(response).await;
+    assert_eq!(status["enrolled"], false);
+    assert!(status.get("name").unwrap().is_null());
+
+    let record = state::Host {
+        address: "host.example:9443".into(),
+        fingerprint: "ab".repeat(32),
+        name: "test-desktop".into(),
+        host_cert_pem: String::new(),
+    };
+    std::fs::write(
+        home.path().join("host.json"),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+
+    let response = call_api(&app, &access, &token, "/api/status", None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let status = body_json(response).await;
+    assert_eq!(status["enrolled"], true);
+    assert_eq!(status["name"], "test-desktop");
+}
+
+#[tokio::test]
 async fn unrestricted_api_rejects_approval_without_a_confirmation_and_unknown_offers() {
     let home = tempfile::tempdir().unwrap();
     let (access, _, app) = test_router(home.path().into());
