@@ -8,7 +8,7 @@
 | モデル・toolset・place を設定で定義する | `config.yml` の `models` / `toolsets` / `places` / `pools` と alias の `compose` | [部品と compose](#部品-models--toolsets--places--combos-と-compose-v22) |
 | モデルの一覧、上限に当たったときの控え (Combos) を整える | Console の Models › Providers / Models / Combos | [モデルと Combos](#モデルと-combos-v22) |
 | 部品を画面で編集し、タグで整理する | Console の Models / Combos / Toolsets / Places | [部品のページとタグ](#部品のページ-models--combos--toolsets--places-とタグ) |
-| Console のメニューの並び | サイドバー | [メニューの地図](#console-のメニューの地図-v22) |
+| Console のメニューの並び | サイドバー | [メニューの地図](#console-のメニューの地図-v24) |
 | 会話をプロジェクトとタグで整理する | Chat のサイドバー | [プロジェクトとサイドバー](#プロジェクトとサイドバー) |
 | 取り込み元から prompt・skill・MCP を同期する | Console の Library、Sources | [Sources](#sources-取り込み元) |
 | 親のエージェントから子のエージェントへ仕事を任せる | toolset の `delegates` / `team`、`kotoyose` MCP | [委譲](#委譲-v22) |
@@ -17,7 +17,7 @@
 | 2.1 へ戻す | | [ロールバック](#21-へ戻すとき-ロールバック) |
 
 
-### Console のメニューの地図 (v2.2)
+### Console のメニューの地図 (v2.4)
 
 | グループ | ページ |
 | --- | --- |
@@ -25,9 +25,11 @@
 | Models | Providers (接続とログイン)、Models (モデルの一覧と上書き)、Combos (モデルの控え) |
 | Agents | Aliases、Toolsets |
 | Library | Prompts、Skills、MCPs、Sources |
-| Machines | Host (従来の Settings › Machine)、Children、Places |
+| Machines | Children、Places |
 | Monitor | Usage、Imports、Executions |
-| Settings | Endpoint、Secrets、Limits (skill のサイズ上限) |
+| 左下の Host 名メニュー | Settings、更新がある場合は `Update to v<版>`、サインイン中は Sign out |
+
+Host 名メニューから Settings を開くと、General (Host 情報)、Updates、Endpoint、Secrets、Limits (skill のサイズ上限) を選べます。
 
 Executions は委譲したターンと記録済みの親会話・親ターンを既定で表示し、Show delegated のチェックを外すと委譲行を非表示にできます。
 
@@ -719,7 +721,7 @@ KOTOYOSE_SMOKE_PASSWORD=<管理パスワード> node tests/smoke/console-smoke.m
 `KOTOYOSE_SMOKE_USER` (既定 `kotoyose-service`)、`KOTOYOSE_SMOKE_CHAT_ALIAS` (`--chat-alias` 省略時の alias、未指定時は先頭の alias)、`KOTOYOSE_SMOKE_CHAT_TIMEOUT_MS` (既定 `120000`)、`PLAYWRIGHT_NODE_MODULES` (`playwright` を含むディレクトリ、既定 `npm root -g`)、`CHROME_PATH` (既定 `/usr/bin/google-chrome`) で環境に合わせます。
 対象サーバーには、alias が使う prompt、prompt を 2 つ以上持つ alias、MCP サーバーが 1 つ以上、および Chat 用の alias が必要です。
 
-Child UI の smoke test は、ローカルのモックサーバーを自動で起動し、Chrome のヘッドレスモードで 4 画面の描画と、未保存の Workspace から移動する際の確認ダイアログを検証します。
+Child UI の smoke test は、ローカルのモックサーバーを自動で起動し、Chrome のヘッドレスモードで Overview の状態表示、Providers の詳細とログイン状態の更新、Child 名メニューから開く Settings、Folders の未保存変更を残して移動する際の確認ダイアログを検証します。
 リポジトリのルートから手で実行します。Playwright と Chrome の指定には上と同じ環境変数を使います。
 
 ```sh

@@ -34,6 +34,7 @@ enum Phase {
     Downloading,
     Ready,
     Waiting,
+    Installing,
     Restarting,
     Installed,
     Failed,
@@ -117,6 +118,7 @@ impl HostUpdate {
                 "version": r.version.to_string(), "url": r.html_url, "published_at": r.published_at
             })),
             "checked_at": state.checked_at, "phase": state.phase,
+            "interrupting": state.wait.as_ref().is_some_and(|wait| wait.interrupt.load(std::sync::atomic::Ordering::Relaxed)),
             "progress": state.progress.map(|(bytes,total)| json!({"bytes":bytes,"total":total})),
             "error": state.error, "check_error": state.check_error, "running_turns": running_turns
         })
@@ -141,6 +143,7 @@ impl HostUpdate {
                         | Phase::Downloading
                         | Phase::Ready
                         | Phase::Waiting
+                        | Phase::Installing
                         | Phase::Restarting
                         | Phase::Installed
                 )
@@ -315,6 +318,7 @@ impl HostUpdate {
         let mut state = self.state.lock().unwrap();
         if let Some(wait) = &state.wait {
             return if interrupt && !wait.interrupt.swap(true, Relaxed) {
+                work.drain(true);
                 Ok(())
             } else {
                 Err(Busy)
@@ -322,6 +326,9 @@ impl HostUpdate {
         }
         if !Self::supported() || state.phase != Phase::Ready {
             return Err(Busy);
+        }
+        if interrupt {
+            work.drain(true);
         }
         let wait = Arc::new(Wait {
             interrupt: interrupt.into(),
@@ -350,14 +357,14 @@ impl HostUpdate {
                 }
                 if wait.interrupt.load(Relaxed) {
                     deadline.get_or_insert_with(|| Instant::now() + INTERRUPT_WAIT);
-                    turns.cancel_all();
+                    turns.cancel_all_for_update();
                 }
                 if work.drain_if_idle(|| turns.running_count() == 0)
                     || deadline.is_some_and(|until| Instant::now() >= until)
                 {
                     work.drain(true);
                     state.wait = None;
-                    state.phase = Phase::Restarting;
+                    state.phase = Phase::Installing;
                     break;
                 }
             }
@@ -380,10 +387,11 @@ impl HostUpdate {
             }
             Err(error) => Err(error),
         };
+        let mut state = self.state.lock().unwrap();
         if result.is_ok() && self.supervised {
+            state.phase = Phase::Restarting;
             self.restart.send_replace(true);
         } else {
-            let mut state = self.state.lock().unwrap();
             Self::set_result(
                 &mut state,
                 result,
@@ -408,9 +416,14 @@ impl HostUpdate {
     /// 待機中の適用を取り消し、ステージ済みの状態に戻す。
     pub fn cancel_wait(&self) -> bool {
         let mut state = self.state.lock().unwrap();
-        if state.wait.take().is_none() {
+        if !state
+            .wait
+            .as_ref()
+            .is_some_and(|wait| !wait.interrupt.load(std::sync::atomic::Ordering::Relaxed))
+        {
             return false;
         }
+        state.wait = None;
         state.phase = Phase::Ready;
         true
     }
@@ -529,6 +542,16 @@ fn suffix(path: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
+struct BackupTemp<'a>(Option<&'a Path>);
+
+impl Drop for BackupTemp<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 fn swap(
     exe: &Path,
     staged: &Path,
@@ -543,15 +566,21 @@ fn swap(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
         Err(error) => return Err(error),
     }
-    let mut backup = File::options()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
-    let mut original = File::open(exe)?;
-    std::io::copy(&mut original, &mut backup)?;
-    backup.set_permissions(original.metadata()?.permissions())?;
-    backup.sync_all()?;
-    fs::rename(&temporary, previous)?;
+    {
+        let mut cleanup = BackupTemp(None);
+        let mut backup = File::options()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        cleanup.0 = Some(&temporary);
+        let mut original = File::open(exe)?;
+        std::io::copy(&mut original, &mut backup)?;
+        backup.set_permissions(original.metadata()?.permissions())?;
+        backup.sync_all()?;
+        drop(backup);
+        fs::rename(&temporary, previous)?;
+        cleanup.0 = None;
+    }
     File::open(staged)?.sync_all()?;
     rename_final(staged, exe)?;
     if let Err(error) = sync_directory(&dir) {

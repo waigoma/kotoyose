@@ -3,10 +3,11 @@ import { test } from "node:test";
 import { flush, installFakeDom } from "./support/fake-dom.mjs";
 import { api } from "../assets/console/js/core/api.js";
 import { el } from "../assets/console/js/core/dom.js";
+import { isPeekOpen } from "../assets/console/js/components/peek.js";
 import { renderSidebar } from "../assets/console/js/components/nav.js";
 
 const host = {
-  supported: true,
+  supported: true, phase: "available",
   running: { hostname: "home-server", platform: "linux", arch: "x64", version: "2.4.9" },
   latest: { version: "v2.4.10" },
 };
@@ -45,36 +46,39 @@ test("menu_opens_and_closes_on_escape and outside click", async () => {
   await button.click();
   assert.equal(button.getAttribute("aria-expanded"), "true");
   assert.equal(popup.hidden, false);
-  const settings = findLink(popup, "#/settings/general");
-  settings.focus();
-  let intercepted = false;
-  const escape = {
-    key: "Escape", bubbles: true,
-    preventDefault() { intercepted = true; },
-    stopPropagation() { this.stopped = true; },
+  const pressEscape = async () => {
+    let intercepted = false;
+    await document.fire("keydown", {
+      key: "Escape", target: document.activeElement,
+      preventDefault() { intercepted = true; },
+      stopPropagation() { this.stopped = true; },
+    });
+    return intercepted;
   };
-  await settings.fire("keydown", escape);
-  assert.equal(intercepted, true);
+  document.body.focus();
+  assert.equal(await pressEscape(), true);
   assert.equal(popup.hidden, true);
   assert.equal(document.activeElement, button);
+  assert.equal(await pressEscape(), false);
+
   await button.click();
-  document.body.focus();
-  intercepted = false;
-  await button.fire("keydown", { ...escape, stopped: false });
-  assert.equal(intercepted, false);
-  assert.equal(popup.hidden, false);
   await document.fire("click", { target: document.body });
   assert.equal(button.getAttribute("aria-expanded"), "false");
   assert.equal(popup.hidden, true);
+  assert.equal(await pressEscape(), false);
 });
 
 test("update_item_appears_only_when_available", () => {
   const update = (sidebar) => sidebar.all("a").find((node) => node.getAttribute("data-menu") === "update" && !node.hidden);
   assert.equal(update(mountSidebar()).textContent, "Update to v2.4.10");
   assert.equal(update(mountSidebar()).getAttribute("href"), "#/settings/updates");
-  for (const latest of [null, { version: "v2.4.9" }, { version: "2.4.8" }]) {
-    assert.equal(update(mountSidebar({ ...host, latest })), undefined);
+  for (const phase of ["available", "downloading", "ready", "waiting"]) {
+    assert.equal(update(mountSidebar({ ...host, phase, latest: { version: "2.5.0-rc.1" } })).textContent, "Update to v2.5.0-rc.1");
   }
+  for (const phase of ["up_to_date", "installing", "restarting", "installed", "failed"]) {
+    assert.equal(update(mountSidebar({ ...host, phase })), undefined);
+  }
+  assert.equal(update(mountSidebar({ ...host, latest: null })), undefined);
   assert.equal(update(mountSidebar({ ...host, supported: false })), undefined);
 });
 
@@ -163,6 +167,22 @@ test("Console entry point and Settings navigation", async (t) => {
     assert.equal(findLink(sidebar(), "#/settings/endpoint").getAttribute("aria-current"), "page");
     const peek = app.all("aside").find((node) => node !== sidebar());
     assert.match((peek ?? body).textContent, /missing/i);
+  });
+
+  await t.test("switching Settings sections destroys the Endpoint peek before loading", async () => {
+    assert.equal(isPeekOpen(), true);
+    let finishConfig;
+    api.config = () => new Promise((resolve) => { finishConfig = resolve; });
+    try {
+      const next = navigate("#/settings/general");
+      assert.equal(isPeekOpen(), false);
+      await document.fire("keydown", { key: "Escape" });
+      assert.equal(location.hash, "#/settings/general");
+      finishConfig({});
+      await next;
+    } finally {
+      api.config = async () => ({});
+    }
   });
 
   await t.test("old_hashes_redirect_to_settings_routes_keeping_sub_paths", async () => {

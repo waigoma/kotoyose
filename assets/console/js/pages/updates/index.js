@@ -7,8 +7,8 @@ import { updatesCard } from "./view.js";
 
 const pollInterval = 1000;
 const restartTimeout = 90000;
-const pollingPhases = new Set(["checking", "downloading", "waiting"]);
-const restartPhases = new Set(["waiting", "restarting"]);
+const pollingPhases = new Set(["checking", "downloading", "waiting", "installing"]);
+const restartPhases = new Set(["waiting", "installing", "restarting"]);
 const actions = {
   check: () => api.hostUpdateCheck(),
   download: () => api.hostUpdateDownload(),
@@ -87,7 +87,7 @@ export function renderUpdates(main, { title = "Updates", refreshHost } = {}) {
       const nextVersion = next.running?.version;
       const versionChanged = previousVersion && nextVersion && previousVersion !== nextVersion;
       // Cancellation, swap failure, and an unsupervised install can resolve without a restart.
-      const resolvedLocally = (action === "cancel" && next.phase === "ready")
+      const resolvedLocally = next.phase === "ready"
         || next.phase === "failed" || (next.phase === "installed" && next.supervised === false);
       if (versionChanged || (restartPending && !restartPhases.has(next.phase) && !resolvedLocally)) {
         reload();
@@ -101,11 +101,7 @@ export function renderUpdates(main, { title = "Updates", refreshHost } = {}) {
         reload();
         return;
       }
-      if (restartPending && previous.supervised && error.status === 0) {
-        view = { ...previous, phase: "restarting" };
-      } else {
-        requestError = actionError || error.message;
-      }
+      requestError = actionError || error.message;
     } finally {
       if (pollController === controller) pollController = undefined;
     }

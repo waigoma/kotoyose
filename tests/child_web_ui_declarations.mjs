@@ -233,7 +233,7 @@ test('an approved declaration can retry installation and open its device login',
   assert.equal(findButton(card(), 'Install'), undefined);
   assert.equal(card().all('input')[0].disabled, false);
   assert.ok(findButton(card(), 'Log in'));
-  assert.doesNotMatch(card().textContent, /ターミナルで grok login を実行してログインしてください/);
+  assert.doesNotMatch(card().textContent, /Run grok login in a terminal to sign in\./);
   click('Log in');
   await flush();
   ui.timeouts.shift()();
@@ -281,7 +281,7 @@ for (const maximum of ['write', 'mcp']) test(`a ${maximum} declaration offers ex
   assert.ok(card().all('p').some((p) => p.textContent === 'Approved capability write'));
   assert.equal(findButton(card(), 'Approve write'), undefined);
   if (maximum === 'mcp') {
-    assert.ok(card().all('p').some((p) => /only the MCP servers you register in Workspace/.test(p.textContent)));
+    assert.ok(card().all('p').some((p) => /only the MCP servers you register under Settings › MCP servers/.test(p.textContent)));
     await click('Approve MCP');
     assert.deepEqual(approvals.at(-1), { sha256, capability: 'mcp' });
     assert.ok(card().all('p').some((p) => p.textContent === 'Approved capability mcp'));
@@ -941,7 +941,7 @@ test('a manual CLI shows verified login state without login buttons', async () =
   const card = () => ui.elements.get('component-rows').all('article')[0];
   ui.showProviders();
   await flush();
-  assert.match(card().textContent, /ターミナルで example sign-in を実行してログインしてください/);
+  assert.match(card().textContent, /Run example sign-in in a terminal to sign in\./);
 
   assert.equal(findButton(card(), 'Log in'), undefined);
 
@@ -952,10 +952,17 @@ test('a manual CLI shows verified login state without login buttons', async () =
   assert.match(card().textContent, /Logged in/);
   assert.doesNotMatch(card().textContent, /example sign-in/);
   assert.equal(findButton(card(), 'Re-login'), undefined);
+  state = 'failed';
+  ui.showOverview();
+  ui.showProviders();
+  await flush();
+  assert.match(card().textContent, /Could not check local login\./);
+  assert.ok(card().all('span').some(({ className }) => className === 'dot negative'));
+  assert.equal(findButton(card(), 'Log in'), undefined);
   assert.equal(ui.requests.some(({ path }) => path === '/api/login/status/unchecked'), false);
 });
 
-test('an installed non-native declaration without local login has no login panel', async () => {
+test('an installed non-native declaration with status checking shows read-only login status', async () => {
   const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
@@ -965,7 +972,7 @@ test('an installed non-native declaration without local login has no login panel
       id: 'cursor-cli', display_name: 'Cursor', sha256: 'ab'.repeat(32), capability: 'read',
       status: 'approved', installed: true, is_native: false, local_login: false, status_check: true,
     }] }];
-    if (path === '/api/login/status/cursor-cli') return [200, { state: 'logged_in' }];
+    if (path === '/api/login/status/cursor-cli') return [200, { state: 'failed' }];
     if (path === '/api/provider-declarations/cursor-cli/check') return [200, {}];
     assert.fail(path);
   });
@@ -974,13 +981,14 @@ test('an installed non-native declaration without local login has no login panel
   const card = () => ui.elements.get('component-rows').all('article')[0];
   const checks = () => ui.requests.filter(({ path }) => path === '/api/login/status/cursor-cli');
   assert.equal(checks().length, 1);
-  assert.doesNotMatch(card().textContent, /Logged in/);
+  assert.match(card().textContent, /Could not check local login\./);
+  assert.ok(card().all('span').some(({ className }) => className === 'dot negative'));
   assert.equal(findButton(card(), 'Log in'), undefined);
   assert.equal(findButton(card(), 'Re-login'), undefined);
   await findButton(card(), 'Check').fire('click');
   await flush();
   assert.equal(checks().length, 1);
-  assert.doesNotMatch(card().textContent, /Logged in/);
+  assert.match(card().textContent, /Could not check local login\./);
 });
 
 test('detail_keeps_login_install_use_and_declaration_actions', async () => {

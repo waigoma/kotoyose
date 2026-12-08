@@ -27,9 +27,19 @@ function showDrawer(open) {
   byId('menu').setAttribute('aria-expanded', String(open));
 }
 
+function escapeAccount(event) {
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  event.stopPropagation();
+  byId('account-button').focus();
+  showAccount(false);
+}
+
 function showAccount(open) {
   byId('account-menu').hidden = !open;
   byId('account-button').setAttribute('aria-expanded', String(open));
+  if (open) document.addEventListener('keydown', escapeAccount, true);
+  else document.removeEventListener('keydown', escapeAccount, true);
 }
 
 function showSettings(page) {
@@ -86,12 +96,6 @@ export function bindNavigation(handler, guard) {
   trigger.onclick = () => showAccount(byId('account-menu').hidden);
   document.addEventListener('click', (event) => {
     if (!account.contains(event.target)) showAccount(false);
-  });
-  account.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || byId('account-menu').hidden) return;
-    event.preventDefault();
-    trigger.focus();
-    showAccount(false);
   });
   account.addEventListener('focusout', (event) => {
     if (!account.contains(event.relatedTarget)) showAccount(false);

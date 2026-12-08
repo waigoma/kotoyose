@@ -13,12 +13,13 @@ const phases = {
   downloading: { label: "Downloading", tone: "ring-positive" },
   ready: { label: "Ready", tone: "positive" },
   waiting: { label: "Waiting", tone: "warning" },
+  installing: { label: "Installing", tone: "ring-positive" },
   restarting: { label: "Restarting", tone: "ring-positive" },
   installed: { label: "Installed", tone: "positive" },
   failed: { label: "Failed", tone: "negative" },
 };
 const checkable = new Set(["idle", "available", "up_to_date"]);
-const stepPhases = new Set(["downloading", "ready", "waiting", "restarting", "installed"]);
+const stepPhases = new Set(["downloading", "ready", "waiting", "installing", "restarting", "installed"]);
 
 function version(value) {
   return value ? `v${value.replace(/^v/, "")}` : "—";
@@ -48,10 +49,13 @@ function steps(view, button) {
       ? [notice(`${turnCount} ${turns === 1 ? "is" : "are"} running. Restart waits until they finish, or interrupt them now.`),
         el("div", { class: "updates-inline" }, button("Restart when idle", "apply", true), interrupt())]
       : button("Restart now", "apply", true),
-    waiting: () => [
-      el("p", { role: "status" }, `Waiting for ${turnCount} to finish…`),
-      el("div", { class: "updates-inline" }, interrupt(), button("Cancel", "cancel")),
-    ],
+    waiting: () => view.interrupting
+      ? el("p", { role: "status" }, "Interrupting turns…")
+      : [
+        el("p", { role: "status" }, `Waiting for ${turnCount} to finish…`),
+        el("div", { class: "updates-inline" }, interrupt(), button("Cancel", "cancel")),
+      ],
+    installing: () => el("p", { role: "status" }, "Installing the update…"),
     restarting: () => el("p", { role: "status" }, "Restarting… the page reconnects by itself."),
     installed: () => el("p", { role: "status" }, "Update installed. Restart Kotoyose to finish."),
   };
@@ -59,7 +63,10 @@ function steps(view, button) {
     "aria-current": state === "current" ? "step" : null,
     class: state === "finished" ? "updates-step-finished" : null,
   }, el("span", { class: "updates-step-label" }, label,
-    state === "finished" ? el("span", { "aria-label": "Completed" }, " ✓") : null), content);
+    state === "finished" ? [
+      el("span", { "aria-hidden": "true" }, " ✓"),
+      el("span", { class: "sr-only" }, " Completed"),
+    ] : null), content);
   return el("ol", { class: "updates-steps" },
     step("Download and verify", phase === "downloading" ? "current" : "finished",
       phase === "downloading" ? el("progress", {
@@ -88,7 +95,7 @@ export function updatesCard(view, run, actionInFlight, requestError) {
   return card({ body: el("div", { class: "stack" },
     el("dl", { class: "kv" },
       el("dt", {}, "Running"),
-      el("dd", { class: "mono" }, version(running?.version), running?.build_id ? ` · ${running.build_id}` : null),
+      el("dd", { class: "mono" }, version(running?.version)),
       el("dt", {}, "Latest"),
       el("dd", { class: "updates-inline" },
         el("span", { class: "mono" }, version(latest?.version)), latestBadge ? statusChip(phases[phase]) : null,

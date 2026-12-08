@@ -213,7 +213,9 @@ fn notice_from_record(row: &InteractionRecord, id: &str) -> Notice {
         conversation_id: row.conversation_key.clone().unwrap_or_default(),
         status,
         text: snapshot["text"].as_str().unwrap_or_default().into(),
-        wake: row.metadata[meta::CANCEL_REASON].as_str() != Some(&CancelReason::Owner.text()),
+        wake: ![CancelReason::Owner, CancelReason::HostUpdate]
+            .iter()
+            .any(|reason| row.metadata[meta::CANCEL_REASON].as_str() == Some(&reason.text())),
         error,
         worktree: snapshot.get("worktree").cloned(),
     }

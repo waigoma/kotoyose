@@ -4,15 +4,7 @@ function displayVersion(version) {
   return version ? `v${version.replace(/^v/, "")}` : "";
 }
 
-function updateVersion(host) {
-  if (host?.supported === false) return null;
-  const version = (value) => /^v?(\d+)\.(\d+)\.(\d+)$/.exec(value)?.slice(1).map(Number);
-  const running = version(host?.running?.version);
-  const latest = version(host?.latest?.version);
-  if (!running || !latest) return null;
-  const firstDifference = latest.findIndex((part, index) => part !== running[index]);
-  return latest[firstDifference] > running[firstDifference] ? host.latest.version : null;
-}
+const updatePhases = new Set(["available", "downloading", "ready", "waiting"]);
 
 export function renderAccountMenu({ host, session, onSignOut }) {
   const tile = el("span", { class: "account-tile", "aria-hidden": "true" });
@@ -39,7 +31,6 @@ export function renderAccountMenu({ host, session, onSignOut }) {
     }, "Sign out"));
   const node = el("div", {
     class: "account-menu",
-    onkeydown: escape,
     onfocusout: (event) => {
       if (!node.contains(event.relatedTarget)) close();
     },
@@ -51,7 +42,7 @@ export function renderAccountMenu({ host, session, onSignOut }) {
     const version = displayVersion(running?.version);
     const platform = running?.platform;
     const system = [platform && (platform[0].toUpperCase() + platform.slice(1)), running?.arch].filter(Boolean).join(" ");
-    const available = updateVersion(view);
+    const available = view?.supported !== false && updatePhases.has(view?.phase) && view.latest?.version;
     tile.textContent = name[0].toUpperCase();
     identity.textContent = "";
     append(identity, [name, version && el("span", { class: "small muted" }, `Running · ${version}`)]);
@@ -72,7 +63,7 @@ export function renderAccountMenu({ host, session, onSignOut }) {
   }
 
   function escape(event) {
-    if (popup.hidden || event.key !== "Escape" || !node.contains(document.activeElement)) return;
+    if (popup.hidden || event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
     trigger.focus();
@@ -88,8 +79,10 @@ export function renderAccountMenu({ host, session, onSignOut }) {
     trigger.setAttribute("aria-expanded", String(open));
     if (open) {
       document.addEventListener("click", outside, true);
+      document.addEventListener("keydown", escape, true);
     } else {
       document.removeEventListener("click", outside, true);
+      document.removeEventListener("keydown", escape, true);
     }
   }
 

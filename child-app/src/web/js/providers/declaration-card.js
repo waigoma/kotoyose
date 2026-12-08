@@ -310,7 +310,7 @@ function declarationSource(offer, draft) {
   return offer.install_source ? 'custom' : null;
 }
 
-export function renderDeclarationCard(offer, payload, previous, provider, { login, changeProviderPolicy, reloadDeclaration }) {
+export function renderDeclarationCard({ offer, provider, checkLogin, cliAvailable }, payload, previous, { login, changeProviderPolicy, reloadDeclaration }) {
   const operation = previous?.operation ?? operationPanel();
   const card = element('article', 'card provider-card');
   const mark = element('span', 'provider-mark is-cli', (offer.display_name || offer.id || '?').slice(0, 1).toUpperCase());
@@ -437,8 +437,8 @@ export function renderDeclarationCard(offer, payload, previous, provider, { logi
   else entry.pathInput = undefined;
   const panel = element('div', 'form');
   const loginSection = detailSection(text.providerLogin, panel);
-  if (provider.local_login) {
-    Object.assign(entry, { login: panel, cliAvailable: true });
+  if (checkLogin) {
+    Object.assign(entry, { login: panel, cliAvailable, checkLogin });
     login.renderLogin(entry);
   }
   const install = detailSection(text.providerInstall, cli);

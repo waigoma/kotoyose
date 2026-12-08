@@ -36,7 +36,7 @@ export function parseHash(hash, pageKeys, fallback = "dashboard") {
  *   `beforeNavigate({ from, to })` before a hash change is followed (a click on an in-app link, Back / Forward, a
  *   typed address): return true to go on, false to stay, or a promise of either (the address shows `from` while it
  *   is pending, and `to` is followed once it resolves true; the latest target wins when asked again meanwhile),
- *   `navigate({ page, pageChanged })` before loading, `beforePage()` right before rendering,
+ *   `navigate({ page, rest, pageChanged })` before loading, `beforePage()` right before rendering,
  *   `afterPage(main)` once the page rendered, `missingPage()` when there is no renderer
  */
 export function createRouter({ pages, fallback = "dashboard", load, frame, hooks = {}, redirects = {}, canonicalHash }) {
@@ -71,7 +71,7 @@ export function createRouter({ pages, fallback = "dashboard", load, frame, hooks
     shownHash = canonical;
     runCleanup();
     const { page, rest, query } = canonical === hash ? route : parseHash(canonical, pageKeys, fallback);
-    hooks.navigate?.({ page, pageChanged: Boolean(currentPage && currentPage !== page) });
+    hooks.navigate?.({ page, rest, pageChanged: Boolean(currentPage && currentPage !== page) });
     currentPage = page;
     const data = await load();
     // A newer navigation started while this one was loading: let that one draw.

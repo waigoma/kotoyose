@@ -41,7 +41,9 @@ export function createLoginControls(cards, isLoading) {
     const needsLogin = ['logged_out', 'login_required'].includes(view.state);
     const terminalHint = !provider.local_login && needsLogin && view.command
       ? text.loginInTerminal(view.command) : '';
-    if ((!provider.local_login && loginStates.get(provider.id)?.state !== 'checking' && view.state !== 'logged_in' && view.state !== 'login_required' && !terminalHint) || view.state === 'unsupported') {
+    const showStatus = provider.local_login || card.checkLogin || terminalHint
+      || ['checking', 'logged_in', 'login_required', 'failed'].includes(loginStates.get(provider.id)?.state);
+    if (!showStatus || view.state === 'unsupported') {
       login.replaceChildren();
       if (view.message || view.command) {
         if (view.message) login.append(element('p', 'hint', view.message));
@@ -64,7 +66,7 @@ export function createLoginControls(cards, isLoading) {
       if (needsLogin) card.loginButton.className += ' btn-primary';
       line.append(card.loginButton);
     }
-    if (view.state === 'running') {
+    if (provider.local_login && view.state === 'running') {
       card.cancelButton = button(text.cancelLogin, () => cancelLogin(provider.id));
       line.append(card.cancelButton);
     }
@@ -80,7 +82,7 @@ export function createLoginControls(cards, isLoading) {
       const command = view.command || provider.login?.command.join(' ');
       if (command) login.append(element('p', 'hint', text.loginInTerminal(command)));
     }
-    if (view.state !== 'running' || !view.url) return;
+    if (!provider.local_login || view.state !== 'running' || !view.url) return;
 
     if (/^https?:\/\//i.test(view.url)) {
       const link = element('a', 'login-link', text.loginLink);

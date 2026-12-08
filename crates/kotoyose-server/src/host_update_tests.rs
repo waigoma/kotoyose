@@ -20,6 +20,23 @@ fn apply_failed_swap_keeps_old_binary() {
     assert_eq!(fs::read(exe).unwrap(), b"old");
 }
 
+#[cfg(unix)]
+#[test]
+fn failed_backup_copy_removes_temporary_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = temp.path().join("kotoyose-server");
+    fs::create_dir(&exe).unwrap();
+    let result = swap(
+        &exe,
+        &temp.path().join("staged"),
+        |_, _| unreachable!(),
+        File::sync_all,
+    );
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::IsADirectory);
+    assert!(!suffix(&exe, ".previous.tmp").exists());
+    assert!(!suffix(&exe, ".previous").exists());
+}
+
 #[test]
 fn apply_directory_sync_failure_keeps_successful_swap() {
     let temp = tempfile::tempdir().unwrap();
@@ -209,6 +226,41 @@ mod apply {
         update.start_apply(turns.clone(), work, true).unwrap();
         phase(&update, "installed").await;
         assert_eq!(turns.running_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn interrupt_from_ready_or_waiting_drains_and_cannot_be_cancelled() {
+        for escalate in [false, true] {
+            let (_temp, update, turns, work) = ready(false);
+            let attached = work.enter().unwrap();
+            let live = live(&turns);
+            if escalate {
+                update
+                    .start_apply(turns.clone(), work.clone(), false)
+                    .unwrap();
+                assert!(work.enter().is_ok());
+                assert_eq!(update.view(2).await["interrupting"], false);
+            }
+
+            update
+                .start_apply(turns.clone(), work.clone(), true)
+                .unwrap();
+            assert!(work.enter().is_err());
+            assert!(!update.cancel_wait());
+            assert!(update.start_apply(turns, work.clone(), true).is_err());
+            let view = update.view(2).await;
+            assert_eq!(view["phase"], "waiting");
+            assert_eq!(view["interrupting"], true);
+            tokio::time::timeout(Duration::from_secs(5), live.wait_end())
+                .await
+                .unwrap();
+            assert!(live.cancelled_for_update());
+
+            drop(attached);
+            phase(&update, "installed").await;
+            assert_eq!(update.view(0).await["interrupting"], false);
+            assert!(work.enter().is_ok());
+        }
     }
 
     #[tokio::test]

@@ -34,6 +34,32 @@ test('account_menu_lists_settings_and_stop', async () => {
   assert.equal(account.disabled, true);
 });
 
+test('account menu Escape works with focus outside and only while open', async () => {
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    assert.equal(path, '/api/status');
+    return [200, status];
+  });
+  await flush();
+  const account = ui.elements.get('account-button');
+  document.body.focus();
+  account.onclick();
+  let prevented = 0;
+  const escape = () => document.fire('keydown', {
+    target: document.activeElement, key: 'Escape',
+    preventDefault() { prevented += 1; },
+    stopPropagation() { this.stopped = true; },
+  });
+  await escape();
+  assert.equal(prevented, 1);
+  assert.equal(ui.visible('account-menu'), false);
+  assert.equal(document.activeElement, account);
+  await escape();
+  assert.equal(prevented, 1);
+});
+
 test('restart_to_update_when_restart_needed', async () => {
   const offer = { version: '1.2.1', build_id: 'test-build', sha256: 'digest', size: 100 };
   let needsRestart = false;
@@ -65,6 +91,24 @@ test('restart_to_update_when_restart_needed', async () => {
   assert.equal(ui.requests.filter(({ path }) => path === '/api/action').length, 1);
   assert.equal(ui.requests.some(({ path }) => path === '/api/update'), false);
   assert.equal(ui.elements.get('account-button').disabled, true);
+});
+
+test('active updates hide both restart actions even when a restart is needed', async () => {
+  for (const phase of ['downloading', 'verifying', 'waiting', 'installing']) {
+    const offer = { version: '1.2.1', sha256: 'digest', size: 100 };
+    const ui = await browser(({ path }) => {
+      if (path === '/api/session') return [200, { token: 'session-token' }];
+      if (path === '/api/components') return [200, emptyComponents];
+      if (path === '/api/policy') return [200, policyRead()];
+      if (path === '/api/update') return [200, new ReadableStream({ start(controller) { controller.close(); } })];
+      assert.equal(path, '/api/status');
+      return [200, { ...status, can_update: true, restart_needed: true, update: { offer, phase } }];
+    });
+    await flush();
+    ui.elements.get('account-button').onclick();
+    assert.equal(ui.visible('menu-restart-update'), false, phase);
+    assert.equal(ui.visible('overview-update'), false, phase);
+  }
 });
 
 test('settings_sections_show_only_their_controls', async () => {
@@ -430,6 +474,12 @@ test('overview_shows_connection_warnings_and_enrollment', async () => {
   assert.equal(get('enrollment-reason').textContent, 'child revoked');
   assert.equal(get('enrollment-reason').querySelector('p').getAttribute('role'), 'alert');
   assert.equal(get('enroll-submit').textContent, 'Enroll again');
+  assert.equal(get('overview-enrollment-title').textContent, 'Not connected');
+  assert.equal(get('overview-enrollment-detail').textContent, 'Enroll this child to connect to a host and run turns.');
+  assert.equal(get('overview-connection').textContent, 'Enroll');
+  get('overview-connection').onclick();
+  assert.equal(document.activeElement, get('child-name'));
+  assert.equal(ui.visible('overview'), true);
   assert.equal(get('enroll-form').parentElement, get('connection-enrollment'));
   assert.match(html, /id="enrollment-reason"[^>]*>[\s\S]*?<form id="enroll-form"/);
 });
@@ -550,6 +600,35 @@ test('Settings fetches logs on demand and exposes the Windows repair log folder'
   assert.equal(openFolder.hidden, false);
   await openFolder.onclick({ currentTarget: openFolder });
   assert.equal(ui.requests.at(-1).path, '/api/open-logs');
+});
+
+test('opening Logs clears the shared message once and keeps a load error', async () => {
+  let finishSettings;
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/settings') return new Promise((resolve) => { finishSettings = resolve; });
+    assert.equal(path, '/api/logs');
+    return [500, { error: 'Could not load logs.' }];
+  });
+  await flush();
+  const message = ui.elements.get('logs-message');
+  const toggle = message.toggleAttribute;
+  let resets = 0;
+  message.toggleAttribute = (name, enabled) => {
+    if (name === 'data-error' && !enabled) resets += 1;
+    toggle(name, enabled);
+  };
+  await ui.select('settings/logs');
+  await flush();
+  assert.equal(resets, 1);
+  assert.equal(message.textContent, 'Could not load logs.');
+  finishSettings([200, { revision: 'test', autostart: null, can_open_logs: true }]);
+  await flush();
+  assert.equal(message.textContent, 'Could not load logs.');
+  assert.equal(ui.elements.get('open-logs').hidden, false);
 });
 
 test('Workspace approves and revokes the reviewed host MCP version', async () => {
@@ -717,9 +796,8 @@ test('all settings copy resolves from the English string table', () => {
   const installer = readFileSync(new URL('../child-app/installer/setup.nsi', import.meta.url), 'utf8');
   const rust = ['messages', 'web', 'components', 'tray', 'autostart', 'parts', 'policy', 'state'].map((name) =>
     readFileSync(new URL(`../child-app/src/${name}.rs`, import.meta.url), 'utf8').split('#[cfg(test)]')[0]);
-  const terminalCopy = 'ターミナルで ${command} を実行してログインしてください';
   for (const source of [html, ...scripts, asset('style.css'), installer, ...rust]) {
-    assert.doesNotMatch(source.replace(terminalCopy, '').replace(/^\s*(?:;|\/\/).*$/gm, '').replace(/\/\*[^]*?\*\//g, ''), japanese);
+    assert.doesNotMatch(source.replace(/^\s*(?:;|\/\/).*$/gm, '').replace(/\/\*[^]*?\*\//g, ''), japanese);
   }
 });
 
@@ -957,7 +1035,7 @@ test('failed web login shows the terminal command below the failure message', as
   assert.deepEqual(cards.all('p').map((p) => p.textContent).filter((copy) =>
     copy === failure || copy.includes('claude auth login')), [
     failure,
-    'ターミナルで claude auth login を実行してログインしてください',
+    'Run claude auth login in a terminal to sign in.',
   ]);
 });
 

@@ -10,7 +10,7 @@ const click = (root, label) => root.all("button").find((button) => button.textCo
 async function mount(t, state = {}) {
   const { body } = installFakeDom();
   const view = {
-    supported: true, supervised: true, running: { version: "2.4.0", build_id: "abc123" },
+    supported: true, supervised: true, running: { version: "2.4.0" },
     latest: { version: "v2.4.1", url: release }, phase: "available", running_turns: 0,
     ...state,
   };
@@ -25,6 +25,10 @@ async function mount(t, state = {}) {
   ]) {
     t.mock.method(api, `hostUpdate${name}`, async (...args) => {
       calls.push([name, ...args]);
+      if (view.interrupting && (name === "Apply" || name === "Cancel")) {
+        throw new ApiError(409, "The host update is busy.");
+      }
+      if (name === "Apply") view.interrupting = args[0];
       view.phase = phase;
     });
   }
@@ -36,7 +40,7 @@ async function mount(t, state = {}) {
 
 test("shows_running_and_latest_versions", async (t) => {
   const { body } = await mount(t, { checked_at: new Date(Date.now() - 180000).toISOString(), check_error: "Check unavailable" });
-  assert.match(body.textContent, /Runningv2\.4\.0 · abc123Latestv2\.4\.1Availablechecked 3 min ago/);
+  assert.match(body.textContent, /Runningv2\.4\.0Latestv2\.4\.1Availablechecked 3 min ago/);
   assert.match(body.textContent, /GitHub Releases · waigoma\/kotoyose/);
   assert.equal(body.all("a").find((a) => a.textContent === "Release notes").getAttribute("href"), release);
   assert.equal(body.all("p").find((p) => p.textContent === "Check unavailable").className, "hint");
@@ -70,7 +74,10 @@ test("download_shows_progress_then_ready", async (t) => {
   view.phase = "ready";
   await tick();
   assert.equal(body.all("progress").length, 0);
-  assert.match(body.all("li")[0].textContent, /Download and verify ✓/);
+  const verify = body.all("li")[0];
+  assert.match(verify.textContent, /Download and verify ✓/);
+  assert.equal(verify.all("span").find((span) => span.textContent.trim() === "✓").getAttribute("aria-hidden"), "true");
+  assert.equal(verify.all("span").find((span) => span.className === "sr-only").textContent.trim(), "Completed");
   assert.equal(body.all("li")[1].getAttribute("aria-current"), "step");
   assert.match(body.textContent, /Restart now/);
 });
@@ -86,11 +93,36 @@ test("ready_with_running_turns_offers_wait_or_interrupt", async (t) => {
 test("waiting_offers_interrupt_and_cancel", async (t) => {
   const { body, calls } = await mount(t, { phase: "waiting", running_turns: 2 });
   assert.match(body.textContent, /Waiting for 2 turns to finish…/);
-  await click(body, "Interrupt and restart");
-  assert.deepEqual(calls.find(([name]) => name === "Apply"), ["Apply", true]);
+  assert.ok(body.all("button").some((button) => button.textContent === "Interrupt and restart"));
   await click(body, "Cancel");
   assert.ok(calls.some(([name]) => name === "Cancel"));
   assert.match(body.textContent, /Restart when idle/);
+});
+
+test("a stale interrupt action receives 409 and shows the interrupting state", async (t) => {
+  const { body, view } = await mount(t, { phase: "waiting", running_turns: 2 });
+  view.interrupting = true;
+  await click(body, "Interrupt and restart");
+  assert.match(body.textContent, /The host update is busy\./);
+  assert.match(body.textContent, /Interrupting turns…/);
+  assert.equal(body.all("button").length, 0);
+});
+
+test("installing has no buttons and a failed swap appears without a health probe", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("Unexpected health probe"));
+  const { body, view, tick } = await mount(t, { phase: "waiting" });
+  view.phase = "installing";
+  await tick();
+  assert.match(body.textContent, /Installing the update…/);
+  assert.equal(body.all("button").length, 0);
+  api.hostUpdate.mock.mockImplementationOnce(async () => { throw new ApiError(0, "Temporary network failure"); });
+  await tick();
+  assert.match(body.textContent, /Installing the update…/);
+  view.phase = "failed";
+  view.error = "Could not install the host update.";
+  await tick();
+  assert.match(body.textContent, /Could not install the host update\./);
+  assert.equal(fetch.mock.calls.length, 0);
 });
 
 test("ready_idle_offers_restart_now", async (t) => {
@@ -166,7 +198,8 @@ test("interrupt_and_restart_posts_while_a_poll_is_pending", async (t) => {
   assert.equal(signal.aborted, true);
   finishPoll({ ...view, running_turns: 9 });
   await flush();
-  assert.match(body.textContent, /Waiting for 2 turns/);
+  assert.match(body.textContent, /Interrupting turns…/);
+  assert.equal(body.all("button").length, 0);
 });
 
 test("restart_deadline_reloads_even_when_health_hangs", async (t) => {
@@ -199,7 +232,7 @@ test("busy_action_shows_the_conflict_and_refreshes_the_current_phase", async (t)
 });
 
 test("installed_unsupervised_asks_for_manual_restart", async (t) => {
-  const { body, view, tick } = await mount(t, { phase: "restarting", supervised: false });
+  const { body, view, tick } = await mount(t, { phase: "installing", supervised: false });
   view.phase = "installed";
   await tick();
   assert.match(body.textContent, /Update installed\. Restart Kotoyose to finish\./);

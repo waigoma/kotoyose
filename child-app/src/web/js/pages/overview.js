@@ -71,14 +71,14 @@ export function renderOverviewStatus({ link, version, bytes, enrolled, needsEnro
   const disconnected = enrolled && link.connection !== 'connected';
   byId('overview-enrollment').hidden = !needsEnrollment && !disconnected;
   message('overview-enrollment-title', enrolled ? text.notConnected : text.notEnrolled);
-  message('overview-enrollment-detail', enrolled ? text.overviewConnectionDetail : text.overviewEnrollDetail);
+  message('overview-enrollment-detail', needsEnrollment ? text.overviewEnrollDetail : text.overviewConnectionDetail);
   const action = byId('overview-connection');
-  action.textContent = enrolled ? text.connection : text.enroll;
-  action.onclick = enrolled ? () => selectPage('settings/connection') : () => {
+  action.textContent = needsEnrollment ? text.enroll : text.connection;
+  action.onclick = needsEnrollment ? () => {
     const field = byId('child-name');
     field.scrollIntoView?.({ block: 'center' });
     field.focus({ preventScroll: true });
-  };
+  } : () => selectPage('settings/connection');
   updateAttentionVisibility();
 
   const busy = link.work > 0;
@@ -92,10 +92,10 @@ export function renderOverviewStatus({ link, version, bytes, enrolled, needsEnro
   byId('overview-facts').hidden = false;
 }
 
-export function renderOverviewUpdate(update, work, restartNeeded) {
+export function renderOverviewUpdate(update, work, canRestart) {
   const deferred = update?.phase === 'deferred';
-  byId('overview-update').hidden = !deferred && !restartNeeded;
-  if (deferred || restartNeeded) {
+  byId('overview-update').hidden = !canRestart;
+  if (canRestart) {
     message('overview-update-title', text.overviewUpdateReady(deferred ? update?.offer?.version : undefined));
     message('overview-update-detail', deferred
       ? (work ? text.overviewUpdateBusy : text.overviewUpdateIdle)

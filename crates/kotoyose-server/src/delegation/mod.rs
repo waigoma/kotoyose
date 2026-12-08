@@ -801,7 +801,10 @@ async fn follow(
     } else if let Scope::Conversation { owner, key } = &task.scope
         && owner == crate::ADMIN_OWNER
     {
-        let wake = ended.reason != Some(CancelReason::Owner);
+        let wake = !matches!(
+            ended.reason,
+            Some(CancelReason::Owner | CancelReason::HostUpdate)
+        ) && !turn.cancelled_for_update();
         state.delegation.notify(
             owner,
             key,
@@ -820,7 +823,7 @@ async fn follow(
                 wake,
             },
         );
-        if wake && state.delegation.should_wake(owner, key) {
+        if wake {
             state.delegation.try_wake(&state, owner, key);
         }
     }

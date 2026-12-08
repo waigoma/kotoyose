@@ -87,6 +87,7 @@ pub enum CancelReason {
     Tool,
     Timeout { limit_seconds: u64 },
     HostRestart,
+    HostUpdate,
     ConversationDeleted,
     ParentTurnEnded,
     Abandoned,
@@ -113,6 +114,7 @@ impl CancelReason {
                 };
                 format!("Stopped because it ran longer than {duration}.")
             }
+            Self::HostUpdate => "Cancelled because the Host is installing an update.".into(),
             Self::HostRestart => "Cancelled because the Host restarted.".into(),
             Self::ConversationDeleted => {
                 "Cancelled because the parent conversation was deleted.".into()
@@ -258,6 +260,14 @@ impl Task {
         let reason = match (&*cancellation, outcome.status) {
             (_, crate::turns::Status::Completed) => None,
             (Cancellation::Reason(reason), _) => Some(reason.clone()),
+            (Cancellation::None, _)
+                if self
+                    .turn
+                    .get()
+                    .is_some_and(|turn| turn.cancelled_for_update()) =>
+            {
+                Some(CancelReason::HostUpdate)
+            }
             (Cancellation::None, _) if self.mode == Mode::Async => outcome
                 .execution_limit_seconds
                 .map(|limit_seconds| CancelReason::Timeout { limit_seconds }),
@@ -582,6 +592,45 @@ pub(super) mod tests {
         task.finish(outcome, None);
         assert_eq!(task.snapshot()["status"], "failed");
         assert_eq!(task.snapshot()["error"], "turn timed out");
+    }
+
+    #[tokio::test]
+    async fn a_child_cancelled_by_the_host_update_keeps_the_distinct_reason() {
+        let turns = Arc::new(TurnRegistry::default());
+        let task = Task::new(
+            Scope::Key("client".into()),
+            Mode::Async,
+            "child".into(),
+            turns.clone(),
+            None,
+        );
+        let meta = crate::turns::TurnMeta {
+            owner: "client".into(),
+            conversation_key: task.conversation_key.clone(),
+            interaction_id: 1,
+            model: "model".into(),
+            request_id: "request".into(),
+            context_breakdown: None,
+            requested_pool: None,
+            origin_child: true,
+            turn_origin: None,
+            wake_notices: None,
+        };
+        let lease = turns.reserve(&meta.owner, &meta.conversation_key).unwrap();
+        let turn = turns.start_reserved(meta, lease, |mut cancel, _| {
+            Box::pin(async_stream::stream! {
+                let _ = cancel.wait_for(|cancelled| *cancelled).await;
+                yield crate::turns::cancelled_event();
+            })
+        });
+        task.bind(turn.clone());
+        assert_eq!(turns.cancel_all_for_update(), 1);
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), turn.wait_end())
+            .await
+            .unwrap();
+        task.finish(outcome, None);
+        assert_eq!(task.snapshot()["status"], "cancelled");
+        assert_eq!(task.snapshot()["error"], CancelReason::HostUpdate.text());
     }
 
     #[test]

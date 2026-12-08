@@ -143,7 +143,7 @@ function renderProviderPage() {
     if (offer) {
       const previous = previousDeclarations.get(offer.id);
       const matching = previous?.offer.sha256 === offer.sha256 ? previous : undefined;
-      const { card, entry } = renderDeclarationCard(offer, declarations, matching, provider, { login, changeProviderPolicy, reloadDeclaration });
+      const { card, entry } = renderDeclarationCard(row, declarations, matching, { login, changeProviderPolicy, reloadDeclaration });
       entry.row = card;
       declarationCards.set(offer.id, entry);
     } else {

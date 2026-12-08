@@ -165,7 +165,7 @@ mod release {
             temp.path().join("kotoyose-server"),
             SourceHttp::new(Endpoints::loopback(&base.parse().unwrap()), Limits::DEFAULT),
             "waigoma/kotoyose".into(),
-            false,
+            true,
         )
         .with_download_base(download_base);
         (temp, std::sync::Arc::new(update))
@@ -255,6 +255,100 @@ mod release {
         std::fs::write(&binary, b"stale binary").unwrap();
         assert_eq!(download(&update).await["phase"], "ready");
         assert_eq!(std::fs::read(binary).unwrap(), b"new");
+    }
+
+    #[tokio::test]
+    async fn failed_rename_through_start_apply_releases_draining() {
+        let (temp, update) = upstream(VERSION, Asset::Valid).await;
+        let exe = temp.path().join("kotoyose-server");
+        std::fs::write(&exe, b"old").unwrap();
+        // A non-empty directory at the backup destination makes the rename fail.
+        let backup = temp.path().join("kotoyose-server.previous");
+        std::fs::create_dir(&backup).unwrap();
+        std::fs::write(backup.join("keep"), b"existing").unwrap();
+        update.check().await;
+        assert_eq!(download(&update).await["phase"], "ready");
+        let turns = std::sync::Arc::default();
+        let work = state().work.clone();
+        update.start_apply(turns, work.clone(), true).unwrap();
+        assert!(work.enter().is_err());
+        let view = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let view = update.view(0).await;
+                match view["phase"].as_str().unwrap() {
+                    "failed" => break view,
+                    "waiting" | "installing" => tokio::task::yield_now().await,
+                    phase => panic!("unexpected phase: {phase}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(view["error"], "Could not install the host update.");
+        assert!(work.enter().is_ok());
+        assert_eq!(std::fs::read(exe).unwrap(), b"old");
+        assert!(!temp.path().join("kotoyose-server.previous.tmp").exists());
+    }
+
+    #[tokio::test]
+    async fn interrupt_rejects_new_turns_and_cancel_while_attached_work_remains() {
+        let (temp, update) = upstream(VERSION, Asset::Valid).await;
+        std::fs::write(temp.path().join("kotoyose-server"), b"old").unwrap();
+        update.check().await;
+        assert_eq!(download(&update).await["phase"], "ready");
+        let mut app_state = state();
+        std::sync::Arc::get_mut(&mut app_state).unwrap().host_update = update.clone();
+        let attached = app_state.work.enter().unwrap();
+        let app = build_router(app_state);
+        let post = |path, body: &'static str| {
+            app.clone().oneshot(
+                Request::post(path)
+                    .header(
+                        "authorization",
+                        format!("Basic {}", STANDARD.encode("admin:test-token")),
+                    )
+                    .header("host", "localhost")
+                    .header("origin", "http://localhost")
+                    .header("x-kotoyose-admin", "1")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            post("/admin/host-update/apply", r#"{"interrupt":true}"#)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::ACCEPTED,
+        );
+        assert_eq!(
+            post(
+                "/admin/chat/completions",
+                r#"{"model":"test","messages":[{"role":"user","content":"hello"}],"stream":true}"#
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+        );
+        assert_eq!(
+            post("/admin/host-update/cancel", "")
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT,
+        );
+        let view = update.view(1).await;
+        assert_eq!(view["phase"], "waiting");
+        assert_eq!(view["interrupting"], true);
+        drop(attached);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            update.restart_requested(),
+        )
+        .await
+        .unwrap();
     }
 
     const ARCHIVE: &str = "1f8b08000000000002ffedcd410a83301484e177945e404d4810729c16de420206126de9edfb2814c46d4110ff6f33c36c2697a5bc4bd32ea5d4bbde0d8f691ef26f6c5a9f5ae54fce8c317ed3ecd3844db7ddc7e0bddc9c1c606dcbbddabd5cd3ac2f01000000000000000000000000009ccf07d7e164d600280000";

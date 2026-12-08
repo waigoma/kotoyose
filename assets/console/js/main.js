@@ -111,6 +111,7 @@ function frame({ page, rest, data: { config, configError, session } }) {
   return { main, context: { config, counts, refreshHost } };
 }
 
+let currentPageKey;
 const router = createRouter({
   pages: PAGES,
   fallback: "dashboard",
@@ -128,9 +129,11 @@ const router = createRouter({
   hooks: {
     // Unsaved edits in the side peek: ask before a link, Back or a typed address leaves them.
     beforeNavigate: () => (isPeekDirty() ? confirmDiscardChanges() : true),
-    navigate({ pageChanged }) {
+    navigate({ page, rest }) {
+      const pageKey = page === "settings" ? `settings/${settingsSection(rest[0]).key}` : page;
       captureTriggerFocus();
-      if (pageChanged) destroyPeek();
+      if (currentPageKey && currentPageKey !== pageKey) destroyPeek();
+      currentPageKey = pageKey;
     },
     beforePage: beginPeekRender,
     missingPage: destroyPeek,

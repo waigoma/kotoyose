@@ -38,6 +38,10 @@ impl WorkGauge {
         self.0.lock().unwrap().draining = on;
     }
 
+    pub(crate) fn is_draining(&self) -> bool {
+        self.0.lock().unwrap().draining
+    }
+
     pub(crate) fn drain_if_idle(&self, registry_idle: impl FnOnce() -> bool) -> bool {
         let mut state = self.0.lock().unwrap();
         if state.count == 0 && registry_idle() {

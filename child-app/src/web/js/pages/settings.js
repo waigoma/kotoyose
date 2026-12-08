@@ -19,7 +19,8 @@ let appRestartNeeded = false;
 let appActionPending = false;
 
 function restartAvailable() {
-  return appRestartNeeded || appUpdateView?.phase === 'deferred';
+  const phase = appUpdateView?.phase;
+  return !updating(phase) && (appRestartNeeded || phase === 'deferred');
 }
 
 function updating(phase) {
@@ -60,9 +61,10 @@ function renderUpdate(update) {
   show('update-handoff', activePage === 'settings/updates' ? null : handoffMessage);
   message('update-error', text.updateError(error), !!error);
   const restart = byId('menu-restart-update');
-  if (!restartAvailable() && document.activeElement === restart) byId('account-button').focus();
-  restart.hidden = !restartAvailable();
-  renderOverviewUpdate(update, appUpdateWork, appRestartNeeded);
+  const canRestart = restartAvailable();
+  if (!canRestart && document.activeElement === restart) byId('account-button').focus();
+  restart.hidden = !canRestart;
+  renderOverviewUpdate(update, appUpdateWork, canRestart);
   if (newHandoff) void api('update', { action: 'acknowledge' }).catch(() => {});
 }
 
@@ -140,7 +142,7 @@ async function loadLogs() {
 
 export function enterLogs() {
   byId('log-panel').open = true;
-  return operate('logs-message', null, loadLogs);
+  return operate('logs-message', null, () => Promise.all([loadLogs(), loadSettings()]));
 }
 
 byId('refresh-logs').onclick = (event) => operate('logs-message', event.currentTarget, loadLogs);

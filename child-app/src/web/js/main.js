@@ -34,9 +34,7 @@ bindNavigation((page, changed, previousPage) => {
   if (page === 'settings/mcp' && changed) operate('host-mcp-message', null, loadHostMcp);
   if (page === 'providers' && changed) enterProviders(refreshProviders);
   if (changed && page === 'settings/logs') enterLogs();
-  if (changed && (page === 'settings/startup' || page === 'settings/logs')) {
-    operate(page === 'settings/logs' ? 'logs-message' : 'idle-message', null, loadSettings);
-  }
+  if (changed && page === 'settings/startup') operate('idle-message', null, loadSettings);
 }, (page, nextPage) => isPolicyPage(page) && !isPolicyPage(nextPage) && isPolicyDirty() && discardPolicyEdits());
 bindProviders(refreshProviders);
 bindOverview(refreshProviders, restartToUpdate);
