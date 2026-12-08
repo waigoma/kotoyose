@@ -80,7 +80,6 @@ export async function renderModels(main, context) {
   } }, "Refresh list");
   await entityPage(main, context, {
     route: "models",
-    split: true,
     title: "Models",
     subtitle: "What each provider offers and where it runs.",
     newLabel: "Add model",
@@ -90,6 +89,7 @@ export async function renderModels(main, context) {
     notices: [catalogNotice(error), overrides.error ? notice(`Could not load model overrides: ${overrides.error.message}`) : null, status],
     headerActions: [refreshButton],
     groupBy: (model) => providerLabel(model.provider),
+    searchText: (ref, model) => `${modelLabel(model)} ${ref}`,
     // The server orders the catalog: provider, then each family's newest model, by price.
     ordered: true,
     row: (_ref, model) => modelRow(model),
@@ -114,12 +114,19 @@ export async function renderModels(main, context) {
       const effortFields = modelEffortFields(steps, value);
       const contextWindow = textInput(value.context_window ?? "", { "aria-label": "Context window", type: "number", min: 0 });
       const connections = orderedCheckGroup({ options: connectionNames, value: value.connections || [], names: true });
+      // Track the raw price fields so an incomplete pair can be edited before save validation runs.
+      const snapshot = () => JSON.stringify([
+        label.value, description.value, cost.value, inputPrice.value, outputPrice.value,
+        effortFields.read(), contextWindow.value, connections.read(),
+      ]);
+      let savedFields = snapshot();
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
         title: isNew ? undefined : modelLabel(entry),
         nameLabel: isNew ? "Model ID" : "Model reference",
         validate: (raw) => raw.trim() ? { name: raw.trim() } : { error: "Model ID is required." },
         className: "model-editor",
+        isChanged: isNew ? null : () => snapshot() !== savedFields,
         header: { description, badge: isNew ? null : el("span", { class: "model-ref mono hint" }, name) },
         sections: [
           isNew ? field("Provider", provider) : null,
@@ -144,6 +151,7 @@ export async function renderModels(main, context) {
         save: async (target) => {
           if (isNew && !provider.value) throw new Error("Choose a connected provider.");
           const ref = isNew ? `${provider.value}/${target}` : target;
+          const submittedFields = snapshot();
           await api.putModel(ref, modelBody({
             label: label.value,
             description: description.value,
@@ -153,6 +161,7 @@ export async function renderModels(main, context) {
             context_window: readNumber(contextWindow),
             connections: connections.read(),
           }));
+          savedFields = submittedFields;
           return isNew ? { hash: modelHash(ref) } : { refresh: SAVED };
         },
       });

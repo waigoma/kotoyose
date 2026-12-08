@@ -29,7 +29,6 @@ export async function renderAliases(main, context) {
     newLabel: "New alias",
     singular: "alias",
     items: config.aliases || {},
-    listTitle: "All aliases",
     emptyText: "No aliases yet. Create one to give a model a name clients can call.",
     defaults: DEFAULTS,
     notices: [catalogNotice(error)],

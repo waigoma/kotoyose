@@ -9,7 +9,6 @@ export function modelEffortFields(steps, value) {
   let effort = value.effort ?? "";
   const savedEffortUnavailable = effort !== "" && !steps.includes(effort);
   const defaultEffort = segmentedControl({
-    label: "Default effort",
     options: [{ value: "", label: "Default" }, ...steps.map((step) => ({ value: step, label: step }))],
     value: effort,
     onChange: (next) => {
@@ -18,11 +17,11 @@ export function modelEffortFields(steps, value) {
       inputChanged(defaultEffort);
     },
   });
-  // Preserve a saved default that the current catalog doesn't offer until the user picks a replacement.
+  // Keep a saved but unavailable default until the user replaces it with an offered choice.
   const unavailableHint = savedEffortUnavailable ? hint(`Saved effort: ${effort} (currently unavailable).`) : null;
-  const defaultField = el("div", { class: "field" },
-    el("span", { class: "field-label" }, "Default effort"),
-    defaultEffort, hint("Used when an alias or turn does not choose an effort."), unavailableHint);
+  const defaultField = fieldGroup("Default effort", defaultEffort, {
+    hint: [hint("Used when an alias or turn does not choose an effort."), unavailableHint],
+  });
 
   const selected = new Set(value.efforts?.length ? value.efforts : steps);
   const choices = [...new Set([...steps, ...selected])];

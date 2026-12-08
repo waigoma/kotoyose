@@ -1123,15 +1123,13 @@ test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; 
 
 test("entityPage puts split extras after notices and before the panes", async () => {
   const { entityPage } = await load("components/entity-page.js");
-  for (const split of [true, false]) {
-    const notice = el("p", {}, "Notice");
-    const extra = el("p", {}, "Extra");
-    const main = await mount((node, context) => entityPage(node, context, {
-      route: "test", title: "Test", newLabel: "New", notices: [notice], extra, split,
-    }), {}, []);
-    assert.equal(main.classList.contains("main--split"), split);
-    assert.equal(main.children[1], notice);
-    assert.equal(main.children[split ? 2 : 3], extra);
-    if (split) assert.equal(main.children[3].className, "entity-split");
-  }
+  const notice = el("p", {}, "Notice");
+  const extra = el("p", {}, "Extra");
+  const main = await mount((node, context) => entityPage(node, context, {
+    route: "test", title: "Test", newLabel: "New", notices: [notice], extra,
+  }), {}, []);
+  assert.equal(main.classList.contains("main--split"), true);
+  assert.equal(main.children[1], notice);
+  assert.equal(main.children[2], extra);
+  assert.equal(main.children[3].className, "entity-split");
 });

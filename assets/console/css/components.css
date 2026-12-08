@@ -343,6 +343,7 @@
 .entity-list-pane .tag-group .list-row.compact { padding-inline-start: 14px; }
 .list-row.compact:hover,
 .list-row.compact[aria-current="page"] { background: var(--raised); }
+.list-row.compact > .row-main { flex: 1; }
 .list-row.compact .row-title {
   min-width: 0;
   overflow: hidden;

@@ -222,6 +222,24 @@ test("models page groups compact rows by product name in catalog order", async (
   assert.deepEqual(list.all("a").map((row) => withClass(row, "row-title")[0].textContent), ["Haiku 5.5"]);
 });
 
+test("model search matches visible labels and model references", async () => {
+  const catalog = { ...componentCatalog, models: [
+    { model_ref: "claude/claude-fable-5-2", provider: "claude", model: "claude-fable-5-2" },
+    ...componentCatalog.models,
+  ] };
+  const main = await mount(renderModels, modelConfig, [], { catalog });
+  const list = listPane(main);
+  const search = control("Search Models", list);
+  for (const [query, ref] of [
+    ["Fable 5.2", "claude/claude-fable-5-2"],
+    ["Sol", "openrouter/openai/gpt-x"],
+    ["openrouter/openai/gpt-x", "openrouter/openai/gpt-x"],
+  ]) {
+    await type(search, query);
+    assert.deepEqual(list.all("a").map((row) => row.getAttribute("href")), [`#/models/${encodeURIComponent(ref)}`]);
+  }
+});
+
 const effortGroup = (label) => panel().all("div").find((node) =>
   node.getAttribute("role") === "group" && node.getAttribute("aria-label") === label);
 
@@ -246,6 +264,36 @@ test("model effort buttons save the provider default and toggle allowed steps", 
   assert.equal(button("medium", allowed).getAttribute("aria-pressed"), "false");
   await submit();
   assert.deepEqual(puts[1][1].efforts, ["low", "high", "max"]);
+});
+
+test("restoring an allowed effort leaves the model editor clean", async () => {
+  await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"]);
+  const chip = button("low", effortGroup("Allowed efforts"));
+  assert.equal(chip.getAttribute("aria-pressed"), "true");
+  await chip.click();
+  await flush();
+  assert.equal(chip.getAttribute("aria-pressed"), "false");
+  assert.equal(button("Save").disabled, false);
+  assert.equal(isPeekDirty(), true);
+  await chip.click();
+  await flush();
+  assert.equal(chip.getAttribute("aria-pressed"), "true");
+  assert.equal(button("Save").disabled, true);
+  assert.equal(isPeekDirty(), false);
+  assert.equal(await confirmDiscardChanges(), true);
+});
+
+test("choosing a default effort replaces the unavailable saved effort and removes its hint", async () => {
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  const ref = "openrouter/openai/gpt-x";
+  await mount(renderModels, { models: { [ref]: { effort: "legacy" } } }, [ref]);
+  const defaults = effortGroup("Default effort");
+  assert.match(panel().textContent, /Saved effort: legacy \(currently unavailable\)/);
+  await button("low", defaults).click();
+  assert.doesNotMatch(panel().textContent, /Saved effort: legacy/);
+  await submit();
+  assert.equal(puts[0][1].effort, "low");
 });
 
 test("toolset_form_saves_its_fields", async () => {
@@ -455,7 +503,7 @@ test("component pages: a catalog failure shows the notice and keeps the form usa
   await renderModels(main, { config: modelConfig, rest: ["openrouter/openai/gpt-x"], refresh: async () => {}, notice: null });
   assert.match(document.body.textContent, /Could not load the component catalog: catalog down: 500/);
   assert.deepEqual(effortGroup("Default effort").all("button").map((node) => node.textContent), ["Default"]);
-  assert.match(effortGroup("Default effort").parentNode.textContent, /Used when an alias or turn does not choose an effort/);
+  assert.match(panel().textContent, /Used when an alias or turn does not choose an effort/);
   await type(control("Label"), "Sol 2");
   await submit();
   assert.equal(puts.length, 1);
@@ -764,7 +812,7 @@ test("entity_list_filters_and_groups_by_tag: name search retains matching tag se
 
 const splitFixture = (main, context, options = {}) => entityPage(main, context, {
   route: "entries", title: "Entries", newLabel: "+ New", singular: "entry",
-  items: { b: {}, a: {} }, emptyText: "No entries yet.", emptyAction: true,
+  items: { b: {}, a: {} }, emptyText: "No entries yet.",
   editor: async () => ({ body: el("p", {}, "Editor") }),
   ...options,
 });
@@ -1083,8 +1131,7 @@ test("model_editor_saves_both_prices_or_neither", async () => {
   await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { catalog });
   assert.equal(control("Input price").getAttribute("placeholder"), "2", "the price in effect shows through");
   assert.equal(control("Output price").getAttribute("placeholder"), "10");
-  await type(control("Input price"), "1");
-  await type(control("Input price"), "");
+  await type(control("Description"), "Keep the bundled price.");
   await submit();
   assert.equal(Object.hasOwn(puts[0][1], "price"), false);
   await type(control("Input price"), "1.5");
@@ -1103,8 +1150,7 @@ test("model_editor_offers_only_not_set_without_catalog_costs", async () => {
   const cost = control("Cost");
   assert.deepEqual(cost.children.map((option) => option.textContent), ["Not set"]);
   assert.equal(cost.disabled, true);
-  await type(control("Label"), "temporary");
-  await type(control("Label"), "");
+  await type(control("Label"), "Sol");
   await submit();
   assert.equal(puts[0][1].cost, "medium");
 });
