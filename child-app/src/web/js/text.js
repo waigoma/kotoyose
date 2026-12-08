@@ -20,7 +20,7 @@ export const text = {
   logs: "Logs",
   connectionLead: "The host this child talks to, and enrolling again.",
   updatesLead: "Kotoyose on this child.",
-  startupLead: "Start with Windows and set the runner idle time.",
+  startupLead: "Starting with your session, and runner idle time.",
   sandboxLead: "How far Codex may reach on this machine.",
   foldersLead: "Manage the workspace folders available to turns.",
   localLlmsLead: "Models served on this machine.",
@@ -100,7 +100,7 @@ export const text = {
   updateWaiting: (count) => count
     ? `Waiting for active and queued work to finish (${count} ${count === 1 ? text.workOne : text.workOther})…`
     : "Waiting for active and queued work to finish…",
-  updateDeferred: "Update verified. Select Restart to update in the Child menu to install it.",
+  updateDeferred: "Update verified. Select Restart to update in the menu under the Child’s name at the bottom left.",
   updateInstalling: (version) => `Installing ${version}…`,
   updateHandoff: (version) => `${text.updateInstalling(version)} Kotoyose Child will restart and open Settings in a new window. This tab cannot reconnect. You can close it.`,
   updateInterrupt: "Interrupt and update",

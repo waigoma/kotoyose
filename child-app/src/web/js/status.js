@@ -14,7 +14,7 @@ export function stopHeartbeat() {
   heartbeatTimer = undefined;
 }
 
-function renderStatus({ link, enrolled, name, version, runner_bytes: bytes, update, can_update }) {
+function renderStatus({ link, enrolled, name, version, runner_bytes: bytes, update, can_update, restart_needed }) {
   if (closed) return link;
   const needsEnrollment = !enrolled || ['unregistered', 'stopped'].includes(link.connection);
   let state = text.notEnrolled;
@@ -36,7 +36,9 @@ function renderStatus({ link, enrolled, name, version, runner_bytes: bytes, upda
   message('account-menu-name', childName);
   message('account-tile', Array.from(childName)[0].toUpperCase());
   message('account-version', text.accountVersion(version, link.host));
-  message('connection-state', link.host && state === text.connected ? text.connectedTo(link.host) : state);
+  const accountStatus = link.host && state === text.connected ? text.connectedTo(link.host) : state;
+  message('connection-state', accountStatus);
+  byId('connection-state').setAttribute('title', accountStatus);
   byId('connection-dot').className = byId('details-dot').className = dot(tone).className.trim();
 
   const form = byId('enroll-form');
@@ -72,7 +74,7 @@ function renderStatus({ link, enrolled, name, version, runner_bytes: bytes, upda
     runner.replaceChildren(statusChip({ tone: link.runner ? 'positive' : '', label: runnerLabel }));
   }
   show('memory', link.runner ? (bytes == null ? text.noMemory : text.memoryMiB(bytes)) : null);
-  const updateInProgress = renderAppUpdate(update, can_update, link.work);
+  const updateInProgress = renderAppUpdate(update, can_update, link.work, restart_needed);
   const navigate = !updateInProgress && needsEnrollment && enrollmentNeeded === false;
   enrollmentNeeded = needsEnrollment;
   if (navigate) {

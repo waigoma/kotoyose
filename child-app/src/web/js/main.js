@@ -3,7 +3,7 @@ import { bindNavigation, isPolicyPage } from './nav.js';
 import { operate, startSession } from './session.js';
 import { stopHeartbeat, updateHeartbeat } from './status.js';
 import { loadHostMcp, loadPolicy, observePolicy, isPolicyDirty, discardPolicyEdits } from './pages/workspace.js';
-import { isExpectedShutdown, loadSettings, renderHandoff } from './pages/settings.js';
+import { enterLogs, isExpectedShutdown, loadSettings, renderHandoff } from './pages/settings.js';
 import { bindProviders, enterProviders, updateProviderPolicyControls } from './pages/providers.js';
 
 for (const element of document.querySelectorAll('[data-text]')) element.textContent = text[element.dataset.text];
@@ -15,6 +15,7 @@ bindNavigation((page, changed, previousPage) => {
   if (isPolicyPage(page) && !isPolicyPage(previousPage)) operate('policy-message', null, loadPolicy);
   if (page === 'settings/mcp' && changed) operate('host-mcp-message', null, loadHostMcp);
   if (page === 'providers' && changed) enterProviders();
+  if (changed && page === 'settings/logs') enterLogs();
   if (changed && (page === 'settings/startup' || page === 'settings/logs')) {
     operate(page === 'settings/logs' ? 'logs-message' : 'idle-message', null, loadSettings);
   }

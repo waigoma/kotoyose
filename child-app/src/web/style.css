@@ -229,6 +229,8 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 .child .sidebar-foot { border-top: 1px solid var(--hairline); padding-top: 8px; }
 .child .account-trigger { padding-block: 6px; }
 .child .account-status { display: flex; align-items: center; gap: 6px; }
+.child .account-identity, .child #connection-state { min-width: 0; }
+.child #connection-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .child .account-status .dot { flex: none; }
 .child .account-popup { box-shadow: 0 12px 32px color-mix(in srgb, var(--sidebar), transparent 45%); }
 .child #settings-sidebar-head { display: grid; gap: 8px; }

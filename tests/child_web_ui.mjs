@@ -32,25 +32,35 @@ test('account_menu_lists_settings_and_stop', async () => {
   assert.equal(account.disabled, true);
 });
 
-test('restart_to_update_only_when_deferred', async () => {
+test('restart_to_update_when_restart_needed', async () => {
   const offer = { version: '1.2.1', build_id: 'test-build', sha256: 'digest', size: 100 };
+  let needsRestart = false;
   let update = { offer, phase: 'idle' };
-  const ui = await browser(({ path }) => {
+  const ui = await browser(({ path, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/action') {
+      assert.deepEqual(body, { restart: true, interrupt: false });
+      return [200, { message: 'Restarting.' }];
+    }
     assert.equal(path, '/api/status');
-    return [200, { ...status, can_update: true, restart_needed: true, update }];
+    return [200, { ...status, can_update: true, restart_needed: needsRestart, update }];
   });
   await flush();
   ui.elements.get('account-button').onclick();
   const restart = ui.elements.get('menu-restart-update');
   assert.equal(ui.visible('menu-restart-update'), false);
+  needsRestart = true;
   update = { offer, phase: 'deferred' };
   await ui.intervals.values().next().value.callback();
   assert.equal(ui.visible('menu-restart-update'), true);
   assert.equal(restart.textContent, 'Restart to update');
   update = { offer: null, phase: 'idle' };
   await ui.intervals.values().next().value.callback();
-  assert.equal(ui.visible('menu-restart-update'), false);
+  assert.equal(ui.visible('menu-restart-update'), true);
+  await restart.onclick({ currentTarget: restart });
+  assert.equal(ui.requests.filter(({ path }) => path === '/api/action').length, 1);
+  assert.equal(ui.requests.some(({ path }) => path === '/api/update'), false);
+  assert.equal(ui.elements.get('account-button').disabled, true);
 });
 
 test('settings_sections_show_only_their_controls', async () => {
@@ -59,6 +69,7 @@ test('settings_sections_show_only_their_controls', async () => {
     if (path === '/api/status') return [200, status];
     if (path === '/api/settings') return [200, { revision: 'settings', autostart: true }];
     if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/logs') return [200, []];
     assert.equal(path, '/api/host-mcp');
     return [200, { enabled: true, catalog: { offers: [] }, approved: {} }];
   });
@@ -286,7 +297,7 @@ test('leaving_unsaved_policy_asks', async () => {
   const [draft] = roots.all('input');
   draft.value = '/draft';
   const before = ui.requests.length;
-  for (const action of [ui.elements.get('reload-policy').onclick, ui.showOverview]) {
+  for (const action of [ui.elements.get('reload-policy').onclick, () => ui.elements.get('settings-back').fire('click')]) {
     const pending = action();
     await ui.answerDialog(false);
     await pending;
@@ -300,7 +311,7 @@ test('leaving_unsaved_policy_asks', async () => {
   await stopping;
   assert.equal(roots.all('input')[0].value, '/draft');
   assert.equal(ui.requests.length, before);
-  const leaving = ui.showOverview();
+  const leaving = ui.elements.get('settings-back').fire('click');
   await ui.answerDialog(true);
   await leaving;
   assert.equal(ui.elements.get('settings').hidden, true);
@@ -371,6 +382,7 @@ test('overview_holds_connection_card_and_enrollment', async () => {
   await poll();
   assert.equal(get('overview').hidden, false);
   assert.equal(get('connection-state').textContent, 'Connected to desktop.example:9443');
+  assert.equal(get('connection-state').getAttribute('title'), 'Connected to desktop.example:9443');
   assert.equal(get('connection-dot').className, 'dot positive');
   assert.equal(get('account-name').textContent, 'test-desktop');
   assert.equal(get('account-tile').textContent, 'T');
@@ -515,11 +527,8 @@ test('Settings fetches logs on demand and exposes the Windows repair log folder'
   await flush();
   ui.select('settings/logs');
   await flush();
-  assert.equal(ui.requests.some(({ path }) => path === '/api/logs'), false);
-  const logPanel = ui.elements.get('log-panel');
-  logPanel.open = true;
-  logPanel.fire('toggle', { currentTarget: logPanel });
-  await flush();
+  assert.equal(ui.elements.get('log-panel').open, true);
+  assert.equal(ui.requests.filter(({ path }) => path === '/api/logs').length, 1);
   assert.equal(ui.elements.get('logs').textContent, line);
   assert.equal(ui.elements.get('repair-log-hint').hidden, false);
   const openFolder = ui.elements.get('open-logs');

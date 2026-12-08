@@ -3,8 +3,8 @@ import { confirmAction, byId, message } from '../view.js';
 import { api, operate } from '../session.js';
 import { refreshStatus, statusRequest } from '../status.js';
 
-export async function confirmInterruption() {
-  const link = await refreshStatus();
+export async function confirmInterruption(link) {
+  link ??= await refreshStatus();
   if (!link.work) return false;
   return await confirmAction(text.confirmInterrupt(link.work)) ? true : null;
 }
