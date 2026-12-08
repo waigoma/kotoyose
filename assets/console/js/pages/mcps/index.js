@@ -266,13 +266,14 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
   const readBody = () => { try { return JSON.stringify(controls.read()); } catch { return null; } };
   let savedBody = isNew ? null : readBody();
   let installedFrom;
-  // A retry can finish saving the source without writing an already-saved definition again.
-  let bodySavedForSource = false;
   let isDirty = () => false;
   const save = async (target) => {
     controls.clearValueAlert();
     const body = controls.read();
     const serialized = JSON.stringify(body);
+    const sourceEditor = installedFrom;
+    const sourceDraft = sourceEditor?.validate?.();
+    sourceEditor?.setSaving?.(true);
     try {
       if (isNew) {
         await api.putMcp(target, body);
@@ -287,11 +288,9 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
           renamed = await api.renameMcp(current, target);
           current = renamed?.name || target;
         }
-        const sourceChanged = installedFrom?.isChanged?.();
-        if (serialized !== savedBody || (sourceChanged && !bodySavedForSource)) {
+        if (serialized !== savedBody) {
           await api.putMcp(current, body);
           savedBody = serialized;
-          bodySavedForSource = sourceChanged;
         }
       } catch (error) {
         if (!renamed) throw error;
@@ -302,8 +301,7 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
       }
       // Metadata follows the saved name, including on a retry after a rename.
       try {
-        await installedFrom?.save?.(current);
-        bodySavedForSource = false;
+        await sourceEditor?.save?.(current, sourceDraft);
         await tagList.save(current);
       } catch (error) {
         if (renamed) throw new Error(`${renameMessage(renamed, current)} ${error.message}`);
@@ -317,6 +315,8 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
     } catch (error) {
       controls.showValueAlert(error.cause || error);
       throw error;
+    } finally {
+      sourceEditor?.setSaving?.(false);
     }
   };
   const installedFromSlot = isNew ? null : el("div", { class: "mcp-slot" });
@@ -402,8 +402,8 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
     name: isNew ? null : name,
     renamable: true,
     namePlaceholder: "e.g. github",
-    isChanged: () => readBody() !== savedBody || tagList.isChanged() || installedFrom?.isChanged?.() || (!isNew && current !== name),
-    header: { badge: headerStatus.node, tags: tagList.node, status: sourceLine },
+    isChanged: () => readBody() !== savedBody || installedFrom?.isChanged?.() || (!isNew && current !== name),
+    header: { badge: headerStatus.node, tags: tagList, status: sourceLine },
     menuItems: isNew ? [] : [{
       label: "Move values to Secrets…",
       onSelect() {
@@ -427,7 +427,7 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
     save,
   });
   isDirty = editorForm.isDirty;
-  return { body: editorForm.form, isDirty: editorForm.isDirty, hideHead: editorForm.hideHead };
+  return { body: editorForm.form, isDirty: editorForm.isDirty };
 }
 
 /** Render the MCP collection and selected editor. */

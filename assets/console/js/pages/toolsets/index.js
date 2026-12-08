@@ -158,9 +158,9 @@ export async function renderToolsets(main, context) {
       const tagList = tagChips("toolset", isNew ? null : name, isNew ? [] : (toolsetTags?.[name] ?? []), {
         error: tagsError, suggestions: Object.values(toolsetTags || {}).flat(),
       });
-      const { form, isDirty, hideHead } = entityForm({
+      const { form, isDirty } = entityForm({
         name: isNew ? null : name,
-        header: { description, tags: tagList.node, status: isNew ? null : usedBy(composeUsers(catalog, "toolset", name)) },
+        header: { description, tags: tagList, status: isNew ? null : usedBy(composeUsers(catalog, "toolset", name)) },
         sections: [
           propertyRows([{ label: "Default approval", control: approval.node }]),
           references.map(({ node }) => node),
@@ -187,7 +187,7 @@ export async function renderToolsets(main, context) {
           return isNew ? { hash: toolsetHash(target) } : { refresh: SAVED };
         },
       });
-      return { body: form, isDirty, hideHead };
+      return { body: form, isDirty };
     },
   });
 }

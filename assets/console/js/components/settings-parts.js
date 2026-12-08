@@ -33,6 +33,18 @@ export function descriptionField(value) {
     input.setRangeText(singleLine, input.selectionStart, input.selectionEnd, "end");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  if (globalThis.CSS?.supports("field-sizing", "content") === false) {
+    const fit = () => {
+      const style = getComputedStyle(input);
+      // "normal" line heights have no pixel value: fall back to 1.2 times the font size.
+      const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+      const maxHeight = 8 * lineHeight + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      input.style.height = "0px";
+      input.style.height = `${Math.min(input.scrollHeight, maxHeight)}px`;
+    };
+    input.addEventListener("input", fit);
+    requestAnimationFrame(fit);
+  }
   return input;
 }
 

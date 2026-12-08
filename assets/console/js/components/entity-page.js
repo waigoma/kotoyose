@@ -65,11 +65,10 @@ export function entityHash(route, name) {
  * @param {Node|null} [options.listHead] column headings over the rows; a grouped list with one then drops the card's
  *   own title and count (each group heading carries its count)
  * @param {object} [options.defaults] the value a new entry starts from
- * @param {(name: string, value: object) => object|Node|null} [options.badge] header badge of an existing entry's panel
  * @param {boolean} [options.showLoading] for an existing entry, show a loading panel while `editor` resolves; a
  *   failure offers Retry
  * @param {(args: { name: string, isNew: boolean, value: object, present: (panel: object) => void }) =>
- *   Promise<{ body: Node|Node[], isDirty?: () => boolean, hideHead?: boolean, badge?: object|Node|null }>} options.editor
+ *   Promise<{ body: Node|Node[], isDirty?: () => boolean }>} options.editor
  *   builds the panel body (usually an entityForm); it runs after the list is drawn. `present(panel)` shows a rebuilt
  *   panel later (after reloading the entry) with the same title.
  */
@@ -77,7 +76,7 @@ export async function entityPage(main, context, options) {
   const {
     route, title, subtitle, newLabel, singular, items = {}, listTitle, listLabel = `${title} list`, emptyText,
     emptyAction = false, ordered = false, row = () => ({}), notices = [], tagKind = null, tagsByName = null, extra = null, headerActions = [],
-    split = true, autoSelect = true, listActions = [], listHead = null, groupBy = null, defaults = {}, badge = () => null, showLoading = false, editor, newClass = "btn btn-primary",
+    split = true, autoSelect = true, listActions = [], listHead = null, groupBy = null, defaults = {}, showLoading = false, editor, newClass = "btn btn-primary",
   } = options;
   const selected = context.rest?.[0] || null;
   const names = ordered ? Object.keys(items) : sortNames(Object.keys(items));
@@ -157,14 +156,14 @@ export async function entityPage(main, context, options) {
   const isNew = selected === NEW;
   const value = isNew ? defaults : items[selected];
   const head = isNew
-    ? { title: newLabel, titleMono: false, badge: null }
-    : { title: selected, titleMono: true, badge: value ? badge(selected, value) : null };
+    ? { title: newLabel, titleMono: false }
+    : { title: selected, titleMono: true };
   if (!value) {
     openPeek({ ...head, mount: detailPane, body: errorState(`No ${singular} named "${selected}".`), onClose });
     return;
   }
   const present = (panel) => {
-    openPeek({ ...head, mount: detailPane, hideHead: panel.hideHead, ...(panel.badge !== undefined ? { badge: panel.badge } : {}), body: panel.body, onClose,
+    openPeek({ ...head, mount: detailPane, hideHead: true, body: panel.body, onClose,
       isDirty: panel.isDirty || null });
   };
   const show = async () => {
@@ -197,7 +196,6 @@ export async function entityPage(main, context, options) {
  * @param {Array<Node|null>} [options.lead] notices above everything
  * @param {string|null} [options.notice] the page's `context.notice`: "Saved." shows next to the button, any other
  *   text as a note at the top
- * @param {boolean} [options.requireChanges] keep the save button disabled until something changed (defaults to true)
  * @param {(() => boolean)|null} [options.isChanged] value-based dirty check (createDirtyTracker `isChanged`); a changed
  *   Name always counts
  * @param {(name: string) => Promise<{ hash?: string, refresh?: string|null, done?: string }|void>} options.save
@@ -207,16 +205,16 @@ export async function entityPage(main, context, options) {
  * @param {(() => Promise<unknown>)|null} [options.remove] deletes the entry; the panel then goes back to `back`
  * @param {string} options.back the list hash
  * @param {(options?: { notice?: string|null }) => Promise<unknown>} [options.refresh] the page's context.refresh
- * @param {{badge?: Node, description?: HTMLTextAreaElement, tags?: Node, status?: Node}|null} [options.header] header content: badge and tags beside the name, followed by description and status
+ * @param {{badge?: Node, description?: HTMLTextAreaElement, tags?: ReturnType<typeof import("./tags-field.js").tagChips>, status?: Node}|null} [options.header] header content: badge and tags beside the name, followed by description and status
  * @param {Array<{label: string, onSelect: () => void|Promise<void>, danger?: boolean, confirmLabel?: string}>} [options.menuItems]
  *   actions preceding Delete in the header menu
  * @param {string} [options.className] extra form classes
  * @returns {{ form: HTMLFormElement, tracker: ReturnType<typeof createDirtyTracker>, isDirty: () => boolean,
- *   status: HTMLElement, nameInput: HTMLInputElement, sync: () => void, hideHead: true }}
+ *   status: HTMLElement, nameInput: HTMLInputElement, sync: () => void }}
  */
 export function entityForm({
-  name, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = null, sections, lead = [], notice: flash = null,
-  requireChanges = true, isChanged = null, save, remove = null, removeLabel = "Delete", back, refresh = async () => {}, className = "",
+  name, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = nameLabel, sections, lead = [], notice: flash = null,
+  isChanged = null, save, remove = null, removeLabel = "Delete", back, refresh = async () => {}, className = "",
   header = null, menuItems = [],
 }) {
   const isNew = name === null;
@@ -224,7 +222,12 @@ export function entityForm({
     required: true, disabled: !isNew && !renamable, "aria-label": nameLabel, placeholder: namePlaceholder,
   });
   const nameChanged = () => !isNew && nameInput.value.trim() !== name;
-  const tracker = createDirtyTracker(null, { isChanged: isChanged ? () => nameChanged() || isChanged() : null });
+  const tags = header?.tags;
+  const tracker = createDirtyTracker(null, {
+    isChanged: () => nameChanged() || isChanged?.() || tags?.isChanged(),
+    trackEvents: !isChanged,
+  });
+  tags?.node.addEventListener("tagchange", tracker.notify);
   const status = errorLine();
   const done = el("p", { class: "hint form-status", role: "status" }, flash === SAVED ? flash : null);
   const button = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create" : "Save");
@@ -232,7 +235,7 @@ export function entityForm({
   let busy = false;
   const sync = () => {
     const dirty = tracker.isDirty();
-    button.disabled = busy || (requireChanges && !isNew && !dirty);
+    button.disabled = busy || (!isNew && !dirty);
     if (dirty) done.textContent = "";
     unsaved.hidden = !dirty;
   };
@@ -258,7 +261,7 @@ export function entityForm({
       location.hash = back;
     },
   });
-  const headerBlock = editorHeader({ ...header, name: nameSlot, status: [header?.status, status], actions: [
+  const headerBlock = editorHeader({ ...header, tags: tags?.node, name: nameSlot, status: [header?.status, status], actions: [
     done, unsaved, button, !isNew && actions.length ? moreMenu(actions) : null,
   ] });
   const form = el("form", { class: className ? `form ${className}` : "form", onsubmit: async (event) => {
@@ -270,6 +273,7 @@ export function entityForm({
       return;
     }
     busy = true;
+    tags?.commitDraft();
     sync();
     status.textContent = "";
     done.textContent = "";
@@ -302,5 +306,5 @@ export function entityForm({
   sections);
   tracker.attach(form);
   sync();
-  return { form, tracker, isDirty: tracker.isDirty, status, nameInput, sync, hideHead: true };
+  return { form, tracker, isDirty: tracker.isDirty, status, nameInput, sync };
 }

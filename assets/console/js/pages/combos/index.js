@@ -131,10 +131,9 @@ export async function renderCombos(main, context) {
         type: "number", min: 0, "aria-label": "Cooldown seconds",
       });
       const description = descriptionField(value.description);
-      const { form, isDirty, hideHead } = entityForm({
+      const { form, isDirty } = entityForm({
         name: isNew ? null : name,
         header: { description },
-        requireChanges: false,
         sections: [candidates.node, field("Cooldown seconds", cooldown)],
         notice: context.notice,
         back: "#/combos",
@@ -149,7 +148,7 @@ export async function renderCombos(main, context) {
           return isNew ? { hash: entityHash("combos", target) } : { refresh: SAVED };
         },
       });
-      return { body: form, isDirty, hideHead };
+      return { body: form, isDirty };
     },
   });
 }

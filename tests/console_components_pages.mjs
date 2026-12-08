@@ -267,6 +267,7 @@ test("place_form_child_hides_isolation: isolation is offered for the host only",
   assert.equal(machine.value, "child:win");
   const isolation = control("Isolation");
   assert.equal(isolation.parent.hidden, true, "a child machine has no isolation choice");
+  await editAndRevertDescription(header);
   await submit();
   assert.deepEqual(puts.at(-1), ["win-work", { on: "child:win", cwd: "C:/work", roots: [], description: null }],
     "a child place saves without isolation");
@@ -283,6 +284,12 @@ test("place_form_child_hides_isolation: isolation is offered for the host only",
 });
 
 const keydown = (name) => ({ key: name, preventDefault() {}, stopPropagation() {} });
+// Save is disabled until something changes, so a test that saves an untouched form first edits and reverts a field.
+const editAndRevertDescription = async (rootNode = panel()) => {
+  const description = control("Description", rootNode);
+  await type(description, "x");
+  await type(description, "");
+};
 const withClass = (rootNode, name) => {
   const found = [];
   const walk = (node) => {
@@ -401,6 +408,7 @@ test("places page: a failed children request is shown with the server's text and
   await renderPlaces(main, { config: placeConfig, rest: ["home"], refresh: async () => {}, notice: null });
   assert.match(document.body.textContent, /children are unavailable: 503/);
   assert.equal(control("Machine").value, "host", "the machine choice still offers Host");
+  await editAndRevertDescription();
   await submit();
   assert.equal(puts.length, 1);
 });
@@ -654,8 +662,14 @@ test("used by: a compose alias counts for prompts through its expanded flat view
 // Tags: GET /admin/tags answers `{ tags: { <kind>: { <name>: [tag] } } }`; PUT /admin/tags/{kind}/{name} answers the
 // normalized list the server stored, which the field shows as it comes back (no tag rules in the Console).
 const tagsAnswer = (tags) => async () => ({ tags });
+// The add button reads "Add tags" while the list is empty and "Add tag" once it has tags.
+const addTagButton = (rootNode = panel()) => {
+  const found = rootNode.all("button").find((node) => ["Add tag", "Add tags"].includes(node.getAttribute("aria-label")));
+  assert.ok(found, "Missing the add tag button");
+  return found;
+};
 async function addToolsetTag(value) {
-  await button("Add tag").fire("click");
+  await addTagButton().fire("click");
   const input = control("New tag");
   await type(input, value);
   await input.fire("keydown", keydown("Enter"));
@@ -930,7 +944,7 @@ test("alias tags are in the header and save after the alias", async () => {
   api.putTags = async (kind, name, tags) => { calls.push(["tags", kind, name, tags]); return { tags }; };
   api.tags = tagsAnswer({ alias: { plain: ["fast"], reviewer: ["slow"] } });
   const add = async (tag) => {
-    button("Add tag").click();
+    addTagButton().click();
     const input = control("New tag");
     input.value = tag;
     await input.fire("keydown", keydown("Enter"));
@@ -1022,10 +1036,10 @@ test("model_editor_saves_cost", async () => {
   assert.deepEqual(control("Cost").children.map((option) => option.textContent).slice(1, 3), ["1 · cheapest", "2"]);
   assert.equal(control("Cost").children.at(-1).textContent, "5 · most expensive");
   assert.equal(control("Cost").value, "3", "a saved legacy word shows as its tier");
-  control("Cost").value = "5";
+  await type(control("Cost"), "5");
   await submit();
   assert.equal(puts[0][1].cost, 5);
-  control("Cost").value = "";
+  await type(control("Cost"), "");
   await submit();
   assert.equal(puts[1][1].cost, undefined);
 });
@@ -1037,13 +1051,15 @@ test("model_editor_saves_both_prices_or_neither", async () => {
   await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { catalog });
   assert.equal(control("Input price").getAttribute("placeholder"), "2", "the price in effect shows through");
   assert.equal(control("Output price").getAttribute("placeholder"), "10");
+  await type(control("Input price"), "1");
+  await type(control("Input price"), "");
   await submit();
   assert.equal(Object.hasOwn(puts[0][1], "price"), false);
-  control("Input price").value = "1.5";
+  await type(control("Input price"), "1.5");
   await submit();
   assert.equal(puts.length, 1, "one price without the other is not saved");
   assert.match(panel().textContent, /Set both the input and the output price/);
-  control("Output price").value = "7.5";
+  await type(control("Output price"), "7.5");
   await submit();
   assert.deepEqual(puts[1][1].price, { input: 1.5, output: 7.5 });
 });
@@ -1055,6 +1071,8 @@ test("model_editor_offers_only_not_set_without_catalog_costs", async () => {
   const cost = control("Cost");
   assert.deepEqual(cost.children.map((option) => option.textContent), ["Not set"]);
   assert.equal(cost.disabled, true);
+  await type(control("Label"), "temporary");
+  await type(control("Label"), "");
   await submit();
   assert.equal(puts[0][1].cost, "medium");
 });

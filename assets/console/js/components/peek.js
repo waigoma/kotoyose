@@ -201,13 +201,13 @@ export function restoreTriggerFocus(container = document.getElementById("main"))
  *   `release()` ends tracking for good (after a delete, or a save that navigates away), so `isDirty()` stays false;
  *   `notify()` re-runs the `onChange` callbacks after a change made without an event (a Revert button).
  */
-export function createDirtyTracker(root = null, { isChanged = null } = {}) {
+export function createDirtyTracker(root = null, { isChanged = null, trackEvents = !isChanged } = {}) {
   let dirty = false;
   let released = false;
   const listeners = [];
   const notify = () => { for (const callback of listeners) callback(); };
   const changed = () => {
-    if (!isChanged) dirty = true;
+    if (trackEvents) dirty = true;
     notify();
   };
   const attach = (node) => {

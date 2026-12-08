@@ -49,62 +49,95 @@ export function tagChips(kind, name, tags = [], { error = null, suggestions = []
   const input = textInput("", { "aria-label": "New tag", list: listId }, { mono: false });
   const datalist = listId ? el("datalist", { id: listId },
     [...new Set(suggestions)].map((tag) => el("option", { value: tag }))) : null;
-  const add = el("button", { class: "btn btn-icon tag-add", type: "button", "aria-label": "Add tag", title: "Add tag", onclick: () => {
+  let editing = false;
+  const add = el("button", { type: "button", onclick: () => {
+    editing = true;
     input.value = "";
     editor.replaceChildren(input, ...(datalist ? [datalist] : []));
     input.focus();
   } }, "+");
   const editor = el("span", {}, add);
-  const changed = () => node.dispatchEvent(new Event("change", { bubbles: true }));
-  function render() {
+  const changed = () => node.dispatchEvent(new Event("tagchange"));
+  const draftTag = () => {
+    const tag = editing ? input.value.trim() : "";
+    return tag && !values.includes(tag) ? tag : null;
+  };
+  function syncAdd() {
+    const label = values.length ? "Add tag" : "Add tags";
     add.className = values.length ? "btn btn-icon tag-add" : "btn btn-sm tag-add tag-add--empty";
     add.textContent = values.length ? "+" : "+ Tags";
-    const removeButtons = [];
-    const badges = values.map((tag, index) => {
-      const { bg, fg } = tagColor(tag);
-      const remove = error ? null : el("button", {
-        class: "btn btn-sm", type: "button", "aria-label": `Remove tag ${tag}`,
-        onclick: () => {
-          values.splice(index, 1);
-          const remaining = render();
-          (remaining[index] ?? remaining.at(-1) ?? add).focus();
-          changed();
-        },
-      }, "✕");
-      removeButtons.push(remove);
-      return el("span", { class: "tag-chip", style: `--tag-bg:${bg};--tag-fg:${fg}` }, `# ${tag}`, remove);
-    });
-    chips.replaceChildren(...badges, ...(error ? [] : [editor]));
-    return removeButtons;
+    add.setAttribute("aria-label", label);
+    add.setAttribute("title", label);
+  }
+  function chip(tag, index) {
+    const { bg, fg } = tagColor(tag);
+    const remove = error ? null : el("button", {
+      class: "btn btn-sm", type: "button", "aria-label": `Remove tag ${tag}`,
+      onclick: () => {
+        values.splice(index, 1);
+        const remaining = render();
+        (remaining[index]?.remove ?? remaining.at(-1)?.remove ?? add).focus();
+        changed();
+      },
+    }, "✕");
+    return { node: el("span", { class: "tag-chip", style: `--tag-bg:${bg};--tag-fg:${fg}` }, `# ${tag}`, remove), remove };
+  }
+  function render() {
+    syncAdd();
+    const badges = values.map(chip);
+    chips.replaceChildren(...badges.map((badge) => badge.node), ...(error ? [] : [editor]));
+    return badges;
+  }
+  function closeDraft() {
+    editing = false;
+    editor.replaceChildren(add);
+  }
+  function commitDraft() {
+    if (!editing) return;
+    const tag = draftTag();
+    closeDraft();
+    if (tag) {
+      const index = values.push(tag) - 1;
+      editor.before(chip(tag, index).node);
+      syncAdd();
+    }
+    changed();
   }
   for (const type of ["input", "change"]) {
-    input.addEventListener(type, (event) => event.stopPropagation());
+    input.addEventListener(type, (event) => {
+      event.stopPropagation();
+      changed();
+    });
   }
+  input.addEventListener("blur", commitDraft);
   input.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" && event.key !== "Escape") return;
+    if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
     event.preventDefault();
     event.stopPropagation();
-    const tag = input.value.trim();
-    editor.replaceChildren(add);
-    if (event.key === "Enter" && tag && !values.includes(tag)) {
-      values.push(tag);
-      render();
+    if (event.key === "Enter") commitDraft();
+    else {
+      closeDraft();
       changed();
     }
     add.focus();
   });
   render();
-  const read = () => [...values];
-  const isChanged = () => !error && JSON.stringify(values) !== JSON.stringify(saved);
+  const read = () => {
+    const tag = draftTag();
+    return tag ? [...values, tag] : [...values];
+  };
+  const isChanged = () => !error && JSON.stringify(read()) !== JSON.stringify(saved);
   return {
     node,
     read,
     isChanged,
+    commitDraft,
     async save(target = name) {
+      commitDraft();
       if (!isChanged()) return;
       const sent = read();
       saved = await saveTags(kind, target, sent);
-      if (JSON.stringify(values) === JSON.stringify(sent)) {
+      if (!editing && JSON.stringify(values) === JSON.stringify(sent)) {
         values = [...saved];
         render();
       }

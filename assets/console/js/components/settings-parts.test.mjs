@@ -141,7 +141,7 @@ test("tagChips adds a tag with Enter and removes with ✕", async (t) => {
 test("typing and canceling a tag keeps the form clean", async () => {
   const { body } = installFakeDom();
   const chips = tags.tagChips("alias", "n", ["old"]);
-  const panel = entityForm({ name: "n", header: { tags: chips.node }, sections: [], save() {} });
+  const panel = entityForm({ name: "n", header: { tags: chips }, sections: [], save() {} });
   body.append(panel.form);
   await button(chips.node, "Add tag").click();
   const input = chips.node.querySelector("input");
@@ -232,7 +232,6 @@ test("entityForm header layout shows Unsaved while dirty and saves from the head
   body.append(panel.form);
   const header = panel.form.children[0];
   assert.equal(header.className, "editor-header");
-  assert.equal(panel.hideHead, true);
   const save = button(header, "Save");
   assert.equal(save.disabled, true);
   await panel.form.fire("submit", { preventDefault() {} });
@@ -249,10 +248,12 @@ test("entityForm header layout shows Unsaved while dirty and saves from the head
   assert.equal(unsaved.hidden, true);
 });
 
-test("entityForm keeps Save in the header when clean saves are enabled and shows Create for new entries", () => {
+test("entityForm keeps Save in the header, disabled until something changes, and shows Create for new entries", () => {
   installFakeDom();
-  const existing = entityForm({ name: "n", sections: [], requireChanges: false, save() {} });
+  const existing = entityForm({ name: "n", sections: [], save() {} });
   const fresh = entityForm({ name: null, sections: [], save() {} });
+  assert.equal(button(existing.form.children[0], "Save").disabled, true);
+  existing.tracker.markDirty();
   assert.equal(button(existing.form.children[0], "Save").disabled, false);
   assert.equal(byClass(existing.form, "div", "form-actions"), undefined);
   assert.equal(button(fresh.form.children[0], "Create").disabled, false);
@@ -274,13 +275,14 @@ test("description wraps below the name, badge and tags and saves pasted text on 
   const badge = el("span", {}, "Linked");
   const chips = tags.tagChips("prompt", "n");
   const saved = [];
-  const panel = entityForm({ name: "n", header: { badge, description, tags: chips.node }, sections: [],
+  const panel = entityForm({ name: "n", header: { badge, description, tags: chips }, sections: [],
     save: async () => { saved.push(description.value); } });
   const header = panel.form.children[0];
   const title = byClass(header, "div", "editor-name-row");
   assert.deepEqual(title.children, [title.children[0], badge, chips.node]);
   assert.equal(title.children[0].textContent, "n");
   assert.equal(description.parentNode, header);
+  assert.ok(header.children.indexOf(description) > header.children.indexOf(title), "description sits below the name row");
   assert.equal(description.tag, "textarea");
   assert.equal(description.getAttribute("rows"), "1");
   assert.equal(button(chips.node, "+ Tags").className.includes("tag-add--empty"), true);

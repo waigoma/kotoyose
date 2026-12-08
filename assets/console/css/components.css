@@ -1391,15 +1391,15 @@ p.card-body.muted {
   field-sizing: content;
   min-height: 32px;
   max-height: calc(8lh + 12px);
-  padding: 5px 10px;
+  padding: 6px 0;
   resize: none;
   overflow-y: auto;
   background: transparent;
-  border-color: transparent;
+  border: 0;
 }
 .editor-header > .editor-description:hover,
 .editor-header > .editor-description:focus {
-  border-color: var(--hairline);
+  box-shadow: 0 0 0 1px var(--hairline);
 }
 .editor-name {
   margin: 0;

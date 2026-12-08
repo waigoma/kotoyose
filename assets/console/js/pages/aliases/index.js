@@ -45,9 +45,9 @@ export async function renderAliases(main, context) {
       const compose = isNew ? aliasComposePrefill(context.query) : null;
       const { sections, body, description } = aliasForm(compose ? { ...value, compose } : value, { config, children, catalog, mcpStatus, tags });
       const tagList = tagChips("alias", isNew ? null : name, isNew ? [] : (aliasTags?.[name] ?? []), { error: tagsError, suggestions: Object.values(aliasTags || {}).flat() });
-      const { form, isDirty, hideHead } = entityForm({
+      const { form, isDirty } = entityForm({
         name: isNew ? null : name,
-        header: { description, tags: tagList.node },
+        header: { description, tags: tagList },
         sections,
         notice: context.notice,
         back: "#/aliases",
@@ -59,7 +59,7 @@ export async function renderAliases(main, context) {
           return isNew ? { hash: aliasHash(target) } : { refresh: SAVED };
         },
       });
-      return { body: form, isDirty, hideHead };
+      return { body: form, isDirty };
     },
   });
 }

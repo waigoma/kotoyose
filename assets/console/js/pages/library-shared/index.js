@@ -156,10 +156,10 @@ async function detailPanel({ main, context, options, name, entry, sourceView = n
     name,
     renamable: true,
     className: "library-detail",
-    header: { description, badge: modeChip(configured), tags: tagList.node },
+    header: { description, badge: modeChip(configured), tags: tagList },
     lead: detailNotices(entry, options),
     notice: flash,
-    isChanged: () => describeChanged() || pane.isDirty() || tagList.isChanged() || current !== name,
+    isChanged: () => describeChanged() || pane.isDirty() || current !== name,
     sections: [
       entry.mode === "linked" ? linkedBlock({ kind, name, entry, options, isDirty: () => isDirty(), refresh }) : null,
       sourceView || source ? skillInstalledFromSection(sourceView, source) : null,
@@ -204,7 +204,7 @@ async function detailPanel({ main, context, options, name, entry, sourceView = n
   });
   isDirty = editorForm.isDirty;
   pane.onChange(() => editorForm.tracker.notify());
-  return { body: editorForm.form, isDirty: editorForm.isDirty, hideHead: editorForm.hideHead };
+  return { body: editorForm.form, isDirty: editorForm.isDirty };
 }
 
 function newEntryPanel({ context, options, storage, tags }) {
@@ -224,10 +224,10 @@ function newEntryPanel({ context, options, storage, tags }) {
   });
   const linked = () => Boolean(path.value.trim());
   const badge = modeChip(null);
-  const { form, isDirty, hideHead } = entityForm({
+  const { form, isDirty } = entityForm({
     name: null,
     namePlaceholder: options.namePlaceholder,
-    header: { description, badge, tags: tagList.node },
+    header: { description, badge, tags: tagList },
     lead: [storage === "memory" ? notice(MEMORY_PAGE_WARNING) : null],
     sections: [contentField, link.details],
     back: `#/${kind}`,
@@ -248,7 +248,7 @@ function newEntryPanel({ context, options, storage, tags }) {
   };
   form.addEventListener("input", syncMode);
   form.addEventListener("change", syncMode);
-  return { body: form, isDirty, hideHead };
+  return { body: form, isDirty };
 }
 
 /**

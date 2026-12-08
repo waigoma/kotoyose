@@ -120,6 +120,7 @@ function declaredOriginSection({ view, source, secrets }) {
   });
 
   const clearBtn = el("button", { class: "btn btn-sm", type: "button" }, "Clear");
+  const clearHint = el("span", { class: "hint", role: "status" }, "Removed when you save.");
   const controls = [kindSelect, packageInput, repoInput, versionInput, tokenSelect];
   const syncKind = () => {
     const isGithub = kindSelect.value === "github";
@@ -140,6 +141,7 @@ function declaredOriginSection({ view, source, secrets }) {
     clearBtn.hidden = !hasOrigin;
     clearBtn.textContent = clearing ? "Undo clear" : "Clear";
     clearBtn.disabled = saving;
+    clearHint.hidden = !clearing;
     for (const control of controls) control.disabled = clearing || saving;
   };
   clearBtn.addEventListener("click", () => {
@@ -152,32 +154,35 @@ function declaredOriginSection({ view, source, secrets }) {
   syncControls();
 
   const isChanged = () => clearing || JSON.stringify(read()) !== initialFields;
-  const save = async (name) => {
-    if (saving || !isChanged()) return;
+  const setSaving = (value) => {
+    saving = value;
+    syncControls();
+  };
+  const validate = () => {
+    if (!isChanged()) return null;
     const fields = read();
     const origin = clearing ? null : buildDeclaredOrigin(fields.kind, fields);
     if (origin?.error) throw new Error(origin.error);
-    saving = true;
-    syncControls();
-    try {
-      if (clearing) {
-        await api.deleteMcpOrigin(name);
-        kindSelect.value = "npm";
-        packageInput.value = "";
-        repoInput.value = "";
-        versionInput.value = "";
-        tokenSelect.value = "";
-        syncKind();
-      } else {
-        await api.putMcpOrigin(name, origin);
-      }
+    return { origin, fields };
+  };
+  const save = async (name, draft) => {
+    if (!draft) return;
+    if (draft.origin) {
+      await api.putMcpOrigin(name, draft.origin);
+      initialFields = JSON.stringify(draft.fields);
+    } else {
+      await api.deleteMcpOrigin(name);
+      kindSelect.value = "npm";
+      packageInput.value = "";
+      repoInput.value = "";
+      versionInput.value = "";
+      tokenSelect.value = "";
+      syncKind();
       initialFields = JSON.stringify(read());
-      hasOrigin = !clearing;
-      clearing = false;
-    } finally {
-      saving = false;
-      syncControls();
     }
+    hasOrigin = Boolean(draft.origin);
+    clearing = false;
+    syncControls();
   };
 
   const body = el("div", { class: "source-origin-form" },
@@ -188,7 +193,7 @@ function declaredOriginSection({ view, source, secrets }) {
       repoField,
       versionField,
       tokenField),
-    el("div", { class: "inline-actions" }, clearBtn));
+    el("div", { class: "inline-actions" }, clearBtn, clearHint));
   const node = formSection({
     title: "Installed from",
     actions: sourceId || updateAvailable ? el("span", { class: "source-origin-link-slot" },
@@ -196,7 +201,7 @@ function declaredOriginSection({ view, source, secrets }) {
       sourceId ? el("a", { class: "btn btn-sm", href: sourceHref(sourceId) }, "View in Sources") : null) : null,
     fields: body,
   });
-  return { node, isChanged, save };
+  return { node, isChanged, validate, save, setSaving };
 }
 
 /** Build the MCP origin section; declared sources expose their draft for the MCP editor to save. */

@@ -118,12 +118,11 @@ export async function renderModels(main, context) {
       const efforts = checkGroup({ options: steps, value: value.efforts?.length ? value.efforts : steps });
       const contextWindow = textInput(value.context_window ?? "", { "aria-label": "Context window", type: "number", min: 0 });
       const connections = orderedCheckGroup({ options: connectionNames, value: value.connections || [], names: true });
-      const { form, isDirty, hideHead } = entityForm({
+      const { form, isDirty } = entityForm({
         name: isNew ? null : name,
         nameLabel: isNew ? "Model ID" : "Model reference",
         validate: (raw) => raw.trim() ? { name: raw.trim() } : { error: "Model ID is required." },
         header: { description },
-        requireChanges: false,
         sections: [
           isNew ? field("Provider", provider) : null,
           field("Label", label),
@@ -164,7 +163,7 @@ export async function renderModels(main, context) {
           return isNew ? { hash: modelHash(ref) } : { refresh: SAVED };
         },
       });
-      return { body: form, isDirty, hideHead };
+      return { body: form, isDirty };
     },
   });
 }

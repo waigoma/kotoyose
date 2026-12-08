@@ -66,10 +66,10 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
   assert.equal(header.className, "editor-header");
   button("Save", header);
   assert.ok(!form.all("div").some((node) => node.className === "form-actions"));
-  if (page === "aliases") {
-    await editDescription(form, "Updated");
-    await editDescription(form, config.aliases.sample.description);
-  }
+  // Save stays disabled until a field changes: edit the description and revert it before saving.
+  const original = page === "aliases" ? config.aliases.sample.description : config.pools.sample.description;
+  await editDescription(form, "Updated");
+  await editDescription(form, original);
   await form.fire("submit", { preventDefault() {} });
   assert.deepEqual(writes, [["sample", config[key].sample]], `${key} must round trip its native definition`);
   if (page === "combos") {

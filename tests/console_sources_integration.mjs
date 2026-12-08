@@ -232,7 +232,9 @@ test("mcp_page_installed_from_saves_origin", async () => {
   await type(input("Version"), "1.0.0");
   assert.equal(outerSave.disabled, false);
   assert.equal(unsaved.hidden, false);
-  const body = mcpsConfig.mcps["plain-mcp"];
+  // The definition changes too, so the first save writes it before the origin.
+  await type(input("URL"), "https://plain.example/v2/mcp");
+  const body = { ...mcpsConfig.mcps["plain-mcp"], url: "https://plain.example/v2/mcp" };
   const mcpWrite = ["mcp", "plain-mcp", body];
   const npmWrite = ["origin", "plain-mcp",
     { kind: "npm", package: "@modelcontextprotocol/server-filesystem", version: "1.0.0" }];
@@ -266,14 +268,14 @@ test("mcp_page_installed_from_saves_origin", async () => {
   await button("Clear").click();
   await flush();
   await submit();
-  assert.deepEqual(writes.splice(0), [mcpWrite, ["clear", "plain-mcp"]]);
+  assert.deepEqual(writes.splice(0), [["clear", "plain-mcp"]], "the definition is already saved, so only the origin is cleared");
   assert.equal(refreshes.length, 2);
   assert.equal(button("Clear").hidden, true);
 
   await chooseSelect(input("Kind"), "github");
   await type(input("Repository"), "not-a-repo");
   await submit();
-  assert.deepEqual(writes.splice(0), [mcpWrite], "invalid repo is rejected before the origin API");
+  assert.deepEqual(writes.splice(0), [], "invalid repo is rejected before any write");
   assert.match(header.textContent, /owner\/repo/i);
 
   await type(input("Repository"), "acme/mcp-server");

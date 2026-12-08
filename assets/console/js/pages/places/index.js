@@ -61,10 +61,9 @@ export async function renderPlaces(main, context) {
       const catalogPlace = isNew ? null : catalogPlaces.get(name) || null;
       const roots = rootsEditor({ place: isNew ? null : name, browse: catalogPlace?.browse ?? null, on: value.on, value: value.roots || [] });
       const description = descriptionField(value.description);
-      const { form, isDirty, hideHead } = entityForm({
+      const { form, isDirty } = entityForm({
         name: isNew ? null : name,
         header: { description },
-        requireChanges: false,
         sections: [
           field("Machine", machine, { hint: hint("Host runs on this machine; a Child runs on that enrolled machine.") }),
           isolationField,
@@ -87,7 +86,7 @@ export async function renderPlaces(main, context) {
           return isNew ? { hash: placeHash(target) } : { refresh: SAVED };
         },
       });
-      return { body: form, isDirty, hideHead };
+      return { body: form, isDirty };
     },
   });
 }
