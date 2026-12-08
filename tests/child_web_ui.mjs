@@ -1132,11 +1132,11 @@ test('overview_shows_enrollment_when_not_enrolled', async () => {
   assert.equal(ui.visible('overview-enrollment'), true);
   assert.equal(ui.visible('enroll-form'), true);
   assert.equal(ui.elements.get('overview-enrollment-title').textContent, 'Not enrolled');
-  await ui.elements.get('overview-connection').onclick();
-  assert.equal(ui.elements.get('settings-title').textContent, 'Connection');
-  assert.equal(ui.visible('settings-enrollment-hint'), true);
-  await ui.elements.get('settings-back').fire('click');
-  assert.equal(ui.visible('enroll-form'), true);
+  const enroll = ui.elements.get('overview-connection');
+  assert.equal(enroll.textContent, 'Enroll');
+  enroll.onclick();
+  assert.equal(ui.visible('overview'), true);
+  assert.equal(globalThis.document.activeElement, ui.elements.get('child-name'));
 });
 
 test('overview_providers_summary_and_check_all', async () => {
@@ -1168,6 +1168,7 @@ test('overview_providers_summary_and_check_all', async () => {
   const refreshing = check.onclick();
   assert.equal(check.disabled, true);
   await refreshing;
+  await flush();
   assert.equal(check.disabled, false);
   assert.match(list.textContent, /ClaudeLogged in/);
   assert.equal(get('overview-attention').hidden, true);
@@ -1205,4 +1206,53 @@ test('overview_runner_and_versions', async () => {
   await ui.intervals.values().next().value.callback();
   assert.equal(get('runner').textContent, 'Busy');
   assert.equal(get('memory').textContent, 'Memory usage unavailable');
+});
+
+test('a slow provider login check leaves another provider free to log in', async () => {
+  const providers = [component.providers[0], { ...component.providers[0], id: 'codex', name: 'Codex' }];
+  const installed = [component.installed[0], { ...component.installed[0], id: 'codex' }];
+  const slowCheck = Promise.withResolvers();
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/components') return [200, { providers, installed }];
+    if (path === '/api/login/status/claude') return slowCheck.promise;
+    if (path === '/api/login/status/codex') return [200, { state: 'login_required' }];
+    assert.equal(path, '/api/login/codex');
+    return [200, { state: 'running' }];
+  });
+  await flush();
+  await ui.showProviders();
+  const [claude, codex] = ui.elements.get('component-rows').all('article');
+  assert.match(claude.textContent, /Checking…/);
+  assert.equal(claude.all('fieldset')[0].disabled, true);
+  assert.equal(codex.all('fieldset')[0].disabled, false);
+  const logIn = findButton(codex, 'Log in');
+  assert.equal(logIn.disabled, false);
+  await logIn.fire('click');
+  await flush();
+  assert.ok(ui.requests.some(({ path }) => path === '/api/login/codex'));
+  slowCheck.resolve([500, { error: 'The login check failed.' }]);
+  await flush();
+  assert.equal(ui.elements.get('components-message').textContent, 'The login check failed.');
+});
+
+test('overview offers to restart after an installed update without a deferred download', async () => {
+  const ui = await browser(({ path, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, { ...status, restart_needed: true, update: { phase: 'idle' } }];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/components') return [200, emptyComponents];
+    assert.equal(path, '/api/action');
+    assert.deepEqual(body, { restart: true, interrupt: false });
+    return [200, { message: 'Restarting.' }];
+  });
+  await flush();
+  assert.equal(ui.visible('overview-update'), true);
+  assert.equal(ui.elements.get('overview-update-detail').textContent, 'Restart to finish applying the installed update.');
+  const restart = ui.elements.get('overview-restart');
+  assert.equal(restart.textContent, 'Restart to update');
+  await restart.onclick({ currentTarget: restart });
+  assert.ok(ui.requests.some(({ path }) => path === '/api/action'));
 });

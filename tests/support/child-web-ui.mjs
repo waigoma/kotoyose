@@ -150,7 +150,7 @@ async function browser(reply, clipboard = [], { hash = '#open-code', storage = n
       let statusCode;
       let data;
       try {
-        [statusCode, data] = reply(request);
+        [statusCode, data] = await reply(request);
       } catch (error) {
         if (request.path === '/api/provider-declarations') {
           [statusCode, data] = [200, { host_fingerprint: '', offers: [] }];

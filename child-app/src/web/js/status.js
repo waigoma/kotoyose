@@ -69,7 +69,7 @@ function renderStatus({ link, enrolled, name, version, runner_bytes: bytes, upda
   if (reason.textContent !== (link.error ?? '')) {
     reason.replaceChildren(...(link.error ? [errorState(link.error)] : []));
   }
-  renderOverviewStatus({ link, version, bytes, needsEnrollment });
+  renderOverviewStatus({ link, version, bytes, enrolled, needsEnrollment });
   const updateInProgress = renderAppUpdate(update, can_update, link.work, restart_needed);
   const navigate = !updateInProgress && needsEnrollment && enrollmentNeeded === false;
   const newlyEnrolled = !needsEnrollment && enrollmentNeeded === true;

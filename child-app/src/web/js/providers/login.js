@@ -8,7 +8,7 @@ export function createLoginControls(cards, isLoading) {
   const cancellingLogins = new Set();
   const pollingLogins = new Set();
   const loginStatusText = {
-    checking: text.loading,
+    checking: text.checkingLogin,
     logged_in: text.loggedIn,
     logged_out: text.loggedOut,
     login_required: text.loginExpired,
@@ -21,11 +21,13 @@ export function createLoginControls(cards, isLoading) {
 
   function updateControls() {
     const busy = isLoading();
-    const loginBusy = startingLogins.size > 0 || [...loginStates.values()].some((view) => view.state === 'running');
     for (const { provider, runtime, loginButton, primaryLoginButton, cancelButton } of cards()) {
-      if (runtime) runtime.disabled = closed || busy || loginBusy;
-      if (loginButton) loginButton.disabled = closed || busy || startingLogins.has(provider.id);
-      if (primaryLoginButton) primaryLoginButton.disabled = closed || busy || startingLogins.has(provider.id);
+      const state = loginStates.get(provider.id)?.state;
+      const checking = state === 'checking';
+      const starting = startingLogins.has(provider.id);
+      if (runtime) runtime.disabled = closed || busy || checking || starting || state === 'running';
+      if (loginButton) loginButton.disabled = closed || busy || checking || starting;
+      if (primaryLoginButton) primaryLoginButton.disabled = closed || busy || checking || starting;
       if (cancelButton) cancelButton.disabled = closed || cancellingLogins.has(provider.id);
     }
   }
@@ -38,7 +40,7 @@ export function createLoginControls(cards, isLoading) {
     const needsLogin = ['logged_out', 'login_required'].includes(view.state);
     const terminalHint = !provider.local_login && needsLogin && view.command
       ? text.loginInTerminal(view.command) : '';
-    if ((!provider.local_login && view.state !== 'logged_in' && view.state !== 'login_required' && !terminalHint) || view.state === 'unsupported') {
+    if ((!provider.local_login && loginStates.get(provider.id)?.state !== 'checking' && view.state !== 'logged_in' && view.state !== 'login_required' && !terminalHint) || view.state === 'unsupported') {
       login.replaceChildren();
       if (view.message || view.command) {
         if (view.message) login.append(element('p', 'hint', view.message));

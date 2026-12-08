@@ -143,6 +143,8 @@ export const text = {
   overviewUpdateBusy: "Downloaded and verified. Restarting will interrupt running work.",
   overviewInstalledUpdate: "Restart to finish applying the installed update.",
   overviewEnrollDetail: "Enroll this child to connect to a host and run turns.",
+  overviewConnectionDetail: "Open Connection to review this child’s link to the host.",
+  checkingLogin: "Checking…",
   checkAll: "Check all",
   noProviders: "No providers found.",
   providerNotInstalled: "Not installed",

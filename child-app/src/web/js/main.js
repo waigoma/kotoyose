@@ -6,7 +6,7 @@ import { loadHostMcp, loadPolicy, observePolicy, isPolicyDirty, discardPolicyEdi
 import { enterLogs, isExpectedShutdown, loadSettings, renderHandoff, restartToUpdate } from './pages/settings.js';
 import { bindProviders, enterProviders, updateProviderPolicyControls } from './pages/providers.js';
 import { bindOverview, renderOverviewProviders } from './pages/overview.js';
-import { components, declarations, loadProviders, loadingProviders, resetProviders } from './providers/store.js';
+import { checkProviderLogins, components, declarations, loadProviders, loadingProviders, resetProviders } from './providers/store.js';
 import { message } from './view.js';
 
 for (const element of document.querySelectorAll('[data-text]')) element.textContent = text[element.dataset.text];
@@ -24,6 +24,7 @@ async function refreshProviders({ messageId, endpoint }) {
   message('declaration-message', declarationError, Boolean(declarationError));
   const overviewError = componentError || declarationError || components.error || declarations.error;
   message('overview-provider-message', overviewError, Boolean(overviewError));
+  checkProviderLogins();
 }
 
 bindNavigation((page, changed, previousPage) => {

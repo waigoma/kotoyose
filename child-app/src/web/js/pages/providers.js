@@ -231,12 +231,14 @@ function updateProviderRuntimeControls() {
 }
 
 export function bindProviders(refresh) {
-  observeProviders((change) => {
+  observeProviders((change, detail) => {
     if (change === 'catalog') {
       renderHostDeclarations();
       renderProviderPage();
     } else if (change === 'loading') {
       updateProviderRuntimeControls();
+    } else if (change === 'check-error') {
+      message('components-message', detail, true);
     } else if (change === 'selection') {
       selectionPending = true;
       revealSelectedProvider();

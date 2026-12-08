@@ -278,7 +278,7 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 .overview-provider-list { list-style: none; padding: 0; margin: 0; }
 .overview-provider-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 180px) minmax(0, 180px) minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   width: 100%;
@@ -308,5 +308,5 @@ button.overview-provider-row:hover:enabled { background: var(--card); }
 @media (max-width: 520px) {
   .overview-attention-card { grid-template-columns: auto minmax(0, 1fr); }
   .overview-attention-card .btn { grid-column: 2; justify-self: start; }
-  .overview-provider-row { padding-inline: 6px; }
+  .overview-provider-row { grid-template-columns: repeat(3, minmax(0, 1fr)); padding-inline: 6px; }
 }

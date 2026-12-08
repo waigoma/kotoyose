@@ -97,6 +97,7 @@ export function clearLoginState(id) {
 export function checkProviderLogin(id) {
   if (closed || loginStates.get(id)?.state === 'running') return;
   if (checks.has(id)) return checks.get(id);
+  setLoginState(id, { state: 'checking' });
   const previous = loginStates.get(id);
   const request = api(`login/status/${id}`, {}).then(
     (view) => {
@@ -105,6 +106,7 @@ export function checkProviderLogin(id) {
     (error) => {
       if (closed || loginStates.get(id) !== previous) return;
       setLoginState(id, { state: 'failed', message: error.message });
+      notify('check-error', error.message);
     },
   ).finally(() => checks.delete(id));
   checks.set(id, request);
@@ -134,7 +136,6 @@ export function loadProviders(endpoint = 'components') {
       declarations = declarationPayload(host.value);
     }
     rebuildProviders();
-    await Promise.all(providers.filter((row) => row.checkLogin).map(({ provider }) => checkProviderLogin(provider.id)));
     return {
       componentError: catalog.reason?.message,
       declarationError: host.reason?.message,
@@ -145,6 +146,12 @@ export function loadProviders(endpoint = 'components') {
   });
   notify('loading');
   return loadingProviders;
+}
+
+export function checkProviderLogins() {
+  for (const { provider, checkLogin } of providers) {
+    if (checkLogin) checkProviderLogin(provider.id);
+  }
 }
 
 export function resetProviders() {

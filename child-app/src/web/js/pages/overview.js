@@ -23,8 +23,9 @@ function providerBadge({ provider, offer, unavailable, cliAvailable, checkLogin 
   if (offer && !offer.is_native && offer.status !== 'approved') return ['warning', text.providerApproval];
   const state = loginStates.get(provider.id)?.state;
   if (Object.hasOwn(loginBadges, state)) return loginBadges[state];
+  if (state === 'checking') return ['', text.checkingLogin];
   if (!cliAvailable) return ['', text.providerNotInstalled];
-  if (checkLogin && (!state || state === 'checking')) return ['', text.loading];
+  if (checkLogin && !state) return ['', text.checkingLogin];
   return ['', checkLogin ? text.loginUnknown : text.providerReady];
 }
 
@@ -32,7 +33,7 @@ function providerUse({ provider, offer }) {
   return [
     savedPolicy?.adapters.includes(provider.driver) && text.providerUsedHere,
     savedPolicy?.logins.some((name) => matchesLogin(provider, name)) && text.providerSharesQuota,
-  ].filter(Boolean).join(' · ') || (offer ? text.providerOffered : '—');
+  ].filter(Boolean).join(' · ') || (offer ? text.providerOffered : '');
 }
 
 async function openProvider(id) {
@@ -47,7 +48,7 @@ function providerRow(row) {
   entry.className = 'overview-provider-row';
   const state = element('span', 'row-status');
   state.append(dot(tone), element('span', '', label));
-  entry.append(element('span', 'mono', provider.name), state, element('span', 'hint', providerUse(row)));
+  entry.append(element('span', '', provider.name), state, element('span', 'hint', providerUse(row)));
   const item = element('li');
   item.append(entry);
   return item;
@@ -85,9 +86,18 @@ export function renderOverviewProviders() {
   updateAttentionVisibility();
 }
 
-export function renderOverviewStatus({ link, version, bytes, needsEnrollment }) {
-  byId('overview-enrollment').hidden = !needsEnrollment;
-  message('overview-enrollment-title', link.connection === 'stopped' ? text.notConnected : text.notEnrolled);
+export function renderOverviewStatus({ link, version, bytes, enrolled, needsEnrollment }) {
+  const disconnected = enrolled && link.connection !== 'connected';
+  byId('overview-enrollment').hidden = !needsEnrollment && !disconnected;
+  message('overview-enrollment-title', enrolled ? text.notConnected : text.notEnrolled);
+  message('overview-enrollment-detail', enrolled ? text.overviewConnectionDetail : text.overviewEnrollDetail);
+  const action = byId('overview-connection');
+  action.textContent = enrolled ? text.connection : text.enroll;
+  action.onclick = enrolled ? () => selectPage('settings/connection') : () => {
+    const field = byId('child-name');
+    field.scrollIntoView?.({ block: 'center' });
+    field.focus({ preventScroll: true });
+  };
   updateAttentionVisibility();
 
   const busy = link.work > 0;
@@ -116,7 +126,6 @@ export function renderOverviewUpdate(update, work, restartNeeded) {
 export function bindOverview(refresh, restart) {
   byId('overview-check-all').onclick = () => refresh({ messageId: 'overview-provider-message', endpoint: 'components/check' });
   byId('overview-restart').onclick = (event) => restart(event.currentTarget);
-  byId('overview-connection').onclick = () => selectPage('settings/connection');
   observeProviders((change) => {
     if (change !== 'selection') renderOverviewProviders();
   });
