@@ -4,6 +4,7 @@ import { api } from "../assets/console/js/core/api.js";
 import { el } from "../assets/console/js/core/dom.js";
 import { parseHash } from "../assets/console/js/core/router.js";
 import { destroyPeek } from "../assets/console/js/components/peek.js";
+import { renderDashboard } from "../assets/console/js/pages/dashboard/index.js";
 import { renderProviders } from "../assets/console/js/pages/providers/index.js";
 import { installFakeDom } from "./support/fake-dom.mjs";
 
@@ -20,7 +21,14 @@ const config = { settings: { provider_order: providerOrder }, catalog: { drivers
 } } };
 const declarationCatalog = {
   declarations: [{ id: "fixture", display_name: "Fixture CLI", platforms: [], document: "{}" }],
-  bundled: [{ id: "grok-build", display_name: "Old Grok name", platforms: [] }],
+  bundled: [
+    { id: "claude-cli", profile_id: "claude", display_name: "Old Claude name" },
+    { id: "codex-cli", profile_id: "codex", display_name: "Old Codex name" },
+    { id: "grok-build", display_name: "Old Grok name", platforms: [] },
+    { id: "agent-offer", display_name: "Old Cursor name", document: JSON.stringify({ identity: { aliases: ["cursor-cli"] } }) },
+    { id: "agy-offer", profile_id: "antigravity", display_name: "Old Antigravity name" },
+  ],
+  startup_warnings: ["A declaration was skipped."],
 };
 const fixture = [sub("claude-sub", "claude", "logged_out"), sub("codex-sub", "codex", "ok")];
 const moreConnections = [
@@ -65,10 +73,14 @@ test("groups, naming, search, and wide default selection", async () => {
   await show("#/providers");
   assert.ok(main.classList.contains("main--split"));
   assert.equal(location.hash, "#/providers");
+  assert.equal(classes("page-sub", "p")[0].textContent, "What runs turns, how it signs in, and what children may install.");
   assert.deepEqual(list().all("h3").map((h) => h.textContent), ["Needs attention", "Ready", "Not set up"]);
   const [claude, codex] = listLinks();
   assert.match(claude.textContent, /Claude Code.*Anthropic.*1$/);
   assert.match(codex.textContent, /Codex.*OpenAI.*1$/);
+  for (const name of ["Claude Code", "Codex", "Cursor", "Antigravity"]) {
+    assert.equal(listLinks().filter((link) => classes("provider-title", "span", link)[0].textContent.startsWith(name)).length, 1);
+  }
   assert.match(list().textContent, /Grok Build.*xAI.*0/);
   assert.match(list().textContent, /Fixture CLI.*Custom.*0/);
   assert.equal(list().all("a").at(-1).getAttribute("href"), "#/providers/custom/new");
@@ -89,7 +101,7 @@ test("provider pane shows connection facts, host information and declarations", 
   rows = moreConnections;
   await show("#/providers/claude");
   assert.equal(detail().all("h2")[0].textContent, "Claude Code");
-  assert.match(detail().textContent, /Anthropic.*Runs turns with claude/);
+  assert.match(detail().textContent, /Anthropic.*Runs turns through the Claude Code CLI\./);
   assert.match(row("claude-sub").textContent, /claude-sub.*Login.*local.*logged out/);
   assert.equal(row("claude-sub").getAttribute("href"), "#/providers/claude/connection/claude-sub");
   assert.match(row("claude-key").textContent, /API key.*team-key/);
@@ -97,12 +109,17 @@ test("provider pane shows connection facts, host information and declarations", 
   assert.match(row("claude-win").textContent, /child:win/);
   const add = detail().all("a").find((link) => link.textContent === "+ New connection");
   assert.equal(add.getAttribute("href"), "#/providers/claude/connection/new");
+  assert.match(detail().textContent, /Offered to children.*Claude Code/);
+  assert.ok(button("Offer to children", detail()));
+  assert.equal(detail().all("button").some((item) => item.textContent === "+ Custom provider"), false);
   assert.match(detail().textContent, /On this host.*claude\.agent-sdk.*CLI 2\.1\.44.*\/usr\/bin\/claude/);
 
   await show("#/providers/openai_compat");
-  assert.match(detail().textContent, /OpenAI-compatible API.*Any endpoint.*Calls the HTTP API directly/);
+  assert.match(detail().textContent, /OpenAI-compatible API.*Any endpoint.*Calls the HTTP API directly\./);
   assert.match(row("endpoint").textContent, /Local LLM/);
-  assert.doesNotMatch(detail().textContent, /On this host/);
+  assert.doesNotMatch(detail().textContent, /On this host|No data declarations are loaded|Configuration warnings/);
+  assert.equal(main.all("h3").filter((heading) => heading.textContent === "Configuration warnings").length, 1);
+  assert.match(main.textContent, /A declaration was skipped/);
   await show("#/providers/grok");
   assert.match(detail().textContent, /No connections yet.*Offered to children.*Grok Build/);
   assert.ok(button("Offer to children"));
@@ -124,13 +141,15 @@ test("check now checks only this provider and provider order saves a swap", asyn
 
   const saves = [];
   api.saveProviderOrder = async (ids) => { saves.push(ids); };
-  rows = [sub("claude-sub", "claude", "ok"), fixture[1]];
-  await show("#/providers/codex");
+  rows = [sub("claude-sub", "claude", "ok"), sub("codex-sub", "codex", "logged_out"), moreConnections.find(({ id }) => id === "endpoint")];
+  await show("#/providers/openai_compat");
   const menu = button("⋯");
   await menu.fire("click");
+  assert.equal(button("Move down", document.body).disabled, true);
   await button("Move up", document.body).fire("click");
-  assert.deepEqual(saves, [["codex", "claude", ...providerOrder.slice(2)]]);
-  assert.deepEqual(listLinks().slice(0, 2).map((link) => link.getAttribute("href")), ["#/providers/codex", "#/providers/claude"]);
+  assert.deepEqual(saves, [["openai_compat", "codex", "claude", ...providerOrder.slice(3)]]);
+  assert.deepEqual(listLinks().slice(0, 3).map((link) => link.getAttribute("href")),
+    ["#/providers/codex", "#/providers/openai_compat", "#/providers/claude"]);
   assert.equal(document.activeElement, menu);
   await menu.fire("click");
   assert.equal(button("Move up", document.body).disabled, true);
@@ -138,6 +157,13 @@ test("check now checks only this provider and provider order saves a swap", asyn
   await moveDown.parentNode.fire("keydown", { key: "Escape", preventDefault() {}, stopPropagation() {} });
   assert.equal(menu.getAttribute("aria-expanded"), "false");
   assert.equal(document.activeElement, menu);
+
+  await show("#/providers/codex");
+  const onlyItemMenu = button("⋯");
+  await onlyItemMenu.fire("click");
+  assert.equal(button("Move up", document.body).disabled, true);
+  assert.equal(button("Move down", document.body).disabled, true);
+  await onlyItemMenu.fire("click");
 });
 
 test("redirects legacy hashes and opens connection forms inline", async () => {
@@ -178,4 +204,74 @@ test("existing login and cancel work in the connection pane", async () => {
   assert.match(detail().textContent, /Cancelled/);
   assert.deepEqual(requests, [["start", "claude-sub"], ["cancel", "claude-sub", "session"]]);
   destroyPeek();
+});
+
+test("direct HTTP connections share a provider and the dashboard links open its editor", async () => {
+  rows = ["local", "openai"].map((provider) => ({
+    id: `key-${provider}`, driver: "openai", provider, kind: "api_key", auth: { kind: "api_key" },
+    state: { auth: "logged_out" },
+  }));
+  const hashes = ["local", "openai"].map((provider) => `#/providers/openai_compat/connection/key-${provider}`);
+
+  await show("#/providers/openai_compat");
+  assert.equal(listLinks().some((link) => link.getAttribute("href") === "#/providers/openai"), false);
+  assert.equal(listLinks().some((link) => link.getAttribute("href") === "#/providers/local"), false);
+  assert.match(listLinks()[0].textContent, /OpenAI-compatible API.*2$/);
+  assert.deepEqual(classes("connection-row", "a").map((link) => link.getAttribute("href")), hashes);
+
+  api.poolState = async () => ({ pools: {} });
+  api.interactions = api.componentsCatalog = async () => ({});
+  const dashboard = el("main");
+  document.body.append(dashboard);
+  const stop = await renderDashboard(dashboard, { config, counts: {} });
+  const links = dashboard.all("a").filter((link) => link.textContent === "Open connection");
+  assert.deepEqual(links.map((link) => link.getAttribute("href")), hashes);
+  stop();
+  dashboard.remove();
+  for (const hash of hashes) {
+    await show(hash);
+    assert.equal(detail().all("aside")[0].getAttribute("role"), "region");
+    assert.doesNotMatch(detail().textContent, /was not found/);
+  }
+});
+
+test("provider dots follow the worst connection badge", async () => {
+  rows = [
+    sub("codex-unknown", "codex", "unknown"),
+    sub("cursor-ok", "cursor", "ok"),
+    sub("cursor-warning", "cursor", "expiring"),
+    sub("grok-warning", "grok", "expiring"),
+    sub("grok-error", "grok", "logged_out"),
+  ];
+  await show("#/providers");
+  const tone = (id) => classes("dot", "span", listLinks().find((link) => link.getAttribute("href") === `#/providers/${id}`))[0].className.trim();
+  assert.equal(tone("codex"), "dot");
+  assert.equal(tone("cursor"), "dot warning");
+  assert.equal(tone("grok"), "dot negative");
+});
+
+test("shared driver install facts only appear under their own provider", async () => {
+  rows = ["cursor", "antigravity", "grok"].map((id) => ({ ...sub(`${id}-sub`, id, "ok"), driver: "acp" }));
+  api.machine = async () => ({ drivers: {
+    "cli.acp": { installed: true, available: true, cli_binary: "C:\\bin\\agy.exe", cli_version: "agy 1.1.11" },
+  } });
+  api.tools = async () => ({ tools: [{
+    provider: "grok", profile: "grok-build", installed: true, path: "/usr/bin/grok", binary_version: "grok 2.2.22",
+  }] });
+  await show("#/providers/cursor");
+  assert.match(detail().textContent, /On this host.*cli\.acp/);
+  assert.doesNotMatch(detail().textContent, /CLI 1\.1\.11|CLI 2\.2\.22|agy\.exe|usr\/bin\/grok/);
+  await show("#/providers/antigravity");
+  assert.match(detail().textContent, /CLI 1\.1\.11.*agy\.exe/);
+  assert.doesNotMatch(detail().textContent, /CLI 2\.2\.22/);
+  await show("#/providers/grok");
+  assert.match(detail().textContent, /CLI 2\.2\.22.*usr\/bin\/grok/);
+  assert.doesNotMatch(detail().textContent, /CLI 1\.1\.11|agy\.exe/);
+
+  api.machine = async () => ({ drivers: {
+    "cli.acp": { installed: true, available: true, cli_version: "9.9.99" },
+  } });
+  await show("#/providers/antigravity");
+  assert.match(detail().textContent, /On this host.*cli\.acp/);
+  assert.doesNotMatch(detail().textContent, /9\.9\.99/);
 });

@@ -4,7 +4,7 @@ import { childHomeFolderLoader } from "../../components/place-folder-loader.js";
 import { pathPicker } from "../../components/path-picker.js";
 import { field, textInput, validateName, selectInput, setSelectChoices } from "../../components/form.js";
 import { deleteControl } from "../../components/confirm.js";
-import { connectionHash } from "../../components/provider-connections.js";
+import { connectionHash, connectionProviderId } from "../../components/provider-connections.js";
 import { NEW_CONNECTION } from "./helpers.js";
 
 export function suggestConnectionId(provider, kind, claudeAuthMode, connections) {
@@ -131,9 +131,13 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
     save.disabled = true;
     status.textContent = "";
     try {
-      await api.putConnection(target.name, { driver: driver.value, provider: optional(profile), on: placement.value.trim(), auth: authBody, data_policy: dataPolicy.value, show_quota: showQuota.checked });
+      const body = {
+        driver: driver.value, provider: optional(profile), on: placement.value.trim(),
+        auth: authBody, data_policy: dataPolicy.value, show_quota: showQuota.checked,
+      };
+      await api.putConnection(target.name, body);
       tracker.markClean();
-      if (isNew) location.hash = connectionHash(target.name, optional(profile) || driver.value);
+      if (isNew) location.hash = connectionHash(target.name, connectionProviderId(body));
       else await refresh();
     } catch (error) { fail(error.message); }
     finally { save.disabled = false; }

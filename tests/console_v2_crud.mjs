@@ -245,6 +245,16 @@ for (const provider of ["custom-provider", ""]) {
   assert.equal(connectionWrites.at(-1)[1].provider, provider || null);
 }
 
+for (const provider of ["local", "openai"]) {
+  const form = connectionForm({ driver: "openai", provider, auth: connection.auth }, true, [], [], async () => {}, createDirtyTracker());
+  main.replaceChildren(form);
+  const id = form.all("input").find((node) => node.getAttribute("aria-label") === "Connection ID");
+  id.value = `new-${provider}`;
+  await form.fire("submit", { preventDefault() {} });
+  assert.equal(connectionWrites.at(-1)[1].provider, provider);
+  assert.equal(location.hash, `#/providers/openai_compat/connection/new-${provider}`);
+}
+
 for (const driver of ["claude", "codex", "acp"]) {
   const form = connectionForm({ driver, on: "isolated" }, true, [], [], async () => {}, createDirtyTracker());
   main.replaceChildren(form);
@@ -524,8 +534,8 @@ const poll = async () => {
   await callback();
 };
 const context = { config: pollConfig, rest: [], query: new URLSearchParams(), refresh: async () => assert.fail("polling must not re-render the page"), counts: {} };
-const chip = () => main.all("a").find((item) => item.className === "connection-row")
-  .all("span").find((item) => item.className?.includes("state-chip")).textContent;
+const providerRow = () => main.all("a").find((item) => item.className === "connection-row");
+const chip = () => providerRow().all("span").find((item) => item.className?.includes("state-chip")).textContent;
 try {
   // Providers: the inline editor and its unsaved input survive live checks.
   destroyPeek();
@@ -568,8 +578,7 @@ try {
   let finishRefresh;
   api.refreshAllConnections = (options) => { refreshes.push(options); return new Promise((resolve) => { finishRefresh = resolve; }); };
   const refreshButton = button("Check all");
-  const rowLink = main.all("a").find((item) => item.className === "connection-row");
-  rowLink.focus();
+  providerRow().focus();
   const clicked = refreshButton.fire("click");
   assert.equal(refreshButton.textContent, "Checking…");
   assert.equal(refreshButton.disabled, true);
@@ -577,13 +586,17 @@ try {
   await clicked;
   assert.deepEqual(refreshes, [{ async: true }]);
   assert.match(chip(), /logged out.*Checking…/);
-  responses = [new Error("offline"), row({ auth: "ok", checking: false, quota: [] })];
+  const rowBeforePoll = providerRow();
+  responses = [row({ auth: "logged_out", checking: true, quota: [] }), new Error("offline"), row({ auth: "ok", checking: false, quota: [] })];
+  await poll();
+  assert.equal(providerRow(), rowBeforePoll, "Unchanged polling responses keep the provider row");
   await poll();
   assert.equal(refreshButton.textContent, "Checking…", "A failed read is retried");
   await poll();
   assert.equal(chip(), "ok");
+  assert.notEqual(providerRow(), rowBeforePoll, "The changed state redraws the provider row");
   assert.equal(refreshButton.textContent, "Check all");
-  assert.equal(document.activeElement, main.all("a").find((item) => item.className === "connection-row"), "Redrawing must keep focus");
+  assert.equal(document.activeElement, providerRow(), "Redrawing must keep focus");
   assert.equal(refreshButton.disabled, false);
   assert.equal(timers.size, 0);
   teardown();

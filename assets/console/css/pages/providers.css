@@ -51,6 +51,7 @@
   gap: 12px;
   flex-wrap: wrap;
 }
+.provider-catalog-notices:empty,
 .provider-status:empty { display: none; }
 .provider-pane-section {
   display: grid;

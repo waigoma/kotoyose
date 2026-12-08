@@ -17,15 +17,25 @@ function installationLabel(row, version, lowercase = false) {
   return pinned ? `${official} · ${lowercase ? "pinned" : "Pinned"} ${pinned}` : official;
 }
 
-export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, onBump, name = (item) => item.display_name || item.id } = {}) {
+export function declarationCatalogNotices(catalog) {
+  const warnings = catalog?.startup_warnings || [];
+  return [
+    catalog?.error ? errorState(catalog.error) : null,
+    warnings.length ? el("div", { class: "error", role: "status" },
+      el("h3", {}, "Configuration warnings"),
+      el("ul", {}, warnings.map((warning) => el("li", {}, warning))),
+      el("p", {}, "Review skipped entries and configuration advisories listed above. After editing config.yml, use ",
+        el("a", { href: "#/settings/general" }, "Reload config.yml in Settings → General"), ".")) : null,
+  ].filter(Boolean);
+}
+
+export function renderDeclarationCatalog(catalog, {
+  onRemove, onEdit, onOffer, onBump, name = (item) => item.display_name || item.id, showEmpty = true, showNotices = true,
+} = {}) {
   const rows = catalog?.declarations || [];
   const presets = catalog?.bundled || [];
   const list = el("div", { class: "candidate-list" });
-  if (catalog?.error) list.append(errorState(catalog.error));
-  if (catalog?.startup_warnings?.length) list.append(el("div", { class: "error", role: "status" },
-    el("h3", {}, "Configuration warnings"),
-    el("ul", {}, catalog.startup_warnings.map((warning) => el("li", {}, warning))),
-    el("p", {}, "Review skipped entries and configuration advisories listed above. After editing config.yml, use ", el("a", { href: "#/settings/general" }, "Reload config.yml in Settings → General"), ".")));
+  if (showNotices) list.append(...declarationCatalogNotices(catalog));
   const action = (label, callback, extra = "") => el("button", {
     type: "button", class: `btn btn-sm ${extra}`.trim(), onclick: async (event) => {
       const target = event?.currentTarget;
@@ -118,13 +128,14 @@ export function renderDeclarationCatalog(catalog, { onRemove, onEdit, onOffer, o
   };
   for (const preset of presets) appendRow(preset, preset);
   for (const row of rows) if (!presets.some((preset) => preset.id === row.id)) appendRow(row);
-  if (!presets.length && !rows.length) list.append(emptyState("No data declarations are loaded."));
+  if (showEmpty && !presets.length && !rows.length) list.append(emptyState("No data declarations are loaded."));
   return list;
 }
 
 export function mountDeclarationCatalog(parent, catalog, {
   matches = () => true, name = (item) => item.display_name || item.id,
   title = "Optional CLI providers for children", create = false, onChange = null,
+  showCreate = true, showEmpty = true, showNotices = true,
 } = {}) {
   const message = el("p", { role: "status", "aria-live": "polite" });
   const offered = el("div");
@@ -385,7 +396,7 @@ export function mountDeclarationCatalog(parent, catalog, {
     catalog = next;
     if (changed) onChange?.(next);
     const visible = { ...next, declarations: (next.declarations || []).filter(matches), bundled: (next.bundled || []).filter(matches) };
-    offered.replaceChildren(renderDeclarationCatalog(visible, { name, onRemove: remove, onEdit: (row, article, trigger) => {
+    offered.replaceChildren(renderDeclarationCatalog(visible, { name, showEmpty, showNotices, onRemove: remove, onEdit: (row, article, trigger) => {
       load(row.document); openBuilder(true, row, article, trigger); show("form");
     }, onOffer: async (id) => {
       refresh(await api.installBundledProviderDeclaration(id)); success("Provider offered to children.");
@@ -445,7 +456,7 @@ export function mountDeclarationCatalog(parent, catalog, {
   return card({
     id: "data-declarations",
     title,
-    actions: title === "Optional CLI providers for children" ? custom : null,
+    actions: showCreate ? custom : null,
     flush: true,
     body: el("div", { class: "card-body form" },
       el("p", { class: "hint" }, "Each child owner approves and installs offered providers locally."),

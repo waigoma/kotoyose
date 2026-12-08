@@ -15,6 +15,8 @@ export const PROVIDER_NAME_ALIASES = {
   "grok-build": "grok",
   "cursor-cli": "cursor",
   anthropic: "claude",
+  "claude-cli": "claude",
+  "codex-cli": "codex",
 };
 
 export function canonicalProviderId(id) {

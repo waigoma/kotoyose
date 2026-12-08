@@ -4,11 +4,11 @@ import { el } from "../../core/dom.js";
 import { pageHeader } from "../../components/page.js";
 import { emptyState, errorLine } from "../../components/states.js";
 import { orderedProviderIds } from "../../components/provider-badges.js";
-import { connectionHash, providerHash } from "../../components/provider-connections.js";
+import { connectionHash, connectionProviderId, providerHash } from "../../components/provider-connections.js";
 import { canonicalProviderId, providerName } from "../../components/provider-names.js";
-import { mountDeclarationCatalog } from "./declarations.js";
+import { declarationCatalogNotices, mountDeclarationCatalog } from "./declarations.js";
 import { normalizeConnections, NEW_CONNECTION } from "./helpers.js";
-import { connectionProvider, declarationFor, driverProvider, providerEntries } from "./providers-model.js";
+import { declarationProviderId, driverProvider, providerEntries } from "./providers-model.js";
 import { providerList } from "./provider-list.js";
 import { renderProviderPane } from "./provider-pane.js";
 import { openConnectionPeek } from "./connection-peek.js";
@@ -21,7 +21,7 @@ function redirectFor(rest, query, connections, config, entries) {
   const [id, resource] = rest;
   if (id === "connection" && resource) {
     const conn = connections.find((conn) => conn.id === resource);
-    const provider = conn ? connectionProvider(conn) : query?.get("provider") || DEFAULT_PROVIDER;
+    const provider = conn ? connectionProviderId(conn, config) : query?.get("provider") || DEFAULT_PROVIDER;
     return connectionHash(resource, provider);
   }
   if (id && rest.length === 1 && !entries.has(id)) {
@@ -37,7 +37,6 @@ function redirectFor(rest, query, connections, config, entries) {
 export async function renderProviders(main, { config, rest, query, refresh }) {
   const [selected, resource, connId] = rest;
   const custom = selected === "custom" && Boolean(resource) && !connId;
-  const machineRequest = Promise.allSettled([api.machine(), api.tools()]);
   const [connResult, secretResult, declResult] = await Promise.allSettled([
     api.connections({ cached: true }), api.secrets(), api.providerDeclarations(),
   ]);
@@ -51,7 +50,19 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   let machine = null;
   let machineError = null;
   let tools = [];
-  let entries = providerEntries(connections, config, declarations, machine, tools, setSecretNames);
+  let connectionIds;
+  let declarationsByProvider;
+  const declarationId = (item) => declarationProviderId(item, connectionIds);
+  function collectEntries() {
+    connectionIds = new Set(connections.map((conn) => connectionProviderId(conn, config)));
+    declarationsByProvider = new Map();
+    for (const item of [...(declarations.bundled || []), ...(declarations.declarations || [])]) {
+      const id = declarationId(item);
+      if (id) declarationsByProvider.set(id, item);
+    }
+    return providerEntries(connections, config, declarationsByProvider, machine, tools, setSecretNames);
+  }
+  let entries = collectEntries();
   const redirect = redirectFor(rest, query, connections, config, entries);
   if (redirect) {
     location.replace(redirect);
@@ -59,6 +70,16 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   }
 
   const list = providerList(selected);
+  let order = config.settings?.provider_order || [];
+  const ordered = () => orderedProviderIds(entries.keys(), { settings: { provider_order: order } });
+  const updateList = () => list.update(ordered().map((id) => entries.get(id)).filter(Boolean));
+  updateList();
+  if (!selected && list.first() && typeof matchMedia === "function" && matchMedia("(min-width: 960px)").matches) {
+    location.replace(providerHash(list.first()));
+    return;
+  }
+  const machineRequest = Promise.allSettled([api.machine(), api.tools()]);
+
   const selectedEntry = entries.get(selected);
   const providerBack = selected ? providerHash(selected) : PROVIDERS;
   const back = resource === "connection" ? providerBack : PROVIDERS;
@@ -69,6 +90,7 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
       href: back,
     }, `← ${backLabel}`) : null);
   const split = el("div", { class: selected ? "entity-split has-selection" : "entity-split" }, list.node, detail);
+  const catalogNotices = el("div", { class: "entity-split-extra provider-catalog-notices" }, declarationCatalogNotices(declarations));
   const status = errorLine();
   status.classList.add("provider-status");
   const checkAll = el("button", { class: "btn btn-sm", type: "button", onclick: () => runCheck(ALL_CONNECTIONS,
@@ -77,24 +99,16 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   main.classList.add("main--split");
   main.append(pageHeader({
     title: "Providers",
-    subtitle: "Manage account logins, API keys, and endpoints, and inspect installed machine drivers.",
+    subtitle: "What runs turns, how it signs in, and what children may install.",
     actions: [checkAll, el("a", { class: "btn btn-primary", href: connectionHash(NEW_CONNECTION, actionProvider) }, "New connection")],
-  }), status, split);
+  }), catalogNotices, status, split);
 
-  let order = config.settings?.provider_order || [];
   let savingOrder = false;
   let checking = null;
   let pane;
   let editor;
-  const ordered = () => orderedProviderIds(entries.keys(), { settings: { provider_order: order } });
-  const visibleOrder = () => ordered().filter((id) => entries.has(id));
-  const targetFor = (id, direction) => {
-    const ids = visibleOrder();
-    const from = ids.indexOf(id);
-    return from < 0 ? undefined : ids[from + direction];
-  };
   async function move(id, direction) {
-    const target = targetFor(id, direction);
+    const target = list.neighbour(id, direction);
     if (savingOrder || target === undefined) return;
     const next = ordered().map((key) => key === id ? target : key === target ? id : key);
     savingOrder = true;
@@ -110,8 +124,8 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   }
 
   function draw() {
-    entries = providerEntries(connections, config, declarations, machine, tools, setSecretNames);
-    list.update(visibleOrder().map((id) => entries.get(id)));
+    entries = collectEntries();
+    updateList();
     pane?.update(entries.get(selected) || { ...selectedEntry, connections: [] }, machineError, checking);
     checkAll.disabled = Boolean(checking);
     checkAll.textContent = checking === ALL_CONNECTIONS ? "Checking…" : "Check all";
@@ -157,37 +171,39 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
     if (failed && split.isConnected && !status.textContent) status.textContent = failed.reason.message;
   }
 
-  const onDeclarationChange = (next) => { declarations = next; draw(); };
-  const declarationName = (item) => providerName(item.id, { displayName: item.display_name }).product;
-  const hasCatalogNotice = declarations.error || declarations.startup_warnings?.length;
+  const onDeclarationChange = (next) => {
+    declarations = next;
+    draw();
+    catalogNotices.replaceChildren(...declarationCatalogNotices(next));
+  };
+  const declarationOptions = {
+    name: (item) => providerName(declarationId(item), { displayName: item.display_name }).product,
+    showCreate: false, showNotices: false, onChange: onDeclarationChange,
+  };
   if (custom) {
     detail.append(mountDeclarationCatalog(detail, declarations, {
       create: resource === "new", title: "Custom provider",
       matches: resource === "new" ? undefined : (item) => item.id === resource,
-      name: declarationName, onChange: onDeclarationChange,
+      ...declarationOptions,
     }));
   } else if (resource === "connection" && connId) {
     editor = openConnectionPeek(detail, [...entries.values()].flatMap((entry) => entry.connections), connId, {
       providerId: selected, displayName: selectedEntry?.displayName, secretNames, setSecretNames, refresh, backHash: back,
     });
   } else if (selectedEntry) {
-    const declarationCard = declarationFor(declarations, selected) || hasCatalogNotice
+    const declarationCard = declarationsByProvider.has(selected)
       ? mountDeclarationCatalog(detail, declarations, {
-        title: "Offered to children", matches: (item) => canonicalProviderId(item.id) === selected,
-        name: declarationName, onChange: onDeclarationChange,
+        title: "Offered to children", matches: (item) => declarationId(item) === selected, showEmpty: false,
+        ...declarationOptions,
       }) : null;
     pane = renderProviderPane(detail, selectedEntry, {
       declarations: declarationCard, checkProvider, move,
-      canMove: (id, direction) => !savingOrder && targetFor(id, direction) !== undefined,
+      canMove: (id, direction) => !savingOrder && list.neighbour(id, direction) !== undefined,
     });
   } else {
     detail.append(selected ? emptyState(`No provider named "${selected}".`) : emptyState("Select a provider."));
   }
   draw();
-  if (!selected && list.first() && typeof matchMedia === "function" && matchMedia("(min-width: 960px)").matches) {
-    location.replace(providerHash(list.first()));
-    return;
-  }
   machineRequest.then(([machineResult, toolsResult]) => {
     if (!split.isConnected) return;
     machine = machineResult.value || null;

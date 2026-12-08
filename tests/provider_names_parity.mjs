@@ -8,6 +8,8 @@ test("Host and Child share product-first provider names", () => {
   assert.deepEqual(host.PROVIDER_NAME_ALIASES, child.PROVIDER_NAME_ALIASES);
   for (const { providerName } of [host, child]) {
     assert.deepEqual(providerName("claude"), { product: "Claude Code", vendor: "Anthropic" });
+    assert.deepEqual(providerName("claude-cli"), { product: "Claude Code", vendor: "Anthropic" });
+    assert.deepEqual(providerName("codex-cli"), { product: "Codex", vendor: "OpenAI" });
     assert.deepEqual(providerName("agy"), { product: "Antigravity", vendor: "Google" });
     assert.deepEqual(providerName("my-acp", { displayName: "My Agent" }), { product: "My Agent", vendor: "Custom" });
     assert.deepEqual(providerName("x"), { product: "x", vendor: "Custom" });

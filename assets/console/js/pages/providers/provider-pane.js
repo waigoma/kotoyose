@@ -22,7 +22,7 @@ function driverDetails(provider, driver, { install, version, places, routes }) {
   return el("div", { class: "sub-card" },
     el("div", { class: "sub-card-head" },
       el("span", { class: "mono" }, driver),
-      cliVersionLabel(install?.cli_version || version) || el("span", { class: "hint" }, "Version unavailable")),
+      cliVersionLabel(install?.cli_version || version)),
     install?.cli_binary ? el("span", { class: "small mono" }, install.cli_binary) : null,
     install ? el("p", { class: "hint" },
       install.installed ? "Installed" : "Not installed",

@@ -11,6 +11,18 @@ export function isClaudeSubscription(provider, kind) {
   return kind === "subscription" && CLAUDE_SUBSCRIPTION_PROVIDERS.has(String(provider || "").trim().toLowerCase());
 }
 
+const DRIVER_PROVIDERS = {
+  "claude.agent-sdk": "claude",
+  "codex.app-server": "codex",
+};
+
+export function connectionProviderId(conn, config) {
+  const { driver, provider } = conn;
+  if (driver === "openai") return "openai_compat";
+  return canonicalProviderId(provider || config?.catalog?.drivers?.[driver]?.provider
+    || DRIVER_PROVIDERS[driver] || driver || "claude");
+}
+
 export function providerHash(id) {
   return `#/providers/${encodeSegment(canonicalProviderId(id))}`;
 }

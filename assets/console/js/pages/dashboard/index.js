@@ -12,7 +12,7 @@ import { pageHeader } from "../../components/page.js";
 import { emptyState, errorLine, errorState, loadingState } from "../../components/states.js";
 import { dataTable, rowMeta } from "../../components/list.js";
 import { count, timeLabel } from "../../core/format.js";
-import { connectionAuthBadge, connectionAttention, connectionHash } from "../../components/provider-connections.js";
+import { connectionAuthBadge, connectionAttention, connectionHash, connectionProviderId } from "../../components/provider-connections.js";
 import { quotaSignature, renderCompactQuota, renderQuotaRows } from "../../components/provider-quota.js";
 
 const ACTIVITY_LIMIT = 10;
@@ -32,7 +32,7 @@ export function attentionItems(config, pools, connections = [], catalog = null) 
         tone: attention.severity || "warning",
         title: `Connection ${conn.id}: ${statusText}`,
         detail: detailParts,
-        action: { label: "Open connection", href: connectionHash(conn.id, conn.provider || conn.driver || "claude") },
+        action: { label: "Open connection", href: connectionHash(conn.id, connectionProviderId(conn, config)) },
       });
     }
   }
@@ -138,7 +138,7 @@ function renderQuotaList(connections, config, setSecretNames, openQuota) {
     return [conn, el("div", { class: "quota-row" },
       el("div", { class: "quota-conn-meta" },
         el("div", { class: "conn-row-top" },
-          el("a", { class: "row-title", href: connectionHash(conn.id, conn.provider || conn.driver || "claude") }, conn.id),
+          el("a", { class: "row-title", href: connectionHash(conn.id, connectionProviderId(conn, config)) }, conn.id),
           el("span", { class: "row-status" }, dot(badge.tone), badge.label)),
         rowMeta(state.plan, cliVersionLabel(state.cli_version), badge.detail)),
       bars || (!state.child_state || state.child_state === "online"
