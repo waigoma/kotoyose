@@ -37,7 +37,7 @@ test('a stored catalog error is shown and a matching declaration replaces its bu
   assert.equal(cards[0].all('h2')[0].textContent, 'Claude');
   assert.equal(insideDetails(findButton(cards[0], 'Review approval')), false);
   assert.equal(findButton(cards[0], 'Repair'), undefined);
-  const unavailable = rows.all('details').find((node) => node.className === 'unavailable-providers');
+  const unavailable = ui.elements.get('provider-list').all('details').find((node) => node.className === 'unavailable-providers');
   assert.equal(unavailable.open, false);
   assert.match(unavailable.all('summary')[0].textContent, /Not available on this child/);
   assert.match(unavailable.all('li')[0].textContent, /Cursor/);
@@ -83,7 +83,7 @@ for (const displayName of ['Grok Build', '  gRoK bUiLd  ']) {
     const rows = ui.elements.get('component-rows');
     assert.deepEqual(rows.all('article').map((card) =>
       card.all('h2')[0].textContent), [displayName]);
-    const unavailable = rows.all('details')
+    const unavailable = ui.elements.get('provider-list').all('details')
       .find((node) => node.className === 'unavailable-providers');
     assert.match(unavailable.all('summary')[0].textContent, /Not available on this child/);
     const names = unavailable.all('li').map((node) => node.textContent);
@@ -210,9 +210,9 @@ test('an approved declaration can retry installation and open its device login',
   });
   await ui.showProviders();
   await flush();
-  const cards = () => ui.elements.get('component-rows').all('article');
-  const card = () => cards()[0];
+  const card = () => ui.elements.get('component-rows').all('article')[0];
   const click = (label) => findButton(card(), label).fire('click');
+  await ui.providerButton('Grok Build').fire('click');
   assert.equal(findButton(card(), 'Install'), undefined);
   assert.equal(insideDetails(findButton(card(), 'Review approval')), false);
   await click('Review approval');
@@ -225,12 +225,14 @@ test('an approved declaration can retry installation and open its device login',
   await click('Install');
   await flush();
   assert.equal(cardResult(card()).textContent, 'Succeeded. The managed CLI was installed.');
-  assert.equal(cardResult(cards()[1]).textContent, '');
+  await ui.providerButton('Other Build').fire('click');
+  assert.equal(cardResult(card()).textContent, '');
+  await ui.providerButton('Grok Build').fire('click');
+  assert.equal(cardResult(card()).textContent, 'Succeeded. The managed CLI was installed.');
   assert.equal(ui.elements.get('components-message').textContent, '');
   assert.equal(findButton(card(), 'Install'), undefined);
   assert.equal(card().all('input')[0].disabled, false);
-  const cardLoginButtons = card().all('button').filter((item) => item.textContent === 'Log in');
-  assert.equal(cardLoginButtons.length, 2);
+  assert.ok(findButton(card(), 'Log in'));
   assert.doesNotMatch(card().textContent, /ターミナルで grok login を実行してログインしてください/);
   click('Log in');
   await flush();
@@ -460,7 +462,7 @@ for (const installed of [false, true]) test(`official install controls when CLI 
     assert.equal(install, undefined);
   } else {
     assert.equal(panel.tag, 'div');
-    assert.equal(install.parentElement.parentElement.className, 'card-head');
+    assert.equal(install.closest('section').getAttribute('aria-label'), 'Install');
     assert.match(install.className, /btn-primary/);
     assert.equal(reinstall, undefined);
     assert.equal(update, undefined);
@@ -832,7 +834,7 @@ for (const matched of [true, false]) test(`unsupported declaration is unavailabl
   await flush();
   const rows = ui.elements.get('component-rows');
   assert.equal(rows.all('article').length, 0);
-  const group = rows.all('details').find((node) => node.className === 'unavailable-providers');
+  const group = ui.elements.get('provider-list').all('details').find((node) => node.className === 'unavailable-providers');
   assert.equal(group.all('summary')[0].textContent, 'Not available on this child');
   assert.deepEqual(group.all('li').map((node) => node.textContent), ['Cursor — Not available on windows-x64.']);
 });
@@ -861,10 +863,12 @@ test('bundled host declarations merge with the matching available built-in card'
   await flush();
   ui.showProviders();
   await flush();
-  const titles = ui.elements.get('component-rows').all('article')
-    .map((card) => card.all('h2')[0].textContent);
-  for (const [, name] of offers.map((offer) => [offer.id, offer.display_name])) {
-    assert.equal(titles.filter((title) => title === name).length, 1, `${name} rendered once: ${titles.join(', ')}`);
+  const names = ui.elements.get('provider-list').all('button').map((button) => button.all('span')[1].textContent);
+  for (const { display_name: name } of offers) {
+    assert.equal(names.filter((title) => title === name).length, 1, `${name} listed once`);
+    await ui.providerButton(name).fire('click');
+    assert.equal(ui.elements.get('component-rows').all('h2')[0].textContent, name);
+    assert.ok(findButton(ui.elements.get('component-rows'), 'Review approval'));
   }
 });
 
@@ -977,4 +981,69 @@ test('an installed non-native declaration without local login has no login panel
   await flush();
   assert.equal(checks().length, 1);
   assert.doesNotMatch(card().textContent, /Logged in/);
+});
+
+test('detail_keeps_login_install_use_and_declaration_actions', async () => {
+  const id = 'example-cli';
+  const sha256 = 'ab'.repeat(32);
+  let offer = {
+    id, display_name: 'Example', sha256, status: 'pending', capability: 'read', quota_provider: 'example',
+    can_install: false, local_login: true,
+  };
+  let policy = emptyPolicy;
+  const ui = await browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') {
+      if (method === 'POST') policy = body.policy;
+      return [200, { ...policyRead(policy), available_adapters: [id] }];
+    }
+    if (path === '/api/login/status/example-cli') return [200, { state: 'logged_in' }];
+    if (path === '/api/login/example-cli') {
+      return [200, { state: method === 'DELETE' ? 'cancelled' : 'running' }];
+    }
+    if (path === '/api/provider-declarations') return [200, { offers: [offer] }];
+    if (path === '/api/provider-declarations/example-cli') {
+      offer = { ...offer, status: method === 'DELETE' ? 'pending' : 'approved', can_install: method === 'POST' };
+    } else if (path === '/api/provider-declarations/example-cli/install') {
+      offer = { ...offer, installed: true, can_install: false, can_update: true, detected_version: '1.2.3', resolved_path: '/local/example' };
+    } else {
+      assert.ok(['/api/provider-declarations/example-cli/check', '/api/provider-declarations/example-cli/update'].includes(path), path);
+    }
+    return [200, { offers: [offer] }];
+  });
+  await flush();
+  await ui.showProviders();
+  const detail = ui.elements.get('component-rows');
+  const section = (label) => detail.all('section').find((node) => node.getAttribute('aria-label') === label);
+  const click = async (label, action) => {
+    const button = findButton(section(label), action);
+    assert.ok(button && !button.disabled, action);
+    await button.fire('click');
+    await flush();
+  };
+
+  await click('From the host', 'Review approval');
+  await click('Install', 'Install');
+  assert.match(section('Install').textContent, /1\.2\.3/);
+  await click('Install', 'Check');
+  await click('Install', 'Update');
+  for (const action of ['check', 'update']) {
+    assert.ok(ui.requests.some(({ path, method }) => path === `/api/provider-declarations/${id}/${action}` && method === 'POST'));
+  }
+  await click('Login', 'Re-login');
+  await click('Login', 'Cancel');
+  assert.ok(findButton(section('Login'), 'Log in'));
+  for (const [input, label] of section('On this child').all('label').map((node) => [node.all('input')[0], node.textContent])) {
+    assert.ok(['Run turns here', 'Share quota with host'].includes(label), label);
+    input.checked = true;
+    await input.onchange();
+    await flush();
+  }
+  assert.deepEqual(policy.adapters, [id]);
+  assert.deepEqual(policy.logins, ['example']);
+  assert.match(section('From the host').textContent, /Approved/);
+  await click('From the host', 'Revoke');
+  assert.ok(findButton(section('From the host'), 'Review approval'));
 });

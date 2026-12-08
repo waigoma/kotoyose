@@ -6,28 +6,8 @@ import { dot, statusChip } from '../console/components/badge.js';
 import {
   loadingProviders, loginStates, matchesLogin, observeProviders, providers, providersWithLoginProblems, selectProvider,
 } from '../providers/store.js';
+import { loginBadges, providerBadge } from '../providers/status.js';
 import { savedPolicy } from './workspace.js';
-
-const loginBadges = {
-  logged_in: ['positive', text.loggedIn],
-  logged_out: ['warning', text.loggedOut],
-  login_required: ['warning', text.loginExpired],
-  failed: ['negative', text.overviewLoginFailed],
-  running: ['positive', text.loginStarting],
-  cancelled: ['', text.loginCancelled],
-  unknown: ['', text.loginUnknown],
-};
-
-function providerBadge({ provider, offer, unavailable, cliAvailable, checkLogin }) {
-  if (unavailable) return ['', text.providerNotAvailable];
-  if (offer && !offer.is_native && offer.status !== 'approved') return ['warning', text.providerApproval];
-  const state = loginStates.get(provider.id)?.state;
-  if (Object.hasOwn(loginBadges, state)) return loginBadges[state];
-  if (state === 'checking') return ['', text.checkingLogin];
-  if (!cliAvailable) return ['', text.providerNotInstalled];
-  if (checkLogin && !state) return ['', text.checkingLogin];
-  return ['', checkLogin ? text.loginUnknown : text.providerReady];
-}
 
 function providerUse({ provider, offer }) {
   return [
@@ -43,7 +23,7 @@ async function openProvider(id) {
 
 function providerRow(row) {
   const { provider, unavailable } = row;
-  const [tone, label] = providerBadge(row);
+  const [tone, label] = providerBadge(row, loginStates.get(provider.id)?.state);
   const entry = unavailable ? element('div') : button('', () => openProvider(provider.id));
   entry.className = 'overview-provider-row';
   const state = element('span', 'row-status');

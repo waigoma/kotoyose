@@ -1,5 +1,5 @@
 import { text } from '../text.js';
-import { byId, checkBox, element, message } from '../view.js';
+import { byId, element, message } from '../view.js';
 import { api, closed, operate } from '../session.js';
 import { activePage } from '../nav.js';
 import {
@@ -9,10 +9,13 @@ import {
 
 import { renderDeclarationCard } from '../providers/declaration-card.js';
 import { createLoginControls } from '../providers/login.js';
+import { renderCatalogDetail } from '../providers/detail.js';
+import { renderProviderList, unavailableGroup } from '../providers/list.js';
+import { providerGroup } from '../providers/status.js';
 
 import {
   checkProviderLogin, components, declarations, loadDeclarations, loadingProviders,
-  matchesLogin, observeProviders, providers, selectedProvider,
+  loginStates, matchesLogin, observeProviders, providers, selectedProvider, selectProvider,
 } from '../providers/store.js';
 
 const providerCards = new Map();
@@ -78,49 +81,61 @@ function changeProviderPolicy(provider, key, enable) {
   }));
 }
 
-function renderManagedCli(provider, installed) {
-  const details = element('details');
-  details.append(element('summary', '', text.managedCli));
-  if (!installed?.managed_available) {
-    details.append(element('p', 'hint', text.cliPlatformUnavailable));
-    return details;
-  }
-  details.append(element('p', 'hint', provider.managed.version));
-  return details;
-}
+let listButtons = new Map();
+let unavailable;
+let shownProvider;
+let defaultProvider;
 
-function unavailableGroup(providers) {
-  const group = element('details', 'unavailable-providers');
-  group.open = false;
-  group.append(element('summary', '', text.notAvailableOnChild));
-  const list = element('ul', 'component-details');
-  for (const provider of providers) {
-    const reason = provider.reason || (provider.packages?.length ? text.childTurnsUnavailable : text.cliPlatformUnavailable);
-    list.append(element('li', '', `${provider.name} — ${reason}`));
+function renderSelection(requestedFocus) {
+  const container = byId('component-rows');
+  const list = byId('provider-list');
+  const rows = providers.filter((row) => !row.unavailable);
+  const cards = new Map([...providerCards.values(), ...declarationCards.values()]
+    .map((entry) => [entry.provider.id, entry.row]));
+  const active = document.activeElement;
+  const focused = [...listButtons].find(([, button]) => button === active)?.[0];
+  if (!cards.has(defaultProvider)) defaultProvider = undefined;
+  const attention = rows.find((row) => providerGroup(row, loginStates.get(row.provider.id)?.state) === 'needsAttention');
+  const fallback = defaultProvider ?? attention?.provider.id ?? rows[0]?.provider.id;
+  shownProvider = cards.has(selectedProvider) ? selectedProvider : fallback;
+  // Let the initial checks inform the default, then preserve it across refreshes.
+  if (!defaultProvider && activePage === 'providers' && !selectedProvider) {
+    const checking = rows.some(({ provider, checkLogin }) => {
+      const state = loginStates.get(provider.id)?.state;
+      return checkLogin && (!state || state === 'checking');
+    });
+    if (!checking) defaultProvider = fallback;
   }
-  group.append(list);
-  return group;
+
+  const { sections, buttons } = renderProviderList(rows, loginStates, shownProvider, selectProvider);
+  listButtons = buttons;
+  list.replaceChildren(...sections, ...(unavailable ? [unavailable] : []));
+  const detail = cards.get(shownProvider);
+  if (detail?.parentElement !== container) container.replaceChildren(...(detail ? [detail] : []));
+  const target = buttons.get(requestedFocus ?? focused);
+  if (target && activePage === 'providers') {
+    target.focus({ preventScroll: true });
+    if (requestedFocus) target.scrollIntoView?.({ block: 'nearest' });
+  }
 }
 
 function renderProviderPage() {
-  const container = byId('component-rows');
   const previousDeclarations = new Map(declarationCards);
   const active = document.activeElement;
-  selectionPending ||= [...providerCards.values(), ...declarationCards.values()].some(({ row }) => row === active);
   const editingPath = active && [...previousDeclarations].find(([, entry]) => entry.pathInput === active);
   const selection = editingPath && [active.selectionStart, active.selectionEnd, active.selectionDirection];
-  container.replaceChildren();
   providerCards.clear();
   declarationCards.clear();
   message('components-warning', components.error);
-  const unavailable = [];
+  const unsupported = [];
 
-  for (const { provider, offer, probe, cliAvailable, unavailable: unsupported } of providers) {
-    if (unsupported) {
+  for (const row of providers) {
+    const { provider, offer } = row;
+    if (row.unavailable) {
       if (offer) {
-        unavailable.push({ name: provider.name, reason: text.declarationPlatformUnavailable(offer.platform || '') });
+        unsupported.push({ name: provider.name, reason: text.declarationPlatformUnavailable(offer.platform || '') });
       } else if (!declarations.offers.some((item) => item.display_name?.trim().toLowerCase() === provider.name.trim().toLowerCase())) {
-        unavailable.push(provider);
+        unsupported.push(provider);
       }
       continue;
     }
@@ -128,57 +143,20 @@ function renderProviderPage() {
       const previous = previousDeclarations.get(offer.id);
       const matching = previous?.offer.sha256 === offer.sha256 ? previous : undefined;
       const { card, entry } = renderDeclarationCard(offer, declarations, matching, provider, { login, changeProviderPolicy, reloadDeclaration });
-      container.append(card);
       entry.row = card;
       declarationCards.set(offer.id, entry);
-      continue;
+    } else {
+      providerCards.set(provider.id, renderCatalogDetail(row, { login, changeProviderPolicy }));
     }
-    const row = element('article', 'card provider-card');
-    const mark = element('span', `provider-mark is-${provider.tone}`, provider.initial);
-    mark.setAttribute('aria-hidden', 'true');
-    const title = element('div', 'provider-title');
-    title.append(element('h2', 'card-title', provider.name), element('span', 'row-sub mono', provider.driver));
-    const heading = element('div', 'provider-heading');
-    heading.append(mark, title);
-    const header = element('div', 'card-head');
-    header.append(heading);
-
-    const loginPanel = element('div', 'form');
-    const sdk = provider.packages.length > 0;
-    const checks = element('div', 'checks');
-    const adapter = checkBox(text.useOnChild, (enabled) => changeProviderPolicy(provider, 'adapters', enabled));
-    adapter.wrapper.title = text.adapterHint;
-    const quota = checkBox(text.showQuota, (enabled) => changeProviderPolicy(provider, 'logins', enabled));
-    quota.wrapper.title = text.quotaHint;
-    if (sdk) checks.append(adapter.wrapper);
-    if (provider.quota) checks.append(quota.wrapper);
-    const availability = element('p', 'hint', text.childTurnsUnavailable);
-    const runtime = element('fieldset', 'form');
-    const status = element('div', 'status-row');
-    status.append(element('span', 'row-status', cliAvailable
-      ? [text.cliFound, probe.system_version].filter(Boolean).join(' · ')
-      : text.cliNotInstalled));
-    runtime.append(status);
-    if (!cliAvailable && sdk) runtime.append(element('p', 'hint', text.nativeCliMissing));
-    if (!sdk) runtime.append(renderManagedCli(provider, probe));
-
-    const body = element('div', 'card-body form');
-    body.append(loginPanel, checks, availability, runtime);
-    row.append(header, body);
-    container.append(row);
-    const card = {
-      row, provider, login: loginPanel, runtime, cliAvailable,
-      adapter: adapter.input, quota: quota.input, unavailable: availability,
-    };
-    providerCards.set(provider.id, card);
-    login.renderLogin(card);
   }
-  if (unavailable.length) container.append(unavailableGroup(unavailable));
+  const wasOpen = unavailable?.open ?? false;
+  unavailable = unsupported.length ? unavailableGroup(unsupported) : undefined;
+  if (unavailable) unavailable.open = wasOpen;
   updateProviderPolicyControls();
   updateProviderRuntimeControls();
-  revealSelectedProvider();
+  renderSelection();
   const path = editingPath && declarationCards.get(editingPath[0])?.pathInput;
-  if (path && selection) {
+  if (path && selection && path.isConnected) {
     path.focus({ preventScroll: true });
     path.setSelectionRange(...selection);
   }
@@ -198,31 +176,13 @@ function renderHostDeclarations() {
   }
 }
 
-let selectionPending = false;
-
-function revealSelectedProvider() {
-  for (const { row, provider } of [...providerCards.values(), ...declarationCards.values()]) {
-    if (selectedProvider !== provider.id) {
-      row.removeAttribute('aria-current');
-      continue;
-    }
-    row.setAttribute('aria-current', 'true');
-    if (selectionPending && activePage === 'providers') {
-      row.tabIndex = -1;
-      row.focus({ preventScroll: true });
-      row.scrollIntoView?.({ block: 'nearest' });
-      selectionPending = false;
-    }
-  }
-}
-
 let visited = false;
 
 export function enterProviders(refresh) {
   if ((visited || !revision) && !isPolicyDirty()) operate('provider-policy-message', null, loadPolicy);
   if (visited) refresh({ messageId: 'components-message' });
   visited = true;
-  revealSelectedProvider();
+  renderSelection();
 }
 
 function updateProviderRuntimeControls() {
@@ -240,9 +200,13 @@ export function bindProviders(refresh) {
     } else if (change === 'check-error') {
       message('components-message', detail, true);
     } else if (change === 'selection') {
-      selectionPending = true;
-      revealSelectedProvider();
+      renderSelection(detail);
+    } else if (change === 'login') {
+      renderSelection();
     }
+  });
+  byId('component-rows').addEventListener('focusin', () => {
+    if (!selectedProvider) defaultProvider = shownProvider;
   });
   byId('refresh-components').onclick = () => refresh({ messageId: 'components-message', endpoint: 'components/check' });
 }

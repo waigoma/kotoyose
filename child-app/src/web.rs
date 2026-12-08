@@ -163,6 +163,18 @@ const CHILD_MODULES: &[(&str, &str)] = &[
         include_str!("web/js/pages/providers.js"),
     ),
     (
+        "/js/providers/detail.js",
+        include_str!("web/js/providers/detail.js"),
+    ),
+    (
+        "/js/providers/list.js",
+        include_str!("web/js/providers/list.js"),
+    ),
+    (
+        "/js/providers/status.js",
+        include_str!("web/js/providers/status.js"),
+    ),
+    (
         "/js/providers/store.js",
         include_str!("web/js/providers/store.js"),
     ),

@@ -31,9 +31,23 @@ try {
     assert.equal(await page.locator("#versions").textContent(), "Child vsmoke · Host v2.4.0");
     assert.equal(await page.locator("#provider-attention-count").textContent(), "1");
     await page.locator("#overview-attention").getByRole("button", { name: "Log in", exact: true }).click();
-    const selectedProvider = page.locator('#component-rows article[aria-current="true"]');
-    await selectedProvider.getByRole("heading", { name: "Claude" }).waitFor();
+    const providerList = page.getByRole("navigation", { name: "Providers list" });
+    const selectedProvider = providerList.locator('button[aria-current="true"]');
+    const detail = page.locator("#component-rows article");
+    await detail.getByRole("heading", { name: "Claude" }).waitFor();
+    assert.equal(await selectedProvider.textContent(), "ClaudeLogin expired");
     assert.ok(await selectedProvider.evaluate((row) => document.activeElement === row));
+    await selectedProvider.press("Enter");
+    await detail.getByRole("heading", { name: "Claude" }).waitFor();
+    assert.ok(await selectedProvider.evaluate((row) => document.activeElement === row));
+    const listBox = await providerList.boundingBox();
+    const detailBox = await detail.boundingBox();
+    assert.ok(listBox.x + listBox.width < detailBox.x, "The provider list is beside the detail on desktop");
+    await page.setViewportSize({ width: 480, height: 760 });
+    const narrowList = await providerList.boundingBox();
+    const narrowDetail = await detail.boundingBox();
+    assert.ok(narrowList.y + narrowList.height < narrowDetail.y, "The provider list is above the detail on narrow screens");
+    await page.setViewportSize({ width: 1280, height: 760 });
     await navigate("overview");
 
     const account = page.locator("#account-button");

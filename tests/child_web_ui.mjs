@@ -782,14 +782,20 @@ test('native provider cards keep CLI status and policy without package Install, 
   ui.showProviders();
   await flush();
   const rows = ui.elements.get('component-rows');
-  const cards = () => rows.all('article');
+  const detail = () => rows.all('article')[0];
+  const select = async (name) => {
+    await ui.providerButton(name).fire('click');
+    assert.equal(detail().all('h2')[0].textContent, name);
+    return detail();
+  };
   const copy = (card) => ['p', 'span', 'summary', 'li']
     .flatMap((tag) => card.all(tag).filter((node) => !node.hidden).map((node) => node.textContent));
-  assert.deepEqual(cards().map((card) => card.all('h2')[0].textContent), ['Claude', 'Codex']);
-  assert.equal(rows.all('details').some((node) => node.className === 'unavailable-providers'), false);
-  for (const card of cards()) {
+  assert.equal(detail().all('h2')[0].textContent, 'Claude');
+  assert.equal(ui.elements.get('provider-list').all('details').some((node) => node.className === 'unavailable-providers'), false);
+  for (const name of ['Claude', 'Codex']) {
+    const card = await select(name);
     assert.ok(copy(card).includes('CLI not installed'));
-    assert.ok(copy(card).includes('Official CLI not found on PATH. Install it in a terminal, then click Check.'));
+    assert.ok(copy(card).includes('Official CLI not found on PATH. Install it in a terminal, then click Check all.'));
     assert.equal(copy(card).some((line) => /SDK|Child turns are not enabled/.test(line)), false);
     for (const label of ['Install', 'Repair', 'Remove', 'Update']) assert.equal(findButton(card, label), undefined);
     assert.equal(card.all('input').length, 2);
@@ -799,7 +805,8 @@ test('native provider cards keep CLI status and policy without package Install, 
   installed = true;
   await ui.elements.get('refresh-components').onclick();
   assert.equal(ui.requests.filter(({ path }) => path === '/api/components/check').length, 1);
-  for (const card of cards()) {
+  for (const name of ['Claude', 'Codex']) {
+    const card = await select(name);
     assert.equal(copy(card).includes('CLI not installed'), false);
     assert.ok(copy(card).some((line) => line.includes('System CLI · 2.0.0')));
     assert.equal(copy(card).some((line) => /SDK|Bundled CLI|Use the installed CLI/.test(line)), false);
@@ -1078,8 +1085,9 @@ test('overview_lists_login_problems_with_log_in', async () => {
   assert.equal(get('provider-attention-count').textContent, '2');
   await findButton(cards[1], 'Log in').fire('click');
   assert.equal(ui.visible('providers'), true);
-  const row = get('component-rows').all('article').find((card) => card.getAttribute('aria-current') === 'true');
-  assert.equal(row.all('h2')[0].textContent, 'Codex');
+  const row = ui.providerButton('Codex');
+  assert.equal(row.getAttribute('aria-current'), 'true');
+  assert.equal(get('component-rows').all('h2')[0].textContent, 'Codex');
   assert.equal(globalThis.document.activeElement, row);
   assert.equal(ui.requests.filter(({ path }) => path.startsWith('/api/login/status/')).length, 2);
 });
@@ -1224,9 +1232,13 @@ test('a slow provider login check leaves another provider free to log in', async
   });
   await flush();
   await ui.showProviders();
-  const [claude, codex] = ui.elements.get('component-rows').all('article');
-  assert.match(claude.textContent, /Checking…/);
-  assert.equal(claude.all('fieldset')[0].disabled, true);
+  const detail = () => ui.elements.get('component-rows').all('article')[0];
+  assert.equal(detail().all('h2')[0].textContent, 'Codex');
+  await ui.providerButton('Claude').fire('click');
+  assert.match(detail().textContent, /Checking…/);
+  assert.equal(detail().all('fieldset')[0].disabled, true);
+  await ui.providerButton('Codex').fire('click');
+  const codex = detail();
   assert.equal(codex.all('fieldset')[0].disabled, false);
   const logIn = findButton(codex, 'Log in');
   assert.equal(logIn.disabled, false);
@@ -1255,4 +1267,55 @@ test('overview offers to restart after an installed update without a deferred do
   assert.equal(restart.textContent, 'Restart to update');
   await restart.onclick({ currentTarget: restart });
   assert.ok(ui.requests.some(({ path }) => path === '/api/action'));
+});
+
+async function providerLayoutFixture() {
+  const providers = [
+    component.providers[0],
+    { ...component.providers[0], id: 'codex', name: 'Codex' },
+    { ...component.providers[0], id: 'example', name: 'Example', local_login: false, login: undefined },
+  ];
+  const installed = providers.map(({ id }) => ({
+    id, turns_supported: true, system_cli: id !== 'example',
+  }));
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/components') return [200, { providers, installed }];
+    if (path === '/api/login/status/claude') return [200, { state: 'logged_in' }];
+    assert.equal(path, '/api/login/status/codex');
+    return [200, { state: 'login_required' }];
+  });
+  await flush();
+  await ui.showProviders();
+  return ui;
+}
+
+test('providers_grouped_by_attention_ready_not_set_up', async () => {
+  const ui = await providerLayoutFixture();
+  const groups = ui.elements.get('provider-list').all('section');
+  assert.deepEqual(groups.map((group) => [
+    group.all('h2')[0].textContent,
+    group.all('button').map((button) => button.all('span')[1].textContent),
+  ]), [['Needs attention', ['Codex']], ['Ready', ['Claude']], ['Not set up', ['Example']]]);
+  assert.equal(ui.providerButton('Codex').getAttribute('aria-current'), 'true');
+  assert.equal(ui.elements.get('component-rows').all('h2')[0].textContent, 'Codex');
+});
+
+test('selecting_a_provider_shows_its_detail', async () => {
+  const ui = await providerLayoutFixture();
+  const detail = ui.elements.get('component-rows');
+  await ui.providerButton('Claude').fire('click');
+  assert.equal(ui.providerButton('Codex').getAttribute('aria-current'), null);
+  assert.equal(ui.providerButton('Claude').getAttribute('aria-current'), 'true');
+  assert.equal(globalThis.document.activeElement, ui.providerButton('Claude'));
+  assert.deepEqual(detail.all('h2').map((heading) => heading.textContent), ['Claude']);
+  assert.ok(findButton(detail, 'Re-login'));
+  assert.equal(findButton(detail, 'Log in'), undefined);
+  await ui.showOverview();
+  await ui.showProviders();
+  await flush();
+  assert.equal(ui.providerButton('Claude').getAttribute('aria-current'), 'true');
+  assert.deepEqual(detail.all('h2').map((heading) => heading.textContent), ['Claude']);
 });

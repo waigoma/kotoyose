@@ -148,13 +148,16 @@
       <section id="providers" class="page" hidden>
         <header class="page-head">
           <h1 class="page-title" data-text="providers"></h1>
-          <button type="button" class="btn btn-sm" id="refresh-components" data-text="check"></button>
+          <button type="button" class="btn btn-sm" id="refresh-components" data-text="checkAll"></button>
         </header>
         <p id="components-warning" class="hint"></p>
         <p id="provider-policy-error" role="status"></p>
         <p id="provider-policy-message" role="status"></p>
         <div id="host-declarations" class="form"></div>
-        <div id="component-rows" class="form"></div>
+        <div class="providers-layout">
+          <nav id="provider-list" data-aria="providersList"></nav>
+          <div id="component-rows"></div>
+        </div>
         <p id="components-message" role="status"></p>
         <p id="declaration-message" role="status"></p>
       </section>

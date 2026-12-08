@@ -21,13 +21,12 @@ export function createLoginControls(cards, isLoading) {
 
   function updateControls() {
     const busy = isLoading();
-    for (const { provider, runtime, loginButton, primaryLoginButton, cancelButton } of cards()) {
+    for (const { provider, runtime, loginButton, cancelButton } of cards()) {
       const state = loginStates.get(provider.id)?.state;
       const checking = state === 'checking';
       const starting = startingLogins.has(provider.id);
       if (runtime) runtime.disabled = closed || busy || checking || starting || state === 'running';
       if (loginButton) loginButton.disabled = closed || busy || checking || starting;
-      if (primaryLoginButton) primaryLoginButton.disabled = closed || busy || checking || starting;
       if (cancelButton) cancelButton.disabled = closed || cancellingLogins.has(provider.id);
     }
   }
@@ -176,5 +175,5 @@ export function createLoginControls(cards, isLoading) {
     });
   }
 
-  return { loginStates, renderLogin, startLogin, updateControls };
+  return { loginStates, renderLogin, updateControls };
 }
