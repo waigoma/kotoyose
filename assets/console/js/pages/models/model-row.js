@@ -25,6 +25,7 @@ export function modelRow(model) {
   const effortTitle = `Efforts: ${efforts.map((step) => `${effortLabel(step)}${step === model.effort ? " (default)" : ""}`).join(", ")}`;
   return {
     title: modelLabel(model),
+    tooltip: [model.model ?? model.model_ref, efforts.length ? effortRange(efforts) : null, cost].filter(Boolean).join(" · "),
     secondary: el("span", { class: "model-secondary" },
       el("span", { class: "mono model-id" }, model.model ?? model.model_ref),
       efforts.length || tier ? el("span", { class: "model-meta mono" },

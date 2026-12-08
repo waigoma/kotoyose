@@ -51,7 +51,7 @@ export function entityHash(route, name) {
  * @param {(name: string, value: object) => string} [options.searchText] searchable text for an entry (defaults to its name)
  * @param {(value: object) => string} [options.groupBy] section label for each list entry
  * @param {string} options.emptyText
- * @param {(name: string, value: object) => object} [options.row] row options including optional secondary line, aside, dot, and tooltipExtra (a promise of additional tooltip text) for compact rows
+ * @param {(name: string, value: object) => object} [options.row] row options including optional secondary line, aside, dot, tooltip (defaults to the secondary line's text), and tooltipExtra (a promise of additional tooltip text) for compact rows
  * @param {Array<Node|null>} [options.notices] between the header and the list
  * @param {string|null} [options.tagKind] group entries by tags of this kind
  * @param {Record<string, string[]>|null} [options.tagsByName] those tags by entry name (null when they did not load)
@@ -85,7 +85,7 @@ export async function entityPage(main, context, options) {
     if (rowCache.has(key)) return rowCache.get(key);
     const props = { title: name, ...row(name, items[name] || {}), href: entityHash(route, name), selected: name === selected };
     const sub = props.sub ?? props.secondary;
-    const tooltip = typeof sub === "string" ? sub : sub?.textContent ?? null;
+    const tooltip = props.tooltip ?? (typeof sub === "string" ? sub : sub?.textContent ?? null);
     const node = compactRow({ ...props, tooltip });
     if (props.tooltipExtra) {
       props.tooltipExtra.then((extra) => {

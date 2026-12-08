@@ -1529,3 +1529,9 @@ test("alias default approval tracks the selected toolset and MCP status is optio
     api.mcpStatus = originalStatus;
   }
 });
+
+test("model rows keep a readable tooltip beside their id, effort range and cost", async () => {
+  const { modelRow } = await load("pages/models/model-row.js");
+  const row = modelRow({ model: "gpt-x", model_ref: "codex/gpt-x", efforts: ["none", "low", "high"], cost: 3 });
+  assert.equal(row.tooltip, "gpt-x · none–high · Cost: 3 of 5");
+});
