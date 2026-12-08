@@ -840,3 +840,33 @@ test('the installer defaults to the base runtime and sign-in, with an optional f
   assert.match(installer, /kotoyose-child-app\.exe/);
   assert.match(installer, /kotoyose-child-background\.exe/);
 });
+
+test('a reload keeps the Settings session and a refused token asks to reopen Settings', async () => {
+  const reply = ({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    assert.equal(path, '/api/status');
+    return [200, status];
+  };
+  const first = await browser(reply);
+  await flush();
+  assert.equal(first.storage.get('kotoyose-child-session'), 'session-token');
+
+  const reloaded = await browser(reply, [], { hash: '', storage: first.storage });
+  await flush();
+  assert.equal(reloaded.requests.some(({ path }) => path === '/api/session'), false);
+  assert.equal(reloaded.requests.find(({ path }) => path === '/api/status')?.authorization, 'Bearer session-token');
+  assert.equal(reloaded.elements.get('closed').hidden, true);
+
+  const refused = await browser(({ path }) => (path === '/api/session' ? [500, {}] : [401, {}]), [],
+    { hash: '', storage: first.storage });
+  await flush();
+  assert.equal(refused.elements.get('closed').hidden, false);
+  assert.equal(first.storage.has('kotoyose-child-session'), false);
+
+  const fresh = await browser(reply, [], { hash: '', storage: new Map() });
+  await flush();
+  assert.equal(fresh.requests.length, 0);
+  assert.equal(fresh.elements.get('closed').hidden, false);
+});

@@ -21,7 +21,7 @@ const status = {
 };
 const emptyComponents = { providers: [], installed: [], };
 
-async function browser(reply, clipboard = []) {
+async function browser(reply, clipboard = [], { hash = '#open-code', storage = new Map() } = {}) {
   const { document } = installFakeDom();
   const create = document.createElement;
   document.createElement = (tag) => {
@@ -65,7 +65,7 @@ async function browser(reply, clipboard = []) {
   const requests = [];
   const policyBodies = [];
   const timeouts = [];
-  const location = { hash: '#open-code', pathname: '/' };
+  const location = { hash, pathname: '/' };
   document.visibilityState = 'visible';
   document.getElementById = (id) => elements.get(id);
   document.dispatchEvent = (event) => document.fire(event.type, event);
@@ -82,6 +82,11 @@ async function browser(reply, clipboard = []) {
   });
   Object.assign(globalThis, {
     location,
+    sessionStorage: {
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => { storage.set(key, String(value)); },
+      removeItem: (key) => { storage.delete(key); },
+    },
     TextDecoderStream,
     history: { replaceState: () => { location.hash = ''; } },
     setInterval: (callback, milliseconds) => {
@@ -127,7 +132,7 @@ async function browser(reply, clipboard = []) {
 
   const { declarationCards } = await loadChild();
   return {
-    elements, intervals, location, requests, timeouts, policyBodies,
+    elements, intervals, location, requests, timeouts, policyBodies, storage,
     answerDialog: (accepted) => {
       const dialog = document.body.children.find((node) => node.className === 'confirm-dialog-root');
       assert.ok(dialog, 'confirmation dialog is open');
