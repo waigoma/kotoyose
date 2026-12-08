@@ -27,7 +27,7 @@ const { usageByRef } = await load("core/references.js");
 
 const panel = () => document.body.all("aside")[0];
 const button = (label, rootNode = panel()) => {
-  const found = rootNode.all("button").find((node) => node.textContent === label);
+  const found = rootNode.all("button").find((node) => node.textContent === label || node.getAttribute("aria-label") === label);
   assert.ok(found, `Missing button: ${label}`);
   return found;
 };
@@ -46,7 +46,7 @@ const pick = (label, option) => {
   assert.ok(match, `Missing picker option: ${option}`);
   match.click();
 };
-const buttonsNamed = (label, rootNode = panel()) => rootNode.all("button").filter((node) => node.textContent === label);
+const buttonsNamed = (label, rootNode = panel()) => rootNode.all("button").filter((node) => node.textContent === label || node.getAttribute("aria-label") === label);
 const type = async (node, value) => {
   node.value = value;
   await node.fire("input", new Event("input", { bubbles: true }));
@@ -645,7 +645,7 @@ test("used by: a compose alias counts for prompts through its expanded flat view
 // normalized list the server stored, which the field shows as it comes back (no tag rules in the Console).
 const tagsAnswer = (tags) => async () => ({ tags });
 async function addToolsetTag(value) {
-  await button("+ Tag").fire("click");
+  await button("Add tag").fire("click");
   const input = control("New tag");
   await type(input, value);
   await input.fire("keydown", keydown("Enter"));
@@ -683,7 +683,7 @@ test("tags_unavailable_never_clears_tags: when the tag list failed to load the f
   api.tags = async () => { throw new ApiError(0, "Could not reach the server."); };
   await mount(renderToolsets, { toolsets: { dev: toolsetOf() }, prompts: {}, mcps: {}, skills: {}, aliases: {} }, ["dev"]);
   assert.match(panel().textContent, /Tags could not be loaded: Could not reach the server\./);
-  assert.equal(buttonsNamed("+ Tag").length, 0, "no tag can be added while the list is unknown");
+  assert.equal(buttonsNamed("Add tag").length, 0, "no tag can be added while the list is unknown");
   await type(control("Description"), "Updated description");
   await submit();
   assert.deepEqual(puts, [], "saving the toolset must not send an empty tag list over the stored one");
@@ -896,14 +896,14 @@ test("alias tags are in the header and save after the alias", async () => {
   api.putTags = async (kind, name, tags) => { calls.push(["tags", kind, name, tags]); return { tags }; };
   api.tags = tagsAnswer({ alias: { plain: ["fast"], reviewer: ["slow"] } });
   const add = async (tag) => {
-    button("+ Tag").click();
+    button("Add tag").click();
     const input = control("New tag");
     input.value = tag;
     await input.fire("keydown", keydown("Enter"));
   };
   await mountAlias(aliasConfig, ["new"]);
   const tagGroup = () => panel().all("div").find((node) => node.getAttribute("aria-label") === "Tags");
-  assert.equal(tagGroup().textContent, "+ Tag");
+  assert.equal(tagGroup().textContent, "+");
   await type(control("Name"), "fresh");
   control("Model").value = "m";
   await add("new");
@@ -1214,7 +1214,7 @@ test("toolset team without max_approval round-trips", async () => {
 test("new toolset ignores tags under the reserved route name", async () => {
   api.tags = tagsAnswer({ toolset: { new: ["legacy"] } });
   await mount(renderToolsets, { toolsets: {} }, ["new"]);
-  assert.equal(panel().all("div").find((node) => node.getAttribute("aria-label") === "Tags").textContent, "+ Tag");
+  assert.equal(panel().all("div").find((node) => node.getAttribute("aria-label") === "Tags").textContent, "+");
 });
 
 test("alias editor shows the saved notice and the description placeholder", async () => {

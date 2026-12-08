@@ -211,7 +211,7 @@ export async function entityPage(main, context, options) {
  * @param {string} options.back the list hash
  * @param {(options?: { notice?: string|null }) => Promise<unknown>} [options.refresh] the page's context.refresh
  * @param {"classic"|"header"} [options.layout] place the name and actions in the editor header
- * @param {{description?: HTMLInputElement, tags?: Node, status?: Node}|null} [options.header] header content after the name
+ * @param {{badge?: Node, description?: HTMLInputElement, tags?: Node, status?: Node}|null} [options.header] header content: `badge` beside the name, the rest below it
  * @param {Array<{label: string, onSelect: () => void|Promise<void>, danger?: boolean, confirmLabel?: string}>} [options.menuItems]
  *   actions preceding Delete in the header menu
  * @param {string} [options.className] extra form classes

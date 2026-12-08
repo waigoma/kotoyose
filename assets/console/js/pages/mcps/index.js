@@ -399,7 +399,7 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
     renamable: true,
     namePlaceholder: "e.g. github",
     layout: "header",
-    header: { tags: tagList.node, status: [headerStatus.node, sourceLine] },
+    header: { badge: headerStatus.node, tags: tagList.node, status: sourceLine },
     menuItems: isNew ? [] : [{
       label: "Move values to Secrets…",
       onSelect() {

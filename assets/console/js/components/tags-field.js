@@ -86,11 +86,11 @@ export function tagChips(kind, name, tags = [], { error = null, suggestions = []
   const input = textInput("", { "aria-label": "New tag", list: listId }, { mono: false });
   const datalist = listId ? el("datalist", { id: listId },
     [...new Set(suggestions)].map((tag) => el("option", { value: tag }))) : null;
-  const add = el("button", { class: "btn btn-sm", type: "button", onclick: () => {
+  const add = el("button", { class: "btn btn-icon tag-add", type: "button", "aria-label": "Add tag", title: "Add tag", onclick: () => {
     input.value = "";
     editor.replaceChildren(input, ...(datalist ? [datalist] : []));
     input.focus();
-  } }, "+ Tag");
+  } }, "+");
   const editor = el("span", {}, add);
   const changed = () => node.dispatchEvent(new Event("change", { bubbles: true }));
   function render() {

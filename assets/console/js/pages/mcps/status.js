@@ -196,7 +196,9 @@ export function statusOf(name) {
 
 /** Redraw the header on draft changes or updates to the cached status. */
 export function headerStatusSlot({ getStatus, isChecking, onCheck, onRedraw }) {
-  const button = el("button", { class: "btn btn-sm", type: "button", onclick: onCheck }, "Check again");
+  const button = el("button", {
+    class: "btn btn-icon", type: "button", "aria-label": "Check again", title: "Check again", onclick: onCheck,
+  }, el("span", { "aria-hidden": "true" }, "↻"));
   const state = el("span", { class: "mcp-header-state", role: "status" });
   const line = el("span", { class: "row-status" }, state, button);
   return createSlot(() => {

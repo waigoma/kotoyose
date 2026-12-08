@@ -243,7 +243,7 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-top: 20px;
+  padding-top: 22px;
   border-top: 1px solid var(--hairline);
 }
 .sub-head {
@@ -325,7 +325,7 @@
 /* Compact navigation rows and search in split collection pages. */
 .entity-search { width: 100%; }
 .entity-list-pane .tag-heading {
-  margin: 12px 0 4px;
+  margin: 14px 0 4px;
   font-size: 13px;
   font-weight: 600;
 }
@@ -334,7 +334,7 @@
   align-items: center;
   gap: 8px;
   min-height: 36px;
-  padding: 4px 8px;
+  padding: 5px 10px;
   border-radius: 6px;
   color: var(--text);
   text-decoration: none;
@@ -1349,8 +1349,9 @@ p.card-body.muted {
 /* Shared settings editor controls. */
 .prop-rows {
   display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
-  column-gap: 12px;
+  grid-template-columns: 136px minmax(0, 1fr);
+  column-gap: 16px;
+  row-gap: 10px;
   align-items: center;
 }
 .prop-label,
@@ -1377,7 +1378,17 @@ p.card-body.muted {
   flex: 1 1 240px;
   min-width: 0;
   display: grid;
-  gap: 6px;
+  gap: 8px;
+}
+/* Empty slots (no source line, no error yet) take no gap. */
+.editor-identity > div:empty,
+.form > .error:empty { display: none; }
+.editor-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
 }
 .editor-identity > .input {
   background: transparent;
@@ -1400,6 +1411,7 @@ p.card-body.muted {
   align-items: center;
   gap: 6px;
 }
+.tag-chips { gap: 4px; }
 .unsaved {
   color: var(--warning);
   font-size: 12px;
@@ -1454,18 +1466,25 @@ p.card-body.muted {
 .tag-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   border-radius: 999px;
-  padding: 2px 8px;
+  padding: 1px 4px 1px 8px;
   font-size: 12px;
+  line-height: 18px;
   overflow-wrap: anywhere;
 }
 .tag-chip .btn {
-  padding: 0 2px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 999px;
   background: transparent;
   border-color: transparent;
   color: inherit;
+  font-size: 10px;
+  opacity: 0.7;
 }
+.tag-chip .btn:hover { opacity: 1; background: rgba(255, 255, 255, 0.08); }
 .seg-group.seg-sm .seg-btn {
   font-size: 12px;
   padding: 3px 9px;
@@ -1535,3 +1554,32 @@ p.card-body.muted {
   gap: 6px;
 }
 .toolset-number .input { width: 5rem; }
+
+/* ── quiet controls ─────────────────────────────────
+   Buttons stay smaller and lighter than the content: the page's create action is an outline, Save is plain
+   until there is something to save, and icon actions (⋯, ×, ↑↓, +, ↻) have no frame until hovered. */
+.page-head .btn,
+.page-head a.btn { height: 28px; padding: 0 12px; font-size: 13px; }
+.page-head .btn-primary,
+.page-head a.btn-primary { background: transparent; color: var(--accent); border-color: rgba(63, 185, 166, 0.45); font-weight: 500; }
+.page-head .btn-primary:hover,
+.page-head a.btn-primary:hover { background: rgba(63, 185, 166, 0.12); color: #6fd3c3; }
+.editor-actions .btn-primary { height: 28px; padding: 0 14px; font-size: 13px; }
+.editor-actions .btn-primary:disabled { background: transparent; border-color: var(--hairline); color: var(--text-3); opacity: 1; }
+.editor-actions > .btn:not(.btn-primary),
+.settings-item-actions .btn,
+.btn-icon {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.editor-actions > .btn:not(.btn-primary):hover,
+.settings-item-actions .btn:hover:not(:disabled),
+.btn-icon:hover:not(:disabled) { background: var(--raised); color: var(--text); }
+.settings-item-actions .btn:disabled,
+.btn-icon:disabled { opacity: 0.35; }
+.btn-icon.tag-add { width: 20px; height: 20px; font-size: 15px; }

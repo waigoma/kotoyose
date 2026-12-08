@@ -26,7 +26,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 const panel = () => document.body.all("aside")[0];
 const buttons = (rootNode) => rootNode.all("button");
 const button = (label, rootNode = panel()) => {
-  const found = buttons(rootNode).find((node) => node.textContent === label);
+  const found = buttons(rootNode).find((node) => node.textContent === label || node.getAttribute("aria-label") === label);
   assert.ok(found, `Missing button: ${label}`);
   return found;
 };
@@ -810,7 +810,7 @@ test("MCP tags field saves after the server; a rename whose tag save fails keeps
   await button("Rename", document.body).fire("click");
   assert.equal(input("Name").hidden, false);
   await type(input("Name"), "remote2");
-  await button("+ Tag").fire("click");
+  await button("Add tag").fire("click");
   await type(input("New tag"), "x");
   await input("New tag").fire("keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
   await submit();
